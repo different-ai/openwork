@@ -58,7 +58,7 @@ import { GatewayProviderUsageLimitsError, GatewayUsageError, lockUsageOrganizati
 import { GATEWAY_PROVIDER_HAS_USAGE_LIMITS, GATEWAY_PROVIDER_REMOVAL_LIMIT_ACTIONS, gatewayProviderHasUsageLimitsSchema, type GatewayProviderRemovalLimitChoice } from "@openwork/types/den/gateway-usage-limits"
 import { credentialPromptResponseFields, gatewayCredentialShape, gatewayProviderCredentialPrompt, gatewayUpstreamDestination } from "../../credential-prompt.js"
 import { GATEWAY_CUSTOM_PROVIDER_ID, gatewayCustomCreateRequestSchema, gatewayCustomDiscoverRequestSchema, gatewayCustomDiscoverResponseSchema, gatewayCustomProviderStatusSchema, gatewayCustomTestRequestSchema, gatewayCustomTestResponseSchema, gatewayCustomTestStep, gatewayCustomUpdateRequestSchema, isGatewayCustomProviderId, type GatewayCustomModel, type GatewayCustomProviderSettings, type GatewayCustomTestResponse } from "@openwork/types/den/gateway-custom-providers"
-import { discoverCustomProviderModels } from "../../llm/custom-provider-discovery.js"
+import { customCatalogUrl, discoverCustomProviderModels } from "../../llm/custom-provider-discovery.js"
 import { checkCustomBaseUrl, customCatalogProvider, customProviderConfig, readCustomProviderSettings, sameCustomOrigin } from "../../llm/gateway-custom-provider.js"
 import { normalizedBedrockGuardrailSettings, requireBedrockGuardrailWrite, gatewayProviderSettingsSchema, patchGatewayProvider, removeGatewayAccessGrant, removeGatewayCredentialSet, removeGatewayModelGroup, removeGatewayProvider } from "../../llm/gateway-provider-writes.js"
 
@@ -1671,15 +1671,16 @@ async function customSavedKey(provider: GatewayProvider): Promise<string> {
   return row.secret
 }
 
-async function customSavedKeyFor(actor: Actor, inferenceProviderId: string, baseUrl: string | null): Promise<{ key: string; baseUrl: string }> {
+async function customSavedKeyFor(actor: Actor, inferenceProviderId: string, baseUrl: string | null): Promise<{ key: string; baseUrl: string; discoverySource?: GatewayCustomProviderSettings["discoverySource"] }> {
   const saved = await customProvider(db, actor, inferenceProviderId)
   const target = baseUrl ?? saved.baseUrl
   if (!sameCustomOrigin(target, saved.baseUrl)) throw new GatewayWriteError(400, "api_key_required", "Enter the API key again to use a different address.")
-  return { key: await customSavedKey(saved.provider), baseUrl: target }
+  return { key: await customSavedKey(saved.provider), baseUrl: target, discoverySource: saved.settings.discoverySource }
 }
 
-function customSettings(baseUrl: string, models: GatewayCustomModel[], discovery: GatewayCustomProviderSettings["discovery"]): Record<string, unknown> {
-  const custom: GatewayCustomProviderSettings = { version: 1, catalog: models, discovery }
+function customSettings(baseUrl: string, models: GatewayCustomModel[], discovery: GatewayCustomProviderSettings["discovery"], discoverySource: GatewayCustomProviderSettings["discoverySource"]): Record<string, unknown> {
+  if (discoverySource && !customCatalogUrl(baseUrl, discoverySource)) throw new GatewayWriteError(400, "invalid_request", "Use a public HTTPS model list URL or an origin approved by your operator.")
+  const custom: GatewayCustomProviderSettings = { version: 1, catalog: models, discovery, ...(discoverySource ? { discoverySource } : {}) }
   return { upstreamBaseUrl: baseUrl, custom }
 }
 
@@ -1697,7 +1698,7 @@ async function writeCustomModels(tx: GatewayTx, provider: GatewayProvider) {
 
 function registerCustomProviderRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
 
-  app.post("/v1/inference-providers/custom/discover-models", route("Fetch models from a custom OpenAI-compatible provider", "Lists models from {baseUrl}/models, or chat services in system.ai from Unity Catalog for a Databricks MLflow gateway, with the provider API key (or, with inferenceProviderId, the saved key of that custom provider, only for its saved address's origin) and returns each model with suggested models.dev-style settings, matched against the models.dev OpenRouter catalog. status is detailed (OpenRouter-style entries), basic (ids only) or unavailable (with a reason). The address must be public HTTPS or approved by the operator. 10-second timeout, 5 MB and 500 models at most. Nothing is stored. Requires the Manage Gateway providers permission and enabled Gateway management; a person must send it, never the agent or an API key. Limited to 20 per member and 60 per organization every ten minutes.", gatewayCustomDiscoverResponseSchema.meta({ ref: "GatewayCustomDiscoverResponse" }), 200, true, { responses: { 429: jsonResponse("Too many requests. Try again later.", rateLimitedSchema) } }), orgMemberRoute(), testConnectionAccess, jsonValidator(gatewayCustomDiscoverRequestSchema), async (c) => {
+  app.post("/v1/inference-providers/custom/discover-models", route("Fetch models from a custom OpenAI-compatible provider", "Lists models from a configured discovery endpoint and JSON field paths (the inference key is sent only to the inference origin), from {baseUrl}/models, or chat services in system.ai from Unity Catalog for a Databricks MLflow gateway, with the provider API key (or, with inferenceProviderId, the saved key of that custom provider, only for its saved address's origin) and returns each model with suggested models.dev-style settings, matched against the models.dev OpenRouter catalog. status is detailed (OpenRouter-style entries), basic (ids only) or unavailable (with a reason). The address must be public HTTPS or approved by the operator. 10-second timeout, 5 MB and 500 models at most. Nothing is stored. Requires the Manage Gateway providers permission and enabled Gateway management; a person must send it, never the agent or an API key. Limited to 20 per member and 60 per organization every ten minutes.", gatewayCustomDiscoverResponseSchema.meta({ ref: "GatewayCustomDiscoverResponse" }), 200, true, { responses: { 429: jsonResponse("Too many requests. Try again later.", rateLimitedSchema) } }), orgMemberRoute(), testConnectionAccess, jsonValidator(gatewayCustomDiscoverRequestSchema), async (c) => {
     try {
       c.header("Cache-Control", "no-store")
       const actor = c.get("organizationContext")
@@ -1709,9 +1710,9 @@ function registerCustomProviderRoutes<T extends { Variables: OrgRouteVariables }
       }
       await liveMember(db, actor, false)
       const target = "apiKey" in input
-        ? { key: input.apiKey, baseUrl: customBaseUrl(input.baseUrl) }
+        ? { key: input.apiKey, baseUrl: customBaseUrl(input.baseUrl), discoverySource: undefined }
         : await customSavedKeyFor(actor, input.inferenceProviderId, input.baseUrl === undefined ? null : customBaseUrl(input.baseUrl))
-      const result = await discoverCustomProviderModels({ baseUrl: target.baseUrl, apiKey: target.key }, {
+      const result = await discoverCustomProviderModels({ baseUrl: target.baseUrl, apiKey: target.key, discoverySource: input.discoverySource === undefined ? target.discoverySource : input.discoverySource }, {
         loadMatchCatalog: async () => (await getModelsDevProvider("openrouter"))?.models ?? [],
       })
       return c.json(result)
@@ -1754,7 +1755,7 @@ function registerCustomProviderRoutes<T extends { Variables: OrgRouteVariables }
       const baseUrl = customBaseUrl(input.baseUrl)
       const now = new Date()
       const discovery = { status: input.discoveryStatus ?? "unavailable" as const, lastFetchedAt: input.discoveryStatus ? now.toISOString() : null, listedModelIds: input.discoveryStatus && input.discoveryStatus !== "unavailable" ? [...new Set(input.listedModelIds ?? [])] : [] }
-      const provider: GatewayProvider = { id: createDenTypeId("inferenceProvider"), organization_id: actor.organization.id, created_by_org_membership_id: actor.currentMember.id, provider_id: GATEWAY_CUSTOM_PROVIDER_ID, name: input.name, model_ids: [], pinned_model_ids: [], provider_config: customProviderConfig(input.name), settings: customSettings(baseUrl, input.models, discovery), credential_mode: "org", oauth_client_id: null, oauth_client_secret: null, status: "active", created_at: now, updated_at: now }
+      const provider: GatewayProvider = { id: createDenTypeId("inferenceProvider"), organization_id: actor.organization.id, created_by_org_membership_id: actor.currentMember.id, provider_id: GATEWAY_CUSTOM_PROVIDER_ID, name: input.name, model_ids: [], pinned_model_ids: [], provider_config: customProviderConfig(input.name), settings: customSettings(baseUrl, input.models, discovery, input.discoverySource ?? undefined), credential_mode: "org", oauth_client_id: null, oauth_client_secret: null, status: "active", created_at: now, updated_at: now }
       validateGatewaySettings(provider.provider_config, { upstreamBaseUrl: baseUrl })
       const catalog = customCatalogProvider(provider)
       if (!catalog) throw new GatewayWriteError(400, "invalid_request", "Check the model settings.")
@@ -1789,7 +1790,7 @@ function registerCustomProviderRoutes<T extends { Variables: OrgRouteVariables }
         const modelIds = new Set(models.map((model) => model.id))
         const updated: GatewayProvider = {
           ...existing, name, provider_config: customProviderConfig(name),
-          settings: { ...existing.settings, ...customSettings(baseUrl ?? current.baseUrl, models, discovery) },
+          settings: { ...existing.settings, ...customSettings(baseUrl ?? current.baseUrl, models, discovery, input.discoverySource === undefined ? current.settings.discoverySource : input.discoverySource ?? undefined) },
           model_ids: input.models ? [] : existing.model_ids,
           pinned_model_ids: (existing.pinned_model_ids ?? []).filter((id) => modelIds.has(id)),
           updated_at: now,

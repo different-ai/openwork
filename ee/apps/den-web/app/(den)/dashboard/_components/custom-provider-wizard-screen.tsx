@@ -17,6 +17,7 @@ import { getAiGatewayProvidersRoute, getNewAiGatewayProviderRoute } from "../../
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { createCustomProvider, discoverCustomProviderModels, testCustomProvider, testRequestFailure } from "./custom-provider-data";
 import { chatCompletionsUrl, checkSelectedModels, type ConnectionField } from "./custom-provider-models";
+import { CustomProviderDiscoveryFields } from "./custom-provider-discovery-fields";
 import { CustomProviderModelList, useModelTemplates } from "./custom-provider-model-list";
 import {
   connectionKey, createWizardStore, currentTestResult, needsDiscovery, WIZARD_STEPS, wizardBaseUrl, wizardFingerprint, wizardTestModelKey, wizardTestPassed,
@@ -91,7 +92,7 @@ function Wizard({ store, embedded }: { store: WizardStore; embedded: boolean }) 
   const testing = state.test.state === "running" && state.test.fingerprint === wizardFingerprint(state);
   const connection = connectionKey(state);
   const discoveryNeeded = needsDiscovery(state);
-  const discoveryLoading = state.discovery.state === "loading";
+  const discoveryLoading = state.discovery.state === "loading" && state.discovery.connection === connection;
 
   async function discover() {
     const current: WizardState = store.getState();
@@ -101,7 +102,7 @@ function Wizard({ store, embedded }: { store: WizardStore; embedded: boolean }) 
     current.discoveryStarted(key);
     try {
       await runReauthableAction("discover-custom-provider-models", async () => {
-        const response = await discoverCustomProviderModels({ baseUrl, apiKey: current.apiKey.trim() });
+        const response = await discoverCustomProviderModels({ baseUrl, apiKey: current.apiKey.trim(), discoverySource: current.discoverySource });
         store.getState().discoveryFinished(key, response);
       });
     } catch (cause) {
@@ -156,6 +157,7 @@ function Wizard({ store, embedded }: { store: WizardStore; embedded: boolean }) 
           baseUrl,
           apiKey: current.apiKey.trim(),
           models: check.models,
+          discoverySource: current.discoverySource,
           ...(current.discovery.state === "done" ? { discoveryStatus: current.discovery.response.status, listedModelIds: current.listedModelIds } : {}),
           allMembers: current.access.orgWide,
           memberIds: current.access.orgWide ? [] : [...new Set(current.access.memberIds)],
@@ -199,6 +201,7 @@ function Wizard({ store, embedded }: { store: WizardStore; embedded: boolean }) 
           <p id="custom-endpoint" className="mt-1.5 text-[12px] text-gray-500" data-testid="custom-provider-endpoint">
             {endpoint ? <>Requests go to <span className="break-all font-mono text-gray-700">{endpoint}</span>. </> : null}Public HTTPS addresses only; private networks such as localhost or 10.x need your OpenWork operator&apos;s approval.
           </p>
+          {!state.databricks ? <CustomProviderDiscoveryFields value={state.discoverySource} onChange={state.setDiscoverySource} /> : null}
           <label className={LABEL}>API key
             <DenSecretInput className={`mt-1.5 font-mono text-[12px] ${fieldHighlight("apiKey") ? INVALID : ""}`} value={state.apiKey} onChange={state.setApiKey} placeholder="Paste the key" autoComplete="new-password"
               aria-invalid={fieldHighlight("apiKey")} data-testid="custom-provider-api-key" />

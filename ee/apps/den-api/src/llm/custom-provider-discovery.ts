@@ -1,4 +1,4 @@
-import { createInferenceEgressFetch } from "@openwork-ee/gateway-upstreams"
+import { createInferenceEgressFetch, validateInferenceUrl } from "@openwork-ee/gateway-upstreams"
 import {
   GATEWAY_CUSTOM_MATCH_PROVIDER_ID,
   GATEWAY_CUSTOM_MAX_MODELS,
@@ -8,6 +8,7 @@ import {
   type GatewayCustomDiscoverResponse,
   type GatewayCustomDiscoveredModel,
   type GatewayCustomDiscoveryStatus,
+  type GatewayCustomDiscoverySource,
   type GatewayCustomModality,
   type GatewayCustomModel,
   type GatewayCustomModelMatch,
@@ -278,12 +279,12 @@ async function readCappedBody(response: Response, maxBytes: number): Promise<Buf
 
 type PageOutcome = (Extract<FetchOutcome, { status: "ok" }> & { bytes: number }) | Extract<FetchOutcome, { status: "unavailable" }>
 
-async function fetchModelsPage(url: string, fetcher: typeof fetch, apiKey: string, signal: AbortSignal, maxBytes: number): Promise<PageOutcome> {
+async function fetchModelsPage(url: string, fetcher: typeof fetch, apiKey: string | null, signal: AbortSignal, maxBytes: number): Promise<PageOutcome> {
   let response: Response
   try {
     response = await fetcher(url, {
       method: "GET",
-      headers: { authorization: `Bearer ${apiKey}`, accept: "application/json" },
+      headers: { ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}), accept: "application/json" },
       redirect: "error",
       signal,
     })
@@ -324,11 +325,57 @@ function databricksChatModel(service: unknown) {
   }
 }
 
-export async function fetchCustomProviderModels(input: { baseUrl: string; apiKey: string }, deps: { fetch?: typeof fetch; timeoutMs?: number; maxBytes?: number } = {}): Promise<FetchOutcome> {
+function jsonField(value: unknown, path: string): unknown {
+  if (path === "$") return value
+  for (const part of path.split(".")) {
+    if (!isRecord(value) || !Object.hasOwn(value, part)) return undefined
+    value = value[part]
+  }
+  return value
+}
+
+function mapCatalogResponse(page: Extract<FetchOutcome, { status: "ok" }>, source: GatewayCustomDiscoverySource): FetchOutcome {
+  const items = jsonField(page.body, source.listPath)
+  if (!Array.isArray(items)) return { status: "unavailable", upstreamStatus: page.upstreamStatus, reason: "The model list field does not contain a JSON array. Check the list field path." }
+  const data = []
+  const seen = new Set<string>()
+  for (const item of items) {
+    const id = readString(jsonField(item, source.idPath))
+    if (!id || id.length > 255 || seen.has(id)) continue
+    seen.add(id)
+    data.push(isRecord(item) ? { ...item, id } : { id })
+    if (data.length === GATEWAY_CUSTOM_MAX_MODELS) break
+  }
+  if (items.length && !data.length) return { status: "unavailable", upstreamStatus: page.upstreamStatus, reason: "The model ID field did not return any model IDs. Check the ID field path." }
+  return { ...page, body: { data } }
+}
+
+export function customCatalogUrl(baseUrl: string, source: GatewayCustomDiscoverySource): URL | null {
+  try {
+    return validateInferenceUrl(new URL(source.endpoint || `${baseUrl.replace(/\/+$/, "")}/models`, baseUrl), { base: true })
+  } catch {
+    return null
+  }
+}
+
+export async function fetchCustomProviderModels(input: { baseUrl: string; apiKey: string; discoverySource?: GatewayCustomDiscoverySource | null }, deps: { fetch?: typeof fetch; timeoutMs?: number; maxBytes?: number } = {}): Promise<FetchOutcome> {
   const fetcher = deps.fetch ?? createInferenceEgressFetch()
   const signal = AbortSignal.timeout(deps.timeoutMs ?? CUSTOM_DISCOVERY_TIMEOUT_MS)
   let remainingBytes = deps.maxBytes ?? CUSTOM_DISCOVERY_MAX_BYTES
   const baseUrl = input.baseUrl.replace(/\/+$/, "")
+  if (input.discoverySource) {
+    const source = input.discoverySource
+    const url = customCatalogUrl(baseUrl, source)
+    if (!url) return { status: "unavailable", upstreamStatus: null, reason: "Use a public HTTPS model list URL or an origin approved by your operator." }
+    const sameOrigin = url.origin === new URL(baseUrl).origin
+    const page = await fetchModelsPage(url.href, fetcher, sameOrigin ? input.apiKey : null, signal, remainingBytes)
+    if (page.status === "ok") return mapCatalogResponse(page, source)
+    if (page.upstreamStatus === 404) return { ...page, reason: "The configured model list endpoint was not found." }
+    if (!sameOrigin && (page.upstreamStatus === 401 || page.upstreamStatus === 403)) {
+      return { ...page, reason: "The catalog requires sign-in. A catalog on another origin must allow access without the inference key." }
+    }
+    return page
+  }
   const databricksBase = databricksChatBaseUrl(baseUrl)
   if (!databricksBase || new URL(baseUrl).pathname === "/") {
     return fetchModelsPage(`${baseUrl}/models`, fetcher, input.apiKey, signal, remainingBytes)
@@ -371,7 +418,7 @@ export async function fetchCustomProviderModels(input: { baseUrl: string; apiKey
 }
 
 export async function discoverCustomProviderModels(
-  input: { baseUrl: string; apiKey: string },
+  input: { baseUrl: string; apiKey: string; discoverySource?: GatewayCustomDiscoverySource | null },
   deps: { fetch?: typeof fetch; timeoutMs?: number; maxBytes?: number; loadMatchCatalog: () => Promise<readonly ModelsDevModel[]> },
 ): Promise<GatewayCustomDiscoverResponse> {
   const fetched = await fetchCustomProviderModels(input, deps)

@@ -131,3 +131,19 @@ Inference uses the workspace's `/ai-gateway/mlflow/v1` base URL. Existing
 custom providers saved with that base URL use the same discovery on refresh.
 A key with inference access alone can still be used with a manually entered
 model ID when catalog access is unavailable.
+
+### Custom model catalogs
+
+In **Another provider**, expand **Model discovery settings** if the model list
+lives at a different URL or uses different JSON fields. For example, an API
+serving chat at `https://api.example.com/v1/chat/completions` can list models
+at `/catalog/models`. If the response is
+`{"catalog":{"items":[{"identity":{"key":"example-chat"}}]}}`, set **Model list
+field** to `catalog.items` and **Model ID field within each item** to `identity.key`.
+For a top-level array of strings, use `$` in both fields.
+
+The custom catalog uses a single GET. A path starting with `/` resolves against
+the inference origin and uses the provider key. A full URL on another origin
+must be readable without a key. The provider saves these settings for
+**Re-fetch models**. Clear the URL and restore the fields to `data` and `id`
+to return to automatic discovery.

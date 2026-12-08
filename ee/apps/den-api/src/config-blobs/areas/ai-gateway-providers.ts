@@ -6,12 +6,13 @@ import { gatewayAudienceKey, isLiteLlmProviderId, isTrueFoundryProviderId } from
 import { createDenTypeId, denTypeIdPrefixes, normalizeDenTypeId, type DenTypeId, type DenTypeIdName } from "@openwork-ee/utils/typeid"
 import { configRefSchema, configSecretSchema, type ConfigApplyStep, type ConfigFieldChange, type ConfigSpec } from "@openwork/types/den/config-blobs"
 import { GATEWAY_PROVIDER_CREDENTIAL_KINDS, GATEWAY_PROVIDER_CREDENTIAL_MODES, GATEWAY_PROVIDER_STATUSES, gatewayAwsSsoSettingsSchema, type GatewayAccessGrantWrite, type GatewayCredentialSetPatch, type GatewayModelGroupPatch } from "@openwork/types/den/gateway"
-import { GATEWAY_CUSTOM_PROVIDER_ID, gatewayCustomModelSchema, isGatewayCustomProviderId, type GatewayCustomProviderSettings } from "@openwork/types/den/gateway-custom-providers"
+import { GATEWAY_CUSTOM_PROVIDER_ID, gatewayCustomModelSchema, gatewayCustomDiscoverySourceSchema, isGatewayCustomProviderId, type GatewayCustomProviderSettings } from "@openwork/types/den/gateway-custom-providers"
 import { z } from "zod"
 import { recheckAuditEntitlement } from "../../audit/capture.js"
 import { loadProviderAudit, providerAuditMutation, providerRequestAuditContext, recordProviderAttempt } from "../../audit/provider.js"
 import { env } from "../../env.js"
 import { gatewayManagementUnavailable } from "../../gateway-deployment.js"
+import { customCatalogUrl } from "../../llm/custom-provider-discovery.js"
 import { checkCustomBaseUrl, customCatalogProvider, customProviderConfig, readCustomProviderSettings, sameCustomOrigin } from "../../llm/gateway-custom-provider.js"
 import { GatewayWriteError, gatewayCatalog, modelIdKey, resolveGatewayCatalog, trustedProviderCatalog, validateGatewaySettings, writeGatewayGrant, writeGatewayGroup, writeGatewayModels, writeGatewaySet, type GatewayProvider, type GatewayTx } from "../../llm/gateway-matrix.js"
 import { gatewayProviderSettingsSchema, patchGatewayProvider, removeGatewayAccessGrant, removeGatewayCredentialSet, removeGatewayModelGroup, removeGatewayProvider } from "../../llm/gateway-provider-writes.js"
@@ -48,7 +49,7 @@ function providerSpecSchema<Ref extends z.ZodType, Secret extends z.ZodType>(ref
     providerId: nameSchema,
     status: statusSchema,
     settings: gatewayProviderSettingsSchema,
-    custom: z.object({ models: z.array(gatewayCustomModelSchema).min(1).max(500) }).strict().optional(),
+    custom: z.object({ models: z.array(gatewayCustomModelSchema).min(1).max(500), discoverySource: gatewayCustomDiscoverySourceSchema.nullish() }).strict().optional(),
     litellm: z.object({ mode: z.enum(["org", "member"]), keySource: z.enum(["personal", "issued", "entra", "oidc"]).nullable(), issueStrategy: z.enum(["per_team", "mirror"]).nullable(), mirrorFallback: z.enum(["per_team", "error"]).nullable() }).strict().optional(),
     modelIds: z.array(modelIdSchema).max(500),
     pinnedModelIds: z.array(modelIdSchema).max(500),
@@ -125,7 +126,7 @@ async function readProviders(ctx: ConfigAreaContext, ids: readonly string[] | nu
       providerId: provider.provider_id,
       status: provider.status,
       settings: exportSettings(provider.settings),
-      ...(custom ? { custom: { models: custom.catalog } } : {}),
+      ...(custom ? { custom: { models: custom.catalog, ...(custom.discoverySource ? { discoverySource: custom.discoverySource } : {}) } } : {}),
       ...(litellm ? { litellm: { mode: litellm.mode, keySource: litellm.mode === "member" ? litellm.keySource : null, issueStrategy: litellm.mode === "member" && litellm.keySource === "issued" ? litellm.issueStrategy : null, mirrorFallback: litellm.mode === "member" && litellm.keySource === "issued" ? litellm.mirrorFallback : null } } : {}),
       modelIds: [...provider.model_ids],
       pinnedModelIds: [...(provider.pinned_model_ids ?? [])],
@@ -504,8 +505,10 @@ function customBaseUrl(value: string | undefined): string {
   return checked.baseUrl
 }
 
-function customSettings(baseUrl: string, spec: ResolvedSpec, discovery: GatewayCustomProviderSettings["discovery"]): Record<string, unknown> {
-  const custom: GatewayCustomProviderSettings = { version: 1, catalog: spec.custom?.models ?? [], discovery }
+function customSettings(baseUrl: string, spec: ResolvedSpec, discovery: GatewayCustomProviderSettings["discovery"], savedSource?: GatewayCustomProviderSettings["discoverySource"]): Record<string, unknown> {
+  const discoverySource = spec.custom?.discoverySource === undefined ? savedSource : spec.custom.discoverySource
+  if (discoverySource && !customCatalogUrl(baseUrl, discoverySource)) throw failure("Use a public HTTPS model list URL or an origin approved by your operator.", "custom.discoverySource.endpoint")
+  const custom: GatewayCustomProviderSettings = { version: 1, catalog: spec.custom?.models ?? [], discovery, ...(discoverySource ? { discoverySource } : {}) }
   return { upstreamBaseUrl: baseUrl, custom }
 }
 
@@ -578,7 +581,7 @@ async function updateProvider(ctx: ConfigAreaContext, log: ConfigStepLog, op: Ex
         throw failure(`"${item.name}" moves to another host; enter its API key again for that address.`, "settings.upstreamBaseUrl")
       }
       const modelIds = new Set((spec.custom?.models ?? []).map((model) => model.id))
-      const next: GatewayProvider = { ...existing, name: item.name, provider_config: customProviderConfig(item.name), settings: { ...existing.settings, ...customSettings(baseUrl, spec, current.discovery) }, model_ids: [...new Set(spec.modelIds)], pinned_model_ids: (existing.pinned_model_ids ?? []).filter((pin) => modelIds.has(pin)), status: spec.status, updated_at: new Date() }
+      const next: GatewayProvider = { ...existing, name: item.name, provider_config: customProviderConfig(item.name), settings: { ...existing.settings, ...customSettings(baseUrl, spec, current.discovery, current.discoverySource) }, model_ids: [...new Set(spec.modelIds)], pinned_model_ids: (existing.pinned_model_ids ?? []).filter((pin) => modelIds.has(pin)), status: spec.status, updated_at: new Date() }
       validateGatewaySettings(next.provider_config, { upstreamBaseUrl: baseUrl })
       catalog = customCatalogProvider(next)
       if (!catalog) throw new GatewayWriteError(400, "invalid_request", "Check the custom provider's model settings.")

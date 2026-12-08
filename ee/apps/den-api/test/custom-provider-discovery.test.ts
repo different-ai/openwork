@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { gatewayCustomDiscoverySourceSchema } from "@openwork/types/den/gateway-custom-providers"
 import { discoverCustomProviderModels } from "../src/llm/custom-provider-discovery.js"
 
 const workspace = "https://sample.cloud.databricks.com"
@@ -94,4 +95,50 @@ test("an invalid or non-chat catalog never presents a partially fetched list", a
     : new Response(null, { status: 429 }))
   assert.equal(partial.upstreamStatus, 429)
   assert.deepEqual(partial.models, [])
+})
+
+test("a custom same-origin catalog can map nested list and ID fields and preserve model details", async () => {
+  const source = { endpoint: "/catalog/models", listPath: "catalog.items", idPath: "identity.key" }
+  const result = await discoverCustomProviderModels({ baseUrl: "https://example.org/v1", apiKey: "fixture", discoverySource: source }, {
+    loadMatchCatalog: async () => [],
+    fetch: async (url, init) => {
+      assert.equal(String(url), "https://example.org/catalog/models")
+      assert.equal(new Headers(init?.headers).get("authorization"), "Bearer fixture")
+      return Response.json({ catalog: { items: [{ identity: { key: "chat" }, name: "Chat" }, { identity: { key: "chat" } }] } })
+    },
+  })
+  assert.deepEqual(result.models.map(m => [m.id, m.model?.name]), [["chat", "Chat"]])
+})
+
+test("a public catalog on a separate origin receives no inference key", async () => {
+  const result = await discoverCustomProviderModels({ baseUrl, apiKey: "fixture", discoverySource: { endpoint: "https://catalog.example.org/models", listPath: "$", idPath: "$" } }, {
+    loadMatchCatalog: async () => [],
+    fetch: async (url, init) => {
+      assert.equal(String(url), "https://catalog.example.org/models")
+      assert.equal(new Headers(init?.headers).get("authorization"), null)
+      assert.equal(init?.redirect, "error")
+      return Response.json(["one", "two"])
+    },
+  })
+  assert.deepEqual(result.models.map(m => m.id), ["one", "two"])
+})
+
+test("a custom catalog defaults to OpenAI list fields and reports unusable addresses and mappings", async () => {
+  const source = gatewayCustomDiscoverySourceSchema.parse({ endpoint: "/catalog/models" })
+  assert.deepEqual(source, { endpoint: "/catalog/models", listPath: "data", idPath: "id" })
+  for (const endpoint of ["https:example.org", "/catalog?token=fixture", "//provider.example", "https://person@provider.example"]) {
+    assert.equal(gatewayCustomDiscoverySourceSchema.safeParse({ endpoint }).success, false)
+  }
+  for (const [body, reason] of [[{ missing: [] }, /list field/], [{ data: [{ name: "chat" }] }, /ID field/]] as const) {
+    const result = await discoverCustomProviderModels({ baseUrl, apiKey: "fixture", discoverySource: source }, {
+      loadMatchCatalog: async () => [], fetch: async () => Response.json(body),
+    })
+    assert.equal(result.status, "unavailable")
+    assert.match(result.reason ?? "", reason)
+  }
+  const invalid = await discoverCustomProviderModels({ baseUrl, apiKey: "fixture", discoverySource: { ...source, endpoint: "http://catalog.example.org/models" } }, {
+    loadMatchCatalog: async () => [], fetch: async () => assert.fail("an unapproved HTTP catalog must not be contacted"),
+  })
+  assert.equal(invalid.status, "unavailable")
+  assert.equal(invalid.upstreamStatus, null)
 })

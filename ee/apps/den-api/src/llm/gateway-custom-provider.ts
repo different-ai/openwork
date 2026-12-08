@@ -65,5 +65,5 @@ export function customProviderStatus(provider: { provider_id: string; settings: 
   const settings = customProviderSettingsOf(provider)
   if (!settings) return undefined
   const baseUrl = typeof provider.settings.upstreamBaseUrl === "string" ? provider.settings.upstreamBaseUrl : ""
-  return { baseUrl, models: settings.catalog, discovery: settings.discovery, hasKey }
+  return { baseUrl, models: settings.catalog, discovery: settings.discovery, ...(settings.discoverySource ? { discoverySource: settings.discoverySource } : {}), hasKey }
 }
