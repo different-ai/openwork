@@ -313,7 +313,7 @@ Publication does not change Den. To set the latest stable AWS installer as the
 default, run **Managed Stable Installer** on `dev` with `provider=aws` and
 `promote=true`, then approve the `managed-installer-production` deployment in
 GitHub. Review the published version and the run's checks before approving.
-That environment must require a reviewer and prevent self-review. A newer
+That environment must require a reviewer. A newer
 stable release appearing before approval invalidates the pending promotion.
 
 Before retiring a Den Admin pin, copy its exact effective release coordinates

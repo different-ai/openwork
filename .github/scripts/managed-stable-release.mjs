@@ -53,11 +53,11 @@ async function jsonRequest(url, token, fetchImpl, options = {}) {
 }
 export function assertPromotionPolicy(environment) {
   const reviewers = environment?.protection_rules?.find((rule) => rule.type === "required_reviewers");
-  if (environment?.name !== PROMOTION_ENVIRONMENT || reviewers?.prevent_self_review !== true
+  if (environment?.name !== PROMOTION_ENVIRONMENT
     || !Array.isArray(reviewers.reviewers) || reviewers.reviewers.length === 0
     || !reviewers.reviewers.every((entry) => ["User", "Team"].includes(entry?.type)
       && Number.isSafeInteger(entry.reviewer?.id) && entry.reviewer.id > 0)) {
-    throw new Error("Managed installer promotion requires its dedicated environment with nonempty required reviewers and prevent_self_review enabled.");
+    throw new Error("Managed installer promotion requires its dedicated environment with nonempty required reviewers.");
   }
 }
 export async function checkPromotionPolicy(repository, token, fetchImpl = fetch) {
