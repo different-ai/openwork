@@ -23,7 +23,7 @@ test("a fresh Enterprise desktop activates against HTTPS Den and opens the singl
   await step("the code requires explicit origin confirmation before exchange", async () => {
     await user.type({ testId: "organization-server-input" }, world.den.code);
     await user.click({ testId: "organization-server-continue" });
-    await user.see(world.den.origin);
+    await user.see({ text: world.den.origin });
     await user.see({ role: "button", text: "Confirm and finish sign-in" });
     expect(world.den.exchanges()).toBe(0);
     expect(await world.diskActivation()).toBeNull();
