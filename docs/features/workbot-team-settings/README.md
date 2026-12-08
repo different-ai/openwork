@@ -59,7 +59,7 @@ controls are disabled under one "Read only" notice. With the feature off the tab
 web makes no request for them.
 
 The rows are built from the shared per-team control parts (`team-scope.ts`, `scoped-setting.tsx`; see "Per-team
-controls" in `ee/apps/den-web/AGENTS.md`).
+controls" in the Cloud `openwork-repo-guidance` skill).
 
 A team's model only **selects** a model. Each member still needs their own access to it; a member who cannot use
 their team's model gets the same refusal as for an organization default they cannot use.

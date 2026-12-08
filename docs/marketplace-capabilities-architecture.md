@@ -318,7 +318,7 @@ Existing contract must keep passing untouched: `evals/flows/mcp-search-capabilit
 
 New eval flow `evals/flows/marketplace-capabilities.flow.mjs`: seed marketplace + plugin + skill config object via the plugin-system API → real chat turn → assert `search_capabilities` returns the `plugin:` match → `execute_capability` returns the skill content → the answer reflects the skill's instructions.
 
-Test evidence follows `AGENTS.md`: `evals/results/test-runs/<test-run-id>/test-run.json` exists, and every claim is backed by observable assertion evidence or a validated screenshot.
+Test evidence follows the [evals guide](../evals/README.md): `evals/results/test-runs/<test-run-id>/test-run.json` exists, and every claim is backed by observable assertion evidence or a validated screenshot.
 
 ---
 

@@ -470,7 +470,7 @@ are `.strict()` (`src/app.ts`), so a new field is a `400` from every node that h
 
 1. Add the field to the runner first (optional, so old callers keep working).
 2. Put the Workbot or den-api code that sends it behind a feature flag, off: declare it in
-   `packages/features/src/registry.ts` and follow `.opencode/skills/add-a-feature`.
+   `packages/features/src/registry.ts` and follow the Cloud `add-a-feature` skill.
 3. Turn the flag on from `/admin` only after this workflow's run for that runner change is green (Slack says
    `deployed` with every node adopted).
 

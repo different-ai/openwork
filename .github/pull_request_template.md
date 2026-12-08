@@ -1,6 +1,6 @@
 <!-- Keep the whole body under ~250 words. Plain language, no jargon.
      Details belong in commit messages and the evidence report, not here.
-     See .opencode/skills/open-a-pr/SKILL.md -->
+     See the open-a-pr skill in the OpenWork Cloud Library. -->
 
 ## What is this about?
 
