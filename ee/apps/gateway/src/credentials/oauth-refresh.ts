@@ -11,7 +11,6 @@ import { gatewayLog } from "../log.js"
 export const GOOGLE_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
 export const REFRESH_WINDOW_MS = 60_000
 export const GOOGLE_OAUTH_MAX_EXPIRES_IN_SECONDS = 86_400
-// Existing grants can renew until the member replaces them through consent.
 const GOOGLE_INFERENCE_SCOPES = new Set([VERTEX_OAUTH_SCOPE, "https://www.googleapis.com/auth/cloud-platform"])
 const LOCK_MS = 30_000
 const TOKEN_REQUEST_TIMEOUT_MS = 15_000

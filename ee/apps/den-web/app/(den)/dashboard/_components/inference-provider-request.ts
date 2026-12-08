@@ -752,10 +752,11 @@ export function validateInferenceProviderForm(input: {
 }
 
 export function getReusableAwsKeyProviders(
-  providers: Pick<DenInferenceProvider, "id" | "name" | "status" | "credentialMode" | "credentialStatus" | "providerConfig">[],
+  providers: Pick<DenInferenceProvider, "id" | "name" | "status" | "credentialMode" | "credentialStatus" | "providerConfig" | "credentials">[],
 ): Array<{ id: string; name: string }> {
   return providers
     .filter((provider) => provider.status === "active" && provider.credentialMode === "org" && provider.credentialStatus === "ready"
+      && provider.credentials?.filter(row => row.subject === "org" && row.status === "active" && (row.kind === "aws_keys" || row.kind === "api_key")).length === 1
       && isAmazonBedrockNpm(typeof provider.providerConfig.npm === "string" ? provider.providerConfig.npm : null))
     .map((provider) => ({ id: provider.id, name: provider.name }));
 }

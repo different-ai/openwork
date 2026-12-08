@@ -1,7 +1,6 @@
 import type { GatewayProviderCredentialKind } from "@openwork/types/den/gateway"
 import type { ProtocolFamily } from "@openwork-ee/gateway-upstreams"
 
-/** Apply the authenticated member after model routing and before signing the request. */
 export function applyFederatedAttribution(kind: GatewayProviderCredentialKind, memberId: string, family: ProtocolFamily,
   url: URL, headers: Headers, body: Record<string, unknown>): boolean {
   const labels = { openwork_member: memberId }

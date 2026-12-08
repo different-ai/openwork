@@ -24,7 +24,6 @@ const configSchema = z.object({
 
 export async function googleLease(email: string, org: string, dir = process.env.GATEWAY_VERTEX_FEDERATION_DIR, fetchToken = createInferenceEgressFetch({ allowedOrigins: new Set() })): Promise<Lease> {
   if (!dir || !isAbsolute(dir)) throw new Error("Federation directory is missing")
-  // Only the operator can provision files here. The request never supplies a path or token source.
   const config = configSchema.parse(JSON.parse(await readFile(join(dir, org, email + ".json"), "utf8")))
   const endpoint = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/" + email + ":generateAccessToken"
   if (config.service_account_impersonation_url !== endpoint) throw new Error("Service account mismatch")
@@ -60,7 +59,6 @@ export async function bedrockLease(role: string, identity: FederationIdentity, a
   const member = identity.orgMembershipId
   const input = { RoleArn: role, RoleSessionName: member, SourceIdentity: member, DurationSeconds: 900,
     Tags: [{ Key: "OpenWorkMember", Value: member }] }
-  // A shared broker must refuse roles that can be assumed without tenant isolation.
   for (const externalId of [undefined, "invalid-" + identity.organizationId]) {
     try { await assume({ ...input, ExternalId: externalId }) }
     catch (error) {
@@ -93,7 +91,10 @@ export function createFederationMinter(deps = { enabled: cloudFederationEnabled,
         flight = (aws ? deps.bedrock(target.roleArn, identity) : deps.vertex(target.serviceAccountEmail, identity.organizationId))
           .then(lease => {
             if (!Number.isFinite(lease.expires) || lease.expires <= deps.now()) throw new Error("Expired credentials")
-            if (cache.size >= 1024) cache.delete(cache.keys().next().value!)
+            if (cache.size >= 1024) {
+              const oldest = cache.keys().next()
+              if (!oldest.done) cache.delete(oldest.value)
+            }
             cache.set(key, lease)
             return lease
           }).finally(() => pending.delete(key))
