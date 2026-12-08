@@ -39,10 +39,16 @@ export const CHECKS = [
       "apps/desktop/electron/computer-diagnostics.test.mjs",
       "apps/desktop/electron/open-with-discovery.test.mjs",
       "apps/desktop/electron/open-with-app-icons.test.mjs",
+      "apps/desktop/electron/finite-http-fetch.test.mjs",
       "scripts/release/verify-macos-dmg.test.mjs",
       "scripts/release/verify-macos-manifest-min-os.test.mjs",
     ],
-    fix: "Fix the Electron main-process regression above, including Open With discovery or icons, or repair the failing macOS installer/manifest check.",
+    fix: "Fix the Electron main-process regression above (Open With discovery, icons, or fetch transport), or repair the failing macOS installer/manifest check.",
+  },
+  {
+    name: "desktop-fetch-renderer",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/desktop-fetch-binary.test.ts", "tests/opencode-archive-transport.test.ts"],
+    fix: "Preserve binary bodies, request headers, and cancellation across the Electron fetch bridge.",
   },
   {
     name: "desktop-update-policy-contract",

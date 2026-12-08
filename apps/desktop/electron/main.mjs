@@ -2862,7 +2862,7 @@ const desktopCommandHandlers = {
       const requestInit = {
         method: typeof init.method === "string" ? init.method : undefined,
         headers: init.headers && typeof init.headers === "object" ? init.headers : undefined,
-        body: typeof init.body === "string" ? init.body : undefined,
+        body: typeof init.body === "string" || init.body instanceof Uint8Array ? init.body : undefined,
         credentials: "omit",
         cache: "no-store",
         ...(init.redirect === "error" ? { redirect: "error" } : {}),
@@ -2884,7 +2884,8 @@ const desktopCommandHandlers = {
           status: response.status,
           statusText: response.statusText,
           headers: Array.from(response.headers.entries()),
-          body: await response.text(),
+          // IPC structured-clones typed arrays; leave decoding to the renderer's Response.
+          body: response.body === null ? null : new Uint8Array(await response.arrayBuffer()),
         };
       };
       const method = (requestInit.method ?? "GET").toUpperCase();
