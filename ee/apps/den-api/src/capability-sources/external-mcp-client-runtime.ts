@@ -66,3 +66,5 @@ export const {
 
 export const completeLegacyExternalMcpAuth = completeWithCurrentClient
 export const abandonLegacyExternalMcpAuth = abandonWithCurrentClient
+
+export { verifyMemberApiKey } from "./enterprise-mcp-client-adapter.js"

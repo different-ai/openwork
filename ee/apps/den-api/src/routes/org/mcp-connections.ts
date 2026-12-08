@@ -71,6 +71,7 @@ import {
   completeExternalMcpAuth,
   inspectExternalMcpToolCall,
   listExternalMcpTools,
+  verifyMemberApiKey,
 } from "../../capability-sources/external-mcp-client-runtime.js"
 import {
   adoptRegisteredSharedExternalMcpOAuthCallback,
@@ -3935,20 +3936,35 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
       if (!(await memberMayEnterOwnApiKey(payload, connectionId, c.get("memberTeams") ?? []))) {
         return c.json({ error: "forbidden", message: "Personal API keys require a direct organization, team or member grant on this connection." }, 403)
       }
+      const requestId = c.get("requestId")
+      try {
+        await verifyMemberApiKey({ connection, candidateApiKey: parsed.data.apiKey, redirectUri: await callbackRedirectUri(connection), diagnosticReferenceId: requestId })
+      } catch (error) {
+        const diagnostic = externalMcpDiagnosticForResponse(error, requestId, "MCP_TOOL_DISCOVERY")
+        const failure = readinessFailureForDiagnostic(diagnostic)
+        if (failure === "timed_out" || diagnostic.httpStatus === 408 || diagnostic.httpStatus === 504) {
+          return c.json({ error: "verification_timed_out", message: "The key check timed out. Try again." }, 504)
+        }
+        if (failure === "sign_in_rejected") {
+          return c.json({ error: "credential_rejected", message: `${connection.name} did not accept this key. Check the key and its permissions, then try again.` }, 400)
+        }
+        return c.json({ error: "connection_validation_failed", message: `Could not verify the key with ${connection.name}. Try again later.` }, 502)
+      }
+      const checkedAt = new Date().toISOString()
       const saved = await upsertConnectedAccountForExternalMcpIdentity({
         connection,
         orgMembershipId: payload.currentMember.id,
+        verifiedApiKeyAt: checkedAt,
         changes: { accessToken: parsed.data.apiKey, tokenType: "api_key", refreshToken: null, expiresAt: null, scopes: null, pendingCodeVerifier: null, credentialHealth: null },
       })
       if (!saved) return c.json({ error: "conflict", message: "Connection settings changed. Reload and try again." }, 409)
-      await checkConnectionReadiness(connection, payload.currentMember.id, c.get("requestId"))
       captureProductEvent({
         event: "den_connector_account_connected",
         organizationId: payload.organization.id,
         actor: { userId: payload.currentMember.userId },
         properties: { connector: connectorForAnalytics(connection), method: "apikey" },
       })
-      return c.json({ ok: true })
+      return c.json({ ok: true, readiness: { status: "ready", checkedAt } })
     },
   )
 

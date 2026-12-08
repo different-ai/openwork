@@ -1488,7 +1488,7 @@ function classifyError(error: unknown, fallbackPhase: ExternalMcpDiagnosticPhase
   }
 
   const numericCode = numericErrorCode(error)
-  if (numericCode === -32001) {
+  if (numericCode === -32001 || code === "REQUEST_TIMEOUT") {
     if (!localRequestTimeout(error)) return providerDeclaredErrorClassification()
     return {
       phase: fallbackPhase,

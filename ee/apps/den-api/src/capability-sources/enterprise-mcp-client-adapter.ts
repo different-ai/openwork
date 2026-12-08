@@ -19,6 +19,7 @@ import { memberApiKeyStillCurrent, rejectMemberApiKey, resolveMemberApiKey, type
 import { memberApiKeyAuthorization, usesMemberApiKey } from "./member-api-key.js"
 import {
   EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
+  createExternalMcpLifecycleDeadline,
   type ExternalMcpLifecycleDeadline,
   type ExternalMcpMemberContext,
   type ExternalMcpConnectResult,
@@ -38,7 +39,7 @@ import {
   type ExternalMcpToolCallInspector,
 } from "./external-mcp-tool-inspection.js"
 
-type MemberApiKeyCredential = Awaited<ReturnType<typeof resolveMemberApiKey>>
+type MemberApiKeyCredential = Awaited<ReturnType<typeof resolveMemberApiKey>> | { key: string; candidate: true }
 
 function toEnterpriseConnection(
   connection: ExternalMcpConnectionRow,
@@ -218,10 +219,11 @@ function createOperationClient(
     input.connection.url,
     parseStoredExternalMcpRequestHeaders(input.connection.requestHeaders),
   )
-  const fetchForCaller: typeof guardedFetch = memberApiKey && member
+  const fetchForCaller: typeof guardedFetch = memberApiKey
     ? async (resource, init) => {
       const credential = memberApiKey
-      if (!await memberApiKeyStillCurrent(input.connection, member.orgMembershipId, credential)) {
+      const stored = "candidate" in credential ? undefined : credential
+      if (stored && (!member || !await memberApiKeyStillCurrent(input.connection, member.orgMembershipId, stored))) {
         throw new Error("Connect your personal API key in Your Connections.")
       }
       const request = new Request(resource, init)
@@ -229,7 +231,7 @@ function createOperationClient(
         throw new Error("Connection credentials or destination changed. Reconnect and retry.")
       }
       const response = await networkFetch(resource, { ...init, redirect: "error" })
-      if (response.status === 401) await rejectMemberApiKey(input.connection, member.orgMembershipId, credential)
+      if (response.status === 401 && stored && member) await rejectMemberApiKey(input.connection, member.orgMembershipId, stored)
       return response
     }
     : input.connection.oauthConfiguration?.manualOAuthEndpoints
@@ -265,6 +267,7 @@ function createOperationClient(
 }
 
 async function runEnterpriseMcpOperation<T>(input: OperationInput & {
+  candidateApiKey?: string
   operation: (client: EnterpriseMcpClient, connection: EnterpriseMcpConnection) => Promise<T>
 }): Promise<T> {
   const tracker = new ExternalMcpDiagnosticTracker(input.diagnosticReferenceId ?? randomUUID(), {
@@ -273,7 +276,10 @@ async function runEnterpriseMcpOperation<T>(input: OperationInput & {
   })
   try {
     let memberApiKey: MemberApiKeyCredential | undefined
-    if (usesMemberApiKey(input.connection)) {
+    if (input.candidateApiKey !== undefined) {
+      if (!usesMemberApiKey(input.connection)) throw new Error("Personal API key verification requires a per-member API key connection.")
+      memberApiKey = { key: input.candidateApiKey, candidate: true }
+    } else if (usesMemberApiKey(input.connection)) {
       if (!input.member) throw new Error("A member identity is required for this connection.")
       memberApiKey = await resolveMemberApiKey(input.connection, input.member.orgMembershipId)
     }
@@ -364,6 +370,22 @@ export async function listExternalMcpTools(
       connection,
       redirectUri,
     }),
+  })
+}
+
+/** Check the submitted key at the configured endpoint without reading or changing a stored key. */
+export async function verifyMemberApiKey(input: {
+  connection: ExternalMcpConnectionRow
+  candidateApiKey: string
+  redirectUri: string
+  diagnosticReferenceId: string
+}) {
+  const timeoutMs = 10_000
+  await runEnterpriseMcpOperation({
+    ...input,
+    lifecycleDeadline: createExternalMcpLifecycleDeadline(timeoutMs),
+    operationTimeoutMs: timeoutMs,
+    operation: (client, connection) => client.listTools({ connection, redirectUri: input.redirectUri }),
   })
 }
 

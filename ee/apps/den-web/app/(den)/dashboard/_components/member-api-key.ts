@@ -1,4 +1,4 @@
-import type { ExternalMcpAuthType, ExternalMcpCredentialMode } from "./mcp-connections-data";
+import type { ConnectionReadiness, ExternalMcpAuthType, ExternalMcpCredentialMode } from "./mcp-connections-data";
 
 export const MEMBER_API_KEY_MAX_LENGTH = 8192;
 export const MEMBER_API_KEY_GRANT_HELP = "You can't add a key to this connection yet. Ask an administrator to give you access directly, through your team, or for everyone.";
@@ -11,6 +11,7 @@ type MemberApiKeyConnection = {
 
 type PersonalApiKeyConnection = MemberApiKeyConnection & {
   connectedForMe: boolean;
+  readiness?: ConnectionReadiness | null;
   needsReconnect?: boolean;
   credentialHealth?: "unknown" | "ready" | "reconnect_required";
 };
@@ -23,15 +24,16 @@ export function usesMemberApiKey(connection: MemberApiKeyConnection): boolean {
 
 export function personalApiKeyStatus(connection: PersonalApiKeyConnection): PersonalApiKeyStatus | null {
   if (!usesMemberApiKey(connection)) return null;
-  if (connection.needsReconnect === true || connection.credentialHealth === "reconnect_required") return "reconnect_required";
   if (!connection.connectedForMe) return "missing";
+  if (connection.needsReconnect || connection.credentialHealth === "reconnect_required" || connection.readiness?.failure === "sign_in_rejected") return "reconnect_required";
+  if (connection.readiness) return connection.readiness.status === "ready" ? "ready" : "saved_unverified";
   return connection.credentialHealth === "ready" ? "ready" : "saved_unverified";
 }
 
 export function personalApiKeyStatusLabel(status: PersonalApiKeyStatus): string {
   if (status === "missing") return "No key";
-  if (status === "saved_unverified") return "Key saved";
-  if (status === "ready") return "Key saved";
+  if (status === "saved_unverified") return "Key unverified";
+  if (status === "ready") return "Key verified";
   return "Key rejected";
 }
 
@@ -51,8 +53,11 @@ export function validateMemberApiKey(apiKey: string): string | null {
   return null;
 }
 
-export function memberApiKeyFailureMessage(status?: number): string {
-  if (status === 400) return "That key is not accepted. Paste the raw key and try again.";
+export function memberApiKeyFailureMessage(status?: number, code?: unknown): string {
+  if (code === "credential_rejected") return "The service rejected this key. Check the key and its permissions, then try again.";
+  if (code === "verification_timed_out") return "Verification timed out. Try again.";
+  if (code === "connection_validation_failed") return "The service could not verify this key. Try again later.";
+  if (status === 400) return "Paste the raw key and try again.";
   if (status === 403) return MEMBER_API_KEY_GRANT_HELP;
   if (status === 404) return "This connection is no longer available. Reload the page.";
   if (status === 409) return "This connection changed. Reload the page and try again.";

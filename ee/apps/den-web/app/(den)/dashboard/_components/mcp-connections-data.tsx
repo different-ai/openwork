@@ -1052,12 +1052,17 @@ export function useSaveMyMcpCredential() {
   return useMutation({
     gcTime: 0,
     mutationFn: async (input: { connectionId: string; apiKey: string }): Promise<void> => {
-      const response = await requestJson(
+      const { response, payload } = await requestJson(
         `/v1/mcp-connections/${encodeURIComponent(input.connectionId)}/my-credential`,
         { method: "PUT", headers: getOrgScopeHeaders(requireOrgId(orgId)), body: JSON.stringify({ apiKey: input.apiKey }) },
-        15000,
-      ).then(({ response }) => response, () => null);
-      if (!response?.ok) throw new Error(memberApiKeyFailureMessage(response?.status));
+        20000,
+      ).catch((cause: unknown) => {
+        if (cause instanceof DenRequestTimeoutError) throw new Error("OpenWork timed out waiting for verification. Check the connection status before retrying.");
+        throw new Error(memberApiKeyFailureMessage());
+      });
+      if (!response.ok || !isRecord(payload) || payload.ok !== true || !isRecord(payload.readiness) || payload.readiness.status !== "ready") {
+        throw new Error(memberApiKeyFailureMessage(response.status, isRecord(payload) ? payload.error : undefined));
+      }
     },
     onSuccess: () => Promise.all([
       queryClient.invalidateQueries({ queryKey: mcpConnectionQueryKeys.all }),

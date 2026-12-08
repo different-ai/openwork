@@ -8,23 +8,27 @@
 import assert from "node:assert/strict"
 import { randomBytes } from "node:crypto"
 import { after, before, test } from "node:test"
-import { bootDen, field, list, startFakeMcpServer, summary, text, type McpToolResult, type Member } from "./harness.js"
+import { bootDen, field, list, startFakeHttpServer, startFakeMcpServer, summary, text, type McpToolResult, type Member } from "./harness.js"
 
 const den = await bootDen()
 const STATUS_KEY = randomBytes(24).toString("hex")
+const REPLACEMENT_KEY = randomBytes(24).toString("hex")
 const PROOF = `status-proof-${randomBytes(6).toString("hex")}`
 
 /**
- * The outside service. It accepts only STATUS_KEY; /redirect answers a valid
+ * The outside service. It accepts two synthetic keys; /redirect answers a valid
  * key with a 307 to /followed, and /echo answers tools/call with an error that
  * repeats the key it was sent.
  */
+let redirectCalls = false
 const service = await startFakeMcpServer({
   tools: [{ name: "team_status", description: "Read the team status page", text: PROOF }],
-  decide({ path, authorization }) {
+  decide({ path, authorization, rpcMethod }) {
     if (path.startsWith("/followed")) return { reply: false, status: 400 }
-    if (authorization !== `Bearer ${STATUS_KEY}`) return { reply: false, status: 401 }
-    if (path.startsWith("/redirect")) return { reply: false, status: 307, headers: { location: "/followed/mcp" } }
+    if (authorization === "Bearer insufficient-permissions") return rpcMethod === "tools/list" ? { reply: false, status: 403 } : { reply: true }
+    if (authorization === "Bearer service-timeout") return { reply: false, status: 504 }
+    if (authorization !== `Bearer ${STATUS_KEY}` && authorization !== `Bearer ${REPLACEMENT_KEY}`) return { reply: false, status: 401 }
+    if (path.startsWith("/redirect") && redirectCalls) return { reply: false, status: 307, headers: { location: "/followed/mcp" } }
     return { reply: true }
   },
   toolResult({ path, authorization }) {
@@ -137,9 +141,10 @@ test("with individual keys, each call carries only the caller's own key, malform
   // Saving checks the key with the service, so count Riley's traffic from the save on.
   const ownStart = service.wire.length
   const rileySaved = await saveKey(riley, id, rileyKey)
-  assert.equal(rileySaved.status, 200, summary(rileySaved))
+  assert.equal(rileySaved.status, 400, summary(rileySaved))
+  assert.equal(field(rileySaved.body, "error"), "credential_rejected")
   const own = await den.callMcpTool(rileyToken, "execute_capability", capability)
-  assert.equal(refused(own), true, "the service refuses Riley's key")
+  assert.equal(refused(own), true, "Riley still needs to add a working key")
   const ownSent = wireSince(ownStart, "/personal")
   assert.ok(ownSent.length > 0)
   for (const entry of ownSent) assert.equal(entry.authorization, `Bearer ${rileyKey}`)
@@ -152,12 +157,61 @@ test("with individual keys, each call carries only the caller's own key, malform
   const rileyList = await den.as(riley, orgId)("GET", "/v1/mcp-connections")
   const row = list(field(rileyList.body, "connections")).find((entry) => entry.id === id)
   assert.ok(row, "Riley's list shows the connection")
+  assert.equal(row.connectedForMe, false)
   const adminView = await den.as(owner, orgId)("GET", `/v1/mcp-connections/${id}`)
   assert.equal(adminView.status, 200, summary(adminView))
   for (const seen of [JSON.stringify(row), rileyList.text, adminView.text, readBack.text]) {
     assert.equal(seen.includes(rileyKey), false)
     assert.equal(seen.includes(STATUS_KEY), false)
   }
+
+  const retry = await saveKey(riley, id, REPLACEMENT_KEY)
+  assert.equal(retry.status, 200, summary(retry))
+  const retryStart = service.wire.length
+  assert.equal(refused(await den.callMcpTool(rileyToken, "execute_capability", capability)), false)
+  const calls = wireSince(retryStart, "/personal").filter(entry => entry.rpcMethod === "tools/call")
+  assert.deepEqual(calls.map(entry => entry.authorization), [`Bearer ${REPLACEMENT_KEY}`])
+})
+
+test("rejected replacements and verification timeouts preserve the working key until a verified retry", async () => {
+  const id = await personalKeyConnection("Replacement service", "/replace/mcp", { orgWide: true })
+  const capability = { name: `mcp:${id}:team_status`, body: {} }
+  assert.equal((await saveKey(owner, id, STATUS_KEY)).status, 200)
+
+  const rejected = await saveKey(owner, id, "insufficient-permissions")
+  assert.equal(rejected.status, 400, summary(rejected))
+  assert.equal(field(rejected.body, "error"), "credential_rejected")
+  assert.equal(rejected.text.includes("insufficient-permissions"), false)
+  const timedOut = await saveKey(owner, id, "service-timeout")
+  assert.equal(timedOut.status, 504, summary(timedOut))
+  assert.equal(field(timedOut.body, "error"), "verification_timed_out")
+
+  async function assertWorkingKey(expected: string) {
+    const start = service.wire.length
+    const call = await den.callMcpTool(ownerToken, "execute_capability", capability)
+    assert.equal(refused(call), false)
+    assert.deepEqual(wireSince(start, "/replace").filter(entry => entry.rpcMethod === "tools/call").map(entry => entry.authorization), [`Bearer ${expected}`])
+  }
+  await assertWorkingKey(STATUS_KEY)
+  const retry = await saveKey(owner, id, REPLACEMENT_KEY)
+  assert.equal(retry.status, 200, summary(retry))
+  assert.equal(field(retry.body, "readiness", "status"), "ready")
+  await assertWorkingKey(REPLACEMENT_KEY)
+})
+
+test("a provider that never responds times out without saving a key", async (t) => {
+  const slow = await startFakeHttpServer(() => {})
+  t.after(() => slow.close())
+  const created = await den.as(owner, orgId)("POST", "/v1/mcp-connections", {
+    name: "Slow service", url: slow.url, authType: "apikey", credentialMode: "per_member", access: { orgWide: true },
+  })
+  assert.equal(created.status, 200, summary(created))
+  const id = text(field(created.body, "id"), "connection id")
+  const result = await saveKey(owner, id, "synthetic-slow-key")
+  assert.equal(result.status, 504, summary(result))
+  assert.equal(field(result.body, "error"), "verification_timed_out")
+  const connections = await den.as(owner, orgId)("GET", "/v1/mcp-connections?scope=usable")
+  assert.equal(list(field(connections.body, "connections")).find(row => row.id === id)?.connectedForMe, false)
 })
 
 test("a member cannot save a key for a connection they were not given, and nothing reaches the service", async () => {
@@ -215,7 +269,9 @@ test("leaving the team that gives a connection removes the person's key from it"
 test("a personal key is never sent on through a redirect, nor repeated back from a service error", async () => {
   const moved = await personalKeyConnection("Moved status service", "/redirect/mcp", { orgWide: true })
   assert.equal((await saveKey(owner, moved, STATUS_KEY)).status, 200)
+  redirectCalls = true
   const movedStart = service.wire.length
+  assert.equal((await saveKey(owner, moved, REPLACEMENT_KEY)).status, 502)
   const movedCall = await den.callMcpTool(ownerToken, "execute_capability", { name: `mcp:${moved}:team_status`, body: {} })
   assert.equal(refused(movedCall), true)
   assert.ok(wireSince(movedStart, "/redirect").length > 0, "Den called the service")
