@@ -279,11 +279,14 @@ test("changed latest immediately before promotion, retag and expected-current co
 
 test("atomic invalid blocks legacy fallback; absent atomic alone reads four legacy keys", async () => {
   const seen = [];
+  const liveCommit = "f".repeat(40);
   const client = renderClient("srv-test123", "do-not-log-token", async (url, options) => {
     seen.push([new URL(url).pathname, options.method ?? "GET", options.body]);
-    const key = new URL(url).pathname.split("/").at(-1);
+    const path = new URL(url).pathname;
+    const key = path.split("/").at(-1);
     if (options.method === "PUT") return response({ key, value: JSON.parse(options.body).value });
-    if (url.endsWith("/deploys")) return response({ id: "dep-123abc" });
+    if (path.endsWith("/deploys") && options.method === "POST") return response({ id: "dep-123abc" });
+    if (path.endsWith("/deploys")) return response([{ deploy: { id: "dep-live1", status: "live", commit: { id: liveCommit } } }]);
     if (key.endsWith("_RELEASE")) return response({}, 404);
     const suffix = key.replace("DEN_MANAGED_DEPLOYMENT_AWS_", "");
     return response({ key, value: { VERSION: "1.2.9", TEMPLATE_URL: "legacy", BUNDLE_URL: "legacy", BUNDLE_SHA256: previous.bundleSha256 }[suffix] });
@@ -294,19 +297,20 @@ test("atomic invalid blocks legacy fallback; absent atomic alone reads four lega
   const writes = seen.filter(([, method]) => method !== "GET");
   assert.deepEqual(writes, [
     ["/v1/services/srv-test123/env-vars/DEN_MANAGED_DEPLOYMENT_AWS_RELEASE", "PUT", JSON.stringify({ value: JSON.stringify(config) })],
-    ["/v1/services/srv-test123/deploys", "POST", "{}"],
+    ["/v1/services/srv-test123/deploys", "POST", JSON.stringify({ commitId: liveCommit })],
   ]);
   assert.ok(seen.every(([path]) => !path.endsWith("/env-vars")), "must never read or bulk-replace all env vars");
 });
 
 // Reusable loopback-only proof harness. It exercises real HTTP serialization
 // through renderClient without permitting any external provider mutation.
-export async function withMockRender(run) {
+export async function withMockRender(run, { liveCommit = "f".repeat(40), deployPages } = {}) {
   let atomic = JSON.stringify(previous);
   const requests = [];
   const key = "DEN_MANAGED_DEPLOYMENT_AWS_RELEASE";
   const envPath = `/v1/services/srv-test123/env-vars/${key}`;
   const deployPath = "/v1/services/srv-test123/deploys";
+  const pages = deployPages ? [...deployPages] : [[{ deploy: { id: "dep-live1", status: "live", commit: { id: liveCommit } } }]];
   const server = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
@@ -318,6 +322,8 @@ export async function withMockRender(run) {
     else if (request.url === envPath && request.method === "PUT") {
       atomic = body.value;
       response.end(JSON.stringify({ key, value: atomic }));
+    } else if (request.url?.startsWith(deployPath) && request.method === "GET") {
+      response.end(JSON.stringify(pages.length > 1 ? pages.shift() : pages[0]));
     } else if (request.url === deployPath && request.method === "POST") response.end(JSON.stringify({ id: "dep-123abc" }));
     else { response.statusCode = 400; response.end("{}"); }
   });
@@ -328,25 +334,25 @@ export async function withMockRender(run) {
   const client = renderClient("srv-test123", "local-fixture-token", (url, options) => {
     const target = new URL(url);
     assert.equal(target.origin, "https://api.render.com");
-    return fetch(`http://127.0.0.1:${address.port}${target.pathname}`, options);
-  });
+    return fetch(`http://127.0.0.1:${address.port}${target.pathname}${target.search}`, options);
+  }, { sleep: async () => {} });
   try {
-    return await run({ client, requests, changeCurrent: (value) => { atomic = JSON.stringify(value); } });
+    return await run({ client, requests, liveCommit, changeCurrent: (value) => { atomic = JSON.stringify(value); } });
   } finally {
     await new Promise((done, reject) => server.close((error) => error ? reject(error) : done()));
   }
 }
 
-test("loopback HTTP proof: one atomic env PUT then one deploy; expected-current race means zero writes", async () => {
-  await withMockRender(async ({ client, requests }) => {
+test("loopback HTTP proof: one atomic env PUT then one deploy pinned to live commit; expected-current race means zero writes", async () => {
+  await withMockRender(async ({ client, requests, liveCommit }) => {
     const expected = await client.snapshot("aws");
     await promote({ candidate, expected, client, latest: async () => candidate, publish: async () => config, approved: true });
     const writes = requests.filter(({ method }) => method !== "GET");
     assert.deepEqual(writes, [
       { method: "PUT", path: "/v1/services/srv-test123/env-vars/DEN_MANAGED_DEPLOYMENT_AWS_RELEASE", body: { value: JSON.stringify(config) } },
-      { method: "POST", path: "/v1/services/srv-test123/deploys", body: {} },
+      { method: "POST", path: "/v1/services/srv-test123/deploys", body: { commitId: liveCommit } },
     ]);
-    assert.equal(requests.filter(({ method }) => method === "GET").length, 2);
+    assert.equal(requests.filter(({ method }) => method === "GET").length, 3);
     assert.ok(requests.every(({ path }) => !path.endsWith("/env-vars")));
   });
   await withMockRender(async ({ client, requests, changeCurrent }) => {
@@ -356,6 +362,42 @@ test("loopback HTTP proof: one atomic env PUT then one deploy; expected-current 
     }), /changed during preparation/);
     assert.deepEqual(requests.map(({ method }) => method), ["GET", "GET"]);
   });
+});
+
+test("renderClient.deploy waits for an active Render deploy and pins the newly live commit", async () => {
+  const older = "1".repeat(40);
+  const newer = "2".repeat(40);
+  await withMockRender(async ({ client, requests }) => {
+    const receipt = await client.deploy();
+    assert.deepEqual(receipt, { id: "dep-123abc" });
+    const deployGets = requests.filter(({ method, path }) => method === "GET" && path === "/v1/services/srv-test123/deploys?limit=20");
+    assert.equal(deployGets.length, 2);
+    const post = requests.find(({ method }) => method === "POST");
+    assert.deepEqual(post, { method: "POST", path: "/v1/services/srv-test123/deploys", body: { commitId: newer } });
+  }, {
+    deployPages: [
+      [
+        { deploy: { id: "dep-active", status: "build_in_progress", commit: { id: newer } } },
+        { deploy: { id: "dep-prev", status: "live", commit: { id: older } } },
+      ],
+      [
+        { deploy: { id: "dep-active", status: "live", commit: { id: newer } } },
+        { deploy: { id: "dep-prev", status: "deactivated", commit: { id: older } } },
+      ],
+    ],
+  });
+
+  // Refuses to cancel a stuck active deploy on timeout, and refuses to deploy dev head when no live commit exists.
+  let clock = 0;
+  const stuck = renderClient("srv-test123", "token", async () => response([{ deploy: { id: "dep-active", status: "build_in_progress", commit: { id: newer } } }]), {
+    waitMs: 20_000, intervalMs: 10_000, sleep: async () => {}, now: () => (clock += 15_000),
+  });
+  await assert.rejects(stuck.deploy(), /refusing to cancel/);
+
+  const noLive = renderClient("srv-test123", "token", async () => response([{ deploy: { id: "dep-failed", status: "build_failed", commit: { id: newer } } }]), {
+    sleep: async () => {},
+  });
+  await assert.rejects(noLive.deploy(), /No live Render deploy commit/);
 });
 
 test("provider errors never expose tokens or response body; mutation dispatch is not retried", async () => {
