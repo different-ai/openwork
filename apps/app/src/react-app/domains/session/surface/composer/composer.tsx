@@ -99,6 +99,7 @@ type ComposerProps = {
   stopping?: boolean;
   steering: boolean;
   followUpDefault?: "queue" | "steer";
+  answeringQuestion?: boolean;
   submissionPreparing: boolean;
   submissionPreparingLabel?: string;
   queuedCount: number;
@@ -426,6 +427,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       submissionPreparing: current.submissionPreparing,
       modifier: options.queue,
       followUpDefault: current.followUpDefault,
+      answeringQuestion: current.answeringQuestion,
     });
     if (action === "send") void current.onSend();
     else if (action === "steer") void current.onSteer();

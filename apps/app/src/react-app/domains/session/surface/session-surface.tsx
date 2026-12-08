@@ -3690,7 +3690,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     };
   }, [props.sessionId, sessionOwner, props.activeQuestion, props.respondQuestion, baseRenderedMessages, props.isControlTarget, props.draftScope, archived, archiveStateKnown, archiveHeld]);
   const threadQuestion = composerQuestionForConnectionDecision(props.activeQuestion, nativeConnectionRequest);
-  dismissThreadQuestionBeforeSendRef.current = threadQuestion?.sessionID === props.sessionId;
+  const answeringThreadQuestion = threadQuestion?.sessionID === props.sessionId;
+  dismissThreadQuestionBeforeSendRef.current = answeringThreadQuestion;
   const threadQuestionCard = threadQuestion ? (
     <div data-composer-interaction="question" className="mx-auto w-full max-w-3xl px-2 md:px-10">
       {threadQuestion.form ? (
@@ -4142,6 +4143,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         stopping={stopping}
         steering={steering}
         followUpDefault={local.prefs.followUpDefault}
+        answeringQuestion={answeringThreadQuestion}
         submissionPreparing={preparingCloudTools || sending || autoSending}
         queuedCount={queuedItems.length}
         disabled={!archiveStateKnown || archiveHeld || model.transitionState !== "idle" || sessionModelPending || sessionModelUnavailable || queuedDrainState.phase.kind === "admission_unknown"}
