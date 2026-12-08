@@ -64,11 +64,6 @@ beforePack: scripts/electron-before-pack.cjs
 afterPack: scripts/electron-after-pack.cjs
 afterSign: scripts/electron-after-sign.cjs
 artifactBuildCompleted: scripts/electron-notarize-dmg.cjs
-publish:
-  - provider: github
-    owner: different-ai
-    repo: openwork
-    releaseType: release
 mac:
   icon: resources/icons/icon.icns
   category: public.app-category.developer-tools
