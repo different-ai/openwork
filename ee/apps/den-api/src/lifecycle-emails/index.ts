@@ -10,13 +10,14 @@ import {
   WorkspaceClaimTable,
 } from "@openwork-ee/den-db/schema"
 import { createDenTypeId } from "@openwork-ee/utils"
-import { automationAffectedRows } from "../automations/update-result.js"
 import { db } from "../db.js"
 import { env } from "../env.js"
 import { appLogger } from "../observability/logger.js"
 import { captureException } from "../observability/runtime.js"
 import { claimUrl } from "../routes/bootstrap/index.js"
 import { sendEmail } from "../utils/email/send-email.js"
+import { runLifecycleCampaigns } from "./campaigns/index.js"
+import { emailDeliveryConfigured, lifecycleUnsubscribeUrl, notUnsubscribed, reserveLifecycleEmail, settleLifecycleEmail } from "./ledger.js"
 import {
   CLAIM_REMINDER_MIN_AGE_MS,
   CLAIM_REMINDER_MIN_REMAINING_MS,
@@ -25,10 +26,20 @@ import {
   isTeamNudgeDue,
   LIFECYCLE_EMAIL_KINDS,
   normalizeEmailAddress,
-  signUnsubscribeToken,
   TEAM_NUDGE_MAX_AGE_MS,
   TEAM_NUDGE_MIN_AGE_MS,
 } from "./policy.js"
+
+export {
+  emailDeliveryConfigured,
+  isLifecycleUnsubscribed,
+  lifecycleUnsubscribeUrl,
+  notUnsubscribed,
+  recordLifecycleUnsubscribe,
+  removeLifecycleUnsubscribe,
+  reserveLifecycleEmail,
+  settleLifecycleEmail,
+} from "./ledger.js"
 
 const logger = appLogger.child({ component: "lifecycle_emails" })
 const BATCH_SIZE = 25
@@ -37,50 +48,6 @@ const MCP_DOCS_URL = "https://openworklabs.com/docs/start-here/connect-openwork-
 
 function sha256(value: string) {
   return createHash("sha256").update(value).digest("hex")
-}
-
-export function emailDeliveryConfigured() {
-  return Boolean(env.email.from && (env.resend.apiKey || env.smtp.host)) || env.devMode
-}
-
-export function lifecycleUnsubscribeUrl(email: string) {
-  const base = env.apiPublicUrl ?? env.betterAuthUrl
-  const address = normalizeEmailAddress(email)
-  const token = signUnsubscribeToken(address, env.betterAuthSecret)
-  return `${base}/v1/email/unsubscribe?email=${encodeURIComponent(address)}&token=${encodeURIComponent(token)}`
-}
-
-export async function recordLifecycleUnsubscribe(email: string) {
-  const address = normalizeEmailAddress(email)
-  await db.insert(LifecycleEmailTable).ignore().values({
-    kind: LIFECYCLE_EMAIL_KINDS.unsubscribe,
-    subjectKey: address,
-    recipient: address,
-    status: "recorded",
-  })
-}
-
-export async function reserveLifecycleEmail(kind: string, subjectKey: string, recipient: string) {
-  const result = await db.insert(LifecycleEmailTable).ignore().values({ kind, subjectKey, recipient, status: "sending" })
-  return automationAffectedRows(result) > 0
-}
-
-export async function settleLifecycleEmail(kind: string, subjectKey: string, outcome: { ok: true } | { ok: false; error: unknown }) {
-  await db
-    .update(LifecycleEmailTable)
-    .set(outcome.ok
-      ? { status: "sent", sentAt: new Date(), error: null }
-      : { status: "failed", error: (outcome.error instanceof Error ? outcome.error.message : String(outcome.error)).slice(0, 255) })
-    .where(and(eq(LifecycleEmailTable.kind, kind), eq(LifecycleEmailTable.subjectKey, subjectKey)))
-}
-
-export function notUnsubscribed(emailColumn: typeof AuthUserTable.email | typeof WorkspaceBootstrapTable.ownerEmail) {
-  return notExists(
-    db.select({ one: sql`1` }).from(LifecycleEmailTable).where(and(
-      eq(LifecycleEmailTable.kind, LIFECYCLE_EMAIL_KINDS.unsubscribe),
-      eq(LifecycleEmailTable.subjectKey, sql`lower(${emailColumn})`),
-    )),
-  )
 }
 
 function notYetSent(kind: string, subjectColumn: typeof WorkspaceBootstrapTable.id | typeof OrganizationTable.id) {
@@ -226,10 +193,12 @@ async function sendTeamNudges(now: Date) {
 export async function runLifecycleEmailsOnce(now = new Date()) {
   const claimReminders = await sendClaimReminders(now)
   const teamNudges = await sendTeamNudges(now)
-  if (claimReminders || teamNudges) {
-    logger.info("lifecycle emails sent", { claim_reminders: claimReminders, team_nudges: teamNudges })
+  const campaigns = await runLifecycleCampaigns(now)
+  const campaignTotal = Object.values(campaigns).reduce((sum, count) => sum + count, 0)
+  if (claimReminders || teamNudges || campaignTotal) {
+    logger.info("lifecycle emails sent", { claim_reminders: claimReminders, team_nudges: teamNudges, ...campaigns })
   }
-  return { claimReminders, teamNudges }
+  return { claimReminders, teamNudges, campaigns }
 }
 
 export function startLifecycleEmailLoop(intervalMs = env.lifecycleEmails.intervalMs) {

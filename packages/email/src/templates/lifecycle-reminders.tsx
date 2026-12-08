@@ -93,7 +93,7 @@ export function SandboxTrialEndedEmail({ organizationName, bookingLink, unsubscr
   )
 }
 
-function ReminderLayout({ preview, footer, children }: {
+export function ReminderLayout({ preview, footer, children }: {
   preview: string
   footer: Parameters<typeof Text>[0]["children"]
   children: Parameters<typeof Section>[0]["children"]
@@ -120,7 +120,7 @@ function ReminderLayout({ preview, footer, children }: {
   )
 }
 
-function Fallback({ link }: { link: string }) {
+export function Fallback({ link }: { link: string }) {
   return (
     <>
       <Hr style={styles.hr} />
@@ -163,3 +163,6 @@ const styles = {
   footer: { color: "#8B8D98", fontSize: "12px", lineHeight: "18px", margin: "24px 0 0", paddingLeft: "4px" },
   footerLink: { color: "#8B8D98", textDecoration: "underline" },
 } satisfies Record<string, CSSProperties>
+
+/** Shared styles for emails built on ReminderLayout. */
+export const reminderStyles = styles
