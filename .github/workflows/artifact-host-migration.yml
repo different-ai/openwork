@@ -1,0 +1,60 @@
+name: Artifact host migration
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - ".github/workflows/artifact-host-migration.yml"
+      - "ee/apps/artifact-storage-cell/**"
+      - "ee/packages/cell-host/**"
+      - "ee/apps/den-api/src/mcp-app-storage/**"
+      - "ee/apps/den-api/test/api/mcp-app-storage-placement.api.test.ts"
+      - "ee/packages/den-db/src/schema/mcp-app-storage.ts"
+      - "packages/features/src/flags/workerd-cell-host.ts"
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: fixture-only
+          MYSQL_ROOT_HOST: "%"
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping -h localhost" --health-interval=5s --health-timeout=5s --health-retries=30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.22.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 11.4.0
+      - run: pnpm install --frozen-lockfile --filter "@openwork-ee/den-api..." --filter "@openwork-ee/artifact-storage-cell..."
+      - name: Set up pinned cell hosts
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          curl --proto '=https' -fsSL https://github.com/denoland/celld/releases/download/v0.6.3/celld-x86_64-unknown-linux-gnu.gz -o celld.gz
+          curl --proto '=https' -fsSL https://github.com/cloudflare/workerd/releases/download/v1.20261202.1/workerd-linux-64.gz -o workerd.gz
+          echo '5084a083472cf036551a7eac63fa24d22bb9a56323c517f63205724c12783047  celld.gz' | sha256sum -c -
+          echo 'a018d27096bb20770b3bef24dfd4d9e6d8cca3859390423b7353e4946af5c3e5  workerd.gz' | sha256sum -c -
+          gunzip celld.gz workerd.gz
+          chmod 700 celld workerd
+          echo "CELLD_BIN=$PWD/celld" >> "$GITHUB_ENV"
+          echo "WORKERD_BIN=$PWD/workerd" >> "$GITHUB_ENV"
+      - name: Build Den assets and check cell handoff
+        run: |
+          pnpm --filter @openwork/mcp-apps build
+          node --test ee/apps/artifact-storage-cell/scripts/migration.test.mjs
+          pnpm --filter @openwork-ee/artifact-storage-cell test:cell-move
+      - name: Move existing artifacts through Den and resume a paused organization
+        working-directory: ee/apps/den-api
+        env:
+          DEN_API_TEST_MYSQL_URL: mysql://root:fixture-only@127.0.0.1:3306
+        run: node --conditions=development --import tsx --test test/api/mcp-app-storage-placement.api.test.ts
