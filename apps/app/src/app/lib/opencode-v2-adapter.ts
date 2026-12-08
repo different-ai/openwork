@@ -3349,6 +3349,21 @@ export function createClientV2(
     return mutation(request("POST", `/api/experimental/job/${encodeURIComponent(jobId)}/cancel${locationQuery}`));
   };
 
+  const listUndeliveredInput = async (sessionID: string, options?: RequestOptions): Promise<FieldsResult<UndeliveredInput[]>> => {
+    const result = await request("GET", `/api/session/${encodeURIComponent(sessionID)}/inbox`, undefined, options?.signal);
+    if (!result.response.ok) return failedResult(result);
+    if (!Array.isArray(responseData(result.payload))) return failedResult({ ...result, payload: { name: "InvalidV2InboxResponse" } });
+    return successfulResult(result, responseItems(result.payload).flatMap((item) => {
+      const id = readString(item, "id");
+      const text = readString(readRecord(item, "payload"), "text");
+      if (!id || readString(item, "type") !== "user" || text === undefined) return [];
+      return [{ id, text: splitV2Prompt(text).segments.map((segment) => segment.kind === "attachment" ? "" : segment.text).join("").trim() }];
+    }));
+  };
+
+  const cancelUndeliveredInput = (sessionID: string, inboxID: string, options?: RequestOptions): Promise<FieldsResult<void>> =>
+    mutation(request("DELETE", `/api/session/${encodeURIComponent(sessionID)}/inbox/${encodeURIComponent(inboxID)}`, undefined, options?.signal));
+
   const listRunningShells = async (options?: RequestOptions): Promise<FieldsResult<EngineShell[]>> => {
     const query = directory ? `?${new URLSearchParams({ "location[directory]": directory }).toString()}` : "";
     const result = await request("GET", `/api/shell${query}`, undefined, options?.signal);
@@ -3454,6 +3469,8 @@ export function createClientV2(
     cancelRunningJob,
     listRunningShells,
     removeBackgroundShell,
+    listUndeliveredInput,
+    cancelUndeliveredInput,
     generateWithSmallModel,
     generateFromSession,
     sessionRunEnd,
@@ -3474,3 +3491,5 @@ export function createClientV2(
 }
 
 export type OpencodeV2Client = ReturnType<typeof createClientV2>;
+
+export type UndeliveredInput = { id: string; text: string };
