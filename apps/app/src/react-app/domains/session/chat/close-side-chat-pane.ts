@@ -3,7 +3,7 @@ import { clearSessionDraft, getSessionDraft } from "../sync/draft-store";
 import { composerSessionHasContent, useComposerStateStore } from "../surface/composer-state-store";
 import { newSessionDraftOwnerKey } from "./new-session-destination";
 import { discardPendingSideChat, usePendingConversationStore } from "./pending-conversation-store";
-import { useWorkbenchStore, type WorkbenchSessionTab } from "./workbench-store";
+import { useWorkbenchStore, type OpenSideChatOptions, type WorkbenchSessionTab } from "./workbench-store";
 
 export function canCloseSideChatPane(pane: WorkbenchSessionTab, draftLifecycle: boolean) {
   if (!draftLifecycle || !pane.pendingConversationId) return true;
@@ -17,6 +17,11 @@ export function hasSideChatDraftContent(pane: WorkbenchSessionTab, scope?: strin
   const key = newSessionDraftOwnerKey(scope, pane.draftDestination);
   return Boolean((key && composerSessionHasContent(useComposerStateStore.getState().sessions[key]))
     || getSessionDraft(scope, pane.workspaceId, pane.sessionId)?.text.trim());
+}
+
+export function sidePaneOpenOptions(singleSlot: boolean, scope?: string | null, additionalPane = false): OpenSideChatOptions {
+  if (singleSlot) markFeatureUsed("singleSlotSidePane");
+  return { singleSlot, additionalPane, preservePane: pane => hasSideChatDraftContent(pane, scope) };
 }
 
 export function closeSideChatPane(pane: WorkbenchSessionTab, options: {

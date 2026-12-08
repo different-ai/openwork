@@ -2603,6 +2603,7 @@ export default {
   "session_management.pin_session": "Pin session",
   "session_management.unpin_session": "Unpin session",
   "session_management.open_in_split_view": "Open as side chat",
+  "session_management.open_in_additional_pane": "Open in additional pane",
   "session_management.new_split": "Open side chat",
   "session_management.close_split_view": "Close side chat",
   "session_management.split_view": "Side chat",
