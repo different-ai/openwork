@@ -2,7 +2,7 @@ import { toast } from "sonner";
 import { featureAnalytics } from "@/app/lib/analytics";
 import { getCachedDesktopHomeDir, getDesktopApplicationsForFile, openDesktopUrl, openDesktopWithApp, openDesktopWorkspaceFile, resolveDesktopChatFilePath } from "@/app/lib/desktop";
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
-import { persistedFileActionDisabled } from "@/components/ui/file-actions/build-file-actions";
+import { isUnservableOutsideWorkspaceFile, persistedFileActionDisabled } from "@/components/ui/file-actions/build-file-actions";
 import { canPreviewInPanel } from "@/components/ui/file-actions/can-preview-in-panel";
 import type { FileActionController, FileActionIntent, FileActionOs, FileActionRuntime, FileActionTarget } from "@/components/ui/file-actions/types";
 import { t } from "@/i18n";
@@ -126,7 +126,7 @@ export function createFileActionController(binding: FileActionBinding): FileActi
       const sessionId = target.sourceSessionId ?? binding.sessionId;
 
       if (intent.kind === "preview" || intent.kind === "save-or-download") {
-        if (!client || !workspaceId || (local && target.native?.access === "reveal")) throw new Error(t("file_actions.action_failed"));
+        if (!client || !workspaceId || (local && isUnservableOutsideWorkspaceFile(target))) throw new Error(t("file_actions.action_failed"));
         if (target.kind === "scoped-file" && target.scope === "conversation" && !sessionId) throw new Error(t("file_actions.verify_failed"));
         const candidate = openTargetForFileAction(target);
         if (!candidate) throw new Error(t("file_actions.file_not_found"));

@@ -412,6 +412,37 @@ test("split chats dispatch to their own runtime, workspace, file scope, and conv
   expect(rightPreview).toHaveBeenCalledWith(expect.objectContaining({ fileScope: "conversation" }), "right-source");
 });
 
+test("verified conversation worktree files can preview and save without allowing native app launches", async () => {
+  const workspaceRoot = "/Users/me/ws";
+  const resolvedPath = "/Users/me/.local/share/opencode/worktree/abc/report.md";
+  const file = openTarget("report.md", { exists: true, fileScope: "conversation", resolvedPath });
+  const target = normalizeFileActionTarget(file, { ...localContext, workspaceRoot });
+  const boundClient = client("http://localhost:8765", file);
+  const onPreview = mock(() => {});
+  const onError = mock(() => {});
+  const invokeDesktop = mock(async () => { throw new Error("Unexpected desktop IPC"); });
+  Object.defineProperty(window, "__OPENWORK_ELECTRON__", { configurable: true, writable: true, value: { invokeDesktop } });
+  const controller = createFileActionController({ runtimeKey: "local", desktop: true, os: "macos", workspaceId: "work", workspaceRoot, client: boundClient, onPreview, onError });
+  expect(target).toMatchObject({ kind: "scoped-file", scope: "conversation", verification: "verified-present", native: { path: resolvedPath, access: "reveal" } });
+  expect(signature(actions(target, controller.runtime))).toBe("open_in_panel | reveal_finder save_copy | copy_path");
+
+  const savedNames: string[] = [];
+  const click = spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { savedNames.push(this.download); });
+  try {
+    expect(await controller.execute(target, { kind: "preview" })).toBe(true);
+    expect(onPreview).toHaveBeenCalledWith(expect.objectContaining({ value: "report.md", fileScope: "conversation", resolvedPath }), "chat-1");
+    expect(await controller.execute(target, { kind: "save-or-download" })).toBe(true);
+    expect(boundClient.downloadWorkspaceFile).toHaveBeenCalledWith("work", "report.md", { sessionId: "chat-1", fileScope: "conversation" });
+    expect(savedNames).toEqual(["report.md"]);
+    expect(onError).not.toHaveBeenCalled();
+    expect(await controller.execute(target, { kind: "default" })).toBe(false);
+    expect(await controller.execute(target, { kind: "with-app", app, nativePath: resolvedPath })).toBe(false);
+    expect(invokeDesktop).not.toHaveBeenCalled();
+  } finally {
+    click.mockRestore();
+  }
+});
+
 test("Save a copy and remote inbox Download keep exact scoped paths, binary bytes, and analytics", async () => {
   const { featureAnalytics } = await import("../src/app/lib/analytics");
   const analytics = spyOn(featureAnalytics, "fileDownloaded").mockImplementation(() => {});

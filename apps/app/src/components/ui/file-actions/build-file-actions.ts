@@ -20,6 +20,10 @@ export function persistedFileActionDisabled(state?: FileEditorSaveState): FileAc
   return undefined;
 }
 
+export function isUnservableOutsideWorkspaceFile(target: Extract<FileActionTarget, { kind: "reference" | "scoped-file" }>): boolean {
+  return target.native?.access === "reveal" && (target.kind !== "scoped-file" || target.verification !== "verified-present");
+}
+
 export function buildFileActions({ target, runtime, surface, editorState }: {
   target: FileActionTarget;
   runtime: FileActionRuntime;
@@ -36,11 +40,11 @@ export function buildFileActions({ target, runtime, surface, editorState }: {
   const obtain: ActionItem[] = [];
   const local = runtime.desktop && runtime.origin === "local";
   const native = local ? target.native : undefined;
-  const outside = native?.access === "reveal";
+  const unservable = local && isUnservableOutsideWorkspaceFile(target);
   const missing = target.verification === "verified-missing" ? "file_actions.file_not_found" : undefined;
   const persistedDisabled = missing ?? persistedFileActionDisabled(editorState);
   const path = target.kind === "scoped-file" ? target.path : target.reference;
-  if (runtime.workspaceAvailable && surface !== "artifact-header" && !outside && canPreviewInPanel({ preview: target.preview, path })) {
+  if (runtime.workspaceAvailable && surface !== "artifact-header" && !unservable && canPreviewInPanel({ preview: target.preview, path })) {
     view.push(item("open-in-panel", "file_actions.open_in_panel", missing));
   }
   if (native?.access === "open" && runtime.os && target.verification === "verified-present") {
@@ -49,10 +53,10 @@ export function buildFileActions({ target, runtime, surface, editorState }: {
       view.push({ ...item("open-with", "file_actions.open_with", persistedDisabled), nativePath: native.path });
     }
   }
-  if (runtime.os && native && (outside || target.verification === "verified-present")) {
+  if (runtime.os && native && (native.access === "reveal" || target.verification === "verified-present")) {
     obtain.push(item("reveal", revealFileLabel(runtime.os), missing));
   }
-  if (runtime.workspaceAvailable && !outside) {
+  if (runtime.workspaceAvailable && !unservable) {
     obtain.push(item("save-or-download", local ? "file_actions.save_copy" : "file_actions.download", persistedDisabled));
   }
 
