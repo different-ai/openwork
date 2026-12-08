@@ -189,7 +189,13 @@ export function assertForward(current, candidate) {
   if (order === 0 && current.bundleSha256 !== candidate.bundleSha256) throw new Error("Same installer version has different bytes; refusing replacement.");
 }
 
-export function renderClient(serviceId, token, fetchImpl = fetch) {
+const RENDER_ACTIVE = new Set(["created", "queued", "build_in_progress", "update_in_progress", "pre_deploy_in_progress"]);
+const unwrapDeploys = (list) => (Array.isArray(list) ? list : []).map((item) => item?.deploy ?? item).filter(Boolean);
+
+export function renderClient(serviceId, token, fetchImpl = fetch, {
+  waitMs = 10 * 60_000, intervalMs = 10_000,
+  sleep = (ms) => new Promise((done) => setTimeout(done, ms)), now = Date.now,
+} = {}) {
   if (!/^srv-[a-z0-9]+$/.test(serviceId ?? "") || !token) throw new Error("Configure the explicit Render service and API credential.");
   const base = `https://api.render.com/v1/services/${serviceId}`;
   const request = (path, options) => jsonRequest(base + path, token, fetchImpl, options);
@@ -206,7 +212,21 @@ export function renderClient(serviceId, token, fetchImpl = fetch) {
       return { atomic, legacy: atomic === null ? await Promise.all(["VERSION", "TEMPLATE_URL", "BUNDLE_URL", "BUNDLE_SHA256"].map((suffix) => readKey(`${prefix}_${suffix}`))) : [] };
     },
     put(provider, value) { return request(`/env-vars/DEN_MANAGED_DEPLOYMENT_${provider.toUpperCase()}_RELEASE`, { method: "PUT", body: JSON.stringify({ value: JSON.stringify(value) }) }); },
-    deploy() { return request("/deploys", { method: "POST", body: "{}" }); },
+    async deploy() {
+      // Wait for any in-progress deploy (e.g. production-deploy.yml) before
+      // redeploying, and pin the currently live commit rather than dev head.
+      const deadline = now() + waitMs;
+      let deploys;
+      for (;;) {
+        deploys = unwrapDeploys(await request("/deploys?limit=20"));
+        if (!deploys.some((item) => RENDER_ACTIVE.has(item.status))) break;
+        if (now() >= deadline) throw new Error("Active Render deploy did not finish in time; refusing to cancel it.");
+        await sleep(intervalMs);
+      }
+      const live = deploys.find((item) => item.status === "live")?.commit?.id;
+      if (!SHA.test(String(live ?? ""))) throw new Error("No live Render deploy commit found to redeploy.");
+      return request("/deploys", { method: "POST", body: JSON.stringify({ commitId: live }) });
+    },
     deployment(id) {
       if (!/^dep-[a-z0-9]+$/.test(id ?? "")) throw new Error("Invalid Render deploy receipt.");
       return request(`/deploys/${id}`);
