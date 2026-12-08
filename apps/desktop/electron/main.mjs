@@ -84,6 +84,7 @@ const resolveMacAppIcons = createMacAppIconResolver();
 import { resolveAppIdentifier, resolveUserDataPath } from "./dev-profile.mjs";
 import { fetchAgentContextDiagnosticsResponse } from "./agent-context-diagnostics-fetch.mjs";
 import { fetchFiniteDesktopHttp } from "./finite-http-fetch.mjs";
+import { createDesktopBootstrapSetter } from "./desktop-bootstrap-ipc.mjs";
 import { createDesktopTransferRegistry } from "./binary-transfer.mjs";
 import {
   createLinuxDesktopIntegration,
@@ -1579,6 +1580,24 @@ async function acceptConnectLink(rawUrl) {
   return verifyConnectLink(rawUrl);
 }
 
+async function onDesktopActivated() {
+  releaseSpellcheckerAfterActivation();
+  await uiControlServer.start().catch((error) => {
+    console.warn("[ui-control] failed to start", error);
+  });
+  await runtimeManager.prepareFreshRuntime();
+}
+
+const setDesktopBootstrapFromIpc = createDesktopBootstrapSetter({
+  store: workspaceStore,
+  fetcher: electronNet.fetch,
+  distribution: DESKTOP_DISTRIBUTION,
+  now: () => new Date(),
+  isDevMode,
+  onActivated: onDesktopActivated,
+  desktopActivationRequired,
+});
+
 async function persistConnectLinkClaims(claims) {
   return withStartupPhase("org.activation", () => persistConnectLinkClaimsInner(claims));
 }
@@ -1595,11 +1614,7 @@ async function persistConnectLinkClaimsInner(claims) {
     desktopActivationRequired(DESKTOP_DISTRIBUTION, previous)
     && !desktopActivationRequired(DESKTOP_DISTRIBUTION, config)
   ) {
-    releaseSpellcheckerAfterActivation();
-    await uiControlServer.start().catch((error) => {
-      console.warn("[ui-control] failed to start", error);
-    });
-    await runtimeManager.prepareFreshRuntime();
+    await onDesktopActivated();
   }
   return config;
 }
@@ -2528,28 +2543,7 @@ const desktopCommandHandlers = {
       return workspaceStore.clearDesktopBootstrapConfig();
   },
   "setDesktopBootstrapConfig": async (event, ...args) => {
-      const previous = workspaceStore.readDesktopBootstrapConfigSync();
-      // A locked installation must never be able to unlock itself by writing
-      // policy through the bridge. The activation requirement is cleared only
-      // by an administrator editing desktop-bootstrap.json on disk (which this
-      // process reads, never writes) or by a completed Den activation.
-      const requested = args[0] ?? {};
-      const guarded = desktopActivationRequired(DESKTOP_DISTRIBUTION, previous)
-          && requested?.requireActivation === false
-        ? { ...requested, requireActivation: true }
-        : requested;
-      const next = await workspaceStore.setDesktopBootstrapConfig(guarded);
-      if (
-        desktopActivationRequired(DESKTOP_DISTRIBUTION, previous)
-        && !desktopActivationRequired(DESKTOP_DISTRIBUTION, next)
-      ) {
-        releaseSpellcheckerAfterActivation();
-        await uiControlServer.start().catch((error) => {
-          console.warn("[ui-control] failed to start", error);
-        });
-        await runtimeManager.prepareFreshRuntime();
-      }
-      return next;
+      return setDesktopBootstrapFromIpc(args[0] ?? {});
   },
   "connectLinkVerify": async (event, ...args) => {
       // Read-only check — parses + verifies the deep link, writes nothing.

@@ -45,6 +45,7 @@ export function CloudAccountSection({
   const navigate = useNavigate();
   const activeOrg = orgs.find((org) => org.id === activeOrgId) ?? null;
   const controlsDisabled = authBusy || sessionBusy;
+  const showEmptyOrganizations = !activeOrgId && !orgsBusy && orgs.length === 0;
   const switchOrganization = activeOrg && orgs.length > 1
     ? () => {
         markOrgSelectionPending(activeOrg);
@@ -90,7 +91,7 @@ export function CloudAccountSection({
         </div>
       </div>
 
-      {needsOrgSelection ? (
+      {needsOrgSelection || showEmptyOrganizations ? (
         <OrgPicker
           orgs={orgs}
           orgsBusy={orgsBusy}
@@ -108,6 +109,13 @@ export function CloudAccountSection({
         <div className="flex items-center gap-2 text-sm text-dls-secondary">
           <Loader2 size={14} className="animate-spin" />
           Loading organizations...
+        </div>
+      ) : !activeOrgId ? (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-dls-border bg-dls-surface px-4 py-3">
+          <span className="text-sm text-dls-secondary">No organization is connected.</span>
+          <Button variant="outline" size="sm" onClick={() => navigate("/onboarding")} disabled={controlsDisabled}>
+            Choose organization
+          </Button>
         </div>
       ) : null}
 
@@ -176,6 +184,7 @@ function OrgPicker({
           type="button"
           className="font-medium text-dls-text underline underline-offset-2"
           onClick={() => void onRefresh()}
+          disabled={disabled}
         >
           Refresh
         </button>

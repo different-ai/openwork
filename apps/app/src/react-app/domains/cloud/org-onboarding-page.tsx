@@ -16,6 +16,7 @@ import {
 } from "@heroicons/react/24/solid";
 
 import {
+  clearDenSession,
   createDenClient,
   readDenBootstrapConfig,
   readDenSettings,
@@ -81,7 +82,8 @@ import {
   RadioGroupItem,
 } from "@/components/ui/radio-group"
 import { useOrgListWindow } from "./use-org-list-window";
-import { initialOrgOnboardingSelectionState, resolveOrgOnboardingPostListStep } from "./org-onboarding-selection";
+import { useDenAuth } from "@/react-app/kernel/den-auth-context";
+import { initialOrgOnboardingSelectionState, resolveOrgOnboardingExit, resolveOrgOnboardingPostListStep } from "./org-onboarding-selection";
 export { initialOrgOnboardingSelectionState, resolveOrgOnboardingPostListStep } from "./org-onboarding-selection";
 import { useDesktopConfig } from "./desktop-config-provider";
 import {
@@ -408,6 +410,7 @@ function markProvidersSeen(providers: ReadonlyArray<{ id: string }>) {
 
 export function OrgOnboardingPage() {
   const navigate = useNavigate();
+  const denAuth = useDenAuth();
   const { authToken, denClient, orgId, settings } = useDenClient();
   const [startingOrgId] = useState(orgId);
   const { markRouteReady } = useBootState();
@@ -443,12 +446,6 @@ export function OrgOnboardingPage() {
   }, [markRouteReady]);
 
   useEffect(() => {
-    if (!authToken && !prepared) {
-      navigate("/session", { replace: true });
-    }
-  }, [authToken, navigate, prepared]);
-
-  useEffect(() => {
     if (authToken && orgId && prepared && !readOrgSelectionPending().pending) {
       navigate("/session", { replace: true });
     }
@@ -469,6 +466,20 @@ export function OrgOnboardingPage() {
     queryFn: () => denClient.listOrgs(),
   });
   const orgs = data?.orgs ?? [];
+  const exitReason = resolveOrgOnboardingExit({
+    hasToken: Boolean(authToken),
+    hasPreparedBootstrap: Boolean(prepared),
+    authStatus: denAuth.status,
+    fetchedEmptyOrgList: isFetchedAfterMount && !error && orgs.length === 0,
+  });
+  useEffect(() => {
+    if (!exitReason) return;
+    if (exitReason === "no-organizations" && readOrgSelectionPending().pending) {
+      clearOrgSelectionPending();
+    }
+    navigate("/session", { replace: true });
+  }, [exitReason, navigate]);
+
   const postListStep = resolveOrgOnboardingPostListStep({
     orgs,
     activeOrgId: orgId || suggestedOrgId,
@@ -513,11 +524,10 @@ export function OrgOnboardingPage() {
     };
   }, [authToken, autoSelectOrg, settings]);
 
-  if (!authToken) {
-    return prepared ? <PreparedWorkspacePage prepared={prepared} /> : null;
-  }
+  if (exitReason) return null;
+  if (!authToken && prepared) return <PreparedWorkspacePage prepared={prepared} />;
 
-  if (isPending || (!isFetchedAfterMount && !error)) {
+  if (!authToken || isPending || (!isFetchedAfterMount && !error)) {
     return (
       <Page>
         <PageBackground />
@@ -559,6 +569,16 @@ export function OrgOnboardingPage() {
           </PageHeader>
           <PageFooter>
             <Button type="button" onClick={() => void refetch()}>Retry</Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                clearDenSession();
+                navigate("/signin", { replace: true });
+              }}
+            >
+              Sign out
+            </Button>
             {cancelSwitch ? (
               <Button type="button" variant="ghost" onClick={cancelSwitch}>Cancel</Button>
             ) : null}
