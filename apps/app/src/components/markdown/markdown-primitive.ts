@@ -14,6 +14,7 @@ import {
 import { bundledLanguages, codeToHtml } from "shiki";
 
 import { faviconUrlForHref } from "@/lib/favicon";
+import { t } from "@/i18n";
 import { localPathName, parseLocalPathReference } from "@/react-app/domains/session/artifacts/local-path";
 import { directoryReference } from "@/react-app/domains/session/artifacts/path-reference-context";
 
@@ -21,7 +22,7 @@ import { markdownMath } from "./markdown-math";
 import { parseSessionReference } from "@/components/chat/session-reference";
 import { containsInlineHtml, markUnsafeReferenceTokens, stripSessionReferenceAttributes, renderSessionReferenceText, sessionReferenceHtml, type ResolveSessionReference } from "./session-reference-html";
 
-export type MarkdownPresentation = "chat" | "surface" | "remote";
+export type MarkdownPresentation = "chat" | "surface" | "remote" | "remote-file-actions";
 type RawHtmlMode = "passthrough" | "shiki-only";
 type ShikiThemeConfig =
   | { kind: "single"; theme: string }
@@ -337,8 +338,8 @@ function sanitizeMarkdownHtml(value: string) {
 }
 
 function markdownProfileForPresentation(presentation: MarkdownPresentation): MarkdownProfile {
-  if (presentation === "remote") {
-    return { ...markdownProfileForPresentation("chat"), rawHtmlMode: "shiki-only", linkPresentation: "simple", imagePresentation: "link" };
+  if (presentation === "remote" || presentation === "remote-file-actions") {
+    return { ...markdownProfileForPresentation("chat"), rawHtmlMode: "shiki-only", linkPresentation: presentation === "remote" ? "simple" : "chat", imagePresentation: "link" };
   }
   if (presentation === "surface") {
     return {
@@ -408,17 +409,20 @@ function renderLinkHtml(profile: MarkdownProfile, href: string, title: string | 
     const originalHref = escapeAttribute(href);
     const isFilePath = !/^(https?|wss?|ftp|mailto|tel):/i.test(href);
 
-    if (isFilePath && (href.trim().startsWith("#") || !parseLocalPathReference(href, { decode: true }))) {
+    const fileReference = isFilePath && !href.trim().startsWith("#") ? parseLocalPathReference(href, { decode: true }) : null;
+    if (isFilePath && !fileReference) {
       const directory = directoryReference(href, true);
       const context = directory ? ` data-openwork-directory-path="${escapeAttribute(directory)}"` : "";
       return `<span${titleAttr}${context}>${text}</span>`;
     }
 
-    if (isFilePath) {
+    if (isFilePath && fileReference) {
+      const fileLabel = escapeAttribute(t("file_actions.actions_for_file", { name: localPathName(fileReference.path) }));
+      const fileHref = profile.imagePresentation === "link" ? "#" : safe;
       const fileIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="select-none shrink-0 text-muted-foreground"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v5h5"/></svg>`;
       const chevron = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 text-muted-foreground"><path d="m6 9 6 6 6-6"/></svg>`;
 
-      return `<span class="inline-flex items-stretch overflow-hidden rounded-md border border-border/60 bg-muted/40 text-xs font-medium text-foreground align-middle"><a href="${safe}" data-openwork-link-href="${originalHref}"${titleAttr} target="_blank" rel="noreferrer noopener" class="inline-flex items-center gap-1 px-1.5 py-0.5 no-underline transition-colors hover:bg-muted">${fileIcon}${text}</a><button type="button" data-openwork-link-chevron="${originalHref}" class="select-none inline-flex items-center border-l border-border/60 px-1 transition-colors hover:bg-muted" aria-label="Open with">${chevron}</button></span>`;
+      return `<span class="inline-flex items-stretch overflow-hidden rounded-md border border-border/60 bg-muted/40 text-xs font-medium text-foreground align-middle"><a href="${fileHref}" data-openwork-link-href="${originalHref}"${titleAttr} target="_blank" rel="noreferrer noopener" class="inline-flex items-center gap-1 px-1.5 py-0.5 no-underline transition-colors hover:bg-muted">${fileIcon}${text}</a><button type="button" data-openwork-link-chevron="${originalHref}" class="select-none inline-flex items-center border-l border-border/60 px-1 transition-colors hover:bg-muted" aria-label="${fileLabel}">${chevron}</button></span>`;
     }
 
     const favicon = faviconUrlForHref(href);
@@ -434,7 +438,7 @@ function renderLinkHtml(profile: MarkdownProfile, href: string, title: string | 
 
 function renderImage(profile: MarkdownProfile, href: string, title: string | null | undefined, text: string) {
   if (profile.imagePresentation === "link") return renderLinkHtml(profile, href, title, escapeHtml(text || href));
-  const video = profile.linkPresentation === "chat" ? renderVideo(href, href, renderLinkHtml(profile, href, title, escapeHtml(text || href))) : null;
+  const video = profile.imagePresentation === "chat" ? renderVideo(href, href, renderLinkHtml(profile, href, title, escapeHtml(text || href))) : null;
   if (video) return video;
   const safe = escapeAttribute(safeHref(href));
   const titleAttr = title ? ` title="${escapeAttribute(title)}"` : "";
@@ -518,7 +522,7 @@ function createMarkedOptions(profile: MarkdownProfile, presentation: MarkdownPre
           : "";
         const pathClassName = path ? " cursor-pointer transition-colors hover:bg-gray-3/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" : "";
         const html = `<code${pathAttributes} class="${profile.codeSpanClassName}${pathClassName}">${escapeHtml(text)}</code>`;
-        return (path ? renderVideo(path, path, html, false) : null) ?? html;
+        return (path && profile.imagePresentation === "chat" ? renderVideo(path, path, html, false) : null) ?? html;
       },
       del({ raw, tokens }) {
         if (!raw.startsWith("~~")) {
@@ -638,11 +642,13 @@ function createMarkdownParsers(presentation: MarkdownPresentation, resolveRefere
 const chatParsers = createMarkdownParsers("chat");
 const surfaceParsers = createMarkdownParsers("surface");
 const remoteParsers = createMarkdownParsers("remote");
+const remoteFileActionParsers = createMarkdownParsers("remote-file-actions");
 
 const referenceParsers = new WeakMap<ResolveSessionReference, ReturnType<typeof createMarkdownParsers>>();
 function parsersForPresentation(presentation: MarkdownPresentation, resolveReference?: ResolveSessionReference) {
   if (presentation === "surface") return surfaceParsers;
   if (presentation === "remote") return remoteParsers;
+  if (presentation === "remote-file-actions") return remoteFileActionParsers;
   if (!resolveReference) return chatParsers;
   let parsers = referenceParsers.get(resolveReference);
   if (!parsers) {

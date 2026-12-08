@@ -28,7 +28,7 @@ import {
   syncMarkdownImagePreviews,
   type MarkdownBlockHtml,
 } from "./markdown-primitive";
-import { LinkActionMenu } from "./link-action-menu";
+import { LinkActionMenu, UnifiedLinkActionMenu, markdownFileActionTarget, type MarkdownFileMenuState } from "./link-action-menu";
 import { decorateGitHubReferences } from "./github-references";
 import { useMermaidEnhancer } from "./mermaid";
 import { MermaidZoomPortals } from "./mermaid-zoom-viewport";
@@ -70,6 +70,22 @@ type MarkdownBlockInnerProps = {
   "ref" | "className" | "children" | "dangerouslySetInnerHTML"
 >;
 
+const FILE_MENU_SELECTOR = "[data-openwork-link-href], [data-openwork-link-chevron], [data-openwork-inline-code-path]";
+
+function occurrenceHref(element: HTMLElement) {
+  return element.dataset.openworkInlineCodePath ?? element.dataset.openworkLinkHref ?? element.dataset.openworkLinkChevron ?? "";
+}
+
+function occurrenceSelector(element: HTMLElement) {
+  if (element.dataset.openworkInlineCodePath !== undefined) return "[data-openwork-inline-code-path]";
+  if (element.dataset.openworkLinkChevron !== undefined) return "[data-openwork-link-chevron]";
+  return "[data-openwork-link-href]";
+}
+
+type LinkMenuState =
+  | { kind: "legacy"; target: OpenTarget; anchor: HTMLElement }
+  | ({ kind: "unified"; id: number } & MarkdownFileMenuState);
+
 type RenderedMarkdown =
   | { kind: "document"; html: string; source: string }
   | { kind: "blocks"; blocks: MarkdownBlockHtml[]; source: string };
@@ -90,7 +106,7 @@ function MarkdownBlockInner({
   const localImageUrls = useRef(new Map<string, Promise<string | null>>());
   const codeCopyResetTimers = useRef(new Map<HTMLButtonElement, number>());
   const codeWrapStates = useRef(new Map<number, boolean>());
-  const { openTargets, sessionFileEvidence, onOpenTarget, client, workspaceId, workspaceRoot, sessionId } = useOpenTargets();
+  const { openTargets, sessionFileEvidence, onOpenTarget, client, workspaceId, workspaceRoot, sessionId, unifiedFileActionsEnabled, fileActionController } = useOpenTargets();
   const targetAt = useCallback((value: string, node: Element, decode = true) => {
     const literal = openTargetFromLocalPath(value, { decode });
     const root = rootRef.current;
@@ -104,14 +120,41 @@ function MarkdownBlockInner({
     for (const pending of localImageUrls.current.values()) void pending.then((url) => { if (url) URL.revokeObjectURL(url); });
     localImageUrls.current.clear();
   }, [client, workspaceId, workspaceRoot, sessionId]);
-  const [linkMenu, setLinkMenu] = useState<{ target: OpenTarget; anchor: HTMLElement } | null>(null);
+  const [linkMenu, setLinkMenu] = useState<LinkMenuState | null>(null);
   useEffect(() => setLinkMenu(null), [client, workspaceId, workspaceRoot]);
+  const nextMenuId = useRef(0);
+  const menuOwner = unifiedFileActionsEnabled ? JSON.stringify([workspaceId, workspaceRoot, sessionId, fileActionController?.runtime.runtimeKey]) : undefined;
+  if (linkMenu?.kind === "unified" && linkMenu.owner !== menuOwner) setLinkMenu(null);
+  const openLinkMenu = useCallback((target: OpenTarget, element: HTMLElement, reference?: string) => {
+    if (menuOwner === undefined) {
+      setLinkMenu({ kind: "legacy", target, anchor: element });
+      return;
+    }
+    const normalized = markdownFileActionTarget(fileActionController, target, reference);
+    if (normalized.kind === "unsupported") return;
+    const id = ++nextMenuId.current;
+    const rect = DOMRect.fromRect(element.getBoundingClientRect());
+    const anchor = { getBoundingClientRect: () => rect };
+    const selector = occurrenceSelector(element);
+    const href = occurrenceHref(element);
+    const matches = () => Array.from(rootRef.current?.querySelectorAll<HTMLElement>(selector) ?? [])
+      .filter((node) => occurrenceHref(node) === href);
+    const index = matches().indexOf(element);
+    const restoreFocus = () => element.isConnected ? element : matches()[index] ?? rootRef.current ?? false;
+    const resolution = normalized.kind === "reference"
+      ? fileActionController?.resolveReference(normalized).catch(() => normalized)
+      : undefined;
+    setLinkMenu({ kind: "unified", id, target: normalized, anchor, restoreFocus, resolution, owner: menuOwner });
+    if (resolution) void resolution.then((resolved) => {
+      if (resolved !== normalized) setLinkMenu((current) => current?.kind === "unified" && current.id === id ? { ...current, target: resolved } : current);
+    });
+  }, [fileActionController, menuOwner]);
   const [imagePreview, setImagePreview] = useState<{ src: string; alt: string } | null>(null);
   const tableExpand = useContext(MarkdownTableExpandContext);
   const [expandedTableMarkdown, setExpandedTableMarkdown] = useState<string | null>(null);
   const references = useSessionReferencesMaybe();
   const untrusted = useUntrustedMarkdown();
-  const presentation = untrusted ? "remote" : "chat";
+  const presentation = untrusted ? (unifiedFileActionsEnabled ? "remote-file-actions" : "remote") : "chat";
   const runCommand = onRunCommand && !untrusted && !streaming ? onRunCommand : null;
   const resolveReference = sessionReferences && !untrusted ? references?.resolve : undefined;
   const streamingRenderer = useMemo(() => createStreamingMarkdownRenderer(presentation, resolveReference), [presentation, resolveReference]);
@@ -435,8 +478,11 @@ function MarkdownBlockInner({
       if (inlineCodePath instanceof HTMLElement) {
         event.preventDefault();
         event.stopPropagation();
-        const target = targetAt(inlineCodePath.dataset.openworkInlineCodePath ?? "", inlineCodePath, inlineCodePath.dataset.openworkPathDecode === "true");
-        if (target) onOpenTarget?.(target);
+        const href = occurrenceHref(inlineCodePath);
+        const decode = inlineCodePath.dataset.openworkPathDecode === "true";
+        const target = targetAt(href, inlineCodePath, decode);
+        if (target && unifiedFileActionsEnabled && !fileActionController) openLinkMenu(target, inlineCodePath, openTargetFromLocalPath(href, { decode })?.value);
+        else if (target) onOpenTarget?.(target);
         return;
       }
 
@@ -462,9 +508,7 @@ function MarkdownBlockInner({
         event.stopPropagation();
         const href = chevron.dataset.openworkLinkChevron ?? "";
         const target = targetAt(href, chevron);
-        if (target) {
-          setLinkMenu({ target, anchor: chevron });
-        }
+        if (target) openLinkMenu(target, chevron, openTargetFromLocalPath(href, { decode: true })?.value);
         return;
       }
 
@@ -473,6 +517,12 @@ function MarkdownBlockInner({
         const href = link.dataset.openworkLinkHref ?? link.getAttribute("href") ?? "";
         const target = targetAt(href, link);
 
+        if (target?.kind === "file" && unifiedFileActionsEnabled && !fileActionController) {
+          event.preventDefault();
+          event.stopPropagation();
+          openLinkMenu(target, link, openTargetFromLocalPath(href, { decode: true })?.value);
+          return;
+        }
         if (target && onOpenTarget) {
           event.preventDefault();
           onOpenTarget(target);
@@ -498,27 +548,34 @@ function MarkdownBlockInner({
       setImagePreview({ src: image.src, alt: image.alt || "Image" });
     };
 
-    const handleContextMenu = (event: MouseEvent) => {
-      if (!(event.target instanceof Element) || !onOpenTarget) return;
-      const link = event.target.closest("[data-openwork-link-href], [data-openwork-link-chevron], [data-openwork-inline-code-path]");
+    const handleContextMenu = (event: MouseEvent | KeyboardEvent) => {
+      if (!(event.target instanceof Element) || (!onOpenTarget && !unifiedFileActionsEnabled)) return;
+      const link = event.target.closest(FILE_MENU_SELECTOR);
       if (!(link instanceof HTMLElement)) return;
-      const codePath = link.dataset.openworkInlineCodePath;
-      const href = codePath ?? link.dataset.openworkLinkHref ?? link.dataset.openworkLinkChevron ?? "";
-      const target = targetAt(href, link, codePath === undefined || link.dataset.openworkPathDecode === "true");
-      if (target?.kind !== "file") return;
+      const href = occurrenceHref(link);
+      const decode = link.dataset.openworkInlineCodePath === undefined || link.dataset.openworkPathDecode === "true";
+      const target = targetAt(href, link, decode);
+      if (!target || (target.kind !== "file" && !unifiedFileActionsEnabled)) return;
       event.preventDefault();
       event.stopPropagation();
-      setLinkMenu({ target, anchor: link });
+      openLinkMenu(target, link, openTargetFromLocalPath(href, { decode })?.value);
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (unifiedFileActionsEnabled && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
+        handleContextMenu(event);
+        return;
+      }
       if (event.key !== "Enter" && event.key !== " ") return;
       if (!(event.target instanceof HTMLElement) || !event.target.matches("[data-openwork-inline-code-path]")) return;
 
       event.preventDefault();
       event.stopPropagation();
-      const target = targetAt(event.target.dataset.openworkInlineCodePath ?? "", event.target, event.target.dataset.openworkPathDecode === "true");
-      if (target) onOpenTarget?.(target);
+      const href = occurrenceHref(event.target);
+      const decode = event.target.dataset.openworkPathDecode === "true";
+      const target = targetAt(href, event.target, decode);
+      if (target && unifiedFileActionsEnabled && !fileActionController) openLinkMenu(target, event.target, openTargetFromLocalPath(href, { decode })?.value);
+      else if (target) onOpenTarget?.(target);
     };
 
     root.addEventListener("load", handleLoad, true);
@@ -554,7 +611,7 @@ function MarkdownBlockInner({
       root.removeEventListener("contextmenu", handleContextMenu);
       root.removeEventListener("keydown", handleKeyDown);
     };
-  }, [handleCopy, onOpenTarget, targetAt, rendered, references, resolveReference, sessionReferences, runCommand, tableExpand]);
+  }, [fileActionController, handleCopy, onOpenTarget, openLinkMenu, targetAt, rendered, references, resolveReference, sessionReferences, runCommand, tableExpand, unifiedFileActionsEnabled]);
 
   if (isEmpty) {
     return null;
@@ -569,7 +626,7 @@ function MarkdownBlockInner({
   return (
     <>
       {rendered.kind === "blocks" ? (
-        <div key="blocks" ref={setRootRef} className={rootClassName} {...props}>
+        <div key="blocks" ref={setRootRef} className={rootClassName} tabIndex={unifiedFileActionsEnabled ? -1 : undefined} {...props}>
           {rendered.blocks.map((block, index) => (
             block.__html ? <div key={index} dangerouslySetInnerHTML={block} /> : null
           ))}
@@ -580,10 +637,15 @@ function MarkdownBlockInner({
           ref={setRootRef}
           className={rootClassName}
           dangerouslySetInnerHTML={stableInnerHtml}
+          tabIndex={unifiedFileActionsEnabled ? -1 : undefined}
           {...props}
         />
       )}
-      {linkMenu && onOpenTarget ? (
+      {unifiedFileActionsEnabled && linkMenu?.kind === "unified" && linkMenu.owner === menuOwner ? (
+        <UnifiedLinkActionMenu key={linkMenu.id} menu={linkMenu} controller={fileActionController}
+          onClose={() => setLinkMenu((current) => current?.kind === "unified" && current.id === linkMenu.id ? null : current)} />
+      ) : null}
+      {!unifiedFileActionsEnabled && linkMenu?.kind === "legacy" && onOpenTarget ? (
         <LinkActionMenu
           key={linkMenu.target.value}
           target={linkMenu.target}

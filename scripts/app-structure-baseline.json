@@ -2351,7 +2351,6 @@
     "apps/app/src/components/chat/credential-prompt-fields.ts",
     "apps/app/src/components/chat/credential-prompt.ts",
     "apps/app/src/components/chat/current-tool-lifecycle-context.tsx",
-    "apps/app/src/components/chat/file-chip.tsx",
     "apps/app/src/components/chat/image-attachment-badge.tsx",
     "apps/app/src/components/chat/image-lightbox.tsx",
     "apps/app/src/components/chat/mcp-app-diagnostics.ts",

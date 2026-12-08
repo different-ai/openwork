@@ -103,6 +103,7 @@ import { isCollectibleArtifactTarget, isLocalhostBrowserTarget, isOpenableFileTa
 import { openSessionFile } from "../artifacts/open-session-file";
 import { fileOriginForRuntime } from "../artifacts/resolve-open-target";
 import { OpenTargetProvider, type OpenTargetOptions } from "@/lib/target-provider";
+import { createFileActionController, fileActionDesktopOs, fileActionRuntimeKey } from "../artifacts/file-actions/run-file-action";
 import { SidePanel } from "../panel/side-panel";
 import { getSidePanelSessionKey } from "../panel/side-panel-session";
 import { PanelSessionProvider } from "@/react-app/kernel/panel-session-context";
@@ -1113,6 +1114,18 @@ export function SessionPage(props: SessionPageProps) {
       props.surface,
   );
   const canRenderSplitSurface = Boolean(canRenderReactSurface && splitSession);
+  const unifiedFileActionsEnabled = useDesktopFeature("unifiedFileActions");
+  const fileActionController = useMemo(() => unifiedFileActionsEnabled ? createFileActionController({
+    runtimeKey: fileActionRuntimeKey(props.openworkServerClient, props.selectedWorkspaceRoot),
+    desktop: isElectronRuntime(),
+    os: fileActionDesktopOs(),
+    client: props.openworkServerClient,
+    workspaceId: props.runtimeWorkspaceId,
+    workspaceRoot: props.selectedWorkspaceRoot,
+    sandboxBackend: props.selectedWorkspaceDisplay.sandboxBackend,
+    sessionId: panelSessionId ?? undefined,
+    onPreview: (target, sourceSessionId) => openTarget(target, { intent: "preview" }, sourceSessionId),
+  }) : undefined, [unifiedFileActionsEnabled, props.openworkServerClient, props.runtimeWorkspaceId, props.selectedWorkspaceRoot, props.selectedWorkspaceDisplay.sandboxBackend, panelSessionId, openTarget]);
   const sideQuestionsEnabled = useDesktopFeature("sideQuestions");
   const sideQuestionEndpoint = useMemo(() => sideQuestionsEnabled && props.surface && reactSessionToken && isOpencodeV2BaseUrl(reactSessionBaseUrl)
     ? { opencodeBaseUrl: reactSessionBaseUrl, workspaceRoot: props.surface.workspaceRoot ?? "", openworkToken: reactSessionToken } : null,
@@ -1145,6 +1158,7 @@ export function SessionPage(props: SessionPageProps) {
         workspaceTitle: paneWorkspaceTitle,
         workspaceRoot: props.selectedWorkspaceRoot,
         workspaceType: props.selectedWorkspaceDisplay.workspaceType,
+        sandboxBackend: unifiedFileActionsEnabled ? props.selectedWorkspaceDisplay.sandboxBackend : undefined,
         runtimeWorkspaceId: props.runtimeWorkspaceId,
         opencodeBaseUrl: reactSessionBaseUrl,
         openworkToken: reactSessionToken,
@@ -1686,6 +1700,8 @@ export function SessionPage(props: SessionPageProps) {
       workspaceRoot={props.selectedWorkspaceRoot}
       onOpenTarget={openTarget}
       isLocalWorkspace={sessionRunsLocally}
+      unifiedFileActionsEnabled={unifiedFileActionsEnabled}
+      fileActionController={fileActionController}
       onClose={closeRightPane}
       compactChrome={compactChrome}
       titlebar={flatPanes}
@@ -2139,7 +2155,7 @@ export function SessionPage(props: SessionPageProps) {
               <SessionFloatingLayer />
               {props.primarySlot && !props.retainedArtifactSlot?.active ? (
                 <div className="h-full overflow-y-auto" data-workspace-primary-slot>
-                  <OpenTargetProvider sessionId={props.selectedSessionId ?? undefined} onOpenTarget={openTargetFromPrimarySlot}>
+                  <OpenTargetProvider sessionId={props.selectedSessionId ?? undefined} onOpenTarget={openTargetFromPrimarySlot} unifiedFileActionsEnabled={unifiedFileActionsEnabled}>
                     {props.primarySlot}
                   </OpenTargetProvider>
                 </div>

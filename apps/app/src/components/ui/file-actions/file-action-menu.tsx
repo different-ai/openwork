@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState, type ComponentProps, type ReactNode } from "react";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { t } from "@/i18n";
 import { fileActionIntent } from "./build-file-actions";
 import type { FileActionAppOption, FileActionController, FileActionDescriptor, FileActionTarget } from "./types";
@@ -99,7 +99,7 @@ export function FileActionMenu({ trigger, actions, controller, target, contentPr
       onOpenChange?.(next, details);
       if (open === undefined && !details.isCanceled) setUncontrolledOpen(next);
     }}>
-      {trigger}
+      {trigger ?? <DropdownMenuTrigger hidden aria-hidden="true" tabIndex={-1} />}
       <DropdownMenuContent {...contentProps} className="w-auto min-w-52 max-w-80">
         {actions.map((action) => action.type === "separator"
           ? <DropdownMenuSeparator key={action.before} />

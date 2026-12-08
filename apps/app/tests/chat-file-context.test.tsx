@@ -1,6 +1,8 @@
 /** @jsxImportSource react */
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { EditorView } from "@codemirror/view";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { DynamicToolUIPart, UIMessage } from "ai";
@@ -9,6 +11,10 @@ import { parseLocalPathReference } from "../src/react-app/domains/session/artifa
 import { deriveSessionFileEvidence, type OpenTarget } from "../src/react-app/domains/session/artifacts/open-target";
 import { contextualizeFileTarget, directoryReference, precedingDirectory, sessionFileCandidate } from "../src/react-app/domains/session/artifacts/path-reference-context";
 import { openTargetForHref, openTargetFromLocalPath, planFileOpen } from "../src/react-app/domains/session/artifacts/resolve-open-target";
+import { createOpenworkServerClient } from "../src/app/lib/openwork-server";
+import { createFileActionController } from "../src/react-app/domains/session/artifacts/file-actions/run-file-action";
+import { getFileEditorState } from "../src/react-app/domains/session/artifacts/file-actions/file-editor-state";
+import type { OpenTargetFileActionController } from "../src/lib/target-provider";
 
 const ownedDom = typeof window === "undefined";
 if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
@@ -18,6 +24,10 @@ const { MarkdownBlock } = await import("../src/components/markdown/markdown");
 const { OpenTargetProvider } = await import("../src/lib/target-provider");
 const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform");
 const { renderMarkdownHtml } = await import("../src/components/markdown/markdown-primitive");
+const { ArtifactPanel } = await import("../src/react-app/domains/session/artifacts/artifact-panel");
+const { AutomationRunDetails } = await import("../src/react-app/domains/automations/automation-run-details");
+const { ClientlessFileActionsEnabled } = await import("../src/react-app/design-system/clientless-file-action-provider");
+const { TooltipProvider } = await import("../src/components/ui/tooltip");
 
 const HOME = "/Users/test";
 const ROOT = `${HOME}/workspace`;
@@ -63,7 +73,7 @@ afterAll(async () => {
 async function render(text: string, onOpenTarget: (target: OpenTarget) => void, streaming = false, targets: OpenTarget[] = []) {
   await act(async () => root?.render(
     <PlatformProvider value={createDefaultPlatform()}>
-      <OpenTargetProvider workspaceRoot={ROOT} openTargets={targets} onOpenTarget={onOpenTarget}>
+      <OpenTargetProvider workspaceRoot={ROOT} openTargets={targets} onOpenTarget={onOpenTarget} unifiedFileActionsEnabled={false}>
         <MarkdownBlock text={text} streaming={streaming} />
       </OpenTargetProvider>
     </PlatformProvider>,
@@ -85,6 +95,7 @@ async function openMenu(element: Element, kind: "contextmenu" | "chevron") {
   else await act(async () => {
     element.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
   });
+  expect(document.querySelector('[role="menuitem"]')).toBeNull();
   const button = Array.from(document.querySelectorAll("button")).find((node) => node.textContent?.trim() === "Open in panel");
   await click(required(button));
 }
@@ -501,4 +512,374 @@ test("an image the chat cannot load stays a clickable file reference", async () 
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   expect(host.querySelector("[data-openwork-image-preview]")?.closest("[hidden]")).not.toBeNull();
   expect(host.querySelector("[data-openwork-image-fallback] [data-openwork-link-href]")).not.toBeNull();
+});
+
+function menuItems() {
+  return Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+}
+
+function menuItem(label: string) {
+  return required(menuItems().find((node) => (node.getAttribute("aria-label") ?? node.textContent?.trim()) === label));
+}
+
+function button(label: string) {
+  return required(Array.from(host.querySelectorAll<HTMLButtonElement>("button"))
+    .find((node) => (node.getAttribute("aria-label") ?? node.textContent?.trim()) === label));
+}
+
+async function press(element: EventTarget, key: string, shiftKey = false) {
+  const event = new window.KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true });
+  await act(async () => { element.dispatchEvent(event); });
+  return event;
+}
+
+async function contextMenu(element: EventTarget) {
+  const event = new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 });
+  await act(async () => { element.dispatchEvent(event); });
+  return event;
+}
+
+async function waitFor(check: () => void) {
+  for (let index = 0; index < 100; index += 1) {
+    try {
+      check();
+      return;
+    } catch (error) {
+      if (index === 99) throw error;
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    }
+  }
+}
+
+const queryClient = () => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+const verified = (path: string, scope: "workspace" | "conversation" = "workspace") =>
+  file(path, { fileScope: scope, verification: "verified-present", exists: true });
+
+async function renderUnified(text: string, controller: OpenTargetFileActionController, options: {
+  targets?: OpenTarget[];
+  streaming?: boolean;
+  queries?: QueryClient;
+  onParentMenu?: () => void;
+} = {}) {
+  const contents = <div onContextMenu={options.onParentMenu} onKeyDown={options.onParentMenu}>
+    <OpenTargetProvider unifiedFileActionsEnabled fileActionController={controller} workspaceRoot={ROOT} sessionId="chat" openTargets={options.targets}>
+      <MarkdownBlock text={text} streaming={options.streaming} />
+    </OpenTargetProvider>
+  </div>;
+  await act(async () => root?.render(options.queries ? <QueryClientProvider client={options.queries}>{contents}</QueryClientProvider> : contents));
+}
+
+describe("unified Markdown file actions", () => {
+  test("the chevron, file right-click and both inline-code shortcuts stay occurrence-aware without a query provider", async () => {
+    const expected = verified(`benchmarks/${FILE}`, "conversation");
+    const unrelated = verified(FILE);
+    const lookup = mock(async (_workspace: string, [target]: OpenTarget[]) => ({ items: [target?.value === expected.value ? expected : unrelated] }));
+    const previewed = mock();
+    const copied = mock(async (_value: string) => {});
+    const parentMenu = mock();
+    const controller = createFileActionController({
+      runtimeKey: "remote", desktop: true, os: "macos", workspaceId: "work", workspaceRoot: ROOT, sessionId: "chat",
+      client: { ...createOpenworkServerClient({ baseUrl: "https://remote.example" }), resolveArtifacts: lookup },
+      copyText: copied, onPreview: previewed,
+    });
+    await renderUnified(`\`benchmarks/\`\n\n[report](${FILE}) and \`${FILE}\``, controller, { targets: [unrelated], onParentMenu: parentMenu });
+    const chevron = button(`File actions for ${FILE}`);
+    await click(chevron);
+    expect(menuItems().map((node) => node.getAttribute("aria-label"))).toEqual(["Open in panel", "Download", "Copy relative path"]);
+    expect(menuItem("Copy relative path").textContent).toContain("Relative to this chat's folder");
+    await click(menuItem("Copy relative path"));
+    expect(copied).toHaveBeenCalledWith(expected.value);
+    expect(controller.runtime.origin).toBe("remote");
+    for (const trigger of [() => contextMenu(link()), () => press(inline(), "F10", true), () => press(inline(), "ContextMenu"), () => contextMenu(inline())]) {
+      expect((await trigger()).defaultPrevented).toBe(true);
+      await click(menuItem("Open in panel"));
+    }
+    expect(parentMenu).not.toHaveBeenCalled();
+    expect(previewed.mock.calls.map(([target, sessionId]) => [target.value, target.fileScope, sessionId]))
+      .toEqual(Array.from({ length: 4 }, () => [expected.value, "conversation", "chat"]));
+    expect(lookup.mock.calls.every(([, [target]]) => target?.value === expected.value)).toBe(true);
+  });
+
+  test("a streamed replacement keeps the opening geometry and Escape restores focus to the replacement chip", async () => {
+    const target = verified("report.txt");
+    const controller = createFileActionController({ runtimeKey: "stream", desktop: false, copyText: mock(async () => {}) });
+    const text = "[report](report.txt)";
+    await renderUnified(text, controller, { streaming: true, targets: [target] });
+    const original = button("File actions for report.txt");
+    const measure = mock(() => new DOMRect(39, 45, 12, 16));
+    original.getBoundingClientRect = measure;
+    original.focus();
+    await click(original);
+    expect(menuItem("Copy path")).toBeTruthy();
+    await renderUnified(`${text} with streamed text`, controller, { streaming: true, targets: [target] });
+    expect(original.isConnected).toBe(false);
+    const replacement = button("File actions for report.txt");
+    const measureReplacement = mock(() => new DOMRect(500, 500, 12, 16));
+    replacement.getBoundingClientRect = measureReplacement;
+    await act(async () => { window.dispatchEvent(new window.Event("resize")); });
+    expect(menuItem("Copy path")).toBeTruthy();
+    expect(measure).toHaveBeenCalledTimes(1);
+    expect(measureReplacement).not.toHaveBeenCalled();
+    await press(menuItem("Copy path"), "Escape");
+    await waitFor(() => expect(document.activeElement).toBe(replacement));
+    expect(menuItems()).toHaveLength(0);
+  });
+
+  test("an open chip menu cannot follow the same session ID into a different runtime", async () => {
+    const leftCopy = mock(async (_path: string) => {});
+    const rightCopy = mock(async (_path: string) => {});
+    const left = createFileActionController({ runtimeKey: "left", desktop: false, copyText: leftCopy });
+    const right = createFileActionController({ runtimeKey: "right", desktop: false, copyText: rightCopy });
+    const text = "[report](report.txt)";
+    await renderUnified(text, left);
+    await click(button("File actions for report.txt"));
+    expect(menuItem("Copy path")).toBeTruthy();
+    await renderUnified(text, right);
+    expect(menuItems()).toHaveLength(0);
+    await click(button("File actions for report.txt"));
+    await click(menuItem("Copy path"));
+    expect(leftCopy).not.toHaveBeenCalled();
+    expect(rightCopy).toHaveBeenCalledWith("report.txt");
+  });
+
+  test("Open with loads lazily using the exact verified native path and dispatches that named app", async () => {
+    const nativePath = `${ROOT}/report.txt`;
+    const app = { name: "Example Editor", appPath: "/Applications/Example.app", icon: null };
+    const invoke = mock(async (command: string, ..._args: unknown[]) => {
+      if (command === "__getApplicationsForFile") return [app];
+      if (command === "__openWithApp") return undefined;
+      throw new Error(`Unexpected IPC ${command}`);
+    });
+    const previous = Reflect.get(window, "__OPENWORK_ELECTRON__");
+    Reflect.set(window, "__OPENWORK_ELECTRON__", { invokeDesktop: invoke });
+    const queries = queryClient();
+    try {
+      const controller = createFileActionController({
+        runtimeKey: "local", desktop: true, os: "macos", sessionId: "chat", workspaceId: "work", workspaceRoot: ROOT,
+        client: createOpenworkServerClient({ baseUrl: "http://localhost:8765" }),
+      });
+      const targets = [verified("report.txt")];
+      await renderUnified("[report](report.txt)", controller, { targets });
+      await click(button("File actions for report.txt"));
+      expect(menuItem("Open with")).toBeTruthy();
+      expect(invoke).not.toHaveBeenCalled();
+      await press(menuItem("Open with"), "Escape");
+      await renderUnified("[report](report.txt)", controller, { queries, targets });
+      await click(button("File actions for report.txt"));
+      const submenu = menuItem("Open with");
+      expect(submenu.getAttribute("aria-haspopup")).toBe("menu");
+      await act(async () => { submenu.focus(); });
+      expect((await press(submenu, "ArrowRight")).defaultPrevented).toBe(true);
+      await waitFor(() => expect(menuItems().map((item) => item.textContent?.trim())).toContain(app.name));
+      expect(invoke.mock.calls).toEqual([["__getApplicationsForFile", nativePath]]);
+      await click(menuItem(app.name));
+      expect(invoke.mock.calls).toEqual([["__getApplicationsForFile", nativePath], ["__openWithApp", nativePath, app.appPath, ROOT]]);
+    } finally {
+      Reflect.set(window, "__OPENWORK_ELECTRON__", previous);
+      queries.clear();
+    }
+  });
+
+  test("Automation Run Details is clientless: it copies literal paths and offers only browser actions for URLs", async () => {
+    const copy = spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const opened = spyOn(window, "open").mockReturnValue(null);
+    const url = "https://example.test/report";
+    try {
+      await act(async () => root?.render(
+        <ClientlessFileActionsEnabled.Provider value={true}>
+          <AutomationRunDetails events={[]} result={`[file](notes%2520v1.txt) and [site](${url})`} />
+        </ClientlessFileActionsEnabled.Provider>,
+      ));
+      await click(button("File actions for notes%20v1.txt"));
+      expect(menuItems().map((node) => node.getAttribute("aria-label"))).toEqual(["Copy path"]);
+      await click(menuItem("Copy path"));
+      expect(copy).toHaveBeenCalledWith("notes%20v1.txt");
+      await contextMenu(link(1));
+      expect(menuItems().map((node) => node.getAttribute("aria-label"))).toEqual(["Open in browser", "Copy link"]);
+      await click(menuItem("Open in browser"));
+      expect(opened).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer");
+    } finally {
+      copy.mockRestore();
+      opened.mockRestore();
+    }
+  });
+});
+
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {};
+  let reject: (error: Error) => void = () => {};
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+function panelFixture(runtimeKey: string, contents = "Initial text") {
+  const bytes = new Uint8Array([0, 255, 120, 7]);
+  const server = createOpenworkServerClient({ baseUrl: "https://remote.example" });
+  const client = {
+    ...server,
+    readWorkspaceFile: mock<typeof server.readWorkspaceFile>(async (_workspace, path) => ({ path, content: contents, bytes: contents.length, updatedAt: 10 })),
+    writeWorkspaceFile: mock<typeof server.writeWorkspaceFile>(async (_workspace, payload) => ({ ok: true, path: payload.path, bytes: payload.content.length, updatedAt: 11 })),
+    downloadWorkspaceFile: mock<typeof server.downloadWorkspaceFile>(async (_workspace, path) => ({ data: bytes.buffer, contentType: "application/octet-stream", filename: path })),
+  };
+  const copyText = mock(async (_value: string) => {});
+  const controller = createFileActionController({ runtimeKey, client, desktop: false, workspaceId: "work", sessionId: "chat", workspaceRoot: ROOT, copyText });
+  const queries = queryClient();
+  const renderPanel = async (target: OpenTarget, enabled = true, other?: OpenTarget) => {
+    await act(async () => root?.render(
+      <QueryClientProvider client={queries}>
+        <PlatformProvider value={createDefaultPlatform()}>
+          <TooltipProvider>
+            <ArtifactPanel sessionId="chat" workspaceId="work" workspaceRoot={ROOT} client={client} onClose={() => {}}
+              tab={{ id: target.id, type: "artifact", label: target.name, preview: target.preview, target }}
+              unifiedFileActionsEnabled={enabled} fileActionController={controller} />
+            {other ? <OpenTargetProvider unifiedFileActionsEnabled={enabled} fileActionController={controller} openTargets={[other]}>
+              <MarkdownBlock text={`[peer](${other.value})`} />
+            </OpenTargetProvider> : null}
+          </TooltipProvider>
+        </PlatformProvider>
+      </QueryClientProvider>,
+    ));
+  };
+  return { bytes, client, controller, copyText, queries, renderPanel };
+}
+
+async function replaceEditorText(value: string) {
+  await waitFor(() => expect(host.querySelector(".cm-editor")).not.toBeNull());
+  const editor = required(EditorView.findFromDOM(required(host.querySelector<HTMLElement>(".cm-editor"))));
+  await act(async () => { editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: value } }); });
+}
+
+function expectDisabled(item: HTMLElement, reason: string) {
+  expect(item.getAttribute("aria-disabled")).toBe("true");
+  const description = required(item.getAttribute("aria-describedby"));
+  expect(item.querySelector(`[id="${description}"]`)?.textContent).toBe(reason);
+}
+
+describe("unified artifact header", () => {
+  test("URL tabs keep browser and copy actions; flag off preserves Open externally", async () => {
+    const fixture = panelFixture("url");
+    const url = "https://example.test/artifact";
+    const target = required(openTargetForHref(url, [], ROOT));
+    const opened = spyOn(window, "open").mockReturnValue(null);
+    try {
+      await fixture.renderPanel(target);
+      const trigger = button(`File actions for ${url}`);
+      expect((await press(trigger, "F10", true)).defaultPrevented).toBe(true);
+      expect(menuItems().map((item) => item.getAttribute("aria-label"))).toEqual(["Open in browser", "Copy link"]);
+      await click(menuItem("Copy link"));
+      expect(fixture.copyText).toHaveBeenCalledWith(url);
+      expect((await contextMenu(trigger)).defaultPrevented).toBe(true);
+      await click(menuItem("Open in browser"));
+      expect(opened).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer");
+      await fixture.renderPanel(target, false);
+      await click(button("Artifact actions"));
+      expect(menuItems().map((item) => item.textContent?.trim())).toEqual(["Open externally"]);
+      expect(fixture.client.readWorkspaceFile).not.toHaveBeenCalled();
+    } finally {
+      opened.mockRestore();
+      fixture.queries.clear();
+    }
+  });
+
+  test("a scoped header flushes and awaits text autosave before byte-exact download", async () => {
+    const fixture = panelFixture("text-flush");
+    const target = verified("notes.txt", "conversation");
+    const pending = deferred<Awaited<ReturnType<typeof fixture.client.writeWorkspaceFile>>>();
+    fixture.client.writeWorkspaceFile.mockReturnValueOnce(pending.promise);
+    const triggerDownload = spyOn(window.HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const blob = spyOn(URL, "createObjectURL");
+    try {
+      await fixture.renderPanel(target);
+      await replaceEditorText("Draft v1");
+      await click(button("File actions for notes.txt"));
+      expect(menuItems().map((item) => item.getAttribute("aria-label"))).toEqual(["Download", "Copy relative path"]);
+      await click(menuItem("Download"));
+      expect(fixture.client.writeWorkspaceFile).toHaveBeenCalledWith("work", { path: "notes.txt", content: "Draft v1", baseUpdatedAt: 10, sessionId: "chat", fileScope: "conversation" });
+      expect(fixture.client.downloadWorkspaceFile).not.toHaveBeenCalled();
+      await replaceEditorText("Draft v2");
+      expect(fixture.client.writeWorkspaceFile).toHaveBeenCalledTimes(1);
+      await act(async () => { pending.resolve({ ok: true, path: target.value, bytes: 8, updatedAt: 12 }); });
+      await waitFor(() => expect(fixture.client.downloadWorkspaceFile).toHaveBeenCalledWith("work", "notes.txt", { sessionId: "chat", fileScope: "conversation" }));
+      expect(fixture.client.writeWorkspaceFile).toHaveBeenLastCalledWith("work", { path: "notes.txt", content: "Draft v2", baseUpdatedAt: 12, sessionId: "chat", fileScope: "conversation" });
+      expect(triggerDownload).toHaveBeenCalledTimes(1);
+      const downloaded = required(blob.mock.calls[0]?.[0]);
+      expect(new Uint8Array(await downloaded.arrayBuffer())).toEqual(fixture.bytes);
+      expect(fixture.controller.getEditorState(fixture.controller.normalizeTarget(target))).toBeUndefined();
+    } finally {
+      triggerDownload.mockRestore();
+      blob.mockRestore();
+      fixture.queries.clear();
+    }
+  });
+
+  test("text save failure disables download, and Retry save recovers even after dismissing the error", async () => {
+    const fixture = panelFixture("text-retry");
+    const target = verified("notes.txt");
+    fixture.client.writeWorkspaceFile.mockRejectedValueOnce(new Error("Write failed"));
+    const triggerDownload = spyOn(window.HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+      await fixture.renderPanel(target);
+      await replaceEditorText("Unsaved changes");
+      await click(button("File actions for notes.txt"));
+      await click(menuItem("Download"));
+      await waitFor(() => expect(button("Retry save")).toBeTruthy());
+      expect(button("Dismiss")).toBeTruthy();
+      expect(fixture.client.downloadWorkspaceFile).not.toHaveBeenCalled();
+      await click(button("File actions for notes.txt"));
+      expectDisabled(menuItem("Download"), "Couldn't save your changes");
+      expect(menuItem("Copy path").getAttribute("aria-disabled")).toBeNull();
+      await press(menuItem("Copy path"), "Escape");
+      await click(button("Dismiss"));
+      await click(button("Retry save"));
+      await waitFor(() => expect(fixture.controller.getEditorState(fixture.controller.normalizeTarget(target))).toBeUndefined());
+      expect(fixture.client.writeWorkspaceFile).toHaveBeenCalledTimes(2);
+      await click(button("File actions for notes.txt"));
+      expect(menuItem("Download").getAttribute("aria-disabled")).toBeNull();
+      await click(menuItem("Download"));
+      expect(fixture.client.downloadWorkspaceFile).toHaveBeenCalledTimes(1);
+    } finally {
+      triggerDownload.mockRestore();
+      fixture.queries.clear();
+    }
+  });
+
+  test("spreadsheet dirty and failed state block persisted actions only for the exact file identity", async () => {
+    const fixture = panelFixture("spreadsheet", "Color\nRed\n");
+    const target = verified("table.csv", "conversation");
+    const peer = verified(target.value, "workspace");
+    const pending = deferred<Awaited<ReturnType<typeof fixture.client.writeWorkspaceFile>>>();
+    fixture.client.writeWorkspaceFile.mockReturnValueOnce(pending.promise);
+    try {
+      await fixture.renderPanel(target, true, peer);
+      await waitFor(() => expect(host.querySelector("table input")).not.toBeNull());
+      await click(button("Row"));
+      const identity = { runtimeKey: "spreadsheet", workspaceId: "work", scope: "conversation", path: target.value, conversationSessionId: "chat" } satisfies Parameters<typeof getFileEditorState>[0];
+      expect(getFileEditorState(identity)).toEqual({ editor: "spreadsheet", status: "dirty" });
+      expect(getFileEditorState({ ...identity, conversationSessionId: "other-chat" })).toBeUndefined();
+      expect(getFileEditorState({ ...identity, runtimeKey: "other-runtime" })).toBeUndefined();
+      const panelMenu = () => Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((node) => node.getAttribute("aria-label") === "File actions for table.csv" && node.dataset.slot === "dropdown-menu-trigger");
+      await click(required(panelMenu()));
+      expectDisabled(menuItem("Download"), "Save changes first");
+      await press(menuItem("Copy relative path"), "Escape");
+      await click(required(host.querySelector("[data-openwork-link-chevron]")));
+      expect(menuItem("Download").getAttribute("aria-disabled")).toBeNull();
+      await press(menuItem("Copy path"), "Escape");
+      await click(button("Save"));
+      expect(getFileEditorState(identity)).toEqual({ editor: "spreadsheet", status: "saving" });
+      await act(async () => { pending.reject(new Error("Spreadsheet write failed")); });
+      await waitFor(() => expect(getFileEditorState(identity)).toEqual({ editor: "spreadsheet", status: "save-failed" }));
+      await click(required(panelMenu()));
+      expectDisabled(menuItem("Download"), "Couldn't save your changes");
+      await fixture.renderPanel(verified("other.txt"));
+      expect(getFileEditorState(identity)).toBeUndefined();
+      await fixture.renderPanel(target, false);
+      await click(button("Artifact actions"));
+      expect(menuItems().map((item) => item.textContent?.trim())).toEqual(["Download"]);
+    } finally {
+      fixture.queries.clear();
+    }
+  });
 });

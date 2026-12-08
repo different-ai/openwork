@@ -47,7 +47,7 @@ import {
 } from "./panel-tab-store";
 import { useControlAction, type OpenworkControlAction } from "../../../shell/control/control-provider";
 import { openTargetFromWorkspaceFile, type OpenTarget } from "../artifacts/open-target";
-import type { OpenTargetOptions } from "@/lib/target-provider";
+import type { OpenTargetFileActions, OpenTargetOptions } from "@/lib/target-provider";
 
 const WorkspaceFileTree = React.lazy(() =>
   import("../artifacts/workspace-file-tree").then((module) => ({ default: module.WorkspaceFileTree })),
@@ -72,7 +72,7 @@ export type BrowserPresentationControls = {
   onPresent: (mode: BrowserPresentationMode) => void;
 };
 
-type SidePanelProps = {
+type SidePanelProps = OpenTargetFileActions & {
   sessionId: string;
   client: OpenworkServerClient | null;
   workspaceId: string | null;
@@ -602,6 +602,8 @@ export function SidePanel({
   workspaceRoot,
   onOpenTarget,
   isLocalWorkspace,
+  unifiedFileActionsEnabled,
+  fileActionController,
   onClose,
   onOpenExtensions,
   emptyView,
@@ -924,6 +926,8 @@ export function SidePanel({
               workspaceRoot={workspaceRoot}
               onOpenTarget={onOpenTarget}
               isLocalWorkspace={isLocalWorkspace}
+              unifiedFileActionsEnabled={unifiedFileActionsEnabled}
+              fileActionController={fileActionController}
               onClose={onClose}
             />
           </div>
