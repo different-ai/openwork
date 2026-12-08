@@ -16,6 +16,7 @@ import {
 } from "@heroicons/react/24/solid";
 
 import {
+  clearDenSession,
   createDenClient,
   readDenBootstrapConfig,
   readDenSettings,
@@ -568,6 +569,16 @@ export function OrgOnboardingPage() {
           </PageHeader>
           <PageFooter>
             <Button type="button" onClick={() => void refetch()}>Retry</Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                clearDenSession();
+                navigate("/signin", { replace: true });
+              }}
+            >
+              Sign out
+            </Button>
             {cancelSwitch ? (
               <Button type="button" variant="ghost" onClick={cancelSwitch}>Cancel</Button>
             ) : null}

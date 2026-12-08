@@ -8,7 +8,7 @@ import {
   type DenBootstrapConfig,
 } from "@/app/lib/den";
 import { exchangeHandoffAndSignIn } from "@/app/lib/den-handoff";
-import { denSettingsChangedEvent } from "@/app/lib/den-session-events";
+import { denSessionUpdatedEvent, denSettingsChangedEvent } from "@/app/lib/den-session-events";
 import { markDesktopSignInInitiated } from "@/app/lib/den-sign-in-intent";
 import { enterpriseActivationRequired, resolvePrefilledEnterpriseServer } from "@/app/lib/enterprise-activation";
 import { readDesktopDistributionInfo } from "@/app/lib/desktop";
@@ -60,6 +60,16 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
     setServerInput(seededServer ?? "");
     setPendingConfirmation(seededServer ? { kind: "browser", baseUrl: seededServer } : null);
   }, [seededServer]);
+
+  useEffect(() => {
+    const handleSessionUpdate = (event: WindowEventMap[typeof denSessionUpdatedEvent]) => {
+      if (event.detail?.status !== "error") return;
+      setStatusMessage(null);
+      setAuthError(event.detail.message || "Unable to finish OpenWork Enterprise sign-in.");
+    };
+    window.addEventListener(denSessionUpdatedEvent, handleSessionUpdate);
+    return () => window.removeEventListener(denSessionUpdatedEvent, handleSessionUpdate);
+  }, []);
 
   const submitServer = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();

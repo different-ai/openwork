@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
 import * as den from "../src/app/lib/den";
-import { denSettingsChangedEvent } from "../src/app/lib/den-session-events";
+import { denSettingsChangedEvent, dispatchDenSessionUpdated } from "../src/app/lib/den-session-events";
 import * as desktop from "../src/app/lib/desktop";
 import { resolvePrefilledEnterpriseServer } from "../src/app/lib/enterprise-activation";
 import * as browser from "../src/react-app/domains/cloud/open-browser-auth";
@@ -23,6 +23,8 @@ test("prefills only a file-sourced non-hosted server, stripping its path", () =>
   expect(resolvePrefilledEnterpriseServer(bootstrap(WEB))).toBeNull();
   expect(fileServer(HOSTED)).toBeNull();
   expect(fileServer("https://api.openworklabs.com/api/den")).toBeNull();
+  expect(fileServer("https://api.app.openworklabs.com")).toBeNull();
+  expect(fileServer("https://staging.openworklabs.com")).toBeNull();
 });
 
 test("rejects invalid, credential-bearing, and non-loopback HTTP addresses", () => {
@@ -129,6 +131,19 @@ describe("Enterprise activation gate", () => {
     await publish(bootstrap(WEB, "file"));
     expect(input()?.value).toBe(OTHER);
     expectNoEgress();
+  });
+
+  test("a browser handoff error replaces the waiting message", async () => {
+    const status = () => host.querySelector('[role="status"]')?.textContent;
+    await render(bootstrap(WEB, "file"));
+    await click("Continue in browser");
+    expect(status()).toContain("Finish signing in in your browser.");
+    const message = "Unable to activate OpenWork Enterprise for this organization.";
+    await act(async () => { dispatchDenSessionUpdated({ status: "error", message }); });
+    expect(status()).toBe(message);
+    expect(host.textContent).not.toContain("Finish signing in in your browser.");
+    await act(async () => { dispatchDenSessionUpdated({ status: "error" }); });
+    expect(status()).toBe("Unable to finish OpenWork Enterprise sign-in.");
   });
 
   test("only confirmation opens the browser, and later bootstrap replaces neither the cleared field nor paste-code mode", async () => {

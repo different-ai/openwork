@@ -1,5 +1,5 @@
 import { DESKTOP_POLICY_ENFORCEMENT_ENABLED } from "@openwork/types/den/desktop-policies";
-import { denOriginComparisonKey, HOSTED_DEFAULT_DEN_BASE_URL, type DenBootstrapConfig } from "./den";
+import { isHostedDenHost, type DenBootstrapConfig } from "./den";
 import type { DesktopDistributionInfo } from "./desktop";
 import { normalizeOrganizationServerInput } from "./organization-server-input";
 
@@ -9,9 +9,7 @@ export function resolvePrefilledEnterpriseServer(bootstrap: Pick<DenBootstrapCon
   if (bootstrap.source !== "file") return null;
   const origin = normalizeOrganizationServerInput(bootstrap.baseUrl);
   if (!origin) return null;
-  const key = denOriginComparisonKey(origin);
-  if (key === denOriginComparisonKey(HOSTED_DEFAULT_DEN_BASE_URL)
-    || key === denOriginComparisonKey("https://api.openworklabs.com")) return null;
+  if (isHostedDenHost(new URL(origin).hostname)) return null;
   return origin;
 }
 
