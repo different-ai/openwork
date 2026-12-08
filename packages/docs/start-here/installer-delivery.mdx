@@ -33,7 +33,7 @@ On hosted OpenWork Cloud the prefix is `openwork-cloud-` instead of `openwork-en
 
 Den resolves one release version per download request, in this order:
 
-1. If the organization's `allowedDesktopVersions` desktop policy is set, the highest listed version wins. This is the way to pin a fleet or to opt into a newer desktop than the Den itself.
+1. If the organization's `allowedDesktopVersions` desktop policy is set, the highest listed version wins. On single-org self-hosted Den, the dashboard's **Allowed versions** picker lists desktop releases up to the Den server version. The API still accepts explicit allowlist values.
 2. Otherwise, if `OPENWORK_INSTALLER_RELEASE_TAG` is set on Den API, that tag wins.
 3. Otherwise, a self-hosted Den running a published release image installs its own release version (the `version` reported by `GET /health` on Den API), so a self-hosted control plane never hands out a desktop newer than itself by default. Hosted OpenWork Cloud, and Den builds without a release version, install the latest published stable release instead.
 
@@ -49,4 +49,4 @@ If `DEN_API_PUBLIC_URL` is configured as a separate API origin, browsers downloa
 
 ## Managed fleets: enterprise binary + MDM
 
-This page covers install-link delivery of the standard installer. Managed fleets typically skip the install-link handoff entirely: deploy the **OpenWork Enterprise binary** through MDM and write `desktop-bootstrap.json` during provisioning so the first launch already targets your Den server. See [Enterprise desktop deployment](/start-here/enterprise-desktop-deployment) for the artifact names, bootstrap file reference, and what MDM does not need to push.
+For managed fleets, deploy the **OpenWork Enterprise binary** through MDM. Optionally write `desktop-bootstrap.json` during provisioning to pre-fill the Den server address on first launch. Users confirm the address and sign in through the browser. See [Enterprise desktop deployment](/start-here/enterprise-desktop-deployment) for the artifact names, bootstrap file reference, and what MDM does not need to push.

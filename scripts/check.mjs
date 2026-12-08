@@ -111,6 +111,11 @@ export const CHECKS = [
     fix: "Den API and the Gateway load this source in plain Node: import what Node can resolve, as the message says.",
   },
   {
+    name: "enterprise-docs-parity",
+    command: ["node", "scripts/check-enterprise-docs-parity.mjs"],
+    fix: "Update Enterprise deployment docs to match the actual bootstrap paths, fields and activation flow.",
+  },
+  {
     name: "outbound-access",
     command: ["node", "scripts/check-outbound-access.mjs"],
     fix: "Declare the new outbound host in docs/enterprise/outbound-access.json, or remove the call.",

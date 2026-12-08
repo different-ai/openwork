@@ -155,6 +155,8 @@ jobs:
         run: node --test packages/cli/test/*.test.ts
       - name: Check outbound access manifest
         run: node scripts/check-outbound-access.mjs
+      - name: Check Enterprise deployment docs parity
+        run: node scripts/check-enterprise-docs-parity.mjs
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
