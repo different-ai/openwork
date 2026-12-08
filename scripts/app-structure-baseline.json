@@ -1502,12 +1502,6 @@
       "count": 1
     },
     {
-      "file": "apps/app/src/react-app/domains/session/sidebar/account-status-menu.tsx",
-      "rule": "cross-domain",
-      "target": "apps/app/src/react-app/domains/settings/cloud/control-plane-url",
-      "count": 1
-    },
-    {
       "file": "apps/app/src/react-app/domains/session/sidebar/app-sidebar.tsx",
       "rule": "cross-domain",
       "target": "apps/app/src/react-app/domains/cloud/activation/activation-card",

@@ -117,6 +117,7 @@ jobs:
           .github/scripts/runtime-scope.test.mjs
           .github/scripts/build-boundaries-native.test.mjs
           .github/scripts/build-boundaries-codeql.test.mjs
+          scripts/ci/enterprise-activation-gates.test.mjs
           scripts/ci/codeql-config.test.mjs
           scripts/ci/check-codeql-results.test.mjs
           scripts/den-db-migrate-target.test.mjs
@@ -155,6 +156,8 @@ jobs:
         run: node --test packages/cli/test/*.test.ts
       - name: Check outbound access manifest
         run: node scripts/check-outbound-access.mjs
+      - name: Check Enterprise deployment docs parity
+        run: node scripts/check-enterprise-docs-parity.mjs
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
@@ -332,7 +335,7 @@ jobs:
       - name: Test Enterprise activation and organization sign-in
         run: |
           node --test apps/desktop/electron/connect-link-branding.test.mjs
-          pnpm --dir apps/app exec bun test --isolate tests/den-signin-routing.test.ts tests/den-org-session.test.ts tests/enterprise-activation-prefill.test.ts
+          pnpm --dir apps/app exec bun test --isolate tests/den-signin-routing.test.ts tests/den-org-session.test.ts tests/enterprise-activation-prefill.test.ts tests/control-plane-display.test.ts
           pnpm --dir apps/server exec bun --conditions=development test --isolate test/enterprise-split-origin-app-host.test.ts
       - name: Bundle the server plugins the way packaged builds do
         run: |

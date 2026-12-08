@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { useControlPlaneDisplay } from "@/react-app/infra/control-plane-display";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMutation, useQueries, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
@@ -74,6 +75,7 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
+import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ScrollArea, ScrollAreaViewport } from "@/components/ui/scroll-area";
 import { Field, FieldLabel, FieldTitle } from "@/components/ui/field"
@@ -634,6 +636,7 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
   autoContinue?: boolean;
   previousOrgId?: string;
 }) {
+  const display = useControlPlaneDisplay({ brandAppName: useDesktopConfig().config.brandAppName });
   const navigate = useNavigate();
   const platform = usePlatform();
   const { markRouteReady } = useBootState();
@@ -945,7 +948,7 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
               <EmptyHeader>
                 <EmptyTitle>No resources have been configured for this organization yet.</EmptyTitle>
                 <EmptyDescription>
-                  Add AI providers or marketplaces from the OpenWork Cloud dashboard.
+                  {t("den.organization_dashboard_resources", { service: display.serviceName })}
                 </EmptyDescription>
               </EmptyHeader>
               <EmptyContent>
@@ -953,7 +956,7 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
                   variant="outline"
                   onClick={() => platform.openLink(resolveDenBaseUrls(settings.baseUrl).baseUrl)}
                 >
-                  Open OpenWork Cloud
+                  {t("den.open_organization_dashboard")}
                   <ArrowUpRightIcon data-icon="inline-end" />
                 </Button>
               </EmptyContent>
@@ -1038,7 +1041,7 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
         <PageFooter>
           {!loading && !error && hasResources ? (
             <p className="text-center text-xs text-muted-foreground text-balance leading-relaxed tracking-wide">
-              Available providers appear in AI Providers; some may require sign-in. Collections are available from Cloud settings.
+              {t("den.organization_dashboard_collections")}
             </p>
           ) : null}
           <Button

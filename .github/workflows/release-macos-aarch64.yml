@@ -998,11 +998,26 @@ jobs:
 
     steps: *electron-build-steps
 
+  packaged-smoke:
+    needs: [resolve-release, verify-release]
+    if: |
+      always() &&
+      needs.resolve-release.result == 'success' &&
+      needs.verify-release.result == 'success' &&
+      needs.resolve-release.outputs.benchmark_only != 'true' &&
+      needs.resolve-release.outputs.build_electron == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/packaged-smoke.yml
+    with:
+      ref: ${{ needs.resolve-release.outputs.release_tag }}
+
   publish-release:
     name: Publish Electron Assets + GitHub Release
     needs:
       - resolve-release
       - verify-release
+      - packaged-smoke
       - publish-electron-unix
       - publish-electron-windows
       - publish-npm
@@ -1015,6 +1030,7 @@ jobs:
       needs.resolve-release.result == 'success' &&
       needs.verify-release.result == 'success' &&
       needs.resolve-release.outputs.benchmark_only != 'true' &&
+      (needs.resolve-release.outputs.build_electron != 'true' || needs.packaged-smoke.result == 'success') &&
       (needs.resolve-release.outputs.build_electron != 'true' || needs.publish-electron-unix.result == 'success') &&
       (needs.resolve-release.outputs.build_electron != 'true' || needs.publish-electron-windows.result == 'success') &&
       (needs.publish-npm.result == 'success' || needs.publish-npm.result == 'skipped') &&

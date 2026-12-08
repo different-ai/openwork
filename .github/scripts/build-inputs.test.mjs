@@ -222,9 +222,9 @@ test("CLI defaults to building on missing history and reports a usable content f
   assert.match(readFileSync(output, "utf8"), /fingerprint=[a-f0-9]{64}/);
 });
 
-test("the packaged smoke selects every evals file app-smoke imports", () => {
+test("the packaged smoke selects every evals file its journeys import", () => {
   const seen = new Set();
-  const pending = ["evals/core/app-smoke.e2e.test.ts"];
+  const pending = ["evals/core/app-smoke.e2e.test.ts", "evals/core/enterprise-first-launch-activation.e2e.test.ts"];
   while (pending.length) {
     const file = pending.pop();
     if (seen.has(file)) continue;

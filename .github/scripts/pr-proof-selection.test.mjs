@@ -51,12 +51,12 @@ test("every core journey a PR no longer runs still runs nightly", () => {
   const journeys = [...everyCoreJourney(), ...[...NIGHTLY_ONLY].map((name) => `evals/core/${name}`)];
   assert.ok(journeys.length >= 5);
   assert.ok(journeys.includes(restart));
-  assert.ok(journeys.every((spec) => !/\/(core-chat|app-smoke|packaged-[^/]+)\.e2e\.test\.ts$/.test(spec)));
+  assert.ok(journeys.every((spec) => !/\/(core-chat|app-smoke|enterprise-first-launch-activation|packaged-[^/]+)\.e2e\.test\.ts$/.test(spec)));
   const workflow = readFileSync(new URL("../workflows/core-journeys.yml", import.meta.url), "utf8");
   assert.doesNotMatch(workflow, /\n  push:\n/);
   assert.match(workflow, /\n  schedule:\n/);
   assert.match(workflow, /cancel-in-progress: false/);
   // The workflow lists evals/core itself; it must exclude exactly the journeys
   // that run elsewhere (packaged smoke and the PR core-chat lane).
-  assert.match(workflow, /find evals\/core -maxdepth 1 -name '\*\.e2e\.test\.ts' ! -name 'packaged-\*' ! -name 'app-smoke\.e2e\.test\.ts' ! -name 'core-chat\.e2e\.test\.ts'/);
+  assert.match(workflow, /find evals\/core -maxdepth 1 -name '\*\.e2e\.test\.ts' ! -name 'packaged-\*' ! -name 'app-smoke\.e2e\.test\.ts' ! -name 'core-chat\.e2e\.test\.ts' ! -name 'enterprise-first-launch-activation\.e2e\.test\.ts'/);
 });

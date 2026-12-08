@@ -32,7 +32,7 @@ import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
 import { usePlatform } from "../../../kernel/platform";
 import { isDenSessionRestoring, useDenAuth } from "../../cloud/den-auth-provider";
-import { useDesktopRestriction } from "../../cloud/desktop-config-provider";
+import { useDesktopRestriction, useOrgRestrictions } from "../../cloud/desktop-config-provider";
 import { GatewayUsageMenuItem } from "../../cloud/gateway-usage-panel";
 import { useControlAction, type OpenworkControlAction } from "../../../shell/control/control-provider";
 import { useShellConfig } from "../../../shell/shell-config";
@@ -40,13 +40,9 @@ import type { OpenworkServerStatus } from "../../../../app/lib/openwork-server";
 import {
   clearDenSession,
   createDenClient,
-  HOSTED_DEFAULT_DEN_BASE_URL,
   readDenSettings,
 } from "../../../../app/lib/den";
-import {
-  formatControlPlaneHost,
-  isDefaultControlPlaneUrl,
-} from "../../settings/cloud/control-plane-url";
+import { useControlPlaneDisplay } from "@/react-app/infra/control-plane-display";
 import { markDesktopSignInInitiated } from "../../../../app/lib/den-sign-in-intent";
 import { useCloudSignIn, useRecordSignInReturnForPaste } from "../../cloud/sign-in-return";
 import { useManualSignInCode } from "../../cloud/use-manual-sign-in-code";
@@ -205,6 +201,7 @@ export type AccountStatusMenuProps = {
 
 export function AccountStatusMenu(props: AccountStatusMenuProps) {
   const denAuth = useDenAuth();
+  const display = useControlPlaneDisplay({ brandAppName: useOrgRestrictions().brandAppName });
   const platform = usePlatform();
   const navigate = useNavigate();
   const { config: shellConfig } = useShellConfig();
@@ -275,16 +272,13 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
     status: denAuth.status,
     hasUser: user !== null,
   });
-  const denBaseUrl = readDenSettings().baseUrl;
-  const serverLabel = isDefaultControlPlaneUrl(denBaseUrl, HOSTED_DEFAULT_DEN_BASE_URL)
-    ? "OpenWork Cloud"
-    : formatControlPlaneHost(denBaseUrl);
+  const serverLabel = display.serviceName;
   const accountLabel = signedIn
     ? user.name?.trim() || user.email
     : restoringSession ? serverLabel : "Sign in";
   const accountDetail = signedIn
     ? serverLabel
-    : restoringSession ? "Restoring your session" : "Sync with OpenWork Cloud";
+    : restoringSession ? "Restoring your session" : t("den.service_sync", { service: display.serviceName });
 
   const runtimeStatus = props.showConnectionStatus
     ? resolveRuntimeStatus({
@@ -560,7 +554,7 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
             >
               <span className="inline-flex min-w-0 items-center gap-2">
                 <UserRound className="size-3.5" />
-                <span className="truncate">Sign in to OpenWork Cloud</span>
+                <span className="truncate">{t("den.service_signin", { service: display.serviceName })}</span>
               </span>
               <ArrowUpRight className="size-3.5" />
             </Button>
