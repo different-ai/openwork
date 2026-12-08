@@ -4,6 +4,8 @@ import { parseLocalPathReference } from "./local-path";
 type OpenTargetKind = "url" | "file";
 export type OpenTargetPreview = "browser" | "markdown" | "code" | "sheet" | "slides" | "document" | "image" | "pdf" | "html" | "text" | "external";
 
+export type OpenTargetVerification = "verified-present" | "verified-missing" | "unverified" | "verification-error";
+
 export interface TextData {
   kind: "text";
   data: string;
@@ -25,6 +27,7 @@ export type OpenTarget = {
   confidence: number;
   reason: string;
   exists?: boolean;
+  verification?: OpenTargetVerification;
   pathHints?: string[];
   resolvedPath?: string;
   fileScope?: "workspace" | "conversation";
@@ -57,6 +60,7 @@ export function sameOpenTargets(left: OpenTarget[], right: OpenTarget[]): boolea
       && target.confidence === other.confidence
       && target.reason === other.reason
       && target.exists === other.exists
+      && target.verification === other.verification
       && target.resolvedPath === other.resolvedPath
       && target.fileScope === other.fileScope
       && target.size === other.size
@@ -141,7 +145,7 @@ export function openTargetFromWorkspaceFile(
   metadata: { size?: number; updatedAt?: number } = {},
 ): OpenTarget | null {
   const target = targetFromFile(path, 100, "workspace tree");
-  return target ? { ...target, exists: true, ...metadata } : null;
+  return target ? { ...target, exists: true, verification: "verified-present", ...metadata } : null;
 }
 
 function shouldScanAssistantFileMentions(text: string) {
@@ -213,12 +217,16 @@ function isArtifactTarget(target: OpenTarget) {
   return target.kind === "url" || target.kind === "file";
 }
 
+export function openTargetVerification(target: Pick<OpenTarget, "verification" | "exists">): OpenTargetVerification {
+  return target.verification ?? (target.exists === true ? "verified-present" : target.exists === false ? "verified-missing" : "unverified");
+}
+
 export function isCollectibleArtifactTarget(target: OpenTarget) {
-  return target.kind === "file" && target.exists === true && SIDEBAR_ARTIFACT_FILE_PREVIEWS.has(target.preview);
+  return isOpenableFileTarget(target) && SIDEBAR_ARTIFACT_FILE_PREVIEWS.has(target.preview);
 }
 
 export function isOpenableFileTarget(target: OpenTarget) {
-  return target.kind === "file" && target.exists === true;
+  return target.kind === "file" && openTargetVerification(target) === "verified-present";
 }
 
 export function isLocalhostBrowserTarget(target: OpenTarget) {

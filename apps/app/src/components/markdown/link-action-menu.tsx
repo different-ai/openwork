@@ -83,7 +83,7 @@ export function LinkActionMenu({ target, anchor, onOpenTarget, onClose }: LinkAc
   };
 
   const handleOpenInPanel = () => {
-    onOpenTarget(effectiveTarget);
+    onOpenTarget(effectiveTarget, { intent: "preview" });
     onClose();
   };
 
@@ -106,7 +106,7 @@ export function LinkActionMenu({ target, anchor, onOpenTarget, onClose }: LinkAc
     }
     try {
       await navigator.clipboard.writeText(filePathForCopy(current, {
-        origin: isLocalWorkspace ? "local" : "unknown",
+        origin: isLocalWorkspace ? "local" : "remote",
         workspaceRoot,
         homeDir,
       }));
@@ -117,8 +117,8 @@ export function LinkActionMenu({ target, anchor, onOpenTarget, onClose }: LinkAc
   };
 
   const handleOpenWithApp = (app: DesktopApplication) => {
-    if (!canLaunch) return;
-    onOpenTarget(effectiveTarget, { external: true, appPath: app.appPath });
+    if (!canLaunch || !nativePath) return;
+    onOpenTarget(effectiveTarget, { external: true, appPath: app.appPath, appName: app.name, nativePath });
     onClose();
   };
 

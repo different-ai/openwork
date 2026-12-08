@@ -336,9 +336,12 @@ export function BrowserPanelContent({
     const syncBounds = () => {
       if (!ready || disposed) return;
       const bounds = computeBrowserBounds(content);
-      const occluded = extendedOccluders
-        ? hasNativeBrowserOccluder({ bounds, exclude: content.closest("[data-browser-fullscreen-dialog]"), doc: content.ownerDocument })
-        : hasNativeBrowserOccluder();
+      const occluded = hasNativeBrowserOccluder({
+        bounds,
+        exclude: extendedOccluders ? content.closest("[data-browser-fullscreen-dialog]") : null,
+        doc: content.ownerDocument,
+        extendedOccluders,
+      });
       boundsSync.sync(bounds, view.devicePixelRatio, occluded);
     };
 

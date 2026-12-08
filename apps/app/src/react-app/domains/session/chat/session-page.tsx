@@ -763,7 +763,13 @@ export function SessionPage(props: SessionPageProps) {
     workspaceType?: WorkspaceInfo["workspaceType"];
     sandboxBackend?: string | null;
   }, target: OpenTarget, options?: OpenTargetOptions, sourceSessionId?: string) => {
+    const appPath = options?.appPath;
+    const namedApp = appPath !== undefined;
     if (target.kind === "url" || target.preview === "browser") {
+      if (namedApp) {
+        toast.error(t("file_actions.named_app_failed", { file: target.name, app: options?.appName ?? appPath }));
+        return;
+      }
       const url = browserUrlForTarget(target);
       if (isElectronRuntime()) {
         if (options?.external) {
@@ -797,13 +803,25 @@ export function SessionPage(props: SessionPageProps) {
         },
       });
     };
-    const reportOpenError = () => showUnavailable();
+    const reportOpenError = (error: unknown) => {
+      if (!namedApp) { showUnavailable(); return; }
+      const description = error instanceof Error ? error.message : String(error);
+      toast.error(t("file_actions.named_app_failed", { file: target.name, app: options?.appName ?? appPath }), {
+        description,
+        action: { label: t("file_actions.copy_path"), onClick: () => {
+          void navigator.clipboard.writeText(target.value).catch(() => toast.info("Select the path in the message to copy it."));
+        } },
+      });
+    };
     const canOpenLocally = isElectronRuntime() && origin === "local";
     const sessionId = sourceSessionId ?? panelSessionId;
 
     const openNative = (path: string, action: "open" | "reveal") => {
+      if (appPath !== undefined) {
+        if (!canOpenLocally || action !== "open") return Promise.reject(new Error(unavailableFileMessage(origin)));
+        return openDesktopWithApp(path, appPath, runtime.workspaceRoot);
+      }
       if (!canOpenLocally) { showUnavailable(); return Promise.resolve(); }
-      if (options?.appPath && action === "open") return openDesktopWithApp(path, options.appPath, runtime.workspaceRoot);
       return openDesktopWorkspaceFile(runtime.workspaceRoot, path, { reveal: action === "reveal" }).then((result) => {
         if (result === "unavailable") showUnavailable();
         else if (result === "revealed" && action !== "reveal") toast.info("This file points outside the workspace, so it was shown in its folder instead.");
@@ -811,11 +829,11 @@ export function SessionPage(props: SessionPageProps) {
     };
 
     const openWorkspaceFile = (fileTarget: OpenTarget) => {
-      if (options?.external || !isCollectibleArtifactTarget(fileTarget)) {
-        if (!canOpenLocally || !isOpenableFileTarget(fileTarget)) { showUnavailable(); return; }
+      if (namedApp || (options?.intent !== "preview" && (options?.external || !isCollectibleArtifactTarget(fileTarget)))) {
+        if (!canOpenLocally || !isOpenableFileTarget(fileTarget)) { reportOpenError(unavailableFileMessage(origin)); return; }
         const native = nativeFileAction(runtime.workspaceRoot, fileTarget.resolvedPath ?? fileTarget.value, options);
         if (!native) {
-          showUnavailable();
+          reportOpenError(unavailableFileMessage(origin));
           return;
         }
         void openNative(native.path, native.action).catch(reportOpenError);
@@ -836,12 +854,17 @@ export function SessionPage(props: SessionPageProps) {
 
     const { client, runtimeWorkspaceId } = runtime;
     void (async () => {
+      if (namedApp && options?.nativePath) {
+        await openNative(options.nativePath, "open");
+        return;
+      }
       const plan = await planFileOpen(target, {
         origin,
         workspaceRoot: runtime.workspaceRoot,
         homeDir: canOpenLocally ? await getCachedDesktopHomeDir() : null,
         canOpenLocally,
         reveal: options?.reveal,
+        intent: namedApp ? undefined : options?.intent,
         sessionTargets: options?.sessionTargets,
         findOnComputer: canOpenLocally ? resolveDesktopChatFilePath : undefined,
         findInWorkspace: client && runtimeWorkspaceId
@@ -853,7 +876,12 @@ export function SessionPage(props: SessionPageProps) {
         return;
       }
       if (plan.kind === "unavailable") {
-        showUnavailable(plan.message);
+        if (namedApp) reportOpenError(plan.message);
+        else showUnavailable(plan.message);
+        return;
+      }
+      if (!namedApp && options?.intent === "preview") {
+        showUnavailable(t("file_actions.preview_unavailable"));
         return;
       }
       await openNative(plan.path, plan.action);

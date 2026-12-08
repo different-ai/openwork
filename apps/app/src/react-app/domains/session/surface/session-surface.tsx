@@ -2137,12 +2137,15 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       try {
         const response = await props.client.resolveArtifacts(props.workspaceId, openTargets, { sessionId: props.sessionId });
         if (!cancelled) {
-          const nextTargets = response.items as OpenTarget[];
+          const nextTargets = response.items.map((target): OpenTarget => ({
+            ...target,
+            verification: target.exists === true ? "verified-present" : target.exists === false ? "verified-missing" : "unverified",
+          }));
           updateVerifiedOpenTargets(nextTargets);
         }
       } catch {
         if (!cancelled) {
-          const nextTargets = openTargets.map((target) => ({ ...target, exists: target.kind === "url" }));
+          const nextTargets = openTargets.map((target): OpenTarget => target.kind === "url" ? { ...target, exists: true } : { ...target, exists: undefined, verification: "verification-error" });
           updateVerifiedOpenTargets(nextTargets);
         }
       }
