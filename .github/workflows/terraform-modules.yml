@@ -131,7 +131,7 @@ jobs:
               "$tool" validate
             )
           done
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         if: matrix.module == 'openwork-gcp-cloud-run'
         with:
           node-version: '24.22.1'
