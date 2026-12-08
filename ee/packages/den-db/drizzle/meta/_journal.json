@@ -1758,6 +1758,13 @@
       "when": 1796345137787,
       "tag": "0251_capability_tool_outcome_daily",
       "breakpoints": true
+    },
+    {
+      "idx": 252,
+      "version": "5",
+      "when": 1796688350387,
+      "tag": "0252_workerd_artifact_migration",
+      "breakpoints": true
     }
   ]
 }
