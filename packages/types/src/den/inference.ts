@@ -746,11 +746,3 @@ export function gatewayModelConfigurationError(config: Record<string, unknown>, 
   }
   return null;
 }
-
-/** Only HTTPS links on AWS-owned hosts may be shown as the place to approve an AWS IAM Identity Center sign-in. */
-export function isAwsSsoVerificationUrl(value: string): boolean {
-  let url: URL
-  try { url = new URL(value) } catch { return false }
-  return url.protocol === "https:" && !url.username && !url.password && !url.port
-    && /(?:^|\.)(?:amazonaws\.com|amazonaws\.com\.cn|awsapps\.com|awsapps\.cn|app\.aws|api\.aws|signin\.aws|aws\.amazon\.com)$/i.test(url.hostname)
-}
