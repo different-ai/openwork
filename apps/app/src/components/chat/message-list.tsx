@@ -64,7 +64,7 @@ import { SkillTool } from "@/components/tools/skill"
 import { TodoWriteTool } from "@/components/tools/todowrite"
 import { WebfetchTool } from "@/components/tools/webfetch"
 import { WebsearchTool } from "@/components/tools/websearch"
-import { useMessageList, useSessionErrorMessage, type MessageCopyRequest } from "@/components/chat/message-list-provider"
+import { useMessageList, useSessionErrorMessage, type MessageCopyRequest, type UserMessageLink } from "@/components/chat/message-list-provider"
 import { TaskSuggestions } from "@/components/chat/task-suggestions"
 import { useSessionReferencesMaybe, type SessionReferences } from "@/components/chat/session-reference-context"
 import { SessionReferenceLink } from "@/components/chat/session-reference-link"
@@ -92,7 +92,10 @@ import {
 import { ImageAttachmentBadge } from "@/components/chat/image-attachment-badge"
 import { AttachmentFileChip, ComposerBadgeChip, ComposerPillChip, PastedTextChip } from "@/components/chat/composer-pill"
 import { agentBadge, fileMentionBadge } from "@/react-app/domains/session/surface/composer/composer-chips"
-import { isChatAttachmentUrl } from "@/react-app/domains/session/sync/attachment-file-part"
+import { isChatAttachmentUrl } from "@/components/ui/file-actions/chat-attachment-url"
+import { FileActionMenu } from "@/components/ui/file-actions/file-action-menu"
+import { fileActionOverflow } from "@/components/ui/file-actions/file-action-trigger"
+import { useAttachmentActionMenu } from "@/components/ui/file-actions/use-attachment-action-menu"
 import { splitComposerPillText } from "@/react-app/domains/session/surface/composer/composer-pills"
 import { composerDraftFromSentParts, sentTextPartToken } from "@/react-app/domains/session/surface/composer/sent-message-tokens"
 import { Image } from "@/components/ui/image"
@@ -477,9 +480,12 @@ interface FileMessageProps {
   tone: "user" | "assistant"
 }
 
-function FileMessage({ part, tone }: FileMessageProps) {
+export function FileMessage({ part, tone }: FileMessageProps) {
   const openArtifactPath = useOpenArtifactPath()
-  const title = getFileTitle(part)
+  const { unifiedFileActionsEnabled, fileActionController } = useMessageList()
+  const controller = unifiedFileActionsEnabled ? fileActionController : undefined
+  const { target, actions: descriptors, handlers, menu, boundController } = useAttachmentActionMenu(part, controller)
+  const title = getFileTitle(part, target)
   const badge = getMediaBadge(part)
   const revealPath = getSafeFileRevealPath(part)
   const isImage = part.mediaType.startsWith("image/") && Boolean(part.url) && !revealPath
@@ -519,7 +525,10 @@ function FileMessage({ part, tone }: FileMessageProps) {
     </>
   )
 
-  const actions = downloadUrl || canReveal ? (
+  const renderActions = (overflow: boolean, className?: string) => boundController && target && descriptors.length ? (
+    <FileActionMenu {...menu} target={target} controller={boundController} actions={descriptors} trigger={overflow ? fileActionOverflow(target, className) : undefined} />
+  ) : null
+  const actions = controller ? renderActions(true) : downloadUrl || canReveal ? (
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
@@ -551,14 +560,17 @@ function FileMessage({ part, tone }: FileMessageProps) {
   ) : null
 
   if (isImage && tone === "user" && !revealPath) {
-    return <ImageAttachmentBadge src={part.url} alt={title} />
+    return <ImageAttachmentBadge src={part.url} alt={title} previewActions={handlers} actions={renderActions(true, "absolute end-0 top-0 size-5 bg-background/90 opacity-0 group-hover/attachment:opacity-100 group-focus-within/attachment:opacity-100 aria-expanded:opacity-100")} />
   }
 
   if (tone === "user" && revealPath && !isChatAttachmentUrl(part.url)) {
     return (
-      <button type="button" className="inline rounded-lg align-middle" onClick={() => openArtifactPath(revealPath)} title={`Open ${title} in Artifacts`}>
-        <ComposerBadgeChip badge={fileMentionBadge(revealPath)} className="mx-0" />
-      </button>
+      <>
+        <button type="button" className="inline rounded-lg align-middle" onClick={() => openArtifactPath(revealPath)} title={`Open ${title} in Artifacts`} {...handlers}>
+          <ComposerBadgeChip badge={fileMentionBadge(revealPath)} className="mx-0" />
+        </button>
+        {renderActions(false)}
+      </>
     )
   }
 
@@ -570,26 +582,34 @@ function FileMessage({ part, tone }: FileMessageProps) {
         bytes={fileBytes(part)}
         onOpen={revealPath ? () => openArtifactPath(revealPath) : undefined}
         actions={actions}
+        contextActions={handlers}
       />
     )
   }
 
   if (isImage) {
     return (
-      <Image
-        src={part.url}
-        alt={title}
-        loading="lazy"
-        decoding="async"
-        previewMaxWidth={280}
-        previewMaxHeight={160}
-        className="rounded-xl border border-border/70"
-      />
+      <>
+        <Image
+          src={part.url}
+          alt={title}
+          loading="lazy"
+          decoding="async"
+          previewMaxWidth={280}
+          previewMaxHeight={160}
+          className="rounded-xl border border-border/70"
+          previewActions={handlers}
+          lightboxToolbar={controller && target && descriptors.length ? (
+            <FileActionMenu modal={false} controller={controller} target={target} actions={descriptors} trigger={fileActionOverflow(target)} />
+          ) : undefined}
+        />
+        {renderActions(false)}
+      </>
     )
   }
 
   return (
-    <div className="flex h-auto w-fit min-w-0 max-w-full shrink items-center justify-start gap-2 rounded-xl border border-border/70 bg-background/40 ps-2 pe-2 py-1 text-left text-sm font-medium whitespace-normal">
+    <div className="flex h-auto w-fit min-w-0 max-w-full shrink items-center justify-start gap-2 rounded-xl border border-border/70 bg-background/40 ps-2 pe-2 py-1 text-left text-sm font-medium whitespace-normal" {...handlers}>
       {revealPath ? (
         <button
           type="button"
@@ -793,14 +813,14 @@ function fileBytes(part: FileUIPart) {
   return typeof bytes === "number" ? bytes : undefined
 }
 
-function renderSentTokenChip(part: UIMessage["parts"][number], key: string) {
+function renderSentTokenChip(part: UIMessage["parts"][number], key: string, renderPastedText?: (text: string) => React.ReactNode) {
   const token = sentTextPartToken(part)
   if (!token) return null
   switch (token.kind) {
     case "pill":
       return <ComposerPillChip key={key} pill={token.pill} />
     case "pasted":
-      return part.type === "text" ? <PastedTextChip key={key} text={part.text} /> : null
+      return part.type === "text" ? <PastedTextChip key={key} text={part.text} renderText={renderPastedText} /> : null
     case "agent":
       return <ComposerBadgeChip key={key} badge={agentBadge(token.name)} />
     case "file":
@@ -1001,6 +1021,25 @@ function renderUserText(text: string, highlightQuery: string | undefined, refere
   return nodes
 }
 
+function renderUserPasteLinks(text: string, links: readonly UserMessageLink[], highlightQuery?: string, references?: SessionReferences) {
+  const nodes: React.ReactNode[] = []
+  let cursor = 0
+  for (const { start, end, label, url } of links) {
+    const favicon = faviconUrlForHref(url)
+    nodes.push(
+      <React.Fragment key={`paste:pre:${start}`}>{renderUserText(text.slice(cursor, start), highlightQuery, references)}</React.Fragment>,
+      <a key={`paste:link:${start}`} href={url} title={url} target="_blank" rel="noreferrer noopener"
+        className="text-indigo-10 transition-colors hover:text-indigo-8 break-all">
+        {favicon ? <img src={favicon} alt="" aria-hidden="true" loading="lazy" decoding="async" className="me-1 inline-block size-3.5 rounded-[3px] align-[-2px]" /> : null}
+        {renderPlainTextWithSearchHighlights(label, highlightQuery, `paste:label:${start}`)}
+      </a>,
+    )
+    cursor = end
+  }
+  nodes.push(<React.Fragment key="paste:tail">{renderUserText(text.slice(cursor), highlightQuery, references)}</React.Fragment>)
+  return nodes
+}
+
 const FOLLOW_UP_WAITING_DELAY_MS = 600
 
 function FollowUpWaitingStatus() {
@@ -1019,6 +1058,7 @@ function FollowUpWaitingStatus() {
 const UserMessage = React.memo(
   ({ message }: UserMessageProps) => {
     const { onRevertToUserMessage, onEditUserMessage, highlightQuery, readOnly, waitingFollowUpIds } = useMessageList()
+    const { userLinkParser } = useMessageList()
     const references = useSessionReferencesMaybe()
     const wall = messageAutoAccessWall(message.metadata)
     const { sessionId, workspaceId } = useMessageList()
@@ -1075,12 +1115,14 @@ const UserMessage = React.memo(
                     onClick={openLink}
                   >
                     {inlineParts.map((part, index) => {
-                      const chip = renderSentTokenChip(part, `chip-${index}`)
+                      const chip = renderSentTokenChip(part, `chip-${index}`, userLinkParser
+                        ? (text) => renderUserPasteLinks(text, userLinkParser(text), highlightQuery, references)
+                        : undefined)
                       if (chip) return chip
                       if (part.type === "text") {
                         return (
                           <span key={`text-${index}`} className="whitespace-pre-wrap">
-                            {renderUserText(part.text, highlightQuery, references)}
+                            {userLinkParser ? renderUserPasteLinks(part.text, userLinkParser(part.text), highlightQuery, references) : renderUserText(part.text, highlightQuery, references)}
                           </span>
                         )
                       }

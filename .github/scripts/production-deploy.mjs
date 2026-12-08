@@ -171,7 +171,9 @@ export function assertVercelProject(project, name) {
   return project;
 }
 
-const liveRenderDeploy = (list) => (Array.isArray(list) ? list : []).map((item) => item?.deploy ?? item).find((deploy) => deploy?.status === "live");
+const unwrapDeploys = (list) => (Array.isArray(list) ? list : []).map((item) => item?.deploy ?? item).filter(Boolean);
+const liveRenderDeploy = (list) => unwrapDeploys(list).find((deploy) => deploy.status === "live");
+const activeRenderDeploy = (list) => unwrapDeploys(list).find((deploy) => RENDER_ACTIVE.has(deploy.status));
 
 export async function renderLive(name, { apiKey, fetchImpl = fetch }) {
   const spec = target(name);
@@ -189,38 +191,111 @@ export async function vercelLive(name, { token, fetchImpl = fetch }) {
   return { live: SHA.test(String(sha)) ? sha : null, autoDeploy: null };
 }
 
+export const RENDER_ACTIVE = new Set(["created", "queued", "build_in_progress", "update_in_progress", "pre_deploy_in_progress"]);
 const RENDER_FAILED = new Set(["build_failed", "update_failed", "pre_deploy_failed", "canceled"]);
 
 /** Deploy exactly `sha` (never the branch head) and wait until it is live. */
 export async function renderDeploy(name, sha, {
   apiKey, fetchImpl = fetch, waitMs = 25 * 60_000, intervalMs = 15_000,
   sleep = (ms) => new Promise((done) => setTimeout(done, ms)), now = Date.now, log = console.log,
+  root = ROOT, relationImpl = (live, head) => relation(live, head, { root }), maxSupersededRetries = 2,
 }) {
   assertSha(sha);
   const spec = target(name);
   assertRenderService(await request(fetchImpl, `${RENDER_API}/services/${spec.id}`, { token: apiKey }), name);
-  const created = await request(fetchImpl, `${RENDER_API}/services/${spec.id}/deploys`, {
-    token: apiKey, method: "POST", body: { commitId: sha, clearCache: "do_not_clear" },
-  });
-  let id = created?.id ?? null;
-  log(id ? `Render deploy ${id} of ${sha} started for ${name}.` : `Render queued a deploy of ${sha} for ${name}.`);
+  const listDeploys = async () => unwrapDeploys(await request(fetchImpl, `${RENDER_API}/services/${spec.id}/deploys?limit=20`, { token: apiKey }));
+  const coversSha = (candidateSha) => {
+    if (!SHA.test(String(candidateSha))) return false;
+    const history = relationImpl(candidateSha, sha);
+    return history === "same" || history === "behind";
+  };
   const deadline = now() + waitMs;
+  let supersededRetries = 0;
+
   for (;;) {
-    let deploy;
-    if (id) deploy = await request(fetchImpl, `${RENDER_API}/services/${spec.id}/deploys/${id}`, { token: apiKey });
-    else {
-      const list = await request(fetchImpl, `${RENDER_API}/services/${spec.id}/deploys?limit=20`, { token: apiKey });
-      deploy = (Array.isArray(list) ? list : []).map((item) => item?.deploy ?? item).find((item) => item?.commit?.id === sha);
-      id = deploy?.id ?? null;
+    // Wait for any in-progress deploy before starting ours so concurrent
+    // config/env redeploys are not canceled, and follow an active deploy that
+    // already covers `sha` instead of triggering a duplicate.
+    let id = null;
+    for (;;) {
+      const deploys = await listDeploys();
+      const active = activeRenderDeploy(deploys);
+      if (active) {
+        if (coversSha(active.commit?.id)) {
+          id = active.id;
+          log(`${name}: Render deploy ${id} of ${active.commit.id} is already ${active.status}; following it.`);
+          break;
+        }
+        if (now() >= deadline) throw new Error(`Render deploy of ${name} could not start in time; ${active.id} is still ${active.status}.`);
+        log(`${name}: waiting for active Render deploy ${active.id} (${active.status}) to finish before deploying ${sha.slice(0, 8)}.`);
+        await sleep(intervalMs);
+        continue;
+      }
+      const live = liveRenderDeploy(deploys);
+      if (coversSha(live?.commit?.id)) {
+        log(`${name} is already live on ${live.commit.id}.`);
+        return { id: live.id, status: "live" };
+      }
+      const created = await request(fetchImpl, `${RENDER_API}/services/${spec.id}/deploys`, {
+        token: apiKey, method: "POST", body: { commitId: sha, clearCache: "do_not_clear" },
+      });
+      id = created?.id ?? null;
+      log(id ? `Render deploy ${id} of ${sha} started for ${name}.` : `Render queued a deploy of ${sha} for ${name}.`);
+      break;
     }
-    const status = deploy?.status;
-    if (status === "live") { log(`${name} is live on ${sha}.`); return { id, status }; }
-    // Deactivated: it went live and a newer deploy already replaced it.
-    if (status === "deactivated") { log(`${name} deployed ${sha}; a newer deploy has since replaced it.`); return { id, status }; }
-    if (RENDER_FAILED.has(status)) throw new Error(`Render deploy ${id} of ${name} ended ${status}.`);
-    if (now() >= deadline) throw new Error(`Render deploy ${id ?? "(queued)"} of ${name} was not live in time (last status: ${status ?? "unknown"}).`);
-    log(`${name}: ${status ?? "waiting for the deploy to appear"}`);
-    await sleep(intervalMs);
+
+    let retry = false;
+    for (;;) {
+      let deploy;
+      if (id) deploy = await request(fetchImpl, `${RENDER_API}/services/${spec.id}/deploys/${id}`, { token: apiKey });
+      else {
+        const deploys = await listDeploys();
+        deploy = deploys.find((item) => item?.commit?.id === sha);
+        id = deploy?.id ?? null;
+      }
+      const status = deploy?.status;
+      if (status === "live") { log(`${name} is live on ${deploy?.commit?.id ?? sha}.`); return { id, status }; }
+      // Deactivated: it went live and a newer deploy already replaced it.
+      if (status === "deactivated") { log(`${name} deployed ${sha}; a newer deploy has since replaced it.`); return { id, status }; }
+      if (status === "canceled") {
+        // Render cancels an in-progress build when another deploy starts on the
+        // same service. Follow a newer deploy that already covers `sha`, or wait
+        // for an older-commit redeploy to finish and retry `sha`. Manual cancels
+        // leave no newer live/active deploy and still fail immediately.
+        const deploys = await listDeploys();
+        const index = id ? deploys.findIndex((item) => item.id === id) : -1;
+        const newer = index >= 0
+          ? deploys.slice(0, index)
+          : deploy?.createdAt
+            ? deploys.filter((item) => item.id !== id && item.createdAt && item.createdAt >= deploy.createdAt)
+            : [];
+        const replacement = newer.find((item) => item.status === "live" || RENDER_ACTIVE.has(item.status));
+        if (replacement) {
+          const replacementSha = replacement.commit?.id;
+          if (coversSha(replacementSha)) {
+            if (replacement.status === "live") {
+              log(`${name}: deploy ${id} was superseded by ${replacement.id}, which is live on ${replacementSha}.`);
+              return { id: replacement.id, status: "live" };
+            }
+            log(`${name}: deploy ${id} was superseded by ${replacement.id} (${replacementSha}); following it.`);
+            id = replacement.id;
+            continue;
+          }
+          if (supersededRetries < maxSupersededRetries) {
+            supersededRetries += 1;
+            log(`${name}: deploy ${id} was superseded by ${replacement.id} (${replacementSha ?? "unknown"}); waiting to redeploy ${sha.slice(0, 8)}.`);
+            retry = true;
+            break;
+          }
+        }
+        throw new Error(`Render deploy ${id} of ${name} ended canceled.`);
+      }
+      if (RENDER_FAILED.has(status)) throw new Error(`Render deploy ${id} of ${name} ended ${status}.`);
+      if (now() >= deadline) throw new Error(`Render deploy ${id ?? "(queued)"} of ${name} was not live in time (last status: ${status ?? "unknown"}).`);
+      log(`${name}: ${status ?? "waiting for the deploy to appear"}`);
+      await sleep(intervalMs);
+    }
+    if (!retry) return;
   }
 }
 

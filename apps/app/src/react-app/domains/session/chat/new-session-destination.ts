@@ -1,6 +1,6 @@
 import { workspaceSessionRoute } from "@/react-app/shell/workspace-routes";
 import { NEW_TASK_DRAFT_SESSION_ID, sessionDraftScopeKey } from "../sync/draft-store";
-import { useWorkbenchStore, workbenchSideChatsOf, type WorkbenchSessionTab } from "./workbench-store";
+import { useWorkbenchStore, workbenchSideChatsOf, type OpenSideChatOptions, type WorkbenchSessionTab } from "./workbench-store";
 import type { ComposerSessionState } from "../surface/composer-state-store";
 import { encodeComposerMentionValue } from "../surface/composer/mention-encoding";
 
@@ -29,21 +29,25 @@ export function draftWorkspaceChangeBlocked(source: string, destination: string,
   return draftHasWorkspaceFiles(state);
 }
 
-export function openNewSessionDraft(destination: NewSessionDestination, navigate: (path: string) => void) {
+export function openSideChatDraft(destination: NewSessionDestination & { parent: WorkbenchSessionTab }, options?: OpenSideChatOptions) {
   const workbench = useWorkbenchStore.getState();
+  const unsentDraft = workbenchSideChatsOf(workbench, destination.parent).find((chat) => chat.draftDestination);
+  const tab = unsentDraft ?? {
+    workspaceId: destination.parent.workspaceId,
+    workspaceTitle: destination.parent.workspaceTitle,
+    sessionId: newSessionDraftSlot(destination),
+    title: "Draft",
+    draftDestination: destination,
+  };
+  workbench.openSideChatForOwner(destination.parent, tab, options);
+}
+
+export function openNewSessionDraft(destination: NewSessionDestination, navigate: (path: string) => void, sidePaneOptions?: OpenSideChatOptions) {
   if (destination.parent) {
-    const unsentDraft = workbenchSideChatsOf(workbench, destination.parent).find((chat) => chat.draftDestination);
-    const tab = unsentDraft ?? {
-      workspaceId: destination.parent.workspaceId,
-      workspaceTitle: destination.parent.workspaceTitle,
-      sessionId: newSessionDraftSlot(destination),
-      title: "Draft",
-      draftDestination: destination,
-    };
-    workbench.openTab(tab);
-    workbench.setSideChat(destination.parent, tab);
+    openSideChatDraft({ ...destination, parent: destination.parent }, sidePaneOptions);
     return;
   }
+  const workbench = useWorkbenchStore.getState();
   workbench.focusPane("primary");
   const query = destination.groupId ? `?draftGroup=${encodeURIComponent(destination.groupId)}` : "";
   navigate(`${workspaceSessionRoute(destination.workspaceId)}${query}`);

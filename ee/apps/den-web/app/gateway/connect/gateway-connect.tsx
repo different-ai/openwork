@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { isAwsSsoVerificationUrl } from "@openwork/types/den/inference";
 import { Building2, Check, CircleAlert, Info, KeyRound, LoaderCircle, LockKeyhole } from "lucide-react";
 import { DenButton } from "../../(den)/_components/ui/button";
 import { DenSecretInput } from "../../(den)/_components/ui/secret-input";
@@ -59,12 +60,6 @@ function isAuthorizationUrl(method: ConnectMethod, url: URL) {
   return url.origin === "https://accounts.google.com" && url.pathname === "/o/oauth2/v2/auth";
 }
 
-function isAwsVerificationUrl(value: string) {
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && !url.username && !url.password && /(?:^|\.)(?:amazonaws\.com|awsapps\.com|app\.aws|aws\.amazon\.com)$/i.test(url.hostname);
-  } catch { return false; }
-}
 type IssueState = { status: string; message: string | null; keyCount: number };
 
 function readIssue(value: unknown): IssueState | null {
@@ -373,7 +368,7 @@ export function GatewayConnect() {
       const verificationUrl = readString(payload, "verificationUriComplete") ?? readString(payload, "verificationUri");
       const expiresIn: unknown = typeof payload === "object" && payload !== null ? Reflect.get(payload, "expiresIn") : null;
       const interval: unknown = typeof payload === "object" && payload !== null ? Reflect.get(payload, "interval") : null;
-      if (!nextAttempt || !/^aws_sso\.[A-Za-z0-9_-]{43}$/.test(nextAttempt) || !userCode || !verificationUrl || !isAwsVerificationUrl(verificationUrl)) throw new Error("invalid_aws_device");
+      if (!nextAttempt || !/^aws_sso\.[A-Za-z0-9_-]{43}$/.test(nextAttempt) || !userCode || !verificationUrl || !isAwsSsoVerificationUrl(verificationUrl)) throw new Error("invalid_aws_device");
       setAwsDevice({ attempt: nextAttempt, userCode, verificationUrl, expiresAt: Date.now() + (typeof expiresIn === "number" ? expiresIn : 600) * 1000 });
       window.open(verificationUrl, "_blank", "noopener,noreferrer");
       scheduleAwsPoll(nextAttempt, typeof interval === "number" ? interval : 5);

@@ -8,6 +8,7 @@ const restoreCatalog = stubPublicModelCatalog()
 const owners = new Map<string, string>()
 const computers: unknown[] = []
 const filesFlags: unknown[] = []
+const sessionInputs: unknown[] = []
 const prepared: { session: string; title: string; instructions: string }[] = []
 const savedFilesBySession = new Map<string, Array<{ id: string; name: string; mediaType: string; size: number; source: "agent" | "user"; createdAt: number; content: string }>>()
 const sent: { session: string; id: string; token: string; status: "running" | "completed" }[] = []
@@ -22,11 +23,19 @@ const runner = await startFakeHttpServer((request, raw, response) => {
     owners.set(session, text(field(body, "owner"), "chat owner"))
     computers.push(field(body, "computer"))
     filesFlags.push(field(body, "files"))
-    prepared.push({ session, title: text(field(body, "title"), "chat title"), instructions: text(field(body, "instructions"), "chat instructions") })
-    response.writeHead(201).end(JSON.stringify({ id: session, profile: "agent_chat" }))
+    sessionInputs.push(body)
+    if (field(body, "title") !== undefined) {
+      prepared.push({ session, title: text(field(body, "title"), "chat title"), instructions: text(field(body, "instructions"), "chat instructions") })
+    }
+    const engine = field(body, "engine")
+    response.writeHead(201).end(JSON.stringify({ id: session, profile: "agent_chat", ...(engine === "pi-durable" ? { engine } : {}) }))
     return
   }
   if (request.method === "POST") {
+    if (parts[4] === "desktop" && parts[5] === "viewer") {
+      response.end(JSON.stringify({ state: "paused" }))
+      return
+    }
     const body: unknown = JSON.parse(raw)
     assert.equal(field(body, "credentials", "mcpToken"), undefined)
     assert.match(text(field(body, "credentials", "resumeGrant"), "resume grant"), /^hrg_[A-Za-z0-9_-]{43}$/)
@@ -592,4 +601,63 @@ test("standing chat artifacts enable runner files, expose turn outputs, and gate
   assert.equal((await asOwner("GET", `${chat}/files/${fileId}`)).status, 404)
   assert.equal((await asOwner("GET", `${chat}/files/${fileId}/preview`)).status, 404)
   assert.equal((await asOwner("GET", chat)).status, 404)
+})
+
+test("standing chat turns and desktop viewers only request the durable engine when both features are on", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("Chat owner"), "Durable chat fixture")
+  const asOwner = den.as(owner, orgId)
+  await grantGatewayModels(den, owner, orgId, [owner])
+  assert.equal((await den.setFeature(orgId, "personalAgents", true)).status, 200)
+  const created = await asOwner("POST", "/v1/personal-agents", { name: "Notes agent", brief: "Help with notes." })
+  assert.equal(created.status, 201, summary(created))
+  const { id } = personalAgentDetailSchema.parse(created.body).agent
+  const path = `/v1/personal-agents/${id}`
+  const chat = `${path}/standing-chat`
+  const viewerPath = `${chat}/desktop/viewer`
+  const viewer = { view: "computer", control: false, wake: false, origin: "http://localhost:3005" } as const
+  const policy = await asOwner("PATCH", path, { toolPolicy: { connections: { computer: "allow" }, tools: {} } })
+  assert.equal(policy.status, 200, summary(policy))
+
+  async function expectEngine(clientMessageId: string, engine: "pi-durable" | undefined) {
+    const before = sessionInputs.length
+    const opened = await asOwner("POST", viewerPath, viewer)
+    assert.equal(opened.status, 200, summary(opened))
+    assert.equal(sessionInputs.length, before + 1)
+    assert.equal(field(sessionInputs[before], "engine"), engine)
+
+    const sentBefore = sent.length
+    const result = await asOwner("POST", chat, { clientMessageId, message: "Check the notes." })
+    assert.equal(result.status, 202, summary(result))
+    assert.equal(sessionInputs.length, before + 2)
+    assert.equal(field(sessionInputs[before + 1], "engine"), engine)
+    const entry = sent[sentBefore]
+    assert.ok(entry)
+    entry.status = "completed"
+    assert.equal((await asOwner("GET", chat)).status, 200)
+  }
+
+  await expectEngine("flag-off", undefined)
+  assert.equal((await den.setFeature(orgId, "runnerDurableEngine", true)).status, 200)
+  await expectEngine("both-on", "pi-durable")
+
+  assert.equal((await den.setFeature(orgId, "personalAgents", false)).status, 200)
+  const before = sessionInputs.length
+  assert.equal((await asOwner("POST", viewerPath, viewer)).status, 404)
+  assert.equal((await asOwner("POST", chat, { clientMessageId: "agents-off", message: "Check the notes." })).status, 404)
+  assert.equal(sessionInputs.length, before)
+
+  const { personalAgentAccess } = await import("../../src/personal-agents/access.js")
+  const { openStandingChatDesktopViewer, sendStandingChat } = await import("../../src/personal-agents/standing-chat.js")
+  const actor = { organizationId: orgId, memberId: owner.memberId, userId: owner.userId }
+  const agent = await personalAgentAccess(actor, id, true)
+  assert.ok(agent)
+  assert.deepEqual(await openStandingChatDesktopViewer(actor, agent, viewer), { ok: true, data: { state: "paused" } })
+  assert.equal(sessionInputs.length, before + 1)
+  assert.equal(field(sessionInputs[before], "engine"), undefined)
+  const sentBefore = sent.length
+  const result = await sendStandingChat(actor, agent, { clientMessageId: "agents-off", message: "Check the notes." })
+  assert.equal(result.turn?.status, "failed")
+  assert.equal(sessionInputs.length, before + 2)
+  assert.equal(field(sessionInputs[before + 1], "engine"), undefined)
+  assert.equal(sent.length, sentBefore)
 })

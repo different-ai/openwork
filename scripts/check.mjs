@@ -23,8 +23,8 @@ export const CHECKS = [
   },
   {
     name: "desktop-packaging-order",
-    command: ["node", "--test", "apps/desktop/scripts/electron-build.test.mjs"],
-    fix: "Build the embedded server's runtime dependencies before staging them for packaging.",
+    command: ["node", "--test", "apps/desktop/scripts/electron-build.test.mjs", "apps/desktop/scripts/electron-notarize-dmg.test.mjs"],
+    fix: "Build runtime dependencies before staging them and refresh macOS updater metadata after DMG stapling.",
   },
   {
     name: "desktop-electron",
@@ -37,9 +37,23 @@ export const CHECKS = [
       "apps/desktop/electron/client-certificates.test.mjs",
       "apps/desktop/electron/desktop-analytics.test.mjs",
       "apps/desktop/electron/computer-diagnostics.test.mjs",
+      "apps/desktop/electron/open-with-discovery.test.mjs",
+      "apps/desktop/electron/open-with-app-icons.test.mjs",
+      "apps/desktop/electron/finite-http-fetch.test.mjs",
+      "scripts/release/verify-macos-dmg.test.mjs",
       "scripts/release/verify-macos-manifest-min-os.test.mjs",
     ],
-    fix: "Fix the Electron permission, pop-out, clipboard, client-certificate, or macOS manifest minimum-OS regression above.",
+    fix: "Fix the Electron main-process regression above (Open With discovery, icons, or fetch transport), or repair the failing macOS installer/manifest check.",
+  },
+  {
+    name: "desktop-fetch-renderer",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/desktop-fetch-binary.test.ts", "tests/opencode-archive-transport.test.ts"],
+    fix: "Preserve binary bodies, request headers, and cancellation across the Electron fetch bridge.",
+  },
+  {
+    name: "file-action-parity",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/file-action-parity.test.ts", "tests/file-action-surfaces.test.tsx", "tests/chat-file-context.test.tsx", "tests/chat-file-native-resolution.test.ts", "tests/browser-bounds-sync.test.ts"],
+    fix: "Restore file menu policy and runtime parity, or fix native browser occlusion for overlapping menus.",
   },
   {
     name: "desktop-update-policy-contract",
@@ -95,6 +109,11 @@ export const CHECKS = [
     name: "node-source-imports",
     command: ["node", "scripts/check-node-source-imports.mjs"],
     fix: "Den API and the Gateway load this source in plain Node: import what Node can resolve, as the message says.",
+  },
+  {
+    name: "enterprise-docs-parity",
+    command: ["node", "scripts/check-enterprise-docs-parity.mjs"],
+    fix: "Update Enterprise deployment docs to match the actual bootstrap paths, fields and activation flow.",
   },
   {
     name: "outbound-access",

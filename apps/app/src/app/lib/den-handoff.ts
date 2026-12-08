@@ -253,7 +253,13 @@ export async function commitDenEnrollment(input: {
         return fail(message, { grantConsumed: true });
       }
 
-      if (denOriginComparisonKey(readDenBootstrapConfig().baseUrl) !== destinationKey) {
+      const persistedBootstrap = readDenBootstrapConfig();
+      if (options.bootstrap?.enterpriseActivation
+        && (!persistedBootstrap.enterpriseActivation?.activatedAt || !persistedBootstrap.enterpriseActivation?.denBaseUrl)) {
+        await setDenBootstrapConfig(bootstrapRestorePayload(previousBootstrap)).catch(() => undefined);
+        return fail("Unable to activate OpenWork Enterprise for this organization.", { grantConsumed: true });
+      }
+      if (denOriginComparisonKey(persistedBootstrap.baseUrl) !== destinationKey) {
         await setDenBootstrapConfig(bootstrapRestorePayload(previousBootstrap)).catch(() => undefined);
         return fail(fallback, { grantConsumed: true });
       }

@@ -1,9 +1,9 @@
 name: Packaged desktop smoke
 
-# Packages the real Linux desktop and boots it (app-smoke). It runs before each
-# alpha release is published (alpha-macos-aarch64.yml calls it and its publish
-# jobs wait for it) and on demand. It is not on PRs or ordinary dev pushes.
-# The macOS signed update install runs nightly in "Nightly regression".
+# Boots both Linux packages: Public runs app-smoke; Enterprise activates against a local HTTPS Den.
+# Alpha and release workflows require both jobs before publishing. Also available on demand.
+# Signed macOS update installation runs separately in Nightly regression.
+
 on:
   workflow_call:
     inputs:
@@ -26,9 +26,17 @@ permissions:
 
 jobs:
   packaged-smoke:
-    name: Build and boot the desktop app
+    name: Build and boot the ${{ matrix.flavor }} desktop
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - flavor: public
+            journey: app-smoke
+          - flavor: enterprise
+            journey: enterprise-first-launch-activation
     runs-on: blacksmith-16vcpu-ubuntu-2204
-    timeout-minutes: 18
+    timeout-minutes: 25
     steps:
       # Bootstrap before checkout or any action can execute repository code.
       - name: Prepare virtual display
@@ -175,16 +183,18 @@ jobs:
           rm -rf packages/types/dist
           pnpm --filter openwork-server build
       - name: Package and smoke-test the installed desktop
-        timeout-minutes: 7
+        timeout-minutes: 12
         env:
+          SMOKE_FLAVOR: ${{ matrix.flavor }}
+          SMOKE_JOURNEY: ${{ matrix.journey }}
           OPENWORK_PACKAGED_SMOKE_DIR: ${{ runner.temp }}/openwork-packaged-smoke
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: node apps/desktop/scripts/packaged-smoke.mjs --server-built
+        run: node apps/desktop/scripts/packaged-smoke.mjs --server-built --flavor "$SMOKE_FLAVOR" --journey "$SMOKE_JOURNEY"
       - name: Upload packaged smoke evidence and timings
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: packaged-desktop-smoke-${{ github.run_attempt }}
+          name: packaged-desktop-smoke-${{ matrix.flavor }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/openwork-packaged-smoke/timing.json
             ${{ runner.temp }}/openwork-packaged-smoke/profiles/**/electron.log

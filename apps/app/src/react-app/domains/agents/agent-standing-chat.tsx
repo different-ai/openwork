@@ -15,6 +15,7 @@ import { useLocal } from "@/react-app/kernel/local-provider";
 import type { TextComposerConversationMentions } from "@/react-app/kernel/text-composer-slot";
 
 import { AgentArtifactSurface, AgentDesktopBar, AgentDesktopCards } from "./agent-artifacts";
+import { useAgentImages, type AgentDraftImage } from "./use-agent-images";
 import { AgentChatDock } from "./agent-chat-dock";
 import { couldNotReachCloud, saveAgentData, useSavedAgentData } from "./agent-saved-data";
 import { AgentStarterChoices } from "./agent-greeting";
@@ -32,7 +33,7 @@ import { useAgentsRuntime, type AgentsRuntime } from "./agents-runtime";
 import { useAgentToolsQuery } from "./use-agent-permissions";
 import { agentsQueryRoot, isActiveRun, standingThreadKey, useAgentDetail, useAgentRequestsQuery, useAgentRunsQuery } from "./use-agents";
 
-type ThreadSend = { input: SendPersonalAgentChatMessage; createdAt: number };
+type ThreadSend = { input: SendPersonalAgentChatMessage; createdAt: number; images?: AgentDraftImage[] };
 
 const SAVE_WHILE_REPLYING_MS = 10_000;
 
@@ -62,6 +63,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
   const [text, setText] = useState("");
   const [starterSelection, setStarterSelection] = useState(0);
   const [references, setReferences] = useState<ConversationReference[]>([]);
+  const images = useAgentImages(runtime, agentId);
   const [mentionOpen, setMentionOpen] = useState(false);
   const [queued, setQueued] = useState<ThreadSend | null>(null);
   const held = useRef<ThreadSend | null>(null);
@@ -117,7 +119,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     mutationFn: ({ input }: ThreadSend) => runtime.client.sendPersonalAgentThreadMessage(runtime.organizationId, agentId, input),
     retry: false,
     onMutate: () => queryClient.cancelQueries({ queryKey }),
-    onError: (error, { input }) => {
+    onError: (error, { input, images: sentImages }) => {
       const isApprovalContinue = input.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX);
       if (isApprovalContinue && error instanceof DenApiError && error.status === 409 && error.code === "personal_agent_chat_busy") {
         if (!held.current || held.current.input.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX)) {
@@ -127,6 +129,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
       }
       if (!isApprovalContinue) {
         if (input.handBack) useAgentChatStore.getState().setSide(threadKey, { held: true });
+        if (sentImages?.length) images.restore(sentImages);
         setText((current) => current.trim() ? current : input.message);
         const previousReferences = input.references;
         if (previousReferences?.length) setReferences((current) => current.length ? current : [...previousReferences]);
@@ -197,11 +200,13 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
   const busy = running || send.isPending;
   function submit() {
     const message = draft.trim();
-    if (disabled || !message) return;
+    if (disabled || images.busy || (!message && !images.items.length)) return;
     scroll.jumpToLatest("auto");
     const attached = conversationMentionsEnabled && references.length > 0 ? references : [];
     if (busy || queued) {
       const queuedUserMessage = queued && !queued.input.clientMessageId.startsWith(APPROVAL_CONTINUE_PREFIX) ? queued : null;
+      const mergedImages = [...(queuedUserMessage?.images ?? []), ...images.items];
+      if (mergedImages.length > 4) return;
       const joined = queuedUserMessage ? `${queuedUserMessage.input.message}\n\n${message}` : message;
       if (joined.length > 16_000) return;
       const tookBack = takeBackDesktop(threadKey);
@@ -215,13 +220,16 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
       hold({
         input: {
           message: joined,
+          ...(mergedImages.length ? { attachments: mergedImages.map(({ url: _url, ...image }) => image) } : {}),
           clientMessageId: queuedUserMessage?.input.clientMessageId ?? crypto.randomUUID(),
           ...(mergedReferences.length > 0 ? { references: mergedReferences } : {}),
           ...(handBack ? { handBack: true } : {}),
         },
+        images: mergedImages,
         createdAt: queuedUserMessage?.createdAt ?? Date.now(),
       });
       setText("");
+      images.clear();
       setReferences([]);
       return;
     }
@@ -231,12 +239,15 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
     send.mutate({
       input: {
         message,
-        clientMessageId: uncertain && submitted?.message === message ? submitted.clientMessageId : crypto.randomUUID(),
+        ...(images.items.length ? { attachments: images.items.map(({ url: _url, ...image }) => image) } : {}),
+        clientMessageId: uncertain && submitted?.message === message && JSON.stringify(submitted.attachments ?? []) === JSON.stringify(images.items.map(({ url: _url, ...image }) => image)) ? submitted.clientMessageId : crypto.randomUUID(),
         ...(attached.length > 0 ? { references: attached } : {}),
         ...(handBack ? { handBack: true } : {}),
       },
+      images: [...images.items],
       createdAt: Date.now(),
     });
+    images.clear();
     setText("");
     setReferences([]);
   }
@@ -304,6 +315,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
             </div>
             : item.kind === "chat"
             ? <Fragment key={item.key}>
+              {item.inputs?.length ? <div className={AGENT_ROW_INSET}><ArtifactCards files={item.inputs} /></div> : null}
               <RemoteTranscriptView threadKey={`${threadKey}:${item.key}`} messages={item.messages}
                 running={item === lastChat && (running || Boolean(pending))} showThinking={local.prefs.showThinking} developerMode={false} assistantBubbles connectorIdentities={connectorIdentities} />
               {desktopEnabled && item.desktop ? (
@@ -330,7 +342,7 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
         </div>
         <JumpToLatestOverlay visible={scroll.showJumpToLatest} onJumpToLatest={scroll.jumpToLatest} />
       </div>
-      <AgentChatDock sessionId={sessionId} name={displayName} draft={draft} onDraftChange={setText} focusRequest={starterSelection}
+      <AgentChatDock images={images} sessionId={sessionId} name={displayName} draft={draft} onDraftChange={setText} focusRequest={starterSelection}
         onSend={submit} disabled={disabled} sending={false}
         onStop={running ? async () => {
           await runtime.client.stopPersonalAgentThread(runtime.organizationId, agentId);

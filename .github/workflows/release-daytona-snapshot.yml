@@ -111,7 +111,7 @@ jobs:
           ref: refs/tags/${{ steps.resolve.outputs.release_tag }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.9.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Install Daytona CLI
         # Pinned and checksum-verified because the CLI runs with DAYTONA_API_KEY.
@@ -233,11 +233,36 @@ jobs:
             exit 0
           fi
 
+          # Wait for any in-progress deploy so we do not cancel a running
+          # production-deploy or roll back past a commit that is about to go live.
+          active=""
+          for _ in $(seq 1 60); do
+            active="$(curl -sf "https://api.render.com/v1/services/${RENDER_DEN_SERVICE_ID}/deploys?limit=20" \
+              -H "Authorization: Bearer $RENDER_API_KEY" \
+              | jq -r '[.[] | (.deploy // .) | select(.status == "created" or .status == "queued" or .status == "build_in_progress" or .status == "update_in_progress" or .status == "pre_deploy_in_progress")][0] | if . then "\(.id) (\(.status))" else empty end')"
+            [ -z "$active" ] && break
+            echo "Waiting for active Render deploy $active to finish..."
+            sleep 10
+          done
+          if [ -n "$active" ]; then
+            echo "::warning::Active Render deploy $active did not finish within 10 minutes; skipping redeploy so it is not canceled. The pin will take effect on the next den-api deploy."
+            exit 0
+          fi
+
+          # Redeploy the commit Den API runs now. An empty body would deploy
+          # the dev head, which production-deploy.yml may not have released.
+          live="$(curl -sf "https://api.render.com/v1/services/${RENDER_DEN_SERVICE_ID}/deploys?limit=20" \
+            -H "Authorization: Bearer $RENDER_API_KEY" \
+            | jq -r '[.[] | (.deploy // .) | select(.status == "live")][0].commit.id // empty')"
+          if [ -z "$live" ]; then
+            echo "::warning::No live den-api deploy found; skipping redeploy. The pin will take effect on the next den-api deploy."
+            exit 0
+          fi
           response="$(curl -s -w '\n%{http_code}' -X POST \
             "https://api.render.com/v1/services/${RENDER_DEN_SERVICE_ID}/deploys" \
             -H "Authorization: Bearer $RENDER_API_KEY" \
             -H "Content-Type: application/json" \
-            -d '{}')"
+            -d "$(jq -n --arg commit "$live" '{commitId: $commit}')")"
           code="$(printf '%s' "$response" | tail -1)"
           body="$(printf '%s' "$response" | sed '$d')"
           if [ "$code" -ge 400 ]; then

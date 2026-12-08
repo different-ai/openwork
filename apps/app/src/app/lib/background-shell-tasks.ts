@@ -127,8 +127,16 @@ export type RunningJob = JobBase & (
 
 export const NO_RUNNING_JOBS: readonly RunningJob[] = [];
 
-export function readRunningJob(value: unknown, sessionId: string): RunningJob | null {
-  if (!isRecord(value) || value.sessionID !== sessionId || value.status !== "running"
+export type WorkspaceRunningJob = { sessionId: string; job: RunningJob };
+
+export function readWorkspaceRunningJob(value: unknown): WorkspaceRunningJob | null {
+  if (!isRecord(value) || typeof value.sessionID !== "string" || !value.sessionID) return null;
+  const job = readRunningJob(value);
+  return job ? { sessionId: value.sessionID, job } : null;
+}
+
+function readRunningJob(value: Record<string, unknown>): RunningJob | null {
+  if (value.status !== "running"
     || typeof value.id !== "string" || !isRecord(value.time) || typeof value.time.started !== "number") return null;
   const base = { id: value.id, startedAt: value.time.started };
   const title = typeof value.title === "string" ? value.title : "";

@@ -5,7 +5,7 @@ import { existsSync, readdirSync } from "node:fs";
 // evals/proofs (one-off agent proofs); a file can move between them and keeps
 // its basename, so lanes compare journeys by basename.
 const SPEC = /^evals\/(?:(?:specs|core)\/.+\.e2e|proofs\/.+\.proof)\.test\.ts$/;
-const PACKAGED_SPEC = /^evals\/(?:specs|core)\/(packaged-[^/]+)\.e2e\.test\.ts$/;
+const PACKAGED_SPEC = /^evals\/(?:specs|core)\/(packaged-[^/]+|enterprise-first-launch-activation)\.e2e\.test\.ts$/;
 const specBasename = spec => spec.slice(spec.lastIndexOf("/") + 1);
 // A spec opts into checkpoints with the Vitest tag, e.g. `{ tags: ["checkpoints"] }`.
 const CHECKPOINTS_TAG = /\btags\s*:\s*\[[^\]]*["'`]checkpoints["'`]/;
@@ -21,9 +21,6 @@ export function packagedJourney(spec) {
   return PACKAGED_SPEC.exec(spec)[1];
 }
 
-// Packaged journeys that need a signed macOS bundle; packaged-smoke-macos.mjs
-// builds and runs them. Any other packaged-* journey would run through the
-// Linux packaged-smoke.mjs, which boots only app-smoke and rejects other names.
 const MACOS_PACKAGED_JOURNEYS = new Set(["packaged-update-install"]);
 
 /** Runner operating system a packaged proof spec needs: "macos" or "linux". */
@@ -50,7 +47,7 @@ const docsOnlyFile = path => path.startsWith("packages/docs/") || path.endsWith(
 // changes this proof machinery. Packaged journeys need packaged binaries:
 // app-smoke runs in packaged smoke, and packaged-update-install (macOS) runs
 // nightly and when it changes.
-const PACKAGED_ONLY = /^(packaged-[^/]+|app-smoke)\.e2e\.test\.ts$/;
+const PACKAGED_ONLY = /^(packaged-[^/]+|app-smoke|enterprise-first-launch-activation)\.e2e\.test\.ts$/;
 // Too slow for machinery PRs (it relaunches the desktop app twice, ~8.5 min).
 // It runs on dev pushes and nightly, and on any PR that changes it.
 export const NIGHTLY_ONLY = new Set(["thread-continues-after-restart.e2e.test.ts"]);

@@ -1,7 +1,9 @@
 import type { Hono, MiddlewareHandler } from "hono"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
+import { bodyLimit } from "hono/body-limit"
 import { z } from "zod"
 import {
+  personalAgentImageSchema, personalAgentImageUploadSchema, PERSONAL_AGENT_IMAGE_MAX_BYTES,
   personalAgentCallAppResponseSchema,
   personalAgentCallAppSchema,
   personalAgentChatTurnResponseSchema,
@@ -23,6 +25,7 @@ import { invalidRequestSchema, jsonResponse, notFoundSchema } from "../../openap
 import { personalAgentAccess } from "../../personal-agents/access.js"
 import { desktopViewerOrigin } from "../../personal-agents/desktop-viewer-origin.js"
 import {
+  uploadStandingChatImage,
   downloadStandingChatFile,
   downloadStandingChatFilePreviewPage,
   listStandingChat,
@@ -88,6 +91,23 @@ export function registerPersonalAgentStandingChatRoutes<T extends RouteContext>(
     if (!agent || agent.state !== "active") return c.json(notFound, 404)
     const result = await sendStandingChat(actor, agent, c.req.valid("json"))
     return result.turn ? c.json({ turn: result.turn }, 202) : c.json({ error: result.error }, 409)
+  })
+
+  app.post(`${path}/images`, describeRoute({
+    "x-mcp": false, tags: ["Agents"], operationId: "uploadPersonalAgentStandingChatImage",
+    summary: "Attach an image to your private agent chat",
+    description: "Uploads a base64-encoded image to the signed-in member's private chat with the agent. Include the returned attachment in a subsequent sendPersonalAgentStandingChatMessage request to send it to the agent.",
+    responses: { 201: jsonResponse("Image kept for this member's chat.", personalAgentImageSchema), 400: jsonResponse("Invalid image.", invalidRequestSchema) },
+  }), orgMemberRoute(), gate, paramValidator(params), bodyLimit({ maxSize: 4 * Math.ceil(PERSONAL_AGENT_IMAGE_MAX_BYTES / 3) + 4096 }),
+  jsonValidator(personalAgentImageUploadSchema), async (c) => {
+    const actor = { ...personalAgentCaller(c), userId: c.get("organizationContext").currentMember.userId }
+    const agent = await personalAgentAccess(actor, c.req.valid("param").id, true)
+    if (!agent || agent.state !== "active") return c.json(notFound, 404)
+    const input = c.req.valid("json")
+    const bytes = Buffer.from(input.data, "base64")
+    if (!bytes.length || bytes.length > PERSONAL_AGENT_IMAGE_MAX_BYTES) return c.json({ error: "invalid_image" }, 400)
+    const image = await uploadStandingChatImage(actor, agent, { name: input.name, mediaType: input.mediaType, bytes: Uint8Array.from(bytes).buffer })
+    return image ? c.json(image, 201) : c.json({ error: "image_upload_unavailable" }, 503)
   })
 
   app.get(`${path}/files/:fileId`, describeRoute({

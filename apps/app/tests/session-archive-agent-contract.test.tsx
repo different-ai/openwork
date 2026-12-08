@@ -51,6 +51,8 @@ const { sessionWorkHeld } = await import("../src/app/lib/opencode-interruption")
 const { useSessionControlActions } = await import("../src/react-app/domains/session/control/session-control-actions");
 const { useSessionManagementStore } = await import("../src/react-app/domains/session/sidebar/session-management-store");
 const { useSessionActivityStore } = await import("../src/react-app/domains/session/status/session-activity-store");
+const { useBackgroundJobStore } = await import("../src/react-app/domains/session/status/background-job-store");
+const { addBackgroundShell, useBackgroundShellStore } = await import("../src/react-app/domains/session/status/background-shell-store");
 const { buildParentSideChats } = await import("../src/react-app/domains/session/sidebar/parent-side-chats");
 const { useWorkbenchStore, workbenchSessionKey } = await import("../src/react-app/domains/session/chat/workbench-store");
 const actEnvironment = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
@@ -241,6 +243,7 @@ describe("session.archive", () => {
     selectedSessionId?: string;
     parentSideChats?: boolean;
     sidebarExclusions?: Parameters<typeof buildParentSideChats>[1];
+    runtimeWorkspaceId?: string;
   } = {}) {
     const workspace: RouteWorkspace = {
       id: "ws", name: "Client A / Production", displayNameResolved: "Client A / Production", path: directory, preset: "starter", workspaceType: "local",
@@ -292,7 +295,8 @@ describe("session.archive", () => {
         workspaces: [workspace], sessionsByWorkspaceId: { ws: sessions }, selectedWorkspaceId: "ws",
         selectedWorkspaceRoot: directory, selectedSessionId: null, canCreateTask: false,
         openworkClient: endpoint.client, opencodeClient: createClient(engine.baseUrl),
-        endpointForWorkspace: () => endpoint, navigateToSession: () => {}, navigateToSessionRoot: () => {},
+        endpointForWorkspace: () => hooks.runtimeWorkspaceId ? { ...endpoint, workspaceId: hooks.runtimeWorkspaceId } : endpoint,
+        navigateToSession: () => {}, navigateToSessionRoot: () => {},
         createTaskInWorkspace: () => null, openModelPicker: () => {}, refreshRouteState: () => {}, reloadWorkspaceSessions: async () => {},
         archiveSession: archive.archiveSession,
       });
@@ -333,6 +337,31 @@ describe("session.archive", () => {
   cleanups.push(() => { errors.mockClear(); });
   const dialog = () => document.querySelector('[role="alertdialog"]');
   const dialogText = () => dialog()?.textContent ?? "";
+
+  test("list_sessions counts runtime-scoped shell and job activity under the desktop workspace", async () => {
+    const engine = startEngine();
+    const runtimeWorkspaceId = "runtime_workspace";
+    const shells = useBackgroundShellStore.getState();
+    const jobs = useBackgroundJobStore.getState();
+    const originalShells = shells.booksByWorkspaceId;
+    const originalJobs = jobs.jobsByWorkspaceId;
+    cleanups.push(() => {
+      useBackgroundShellStore.setState({ booksByWorkspaceId: originalShells });
+      useBackgroundJobStore.setState({ jobsByWorkspaceId: originalJobs });
+    });
+    shells.update(runtimeWorkspaceId, (book) => addBackgroundShell(book, {
+      id: "sh_test", sessionId: "ses_shell", command: "review", startedAt: 1, observedAt: 1,
+    }));
+    jobs.update(runtimeWorkspaceId, () => [{ sessionId: "ses_job", job: { id: "cm_test", kind: "codemode", label: "Review notes", startedAt: 1 } }]);
+    await mountArchive(engine, [session("ses_shell", "Shell", 3), session("ses_job", "Job", 2), session("ses_idle", "Idle", 1)], { runtimeWorkspaceId });
+    const api = window.__openworkControl;
+    if (!api) throw new Error("control API was not published");
+    await act(async () => {
+      expect(await api.execute("session.list_sessions")).toMatchObject({ ok: true, result: [
+        { sessionId: "ses_shell", working: true }, { sessionId: "ses_job", working: true }, { sessionId: "ses_idle", working: false },
+      ] });
+    });
+  });
 
   test("an agent archiving another working session is refused through its own channel: no dialog, nothing stopped", async () => {
     const engine = startEngine();

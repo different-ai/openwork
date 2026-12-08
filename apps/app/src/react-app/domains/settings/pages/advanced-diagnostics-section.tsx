@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronRight, Copy } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { t } from "@/i18n";
+import { formatControlPlaneHost } from "../cloud/control-plane-url";
 import type { OpenworkCloudMcpHealth } from "@/app/lib/openwork-server";
 import { sanitizeCloudMcpHealthDiagnostic } from "@/app/lib/diagnostic-sanitizer";
 import { RefreshButton, SettingsInset, SettingsNotice, SettingsStatusBadge } from "../settings-section";
@@ -123,6 +125,7 @@ function TechnicalDetails(props: { health: OpenworkCloudMcpHealth }) {
 }
 
 export interface AdvancedDiagnosticsSectionProps {
+  controlPlaneUrl?: string;
   appVersion: string | null;
   signedIn: boolean;
   orgSelected: boolean;
@@ -173,6 +176,7 @@ export function AdvancedDiagnosticsSection(props: AdvancedDiagnosticsSectionProp
     health: props.cloudMcpHealth,
   });
   const facts = [
+    props.controlPlaneUrl ? t("den.server_summary", { host: formatControlPlaneHost(props.controlPlaneUrl) }) : null,
     diagnosticsVersionLine({ appVersion: props.appVersion, health: props.cloudMcpHealth }),
     props.cloudMcpHealth ? formatCheckedAt(props.cloudMcpHealth.checkedAt) : null,
   ].filter((fact): fact is string => Boolean(fact));

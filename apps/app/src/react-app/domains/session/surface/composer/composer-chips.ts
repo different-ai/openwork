@@ -123,9 +123,9 @@ export function lineCount(text: string): number {
   return text ? text.split(/\r\n|\r|\n/).length : 0;
 }
 
-export function pastedTextBadge(lines: number): ComposerBadge {
+export function pastedTextBadge(lines: number, links = 0): ComposerBadge {
   return {
-    kind: "pasted", label: "Pasted text", meta: `${lines} line${lines === 1 ? "" : "s"}`,
+    kind: "pasted", label: "Pasted text", meta: `${lines} line${lines === 1 ? "" : "s"}${links ? ` · ${links} link${links === 1 ? "" : "s"}` : ""}`,
     title: "Pasted text", tone: "gray", slot: { icon: "lines" }, disclosure: true,
   };
 }

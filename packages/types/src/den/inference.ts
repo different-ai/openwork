@@ -581,6 +581,18 @@ export const gatewayAwsSsoSettingsSchema = z.object({
 export type GatewayAwsSsoSettings = z.infer<typeof gatewayAwsSsoSettingsSchema>;
 
 /**
+ * Only HTTPS links on AWS-owned hosts may be shown as the place to approve an
+ * IAM Identity Center device sign-in. Den API checks AWS's answer with this and
+ * the browser connect page checks Den's answer with the same rule.
+ */
+export function isAwsSsoVerificationUrl(value: string): boolean {
+  let url: URL;
+  try { url = new URL(value); } catch { return false; }
+  return url.protocol === "https:" && !url.username && !url.password && !url.port
+    && /(?:^|\.)(?:amazonaws\.com|amazonaws\.com\.cn|awsapps\.com|awsapps\.cn|app\.aws|api\.aws|signin\.aws|aws\.amazon\.com)$/i.test(url.hostname);
+}
+
+/**
  * Member IAM Identity Center sign-in (Amazon Bedrock). The token, the OIDC client
  * it was issued to, and the account and permission set it was approved for.
  */

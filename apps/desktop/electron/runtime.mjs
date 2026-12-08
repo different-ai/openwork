@@ -1994,6 +1994,7 @@ export function createRuntimeManager({
     // into EADDRINUSE (see apps/server/src/serve-node.ts), so the bound port
     // below is authoritative.
     const handle = await startEmbeddedServer({
+      desktopWorkspaceMcpApps: true,
       host,
       port: portSelection.port,
       corsOrigins: ["*"],

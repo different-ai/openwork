@@ -5,6 +5,29 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const otherLockfiles = new Set(["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "bun.lock", "bun.lockb"]);
+const gitRepoLocationEnvVars = new Set([
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_COMMON_DIR",
+  "GIT_DIR",
+  "GIT_GRAFT_FILE",
+  "GIT_IMPLICIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_NO_REPLACE_OBJECTS",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_PREFIX",
+  "GIT_REPLACE_REF_BASE",
+  "GIT_SHALLOW_FILE",
+  "GIT_WORK_TREE",
+]);
+
+export function cleanGitEnv(baseEnv = process.env) {
+  const env = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (gitRepoLocationEnvVars.has(key)) continue;
+    env[key] = value;
+  }
+  return env;
+}
 
 export function repositoryPolicyProblems(files, packageManager) {
   const problems = [];
@@ -23,7 +46,7 @@ export function repositoryPolicyProblems(files, packageManager) {
 }
 
 export function checkRepositoryPolicy(repoRoot = root) {
-  const files = execFileSync("git", ["ls-files", "-z", "--cached"], { cwd: repoRoot, encoding: "utf8" }).split("\0").filter(Boolean);
+  const files = execFileSync("git", ["ls-files", "-z", "--cached"], { cwd: repoRoot, env: cleanGitEnv(), encoding: "utf8" }).split("\0").filter(Boolean);
   const { packageManager } = JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8"));
   return repositoryPolicyProblems(files, packageManager);
 }

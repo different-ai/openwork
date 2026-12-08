@@ -46,6 +46,16 @@ describe("human session actions share one menu/palette definition", () => {
     expect(palette.every((entry) => entry.detail?.includes("Main conversation"))).toBe(true);
   });
 
+  test("native menu labels retain shortcut hints and prioritize disabled reasons", () => {
+    expect(serializeMenuActions([
+      { type: "item", id: "additional", label: "Open in additional pane", shortcutHint: "⌥" },
+      { type: "item", id: "blocked", label: "Open", shortcutHint: "Alt", disabled: true, disabledReason: "Workspace is offline" },
+    ])).toEqual([
+      { type: "item", id: "additional", label: "Open in additional pane (⌥)", enabled: true },
+      { type: "item", id: "blocked", label: "Open (Workspace is offline)", enabled: false },
+    ]);
+  });
+
   test("retired Settle is absent from native menus and palette", async () => {
     const menu = actions();
     expect(serializeMenuActions(menu).some((entry) => entry.type === "item" && entry.id === "settle")).toBe(false);

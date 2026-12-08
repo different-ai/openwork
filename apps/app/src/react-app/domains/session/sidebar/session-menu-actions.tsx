@@ -1,8 +1,9 @@
-import { Archive, ArchiveRestore, Columns2, FolderPlus, Maximize2, PanelLeft, Pencil, Plus, Pin, PinOff, Tag, Trash2, X } from "lucide-react";
+import { Archive, ArchiveRestore, Columns2, CornerLeftUp, FolderPlus, Maximize2, PanelLeft, Pencil, Plus, Pin, PinOff, Tag, Trash2, X } from "lucide-react";
 
 import type { MenuAction } from "@/components/ui/action-menu-model";
 import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import { t } from "@/i18n";
+import { isMacPlatform } from "@/app/utils";
 
 export type SessionActionTarget = { workspaceId: string; sessionId: string; title: string };
 
@@ -37,6 +38,17 @@ export function buildSessionGroupActions(options: GroupActionsOptions): MenuActi
   ];
 }
 
+export function buildMoveToSidebarAction(onSelect: () => void): MenuAction {
+  return { type: "item", id: "move-to-sidebar", label: t("session_management.move_to_sidebar"), icon: <PanelLeft className="size-4" />, onSelect };
+}
+
+export function buildOpenAdditionalPaneAction(onSelect: () => void): MenuAction {
+  return {
+    type: "item", id: "open-additional-pane", label: t("session_management.open_in_additional_pane"),
+    icon: <Columns2 className="size-4" />, shortcutHint: isMacPlatform() ? "⌥" : "Alt", onSelect,
+  };
+}
+
 export function buildSessionMenuActions(options: GroupActionsOptions & {
   isPinned: boolean;
   isArchived: boolean;
@@ -44,9 +56,14 @@ export function buildSessionMenuActions(options: GroupActionsOptions & {
   onStartSideChat?: () => void;
   startSideChatDisabledReason?: string;
   onOpenSplit?: () => void;
+  onOpenAdditionalPane?: () => void;
   onCloseSplit?: () => void;
   onMoveToSidebar?: () => void;
+  onReturnToParent?: () => void;
+  returnToParentLabel?: string;
+  returnToParentDisabledReason?: string;
   onOpenAsMain?: () => void;
+  openAsMainLabel?: string;
   onRename?: () => void;
   onArchive?: () => void;
   onDelete?: () => void;
@@ -64,6 +81,7 @@ export function buildSessionMenuActions(options: GroupActionsOptions & {
     type: "item", id: "open-split", label: t("session_management.open_in_split_view"), icon: <Columns2 className="size-4" />,
     dataAttributes: { "data-session-menu-open-split": true }, onSelect: options.onOpenSplit,
   });
+  if (options.onOpenAdditionalPane) actions.push(buildOpenAdditionalPaneAction(options.onOpenAdditionalPane));
   if (options.onCloseSplit) actions.push({
     type: "item", id: "close-split", label: t("session_management.close_split_view"), icon: <Columns2 className="size-4" />,
     dataAttributes: { "data-session-menu-close-split": true }, onSelect: options.onCloseSplit,
@@ -75,12 +93,14 @@ export function buildSessionMenuActions(options: GroupActionsOptions & {
     type: "item", id: "move-to-group", label: t("session_management.move_to_group"), icon: <Tag className="size-4" />,
     submenu: buildSessionGroupActions(options), submenuClassName: { dropdown: "w-52" },
   });
-  if (options.onMoveToSidebar) actions.push({
-    type: "item", id: "move-to-sidebar", label: t("session_management.move_to_sidebar"), icon: <PanelLeft className="size-4" />,
-    onSelect: options.onMoveToSidebar,
+  if (options.onMoveToSidebar) actions.push(buildMoveToSidebarAction(options.onMoveToSidebar));
+  if (options.onReturnToParent && options.returnToParentLabel) actions.push({
+    type: "item", id: "return-to-parent", label: options.returnToParentLabel, icon: <CornerLeftUp className="size-4" />,
+    disabled: Boolean(options.returnToParentDisabledReason), disabledReason: options.returnToParentDisabledReason,
+    onSelect: options.onReturnToParent,
   });
   if (options.onOpenAsMain) actions.push({
-    type: "item", id: "open-as-main", label: t("session_management.expand_side_chat"), icon: <Maximize2 className="size-4" />,
+    type: "item", id: "open-as-main", label: options.openAsMainLabel ?? t("session_management.expand_side_chat"), icon: <Maximize2 className="size-4" />,
     onSelect: options.onOpenAsMain,
   });
   if (options.onArchive) actions.push({
@@ -89,6 +109,42 @@ export function buildSessionMenuActions(options: GroupActionsOptions & {
   });
   if (options.onDelete) actions.push({ type: "separator" }, {
     type: "item", id: "delete", label: t("workspace_list.delete_session"), icon: <Trash2 className="size-4" />,
+    variant: "destructive", onSelect: options.onDelete,
+  });
+  return actions;
+}
+
+export function buildOwnedSideChatMenuActions(options: {
+  onOpenAdditionalPane?: () => void;
+  onCloseSidePane?: () => void;
+  onOpenAsMain: () => void;
+  onMoveToSidebar?: () => void;
+  onRename?: () => void;
+  onArchive?: () => void;
+  onDelete?: () => void;
+}): MenuAction[] {
+  const actions: MenuAction[] = [];
+  if (options.onOpenAdditionalPane) actions.push(buildOpenAdditionalPaneAction(options.onOpenAdditionalPane));
+  if (options.onCloseSidePane) actions.push({
+    type: "item", id: "close-split", label: t("session_management.close_owned_side_pane"),
+    icon: <X className="size-4" />, onSelect: options.onCloseSidePane,
+  });
+  actions.push({
+    type: "item", id: "open-as-main", label: t("session_management.open_side_chat_full_screen"),
+    icon: <Maximize2 className="size-4" />, onSelect: options.onOpenAsMain,
+  });
+  if (options.onMoveToSidebar) actions.push(buildMoveToSidebarAction(options.onMoveToSidebar));
+  if (options.onRename || options.onArchive) actions.push({ type: "separator" });
+  if (options.onRename) actions.push({
+    type: "item", id: "rename", label: t("session_management.rename_side_chat"),
+    icon: <Pencil className="size-4" />, onSelect: options.onRename,
+  });
+  if (options.onArchive) actions.push({
+    type: "item", id: "archive", label: t("session_management.archive_side_chat"),
+    icon: <Archive className="size-4" />, onSelect: options.onArchive,
+  });
+  if (options.onDelete) actions.push({ type: "separator" }, {
+    type: "item", id: "delete", label: t("session.delete"), icon: <Trash2 className="size-4" />,
     variant: "destructive", onSelect: options.onDelete,
   });
   return actions;

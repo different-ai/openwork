@@ -14,6 +14,9 @@ import type { Config } from "./config.js"
 import { FILE_TOOL_NAMES } from "./files.js"
 import { agentChatMcpConnector, remoteMcpConnector } from "./mcp.js"
 import { anthropicModel, createModelAdapter, openAIModel, openAIResponsesModel } from "./model.js"
+import type { HeadlessModelAccess } from "@openwork-ee/headless-protocol"
+import { PI_ENGINE, type Engine, type PiEngineOptions } from "./pi/contract.js"
+import { LazyEngine } from "./pi/lazy.js"
 import { gatewayModelCatalog } from "./model-catalog.js"
 import { createModelProbe } from "./model-probe.js"
 export { gatewayModelCatalog } from "./model-catalog.js"
@@ -34,10 +37,13 @@ const TRACE_FAILURE_REPORT_MS = 10 * 60_000
 
 export type StepHost = { stepAlarm: true; wake: () => void }
 
+export type EngineFactory = (options: Omit<PiEngineOptions, "host">) => Engine | Promise<Engine>
+
 export type CellsHost = {
   memory?: MemoryResolver
   cells?: CellsStore
   indexHeld?: () => boolean
+  createEngine?: EngineFactory
 }
 
 export async function createRuntime(config: Config, store: Store, stepHost?: StepHost, cellsHost: CellsHost = {}) {
@@ -170,17 +176,25 @@ export async function createRuntime(config: Config, store: Store, stepHost?: Ste
         errors,
       })
     : undefined
-  const runner = new Runner({
+  const model = config.model.protocol === "anthropic"
+    ? anthropicModel({ baseUrl: config.model.baseUrl, maxOutputTokens: config.model.maxOutputTokens, fetch: modelFetch })
+    : config.model.protocol === "openai-responses"
+      ? openAIResponsesModel({ baseUrl: config.model.baseUrl, maxOutputTokens: config.model.maxOutputTokens, fetch: modelFetch })
+      : openAIModel({ baseUrl: config.model.baseUrl, maxOutputTokens: config.model.maxOutputTokens, fetch: modelFetch })
+  const common = {
     store,
-    model:
-      config.model.protocol === "anthropic"
-        ? anthropicModel({ baseUrl: config.model.baseUrl, maxOutputTokens: config.model.maxOutputTokens, fetch: modelFetch })
-        : config.model.protocol === "openai-responses"
-          ? openAIResponsesModel({ baseUrl: config.model.baseUrl, maxOutputTokens: config.model.maxOutputTokens, fetch: modelFetch })
-          : openAIModel({ baseUrl: config.model.baseUrl, maxOutputTokens: config.model.maxOutputTokens, fetch: modelFetch }),
+    model,
     defaultModel: config.model.model,
     defaultModelApiKey: config.model.defaultApiKey,
-    modelForAccess: (access) => createModelAdapter(access, { maxOutputTokens: config.model.maxOutputTokens, fetch: modelFetch }),
+    modelForAccess: (access: HeadlessModelAccess) => createModelAdapter(access, { maxOutputTokens: config.model.maxOutputTokens, fetch: modelFetch }),
+    agentChatMcp: config.mcp ? agentChatMcpConnector(config.mcp.url) : undefined,
+    events,
+    files,
+    computer,
+    resume,
+  }
+  const runner = new Runner({
+    ...common,
     mcp: config.mcp
       ? remoteMcpConnector({
           url: config.mcp.url,
@@ -188,15 +202,10 @@ export async function createRuntime(config: Config, store: Store, stepHost?: Ste
           reservedNames: new Set([...FILE_TOOL_NAMES, ...SAVED_FILE_TOOL_NAMES, ...REACTION_TOOL_NAMES, ...TASK_TOOL_NAMES, ...(computer?.toolNames ?? []), ...(computer?.desktopTools?.map(tool => tool.name) ?? [])]),
         })
       : undefined,
-    agentChatMcp: config.mcp ? agentChatMcpConnector(config.mcp.url) : undefined,
     limits: config.limits,
     systemPrompt: config.systemPrompt,
-    events,
-    files,
-    computer,
     errors,
     workbotTelemetry: workbotTelemetryReporter(config),
-    resume,
     siteLogins: denSiteLoginsClient(config.selfResume),
     storage,
     ...(cellsHost.memory ? { memory: cellsHost.memory } : {}),
@@ -204,10 +213,28 @@ export async function createRuntime(config: Config, store: Store, stepHost?: Ste
     ...(trace.enabled ? { trace, ...(config.trace.runnerVersion ? { runnerVersion: config.trace.runnerVersion } : {}) } : {}),
   })
   const steps = runner.recoverSteps()
-  const app = createApp({ store, runner, apiToken: config.apiToken, healthConfig: config, computerFleet: config, models: gatewayModelCatalog(config), modelProbe: createModelProbe(config, modelFetch), events, files, computer, errors, cells: cellsHost.cells, memory: cellsHost.memory, storage, trace })
+  const engine = await cellsHost.createEngine?.({ ...common, limits: { ...config.limits, maxOutputTokens: config.model.maxOutputTokens } })
+  if (engine) {
+    await engine.recover()
+    background.register({ name: "pi-engine-wake", nextAt: () => engine.nextWakeAt(), run: () => engine.wake() })
+    background.register({
+      name: "pi-session-deletion",
+      nextAt: () => (!(engine instanceof LazyEngine) || engine.loaded) && store.pendingPiDeletions().length ? 0 : null,
+      run: async () => {
+        await Promise.all(store.pendingPiDeletions().map((id) => store.completePiDeletion(id, () => engine.deleteSession(id))))
+      },
+    })
+  }
+  const app = createApp({ store, runner, engine, apiToken: config.apiToken, healthConfig: config, computerFleet: config, models: gatewayModelCatalog(config), modelProbe: createModelProbe(config, modelFetch), events, files, computer, errors, cells: cellsHost.cells, memory: cellsHost.memory, storage, trace })
   return {
     app,
     runner,
+    engine,
+    idle: async () => { await Promise.all([runner.idle(), engine?.idle()]) },
+    shutdown: async () => {
+      await Promise.all([runner.shutdown(), engine?.shutdown()])
+      await resume?.settled()
+    },
     recovered,
     steps,
     blobKind: blobs?.kind ?? "off",
@@ -218,7 +245,15 @@ export async function createRuntime(config: Config, store: Store, stepHost?: Ste
     selfResume: resume
       ? {
           sweep: () =>
-            runner.selfResume().then(
+            runner.selfResume(({ sessionId, messageId, credentials }, session) => {
+              if (session?.engine !== PI_ENGINE) return undefined
+              if (!engine?.owns(sessionId) || store.piDeletionInProgress(sessionId)) return { ok: false }
+              if (credentials.readOnly) return { ok: false }
+              const { mcpToken, modelAccess, resumeGrant } = credentials
+              return store.withPiOperation(sessionId, () =>
+                engine.send({ sessionId, messageId, prompt: "", credentials: { agentChatToken: mcpToken, ...(modelAccess ? { modelAccess } : {}), resumeGrant } }),
+              )
+            }).then(
               () => undefined,
               (error: unknown) => {
                 console.error("[headless-runner] self-resume sweep failed", { error: error instanceof Error ? error.message : "unknown" })

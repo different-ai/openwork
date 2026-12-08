@@ -29,6 +29,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { LexicalPromptEditor, syncAttachmentChipStatus, type ComposerAttachmentToken, type LexicalPromptEditorHandle } from "./editor";
+import { isHtmlTextPaste, isOfficeTextPaste } from "./html-paste-links";
 import type { ComposerMentionKind } from "./mention-encoding";
 import {
   connectSkillSlashCommandOptions,
@@ -39,7 +40,7 @@ import {
   type SlashTrigger,
 } from "./slash-command";
 import { encodeConnectSkillToken } from "./connect-skill-token";
-import { FILE_URL_RE, HTTP_URL_RE, type PastedTextChip } from "./pasted-text";
+import { FILE_URL_RE, HTTP_URL_RE, type PastedTextChip, type PasteTextOptions } from "./pasted-text";
 import { loadSessionConnectCapabilities } from "@/react-app/domains/connections/cloud-inventory-cache";
 import { useOrgMcpConnections } from "@/react-app/domains/connections/use-org-mcp-connections";
 import {
@@ -149,7 +150,8 @@ type ComposerProps = {
   onInsertMention: (kind: ComposerMentionKind, value: string, draft?: string) => void;
   inputHistory?: string[];
   followUpSuggestion?: string | null;
-  onPasteText: (text: string, draftOffset?: number) => void;
+  pasteLinks?: boolean;
+  onPasteText: (text: string, draftOffset?: number, restoredLinkCount?: number, options?: PasteTextOptions) => PastedTextChip | void;
   onUnsupportedFileLinks: (links: string[]) => void;
   pastedText: PastedTextChip[];
   onExpandPastedText: (id: string) => void;
@@ -299,6 +301,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const [mcpLoaded, setMcpLoaded] = useState(Boolean(props.mcpServers?.length));
   const [mcpLoading, setMcpLoading] = useState(false);
   const [dropzoneActive, setDropzoneActive] = useState(false);
+  const pasteLinks = props.pasteLinks === true;
   const editorRef = useRef<LexicalPromptEditorHandle | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const imeComposingRef = useRef(false);
@@ -1687,10 +1690,12 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               onExpandPastedText={handleExpandPastedText}
               onExpandAttachment={setExpandedAttachmentId}
               onRemoveAttachment={props.onRemoveAttachment}
+              pasteLinks={pasteLinks}
               onPasteText={props.onPasteText}
               onPaste={(event) => {
+                const officeText = pasteLinks && isOfficeTextPaste(event.clipboardData);
                 const files = Array.from(event.clipboardData?.files ?? []);
-                if (files.length) {
+                if (files.length && !officeText) {
                   event.preventDefault();
                   void addAttachments(files, editorRef.current?.draftOffsetAtSelection() ?? undefined);
                   return;
@@ -1699,7 +1704,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 const uriList = event.clipboardData
                   ? parseClipboardUriList(event.clipboardData)
                   : [];
-                if (uriList.length) {
+                if (uriList.length && !officeText && !(pasteLinks && isHtmlTextPaste(event.clipboardData))) {
                   event.preventDefault();
                   props.onUnsupportedFileLinks(uriList);
                   return;

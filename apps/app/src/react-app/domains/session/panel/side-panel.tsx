@@ -47,7 +47,7 @@ import {
 } from "./panel-tab-store";
 import { useControlAction, type OpenworkControlAction } from "../../../shell/control/control-provider";
 import { openTargetFromWorkspaceFile, type OpenTarget } from "../artifacts/open-target";
-import type { OpenTargetOptions } from "@/lib/target-provider";
+import type { OpenTargetFileActions, OpenTargetOptions } from "@/lib/target-provider";
 
 const WorkspaceFileTree = React.lazy(() =>
   import("../artifacts/workspace-file-tree").then((module) => ({ default: module.WorkspaceFileTree })),
@@ -72,7 +72,7 @@ export type BrowserPresentationControls = {
   onPresent: (mode: BrowserPresentationMode) => void;
 };
 
-type SidePanelProps = {
+type SidePanelProps = OpenTargetFileActions & {
   sessionId: string;
   client: OpenworkServerClient | null;
   workspaceId: string | null;
@@ -336,9 +336,12 @@ export function BrowserPanelContent({
     const syncBounds = () => {
       if (!ready || disposed) return;
       const bounds = computeBrowserBounds(content);
-      const occluded = extendedOccluders
-        ? hasNativeBrowserOccluder({ bounds, exclude: content.closest("[data-browser-fullscreen-dialog]"), doc: content.ownerDocument })
-        : hasNativeBrowserOccluder();
+      const occluded = hasNativeBrowserOccluder({
+        bounds,
+        exclude: extendedOccluders ? content.closest("[data-browser-fullscreen-dialog]") : null,
+        doc: content.ownerDocument,
+        extendedOccluders,
+      });
       boundsSync.sync(bounds, view.devicePixelRatio, occluded);
     };
 
@@ -599,6 +602,8 @@ export function SidePanel({
   workspaceRoot,
   onOpenTarget,
   isLocalWorkspace,
+  unifiedFileActionsEnabled,
+  fileActionController,
   onClose,
   onOpenExtensions,
   emptyView,
@@ -864,6 +869,7 @@ export function SidePanel({
             compact={compactChrome}
             files={files}
             onOpenFile={onOpenFile}
+            fileActionController={unifiedFileActionsEnabled ? fileActionController : undefined}
             workspaceTree={compactChrome && client && workspaceId && onOpenFile ? (
               <React.Suspense fallback={<div className="h-80 rounded-xl border border-border bg-background" />}>
                 <WorkspaceFileTree
@@ -871,10 +877,11 @@ export function SidePanel({
                   workspaceId={workspaceId}
                   workspaceName={workspaceRoot.split(/[/\\]/).filter(Boolean).pop() ?? "Workspace"}
                   selectedPath=""
+                  unifiedMenu={unifiedFileActionsEnabled && fileActionController ? { controller: fileActionController, surface: "working-folder-tree" } : undefined}
                   className="h-80 w-full overflow-hidden rounded-xl border border-border bg-background"
                   onOpenFile={(entry) => {
                     const target = openTargetFromWorkspaceFile(entry.path, { size: entry.size, updatedAt: entry.mtimeMs });
-                    if (target) onOpenFile(target);
+                    if (target) onOpenFile(unifiedFileActionsEnabled ? { ...target, fileScope: "workspace" } : target);
                   }}
                 />
               </React.Suspense>
@@ -921,6 +928,8 @@ export function SidePanel({
               workspaceRoot={workspaceRoot}
               onOpenTarget={onOpenTarget}
               isLocalWorkspace={isLocalWorkspace}
+              unifiedFileActionsEnabled={unifiedFileActionsEnabled}
+              fileActionController={fileActionController}
               onClose={onClose}
             />
           </div>

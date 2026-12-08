@@ -35,13 +35,13 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       # pnpm must be installed BEFORE setup-node so setup-node can find the
       # pnpm binary on PATH. Matches the pattern in build-desktop.yml so
       # the two workflows share the same bootstrap story.
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: 11.4.0
 
@@ -71,7 +71,7 @@ jobs:
         run: tar -czf "openwork-electron-${{ matrix.artifact }}.tgz" -C apps/desktop dist-electron
 
       - name: Upload Electron artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: openwork-electron-${{ matrix.artifact }}
           path: |
@@ -88,10 +88,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: 11.4.0
 
@@ -134,3 +134,6 @@ jobs:
           set -euo pipefail
           pnpm --filter @openwork/desktop run build:electron
           pnpm --dir apps/desktop exec electron-builder --config electron-builder.yml --mac dmg zip --publish never
+
+      - name: Verify stapled macOS installer
+        run: bash scripts/release/verify-macos-dmg.sh apps/desktop/dist-electron

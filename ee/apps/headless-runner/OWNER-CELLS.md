@@ -368,6 +368,52 @@ Verified against celld v0.6.2 and v0.6.3 (`crates/celld/storage.rs` `authorize_s
     versioning, if on, keeps deleted objects until its own expiry rule.
 - **Deleting everything of a person** deletes their session cells and owner cell; the same bounds apply per cell.
 
+## The durable engine in a cell
+
+A cell serves agent chats that ask for the [durable engine](./README.md#durable-engine-optional). The single-file
+bundle includes the engine. It is about 9.22 MB (3.43 MB gzipped), compared with 8.22 MB (3.21 MB gzipped) before the
+engine was added. The cell only evaluates it and starts its storage queue when it has durable work. Until then it
+uses the original alarm policy and waits only for the default runner.
+
+- **Storage.** Pi Durable's tables live in the cell's own database, next to the runner's, under a prefix per
+  session: `pi_<hex of the session id>_`. They are opened with Pi's stock Durable Object adapter. celld v0.6.3 and
+  wrangler accept every statement it issues: it keeps its schema version in a table and uses the storage
+  transaction API, never `PRAGMA user_version` or SQL `BEGIN`. Deleting the session drops exactly its tables and
+  indexes in one transaction; the cell's owner claim and directory rows stay, as for any chat.
+- **Alarms.** Once the cell has loaded Pi, it keeps a heartbeat alarm 10 seconds out while a durable turn can run.
+  A cell that dies mid-turn
+  wakes on another node, gets fresh credentials from the turn's resume grant and continues with no request. A Pi
+  sleep with a deadline (a retry backoff) sets the alarm to that time. An idle session asks for no alarm, and the
+  alarm is cleared when nothing is due, so the cell can leave memory
+  ([What keeps a cell in memory](#what-keeps-a-cell-in-memory)).
+- **A failed Pi storage transaction resets the cell** (`ctx.abort`). It then starts again from what the database
+  holds, writes any transcript entries the read tables are missing, and resumes the turn like after a crash.
+- **One limit to close before turning it on for many people.** The runner writes through `storage.sql` while Pi
+  commits inside `storage.transaction`. A runner write that lands while a Pi transaction is open is rolled back with
+  it if that transaction fails. The reset above repairs the session itself; a write for another conversation in the
+  same owner cell that was already answered to its caller would be lost. Agent chats are sent without the owner
+  header, so each has its own cell and no such neighbour.
+- **Owner cells.** `POST /v1/owner/split` answers `409 owner_split_pi_session` and the split job waits while an owner
+  cell holds a session on the engine: the split copies the runner's rows only and would leave the transcript behind.
+- **Memory.** Measured locally on celld v0.6.3 with a harness open in every cell: about 1.94 MB in use per resident
+  cell against 1.70 MB before. The engine opens a harness only for a session with work and closes it when idle.
+- **Order of deploys.** Deploy the runner that supports the durable engine, then turn the `runnerDurableEngine`
+  feature on in `/admin`. An older runner rejects the unknown field with `400 invalid_request`, and Den retries
+  without it. Turning off the flag leaves existing durable chats on the same engine and only affects new chats.
+
+```sh
+pnpm exec tsx scripts/pi-cell-e2e.ts --runtime wrangler                       # Cloudflare's local runtime
+CELLD_BIN=/path/to/celld pnpm exec tsx scripts/pi-cell-e2e.ts --runtime celld  # celld
+```
+
+Set `PI_CELL_PORT_BASE` to run the tests on a different range of local ports.
+
+`pi-cell-e2e.ts` runs a turn with a tool call, a follow-up, a kill in the middle of a tool call and of a streamed
+answer (each continues from the alarm with no request and never runs the tool twice), a failed storage transaction,
+the idle alarm, delete, and two sessions in one owner cell. On wrangler it patches the generated bundle in two
+places, for limits workerd has with either engine: it refuses the `redirect: "error"` option the agent chat MCP
+connection uses, and the bundle's axios HTTP adapter needs a `require` for Node built-ins to start.
+
 ## Deploying the runner
 
 `.github/workflows/celld-runner-deploy.yml` runs on every `dev` push that changes the runner or a package bundled

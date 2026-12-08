@@ -149,3 +149,55 @@ test("dictation publishes speech into the same draft and send commits it once", 
     expect(ui.text()).toBe("");
   } finally { await ui.close(); Reflect.deleteProperty(window, "SpeechRecognition"); if (secure) Object.defineProperty(window, "isSecureContext", secure); else Reflect.deleteProperty(window, "isSecureContext"); }
 });
+
+test("agent composer accepts image files from picker, paste and drop and can send images without text", async () => {
+  const added: File[][] = [];
+  let removed = "";
+  let sent = false;
+  const file = new File(["png"], "screenshot.png", { type: "image/png" });
+  const ui = await render({ draft: "", onSend: () => { sent = true; }, tools, images: {
+    items: [{ id: "image-one", name: file.name, url: "data:image/png;base64,cG5n" }], busy: false,
+    onAdd: files => added.push(files), onRemove: id => { removed = id; },
+  } });
+  try {
+    const picker = ui.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    expect(picker.accept).toBe("image/png,image/jpeg,image/gif,image/webp");
+    Object.defineProperty(picker, "files", { value: [file], configurable: true });
+    await act(async () => { picker.dispatchEvent(new Event("change", { bubbles: true })); });
+    const editor = ui.container.querySelector<HTMLElement>('[contenteditable="true"]')!;
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { files: [file] } });
+    await act(async () => { editor.dispatchEvent(paste); });
+    expect(paste.defaultPrevented).toBe(true);
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, "dataTransfer", { value: { files: [file] } });
+    await act(async () => { editor.dispatchEvent(drop); });
+    expect(drop.defaultPrevented).toBe(true);
+    expect(added).toHaveLength(3);
+    expect(added.every(files => files[0] === file)).toBe(true);
+    expect(ui.container.querySelector('img[alt="screenshot.png"]')).not.toBeNull();
+    await act(async () => { ui.container.querySelector<HTMLButtonElement>('[aria-label="Remove screenshot.png"]')!.click(); });
+    expect(removed).toBe("image-one");
+    const send = ui.container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!;
+    expect(send.disabled).toBe(false);
+    await act(async () => { send.click(); });
+    expect(sent).toBe(true);
+  } finally { await ui.close(); }
+});
+
+test("uploading images blocks sending; disabled composers swallow image paste without uploading", async () => {
+  let added = false;
+  let sent = false;
+  const ui = await render({ disabled: true, onSend: () => { sent = true; }, tools, images: {
+    items: [], busy: true, onAdd: () => { added = true; }, onRemove: () => {},
+  } });
+  try {
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { files: [new File(["x"], "x.png", { type: "image/png" })] } });
+    await act(async () => { ui.container.querySelector('[contenteditable="true"]')!.dispatchEvent(paste); });
+    expect(paste.defaultPrevented).toBe(true);
+    expect(added).toBe(false);
+    expect(ui.container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.disabled).toBe(true);
+    expect(sent).toBe(false);
+  } finally { await ui.close(); }
+});

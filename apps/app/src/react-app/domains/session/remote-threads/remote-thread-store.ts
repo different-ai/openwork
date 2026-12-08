@@ -2,6 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react"
 import { denSettingsChangedEvent } from "@/app/lib/den-session-events"
 import type { DynamicToolUIPart } from "ai"
 import { create } from "zustand"
+import { useShallow } from "zustand/react/shallow"
 import {
   REMOTE_SESSION_STATUS_THREADS_MAX,
   REMOTE_SESSION_STATUS_WAIT_MAX_MS,
@@ -107,10 +108,13 @@ export function remoteThreadAwaitingFollowUp(entry: RemoteThreadEntry, now: numb
   return settled(entry) && entry.followedUpAt !== null && now - entry.followedUpAt < FOLLOW_UP_GRACE_MS
 }
 
+function remoteThreadPollingDeadline(entry: RemoteThreadEntry) {
+  return Math.min(entry.lastViewedAt + LINGER_MS, (entry.activeSince ?? entry.firstSeenAt) + FOLLOW_MAX_MS)
+}
+
 export function remoteThreadNeedsStatus(entry: RemoteThreadEntry, organizationId: string, now: number): boolean {
   if (entry.organizationId !== organizationId) return false
-  if (entry.viewers === 0 && now - entry.lastViewedAt > LINGER_MS) return false
-  if (entry.viewers === 0 && now - (entry.activeSince ?? entry.firstSeenAt) > FOLLOW_MAX_MS) return false
+  if (entry.viewers === 0 && now >= remoteThreadPollingDeadline(entry)) return false
   if (!entry.status || entry.stale) return true
   if (entry.viewers > 0 && entry.version === null) return true
   if (!settled(entry)) return true
@@ -234,7 +238,7 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
     if (liveSyncEnabled) kick()
   },
   watch: (start, input) => {
-    const owner = input.owner && input.owner.workspaceId && input.owner.sessionId ? input.owner : null
+    const owner = input.owner?.sessionId ? input.owner : null
     const ownerKey = owner ? `${owner.workspaceId}:${owner.sessionId}` : null
     const now = Date.now()
     set((state) => {
@@ -282,12 +286,12 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
     }
   },
   followedUp: (key) => {
+    const entry = get().threads[key]
+    if (!entry) return
     const now = Date.now()
-    set((state) => {
-      const current = state.threads[key]
-      if (!current) return state
-      return { threads: { ...state.threads, [key]: { ...current, followedUpAt: now, followUpVersion: current.version, activeSince: now } } }
-    })
+    set((state) => ({
+      threads: { ...state.threads, [key]: { ...entry, followedUpAt: now, followUpVersion: entry.version, activeSince: now } },
+    }))
     kick(true)
   },
   revive: (followUp) => {
@@ -486,6 +490,7 @@ export function setRemoteSessionLiveSync(enabled: boolean) {
   if (liveSyncEnabled === enabled) return
   liveSyncEnabled = enabled
   queueMicrotask(() => {
+    scheduleRemoteWorkExpiry()
     if (liveSyncEnabled) {
       inflight?.controller.abort()
       kickStream(true)
@@ -757,6 +762,61 @@ export function useRemoteThreadAttentionKey(): string {
     return JSON.stringify(rows.sort())
   })
 }
+
+function isRemoteThreadWorking(entry: RemoteThreadEntry, now: number) {
+  return entry.status?.state === "starting" || entry.status?.state === "running" || Boolean(optimisticRemoteAnswer(entry, now))
+}
+
+export function remoteThreadWorkingSessionIds(
+  threads: Readonly<Record<string, RemoteThreadEntry>>,
+  organizationId: string | null,
+  now = Date.now(),
+  liveSync = false,
+): ReadonlySet<string> {
+  const owners = new Set<string>()
+  if (!organizationId) return owners
+  for (const entry of Object.values(threads)) {
+    if (entry.organizationId !== organizationId || !isRemoteThreadWorking(entry, now)) continue
+    const tracked = liveSync ? (entry.streamCovered || entry.viewers > 0) : remoteThreadNeedsStatus(entry, organizationId, now)
+    if (!tracked) continue
+    for (const { sessionId } of Object.values(entry.owners)) owners.add(sessionId)
+  }
+  return owners
+}
+
+export function useRemoteThreadWorkingSessionIds(liveSync: boolean): ReadonlySet<string> {
+  const organizationId = useRemoteThreadOrganization()
+  return useRemoteThreadStore(useShallow((state) => remoteThreadWorkingSessionIds(state.threads, organizationId, Date.now(), liveSync)))
+}
+
+export function getRemoteThreadWorkingSessionIds(): ReadonlySet<string> {
+  return remoteThreadWorkingSessionIds(useRemoteThreadStore.getState().threads, activeOrganization(), Date.now(), liveSyncEnabled)
+}
+
+let remoteWorkExpiry: { deadline: number; timer: ReturnType<typeof setTimeout> } | undefined
+
+function scheduleRemoteWorkExpiry() {
+  const now = Date.now()
+  let deadline = Infinity
+  if (!liveSyncEnabled) {
+    for (const entry of Object.values(useRemoteThreadStore.getState().threads)) {
+      if (entry.viewers !== 0 || !isRemoteThreadWorking(entry, now) || !Object.keys(entry.owners).length) continue
+      const expiresAt = remoteThreadPollingDeadline(entry)
+      if (expiresAt > now) deadline = Math.min(deadline, expiresAt)
+    }
+  }
+  if (remoteWorkExpiry?.deadline === deadline) return
+  if (remoteWorkExpiry) clearTimeout(remoteWorkExpiry.timer)
+  remoteWorkExpiry = Number.isFinite(deadline) ? { deadline, timer: setTimeout(() => {
+    remoteWorkExpiry = undefined
+    useRemoteThreadStore.setState((state) => ({ threads: state.threads }))
+    scheduleRemoteWorkExpiry()
+  }, deadline - now) } : undefined
+}
+
+useRemoteThreadStore.subscribe((state, previous) => {
+  if (state.threads !== previous.threads) scheduleRemoteWorkExpiry()
+})
 
 export function remoteThreadAttentionBySession(key: string): Map<string, RemoteThreadAttention> {
   const attention = new Map<string, RemoteThreadAttention>()

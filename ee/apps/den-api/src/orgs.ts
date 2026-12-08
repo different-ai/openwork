@@ -64,7 +64,7 @@ import { ORGANIZATION_DELETION_METADATA_KEY } from "./organization-metadata.js"
 import { runPostOrganizationMemberChangeHooks } from "./organization-member-hooks.js"
 import { isScimDeprovisionedIdentity } from "./scim-deprovisioning.js"
 import { getScimManagedTeamIds } from "./scim-groups.js"
-import { moveUsageMemberAssignments } from "@openwork-ee/den-db/gateway-usage-limits"
+import { moveUsageMemberAssignments, removeMemberUsageAssignments } from "@openwork-ee/den-db/gateway-usage-limits"
 import { effectiveOrganizationRole, listMemberAdminTeams, listOrganizationAdminTeamGrants, withOrganizationMembershipUsageMutation, withOrganizationTeamMutation, type OrganizationAdminTeam } from "./organization-team-roles.js"
 import {
   DEFAULT_ORGANIZATION_LIMITS,
@@ -2257,6 +2257,13 @@ export async function removeOrganizationMember(input: {
     await tx
       .delete(LlmProviderAccessTable)
       .where(eq(LlmProviderAccessTable.orgMembershipId, member.id))
+
+    await removeMemberUsageAssignments(tx, {
+      organizationId: input.organizationId,
+      memberIds: [member.id],
+      actorId: input.removedByOrgMemberId ?? null,
+      now: removedAt,
+    })
 
     await tx
       .delete(DesktopPolicyMemberTable)

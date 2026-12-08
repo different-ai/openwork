@@ -117,12 +117,14 @@ jobs:
           .github/scripts/runtime-scope.test.mjs
           .github/scripts/build-boundaries-native.test.mjs
           .github/scripts/build-boundaries-codeql.test.mjs
+          scripts/ci/enterprise-activation-gates.test.mjs
           scripts/ci/codeql-config.test.mjs
           scripts/ci/check-codeql-results.test.mjs
           scripts/den-db-migrate-target.test.mjs
+          scripts/release/verify-macos-dmg.test.mjs
           scripts/release/verify-macos-manifest-min-os.test.mjs
           scripts/check.test.mjs
-      - name: Check desktop Electron permissions, pop-outs, clipboard, client certificates and analytics
+      - name: Check desktop Electron main-process regressions
         run: >-
           node --test
           apps/desktop/electron/media-permissions.test.mjs
@@ -131,6 +133,11 @@ jobs:
           apps/desktop/electron/client-certificates.test.mjs
           apps/desktop/electron/desktop-analytics.test.mjs
           apps/desktop/electron/computer-diagnostics.test.mjs
+          apps/desktop/electron/open-with-discovery.test.mjs
+          apps/desktop/electron/open-with-app-icons.test.mjs
+          apps/desktop/electron/finite-http-fetch.test.mjs
+      - name: Test Enterprise activation persistence
+        run: node --test apps/desktop/electron/enterprise-activation-ipc.test.mjs
       - name: Check browser secret isolation, approval and redaction
         run: >-
           node --test
@@ -149,8 +156,10 @@ jobs:
         run: node --test packages/cli/test/*.test.ts
       - name: Check outbound access manifest
         run: node scripts/check-outbound-access.mjs
+      - name: Check Enterprise deployment docs parity
+        run: node scripts/check-enterprise-docs-parity.mjs
       - name: Setup pnpm
-        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 11.4.0
       # pnpm's own record of verified lockfiles: an unchanged lockfile is not re-verified.
@@ -193,7 +202,7 @@ jobs:
           node --test scripts/check-package-names.test.mjs
           node scripts/check-package-names.mjs
       - name: Set up Helm
-        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - name: Test the feature resolver
         run: pnpm --filter @openwork/features test
       - name: Check the feature registry, Helm chart and guard rules
@@ -323,12 +332,29 @@ jobs:
         uses: ./.github/actions/setup-tests
         with:
           evals: "false"
+      - name: Test Enterprise activation and organization sign-in
+        run: |
+          node --test apps/desktop/electron/connect-link-branding.test.mjs
+          pnpm --dir apps/app exec bun test --isolate tests/den-signin-routing.test.ts tests/den-org-session.test.ts tests/enterprise-activation-prefill.test.ts tests/control-plane-display.test.ts
+          pnpm --dir apps/server exec bun --conditions=development test --isolate test/enterprise-split-origin-app-host.test.ts
       - name: Bundle the server plugins the way packaged builds do
         run: |
           rm -rf packages/types/dist
           pnpm --filter openwork-server build
+      - name: Test external workspace MCP Apps with the pinned engine
+        env:
+          OPENWORK_EXTENSIONS_PLUGIN_DIR: ${{ github.workspace }}/apps/server/dist/opencode-plugins
+        run: |
+          bun test --isolate --conditions=development apps/server/test/workspace-mcp-app-native.test.ts apps/server/test/mcp-app-launch-session.test.ts
+          pnpm --dir apps/app exec bun test tests/mcp-app-frame.test.ts -t 'MCP App resolution'
       - name: Typecheck Electron main against the IPC contract
         run: pnpm --filter @openwork/desktop typecheck:electron
+      - name: Test macOS installer notarization and updater metadata
+        run: node --test apps/desktop/scripts/electron-notarize-dmg.test.mjs
+      - name: Test the renderer's Electron fetch transport
+        run: pnpm --dir apps/app exec bun test --isolate tests/desktop-fetch-binary.test.ts tests/opencode-archive-transport.test.ts
+      - name: Test shared file actions and browser-panel menu occlusion
+        run: pnpm --dir apps/app exec bun test --isolate tests/file-action-parity.test.ts tests/file-action-surfaces.test.tsx tests/chat-file-context.test.tsx tests/chat-file-native-resolution.test.ts tests/browser-bounds-sync.test.ts
       - name: Test the desktop update policy contract
         run: node --test packages/types/test/desktop-update-policy.test.ts
       # The native quit-hook contract needs the lockfile-installed electron-updater.

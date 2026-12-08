@@ -415,26 +415,24 @@ async function desktopFetchThroughMain(
   init?: DesktopFetchRequestInit,
   options: DesktopFetchMainOptions = {},
 ): Promise<Response> {
-  let url: string;
-  let method: string | undefined;
-  let headers: Record<string, string> | undefined;
-  let body: string | undefined;
+  const request = input instanceof Request ? input : undefined;
+  const url = request?.url ?? input.toString();
+  const method = init?.method ?? request?.method;
+  const headersSource = init?.headers ?? request?.headers;
+  let headers = headersSource ? Object.fromEntries(new Headers(headersSource).entries()) : undefined;
+  let body: DesktopFetchInit["body"];
 
-  if (typeof Request !== "undefined" && input instanceof Request) {
-    url = input.url;
-    method = init?.method ?? input.method;
-    const headersSource = init?.headers ? new Headers(init.headers) : input.headers;
-    headers = Object.fromEntries(headersSource.entries());
-    if (typeof init?.body === "string") {
-      body = init.body;
-    } else if (input.body) {
-      body = await input.clone().text();
+  if (typeof init?.body === "string") {
+    body = init.body;
+  } else if (init?.body != null) {
+    const requestWithEncodedBody = new Request(url, { method, body: init.body });
+    const generatedContentType = requestWithEncodedBody.headers.get("content-type");
+    if (headers?.["content-type"] === undefined && generatedContentType !== null) {
+      headers = { ...headers, "content-type": generatedContentType };
     }
-  } else {
-    url = typeof input === "string" ? input : input.toString();
-    method = init?.method;
-    headers = init?.headers ? Object.fromEntries(new Headers(init.headers).entries()) : undefined;
-    body = typeof init?.body === "string" ? init.body : undefined;
+    body = new Uint8Array(await requestWithEncodedBody.arrayBuffer());
+  } else if (request?.body) {
+    body = new Uint8Array(await request.clone().arrayBuffer());
   }
 
   const diagnosticsDeadlineAtMs = options.agentContextDiagnosticsDeadlineAtMs;
@@ -444,11 +442,11 @@ async function desktopFetchThroughMain(
     || isPermissionReplyRequest(url, { method: requestMethod })
     || init?.cancellable === true;
   const signal = cancellable && diagnosticsDeadlineAtMs === undefined
-    ? init?.signal === undefined ? (input instanceof Request ? input.signal : undefined) : init.signal
+    ? init?.signal === undefined ? request?.signal : init.signal
     : undefined;
   const transferId = signal ? desktopTransferId() : undefined;
   const fetchInit: DesktopFetchInit = {
-    ...((init?.redirect ?? (input instanceof Request ? input.redirect : undefined)) === "error"
+    ...((init?.redirect ?? request?.redirect) === "error"
       ? { redirect: "error" satisfies RequestRedirect }
       : {}),
     cancellable,

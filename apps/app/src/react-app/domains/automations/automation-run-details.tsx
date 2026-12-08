@@ -6,12 +6,15 @@ import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { MarkdownBlock } from "@/components/markdown/markdown"
 import { UntrustedMarkdown } from "@/components/markdown/untrusted-markdown"
+import { ClientlessFileActionProvider } from "@/react-app/design-system/clientless-file-action-provider"
 
 import { formatAutomationTime } from "./automation-format"
 import { runMarkdownText, runOutcomeWords, runResultData, runSteps, runTextPreview, runToolPreview, runToolSummary } from "./automation-run-summary"
 
 function RunMarkdown({ text }: { text: string }) {
-  return <UntrustedMarkdown><MarkdownBlock className="min-w-0 wrap-anywhere" text={runMarkdownText(text)} /></UntrustedMarkdown>
+  return <ClientlessFileActionProvider>
+    <UntrustedMarkdown><MarkdownBlock className="min-w-0 wrap-anywhere" text={runMarkdownText(text)} /></UntrustedMarkdown>
+  </ClientlessFileActionProvider>
 }
 
 function TextPreview({ text, limit, markdown = false }: { text: string; limit: number; markdown?: boolean }) {

@@ -242,7 +242,7 @@ test("the live view choice is per chat and clears without touching other chats",
   store.setWorking("chat", false); store.setWatching("other", false)
 })
 
-test("the card lists the files its session saved, each once, with Open, Show in Finder and Attach to chat in one menu", async () => {
+test("the card lists the files its session saved, each once, with Open, Reveal in File Explorer and Attach to chat in one menu", async () => {
   const step = (id: string, output: unknown, toolName = "computer_act"): DynamicToolUIPart =>
     ({ type: "dynamic-tool", toolName, toolCallId: id, state: "output-available", input: { observation_id: id, action: { type: "save_as", path: "/x" } }, output })
   const saved = (path: string, bytes: number) => ({ ok: true, status: "dispatched", path: "file_saved", saved_file: { path, bytes } })
@@ -265,7 +265,7 @@ test("the card lists the files its session saved, each once, with Open, Show in 
   const calls: string[] = []
   const fileActions = { open: (path: string) => calls.push(`open ${path}`), reveal: (path: string) => calls.push(`reveal ${path}`), attach: (path: string) => calls.push(`attach ${path}`) }
   const render = async (next: typeof history, actions?: typeof fileActions) => {
-    await act(async () => root.render(createElement(TooltipProvider, { children: createElement(ComputerSessionHistory, { history: next, active: false, renderAction: part => createElement("p", {}, part.toolCallId), fileActions: actions }) })))
+    await act(async () => root.render(createElement(TooltipProvider, { children: createElement(ComputerSessionHistory, { history: next, active: false, renderAction: part => createElement("p", {}, part.toolCallId), fileActions: actions, os: "windows" }) })))
   }
   // Each file's actions sit in one menu, opened from its ⋯ button.
   const choose = async (name: string, item: string) => {
@@ -281,7 +281,7 @@ test("the card lists the files its session saved, each once, with Open, Show in 
   expect(rows.map(row => row.querySelector("[title]")?.getAttribute("title"))).toEqual(["/Users/me/Desktop/report.pdf", "/Users/me/Desktop/chart.png"])
   expect(rows[0]!.textContent).toContain("4 KB")
   expect(container.querySelector('[aria-label="Open report.pdf"]')).toBeNull()
-  await choose("report.pdf", "Open"); await choose("report.pdf", "Show in Finder"); await choose("chart.png", "Attach to chat")
+  await choose("report.pdf", "Open"); await choose("report.pdf", "Reveal in File Explorer"); await choose("chart.png", "Attach to chat")
   expect(calls).toEqual(["open /Users/me/Desktop/report.pdf", "reveal /Users/me/Desktop/report.pdf", "attach /Users/me/Desktop/chart.png"])
 
   // Off the desktop the files are still named, with nothing to press.

@@ -1,5 +1,8 @@
 #!/bin/sh
 # Runs the required PR checks before a push, so a red check is found here and
 # not in CI. Skip once with `git push --no-verify`.
-cd "$(git rev-parse --show-toplevel)" || exit 1
+toplevel="$(git rev-parse --show-toplevel)" || exit 1
+local_env="$(git rev-parse --local-env-vars)" || exit 1
+unset $local_env
+cd "$toplevel" || exit 1
 exec node scripts/check.mjs

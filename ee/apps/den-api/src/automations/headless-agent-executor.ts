@@ -21,9 +21,9 @@ import { parseNativeCapabilityName } from "../mcp/native-capabilities.js"
 import { personalAgentComputerOn } from "../personal-agents/connector-access.js"
 import { connectionBlockedExecution, type CloudAgentEvent, type CloudAgentExecution, type CloudAgentExecutorInput } from "./cloud-agent-executor.js"
 import { cloudAutomationRuntime } from "./headless-runtime.js"
-import { organizationCloudModel } from "../workbot/model.js"
+import { selectCloudDefaultModel } from "../workbot/model.js"
 import { headlessRunCostMicros, headlessRunPricing } from "./headless-run-pricing.js"
-import { cloudAgentGatewayCatalog } from "../workbot/gateway-model.js"
+import { CloudAgentGatewayAccessError, cloudAgentGatewayCatalog } from "../workbot/gateway-model.js"
 import { collectRunStepFacts, runStepConnector, runStepOutcome, type RunStepCandidate } from "./run-step-facts.js"
 
 const POLL_INTERVAL_MS = 2_000
@@ -51,7 +51,7 @@ export type HeadlessAgentExecutorDeps = {
   ownerUserId: (scope: OwnerScope) => Promise<string | null>
   stillHeadless: (organizationId: string) => Promise<boolean>
   agentComputerOn: typeof personalAgentComputerOn
-  cloudModel: typeof organizationCloudModel
+  cloudDefaultModel: typeof selectCloudDefaultModel
   gatewayCatalog: typeof cloudAgentGatewayCatalog
   stepTurns: (organizationId: string) => Promise<boolean>
   sleep: (ms: number, signal: AbortSignal) => Promise<void>
@@ -110,7 +110,7 @@ function defaultDeps(): HeadlessAgentExecutorDeps {
     ownerUserId,
     stillHeadless: async (organizationId) => (await cloudAutomationRuntime(organizationId)) === "headless",
     agentComputerOn: personalAgentComputerOn,
-    cloudModel: organizationCloudModel,
+    cloudDefaultModel: selectCloudDefaultModel,
     gatewayCatalog: cloudAgentGatewayCatalog,
     stepTurns: async () => true,
     sleep: abortableSleep,
@@ -237,6 +237,41 @@ export async function executeHeadlessAgent(
       return failure({ code: "execution_runtime_unavailable", message: "Headless Automations were switched off for this organization.", retryable: true })
     }
 
+    let model: string
+    let storedTurn: RunnerTurn | undefined
+    if (previous) {
+      const read = await client.readSession(previous.sessionId, { messageId, limit: 1 })
+      if (!read.ok) return failure({ code: "execution_runtime_unavailable", message: "OpenWork could not read the saved run's model. Try resuming it again.", needsAttention: true })
+      storedTurn = read.value.turns.find((turn) => turn.messageId === messageId)
+    }
+    if (storedTurn?.model) {
+      model = storedTurn.model
+    } else {
+      if (storedTurn) return failure({ code: "provider_unavailable", message: "The saved run has no model and cannot be resumed safely.", needsAttention: true })
+      const couldNotCheck = () => failure({ code: "execution_failed", message: "OpenWork couldn't check cloud model availability. Try again in a moment.", retryable: true })
+      try {
+        const catalog = await deps.gatewayCatalog(actor)
+        const selectedDefault = isAutomationCloudDefaultModel(input.action.model)
+          ? await deps.cloudDefaultModel(actor, catalog.defaultModel)
+          : null
+        model = selectedDefault?.model ?? input.action.model.modelId
+        if (!model || !catalog.models.some((entry) => entry.id === model)) {
+          if (catalog.verified !== true) return couldNotCheck()
+          if (!selectedDefault) return failure({ code: "provider_unavailable", message: `The selected cloud model is not available to ${runsFor}. Check their model access and try again.`, needsAttention: true })
+          const message = selectedDefault.source === "gateway"
+            ? `No default cloud model is available to ${runsFor}. Ask an organization admin to set up a default cloud model they can use.`
+            : `${selectedDefault.source === "team" ? "The team’s" : "The organization’s"} saved cloud model is unavailable to ${runsFor}. Ask an organization admin to check the Workbot default and model access in AI Gateway.`
+          return failure({ code: "model_access_lost", message, needsAttention: true })
+        }
+      } catch (error) {
+        if (error instanceof CloudAgentGatewayAccessError && error.reason === "gateway_not_configured") {
+          return failure({ code: "execution_runtime_unavailable", message: "AI Gateway is not configured for this deployment. Ask your deployment admin to set it up before running again.", needsAttention: true })
+        }
+        if (signal.aborted) throw error
+        return couldNotCheck()
+      }
+    }
+
     if (!sessionId) {
       const computer = input.forAgent && input.mcpScopes?.length
         ? await deps.agentComputerOn({
@@ -249,34 +284,12 @@ export async function executeHeadlessAgent(
         title: `Automation: ${input.automationName}`,
         instructions: HEADLESS_AUTOMATION_INSTRUCTIONS,
         repeats: automationRepeatLimits(input.maximumRuntimeMs),
+        ...(input.timeZone ? { timeZone: input.timeZone } : {}),
         ...(computer ? { computer: true } : {}),
       })
       if (!created.ok) return failure({ code: "execution_runtime_unavailable", message: "The headless runner is unavailable.", retryable: true })
       sessionId = created.value.id
       await input.onAdmitted({ runtime: "headless", sessionId, messageId })
-    }
-
-    let model: string
-    let storedTurn: RunnerTurn | undefined
-    if (previous) {
-      const read = await client.readSession(sessionId, { messageId, limit: 1 })
-      if (!read.ok) return failure({ code: "execution_runtime_unavailable", message: "OpenWork could not read the saved run's model. Try resuming it again.", needsAttention: true })
-      storedTurn = read.value.turns.find((turn) => turn.messageId === messageId)
-    }
-    if (storedTurn?.model) {
-      model = storedTurn.model
-    } else {
-      if (storedTurn) return failure({ code: "provider_unavailable", message: "The saved run has no model and cannot be resumed safely.", needsAttention: true })
-      try {
-        const selected = isAutomationCloudDefaultModel(input.action.model)
-          ? await deps.cloudModel(actor)
-          : input.action.model.modelId
-        const catalog = await deps.gatewayCatalog(actor)
-        if (!selected || !catalog.models.some((entry) => entry.id === selected)) throw new Error("cloud_agent_gateway_model_unavailable")
-        model = selected
-      } catch {
-        return failure({ code: "provider_unavailable", message: `The selected cloud model is not available to ${runsFor}. Check their model access and try again.`, needsAttention: true })
-      }
     }
     const priced = async (modelId: string) => {
       if (!input.forAgent) return null

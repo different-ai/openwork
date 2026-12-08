@@ -87,7 +87,8 @@ import { openDesktopUrl } from "@/app/lib/desktop";
 import { parseSlashCommandInvocation } from "./composer/slash-command";
 import type { SentMessageDraft } from "./composer/sent-message-tokens";
 import { COMPOSER_DRAFT_TOKEN_RE, COMPOSER_PILL_TOKEN_GLOBAL_RE, composerPillText, parseComposerPillToken } from "./composer/composer-pills";
-import { createPastedTextChip, insertDraftToken, resolvePastedTextPlaceholders } from "./composer/pasted-text";
+import { createPastedTextChip, insertDraftToken, resolvePastedTextPlaceholders, type PasteTextOptions } from "./composer/pasted-text";
+import { parseUserMarkdownLinks } from "./composer/html-paste-links";
 import {
   canAdmitNextQueuedItem,
   claimQueuedSend,
@@ -157,6 +158,7 @@ import {
   markSessionSnapshotFetchStart,
   sessionMetadataKey,
   reconcileFailureDegradedThreshold,
+  refreshWorkspaceRunningJobs,
   seedSessionState,
   seedSessionStatus,
   sessionHistoryCredential,
@@ -215,8 +217,9 @@ import {
   type ChatMcpReconnectScope,
 } from "./mcp-chat-reconnect";
 import { OpenTargetProvider, type OpenTargetOptions } from "@/lib/target-provider";
+import { createFileActionController, fileActionDesktopOs, fileActionRuntimeKey } from "../artifacts/file-actions/run-file-action";
 import { RAN_COMMAND_NOTE_SOURCE, ranCommandNote, runCommandPrompt } from "./run-command-prompt";
-import { fileOriginForRuntime } from "../artifacts/resolve-open-target";
+import { fileOriginForRuntime, verifySessionOpenTargets } from "../artifacts/resolve-open-target";
 import type { ThreadStatus } from "@/lib/messages";
 import {
   EnvironmentVariableProvider,
@@ -741,6 +744,7 @@ function createImageLightboxEvalMessages(sessionId: string): UIMessage[] {
 }
 
 export type SessionSurfaceProps = {
+  onFindShortcut?: () => void;
   client: OpenworkServerClient;
   environmentClient?: OpenworkServerClient | null;
   workspaceId: string;
@@ -2092,6 +2096,19 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const handleOpenTarget = useCallback((target: OpenTarget, options?: OpenTargetOptions) => {
     props.onOpenTarget?.(target, { ...options, sessionTargets: sessionFileEvidence }, props.sessionId);
   }, [props.onOpenTarget, props.sessionId, sessionFileEvidence]);
+  const unifiedFileActionsEnabled = useDesktopFeature("unifiedFileActions");
+  const fileActionController = useMemo(() => unifiedFileActionsEnabled ? createFileActionController({
+    runtimeKey: fileActionRuntimeKey(props.client, props.workspaceRoot),
+    desktop: isDesktopRuntime(),
+    os: fileActionDesktopOs(),
+    client: props.client,
+    workspaceId: props.workspaceId,
+    workspaceRoot: props.workspaceRoot,
+    sandboxBackend: props.sandboxBackend,
+    sessionId: props.sessionId,
+    sessionTargets: sessionFileEvidence,
+    onPreview: (target, sourceSessionId) => props.onOpenTarget?.(target, { intent: "preview" }, sourceSessionId ?? props.sessionId),
+  }) : undefined, [unifiedFileActionsEnabled, props.client, props.workspaceId, props.workspaceRoot, props.sandboxBackend, props.sessionId, props.onOpenTarget, sessionFileEvidence]);
   const pendingSessionLoad = (!hasFullHistory && Boolean(revertMessageId))
     || (!snapshot && renderedMessages.length === 0);
   const assistantOutputAfterAwaitStart = useMemo(() => {
@@ -2131,18 +2148,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         updateVerifiedOpenTargets([]);
         return;
       }
-      try {
-        const response = await props.client.resolveArtifacts(props.workspaceId, openTargets, { sessionId: props.sessionId });
-        if (!cancelled) {
-          const nextTargets = response.items as OpenTarget[];
-          updateVerifiedOpenTargets(nextTargets);
-        }
-      } catch {
-        if (!cancelled) {
-          const nextTargets = openTargets.map((target) => ({ ...target, exists: target.kind === "url" }));
-          updateVerifiedOpenTargets(nextTargets);
-        }
-      }
+      const nextTargets = await verifySessionOpenTargets(props.client, props.workspaceId, openTargets, props.sessionId);
+      if (!cancelled) updateVerifiedOpenTargets(nextTargets);
     }
     void verifyTargets();
     return () => { cancelled = true; };
@@ -2228,6 +2235,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const backgroundTasksShown = backgroundTasks.length > 0 && !archived;
   const sideQuestionsEnabled = useDesktopFeature("sideQuestions")
     && props.chatPane !== "secondary" && !snapshot?.session.parentID && isOpencodeV2Client(opencodeClient);
+  const composerPasteLinks = useDesktopFeature("composerPasteLinks");
   const portableReplyCopyEnabled = useDesktopFeature("assistantProseClipboard");
   const portableReplyCopy = useMemo(
     () => createPortableReplyCopyAdapter({
@@ -2811,8 +2819,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     if (archived || !isOpencodeV2Client(opencodeClient)) throw new Error("Background tasks cannot be stopped here.");
     const result = await opencodeClient.cancelRunningJob(props.sessionId, jobId);
     if (result.error !== undefined) unwrap(result);
-    await queryClient.invalidateQueries({ queryKey: sessionJobsKey(props.workspaceId, props.sessionId) });
-  }, [archived, opencodeClient, props.sessionId, props.workspaceId, queryClient]);
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: sessionJobsKey(props.workspaceId, props.sessionId) }),
+      refreshWorkspaceRunningJobs({ workspaceId: props.workspaceId, baseUrl: props.opencodeBaseUrl }),
+    ]);
+  }, [archived, opencodeClient, props.opencodeBaseUrl, props.sessionId, props.workspaceId, queryClient]);
 
   const handleStopBackgroundTask = useCallback(async (id: string) => {
     if (archived || !isOpencodeV2Client(opencodeClient)) throw new Error("Background tasks cannot be stopped here.");
@@ -3081,10 +3092,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     setComposerMentions(props.sessionId, { ...mentions, [value]: kind });
   }, [draft, mentions, sessionAgent.setAgent, props.sessionId, setComposerDraft, setComposerMentions]);
 
-  const handlePasteText = useCallback((text: string, draftOffset?: number) => {
-    const pasted = createPastedTextChip(text);
+  const handlePasteText = useCallback((text: string, draftOffset?: number, restoredLinkCount?: number, options?: PasteTextOptions) => {
+    const pasted = createPastedTextChip(text, restoredLinkCount, options);
     setComposerPasteParts(props.sessionId, [...pasteParts, pasted]);
-    setComposerDraft(props.sessionId, insertDraftToken(draft, `[pasted text ${pasted.label}]`, draftOffset));
+    if (!options?.editorOwnsDraft) setComposerDraft(props.sessionId, insertDraftToken(draft, `[pasted text ${pasted.label}]`, draftOffset));
+    return pasted;
   }, [draft, pasteParts, props.sessionId, setComposerDraft, setComposerPasteParts]);
 
   const handleExpandPastedText = useCallback((id: string) => {
@@ -3414,6 +3426,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
     event.preventDefault();
     if (resolveFindOwnerSessionId() === props.sessionId) {
+      props.onFindShortcut?.();
       useSessionFindStore.getState().openFind({ sessionId: props.sessionId });
     }
   });
@@ -3958,6 +3971,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                   isLocalWorkspace={fileOriginForRuntime({ desktop: isDesktopRuntime(), serverUrl: props.client.baseUrl, sandboxBackend: props.sandboxBackend }) === "local"}
                   openTargets={verifiedOpenTargets}
                   sessionFileEvidence={sessionFileEvidence}
+                  unifiedFileActionsEnabled={unifiedFileActionsEnabled}
+                  fileActionController={fileActionController}
                   onOpenTarget={handleOpenTarget}
                 >
                   <EnvironmentVariableProvider
@@ -3966,10 +3981,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                     onApplyChanges={props.onApplyEnvironmentChanges}
                   >
                     <MessageListProvider
+                      unifiedFileActionsEnabled={unifiedFileActionsEnabled}
+                      fileActionController={fileActionController}
                       uiStateOwner={props.draftScope ? sessionOwner : null}
                       client={props.client}
                       mcpAppEngine={isOpencodeV2BaseUrl(props.opencodeBaseUrl) ? "v2" : "v1"}
                       readOnly={archived || !archiveStateKnown || archiveHeld}
+                      userLinkParser={composerPasteLinks ? parseUserMarkdownLinks : undefined}
                       portableReplyCopy={portableReplyCopy}
                       waitingFollowUpIds={waitingFollowUpIds}
                       workspaceId={props.workspaceId}
@@ -4182,6 +4200,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         onInsertMention={handleInsertMention}
         inputHistory={inputHistory}
         followUpSuggestion={followUpSuggestion}
+        pasteLinks={composerPasteLinks}
         onPasteText={handlePasteText}
         onUnsupportedFileLinks={handleUnsupportedFileLinks}
         pastedText={pasteParts}

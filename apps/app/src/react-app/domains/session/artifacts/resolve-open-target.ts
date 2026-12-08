@@ -1,4 +1,6 @@
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
+import { canPreviewInPanel } from "@/components/ui/file-actions/can-preview-in-panel";
+import { t } from "@/i18n";
 
 import {
   localPathName,
@@ -7,7 +9,7 @@ import {
   workspaceLookupValue,
   type LocalPathReference,
 } from "./local-path";
-import { classifyOpenTarget, isOpenableFileTarget, openTargetFromUrl, type OpenTarget } from "./open-target";
+import { classifyOpenTarget, isOpenableFileTarget, openTargetFromUrl, openTargetVerification, type OpenTarget } from "./open-target";
 import { sessionFileCandidate } from "./path-reference-context";
 
 export function openTargetFromLocalPath(
@@ -40,6 +42,17 @@ export function openTargetForHref(href: string, targets: OpenTarget[], root?: st
 }
 
 type ArtifactTargetResolver = Pick<OpenworkServerClient, "resolveArtifacts">;
+
+export async function verifySessionOpenTargets(client: ArtifactTargetResolver, workspaceId: string, targets: OpenTarget[], sessionId: string): Promise<OpenTarget[]> {
+  if (!targets.length) return [];
+  try {
+    const { items } = await client.resolveArtifacts(workspaceId, targets, { sessionId });
+    return items.map((target): OpenTarget => ({ ...target, verification: openTargetVerification(target) }));
+  } catch {
+    return targets.map((target): OpenTarget => target.kind === "url"
+      ? { ...target, exists: true } : { ...target, exists: undefined, verification: "verification-error" });
+  }
+}
 
 export function isWorkspaceContainedArtifactTarget(target: OpenTarget) {
   if (!isOpenableFileTarget(target)) return false;
@@ -78,9 +91,12 @@ export function nativeFileAction(
   options?: { reveal?: boolean; homeDir?: string | null },
 ): NativeFileAction | null {
   const path = localArtifactPath(root, value, options?.homeDir);
-  if (!path) return null;
-  if (options?.reveal || !isWorkspaceContainedPath(root, path)) return { path, action: "reveal" };
-  return { path, action: "open" };
+  return path ? nativeFileActionForAbsolutePath(root, path, options?.reveal) : null;
+}
+
+export function nativeFileActionForAbsolutePath(root: string | null | undefined, path: string, reveal = false): NativeFileAction | null {
+  if (!/^(?:[/]|[A-Za-z]:[/\\])/.test(path)) return null;
+  return { path, action: reveal || !isWorkspaceContainedPath(root, path) ? "reveal" : "open" };
 }
 
 export async function resolveCollectibleOpenTarget(
@@ -102,7 +118,7 @@ export async function resolveCollectibleOpenTarget(
 export type FileOpenPlan =
   | { kind: "workspace"; target: OpenTarget }
   | { kind: "native"; path: string; action: "open" | "reveal"; reference: LocalPathReference }
-  | { kind: "unavailable"; message: string };
+  | { kind: "unavailable"; message: string; reason?: "verification-error" | "preview-unavailable" };
 
 export type FileOrigin = "local" | "remote" | "unknown";
 
@@ -119,8 +135,8 @@ export function fileOriginForRuntime(input: { desktop: boolean; serverUrl?: stri
 }
 
 export function filePathForCopy(target: OpenTarget, context: { origin: FileOrigin; workspaceRoot?: string | null; homeDir?: string | null }): string {
-  if (target.resolvedPath) return target.resolvedPath;
   if (context.origin !== "local") return target.value;
+  if (target.resolvedPath) return target.resolvedPath;
   const reference = parseLocalPathReference(target.value);
   if (reference?.anchor === "relative" && target.exists !== true) return target.value;
   return localArtifactPath(context.workspaceRoot, target.value, context.homeDir) ?? target.value;
@@ -138,6 +154,7 @@ export type FileOpenContext = {
   homeDir?: string | null;
   canOpenLocally: boolean;
   reveal?: boolean;
+  intent?: "preview" | "workspace";
   findInWorkspace?: (target: OpenTarget, options?: { search: boolean }) => Promise<OpenTarget | null>;
   findOnComputer?: (path: string) => Promise<string | null>;
   sessionTargets?: OpenTarget[];
@@ -149,7 +166,14 @@ function quoted(path: string) {
 
 export async function planFileOpen(target: OpenTarget, context: FileOpenContext): Promise<FileOpenPlan> {
   if (target.kind !== "file") return { kind: "unavailable", message: "This link is not a file." };
-  if (target.exists === true && !context.findInWorkspace) return { kind: "workspace", target };
+  const fallback: FileOpenPlan = { kind: "unavailable", message: unavailableFileMessage(context.origin) };
+  const verificationError: FileOpenPlan = { kind: "unavailable", reason: "verification-error", message: t("file_actions.verify_failed") };
+  const previewUnavailable: FileOpenPlan = { kind: "unavailable", reason: "preview-unavailable", message: t("file_actions.preview_unavailable") };
+  const workspace = (file: OpenTarget): FileOpenPlan => context.intent === "preview" && !canPreviewInPanel({ preview: file.preview, path: file.value })
+    ? previewUnavailable : { kind: "workspace", target: file };
+  const status = openTargetVerification(target);
+  if (isOpenableFileTarget(target) && !context.findInWorkspace) return workspace(target);
+  const notFound = status === "verification-error" && !context.findInWorkspace ? verificationError : fallback;
 
   const reference = parseLocalPathReference(target.value);
   if (!reference) {
@@ -159,15 +183,14 @@ export async function planFileOpen(target: OpenTarget, context: FileOpenContext)
   const homeDir = context.origin === "local" ? context.homeDir : null;
   const pathContext = { workspaceRoot: context.workspaceRoot, homeDir };
   const value = workspaceLookupValue(reference, pathContext);
-  const lookup: OpenTarget = {
+  const lookup: OpenTarget = target.fileScope ? target : {
     ...target,
     value,
     name: localPathName(reference.path),
     preview: classifyOpenTarget(reference.path, "file"),
   };
 
-  const notFound: FileOpenPlan = { kind: "unavailable", message: unavailableFileMessage(context.origin) };
-  const pinned = Boolean(target.fileScope || target.resolvedPath || target.exists);
+  const pinned = Boolean(target.fileScope || target.resolvedPath || status === "verified-present");
   const candidates: OpenTarget[] = [];
   if (!pinned && reference.anchor === "relative") {
     for (const hint of (target.pathHints ?? []).slice(0, 8)) {
@@ -182,22 +205,26 @@ export async function planFileOpen(target: OpenTarget, context: FileOpenContext)
     const parsed = parseLocalPathReference(candidate.resolvedPath ?? candidate.value);
     if (!parsed) return null;
     const candidateLookup = candidate.fileScope ? candidate : { ...candidate, value: workspaceLookupValue(parsed, pathContext) };
+    let workspaceFailed = false;
     if (context.findInWorkspace) {
       try {
         const found = await context.findInWorkspace(candidateLookup, { search });
-        if (found) return { kind: "workspace", target: found };
-      } catch (error) {
-        if (context.origin !== "local" || !context.findOnComputer) throw error;
+        if (found) return workspace(found);
+      } catch {
+        workspaceFailed = true;
       }
     }
-    if (context.origin !== "local" || !context.canOpenLocally || !context.findOnComputer) return null;
-    if (candidate.fileScope === "conversation" && !candidate.resolvedPath) return null;
+    const retryFailure = workspaceFailed ? verificationError : null;
+    if (context.origin !== "local" || !context.canOpenLocally || !context.findOnComputer) return retryFailure;
+    if (candidate.fileScope === "conversation" && !candidate.resolvedPath) return retryFailure;
     const absolute = resolveLocalPath(parsed, pathContext);
-    if (!absolute) return null;
+    if (!absolute) return retryFailure;
     const verified = await context.findOnComputer(absolute);
-    if (!verified) return null;
-    const native = nativeFileAction(context.workspaceRoot, verified, { reveal: context.reveal, homeDir });
-    return native ? { kind: "native", ...native, reference: parsed } : null;
+    if (!verified) return retryFailure;
+    if (context.intent === "preview") return retryFailure ?? previewUnavailable;
+    if (context.intent === "workspace") return retryFailure ?? notFound;
+    const native = nativeFileActionForAbsolutePath(context.workspaceRoot, verified, context.reveal);
+    return native ? { kind: "native", ...native, reference: parsed } : retryFailure;
   };
   try {
     for (const candidate of candidates) {
@@ -207,10 +234,10 @@ export async function planFileOpen(target: OpenTarget, context: FileOpenContext)
     const found = await find(lookup, !pinned);
     if (found) return found;
   } catch {
-    return notFound;
+    return verificationError;
   }
 
-  if (context.findOnComputer || pinned || !context.canOpenLocally || context.origin !== "local") return notFound;
+  if (context.intent || context.findOnComputer || pinned || !context.canOpenLocally || context.origin !== "local") return notFound;
   if (reference.anchor === "relative" && context.findInWorkspace) return notFound;
 
   const native = nativeFileAction(context.workspaceRoot, reference.path, { reveal: context.reveal, homeDir });

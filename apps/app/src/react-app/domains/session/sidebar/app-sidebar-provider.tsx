@@ -1,13 +1,27 @@
 /** @jsxImportSource react */
 import * as React from "react";
-import type { WorkspaceConnectionState } from "../../../../app/types";
+import type { WorkbenchSessionTab } from "../chat/workbench-store";
+import type { SidebarSessionItem, WorkspaceConnectionState } from "../../../../app/types";
 import type { SessionNumberShortcutOs } from "../../../shell/session-number-shortcuts";
 import type { SessionWaitingKind } from "../status/session-activity-store";
 
 export type SidebarContextValue = {
   draftScope?: string | null;
   parentSideChats?: boolean;
-  onPromoteSideChat?: (workspaceId: string, sessionId: string) => void;
+  sideChatActionsEnabled?: boolean;
+  singleSlotSidePaneEnabled?: boolean;
+  sideChatStatusById?: Record<string, string>;
+  sideChatDisclosure?: {
+    childrenOf: (workspaceId: string, parentId: string) => readonly SidebarSessionItem[];
+    isExpanded: (workspaceId: string, parentId: string) => boolean;
+    toggle: (workspaceId: string, parentId: string) => void;
+    openPanes: ReadonlyMap<string, WorkbenchSessionTab>;
+    onOpen: (workspaceId: string, parentId: string, sideChat: SidebarSessionItem, additionalPane?: boolean) => void;
+    onOpenAsMain: (pane: WorkbenchSessionTab) => void;
+  };
+  onPromoteSideChat?: (workspaceId: string, sessionId: string, options?: { showUndo?: boolean }) => void;
+  onReturnSideChatToParent?: (workspaceId: string, sessionId: string) => void;
+  returnToParentEligibilityFor?: (workspaceId: string, sessionId: string) => import("./parent-side-chats").ReturnToParentEligibility | null;
   onCloseSidePane?: (pane: { workspaceId: string; sessionId: string }) => void;
   selectedWorkspaceId: string;
   selectedSessionId: string | null;
@@ -26,7 +40,7 @@ export type SidebarContextValue = {
   onOpenSession: (workspaceId: string, sessionId: string) => void;
   onPrefetchSession?: (workspaceId: string, sessionId: string) => void | (() => void);
   onCreateTaskInWorkspace: (workspaceId: string, groupId?: string) => void;
-  onCreateSplitTaskInWorkspace: (workspaceId: string) => void;
+  onCreateSplitTaskInWorkspace: (workspaceId: string, additionalPane?: boolean) => void;
   onOpenRenameSession?: (sessionId: string, workspaceId: string) => void;
   onOpenDeleteSession?: (sessionId: string, workspaceId: string) => void;
   onArchiveSession?: (sessionId: string, archived: boolean, workspaceId: string) => void;
