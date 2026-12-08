@@ -223,6 +223,11 @@ function syncServerState(request: Promise<SessionGroupServerState | null> | unde
     });
 }
 
+export function migrateSessionManagementState(persisted: unknown, version: number) {
+  if (version >= 1 || typeof persisted !== "object" || persisted === null) return persisted;
+  return { ...persisted, workedAtById: {} };
+}
+
 export const useSessionManagementStore = create<SessionManagementStore>()(
   persist(
     (set, get) => ({
@@ -495,6 +500,8 @@ export const useSessionManagementStore = create<SessionManagementStore>()(
     {
       name: "openwork.react.sessionManagement",
       storage: createJSONStorage(sessionManagementStorage),
+      version: 1,
+      migrate: migrateSessionManagementState,
     },
   ),
 );
