@@ -7,6 +7,7 @@ import { DenButton } from "../../(den)/_components/ui/button";
 import { DenSecretInput } from "../../(den)/_components/ui/secret-input";
 import { DenStatusScreen } from "../../../components/den-status-screen";
 import { gatewayBrowserEndpoint } from "./gateway-browser-endpoint";
+import { isAwsSsoVerificationUrl } from "@openwork/types/den/inference";
 
 type BrowserStep = "loading" | "sign_in_required" | "account_mismatch" | "ready" | "error" | "blocked" | "restart" | "connected" | "handoff";
 type ConnectMethod = "google" | "microsoft" | "aws_sso" | "oidc" | "litellm_key" | "litellm_issued" | "truefoundry_issued";
