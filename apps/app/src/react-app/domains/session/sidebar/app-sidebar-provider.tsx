@@ -19,7 +19,9 @@ export type SidebarContextValue = {
     onOpen: (workspaceId: string, parentId: string, sideChat: SidebarSessionItem, additionalPane?: boolean) => void;
     onOpenAsMain: (pane: WorkbenchSessionTab) => void;
   };
-  onPromoteSideChat?: (workspaceId: string, sessionId: string) => void;
+  onPromoteSideChat?: (workspaceId: string, sessionId: string, options?: { showUndo?: boolean }) => void;
+  onReturnSideChatToParent?: (workspaceId: string, sessionId: string) => void;
+  returnToParentEligibilityFor?: (workspaceId: string, sessionId: string) => import("./parent-side-chats").ReturnToParentEligibility | null;
   onCloseSidePane?: (pane: { workspaceId: string; sessionId: string }) => void;
   selectedWorkspaceId: string;
   selectedSessionId: string | null;

@@ -1,4 +1,6 @@
 import type { WorkspaceSessionGroup } from "@/app/types";
+import { getDisplaySessionTitle } from "@/app/lib/session-title";
+import { t } from "@/i18n";
 import { workbenchSessionKey } from "../chat/workbench-store";
 import { buildSessionTree } from "./session-tree";
 import { isActiveWorkSessionStatus, isNeedsAttentionSessionStatus, isSessionArchived, type SessionListItem } from "./utils";
@@ -80,6 +82,56 @@ export function parentSideChatKeys(groups: readonly WorkspaceSessionGroup[], exc
 export function hideParentSideChat(keys: ReadonlySet<string>, workspaceId: string, sessionId: string, selected: { workspaceId: string; sessionId: string | null }) {
   return !(workspaceId === selected.workspaceId && sessionId === selected.sessionId)
     && keys.has(workbenchSessionKey({ workspaceId, sessionId }));
+}
+
+export type ReturnToParentEligibility =
+  | { eligible: true; parentId: string; parentTitle: string }
+  | { eligible: false; parentId: string; parentTitle: string; disabledReason: "parent_archived" | "has_side_chats" };
+
+export function returnToParentEligibility(
+  sessions: readonly SessionListItem[],
+  sessionId: string,
+  owned: Pick<ReturnType<typeof buildParentSideChats>, "parentById" | "childrenOf">,
+): ReturnToParentEligibility | null {
+  if (owned.parentById.has(sessionId)) return null;
+  const session = sessions.find((item) => item.id === sessionId);
+  if (!session || isSessionArchived(session) || session.parentID?.trim()) return null;
+  const link = session.openworkSessionLink;
+  if (link?.kind !== "side" || !link.parentID || link.parentID === sessionId) return null;
+  const parent = sessions.find((item) => item.id === link.parentID);
+  if (!parent || parent.parentID?.trim() || owned.parentById.has(parent.id)) return null;
+  const parentTitle = getDisplaySessionTitle(parent.title);
+  if (isSessionArchived(parent)) {
+    return { eligible: false, parentId: parent.id, parentTitle, disabledReason: "parent_archived" };
+  }
+  if (owned.childrenOf(sessionId).length > 0) {
+    return { eligible: false, parentId: parent.id, parentTitle, disabledReason: "has_side_chats" };
+  }
+  return { eligible: true, parentId: parent.id, parentTitle };
+}
+
+export function returnToParentMenuProps(
+  eligibility: ReturnToParentEligibility | null,
+  onReturn: (() => void) | undefined,
+) {
+  if (!eligibility || !onReturn) return {};
+  return {
+    onReturnToParent: onReturn,
+    returnToParentLabel: t("session_management.return_to_parent", { parent: eligibility.parentTitle }),
+    returnToParentDisabledReason: eligibility.eligible ? undefined
+      : eligibility.disabledReason === "parent_archived"
+        ? t("session_management.return_to_parent_archived")
+        : t("session_management.return_to_parent_has_side_chats"),
+  };
+}
+
+export function enqueueSideChatOwnershipWrite(queue: Map<string, Promise<void>>, key: string, write: () => Promise<void>) {
+  const previous = queue.get(key) ?? Promise.resolve();
+  const next = previous.then(write, write);
+  queue.set(key, next);
+  const clear = () => { if (queue.get(key) === next) queue.delete(key); };
+  void next.then(clear, clear);
+  return next;
 }
 
 export function sideChatStatus(status?: string): "waiting" | "working" | "error" | "idle" {

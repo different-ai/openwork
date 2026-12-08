@@ -6,7 +6,7 @@ const ownsDom = typeof window === "undefined";
 if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
-const { buildParentSideChats, parentSideChatKeys, rollUpParentSideChatAttention, hideParentSideChat } = await import("../src/react-app/domains/session/sidebar/parent-side-chats");
+const { buildParentSideChats, parentSideChatKeys, returnToParentEligibility, returnToParentMenuProps, enqueueSideChatOwnershipWrite, rollUpParentSideChatAttention, hideParentSideChat } = await import("../src/react-app/domains/session/sidebar/parent-side-chats");
 const { buildSessionFeed } = await import("../src/react-app/domains/session/sidebar/session-feed");
 const { withSideChatActivity } = await import("../src/react-app/domains/session/sidebar/side-chat-status");
 const { createWorkspaceSessionAttentionSelector, sessionAttentionSidebarStatus } = await import("../src/react-app/domains/session/status/session-attention");
@@ -75,6 +75,40 @@ describe("ownership, sidebar and Feed", () => {
     const rows = feedFor(ownership, "main", ["existing", "side"], {}, actions);
     expect(rows.includes(key("existing"))).toBe(actions || ownership);
     expect(rows.includes(key("side"))).toBe(actions && !ownership);
+  });
+
+  test("return-to-parent eligibility covers detached, legacy, archived-parent and 1-level depth guards", () => {
+    const baseSessions = [
+      session("main", undefined, { title: "Project plan" }),
+      session("detached", "main", { title: "Pricing edge cases", openworkSessionLink: { kind: "side", parentID: "main" } }),
+      session("owned", "main", { title: "Owned side" }),
+      session("archived-parent", undefined, { title: "Old Plan", time: { archived: 1 } }),
+      session("from-archived", "archived-parent", { openworkSessionLink: { kind: "side", parentID: "archived-parent" } }),
+      session("deleted-parent-child", "missing", { openworkSessionLink: { kind: "side", parentID: "missing" } }),
+      session("parent-with-child", "main", { openworkSessionLink: { kind: "side", parentID: "main" } }),
+      session("grandchild", "parent-with-child"),
+    ];
+    const owned = buildParentSideChats(baseSessions);
+    expect(returnToParentEligibility(baseSessions, "owned", owned)).toBeNull();
+    expect(returnToParentEligibility(baseSessions, "detached", owned)).toEqual({
+      eligible: true, parentId: "main", parentTitle: "Project plan",
+    });
+    expect(returnToParentEligibility(baseSessions, "from-archived", owned)).toEqual({
+      eligible: false, parentId: "archived-parent", parentTitle: "Old Plan", disabledReason: "parent_archived",
+    });
+    expect(returnToParentEligibility(baseSessions, "deleted-parent-child", owned)).toBeNull();
+    expect(returnToParentEligibility(baseSessions, "parent-with-child", owned)).toEqual({
+      eligible: false, parentId: "main", parentTitle: "Project plan", disabledReason: "has_side_chats",
+    });
+  });
+
+  test("a detached chat cannot return to a parent that is itself owned", () => {
+    const sessions = [session("main"), session("side", "main"), session("detached", "side", {
+      openworkSessionLink: { kind: "side", parentID: "side" },
+    })];
+    expect(returnToParentEligibility(sessions, "detached", buildParentSideChats(sessions))).toBeNull();
+    expect(returnToParentEligibility(sessions, "detached", buildParentSideChats(sessions, { promoted: ["side"] })))
+      .toMatchObject({ eligible: true, parentId: "side" });
   });
 
   test("closed child work, failure and approval roll up with the correct priority", () => {
@@ -175,7 +209,7 @@ test("the first send writes a native side link; the legacy engine never creates 
   }
 });
 
-test("v2 promotion clears ownership but preserves the link and unrelated metadata", async () => {
+test("v2 detach and return preserve the link and unrelated metadata", async () => {
   const { createClientV2 } = await import("../src/app/lib/opencode-v2-adapter");
   let metadata: unknown = { openworkSessionLink: { kind: "side", parentID: "main", owned: true }, unrelated: { keep: true } };
   const writes: unknown[] = [];
@@ -193,7 +227,13 @@ test("v2 promotion clears ownership but preserves the link and unrelated metadat
     const client = createClientV2("http://localhost:14444/opencode2", "/workspace", { token: "fixture" });
     await client.clearSessionSideChatOwnership("side", "main");
     await client.clearSessionSideChatOwnership("side", "main");
-    expect(writes).toEqual([{ metadata: { openworkSessionLink: { kind: "side", parentID: "main" }, unrelated: { keep: true } } }]);
+    await client.restoreSessionSideChatOwnership("side", "main");
+    await client.restoreSessionSideChatOwnership("side", "main");
+    await expect(client.restoreSessionSideChatOwnership("side", "other")).rejects.toThrow("no longer has that parent");
+    expect(writes).toEqual([
+      { metadata: { openworkSessionLink: { kind: "side", parentID: "main" }, unrelated: { keep: true } } },
+      { metadata: { openworkSessionLink: { kind: "side", parentID: "main", owned: true }, unrelated: { keep: true } } },
+    ]);
     const store = useSessionManagementStore.getState();
     store.promoteSideChat("ws", "side");
     store.promoteSideChat("ws", "stale");
@@ -280,4 +320,40 @@ describe("closing split panes", () => {
     expect(useWorkbenchStore.getState().secondary).toBeNull();
     expect(feedFor(true, "main", [])).toContain(key("existing"));
   });
+});
+
+
+test("unpromoting one side chat keeps unrelated local promotions", () => {
+  const store = useSessionManagementStore.getState();
+  store.promoteSideChat("ws", "one");
+  store.promoteSideChat("ws", "two");
+  store.promoteSideChat("other", "one");
+  store.unpromoteSideChat("ws", "one");
+  expect(useSessionManagementStore.getState().promotedSideChatIdsByWorkspace).toEqual({ ws: ["two"], other: ["one"] });
+  store.unpromoteSideChat("ws", "two");
+  expect(useSessionManagementStore.getState().promotedSideChatIdsByWorkspace).toEqual({ other: ["one"] });
+});
+
+test("Undo queues behind detach even when detach fails, but other workspaces proceed independently", async () => {
+  const queue = new Map<string, Promise<void>>();
+  const entries: string[] = [];
+  const ready = Promise.withResolvers<void>();
+  const detach = enqueueSideChatOwnershipWrite(queue, key("side"), async () => {
+    entries.push("detach");
+    await ready.promise;
+    throw new Error("Offline");
+  });
+  const undo = enqueueSideChatOwnershipWrite(queue, key("side"), async () => { entries.push("undo"); });
+  await enqueueSideChatOwnershipWrite(queue, key("side", "elsewhere"), async () => { entries.push("other workspace"); });
+  expect(entries).toEqual(["detach", "other workspace"]);
+  ready.resolve();
+  await expect(detach).rejects.toThrow("Offline");
+  await undo;
+  expect(entries).toEqual(["detach", "other workspace", "undo"]);
+  expect(queue.size).toBe(0);
+});
+
+test("a blocked Return to parent remains visible with its reason", () => {
+  expect(returnToParentMenuProps({ eligible: false, parentId: "main", parentTitle: "Plan", disabledReason: "parent_archived" }, () => {}))
+    .toMatchObject({ returnToParentLabel: "Return to Plan", returnToParentDisabledReason: "Parent chat is archived" });
 });
