@@ -1,6 +1,6 @@
 import { expect } from "vitest";
 import { spec } from "@openwork/testkit";
-import { fileActionMenuWorld, fileLink, fileName, namedEditor, prompt } from "../worlds/file-action-menu.ts";
+import { fileActionMenuWorld, fileLink, fileName, namedEditor, prompt, remoteFileActionMenuWorld } from "../worlds/file-action-menu.ts";
 
 const test = spec.world(fileActionMenuWorld, {
   resources: { surfaces: ["desktop"], services: ["den", "mock"], nativeReason: "Only Electron has a native browser layer, installed app associations and the local file save flow." },
@@ -109,9 +109,46 @@ test("a desktop user can act on a workspace file without losing the browser or o
     const restored = await probe.eventually(world.treeFocus, { within: 5000, label: "focus returns to the same file row", until: value => value.active && value.tabIndex === "0" });
     await user.rightClickAt(pointOrFail(restored.rowPoint));
     await user.see(copy);
+    const menuVisibleAt = performance.now();
+    await probe.eventually(async () => performance.now() - menuVisibleAt, {
+      within: 2000, label: "the tree has finished its opening focus scroll", until: elapsed => elapsed >= 100,
+    });
     await user.wheelAt({ ...pointOrFail(restored.wheel), deltaY: 320 });
     await user.notSee(copy, { timeoutMs: 3000 });
     const scrolled = await probe.eventually(world.treeFocus, { within: 5000, label: "the workspace list scrolls", until: value => (value.scrollTop ?? 0) > (restored.scrollTop ?? 0) });
     evidence.recordAssertionEvidence("Escape restores the file row and scrolling closes its menu", `Row keyboard tab index: ${restored.tabIndex}; scroll moved from ${restored.scrollTop} to ${scrolled.scrollTop}.`, restored.active && restored.tabIndex === "0");
+  });
+});
+
+const testRemote = spec.world(remoteFileActionMenuWorld, {
+  resources: { surfaces: ["appWeb"], services: ["den", "mock"] },
+  needs: { placement: "local" },
+  timeout: 240_000,
+});
+
+testRemote("a web user downloads the hosted workspace file without any desktop-only actions", async ({ world, user, agent, probe, step, evidence }) => {
+  const download = menuItem("Download");
+  await step("when the hosted workspace file is linked in chat", async () => {
+    await agent.run("session.open", { sessionId: world.session.sessionId });
+    await user.see("composer", { timeoutMs: 60_000 });
+    await agent.send(prompt);
+    await user.see(link, { timeoutMs: 60_000 });
+    const existing = await world.readCopy();
+    expect(existing).toBeNull();
+    evidence.recordAssertionEvidence("The brief is linked but not downloaded yet", "No copy exists before using the file menu.", existing === null);
+  });
+  await step("then the browser menu offers Download instead of local desktop actions", async () => {
+    await user.click(actions);
+    await user.see(download);
+    const localActions = await probe.dom('[role="menuitem"][aria-label="Save a copy…"], [role="menuitem"][aria-label="Open in default app"], [role="menuitem"][aria-label="Open with"]');
+    expect(localActions.elements).toHaveLength(0);
+    evidence.recordAssertionEvidence("The hosted file offers Download and no desktop-only actions", `Desktop-only menu items: ${localActions.elements.length}.`, localActions.elements.length === 0);
+    await user.screenshot();
+  });
+  await step("after: Download saves the exact hosted workspace file bytes", async () => {
+    await user.click(download);
+    const saved = await probe.eventually(world.readCopy, { within: 10_000, label: "the browser has downloaded the complete brief", until: value => value?.identical === true });
+    expect(saved?.identical).toBe(true);
+    evidence.recordAssertionEvidence("The downloaded copy matches the hosted brief byte for byte", `${saved?.bytes} bytes, including the original line endings.`, saved?.identical === true);
   });
 });

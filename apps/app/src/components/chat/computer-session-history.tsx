@@ -44,7 +44,7 @@ export function desktopSavedFileActions(sessionId: string): SavedFileActions {
   const show = (path: string, reveal: boolean) => void desktopBridge.computerOpenSavedFile({ sessionId, path, ...(reveal ? { reveal } : {}) }).then(result => {
     if (!result.ok) toast.error(result.error || "Could not open this file.")
     else if (result.action === "unavailable") toast.error("This file is no longer on this computer.")
-    else if (result.action === "revealed" && !reveal) toast.info("Only files this chat made open directly. The containing folder was opened instead.")
+    else if (result.action === "revealed" && !reveal) toast.info("Shown in Finder: only files this chat made open directly.")
   }, () => toast.error("Could not reach this file."))
   return { open: path => show(path, false), reveal: path => show(path, true), attach: path => attachFileToComposer(sessionId, path),
     list: () => desktopBridge.computerChatFiles({ sessionId }).then(result => result.files) }

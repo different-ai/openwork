@@ -512,7 +512,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
               client={client}
               workspaceId={workspaceId}
               workspaceName={workspaceName}
-              selectedPath={target.value}
+              selectedPath={controller && target.fileScope === "conversation" ? "" : target.value}
               onOpenFile={openWorkspaceFile}
               unifiedMenu={controller ? { controller, surface: "viewer-tree" } : undefined}
               fileActions={controller ? undefined : [

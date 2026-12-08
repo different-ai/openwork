@@ -1,9 +1,10 @@
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { callFunctionOnSurface, connect } from "@openwork/cdp";
+import { callFunctionOnSurface, connect, type Surface } from "@openwork/cdp";
 import type { Seed } from "@openwork/env";
 import { configureProvider } from "./chat.ts";
 import { enableOrganizationCapabilities } from "./organization-capabilities.ts";
+import { denForAppWeb, signedInAppWeb } from "./signed-in-app-web.ts";
 
 export const fileName = "00-project-brief.txt";
 export const fileLink = "Project brief file";
@@ -13,6 +14,49 @@ const source = Buffer.from("Quarterly project brief\r\nRésumé and next steps\n
 
 async function readIfPresent(path: string) {
   return readFile(path).catch(() => null);
+}
+
+const providerId = "file-action-proof";
+const modelId = "brief-fixture";
+
+function modelMocks(seed: Seed) {
+  return { model: seed.mock({ agentWorkloads: [{
+    promptMarker: prompt, latestUserTurn: true, finalReply: `| Workspace handoff |\n| ---: |\n| [${fileLink}](${fileName}) |`, steps: [],
+  }] }) };
+}
+
+async function configureBriefModel(seed: Seed, app: Surface, workspaceId: string, baseUrl: string) {
+  await configureProvider(seed, app, workspaceId, providerId, modelId, { provider: {
+    [providerId]: { npm: "@ai-sdk/openai-compatible", name: "File action proof model",
+      options: { baseURL: `${baseUrl}/v1`, apiKey: "fixture-only" }, models: { [modelId]: { name: "File action proof model" } },
+    },
+  } });
+}
+
+async function captureBriefDownload(app: Surface, downloads: string) {
+  const origin = new URL(app.handle.cdpUrl);
+  if (!["127.0.0.1", "localhost"].includes(origin.hostname)) throw new Error("The copy destination needs an owned local browser.");
+  const response = await fetch(new URL("/json/version", origin), { signal: AbortSignal.timeout(5000) });
+  const version: unknown = await response.json();
+  if (!version || typeof version !== "object" || !("webSocketDebuggerUrl" in version) || typeof version.webSocketDebuggerUrl !== "string") {
+    throw new Error("The browser did not report its debugger socket.");
+  }
+  const socket = new URL(version.webSocketDebuggerUrl);
+  if (socket.host !== origin.host) throw new Error("The browser reported a different debugger host.");
+  const browser = await connect(socket.href);
+  try {
+    await browser.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
+  } catch (error) {
+    browser.close();
+    throw error;
+  }
+  return {
+    async readCopy() {
+      const copy = await readIfPresent(join(downloads, fileName));
+      return copy ? { bytes: copy.length, identical: copy.equals(source) } : null;
+    },
+    async [Symbol.asyncDispose]() { browser.close(); },
+  };
 }
 
 export async function fileActionMenuWorld(seed: Seed) {
@@ -41,41 +85,17 @@ export async function fileActionMenuWorld(seed: Seed) {
     writeFile(join(commands, "xdg-open"), fallbackCommand, { mode: 0o700 }),
     writeFile(join(commands, "gio"), `#!/bin/sh\nif [ "$1" = launch ]; then printf '%s\\n' "$*" >> ${JSON.stringify(named)}; fi\nexec /usr/bin/gio "$@"\n`, { mode: 0o700 }),
   ]);
-  const den = await seed.den({ mocks: { model: seed.mock({ agentWorkloads: [{
-    promptMarker: prompt, latestUserTurn: true, finalReply: `| Workspace handoff |\n| ---: |\n| [${fileLink}](${fileName}) |`, steps: [],
-  }] }) } });
+  const den = await seed.den({ mocks: modelMocks(seed) });
   const model = den.mocks.model;
   if (!model) throw new Error("The file-action proof needs a fixture model.");
   await enableOrganizationCapabilities(seed, den.admin, { unifiedFileActions: true });
-  const providerId = "file-action-proof";
-  const modelId = "brief-fixture";
   const app = await seed.desktop({ name: "file-action-menu", den, as: "admin", model: `${providerId}/${modelId}`, workspacePath,
     env: { XDG_DATA_HOME: dataHome, XDG_CONFIG_HOME: configHome, PATH: `${commands}:${process.env.PATH ?? "/usr/bin:/bin"}` },
   });
   const workspace = await seed.workspace(app, workspacePath);
-  await configureProvider(seed, app, workspace.workspaceId, providerId, modelId, { provider: {
-    [providerId]: { npm: "@ai-sdk/openai-compatible", name: "File action proof model",
-      options: { baseURL: `${model.url}/v1`, apiKey: "fixture-only" }, models: { [modelId]: { name: "File action proof model" } },
-    },
-  } });
+  await configureBriefModel(seed, app, workspace.workspaceId, model.url);
   const session = await seed.session(app, { title: "Review the project brief" });
-
-  const origin = new URL(app.handle.cdpUrl);
-  if (!["127.0.0.1", "localhost"].includes(origin.hostname)) throw new Error("The copy destination needs an owned local desktop.");
-  const response = await fetch(new URL("/json/version", origin), { signal: AbortSignal.timeout(5000) });
-  const remote: unknown = await response.json();
-  if (!remote || typeof remote !== "object" || !("webSocketDebuggerUrl" in remote) || typeof remote.webSocketDebuggerUrl !== "string") {
-    throw new Error("Electron did not report its browser debugger socket.");
-  }
-  const socket = new URL(remote.webSocketDebuggerUrl);
-  if (socket.host !== origin.host) throw new Error("Electron reported a different debugger host.");
-  const browser = await connect(socket.href);
-  try {
-    await browser.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
-  } catch (error) {
-    browser.close();
-    throw error;
-  }
+  const download = await captureBriefDownload(app, downloads);
 
   const menuOverlap = () => callFunctionOnSurface(app, () => {
     const pane = document.querySelector('[data-browser-shortcut-tab].h-full.overflow-hidden');
@@ -98,16 +118,27 @@ export async function fileActionMenuWorld(seed: Seed) {
       wheel: rect ? { x: rect.x + rect.width / 2, y: rect.y + rect.height * 0.75 } : null };
   }, [fileName]);
 
-  return { app, session, browserUrl, menuOverlap, treeFocus,
+  return { app, session, browserUrl, menuOverlap, treeFocus, ...download,
     removeNamedEditor: () => rm(namedBinary),
-    async readCopy() {
-      const copy = await readIfPresent(join(downloads, fileName));
-      return copy ? { bytes: copy.length, identical: copy.equals(source) } : null;
-    },
     async readLaunches() {
       const [attempts, other] = await Promise.all([readIfPresent(named), readIfPresent(fallback)]);
       return { named: attempts?.toString().trim().split("\n") ?? [], fallbacks: other?.toString().trim().split("\n") ?? [] };
     },
-    async [Symbol.asyncDispose]() { browser.close(); },
   };
+}
+
+export async function remoteFileActionMenuWorld(seed: Seed) {
+  const folder = seed.tmpPath("remote-file-action-menu");
+  const workspacePath = join(folder, "workspace");
+  const downloads = join(folder, "downloads");
+  await Promise.all([workspacePath, downloads].map(path => mkdir(path, { recursive: true })));
+  await writeFile(join(workspacePath, fileName), source);
+  const { den, webPort } = await denForAppWeb(seed, { mocks: modelMocks(seed) });
+  const model = den.mocks.model;
+  if (!model) throw new Error("The remote file-action proof needs a fixture model.");
+  await enableOrganizationCapabilities(seed, den.admin, { unifiedFileActions: true });
+  const { app, workspace } = await signedInAppWeb(seed, { name: "remote-file-action-menu", workspacePath, den, webPort });
+  await configureBriefModel(seed, app, workspace.workspaceId, model.url);
+  const session = await seed.session(app, { title: "Download the hosted project brief" });
+  return { app, session, ...await captureBriefDownload(app, downloads) };
 }

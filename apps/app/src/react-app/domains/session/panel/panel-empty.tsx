@@ -121,7 +121,7 @@ function CompactFileRow({ target, onOpenFile, controller, surface }: {
   const actions = buildFileActions({ target: actionTarget, runtime: controller.runtime, surface, editorState });
   const { handlers, menu } = useFileActionTrigger(actions.length > 0);
   return (
-    <div className="flex items-center gap-1 border-b border-border/60 pe-2 last:border-b-0 hover:bg-muted/60 focus-within:bg-muted/60">
+    <div className="flex items-center gap-1 border-b border-border/60 pe-2 last:border-b-0 hover:bg-muted/60 has-[:focus-visible]:bg-muted/60">
       <button type="button" className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left focus-visible:outline-none" onClick={() => onOpenFile(target)} {...handlers}>
         <FileRowContents target={target} />
       </button>

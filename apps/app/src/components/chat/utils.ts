@@ -40,7 +40,8 @@ export function getLastTextPart(message: UIMessage): UIMessage | null {
 }
 
 export function getFileTitle(part: Pick<FileUIPart, "filename" | "url">, actionTarget?: FileActionTarget) {
-  if (actionTarget?.kind !== "unsupported" && actionTarget?.name) return actionTarget.name
+  const hasFilePath = actionTarget?.kind === "reference" || actionTarget?.kind === "scoped-file"
+  if ((part.filename || hasFilePath) && actionTarget?.kind !== "unsupported" && actionTarget?.name) return actionTarget.name
   if (part.filename) {
     return part.filename
   }
