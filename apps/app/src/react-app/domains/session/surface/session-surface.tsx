@@ -3089,7 +3089,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }, [draft, mentions, sessionAgent.setAgent, props.sessionId, setComposerDraft, setComposerMentions]);
 
   const handlePasteText = useCallback((text: string, draftOffset?: number, restoredLinkCount?: number, options?: PasteTextOptions) => {
-    const pasted = createPastedTextChip(text, restoredLinkCount);
+    const pasted = createPastedTextChip(text, restoredLinkCount, options);
     setComposerPasteParts(props.sessionId, [...pasteParts, pasted]);
     if (!options?.editorOwnsDraft) setComposerDraft(props.sessionId, insertDraftToken(draft, `[pasted text ${pasted.label}]`, draftOffset));
     return pasted;

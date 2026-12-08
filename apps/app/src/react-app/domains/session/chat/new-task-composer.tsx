@@ -331,7 +331,7 @@ export function NewTaskComposer(props: NewTaskComposerProps) {
   };
 
   const handlePasteText = (text: string, draftOffset?: number, restoredLinkCount?: number, options?: PasteTextOptions) => {
-    const pasted = createPastedTextChip(text, restoredLinkCount);
+    const pasted = createPastedTextChip(text, restoredLinkCount, options);
     updatePasteParts([...continuationHolderRef.current.state.pasteParts, pasted]);
     if (!options?.editorOwnsDraft) updateDraft(insertDraftToken(continuationHolderRef.current.state.draft, `[pasted text ${pasted.label}]`, draftOffset));
     return pasted;

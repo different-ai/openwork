@@ -2,10 +2,11 @@
 
 Feature: `composerPasteLinks`, **off by default**. The PR starts from `origin/dev`
 at `eb335a99047c75740657e359b1109b4bb8ddc149` and was rebased onto
-`2f6dbb8cba41655ab9f6fdc7d3b523931bba7657`. The current design revision removes
-the restoration toast and uses native two-step Undo. Exact final-head test runs,
-Opus approval and screenshots are published on PR #8135, rather than binding this
-source document to a commit that it would itself change.
+`2f6dbb8cba41655ab9f6fdc7d3b523931bba7657` for the original proof. The final design
+revision removes the restoration toast and uses native two-step Undo. Its current
+rebased base, exact final-head test runs, Opus approval and screenshots are
+published on PR #8135, rather than binding this source document to a commit that
+it would itself change.
 
 ## Focused checks
 
@@ -20,7 +21,7 @@ PATH="$PWD/apps/server/node_modules/.bin:$PATH" mise exec node@24.22.1 bun@1.4.5
 mise exec node@24.22.1 -- pnpm features:sync
 ```
 
-The focused suite has **48 tests**: 47 unit/component tests and one isolated native
+The focused suite has **51 tests**: 50 unit/component tests and one isolated native
 Electron probe. The existing composer/sent-message regression files have 26 tests.
 If a fresh dependency install has not prepared Electron's executable, run
 `mise exec node@24.22.1 -- node apps/desktop/node_modules/electron/install.js`

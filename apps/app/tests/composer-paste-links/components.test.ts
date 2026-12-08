@@ -3,10 +3,10 @@ import { test } from "@openwork/testkit";
 import { act, createElement, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { $getRoot, $getSelection, $isRangeSelection, getNearestEditorFromDOMNode, SKIP_DOM_SELECTION_TAG, UNDO_COMMAND, REDO_COMMAND } from "lexical";
+import { $getRoot, $getSelection, $isRangeSelection, getNearestEditorFromDOMNode, SKIP_DOM_SELECTION_TAG, UNDO_COMMAND, REDO_COMMAND, KEY_ENTER_COMMAND } from "lexical";
 import type { UIMessage } from "ai";
 import { parseUserMarkdownLinks } from "../../src/react-app/domains/session/surface/composer/html-paste-links";
-import { createPastedTextChip, insertDraftToken, type PastedTextChip } from "../../src/react-app/domains/session/surface/composer/pasted-text";
+import { createPastedTextChip, insertDraftToken, resolvePastedTextPlaceholders, type PastedTextChip } from "../../src/react-app/domains/session/surface/composer/pasted-text";
 
 const state = vi.hoisted(() => ({ enabled: false }));
 const notices = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), error: vi.fn(), dismiss: vi.fn() }));
@@ -65,19 +65,21 @@ function composerProps(draft: string, onDraftChange: (value: string) => void): C
 
 async function composer(kind: "session" | "new-task" = "session", initial = "", overrides: Partial<ComposerProps> = {}) {
   let value = initial;
+  const submitted: string[] = [];
   let change = (_value: string) => {};
   function Harness() {
     const [draft, setDraft] = useState(initial);
     const [parts, setParts] = useState<PastedTextChip[]>([]);
     value = draft;
     change = setDraft;
-    if (kind === "new-task") return createElement(NewTaskComposer, { draft, onDraftChange: setDraft, busy: false, context: null, onRunTask: noop });
+    if (kind === "new-task") return createElement(NewTaskComposer, { draft, onDraftChange: setDraft, busy: false, context: null, onRunTask: (text) => { submitted.push(text); } });
     return createElement(ReactSessionComposer, {
       ...composerProps(draft, setDraft),
       pasteLinks: state.enabled,
       pastedText: parts,
+      onSend: () => { submitted.push(resolvePastedTextPlaceholders(draft, parts)); },
       onPasteText: (text, offset, count, options) => {
-        const part = createPastedTextChip(text, count);
+        const part = createPastedTextChip(text, count, options);
         setParts((items) => [...items, part]);
         if (!options?.editorOwnsDraft) setDraft((current) => insertDraftToken(current, `[pasted text ${part.label}]`, offset));
         return part;
@@ -97,7 +99,7 @@ async function composer(kind: "session" | "new-task" = "session", initial = "", 
   await act(async () => {
     editor.update(() => { $getRoot().selectEnd(); }, { discrete: true, tag: SKIP_DOM_SELECTION_TAG });
   });
-  return { host, element, editor, value: () => value, change: async (text: string) => { await act(async () => change(text)); } };
+  return { host, element, editor, submitted, value: () => value, change: async (text: string) => { await act(async () => change(text)); } };
 }
 
 function clipboard(plain = "Read Guide", html = 'Read <a href="https://example.com/guide">Guide</a>') {
@@ -447,6 +449,35 @@ for (const kind of ["session", "new-task"] satisfies ("session" | "new-task")[])
     expect(notices.success).not.toHaveBeenCalled();
   });
 }
+
+for (const kind of ["session", "new-task"] satisfies ("session" | "new-task")[]) {
+  test(`${kind}: sending after first folded Undo preserves literal dollar payloads and resolved text`, async () => {
+    state.enabled = true;
+    const plain = "Cost $$5, $& and $` and $' with Guide";
+    const view = await composer(kind, "Before ");
+    overflow();
+    await paste(view.element, clipboard(plain, "Cost $$5, $& and $` and $' with <a href=\"https://example.com\">Guide</a>"));
+    await act(async () => { revert(); });
+    expect(view.host.querySelector("[data-pasted-expand-label]")?.parentElement?.textContent).not.toContain("link");
+    await act(async () => { view.editor.dispatchCommand(KEY_ENTER_COMMAND, new KeyboardEvent("keydown", { key: "Enter" })); });
+    expect(view.submitted).toEqual([`Before ${plain}`]);
+    expect(view.submitted[0]).not.toContain("[pasted text");
+  });
+}
+
+test("literal resolution is limited to editor-owned chips; legacy replacement behavior is unchanged", () => {
+  const plain = "Cost $$5, $& and $` and $'";
+  const legacy = createPastedTextChip(plain);
+  const legacyToken = `[pasted text ${legacy.label}]`;
+  expect(legacy.literal).toBeUndefined();
+  expect(resolvePastedTextPlaceholders(`Before ${legacyToken} After`, [legacy])).toBe(`Before ${legacyToken} After`.replace(legacyToken, plain));
+  for (const links of [0, 1]) {
+    const literal = createPastedTextChip(plain, links, { editorOwnsDraft: true });
+    const token = `[pasted text ${literal.label}]`;
+    expect(literal.literal).toBe(true);
+    expect(resolvePastedTextPlaceholders(`Before ${token} After`, [literal])).toBe(`Before ${plain} After`);
+  }
+});
 
 async function message(text: string, highlightQuery = "", pasted = false) {
   const messages: UIMessage[] = [{ id: "user_fixture", role: "user", parts: [{ type: "text", text, ...(pasted ? { providerMetadata: { opencode: { pastedText: true } } } : {}) }] }];

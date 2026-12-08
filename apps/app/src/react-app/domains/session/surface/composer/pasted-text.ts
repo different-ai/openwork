@@ -11,6 +11,7 @@ export type PastedTextChip = {
   label: string;
   text: string;
   lines: number;
+  literal?: true;
 };
 
 const WHITESPACE_RE = /\s/;
@@ -25,15 +26,17 @@ export function shouldCollapsePastedText(text: string, wouldOverflowComposer: bo
 
 export type PasteTextOptions = { editorOwnsDraft: true };
 
-export function createPastedTextChip(text: string, restoredLinkCount = 0): PastedTextChip {
+export function createPastedTextChip(text: string, restoredLinkCount = 0, options?: PasteTextOptions): PastedTextChip {
   const id = `paste-${Math.random().toString(36).slice(2)}`;
   const lines = text.split(/\r?\n/).length;
-  return {
+  const part: PastedTextChip = {
     id,
     label: `${id.slice(-4)} · ${lines} lines${restoredLinkCount ? ` · ${restoredLinkCount} links` : ""}`,
     text,
     lines,
   };
+  if (options?.editorOwnsDraft) part.literal = true;
+  return part;
 }
 
 export function insertDraftToken(draft: string, token: string, offset?: number) {
@@ -42,10 +45,11 @@ export function insertDraftToken(draft: string, token: string, offset?: number) 
   return `${draft.slice(0, at)}${token}${draft.slice(at)}`;
 }
 
-export function resolvePastedTextPlaceholders(text: string, pastedText: readonly Pick<PastedTextChip, "label" | "text">[]) {
+export function resolvePastedTextPlaceholders(text: string, pastedText: readonly Pick<PastedTextChip, "label" | "text" | "literal">[]) {
   let resolved = text;
   for (const part of pastedText) {
-    resolved = resolved.replace(`[pasted text ${part.label}]`, part.text);
+    const token = `[pasted text ${part.label}]`;
+    resolved = part.literal ? resolved.replace(token, () => part.text) : resolved.replace(token, part.text);
   }
   return resolved;
 }

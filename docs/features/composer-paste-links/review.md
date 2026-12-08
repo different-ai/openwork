@@ -39,7 +39,12 @@ The implementation uses the editor's existing Undo command and Lexical history,
 not a parallel shortcut handler. The pre-paste state keeps the actual replaced
 selection; plain restoration uses node insertion rather than replacement-string
 substitution, so dollar patterns remain literal. Chip payloads are kept available
-for native Redo. Component coverage exercises inline and folded pastes in both
+for native Redo. Fresh Opus review caught a must-fix in first-Undo plain-chip
+sending: legacy string replacement could reinterpret dollar patterns. Chips
+registered through the editor-owned linked path are now marked for literal
+replacement, including their plain Undo state; new send/resolved-text tests cover
+both owners. Unmarked legacy chips retain their existing behavior.
+Component coverage exercises inline and folded pastes in both
 owners, selection replacement, dollar patterns, editing, Undo and Redo. The browser
 smoke also checks zero restoration toast and real keyboard Undo.
 
@@ -61,10 +66,10 @@ smoke also checks zero restoration toast and real keyboard Undo.
 - Check actual keyboard shortcuts and clipboard payloads on Windows/Linux and
   Cmd+Shift+V on macOS; the macOS native probe verifies Paste and Match Style's
   command, not its keystroke.
-- Existing send/expand placeholder paths still use string replacements that can
-  interpret dollar patterns. This PR fixes the newly introduced plain-text revert
-  path only. A separate fix should address the older paths without silently
-  changing the flag-off compatibility contract of this feature.
+- Unmarked legacy send/expand placeholder paths still use string replacements
+  that can interpret dollar patterns. Editor-owned linked chips and their plain
+  Undo chips now resolve literally. A separate fix should address the older paths
+  without silently changing the flag-off compatibility contract of this feature.
 - Search highlights visible labels and prose, not destinations hidden behind labels.
 
 The feature remains off by default. Existing test assertions were not weakened.
