@@ -52,7 +52,7 @@ export const CHECKS = [
   },
   {
     name: "file-action-parity",
-    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/file-action-parity.test.ts", "tests/browser-bounds-sync.test.ts"],
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/file-action-parity.test.ts", "tests/chat-file-context.test.tsx", "tests/chat-file-native-resolution.test.ts", "tests/browser-bounds-sync.test.ts"],
     fix: "Restore file menu policy and runtime parity, or fix native browser occlusion for overlapping menus.",
   },
   {

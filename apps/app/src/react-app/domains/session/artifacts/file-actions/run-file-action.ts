@@ -2,15 +2,17 @@ import { toast } from "sonner";
 import { featureAnalytics } from "@/app/lib/analytics";
 import { getCachedDesktopHomeDir, getDesktopApplicationsForFile, openDesktopUrl, openDesktopWithApp, openDesktopWorkspaceFile, resolveDesktopChatFilePath } from "@/app/lib/desktop";
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
+import { isMacPlatform, isWindowsPlatform } from "@/app/utils";
 import { isUnservableOutsideWorkspaceFile, persistedFileActionDisabled } from "@/components/ui/file-actions/build-file-actions";
 import { canPreviewInPanel } from "@/components/ui/file-actions/can-preview-in-panel";
 import type { FileActionController, FileActionIntent, FileActionOs, FileActionRuntime, FileActionTarget } from "@/components/ui/file-actions/types";
 import { t } from "@/i18n";
+import type { OpenTargetFileActionController } from "@/lib/target-provider";
 import type { OpenTarget } from "../open-target";
 import { fileOriginForRuntime, nativeFileActionForAbsolutePath, openTargetFromLocalPath, planFileOpen, resolveCollectibleOpenTarget } from "../resolve-open-target";
 import { copyFilePath } from "./copy-file-path";
-import { getFileEditorState } from "./file-editor-state";
-import { isFileActionUrl } from "./normalize-file-action-target";
+import { getFileEditorState, useFileEditorState, type FileEditorIdentity } from "./file-editor-state";
+import { isFileActionUrl, normalizeFileActionTarget } from "./normalize-file-action-target";
 
 type FileTarget = Extract<FileActionTarget, { kind: "reference" | "scoped-file" }>;
 type FileActionError = { title: string; description?: string; action?: { label: string; onClick: () => void } };
@@ -47,6 +49,41 @@ function downloadBlob(blob: Blob, name: string) {
   }
 }
 
+async function downloadWorkspaceArtifact(client: Pick<OpenworkServerClient, "downloadWorkspaceFile">, workspaceId: string, target: Pick<OpenTarget, "value" | "fileScope">, name: string, sessionId?: string) {
+  const result = await client.downloadWorkspaceFile(workspaceId, target.value, { sessionId, fileScope: target.fileScope });
+  downloadBlob(new Blob([result.data], { type: result.contentType ?? "application/octet-stream" }), name);
+}
+
+async function flushEditorBeforePersistedAction(identity: FileEditorIdentity) {
+  const state = getFileEditorState(identity);
+  const blocked = persistedFileActionDisabled(state);
+  if (blocked) throw new Error(t(blocked));
+  if (state?.editor === "text" && (state.status === "dirty" || state.status === "saving")) {
+    const saved = await state.flushSave().catch(() => false);
+    if (!saved) throw new Error(t("file_actions.save_failed"));
+  }
+}
+
+export function bindArtifactHeaderController(controller: FileActionController, client: Pick<OpenworkServerClient, "downloadWorkspaceFile">, target: OpenTarget, editorIdentity: FileEditorIdentity, sessionId: string): FileActionController {
+  return {
+    ...controller,
+    async execute(actionTarget, intent) {
+      if (intent.kind !== "save-or-download" || target.kind !== "file") return controller.execute(actionTarget, intent);
+      if (actionTarget.kind !== "reference" && actionTarget.kind !== "scoped-file") return false;
+      try {
+        if (actionTarget.verification === "verified-missing") throw new Error(t("file_actions.file_not_found"));
+        if (controller.runtime.origin === "local" && isUnservableOutsideWorkspaceFile(actionTarget)) throw new Error(t("file_actions.action_failed"));
+        await flushEditorBeforePersistedAction(editorIdentity);
+        await downloadWorkspaceArtifact(client, editorIdentity.workspaceId, target, target.name, sessionId);
+        return true;
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : t("file_actions.action_failed"));
+        return false;
+      }
+    },
+  };
+}
+
 async function downloadInline(target: Extract<FileActionTarget, { kind: "inline-download" }>) {
   if (/^data:/i.test(target.url)) {
     startDownload(target.url, target.name);
@@ -75,7 +112,15 @@ function openTargetForFileAction(target: FileTarget): OpenTarget | null {
   };
 }
 
-export function createFileActionController(binding: FileActionBinding): FileActionController {
+export function fileActionRuntimeKey(client: Pick<OpenworkServerClient, "baseUrl"> | null, workspaceRoot: string) {
+  return JSON.stringify([client?.baseUrl, workspaceRoot]);
+}
+
+export function fileActionDesktopOs(): FileActionOs {
+  return isMacPlatform() ? "macos" : isWindowsPlatform() ? "windows" : "linux";
+}
+
+export function createFileActionController(binding: FileActionBinding): OpenTargetFileActionController {
   const { client, workspaceId, workspaceRoot, onPreview } = binding;
   const origin = fileOriginForRuntime({ desktop: binding.desktop, serverUrl: client?.baseUrl, sandboxBackend: binding.sandboxBackend });
   const runtime: FileActionRuntime = {
@@ -86,6 +131,29 @@ export function createFileActionController(binding: FileActionBinding): FileActi
   const copyText = binding.copyText ?? ((text: string) => navigator.clipboard.writeText(text));
   const report = binding.onError ?? (({ title, description, action }: FileActionError) => toast.error(title, { description, action }));
   const pathContext = { origin, workspaceRoot };
+  const normalizeTarget = (target: OpenTarget, reference?: string, sourceSessionId = binding.sessionId) =>
+    normalizeFileActionTarget(target, { ...pathContext, literalReference: reference, sourceSessionId });
+  const resolveReference: OpenTargetFileActionController["resolveReference"] = async (target) => {
+    if (target.kind !== "reference" || target.verification === "verified-missing" || target.verification === "verified-present" || !client || !workspaceId) return target;
+    const candidate = openTargetForFileAction(target);
+    if (!candidate) return target;
+    const sessionId = target.sourceSessionId ?? binding.sessionId;
+    const plan = await planFileOpen(candidate, {
+      ...pathContext, canOpenLocally: local,
+      homeDir: local ? await getCachedDesktopHomeDir() : undefined,
+      sessionTargets: binding.sessionTargets,
+      findOnComputer: local ? resolveDesktopChatFilePath : undefined,
+      findInWorkspace: (lookup, options) => resolveCollectibleOpenTarget(client, workspaceId, lookup, sessionId, options),
+    });
+    if (plan.kind === "workspace") return normalizeTarget(plan.target, target.reference, sessionId);
+    if (plan.kind === "native" && plan.action === "reveal") return { ...target, native: { path: plan.path, access: "reveal" } };
+    return target;
+  };
+  const getEditorState: OpenTargetFileActionController["getEditorState"] = (target) =>
+    target.kind === "scoped-file" && workspaceId ? getFileEditorState({
+      runtimeKey: runtime.runtimeKey, workspaceId, path: target.path, scope: target.scope,
+      conversationSessionId: target.sourceSessionId ?? binding.sessionId,
+    }) : undefined;
 
   const loadCompatibleApps: FileActionController["loadCompatibleApps"] = async (nativePath) => {
     if (!supportsOpenWith || nativeFileActionForAbsolutePath(workspaceRoot, nativePath)?.action !== "open") return [];
@@ -94,13 +162,7 @@ export function createFileActionController(binding: FileActionBinding): FileActi
 
   const flushPersistedAction = async (target: FileTarget, sessionId?: string) => {
     if (target.kind !== "scoped-file" || !workspaceId) return;
-    const state = getFileEditorState({ runtimeKey: runtime.runtimeKey, workspaceId, path: target.path, scope: target.scope, conversationSessionId: sessionId });
-    const blocked = persistedFileActionDisabled(state);
-    if (blocked) throw new Error(t(blocked));
-    if (state?.editor === "text" && (state.status === "dirty" || state.status === "saving")) {
-      const saved = await state.flushSave().catch(() => false);
-      if (!saved) throw new Error(t("file_actions.save_failed"));
-    }
+    await flushEditorBeforePersistedAction({ runtimeKey: runtime.runtimeKey, workspaceId, path: target.path, scope: target.scope, conversationSessionId: sessionId });
   };
 
   const execute: FileActionController["execute"] = async (target, intent) => {
@@ -147,8 +209,7 @@ export function createFileActionController(binding: FileActionBinding): FileActi
           await onPreview(file, sessionId);
         } else {
           await flushPersistedAction({ ...target, kind: "scoped-file", path: file.value, scope: file.fileScope ?? "workspace" }, sessionId);
-          const result = await client.downloadWorkspaceFile(workspaceId, file.value, { sessionId, fileScope: file.fileScope });
-          downloadBlob(new Blob([result.data], { type: result.contentType ?? "application/octet-stream" }), target.name);
+          await downloadWorkspaceArtifact(client, workspaceId, file, target.name, sessionId);
         }
         return true;
       }
@@ -192,7 +253,7 @@ export function createFileActionController(binding: FileActionBinding): FileActi
     }
   };
 
-  return { runtime, loadCompatibleApps, copyText, execute };
+  return { runtime, loadCompatibleApps, copyText, execute, normalizeTarget, resolveReference, getEditorState, subscribeEditorState: useFileEditorState.subscribe };
 }
 
 function reportFileActionError(target: FileActionTarget, intent: FileActionIntent, error: unknown, report: (error: FileActionError) => void, copy: (target: FileTarget) => Promise<void>) {
