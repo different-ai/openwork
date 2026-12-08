@@ -9,6 +9,7 @@ function applyResponse(target: ParsedUsage, response: unknown, options: { usage:
   if (typeof response.model === "string") target.model = response.model
   if (!options.usage || !isRecord(response.usage)) return
   const usage = response.usage
+  target.costUsd = readNumber(usage.cost) ?? target.costUsd
   const inputDetails = isRecord(usage.input_tokens_details) ? usage.input_tokens_details : null
   const outputDetails = isRecord(usage.output_tokens_details) ? usage.output_tokens_details : null
   target.inputTokens = readNumber(usage.input_tokens)

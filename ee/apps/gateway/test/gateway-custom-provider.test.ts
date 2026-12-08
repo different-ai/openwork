@@ -52,9 +52,21 @@ const credential: GatewayCredential = { id: createDenTypeId("inferenceProviderCr
 
 type Harness = { sent: Request[]; logs: GatewayRequestLogRow[]; priced: (boolean | undefined)[] }
 
-function app(settings: Record<string, unknown>, cost: Record<string, number> | null = null) {
+type UsageFixture = {
+  providerId?: string
+  selectedModel?: string
+  responseModel?: string
+  reportedCost?: number
+  stream?: boolean
+  rejectUnpriced?: boolean
+}
+
+function app(settings: Record<string, unknown>, cost: Record<string, number> | null = null, usage: UsageFixture = {}) {
   const harness: Harness = { sent: [], logs: [], priced: [] }
   const row = accessRow(cost)
+  const selectedModel = usage.selectedModel ?? "acme-large"
+  if (row.model) row.model.model_id = selectedModel
+  if (usage.providerId === "truefoundry") row.credentialSet.credential_mode = "member"
   const api = new Hono<{ Variables: InferenceAuthVariables & OrganizationVariables }>()
   api.use("*", async (c, next) => {
     c.set("inference", { kind: "gateway", organizationId, orgMembershipId, keySource: "member", gatewayKeyId })
@@ -65,13 +77,22 @@ function app(settings: Record<string, unknown>, cost: Record<string, number> | n
   registerGatewayRoutes(api, {
     fetch: async (input, init) => {
       harness.sent.push(new Request(input, init))
-      return Response.json({ id: "chatcmpl-1", object: "chat.completion", model: "acme-large", choices: [{ index: 0, message: { role: "assistant", content: "OK" }, finish_reason: "stop" }], usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500 } })
+      const completion = {
+        id: "chatcmpl-1", object: "chat.completion", model: usage.responseModel ?? selectedModel,
+        choices: [{ index: 0, message: { role: "assistant", content: "OK" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500, cost: usage.reportedCost },
+      }
+      if (usage.stream) return new Response(`data: ${JSON.stringify(completion)}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } })
+      return Response.json(completion)
     },
     insertRequestLog: async (log) => { harness.logs.push(log) },
     updateRequestLog: async (log) => { harness.logs.push(log); return true },
     reporter: { request: () => {}, handledError: () => {} },
-    checkUsage: async (input) => { harness.priced.push(input.priced); return null },
-    loadGatewayProvider: async () => provider(settings),
+    checkUsage: async (input) => {
+      harness.priced.push(input.priced)
+      return usage.rejectUnpriced && !input.priced ? new Response(null, { status: 503 }) : null
+    },
+    loadGatewayProvider: async () => ({ ...provider(settings), provider_id: usage.providerId ?? "openwork-custom" }),
     loadGatewayAccess: async () => [row],
     loadProviderCredential: async () => credential,
     // A models.dev entry under the reserved id must not give custom rows an address.
@@ -81,7 +102,7 @@ function app(settings: Record<string, unknown>, cost: Record<string, number> | n
   const send = () => api.request(`${gatewayPathPrefix}/${providerId}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: "acme-large", messages: [{ role: "user", content: "hi" }] }),
+    body: JSON.stringify({ model: selectedModel, stream: usage.stream, ...(usage.stream ? { stream_options: { include_usage: true } } : {}), messages: [{ role: "user", content: "hi" }] }),
   })
   return { harness, send }
 }
@@ -145,4 +166,87 @@ test("custom model usage without a cost is recorded unpriced", async () => {
   assert.deepEqual(harness.priced, [false])
   assert.equal(log?.cost_micro_usd, null)
   assert.equal(log?.input_tokens, 1000)
+})
+
+test("usage stays attributed to the selected priced model when the provider returns a snapshot", async () => {
+  const { harness, send } = app({ upstreamBaseUrl: "https://api.acme.example/v1" }, { input: 2, output: 8 }, { responseModel: "acme-large-2026-01-01" })
+  const response = await send()
+  assert.equal(response.status, 200)
+  await response.text()
+  const log = await settled(harness)
+  assert.equal(log?.cost_micro_usd, 6000)
+  assert.equal(log?.upstream_model, "acme-large")
+  assert.equal(log?.metadata?.response_model, "acme-large-2026-01-01")
+})
+
+test("provider aliases settle direct usage under the selected model for JSON and streaming responses", async () => {
+  const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: { trackUsageCosts: true } }
+  for (const [providerId, selectedModel, responseModel] of [
+    ["truefoundry", "bedrock/claude-sonnet", "bedrock/claude-sonnet"],
+    ["truefoundry", "bedrock/claude-sonnet", "claude-sonnet"],
+    ["truefoundry", "bedrock/claude-sonnet", "eu.anthropic.claude-sonnet-20260101-v1:0"],
+    ["truefoundry", "openai/gpt-large", "gpt-large-2026-01-01"],
+    ["litellm", "claude-fast", "gpt-large"],
+  ]) {
+    for (const stream of [false, true]) {
+      const { harness, send } = app(settings, { input: 2, output: 8 }, { providerId, selectedModel, responseModel, stream })
+      const response = await send()
+      assert.equal(response.status, 200)
+      await response.text()
+      const log = await settled(harness)
+      assert.deepEqual(harness.priced, [true])
+      assert.equal(log?.upstream_model, selectedModel)
+      assert.equal(log?.metadata?.response_model, responseModel)
+      assert.equal(log?.metadata?.cost_source, providerId === "litellm" ? "selected_model_estimate" : "catalog_estimate")
+      assert.equal(log?.cost_micro_usd, 6000)
+      assert.equal(log?.metadata?.cost_complete, true)
+    }
+  }
+})
+
+test("tracked unpriced routes check admission and keep reported cost, including zero", async () => {
+  const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: { trackUsageCosts: true } }
+  const usage = { providerId: "truefoundry", selectedModel: "routes/fast", responseModel: "gpt-large" }
+  const blocked = app(settings, null, { ...usage, rejectUnpriced: true })
+  assert.equal((await blocked.send()).status, 503)
+  assert.deepEqual(blocked.harness.priced, [false])
+  assert.equal(blocked.harness.sent.length, 0)
+  for (const reportedCost of [undefined, 0, 0.001]) {
+    const { harness, send } = app(settings, null, { ...usage, reportedCost })
+    await (await send()).text()
+    const log = await settled(harness)
+    assert.deepEqual(harness.priced, [false])
+    assert.equal(log?.cost_micro_usd, reportedCost === undefined ? null : reportedCost * 1_000_000)
+    assert.equal(log?.metadata?.cost_source, reportedCost === undefined ? "unknown" : "upstream")
+  }
+  const disabled = app({ ...settings, truefoundry: { trackUsageCosts: false } }, { input: 2, output: 8 }, { ...usage, reportedCost: 0.01 })
+  await (await disabled.send()).text()
+  const log = await settled(disabled.harness)
+  assert.deepEqual(disabled.harness.priced, [])
+  assert.equal(log?.cost_micro_usd, null)
+  assert.equal(log?.metadata?.spend_tracking, "disabled")
+})
+
+test("a mixed-price alias uses only an identified target or upstream cost", async () => {
+  const selectedModel = "routes/production"
+  const pricingTargets = [
+    { target: "first/model-a", cost: { input: 2, output: 8 } },
+    { target: "second/model-b", cost: { input: 4, output: 12 } },
+    { target: "third/model-a", cost: null },
+  ]
+  const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: {
+    trackUsageCosts: true, upstream: [{ id: selectedModel, config: { pricingTargets } }],
+  } }
+  for (const [responseModel, reportedCost, expected] of [
+    ["first/model-a", undefined, 6000], ["model-b", undefined, 10000],
+    ["model-a", undefined, null], [selectedModel, undefined, null],
+    ["unknown", undefined, null], ["model-b", 0.012, 12000],
+  ] as const) {
+    const { harness, send } = app(settings, null, { providerId: "truefoundry", selectedModel, responseModel, reportedCost })
+    await (await send()).text()
+    const log = await settled(harness)
+    assert.deepEqual(harness.priced, [false])
+    assert.equal(log?.upstream_model, selectedModel)
+    assert.equal(log?.cost_micro_usd, expected, responseModel)
+  }
 })

@@ -9,7 +9,7 @@ import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { validateInferenceUrl, createGcpServiceAccountTokenMinter, createAwsSsoRoleCredentialMinter, isAllowedRequestHeader, parseBedrockModelPath, parseGoogleModelPath, stripApiVersionPrefix, isAwsFamily, materializeAuth, resolveUpstream, type ResolvedUpstream } from "@openwork-ee/gateway-upstreams"
 import { BEDROCK_MANTLE_DEFAULT_API_PATH, classifyLiteLlmAuthError, parseGatewayModelAlias, isLiteLlmProviderId, liteLlmEntraScope, liteLlmKeySource, liteLlmOidcSettings, liteLlmSpendTrackingEnabled, isTrueFoundryProviderId, trueFoundryTracksUsageCosts, type LiteLlmAuthErrorReason, type LiteLlmKeySource } from "@openwork-ee/gateway-catalog"
 import { isGatewayCustomProviderId } from "@openwork/types/den/gateway-custom-providers"
-import { fixedModelPricing, readModelPrice, type PricingCatalog } from "./pricing.js"
+import { fixedModelPricing, readModelPrice, trueFoundryRequestPricing, type PricingCatalog } from "./pricing.js"
 import { GATEWAY_REQUEST_MODEL_HEADER, GATEWAY_GRANT_HEADER, type GatewayRequestOutcome, type GatewayRequestProtocol } from "@openwork/types/den/gateway"
 import { HEADLESS_SESSION_HEADER, parseHeadlessSessionHeader } from "@openwork/types/den/workbot-usage"
 import type { Context, Hono } from "hono"
@@ -944,17 +944,16 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       const denied = await input.fundedModelGuard?.(identity, { kind: "sandbox", credentialSetId: selection.row.credentialSet.id })
       if (denied) return denied
     }
-    if (isLiteLlmProviderId(provider.provider_id)) {
-      spendTracking = liteLlmSpendTrackingEnabled(selection.row.credentialSet.credential_mode)
-      const price = spendTracking && selection.upstreamModel ? readModelPrice(selection.row.model?.model_config) : null
-      requestPricing = price && selection.upstreamModel ? fixedModelPricing(provider.provider_id, selection.upstreamModel, price) : undefined
-    } else if (isTrueFoundryProviderId(provider.provider_id)) {
-      const price = trueFoundryTracksUsageCosts(provider.settings) && selection.upstreamModel ? readModelPrice(selection.row.model?.model_config) : null
-      spendTracking = price !== null
-      requestPricing = spendTracking && price && selection.upstreamModel ? fixedModelPricing(provider.provider_id, selection.upstreamModel, price) : undefined
-    } else if (isGatewayCustomProviderId(provider.provider_id)) {
-      const price = selection.upstreamModel ? readModelPrice(selection.row.model?.model_config) : null
-      requestPricing = price && selection.upstreamModel ? fixedModelPricing(provider.provider_id, selection.upstreamModel, price) : undefined
+    if (isTrueFoundryProviderId(provider.provider_id)) {
+      spendTracking = trueFoundryTracksUsageCosts(provider.settings)
+      if (selection.upstreamModel) {
+        requestPricing = trueFoundryRequestPricing(provider.settings, selection.upstreamModel, selection.row.model?.model_config)
+      }
+    } else if (isLiteLlmProviderId(provider.provider_id) || isGatewayCustomProviderId(provider.provider_id)) {
+      spendTracking = !isLiteLlmProviderId(provider.provider_id) || liteLlmSpendTrackingEnabled(selection.row.credentialSet.credential_mode)
+      if (selection.upstreamModel) {
+        requestPricing = fixedModelPricing(provider.provider_id, selection.upstreamModel, readModelPrice(selection.row.model?.model_config))
+      }
     }
     rewriteSelectedModel(prepared, resolved, selection.upstreamModel)
     const outputLimitKey = selection.row.model ? `${selection.row.model.id}\u001f${selection.upstreamModel ?? ""}` : null
@@ -1063,7 +1062,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       upstreamOrigin: prepared.url.origin,
       upstreamPath: prepared.url.pathname,
       deferred: prepared.json?.background === true || prepared.json?.async === true || prepared.json?.deferred === true,
-      priced: requestPricing !== undefined,
+      priced: requestPricing && selection.upstreamModel ? requestPricing.getModelPrice(provider.provider_id, selection.upstreamModel) !== null : undefined,
       inferenceProviderId: provider.id,
     })
     startRecorder({

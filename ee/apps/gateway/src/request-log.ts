@@ -151,12 +151,11 @@ function hasUsageTokens(usage: RequestLogUsageInput) {
 }
 
 function estimateCost(started: RequestLogStartInput, usage: RequestLogUsageInput | null, upstreamModel: string | null, pricing: PricingCatalog) {
-  const reported = costMicroUsd(usage?.costUsd)
-  if (reported !== null) return reported
   if (!usage || !upstreamModel || !hasUsageTokens(usage)) return null
   return estimateCostMicroUsd({
     providerId: started.upstreamProviderId,
     modelId: upstreamModel,
+    responseModel: usage.upstreamModel,
     protocol: started.protocol,
     inputTokens: usage.inputTokens ?? null,
     outputTokens: usage.outputTokens ?? null,
@@ -269,7 +268,8 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
       if (!firstByteAt) firstByteAt = now()
     },
     setUsage(input) {
-      usage = input
+      const routerCostExtension = started?.protocol === "openai_responses" || started?.protocol === "anthropic_messages"
+      usage = routerCostExtension && !started?.pricing && started?.route === "org_provider" ? { ...input, costUsd: null } : input
     },
     finish(input) {
       if (finishWrite) return finishWrite
@@ -287,8 +287,22 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
         report("request_log_pricing_unavailable")
         pricing = { getModelPrice: () => null }
       }
-      const upstreamModel = usage?.upstreamModel ?? started.upstreamModel
+      const responseModel = usage?.upstreamModel
+      const upstreamModel = (started.pricing ? null : responseModel) ?? started.upstreamModel
         ?? (started.identity.kind === "models" && started.protocol !== "passthrough" ? started.requestedModel : null)
+      const reported = costMicroUsd(usage?.costUsd)
+      const tracking = started.spendTracking !== false
+      const cost = tracking ? reported ?? estimateCost(started, usage, upstreamModel, pricing) : null
+      let costSource = "unknown"
+      if (cost !== null) {
+        costSource = reported === null ? "catalog_estimate" : "upstream"
+        if (reported === null && started.pricing && responseModel && started.upstreamModel &&
+            started.pricing.getModelPrice(started.upstreamProviderId, started.upstreamModel)) {
+          const selectedFamily = modelFamily(started.upstreamModel)
+          const responseFamily = modelFamily(responseModel)
+          if (selectedFamily !== "unknown" && responseFamily !== "unknown" && selectedFamily !== responseFamily) costSource = "selected_model_estimate"
+        }
+      }
       const row: GatewayRequestLogRow = {
         id: pending.id,
         organization_id: started.identity.organizationId,
@@ -320,7 +334,7 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
         cache_write_tokens: usage?.cacheWriteTokens ?? null,
         reasoning_tokens: usage?.reasoningTokens ?? null,
         usage_source: usage && hasUsageTokens(usage) ? usage.usageSource : "missing",
-        cost_micro_usd: estimateCost(started, usage, upstreamModel, pricing),
+        cost_micro_usd: cost,
         upstream_request_id: input.upstreamRequestId ?? usage?.upstreamRequestId ?? null,
         openwork_request_id: started.openworkRequestId,
         started_at: startedAt,
@@ -328,13 +342,14 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
         completed_at: now(),
         request_bytes: started.requestBytes ?? null,
         response_bytes: input.responseBytes ?? null,
-        metadata: { ...pending.metadata, cost_source: costMicroUsd(usage?.costUsd) !== null ? "upstream" : "catalog_estimate" },
-      }
-      if (row.cost_micro_usd === null) row.metadata = { ...pending.metadata, cost_source: "unknown" }
-      row.metadata = { ...row.metadata, cost_complete: row.outcome === "ok" && row.cost_micro_usd !== null && usage?.complete !== false && (costMicroUsd(usage?.costUsd) !== null || typeof usage?.inputTokens === "number" && typeof usage?.outputTokens === "number") }
-      if (started.spendTracking === false) {
-        row.cost_micro_usd = null
-        row.metadata = { ...pending.metadata, cost_source: "unknown", cost_complete: false, spend_tracking: "disabled" }
+        metadata: {
+          ...pending.metadata,
+          ...(started.pricing && responseModel ? { response_model: responseModel } : {}),
+          ...(!tracking ? { spend_tracking: "disabled" } : {}),
+          cost_source: costSource,
+          cost_complete: outcome === "ok" && cost !== null && usage?.complete !== false &&
+            (reported !== null || typeof usage?.inputTokens === "number" && typeof usage?.outputTokens === "number"),
+        },
       }
       finishWrite = (async () => {
         try {
