@@ -50,7 +50,7 @@ jobs:
           echo "WORKERD_BIN=$PWD/workerd" >> "$GITHUB_ENV"
       - name: Build Den assets and check cell handoff
         run: |
-          pnpm --filter @openwork/mcp-apps build
+          pnpm --filter @openwork-ee/den-api build:workspace-dependencies
           node --test ee/apps/artifact-storage-cell/scripts/migration.test.mjs
           pnpm --filter @openwork-ee/artifact-storage-cell test:cell-move
       - name: Move existing artifacts through Den and resume a paused organization
