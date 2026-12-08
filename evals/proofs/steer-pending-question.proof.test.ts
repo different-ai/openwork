@@ -21,9 +21,9 @@ test("a person can steer an agent that is waiting for an answer", async ({ world
     await user.screenshot();
   });
 
-  await step("when: the person gives the agent a different instruction instead of answering", async () => {
+  await step("when: the person types a different instruction and presses Enter instead of answering", async () => {
     await user.type("composer", world.steer);
-    await user.press(world.steerShortcut);
+    await user.press("Enter");
     const sent = await probe.eventually(async () => (await probe.dom('[data-message-role="user"]')).elements.map(element => element.text).join("\n"), {
       within: 20_000, label: "the follow-up appears in the conversation", until: text => text.includes(world.steer),
     });
