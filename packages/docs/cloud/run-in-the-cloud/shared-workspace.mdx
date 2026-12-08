@@ -4,7 +4,7 @@ description: "Run a full OpenWork workspace in the browser, hosted by OpenWork"
 ---
 
 <Warning>
-**Hosted access.** OpenWork Web is available to every organization when an OpenWork-hosted deployment explicitly enables it. A platform admin in Den `/admin` can also grant complimentary access to one specific organization while deployment-wide availability is off. Web billing must be configured before an owner or admin can purchase it. It costs **$50 per joined organization member per month**; pending invitations are not billed until they are accepted.
+**OpenWork Cloud only.** OpenWork Web is offered on OpenWork Cloud only and is not supported on self-hosted installations (including through complimentary grants in Den `/admin`). On OpenWork Cloud, Web billing must be configured before an owner or admin can purchase it. It costs **$50 per joined organization member per month**; pending invitations are not billed until they are accepted. For browser access on self-hosted infrastructure, see [Set up Workbot on Kubernetes](/self-host/workbot-kubernetes).
 </Warning>
 
 OpenWork Web gives your team a full OpenWork workspace in the browser, hosted and managed for you — nothing to install. An organization owner or admin can purchase it directly from the organization dashboard.
@@ -25,14 +25,13 @@ Each member gets one instance per organization. Work is not shared between membe
 
 ## OpenWork Web and the desktop app
 
-OpenWork Web runs in the browser and is not opened from the desktop app. The desktop app's `Add workspace -> Connect custom remote` flow is for a self-hosted `openwork-server`; see [Self-host OpenWork](/start-here/self-host).
+OpenWork Web runs in the browser on OpenWork Cloud and is not opened from the desktop app. For self-hosted infrastructure, connect the [Enterprise desktop app](/start-here/enterprise-desktop-deployment) or enable [Workbot on Kubernetes](/self-host/workbot-kubernetes) for browser chat.
 
 ## When to use OpenWork Web
 
-Use OpenWork Web for teammates who should not install anything, long-running tasks, or working from a machine without the desktop app.
+Use OpenWork Web on OpenWork Cloud for teammates who should not install anything, long-running tasks, or working from a machine without the desktop app.
 
 ## Notes
 
-- `DEN_OPENWORK_WEB_ENABLED=true` makes OpenWork Web available to every organization. Missing or false remains fail-closed except for an organization with an explicit complimentary grant from a platform admin in Den `/admin`; organization mode, Stripe-variable presence, and ordinary organization metadata do not act as rollout signals.
+- OpenWork Web is offered on OpenWork Cloud only and is not supported on self-hosted installations. Use [Workbot](/self-host/workbot-kubernetes) for browser chat on self-hosted infrastructure.
 - Each member has one OpenWork Web instance per organization; there is no option to add more.
-- If you prefer to self-host a runtime instead, run `openwork-server` and connect the desktop app to that server URL.

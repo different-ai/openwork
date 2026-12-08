@@ -26,6 +26,8 @@ The OpenWork chart manages Deployments, Services, ConfigMaps, Secret references,
 
 For exact CLI commands, values, DNS/TLS choices, migration troubleshooting, verification, and cleanup, follow the [AWS EKS operator runbook](https://github.com/different-ai/openwork/blob/dev/docs/aws-eks-helm.md).
 
+For browser chat on a new self-hosted AWS deployment, run Workbot on Amazon EKS using [Set up Workbot on Kubernetes](/self-host/workbot-kubernetes). With the private runner configured, members can chat in the browser and use connected MCP tools without a computer sandbox. The same runner can execute Cloud Automations when enabled for the organization.
+
 ## ECS Fargate with Terraform
 
 These instructions and historical contract-v1 live results apply to **direct
@@ -83,6 +85,8 @@ the managed installer has separate approval and live-verification gates.
 See the [shared module contract](https://github.com/different-ai/openwork/blob/dev/infra/terraform/MODULE_CONTRACT.md)
 for baseline checks and known limits.
 
+OpenWork Web is off by default, offered on OpenWork Cloud only, and not supported on self-hosted installations. The optional Workbot, headless runner, and Slack assistant paths have not been live-verified for direct Terraform installs on ECS. See the [ECS module reference](https://github.com/different-ai/openwork/blob/dev/infra/terraform/modules/openwork-aws-ecs/README.md#support-level) for component status and configuration details.
+
 ### Upgrade notes
 
 **Database sizing default: `db.t4g.micro` → `db.t4g.small` (2 GiB memory).**
@@ -124,10 +128,6 @@ For new installs, use `write_only_secrets = true` with persistent core values su
 Costs depend on region, replica count and egress: Fargate API/web, RDS, ALB, optional NAT/Redis, image pulls for the standalone migrator, and brief Lambda duration. A two-API-task lab with one NAT costs more than the one-task defaults. Stop disposable stacks promptly and disable deletion protection explicitly only for those tests.
 
 You provide a VPC, two hostnames (the web host and `api.` plus the web host), and an ACM certificate or a Route 53 zone the module can use to create one. HTTPS is required: Den API does not start with a plain-HTTP public URL. Email is optional for setup and sign-in, but member invites and password reset need SMTP or Resend.
-
-The module can also run OpenWork Web, so members chat in the browser with each workspace in a [Daytona](https://www.daytona.io) sandbox: set `openwork_web_enabled = true` and provide a Daytona API key and sandbox snapshot.
-
-It can also run the headless runner, so the Slack assistant, headless Automations and Workbot (a chat app at `chat.` plus your web host) work on your deployment with your own model provider: set `headless_runner`, `workbot` and `slack_assistant_enabled`.
 
 See the [module README](https://github.com/different-ai/openwork/tree/dev/infra/terraform/modules/openwork-aws-ecs) for inputs, a complete example, and cost notes.
 
