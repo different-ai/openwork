@@ -37,7 +37,7 @@ const inventory = [group("ws", [session("main"), session("side", "main"), sessio
 function feedFor(flag: boolean, selected: string | null, attached: string[], statuses: Record<string, string> = {}, sideChatActionsEnabled = false) {
   return buildSessionFeed(inventory, {
     pinnedIds: new Set(), sideChatActionsEnabled, attachedSideChatKeys: new Set(attached.map(id => key(id))),
-    ...(flag ? { parentSideChatKeys: parentSideChatKeys(inventory, {}), selectedWorkspaceId: "ws" } : {}),
+    ...(flag ? { parentSideChatKeys: parentSideChatKeys(inventory, {}) } : {}),
     selectedSessionId: selected, unreadIds: new Set(), workedAtById: {}, placementById: {}, statusById: statuses,
     now: 1, feedFolders: [], groupsByWorkspace: {}, groupBy: "none", sortBy: "created",
   }).sections.flatMap(({ entries }) => entries.map(({ group, session }) => key(session.id, group.workspace.id)));
@@ -52,11 +52,27 @@ afterEach(() => {
 describe("ownership, sidebar and Feed", () => {
   test("valid unarchived side links are workspace-scoped and independent of pane state", () => {
     const keys = parentSideChatKeys(inventory, {});
-    expect([...keys]).toEqual([key("side"), key("nested")]);
-    expect(hideParentSideChat(keys, "ws", "side", { workspaceId: "other", sessionId: "side" })).toBe(true);
-    expect(hideParentSideChat(keys, "ws", "side", { workspaceId: "ws", sessionId: "side" })).toBe(false);
+    expect([...keys]).toEqual([key("side")]);
+    expect(hideParentSideChat(keys, "ws", "side")).toBe(true);
+    expect(hideParentSideChat(keys, "other", "side")).toBe(false);
     expect(buildParentSideChats([session("a", "b"), session("b", "a")]).parentById.size).toBe(0);
     expect(buildParentSideChats([session("a", undefined, { time: { archived: 1 } }), session("b", "a")]).parentById.size).toBe(0);
+  });
+
+  test("historical depth-two links stay visible even when the child arrives before its parent", () => {
+    const owned = buildParentSideChats([session("nested", "side"), session("side", "main"), session("main")]);
+    expect([...owned.parentById]).toEqual([["side", "main"]]);
+    expect(owned.childrenOf("side")).toEqual([]);
+    expect(hideParentSideChat(parentSideChatKeys(inventory, {}), "ws", "nested")).toBe(false);
+    expect(feedFor(true, "nested", [])).toContain(key("nested"));
+  });
+
+  test("a visible top-level chat with an unowned legacy link can still own a visible sub-row", () => {
+    const owned = buildParentSideChats([
+      session("main"), session("legacy", "main", { openworkSessionLink: { kind: "side", parentID: "main" } }),
+      session("child", "legacy"),
+    ]);
+    expect([...owned.parentById]).toEqual([["child", "legacy"]]);
   });
 
   test("flag off keeps legacy attachment and waiting rules; flag on excludes owned chats before calculating rows", () => {
@@ -64,8 +80,8 @@ describe("ownership, sidebar and Feed", () => {
     expect(feedFor(false, "main", ["existing"])).not.toContain(key("existing"));
     expect(feedFor(false, "main", ["side"], { side: "waiting" })).toContain(key("side"));
     expect(feedFor(true, "main", ["existing", "side"], { side: "waiting" })).toEqual(feedFor(true, "main", []));
-    expect(feedFor(true, "main", [])).toEqual([key("main"), key("existing"), key("orphan"), key("legacy"), key("agent"), key("side", "other"), key("foreign", "other")]);
-    expect(feedFor(true, "side", [])).toContain(key("side"));
+    expect(feedFor(true, "main", [])).toEqual([key("main"), key("nested"), key("existing"), key("orphan"), key("legacy"), key("agent"), key("side", "other"), key("foreign", "other")]);
+    expect(feedFor(true, "side", [])).not.toContain(key("side"));
     expect(inventory[0]?.sessions.map(item => item.id)).toContain("side");
   });
 
@@ -117,8 +133,8 @@ describe("ownership, sidebar and Feed", () => {
     expect(roll("responding", "error", "idle").statusById.main).toBe("responding");
     expect(roll("idle", "error", "idle").statusById.main).toBe("error");
     expect(roll("error", "thinking", "idle").statusById.main).toBe("thinking");
-    expect(roll("responding", "idle", "waiting").sourceByParent.get("main")?.id).toBe("nested");
-    expect(roll("responding", "idle", "waiting").statusById.main).toBe("waiting");
+    expect(roll("responding", "idle", "waiting").sourceByParent.has("main")).toBe(false);
+    expect(roll("responding", "idle", "waiting").statusById).toMatchObject({ main: "responding", nested: "waiting" });
     expect(roll("error", "waiting", "idle").statusById.main).toBe("waiting");
     expect(roll("waiting", "error", "idle").sourceByParent.has("main")).toBe(false);
     expect(roll("idle", "idle", "idle").statusById.main).toBe("idle");
@@ -151,7 +167,7 @@ describe("ownership, sidebar and Feed", () => {
     expect(display.sourceByParent.has("existing")).toBe(false);
     expect(runtime.main).toBe("responding");
     const feed = buildSessionFeed(inventory, {
-      pinnedIds: new Set(), attachedSideChatKeys: new Set(), selectedSessionId: "main", selectedWorkspaceId: "ws",
+      pinnedIds: new Set(), attachedSideChatKeys: new Set(), selectedSessionId: "main",
       parentSideChatKeys: parentSideChatKeys(inventory, {}), sideChatErrorParentIds: new Set(["main"]),
       unreadIds: new Set(), workedAtById: {}, placementById: {}, statusById: { main: "error", existing: "error" },
       now: 1, feedFolders: [], groupsByWorkspace: {}, groupBy: "activity", sortBy: "created",
@@ -171,7 +187,7 @@ describe("ownership, sidebar and Feed", () => {
     const promoted = store.getState().promotedSideChatIdsByWorkspace;
     expect([...parentSideChatKeys(inventory, { promoted })]).toEqual([key("nested")]);
     const sessions = inventory[0]?.sessions ?? [];
-    expect(buildParentSideChats(sessions).archiveOrder("main")).toEqual(["nested", "side"]);
+    expect(buildParentSideChats(sessions).archiveOrder("main")).toEqual(["side"]);
     expect(buildParentSideChats(sessions, { promoted: promoted.ws }).archiveOrder("main")).toEqual([]);
     expect(buildParentSideChats(sessions, { promoted: promoted.ws }).archiveOrder("side")).toEqual(["nested"]);
   });

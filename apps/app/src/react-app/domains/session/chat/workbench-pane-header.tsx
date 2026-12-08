@@ -25,6 +25,7 @@ export function WorkbenchPaneHeader(props: {
   parentSideChats?: boolean;
 }) {
   const title = props.session.title?.trim() || t("session.default_title");
+  const expandLabel = t(props.parentSideChats ? "session_management.open_side_chat_full_screen" : "session_management.expand_side_chat");
   const closeLabel = props.parentSideChats ? t("session_management.close_side_pane") : t("session_management.close_split_view");
   return (
     <div
@@ -46,7 +47,7 @@ export function WorkbenchPaneHeader(props: {
         {props.onArchive ? <Button variant="ghost" size="icon-xs" aria-label={t("session_management.archive_session")} title={t("session_management.archive_session")} onClick={props.onArchive}>
           <Archive className={props.parentSideChats ? "size-3.5" : undefined} strokeWidth={props.parentSideChats ? 1.5 : undefined} />
         </Button> : null}
-        <Button variant="ghost" size="icon-xs" disabled={!props.onExpand} aria-label={t("session_management.expand_side_chat")} title={t("session_management.expand_side_chat")} onClick={props.onExpand}>
+        <Button variant="ghost" size="icon-xs" disabled={!props.onExpand} aria-label={expandLabel} title={expandLabel} onClick={props.onExpand}>
           <Maximize2 className={props.parentSideChats ? "size-3.5" : undefined} strokeWidth={props.parentSideChats ? 1.5 : undefined} />
         </Button>
         <Button variant="ghost" size="icon-xs" disabled={props.closeDisabled}
