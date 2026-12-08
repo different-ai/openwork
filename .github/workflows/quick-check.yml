@@ -117,6 +117,7 @@ jobs:
           .github/scripts/runtime-scope.test.mjs
           .github/scripts/build-boundaries-native.test.mjs
           .github/scripts/build-boundaries-codeql.test.mjs
+          scripts/ci/enterprise-activation-gates.test.mjs
           scripts/ci/codeql-config.test.mjs
           scripts/ci/check-codeql-results.test.mjs
           scripts/den-db-migrate-target.test.mjs

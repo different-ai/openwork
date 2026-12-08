@@ -9,6 +9,7 @@ export const journeys = {
   "agent-connection-journey": "A person asks for something from a connected service and sees what was called and what came back.",
   "agent-permissions": "A member's agent asks before commands, runs the allowed ones, and cannot run blocked ones.",
   "app-smoke": "The packaged desktop app installs and opens to a working screen.",
+  "enterprise-first-launch-activation": "A fresh Enterprise desktop activates against its organization server and opens a session.",
   "packaged-update-install": "An installed desktop app downloads a newer build and installs it on quit.",
   "agent-signup-via-mcp": "An MCP client connects to OpenWork, searches capabilities and runs one.",
   "secure-keys-in-chat": "Keys entered in chat stay private: not in the transcript, the model, logs, or another member's calls.",
