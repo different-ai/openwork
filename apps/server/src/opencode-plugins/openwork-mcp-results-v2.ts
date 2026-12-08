@@ -22,7 +22,7 @@ export const PINNED_CONNECT_TOOL_IDS: ReadonlySet<string> = new Set(
   ["search_capabilities", "execute_capability", "get_skill"].map(name => mcpToolId("openwork-cloud", name)));
 
 type ExecuteAfter = CallEvent & { readonly input: unknown } & (
-  | { readonly status: "completed"; result: { output?: unknown; metadata?: Record<string, unknown> } }
+  | { readonly status: "completed"; result: { output?: unknown; content?: unknown; metadata?: Record<string, unknown> } }
   | { readonly status: "error"; readonly error: unknown }
 );
 type Context = {
@@ -175,6 +175,25 @@ export function createMcpResultsCollector() {
     }
   }
 
+  function recordCall(execution: Execution, id: string, tool: string, rawInput: unknown): ToolDetail | null {
+    const ordinal = execution.nextOrdinal++;
+    if (execution.calls.length >= MAX_DETAIL_CALLS) { execution.truncated = true; return null; }
+    const detail: ToolDetail = { invocationId: `${id}:${ordinal}`, ordinal, tool, status: "running", startedAt: Date.now() };
+    const envelope = byteLength(detail) + 128;
+    if (envelope > execution.remaining) { execution.truncated = true; return null; }
+    execution.remaining -= envelope;
+    const input = bounded(rawInput, Math.min(MAX_ENTRY_BYTES / 2, execution.remaining));
+    execution.remaining -= input.bytes;
+    if (input.value !== undefined) detail.input = input.value;
+    if (input.truncated) detail.truncated = true;
+    execution.allowance.set(detail, MAX_ENTRY_BYTES - envelope - input.bytes);
+    execution.rawInputs.set(detail, rawInput);
+    const inputKey = input.truncated ? undefined : stableJson(rawInput);
+    if (inputKey !== undefined) execution.inputKeys.set(detail, inputKey);
+    execution.calls.push(detail);
+    return detail;
+  }
+
   return {
     before(event: CallEvent & { input?: unknown }): void {
       if (event.tool === "execute") {
@@ -188,21 +207,7 @@ export function createMcpResultsCollector() {
       }
       const execution = open.get(key(event));
       if (!execution) return;
-      const ordinal = execution.nextOrdinal++;
-      if (execution.calls.length >= MAX_DETAIL_CALLS) { execution.truncated = true; return; }
-      const detail: ToolDetail = { invocationId: `${event.id}:${ordinal}`, ordinal, tool: normalizedTool(event.tool), status: "running", startedAt: Date.now() };
-      const envelope = byteLength(detail) + 128;
-      if (envelope > execution.remaining) { execution.truncated = true; return; }
-      execution.remaining -= envelope;
-      const input = bounded(event.input, Math.min(MAX_ENTRY_BYTES / 2, execution.remaining));
-      execution.remaining -= input.bytes;
-      if (input.value !== undefined) detail.input = input.value;
-      if (input.truncated) detail.truncated = true;
-      execution.allowance.set(detail, MAX_ENTRY_BYTES - envelope - input.bytes);
-      execution.rawInputs.set(detail, event.input);
-      const inputKey = input.truncated ? undefined : stableJson(event.input);
-      if (inputKey !== undefined) execution.inputKeys.set(detail, inputKey);
-      execution.calls.push(detail);
+      recordCall(execution, event.id, normalizedTool(event.tool), event.input);
     },
     after(event: ExecuteAfter): void {
       const parent = event.status === "completed" && event.result.metadata?.openworkMcpParent;
@@ -220,8 +225,15 @@ export function createMcpResultsCollector() {
       if (!execution) return;
       const tool = normalizedTool(event.tool);
       const matching = execution.calls.filter(call => call.status === "running" && call.tool === tool && execution.rawInputs.get(call) === event.input);
-      if (matching.length === 1) settle(execution, matching[0]!, event.status === "completed"
-        ? { status: "completed", output: event.result.output } : { status: "error", error: errorText(event.error) });
+      const outcome = event.status === "completed"
+        ? { status: "completed" as const, output: event.result.output ?? event.result.content }
+        : { status: "error" as const, error: errorText(event.error) };
+      if (matching.length === 1) {
+        settle(execution, matching[0]!, outcome);
+      } else if (typeof parent === "string" && matching.length === 0) {
+        const detail = recordCall(execution, parent, tool, event.input);
+        if (detail) settle(execution, detail, outcome);
+      }
       if (execution.connections.length >= MAX_ENTRIES) return;
       const entry = preservedEntry(event);
       if (!entry) return;
