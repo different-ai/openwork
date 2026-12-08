@@ -75,6 +75,16 @@ export async function organizationCloudModel(actor: CloudModelActor, fallback: s
   return model
 }
 
+export async function selectCloudDefaultModel(actor: CloudModelActor, gatewayDefault: string): Promise<{
+  model: string
+  source: "organization" | "team" | "gateway"
+}> {
+  const settings = await resolveMemberWorkbotSettings(actor)
+  return settings.model === null
+    ? { model: gatewayDefault, source: "gateway" }
+    : { model: settings.model, source: settings.modelFrom.kind }
+}
+
 export function servableModel(chosen: string | null, catalog: HeadlessModelCatalog | null): string | null {
   if (!chosen) return null
   if (!catalog) return chosen
