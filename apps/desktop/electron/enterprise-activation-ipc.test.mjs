@@ -9,7 +9,7 @@ const OTHER = "https://other.example.net";
 const NOW = "2026-12-08T12:00:00.000Z";
 const EXISTING = { activatedAt: "2026-12-01T12:00:00.000Z", denBaseUrl: `${WEB}/` };
 
-function setup({ previous = {}, runtime = () => Response.json({ denApiUrl: WEB }), isDevMode = false } = {}) {
+function setup({ previous = {}, runtime = () => Response.json({ denApiUrl: WEB }), isDevMode = false, runtimeConfigTimeoutMs } = {}) {
   let config = previous;
   const requests = [];
   const writes = [];
@@ -33,6 +33,7 @@ function setup({ previous = {}, runtime = () => Response.json({ denApiUrl: WEB }
     isDevMode,
     onActivated: async (next) => { activated.push(next); },
     desktopActivationRequired,
+    runtimeConfigTimeoutMs,
   });
   return { set, requests, writes, activated };
 }
@@ -139,10 +140,41 @@ test("matching activation backfills the split origin once, even with concurrent 
   assert.deepEqual(activated, []);
 });
 
-test("backfill without a distinct verified API uses a normal one-argument write", async () => {
-  const { set, writes } = setup({ previous: { enterpriseActivation: EXISTING } });
+test("a same-origin deployment attempts backfill only once across sequential writes", async () => {
+  const { set, requests, writes } = setup({ previous: { enterpriseActivation: EXISTING } });
   assert.deepEqual((await set(request())).enterpriseActivation, EXISTING);
-  assert.equal(writes[0].length, 1);
+  assert.deepEqual((await set(request("https://OPENWORK.example.com:443/api/den"))).enterpriseActivation, EXISTING);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(writes.map((args) => args.length), [1, 1]);
+});
+
+test("a stalled response body is canceled at the deadline without blocking subsequent writes", { timeout: 1_000 }, async () => {
+  let reads = 0;
+  let canceled = false;
+  let released = false;
+  const { set, requests, writes, activated } = setup({
+    runtimeConfigTimeoutMs: 20,
+    runtime: () => ({
+      ok: true,
+      body: {
+        getReader: () => ({
+          read: () => { reads++; return new Promise(() => {}); },
+          cancel: async () => { canceled = true; },
+          releaseLock: () => { released = true; },
+        }),
+      },
+    }),
+  });
+  const [next, subsequent] = await Promise.all([set(request()), set({ baseUrl: WEB, requireSignin: true })]);
+  const expected = { activatedAt: NOW, denBaseUrl: WEB };
+  assert.deepEqual(next.enterpriseActivation, expected);
+  assert.deepEqual(subsequent.enterpriseActivation, expected);
+  assert.deepEqual(activated, [next]);
+  assert.deepEqual(writes.map((args) => args.length), [2, 1]);
+  assert.equal(reads, 1);
+  assert.equal(requests[0].init.signal.aborted, true);
+  assert.equal(canceled, true);
+  assert.equal(released, true);
 });
 
 test("renderer cannot disable the activation requirement", async () => {
