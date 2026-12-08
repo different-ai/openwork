@@ -131,10 +131,10 @@ export function buildInputPatterns(target, options = {}) {
     "ee/apps/den-worker-runtime/scripts/cloud-desktop.sh",
     ".github/workflows/celld-runner-deploy.yml",
   ];
-  // The Worker Den keeps artifact data in. It is deployed to its own celld fleet and is in no image or installer.
+  // The Worker Den keeps artifact data in. It is deployed to its own workerd fleet and is in no image or installer.
   const artifactStorage = () => [
     ...closure("@openwork-ee/artifact-storage-cell"),
-    ".github/workflows/celld-artifact-storage-deploy.yml",
+    ".github/workflows/workerd-artifact-deploy.yml",
   ];
   const contract = () => [
     ...api(), ...closure("@openwork/sdk"), ...CONTRACT_SCRIPTS,

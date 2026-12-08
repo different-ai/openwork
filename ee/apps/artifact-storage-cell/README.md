@@ -1,8 +1,6 @@
-# Artifact storage on celld
+# Artifact storage on workerd
 
-OpenWork Den keeps each artifact's saved data in a separate SQLite Durable Object on [celld](https://github.com/denoland/celld). The Worker routes to a cell named `<organizationId>/<appId>`. Den authenticates users, checks their permissions, and authors all SQL. This is a private service, not an end-user SQL API. Keep the Worker and celld's operator listener off public networks.
-
-celld is the default cell host. The same Worker also [runs on workerd](#run-on-workerd). Use this HTTP service outside dev mode; Den's local SQLite backend is available only with `OPENWORK_DEV_MODE=1`.
+Den stores each artifact's saved data in a SQLite Durable Object named `<organizationId>/<appId>`. Den authenticates members and authors the SQL. Run the artifact Worker on a private workerd fleet. Local Den development can also use SQLite on disk. See [fleet operations and celld retirement](./OPERATIONS.md).
 
 ## HTTP contract
 
@@ -20,60 +18,6 @@ IDs must match `^[a-z]{2,12}_[0-9a-z]{26}$`. A statement is `{ sql: string, para
 
 Den exports by reading `sqlite_schema` (available on celld v0.6.3), excluding `sqlite_*`, `_cf_*`, and `_litestream_*`, then rebuilding ordinary tables, indexes and row values in a standalone SQLite file. No committed write or no user tables means `null`, not an empty SQLite file. A database with tables but zero rows exports its schema. This is a logical export, not a byte-for-byte copy or a snapshot across concurrent writes. It does not preserve views, triggers, or implicit row IDs of tables without an explicit integer primary key. Pause writes for a consistent export.
 
-## Run locally
-
-From this package, after `pnpm install` at the repository root, create `.dev.vars` (ignored) with a random, 24+ character token and run celld v0.6.3:
-
-```sh
-(umask 077; printf 'ARTIFACT_STORAGE_TOKEN=%s\n' "$(openssl rand -hex 32)" > .dev.vars)
-CELLD_ESBUILD="$PWD/node_modules/.bin/esbuild" celld dev . --port 9876
-```
-
-Set these variables in Den, using the same token:
-
-```dotenv
-DEN_ARTIFACT_STORAGE_BACKEND=celld
-DEN_ARTIFACT_STORAGE_CELLD_URL=http://127.0.0.1:9876
-DEN_ARTIFACT_STORAGE_CELLD_TOKEN=<same token as ARTIFACT_STORAGE_TOKEN>
-```
-
-State is in `.celld/dev` and survives normal restarts. `--clean` deletes it. To run both backend contracts and verify restart persistence using a separate temporary project, from the repo root:
-
-```sh
-CELLD_BIN=/path/to/celld pnpm --filter @openwork-ee/artifact-storage-cell test:celld
-```
-
-## Deploy to a fleet
-
-A fleet runs one app. Give artifact storage its own celld node(s) and S3-compatible bucket or dedicated bucket prefix; do not deploy this to the headless runner's fleet prefix. Configure the nodes to read the same bucket/prefix. Keep `openwork-artifact-storage` and `ArtifactDatabase` stable: changing either orphans existing databases.
-
-`celld deploy` does not read `.dev.vars` or turn shell environment variables into bindings: the token has to be in `vars.ARTIFACT_STORAGE_TOKEN` of the Wrangler config it is given. `scripts/celld-deploy.sh` does that in a private staging copy inside this package (`.deploy.*`, ignored by git) that it deletes afterwards, and prints only the deployed version. celld's version is a hash of the bundle, and the bundle names its modules by their path from the staging copy, so the same source gives the same version from any checkout. Give it the fleet's object-store credentials and settings and the token from your secret store, as a file:
-
-```sh
-CELLD_BIN=/path/to/celld CELLD_BUCKET=s3://bucket/artifact-storage ARTIFACT_STORAGE_TOKEN_FILE=/path/to/token \
-  pnpm --filter @openwork-ee/artifact-storage-cell deploy:celld
-```
-
-For a custom S3 endpoint and region, set `S3_ENDPOINT` and `AWS_REGION`. Add `--dry-run` to bundle and print the version without writing. Treat the deployment bucket as sensitive: it holds the Worker configuration, token included. Point `DEN_ARTIFACT_STORAGE_CELLD_URL` at the protected fleet address and set `DEN_ARTIFACT_STORAGE_CELLD_TOKEN` to match.
-
-Running nodes adopt a new version from the bucket and log `deployment_adopted`, as the runner's do, with no restart. A fleet you run yourself gets a new Worker only when you run the script again, so run it whenever this package changes.
-
-Before a fleet gets a new Worker, prove it on a throwaway bucket prefix. `preflight:celld` deploys there with a random token, serves it from one real node, checks the HTTP contract (`scripts/celld-smoke.mjs`), restarts the node with an empty disk and reads the same rows back from the bucket. Remove the prefix afterwards:
-
-```sh
-CELLD_BIN=/path/to/celld CELLD_BUCKET=s3://bucket/ci/<unique> pnpm --filter @openwork-ee/artifact-storage-cell preflight:celld
-```
-
-### OpenWork Cloud's fleet
-
-`.github/workflows/celld-artifact-storage-deploy.yml` deploys OpenWork Cloud's fleet on every `dev` push that changes this package or a workspace package it depends on. It bundles the Worker and compares the version with the one the fleet runs; when they are the same it writes nothing. Otherwise it runs the preflight, deploys, and waits until every node has logged adopting the new version (`scripts/celld-wait-adopted.mjs`). Run it by hand from the Actions tab to deploy without a push.
-
-The token is kept in one place, the fleet's Render service, and the workflow reads it from there. It also reads Den's copy and stops if the two differ, because that deploy would lock Den out of saved data. To rotate the token: change it on the fleet's service, run the workflow by hand with `allow_token_change`, then change Den's copy. Den is refused from the moment the nodes adopt the new deployment until its copy matches.
-
-Run the nodes with the settings `ee/apps/headless-runner/OWNER-CELLS.md` recommends ("Recommended production settings"): at least two nodes, `CELLD_DURABILITY=bucket`, `CELLD_TTL_MS=60000`, an idle eviction time, LTX retention, and a shutdown grace longer than `CELLD_SHUTDOWN_TOTAL_MS`. OpenWork Cloud's fleet is checked every 15 minutes by `.github/workflows/celld-fleet-health.yml` and copied daily by `.github/workflows/celld-backup.yml`, beside the runner's.
-
-For organization rollout, migration status, and flag retirement, see [Migrate artifact storage to workerd](../../../docs/features/workerd-cell-host/README.md).
-
 ## Run on workerd
 
 From this package use Node 24.22.1 and workerd 1.20261202.1. Set `WORKERD_BIN` or put `workerd` on `PATH`.
@@ -85,12 +29,12 @@ pnpm dev:workerd --port 8787
 The first run creates a random token at `.workerd/storage-token` (mode 0600). Later runs use the same token and disk. In Den's environment, set:
 
 ```sh
+export DEN_ARTIFACT_STORAGE_BACKEND=workerd
 export DEN_ARTIFACT_STORAGE_WORKERD_URL=http://127.0.0.1:8787
 export DEN_ARTIFACT_STORAGE_WORKERD_TOKEN="$(cat .workerd/storage-token)"
-export DEN_ARTIFACT_STORAGE_WORKERD_SINCE='<ISO instant after all Den replicas were upgraded>'
 ```
 
-Deploy Den everywhere first. In a later deploy, configure all three settings with a cutoff after that upgrade, then enable the feature for selected organizations. Unbound artifacts created before or within the cutoff second use primary. Never move the cutoff earlier: an old replica may have erased a binding. Moving it later only narrows new placements. Keep the primary backend configured. Den places new databases of eligible post-cutoff artifacts on the second host when the organization's [`workerdCellHost`](../../../docs/features/workerd-cell-host/README.md) feature is on; its workerd token must match that host's `ARTIFACT_STORAGE_TOKEN`. Den migrates existing celld bindings in the background when the organization enables the flag and both transfer credentials are configured. The flag does not route the runner. For the primary HTTP host, `DEN_ARTIFACT_STORAGE_CELL_URL` is the **app** listener; `DEN_ARTIFACT_STORAGE_CELL_TOKEN` must match its bearer. The `DEN_ARTIFACT_STORAGE_CELLD_URL` and `DEN_ARTIFACT_STORAGE_CELLD_TOKEN` aliases still work; values must match when both spellings are set. `sizeBytes` includes host-specific SQLite overhead, so the same rows can report different sizes. Den enforces its byte quota on encoded row data, not the reported file size. Change counts exclude index updates and writes performed by triggers.
+First saves use workerd. The registry pins later operations to that database. During an upgrade from celld follow the [drain procedure](./OPERATIONS.md#retire-an-existing-celld-artifact-fleet) before removing the source service.
 
 ### Publish and serve
 
@@ -133,7 +77,7 @@ pnpm exec cell-host ready --cluster-addr 10.0.0.11:7000 --url http://10.0.0.11:8
    ```
 
    Stop on any failure. The dry run checks source manifests without creating destination cells. Copy refuses a nonempty destination by default. After an ambiguous import, verify before retrying.
-4. For a fleet-wide primary cutover (outside `workerdCellHost`), only after every id verifies, change Den's `DEN_ARTIFACT_STORAGE_CELL_URL` and `DEN_ARTIFACT_STORAGE_CELL_TOKEN` to the new fleet's app URL and storage bearer. Resume Den on that fleet only. The URL does not migrate data. To go back after new writes, stop Den again, **refresh the inventory** (include new databases and reconcile deletions), back up both sides, reverse `--from`/`--to` and token names, copy with `--replace`, then verify before switching Den back. Retain the transfer bindings while organization migrations are enabled.
+4. When upgrading Den from celld, follow the [retirement procedure](./OPERATIONS.md#retire-an-existing-celld-artifact-fleet) to reconcile bindings. After new writes, a rollback requires a fresh verified reverse copy.
 
 For a backup and restore, use a new private archive directory and an empty destination. Keep the full archive encrypted and access-controlled. Each cell is a snapshot, not the whole fleet at one instant. The archive includes the Worker's first-write marker; Den's user-facing SQLite export is not a transfer archive.
 
@@ -158,6 +102,6 @@ Verified on celld v0.6.3 against a real S3-compatible bucket (Cloudflare R2, a d
 - One database filled to 18.6 MiB, just under Den's default 20 MiB cap, then read back in pages (294 rows in 0.5 s).
 - Stopping and starting every node at once: both were serving again in about 15 seconds with every acknowledged row intact.
 - Deleting a database (204), after which its tables are gone.
-- Deploying a new version with `deploy:celld` while the fleet served: both nodes adopted it in place within about 20 seconds, and rows written under the old version were read, and added to, under the new one.
+- Deploying a new version to the previous celld fleet while it served: both nodes adopted it in place within about 20 seconds, and rows written under the old version were read, and added to, under the new one.
 
 The workerd checks use loopback nodes and a local S3-compatible store. They cover an empty-disk restore, crash takeover (about 20 seconds), and graceful hand-off with no acknowledged row lost. They do not establish production latency, sustained load, bucket-loss recovery, erasure from retained history, token rotation, or a Den export near the size cap.

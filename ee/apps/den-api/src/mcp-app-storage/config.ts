@@ -1,6 +1,5 @@
 import os from "node:os"
 import path from "node:path"
-import { z } from "zod"
 
 export const ARTIFACT_STORAGE_DEFAULT_MAX_BYTES = 20 * 1024 * 1024
 export const ARTIFACT_STORAGE_DEFAULT_MAX_ROWS = 10_000
@@ -10,7 +9,7 @@ export type ArtifactStorageBackendConfig = HttpStorageConfig<"celld" | "workerd"
 
 export type ArtifactStorageConfig = {
   backend: ArtifactStorageBackendConfig | null
-  workerd?: HttpStorageConfig<"workerd"> & { since: Date }
+  legacyCelld?: HttpStorageConfig<"celld">
   unavailableReason?: string
   maxBytes: number
   maxRows: number
@@ -58,7 +57,6 @@ export function resolveArtifactStorageConfig(input: {
   cellToken?: string
   workerdUrl?: string
   workerdToken?: string
-  workerdSince?: string
   backend: string | undefined
   localDir: string | undefined
   celldUrl: string | undefined
@@ -69,23 +67,23 @@ export function resolveArtifactStorageConfig(input: {
 }): ArtifactStorageConfig {
   const url = trimmed(input.workerdUrl)
   const token = trimmed(input.workerdToken)
-  const since = trimmed(input.workerdSince)
-  let workerd: ArtifactStorageConfig["workerd"]
-  if (url || token || since) {
-    if (!url || !token || !since) throw new Error("DEN_ARTIFACT_STORAGE_WORKERD_URL, DEN_ARTIFACT_STORAGE_WORKERD_TOKEN and DEN_ARTIFACT_STORAGE_WORKERD_SINCE must be set together.")
-    if (!z.iso.datetime({ offset: true }).safeParse(since).success) throw new Error("DEN_ARTIFACT_STORAGE_WORKERD_SINCE must be an ISO 8601 instant with Z or an explicit offset.")
-    workerd = { ...httpHost("workerd", url, token, "DEN_ARTIFACT_STORAGE_WORKERD_URL", "DEN_ARTIFACT_STORAGE_WORKERD_TOKEN"), since: new Date(since) }
-  }
   const settings = {
-    workerd,
     maxBytes: positiveInteger("DEN_ARTIFACT_STORAGE_MAX_BYTES", input.maxBytes, ARTIFACT_STORAGE_DEFAULT_MAX_BYTES, 1024 * 1024 * 1024),
     maxRows: positiveInteger("DEN_ARTIFACT_STORAGE_MAX_ROWS", input.maxRows, ARTIFACT_STORAGE_DEFAULT_MAX_ROWS, 1_000_000),
   }
-  const primaryUrl = cellSetting("URL", input.cellUrl, input.celldUrl)
-  const primaryToken = cellSetting("TOKEN", input.cellToken, input.celldToken)
   const kind = trimmed(input.backend)?.toLowerCase()
-  if (workerd && !input.devMode && (kind === undefined || kind === "local")) {
-    throw new Error("A workerd artifact storage host requires an available primary backend. Set DEN_ARTIFACT_STORAGE_BACKEND=celld.")
+  if (kind === "workerd" || kind === "celld" || url || token) {
+    if (kind && kind !== "workerd" && kind !== "celld") throw new Error("Workerd host settings require the workerd backend.")
+    if (!url || !token) throw new Error("Artifact storage needs DEN_ARTIFACT_STORAGE_WORKERD_URL and DEN_ARTIFACT_STORAGE_WORKERD_TOKEN.")
+    const backend = httpHost("workerd", url, token, "DEN_ARTIFACT_STORAGE_WORKERD_URL", "DEN_ARTIFACT_STORAGE_WORKERD_TOKEN")
+    if (kind !== "celld") return { ...settings, backend }
+    // Existing dual-host installations can finish a verified handoff during the rolling upgrade.
+    const sourceUrl = cellSetting("URL", input.cellUrl, input.celldUrl)
+    const sourceToken = cellSetting("TOKEN", input.cellToken, input.celldToken)
+    if (!sourceUrl.value || !sourceToken.value) throw new Error("The legacy celld drain needs its source URL and token.")
+    const legacyCelld = httpHost("celld", sourceUrl.value, sourceToken.value, sourceUrl.name, sourceToken.name)
+    if (legacyCelld.url === backend.url) throw new Error("The celld source and workerd target must differ.")
+    return { ...settings, backend, legacyCelld }
   }
   const localDirectory = () => path.resolve(trimmed(input.localDir) ?? path.join(os.tmpdir(), "openwork-den-artifact-storage"))
   if (kind === undefined) {
@@ -93,21 +91,15 @@ export function resolveArtifactStorageConfig(input: {
       ? { backend: { kind: "local", directory: localDirectory() }, ...settings }
       : { backend: null, unavailableReason: "DEN_ARTIFACT_STORAGE_BACKEND is not set.", ...settings }
   }
-  if (kind === "celld") {
-    if (!primaryUrl.value || !primaryToken.value) throw new Error(`DEN_ARTIFACT_STORAGE_BACKEND=celld needs ${primaryUrl.name} and ${primaryToken.name}.`)
-    const backend = httpHost("celld", primaryUrl.value, primaryToken.value, primaryUrl.name, primaryToken.name)
-    if (backend.url === workerd?.url) throw new Error(`DEN_ARTIFACT_STORAGE_WORKERD_URL must differ from ${primaryUrl.name}.`)
-    return { backend, ...settings }
-  }
   if (kind === "local") {
     if (!input.devMode) {
       return {
         backend: null,
-        unavailableReason: "DEN_ARTIFACT_STORAGE_BACKEND=local keeps data on one Den's disk, so it is refused outside dev mode. Use celld instead.",
+        unavailableReason: "DEN_ARTIFACT_STORAGE_BACKEND=local keeps data on one Den's disk, so it is refused outside dev mode. Use workerd instead.",
         ...settings,
       }
     }
     return { backend: { kind: "local", directory: localDirectory() }, ...settings }
   }
-  throw new Error("DEN_ARTIFACT_STORAGE_BACKEND must be celld or local.")
+  throw new Error("DEN_ARTIFACT_STORAGE_BACKEND must be workerd or local.")
 }
