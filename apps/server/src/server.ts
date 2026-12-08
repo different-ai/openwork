@@ -195,6 +195,7 @@ import { shareDeviceProvider } from "./device-provider-share.js";
 import { readLocalProviderApiKeys } from "./opencode-v2-local-auth.js";
 import { createEngineV2Preview, shouldSyncLiveProviderOwnerTransition, type EngineV2Preview } from "./engine-v2-preview.js";
 import { MACHINE_PROVIDER_TEMPLATE_OWNERSHIP, providerConfigFingerprint } from "./provider-config-templates.js";
+import { hasReadyFileBackedProviderEndpoint } from "./file-backed-provider-endpoint.js";
 import pkg from "../package.json" with { type: "json" };
 import constants from "../../../constants.json" with { type: "json" };
 
@@ -948,7 +949,7 @@ export async function startServer(
         try {
           const actor = await requireClient(request, config, tokens);
           assertOpencodeProxyAllowed(actor, request.method, mount.restPath);
-          await validateEngineRequestBody(request);
+          const requestBody = await validateEngineRequestBody(request);
           await assertSandboxSendReady(config, request.method, mount.restPath);
           await managedDesktopPolicy(config).assertRequest(request, mount.restPath, true);
           await anonymousInference.assertTaskAccess(request, mount.restPath);
@@ -957,7 +958,7 @@ export async function startServer(
             request.method === "GET" || request.method === "HEAD" ? request.signal : undefined);
           proxyService = "opencode";
           proxyBaseUrl = workspace.baseUrl?.trim() || undefined;
-          const send = () => proxyOpencodeRequest({ config, request, url, workspace, proxyPath: mount.restPath,
+          const send = () => proxyOpencodeRequest({ config, request, url, workspace, proxyPath: mount.restPath, requestBody,
             recoverySignal: taskRecovery?.owns(request) ? request.signal : undefined });
           const response = await sendWithOwnershipProof(ownership,
             () => taskRecovery ? taskRecovery.forward(workspace, "v1", mount.restPath, request, send) : send());
@@ -1096,7 +1097,7 @@ export async function startServer(
         try {
           const actor = await requireClient(request, config, tokens);
           assertOpencodeProxyAllowed(actor, request.method, url.pathname);
-          await validateEngineRequestBody(request);
+          const requestBody = await validateEngineRequestBody(request);
           await assertSandboxSendReady(config, request.method, url.pathname);
           await managedDesktopPolicy(config).assertRequest(request, url.pathname, true);
           await anonymousInference.assertTaskAccess(request, url.pathname);
@@ -1106,7 +1107,7 @@ export async function startServer(
             ? assertWorkspaceOwnsProxiedSessionRead(config, workspace, request.method, url.pathname, false,
               request.method === "GET" || request.method === "HEAD" ? request.signal : undefined)
             : Promise.resolve();
-          const send = () => proxyOpencodeRequest({ config, request, url, workspace });
+          const send = () => proxyOpencodeRequest({ config, request, url, workspace, requestBody });
           const response = await sendWithOwnershipProof(ownership,
             () => taskRecovery && workspace ? taskRecovery.forward(workspace, "v1", url.pathname, request, send) : send());
           return finalizeProxyResponse(response);
@@ -1924,15 +1925,39 @@ export function unwrapOpencodeResult<T, E>(result: OpencodeClientResult<T, E>, p
   });
 }
 
-async function validateEngineRequestBody(request: Request): Promise<void> {
+async function validateEngineRequestBody(request: Request): Promise<unknown> {
   if (["GET", "HEAD", "OPTIONS"].includes(request.method) || !request.body) return;
   const text = await request.clone().text();
   if (!text.trim()) return;
-  try { JSON.parse(text); }
+  try { return JSON.parse(text); }
   catch { throw new ApiError(400, "invalid_request", "Expected a JSON request body."); }
 }
 
-export async function proxyOpencodeRequest(input: Parameters<typeof forwardOpencodeRequest>[0]) {
+async function refreshV1FileBackedProvider(
+  config: ServerConfig,
+  workspace: WorkspaceInfo,
+  model: unknown,
+): Promise<void> {
+  if (workspace.workspaceType !== "local" || hasExternalOpencode(config)) return;
+  if (!isRecord(model) || typeof model.providerID !== "string" || typeof model.modelID !== "string") return;
+  const { providerID, modelID } = model;
+  const directory = resolveOpencodeDirectory(workspace);
+  if (!directory || !await hasReadyFileBackedProviderEndpoint(directory, providerID)) return;
+  await withEngineDirectoryFence(config, workspace, async () => {
+    const client = createWorkspaceOpencodeClient(config, workspace);
+    const result = await client.config.providers({}, { signal: AbortSignal.timeout(3_000) }).catch(() => null);
+    const current = result?.data?.providers.find(provider => provider.id === providerID);
+    if (!current || current.options?.baseURL !== "" || !Object.hasOwn(current.models, modelID)) return;
+    const outcome = await reloadOpencodeEngine(config, workspace, undefined, {
+      manual: true, reason: "file_backed_provider_endpoint", awaitPostRefreshSync: false,
+    });
+    if (!rolloverOutcomeApplied(outcome)) {
+      throw new ApiError(503, "provider_config_reload_pending", "OpenCode is still applying this provider’s endpoint. Try sending again in a moment.");
+    }
+  });
+}
+
+export async function proxyOpencodeRequest(input: Parameters<typeof forwardOpencodeRequest>[0] & { requestBody?: unknown }) {
   const path = decodeURIComponent(input.proxyPath ?? input.url.pathname);
   const assertSendReady = () => assertSandboxSendReady(input.config, input.request.method, path);
   await assertSendReady();
@@ -1945,6 +1970,11 @@ export async function proxyOpencodeRequest(input: Parameters<typeof forwardOpenc
       && !/\/session\/[^/]+\/abort\/?$/.test(path);
     if (chatMutation && !hasExternalOpencode(input.config) && await originalHistoryUsesV2(input.config)) {
       throw new ApiError(409, "engine_v1_history_adopted", "This history is owned by OpenCode v2. Continue the chat on v2 so new messages stay readable.");
+    }
+    if (input.workspace && input.request.method === "POST" && isRecord(input.requestBody)
+      && /^\/session\/[^/]+\/(?:message|prompt_async)$/.test(normalizeOpencodeProxyPath(path))) {
+      ensureWritable(input.config);
+      await refreshV1FileBackedProvider(input.config, input.workspace, input.requestBody.model);
     }
     return await forwardOpencodeRequest(input, async () => {
       await assertSendReady();
