@@ -11,7 +11,7 @@ import { lookup } from "node:dns/promises"
 import { isIP } from "node:net"
 import type { Context, Hono } from "hono"
 import { z } from "zod"
-import { bedrockGuardrailIdentifierSchema, bedrockGuardrailVersionSchema, bedrockGuardrailSettingsPaired } from "@openwork/types/den/inference"
+import { bedrockGuardrailIdentifierSchema, bedrockGuardrailVersionSchema, bedrockGuardrailSettingsPaired, VERTEX_SCOPE_MODES, vertexOAuthScope } from "@openwork/types/den/inference"
 import { applyFederatedAttribution } from "./credentials/federated-attribution.js"
 import type { InferenceAuthVariables } from "./middleware/inference-auth.js"
 import type { OrganizationVariables } from "./middleware/org-context.js"
@@ -38,6 +38,7 @@ const requestSchema = z.object({
     apiVersion: z.string().trim().max(64).optional(),
     region: z.string().trim().max(63).optional(),
     upstreamBaseUrl: z.string().trim().max(2048).optional(),
+    vertexScope: z.enum(VERTEX_SCOPE_MODES).optional(),
     guardrailIdentifier: bedrockGuardrailIdentifierSchema.optional(),
     guardrailVersion: bedrockGuardrailVersionSchema.optional(),
   }).strict().refine(bedrockGuardrailSettingsPaired, "Enter both the guardrail ID or ARN and its version, or leave both empty.").default({}),
@@ -276,7 +277,7 @@ export async function runProviderTest(input: TestRequest, dependencies: Provider
   if ("error" in credential) return failed("invalid_credential", credential.error, model)
   if (credential.kind === "aws_assume_role" || credential.kind === "gcp_workload_identity") {
     if (!identity || input.settings.upstreamBaseUrl) return failed("invalid_settings", "Federation requires a member and a native cloud endpoint.", model)
-    const lease = await mintFederatedCredential(credential, identity)
+    const lease = await mintFederatedCredential(credential, identity, vertexOAuthScope(input.settings))
     if (lease.kind === "error") return failed("provider_authentication_failed", lease.message, model)
     credential = lease
   }
@@ -284,7 +285,7 @@ export async function runProviderTest(input: TestRequest, dependencies: Provider
   const secrets: string[] = []
   if (credential.kind === "gcp_service_account") {
     if (family !== "google_vertex" && family !== "google_vertex_anthropic") return failed("invalid_credential", "A service account key only works with Google Vertex AI.", model)
-    const minted = await dependencies.mintGcpAccessToken({ credentialId: `provider-test:${crypto.randomUUID()}`, serviceAccount: credential.serviceAccount, now: dependencies.now() })
+    const minted = await dependencies.mintGcpAccessToken({ credentialId: `provider-test:${crypto.randomUUID()}`, serviceAccount: credential.serviceAccount, now: dependencies.now(), scope: vertexOAuthScope(input.settings) })
     if (minted.kind === "error") return failed("provider_authentication_failed", "Google rejected the service account key. Check that it's current and belongs to this project.", model)
     auth = { kind: "header", ...buildAuthHeader(family, minted.accessToken) }
   } else if (credential.kind === "aws_keys") {

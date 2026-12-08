@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util"
-import { bedrockGuardrailSettingsError } from "@openwork/types/den/inference"
+import { bedrockGuardrailSettingsError, vertexGrantMatches } from "@openwork/types/den/inference"
 import { and, asc, eq, inArray, isNull, or } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, GatewayCredentialSetTable, GatewayLiteLlmIssuedKeyTable, GatewayModelGroupModelTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderModelTable, GatewayProviderOauthStateTable, GatewayProviderTable, GatewayTrueFoundryUserTable, MemberTable, TeamTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
@@ -42,6 +42,9 @@ export function validateGatewaySettings(config: Record<string, unknown>, setting
   const error = upstreamBaseUrlSettingError(settings) ?? gatewayConfigurationError(config, settings)
   if (error) throw new GatewayWriteError(400, "invalid_settings", error)
   const npm = readProviderConfigNpm(config)
+  if (settings.vertexScope !== undefined && npm !== "@ai-sdk/google-vertex" && npm !== "@ai-sdk/google-vertex/anthropic") {
+    throw new GatewayWriteError(400, "invalid_settings", "The Google access scope only applies to Google Vertex AI providers.")
+  }
   if (npm === "@ai-sdk/google-vertex" || npm === "@ai-sdk/google-vertex/anthropic") {
     if (!vertexPublisherBase(settings, npm === "@ai-sdk/google-vertex" ? "google" : "anthropic")) {
       throw new GatewayWriteError(400, "invalid_settings", "Vertex requires a 6-63 character project ID or 6-20 digit project number, and global, eu, us, or a region ending in digits.")
@@ -544,6 +547,7 @@ function evaluateGatewayCredentialSetStatus(
         && (set.credential_mode === "member"
           ? litellm ? parsed.kind === "api_key" && (!token.expires_at || token.expires_at.getTime() > Date.now())
             : Boolean(method && memberSignInCredentialUsable(method, set, token, parsed, Date.now(), signInScope))
+              && (parsed.kind !== "oauth_google" || vertexGrantMatches(provider.settings, token.scopes))
           : parsed.kind !== "oauth_azure" && parsed.kind !== "oauth_oidc" && parsed.kind !== "aws_sso"
             && (parsed.kind !== "oauth_google" || token.last_error !== "invalid_client")
             && (parsed.kind !== "oauth_google" || Boolean(token.expires_at && Number.isFinite(token.expires_at.getTime())))

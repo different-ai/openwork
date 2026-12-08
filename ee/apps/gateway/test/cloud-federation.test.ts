@@ -80,7 +80,7 @@ test("Vertex exchanges the mounted JWT and requests a Vertex-only service accoun
     service_account_impersonation_url: impersonation, credential_source: { file: source },
   }))
   const calls: string[] = []
-  const lease = await googleLease(email, organizationId, dir, async (url, init) => {
+  const lease = await googleLease(email, organizationId, "https://www.googleapis.com/auth/aiplatform", dir, async (url, init) => {
     const request = new Request(url, init)
     calls.push(request.url)
     if (request.url === sts) {
@@ -98,11 +98,11 @@ test("Vertex exchanges the mounted JWT and requests a Vertex-only service accoun
   assert.deepEqual(lease, { kind: "secret", secret: "vertex-access", expires: Date.parse("2036-01-01T00:00:00Z") })
 })
 
-test("Vertex reuses credentials only for the configured organization and service account", async () => {
+test("Vertex reuses credentials only for the configured organization, service account and scope", async () => {
   const calls: string[] = []
   const mint = createFederationMinter({ now: () => 0, enabled: async () => true,
     bedrock: async () => { throw new Error("unexpected") },
-    vertex: async (email, org) => { calls.push(org + "/" + email); return { kind: "secret", secret: "access", expires: 900_000 } },
+    vertex: async (email, org, scope) => { calls.push(org + "/" + email + " " + scope); return { kind: "secret", secret: "access", expires: 900_000 } },
   })
   const serviceAccountEmail = "inference@sample.iam.gserviceaccount.com"
   const google = { kind: "gcp_workload_identity" as const, serviceAccountEmail }
@@ -111,6 +111,11 @@ test("Vertex reuses credentials only for the configured organization and service
   await mint(google, { ...identity, organizationId: "org_01arzg3ndektsv4rrffq69g5fb" })
   assert.equal(calls.length, 2)
   assert.notEqual(calls[0], calls[1])
+  assert.ok(calls[0].endsWith(" https://www.googleapis.com/auth/cloud-platform"))
+  await mint(google, identity, "https://www.googleapis.com/auth/aiplatform")
+  await mint(google, identity, "https://www.googleapis.com/auth/aiplatform")
+  assert.equal(calls.length, 3)
+  assert.ok(calls[2].endsWith(" https://www.googleapis.com/auth/aiplatform"))
   assert.throws(() => parseInferenceProviderSecret(google.kind, JSON.stringify({ serviceAccountEmail, credential_source: { file: "/etc/passwd" } })))
   assert.throws(() => parseInferenceProviderSecret(target.kind, JSON.stringify({ roleArn, ExternalId: "another-tenant" })))
 })

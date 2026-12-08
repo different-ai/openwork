@@ -415,6 +415,22 @@ export const bedrockGuardrailSettingsSchema = z.object({
 });
 export type BedrockGuardrailSettings = z.infer<typeof bedrockGuardrailSettingsSchema>;
 
+export const VERTEX_OAUTH_SCOPE = "https://www.googleapis.com/auth/aiplatform";
+export const GOOGLE_CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
+export const VERTEX_SCOPE_MODES = ["full", "inference-only"] as const;
+
+/** The Google scope a Vertex provider requests: Google Cloud unless the provider opts in to Vertex AI only. */
+export function vertexOAuthScope(settings: Record<string, unknown>): string {
+  return settings.vertexScope === "inference-only" ? VERTEX_OAUTH_SCOPE : GOOGLE_CLOUD_PLATFORM_SCOPE;
+}
+
+/** Whether a stored Google grant fits the scope its Vertex provider requests. Only a grant recorded with the Vertex AI scope alone counts as limited. */
+export function vertexGrantMatches(settings: Record<string, unknown>, scopes: string | null | undefined): boolean {
+  const granted = scopes ? scopes.split(/\s+/) : [];
+  const limited = granted.includes(VERTEX_OAUTH_SCOPE) && !granted.includes(GOOGLE_CLOUD_PLATFORM_SCOPE);
+  return (settings.vertexScope === "inference-only") === limited;
+}
+
 export const gatewayProviderSettingsSchema = z.object({
   project: z.string().trim().max(255).optional(),
   location: z.string().trim().max(63).optional(),
@@ -422,6 +438,7 @@ export const gatewayProviderSettingsSchema = z.object({
   apiVersion: z.string().trim().max(64).optional(),
   region: z.string().trim().max(63).optional(),
   upstreamBaseUrl: z.string().trim().max(2048).optional(),
+  vertexScope: z.enum(VERTEX_SCOPE_MODES).optional(),
   ...bedrockGuardrailSettingsSchema.shape,
 }).strict().refine(bedrockGuardrailSettingsPaired, {
   message: "Enter both the guardrail ID or ARN and its version, or leave both empty.",
@@ -662,7 +679,6 @@ export const gatewayMemberConnectionsResponseSchema = z.object({
 });
 export type GatewayMemberConnectionsResponse = z.infer<typeof gatewayMemberConnectionsResponseSchema>;
 
-export const VERTEX_OAUTH_SCOPE = "https://www.googleapis.com/auth/aiplatform";
 export const awsAssumeRoleSchema = z.object({
   roleArn: z.string().max(2048).regex(/^arn:aws:iam::\d{12}:role\/(?:[\w+=,.@-]+\/)*[\w+=,.@-]+$/),
 }).strict();

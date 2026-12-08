@@ -1,4 +1,3 @@
-import { VERTEX_OAUTH_SCOPE } from "@openwork/types/den/inference"
 import { createHash, createSign } from "node:crypto"
 import { createInferenceEgressFetch } from "@openwork-ee/gateway-upstreams/egress"
 import type { GatewayGcpServiceAccountSecret } from "@openwork/types/den/gateway"
@@ -19,13 +18,14 @@ export type MintGcpAccessToken = (input: {
   credentialId: string
   serviceAccount: GatewayGcpServiceAccountSecret
   now: Date
+  scope?: string
 }) => Promise<MintGcpAccessTokenResult>
 
 function base64Url(value: string) {
   return Buffer.from(value, "utf8").toString("base64url")
 }
 
-export function buildServiceAccountJwt(serviceAccount: GatewayGcpServiceAccountSecret, now: Date, scope = VERTEX_OAUTH_SCOPE) {
+export function buildServiceAccountJwt(serviceAccount: GatewayGcpServiceAccountSecret, now: Date, scope = GCP_CLOUD_PLATFORM_SCOPE) {
   if (serviceAccount.token_uri !== GOOGLE_TOKEN_URL) throw new Error("service account token_uri is not permitted")
   const iat = Math.floor(now.getTime() / 1000)
   const header = base64Url(JSON.stringify({ alg: "RS256", typ: "JWT" }))
@@ -59,7 +59,7 @@ export function createGcpServiceAccountTokenMinter(deps: { tokenFetch?: typeof f
     const started = performance.now()
     let assertion: string
     try {
-      assertion = buildServiceAccountJwt(input.serviceAccount, input.now, deps.scope)
+      assertion = buildServiceAccountJwt(input.serviceAccount, input.now, input.scope ?? deps.scope)
     } catch {
       return { kind: "error", message: "service account private_key could not sign" }
     }
@@ -95,7 +95,7 @@ export function createGcpServiceAccountTokenMinter(deps: { tokenFetch?: typeof f
   return async (input) => {
     if (input.serviceAccount.token_uri !== GOOGLE_TOKEN_URL) return { kind: "error", message: "service account token_uri is not permitted" }
     const revision = createHash("sha256").update(JSON.stringify(input.serviceAccount)).digest("hex")
-    const key = `${input.credentialId}:${revision}`
+    const key = `${input.credentialId}:${revision}:${input.scope ?? deps.scope ?? GCP_CLOUD_PLATFORM_SCOPE}`
     for (const [id, entry] of cache) {
       if (entry.expiresAt - EXPIRY_MARGIN_MS <= input.now.getTime()) cache.delete(id)
     }

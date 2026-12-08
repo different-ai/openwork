@@ -3,7 +3,7 @@ import { and, desc, eq, gt, inArray, isNull } from "@openwork-ee/den-db/drizzle"
 import { AuthSessionTable, GatewayCredentialSetTable, GatewayModelGroupModelTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderModelTable, GatewayProviderOauthStateTable, GatewayProviderTable, LlmProviderAccessTable, LlmProviderMemberCredentialTable, LlmProviderModelTable, LlmProviderTable, MemberTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { GATEWAY_LITELLM_SIGN_IN_OUTCOMES, GATEWAY_LITELLM_SIGN_IN_STEPS, gatewayLiteLlmSignInFailure, type GatewayLiteLlmSignInOutcome, type GatewayLiteLlmSignInStep, GATEWAY_PROVIDER_CREDENTIAL_KINDS, GATEWAY_PROVIDER_CREDENTIAL_MODES, GATEWAY_PROVIDER_CREDENTIAL_STATUSES, GATEWAY_PROVIDER_STATUSES, type GatewayAccessGrantWrite, type GatewayProviderConnectResponse, type GatewayProviderSummary } from "@openwork/types/den/gateway"
-import { GATEWAY_MEMBER_SIGN_IN_METHODS, gatewayAwsSsoSettingsSchema, gatewayMemberConnectionsResponseSchema, microsoftApiScopeError, microsoftTenantIdSchema, oidcApiScopeError, oidcIssuerSchema } from "@openwork/types/den/inference"
+import { vertexOAuthScope, GATEWAY_MEMBER_SIGN_IN_METHODS, gatewayAwsSsoSettingsSchema, gatewayMemberConnectionsResponseSchema, microsoftApiScopeError, microsoftTenantIdSchema, oidcApiScopeError, oidcIssuerSchema } from "@openwork/types/den/inference"
 import type { Context, Hono, MiddlewareHandler } from "hono"
 import { attributeAuditRequest, auditSessionUserAttribution } from "../../audit/request-capture.js"
 import { sessionTokenMatches } from "../../session-token.js"
@@ -1027,7 +1027,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
         ? buildOidcAuthorizeUrl({ discovery, clientId: set.oauth_client_id ?? "", redirectUri, state, codeChallenge: challenge, nonce: oidcOAuthNonce(verifier, state), apiScope: signInScope?.scope ?? "" })
         : method === "microsoft"
         ? buildMicrosoftAuthorizeUrl({ tenantId: set.oauth_tenant_id ?? "", clientId: set.oauth_client_id ?? "", redirectUri, state, codeChallenge: challenge, nonce: microsoftOAuthNonce(verifier, state), apiScope: signInScope?.scope ?? null })
-        : buildGoogleAuthorizeUrl({ clientId: set.oauth_client_id ?? "", redirectUri, state, codeChallenge: challenge, nonce: googleOAuthNonce(verifier, state) })
+        : buildGoogleAuthorizeUrl({ clientId: set.oauth_client_id ?? "", redirectUri, state, codeChallenge: challenge, nonce: googleOAuthNonce(verifier, state), scope: vertexOAuthScope(provider.settings) })
       appLogger.info("gateway_sign_in_redirected", { request_id: c.get("requestId"), provider_id: provider.id, set_id: set.id, member_id: entry.org_membership_id, method, authorize_host: new URL(authUrl).host })
       if (c.req.header("accept")?.includes("application/json")) return c.json({ authUrl })
       return c.redirect(authUrl, 302)
@@ -1134,7 +1134,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
         values = { kind: "oauth_oidc", expires_at: new Date(exchangeStartedAt + tokens.expiresIn * 1000), scopes: tokens.scope,
           secret: JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, tokenType: "Bearer", oidcIdentity: { ...identity, scope: apiScope, authorizationRevision: randomBytes(32).toString("base64url") } }) }
       } else {
-        const tokens = await exchangeGoogleAuthorizationCode({ clientId, clientSecret, code: query.code, codeVerifier: attempt.verifier, redirectUri })
+        const tokens = await exchangeGoogleAuthorizationCode({ clientId, clientSecret, code: query.code, codeVerifier: attempt.verifier, redirectUri, scope: vertexOAuthScope(provider.settings) })
         issuedToken = tokens.refresh_token
         step = "identity"
         const googleIdentity = await verifyGoogleIdentity({ idToken: tokens.id_token, clientId, nonce: googleOAuthNonce(attempt.verifier, state.state) })

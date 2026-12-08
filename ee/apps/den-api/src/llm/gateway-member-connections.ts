@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
 import { GatewayCredentialSetTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderTable, MemberTable } from "@openwork-ee/den-db/schema"
-import { parseInferenceProviderSecret, type GatewayMemberConnectionsResponse, type InferenceProviderSecret } from "@openwork/types/den/inference"
+import { parseInferenceProviderSecret, vertexGrantMatches, type GatewayMemberConnectionsResponse, type InferenceProviderSecret } from "@openwork/types/den/inference"
 import { db } from "../db.js"
 import { GatewayWriteError, type GatewayMemberId, type GatewayProvider } from "./gateway-matrix.js"
 import { gatewayConfigurationError } from "./inference-provider-config.js"
@@ -55,6 +55,7 @@ export async function gatewayMemberConnections(input: { organizationId: GatewayP
           && typeof expiry === "number" && expiry > 0 && expiry <= now + GOOGLE_OAUTH_MAX_EXPIRY_SECONDS * 1000)
         const ready = !configurationRequired && hasAccess && credential?.status === "active" && parsed !== null && googleTokenValid
           && memberSignInCredentialUsable(method, set, credential, parsed, now, providerMemberSignInScope(provider))
+          && (parsed.kind !== "oauth_google" || vertexGrantMatches(provider.settings, credential.scopes))
           && !gatewayConfigurationError(provider.provider_config, provider.settings)
         const identity = parsed?.kind === "oauth_google" ? { revision: parsed.token.googleIdentity?.authorizationRevision ?? null, account: parsed.token.googleIdentity?.emailVerified === true ? parsed.token.googleIdentity.email : null }
           : parsed?.kind === "oauth_azure" ? { revision: parsed.token.microsoftIdentity?.authorizationRevision ?? null, account: parsed.token.microsoftIdentity?.userName ?? null }

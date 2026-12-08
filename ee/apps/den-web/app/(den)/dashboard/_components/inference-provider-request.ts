@@ -524,6 +524,12 @@ export function bedrockGuardrailPatch(settings: Record<string, string>, previous
   return { guardrailIdentifier, guardrailVersion };
 }
 
+export function providerSettingsPatch(settings: Record<string, string>, previous: Record<string, string>, guardrailsEnabled: boolean): Record<string, string> | undefined {
+  const guardrail = bedrockGuardrailPatch(settings, previous, guardrailsEnabled);
+  const vertexScope = (settings.vertexScope ?? "") === (previous.vertexScope ?? "") ? undefined : { vertexScope: settings.vertexScope || "full" };
+  return guardrail || vertexScope ? { ...guardrail, ...vertexScope } : undefined;
+}
+
 function trimmedSettings(settings: Record<string, string>) {
   return Object.fromEntries(
     Object.entries(settings).flatMap(([key, value]) => {

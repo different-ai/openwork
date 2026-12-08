@@ -965,6 +965,15 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       prepared.url.pathname = prepared.url.pathname.replace(/^\/v1(?=\/)/, apiPath)
     }
 
+    if (resolved.family === "google_vertex" && provider.settings.vertexScope === "inference-only" && prepared.url.pathname.endsWith(":countTokens")) {
+      startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
+      return reject(
+        gatewayError(400, "vertex_scope_unsupported", "This provider is limited to the Vertex AI scope, which Google does not accept for token counting. Ask your administrator to allow the Google Cloud scope.", { provider_id: provider.id }),
+        "vertex_scope_unsupported",
+        "Token counting needs the Google Cloud scope",
+      )
+    }
+
     const credential = await resolveUpstreamCredential({
       provider,
       scope,

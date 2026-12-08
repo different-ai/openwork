@@ -4,7 +4,7 @@ import { AssumeRoleCommand, STSClient, type AssumeRoleCommandInput } from "@aws-
 import { createInferenceEgressFetch } from "@openwork-ee/gateway-upstreams"
 import { z } from "zod"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
-import { VERTEX_OAUTH_SCOPE, type InferenceProviderSecret } from "@openwork/types/den/inference"
+import { GOOGLE_CLOUD_PLATFORM_SCOPE, type InferenceProviderSecret } from "@openwork/types/den/inference"
 import type { GatewayAwsKeysSecret } from "@openwork/types/den/gateway"
 import { cloudFederationEnabled } from "../features.js"
 
@@ -22,7 +22,7 @@ const configSchema = z.object({
   credential_source: z.object({ file: z.string().refine(isAbsolute), format: z.object({ type: z.literal("text") }).optional() }),
 })
 
-export async function googleLease(email: string, org: string, dir = process.env.GATEWAY_VERTEX_FEDERATION_DIR, fetchToken = createInferenceEgressFetch({ allowedOrigins: new Set() })): Promise<Lease> {
+export async function googleLease(email: string, org: string, scope: string, dir = process.env.GATEWAY_VERTEX_FEDERATION_DIR, fetchToken = createInferenceEgressFetch({ allowedOrigins: new Set() })): Promise<Lease> {
   if (!dir || !isAbsolute(dir)) throw new Error("Federation directory is missing")
   const config = configSchema.parse(JSON.parse(await readFile(join(dir, org, email + ".json"), "utf8")))
   const endpoint = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/" + email + ":generateAccessToken"
@@ -45,7 +45,7 @@ export async function googleLease(email: string, org: string, dir = process.env.
   const impersonation = await fetchToken(endpoint, {
     method: "POST", signal, redirect: "error",
     headers: { authorization: "Bearer " + workload.access_token, "content-type": "application/json" },
-    body: JSON.stringify({ scope: [VERTEX_OAUTH_SCOPE], lifetime: "900s" }),
+    body: JSON.stringify({ scope: [scope], lifetime: "900s" }),
   })
   if (!impersonation.ok) throw new Error("Service account impersonation failed")
   const lease = z.object({ accessToken: bearer, expireTime: z.iso.datetime() }).parse(await impersonation.json())
@@ -75,20 +75,20 @@ export async function bedrockLease(role: string, identity: FederationIdentity, a
 export function createFederationMinter(deps = { enabled: cloudFederationEnabled, bedrock: bedrockLease, vertex: googleLease, now: Date.now }) {
   const cache = new Map<string, Lease>()
   const pending = new Map<string, Promise<Lease>>()
-  return async (target: Target, identity: FederationIdentity): Promise<Lease | Unavailable> => {
+  return async (target: Target, identity: FederationIdentity, googleScope = GOOGLE_CLOUD_PLATFORM_SCOPE): Promise<Lease | Unavailable> => {
     if (!isDenTypeId("organization", identity.organizationId) || !isDenTypeId("member", identity.orgMembershipId)) {
       return { kind: "error", message: "Federation requires an authenticated organization member." }
     }
     try {
       if (!await deps.enabled(identity.organizationId)) return { kind: "error", message: "Federated inference credentials are disabled." }
       const aws = target.kind === "aws_assume_role"
-      const key = JSON.stringify([identity.organizationId, target, aws ? identity.orgMembershipId : null])
+      const key = JSON.stringify([identity.organizationId, target, aws ? identity.orgMembershipId : googleScope])
       const current = cache.get(key)
       if (current && current.expires > deps.now() + 60_000) return current
       let flight = pending.get(key)
       if (!flight) {
         if (pending.size >= 256) return { kind: "error", message: "Federation is busy. Try again shortly." }
-        flight = (aws ? deps.bedrock(target.roleArn, identity) : deps.vertex(target.serviceAccountEmail, identity.organizationId))
+        flight = (aws ? deps.bedrock(target.roleArn, identity) : deps.vertex(target.serviceAccountEmail, identity.organizationId, googleScope))
           .then(lease => {
             if (!Number.isFinite(lease.expires) || lease.expires <= deps.now()) throw new Error("Expired credentials")
             if (cache.size >= 1024) {
