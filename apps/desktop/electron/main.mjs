@@ -3479,6 +3479,7 @@ const { ensureAutoUpdater, holdInstallForSessionEnd, prepareForQuit } = register
   platform: process.platform,
   arch: process.arch,
   assertActivation: assertDesktopActivation,
+  isTrustedPolicySender: (event) => Boolean(mainWindow && event.sender === mainWindow.webContents && event.senderFrame === mainWindow.webContents.mainFrame),
 });
 prepareUpdaterForQuit = prepareForQuit;
 

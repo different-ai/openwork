@@ -195,6 +195,7 @@ declare global {
           pending?: boolean;
           policySource?: "device" | "den" | null;
         }>;
+        setOrgVersionPolicy?: (policy: { allowedDesktopVersions: string[] | null; allowAlphaUpdates: boolean }) => Promise<void>;
         check?: (channel?: "stable" | "alpha", targetVersion?: string, options?: { preserveStaged?: boolean }) => Promise<{
           available: boolean;
           unsupportedOs?: boolean;
