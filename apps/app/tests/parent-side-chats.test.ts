@@ -34,9 +34,9 @@ const inventory = [group("ws", [session("main"), session("side", "main"), sessio
   session("legacy", "main", { openworkSessionLink: { kind: "side", parentID: "main" } }),
   session("agent", "main", { openworkSessionLink: { kind: "sub", parentID: "main" } })]), group("other", [session("side"), session("foreign", "main")])];
 
-function feedFor(flag: boolean, selected: string | null, attached: string[], statuses: Record<string, string> = {}) {
+function feedFor(flag: boolean, selected: string | null, attached: string[], statuses: Record<string, string> = {}, sideChatActionsEnabled = false) {
   return buildSessionFeed(inventory, {
-    pinnedIds: new Set(), attachedSideChatKeys: new Set(attached.map(id => key(id))),
+    pinnedIds: new Set(), sideChatActionsEnabled, attachedSideChatKeys: new Set(attached.map(id => key(id))),
     ...(flag ? { parentSideChatKeys: parentSideChatKeys(inventory, {}), selectedWorkspaceId: "ws" } : {}),
     selectedSessionId: selected, unreadIds: new Set(), workedAtById: {}, placementById: {}, statusById: statuses,
     now: 1, feedFolders: [], groupsByWorkspace: {}, groupBy: "none", sortBy: "created",
@@ -67,6 +67,14 @@ describe("ownership, sidebar and Feed", () => {
     expect(feedFor(true, "main", [])).toEqual([key("main"), key("existing"), key("orphan"), key("legacy"), key("agent"), key("side", "other"), key("foreign", "other")]);
     expect(feedFor(true, "side", [])).toContain(key("side"));
     expect(inventory[0]?.sessions.map(item => item.id)).toContain("side");
+  });
+
+  test.each([
+    [false, false], [true, false], [false, true], [true, true],
+  ])("Feed does not conflate side actions (%s) with ownership (%s)", (actions, ownership) => {
+    const rows = feedFor(ownership, "main", ["existing", "side"], {}, actions);
+    expect(rows.includes(key("existing"))).toBe(actions || ownership);
+    expect(rows.includes(key("side"))).toBe(actions && !ownership);
   });
 
   test("closed child work, failure and approval roll up with the correct priority", () => {
@@ -197,7 +205,11 @@ test("v2 promotion clears ownership but preserves the link and unrelated metadat
 });
 
 describe("closing split panes", () => {
-  test("opening a draft never navigates or creates a session; close discards its composer and slot", () => {
+  test.each([
+    { parentSideChats: true, sideChatActions: false },
+    { parentSideChats: false, sideChatActions: true },
+    { parentSideChats: true, sideChatActions: true },
+  ])("opening a draft never creates a session; close clears the draft with $parentSideChats / $sideChatActions", (flags) => {
     useWorkbenchStore.setState({ tabs: [main], primary: main });
     const navigate = mock(() => {});
     const destination = { workspaceId: "ws", parent: main };
@@ -211,7 +223,7 @@ describe("closing split panes", () => {
     useComposerStateStore.getState().setDraft(owner, "Never sent");
     saveSessionDraft("local", "ws", draft.sessionId, { text: "Never sent", mode: "prompt" });
     expect(hasSideChatDraftContent(draft, "local")).toBe(true);
-    expect(closeSideChatPane(draft, { parentSideChats: true, draftScope: "local" })).toBe(true);
+    expect(closeSideChatPane(draft, { ...flags, draftScope: "local" })).toBe(true);
     expect(getSessionDraft("local", "ws", draft.sessionId)).toBeNull();
     expect(useComposerStateStore.getState().sessions[owner]).toBeUndefined();
     expect(useWorkbenchStore.getState().tabs).toEqual([main]);
@@ -232,7 +244,7 @@ describe("closing split panes", () => {
     useWorkbenchStore.setState({ primary: main, secondary: standalone, focusedPane: "secondary" });
     const toggleMain = mock(() => {});
     const archiveSide = mock(() => {});
-    toggleWorkbenchArchive({ parentSideChats: true, main: { ...main, sessionId: "other-route" }, toggleMain, archiveSide,
+    toggleWorkbenchArchive({ sideChatActions: true, main: { ...main, sessionId: "other-route" }, toggleMain, archiveSide,
       archivedInWorkspace: () => false });
     expect(toggleMain).not.toHaveBeenCalled();
     expect(archiveSide).not.toHaveBeenCalled();

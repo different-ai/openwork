@@ -38,6 +38,7 @@ export type SessionFeed = {
 
 export type SessionFeedContext = {
   pinnedIds: ReadonlySet<string>;
+  sideChatActionsEnabled?: boolean;
   attachedSideChatKeys: ReadonlySet<string>;
   parentSideChatKeys?: ReadonlySet<string>;
   selectedWorkspaceId?: string;
@@ -86,7 +87,7 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
         ? hideParentSideChat(context.parentSideChatKeys, group.workspace.id, session.id, {
           workspaceId: context.selectedWorkspaceId ?? "", sessionId: context.selectedSessionId,
         })
-        : shouldHideAttachedSideChat(
+        : !context.sideChatActionsEnabled && shouldHideAttachedSideChat(
           context.attachedSideChatKeys.has(workbenchSessionKey({ workspaceId: group.workspace.id, sessionId: session.id })),
           context.selectedSessionId === session.id,
           context.statusById?.[session.id],

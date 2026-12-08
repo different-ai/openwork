@@ -5,8 +5,8 @@ import { newSessionDraftOwnerKey } from "./new-session-destination";
 import { discardPendingSideChat, usePendingConversationStore } from "./pending-conversation-store";
 import { useWorkbenchStore, type WorkbenchSessionTab } from "./workbench-store";
 
-export function canCloseSideChatPane(pane: WorkbenchSessionTab, parentSideChats: boolean) {
-  if (!parentSideChats || !pane.pendingConversationId) return true;
+export function canCloseSideChatPane(pane: WorkbenchSessionTab, draftLifecycle: boolean) {
+  if (!draftLifecycle || !pane.pendingConversationId) return true;
   const pending = usePendingConversationStore.getState().conversations[pane.pendingConversationId];
   return pending?.phase !== "creating" && pending?.phase !== "persisted";
 }
@@ -21,12 +21,14 @@ export function hasSideChatDraftContent(pane: WorkbenchSessionTab, scope?: strin
 
 export function closeSideChatPane(pane: WorkbenchSessionTab, options: {
   parentSideChats: boolean;
+  sideChatActions?: boolean;
   owned?: boolean;
   draftScope?: string | null;
 }) {
-  if (!canCloseSideChatPane(pane, options.parentSideChats)) return false;
+  const draftLifecycle = options.parentSideChats || options.sideChatActions;
+  if (!canCloseSideChatPane(pane, Boolean(draftLifecycle))) return false;
   const workbench = useWorkbenchStore.getState();
-  if (options.parentSideChats && pane.draftDestination) {
+  if (draftLifecycle && pane.draftDestination) {
     if (pane.pendingConversationId) discardPendingSideChat(pane.pendingConversationId);
     const key = newSessionDraftOwnerKey(options.draftScope, pane.draftDestination);
     if (key) {
@@ -39,6 +41,7 @@ export function closeSideChatPane(pane: WorkbenchSessionTab, options: {
   } else {
     workbench.removeSideChat(pane);
   }
+  if (options.sideChatActions && pane.draftDestination) markFeatureUsed("sideChatActions");
   if (options.parentSideChats && (options.owned || pane.draftDestination)) markFeatureUsed("parentSideChats");
   return true;
 }

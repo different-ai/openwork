@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { COMPACT_MENU_CONTENT_CLASS } from "../sidebar/compact-menu-style";
 import { useSessionFindStore } from "../surface/find-store";
 
-export function SessionTitleMenu({ title, sessionId, actions, leading, main = false, focused = true, onFocus }: {
+export function SessionTitleMenu({ title, sessionId, actions, leading, main = false, focused = true, onFocus, onOpen }: {
   title: string;
   sessionId?: string | null;
   actions?: readonly MenuAction[];
@@ -20,8 +20,9 @@ export function SessionTitleMenu({ title, sessionId, actions, leading, main = fa
   main?: boolean;
   focused?: boolean;
   onFocus?: () => void;
+  onOpen?: () => void;
 }) {
-  return <DropdownMenu onOpenChange={open => { if (open) onFocus?.(); }}>
+  return <DropdownMenu onOpenChange={open => { if (open) { onFocus?.(); onOpen?.(); } }}>
     <DropdownMenuTrigger render={
       <Button variant="ghost" size="sm" className={cn("h-7 min-w-0 max-w-full shrink overflow-hidden gap-1 rounded-lg px-1.5 font-normal text-dls-text titlebar-no-drag", !main && "justify-start")}
         aria-label={main ? t("session_management.session_menu") : t("session_management.named_session_menu", { title })} data-session-header-menu={main || undefined}>

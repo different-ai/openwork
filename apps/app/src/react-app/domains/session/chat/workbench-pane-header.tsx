@@ -19,6 +19,7 @@ export function WorkbenchPaneHeader(props: {
   attentionLabel?: string;
   actions?: MenuAction[];
   canFind?: boolean;
+  onOpenMenu?: () => void;
   onArchive?: () => void;
   closeDisabled?: boolean;
   parentSideChats?: boolean;
@@ -34,7 +35,7 @@ export function WorkbenchPaneHeader(props: {
       {props.actions ? <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
         <SessionTitleMenu title={title} sessionId={props.canFind ? props.session.sessionId : null} actions={props.actions}
           leading={<WorkbenchPaneStatus status={props.status} attentionLabel={props.attentionLabel} showError />}
-          focused={props.focused} onFocus={props.onFocus} />
+          focused={props.focused} onFocus={props.onFocus} onOpen={props.onOpenMenu} />
         {props.showWorkspace ? <span className="shrink-0 max-w-[35%] truncate text-xs text-muted-foreground">{props.workspaceTitle}</span> : null}
       </div> : <button type="button" className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-left text-xs" onClick={props.onFocus}>
         {props.pane === "secondary" ? <WorkbenchPaneStatus status={props.status} attentionLabel={props.attentionLabel} /> : null}
