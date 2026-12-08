@@ -1,34 +1,56 @@
 import { createHash, randomBytes } from "node:crypto"
-import { and, eq, gte, isNotNull, isNull, lte, notExists, sql } from "@openwork-ee/den-db/drizzle"
+import { and, eq, gt, gte, inArray, isNotNull, isNull, lte, notExists, or, sql } from "@openwork-ee/den-db/drizzle"
 import {
   AuthUserTable,
   InvitationTable,
   LifecycleEmailTable,
   MemberTable,
   OrganizationTable,
+  TelemetryEventTable,
   WorkspaceBootstrapTable,
   WorkspaceClaimTable,
 } from "@openwork-ee/den-db/schema"
 import { createDenTypeId } from "@openwork-ee/utils"
-import { automationAffectedRows } from "../automations/update-result.js"
+import { TASK_EVENT } from "../admin-metrics/sql.js"
 import { db } from "../db.js"
 import { env } from "../env.js"
 import { appLogger } from "../observability/logger.js"
 import { captureException } from "../observability/runtime.js"
 import { claimUrl } from "../routes/bootstrap/index.js"
 import { sendEmail } from "../utils/email/send-email.js"
+import { deliverLifecycleEmail } from "./campaigns/deliver.js"
+import { runLifecycleCampaigns } from "./campaigns/index.js"
+import { notInManagedOnboarding } from "./campaigns/onboarding-first-task.js"
+import {
+  emailDeliveryConfigured,
+  isLifecycleUnsubscribed,
+  notUnsubscribed,
+  reserveLifecycleEmail,
+  settleLifecycleEmail,
+} from "./ledger.js"
 import {
   CLAIM_REMINDER_MIN_AGE_MS,
   CLAIM_REMINDER_MIN_REMAINING_MS,
   formatExpiryLabel,
   isClaimReminderDue,
-  isTeamNudgeDue,
   LIFECYCLE_EMAIL_KINDS,
   normalizeEmailAddress,
-  signUnsubscribeToken,
   TEAM_NUDGE_MAX_AGE_MS,
   TEAM_NUDGE_MIN_AGE_MS,
+  TEAM_NUDGE_TASK_DELAY_MS,
+  unsubscribeKindFor,
 } from "./policy.js"
+
+export {
+  emailDeliveryConfigured,
+  isLifecycleUnsubscribed,
+  lifecycleUnsubscribeUrl,
+  notUnsubscribed,
+  recordLifecycleUnsubscribe,
+  removeLifecycleUnsubscribe,
+  reserveLifecycleEmail,
+  settleLifecycleEmail,
+} from "./ledger.js"
 
 const logger = appLogger.child({ component: "lifecycle_emails" })
 const BATCH_SIZE = 25
@@ -37,50 +59,6 @@ const MCP_DOCS_URL = "https://openworklabs.com/docs/start-here/connect-openwork-
 
 function sha256(value: string) {
   return createHash("sha256").update(value).digest("hex")
-}
-
-export function emailDeliveryConfigured() {
-  return Boolean(env.email.from && (env.resend.apiKey || env.smtp.host)) || env.devMode
-}
-
-export function lifecycleUnsubscribeUrl(email: string) {
-  const base = env.apiPublicUrl ?? env.betterAuthUrl
-  const address = normalizeEmailAddress(email)
-  const token = signUnsubscribeToken(address, env.betterAuthSecret)
-  return `${base}/v1/email/unsubscribe?email=${encodeURIComponent(address)}&token=${encodeURIComponent(token)}`
-}
-
-export async function recordLifecycleUnsubscribe(email: string) {
-  const address = normalizeEmailAddress(email)
-  await db.insert(LifecycleEmailTable).ignore().values({
-    kind: LIFECYCLE_EMAIL_KINDS.unsubscribe,
-    subjectKey: address,
-    recipient: address,
-    status: "recorded",
-  })
-}
-
-export async function reserveLifecycleEmail(kind: string, subjectKey: string, recipient: string) {
-  const result = await db.insert(LifecycleEmailTable).ignore().values({ kind, subjectKey, recipient, status: "sending" })
-  return automationAffectedRows(result) > 0
-}
-
-export async function settleLifecycleEmail(kind: string, subjectKey: string, outcome: { ok: true } | { ok: false; error: unknown }) {
-  await db
-    .update(LifecycleEmailTable)
-    .set(outcome.ok
-      ? { status: "sent", sentAt: new Date(), error: null }
-      : { status: "failed", error: (outcome.error instanceof Error ? outcome.error.message : String(outcome.error)).slice(0, 255) })
-    .where(and(eq(LifecycleEmailTable.kind, kind), eq(LifecycleEmailTable.subjectKey, subjectKey)))
-}
-
-export function notUnsubscribed(emailColumn: typeof AuthUserTable.email | typeof WorkspaceBootstrapTable.ownerEmail) {
-  return notExists(
-    db.select({ one: sql`1` }).from(LifecycleEmailTable).where(and(
-      eq(LifecycleEmailTable.kind, LIFECYCLE_EMAIL_KINDS.unsubscribe),
-      eq(LifecycleEmailTable.subjectKey, sql`lower(${emailColumn})`),
-    )),
-  )
 }
 
 function notYetSent(kind: string, subjectColumn: typeof WorkspaceBootstrapTable.id | typeof OrganizationTable.id) {
@@ -120,6 +98,7 @@ async function sendClaimReminders(now: Date) {
   for (const row of rows) {
     const email = row.ownerEmail ? normalizeEmailAddress(row.ownerEmail) : ""
     if (!email || !isClaimReminderDue({ createdAt: row.createdAt, expiresAt: row.expiresAt, now })) continue
+    if (await isLifecycleUnsubscribed(email)) continue
     if (!(await reserveLifecycleEmail(kind, row.bootstrapId, email))) continue
 
     try {
@@ -152,21 +131,25 @@ async function sendClaimReminders(now: Date) {
   return sent
 }
 
-async function sendTeamNudges(now: Date) {
+let afterTeamNudgeOrganization: { organizationCreatedAt: Date; organizationId: typeof OrganizationTable.$inferSelect.id } | undefined
+
+export async function sendTeamNudges(now: Date, budget = BATCH_SIZE) {
   const kind = LIFECYCLE_EMAIL_KINDS.teamNudge
-  const rows = await db
+  const topic = "onboarding"
+  if (budget <= 0 || !emailDeliveryConfigured()) return 0
+  const taskCutoff = new Date(now.getTime() - TEAM_NUDGE_TASK_DELAY_MS)
+  const rows = await db.$primary
     .select({
       organizationId: OrganizationTable.id,
-      organizationName: OrganizationTable.name,
       organizationCreatedAt: OrganizationTable.createdAt,
+      organizationName: OrganizationTable.name,
       ownerEmail: AuthUserTable.email,
-      activeMemberCount: sql<number>`(select count(*) from ${MemberTable} as m where m.organization_id = ${OrganizationTable.id} and m.removed_at is null and m.is_setup_agent = false and m.user_id is not null)`,
-      invitationCount: sql<number>`(select count(*) from ${InvitationTable} as i where i.organization_id = ${OrganizationTable.id})`,
     })
     .from(OrganizationTable)
     .innerJoin(MemberTable, and(
       eq(MemberTable.organizationId, OrganizationTable.id),
       sql`find_in_set('owner', ${MemberTable.role}) > 0`,
+      isNotNull(MemberTable.joinedAt),
       isNull(MemberTable.removedAt),
       eq(MemberTable.isSetupAgent, false),
     ))
@@ -174,62 +157,91 @@ async function sendTeamNudges(now: Date) {
     .where(and(
       gte(OrganizationTable.createdAt, new Date(now.getTime() - TEAM_NUDGE_MAX_AGE_MS)),
       lte(OrganizationTable.createdAt, new Date(now.getTime() - TEAM_NUDGE_MIN_AGE_MS)),
+      afterTeamNudgeOrganization && or(
+        gt(OrganizationTable.createdAt, afterTeamNudgeOrganization.organizationCreatedAt),
+        and(eq(OrganizationTable.createdAt, afterTeamNudgeOrganization.organizationCreatedAt), gt(OrganizationTable.id, afterTeamNudgeOrganization.organizationId)),
+      ),
+      sql`lower(trim(${AuthUserTable.email})) not like '%@example.com'`,
+      notInManagedOnboarding(),
       notExists(db.select({ one: sql`1` }).from(WorkspaceBootstrapTable).where(and(
         eq(WorkspaceBootstrapTable.organizationId, OrganizationTable.id),
         eq(WorkspaceBootstrapTable.status, "provisional"),
       ))),
+      sql`exists (
+        select 1 from ${TelemetryEventTable} as t
+        where t.member_id = ${MemberTable.id}
+          and t.org_id = ${OrganizationTable.id}
+          and t.event_timestamp >= ${MemberTable.joinedAt}
+          and t.event_timestamp <= ${sql.param(taskCutoff, TelemetryEventTable.event_timestamp)}
+          and ${TASK_EVENT}
+      )`,
+      sql`not exists (
+        select 1 from ${MemberTable} as m
+        where m.organization_id = ${OrganizationTable.id} and m.id <> ${MemberTable.id}
+          and m.is_setup_agent = false and m.user_id is not null
+          and (m.removed_at is null or m.joined_at is not null)
+      )`,
+      notExists(db.select({ one: sql`1` }).from(InvitationTable).where(eq(InvitationTable.organizationId, OrganizationTable.id))),
       notYetSent(kind, OrganizationTable.id),
-      notUnsubscribed(AuthUserTable.email),
+      notExists(db.select({ one: sql`1` }).from(LifecycleEmailTable).where(and(
+        eq(LifecycleEmailTable.kind, LIFECYCLE_EMAIL_KINDS.onboardingUpgrade),
+        eq(LifecycleEmailTable.subjectKey, OrganizationTable.id),
+        inArray(LifecycleEmailTable.status, ["sent", "sending"]),
+      ))),
+      notExists(db.select({ one: sql`1` }).from(LifecycleEmailTable).where(and(
+        inArray(LifecycleEmailTable.kind, [unsubscribeKindFor(), unsubscribeKindFor(topic)]),
+        eq(LifecycleEmailTable.subjectKey, sql`lower(trim(${AuthUserTable.email}))`),
+      ))),
     ))
-    .limit(BATCH_SIZE)
+    .orderBy(OrganizationTable.createdAt, OrganizationTable.id)
+    .limit(budget)
+  afterTeamNudgeOrganization = rows.length === budget ? rows.at(-1) : undefined
 
   const mcpUrl = env.apiPublicUrl ? `${env.apiPublicUrl}/mcp/agent` : DEFAULT_MCP_URL
   let sent = 0
   for (const row of rows) {
-    const email = normalizeEmailAddress(row.ownerEmail)
-    const due = isTeamNudgeDue({
-      organizationCreatedAt: row.organizationCreatedAt,
+    const membersLink = new URL("/dashboard/members", env.betterAuthUrl)
+    membersLink.searchParams.set("workbotOrganizationId", row.organizationId)
+    const outcome = await deliverLifecycleEmail({
+      kind,
+      topic,
+      subjectKey: row.organizationId,
+      recipient: row.ownerEmail,
+      organizationId: row.organizationId,
       now,
-      activeMemberCount: Number(row.activeMemberCount),
-      invitationCount: Number(row.invitationCount),
-    })
-    if (!email || !due) continue
-    if (!(await reserveLifecycleEmail(kind, row.organizationId, email))) continue
-
-    try {
-      const unsubscribeLink = lifecycleUnsubscribeUrl(email)
-      await sendEmail({
-        to: email,
+      send: ({ unsubscribeLink, headers }) => sendEmail({
+        to: row.ownerEmail,
         template: "teamNudge",
-        props: {
-          organizationName: row.organizationName,
-          membersLink: `${env.betterAuthUrl}/dashboard/members`,
-          mcpUrl,
-          mcpDocsLink: MCP_DOCS_URL,
-          unsubscribeLink,
-        },
-        headers: {
-          "List-Unsubscribe": `<${unsubscribeLink}>`,
-          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-        },
-      })
-      await settleLifecycleEmail(kind, row.organizationId, { ok: true })
-      sent += 1
-    } catch (error) {
-      await settleLifecycleEmail(kind, row.organizationId, { ok: false, error })
-      logger.warn("team nudge failed", { organization_id: row.organizationId, error })
-    }
+        props: { organizationName: row.organizationName, membersLink: membersLink.href, mcpUrl, mcpDocsLink: MCP_DOCS_URL, unsubscribeLink },
+        headers,
+      }),
+    })
+    if (outcome === "sent") sent += 1
   }
   return sent
 }
 
 export async function runLifecycleEmailsOnce(now = new Date()) {
-  const claimReminders = await sendClaimReminders(now)
-  const teamNudges = await sendTeamNudges(now)
-  if (claimReminders || teamNudges) {
-    logger.info("lifecycle emails sent", { claim_reminders: claimReminders, team_nudges: teamNudges })
+  const claimReminders = await sendClaimReminders(now).catch((error) => {
+    logger.error("claim reminder sweep failed", { error })
+    captureException(error, { component: "lifecycle_emails", kind: LIFECYCLE_EMAIL_KINDS.claimReminder })
+    return 0
+  })
+  let teamNudges = 0
+  const campaigns = await runLifecycleCampaigns(now, {
+    afterOnboardingConnect: async () => {
+      teamNudges = await sendTeamNudges(now).catch((error) => {
+        logger.error("team nudge sweep failed", { error })
+        captureException(error, { component: "lifecycle_emails", kind: LIFECYCLE_EMAIL_KINDS.teamNudge })
+        return 0
+      })
+    },
+  })
+  const campaignTotal = Object.values(campaigns).reduce((sum, count) => sum + count, 0)
+  if (claimReminders || teamNudges || campaignTotal) {
+    logger.info("lifecycle emails sent", { claim_reminders: claimReminders, team_nudges: teamNudges, ...campaigns })
   }
-  return { claimReminders, teamNudges }
+  return { claimReminders, teamNudges, campaigns }
 }
 
 export function startLifecycleEmailLoop(intervalMs = env.lifecycleEmails.intervalMs) {

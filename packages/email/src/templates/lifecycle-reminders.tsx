@@ -49,13 +49,13 @@ export function TeamNudgeEmail({ organizationName, membersLink, mcpUrl, mcpDocsL
       preview={`Share ${organizationName} with your team`}
       footer={
         <>
-          You received this because you created {organizationName} on OpenWork. <Link href={unsubscribeLink} style={styles.footerLink}>Unsubscribe from these reminders</Link>
+          You received this because you own {organizationName} on OpenWork. <Link href={unsubscribeLink} style={styles.footerLink}>Unsubscribe from these reminders</Link>
         </>
       }
     >
       <Heading style={styles.heading}>Bring your team into {organizationName}</Heading>
       <Text style={styles.text}>
-        You&apos;re the only member so far. Invite teammates and everyone gets the same skills, in the OpenWork app and in the AI tools they already use.
+        You&apos;re the only member so far. Invite teammates and everyone gets the skills you share, in the OpenWork app and in the AI tools they already use.
       </Text>
       <Button href={membersLink} style={styles.button}>Invite teammates</Button>
       <Hr style={styles.hr} />
@@ -93,7 +93,7 @@ export function SandboxTrialEndedEmail({ organizationName, bookingLink, unsubscr
   )
 }
 
-function ReminderLayout({ preview, footer, children }: {
+export function ReminderLayout({ preview, footer, children }: {
   preview: string
   footer: Parameters<typeof Text>[0]["children"]
   children: Parameters<typeof Section>[0]["children"]
@@ -120,7 +120,7 @@ function ReminderLayout({ preview, footer, children }: {
   )
 }
 
-function Fallback({ link }: { link: string }) {
+export function Fallback({ link }: { link: string }) {
   return (
     <>
       <Hr style={styles.hr} />
@@ -163,3 +163,6 @@ const styles = {
   footer: { color: "#8B8D98", fontSize: "12px", lineHeight: "18px", margin: "24px 0 0", paddingLeft: "4px" },
   footerLink: { color: "#8B8D98", textDecoration: "underline" },
 } satisfies Record<string, CSSProperties>
+
+/** Shared styles for emails built on ReminderLayout. */
+export const reminderStyles = styles
