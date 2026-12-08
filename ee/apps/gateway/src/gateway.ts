@@ -1,3 +1,4 @@
+import { applyFederatedAttribution } from "./credentials/federated-attribution.js"
 import { requestOutcome } from "./request-outcome.js"
 import { isDeepStrictEqual } from "node:util"
 import { normalizeBedrockGuardrailResponse } from "@openwork-ee/gateway-protocols"
@@ -1083,6 +1084,9 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     let guardrailApplied = false
     const authenticate = () => {
       const headers = buildUpstreamHeaders(request, resolved.family, catalog?.requestHeaders ?? [], openworkRequestId)
+      if (prepared.json && applyFederatedAttribution(credential.credentialKind, identity.orgMembershipId, resolved.family, prepared.url, headers, prepared.json)) {
+        prepared.body = JSON.stringify(prepared.json)
+      }
       const guarded = applyBedrockGuardrail({ enabled: guardrailsEnabled, settings: provider.settings, family: resolved.family, url: prepared.url, headers, body: prepared.body })
       if ("error" in guarded) return guarded
       prepared.body = guarded.body

@@ -1,3 +1,4 @@
+import { VERTEX_OAUTH_SCOPE } from "@openwork/types/den/inference"
 import { createHash, createSign } from "node:crypto"
 import { createInferenceEgressFetch } from "@openwork-ee/gateway-upstreams/egress"
 import type { GatewayGcpServiceAccountSecret } from "@openwork/types/den/gateway"
@@ -24,7 +25,7 @@ function base64Url(value: string) {
   return Buffer.from(value, "utf8").toString("base64url")
 }
 
-export function buildServiceAccountJwt(serviceAccount: GatewayGcpServiceAccountSecret, now: Date, scope = GCP_CLOUD_PLATFORM_SCOPE) {
+export function buildServiceAccountJwt(serviceAccount: GatewayGcpServiceAccountSecret, now: Date, scope = VERTEX_OAUTH_SCOPE) {
   if (serviceAccount.token_uri !== GOOGLE_TOKEN_URL) throw new Error("service account token_uri is not permitted")
   const iat = Math.floor(now.getTime() / 1000)
   const header = base64Url(JSON.stringify({ alg: "RS256", typ: "JWT" }))

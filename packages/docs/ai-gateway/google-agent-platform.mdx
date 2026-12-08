@@ -17,9 +17,21 @@ This guide uses **Agent Platform** for the Google product and retains the provid
 | Authentication mode | What you set up |
 | --- | --- |
 | **Shared API key** | [A Google Cloud service account](#use-a-shared-service-account). OpenWork sends inference requests as that account. |
+| **Workload identity** (Preview) | A dedicated service account reached through Workload Identity Federation. Gateway exchanges a workload token for temporary access. |
 | **Each member signs in** | [A Google OAuth app](#set-up-per-member-google-sign-in). OpenWork sends inference requests as the signed-in Google user. |
 
+## Use workload identity federation
+
+Enable **Federated inference credentials** for the organization. In this mode Google sees the dedicated service account as the caller. OpenWork attributes usage to the signed-in member and adds the `openwork_member` billing label for supported pay-as-you-go Gemini and Claude calls. A Google billing label identifies the member supplied by Gateway. Choose per-member Google sign-in if Google must authenticate each employee directly.
+
+1. In the inference project, create a service account and grant the inference permissions needed by your models, including `aiplatform.endpoints.predict`.
+2. Ask the Gateway operator for its OIDC workload issuer, subject and audience. Configure a Google workload identity pool and OIDC provider for that issuer. Grant `roles/iam.workloadIdentityUser` on the service account to the specific trusted workload subject. Enable the Security Token Service and IAM Service Account Credentials APIs.
+3. The operator provisions the organization's external-account configuration and rotating workload token on Gateway as described in [self-host setup](/self-host/gateway#vertex-workload-identity). Hosted organizations arrange this with their Gateway operator.
+4. Select **Workload identity** for Vertex or Vertex (Anthropic), enter the service account email, project and location, choose a model, then test and save. Billing labels on partner models reach Cloud Billing for supported pay-as-you-go use. Provisioned Throughput has different reporting. [Google request labels](https://docs.cloud.google.com/gemini/platform/models/capabilities/add-labels-to-api-calls)
+
 ## Use a shared service account
+
+Gateway requests the Vertex API scope when it exchanges the service account key for an access token. The stored private key can still sign new token requests. Use workload identity to avoid sharing that private key.
 
 ### Prepare Google Cloud
 
@@ -179,12 +191,12 @@ Add these scopes in the consent configuration:
 ```text
 openid
 https://www.googleapis.com/auth/userinfo.email
-https://www.googleapis.com/auth/cloud-platform
+https://www.googleapis.com/auth/aiplatform
 ```
 
-Google may display the email scope as account-email access. OpenWork requests its equivalent short form, `email`, alongside `openid` and `cloud-platform`.
+Google may display the email scope as account-email access. OpenWork requests its equivalent short form, `email`, alongside `openid` and `aiplatform`.
 
-Do not add Gmail, Drive, or Calendar scopes for this integration. Cloud-platform consent permits delegated Cloud API access; IAM still controls what the user can do in your project.
+Do not add Gmail, Drive, or Calendar scopes for this integration. The service-specific scope covers Vertex operations. Google IAM determines which operations and projects the user can access.
 
 ## 6. Create a Web OAuth client
 
@@ -282,6 +294,7 @@ Before a team rollout, verify both Desktop and Web where used, reconnect after t
 
 OpenWork stores the OAuth client secret and each member's Google token material encrypted on the server. Clients receive OpenWork Gateway credentials, not Google refresh tokens or a local ADC file. Each request uses a valid Google access token; Gateway reuses unexpired tokens and refreshes them when needed rather than minting a token for every request.
 
+- **Replace an older cloud-platform grant:** Update the OAuth app's consent configuration first. Disconnect the old connection, remove the app's previous authorization in the member's Google Account, then connect again. Revoking a shared Google grant can require reconnection for other providers using the same OAuth client. Existing grants can continue to renew until revoked. Verify the new consent names Vertex, then test a model using that member's connection.
 - **Reconnect:** use this when Google revokes/expires the authorization or requires a new interactive session. Google Cloud session-control policies can require reauthentication; member sign-in does not guarantee indefinite unattended operation. The current flow requires a new refresh token when connecting or reconnecting.
 - **Rotate the client:** changing the OAuth client ID or secret in a credential set cancels pending sign-ins and revokes/erases affected local credentials. Members must reconnect. Renaming the set alone does not revoke them.
 - **Disconnect:** cancels pending sign-ins and removes the selected member's local credential. Google-side revocation is best effort and may affect other connections sharing the same Google grant. Disconnect does not delete the organization's OAuth app.

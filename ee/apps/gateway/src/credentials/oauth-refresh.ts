@@ -1,3 +1,4 @@
+import { VERTEX_OAUTH_SCOPE } from "@openwork/types/den/inference"
 import { and, eq, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import { GatewayProviderCredentialTable, GatewayProviderTable, MemberTable } from "@openwork-ee/den-db"
 import { AwsSsoError, refreshAwsSsoToken, type FetchLike, createInferenceEgressFetch, classifyMicrosoftTokenError, classifyOidcTokenError, fetchOidcDiscovery, isMicrosoftAccessTokenForApp, isOidcAccessTokenFromIssuer, microsoftRefreshScopes, microsoftTokenUrl, OidcDiscoveryError, readMicrosoftTokens, readOidcTokens } from "@openwork-ee/gateway-upstreams"
@@ -10,7 +11,8 @@ import { gatewayLog } from "../log.js"
 export const GOOGLE_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
 export const REFRESH_WINDOW_MS = 60_000
 export const GOOGLE_OAUTH_MAX_EXPIRES_IN_SECONDS = 86_400
-const GOOGLE_CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
+// Existing grants can renew until the member replaces them through consent.
+const GOOGLE_INFERENCE_SCOPES = new Set([VERTEX_OAUTH_SCOPE, "https://www.googleapis.com/auth/cloud-platform"])
 const LOCK_MS = 30_000
 const TOKEN_REQUEST_TIMEOUT_MS = 15_000
 
@@ -21,7 +23,7 @@ export function isRefreshableCredentialKind(kind: GatewayProviderCredentialKind)
 }
 
 type CredentialRow = typeof GatewayProviderCredentialTable.$inferSelect
-type CredentialSnapshot = Pick<CredentialRow, "id" | "secret" | "expires_at" | "status"> & Partial<Pick<CredentialRow, "last_error">> & { kind: RefreshableCredentialKind }
+type CredentialSnapshot = Pick<CredentialRow, "id" | "secret" | "expires_at" | "status"> & Partial<Pick<CredentialRow, "last_error" | "scopes">> & { kind: RefreshableCredentialKind }
 export type OauthCredentialRow = CredentialSnapshot & Pick<CredentialRow,
   "gateway_provider_id" | "credential_set_id" | "organization_id" | "subject" | "org_membership_id" | "updated_at" | "last_refreshed_at" | "refreshing_until"> & { secret_revision: string }
 export type OauthClient = { id: string; oauth_client_id: string | null; oauth_client_secret: string | null; oauth_tenant_id?: string | null; api_scope?: string | null; api_issuer?: string | null }
@@ -82,13 +84,14 @@ type RefreshResult =
   | { kind: "refreshed"; secret: string; expiresIn: number }
   | { kind: "failed"; error: string; permanent: boolean }
 
-type RefreshProtocol = (input: { secret: string; client: OauthClient; fetchToken: FetchLike; requestedAt: Date }) => Promise<RefreshResult>
+type RefreshProtocol = (input: { secret: string; scopes?: string | null; client: OauthClient; fetchToken: FetchLike; requestedAt: Date }) => Promise<RefreshResult>
 
 const unavailable: RefreshResult = { kind: "failed", error: "token_endpoint_unavailable", permanent: false }
 
-const refreshGoogle: RefreshProtocol = async ({ secret, client, fetchToken }) => {
+const refreshGoogle: RefreshProtocol = async ({ secret, scopes, client, fetchToken }) => {
   const parsed = parseGatewayProviderSecret("oauth_google", secret)
   if (parsed.kind !== "oauth_google" || !isTokenMaterial(parsed.token.refreshToken)) return { kind: "failed", error: "invalid_token_secret", permanent: true }
+  const narrowed = scopes?.split(/\s+/).includes(VERTEX_OAUTH_SCOPE)
   const stored: unknown = JSON.parse(secret)
   const googleIdentity: unknown = typeof stored === "object" && stored !== null && "googleIdentity" in stored ? stored.googleIdentity : undefined
   let response: Response
@@ -115,7 +118,9 @@ const refreshGoogle: RefreshProtocol = async ({ secret, client, fetchToken }) =>
   if (!isTokenMaterial(record.access_token) || !/^[A-Za-z0-9._~+\/-]+=*$/.test(record.access_token)
     || typeof record.token_type !== "string" || record.token_type.toLowerCase() !== "bearer"
     || typeof record.expires_in !== "number" || !Number.isInteger(record.expires_in) || record.expires_in <= 0 || record.expires_in > GOOGLE_OAUTH_MAX_EXPIRES_IN_SECONDS
-    || (record.scope !== undefined && (typeof record.scope !== "string" || !new Set(record.scope.split(/\s+/)).has(GOOGLE_CLOUD_PLATFORM_SCOPE)))
+    || (record.scope !== undefined && (typeof record.scope !== "string" || !record.scope.split(/\s+/).some(scope => GOOGLE_INFERENCE_SCOPES.has(scope))))
+    || (narrowed && typeof record.scope === "string" && (!record.scope.split(/\s+/).includes(VERTEX_OAUTH_SCOPE)
+      || record.scope.split(/\s+/).some(scope => !["openid", "email", "https://www.googleapis.com/auth/userinfo.email", VERTEX_OAUTH_SCOPE].includes(scope))))
     || (record.refresh_token !== undefined && !isTokenMaterial(record.refresh_token))) {
     return { kind: "failed", error: "invalid_token_response", permanent: false }
   }
@@ -320,7 +325,7 @@ export function createOauthRefresher(deps: {
     }
     const requestedAt = clock()
     if (!current.refreshing_until || current.refreshing_until <= requestedAt) return latest("refresh_busy")
-    const result = await protocols[current.kind]({ secret: current.secret, client: input.provider, fetchToken: current.kind === "oauth_oidc" ? fetchIssuerToken : fetchToken, requestedAt })
+    const result = await protocols[current.kind]({ secret: current.secret, scopes: current.scopes, client: input.provider, fetchToken: current.kind === "oauth_oidc" ? fetchIssuerToken : fetchToken, requestedAt })
       .catch((): RefreshResult => ({ kind: "failed", error: "invalid_token_secret", permanent: true }))
     const logFields = { provider_id: current.gateway_provider_id, set_id: current.credential_set_id, member_id: current.org_membership_id, kind: current.kind }
     if (result.kind === "failed") {

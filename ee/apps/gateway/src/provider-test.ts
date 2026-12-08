@@ -1,3 +1,5 @@
+import { mintFederatedCredential, type FederationIdentity } from "./credentials/cloud-federation.js"
+import type { InferenceProviderSecret } from "@openwork/types/den/inference"
 import { BEDROCK_MANTLE_DEFAULT_API_PATH, isInferenceCredentialKindSupported, pickInferenceApiKeyFromMap, gatewayCustomCatalogProvider } from "@openwork-ee/gateway-catalog"
 import { bedrockMantleHost, bedrockRuntimeHost, inferenceEgressAllowedOrigins, isAwsRegion, isPublicInferenceAddress, validateInferenceUrl, PROVIDER_TEST_SIGNATURE_HEADER, verifyProviderTestSignature, bedrockMantleService, bedrockService, signAwsRequest, buildAuthHeader, classifyProtocolFamily, defaultBaseUrl, vertexPublisherBase } from "@openwork-ee/gateway-upstreams"
 import type { InferenceAddressResolver, AwsCredentials, MintGcpAccessToken, ProtocolFamily } from "@openwork-ee/gateway-upstreams"
@@ -10,6 +12,7 @@ import { isIP } from "node:net"
 import type { Context, Hono } from "hono"
 import { z } from "zod"
 import { bedrockGuardrailIdentifierSchema, bedrockGuardrailVersionSchema, bedrockGuardrailSettingsPaired } from "@openwork/types/den/inference"
+import { applyFederatedAttribution } from "./credentials/federated-attribution.js"
 import type { InferenceAuthVariables } from "./middleware/inference-auth.js"
 import type { OrganizationVariables } from "./middleware/org-context.js"
 import type { CatalogProvider, ProviderCatalog } from "@openwork-ee/gateway-catalog"
@@ -46,6 +49,7 @@ type TestRequest = z.infer<typeof requestSchema>
 type Settings = TestRequest["settings"]
 type UpstreamCall = { url: URL; headers: Headers; body: string }
 type Credential =
+  | Extract<InferenceProviderSecret, { kind: "aws_assume_role" | "gcp_workload_identity" }>
   | { kind: "secret"; secret: string }
   | { kind: "aws_keys"; awsKeys: GatewayAwsKeysSecret }
   | { kind: "gcp_service_account"; serviceAccount: GatewayGcpServiceAccountSecret }
@@ -71,6 +75,9 @@ function readCredential(input: TestRequest, catalog: CatalogProvider): Credentia
   }
   if (!isInferenceCredentialKindSupported(parsed.kind, input.providerId)) return { error: "This kind of key isn't supported for this provider." }
   switch (parsed.kind) {
+    case "aws_assume_role":
+    case "gcp_workload_identity":
+      return parsed
     case "api_key":
       return { kind: "secret", secret: parsed.apiKey }
     case "api_key_map": {
@@ -258,15 +265,21 @@ async function buildCustomCall(input: TestRequest, dependencies: ProviderTestDep
   return { url: `${base.url.href.replace(/\/+$/, "")}/chat/completions`, body: customBody(input.model, input.customModel, "max_tokens") }
 }
 
-export async function runProviderTest(input: TestRequest, dependencies: ProviderTestDependencies, guardrailsEnabled = false): Promise<GatewayProviderTestResult> {
+export async function runProviderTest(input: TestRequest, dependencies: ProviderTestDependencies, guardrailsEnabled = false, identity?: FederationIdentity): Promise<GatewayProviderTestResult> {
   const { model } = input
   const custom = isGatewayCustomProviderId(input.providerId)
   const catalog = custom ? gatewayCustomCatalogProvider : dependencies.catalog.getCatalogProvider(input.providerId)
   const family = classifyProtocolFamily(catalog)
   if (!catalog || !family) return failed("unsupported_provider", "AI Gateway can't test this provider.", model)
   if (!custom && input.customModel) return failed("invalid_request", "Model settings can only be sent for a custom provider.", model)
-  const credential = readCredential(input, catalog)
+  let credential = readCredential(input, catalog)
   if ("error" in credential) return failed("invalid_credential", credential.error, model)
+  if (credential.kind === "aws_assume_role" || credential.kind === "gcp_workload_identity") {
+    if (!identity || input.settings.upstreamBaseUrl) return failed("invalid_settings", "Federation requires a member and a native cloud endpoint.", model)
+    const lease = await mintFederatedCredential(credential, identity)
+    if (lease.kind === "error") return failed("provider_authentication_failed", lease.message, model)
+    credential = lease
+  }
   let auth: { kind: "header"; name: string; value: string } | { kind: "aws"; credentials: AwsCredentials; region: string }
   const secrets: string[] = []
   if (credential.kind === "gcp_service_account") {
@@ -303,6 +316,7 @@ export async function runProviderTest(input: TestRequest, dependencies: Provider
     try {
       const url = validateInferenceUrl(call.url)
       const headers = new Headers({ "content-type": "application/json", accept: "application/json", ...call.headers })
+      if (identity) applyFederatedAttribution(input.credential.kind, identity.orgMembershipId, family, url, headers, body)
       upstream = { url, headers, body: JSON.stringify(body) }
     } catch {
       return custom ? failed("address_not_allowed", CUSTOM_ADDRESS_REFUSED, model) : failed("invalid_settings", "These settings don't make a valid provider address.", model)
@@ -377,6 +391,6 @@ export function registerProviderTestRoute(api: Hono<ProviderTestEnv>, dependenci
         return c.json(failed("bedrock_guardrail_policy_unavailable", "Your organization's guardrail policy could not be verified. Retry shortly or contact your administrator.", parsed.data.model, 503))
       }
     }
-    return c.json(await runProviderTest(parsed.data, dependencies, enabled))
+    return c.json(await runProviderTest(parsed.data, dependencies, enabled, identity))
   })
 }

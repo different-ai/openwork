@@ -412,6 +412,10 @@ export async function writeGatewaySet(
   if (credentials.some((row) => row.organization_id !== provider.organization_id || row.gateway_provider_id !== provider.id)) throw new GatewayWriteError(409, "credential_set_inconsistent")
   const orgCredential = credentials.find((row) => row.subject === "org" && row.org_membership_id === null)
   const credential = normalizeCredential(input, provider, mode === existing?.credential_mode ? orgCredential : undefined)
+  if ((credential?.kind === "aws_assume_role" || credential?.kind === "gcp_workload_identity")
+    && !await organizationFeatureEnabled(provider.organization_id, "gatewayCloudFederation", { database: tx, lock: "share" })) {
+    throw new GatewayWriteError(403, "federation_disabled", "Federated inference credentials are disabled.")
+  }
   const awaitingKey = options.awaitOrganizationKey === true && !existing && mode === "org"
   if (mode === "org" && !credential && !awaitingKey && (!existing || modeChanged || enabled && orgCredential?.status !== "active")) {
     throw new GatewayWriteError(400, "credential_required", "Provide a non-empty organization credential to create this set, switch to organization mode, or re-enable it without an active credential.")

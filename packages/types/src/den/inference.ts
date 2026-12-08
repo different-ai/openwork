@@ -348,6 +348,8 @@ export const INFERENCE_PROVIDER_CREDENTIAL_KINDS = [
   "oauth_azure",
   "aws_sso",
   "oauth_oidc",
+  "aws_assume_role",
+  "gcp_workload_identity",
 ] as const;
 export type InferenceProviderCredentialKind =
   (typeof INFERENCE_PROVIDER_CREDENTIAL_KINDS)[number];
@@ -660,7 +662,17 @@ export const gatewayMemberConnectionsResponseSchema = z.object({
 });
 export type GatewayMemberConnectionsResponse = z.infer<typeof gatewayMemberConnectionsResponseSchema>;
 
+export const VERTEX_OAUTH_SCOPE = "https://www.googleapis.com/auth/aiplatform";
+export const awsAssumeRoleSchema = z.object({
+  roleArn: z.string().max(2048).regex(/^arn:aws:iam::\d{12}:role\/(?:[\w+=,.@-]+\/)*[\w+=,.@-]+$/),
+}).strict();
+export const gcpWorkloadIdentitySchema = z.object({
+  serviceAccountEmail: z.string().max(254).regex(/^[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$/),
+}).strict();
+
 export type InferenceProviderSecret =
+  | { kind: "aws_assume_role"; roleArn: string }
+  | { kind: "gcp_workload_identity"; serviceAccountEmail: string }
   | { kind: "api_key"; apiKey: string }
   | { kind: "api_key_map"; apiKeys: InferenceApiKeyMapSecret }
   | { kind: "aws_keys"; awsKeys: InferenceAwsKeysSecret }
@@ -687,6 +699,10 @@ export function parseInferenceProviderSecret(
   raw: string,
 ): InferenceProviderSecret {
   switch (kind) {
+    case "aws_assume_role":
+      return { kind, ...awsAssumeRoleSchema.parse(parseJsonSecret(raw)) };
+    case "gcp_workload_identity":
+      return { kind, ...gcpWorkloadIdentitySchema.parse(parseJsonSecret(raw)) };
     case "api_key":
       return { kind, apiKey: raw.trim() };
     case "api_key_map":

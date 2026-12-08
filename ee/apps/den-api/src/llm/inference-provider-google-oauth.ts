@@ -1,3 +1,4 @@
+import { VERTEX_OAUTH_SCOPE } from "@openwork/types/den/inference"
 import { createHmac } from "node:crypto"
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose"
 import { z } from "zod"
@@ -6,8 +7,7 @@ import { OAuthTokenExchangeError } from "../capability-sources/generic-oauth.js"
 export const GOOGLE_OAUTH_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 export const GOOGLE_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
 export const GOOGLE_OAUTH_REVOKE_URL = "https://oauth2.googleapis.com/revoke"
-export const GOOGLE_CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
-export const GOOGLE_OAUTH_SCOPES = `openid email ${GOOGLE_CLOUD_PLATFORM_SCOPE}`
+export const GOOGLE_OAUTH_SCOPES = `openid email ${VERTEX_OAUTH_SCOPE}`
 export const GOOGLE_OAUTH_MAX_EXPIRY_SECONDS = 86_400
 export const GOOGLE_OAUTH_INFERENCE_PROVIDER_IDS = ["google-vertex", "google-vertex-anthropic"] as const
 
@@ -53,7 +53,7 @@ export function buildGoogleAuthorizeUrl(input: {
   url.searchParams.set("scope", GOOGLE_OAUTH_SCOPES)
   url.searchParams.set("access_type", "offline")
   url.searchParams.set("prompt", "consent select_account")
-  url.searchParams.set("include_granted_scopes", "true")
+  url.searchParams.set("include_granted_scopes", "false")
   url.searchParams.set("code_challenge", input.codeChallenge)
   url.searchParams.set("code_challenge_method", "S256")
   url.searchParams.set("state", input.state)
@@ -79,8 +79,8 @@ export function parseGoogleAuthorizationTokens(body: unknown) {
   const tokens = result.data
   if (tokens.scope !== undefined) {
     const scopes = new Set(tokens.scope.split(/\s+/))
-    if (!scopes.has(GOOGLE_CLOUD_PLATFORM_SCOPE) || !scopes.has("openid") || !(scopes.has("email") || scopes.has("https://www.googleapis.com/auth/userinfo.email"))) {
-      throw new OAuthTokenExchangeError("Allow the requested Google identity and Cloud permissions, then Connect again.", "oauth_scope_required")
+    if ([...scopes].some(scope => !["openid", "email", "https://www.googleapis.com/auth/userinfo.email", VERTEX_OAUTH_SCOPE].includes(scope)) || !scopes.has(VERTEX_OAUTH_SCOPE) || !scopes.has("openid") || !(scopes.has("email") || scopes.has("https://www.googleapis.com/auth/userinfo.email"))) {
+      throw new OAuthTokenExchangeError("Allow the requested Google identity and Vertex permissions, then Connect again.", "oauth_scope_required")
     }
   }
   if (!tokens.refresh_token) throw new OAuthTokenExchangeError("Google did not grant offline access. Connect again and approve consent; if needed, remove the app's Google access first.", "oauth_refresh_token_required")

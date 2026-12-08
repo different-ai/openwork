@@ -6,7 +6,7 @@ keywords: ["Amazon Bedrock", "Bedrock Mantle", "AWS", "IAM Identity Center", "AW
 
 Connect **Amazon Bedrock** to OpenWork AI Gateway. Members pick Bedrock models in OpenWork; Gateway signs every request to AWS on the server, so no AWS credentials reach their computers.
 
-OpenWork offers two Bedrock providers. Both work with either way of authenticating below.
+OpenWork offers two Bedrock providers. Both support the credential options below.
 
 | Models you want | OpenWork provider |
 | --- | --- |
@@ -18,13 +18,40 @@ OpenWork offers two Bedrock providers. Both work with either way of authenticati
 | Scenario | Choose | Per-person identity in AWS CloudTrail | What you set up |
 | --- | --- | --- | --- |
 | Proof of concept, one team | **Shared API key** (organization AWS keys or a Bedrock API key) | No: every request uses the organization's key | One IAM user or role's access keys |
+| Cross-account access (Preview) | **Cross-account role** | Gateway sets the authenticated OpenWork member ID as the AWS source identity | A customer-owned role with a required external ID |
 | Broad rollout | **Each member signs in** with AWS IAM Identity Center | Yes: each request runs as the person's own permission-set session | An IAM Identity Center permission set |
 
 With **Each member signs in**, each person approves OpenWork once in their browser with your organization's IAM Identity Center (and through it, Okta, Microsoft Entra ID, Google Workspace or another identity provider you federated). Gateway keeps their sign-in on the server, renews it, and exchanges it for short-lived AWS credentials of the permission set you choose. Nobody needs the AWS CLI, a named profile, or an `~/.aws` folder.
 
+### Cross-account role
+
+With the **Federated inference credentials** preview enabled, choose **Cross-account role** to keep employee AWS sessions out of Gateway. The customer's role controls inference access. OpenWork identifies the member to AWS. Requests pass through Gateway for model access, limits and usage reporting.
+
+1. Open **AI Gateway → AI Providers → Add a provider → Amazon Bedrock** and select **Cross-account role**. Copy the required external ID from the form. OpenWork derives it from the organization that authenticated the request.
+2. Get the dedicated Gateway workload role ARN from your deployment operator. For self-hosting, run Gateway with AWS workload credentials for a role allowed to assume your target role, set source identity and pass session tags. Configure the AWS SDK region with `AWS_REGION` on Gateway.
+3. Create the inference role in the account where you use Bedrock. Use a trust policy like the following, replacing the example principal and external ID. Require the exact external ID on every statement that lets the Gateway principal assume this role.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": { "AWS": "arn:aws:iam::111122223333:role/OpenWorkGateway" },
+    "Action": ["sts:AssumeRole", "sts:SetSourceIdentity", "sts:TagSession"],
+    "Condition": { "StringEquals": { "sts:ExternalId": "<external ID from OpenWork>" } }
+  }]
+}
+```
+
+4. For Runtime, grant `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on the approved models and inference profiles, including any required destination-region models. For Mantle, grant the inference permission on the intended Mantle project. To require a guardrail for Runtime, grant `bedrock:ApplyGuardrail` on the guardrail and enforce the ID and version in IAM. See [Bedrock guardrails](/cloud/security-controls/bedrock-guardrails#enforce-the-reference-in-aws-iam).
+5. Enter the role ARN and inference region, select your models and audience, then test and save. Gateway checks that missing and incorrect external IDs are denied before using a 15-minute role session. A connection test sends a billable prompt.
+6. To verify attribution, send one request from each of two OpenWork members. Compare their IDs in the STS role session names, CloudTrail source identities, and enabled Bedrock invocation logs. Gateway also adds `openwork_member` to Converse request metadata. For per-member AWS spend, activate the `OpenWorkMember` IAM principal cost-allocation tag in the payer account and compare the two values after billing data arrives. [AWS principal attribution](https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-iam-principal-tracking.html)
+
+With **Each member signs in**, Gateway instead holds a renewable IAM Identity Center account-access session. AWS can use this session to obtain credentials for account roles assigned to that person. Gateway selects the configured account and permission set when it requests role credentials.
+
 ## Set up AWS
 
-You do these steps once per AWS organization. You need permission to manage Bedrock model access and IAM Identity Center.
+For the shared-key and member sign-in options, do these steps once per AWS organization. You need permission to manage Bedrock model access and IAM Identity Center.
 
 ### 1. Enable the models in Bedrock
 
@@ -32,7 +59,7 @@ In the [Amazon Bedrock console](https://console.aws.amazon.com/bedrock/), open *
 
 ### 2. Create a permission set (each member signs in)
 
-Skip this step for a shared key.
+Skip this step for a shared key or cross-account role.
 
 In the [IAM Identity Center console](https://console.aws.amazon.com/singlesignon/), open **Permission sets → Create permission set**, choose **Custom permission set**, and add an inline policy that allows inference.
 

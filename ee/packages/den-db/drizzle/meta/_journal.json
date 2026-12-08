@@ -1765,6 +1765,13 @@
       "when": 1796688350387,
       "tag": "0252_workerd_artifact_migration",
       "breakpoints": true
+    },
+    {
+      "idx": 253,
+      "version": "5",
+      "when": 1796771062894,
+      "tag": "0253_gateway_federation",
+      "breakpoints": true
     }
   ]
 }
