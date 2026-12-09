@@ -234,7 +234,23 @@ Use the first value for `secret.values.betterAuthSecret` and the second for
 `secret.values.denDbEncryptionKey`. Do not reuse either value across
 environments.
 
-To send transactional email, configure SMTP in the same values file:
+To send transactional email through Amazon SES with an IAM role and no mail
+password, set the transport and the sender:
+
+```yaml
+secret:
+  values:
+    emailFrom: "OpenWork <no-reply@example.com>"
+    emailUrl: "ses://us-east-1"
+```
+
+Associate an IAM role with the namespace's `default` service account (EKS Pod
+Identity or IRSA) that allows `ses:SendEmail` and `ses:SendRawEmail` on the
+sender's SES identity, and `ses:GetAccount` and `ses:GetEmailIdentity` for the
+Services page check. The chart README's "Transactional Email" section has the
+policy and the other `emailUrl` forms.
+
+Or configure SMTP in the same values file:
 
 ```yaml
 secret:
