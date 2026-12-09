@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -76,6 +76,23 @@ test("desktop electron main-process regressions run both locally and in the requ
   for (const path of check.command.filter((part) => part.endsWith(".test.mjs"))) {
     assert.ok(workflow.includes(path), `quick-check.yml no longer runs ${path}`);
   }
+});
+
+test("every isolated release test runs both locally and in the required CI check", () => {
+  const workflow = readFileSync(resolve(root, ".github/workflows/quick-check.yml"), "utf8");
+  const staticJob = workflow.split("\n  quick-static:\n")[1].split(/\n  [\w-]+:\n/)[0];
+  const check = CHECKS.find(({ name }) => name === "isolated-release");
+  const directory = "scripts/release/isolated";
+  const suites = readdirSync(resolve(root, directory)).filter((file) => file.endsWith(".test.mjs")).map((file) => `${directory}/${file}`);
+  assert.ok(suites.length > 0);
+  for (const suite of suites) {
+    assert.ok(check.command.includes(suite), `pnpm check does not run ${suite}`);
+    assert.ok(staticJob.includes(suite), `quick-static does not run ${suite}`);
+  }
+  assert.ok(staticJob.indexOf("Set up Helm") < staticJob.indexOf(suites[0]), "the lane tests need Helm set up first");
+  const den = JSON.parse(readFileSync(resolve(root, "ee/apps/den-api/package.json"), "utf8"));
+  assert.ok(den.scripts["pretest:api:security"].includes("test/isolated-release-guards.test.ts"));
+  assert.match(workflow, /pnpm --filter @openwork-ee\/den-api test:api:security/);
 });
 
 test("a check whose tool is absent is skipped, not failed", () => {

@@ -179,6 +179,12 @@ export const CHECKS = [
     fix: "Follow the rule named above; `write-a-spec` explains the spec layers.",
   },
   {
+    name: "isolated-release",
+    command: ["node", "--test", "scripts/release/isolated/identity.test.mjs", "scripts/release/isolated/desktop-ordering.test.mjs", "scripts/release/isolated/manifest.test.mjs", "scripts/release/isolated/triggers.test.mjs", "scripts/release/isolated/migrations.test.mjs", "scripts/release/isolated/selfhost.test.mjs", "scripts/release/isolated/store.test.mjs", "scripts/release/isolated/lane.test.mjs", "scripts/release/isolated/cli.test.mjs"],
+    needs: "helm",
+    fix: "Keep isolated releases invisible to stable: restore the version order, manifest, ref trigger, migration history or chart image tag rule the failing test names.",
+  },
+  {
     name: "repository-policy",
     command: ["node", "--test", "scripts/check.test.mjs"],
     fix: "Remove tracked generated contracts or competing lockfiles, and pin packageManager to an exact pnpm version.",

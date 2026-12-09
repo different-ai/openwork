@@ -210,6 +210,20 @@ jobs:
         run: pnpm --filter @openwork/features test
       - name: Check the feature registry, Helm chart and guard rules
         run: pnpm features:check
+      # An isolated release must stay invisible to stable: its version order,
+      # manifest, ref triggers, migration history and chart image tag (Helm).
+      - name: Test the isolated release lane
+        run: >-
+          node --test
+          scripts/release/isolated/identity.test.mjs
+          scripts/release/isolated/desktop-ordering.test.mjs
+          scripts/release/isolated/manifest.test.mjs
+          scripts/release/isolated/triggers.test.mjs
+          scripts/release/isolated/migrations.test.mjs
+          scripts/release/isolated/selfhost.test.mjs
+          scripts/release/isolated/store.test.mjs
+          scripts/release/isolated/lane.test.mjs
+          scripts/release/isolated/cli.test.mjs
 
   # Shipped code (tests left out) of every changed package and every package
   # that depends on it, plus Electron main when the desktop is affected.
