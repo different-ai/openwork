@@ -31,7 +31,7 @@ Enable **Federated inference credentials** for the organization. In this mode Go
 
 ## Use a shared service account
 
-Gateway exchanges the service account key for a short-lived access token. A new provider requests the Vertex AI scope for it; see [Limit Google access to Vertex AI](#limit-google-access-to-vertex-ai). The stored private key can still sign new token requests. Use workload identity to avoid sharing that private key.
+Gateway exchanges the service account key for a short-lived access token with the Google Cloud scope, or the Vertex AI scope when your organization [limits Google access](#limit-google-access-to-vertex-ai). The stored private key can still sign new token requests. Use workload identity to avoid sharing that private key.
 
 ### Prepare Google Cloud
 
@@ -191,12 +191,12 @@ Add these scopes in the consent configuration:
 ```text
 openid
 https://www.googleapis.com/auth/userinfo.email
-https://www.googleapis.com/auth/aiplatform
+https://www.googleapis.com/auth/cloud-platform
 ```
 
-Google may display the email scope as account-email access. OpenWork requests its equivalent short form, `email`, alongside `openid` and `aiplatform`.
+Google may display the email scope as account-email access. OpenWork requests its equivalent short form, `email`, alongside `openid` and `cloud-platform`.
 
-Do not add Gmail, Drive, or Calendar scopes for this integration. The Vertex AI scope covers Vertex operations, and Google IAM decides which operations and projects the user can access. A provider with [Limit Google access to Vertex AI](#limit-google-access-to-vertex-ai) turned off, which includes every provider added before that setting existed, requests `https://www.googleapis.com/auth/cloud-platform` in place of `aiplatform`.
+Do not add Gmail, Drive, or Calendar scopes for this integration. Cloud-platform consent permits delegated Cloud API access; IAM still controls what the user can do in your project. To request the Vertex AI scope in its place, see [Limit Google access to Vertex AI](#limit-google-access-to-vertex-ai).
 
 ## 6. Create a Web OAuth client
 
@@ -292,16 +292,22 @@ Before a team rollout, verify both Desktop and Web where used, reconnect after t
 
 ## Limit Google access to Vertex AI
 
-A new Vertex provider has **Limit Google access to Vertex AI** turned on. Gateway then requests only the Vertex AI scope, `https://www.googleapis.com/auth/aiplatform`, for the shared service account, workload identity and per-member sign-in. That scope covers Gemini generation and streaming, embeddings, and Claude prediction. Google IAM still decides what the service account or member can do.
+Gateway requests Google's `cloud-platform` scope for the shared service account, workload identity and per-member sign-in. Google IAM still decides what the service account or member can do. Gemini token counting (`countTokens`) needs this scope.
 
-Providers added before this setting existed keep requesting Google's `cloud-platform` scope. Nothing changes for them and their members stay connected.
+An organization can request only the Vertex AI scope, `https://www.googleapis.com/auth/aiplatform`, in its place. That scope covers Gemini generation and streaming, embeddings, and Claude prediction. The choice applies to every Vertex provider in the organization:
 
-Google accepts only `cloud-platform` for Gemini token counting (`countTokens`). With the setting on, Gateway refuses those requests with `vertex_scope_unsupported`. Turn the setting off when you add or edit the provider if you call that API through Gateway.
+- On OpenWork Cloud, ask OpenWork to turn on the Vertex AI scope for your organization.
+- On a self-hosted deployment, set `DEN_FEATURE_VERTEX_AI_SCOPE=true` on Den API and Gateway, or `config.features.vertexAiScope: "true"` in the Helm values. A platform admin can also turn it on for one organization in `/admin`.
 
-Changing the setting on a provider that is already in use:
+With the Vertex AI scope on:
 
-- Shared service account and workload identity tokens use the other scope from the next request.
-- For per-member sign-in, update the scope in the OAuth app's consent configuration first. Members who signed in earlier are asked to connect again. To drop an earlier `cloud-platform` grant, the member removes the app's previous authorization in their Google Account before reconnecting. Revoking a shared Google grant can require reconnection for other providers using the same OAuth client.
+- Gateway refuses Gemini token-counting requests with `vertex_scope_unsupported`. Google accepts only `cloud-platform` for that call.
+- Shared service account and workload identity tokens use the Vertex AI scope within a minute.
+- For per-member sign-in, replace `cloud-platform` with `aiplatform` in the OAuth app's consent configuration first. Members who signed in earlier are asked to connect again, and the new consent names Vertex. To drop the earlier grant, the member removes the app's previous authorization in their Google Account before reconnecting. Revoking a shared Google grant can require reconnection for other providers using the same OAuth client.
+
+Turning it off restores the Google Cloud scope. Members who connected while it was on connect again.
+
+The Vertex AI scope is planned to become the default in a later release. Organizations that use Gemini token counting or per-member Google sign-in will be told before that change.
 
 ## Token refresh, reconnect, and disconnect
 

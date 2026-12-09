@@ -68,7 +68,7 @@ type ParsedSecret = Exclude<ReturnType<typeof parseSecret>, { kind: "invalid_sec
 async function materialize(
   credential: GatewayCredential,
   parsed: ParsedSecret,
-  input: { identity: FederationIdentity; envNames: string[]; now: Date; mintGcpAccessToken?: MintGcpAccessToken; mintAwsRoleCredentials?: MintAwsRoleCredentials; set: GatewayGrantSelection["row"]["credentialSet"]; apiScope: string | null; apiIssuer: string | null; settings: GatewayProvider["settings"] },
+  input: { identity: FederationIdentity; envNames: string[]; now: Date; mintGcpAccessToken?: MintGcpAccessToken; mintAwsRoleCredentials?: MintAwsRoleCredentials; set: GatewayGrantSelection["row"]["credentialSet"]; apiScope: string | null; apiIssuer: string | null; vertexAiScope: boolean },
 ): Promise<MaterializedCredential> {
   switch (parsed.kind) {
     case "api_key":
@@ -81,7 +81,7 @@ async function materialize(
       return { kind: "secret", credentialId: credential.id, credentialKind: parsed.kind, secret }
     }
     case "oauth_google":
-      if (!vertexGrantMatches(input.settings, credential.scopes)) {
+      if (!vertexGrantMatches(input.vertexAiScope, credential.scopes)) {
         return input.set.credential_mode === "member" ? { kind: "auth_required", credentialId: credential.id, reason: "inactive" } : { kind: "org_credential_missing" }
       }
       return { kind: "secret", credentialId: credential.id, credentialKind: parsed.kind, secret: parsed.token.accessToken }
@@ -105,7 +105,7 @@ async function materialize(
     case "aws_assume_role":
     case "gcp_workload_identity": {
       if (input.set.credential_mode !== "org") return { kind: "invalid_secret", credentialId: credential.id, message: "Federation requires an organization credential set." }
-      const lease = await mintFederatedCredential(parsed, input.identity, vertexOAuthScope(input.settings))
+      const lease = await mintFederatedCredential(parsed, input.identity, vertexOAuthScope(input.vertexAiScope))
       if (lease.kind === "error") return { kind: "token_mint_failed", credentialId: credential.id, message: lease.message }
       if (lease.kind === "aws_keys") return { kind: "aws_keys", credentialId: credential.id, credentialKind: "aws_assume_role", awsKeys: lease.awsKeys }
       return { kind: "secret", credentialId: credential.id, credentialKind: "gcp_workload_identity", secret: lease.secret }
@@ -135,7 +135,7 @@ async function materialize(
       if (!input.mintGcpAccessToken) {
         return { kind: "token_mint_failed", credentialId: credential.id, message: "service-account token minting is not configured" }
       }
-      const minted = await input.mintGcpAccessToken({ credentialId: credential.id, serviceAccount: parsed.serviceAccount, now: input.now, scope: vertexOAuthScope(input.settings) })
+      const minted = await input.mintGcpAccessToken({ credentialId: credential.id, serviceAccount: parsed.serviceAccount, now: input.now, scope: vertexOAuthScope(input.vertexAiScope) })
       if (minted.kind === "error") return { kind: "token_mint_failed", credentialId: credential.id, message: minted.message }
       return { kind: "secret", credentialId: credential.id, credentialKind: parsed.kind, secret: minted.accessToken }
     }
@@ -144,6 +144,7 @@ async function materialize(
 
 export async function resolveUpstreamCredential(input: {
   provider: GatewayProvider
+  vertexAiScope?: boolean
   scope: GatewayAccessScope
   selection: GatewayGrantSelection
   envNames: string[]
@@ -204,7 +205,7 @@ export async function resolveUpstreamCredential(input: {
   if (isExpired(credential, clock())) return set.credential_mode === "member"
     ? { kind: "auth_required", credentialId: credential.id, reason: "expired" }
     : { kind: "org_credential_expired", credentialId: credential.id }
-  const result = await materialize(credential, parsed, { identity: input.scope, envNames: input.envNames, now: clock(), mintGcpAccessToken: input.mintGcpAccessToken, mintAwsRoleCredentials: input.mintAwsRoleCredentials, set, apiScope, apiIssuer, settings: input.provider.settings })
+  const result = await materialize(credential, parsed, { identity: input.scope, envNames: input.envNames, now: clock(), mintGcpAccessToken: input.mintGcpAccessToken, mintAwsRoleCredentials: input.mintAwsRoleCredentials, set, apiScope, apiIssuer, vertexAiScope: input.vertexAiScope ?? false })
   const snapshot = credential
   const isCurrent = async () => {
     const current = await input.loadProviderCredential(lookup)

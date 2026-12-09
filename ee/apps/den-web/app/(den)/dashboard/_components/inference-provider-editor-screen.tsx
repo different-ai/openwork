@@ -25,7 +25,7 @@ import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { ConfirmDialog } from "./item-list";
 import { deleteGatewayResource, deleteInferenceProvider, saveGatewayResource, saveInferenceProvider, testInferenceProvider, useInferenceProvider, useOrgInferenceProviders } from "./inference-provider-data";
 import {
-  accessFromGrants, providerSettingsPatch, buildInferenceProviderRequestBody, EMPTY_AWS_SSO, filterSupportedGatewayCatalogModels, getAwsKeysError, getAwsSsoError, getMemberSignInBrand, getMemberSignInMethod, getReusableAwsKeyProviders, getNewInferenceProviderSettings, getRequiredSettingKeys, getSettingLabel,
+  accessFromGrants, bedrockGuardrailPatch, buildInferenceProviderRequestBody, EMPTY_AWS_SSO, filterSupportedGatewayCatalogModels, getAwsKeysError, getAwsSsoError, getMemberSignInBrand, getMemberSignInMethod, getReusableAwsKeyProviders, getNewInferenceProviderSettings, getRequiredSettingKeys, getSettingLabel,
   isAmazonBedrockNpm, isAwsRegion, isGoogleVertexNpm, isMicrosoftTenantId, isSupportedGatewayNpm, MEMBER_SIGN_IN_DOC_URLS, syncInferenceProviderMatrix, trimAwsSso, type AwsKeysInput, type AwsSsoInput, type InferenceProviderFormInput,
 } from "./inference-provider-request";
 import { LITELLM_PROVIDER_ID } from "./litellm-provider-data";
@@ -292,7 +292,7 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
         if (!provider) {
           await saveInferenceProvider({ inferenceProviderId: null, body: buildInferenceProviderRequestBody({ ...formInput, name: name.trim() || displayName }), auditContext });
         } else {
-          await saveInferenceProvider({ inferenceProviderId: provider.id, body: { name: name.trim() || provider.name, modelIds: allowAllModels ? [] : modelIds, status: "active", settings: providerSettingsPatch(settings, provider.settings, guardrailsEnabled) }, auditContext });
+          await saveInferenceProvider({ inferenceProviderId: provider.id, body: { name: name.trim() || provider.name, modelIds: allowAllModels ? [] : modelIds, status: "active", settings: bedrockGuardrailPatch(settings, provider.settings, guardrailsEnabled) }, auditContext });
           await syncAccessAndCredential(auditContext);
           await reload();
         }
@@ -377,11 +377,6 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
               onChange={(event) => setSettings((current) => ({ ...current, [key]: key === "resourceName" ? normalizeAzureResourceNameInput(event.target.value) : event.target.value }))} />
           </label>
         ))}
-        {vertex ? <div className="mt-4 border-t border-[var(--dls-border)] pt-3">
-          <label className="flex items-center gap-3"><DenSwitch checked={settings.vertexScope === "inference-only"} aria-label="Limit Google access to Vertex AI" testId="gateway-setting-vertexScope"
-            onChange={(checked) => setSettings((current) => ({ ...current, vertexScope: checked ? "inference-only" : "full" }))} /><span className="text-sm font-medium">Limit Google access to Vertex AI</span></label>
-          <p className="mt-2 text-xs text-[var(--dls-text-secondary)]">Requests Google’s Vertex AI scope in place of the Google Cloud scope. Turn it off if you need Gemini token counting. After a change, people who signed in with Google connect again.</p>
-        </div> : null}
         {guardrailsEnabled ? <div className="mt-4 border-t border-[var(--dls-border)] pt-3" data-testid="gateway-bedrock-guardrails">
           <h3 className="text-sm font-medium">Bedrock guardrail</h3>
           <label className={LABEL}>Guardrail ID or ARN

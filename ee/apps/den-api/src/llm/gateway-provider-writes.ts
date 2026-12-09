@@ -57,7 +57,7 @@ export async function patchGatewayProvider(tx: GatewayTx, existing: GatewayProvi
     await requireBedrockGuardrailWrite(existing.organization_id, input.settings, tx)
     settings = normalizedBedrockGuardrailSettings({ ...existing.settings, ...input.settings })
     validateGatewaySettings(config, settings)
-    if (Object.entries(input.settings).some(([key, value]) => key !== "guardrailIdentifier" && key !== "guardrailVersion" && key !== "vertexScope" && value !== persisted[key])) {
+    if (Object.entries(input.settings).some(([key, value]) => key !== "guardrailIdentifier" && key !== "guardrailVersion" && value !== persisted[key])) {
       throw isGatewayCustomProviderId(existing.provider_id)
         ? new GatewayWriteError(409, "provider_destination_immutable", "Change a custom provider's API address with PATCH /v1/inference-providers/{inferenceProviderId}/custom (the custom provider edit), which also asks for the key again for another host.")
         : new GatewayWriteError(409, "provider_destination_immutable", "Create a separate provider to change the upstream account or destination. Existing credentials cannot be relocated.")

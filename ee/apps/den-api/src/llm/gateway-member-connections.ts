@@ -2,6 +2,7 @@ import { and, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
 import { GatewayCredentialSetTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderTable, MemberTable } from "@openwork-ee/den-db/schema"
 import { parseInferenceProviderSecret, vertexGrantMatches, type GatewayMemberConnectionsResponse, type InferenceProviderSecret } from "@openwork/types/den/inference"
 import { db } from "../db.js"
+import { organizationFeatureEnabled } from "../features.js"
 import { GatewayWriteError, type GatewayMemberId, type GatewayProvider } from "./gateway-matrix.js"
 import { gatewayConfigurationError } from "./inference-provider-config.js"
 import { GOOGLE_OAUTH_MAX_EXPIRY_SECONDS, googleBearerTokenSchema } from "./inference-provider-google-oauth.js"
@@ -31,6 +32,7 @@ export async function gatewayMemberConnections(input: { organizationId: GatewayP
     const grants = await tx.select().from(GatewayProviderAccessTable).where(inArray(GatewayProviderAccessTable.gateway_provider_id, providerIds))
     const teams = await memberGatewayTeams(tx, input.organizationId, input.memberId)
     const now = Date.now()
+    const vertexAiScope = await organizationFeatureEnabled(input.organizationId, "vertexAiScope")
     const connections: GatewayMemberConnectionsResponse["connections"] = []
     for (const provider of providers) {
       const accessible = effectiveGatewayGrants(grants.filter((grant) => grant.gateway_provider_id === provider.id
@@ -55,7 +57,7 @@ export async function gatewayMemberConnections(input: { organizationId: GatewayP
           && typeof expiry === "number" && expiry > 0 && expiry <= now + GOOGLE_OAUTH_MAX_EXPIRY_SECONDS * 1000)
         const ready = !configurationRequired && hasAccess && credential?.status === "active" && parsed !== null && googleTokenValid
           && memberSignInCredentialUsable(method, set, credential, parsed, now, providerMemberSignInScope(provider))
-          && (parsed.kind !== "oauth_google" || vertexGrantMatches(provider.settings, credential.scopes))
+          && (parsed.kind !== "oauth_google" || vertexGrantMatches(vertexAiScope, credential.scopes))
           && !gatewayConfigurationError(provider.provider_config, provider.settings)
         const identity = parsed?.kind === "oauth_google" ? { revision: parsed.token.googleIdentity?.authorizationRevision ?? null, account: parsed.token.googleIdentity?.emailVerified === true ? parsed.token.googleIdentity.email : null }
           : parsed?.kind === "oauth_azure" ? { revision: parsed.token.microsoftIdentity?.authorizationRevision ?? null, account: parsed.token.microsoftIdentity?.userName ?? null }

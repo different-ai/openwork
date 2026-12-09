@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { GatewayAccessGrantWrite, GatewayCredentialSet, GatewayModelGroup } from "@openwork/types/den/gateway";
-import { asInferenceProvider, bedrockGuardrailPatch, getNewInferenceProviderSettings, providerSettingsPatch, filterSupportedGatewayCatalogModels, readSavedGatewayResourceId, syncInferenceProviderMatrix, type GatewayResourceWrite } from "./inference-provider-request";
+import { asInferenceProvider, bedrockGuardrailPatch, filterSupportedGatewayCatalogModels, readSavedGatewayResourceId, syncInferenceProviderMatrix, type GatewayResourceWrite } from "./inference-provider-request";
 
 test("guardrail edits send paired values, explicit clears, and no settings while disabled or unchanged", () => {
   const saved = { guardrailIdentifier: "fixture123", guardrailVersion: "1" };
@@ -10,21 +10,6 @@ test("guardrail edits send paired values, explicit clears, and no settings while
   assert.deepEqual(bedrockGuardrailPatch({ ...saved, guardrailVersion: " 2 " }, saved, true), { ...saved, guardrailVersion: "2" });
   assert.deepEqual(bedrockGuardrailPatch({}, saved, true), { guardrailIdentifier: "", guardrailVersion: "" });
   assert.deepEqual(bedrockGuardrailPatch(saved, {}, true), saved);
-});
-
-test("a new Vertex provider starts limited to the Vertex AI scope and a saved one keeps its own", () => {
-  assert.deepEqual(getNewInferenceProviderSettings("@ai-sdk/google-vertex"), { location: "global", vertexScope: "inference-only" });
-  assert.deepEqual(getNewInferenceProviderSettings("@ai-sdk/google-vertex/anthropic"), { location: "global", vertexScope: "inference-only" });
-  assert.deepEqual(getNewInferenceProviderSettings("@ai-sdk/amazon-bedrock"), {});
-  assert.equal(providerSettingsPatch({ project: "sample", location: "global" }, { project: "sample", location: "global" }, false), undefined);
-});
-
-test("Vertex scope edits send only a changed choice and keep guardrail edits", () => {
-  assert.equal(providerSettingsPatch({ project: "sample" }, { project: "sample" }, false), undefined);
-  assert.deepEqual(providerSettingsPatch({ project: "sample", vertexScope: "inference-only" }, { project: "sample" }, false), { vertexScope: "inference-only" });
-  assert.deepEqual(providerSettingsPatch({ vertexScope: "full" }, { vertexScope: "inference-only" }, false), { vertexScope: "full" });
-  assert.equal(providerSettingsPatch({ vertexScope: "inference-only" }, { vertexScope: "inference-only" }, false), undefined);
-  assert.deepEqual(providerSettingsPatch({ guardrailIdentifier: "fixture123", guardrailVersion: "1" }, {}, true), { guardrailIdentifier: "fixture123", guardrailVersion: "1" });
 });
 
 test("catalog filtering keeps only models the gateway can route through the provider", () => {

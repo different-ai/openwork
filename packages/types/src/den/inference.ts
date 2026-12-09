@@ -417,24 +417,16 @@ export type BedrockGuardrailSettings = z.infer<typeof bedrockGuardrailSettingsSc
 
 export const VERTEX_OAUTH_SCOPE = "https://www.googleapis.com/auth/aiplatform";
 export const GOOGLE_CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
-export const VERTEX_SCOPE_MODES = ["full", "inference-only"] as const;
 
-/** The Google scope a Vertex provider requests: Google Cloud unless the provider opts in to Vertex AI only. */
-export function vertexOAuthScope(settings: Record<string, unknown>): string {
-  return settings.vertexScope === "inference-only" ? VERTEX_OAUTH_SCOPE : GOOGLE_CLOUD_PLATFORM_SCOPE;
+/** The Google scope Gateway requests for Vertex: the Vertex AI scope once the organization is limited to it, otherwise Google Cloud. */
+export function vertexOAuthScope(limited: boolean): string {
+  return limited ? VERTEX_OAUTH_SCOPE : GOOGLE_CLOUD_PLATFORM_SCOPE;
 }
 
-/** Whether a stored Google grant fits the scope its Vertex provider requests. Only a grant recorded with the Vertex AI scope alone counts as limited. */
-export function vertexGrantMatches(settings: Record<string, unknown>, scopes: string | null | undefined): boolean {
+/** Whether a stored Google grant fits the scope its organization requests. Only a grant recorded with the Vertex AI scope alone counts as limited. */
+export function vertexGrantMatches(limited: boolean, scopes: string | null | undefined): boolean {
   const granted = scopes ? scopes.split(/\s+/) : [];
-  const limited = granted.includes(VERTEX_OAUTH_SCOPE) && !granted.includes(GOOGLE_CLOUD_PLATFORM_SCOPE);
-  return (settings.vertexScope === "inference-only") === limited;
-}
-
-/** Settings a provider is created with: a new Vertex provider is limited to the Vertex AI scope unless the request chooses a scope. */
-export function newGatewayProviderSettings(npm: string | null, settings: Record<string, unknown>): Record<string, unknown> {
-  const vertex = npm === "@ai-sdk/google-vertex" || npm === "@ai-sdk/google-vertex/anthropic";
-  return vertex && settings.vertexScope === undefined ? { ...settings, vertexScope: "inference-only" } : settings;
+  return limited === (granted.includes(VERTEX_OAUTH_SCOPE) && !granted.includes(GOOGLE_CLOUD_PLATFORM_SCOPE));
 }
 
 export const gatewayProviderSettingsSchema = z.object({
@@ -444,7 +436,6 @@ export const gatewayProviderSettingsSchema = z.object({
   apiVersion: z.string().trim().max(64).optional(),
   region: z.string().trim().max(63).optional(),
   upstreamBaseUrl: z.string().trim().max(2048).optional(),
-  vertexScope: z.enum(VERTEX_SCOPE_MODES).optional(),
   ...bedrockGuardrailSettingsSchema.shape,
 }).strict().refine(bedrockGuardrailSettingsPaired, {
   message: "Enter both the guardrail ID or ARN and its version, or leave both empty.",

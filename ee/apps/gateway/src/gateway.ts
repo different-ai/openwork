@@ -3,7 +3,7 @@ import { requestOutcome } from "./request-outcome.js"
 import { isDeepStrictEqual } from "node:util"
 import { normalizeBedrockGuardrailResponse } from "@openwork-ee/gateway-protocols"
 import { applyBedrockGuardrail, hasBedrockGuardrail, hasClientBedrockGuardrail } from "@openwork-ee/gateway-upstreams"
-import { bedrockGuardrailsEnabled } from "./features.js"
+import { bedrockGuardrailsEnabled, vertexAiScopeEnabled } from "./features.js"
 import { and, eq } from "@openwork-ee/den-db/drizzle"
 import { GatewayProviderModelTable, GatewayProviderTable } from "@openwork-ee/den-db"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
@@ -63,6 +63,7 @@ export type LoadGatewayProvider = (input: {
 
 export type GatewayDependencies = {
   bedrockGuardrailsEnabled: (organizationId: string) => Promise<boolean>
+  vertexAiScopeEnabled: (organizationId: string) => Promise<boolean>
   checkUsage: CheckGatewayUsage
   fetch: typeof fetch
   insertRequestLog: InsertRequestLog
@@ -758,6 +759,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
   const learnedOutputLimits = createLearnedOutputLimits()
   const dependencies: GatewayDependencies = {
     bedrockGuardrailsEnabled: input.bedrockGuardrailsEnabled ?? bedrockGuardrailsEnabled,
+    vertexAiScopeEnabled: input.vertexAiScopeEnabled ?? vertexAiScopeEnabled,
     checkUsage: input.checkUsage ?? checkGatewayUsage,
     fetch: input.fetch,
     insertRequestLog: input.insertRequestLog,
@@ -965,10 +967,17 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       prepared.url.pathname = prepared.url.pathname.replace(/^\/v1(?=\/)/, apiPath)
     }
 
-    if (resolved.family === "google_vertex" && provider.settings.vertexScope === "inference-only" && prepared.url.pathname.endsWith(":countTokens")) {
+    let vertexAiScope = false
+    if (resolved.family === "google_vertex" || resolved.family === "google_vertex_anthropic") {
+      try { vertexAiScope = await dependencies.vertexAiScopeEnabled(identity.organizationId) } catch {
+        startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
+        return reject(gatewayError(503, "vertex_scope_unavailable", "Your organization's Google access scope could not be verified. Retry shortly or contact your administrator."), "vertex_scope_unavailable", "Vertex scope unavailable")
+      }
+    }
+    if (vertexAiScope && prepared.url.pathname.endsWith(":countTokens")) {
       startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
       return reject(
-        gatewayError(400, "vertex_scope_unsupported", "This provider is limited to the Vertex AI scope, which Google does not accept for token counting. Ask your administrator to allow the Google Cloud scope.", { provider_id: provider.id }),
+        gatewayError(400, "vertex_scope_unsupported", "Your organization is limited to the Vertex AI scope, which Google does not accept for token counting. Ask your administrator to allow the Google Cloud scope.", { provider_id: provider.id }),
         "vertex_scope_unsupported",
         "Token counting needs the Google Cloud scope",
       )
@@ -976,6 +985,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
 
     const credential = await resolveUpstreamCredential({
       provider,
+      vertexAiScope,
       scope,
       selection,
       envNames: catalog?.env ?? [],

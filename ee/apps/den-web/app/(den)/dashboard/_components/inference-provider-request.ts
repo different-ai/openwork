@@ -135,7 +135,7 @@ export function isGoogleVertexNpm(npm: string | null): boolean {
 }
 
 export function getNewInferenceProviderSettings(npm: string | null): Record<string, string> {
-  return isGoogleVertexNpm(npm) ? { location: "global", vertexScope: "inference-only" } : {};
+  return isGoogleVertexNpm(npm) ? { location: "global" } : {};
 }
 
 export function isAzureNpm(npm: string | null): boolean {
@@ -522,12 +522,6 @@ export function bedrockGuardrailPatch(settings: Record<string, string>, previous
   const guardrailVersion = (settings.guardrailVersion ?? "").trim();
   if (guardrailIdentifier === (previous.guardrailIdentifier ?? "") && guardrailVersion === (previous.guardrailVersion ?? "")) return undefined;
   return { guardrailIdentifier, guardrailVersion };
-}
-
-export function providerSettingsPatch(settings: Record<string, string>, previous: Record<string, string>, guardrailsEnabled: boolean): Record<string, string> | undefined {
-  const guardrail = bedrockGuardrailPatch(settings, previous, guardrailsEnabled);
-  const vertexScope = (settings.vertexScope ?? "") === (previous.vertexScope ?? "") ? undefined : { vertexScope: settings.vertexScope || "full" };
-  return guardrail || vertexScope ? { ...guardrail, ...vertexScope } : undefined;
 }
 
 function trimmedSettings(settings: Record<string, string>) {

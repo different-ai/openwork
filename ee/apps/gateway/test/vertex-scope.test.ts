@@ -21,13 +21,14 @@ const now = new Date()
 const model = "gemini-example"
 
 for (const mode of ["org", "member"] as const) {
-  test(`Gemini ${mode} credentials preserve generation and token counting until the provider opts in`, async () => {
+  test(`Gemini ${mode} credentials keep generation and token counting until the organization turns on the Vertex AI scope`, async () => {
     const organizationId = createDenTypeId("organization")
     const orgMembershipId = createDenTypeId("member")
     const providerId = createDenTypeId("inferenceProvider")
     const groupId = createDenTypeId("gatewayModelGroup")
     const setId = createDenTypeId("gatewayCredentialSet")
-    const settings: Record<string, string> = { project: "sample-project", location: "global" }
+    const settings = { project: "sample-project", location: "global" }
+    let limited = false
     const config = { id: "google-vertex", name: "Vertex", npm: "@ai-sdk/google-vertex", env: [] }
     const credential: GatewayCredential = { id: createDenTypeId("inferenceProviderCredential"), status: "active",
       kind: mode === "org" ? "gcp_service_account" : "oauth_google", expires_at: mode === "org" ? null : new Date(now.getTime() + 3600_000),
@@ -54,7 +55,7 @@ for (const mode of ["org", "member"] as const) {
       await next()
     })
     registerGatewayRoutes(api, {
-      catalog: createProviderCatalog({ "google-vertex": config }), mintGcpAccessToken, now: () => now,
+      catalog: createProviderCatalog({ "google-vertex": config }), mintGcpAccessToken, now: () => now, vertexAiScopeEnabled: async () => limited,
       loadGatewayProvider: async () => ({ id: providerId, organization_id: organizationId, provider_id: config.id, provider_config: config, status: "active", settings }),
       loadGatewayAccess: async () => [row], loadMemberGatewayAccess: async () => [], loadProviderCredential: async () => credential,
       checkUsage: async () => null, insertRequestLog: async () => {}, updateRequestLog: async () => true,
@@ -72,7 +73,7 @@ for (const mode of ["org", "member"] as const) {
     assert.equal((await send("generateContent")).status, 200)
     assert.equal((await send("countTokens")).status, 200)
     assert.deepEqual(sent, ["generateContent Bearer compatible", "countTokens Bearer compatible"])
-    settings.vertexScope = "inference-only"
+    limited = true
     if (mode === "member") {
       assert.notEqual((await send("generateContent")).status, 200)
       Object.assign(credential, { scopes: narrow, secret: JSON.stringify({ accessToken: "restricted", tokenType: "Bearer" }) })
@@ -82,7 +83,7 @@ for (const mode of ["org", "member"] as const) {
     assert.equal(counted.status, 400)
     assert.equal((await counted.json()).error.code, "vertex_scope_unsupported")
     assert.deepEqual(sent.slice(2), ["generateContent Bearer restricted"])
-    settings.vertexScope = "full"
+    limited = false
     const restored = await send("countTokens")
     assert.equal(restored.status, mode === "org" ? 200 : 401)
     if (mode === "org") {

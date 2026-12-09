@@ -42,9 +42,6 @@ export function validateGatewaySettings(config: Record<string, unknown>, setting
   const error = upstreamBaseUrlSettingError(settings) ?? gatewayConfigurationError(config, settings)
   if (error) throw new GatewayWriteError(400, "invalid_settings", error)
   const npm = readProviderConfigNpm(config)
-  if (settings.vertexScope !== undefined && npm !== "@ai-sdk/google-vertex" && npm !== "@ai-sdk/google-vertex/anthropic") {
-    throw new GatewayWriteError(400, "invalid_settings", "The Google access scope only applies to Google Vertex AI providers.")
-  }
   if (npm === "@ai-sdk/google-vertex" || npm === "@ai-sdk/google-vertex/anthropic") {
     if (!vertexPublisherBase(settings, npm === "@ai-sdk/google-vertex" ? "google" : "anthropic")) {
       throw new GatewayWriteError(400, "invalid_settings", "Vertex requires a 6-63 character project ID or 6-20 digit project number, and global, eu, us, or a region ending in digits.")
@@ -531,6 +528,7 @@ function evaluateGatewayCredentialSetStatus(
   set: GatewaySet,
   memberId: GatewayMemberId,
   credentials: readonly Credential[],
+  vertexAiScope: boolean,
 ): { configured: boolean; credentialStatus: GatewayCredentialSet["credentialStatus"] } {
   const subject = set.credential_mode === "org" ? "org" : memberId
   const token = credentials.find((row) => row.credential_set_id === set.id && row.subject === subject
@@ -547,7 +545,7 @@ function evaluateGatewayCredentialSetStatus(
         && (set.credential_mode === "member"
           ? litellm ? parsed.kind === "api_key" && (!token.expires_at || token.expires_at.getTime() > Date.now())
             : Boolean(method && memberSignInCredentialUsable(method, set, token, parsed, Date.now(), signInScope))
-              && (parsed.kind !== "oauth_google" || vertexGrantMatches(provider.settings, token.scopes))
+              && (parsed.kind !== "oauth_google" || vertexGrantMatches(vertexAiScope, token.scopes))
           : parsed.kind !== "oauth_azure" && parsed.kind !== "oauth_oidc" && parsed.kind !== "aws_sso"
             && (parsed.kind !== "oauth_google" || token.last_error !== "invalid_client")
             && (parsed.kind !== "oauth_google" || Boolean(token.expires_at && Number.isFinite(token.expires_at.getTime())))
@@ -651,10 +649,11 @@ export async function resolveGatewayMemberDefaultModel(input: {
     ))
     .orderBy(asc(GatewayProviderCredentialTable.id))
 
+  const vertexAiScope = await organizationFeatureEnabled(provider.organization_id, "vertexAiScope")
   const readySetIds = new Set(
     grantedSetIds.filter((setId) => {
       const set = setsById.get(setId)
-      return set ? evaluateGatewayCredentialSetStatus(provider, set, memberId, credentials).credentialStatus === "ready" : false
+      return set ? evaluateGatewayCredentialSetStatus(provider, set, memberId, credentials, vertexAiScope).credentialStatus === "ready" : false
     }),
   )
   if (readySetIds.size === 0) return null
@@ -846,9 +845,10 @@ export async function gatewaySummary(provider: GatewayProvider, memberId: Gatewa
   const activeAccess = access.filter((grant) => activeGroupIds.has(grant.model_group_id) && activeSetIds.has(grant.credential_set_id))
   const grants = provider.status === "active" && !summaryReads.signInDisabled.has(provider.id) ? effectiveGatewayGrants(activeAccess, memberId, summaryReads.teamIds) : []
   const creators = summaryReads.creators
+  const vertexAiScope = await organizationFeatureEnabled(provider.organization_id, "vertexAiScope")
   const setSummaries: GatewayCredentialSet[] = sets.map((set) => {
     const creator = creators.find((member) => member.id === set.created_by_org_membership_id)
-    const { configured, credentialStatus } = evaluateGatewayCredentialSetStatus(provider, set, memberId, credentialRows)
+    const { configured, credentialStatus } = evaluateGatewayCredentialSetStatus(provider, set, memberId, credentialRows, vertexAiScope)
     const awsSso = readAwsSsoSettings(set.aws_sso)
     return { id: set.id, name: set.name, credentialMode: set.credential_mode, status: set.status, configured,
       ...(manage ? { createdAt: set.created_at.toISOString() } : {}),
