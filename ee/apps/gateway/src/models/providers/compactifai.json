@@ -93,6 +93,45 @@
           "cache_read": 0.018
         }
       },
+      "quasar-1-2-358b": {
+        "id": "quasar-1-2-358b",
+        "name": "Quasar 1.2 358B",
+        "description": "Compressed 358B-parameter GLM-based chat model from Multiverse Computing with tool calling, structured output, prompt caching, and always-on reasoning",
+        "family": "quasar",
+        "attachment": false,
+        "reasoning": true,
+        "reasoning_options": [
+          {
+            "type": "effort",
+            "values": [
+              "high",
+              "max"
+            ]
+          }
+        ],
+        "tool_call": true,
+        "structured_output": true,
+        "temperature": true,
+        "release_date": "2026-10-07",
+        "last_updated": "2026-10-29",
+        "modalities": {
+          "input": [
+            "text"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "limit": {
+          "context": 1000000,
+          "output": 128000
+        },
+        "cost": {
+          "input": 0.11,
+          "output": 0.33,
+          "cache_read": 0.0099
+        }
+      },
       "comet-60b": {
         "id": "comet-60b",
         "name": "Comet 60B",
