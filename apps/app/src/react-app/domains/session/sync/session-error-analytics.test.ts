@@ -51,3 +51,23 @@ test("managed gateway codes and numeric HTTP status can be extracted from a wrap
   assert.equal(mapped.gateway_request_id, requestId);
   assert.equal(analytics(apiError(401, "EXPIRED_API_KEY"), "direct-provider").error_code, "api_key_expired");
 });
+
+test("names common provider HTTP failures that arrive without a recognised code", () => {
+  const cases = [
+    [404, "direct-provider", "model_unavailable", "unknown"],
+    [410, "direct-provider", "model_unavailable", "unknown"],
+    [400, "ollama", "request_rejected", "unknown"],
+    [402, "direct-provider", "allowance_exhausted", "user_account"],
+    [402, "ollama-cloud", "allowance_exhausted", "unknown"],
+  ] as const;
+  for (const [status, provider, reason, responsible] of cases) {
+    const result = analytics(apiError(status), provider);
+    assert.equal(result.error_kind, "generic");
+    assert.equal(result.http_status, status);
+    assert.equal(result.reason, reason);
+    assert.equal(result.responsible, responsible);
+    assert.equal(result.error_code, null);
+  }
+  assert.equal(analytics(apiError(418), "direct-provider").reason, "unknown");
+  assert.equal(analytics(new Error("Provider request failed with HTTP 404"), "direct-provider").reason, "model_unavailable");
+});

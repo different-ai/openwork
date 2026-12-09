@@ -78,6 +78,10 @@ const normalizedCodes = {
   sqlite_cantopen: "database_error", sqlite_corrupt: "database_error", opencode_config_invalid: "config_invalid",
 } as const satisfies Record<string, ManagedReason>;
 
+const genericStatusReasons: Partial<Record<number, ManagedReason>> = {
+  400: "request_rejected", 402: "allowance_exhausted", 404: "model_unavailable", 410: "model_unavailable",
+};
+
 type NormalizedCode = keyof typeof normalizedCodes;
 function isNormalizedCode(code: string): code is NormalizedCode {
   return Object.hasOwn(normalizedCodes, code);
@@ -122,10 +126,11 @@ export function taskRunErrorAnalytics(error: unknown, presentation: OpencodeSess
     : presentation.kind === "gateway-auth-required" ? GATEWAY_AUTH_REQUIRED_ERROR_CODE
     : presentation.kind === "gateway-selection-required" ? "gateway_selection_required"
     : knownCode(wall?.code) ?? knownCode(recordValue(nested, "code")) ?? knownCode(recordValue(body, "code")) ?? knownCode(fields.code);
+  const status = fields.status ?? Number(/\bHTTP (\d{3})\b/i.exec(fields.message ?? "")?.[1]);
   const reason = hasModelsLimit || wall?.state === "limit" ? "allowance_exhausted"
     : wall && !(error_code && Object.hasOwn(upstreamCodes, error_code)) ? "auto_access_wall"
-    : error_code ? normalizedCodes[error_code] : reasonsByKind[presentation.kind];
-  const status = fields.status ?? Number(/\bHTTP (\d{3})\b/i.exec(fields.message ?? "")?.[1]);
+    : error_code ? normalizedCodes[error_code]
+    : presentation.kind === "generic" ? genericStatusReasons[status] ?? "unknown" : reasonsByKind[presentation.kind];
   const responsible = hasModelsLimit || (wall && reason === "allowance_exhausted") ? "openwork"
     : runErrorResponsible(reason, error_code, routeModel?.providerId ?? model?.providerId);
   const requestId = fields.requestId ?? safeRequestId(recordValue(nested, "request_id"));
