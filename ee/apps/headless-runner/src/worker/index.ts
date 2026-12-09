@@ -1,5 +1,6 @@
 import "./http.js"
 import { createHmac, timingSafeEqual } from "node:crypto"
+import { cellTransfer, dropUserObjects } from "@openwork-ee/cell-host/transfer"
 import { Hono, type Context } from "hono"
 import { routePath } from "hono/route"
 import { bodyLimit } from "hono/body-limit"
@@ -22,7 +23,12 @@ import { cellIdsResponse } from "../cell-ids.js"
 import { computerDetailResponse, computerFleetResponse } from "../computer-fleet.js"
 import type { PiCellStorageQueue } from "./pi-host.js"
 import { durableObjectSql } from "./sql.js"
-import { CELL_UNAVAILABLE, CELL_UNAVAILABLE_RETRY_SECONDS, cellRouteFailure, type CellRouteFailure } from "./route-failure.js"
+import { CELL_UNAVAILABLE, CELL_UNAVAILABLE_RETRY_SECONDS, cellRouteFailure, rethrowCellFetchError, type CellRouteFailure } from "./route-failure.js"
+import {
+  MOVE_HEADERS, MOVE_MARKER_KEY, MOVE_MAX_BYTES, MOVE_RETRY_SECONDS, MOVE_TIMEOUT_MS, acceptsGeneration, bearerMatches, forwardTarget,
+  moveControl, moveControlMethod, moveSettings, moveStep, peerRequest, readMoveMarker, reclaimed, releaseGeneration, withoutMoveHeaders,
+  type MoveMarker, type MoveSettings,
+} from "./cell-move.js"
 
 const OWNER_HEADER = "x-openwork-headless-owner"
 const CELL_HEADER = "x-openwork-headless-cell"
@@ -57,7 +63,7 @@ function parseCell(name: string): Cell | null {
   return null
 }
 
-const json = (body: unknown, status: number) => Response.json(body, { status })
+const json = (body: unknown, status: number, headers?: Record<string, string>) => Response.json(body, { status, headers })
 
 function internalProof(apiToken: string, from: string, to: string) {
   return createHmac("sha256", apiToken).update(`openwork-headless-cell-call\n${from}\n${to}`).digest("hex")
@@ -95,7 +101,235 @@ class CellStore extends Store {
   }
 }
 
+type PullResult = { state: "active"; gen: number; digest: string | null } | { state: "busy" } | { state: "failed"; error: string }
+const HOST_TABLES = /^(?:_cf_|_litestream_|sqlite_)/i
+const moving = () => json({ error: "cell_moving" }, 503, { "Retry-After": String(MOVE_RETRY_SECONDS), "Cache-Control": "no-store" })
+
 export class HeadlessCell {
+  private active: CellRuntime | null
+  private inFlight = 0
+
+  constructor(private readonly ctx: DurableObjectState, private readonly env: CellEnv) {
+    this.active = this.marker()?.state === "moved" ? null : new CellRuntime(ctx, env)
+  }
+
+  private runtime() {
+    return this.active ??= new CellRuntime(this.ctx, this.env)
+  }
+
+  private marker(): MoveMarker | null {
+    return readMoveMarker(this.ctx.storage.kv.get(MOVE_MARKER_KEY))
+  }
+
+  private setMarker(next: MoveMarker) {
+    this.ctx.storage.kv.put(MOVE_MARKER_KEY, next)
+  }
+
+  private pristine() {
+    const sql = this.ctx.storage.sql
+    for (const { name } of sql.exec<{ name: string }>("SELECT name FROM sqlite_schema WHERE type='table'")) {
+      if (HOST_TABLES.test(name)) continue
+      const table = `"${name.replaceAll('"', '""')}"`
+      const where = name === "meta" ? " WHERE key <> 'schema_version'" : ""
+      if (sql.exec(`SELECT 1 FROM ${table}${where} LIMIT 1`).toArray().length) return false
+    }
+    for (const [key] of this.ctx.storage.kv.list()) if (key !== CELL_NAME_KEY && key !== MOVE_MARKER_KEY) return false
+    return true
+  }
+
+  private busyReason() {
+    if (this.inFlight > 0) return "in_flight"
+    const sql = this.ctx.storage.sql
+    const tables = new Set(sql.exec<{ name: string }>("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('turns', 'sessions')").toArray().map((row) => row.name))
+    if (tables.has("turns") && sql.exec("SELECT 1 FROM turns WHERE status IN ('queued', 'running') LIMIT 1").toArray().length) return "active_turn"
+    if (tables.has("sessions") && sql.exec("SELECT 1 FROM sessions WHERE (CASE WHEN json_valid(options) THEN json_extract(options, '$.engine') END) = ? LIMIT 1", PI_ENGINE).toArray().length) return "pi_engine"
+    return null
+  }
+
+  private dropRuntime() {
+    this.active?.endStreams()
+    for (const socket of this.ctx.getWebSockets()) closeSocket(socket, 1012)
+    this.active = null
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const settings = moveSettings(this.env)
+    if (cellTransfer.isCellRequest(request)) {
+      return cellTransfer.handle(request, this.ctx, {
+        token: settings.token,
+        maxBytes: MOVE_MAX_BYTES,
+        untouched: () => this.pristine(),
+        afterImport: () => this.dropRuntime(),
+      })
+    }
+    const control = moveControl(new URL(request.url).pathname)
+    if (control) {
+      if (!settings.token) return json({ error: "not_found" }, 404)
+      if (!bearerMatches(request.headers.get("authorization"), settings.token)) return json({ error: "unauthorized" }, 401)
+      if (control.id !== this.ctx.id.toString() || request.method !== moveControlMethod(control.action)) return json({ error: "invalid_request" }, 400)
+      if (control.action === "status") return json({ marker: this.marker(), pristine: this.pristine() }, 200)
+      if (control.action === "release") return this.release()
+      if (control.action === "reclaim") return this.reclaim(Number(new URL(request.url).searchParams.get("gen")))
+      const pulled = await this.pull(settings)
+      return json(pulled, pulled.state === "failed" ? 502 : pulled.state === "busy" ? 409 : 200)
+    }
+    const forwarded = request.headers.get(MOVE_HEADERS.forwarded) === "1"
+    const step = moveStep(this.marker(), settings.pull, forwarded)
+    if (step === "moving") return moving()
+    if (step === "forward") return this.toPeer(request, settings)
+    if (step === "pull") {
+      const pulled = await this.pull(settings)
+      if (pulled.state === "busy") return this.toPeer(request, settings)
+      if (pulled.state === "failed") {
+        console.warn("[headless-cells] cell move failed", { error: pulled.error })
+        return json({ error: CELL_UNAVAILABLE, reason: "cell_move" }, 503, { "Retry-After": String(CELL_UNAVAILABLE_RETRY_SECONDS), "Cache-Control": "no-store" })
+      }
+    }
+    this.inFlight++
+    try {
+      return await this.runtime().fetch(request)
+    } finally {
+      this.inFlight--
+    }
+  }
+
+  private toPeer(request: Request, settings: MoveSettings): Promise<Response> | Response {
+    const cell = request.headers.get(CELL_HEADER)
+    if (!settings.peer || !cell) return moving()
+    if (request.headers.get("upgrade")?.toLowerCase() === "websocket") return moving()
+    return fetch(peerRequest(request, settings.peer, cell, CELL_HEADER), { signal: request.signal })
+  }
+
+  private release(): Promise<Response> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const storage = this.ctx.storage
+      const current = this.marker()
+      const gen = releaseGeneration(current)
+      const headers = { "cache-control": "no-store", [MOVE_HEADERS.generation]: String(gen) }
+      if (current?.state === "moved") {
+        if (current.digest === null) return new Response(null, { status: 204, headers: { ...headers, [MOVE_HEADERS.repeat]: "1" } })
+        const again = await cellTransfer.snapshotCell(this.ctx, MOVE_MAX_BYTES)
+        return new Response(again.body, { headers: { ...headers, [MOVE_HEADERS.repeat]: "1", [MOVE_HEADERS.digest]: again.digest, "content-type": "application/x-ndjson" } })
+      }
+      const busy = this.busyReason()
+      if (busy) return json({ error: "cell_busy", reason: busy }, 409)
+      const alarm = await storage.getAlarm()
+      if (this.pristine() && alarm === null) {
+        this.setMarker({ state: "moved", gen, at: Date.now(), digest: null, alarm: null })
+        this.dropRuntime()
+        return new Response(null, { status: 204, headers })
+      }
+      let snapshot: Awaited<ReturnType<typeof cellTransfer.snapshotCell>>
+      try {
+        snapshot = await cellTransfer.snapshotCell(this.ctx, MOVE_MAX_BYTES)
+      } catch (error) {
+        const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "snapshot_failed"
+        return json({ error: code }, 422)
+      }
+      this.setMarker({ state: "moved", gen, at: Date.now(), digest: snapshot.digest, alarm })
+      await storage.deleteAlarm()
+      this.dropRuntime()
+      return new Response(snapshot.body, { headers: { ...headers, [MOVE_HEADERS.digest]: snapshot.digest, "content-type": "application/x-ndjson" } })
+    })
+  }
+
+  private reclaim(gen: number): Promise<Response> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const current = this.marker()
+      const next = reclaimed(current, gen)
+      if (!next) return json({ error: "generation_mismatch" }, 409)
+      if (next !== current) {
+        this.setMarker(next)
+        if (current?.alarm) await this.ctx.storage.setAlarm(current.alarm)
+      }
+      return json({ marker: next }, 200)
+    })
+  }
+
+  private pull(settings: MoveSettings): Promise<PullResult> {
+    return this.ctx.blockConcurrencyWhile(async (): Promise<PullResult> => {
+      const current = this.marker()
+      if (current?.state === "active") return { state: "active", gen: current.gen, digest: current.digest }
+      const peer = settings.peer
+      if (!peer) return { state: "failed", error: "no_peer" }
+      const id = this.ctx.id.toString()
+      const holdsData = !this.pristine()
+      let response: Response
+      try {
+        response = await fetch(`${peer.url}/cell-move/v1/cells/${id}/release`, {
+          method: "POST", headers: { authorization: `Bearer ${peer.token}` }, redirect: "manual", signal: AbortSignal.timeout(MOVE_TIMEOUT_MS),
+        })
+      } catch {
+        return { state: "failed", error: "peer_unreachable" }
+      }
+      if (response.status === 409) {
+        await response.body?.cancel()
+        return { state: "busy" }
+      }
+      if (!response.ok) {
+        await response.body?.cancel()
+        return { state: "failed", error: `peer_${response.status}` }
+      }
+      const gen = Number(response.headers.get(MOVE_HEADERS.generation))
+      const repeat = response.headers.get(MOVE_HEADERS.repeat) === "1"
+      const giveBack = async (error: string): Promise<PullResult> => {
+        await response.body?.cancel().catch(() => undefined)
+        if (!repeat && Number.isSafeInteger(gen)) {
+          await fetch(`${peer.url}/cell-move/v1/cells/${id}/reclaim?gen=${gen}`, {
+            method: "POST", headers: { authorization: `Bearer ${peer.token}` }, redirect: "manual", signal: AbortSignal.timeout(MOVE_TIMEOUT_MS),
+          }).then((r) => r.body?.cancel(), () => undefined)
+        }
+        return { state: "failed", error }
+      }
+      if (!acceptsGeneration(current, gen)) return giveBack("stale_generation")
+      if (holdsData && current === null && !repeat) return giveBack("cell_not_empty")
+      const storage = this.ctx.storage
+      if (response.status === 204) {
+        if (holdsData || (await storage.getAlarm()) !== null) {
+          await storage.deleteAlarm()
+          storage.transactionSync(() => {
+            dropUserObjects(storage.sql)
+            for (const [key] of Array.from(storage.kv.list())) storage.kv.delete(key)
+          })
+        }
+        this.setMarker({ state: "active", gen, at: Date.now(), digest: null, alarm: null })
+        this.dropRuntime()
+        return { state: "active", gen, digest: null }
+      }
+      const expected = response.headers.get(MOVE_HEADERS.digest)
+      if (!expected || !/^[0-9a-f]{64}$/.test(expected)) return giveBack("invalid_digest")
+      let digest: string
+      try {
+        const body = new Uint8Array(await response.arrayBuffer())
+        digest = await cellTransfer.restoreCell(this.ctx, body, { maxBytes: MOVE_MAX_BYTES, afterImport: () => this.dropRuntime() })
+      } catch {
+        return giveBack("import_failed")
+      }
+      if (digest !== expected) return giveBack("digest_mismatch")
+      this.setMarker({ state: "active", gen, at: Date.now(), digest, alarm: null })
+      return { state: "active", gen, digest }
+    })
+  }
+
+  async alarm() {
+    if (this.marker()?.state === "moved") {
+      await this.ctx.storage.deleteAlarm()
+      return
+    }
+    this.inFlight++
+    try {
+      await this.runtime().alarm()
+    } finally {
+      this.inFlight--
+    }
+  }
+
+  webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) { this.runtime().webSocketMessage(socket, message) }
+  webSocketClose(socket: WebSocket, code: number) { this.runtime().webSocketClose(socket, code) }
+  webSocketError(socket: WebSocket) { this.runtime().webSocketError(socket) }
+}
+
+class CellRuntime {
   private readonly ready: Promise<Runtime>
   private name: string | null = null
   private readonly store: Store
@@ -175,13 +409,17 @@ export class HeadlessCell {
     return answer
   }
 
+  endStreams() {
+    this.runtime?.events.endAll()
+  }
+
   private moved(sessionId: string) {
     for (const socket of this.ctx.getWebSockets(sessionId)) closeSocket(socket, 1012)
     this.ctx.waitUntil(this.ready.then((runtime) => runtime.events.end(sessionId)))
   }
 
   private forwardTo(cell: string, request: Request) {
-    const headers = new Headers(request.headers)
+    const headers = withoutMoveHeaders(request.headers)
     headers.set(CELL_HEADER, cell)
     headers.delete(FROM_HEADER)
     headers.delete(INTERNAL_HEADER)
@@ -406,18 +644,53 @@ async function withOwner(request: Request, owner: string): Promise<Request | Res
 
 function forward(env: CellEnv, request: Request, cell: Cell, init: { method?: string; url?: string } = {}) {
   const name = cellName(cell)
-  const headers = new Headers(request.headers)
+  const headers = withoutMoveHeaders(request.headers)
   headers.set(CELL_HEADER, name)
   headers.delete(FROM_HEADER)
   headers.delete(INTERNAL_HEADER)
   const forwarded = new Request(init.url ?? request.url, { method: init.method ?? request.method, headers, body: request.body })
-  return env.HEADLESS_CELL.get(env.HEADLESS_CELL.idFromName(name)).fetch(forwarded)
+  return env.HEADLESS_CELL.get(env.HEADLESS_CELL.idFromName(name)).fetch(forwarded).catch(rethrowCellFetchError)
 }
 
 const router = new Hono<{ Bindings: CellEnv }>()
 router.use("*", async (c, next) => {
   await next()
   if (c.res.status !== 101) c.header("X-Robots-Tag", "noindex, nofollow, noarchive")
+})
+router.use("/cell-transfer/*", (c, next) => {
+  const { token } = moveSettings(c.env)
+  if (!token) return next()
+  return cellTransfer.route(c.req.raw, { token, namespace: c.env.HEADLESS_CELL }) ?? next()
+})
+router.all("/cell-move/v1/*", (c) => {
+  const { token } = moveSettings(c.env)
+  if (!token) return c.json({ error: "not_found" }, 404)
+  const control = moveControl(c.req.path)
+  if (control) {
+    if (!bearerMatches(c.req.header("authorization") ?? null, token)) return c.json({ error: "unauthorized" }, 401)
+    let id: DurableObjectId
+    try {
+      id = c.env.HEADLESS_CELL.idFromString(control.id)
+    } catch {
+      return c.json({ error: "invalid_id" }, 400)
+    }
+    return c.env.HEADLESS_CELL.get(id).fetch(c.req.raw).catch(rethrowCellFetchError)
+  }
+  if (c.req.path !== "/cell-move/v1/forward") return c.json({ error: "not_found" }, 404)
+  if (!bearerMatches(c.req.header(MOVE_HEADERS.auth) ?? null, token)) return c.json({ error: "unauthorized" }, 401)
+  const target = forwardTarget(c.req.raw.headers)
+  if (!target || !parseCell(target.cell)) return c.json({ error: "invalid_request" }, 400)
+  const headers = withoutMoveHeaders(c.req.raw.headers)
+  headers.delete("host")
+  headers.set(CELL_HEADER, target.cell)
+  headers.set(MOVE_HEADERS.forwarded, "1")
+  if (!target.path.startsWith("/internal/")) {
+    headers.delete(FROM_HEADER)
+    headers.delete(INTERNAL_HEADER)
+  }
+  const body = c.req.method === "GET" || c.req.method === "HEAD" ? null : c.req.raw.body
+  const request = new Request(new URL(target.path, c.req.url), { method: c.req.method, headers, body })
+  return c.env.HEADLESS_CELL.get(c.env.HEADLESS_CELL.idFromName(target.cell)).fetch(request).catch(rethrowCellFetchError)
 })
 router.get("/health", (c) => c.json({ ok: true }))
 router.all("/internal/*", (c) => c.json({ error: "not_found" }, 404))

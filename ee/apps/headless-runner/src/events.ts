@@ -51,6 +51,10 @@ export class SessionEvents {
     }
   }
 
+  endAll() {
+    for (const sessionId of [...this.enders.keys()]) this.end(sessionId)
+  }
+
   emit(sessionId: string, event: SessionEvent) {
     for (const listener of this.listeners.get(sessionId) ?? []) {
       try {

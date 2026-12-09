@@ -498,6 +498,53 @@ opened and continued by the new one. It also fails if `wrangler.jsonc` renames t
   pnpm exec tsx scripts/compat-check.ts --base origin/dev --runtime wrangler  # Cloudflare's local runtime
   ```
 
+## Moving cells to another host
+
+The same bundle runs on celld and on workerd ([cell host](../../packages/cell-host/README.md)), and a cell moves
+between the two **one cell at a time, by itself**. Den and Workbot don't choose a host: they keep one runner URL and
+switch it once. Everything here is off until `CELL_TRANSFER_TOKEN` is set.
+
+| Setting (runner vars) | Meaning |
+|---|---|
+| `CELL_TRANSFER_TOKEN` | This host's own bearer (32+ characters) for `/cell-transfer/v1/…` and `/cell-move/v1/…`. Unset: both return `404` |
+| `CELL_MOVE_PEER_URL`, `CELL_MOVE_PEER_TOKEN` | The other host's private origin and its `CELL_TRANSFER_TOKEN` |
+| `CELL_MOVE_PULL=1` | Take a cell over the first time it's used here. Turn it on for **one** host only |
+
+Both hosts need the same `HEADLESS_API_TOKEN`, callback token, grant key and files bucket: a forwarded request keeps
+its caller's bearer, and saved files stay where they are.
+
+How a cell moves (`src/worker/cell-move.ts`, `HeadlessCell` in `src/worker/index.ts`):
+
+- **Handoff.** The new host calls the old copy's `release`. The old copy answers `409 cell_busy` while a turn is queued
+  or running, while it is handling another request, or if it has a Pi engine session. Otherwise, inside one concurrency
+  block, it snapshots itself, records `moved` at the next generation, removes its alarm and closes its sockets. The new
+  host imports the snapshot, checks the digest, records `active` at that generation and keeps the alarm the snapshot
+  carried. If the import fails it calls `reclaim`, and the old copy is active again with its alarm.
+- **Forwarding.** A `moved` cell sends every request, cell-to-cell calls included, to `/cell-move/v1/forward` on the
+  other host. Forwarding is one hop: a forwarded request that reaches another `moved` cell gets `503 cell_moving` with
+  `Retry-After`. Event sockets aren't forwarded (`503`), so callers fall back to the event stream.
+- **Lazy pull** (`CELL_MOVE_PULL=1`). A cell with no marker takes itself over before serving its first request. If the
+  old copy is busy, the request is relayed to it and the cell stays where it is. A cell the old host never had starts
+  `active` here, and the old host records it as `moved` (with no digest), so a stray request there forwards instead
+  of creating a second copy.
+- **The old copy keeps its frozen data** until it's explicitly removed. A repeated `release` returns the same
+  generation and snapshot, so a crash between export and import loses nothing. Generations only increase. Moving back
+  is the same operation in the other direction.
+
+Operator commands, from `ee/apps/headless-runner` (the token is the **destination's** `CELL_TRANSFER_TOKEN`):
+
+```sh
+pnpm exec cell-host cells --bucket "$CELLD_FLEET" --script openwork-headless-runner --class HeadlessCell --json | jq -r '.[]' > cells.txt
+DEST_TOKEN=… pnpm cell-move pull --to "$WORKERD_RUNNER" --to-token-env DEST_TOKEN --ids-file cells.txt --concurrency 4 --json
+DEST_TOKEN=… pnpm cell-move status --at "$WORKERD_RUNNER" --token-env DEST_TOKEN <id>
+pnpm exec cell-host ids --script openwork-headless-runner --class HeadlessCell 'owner:wb:<person key>'  # one person's owner cell id
+```
+
+`pull` reports each cell as `moved`, `busy` (try again later) or `failed`, and exits `1` if any failed. Cells above
+64 MiB of export, or with a layout the transfer format rejects, fail and stay where they are
+([transfer format](../../packages/cell-host/src/transfer/README.md)). Rehearse with `WORKERD_BIN` (and `CELLD_BIN`
+for a celld source) set: `pnpm worker:e2e:cell-move`.
+
 ## Check it
 
 ```sh

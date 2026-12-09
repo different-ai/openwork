@@ -66,6 +66,23 @@ test("the router tells the caller to send a request for an unreachable cell agai
   assert.deepEqual(await response.json(), { error: "cell_unavailable", reason: "capacity_exhausted" })
 })
 
+test("a disconnected workerd cell stub is retryable, but a disconnected upstream is not a cell failure", async () => {
+  const lost = Object.assign(new Error("Network connection lost."), { retryable: true })
+  assert.equal(cellRouteFailure(lost), null)
+  const response = await ask(lost)
+  assert.equal(response.status, 503)
+  assert.deepEqual(await response.json(), { error: "cell_unavailable", reason: "owner_unreachable" })
+})
+
+test("transfer paths keep the ordinary 404 when transfer is disabled", async () => {
+  const { default: router } = await import("../src/worker/index.js")
+  for (const path of ["/cell-transfer/v1/health", `/cell-transfer/v1/cells/${"0".repeat(64)}/manifest`, "/cell-transfer/no-such-path"]) {
+    const response = await router.request(path, {}, {})
+    assert.equal(response.status, 404)
+    assert.equal(await response.text(), "404 Not Found")
+  }
+})
+
 test("the router still answers any other failure as an internal error", async () => {
   const response = await ask(new Error("boom"))
   assert.equal(response.status, 500)
