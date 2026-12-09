@@ -12,7 +12,7 @@ import { signsInInPlace } from "../_lib/auth-resume";
 import { getMcpOAuthSelectOrganizationRoute } from "../_lib/mcp-oauth-route";
 import { useDesktopHandoffStatus } from "../_lib/use-desktop-handoff-status";
 import { useDenFlow } from "../_providers/den-flow-provider";
-import { PasswordRules } from "./password-rules";
+import { PASSWORD_RULES_ID, PasswordRules } from "./password-rules";
 
 type PanelContent = {
   title: string;
@@ -1165,6 +1165,7 @@ export function AuthPanel({
                 onChange={(event) => setPassword(event.target.value)}
                 name="password"
                 autoComplete="new-password"
+                aria-describedby={PASSWORD_RULES_ID}
                 aria-invalid={signupPasswordFeedback.length > 0}
                 required
               />
@@ -1356,6 +1357,7 @@ export function AuthPanel({
               onChange={(event) => setPassword(event.target.value)}
               name="password"
               autoComplete={visibleAuthMode === "sign-up" ? "new-password" : "current-password"}
+              aria-describedby={visibleAuthMode === "sign-up" ? PASSWORD_RULES_ID : undefined}
               aria-invalid={visibleAuthMode === "sign-up" && signupPasswordFeedback.length > 0}
               required
             />
