@@ -1,6 +1,6 @@
 import { SANDBOX_TOOL_NAMES, type SandboxToolName } from "../sandbox-tool-host.js";
 
-export const computersSandboxConflict = "This chat can't run on another computer while the local sandbox is enabled for this folder.";
+export const computersSandboxConflict = "This chat can't run on another computer while OpenWork Sandbox is on. It can be turned off in Settings > Permissions, unless the organization requires it.";
 export const localComputerTools = new Set([
   "patch", "opencode_session_move", "opencode_worktree_create", "opencode_worktree_list", "opencode_worktree_remove",
   "openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", "openwork_slack_upload",

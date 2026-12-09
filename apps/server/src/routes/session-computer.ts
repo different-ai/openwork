@@ -66,7 +66,7 @@ export function registerSessionComputerRoutes(
     const workspace = await resolveWorkspaceWithoutBootstrap(config, ctx.params.id);
     const sessionId = ctx.url.searchParams.get("sessionId");
     if (!sessionId && !engineV2Preview.status().chatRouting) {
-      return privateJson({ status: "unavailable", computers: [], selectedId: null, lockedReason: null } satisfies SessionComputerState);
+      return privateJson({ status: "unavailable", computers: [], selectedId: null, lockedReason: null, lockedCode: null } satisfies SessionComputerState);
     }
     const target = sessionId !== null
       ? await resolveSessionTarget(config, engineV2Preview, workspace, sessionId, ctx.request.signal)
