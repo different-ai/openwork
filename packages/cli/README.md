@@ -24,6 +24,41 @@ full list, or `openwork help config` for one group.
 approve it in the browser. No password reaches the command. The sign-in is
 saved as a profile in `~/.openwork/profiles.json`, readable only by you.
 
+Scripts and coding agents can start sign-in and poll for approval separately:
+
+```text
+openwork auth login --start
+openwork auth login --poll <device-code> [--wait <seconds>]
+```
+
+`--start` prints the link and the one-time code without waiting for approval.
+Its JSON output has `verificationUri`, `verificationUriComplete` when available,
+`userCode`, `deviceCode`, `expiresIn` in seconds, `expiresAt` as an ISO timestamp,
+`interval` in seconds, `profile`, `baseUrl` and `next`, the poll command.
+If the profile is already signed in, `--start` reports that and starts nothing
+unless you pass `--force`.
+
+Open the link in a browser to approve sign-in. Pass `deviceCode`, not `userCode`,
+to `--poll`. Treat the device code like a short-lived password: anyone who can
+see it can finish the sign-in after you approve it, until it is used or
+expires after 15 minutes. Keep it out of shared logs and transcripts. If polling returns `authorization_pending`, the wait ended without
+confirmation. Approve sign-in in the browser and run the same poll command again.
+
+`openwork auth whoami` reports whether changes need a new sign-in. In JSON,
+`signIn.at` is the sign-in time as an ISO timestamp or `null`, and
+`signIn.windowMinutes` is the organization's window in minutes or `null` when
+unknown. A window of `0` means a recent sign-in is not required.
+`signIn.state` is one of:
+
+- `ready`: Your sign-in is within the window.
+- `needs_sign_in`: Your sign-in is too old for changes that require a recent sign-in.
+- `not_required`: The organization does not require a recent sign-in, or you are using an API key.
+- `unknown`: The CLI could not tell whether a recent sign-in is needed.
+
+To renew a saved sign-in, run `openwork auth login --force`. With no one at the
+terminal, run `openwork auth login --start --force`, approve in the browser,
+then run `openwork auth login --poll <device-code>`.
+
 Profiles let you keep several sign-ins, for example one per organization or
 one for a self-hosted OpenWork:
 
@@ -98,9 +133,16 @@ ignoring it.
 
 ```bash
 openwork members add kim@example.com sam@example.com --team Design
+openwork members add reviewer@example.com --team Reviewers --create-team
 openwork members add --file people.csv
 openwork connectors add slack --everyone
 openwork connectors add erp --url https://erp.example.com/mcp --auth apikey --teams Finance
+openwork connectors tools jira --everyone
+openwork connectors tools jira --everyone --allow jira_search
+openwork connectors written-rules
+openwork connectors written-rules --set "Ask before changing a shared record."
+openwork connectors written-rules --file ./tool-rules.txt
+openwork connectors written-rules --clear
 openwork models allow opus --everyone
 openwork limits set 50 --per week --everyone
 openwork limits usage sam@example.com
@@ -148,12 +190,23 @@ stops, so a change never reaches more people than you asked for.
   or `--file` with a CSV that has an `email` column (or one address per line).
   Members and people already invited are skipped, so running it again only
   reaches the people it missed. Nobody is invited when one address is not an
-  email.
+  email. Add `--create-team` with `--team` to create the named team if it does
+  not already exist.
 - **Connectors.** A name from `connectors presets` needs nothing else; any other
   server needs `--url` and `--auth`. A sign-in connector is added so each person
   signs in with their own account, unless you pass `--credentials shared`. A key
   is never passed on a command line: enter it in OpenWork. `connectors access`
   replaces who can use a connector.
+- **`connectors tools`** with `--everyone` shows rules for the whole
+  organization. Add `--allow`, `--block`, `--ask` or `--reset` to change them.
+  On a sandbox's sample connectors, the tool list comes from the sample
+  catalog until you connect your own account. JSON output includes `source`
+  to distinguish `catalog` from `live`.
+- **`connectors written-rules`** shows the organization's written rules.
+  Use `--set` to replace them with text, `--file` to replace them with the
+  contents of a file, or `--clear` to empty them. A platform admin must turn
+  on tool rules for the organization to use `connectors tools` rules or
+  `connectors written-rules`.
 - **`connectors read-only`** turns off every tool the server does not mark as
   read-only, and `connectors read-write` allows them all again. When the server
   marks nothing, the command changes nothing. A tool the service adds later is
@@ -161,7 +214,8 @@ stops, so a change never reaches more people than you asked for.
 - **`models allow`** takes a model's id or enough of its name to be the only
   match. It adds access and never takes any away; `models list` shows each grant
   and `models revoke` takes one back. The provider and its key are set up in
-  OpenWork first.
+  OpenWork first. If no model matches, the error shows available model IDs by
+  provider and puts the full list in `details.available` in JSON.
 - **`limits set`** caps what each person may spend on models in a day, week or
   month. It is each person's own allowance, not a shared pot. `limits usage`
   shows what you, or a member you name, have spent. Limits need the
@@ -287,6 +341,42 @@ organization needs Slack connected.
   mentions to the agent; pass `--force` to skip the question.
 - You need to be the agent's owner or a manager, hold the Manage connections
   permission and have signed in recently to add or remove a channel.
+
+## Automations
+
+Use `openwork automations` for Cloud Automations that are not attached to an
+agent. Use `openwork agents schedule` to add a routine to an agent.
+
+```bash
+openwork automations list
+openwork automations list --all
+openwork automations get "Daily report"
+openwork automations create "Daily report" --instructions "Summarize open requests." --at 09:00 --on weekdays
+openwork automations create "Status check" --instructions "Check for new requests." --every 4
+openwork automations create "One-time report" --instructions "Summarize the week's requests." --once 2027-01-08T16:00:00Z
+openwork automations run "Daily report"
+openwork automations pause "Daily report"
+openwork automations resume "Daily report"
+openwork automations delete "Daily report"
+```
+
+- **`automations list`** shows Cloud Automations. It leaves out desktop
+  automations and agent routines. It also leaves out archived automations
+  unless you pass `--all`.
+- **`automations get`** shows one Cloud Automation, including its schedule
+  and its latest run if it has one.
+- **`automations create`** schedules an automation at a set time with `--at`,
+  every few hours with `--every`, or once with `--once`. Use `--on` with `--at`
+  to pick days of the week, such as `mon,wed,fri` or `weekdays`. It uses the
+  organization's default model unless you pass `--model` and `--provider`
+  together.
+- **`automations run`** starts a run and does not wait for it to finish.
+- **`automations pause`** stops the schedule. **`automations resume`** starts
+  the schedule again.
+- **`automations delete`** asks first unless you pass `--force`. It archives
+  the automation and keeps its run history.
+
+Every change takes `--dry-run` to show what it would send without sending it.
 
 ## Configuration as a file
 

@@ -4,6 +4,7 @@ import * as approvals from "./commands/approvals.ts"
 import * as artifacts from "./commands/artifacts.ts"
 import * as agents from "./commands/agents.ts"
 import * as audit from "./commands/audit.ts"
+import * as automations from "./commands/automations.ts"
 import * as auth from "./commands/auth.ts"
 import * as computers from "./commands/computers.ts"
 import * as config from "./commands/config.ts"
@@ -28,7 +29,7 @@ type Command = { usage: string; summary: string; run(context: Context): Promise<
 
 const COMMANDS: Record<string, Record<string, Command>> = {
   auth: {
-    login: { usage: "auth login [--profile <name>] [--base-url <url>] [--force]", summary: "Sign in from the browser with a one-time code", run: auth.login },
+    login: { usage: "auth login [--profile <name>] [--base-url <url>] [--force] [--start | --poll <device-code> [--wait <seconds>]]", summary: "Sign in from the browser with a one-time code; --start and --poll split it into two steps for scripts and agents", run: auth.login },
     logout: { usage: "auth logout [--profile <name>]", summary: "Sign out and delete the saved sign-in", run: auth.logout },
     whoami: { usage: "auth whoami", summary: "Show who is signed in, and to which organization", run: auth.whoami },
     list: { usage: "auth list", summary: "List saved profiles", run: auth.list },
@@ -41,7 +42,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
   },
   members: {
     list: { usage: "members list", summary: "List the organization's members", run: members.list },
-    add: { usage: "members add <email>... [--file <csv>] [--role <role>] [--team <id-or-name>]", summary: "Invite many people at once, from a list or a CSV file", run: members.add },
+    add: { usage: "members add <email>... [--file <csv>] [--role <role>] [--team <id-or-name>] [--create-team]", summary: "Invite many people at once, from a list or a CSV file", run: members.add },
     "set-role": { usage: "members set-role <id-or-email> --role <role>", summary: "Change a member's role", run: members.setRole },
     remove: { usage: "members remove <id-or-email> [--force]", summary: "Remove a member from the organization", run: members.remove },
   },
@@ -62,7 +63,8 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     presets: { usage: "connectors presets", summary: "List the services OpenWork can add by name", run: connectors.presets },
     add: { usage: `connectors add <name> [--url <url>] [--auth oauth|apikey|none] [--name <label>] [--credentials personal|shared] ${AUDIENCE_USAGE}`, summary: "Add a connector for everyone, teams or people", run: connectors.add },
     access: { usage: `connectors access <id-or-name> ${AUDIENCE_USAGE}`, summary: "Replace who can use a connector", run: connectors.access },
-    tools: { usage: "connectors tools <id-or-name> [--teams <ids-or-names>] [--members <emails>] [--allow <tools>] [--block <tools>] [--ask <tools>] [--reset]", summary: "List a connector's tools, or set per-team or per-person tool subsets", run: connectors.tools },
+    tools: { usage: "connectors tools <id-or-name> [--everyone] [--teams <ids-or-names>] [--members <emails>] [--allow <tools>] [--block <tools>] [--ask <tools>] [--reset]", summary: "List a connector's tools, or set tool rules for everyone, teams or people", run: connectors.tools },
+    "written-rules": { usage: "connectors written-rules [--set <text> | --file <path> | --clear]", summary: "Show or replace the organization's written tool rules: plain-language guidance for every chat and agent", run: connectors.writtenRules },
     "read-only": { usage: "connectors read-only <id-or-name> [--teams <ids-or-names>] [--members <emails>]", summary: "Turn off every tool that can change something, for everyone or chosen teams/people", run: connectors.readOnly },
     "read-write": { usage: "connectors read-write <id-or-name> [--teams <ids-or-names>] [--members <emails>]", summary: "Allow every tool again, or clear per-team/per-person restrictions", run: connectors.readWrite },
   },
@@ -96,6 +98,15 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     "slack list": { usage: "agents slack list <id-or-name>", summary: "List the Slack channels an agent is in", run: agents.slackList },
     "slack add": { usage: "agents slack add <id-or-name> --channel <#channel-or-id> [--as <name>]", summary: "Put an agent in a Slack channel (invite the bot there first: /invite @openwork)", run: agents.slackAdd },
     "slack remove": { usage: "agents slack remove <id-or-name> --channel <#channel-or-id> [--force]", summary: "Take an agent out of a Slack channel", run: agents.slackRemove },
+  },
+  automations: {
+    list: { usage: "automations list [--all]", summary: "List your Cloud Automations, or with --all include archived ones", run: automations.list },
+    get: { usage: "automations get <id-or-name>", summary: "Show a Cloud Automation, its schedule and its latest run", run: automations.get },
+    create: { usage: "automations create <name> (--instructions <text> | --instructions-file <file>) (--at <HH:MM> [--on <days>] | --every <hours> | --once <date-time>) [--timezone <zone>] [--model <model-id> --provider <provider-id>]", summary: "Create a Cloud Automation that runs on a schedule as you", run: automations.create },
+    run: { usage: "automations run <id-or-name>", summary: "Run a Cloud Automation now", run: automations.run },
+    pause: { usage: "automations pause <id-or-name>", summary: "Stop a Cloud Automation's schedule; it can still be run by hand", run: automations.pause },
+    resume: { usage: "automations resume <id-or-name>", summary: "Start a paused Cloud Automation's schedule again", run: automations.resume },
+    delete: { usage: "automations delete <id-or-name> [--force]", summary: "Archive a Cloud Automation; its run history is kept", run: automations.remove },
   },
   approvals: {
     list: { usage: "approvals list [--pending] [--agent <id-or-name>]", summary: "List your Cloud coding push approvals, or filter to pending or one agent", run: approvals.list },
@@ -239,6 +250,7 @@ const TEXT_OPTIONS = [
   "teams", "file", "brief", "brief-file", "connectors", "budget", "per", "instructions", "at", "on", "timezone", "provider",
   "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask", "storage", "input", "workflow", "run", "filter",
   "header", "prefix", "rule", "api", "login", "program", "env", "username", "data", "link", "via", "key",
+  "poll", "wait", "set", "instructions-file", "every", "once", "model",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -268,6 +280,9 @@ function parse(argv: string[]) {
         pending: { type: "boolean" },
         mine: { type: "boolean" },
         urgent: { type: "boolean" },
+        start: { type: "boolean" },
+        "create-team": { type: "boolean" },
+        clear: { type: "boolean" },
         ...Object.fromEntries(TEXT_OPTIONS.map((option) => [option, { type: "string" } as const])),
       },
     })
@@ -392,6 +407,16 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       link: textOption(values, "link"),
       via: textOption(values, "via"),
       key: textOption(values, "key"),
+      start: values.start === true,
+      poll: textOption(values, "poll"),
+      wait: textOption(values, "wait"),
+      createTeam: values["create-team"] === true,
+      set: textOption(values, "set"),
+      clear: values.clear === true,
+      instructionsFile: textOption(values, "instructions-file"),
+      every: textOption(values, "every"),
+      once: textOption(values, "once"),
+      model: textOption(values, "model"),
     }
     const exitCode = await command.run({ io, flags, json, args })
     return typeof exitCode === "number" ? exitCode : 0
