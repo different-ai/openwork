@@ -1,9 +1,11 @@
 import { Check, Circle } from "lucide-react";
 import { passwordRuleStates } from "../_lib/password-rules";
 
+export const PASSWORD_RULES_ID = "signup-password-rules";
+
 export function PasswordRules({ password }: { password: string }) {
   return (
-    <ul className="m-0 grid list-none gap-1 p-0 text-sm" aria-label="Password requirements">
+    <ul id={PASSWORD_RULES_ID} className="m-0 grid list-none gap-1 p-0 text-sm" aria-label="Password requirements">
       {passwordRuleStates(password).map((rule) => (
         <li
           key={rule.id}
