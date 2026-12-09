@@ -1075,9 +1075,17 @@ user name and password (`%40`, `%3A`, `%2F`).
 | `smtp://host[:port]?tls=none` | A relay on a trusted network that takes no TLS. It cannot carry a user name or password. |
 | `ses://REGION[?configurationSet=NAME]` | Amazon SES through its API, with the AWS credentials of the pod: an IAM role through EKS Pod Identity or IRSA, the ECS task role, or `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the Secret. No mail password exists. The chart runs Den API as the namespace's `default` service account, so associate the role with that one. |
 
-Any provider that offers SMTP works with the first two forms: SendGrid,
-Postmark, Mailgun, Resend, Microsoft 365, Google Workspace's SMTP relay and
-Azure Communication Services.
+Any provider that offers SMTP works with the first two forms, on any cloud:
+
+| Service | `emailUrl` |
+|---|---|
+| Azure Communication Services Email | `smtp://SMTP_USERNAME:CLIENT_SECRET@smtp.azurecomm.net:587`, with the SMTP username set up on the Communication Services resource and the client secret of its Microsoft Entra app. `EMAIL_FROM` must be an address on a domain connected to that resource. |
+| Google Workspace SMTP relay | `smtp://user%40example.com:APP_PASSWORD@smtp-relay.gmail.com:587`, or `smtp://smtp-relay.gmail.com:587` when the relay allows the cluster's outbound IP address. |
+| SendGrid | `smtp://apikey:API_KEY@smtp.sendgrid.net:587` |
+| Postmark, Mailgun, Resend | Their SMTP host, port 587 or 465, and the SMTP credentials they issue. |
+
+Google Cloud has no transactional mail service of its own and blocks outbound
+port 25, so on GKE use one of these over port 587 or 465.
 
 For `ses://`, verify the `EMAIL_FROM` domain (or address) in SES, move the
 account out of the SES sandbox, and give the role these permissions:
