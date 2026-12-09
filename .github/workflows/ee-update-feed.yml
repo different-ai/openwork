@@ -16,6 +16,7 @@ jobs:
   resign:
     name: Re-sign the update feed
     runs-on: ubuntu-latest
+    if: github.repository == 'different-ai/openwork'
     environment:
       name: update-feed
       deployment: false
@@ -30,10 +31,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check for the signing key
+        id: key
+        env:
+          OPENWORK_FEED_KEY: ${{ secrets.OPENWORK_FEED_KEY }}
+        run: bash .github/scripts/ee-update-feed.sh check-key
+
       - name: Install differently
+        if: ${{ steps.key.outputs.signing == 'true' }}
         run: bash .github/scripts/ee-update-feed.sh install
 
       - name: Sign the feed again and publish it
+        if: ${{ steps.key.outputs.signing == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           OPENWORK_FEED_KEY: ${{ secrets.OPENWORK_FEED_KEY }}

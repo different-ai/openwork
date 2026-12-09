@@ -9,6 +9,7 @@
 # update.keys, changes it, signs it with the private key in OPENWORK_FEED_KEY,
 # checks the result and uploads it back.
 #
+#   ee-update-feed.sh check-key      say whether OPENWORK_FEED_KEY is set (step output signing)
 #   ee-update-feed.sh install        install the pinned differently CLI
 #   ee-update-feed.sh add CHART.tgz  list a pushed chart on the stable channel
 #   ee-update-feed.sh resign         sign the same list again before it expires
@@ -182,6 +183,16 @@ resign() {
 
 command="${1:-}"
 case "$command" in
+  check-key)
+    # Until the update-feed environment holds the key, the feed jobs change
+    # nothing and pass, so chart releases and the weekly run stay green.
+    if [ -n "${OPENWORK_FEED_KEY:-}" ]; then
+      echo "signing=true" >> "${GITHUB_OUTPUT:-/dev/null}"
+    else
+      echo "::notice::OPENWORK_FEED_KEY is not set in the update-feed environment, so the update feed was left as it is. Add the secret to publish the feed."
+      echo "signing=false" >> "${GITHUB_OUTPUT:-/dev/null}"
+    fi
+    ;;
   install)
     install_cli
     ;;
@@ -192,6 +203,6 @@ case "$command" in
     if [ "$command" = add ]; then add "${2:?supply the chart archive}"; else resign; fi
     ;;
   *)
-    fail "usage: ee-update-feed.sh install | add CHART.tgz | resign"
+    fail "usage: ee-update-feed.sh check-key | install | add CHART.tgz | resign"
     ;;
 esac
