@@ -8,7 +8,7 @@
  * stable line through an ordinary update. The label is fixed so a version
  * can never name a customer.
  */
-import { compareStableVersions, highestStableVersion } from "../versions.mjs";
+import { compareStableVersions, highestStableVersion, parseStableVersion } from "../versions.mjs";
 
 export const ISOLATED_LABEL = "iso";
 export const ISOLATED_VERSION_PATTERN = /^((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-iso\.([1-9]\d*)$/;
@@ -68,12 +68,19 @@ export function isolatedTagFor(version) {
  */
 export function validateOrderingWindow({ version, stableVersions }) {
   const problems = [];
+  const released = [];
+  for (const stable of Array.isArray(stableVersions) ? stableVersions : []) {
+    if (isCanonicalStableVersion(stable)) {
+      released.push(stable);
+    } else if (parseStableVersion(stable)) {
+      problems.push(`Released stable version ${stable} is not canonical.`);
+    }
+  }
   const isolated = parseIsolatedVersion(version);
   if (!isolated) {
     problems.push(`Version ${String(version)} is not an isolated release version (expected X.Y.Z-${ISOLATED_LABEL}.N).`);
     return { ok: false, currentStable: null, successor: null, problems };
   }
-  const released = (Array.isArray(stableVersions) ? stableVersions : []).filter(isCanonicalStableVersion);
   const currentStable = highestStableVersion(released);
   if (!currentStable) {
     problems.push("No stable release exists to order the isolated version against.");

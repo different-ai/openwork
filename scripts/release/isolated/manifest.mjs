@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
+import { types } from "node:util";
 import { EE_IMAGES } from "../../../.github/scripts/ee-image-inputs.mjs";
-import { isSourceSha, isolatedTagFor, parseIsolatedVersion } from "./identity.mjs";
+import { isCanonicalStableVersion, isSourceSha, isolatedTagFor, parseIsolatedVersion } from "./identity.mjs";
 
 export const MANIFEST_KIND = "openwork-isolated-release";
 export const MANIFEST_SCHEMA_VERSION = 1;
@@ -31,6 +32,8 @@ const repositoryArtifactFields = [...artifactFields, "repository"];
 const pinFields = ["id", "pin"];
 const notApplicableFields = ["id", "notApplicable"];
 const digestPattern = /^sha256:[a-f0-9]{64}$/;
+const pinPattern = /^v?(\d+\.\d+\.\d+)(?:-[a-zA-Z0-9]+(?:\.[a-zA-Z0-9]+)*)?$/;
+const maxProblems = 50;
 
 export function requiredComponentIds() {
   return [...groupById.keys()].sort();
@@ -42,10 +45,22 @@ export function componentGroup(id) {
   return group;
 }
 
-function isRecord(value) {
-  if (value === null || typeof value !== "object") return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
+function readRecord(value, label, report) {
+  if (value === null || typeof value !== "object" || types.isProxy(value) || Array.isArray(value)
+      || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) {
+    report(`${label} must be a plain object.`);
+    return null;
+  }
+  const record = Object.create(null);
+  for (const field of Reflect.ownKeys(value)) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, field);
+    if (typeof field !== "string" || !descriptor.enumerable || !Object.hasOwn(descriptor, "value")) {
+      report(`${label} field ${String(field)} must be an enumerable string-keyed data property.`);
+    } else {
+      record[field] = descriptor.value;
+    }
+  }
+  return record;
 }
 
 function componentForm(component) {
@@ -60,90 +75,115 @@ function componentFields(form, group) {
   return group === "images" || group === "chart" ? repositoryArtifactFields : artifactFields;
 }
 
-function checkFields(record, allowed, label, problems) {
-  for (const field of Reflect.ownKeys(record)) {
-    if (!allowed.includes(field)) problems.push(`${label} has unknown field ${String(field)}.`);
+function checkFields(record, allowed, label, report) {
+  for (const field of Object.keys(record)) {
+    if (!allowed.includes(field)) report(`${label} has unknown field ${field}.`);
   }
 }
 
 export function validateManifest(manifest) {
   const problems = [];
-  if (!isRecord(manifest)) return { ok: false, problems: ["Manifest must be an object."] };
+  let problemCount = 0;
+  const report = (problem) => {
+    problemCount += 1;
+    if (problems.length < maxProblems) problems.push(problem);
+  };
+  const record = readRecord(manifest, "Manifest", report);
+  if (!record) return { ok: false, problems };
 
-  checkFields(manifest, manifestFields, "Manifest", problems);
-  if (manifest.kind !== MANIFEST_KIND) problems.push(`Manifest kind must be ${MANIFEST_KIND}.`);
-  if (manifest.schemaVersion !== MANIFEST_SCHEMA_VERSION) {
-    problems.push(`Manifest schemaVersion must be ${MANIFEST_SCHEMA_VERSION}.`);
+  checkFields(record, manifestFields, "Manifest", report);
+  if (record.kind !== MANIFEST_KIND) report(`Manifest kind must be ${MANIFEST_KIND}.`);
+  if (record.schemaVersion !== MANIFEST_SCHEMA_VERSION) {
+    report(`Manifest schemaVersion must be ${MANIFEST_SCHEMA_VERSION}.`);
   }
-  const version = parseIsolatedVersion(manifest.version);
+  const version = parseIsolatedVersion(record.version);
   if (!version) {
-    problems.push("Manifest version must be an isolated version (X.Y.Z-iso.N).");
+    report("Manifest version must be an isolated version (X.Y.Z-iso.N).");
   } else {
-    if (manifest.tag !== isolatedTagFor(manifest.version)) problems.push("Manifest tag must match its version.");
-    if (manifest.successor !== version.base) problems.push("Manifest successor must match its version's stable base.");
+    if (record.tag !== isolatedTagFor(record.version)) report("Manifest tag must match its version.");
+    if (record.successor !== version.base) report("Manifest successor must match its version's stable base.");
   }
-  if (!isSourceSha(manifest.sourceSha)) problems.push("Manifest sourceSha must be 40 lowercase hex characters.");
-  if (!Array.isArray(manifest.components)) problems.push("Manifest components must be an array.");
+  if (!isSourceSha(record.sourceSha)) report("Manifest sourceSha must be 40 lowercase hex characters.");
+  const components = !types.isProxy(record.components) && Array.isArray(record.components) ? record.components : [];
+  if (components !== record.components) report("Manifest components must be an array.");
 
   const seenIds = new Set();
+  const seenRepositories = new Map();
   const artifactGroups = new Set();
   const notApplicableGroups = new Set();
-  for (const [index, component] of (Array.isArray(manifest.components) ? manifest.components : []).entries()) {
-    if (!isRecord(component)) {
-      problems.push(`Component at index ${index} must be an object.`);
+  for (let index = 0; index < components.length; index += 1) {
+    const entry = Object.getOwnPropertyDescriptor(components, index);
+    const indexLabel = `Component at index ${index}`;
+    if (!entry || !Object.hasOwn(entry, "value")) {
+      report(`${indexLabel} must be an own data entry.`);
       continue;
     }
+    const component = readRecord(entry.value, indexLabel, report);
+    if (!component) continue;
     const { id } = component;
     const group = groupById.get(id);
-    const label = typeof id === "string" ? `Component ${id}` : `Component at index ${index}`;
-    if (!group) problems.push(`${label} has an unknown component id.`);
+    const label = typeof id === "string" ? `Component ${id}` : indexLabel;
+    if (!group) report(`${label} has an unknown component id.`);
     if (typeof id === "string") {
-      if (seenIds.has(id)) problems.push(`Duplicate component id: ${id}.`);
+      if (seenIds.has(id)) report(`Duplicate component id: ${id}.`);
       seenIds.add(id);
     }
 
     const form = componentForm(component);
-    checkFields(component, componentFields(form, group), label, problems);
+    checkFields(component, componentFields(form, group), label, report);
     if (form === "pin") {
-      if (group !== "runtime") problems.push(`${label} may not use a runtime pin.`);
-      if (typeof component.pin !== "string" || component.pin.trim().length === 0) {
-        problems.push(`${label} pin must be a non-empty version string.`);
+      if (group !== "runtime") report(`${label} may not use a runtime pin.`);
+      const pin = typeof component.pin === "string" ? pinPattern.exec(component.pin) : null;
+      if (!pin || !isCanonicalStableVersion(pin[1])) {
+        report(`${label} pin must be an exact version (v optional, X.Y.Z with optional prerelease).`);
       }
     } else if (form === "notApplicable") {
-      if (group === "runtime") problems.push(`${label} may not be marked notApplicable.`);
+      if (group === "runtime") report(`${label} may not be marked notApplicable.`);
       if (typeof component.notApplicable !== "string" || component.notApplicable.trim().length < 10) {
-        problems.push(`${label} notApplicable reason must be at least 10 characters.`);
+        report(`${label} notApplicable reason must be at least 10 characters.`);
       }
       if (group) notApplicableGroups.add(group);
     } else {
-      if (group === "runtime") problems.push(`${label} must use a runtime pin.`);
+      if (group === "runtime") report(`${label} must use a runtime pin.`);
       if (group && group !== "runtime") artifactGroups.add(group);
-      if (component.version !== manifest.version || !Object.hasOwn(component, "version")) {
-        problems.push(`${label} version must match the manifest version.`);
+      if (component.version !== record.version || !Object.hasOwn(component, "version")) {
+        report(`${label} version must match the manifest version.`);
       }
-      if (component.sourceSha !== manifest.sourceSha || !Object.hasOwn(component, "sourceSha")) {
-        problems.push(`${label} sourceSha must match the manifest sourceSha.`);
+      if (component.sourceSha !== record.sourceSha || !Object.hasOwn(component, "sourceSha")) {
+        report(`${label} sourceSha must match the manifest sourceSha.`);
       }
       if (typeof component.digest !== "string" || !digestPattern.test(component.digest)) {
-        problems.push(`${label} digest must be sha256: followed by 64 lowercase hex characters.`);
+        report(`${label} digest must be sha256: followed by 64 lowercase hex characters.`);
       }
-      if (Object.hasOwn(component, "repository") && typeof component.repository !== "string") {
-        problems.push(`${label} repository must be a string.`);
+      if (Object.hasOwn(component, "repository")) {
+        if (typeof component.repository !== "string") {
+          report(`${label} repository must be a string.`);
+        } else if (group === "images" || group === "chart") {
+          const repository = component.repository.toLowerCase().replace(/\/+$/, "");
+          if (seenRepositories.has(repository)) {
+            report(`${label} has a duplicate repository shared with ${seenRepositories.get(repository)}: ${component.repository}.`);
+          } else {
+            seenRepositories.set(repository, id);
+          }
+        }
       }
     }
   }
 
   for (const id of requiredComponentIds()) {
-    if (!seenIds.has(id)) problems.push(`Missing required component id: ${id}.`);
+    if (!seenIds.has(id)) report(`Missing required component id: ${id}.`);
   }
   for (const group of artifactGroups) {
-    if (notApplicableGroups.has(group)) problems.push(`Group ${group} mixes artifacts and not-applicable entries.`);
+    if (notApplicableGroups.has(group)) report(`Group ${group} mixes artifacts and not-applicable entries.`);
   }
   if (artifactGroups.has("images") !== artifactGroups.has("chart")) {
-    problems.push("Images and chart artifacts must be included together.");
+    report("Images and chart artifacts must be included together.");
   }
-  if (artifactGroups.size === 0) problems.push("Manifest must include at least one artifact.");
-  return { ok: problems.length === 0, problems };
+  if (artifactGroups.size === 0) report("Manifest must include at least one artifact.");
+  if (problemCount > maxProblems) {
+    problems[maxProblems - 1] = `${problemCount - maxProblems + 1} more problems omitted.`;
+  }
+  return { ok: problemCount === 0, problems };
 }
 
 function assertValid(manifest) {
@@ -156,10 +196,18 @@ function orderedFields(record, fields) {
 }
 
 function canonicalManifest(manifest) {
-  const components = [...manifest.components]
+  const components = Array.from({ length: manifest.components.length }, (_, index) => manifest.components[index])
     .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
     .map((component) => orderedFields(component, componentFields(componentForm(component), componentGroup(component.id))));
-  return orderedFields({ ...manifest, components }, manifestFields);
+  return {
+    schemaVersion: manifest.schemaVersion,
+    kind: manifest.kind,
+    version: manifest.version,
+    tag: manifest.tag,
+    sourceSha: manifest.sourceSha,
+    successor: manifest.successor,
+    components,
+  };
 }
 
 export function buildManifest({ version, sourceSha, components }) {
@@ -206,7 +254,7 @@ export async function verifyInventory(manifest, readObject) {
       continue;
     }
     if (bytes === null) problems.push(`Missing artifact: ${id}.`);
-    else if (!(bytes instanceof Uint8Array)) problems.push(`Expected bytes for artifact: ${id}.`);
+    else if (!types.isUint8Array(bytes)) problems.push(`Expected bytes for artifact: ${id}.`);
     else if (digestBytes(bytes) !== digest) problems.push(`Digest mismatch for artifact: ${id}.`);
   }
   return { ok: problems.length === 0, problems };

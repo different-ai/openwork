@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { isCanonicalStableVersion } from "./identity.mjs";
 import {
   JOURNAL_PATH,
   compareMigrationJournals,
@@ -73,6 +74,21 @@ void test("different timestamps for the same tag diverge", () => {
   assert.match(problems.join(" "), /2500.*2000/);
 });
 
+void test("an extra stable migration in the middle is divergent, not stable-ahead", () => {
+  const inserted = { idx: 2, tag: "inserted", when: 1500 };
+  const result = compare([first, second, third], [first, inserted, { ...second, idx: 3 }, { ...third, idx: 4 }]);
+  assert.equal(result.state, "divergent");
+  assert.equal(result.ok, false);
+  assert.equal(result.divergesAt, 2);
+});
+
+void test("the same tags in a different order are divergent", () => {
+  const result = compare([first, second, third], [first, { ...second, tag: third.tag }, { ...third, tag: second.tag }]);
+  assert.equal(result.state, "divergent");
+  assert.equal(result.ok, false);
+  assert.equal(result.divergesAt, 2);
+});
+
 void test("parseJournal picks only the migration identity fields", () => {
   const entry = { ...first, version: "5", breakpoints: true };
   assert.deepEqual(parseJournal(journalText([entry])), [first]);
@@ -104,47 +120,120 @@ void test("parseJournal rejects equal or decreasing timestamps", () => {
   }
 });
 
-void test("readJournalAtRevision uses git show with an argument array for each supported revision", () => {
-  for (const revision of ["Ab12".repeat(10), "HEAD", "v1.2.3", "isolated/1.2.3-iso.4"]) {
+const showJournal = (ref) => ["show", "--end-of-options", `${ref}:${JOURNAL_PATH}`];
+const checkTag = (ref) => ["show-ref", "--exists", "--end-of-options", ref];
+
+void test("readJournalAtRevision prefers fully qualified refs/tags and uses argv for each revision form", () => {
+  for (const revision of ["ab12".repeat(10), "HEAD", "v1.2.3", "isolated/1.2.3-iso.4"]) {
+    const calls = [];
+    const isolated = revision.startsWith("isolated/");
+    const resolvedRef = revision.startsWith("v") || isolated ? `refs/tags/${revision}` : revision;
     const result = readJournalAtRevision(revision, {
       cwd: ".",
-      run(command, args, { cwd, encoding, env }) {
-        assert.equal(command, "git");
-        assert.deepEqual(args, ["show", `${revision}:${JOURNAL_PATH}`]);
-        assert.equal(cwd, ".");
-        assert.equal(encoding, "utf8");
-        assert.equal(env.GIT_NO_LAZY_FETCH, "1");
+      run(command, args, options) {
+        calls.push({ command, args, ...options });
         return journalText([first]);
       },
     });
-    assert.deepEqual(result, [first]);
+    assert.deepEqual(result, { entries: [first], resolvedRef });
+    assert.deepEqual(calls.map(({ args }) => args), isolated ? [checkTag(resolvedRef), showJournal(resolvedRef)] : [showJournal(resolvedRef)]);
+    for (const { command, cwd, encoding, env, stdio } of calls) {
+      assert.equal(command, "git");
+      assert.equal(cwd, ".");
+      assert.equal(encoding, "utf8");
+      assert.equal(env.GIT_NO_LAZY_FETCH, "1");
+      assert.deepEqual(stdio, ["ignore", "pipe", "pipe"]);
+    }
+  }
+});
+
+void test("only a missing isolated tag can fall back to its qualified branch", () => {
+  const revision = "isolated/1.2.3-iso.4";
+  const branch = `refs/heads/${revision}`;
+  const tag = `refs/tags/${revision}`;
+  const calls = [];
+  const result = readJournalAtRevision(revision, { run(_command, args) {
+    calls.push(args);
+    if (args[0] === "show-ref") throw Object.assign(new Error("missing ref"), { status: 2 });
+    return journalText([first]);
+  } });
+  assert.deepEqual(calls, [checkTag(tag), showJournal(branch)]);
+  assert.deepEqual(result, { entries: [first], resolvedRef: branch });
+
+  for (const [input, failAt, expectedCalls] of [
+    [revision, "show-ref", [checkTag(tag)]],
+    [revision, "show", [checkTag(tag), showJournal(tag)]],
+    ["v1.2.3", "show", [showJournal("refs/tags/v1.2.3")]],
+  ]) {
+    calls.length = 0;
+    assert.throws(() => readJournalAtRevision(input, { run(_command, args) {
+      calls.push(args);
+      if (args[0] === failAt) throw Object.assign(new Error("git failure"), { status: 1 });
+    } }), /could not (check|read)/);
+    assert.deepEqual(calls, expectedCalls);
   }
 });
 
 void test("readJournalAtRevision rejects other revision syntax before invoking git", () => {
   for (const revision of [
     "--help", "-v1.2.3", "HEAD..v1.2.3", "HEAD^", "HEAD:other", "HEAD ", " HEAD", "HEAD\n", "v1. 2.3",
-    "a".repeat(39), "main", "v1.2.3-iso.4", "refs/tags/v1.2.3", "isolated/1.2.3-iso.4/extra", null,
+    "a".repeat(39), "A".repeat(40), "main", "v1.2.3-iso.4", "refs/tags/v1.2.3", "isolated/1.2.3-iso.4/extra", null,
+    "v01.2.3", "isolated/1.2.3-iso.0", "v1.2", "V1.2.3",
   ]) {
-    assert.throws(() => readJournalAtRevision(revision, { run: () => assert.fail("git should not run") }), /Invalid migration revision/);
+    let calls = 0;
+    assert.throws(() => readJournalAtRevision(revision, { run: () => { calls += 1; } }), /Invalid migration revision/);
+    assert.equal(calls, 0);
   }
 });
 
 void test("preflightReturnToStable returns the comparison with both revisions", () => {
   const isolatedRevision = "isolated/1.2.3-iso.4";
   const stableRevision = "v1.2.4";
-  const revisions = [];
+  const isolatedResolvedRef = `refs/tags/${isolatedRevision}`;
+  const stableResolvedRef = `refs/tags/${stableRevision}`;
+  const calls = [];
   const result = preflightReturnToStable({
     isolatedRevision,
     stableRevision,
-    run(_command, [_show, object]) {
-      const revision = object.split(":")[0];
-      revisions.push(revision);
-      return journalText(revision === isolatedRevision ? [first] : [first, second]);
+    run(_command, args) {
+      calls.push(args);
+      return journalText(args[2] === `${isolatedResolvedRef}:${JOURNAL_PATH}` ? [first] : [first, second]);
     },
   });
-  assert.deepEqual(revisions, [isolatedRevision, stableRevision]);
-  assert.deepEqual(result, { ...compare([first], [first, second]), isolatedRevision, stableRevision });
+  assert.deepEqual(calls, [checkTag(isolatedResolvedRef), showJournal(isolatedResolvedRef), showJournal(stableResolvedRef)]);
+  assert.deepEqual(result, {
+    ...compare([first], [first, second]), isolatedRevision, stableRevision, isolatedResolvedRef, stableResolvedRef,
+  });
+});
+
+void test("preflightReturnToStable reports each unreadable side without leaking stderr", () => {
+  const isolatedRevision = "a".repeat(40);
+  const stableRevision = "HEAD";
+  for (const failingSides of [["isolated", "stable"], ["isolated"], ["stable"]]) {
+    const calls = [];
+    const result = preflightReturnToStable({
+      isolatedRevision,
+      stableRevision,
+      run(_command, args) {
+        calls.push(args);
+        if (args[2].startsWith(`${isolatedRevision}:`) && failingSides.includes("isolated")) {
+          throw Object.assign(new Error("git failed in private/local/path"), { stderr: "private/local/path" });
+        }
+        if (args[2].startsWith("HEAD:") && failingSides.includes("stable")) return "private/local/path";
+        return journalText([first]);
+      },
+    });
+    assert.deepEqual(calls, [showJournal(isolatedRevision), showJournal(stableRevision)]);
+    assert.deepEqual(result, {
+      ok: false,
+      state: "unreadable",
+      problems: failingSides.map((side) => side === "isolated"
+        ? `isolated side: ${isolatedRevision}: could not read the migration journal at ${isolatedRevision}.`
+        : `stable side: ${stableRevision}: invalid migration journal at ${stableRevision}.`),
+      isolatedRevision,
+      stableRevision,
+    });
+  }
 });
 
 void test("the repository journal is identical to itself and ahead of its previous prefix", () => {
@@ -159,20 +248,20 @@ void test("the repository journal is identical to itself and ahead of its previo
 
 void test("the latest local stable tag's journal is a prefix of the repository journal", (t) => {
   const tags = execFileSync("git", ["tag", "--list", "v*", "--sort=-version:refname"], { cwd: root, encoding: "utf8" });
-  const tag = tags.split("\n").find((value) => /^v\d+\.\d+\.\d+$/.test(value));
+  const tag = tags.split("\n").find((value) => value.startsWith("v") && isCanonicalStableVersion(value.slice(1)));
   if (!tag) {
     t.diagnostic("No local stable tags; exercising the comparison with an injected tag fixture instead.");
     const result = preflightReturnToStable({
       isolatedRevision: "v1.2.3",
       stableRevision: "HEAD",
-      run: (_command, [_show, object]) => journalText(object.startsWith("HEAD:") ? [first, second] : [first]),
+      run: (_command, args) => journalText(args[2].startsWith("HEAD:") ? [first, second] : [first]),
     });
     assert.equal(result.ok, true);
     assert.equal(result.state, "stable-ahead");
     return;
   }
 
-  const result = compareMigrationJournals({ isolated: readJournalAtRevision(tag), stable: readRepositoryJournal() });
+  const result = compareMigrationJournals({ isolated: readJournalAtRevision(tag).entries, stable: readRepositoryJournal() });
   assert.equal(result.ok, true, result.problems.join(" "));
   t.diagnostic(`Compared ${tag} with the repository journal: ${result.state}.`);
 });

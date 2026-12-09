@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { targetedStableUpdaterFeed } from "../../../apps/desktop/electron/updater.mjs";
-import { compareReleaseVersions } from "./identity.mjs";
+import { compareReleaseVersions, validateOrderingWindow } from "./identity.mjs";
 
 const isolated = "0.18.77-iso.1";
 const successor = "0.18.77";
@@ -24,6 +24,15 @@ test("the stable targeted path refuses an isolated target even in recovery mode"
       /must use the stable x\.y\.z format/,
     );
   }
+});
+
+test("a non-canonical stable version cannot open a window the desktop updater considers older", () => {
+  const version = "1.0.1-iso.1";
+  const released = "01.0.1";
+  assert.throws(() => targetedStableUpdaterFeed(released, "1.0.1"), notNewer);
+  const result = validateOrderingWindow({ version, stableVersions: ["1.0.0", released] });
+  assert.equal(result.ok, false);
+  assert.ok(result.problems.some((problem) => problem.includes(released)));
 });
 
 test("the release comparator agrees with the desktop updater for canonical stable targets", () => {

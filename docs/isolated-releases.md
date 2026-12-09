@@ -9,12 +9,12 @@ Use the normal stable path for a general rollout, when the deployment can wait, 
 
 | Area | What exists today | What does not exist |
 | --- | --- | --- |
-| Plan | Checks version order, records a source SHA and evaluates local workflow ref filters. | No refs are created or pushed. |
+| Plan | Checks version order, resolves the source SHA and evaluates the workflow ref filters stored at that commit. | No refs are created or pushed. |
 | Manifest | Defines the complete inventory and verifies local artifact bytes against it. | The tooling does not build or publish artifacts. |
 | Rehearsal | Simulates publication, assignment, rollback and return in a local file store. | No real deployments are assigned or changed. |
 | Helm | Produces a values overlay and provides helpers for checking rendered tags and observed image digests. | The chart does not pin image digests. |
 | Migration preflight | Compares migration journals from two local Git revisions. | It does not inspect databases or execute migrations. |
-| Managed deployments | Tests protect the provider-wide stable release defaults. | Den has no per-deployment release assignment. |
+| Managed deployments | A test pins that the atomic provider-wide release setting rejects isolated versions. | Den has no per-deployment release assignment. The legacy fallback settings still parse prerelease versions. |
 | Desktop | IT-managed update mode supports direct software distribution. | There is no isolated desktop update feed. |
 
 Nothing in `scripts/release/isolated.mjs` publishes, tags or deploys.
@@ -64,25 +64,28 @@ Use the reviewed build provenance to establish that link before accepting the ma
 ## Procedure
 
 Run local commands from the repository root. Example versions and filenames are placeholders.
+Steps 1 to 4 are local preparation. Do not publish artifacts or start a real opt-in until the staging rehearsal is recorded and an independent approver has signed off (see [Approval before a real isolated release](#approval-before-a-real-isolated-release)).
 The examples assume `PROPOSED_VERSION`, `APPROVED_SHA` and `CURRENT_STABLE` hold the chosen isolated version,
 full approved commit SHA and highest released stable version.
 
-1. **Plan.** Check the version and reserved ref against the local workflow files.
+1. **Plan.** Check the version, and check the reserved ref against the workflow files stored at the source commit.
 
    ```sh
    node scripts/release/isolated.mjs plan --version "$PROPOSED_VERSION" --sha "$APPROVED_SHA" --stable "$CURRENT_STABLE"
    ```
 
    Pass `--ref` instead of `--sha` to resolve a local ref once, then use only the resulting SHA.
-   `--sha` checks the format, not the presence or approval of that commit.
+   The commit must exist in the local repository, because `plan` reads `.github/workflows` at that commit and fails if it cannot.
+   `plan` does not check that the commit was approved.
    Repeat `--stable` to give several released versions, or omit it to read local stable tags.
-   Confirm that the stable version inputs and workflow files are current before relying on the result.
+   Confirm that the stable version inputs are current before relying on the result.
    Stop if a tag or branch with the reserved name would trigger a workflow or if the check cannot read its trigger syntax.
 
 2. **Build and collect artifacts.** This step is outside the tooling today.
    Use existing reviewed build paths from the approved SHA and keep their signing and approval gates.
    Do not use a publisher or promotion path that moves stable defaults or `latest`.
-   Record the built artifacts and their digests in `isolated-manifest.json`.
+   Create `isolated-manifest.json` with `buildManifest` from [`manifest.mjs`](../scripts/release/isolated/manifest.mjs), covering every ID that `requiredComponentIds()` returns. The command line verifies a manifest and does not generate one.
+   For each image, record the OCI index or manifest digest that the registry reports, and store those exact index or manifest bytes as the artifact. An image archive hashes to a different value.
    Under `artifacts`, put each artifact's bytes at the path named by its component ID.
    For example, the file for `chart/openwork-ee` is `artifacts/chart/openwork-ee`.
 
@@ -124,15 +127,17 @@ full approved commit SHA and highest released stable version.
 
    Use the normal namespace and other required settings for the target deployment.
    After upgrading, check the running image digests against the manifest and verify deployment health.
+   A runtime can report the digest of one platform image instead of the multi-platform index. Accept it only after confirming that it belongs to the approved index, and pass that mapping as `platformDigests` to `verifyDeployedDigests`.
+   For a mirrored registry, pass the mirror names as `repositoryMap`. A render in which no approved image is found fails the check.
    If an expected image is absent or cannot be matched to its manifest entry, stop.
    The checks in [`selfhost.mjs`](../scripts/release/isolated/selfhost.mjs) compare matching image references supplied to them.
    They do not query the cluster or check that every expected image was supplied.
    Commands that talk to a cluster belong to the operator and are not run by this tooling.
 
 6. **Managed deployment opt-in.** This is not available in Den today.
-   The [managed release setting](managed-deployments.md#stable-release-currency) is provider-wide and accepts stable versions only.
-   The [Den guard test](../ee/apps/den-api/test/isolated-release-guards.test.ts) verifies that isolated defaults are rejected for both providers.
-   Do not change a provider-wide default to target one deployment.
+   The [managed release setting](managed-deployments.md#stable-release-currency) is provider-wide. Its atomic form accepts stable versions only, and the [Den guard test](../ee/apps/den-api/test/isolated-release-guards.test.ts) pins that for both providers.
+   The legacy fallback settings can parse a prerelease version, and they are provider-wide too.
+   Do not change either provider-wide setting to target one deployment.
    A managed opt-in needs a per-deployment assignment path that has not been built.
 
 7. **Desktop.** There is no isolated feed, and the targeted stable updater rejects an isolated target.
@@ -150,7 +155,8 @@ For Helm, use the recorded chart and complete values, including the prior overla
 Do not reuse saved values that still contain the failed image tag.
 Verify the restored version, image digests and health. Do not change shared defaults.
 
-In the local model, rollback requires an independent approval and a last known good release.
+In the local model, each assignment, rollback and return requires an approval that names the action, deployment, target version and the deployment record revision it was granted against, so it cannot be reused for another step.
+Rollback also requires a last known good release.
 It refuses a missing or changed isolated manifest, missing or changed artifact bytes, and a stale deployment revision.
 A successful rollback clears the last known good slot so a second rollback cannot switch back to the failed release.
 The local rollback changes a record, not a live deployment or its schema.
@@ -159,12 +165,14 @@ Do not put old code back over a changed schema without a tested recovery plan.
 ## Return to stable
 
 Wait for the stable successor that contains the fix, or a later stable release that contains it.
-Use the local revision for the installed isolated commit and the local revision for that stable release.
-For example, with `STABLE_SHA` set to the verified stable commit SHA:
+Use the approved SHA of the installed isolated commit and the tag of that stable release. Fetch the tag first.
+For example, with `STABLE_VERSION` set to the stable release version:
 
 ```sh
-node scripts/release/isolated.mjs preflight-return --isolated "$APPROVED_SHA" --stable "$STABLE_SHA"
+node scripts/release/isolated.mjs preflight-return --isolated "$APPROVED_SHA" --stable "v$STABLE_VERSION"
 ```
+
+A tag name is read from `refs/tags`, so a branch with the same name cannot stand in for it.
 
 The command reads [`_journal.json`](../ee/packages/den-db/drizzle/meta/_journal.json) at both revisions.
 It compares migration indexes, tags and timestamps. It does not compare SQL hashes or live migration receipts.
@@ -175,6 +183,7 @@ It compares migration indexes, tags and timestamps. It does not compare SQL hash
 | `stable-ahead` | The isolated journal is an exact prefix of stable. Test the added migrations in staging, then use the normal stable upgrade. |
 | `isolated-ahead` | Stable is missing migrations present in isolated. Stop and wait for a stable release that includes the matching history. |
 | `divergent` | The two journals disagree at an index. Stop and review a migration recovery plan before attempting any return. |
+| `unreadable` | A journal could not be read at one or both revisions. Fetch the missing revision and run the command again. |
 
 For Helm, upgrade to the reviewed stable chart with the full stable values and no isolated overlay or saved isolated tag.
 For desktop, deploy the stable update through the active update mode. IT-managed devices still need direct distribution.

@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import constants from "../../../constants.json" with { type: "json" };
 import { buildManifest, componentGroup, digestBytes, requiredComponentIds } from "./manifest.mjs";
-import { ConflictError, createFileStore } from "./store.mjs";
+import { ConflictError, StoreIntegrityError, createFileStore } from "./store.mjs";
 
 const version = "0.18.77-iso.1";
 const id = "dep_123abc";
@@ -21,8 +20,8 @@ function fixture(t) {
 function manifestFixture() {
   const sourceSha = "a".repeat(40);
   const pins = {
-    "runtime/opencode-v1": constants.opencodeVersion,
-    "runtime/opencode-v2": constants.opencodeV2Version,
+    "runtime/opencode-v1": "v1.18.33",
+    "runtime/opencode-v2": "2.4.3",
   };
   const components = requiredComponentIds().map((id) => {
     const group = componentGroup(id);
@@ -126,4 +125,96 @@ test("stable defaults can only be read and fingerprinted by raw bytes", (t) => {
   assert.equal(store.stableFingerprint(), digestBytes(raw));
   writeFileSync(path, raw.trim());
   assert.equal(store.stableFingerprint(), digestBytes(raw.trim()));
+});
+
+const controlId = "dep_control";
+
+function seedDefaults(root, store) {
+  writeFileSync(join(root, "stable.json"), '{"chartVersion":"0.18.76"}\n');
+  return store.stableFingerprint();
+}
+
+test("an orphaned lock blocks only its deployment's writers and never exposes staged data", (t) => {
+  const { root, store } = fixture(t);
+  const committed = store.writeDeployment(id, { id, label: "committed" }, { expectedRevision: null });
+  const fingerprint = store.fingerprintDeployment(id);
+  const lock = join(root, "deployments", `${id}.json.lock`);
+  mkdirSync(lock);
+  writeFileSync(join(lock, "next.json"), JSON.stringify({ id, revision: 2, label: "staged" }));
+  assert.throws(() => store.writeDeployment(id, committed, { expectedRevision: 1 }), ConflictError);
+  assert.deepEqual(store.readDeployment(id), committed);
+  assert.equal(store.fingerprintDeployment(id), fingerprint);
+  const other = store.writeDeployment(controlId, { id: controlId }, { expectedRevision: null });
+  assert.deepEqual(store.readDeployment(controlId), other);
+  rmSync(lock, { recursive: true });
+  assert.equal(store.writeDeployment(id, committed, { expectedRevision: 1 }).revision, 2);
+});
+
+test("stable.json linked to a deployment is refused and stable defaults stay untouched", (t) => {
+  const { root, store } = fixture(t);
+  const stableFingerprint = seedDefaults(root, store);
+  const committed = store.writeDeployment(id, { id }, { expectedRevision: null });
+  const stable = join(root, "stable.json");
+  const original = join(root, "original-stable.json");
+  renameSync(stable, original);
+  symlinkSync(join("deployments", `${id}.json`), stable);
+  assert.throws(() => store.readStableDefaults(), StoreIntegrityError);
+  assert.throws(() => store.stableFingerprint(), StoreIntegrityError);
+  assert.deepEqual(store.readDeployment(id), committed);
+  assert.equal(digestBytes(readFileSync(original)), stableFingerprint);
+  rmSync(stable);
+  renameSync(original, stable);
+  assert.equal(store.stableFingerprint(), stableFingerprint);
+});
+
+test("a deployment record linked to another is refused for reads and CAS", (t) => {
+  const { root, store } = fixture(t);
+  const stableFingerprint = seedDefaults(root, store);
+  store.writeDeployment(controlId, { id: controlId }, { expectedRevision: null });
+  const controlFingerprint = store.fingerprintDeployment(controlId);
+  symlinkSync(`${controlId}.json`, join(root, "deployments", `${id}.json`));
+  assert.throws(() => store.readDeployment(id), StoreIntegrityError);
+  assert.throws(() => store.fingerprintDeployment(id), StoreIntegrityError);
+  assert.throws(() => store.writeDeployment(id, { id }, { expectedRevision: 1 }), StoreIntegrityError);
+  assert.equal(store.fingerprintDeployment(controlId), controlFingerprint);
+  assert.equal(store.stableFingerprint(), stableFingerprint);
+});
+
+test("a releases directory linked elsewhere is refused for manifest and object reads and writes", (t) => {
+  const { root, store } = fixture(t);
+  const stableFingerprint = seedDefaults(root, store);
+  const other = join(root, "other");
+  mkdirSync(other);
+  symlinkSync("other", join(root, "releases"));
+  assert.throws(() => store.readManifest(version), StoreIntegrityError);
+  assert.throws(() => store.writeManifest(version, manifestFixture()), StoreIntegrityError);
+  assert.throws(() => store.readObject(version, objectId), StoreIntegrityError);
+  assert.throws(() => store.putObject(version, objectId, bytes), StoreIntegrityError);
+  assert.deepEqual(readdirSync(other), []);
+  assert.equal(store.stableFingerprint(), stableFingerprint);
+});
+
+test("the store root itself may not be a symlink, even with a trailing separator", (t) => {
+  const { root, store } = fixture(t);
+  const stableFingerprint = seedDefaults(root, store);
+  const link = join(root, "linked-root");
+  symlinkSync(".", link);
+  const linkedStore = createFileStore(`${link}/`);
+  assert.throws(() => linkedStore.readStableDefaults(), StoreIntegrityError);
+  assert.throws(() => linkedStore.writeDeployment(id, { id }, { expectedRevision: null }), StoreIntegrityError);
+  assert.equal(store.stableFingerprint(), stableFingerprint);
+});
+
+test("a non-file target and a deployment record with the wrong stored id are refused", (t) => {
+  const { root, store } = fixture(t);
+  const path = join(root, "deployments", `${id}.json`);
+  mkdirSync(path, { recursive: true });
+  assert.throws(() => store.readDeployment(id), StoreIntegrityError);
+  assert.throws(() => store.writeDeployment(id, { id }, { expectedRevision: null }), StoreIntegrityError);
+  rmSync(path, { recursive: true });
+  writeFileSync(path, JSON.stringify({ id: controlId, revision: 1 }));
+  const before = store.fingerprintDeployment(id);
+  assert.throws(() => store.readDeployment(id), StoreIntegrityError);
+  assert.throws(() => store.writeDeployment(id, { id }, { expectedRevision: 1 }), StoreIntegrityError);
+  assert.equal(store.fingerprintDeployment(id), before);
 });

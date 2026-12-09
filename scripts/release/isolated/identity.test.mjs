@@ -47,6 +47,12 @@ test("recognizes only canonical bare stable versions", () => {
   }
 });
 
+test("rejects an unsafe stable version and an unsafe isolated base with a safe sequence", () => {
+  const unsafe = "9007199254740992.0.0";
+  assert.equal(isCanonicalStableVersion(unsafe), false);
+  assert.equal(parseIsolatedVersion(`${unsafe}-iso.1`), null);
+});
+
 test("orders numeric release components and sequences before the same-base stable", () => {
   const ordered = ["0.18.9", "0.18.10-iso.2", "0.18.10-iso.10", "0.18.10", "1.0.0-iso.1"];
   for (const [leftIndex, left] of ordered.entries()) {
@@ -68,11 +74,20 @@ test("finds the numeric highest stable and places the isolated version before it
   const version = "0.18.11-iso.2";
   const result = validateOrderingWindow({
     version,
-    stableVersions: ["0.18.10", "0.18.9", "0.19.0-iso.1", "v0.99.0", "9.00.0"],
+    stableVersions: ["0.18.10", "0.18.9", "0.19.0-iso.1", "0.19.0-alpha.1", "v0.99.0"],
   });
   assert.deepEqual(result, { ok: true, currentStable: "0.18.10", successor: "0.18.11", problems: [] });
   assert.equal(compareReleaseVersions(result.currentStable, version), -1);
   assert.equal(compareReleaseVersions(version, result.successor), -1);
+});
+
+test("rejects the ordering window when the stable tag reader accepts a non-canonical version", () => {
+  for (const stable of ["01.0.1", "9007199254740992.0.0"]) {
+    assert.equal(stableVersionFromTag(`v${stable}`), stable);
+    const result = validateOrderingWindow({ version: "1.0.1-iso.1", stableVersions: ["1.0.0", stable] });
+    assert.equal(result.ok, false);
+    assert.ok(result.problems.some((problem) => problem.includes(stable)));
+  }
 });
 
 test("rejects the ordering window when the base is at or below the highest released stable", () => {
@@ -125,7 +140,7 @@ test("accepts only full lowercase hexadecimal source SHAs", () => {
   assert.equal(isSourceSha(sha), true);
   assert.equal(isSourceSha("0".repeat(40)), true);
   for (const value of [
-    "", sha.slice(1), `${sha}0`, sha.toUpperCase(), `g${sha.slice(1)}`, ` ${sha}`, `${sha}\n`,
+    "", "0", "0".repeat(39), "0".repeat(41), sha.toUpperCase(), `g${sha.slice(1)}`, ` ${sha}`, `${sha}\n`,
     `${sha} `, [sha], ...nonStrings,
   ]) {
     assert.equal(isSourceSha(value), false, JSON.stringify(value));

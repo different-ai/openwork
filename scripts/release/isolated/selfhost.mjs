@@ -1,5 +1,7 @@
 import { isSourceSha, parseIsolatedVersion } from "./identity.mjs";
 
+const registryDigestPattern = /^sha256:[a-f0-9]{64}$/;
+
 export function imagePins(manifest) {
   return manifest.components
     .filter(({ id }) => id.startsWith("image/"))
@@ -9,6 +11,9 @@ export function imagePins(manifest) {
       }
       if (typeof digest !== "string" || !digest.trim()) {
         throw new Error(`${id} is missing a digest`);
+      }
+      if (!registryDigestPattern.test(digest)) {
+        throw new Error(`${id} requires a lowercase SHA-256 OCI image index or manifest digest`);
       }
       return { repository, tag: manifest.version, digest, pinned: `${repository}@${digest}` };
     })
@@ -53,27 +58,73 @@ function splitImageReference(reference) {
   return { repository: name, tag: undefined, digest };
 }
 
-export function verifyRenderedImages(renderedYaml, manifest) {
-  const repositories = new Set(imagePins(manifest).map(({ repository }) => repository));
-  const problems = [];
-  for (const reference of renderedImages(renderedYaml)) {
-    const { repository, tag } = splitImageReference(reference);
-    if (repositories.has(repository) && tag !== manifest.version) {
-      problems.push(`${reference}: expected tag ${manifest.version}, got ${tag || "no tag"}`);
+function effectivePins(manifest, repositoryMap, problems) {
+  const pins = imagePins(manifest);
+  const repositories = new Set(pins.map(({ repository }) => repository));
+  const overrides = new Map();
+  for (const [repository, mapped] of Object.entries(repositoryMap ?? {})) {
+    if (!repositories.has(repository)) {
+      problems.push(`Unknown manifest repository in repositoryMap: ${repository}`);
+    } else if (typeof mapped !== "string" || !mapped || /\s/.test(mapped)) {
+      problems.push(`Invalid repositoryMap value for ${repository}: expected a repository`);
+    } else {
+      overrides.set(repository, mapped);
     }
   }
-  return { ok: problems.length === 0, problems };
+  const effective = new Map();
+  for (const { repository, tag, digest } of pins) {
+    const mapped = overrides.get(repository) ?? repository;
+    if (effective.has(mapped)) problems.push(`Multiple manifest images use repository ${mapped}`);
+    else effective.set(mapped, { tag, digest });
+  }
+  return effective;
 }
 
-export function verifyDeployedDigests(observed, manifest) {
-  const digests = new Map(imagePins(manifest).map(({ repository, digest }) => [repository, digest]));
+/** Conservatively scans all rendered text, including stale references mentioned in ConfigMap strings. */
+export function verifyRenderedImages(renderedYaml, manifest, { repositoryMap } = {}) {
   const problems = [];
+  const verified = new Set();
+  let found = false;
+  for (const [repository, { tag, digest }] of effectivePins(manifest, repositoryMap, problems)) {
+    const tagged = `${repository}:${tag}`;
+    const pinned = `${repository}@${digest}`;
+    const approved = new Set([tagged, `${tagged}@${digest}`, pinned]);
+    // Capture the whole suffix, including malformed digest chains, before comparing it.
+    const referencePattern = new RegExp(
+      String.raw`(?<=^|[\s"'\[{,=])${RegExp.escape(repository)}[:@][A-Za-z0-9_.:@+\-]*(?![A-Za-z0-9_.:/@+\-])`,
+      "g",
+    );
+    for (const reference of new Set(renderedYaml.match(referencePattern) ?? [])) {
+      found = true;
+      if (approved.has(reference)) verified.add(reference);
+      else problems.push(`${repository}: unapproved image reference ${reference}; expected tag ${tag} or digest ${digest}`);
+    }
+  }
+  if (!found) problems.push("No approved image was found in the rendered text.");
+  return { ok: problems.length === 0, problems, verified: [...verified].sort() };
+}
+
+/**
+ * Each manifest digest must be the OCI image index or manifest digest reported by the registry.
+ * Supply running workloads' resolved image IDs as repository references without a runtime scheme.
+ * A runtime may report a platform manifest rather than the index; platformDigests maps each
+ * index digest to the platform manifest digests verified to belong to that index.
+ */
+export function verifyDeployedDigests(observed, manifest, { repositoryMap, platformDigests } = {}) {
+  const problems = [];
+  const verified = new Set();
+  const pins = effectivePins(manifest, repositoryMap, problems);
   for (const reference of observed) {
     const { repository, digest } = splitImageReference(reference);
-    const expected = digests.get(repository);
-    if (expected && digest !== expected) {
+    const expected = pins.get(repository)?.digest;
+    if (!expected) continue;
+    const platforms = platformDigests?.[expected];
+    if (registryDigestPattern.test(digest ?? "") &&
+        (digest === expected || (Array.isArray(platforms) && platforms.includes(digest)))) {
+      verified.add(reference);
+    } else {
       problems.push(`${reference}: expected digest ${expected}, got ${digest || "no digest"}`);
     }
   }
-  return { ok: problems.length === 0, problems };
+  return { ok: problems.length === 0, problems, verified: [...verified].sort() };
 }

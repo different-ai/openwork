@@ -6,35 +6,90 @@ import { test } from "node:test";
 import { isolatedTagFor } from "./identity.mjs";
 import {
   matchesGithubFilter,
+  parseWorkflowTriggers,
   readWorkflowTriggers,
   selectedByFilters,
   workflowsTriggeredByRefPush,
 } from "./triggers.mjs";
 
 const directory = ".github/workflows";
-const tag = "isolated/0.18.77-iso.1";
-const trigger = (ref) => workflowsTriggeredByRefPush({ ref, workflows: readWorkflowTriggers() });
+const versions = ["0.18.77-iso.1", "0.19.0-iso.12", "10.101.102-iso.3"];
+const fixtureFile = (stem, extension = "yml") => `${stem}.${extension}`;
+const parse = (text, file = fixtureFile("fixture")) => parseWorkflowTriggers([{ file, text }])[0];
+const guidance = "Isolated releases use refs named isolated/<version>; narrow this workflow's filter so it does not match them.";
 
-function workflowFixture(t) {
-  const folder = mkdtempSync(join(tmpdir(), "isolated-workflow-"));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
-  return (file, source) => {
-    writeFileSync(join(folder, file), source);
-    return readWorkflowTriggers(folder);
-  };
+function assertIsolatedGuard(workflows) {
+  for (const { file, events: { push, create, delete: remove } } of workflows) {
+    assert.ok(!create && !remove,
+      `${file} listens for create or delete events. Remove those triggers or replace them with a push trigger scoped to non-isolated refs.`);
+    assert.ok(!push || push.branches || push.branchesIgnore || push.tags || push.tagsIgnore,
+      `${file} has a push without ref filters. Add a branch or tag filter that excludes isolated/<version>.`);
+  }
+  for (const version of versions) {
+    const name = `isolated/${version}`;
+    assert.equal(isolatedTagFor(version), name, "Keep isolated release tags in the reserved isolated/<version> namespace.");
+    for (const kind of ["tags", "heads"]) {
+      const ref = `refs/${kind}/${name}`;
+      for (const { file, reason } of workflowsTriggeredByRefPush({ ref, workflows })) {
+        assert.fail(`${file} would run on ${reason} when ${ref} is pushed. ${guidance}`);
+      }
+    }
+    for (const { file, events: { push } } of workflows) {
+      for (const key of ["tags", "tagsIgnore", "branches", "branchesIgnore"]) {
+        for (const pattern of push?.[key] ?? []) {
+          const glob = pattern.startsWith("!") ? pattern.slice(1) : pattern;
+          assert.equal(matchesGithubFilter(glob, name), false,
+            `${file}: ${key} pattern ${JSON.stringify(pattern)} matches ${name}. ${guidance}`);
+        }
+      }
+    }
+  }
 }
 
-test("every repository workflow parses, including the shared paths alias", () => {
+test("every repository workflow parses and excludes isolated release tags and branches", () => {
   const files = readdirSync(directory).filter((file) => /\.ya?ml$/.test(file)).sort();
-  assert.ok(files.length > 0);
+  assert.ok(files.length > 0, `Run the guard from the repository root with ${directory} present.`);
   const workflows = readWorkflowTriggers();
-  assert.deepEqual(workflows.map(({ file }) => file), files);
-  const sharedPaths = workflows.find(({ file }) => file === "desktop-document-dependencies.yml");
-  assert.deepEqual(sharedPaths?.events.push, { branches: ["dev"], paths: true });
+  assert.deepEqual(workflows.map(({ file }) => file), files, "The reader must include every .yml and .yaml workflow.");
+  assertIsolatedGuard(workflows);
 });
 
-test("unsupported on syntax fails closed and names the workflow", (t) => {
-  const read = workflowFixture(t);
+test("stable and v-prefixed isolated tags are positive controls", () => {
+  const workflows = readWorkflowTriggers();
+  for (const ref of ["refs/tags/v0.18.77", "refs/tags/v0.18.77-iso.1"]) {
+    assert.ok(workflowsTriggeredByRefPush({ ref, workflows }).some(({ reason }) => reason === "push"),
+      `The reader must detect at least one workflow for ${ref}. If the release tag convention changed, update this positive control.`);
+  }
+});
+
+test("harmless notification and unrelated tag workflows leave the isolation guard green", (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "isolated-workflow-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const notification = fixtureFile("notification");
+  writeFileSync(join(folder, notification), "on:\n  push:\n    tags: [v0.18.*]\n");
+  writeFileSync(join(folder, fixtureFile("unrelated", "yaml")), "on:\n  push:\n    tags: [docs/v*]\n");
+  const workflows = readWorkflowTriggers(folder);
+  assertIsolatedGuard(workflows);
+  assert.ok(workflowsTriggeredByRefPush({ ref: "refs/tags/v0.18.77", workflows })
+    .some(({ file }) => file === notification), "The notification fixture must actually run for the stable tag.");
+});
+
+test("the in-memory reader accepts file paths and both extensions, and skips other entries", () => {
+  const first = join("snapshot", fixtureFile("first"));
+  const second = fixtureFile("second", "yaml");
+  assert.deepEqual(parseWorkflowTriggers([]), []);
+  assert.deepEqual(parseWorkflowTriggers([
+    { file: first, text: "on: push" },
+    { file: fixtureFile("ignore", "txt"), text: "not YAML" },
+    { file: second, text: "on: pull_request" },
+  ]), [
+    { file: first, name: first, events: { push: {} } },
+    { file: second, name: second, events: { pull_request: true } },
+  ]);
+});
+
+test("unsupported on syntax fails closed and names the workflow", () => {
+  const file = join("snapshot", fixtureFile("unsupported", "yaml"));
   for (const source of [
     "on: {push: {tags: ['**']}}\n",
     "on: &shared [push]\n",
@@ -46,69 +101,91 @@ test("unsupported on syntax fails closed and names the workflow", (t) => {
     'on: workflow_dispatch\n"on": [push]\n',
     "on:\n  - push\n  create:\n",
     "on:\n  push:\n    tags: []\n",
+    "on:\n  delete:\n    tags: [v1]\n",
   ]) {
-    assert.throws(() => read("unsupported.yaml", source), /^Error: unsupported\.yaml:/, source);
+    assert.throws(() => parse(source, file), (error) => error.message.startsWith(`${file}:`) &&
+      error.message.includes("or extend the reader"), source);
   }
 });
 
-test("quoted keys, scalar and sequence events, comments, and path filters parse", (t) => {
-  const read = workflowFixture(t);
-  assert.deepEqual(read("fixture.yml", "'on': 'push' # allow all refs\n")[0].events, { push: {} });
-  assert.deepEqual(read("fixture.yml", "on: [push, 'create', delete, release] # comment\n")[0].events,
-    { push: {}, create: true, delete: true, release: true });
-  assert.deepEqual(read("fixture.yml", "on:\n  - push\n  - create # comment\n")[0].events,
-    { push: {}, create: true });
-  assert.deepEqual(read("fixture.yml", [
+test("non-ASCII whitespace and controls in on fail closed rather than changing filters", () => {
+  const file = fixtureFile("characters");
+  for (const [body, code] of [
+    ["    tags-ignore:\n    - isolated/**\u00A0", "00A0"],
+    ["    tags-ignore:\n      - \u00A0isolated/**", "00A0"],
+    ["    tags-ignore: [isolated/**\u2003]", "2003"],
+    ['    tags-ignore: ["isolated/**\\u00A0"]', "00A0"],
+    ["    tags-ignore: [v1]\n    \u0085", "0085"],
+    ["    tags-ignore: [v1\u0000]", "0000"],
+    ["    tags-ignore: [v1\r]", "000D"],
+    ["    tags-ignore: [v1] # \u2028", "2028"],
+  ]) {
+    assert.throws(() => parse(`on:\n  push:\n${body}\n`, file), (error) => error.message.startsWith(`${file}:`) &&
+      error.message.includes(`U+${code}`), `Reject U+${code} inside on instead of dropping it.`);
+  }
+});
+
+test("quoted keys, scalar and sequence events, and lifecycle events parse", () => {
+  assert.deepEqual(parse("'on': 'push' # allow all refs\n").events, { push: {} });
+  assert.deepEqual(parse("on: [push, pull_request] # comment\n").events, { push: {}, pull_request: true });
+  for (const indent of ["", "  "]) {
+    assert.deepEqual(parse(`on:\n${indent}- push\n${indent}- create # comment\n${indent}- delete\n`).events,
+      { push: {}, create: true, delete: true });
+  }
+  assert.deepEqual(parse("on:\n  create: {} # comment\n  delete: null\n").events, { create: true, delete: true });
+});
+
+test("CRLF, ignore filters, inline comments, ASCII separators and indentless filter lists parse", () => {
+  const file = fixtureFile("ignore-filters");
+  assert.deepEqual(parse([
     'name: "Name: example #1" # comment',
     '"on":',
     '  push:',
-    '    "branches-ignore": [dev, "test,#not-a-comment"]',
-    '    tags-ignore:',
-    "      - 'archive/**' # comment",
+    '    "branches-ignore":\t[dev, "test,#not-a-comment"] # comment',
+    '    tags-ignore: # use an indentless list',
+    "    - 'archive/**' # comment",
     '    paths-ignore: [ignored/**]',
-  ].join("\n"))[0], {
-    file: "fixture.yml",
+    'jobs: # This is outside on.',
+    '  job: # \u00A0 is outside on too.',
+  ].join("\r\n"), file), {
+    file,
     name: "Name: example #1",
     events: { push: { branchesIgnore: ["dev", "test,#not-a-comment"], tagsIgnore: ["archive/**"], paths: true } },
   });
 });
 
-test("the isolated release ref triggers no workflows as a tag or branch", () => {
-  assert.equal(isolatedTagFor("0.18.77-iso.1"), tag);
-  assert.deepEqual(trigger(`refs/tags/${tag}`), []);
-  assert.deepEqual(trigger(`refs/heads/${tag}`), []);
-});
-
-test("a stable tag triggers exactly the workflows with a v* tag filter", () => {
-  const stable = readWorkflowTriggers().filter(({ events }) => events.push?.tags?.includes("v*"))
-    .map(({ file }) => file);
-  for (const file of ["release-macos-aarch64.yml", "publish-ee-images.yml", "expedited-release-audit.yml"]) {
-    assert.ok(stable.includes(file), `${file} should retain its v* filter`);
-  }
-  assert.deepEqual(trigger("refs/tags/v0.18.77").map(({ file, reason }) => [file, reason]),
-    stable.map((file) => [file, "push"]));
-});
-
-test("a v-prefixed isolated version triggers the enterprise publisher", () => {
-  assert.ok(trigger("refs/tags/v0.18.77-iso.1").some(({ file, reason }) =>
-    file === "publish-ee-images.yml" && reason === "push"));
-});
-
-test("no repository workflow selects all refs or listens for ref creation", () => {
-  const unsafe = readWorkflowTriggers().filter(({ events: { push, create } }) =>
-    create || (push && !push.branches && !push.branchesIgnore && !push.tags && !push.tagsIgnore));
-  assert.deepEqual(unsafe.map(({ file }) => file), []);
-});
-
-test("each individual tag filter excludes the isolated namespace", () => {
-  for (const { file, events: { push } } of readWorkflowTriggers()) {
-    for (const pattern of [...(push?.tags ?? []), ...(push?.tagsIgnore ?? [])]) {
-      const glob = pattern.startsWith("!") ? pattern.slice(1) : pattern;
-      for (const version of ["0.18.77-iso.1", "0.19.0-iso.12", "10.101.102-iso.3"]) {
-        assert.equal(matchesGithubFilter(glob, isolatedTagFor(version)), false, `${file}: ${pattern} / ${version}`);
-      }
-    }
-  }
+test("unrelated event payloads are opaque, except for shared path lists referenced by push", () => {
+  const { events } = parse([
+    "on:",
+    "  pull_request:",
+    "    paths: &shared",
+    "    - src/**",
+    "  workflow_dispatch:",
+    "    inputs:",
+    "      arbitrary:",
+    "        description: >-",
+    "          A folded string with a colon: and a hash #",
+    "        options: [{key: [value]}, *unknown]",
+    "  schedule:",
+    "  - cron: '23 8 * * *'",
+    "    timezone: Etc/UTC",
+    "  workflow_call: {inputs: {example: {type: string}}}",
+    "  workflow_run:",
+    "    workflows: [Upstream]",
+    "  release: {types: [published]}",
+    "  issue_comment: {types: [created]}",
+    "  future_event:",
+    "    custom: !custom_type {nested: [one, two]}",
+    "  push:",
+    "    tags: ['v*', '!v0.0.*'] # negation is ordered",
+    "    paths: *shared",
+    "",
+  ].join("\n"));
+  assert.deepEqual(events, {
+    pull_request: true, workflow_dispatch: true, schedule: true, workflow_call: true,
+    workflow_run: true, release: true, issue_comment: true, future_event: true,
+    push: { tags: ["v*", "!v0.0.*"], paths: true },
+  });
 });
 
 test("GitHub filter globs support ref separators, repetitions, classes, and escapes", () => {

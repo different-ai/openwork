@@ -206,6 +206,10 @@ jobs:
           node scripts/check-package-names.mjs
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: Test the feature resolver
+        run: pnpm --filter @openwork/features test
+      - name: Check the feature registry, Helm chart and guard rules
+        run: pnpm features:check
       # An isolated release must stay invisible to stable: its version order,
       # manifest, ref triggers, migration history and chart image tag (Helm).
       - name: Test the isolated release lane
@@ -220,10 +224,6 @@ jobs:
           scripts/release/isolated/store.test.mjs
           scripts/release/isolated/lane.test.mjs
           scripts/release/isolated/cli.test.mjs
-      - name: Test the feature resolver
-        run: pnpm --filter @openwork/features test
-      - name: Check the feature registry, Helm chart and guard rules
-        run: pnpm features:check
 
   # Shipped code (tests left out) of every changed package and every package
   # that depends on it, plus Electron main when the desktop is affected.

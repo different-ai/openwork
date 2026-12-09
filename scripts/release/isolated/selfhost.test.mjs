@@ -141,7 +141,9 @@ test("the chart defaults stay stable, opt-in changes the tags, and removing the 
   assert.deepEqual(renderedImages(render(legacyInference)), stableImages);
   const optedIn = render([...legacyInference, "-f", overlay]);
   assert.deepEqual(renderedImages(optedIn), expectedImages(inferenceNames, version));
-  assert.deepEqual(verifyRenderedImages(optedIn, manifest), { ok: true, problems: [] });
+  assert.deepEqual(verifyRenderedImages(optedIn, manifest), {
+    ok: true, problems: [], verified: expectedImages(inferenceNames, version),
+  });
   assert.equal(render(legacyInference), stable);
 });
 
@@ -157,7 +159,9 @@ test("both chart-managed companions opt in together and reject a mismatched tag"
   const args = [...companions, "-f", writeOverlay(t)];
   const yaml = render(args);
   assert.deepEqual(renderedImages(yaml), expectedImages([...inferenceNames, "openwork-headless-runner", "openwork-workbot"], version));
-  assert.deepEqual(verifyRenderedImages(yaml, manifest), { ok: true, problems: [] });
+  assert.deepEqual(verifyRenderedImages(yaml, manifest), {
+    ok: true, problems: [], verified: renderedImages(yaml),
+  });
   assert.throws(() => render([...args, "--set", "workbot.image.tag=0.18.76"]), (error) => {
     assert.ok(Number.isInteger(error.status) && error.status !== 0);
     assert.match(error.stderr, /workbot image tag must match Den API and runner/);
@@ -170,8 +174,9 @@ test("deployed digest verification accepts tagged or untagged digest references 
   const observed = pins.map(({ repository, digest, pinned }, index) => (
     index % 2 === 0 ? pinned : `${repository}:${version}@${digest}`
   ));
-  observed.push("registry.example.net/other:1");
-  assert.deepEqual(verifyDeployedDigests(observed, manifest), { ok: true, problems: [] });
+  const verified = [...observed].sort();
+  observed.push(observed[0], "registry.example.net/other:1");
+  assert.deepEqual(verifyDeployedDigests(observed, manifest), { ok: true, problems: [], verified });
 
   const [wrong, missing, tagOnly] = pins;
   observed.push(`${wrong.repository}@sha256:${"f".repeat(64)}`, missing.repository, `${tagOnly.repository}:${version}`);
@@ -190,8 +195,88 @@ test("verification distinguishes registry ports from tags", () => {
     ...manifest,
     components: [{ id: "image/openwork-den-api", version, sourceSha, repository, digest }],
   };
-  assert.deepEqual(verifyRenderedImages(`image: ${repository}:${version}`, withPort), { ok: true, problems: [] });
+  const tagged = `${repository}:${version}`;
+  const pinned = `${repository}@${digest}`;
+  assert.deepEqual(verifyRenderedImages(`image: ${tagged}`, withPort), { ok: true, problems: [], verified: [tagged] });
   assert.equal(verifyRenderedImages(`image: ${repository}`, withPort).ok, false);
-  assert.deepEqual(verifyDeployedDigests([`${repository}@${digest}`], withPort), { ok: true, problems: [] });
-  assert.equal(verifyDeployedDigests([`${repository}:${version}`], withPort).ok, false);
+  assert.deepEqual(verifyDeployedDigests([pinned], withPort), { ok: true, problems: [], verified: [pinned] });
+  assert.equal(verifyDeployedDigests([tagged], withPort).ok, false);
+});
+
+const { repository, digest } = manifest.components[0];
+const otherDigest = `sha256:${"a".repeat(64)}`;
+
+test("render verification accepts exact tag and digest forms and returns sorted distinct references", () => {
+  const tagged = `${repository}:${version}`;
+  const both = `${tagged}@${digest}`;
+  const pinned = `${repository}@${digest}`;
+  const yaml = `image: ${pinned}\ncontainers: [{ image: "${both}" }, { image: '${tagged}' }]\nimage: ${both}`;
+  assert.deepEqual(verifyRenderedImages(yaml, manifest), {
+    ok: true, problems: [], verified: [tagged, both, pinned].sort(),
+  });
+});
+
+test("a correct tag cannot hide a wrong or malformed digest in either verifier", () => {
+  const tagged = `${repository}:${version}`;
+  for (const wrong of [otherDigest, `sha256:${"A".repeat(64)}`, `sha512:${"a".repeat(128)}`, `${digest}@${otherDigest}`]) {
+    const reference = `${tagged}@${wrong}`;
+    for (const result of [verifyRenderedImages(`image: ${reference}\nimage: ${tagged}`, manifest),
+      verifyDeployedDigests([reference], manifest)]) {
+      assert.equal(result.ok, false);
+      assert.equal(result.problems.length, 1);
+      assert.ok(result.problems[0].includes(reference));
+      assert.ok(!result.verified.includes(reference));
+    }
+  }
+});
+
+test("render verification catches stale flow mappings, quoted keys, and ConfigMap strings", () => {
+  const stale = `${repository}:0.18.76`;
+  for (const yaml of [
+    `containers: [{ name: a, image: "${stale}" }]`,
+    `"image": ${stale}`,
+    `kind: ConfigMap\ndata:\n  snippet: |\n    IMAGE=${stale}`,
+  ]) {
+    const result = verifyRenderedImages(yaml, manifest);
+    assert.equal(result.ok, false);
+    assert.equal(result.problems.length, 1);
+    assert.ok(result.problems[0].includes(stale));
+  }
+});
+
+test("render verification matches only complete repositories and fails when none are found", () => {
+  const prefix = repositoryFor("openwork-den");
+  const withPrefix = { ...manifest, components: [{ ...manifest.components[0], repository: prefix }, ...manifest.components.slice(1)] };
+  const api = `${repositoryFor("openwork-den-api")}:${version}`;
+  const yaml = `image: '${api}'\nother: ${prefix}-unknown:0.18.76\nother: ${prefix}:stale/nested\nother: mirror/${prefix}:stale`;
+  assert.deepEqual(verifyRenderedImages(yaml, withPrefix), { ok: true, problems: [], verified: [api] });
+  const result = verifyRenderedImages(`image: mirror.example.com/openwork-den-web:${version}`, manifest);
+  assert.equal(result.ok, false);
+  assert.match(result.problems[0], /no approved image was found/i);
+  assert.deepEqual(result.verified, []);
+});
+
+test("both verifiers accept an explicit mirror and report unknown map keys", () => {
+  const mirror = "mirror.example.com:5000/airgap/openwork-den-web";
+  const options = { repositoryMap: { [repository]: mirror } };
+  const rendered = `${mirror}:${version}`;
+  const deployed = `${mirror}@${digest}`;
+  assert.deepEqual(verifyRenderedImages(`image: ${rendered}`, manifest, options), { ok: true, problems: [], verified: [rendered] });
+  assert.deepEqual(verifyDeployedDigests([deployed], manifest, options), { ok: true, problems: [], verified: [deployed] });
+  assert.equal(verifyRenderedImages(`image: ${mirror}:stale`, manifest, options).ok, false);
+  assert.equal(verifyDeployedDigests([`${mirror}@${otherDigest}`], manifest, options).ok, false);
+  const unknown = { repositoryMap: { ...options.repositoryMap, "unknown/repo": mirror } };
+  for (const result of [verifyRenderedImages(`image: ${rendered}`, manifest, unknown), verifyDeployedDigests([deployed], manifest, unknown)]) {
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.problems, ["Unknown manifest repository in repositoryMap: unknown/repo"]);
+  }
+});
+
+test("deployed verification accepts only the exact index or explicitly listed platform manifests", () => {
+  const platform = `${repository}@${otherDigest}`;
+  const unlisted = `${repository}@sha256:${"b".repeat(64)}`;
+  const options = { platformDigests: { [digest]: [otherDigest] } };
+  assert.equal(verifyDeployedDigests([platform], manifest).ok, false);
+  assert.deepEqual(verifyDeployedDigests([platform], manifest, options), { ok: true, problems: [], verified: [platform] });
+  assert.equal(verifyDeployedDigests([unlisted], manifest, options).ok, false);
 });

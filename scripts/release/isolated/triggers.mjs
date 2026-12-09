@@ -77,34 +77,43 @@ export function selectedByFilters(patterns, name) {
 }
 
 // This is a YAML subset for workflow triggers, not a general YAML loader.
-// Unrelated top-level properties (such as jobs) are not parsed.
 const QUOTED = /^(?:'(?:[^']|'')*'|"(?:[^"\\]|\\.)*")/;
+const DASH = /^-(?:[ \t]|$)/;
+const BLANK_OR_COMMENT = /^[ \t]*(?:#.*)?$/;
+const EMPTY_CONFIG = /^(?:\{\}|null|Null|NULL|~)$/;
+const PATH_FILTERS = new Set(["paths", "paths-ignore"]);
 
-function uncomment(text) {
-  return text.replace(/(?:^|[ \t]+)#.*$/, "").trim();
-}
+const trimStart = (text) => text.replace(/^[ \t]+/, "");
+const trim = (text) => trimStart(text).replace(/[ \t]+$/, "");
+const uncomment = (text) => trim(text.replace(/(?:^|[ \t]+)#.*$/, ""));
+const indent = (line) => line.match(/^ */)[0].length;
 
 function unsupported(text) {
   throw new Error(`Unsupported trigger YAML: ${text}`);
+}
+
+function checkCharacters(text) {
+  // LF and the trailing CR have already been removed from physical lines.
+  // Do not silently discard characters that YAML does not treat as spaces.
+  const bad = text.match(/(?![ \t])[\p{Cc}\p{White_Space}\uFEFF]/u)?.[0];
+  if (bad) unsupported(`unsupported whitespace or control character U+${bad.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`);
 }
 
 function uncommentSuffix(text) {
   if (text && !/^[ \t]+(?:#.*)?$/.test(text)) unsupported(text);
 }
 
-function quotedValue(token) {
-  return token.startsWith("'") ? token.slice(1, -1).replaceAll("''", "'") : JSON.parse(token);
-}
-
-function scalar(text) {
+function scalar(text, validate = true) {
   if (text.startsWith("'") || text.startsWith('"')) {
     const token = QUOTED.exec(text)?.[0];
     if (!token) unsupported(text);
     uncommentSuffix(text.slice(token.length));
-    return quotedValue(token);
+    const value = token.startsWith("'") ? token.slice(1, -1).replaceAll("''", "'") : JSON.parse(token);
+    if (validate) checkCharacters(value);
+    return value;
   }
   const plain = uncomment(text);
-  if (!plain || /^[!&*|>{}\[\]#%@`]/.test(plain) || /^[?:-](?:\s|$)|:(?:\s|$)/.test(plain)) {
+  if (!plain || /^[!&*|>{}\[\]#%@`]/.test(plain) || /^[?:-](?:[ \t]|$)|:(?:[ \t]|$)/.test(plain)) {
     unsupported(text);
   }
   return plain;
@@ -112,119 +121,146 @@ function scalar(text) {
 
 function flowSequence(text) {
   const values = [];
-  let rest = text.slice(1).trimStart();
+  let rest = trimStart(text.slice(1));
   while (!rest.startsWith("]")) {
-    const token = rest.startsWith("'") || rest.startsWith('"')
-      ? QUOTED.exec(rest)?.[0]
-      : /^[^,\[\]{}]+/.exec(rest)?.[0];
-    if (!token) unsupported(text);
-    if (!QUOTED.test(token) && uncomment(token) !== token.trim()) unsupported(text);
+    const quoted = rest.startsWith("'") || rest.startsWith('"');
+    const token = quoted ? QUOTED.exec(rest)?.[0] : /^[^,\[\]{}]+/.exec(rest)?.[0];
+    if (!token || (!quoted && uncomment(token) !== trim(token))) unsupported(text);
     values.push(scalar(token));
-    rest = rest.slice(token.length).trimStart();
-    if (rest.startsWith(",")) rest = rest.slice(1).trimStart();
+    rest = trimStart(rest.slice(token.length));
+    if (rest.startsWith(",")) rest = trimStart(rest.slice(1));
     else if (!rest.startsWith("]")) unsupported(text);
   }
   uncommentSuffix(rest.slice(1));
   return values;
 }
 
-function mappingEntry(text) {
-  const key = /^(?:[A-Za-z0-9_.-]+|'(?:[^']|'')*'|"(?:[^"\\]|\\.)*")(?=:(?:\s|$))/.exec(text)?.[0];
-  if (!key) unsupported(text);
-  return [scalar(key), text.slice(key.length + 1).trimStart()];
+function mappingEntry(text, validate = true) {
+  const entry = /^([A-Za-z0-9_.-]+|'(?:[^']|'')*'|"(?:[^"\\]|\\.)*")[ \t]*:(?=[ \t]|$)/.exec(text);
+  if (!entry) unsupported(text);
+  return [scalar(entry[1], validate), trimStart(text.slice(entry[0].length))];
 }
 
-const PATH_FILTERS = new Set(["paths", "paths-ignore"]);
+function belongsToValue(line, level) {
+  const spaces = indent(line);
+  return spaces > level || (spaces === level && DASH.test(line.slice(level)));
+}
 
-function parseWorkflow(source, file) {
-  // Comments and blank lines have no effect on block indentation.
-  const lines = source.replace(/^\uFEFF/, "").split(/\r?\n/)
-    .filter((line) => !/^\s*(?:#.*)?$/.test(line));
-  const anchors = new Map();
-  let index = 0;
-  const indent = () => lines[index]?.match(/^ */)[0].length ?? -1;
-
-  function block(level) {
-    const list = /^-(?:\s|$)/.test(lines[index].slice(level));
-    const result = list ? [] : new Map();
-    while (indent() === level) {
-      const text = lines[index++].slice(level);
-      if (list) {
-        if (!/^-(?:\s|$)/.test(text)) unsupported(text);
-        const item = text.slice(1).trimStart();
-        // The schedule event uses a sequence of one-entry mappings.
-        if (/^[\w.-]+:(?:\s|$)/.test(item)) {
-          const [key, raw] = mappingEntry(item);
-          result.push(new Map([[key, scalar(raw)]]));
-        } else {
-          result.push(scalar(item));
-        }
-      } else {
-        const [key, raw] = mappingEntry(text);
-        if (result.has(key)) unsupported(`duplicate key ${key}`);
-        result.set(key, value(raw, level, key));
-      }
-      if (indent() > level) unsupported(lines[index]);
-    }
-    return result;
+function blockEntries(lines) {
+  const level = indent(lines[0]);
+  const entries = new Map();
+  for (let i = 0; i < lines.length;) {
+    if (indent(lines[i]) !== level) unsupported(lines[i]);
+    const [key, raw] = mappingEntry(lines[i++].slice(level));
+    if (entries.has(key)) unsupported(`duplicate key ${key}`);
+    const start = i;
+    while (i < lines.length && belongsToValue(lines[i], level)) i++;
+    entries.set(key, { raw, children: lines.slice(start, i) });
   }
+  return entries;
+}
 
-  function value(raw, level, key) {
-    // The one shared workflow filter is a paths list anchored in another event.
-    if (PATH_FILTERS.has(key) && /^[&*]/.test(raw)) {
-      const marker = /^([&*])([\w-]+)(?:[ \t]|$)/.exec(raw);
-      if (!marker) unsupported(raw);
-      const [, kind, label] = marker;
-      const rest = raw.slice(marker[0].length).trimStart();
-      if (kind === "*") {
-        if (uncomment(rest) || !anchors.has(label)) unsupported(raw);
-        return anchors.get(label);
-      }
-      if (anchors.has(label) || /^[&*]/.test(rest)) unsupported(raw);
-      const paths = value(rest, level, key);
-      if (!stringList(paths)) unsupported(raw);
-      anchors.set(label, paths);
-      return paths;
-    }
-    if (!raw || raw.startsWith("#")) return indent() > level ? block(indent()) : null;
-    if (raw.startsWith("[")) return flowSequence(raw);
-    if (/^\{\}(?:$|[ \t])/.test(raw)) {
-      uncommentSuffix(raw.slice(2));
-      return new Map();
-    }
-    if (/^(?:null|Null|NULL|~)$/.test(uncomment(raw))) return null;
-    return scalar(raw);
+function sequence(raw, children) {
+  if (raw.startsWith("[") && !children.length) return flowSequence(raw);
+  if (uncomment(raw) || !children.length) unsupported(raw || "expected a sequence");
+  const level = indent(children[0]);
+  return children.map((line) => {
+    if (indent(line) !== level || !DASH.test(line.slice(level))) unsupported(line);
+    return scalar(trimStart(line.slice(level + 1)));
+  });
+}
+
+function filterList(key, { raw, children }, anchors) {
+  // Paths cannot exclude an isolated ref in this model. Allow a shared paths
+  // list, but never infer branch or tag filters through an alias.
+  const marker = PATH_FILTERS.has(key) && /^([&*])([A-Za-z0-9_-]+)(?=[ \t]|$)/.exec(raw);
+  if (!marker) return sequence(raw, children);
+  const [, kind, label] = marker;
+  const rest = trimStart(raw.slice(marker[0].length));
+  if (kind === "*") {
+    if (uncomment(rest) || children.length || !anchors.has(label)) unsupported(raw);
+    return anchors.get(label)();
   }
+  const patterns = sequence(rest, children);
+  anchors.set(label, () => patterns);
+  return patterns;
+}
 
-  let name = file;
-  let triggers;
-  while (index < lines.length) {
-    if (indent() !== 0) unsupported(lines[index]);
-    const [key, raw] = mappingEntry(lines[index++]);
-    if (key === "on") {
-      if (triggers !== undefined) unsupported("duplicate on key");
-      triggers = value(raw, 0, key);
-      if (indent() > 0) unsupported(lines[index]);
-    } else {
-      if (key === "name") name = scalar(raw);
-      while (indent() > 0) index++;
-    }
+function rememberPathAnchors(children, anchors) {
+  // Unrelated event payloads are opaque. Only inspect a potential shared paths
+  // list if a later push filter actually refers to it.
+  for (let i = 0; i < children.length; i++) {
+    const level = indent(children[i]);
+    const match = /^(?:paths(?:-ignore)?|'paths(?:-ignore)?'|"paths(?:-ignore)?"):[ \t]+&([A-Za-z0-9_-]+)(?=[ \t]|$)/
+      .exec(children[i].slice(level));
+    if (!match) continue;
+    let end = i + 1;
+    while (end < children.length && belongsToValue(children[end], level)) end++;
+    const raw = trimStart(children[i].slice(level + match[0].length));
+    const list = children.slice(i + 1, end);
+    anchors.set(match[1], () => sequence(raw, list));
   }
+}
 
+function parseEvents(raw, children) {
   const events = new Map();
-  const entries = triggers instanceof Map ? triggers : (Array.isArray(triggers) ? triggers : [triggers])
-    .map((event) => [event, null]);
-  for (const [event, config] of entries) {
-    if (typeof event !== "string" || !/^[a-z][a-z0-9_]*$/.test(event) || events.has(event)) {
-      unsupported(`invalid or duplicate event ${String(event)}`);
+  const anchors = new Map();
+  const add = (event, { raw = "", children = [] } = {}) => {
+    if (!/^[a-z][a-z0-9_-]*$/.test(event) || events.has(event)) {
+      unsupported(`invalid or duplicate event ${JSON.stringify(event)}`);
     }
-    if (config !== null && !(config instanceof Map) && !(event === "schedule" && Array.isArray(config))) {
-      unsupported(`configuration for ${event}`);
+    const value = uncomment(raw);
+    const empty = !children.length && (!value || EMPTY_CONFIG.test(value));
+    if (event === "push") {
+      if (!empty && value) unsupported(`push: ${raw}`);
+      const config = empty ? [] : blockEntries(children);
+      const filters = Array.from(config, ([key, node]) => [key, filterList(key, node, anchors)]);
+      events.set(event, pushFilters(filters));
+    } else if (event === "create" || event === "delete") {
+      if (!empty) unsupported(`configuration for ${event}`);
+      events.set(event, true);
+    } else {
+      rememberPathAnchors(children, anchors);
+      events.set(event, true);
     }
-    events.set(event, event === "push" ? pushFilters(config) : true);
+  };
+  if (!uncomment(raw) && children.length && !DASH.test(children[0].slice(indent(children[0])))) {
+    if (!indent(children[0])) unsupported(children[0]);
+    for (const [event, node] of blockEntries(children)) add(event, node);
+  } else {
+    const names = raw.startsWith("[") || children.length ? sequence(raw, children) : [scalar(raw)];
+    for (const name of names) add(name);
   }
   if (!events.size) unsupported("empty on block");
-  return { file, name, events: Object.fromEntries(events) };
+  return Object.fromEntries(events);
+}
+
+function parseWorkflow(source, file) {
+  const lines = source.replace(/^\uFEFF/, "").split("\n").map((line) => line.replace(/\r$/, ""));
+  let name = file;
+  let events;
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i++];
+    if (BLANK_OR_COMMENT.test(line)) continue;
+    if (indent(line)) unsupported(line);
+    const [key, raw] = mappingEntry(line, false);
+    const start = i;
+    while (i < lines.length && (BLANK_OR_COMMENT.test(lines[i]) || belongsToValue(lines[i], 0))) i++;
+    if (key === "on") {
+      if (events) unsupported("duplicate on key");
+      // Trailing top-level comments can introduce the next property rather
+      // than being part of on. Comments nested inside on still get checked.
+      let end = i;
+      while (end > start && /^(?:#.*)?$/.test(lines[end - 1])) end--;
+      for (let j = start - 1; j < end; j++) checkCharacters(lines[j]);
+      events = parseEvents(raw, lines.slice(start, end).filter((line) => !BLANK_OR_COMMENT.test(line)));
+    } else if (key === "name") {
+      // The display name is optional metadata, not part of the guard.
+      try { name = scalar(raw, false); } catch { /* Fall back to the file name. */ }
+    }
+  }
+  if (!events) unsupported("missing on key");
+  return { file, name, events };
 }
 
 const REF_FILTERS = new Map([
@@ -261,14 +297,22 @@ function pushFilters(config) {
   return push;
 }
 
-export function readWorkflowTriggers(directory = ".github/workflows") {
-  return readdirSync(directory).filter((file) => /\.ya?ml$/.test(file)).sort().map((file) => {
+const workflowFile = (file) => /\.ya?ml$/.test(file);
+
+export function parseWorkflowTriggers(files) {
+  return files.filter(({ file }) => workflowFile(file)).map(({ file, text }) => {
     try {
-      return parseWorkflow(readFileSync(join(directory, file), "utf8"), file);
+      return parseWorkflow(text, file);
     } catch (error) {
-      throw new Error(`${file}: ${error.message}`, { cause: error });
+      throw new Error(`${file}: the \`on:\` block uses a form the trigger reader does not understand (${error.message}). Either write it in a supported form (see scripts/release/isolated/triggers.mjs) or extend the reader.`, { cause: error });
     }
   });
+}
+
+export function readWorkflowTriggers(directory = ".github/workflows") {
+  return parseWorkflowTriggers(readdirSync(directory).filter(workflowFile).sort().map((file) => ({
+    file, text: readFileSync(join(directory, file), "utf8"),
+  })));
 }
 
 export function workflowsTriggeredByRefPush({ ref, workflows }) {

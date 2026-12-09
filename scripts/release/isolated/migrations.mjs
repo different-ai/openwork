@@ -1,10 +1,14 @@
+/**
+ * Compares journal metadata (index, tag, timestamp) between two source revisions.
+ * This does not hash migration SQL or read the live database's applied migrations.
+ */
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { ISOLATED_TAG_PREFIX, isCanonicalStableVersion, isSourceSha, parseIsolatedVersion } from "./identity.mjs";
 
 export const JOURNAL_PATH = "ee/packages/den-db/drizzle/meta/_journal.json";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
-const revisionPattern = /^(?:[a-fA-F0-9]{40}|HEAD|v\d+\.\d+\.\d+|isolated\/\d+\.\d+\.\d+-iso\.\d+)$/;
 
 export function parseJournal(text) {
   const journal = JSON.parse(text);
@@ -29,7 +33,6 @@ export function parseJournal(text) {
   });
 }
 
-// This compares journal metadata, not SQL hashes or live database receipts.
 export function compareMigrationJournals({ isolated, stable }) {
   let common = 0;
   while (common < isolated.length && common < stable.length) {
@@ -67,19 +70,63 @@ export function compareMigrationJournals({ isolated, stable }) {
 }
 
 export function readJournalAtRevision(revision, { cwd = root, run = execFileSync } = {}) {
-  if (typeof revision !== "string" || /\s/.test(revision) || !revisionPattern.test(revision)) {
-    throw new Error("Invalid migration revision: expected a 40-hex SHA, HEAD, vX.Y.Z, or isolated/X.Y.Z-iso.N.");
+  const clean = typeof revision === "string" && !/\s/.test(revision);
+  const stableTag = clean && revision.startsWith("v") && isCanonicalStableVersion(revision.slice(1));
+  const isolatedTag = clean && revision.startsWith(ISOLATED_TAG_PREFIX) &&
+    parseIsolatedVersion(revision.slice(ISOLATED_TAG_PREFIX.length));
+  if (!clean || !(revision === "HEAD" || isSourceSha(revision) || stableTag || isolatedTag)) {
+    const label = typeof revision === "string" ? JSON.stringify(revision) : "(not a string)";
+    throw new Error(`Invalid migration revision ${label}: expected a lowercase 40-hex SHA, HEAD, vX.Y.Z, or isolated/X.Y.Z-iso.N.`);
   }
-  const text = run("git", ["show", `${revision}:${JOURNAL_PATH}`], {
+  const options = {
     cwd,
     encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
-  });
-  return parseJournal(text);
+  };
+  let resolvedRef = stableTag || isolatedTag ? `refs/tags/${revision}` : revision;
+  if (isolatedTag) {
+    try {
+      run("git", ["show-ref", "--exists", "--end-of-options", resolvedRef], options);
+    } catch (error) {
+      // Only exit status 2 means the reference is absent. Other failures must not select a branch.
+      if (error?.status !== 2) throw new Error(`${revision}: could not check the isolated tag.`);
+      resolvedRef = `refs/heads/${revision}`;
+    }
+  }
+  let text;
+  try {
+    text = run("git", ["show", "--end-of-options", `${resolvedRef}:${JOURNAL_PATH}`], options);
+  } catch {
+    throw new Error(`${revision}: could not read the migration journal at ${resolvedRef}.`);
+  }
+  try {
+    return { entries: parseJournal(text), resolvedRef };
+  } catch {
+    throw new Error(`${revision}: invalid migration journal at ${resolvedRef}.`);
+  }
 }
 
 export function preflightReturnToStable({ isolatedRevision, stableRevision, cwd, run }) {
-  const isolated = readJournalAtRevision(isolatedRevision, { cwd, run });
-  const stable = readJournalAtRevision(stableRevision, { cwd, run });
-  return { ...compareMigrationJournals({ isolated, stable }), isolatedRevision, stableRevision };
+  const problems = [];
+  const readSide = (side, revision) => {
+    try {
+      return readJournalAtRevision(revision, { cwd, run });
+    } catch (error) {
+      problems.push(`${side} side: ${error.message}`);
+      return null;
+    }
+  };
+  const isolated = readSide("isolated", isolatedRevision);
+  const stable = readSide("stable", stableRevision);
+  if (!isolated || !stable) {
+    return { ok: false, state: "unreadable", problems, isolatedRevision, stableRevision };
+  }
+  return {
+    ...compareMigrationJournals({ isolated: isolated.entries, stable: stable.entries }),
+    isolatedRevision,
+    stableRevision,
+    isolatedResolvedRef: isolated.resolvedRef,
+    stableResolvedRef: stable.resolvedRef,
+  };
 }

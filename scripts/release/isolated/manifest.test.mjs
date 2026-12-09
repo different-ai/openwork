@@ -144,6 +144,63 @@ test("rejects missing, unknown and duplicate component ids", () => {
   rejects(manifest, /Duplicate component id: managed\/aws\/bundle/);
 });
 
+test("rejects null and array component entries", () => {
+  for (const entry of [null, Object.assign([], artifact(chartId))]) {
+    const manifest = fixture();
+    const index = manifest.components.push(entry) - 1;
+    rejects(manifest, new RegExp(`Component at index ${index} must be a plain object`));
+  }
+});
+
+test("rejects a component id that differs from a required id only by case", () => {
+  const manifest = fixture();
+  const id = "chart/Openwork-ee";
+  replace(manifest, chartId, artifact(id));
+  rejects(manifest, /Component chart\/Openwork-ee has an unknown component id/);
+  rejects(manifest, /Missing required component id: chart\/openwork-ee/);
+});
+
+test("rejects artifact version and sourceSha inherited from a prototype", () => {
+  for (const inherited of [{ version }, { sourceSha }, { version, sourceSha }]) {
+    const manifest = fixture();
+    const component = artifact(chartId);
+    for (const field of Object.keys(inherited)) delete component[field];
+    replace(manifest, chartId, Object.assign(Object.create(inherited), component));
+    rejects(manifest, /Component at index \d+ must be a plain object/);
+  }
+});
+
+test("rejects symbol keys, accessors and hidden fields at both record levels", () => {
+  for (const target of [(manifest) => manifest, (manifest) => find(manifest)]) {
+    for (const [key, descriptor] of [
+      [Symbol("extra"), { value: true, enumerable: true }],
+      ["version", { value: version, enumerable: false }],
+      ["sourceSha", { enumerable: true, get() { assert.fail("Must not read an accessor"); } }],
+    ]) {
+      const manifest = fixture();
+      const record = target(manifest);
+      delete record[key];
+      Object.defineProperty(record, key, descriptor);
+      rejects(manifest, /must be an enumerable string-keyed data property/);
+      assert.throws(() => serializeManifest(manifest), /must be an enumerable string-keyed data property/);
+    }
+  }
+});
+
+test("caps the diagnostic list at 50 and counts all omitted problems", () => {
+  for (const count of [50, 51, 80]) {
+    const manifest = fixture();
+    for (let i = 0; i < count; i += 1) manifest[`extra${i}`] = true;
+    const result = validateManifest(manifest);
+    assert.equal(result.ok, false);
+    assert.equal(result.problems.length, 50);
+    assert.equal(result.problems[0], "Manifest has unknown field extra0.");
+    assert.equal(result.problems.at(-1), count === 50
+      ? "Manifest has unknown field extra49."
+      : `${count - 49} more problems omitted.`);
+  }
+});
+
 for (const [field, invalid, expected] of [
   ["version", "3.4.5-iso.3", /version must match the manifest/],
   ["sourceSha", "b".repeat(40), /sourceSha must match the manifest/],
@@ -170,6 +227,20 @@ test("accepts repositories on images and chart artifacts only", () => {
   rejects(manifest, /Component managed\/aws\/bundle has unknown field repository/);
 });
 
+test("rejects repositories duplicated across components regardless of case or a trailing slash", () => {
+  const repository = "registry.example/image";
+  for (const other of [repository, "REGISTRY.EXAMPLE/Image", `${repository}/`]) {
+    const manifest = fixture();
+    find(manifest, idsByGroup.images[0]).repository = repository;
+    find(manifest, idsByGroup.images[1]).repository = other;
+    rejects(manifest, /duplicate repository/);
+  }
+  const manifest = fixture();
+  find(manifest, idsByGroup.images[0]).repository = repository;
+  find(manifest, chartId).repository = repository;
+  rejects(manifest, /duplicate repository/);
+});
+
 test("rejects unknown fields on pins and not-applicable entries", () => {
   const manifest = fixture();
   find(manifest, runtimeId).digest = artifact(runtimeId).digest;
@@ -188,11 +259,28 @@ test("rejects runtime artifacts, runtime absences and non-runtime pins", () => {
   rejects(manifest, /chart\/openwork-ee may not use a runtime pin/);
 });
 
-test("rejects empty pins and short not-applicable reasons", () => {
+test("accepts exact runtime pins with or without a prefix and prerelease", () => {
+  for (const pin of ["v1.18.33", "2.4.3", "v0.2.0-RC2.3", "0.0.0-alpha"]) {
+    const manifest = fixture();
+    find(manifest, runtimeId).pin = pin;
+    assert.deepEqual(validateManifest(manifest), { ok: true, problems: [] });
+  }
+});
+
+test("rejects runtime pin aliases, ranges and malformed versions", () => {
+  for (const pin of [
+    "  ", "latest", "^1.2.3", "~1.2.3", "1.2", "01.2.3", "1.02.3", "1.2.03",
+    "1.2.3-", "1.2.3-rc..1", "1.2.3-rc-1", "1.2.3+build", "1.2.3\n", "9007199254740992.0.0",
+  ]) {
+    const manifest = fixture();
+    find(manifest, runtimeId).pin = pin;
+    rejects(manifest, /pin must be an exact version/);
+  }
+});
+
+test("rejects short not-applicable reasons", () => {
   const manifest = fixture();
-  find(manifest, runtimeId).pin = "  ";
   find(manifest, "managed/gcp/template").notApplicable = " too short  ";
-  rejects(manifest, /pin must be a non-empty version string/);
   rejects(manifest, /notApplicable reason must be at least 10 characters/);
 });
 
@@ -232,6 +320,34 @@ test("serializes and hashes consistently regardless of input key and component o
   assert.equal(digestBytes(Buffer.from("abc")), "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 });
 
+test("pins the exact canonical JSON prefix through the first component", () => {
+  const components = componentsFor(["images", "chart"]).map((component) => Object.hasOwn(component, "pin")
+    ? { pin: "1.0.0", id: component.id }
+    : component);
+  components[0] = { repository: "registry.example/chart", digest: `sha256:${"b".repeat(64)}`, sourceSha, version, id: chartId };
+  const manifest = {
+    components: components.toReversed(), successor: "3.4.5", sourceSha,
+    tag: "isolated/3.4.5-iso.2", version, kind: MANIFEST_KIND, schemaVersion: 1,
+  };
+  const expected = `{
+  "schemaVersion": 1,
+  "kind": "openwork-isolated-release",
+  "version": "3.4.5-iso.2",
+  "tag": "isolated/3.4.5-iso.2",
+  "sourceSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "successor": "3.4.5",
+  "components": [
+    {
+      "id": "chart/openwork-ee",
+      "version": "3.4.5-iso.2",
+      "sourceSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "repository": "registry.example/chart"
+    },
+`;
+  assert.equal(serializeManifest(manifest).slice(0, expected.length), expected);
+});
+
 test("verifies all artifact bytes while skipping pins and not-applicable entries", async () => {
   const read = [];
   const manifest = fixture();
@@ -253,6 +369,20 @@ test("reports both missing and tampered artifact bytes", async () => {
     ok: false,
     problems: ["Missing artifact: chart/openwork-ee.", "Digest mismatch for artifact: managed/aws/bundle."],
   });
+});
+
+test("reports non-byte reader results and continues verifying other artifacts", async () => {
+  for (const invalid of [undefined, "object contents", {}, new Uint16Array(1), Object.create(Uint8Array.prototype)]) {
+    const result = await verifyInventory(fixture(), ({ id }) => {
+      if (id === chartId) return invalid;
+      if (id === awsBundleId) return null;
+      return bytesFor(id);
+    });
+    assert.deepEqual(result, {
+      ok: false,
+      problems: ["Expected bytes for artifact: chart/openwork-ee.", "Missing artifact: managed/aws/bundle."],
+    });
+  }
 });
 
 test("validates the manifest before attempting any object reads", async () => {
