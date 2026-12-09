@@ -31,13 +31,13 @@ export const PASSWORD_RULES: readonly PasswordRule[] = [
   },
   {
     id: "password_missing_uppercase",
-    label: "An uppercase letter",
+    label: "An uppercase letter (A–Z)",
     message: "Password must include at least one uppercase letter.",
     test: (password) => /[A-Z]/u.test(password),
   },
   {
     id: "password_missing_lowercase",
-    label: "A lowercase letter",
+    label: "A lowercase letter (a–z)",
     message: "Password must include at least one lowercase letter.",
     test: (password) => /[a-z]/u.test(password),
   },
@@ -49,7 +49,7 @@ export const PASSWORD_RULES: readonly PasswordRule[] = [
   },
   {
     id: "password_missing_digit",
-    label: "A number",
+    label: "A number (0–9)",
     message: "Password must include at least one digit.",
     test: (password) => /[0-9]/u.test(password),
   },
