@@ -62,6 +62,13 @@ bash "$chart_dir/package.sh" "$published_version" "$tmp_dir" > /dev/null
 tar -xzOf "$tmp_dir/openwork-ee-$published_version.tgz" openwork-ee/stack.yaml > "$tmp_dir/stack.yaml"
 assert_contains "$tmp_dir/stack.yaml" '  from: ">=0.18.76"'
 assert_not_contains "$tmp_dir/stack.yaml" '>=0.2.0'
+assert_contains "$tmp_dir/stack.yaml" '  feed: https://github.com/different-ai/openwork/releases/download/openwork-ee-update-feed/feed.signed.json'
+cp -R "$chart_dir" "$tmp_dir/unsigned"
+sed -E 's/^    - ed25519:.*/    - ed25519:not-a-key/' "$chart_dir/stack.yaml" > "$tmp_dir/unsigned/stack.yaml"
+if bash "$tmp_dir/unsigned/package.sh" "$published_version" "$tmp_dir/unsigned-out" > /dev/null 2>&1; then
+  printf 'Expected package.sh to refuse a stack.yaml whose update.keys are not Ed25519 keys\n' >&2
+  exit 1
+fi
 published_rendered="$tmp_dir/published.yaml"
 helm template openwork-ee "$tmp_dir/openwork-ee-$published_version.tgz" --set inference.enabled=true > "$published_rendered"
 assert_all_image_tags "$published_rendered" "$published_version"

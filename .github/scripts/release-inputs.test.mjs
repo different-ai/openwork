@@ -7,7 +7,7 @@ const workflow = (name) => read(`.github/workflows/${name}.yml`);
 
 test("release workflows and their local actions use immutable external action revisions", () => {
   const pending = ["alpha-macos-aarch64", "release-macos-aarch64", "managed-stable-release", "publish-ee-images",
-    "publish-opencode-plugin", "production-deploy", "aur-validate", "npm-release-smoke-check", "daytona-eval-image"]
+    "publish-opencode-plugin", "production-deploy", "aur-validate", "npm-release-smoke-check", "daytona-eval-image", "ee-update-feed"]
     .map((name) => `.github/workflows/${name}.yml`);
   const seen = new Set();
   for (const file of pending) {
