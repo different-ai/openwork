@@ -12,6 +12,7 @@ import { signsInInPlace } from "../_lib/auth-resume";
 import { getMcpOAuthSelectOrganizationRoute } from "../_lib/mcp-oauth-route";
 import { useDesktopHandoffStatus } from "../_lib/use-desktop-handoff-status";
 import { useDenFlow } from "../_providers/den-flow-provider";
+import { PasswordRules } from "./password-rules";
 
 type PanelContent = {
   title: string;
@@ -1167,6 +1168,7 @@ export function AuthPanel({
                 aria-invalid={signupPasswordFeedback.length > 0}
                 required
               />
+              <PasswordRules password={password} />
               <PasswordFeedbackList messages={signupPasswordFeedback} />
             </label>
             <button type="submit" className="den-button-primary w-full" disabled={formBusy}>
@@ -1357,6 +1359,7 @@ export function AuthPanel({
               aria-invalid={visibleAuthMode === "sign-up" && signupPasswordFeedback.length > 0}
               required
             />
+            {visibleAuthMode === "sign-up" ? <PasswordRules password={password} /> : null}
             {visibleAuthMode === "sign-up" ? <PasswordFeedbackList messages={signupPasswordFeedback} /> : null}
           </label>
         ) : verificationRequired ? (
