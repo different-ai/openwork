@@ -1,5 +1,34 @@
+import type { ReactNode } from "react"
+
+import { isLoopbackOpenworkServerUrl } from "@/app/lib/openwork-server"
 import { t } from "@/i18n"
+import { useWorkspaceMaybe } from "@/react-app/shell/workspace-provider"
 import { ComposerSendButton } from "../surface/composer/composer-send-button"
+import { ComputerPicker } from "../surface/composer/computer-picker"
+import { useSessionComputer } from "../surface/composer/use-session-computer"
+
+export function useRemoteFollowUpComputerControl(computer: string): ReactNode | undefined {
+  const workspace = useWorkspaceMaybe()
+  const workspaceId = workspace?.workspaceId || null
+  const workspaceClient = workspace?.openworkServerClient
+  const client = workspaceId && workspaceClient && isLoopbackOpenworkServerUrl(workspaceClient.baseUrl) ? workspaceClient : null
+  const computerTarget = useSessionComputer({ client, workspaceId: client ? workspaceId : null, sessionId: null, enabled: true })
+  if (!computerTarget.visible) return undefined
+
+  const matches = computerTarget.computers.filter((candidate) => candidate.name === computer)
+  return (
+    <ComputerPicker
+      computers={computerTarget.computers}
+      selectedId={matches.length === 1 ? matches[0]?.id ?? null : null}
+      fallbackName={computer}
+      lockedReason={t("composer.computer_picker_locked_remote", { computer })}
+      onSelect={() => {}}
+      loading={computerTarget.loading}
+      error={computerTarget.error}
+      onRetry={computerTarget.refresh}
+    />
+  )
+}
 
 export function RemoteFollowUpComposer({
   draft,
@@ -7,6 +36,7 @@ export function RemoteFollowUpComposer({
   onSend,
   onStop,
   computer,
+  computerControl,
   running,
   disabled,
   sending,
@@ -19,6 +49,7 @@ export function RemoteFollowUpComposer({
   onSend: () => void
   onStop: () => void
   computer: string
+  computerControl?: ReactNode
   running: boolean
   disabled: boolean
   sending: boolean
@@ -54,9 +85,13 @@ export function RemoteFollowUpComposer({
           }}
         />
         <div className="flex items-center gap-2 px-3 pb-2">
-          <span className="min-w-0 truncate rounded-md px-1.5 text-[12px] font-medium text-gray-10" data-remote-follow-up-computer="">
-            {computer}
-          </span>
+          {computerControl == null ? (
+            <span className="min-w-0 truncate rounded-md px-1.5 text-[12px] font-medium text-gray-10" data-remote-follow-up-computer="">
+              {computer}
+            </span>
+          ) : (
+            <div className="min-w-0" data-remote-follow-up-computer="">{computerControl}</div>
+          )}
           <div className="ml-auto flex shrink-0 items-center">
             <ComposerSendButton
               mode={stopping ? "stopping" : showStop ? "stop" : sending ? "preparing" : "send"}

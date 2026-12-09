@@ -125,6 +125,27 @@ Every door uses `packages/computers` (`decide`) and the same Den service.
 
 - **A desktop chat.** Name the computer in a prompt. The agent calls `runs_on`, which lists the person's other laptops and cloud computers by name with their state (a laptop that is offline says when it was last seen), then sends that chat's shell, read, write, edit, glob and grep there.
 - **Workbot.** `computers:list` shows computers and whether they take work from the chat. `computers:shell`, `computers:read`, `computers:write`, `computers:edit`, `computers:glob` and `computers:grep` send a call to a personal computer and return its result.
+- **The composer.** Pick a computer from the pill with a small computer icon, or type `@` and the computer's name and pick it from the suggestions. Both set the same per-chat choice as `runs_on`, using the computer's id. The chat then sends shell, read, write, edit, glob and grep there. Calls to another computer go through the same checks and approvals below.
+
+## Choosing a computer where you type
+
+![The computer picker in the chat composer](composer-picker.png)
+
+The list shows this computer, the person's other desktops, and registered Daytona and Freestyle computers. It also shows the local sandbox if this computer can run it for the project. The local sandbox mounts the chat's project folder and has no network.
+
+Computers active or used in the last three days come first. In each group, the computers used most recently from this computer come first; ties go to the one seen last, then to this computer, then by name. Older computers and ones never seen appear under **Not recently active**. Age alone does not stop you from choosing one. Computers that can't take work from this chat stay in the list with the reason. The `@` suggestions leave out the current choice and computers that can't take work.
+
+Computers with the same name show their kind, such as Mac or Daytona VM, and the host name for a local sandbox. If that's not enough, they show the last active time when it tells them apart, or the end of the id when it doesn't.
+
+The picker is locked while the chat is working or while **Use OpenWork Sandbox** is on for the folder. It is also locked in a follow-up to a task on another computer. The follow-up stays on that computer. Start a new chat to choose a different one.
+
+If you choose a computer before sending the first message, OpenWork applies that choice to the new chat before sending. If the choice can't be applied, the message isn't sent.
+
+For sorting by last use, OpenWork stores only a time per computer id on this computer. It does not store message or tool contents for this purpose. Times older than 90 days are dropped. With `computers` off, neither the pill nor the computer suggestions appear, and the composer does not request the list.
+
+If the computers can't be checked, for example offline, a chat that was already pointed at another computer keeps showing it and the picker is locked until the list loads again. If `computers` is turned off, or the person signs out, a chat that was pointed at another computer or at the local sandbox goes back to running its tools on this computer, as it did before this picker existed for chats pointed with `runs_on`.
+
+Workbot's own cloud computer is listed with the reason it can't take the chat. OpenWork Web instances are not listed. The choice applies to file and shell tools. Connectors keep running where the chat is.
 
 ## Checks before work runs
 
@@ -195,7 +216,7 @@ For work sent to a personal computer, Den keeps the call (the command, or the pa
 Every allowed sender gets the same folders.
 - Internet access or the host's installed programs inside the sandbox.
 - Windows, Intel Macs and Linux without KVM as targets.
-- A composer picker. Name the computer instead.
+- A computer choice in the agent chat and Workbot composers. Those chats run in the cloud and have no per-chat computer; name the computer instead.
 - Turning off the sandbox requirement for personal computers.
 - Remote background commands, attachments, the file browser, skills and MCP read, write or search on another computer.
 - Folding old sign-ins of two computers that share a name and were used in the same period.

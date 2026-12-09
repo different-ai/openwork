@@ -230,6 +230,14 @@
       "development": "./src/den/desktop-policies.ts",
       "default": "./src/den/desktop-policies.ts"
     },
+    "./computer-picker": {
+      "types": {
+        "openwork-build": "./dist/types/src/computer-picker.d.ts",
+        "default": "./src/computer-picker.ts"
+      },
+      "development": "./src/computer-picker.ts",
+      "default": "./src/computer-picker.ts"
+    },
     "./computer-sharing": {
       "types": {
         "openwork-build": "./dist/types/src/computer-sharing.d.ts",
