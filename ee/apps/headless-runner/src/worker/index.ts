@@ -127,13 +127,13 @@ export class HeadlessCell {
 
   private pristine() {
     const sql = this.ctx.storage.sql
-    for (const { name } of sql.exec<{ name: string }>("SELECT name FROM sqlite_schema WHERE type='table'")) {
+    for (const { name } of sql.exec<{ name: string }>("SELECT name FROM sqlite_schema WHERE type='table'").toArray()) {
       if (HOST_TABLES.test(name)) continue
       const table = `"${name.replaceAll('"', '""')}"`
       const where = name === "meta" ? " WHERE key <> 'schema_version'" : ""
       if (sql.exec(`SELECT 1 FROM ${table}${where} LIMIT 1`).toArray().length) return false
     }
-    for (const [key] of this.ctx.storage.kv.list()) if (key !== CELL_NAME_KEY && key !== MOVE_MARKER_KEY) return false
+    for (const [key] of Array.from(this.ctx.storage.kv.list())) if (key !== CELL_NAME_KEY && key !== MOVE_MARKER_KEY) return false
     return true
   }
 
