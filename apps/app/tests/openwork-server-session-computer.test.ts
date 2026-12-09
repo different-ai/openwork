@@ -59,6 +59,32 @@ test("selects a session computer with an authenticated JSON PUT", async () => {
   expect(await request.json()).toEqual({ computerId: "computer/1" });
 });
 
+const unavailableDesktop = {
+  id: "work-laptop", name: "Work laptop", kind: "desktop", provider: "openwork_desktop", host: null,
+  platform: "darwin", online: false, lastActiveAt: null, lastInteractedAt: null, selectable: false,
+  unavailableReason: "Work laptop is offline.", unavailableCode: "offline",
+} as const;
+const codedState: SessionComputerState = {
+  ...state, computers: [unavailableDesktop], lockedReason: "OpenWork Sandbox is on.", lockedCode: "local_sandbox",
+};
+
+test("preserves known picker codes in a computer list response", async () => {
+  mockResponse(codedState);
+  const client = createOpenworkServerClient({ baseUrl });
+
+  expect(await client.getSessionComputers("workspace")).toEqual(codedState);
+});
+
+test("keeps the reasons when a selection response has unknown picker codes", async () => {
+  const response = { ...codedState, selected: false, message: "Selection is locked." };
+  mockResponse({ ...response, computers: [{ ...unavailableDesktop, unavailableCode: "future_refusal" }], lockedCode: "future_lock" });
+  const client = createOpenworkServerClient({ baseUrl });
+
+  expect(await client.setSessionComputer("workspace", "session", unavailableDesktop.id)).toEqual({
+    ...response, computers: [{ ...unavailableDesktop, unavailableCode: null }], lockedCode: null,
+  });
+});
+
 test("rejects a malformed computer list response", async () => {
   mockResponse({ ...state, computers: [{ id: "computer/1" }] });
   const client = createOpenworkServerClient({ baseUrl });

@@ -5,6 +5,7 @@ import {
   LOCAL_SANDBOX_PROVIDER,
   THIS_COMPUTER_ID,
   type PickerComputer,
+  type PickerUnavailableCode,
   type SessionComputerSelectResponse,
   type SessionComputerState,
 } from "@openwork/types/computer-picker";
@@ -24,7 +25,7 @@ type SelectionResult = Pick<SessionComputerSelectResponse, "selected" | "message
 
 type PickerDeps = {
   listComputers(): Promise<ComputerList>;
-  unavailableReason(computer: ListedComputer): string | null;
+  unavailable(computer: ListedComputer): { reason: string; code: PickerUnavailableCode } | null;
   binding(directory: string, rootId: string): Promise<{ id: string } | null>;
   selectById(directory: string, rootId: string, computerId: string): Promise<SelectionResult>;
   sandboxMode(directory: string): Promise<SandboxMode>;
@@ -44,7 +45,7 @@ export function createComputerPicker(deps: PickerDeps) {
     let listed: ComputerList;
     try { listed = await deps.listComputers(); }
     catch { listed = { status: "unavailable" }; }
-    if (listed.status !== "enabled") return { status: listed.status, computers: [], selectedId: null, lockedReason: null };
+    if (listed.status !== "enabled") return { status: listed.status, computers: [], selectedId: null, lockedReason: null, lockedCode: null };
 
     const [mode, localAvailable, interactions] = await Promise.all([
       knownMode ?? deps.sandboxMode(directory),
@@ -57,21 +58,21 @@ export function createComputerPicker(deps: PickerDeps) {
     const computers: PickerComputer[] = [{
       id: THIS_COMPUTER_ID, name: host, kind: "this_computer", provider: "openwork_desktop", host: null,
       platform: deps.platform(), online: true, lastActiveAt: now, lastInteractedAt: interactedAt(THIS_COMPUTER_ID),
-      selectable: true, unavailableReason: null,
+      selectable: true, unavailableReason: null, unavailableCode: null,
     }];
     if (localAvailable) computers.push({
       id: LOCAL_SANDBOX_ID, name: "Local sandbox", kind: "local_sandbox", provider: LOCAL_SANDBOX_PROVIDER, host,
       platform: "linux", online: true, lastActiveAt: now, lastInteractedAt: interactedAt(LOCAL_SANDBOX_ID),
-      selectable: true, unavailableReason: null,
+      selectable: true, unavailableReason: null, unavailableCode: null,
     });
     for (const computer of listed.computers) {
       if (computer.id === listed.self?.id) continue;
-      const unavailableReason = deps.unavailableReason(computer);
+      const unavailable = deps.unavailable(computer);
       computers.push({
         id: computer.id, name: computer.label, kind: computer.kind === "member_machine" ? "desktop" : "cloud_sandbox",
         provider: computer.provider, host: null, platform: computer.platform ?? null,
         online: computer.availability === "online", lastActiveAt: computer.lastSeenAt, lastInteractedAt: interactedAt(computer.id),
-        selectable: unavailableReason === null, unavailableReason,
+        selectable: unavailable === null, unavailableReason: unavailable?.reason ?? null, unavailableCode: unavailable?.code ?? null,
       });
     }
     const locked = mode !== "off";
@@ -80,6 +81,7 @@ export function createComputerPicker(deps: PickerDeps) {
       status: listed.status, computers,
       selectedId: rootId === null ? null : binding?.id ?? THIS_COMPUTER_ID,
       lockedReason: locked ? computersSandboxConflict : null,
+      lockedCode: locked ? "local_sandbox" : null,
     };
   }
 
@@ -129,7 +131,7 @@ export function defaultComputerPicker(config: ServerConfig) {
   }
   return createComputerPicker({
     listComputers: routedComputerList(service),
-    unavailableReason: service.unavailableReason,
+    unavailable: service.unavailable,
     binding: service.binding,
     async selectById(directory, rootId, computerId) {
       if (computerId === LOCAL_SANDBOX_ID && !await localSandboxAvailable(directory)) {

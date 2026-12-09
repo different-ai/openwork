@@ -6,8 +6,11 @@ import {
 } from "@openwork/types/computer-picker";
 import { listedComputerSchema } from "@openwork/types/den/computers";
 import { expect, test, vi } from "vitest";
+import { computersConnecting } from "../src/computers/den.js";
 import { createComputerPicker, routedComputerList } from "../src/computers/picker.js";
+import { createComputerService } from "../src/computers/service.js";
 import { computersSandboxConflict } from "../src/computers/tool-names.js";
+import { computersFixture } from "./fixtures/computers.js";
 
 type Dependencies = Parameters<typeof createComputerPicker>[0];
 const directory = "/workspace";
@@ -32,16 +35,25 @@ const refused = listedComputerSchema.parse({
 });
 const self = { ...desktop, id: "studio", label: "Studio Mac" };
 
-function fixture(overrides: Partial<Dependencies> = {}) {
+function fixture(overrides: Partial<Dependencies> = {}, connected = true) {
   let selected: string | null = null;
   const binding = vi.fn<Dependencies["binding"]>(async () => selected === null ? null : { id: selected });
   const selectById = vi.fn<Dependencies["selectById"]>(async (_directory, _rootId, computerId) => {
     selected = computerId === THIS_COMPUTER_ID ? null : computerId;
     return { selected: true, message: "This chat now runs on Build box." };
   });
-  const picker = createComputerPicker({
+  const service = createComputerService(computersFixture(directory), {
+    async status() { return "enabled"; },
     async listComputers() { return { status: "enabled", self, computers: [self, desktop, vm, refused] }; },
-    unavailableReason: computer => computer.reach.outcome === "refuse" ? computer.reach.message : null,
+    async authorize() { throw new Error("The picker must not authorize work"); },
+    sourceQueue: () => connected ? {
+      async enqueue() { throw new Error("The picker must not enqueue work"); },
+      async follow() { throw new Error("The picker must not follow work"); },
+    } : null,
+  });
+  const picker = createComputerPicker({
+    listComputers: service.listComputers,
+    unavailable: service.unavailable,
     binding, selectById,
     async sandboxMode() { return "off"; },
     async localSandboxAvailable() { return true; },
@@ -54,7 +66,7 @@ function fixture(overrides: Partial<Dependencies> = {}) {
   return { picker, binding, selectById };
 }
 
-const hiddenState = (status: "off" | "unavailable") => ({ status, computers: [], selectedId: null, lockedReason: null });
+const hiddenState = (status: "off" | "unavailable") => ({ status, computers: [], selectedId: null, lockedReason: null, lockedCode: null });
 
 test.each(["off", "unavailable"] satisfies ("off" | "unavailable")[])("returns an empty state when Den is %s", async status => {
   const sandboxMode = vi.fn<Dependencies["sandboxMode"]>();
@@ -72,20 +84,58 @@ test("reports a failed list without throwing", async () => {
 test("returns this computer, the hosted local sandbox, and every other listed computer with its activity and reach", async () => {
   const { picker, binding } = fixture({ hostLabel: () => "Travel MacBook" });
   const state = sessionComputerStateSchema.parse(await picker.state(directory, null));
-  expect(state).toMatchObject({ status: "enabled", selectedId: null, lockedReason: null });
+  expect(state).toMatchObject({ status: "enabled", selectedId: null, lockedReason: null, lockedCode: null });
   expect(binding).not.toHaveBeenCalled();
   expect(state.computers).toEqual([
     { id: THIS_COMPUTER_ID, name: self.label, kind: "this_computer", provider: "openwork_desktop", host: null, platform: "darwin", online: true,
-      lastActiveAt: now, lastInteractedAt: lastSeen, selectable: true, unavailableReason: null },
+      lastActiveAt: now, lastInteractedAt: lastSeen, selectable: true, unavailableReason: null, unavailableCode: null },
     { id: LOCAL_SANDBOX_ID, name: "Local sandbox", kind: "local_sandbox", provider: LOCAL_SANDBOX_PROVIDER, host: self.label, platform: "linux", online: true,
-      lastActiveAt: now, lastInteractedAt: lastUsed, selectable: true, unavailableReason: null },
+      lastActiveAt: now, lastInteractedAt: lastUsed, selectable: true, unavailableReason: null, unavailableCode: null },
     { id: desktop.id, name: desktop.label, kind: "desktop", provider: "openwork_desktop", host: null, platform: "darwin", online: true,
-      lastActiveAt: lastSeen, lastInteractedAt: lastUsed, selectable: true, unavailableReason: null },
+      lastActiveAt: lastSeen, lastInteractedAt: lastUsed, selectable: true, unavailableReason: null, unavailableCode: null },
     { id: vm.id, name: vm.label, kind: "cloud_sandbox", provider: "daytona", host: null, platform: "linux", online: false,
-      lastActiveAt: null, lastInteractedAt: null, selectable: true, unavailableReason: null },
+      lastActiveAt: null, lastInteractedAt: null, selectable: true, unavailableReason: null, unavailableCode: null },
     { id: refused.id, name: refused.label, kind: "cloud_sandbox", provider: "freestyle", host: null, platform: null, online: false,
-      lastActiveAt: null, lastInteractedAt: null, selectable: false, unavailableReason: reason },
+      lastActiveAt: null, lastInteractedAt: null, selectable: false, unavailableReason: reason, unavailableCode: "computer_not_allowed" },
   ]);
+});
+
+test.each([
+  {
+    name: "a desktop without a source queue",
+    computer: desktop, connected: false, unavailableReason: computersConnecting, unavailableCode: "connecting",
+  },
+  {
+    name: "a policy refusal",
+    computer: listedComputerSchema.parse({
+      ...desktop, reach: { outcome: "refuse", layer: "source", code: "source_not_allowed", message: reason, changeableBy: "computer_owner" },
+    }),
+    unavailableReason: reason, unavailableCode: "source_not_allowed",
+  },
+  {
+    name: "an offline desktop",
+    computer: listedComputerSchema.parse({ ...desktop, availability: "offline", state: "offline", lastSeenAt: null }),
+    unavailableReason: `${desktop.label} is offline and has not been seen yet. Nothing ran there.`, unavailableCode: "offline",
+  },
+  {
+    name: "a desktop without sandbox folders",
+    computer: listedComputerSchema.parse({ ...desktop, reach: { outcome: "allow", route: "direct", scope: null } }),
+    unavailableReason: `${desktop.label} can't take work from other computers yet.`, unavailableCode: "unsupported",
+  },
+  {
+    name: "a VM with an unsupported provider",
+    computer: listedComputerSchema.parse({ ...vm, provider: "other" }),
+    unavailableReason: `${vm.label} can't take work from other computers yet.`, unavailableCode: "unsupported",
+  },
+  {
+    name: "a VM without whole-computer access",
+    computer: listedComputerSchema.parse({ ...vm, reach: { outcome: "allow", route: "direct", scope: null } }),
+    unavailableReason: `I can't use ${vm.label} without its owner's approval to access the entire computer.`, unavailableCode: "computer_not_allowed",
+  },
+])("returns the selection refusal code and reason for $name", async ({ computer, connected, unavailableReason, unavailableCode }) => {
+  const { picker } = fixture({ async listComputers() { return { status: "enabled", computers: [computer] }; } }, connected);
+  const state = await picker.state(directory, null);
+  expect(state.computers.find(row => row.id === computer.id)).toMatchObject({ selectable: false, unavailableReason, unavailableCode });
 });
 
 test("omits an unavailable local sandbox and uses the hostname when Den has no self row", async () => {
@@ -109,7 +159,11 @@ test("reflects the current selection and returns refreshed state after a new sel
 test.each(["tools", "only"] satisfies ("tools" | "only")[])("sandbox mode %s locks selection without changing the computer rows", async mode => {
   const { picker, selectById } = fixture({ sandboxMode: async () => mode, binding: async () => ({ id: vm.id }) });
   const state = await picker.state(directory, sessionId);
-  expect(state).toMatchObject({ selectedId: THIS_COMPUTER_ID, lockedReason: computersSandboxConflict });
+  expect(state).toMatchObject({
+    selectedId: THIS_COMPUTER_ID,
+    lockedReason: "This chat can't run on another computer while OpenWork Sandbox is on. It can be turned off in Settings > Permissions, unless the organization requires it.",
+    lockedCode: "local_sandbox",
+  });
   expect(state.computers).toEqual((await fixture().picker.state(directory, null)).computers);
   await expect(picker.select(directory, sessionId, vm.id)).resolves.toEqual({ ...state, selected: false, message: computersSandboxConflict });
   expect(selectById).not.toHaveBeenCalled();

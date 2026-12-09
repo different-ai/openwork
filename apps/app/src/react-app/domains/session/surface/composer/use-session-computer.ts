@@ -17,6 +17,7 @@ export type SessionComputerTarget = {
   error: string | null;
   pending: boolean;
   lockedReason: string | null;
+  lockedCode: "local_sandbox" | "busy" | "unverified" | null;
   select(computerId: string): void;
   refresh(): void;
 };
@@ -106,9 +107,17 @@ export function useSessionComputer({
     : draftChoice && computers.some((computer) => computer.id === draftChoice) ? draftChoice : THIS_COMPUTER_ID;
   const selectedName = computers.find((computer) => computer.id === selectedId)?.name
     ?? (selectedId === null || selectedId === THIS_COMPUTER_ID ? t("composer.computer_type_this_computer") : t("composer.computer_picker_other_computer"));
-  const lockedReason = lastConfirmed
+  const serverLockedReason = shown?.lockedReason;
+  const lockedCode = lastConfirmed
+    ? "unverified"
+    : serverLockedReason != null
+      ? shown?.lockedCode ?? null
+      : busy ? "busy" : null;
+  const lockedReason = lockedCode === "unverified"
     ? t("composer.computer_picker_unverified", { computer: selectedName })
-    : shown?.lockedReason ?? (busy ? t("composer.computer_picker_busy") : null);
+    : lockedCode === "local_sandbox"
+      ? t("composer.computer_picker_locked_sandbox")
+      : lockedCode === "busy" ? t("composer.computer_picker_busy") : serverLockedReason ?? null;
 
   function select(computerId: string) {
     if (!visible || lockedReason || mutation.isPending) return;
@@ -129,6 +138,7 @@ export function useSessionComputer({
     error: canRead && !query.data ? query.error?.message ?? null : null,
     pending: mutation.isPending,
     lockedReason,
+    lockedCode,
     select,
     refresh,
   };

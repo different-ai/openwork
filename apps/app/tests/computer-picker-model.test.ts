@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { COMPUTER_RECENT_ACTIVITY_MS, type PickerComputer } from "@openwork/types/computer-picker";
+import { COMPUTER_RECENT_ACTIVITY_MS, pickerComputerSchema, type PickerComputer } from "@openwork/types/computer-picker";
+import { t } from "../src/i18n";
 import {
   computerPickerRows,
   filterComputerPickerRows,
@@ -150,7 +151,62 @@ describe("computer picker rows", () => {
       computer("studio", "Studio Mac", { selectable: false, unavailableReason: reason }),
     ], "studio");
 
-    expect(selected).toMatchObject({ id: "studio", selected: true, disabled: true, reason });
+    expect(selected).toMatchObject({ id: "studio", selected: true, disabled: true, reason, action: null });
+  });
+
+  test("names the desktop sharing switch when the computer cannot take work", () => {
+    const { recent } = rows([
+      computer("studio", "Studio Mac", {
+        selectable: false, unavailableCode: "computer_not_allowed", unavailableReason: "Server reason.",
+      }),
+    ]);
+
+    expect(recent).toMatchObject([{
+      disabled: true,
+      reason: `Can't run this chat's files and commands yet. On Studio Mac, open Settings > Devices and turn on "Let my other computers run code here (in the sandbox)".`,
+      action: null,
+    }]);
+  });
+
+  test("offers Devices settings when a cloud computer needs whole-computer access", () => {
+    const { recent } = rows([
+      computer("build", "Build box", {
+        ...daytona, selectable: false, unavailableCode: "computer_not_allowed", unavailableReason: "Server reason.",
+      }),
+    ]);
+
+    expect(recent).toMatchObject([{
+      disabled: true,
+      reason: t("composer.computer_picker_hint_vm_not_allowed", { setting: t("settings.devices.run_work") }),
+      action: "devices_settings",
+    }]);
+    expect(recent[0]?.reason).toMatch(/Settings > Devices.*Allow my OpenWork apps to access this entire computer/);
+  });
+
+  test.each([
+    ["source_not_allowed", `Doesn't take work from this computer yet. On Work laptop, open Settings > Devices and turn on this computer under "Who can run code here".`],
+    ["nothing_shared", `No folder is shared yet. On Work laptop, open Settings > Devices and choose "Share a folder".`],
+    ["organization_off", "Your organization has turned this off. An admin can turn it on."],
+    ["sandbox_unavailable", "Work laptop can't run the OpenWork sandbox, so it can't take work from other computers."],
+    ["connecting", t("composer.computer_picker_hint_connecting")],
+    ["offline", t("composer.computer_picker_hint_offline", { computer: "Work laptop" })],
+  ] as const)("shows a localized next step for %s", (unavailableCode, reason) => {
+    const { recent } = rows([
+      computer("laptop", "Work laptop", { selectable: false, unavailableCode, unavailableReason: "Server reason." }),
+    ]);
+
+    expect(recent).toMatchObject([{ disabled: true, reason, action: null }]);
+  });
+
+  test.each(["unsupported", "future_reason"])("preserves the server sentence for an unmapped code (%s)", (unavailableCode) => {
+    const reason = "This computer can't take new chats.";
+    const { recent } = rows([
+      pickerComputerSchema.parse({
+        ...computer("studio", "Studio Mac", { selectable: false, unavailableReason: reason }), unavailableCode,
+      }),
+    ]);
+
+    expect(recent).toMatchObject([{ disabled: true, reason, action: null }]);
   });
 
   test("disables other choices while locked without attaching the shared reason to each row", () => {

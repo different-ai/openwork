@@ -75,7 +75,7 @@ import type {
 } from "@/react-app/domains/connections/cloud-mcp-submit-readiness";
 import { ReactSessionComposer } from "./composer/composer";
 import { sessionComposerDiagnosticReasons } from "./composer/composer-diagnostics";
-import { SessionComputerPicker } from "./composer/session-computer-picker";
+import { SessionHeaderComputerPicker } from "./composer/session-computer-header";
 import { useSessionComputer } from "./composer/use-session-computer";
 import { WorkspaceRunModeMenu } from "./composer/workspace-run-mode-menu";
 import { useSessionModelSelection } from "./session-model-store";
@@ -4147,11 +4147,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         <RemoteAccessAsk />
         <SignInHandoffNotice workspaceId={props.workspaceId} sessionId={props.sessionId} hasDraft={Boolean(persistableComposerDraftText(draft).trim())} />
         {sandboxSendNotice?.owner === sessionOwner ? <p role="status" data-testid="sandbox-send-note" className="mx-3 mb-2 text-xs text-muted-foreground">{sandboxSendNotice.message}</p> : null}
+        <SessionHeaderComputerPicker key={props.sessionId} target={computerTarget} />
         <ReactSessionComposer
           inlineSuggestions={true}
           sandboxModeControl={<SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} />}
           runModeControl={<WorkspaceRunModeMenu client={props.client} workspaceId={props.workspaceId} busy={runModeBusy} />}
-          computerControl={<SessionComputerPicker target={computerTarget} />}
           computerMentions={computerTarget.visible && !computerTarget.lockedReason && !computerTarget.pending ? {
             computers: computerTarget.computers,
             selectedId: computerTarget.selectedId,

@@ -2,11 +2,11 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LOCAL_SANDBOX_ID, LOCAL_SANDBOX_PROVIDER, THIS_COMPUTER_ID } from "@openwork/types/computer-picker";
-import { computerListResponseSchema, computerToolCallSchema, type ListedComputer } from "@openwork/types/den/computers";
+import { computerListResponseSchema, computerToolCallSchema, listedComputerSchema, type ListedComputer } from "@openwork/types/den/computers";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { createFakeProvider } from "../../../packages/sandbox/src/testing/fake-provider.js";
-import { computersUnavailable } from "../src/computers/den.js";
+import { computersConnecting, computersUnavailable } from "../src/computers/den.js";
 import { computerInteractions } from "../src/computers/interactions.js";
 import { createComputerService } from "../src/computers/service.js";
 import { createLocalSandboxRuntime } from "../src/local-sandbox-runtime.js";
@@ -69,15 +69,51 @@ test("refused and offline computers explain why and leave the prior binding unto
   const binding = await service.binding(temp, "chat");
   expect(binding).not.toBeNull();
   const offlineMessage = "Travel MacBook is offline and has not been seen yet. Nothing ran there.";
-  for (const [id, message] of [["private", refusal], ["travel", offlineMessage]]) {
+  for (const [id, message, code] of [["private", refusal, "computer_not_allowed"], ["travel", offlineMessage, "offline"]]) {
     const listed = computers.find(computer => computer.id === id);
     if (!listed) throw new Error("Missing listed computer fixture");
-    expect(service.unavailableReason(listed)).toBe(message);
+    expect(service.unavailable(listed)).toEqual({ reason: message, code });
     expect(await service.selectById(temp, "chat", id)).toEqual({ selected: false, message });
     expect(await service.select(temp, "chat", listed.label)).toBe(message);
     expect(await service.binding(temp, "chat")).toEqual(binding);
   }
   expect(touch).toHaveBeenCalledExactlyOnceWith("build-first");
+});
+
+test.each([
+  {
+    target: { ...offline, id: "laptop", label: "Work laptop", state: "online", availability: "online" },
+    code: "connecting", message: computersConnecting,
+  },
+  {
+    target: {
+      ...offline, id: "laptop", label: "Work laptop", state: "online", availability: "online",
+      reach: { outcome: "allow", route: "direct", scope: null },
+    },
+    code: "unsupported", message: "Work laptop can't take work from other computers yet.",
+  },
+  {
+    target: { ...vm, id: "scratch", label: "Scratch VM", provider: "other" },
+    code: "unsupported", message: "Scratch VM can't take work from other computers yet.",
+  },
+  {
+    target: { ...vm, id: "scratch", label: "Scratch VM", reach: { outcome: "allow", route: "direct", scope: null } },
+    code: "computer_not_allowed", message: "I can't use Scratch VM without its owner's approval to access the entire computer.",
+  },
+])("uses the same reason for listing and refusing selection ($target.label, $code)", async ({ target, code, message }) => {
+  const listed = listedComputerSchema.parse(target);
+  const den = denFixture();
+  den.listComputers.mockResolvedValue({ status: "enabled", computers: [listedComputerSchema.parse(vm), listed] });
+  if (code === "connecting") den.sourceQueue.mockReturnValue(null);
+  const service = createComputerService(computersFixture(temp), den);
+  expect(await service.selectById(temp, "chat", vm.id)).toMatchObject({ selected: true });
+  const binding = await service.binding(temp, "chat");
+  expect(binding).toMatchObject({ id: vm.id });
+
+  expect(service.unavailable(listed)).toEqual({ reason: message, code });
+  expect(await service.selectById(temp, "chat", listed.id)).toEqual({ selected: false, message });
+  expect(await service.select(temp, "chat", listed.label)).toBe(message);
+  expect(await service.binding(temp, "chat")).toEqual(binding);
 });
 
 test("choosing this computer by its reserved ID or its listed ID clears the binding and counts as using it", async () => {

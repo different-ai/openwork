@@ -12,7 +12,7 @@ import { presentOpencodeSessionError, type OpencodeSessionErrorPresentation } fr
 import type { ComposerSettingsSection } from "@/react-app/domains/settings/library";
 import { THIS_COMPUTER_ID } from "@openwork/types/computer-picker";
 import { ReactSessionComposer } from "@/react-app/domains/session/surface/composer/composer";
-import { SessionComputerPicker } from "@/react-app/domains/session/surface/composer/session-computer-picker";
+import { SessionHeaderComputerPicker } from "@/react-app/domains/session/surface/composer/session-computer-header";
 import { usePendingComputerStore } from "@/react-app/domains/session/surface/composer/pending-computer-store";
 import { useSessionComputer } from "@/react-app/domains/session/surface/composer/use-session-computer";
 import { WorkspaceRunModeMenu } from "@/react-app/domains/session/surface/composer/workspace-run-mode-menu";
@@ -524,8 +524,8 @@ export function NewTaskComposer(props: NewTaskComposerProps) {
       restoreComposer(failedSubmission);
       setFailedSubmission(null);
     }}>Clear the current draft to restore the unsent message</button> : null}
+    <SessionHeaderComputerPicker key={draftKey} target={computerTarget} />
     <ReactSessionComposer
-      computerControl={<SessionComputerPicker target={computerTarget} />}
       computerMentions={computerTarget.visible && !computerTarget.lockedReason ? {
         computers: computerTarget.computers,
         selectedId: computerTarget.selectedId,

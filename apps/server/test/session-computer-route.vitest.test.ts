@@ -1,9 +1,10 @@
 import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SessionComputerSelectResponse, SessionComputerState } from "@openwork/types/computer-picker";
+import { THIS_COMPUTER_ID, type SessionComputerSelectResponse, type SessionComputerState } from "@openwork/types/computer-picker";
 import { afterEach, expect, test, vi } from "vitest";
 import { ApprovalService } from "../src/approvals.js";
+import { computersSandboxConflict } from "../src/computers/tool-names.js";
 import { ApiError } from "../src/errors.js";
 import { ReloadEventStore } from "../src/events.js";
 import { createV2SessionHomes } from "../src/opencode-v2-session-home.js";
@@ -24,7 +25,7 @@ afterEach(async () => {
 const childId = "ses_picker_child";
 const rootId = "ses_picker_root";
 const computerId = "build-box";
-const state: SessionComputerState = { status: "enabled", computers: [], selectedId: null, lockedReason: null };
+const state: SessionComputerState = { status: "enabled", computers: [], selectedId: null, lockedReason: null, lockedCode: null };
 const selection: SessionComputerSelectResponse = { ...state, selectedId: computerId, selected: true, message: "This chat now runs on Build box." };
 const listPath = "/workspace/project/computers";
 const selectPath = `/workspace/project/session/${childId}/computer`;
@@ -120,6 +121,29 @@ test("GET and PUT use the root's exact engine directory and id, even when the di
   expect(requests.every(url => url.searchParams.get("location[directory]") === workspace.path)).toBe(true);
 });
 
+test("GET and PUT preserve non-null lock and availability codes in the response", async () => {
+  const { workspace, picker, invoke, config } = await routeFixture(() => Response.json({ data: { id: childId } }));
+  await createV2SessionHomes(config, async () => null).created(childId, workspace.path);
+  const locked: SessionComputerState = {
+    ...state, selectedId: THIS_COMPUTER_ID, lockedReason: computersSandboxConflict, lockedCode: "local_sandbox",
+    computers: [{
+      id: computerId, name: "Build box", kind: "cloud_sandbox", provider: "daytona", host: null,
+      platform: "linux", online: true, lastActiveAt: null, lastInteractedAt: null, selectable: false,
+      unavailableReason: "Build box isn't shared with you.", unavailableCode: "computer_not_allowed",
+    }],
+  };
+  const rejected: SessionComputerSelectResponse = { ...locked, selected: false, message: computersSandboxConflict };
+  picker.state.mockResolvedValue(locked);
+  picker.select.mockResolvedValue(rejected);
+
+  const get = await invoke("GET", `${listPath}?sessionId=${childId}`);
+  expect(get.status).toBe(200);
+  expect(await get.json()).toEqual(locked);
+  const put = await invoke("PUT", selectPath, body);
+  expect(put.status).toBe(200);
+  expect(await put.json()).toEqual(rejected);
+});
+
 test("a root without a location uses the workspace path when its stored home matches", async () => {
   const { workspace, picker, invoke, config } = await routeFixture(() => Response.json({ data: { id: rootId } }));
   await createV2SessionHomes(config, async () => null).created(rootId, workspace.path);
@@ -201,6 +225,6 @@ test("a workspace whose chats run on the older engine offers no computers for a 
   const { invoke, picker } = await routeFixture(undefined, false);
   const response = await invoke("GET", "/workspace/project/computers");
   expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ status: "unavailable", computers: [], selectedId: null, lockedReason: null });
+  expect(await response.json()).toEqual({ status: "unavailable", computers: [], selectedId: null, lockedReason: null, lockedCode: null });
   expect(picker.state).not.toHaveBeenCalled();
 });

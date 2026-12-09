@@ -29,11 +29,13 @@ export async function composerComputerPickerWorld(seed: Seed) {
     return result.body;
   }
 
-  async function register(label: string, minutesAgo: number) {
+  async function register(label: string, minutesAgo: number, choice: "allow" | "off" = "allow") {
     const device = remoteDeviceResponseSchema.parse(await putDen("POST", "/v1/remote-devices", {
       provider: "daytona", label, platform: "linux", externalId: `composer-proof-${randomUUID()}`, shared: false,
     })).device;
-    await putDen("PUT", `/v1/computers/${device.id}/access`, { choice: "allow", scope: "whole_vm", folders: ["/workspace"] });
+    await putDen("PUT", `/v1/computers/${device.id}/access`, choice === "allow"
+      ? { choice, scope: "whole_vm", folders: ["/workspace"] }
+      : { choice });
     await queryDenDatabase(database,
       "UPDATE remote_device SET last_seen_at = TIMESTAMPADD(MINUTE, ?, CAST(? AS DATETIME(3))) WHERE organization_id = ? AND id = ?",
       [-minutesAgo, observedAtUtc, orgId, device.id]);
@@ -43,6 +45,7 @@ export async function composerComputerPickerWorld(seed: Seed) {
   const build = await register("Build box", 30);
   const duplicate = await register("Build box", 30);
   const scratch = await register("Scratch VM", 10 * 24 * 60);
+  const lab = await register("Lab VM", 60, "off");
 
   const runnerId = `composer-proof-${randomUUID()}`;
   const computer = { label: "Studio Mac", platform: "darwin", appVersion: "1.6.0" };
@@ -75,7 +78,7 @@ export async function composerComputerPickerWorld(seed: Seed) {
   const chat = await seed.session(app, { title: "Release notes" });
 
   return {
-    app, chat, build, duplicate, scratch,
+    app, chat, build, duplicate, scratch, lab,
     async computerState() {
       const path = `/workspace/${encodeURIComponent(workspace.workspaceId)}/computers?sessionId=${encodeURIComponent(chat.sessionId)}`;
       const response = await fetch(`${app.openworkUrl}${path}`, {

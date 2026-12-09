@@ -6,6 +6,7 @@ import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { OpenworkServerClient } from "../src/app/lib/openwork-server";
+import { t } from "../src/i18n";
 
 const ownedDom = typeof window === "undefined";
 if (ownedDom) GlobalRegistrator.register({ url: "https://web.example/" });
@@ -43,6 +44,10 @@ const rejectedState: SessionComputerSelectResponse = {
   ...enabledState, selected: false, message: "Studio Mac is unavailable.",
 };
 const busyMessage = "Wait for this chat to finish before changing where it runs.";
+const sandboxLock = {
+  lockedCode: "local_sandbox",
+  lockedReason: "Server sandbox lock.",
+} satisfies Partial<SessionComputerState>;
 
 function fakeClient(state = enabledState) {
   return {
@@ -150,6 +155,7 @@ test("shows the server list when enabled", async () => {
   expect(view.target.visible).toBe(true);
   expect(view.target.computers).toEqual([studio]);
   expect(view.target.selectedId).toBe(THIS_COMPUTER_ID);
+  expect(view.target).toMatchObject({ lockedCode: null, lockedReason: null });
 });
 
 test("sends a selection for the session and uses the server's resulting selection", async () => {
@@ -192,7 +198,18 @@ test("stores a draft choice without a request and choosing this computer clears 
 test("a busy chat explains the lock and blocks selection", async () => {
   const client = fakeClient();
   const view = await mount({ client, workspaceId, sessionId, busy: true });
-  expect(view.target.lockedReason).toBe(busyMessage);
+  expect(view.target).toMatchObject({ lockedCode: "busy", lockedReason: busyMessage });
+  await view.select(studio.id);
+  expect(client.setSessionComputer).not.toHaveBeenCalled();
+});
+
+test("localizes a sandbox lock ahead of the busy reason and blocks selection", async () => {
+  const client = fakeClient({ ...enabledState, ...sandboxLock });
+  const view = await mount({ client, workspaceId, sessionId, busy: true });
+  expect(view.target).toMatchObject({
+    lockedCode: "local_sandbox",
+    lockedReason: t("composer.computer_picker_locked_sandbox"),
+  });
   await view.select(studio.id);
   expect(client.setSessionComputer).not.toHaveBeenCalled();
 });
@@ -201,7 +218,7 @@ test("uses the server lock reason ahead of the busy reason and blocks selection"
   const reason = "This task already runs on Studio Mac.";
   const client = fakeClient({ ...enabledState, lockedReason: reason });
   const view = await mount({ client, workspaceId, sessionId, busy: true });
-  expect(view.target.lockedReason).toBe(reason);
+  expect(view.target).toMatchObject({ lockedCode: null, lockedReason: reason });
   await view.select(studio.id);
   expect(client.setSessionComputer).not.toHaveBeenCalled();
 });
@@ -312,9 +329,24 @@ test("keeps showing where a bound chat runs, locked, when the computers can no l
   expect(client.getSessionComputers).toHaveBeenCalledTimes(2);
   expect(view.target.visible).toBe(true);
   expect(view.target.selectedId).toBe(studio.id);
-  expect(view.target.lockedReason).toBe("OpenWork couldn't check your computers. This chat still runs on Studio Mac.");
+  expect(view.target).toMatchObject({
+    lockedCode: "unverified",
+    lockedReason: "OpenWork couldn't check your computers. This chat still runs on Studio Mac.",
+  });
   await view.select(THIS_COMPUTER_ID);
   expect(client.setSessionComputer).not.toHaveBeenCalled();
+});
+
+test("an unverified list takes precedence over a previous server lock and a busy turn", async () => {
+  const client = fakeClient({ ...enabledState, ...sandboxLock, selectedId: studio.id });
+  const view = await mount({ client, workspaceId, sessionId, busy: true });
+  expect(view.target.lockedCode).toBe("local_sandbox");
+  client.getSessionComputers.mockResolvedValueOnce({ status: "unavailable", computers: [], selectedId: null, lockedReason: null });
+  await act(async () => view.target.refresh());
+  expect(view.target).toMatchObject({
+    lockedCode: "unverified",
+    lockedReason: "OpenWork couldn't check your computers. This chat still runs on Studio Mac.",
+  });
 });
 
 test("stays hidden when the computers were never confirmed for this chat", async () => {
