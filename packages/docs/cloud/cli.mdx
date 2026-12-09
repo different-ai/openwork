@@ -52,16 +52,22 @@ Don't run `npx openwork` or `npm install -g openwork`. The npm package named `op
     node packages/cli/bin/openwork.mjs --help
     ```
   </Tab>
-  <Tab title="Windows & CI">
-    Requires **Node.js 24.x (`24.22.1` or newer in 24.x)**. Clone the repository and run the entry point directly (no build step or `npm install` needed):
+  <Tab title="Windows">
+    Run this in PowerShell:
 
-    ```sh
-    git clone --depth 1 --branch dev https://github.com/different-ai/openwork.git
-    cd openwork
-    node packages/cli/bin/openwork.mjs --help
+    ```powershell
+    irm https://openworklabs.com/cli/install.ps1 | iex
     ```
+
+    The installer puts `openwork.cmd` in `%LOCALAPPDATA%\OpenWork\bin` without admin rights, and adds `openwork.ps1` next to it when your PowerShell execution policy runs local scripts. It uses Node.js 24.x if version `24.22.1` or newer in that series is available. Otherwise, it downloads a private copy and verifies its checksum.
+
+    If the installer says the folder is missing from `PATH`, open **Edit environment variables for your account**, edit the user **Path**, and add `%LOCALAPPDATA%\OpenWork\bin`. Open a new terminal for the change to take effect.
   </Tab>
 </Tabs>
+
+Both installers accept the same environment overrides: `OPENWORK_BIN_DIR` for the launcher folder, `OPENWORK_INSTALL_DIR` for the CLI install folder, `OPENWORK_CLI_TARBALL_URL` for the CLI download, and `OPENWORK_NODE_DIST_URL` for the Node.js download source.
+
+The **From a repo checkout** method also works in CI.
 
 You should see command groups starting with `auth` and `org`.
 
@@ -242,6 +248,16 @@ Run `openwork help <group>` (for example `openwork help members` or `openwork he
     # Uninstall
     rm -f ~/.local/bin/openwork
     rm -rf ~/.openwork/cli
+    ```
+
+    On Windows, re-run the PowerShell installer to update. To uninstall a default installation, remove `%LOCALAPPDATA%\OpenWork\bin` and `%LOCALAPPDATA%\OpenWork\cli`:
+
+    ```powershell
+    # Update
+    irm https://openworklabs.com/cli/install.ps1 | iex
+
+    # Uninstall
+    Remove-Item -Recurse -Force "$env:LOCALAPPDATA\OpenWork\bin", "$env:LOCALAPPDATA\OpenWork\cli"
     ```
   </Accordion>
 </AccordionGroup>
