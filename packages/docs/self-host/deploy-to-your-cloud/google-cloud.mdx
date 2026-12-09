@@ -123,7 +123,7 @@ database = { disk_size_gb = 10 }
 Automatic growth remains on; this does not cap growth or undo an already applied
 increase. Instance tier and API/web defaults are unchanged. Managed installer
 sizes are separately pinned and untouched. See the
-[Small / trial table](/self-host/deploy-to-your-cloud/overview#small--trial-sizing)
+[Small / trial table](/self-host/deploy-to-your-cloud/overview#small-%2F-trial-sizing)
 for the baseline and its trial-only shared-core database exception.
 
 Back up and inventory every schema-changing owner, including other installations and manual jobs sharing the database. Freeze retries/rollouts and select one coordinator. When upgrading from per-replica migration definitions, enter maintenance: scale old Den API to zero or stop it, disable autoscale/replacement/retry sources, wait for old containers/jobs and DB sessions/in-flight DDL to terminate, and fence old migration credentials. Drain other incompatible consumers too. If that barrier cannot be established, do not migrate.
