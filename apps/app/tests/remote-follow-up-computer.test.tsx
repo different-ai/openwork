@@ -1,6 +1,6 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
-import type { PickerComputer, SessionComputerState } from "@openwork/types/computer-picker"
+import type { SessionComputerState } from "@openwork/types/computer-picker"
 import type { ReactElement } from "react"
 
 let featureEnabled = true
@@ -13,10 +13,10 @@ if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" })
 
 const { act } = await import("react")
 const { createRoot } = await import("react-dom/client")
-const { QueryClient, QueryClientProvider, notifyManager } = await import("@tanstack/react-query")
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query")
 const { createOpenworkServerClient } = await import("../src/app/lib/openwork-server")
 const { WorkspaceProvider } = await import("../src/react-app/shell/workspace-provider")
-const { RemoteFollowUpComposer, useRemoteFollowUpComputerControl } = await import("../src/react-app/domains/session/remote-threads/remote-follow-up-composer")
+const { RemoteFollowUpComposer } = await import("../src/react-app/domains/session/remote-threads/remote-follow-up-composer")
 
 type ComposerProps = Parameters<typeof RemoteFollowUpComposer>[0]
 
@@ -36,6 +36,7 @@ afterEach(async () => {
 })
 
 const computerSelector = "[data-remote-follow-up-computer]"
+const explanation = "This task already runs on Studio Mac. Start a new chat to use another computer."
 
 async function mount(element: ReactElement) {
   const host = document.createElement("div")
@@ -62,26 +63,36 @@ const composerProps: ComposerProps = {
 async function mountComposer(overrides: Partial<ComposerProps> = {}) {
   const onSend = mock(() => {})
   const host = await mount(<RemoteFollowUpComposer {...composerProps} onSend={onSend} {...overrides} />)
-  return { host, onSend, computer: host.querySelector(computerSelector) }
+  return { host, onSend }
 }
 
-test("renders the original computer label without a control", async () => {
-  const { computer } = await mountComposer()
-  expect(computer?.tagName).toBe("SPAN")
-  expect(computer?.textContent).toBe("Studio Mac")
+test("shows only the plain computer label, not a picker or menu", async () => {
+  const { host } = await mountComposer()
+  const labels = host.querySelectorAll(computerSelector)
+  expect(labels).toHaveLength(1)
+  expect(labels[0]?.tagName).toBe("SPAN")
+  expect(labels[0]?.textContent).toBe("Studio Mac")
+  expect(host.querySelector('[data-testid="composer-computer-picker"]')).toBeNull()
+  expect(document.querySelector('[role="menu"]')).toBeNull()
 })
 
-test("renders the supplied control in the computer wrapper instead of the plain label", async () => {
-  const { computer, host } = await mountComposer({
-    computerControl: <button type="button" data-testid="computer-control">Studio Mac</button>,
-  })
-  expect(computer?.querySelector('[data-testid="computer-control"]')?.textContent).toBe("Studio Mac")
-  expect(host.textContent?.match(/Studio Mac/g)).toEqual(["Studio Mac"])
+test("explains the pinned computer without adding a tab stop or opening a tooltip", async () => {
+  const { host } = await mountComposer()
+  const label = host.querySelector<HTMLElement>(computerSelector)
+  if (!label) throw new Error("Computer label did not mount")
+  expect(label.hasAttribute("tabindex")).toBe(false)
+  expect(label.tabIndex).toBe(-1)
+  expect(label.title).toBe(explanation)
+  expect(label.nextElementSibling?.classList.contains("sr-only")).toBe(true)
+  expect(label.nextElementSibling?.textContent).toBe(explanation)
+  await act(async () => { label.focus() })
+  expect(document.querySelector('[role="tooltip"], [data-slot="tooltip-trigger"], [data-slot="tooltip-content"]')).toBeNull()
 })
 
 test.each([
   { draft: "Keep going", sends: 1 },
   { draft: "", sends: 0 },
+  { draft: "   ", sends: 0 },
 ])("Enter sends $sends follow-ups for draft '$draft'", async ({ draft, sends }) => {
   const { host, onSend } = await mountComposer({ draft })
   const textarea = host.querySelector("textarea")
@@ -92,83 +103,31 @@ test.each([
   expect(onSend).toHaveBeenCalledTimes(sends)
 })
 
-function desktop(id: string, name: string): PickerComputer {
-  return {
-    id, name, kind: "desktop", provider: "openwork_desktop", platform: "darwin", host: null,
-    online: true, lastActiveAt: null, lastInteractedAt: null, selectable: true, unavailableReason: null,
-  }
-}
-
-const studio = desktop("studio", "Studio Mac")
-const travel = desktop("travel", "Travel MacBook")
 const localServer = "http://127.0.0.1:1337"
+const remoteServer = "https://server.example"
 
-function FollowUpWithControl() {
-  const computerControl = useRemoteFollowUpComputerControl(composerProps.computer)
-  return <RemoteFollowUpComposer {...composerProps} computerControl={computerControl} />
-}
-
-async function mountWithControl(computers: PickerComputer[], baseUrl = localServer) {
-  const state: SessionComputerState = { status: "enabled", computers, selectedId: travel.id, lockedReason: null }
+test.each([
+  { enabled: true, baseUrl: localServer },
+  { enabled: false, baseUrl: localServer },
+  { enabled: true, baseUrl: remoteServer },
+  { enabled: false, baseUrl: remoteServer },
+])("does not request the computer list ($enabled, $baseUrl)", async ({ enabled, baseUrl }) => {
+  featureEnabled = enabled
+  const state: SessionComputerState = { status: "enabled", computers: [], selectedId: null, lockedReason: null }
   const client = {
     ...createOpenworkServerClient({ baseUrl }),
     getSessionComputers: mock(async () => state),
-    setSessionComputer: mock(async () => ({ ...state, selected: true, message: "Computer selected." })),
   }
   const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } })
-  notifyManager.setScheduler(queueMicrotask)
   try {
     const host = await mount(
       <QueryClientProvider client={queryClient}>
         <WorkspaceProvider client={null} openworkServerClient={client} workspaceId="workspace" selectedWorkspaceRoot="/workspace">
-          <FollowUpWithControl />
+          <RemoteFollowUpComposer {...composerProps} />
         </WorkspaceProvider>
       </QueryClientProvider>,
     )
-    return { host, client }
-  } finally {
-    notifyManager.setScheduler((callback) => setTimeout(callback, 0))
-  }
-}
-
-test.each([
-  { computers: [studio, travel], selected: studio.id },
-  { computers: [travel], selected: "" },
-  { computers: [studio, travel, desktop("studio-2", "Studio Mac")], selected: "" },
-])("shows the pinned computer, never the session default (matching id '$selected')", async ({ computers, selected }) => {
-  const { host, client } = await mountWithControl(computers)
-  const trigger = host.querySelector<HTMLButtonElement>(`${computerSelector} [data-testid="composer-computer-picker"]`)
-  if (!trigger) throw new Error("Computer picker did not mount")
-  expect(trigger.textContent).toBe("Studio Mac")
-  expect(trigger.dataset.computerSelected).toBe(selected)
-  expect(client.getSessionComputers).toHaveBeenCalledWith("workspace", null)
-  await act(async () => {
-    trigger.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }))
-    trigger.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0 }))
-    trigger.click()
-  })
-  expect(document.querySelector('[role="menu"] [role="status"]')?.textContent).toBe(
-    "This task already runs on Studio Mac. Start a new chat to use another computer.",
-  )
-  const rows = [...document.querySelectorAll<HTMLElement>('[data-testid="composer-computer-option"]')]
-  expect(rows).toHaveLength(computers.length)
-  for (const row of rows) {
-    expect(row.getAttribute("aria-disabled") === "true").toBe(row.dataset.computerId !== selected)
-  }
-  await act(async () => { rows.find((row) => row.dataset.computerId === travel.id)?.click() })
-  expect(client.setSessionComputer).not.toHaveBeenCalled()
-})
-
-test.each([
-  { enabled: false, baseUrl: localServer },
-  { enabled: true, baseUrl: "https://server.example" },
-])("keeps the plain label without an enabled local picker ($enabled, $baseUrl)", async ({ enabled, baseUrl }) => {
-  featureEnabled = enabled
-  try {
-    const { host, client } = await mountWithControl([studio, travel], baseUrl)
-    const label = host.querySelector(computerSelector)
-    expect(label?.tagName).toBe("SPAN")
-    expect(label?.textContent).toBe("Studio Mac")
+    expect(host.querySelector(computerSelector)?.textContent).toBe("Studio Mac")
     expect(client.getSessionComputers).not.toHaveBeenCalled()
   } finally {
     featureEnabled = true

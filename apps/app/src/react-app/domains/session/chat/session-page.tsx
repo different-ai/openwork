@@ -11,10 +11,10 @@ import { usePendingConversationStore } from "./pending-conversation-store";
 import { PendingConversationView } from "./pending-conversation";
 import type { CSSProperties, ReactNode, Ref } from "react";
 import { APP_ACTION_EVENT, appActionFromEvent } from "@/react-app/kernel/app-actions";
-import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { usePanelRef } from "react-resizable-panels";
 import { DesktopUpdateButton } from "../../settings/state/desktop-updater-provider";
-import { Archive, ArchiveRestore, ArrowLeft, ChevronDown, Cloud, FileText, Laptop, Globe, Columns2, MoreHorizontal, PanelRight, PanelRightClose, TextSearch, Zap } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, ChevronDown, Cloud, FileText, Globe, Columns2, MoreHorizontal, PanelRight, PanelRightClose, TextSearch, Zap } from "lucide-react";
 
 import { resolveExtensionIconSrc } from "@/react-app/design-system/extension-icon-src";
 import { t } from "../../../../i18n";
@@ -65,6 +65,8 @@ import ProviderAuthModal, { type ProviderAuthModalProps } from "../../connection
 import { RenameSessionModal } from "../modals/rename-session-modal";
 import { AppSidebar } from "../sidebar/app-sidebar";
 import { WorkbenchPaneHeader } from "./workbench-pane-header";
+import { SessionHeaderOrigin } from "./session-header-origin";
+import { ComputerHeaderProvider, SessionHeaderComputerSlot } from "../surface/composer/session-computer-header";
 import { MainSidebarControls } from "../sidebar/sidebar-chrome";
 import { MobileChatActions, MobileChatNavigation } from "./mobile-chat-navigation";
 import { useSessionManagementStore } from "../sidebar/session-management-store";
@@ -1333,11 +1335,13 @@ export function SessionPage(props: SessionPageProps) {
       focusSideChat(pane);
       if (sideChatActionsEnabled && !pane.draftDestination) useSessionFindStore.getState().setLastFocused(pane.sessionId);
     };
+    const paneId = sideChatPanelId(pane);
+    const computerSlot = `pane:${paneId}`;
     return (
-      <Fragment key={sideChatPanelId(pane)}>
+      <ComputerHeaderProvider key={paneId} slot={computerSlot} workspaceId={pane.workspaceId}>
                         {!isMobile ? <ResizableHandle /> : null}
                         <ResizablePanel
-                          id={sideChatPanelId(pane)}
+                          id={paneId}
                           minSize={isMobile ? "0px" : "260px"}
                           className="min-h-0 min-w-0"
                           data-workbench-pane="secondary"
@@ -1349,6 +1353,7 @@ export function SessionPage(props: SessionPageProps) {
                           <div className="flex h-full min-h-0 flex-col">
                             <WorkbenchPaneHeader
                               pane="secondary"
+                              computerSlot={computerSlot}
                               session={pane}
                               workspaceTitle={paneRuntime.workspaceTitle}
                               showWorkspace={crossWorkspaceSplit}
@@ -1442,7 +1447,7 @@ export function SessionPage(props: SessionPageProps) {
                             )}
                           </div>
                         </ResizablePanel>
-      </Fragment>
+      </ComputerHeaderProvider>
     );
   };
 
@@ -1722,6 +1727,7 @@ export function SessionPage(props: SessionPageProps) {
   const sessionHeader = sidebarOnlyChrome ? <div className="flex min-w-0 shrink-0 items-end gap-2 pe-2">
             <MobileChatNavigation />
             <extensions.HeaderTitle sessionId={props.selectedSessionId}>{null}</extensions.HeaderTitle>
+            <SessionHeaderComputerSlot slot="primary" className="titlebar-no-drag" />
           </div> : <header
             data-session-header
             data-sidebar-hidden={!shellConfig.sidebar || !sidebarOpen || isMobile}
@@ -1791,17 +1797,7 @@ export function SessionPage(props: SessionPageProps) {
                         {props.currentSessionMenuActions ? <ActionMenuItems actions={props.currentSessionMenuActions} variant="dropdown" /> : null}
                       </DropdownMenuContent>
                     </DropdownMenu>}
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <span className="relative ms-1 inline-flex size-6 shrink-0 items-center justify-center text-dls-secondary" data-session-header-origin={sessionRunsLocally ? "local" : "remote"}>
-                            {sessionRunsLocally ? <Laptop className="size-4" strokeWidth={1.5} /> : <Cloud className="size-4" strokeWidth={1.5} />}
-                            <span className={cn("absolute end-0.5 top-0.5 size-1.5 rounded-full ring-2 ring-background", props.clientConnected ? "bg-green-9" : "bg-amber-9")} />
-                          </span>
-                        }
-                      />
-                      <TooltipContent>{sessionRunsLocally ? "Runs on this computer" : "Runs remotely"} · {props.clientConnected ? "Connected" : "Not connected"}</TooltipContent>
-                    </Tooltip>
+                    <SessionHeaderOrigin local={sessionRunsLocally} connected={props.clientConnected} />
                   </nav>
                 ) : <>
                   {parentSideChatsEnabled && props.currentSessionMenuActions && !props.primaryTitle && !props.mainContentTitle && !hasMainContentTakeover
@@ -1826,6 +1822,7 @@ export function SessionPage(props: SessionPageProps) {
                   ) : null}
                 </>}
               </extensions.HeaderTitle>}
+              <SessionHeaderComputerSlot slot="primary" className={cn("titlebar-no-drag", compactHeaderTitle && "-ms-1")} />
               {props.developerMode && !props.mainContentHeaderActionsRef ? (
                 <span className="hidden text-[12px] text-dls-secondary lg:inline">
                   {props.headerStatus}
@@ -1979,6 +1976,7 @@ export function SessionPage(props: SessionPageProps) {
           </header>;
 
   return (
+    <ComputerHeaderProvider slot="primary" connection={props.clientConnected ? "connected" : "disconnected"}>
     <SessionReferenceProvider
       inventories={props.sessionReferenceInventories ?? EMPTY_SESSION_REFERENCE_INVENTORIES}
       isReferenceCurrent={props.isSessionReferenceCurrent}
@@ -2501,5 +2499,6 @@ export function SessionPage(props: SessionPageProps) {
     </div>
     </PanelSessionProvider>
     </SessionReferenceProvider>
+    </ComputerHeaderProvider>
   );
 }

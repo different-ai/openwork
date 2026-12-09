@@ -21,6 +21,7 @@ export type ComputerPickerRow = {
   selected: boolean;
   disabled: boolean;
   reason: string | null;
+  action: "devices_settings" | null;
   online: boolean;
 };
 
@@ -47,6 +48,39 @@ function lastActiveLabel(timestamp: string): string {
   return t("composer.computer_picker_last_active", { time: formatRelativeTime(Date.parse(timestamp)) });
 }
 
+function unavailableHint({ kind, unavailableCode, unavailableReason }: PickerComputer, computer: string): string | null {
+  switch (unavailableCode) {
+    case "computer_not_allowed":
+      if (kind === "cloud_sandbox") {
+        return t("composer.computer_picker_hint_vm_not_allowed", { setting: t("settings.devices.run_work") });
+      }
+      if (kind === "desktop") {
+        return t("composer.computer_picker_hint_computer_not_allowed", {
+          computer, setting: t("settings.devices.sharing_toggle"),
+        });
+      }
+      return unavailableReason;
+    case "source_not_allowed":
+      return t("composer.computer_picker_hint_source_not_allowed", {
+        computer, setting: t("settings.devices.sharing_sources"),
+      });
+    case "nothing_shared":
+      return t("composer.computer_picker_hint_nothing_shared", {
+        computer, setting: t("settings.devices.sharing_add_folder"),
+      });
+    case "organization_off":
+      return t("composer.computer_picker_hint_organization_off");
+    case "sandbox_unavailable":
+      return t("composer.computer_picker_hint_sandbox_unavailable", { computer });
+    case "connecting":
+      return t("composer.computer_picker_hint_connecting");
+    case "offline":
+      return t("composer.computer_picker_hint_offline", { computer });
+    default:
+      return unavailableReason;
+  }
+}
+
 export function computerPickerRows({ computers, selectedId, now, lockedReason }: {
   computers: readonly PickerComputer[];
   selectedId: string | null;
@@ -57,7 +91,8 @@ export function computerPickerRows({ computers, selectedId, now, lockedReason }:
   const differentiators = pickerComputerDifferentiators(computers);
 
   function toRow(computer: PickerComputer, group: ComputerPickerRow["group"]): ComputerPickerRow {
-    const { id, name, kind, host, online, lastActiveAt, selectable, unavailableReason } = computer;
+    const { id, kind, host, online, lastActiveAt, selectable, unavailableCode } = computer;
+    const name = kind === "local_sandbox" ? typeLabels.local_sandbox() : computer.name;
     const type = pickerComputerType(computer);
     const selected = id === selectedId;
     const status = online
@@ -74,7 +109,7 @@ export function computerPickerRows({ computers, selectedId, now, lockedReason }:
 
     return {
       id,
-      name: kind === "local_sandbox" ? typeLabels.local_sandbox() : name,
+      name,
       kind,
       type,
       group,
@@ -86,7 +121,9 @@ export function computerPickerRows({ computers, selectedId, now, lockedReason }:
       differentiator: entry ? parts.join(" · ") : null,
       selected,
       disabled: !selectable || (lockedReason != null && !selected),
-      reason: selectable ? null : unavailableReason,
+      reason: selectable ? null : unavailableHint(computer, name),
+      action: !selectable && kind === "cloud_sandbox" && unavailableCode === "computer_not_allowed"
+        ? "devices_settings" : null,
       online,
     };
   }

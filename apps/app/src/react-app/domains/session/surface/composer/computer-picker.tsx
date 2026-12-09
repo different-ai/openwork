@@ -1,6 +1,7 @@
 import { THIS_COMPUTER_ID, type PickerComputer, type PickerComputerKind } from "@openwork/types/computer-picker";
-import { useId } from "react";
-import { Box, ChevronDown, Cloud, Laptop, LoaderCircle, Lock, Monitor } from "lucide-react";
+import { useId, useState } from "react";
+import { Box, Cloud, Laptop, LoaderCircle, Lock, Monitor } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -13,8 +14,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { t } from "@/i18n";
+import { cn } from "@/lib/utils";
 import { computerPickerRows, type ComputerPickerRow } from "./computer-picker-model";
+import type { SessionComputerTarget } from "./use-session-computer";
 
 export type ComputerPickerProps = {
   computers: readonly PickerComputer[];
@@ -25,9 +29,12 @@ export type ComputerPickerProps = {
   onRetry?: () => void;
   pending?: boolean;
   lockedReason?: string | null;
+  lockedCode?: SessionComputerTarget["lockedCode"];
+  connection?: "connected" | "disconnected";
+  onOpenSandboxSettings?: () => void;
+  onOpenDevicesSettings?: () => void;
   onOpenChange?: (open: boolean) => void;
   now?: number;
-  fallbackName?: string;
 };
 
 const kindIcons = {
@@ -43,15 +50,23 @@ export function ComputerKindIcon({ kind, className }: { kind: PickerComputerKind
 }
 
 const headingClass = "px-2 pb-1 pt-1.5 text-xs font-medium text-muted-foreground";
+const actionClass = "min-h-10 w-full rounded-lg px-2 py-1.5 text-sm";
 const triggerIconClass = "size-4 shrink-0";
 
-function ComputerOption({ row, onSelect }: { row: ComputerPickerRow; onSelect: ComputerPickerProps["onSelect"] }) {
-  const details = row.reason ?? row.description;
+function ComputerOption({ row, onSelect, lockId }: {
+  row: ComputerPickerRow;
+  onSelect: ComputerPickerProps["onSelect"];
+  lockId?: string;
+}) {
+  const reasonId = useId();
+  const descriptionId = row.reason ? reasonId : lockId ?? reasonId;
   return (
     <DropdownMenuRadioItem
       value={row.id}
       label={row.name}
       disabled={row.disabled}
+      aria-labelledby={row.disabled ? `${reasonId}-name${row.differentiator ? ` ${reasonId}-type` : ""}` : undefined}
+      aria-describedby={row.disabled ? descriptionId : undefined}
       closeOnClick
       onClick={() => { if (!row.disabled && !row.selected) onSelect(row.id); }}
       data-testid="composer-computer-option"
@@ -63,17 +78,17 @@ function ComputerOption({ row, onSelect }: { row: ComputerPickerRow; onSelect: C
         <ComputerKindIcon kind={row.kind} />
       </span>
       <span className="min-w-0 flex-1">
-        <span className={row.group === "recent" ? "block truncate font-medium text-popover-foreground" : "block truncate text-muted-foreground"} title={row.name}>
+        <span id={`${reasonId}-name`} className={row.group === "recent" ? "block truncate font-medium text-popover-foreground" : "block truncate text-muted-foreground"} title={row.name}>
           {row.name}
         </span>
         <span className="block whitespace-normal break-words text-xs text-muted-foreground">
           {row.differentiator ? (
             <>
-              <span data-testid="composer-computer-differentiator">{row.differentiator}</span>
+              <span id={`${reasonId}-type`} data-testid="composer-computer-differentiator">{row.differentiator}</span>
               {" · "}
             </>
           ) : null}
-          {details}
+          <span id={reasonId}>{row.reason ?? row.description}</span>
         </span>
       </span>
     </DropdownMenuRadioItem>
@@ -87,40 +102,67 @@ export function ComputerPicker(props: ComputerPickerProps) {
     now: props.now ?? Date.now(),
     lockedReason: props.lockedReason,
   });
-  const boundElsewhere = props.selectedId !== null && props.selectedId !== THIS_COMPUTER_ID;
-  const name = selected?.name ?? props.fallbackName
-    ?? (boundElsewhere ? t("composer.computer_picker_other_computer") : t("composer.computer_type_this_computer"));
-  const lockId = useId();
-  const triggerLabel = t("composer.computer_picker_trigger", { computer: name });
+  const [menuOpen, setMenuOpen] = useState(false);
+  const thisComputer = props.selectedId === null || props.selectedId === THIS_COMPUTER_ID;
+  const name = selected?.name
+    ?? t(thisComputer ? "composer.computer_type_this_computer" : "composer.computer_picker_other_computer");
+  const where = thisComputer ? t("composer.computer_picker_tooltip_this") : t("composer.computer_picker_tooltip_other", { computer: name });
+  const connection = props.connection
+    ? props.connection === "connected" ? t("composer.computer_picker_app_connected") : t("composer.computer_picker_app_not_connected")
+    : undefined;
+  const triggerLabel = connection
+    ? t("composer.computer_picker_trigger_connection", { computer: name, connection })
+    : t("composer.computer_picker_trigger", { computer: name });
+  const lockNoticeId = useId();
+  const lockId = props.lockedReason ? lockNoticeId : undefined;
   const hasBothGroups = recent.length > 0 && inactive.length > 0;
   const onlyThisComputer = props.computers.length === 1 && props.computers[0]?.kind === "this_computer";
+  const hasDevicesAction = recent.some((row) => row.action === "devices_settings")
+    || inactive.some((row) => row.action === "devices_settings");
 
   return (
-    <DropdownMenu onOpenChange={props.onOpenChange}>
-      <DropdownMenuTrigger
-        data-testid="composer-computer-picker"
-        data-computer-selected={props.selectedId ?? ""}
-        aria-label={triggerLabel}
-        aria-busy={props.pending ? true : undefined}
-        title={triggerLabel}
-        className="inline-flex h-9 min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 text-xs font-medium text-gray-10 transition-colors hover:bg-gray-3 hover:text-gray-12 focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-gray-3 aria-expanded:text-gray-12 motion-reduce:transition-none"
-      >
-        {props.pending ? (
-          <LoaderCircle size={16} strokeWidth={1.5} className={`${triggerIconClass} motion-safe:animate-spin`} aria-hidden="true" />
-        ) : selected ? (
-          <ComputerKindIcon kind={selected.kind} className={triggerIconClass} />
-        ) : (
-          <Monitor size={16} strokeWidth={1.5} className={triggerIconClass} aria-hidden="true" />
-        )}
-        <span className="min-w-0 max-w-36 truncate">{name}</span>
-        <ChevronDown size={16} strokeWidth={1.5} className={triggerIconClass} aria-hidden="true" />
-      </DropdownMenuTrigger>
+    <DropdownMenu onOpenChange={(open) => {
+      setMenuOpen(open);
+      props.onOpenChange?.(open);
+    }}>
+      <Tooltip disabled={menuOpen}>
+        <DropdownMenuTrigger render={
+          <TooltipTrigger render={
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              data-testid="composer-computer-picker"
+              data-computer-selected={props.selectedId ?? ""}
+              aria-label={triggerLabel}
+              aria-busy={props.pending ? true : undefined}
+              className="titlebar-no-drag rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground aria-expanded:bg-muted motion-reduce:transition-none"
+            >
+              {props.pending ? (
+                <LoaderCircle size={16} strokeWidth={1.5} className={`${triggerIconClass} motion-safe:animate-spin`} aria-hidden="true" />
+              ) : selected || thisComputer ? (
+                <ComputerKindIcon kind={selected?.kind ?? "this_computer"} className={triggerIconClass} />
+              ) : (
+                <Monitor size={16} strokeWidth={1.5} className={triggerIconClass} aria-hidden="true" />
+              )}
+              {props.connection ? (
+                <span
+                  aria-hidden="true"
+                  className={cn("absolute end-1 top-1 size-1.5 rounded-full ring-2 ring-background", props.connection === "connected" ? "bg-green-9" : "bg-amber-9")}
+                />
+              ) : null}
+            </Button>
+          } />
+        } />
+        <TooltipContent>
+          {connection ? t("composer.computer_picker_tooltip_status", { where, connection }) : where}
+        </TooltipContent>
+      </Tooltip>
       <DropdownMenuContent
-        side="top"
+        side="bottom"
         align="start"
         sideOffset={8}
         data-composer-computer-menu=""
-        aria-describedby={props.lockedReason ? lockId : undefined}
+        aria-describedby={lockId}
         className="max-h-[min(24rem,var(--available-height))] w-80 min-w-0 max-w-(--available-width)"
       >
         <DropdownMenuGroup>
@@ -128,8 +170,17 @@ export function ComputerPicker(props: ComputerPickerProps) {
           {props.lockedReason ? (
             <div id={lockId} role="status" className="flex items-start gap-2 px-2 py-1.5 text-xs text-muted-foreground">
               <Lock size={16} strokeWidth={1.5} className="shrink-0" aria-hidden="true" />
-              <span>{props.lockedReason}</span>
+              <span className="min-w-0 wrap-anywhere">{props.lockedReason}</span>
             </div>
+          ) : null}
+          {props.lockedCode === "local_sandbox" && props.onOpenSandboxSettings ? (
+            <DropdownMenuItem
+              data-testid="composer-computer-open-sandbox-settings"
+              className={actionClass}
+              onClick={props.onOpenSandboxSettings}
+            >
+              {t("composer.computer_picker_open_sandbox_settings")}
+            </DropdownMenuItem>
           ) : null}
           {props.error ? (
             <>
@@ -139,7 +190,7 @@ export function ComputerPicker(props: ComputerPickerProps) {
                   nativeButton
                   render={<button type="button" />}
                   closeOnClick={false}
-                  className="min-h-10 w-full rounded-lg px-2 py-1.5 text-sm"
+                  className={actionClass}
                   onClick={props.onRetry}
                 >
                   {t("composer.computer_picker_retry")}
@@ -165,7 +216,7 @@ export function ComputerPicker(props: ComputerPickerProps) {
                       {t("composer.computer_picker_recent")}
                     </DropdownMenuLabel>
                   ) : null}
-                  {recent.map((row) => <ComputerOption key={row.id} row={row} onSelect={props.onSelect} />)}
+                  {recent.map((row) => <ComputerOption key={row.id} row={row} onSelect={props.onSelect} lockId={lockId} />)}
                 </DropdownMenuGroup>
               ) : null}
               {hasBothGroups ? <DropdownMenuSeparator className="mx-2 my-1" /> : null}
@@ -174,10 +225,19 @@ export function ComputerPicker(props: ComputerPickerProps) {
                   <DropdownMenuLabel className={headingClass} data-testid="composer-computer-group-inactive">
                     {t("composer.computer_picker_inactive")}
                   </DropdownMenuLabel>
-                  {inactive.map((row) => <ComputerOption key={row.id} row={row} onSelect={props.onSelect} />)}
+                  {inactive.map((row) => <ComputerOption key={row.id} row={row} onSelect={props.onSelect} lockId={lockId} />)}
                 </DropdownMenuGroup>
               ) : null}
             </DropdownMenuRadioGroup>
+          ) : null}
+          {hasDevicesAction && props.onOpenDevicesSettings ? (
+            <DropdownMenuItem
+              data-testid="composer-computer-open-devices-settings"
+              className={actionClass}
+              onClick={props.onOpenDevicesSettings}
+            >
+              {t("composer.computer_picker_open_devices_settings")}
+            </DropdownMenuItem>
           ) : null}
           {onlyThisComputer && !props.error ? (
             <p className="px-2 py-1.5 text-xs text-muted-foreground">{t("composer.computer_picker_empty")}</p>

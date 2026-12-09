@@ -168,7 +168,6 @@ type ComposerProps = {
   flush?: boolean;
   topAccessory?: ReactNode;
   runModeControl?: ReactNode;
-  computerControl?: ReactNode;
   computerMentions?: {
     computers: readonly PickerComputer[];
     selectedId: string | null;
@@ -1379,8 +1378,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       props.onDraftChange(followUpSuggestion);
       return;
     }
-    const inComputerMenu = event.target instanceof Element && event.target.closest("[data-composer-computer-menu]") !== null;
-    const anyMenuOpen = agentMenuOpen || toolMenuOpen || props.modelPickerOpen || Boolean(activeMenu) || inComputerMenu;
+    const anyMenuOpen = agentMenuOpen || toolMenuOpen || props.modelPickerOpen || Boolean(activeMenu);
     if (event.key === "Escape" && (dictation.localRecording || dictation.holdActive) && !anyMenuOpen) {
       event.preventDefault();
       event.stopPropagation();
@@ -1935,7 +1933,6 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                     if (!props.steering && !props.modelSelectionPending) props.onModelVariantChange(value);
                   }}
                 />
-                {props.computerControl}
                 {props.sandboxModeControl}
                 {props.modelUnavailable ? props.onRefreshOrganizationModels ? (
                   <button
