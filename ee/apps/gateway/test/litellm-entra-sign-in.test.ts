@@ -212,6 +212,21 @@ async function refresh(input: { secret: string; configuredScope: string | null; 
   return { outcome, requests, current }
 }
 
+test("Vertex renews legacy Google scopes and rejects a broader token for a narrowed grant", async () => {
+  const vertex = "https://www.googleapis.com/auth/aiplatform"
+  const broad = "https://www.googleapis.com/auth/cloud-platform"
+  for (const [stored, returned, expected] of [[broad, broad, "refreshed"], [vertex, vertex, "refreshed"], [vertex, broad, "retry"]] as const) {
+    const secret = JSON.stringify({ accessToken: "old-google-access", refreshToken: "old-google-refresh" })
+    const input = refreshInput(secret)
+    const credential = { ...input.credential, kind: "oauth_google" as const, scopes: stored }
+    const memory = memoryStore(credential)
+    const renew = createOauthRefresher({ store: memory.store, tokenFetch: async () => Response.json({
+      token_type: "Bearer", expires_in: 3600, access_token: "new-google-access", scope: returned,
+    }) })
+    assert.equal((await renew({ ...input, credential })).kind, expected)
+  }
+})
+
 test("Vertex keeps Google's sign-in reason across the first failed renewal and later model requests", async () => {
   for (const reason of ["invalid_rapt", "invalid_grant"] as const) {
     const secret = JSON.stringify({ accessToken: "old-google-access", refreshToken: "old-google-refresh" })
