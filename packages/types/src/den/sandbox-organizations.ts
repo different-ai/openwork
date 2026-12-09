@@ -24,15 +24,20 @@ export type SandboxJoinRole = z.infer<typeof sandboxJoinRoleSchema>;
 
 const domainSchema = z.string().trim().toLowerCase().regex(/^(?!-)[a-z0-9-]+(\.[a-z0-9-]+)+$/, "Enter a domain such as example.com.");
 
+/** Sandbox demo features and starter data are enabled unless explicitly disabled. */
 export const sandboxCreateInputSchema = z.object({
   name: z.string().trim().min(2).max(120),
-  connectorBaseUrl: z.url({ protocol: /^https?$/ }).max(1900).nullable(),
+  connectorBaseUrl: z.url({ protocol: /^https?$/ }).max(1900)
+    .refine((value) => !value.includes("?") && !value.includes("#"), "Enter the address without a query or fragment.")
+    .nullable(),
   days: z.number().int().min(1).max(SANDBOX_MAX_DAYS),
   memberLimit: z.number().int().min(1).max(SANDBOX_MAX_MEMBERS),
   allowedEmailDomains: z.array(domainSchema).max(20),
   joinRole: sandboxJoinRoleSchema.optional(),
   creditUsd: creditUsdSchema.optional(),
   modelIds: z.array(z.string().trim().min(1).max(200)).min(1).max(SANDBOX_MAX_MODELS).optional(),
+  demoFeatures: z.boolean().optional(),
+  starterData: z.boolean().optional(),
 }).strict();
 
 /** Sets the sandbox model key's total cap (not an increment). */
