@@ -16,7 +16,7 @@ Both appear under **AI Gateway → AI Providers**. Add a normal Gateway provider
 | Request path | App → OpenWork AI Gateway → provider | App or OpenWork Web runtime → provider directly |
 | Where upstream credentials live | Encrypted on the server; the app receives an OpenWork Gateway key, not the upstream credential | Synced to the member's app or Web runtime |
 | Provider definitions | Compatible catalog providers, plus the dedicated LiteLLM integration | Catalog providers or custom JSON/model definitions supported by the runtime |
-| Custom endpoint | Concrete upstream URL overrides for compatible providers; dedicated LiteLLM proxy setup. Not arbitrary custom model definitions | Custom base URL and manually entered model IDs, or advanced JSON |
+| Custom endpoint | Any OpenAI-compatible API through [**Another provider**](#custom-openai-compatible-providers), Databricks AI Gateway, concrete upstream URL overrides for compatible providers, and dedicated LiteLLM proxy setup | Custom base URL and manually entered model IDs, or advanced JSON |
 | Access control | Model groups and credential sets granted to the organization, teams, or people; checked on each request | Provider access granted to the organization, teams, or people; changes reach apps through sync |
 | Per-person authentication | Google Vertex AI, Bedrock and Microsoft Foundry sign-in; personal or OpenWork-created LiteLLM keys; Microsoft sign-in for LiteLLM proxies that only accept JWTs (rolling out) | Generic per-member key bindings through the API |
 | Token reporting in OpenWork | Per-person reporting for supported response protocols, when the upstream reports usage | No AI Gateway usage reporting |
@@ -72,7 +72,34 @@ Supported SDK families are:
 
 A model that switches to a different SDK or contains unresolved configuration templates is excluded. Selecting it explicitly is rejected. **All models** means all compatible catalog models, not every model enabled in your upstream account. A new catalog model is not automatically granted to existing model groups.
 
-For an arbitrary endpoint or model definition outside this contract, use a [custom legacy provider](/cloud/share-with-your-team/custom-llm-provider). For LiteLLM, prefer the dedicated [Gateway integration](/ai-gateway/litellm) rather than the legacy custom-provider route.
+For any other OpenAI-compatible endpoint, add it as a [custom OpenAI-compatible provider](#custom-openai-compatible-providers). Use a [custom legacy provider](/cloud/share-with-your-team/custom-llm-provider) only for an endpoint or model definition the Gateway cannot route. For LiteLLM, prefer the dedicated [Gateway integration](/ai-gateway/litellm) rather than the legacy custom-provider route.
+
+## Custom OpenAI-compatible providers
+
+In **AI Gateway → AI Providers**, choose **Add provider**, then **Another provider** for anything with an OpenAI-compatible API, self-hosted included. Choose **Databricks AI Gateway** for chat models from your Databricks workspace. Both open the same four steps: **Connection**, **Fetch models**, **Choose models** and **Test and add**. **Add** turns on only after a test prompt to one model passes.
+
+### How OpenWork finds models
+
+On **Fetch models**, OpenWork asks the provider for its model list:
+
+- **Another provider:** OpenWork reads `/models` under the **API URL** and takes each ID from `data[].id`.
+- **Databricks AI Gateway:** enter your **Workspace URL** and key. OpenWork lists the chat model services in your workspace's Unity Catalog `system.ai` schema. For a scoped token, use the `unity-catalog` scope to list models and `ai-gateway` to run them. A key without catalog access still works if you enter model IDs yourself.
+
+When the provider lists nothing, add the models by hand on **Choose models**. Later, **Re-fetch models** on the provider's page runs the same lookup with the saved key.
+
+### Read a model list from another URL
+
+If your provider publishes its model list at another address or in other JSON fields, open **Model discovery settings** in the **Connection** step:
+
+| Field | What to enter |
+| --- | --- |
+| **Model list URL** | A path starting with `/`, such as `/catalog/models`, or a full URL. Leave it blank for automatic discovery. |
+| **Model list field** | The field that holds the list, such as `catalog.items`. The default is `data`. |
+| **Model ID field within each item** | The field that holds each ID, such as `identity.key`. The default is `id`. |
+
+Use dots for nested fields. Use `$` for a top-level array or for items that are plain strings. For example, if the list returns `{"catalog":{"items":[{"identity":{"key":"example-chat"}}]}}`, set **Model list field** to `catalog.items` and **Model ID field within each item** to `identity.key`.
+
+OpenWork reads the list with one GET request. A path starting with `/` uses the API URL's origin and the provider key. A full URL on a different origin gets no key, so that catalog must be public. Chat requests and model tests always use the **API URL**. The provider keeps these settings for **Re-fetch models**. To go back to automatic discovery, clear the URL and set the fields back to `data` and `id`.
 
 ## Usage and API boundaries
 
