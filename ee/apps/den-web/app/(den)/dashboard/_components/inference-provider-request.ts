@@ -135,7 +135,7 @@ export function isGoogleVertexNpm(npm: string | null): boolean {
 }
 
 export function getNewInferenceProviderSettings(npm: string | null): Record<string, string> {
-  return isGoogleVertexNpm(npm) ? { location: "global" } : {};
+  return isGoogleVertexNpm(npm) ? { location: "global", vertexScope: "inference-only" } : {};
 }
 
 export function isAzureNpm(npm: string | null): boolean {

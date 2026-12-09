@@ -13,7 +13,7 @@ after(async () => {
   if (readClient && readClient !== client && "end" in readClient && typeof readClient.end === "function") await readClient.end()
 })
 
-const { vertexOAuthScope, vertexGrantMatches } = await import("@openwork/types/den/inference")
+const { newGatewayProviderSettings, vertexOAuthScope, vertexGrantMatches } = await import("@openwork/types/den/inference")
 const authorize = { clientId: "client", redirectUri: "https://example.test/callback", state: "state", codeChallenge: "challenge", nonce: "nonce" }
 const tokens = { access_token: "access", refresh_token: "refresh", id_token: "identity", token_type: "Bearer", expires_in: 3600 }
 const cloud = "openid email https://www.googleapis.com/auth/cloud-platform"
@@ -35,7 +35,18 @@ test("Vertex member consent keeps the Google Cloud scope unless the provider opt
   assert.equal(new URL(buildGoogleAuthorizeUrl(authorize)).searchParams.get("scope"), cloud)
 })
 
-test("Vertex member consent requests only the Vertex AI scope once the provider opts in", () => {
+test("only a newly created Vertex provider is limited to the Vertex AI scope by default", () => {
+  const saved = { project: "sample-project", location: "global" }
+  for (const npm of ["@ai-sdk/google-vertex", "@ai-sdk/google-vertex/anthropic"]) {
+    assert.deepEqual(newGatewayProviderSettings(npm, saved), { ...saved, vertexScope: "inference-only" })
+    assert.deepEqual(newGatewayProviderSettings(npm, { ...saved, vertexScope: "full" }), { ...saved, vertexScope: "full" })
+  }
+  assert.deepEqual(newGatewayProviderSettings("@ai-sdk/amazon-bedrock", { region: "us-east-1" }), { region: "us-east-1" })
+  assert.equal(vertexOAuthScope(saved), "https://www.googleapis.com/auth/cloud-platform")
+  assert.equal(vertexOAuthScope(newGatewayProviderSettings("@ai-sdk/google-vertex", saved)), "https://www.googleapis.com/auth/aiplatform")
+})
+
+test("Vertex member consent requests only the Vertex AI scope when the provider is limited", () => {
   const settings = { vertexScope: "inference-only" }
   const url = new URL(buildGoogleAuthorizeUrl({ ...authorize, scope: vertexOAuthScope(settings) }))
   assert.equal(url.searchParams.get("scope"), vertex)

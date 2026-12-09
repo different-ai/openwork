@@ -431,6 +431,12 @@ export function vertexGrantMatches(settings: Record<string, unknown>, scopes: st
   return (settings.vertexScope === "inference-only") === limited;
 }
 
+/** Settings a provider is created with: a new Vertex provider is limited to the Vertex AI scope unless the request chooses a scope. */
+export function newGatewayProviderSettings(npm: string | null, settings: Record<string, unknown>): Record<string, unknown> {
+  const vertex = npm === "@ai-sdk/google-vertex" || npm === "@ai-sdk/google-vertex/anthropic";
+  return vertex && settings.vertexScope === undefined ? { ...settings, vertexScope: "inference-only" } : settings;
+}
+
 export const gatewayProviderSettingsSchema = z.object({
   project: z.string().trim().max(255).optional(),
   location: z.string().trim().max(63).optional(),

@@ -380,7 +380,7 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
         {vertex ? <div className="mt-4 border-t border-[var(--dls-border)] pt-3">
           <label className="flex items-center gap-3"><DenSwitch checked={settings.vertexScope === "inference-only"} aria-label="Limit Google access to Vertex AI" testId="gateway-setting-vertexScope"
             onChange={(checked) => setSettings((current) => ({ ...current, vertexScope: checked ? "inference-only" : "full" }))} /><span className="text-sm font-medium">Limit Google access to Vertex AI</span></label>
-          <p className="mt-2 text-xs text-[var(--dls-text-secondary)]">Requests Google’s Vertex AI scope in place of the Google Cloud scope. Gemini token counting stops working, and people who already signed in with Google connect again.</p>
+          <p className="mt-2 text-xs text-[var(--dls-text-secondary)]">Requests Google’s Vertex AI scope in place of the Google Cloud scope. Turn it off if you need Gemini token counting. After a change, people who signed in with Google connect again.</p>
         </div> : null}
         {guardrailsEnabled ? <div className="mt-4 border-t border-[var(--dls-border)] pt-3" data-testid="gateway-bedrock-guardrails">
           <h3 className="text-sm font-medium">Bedrock guardrail</h3>

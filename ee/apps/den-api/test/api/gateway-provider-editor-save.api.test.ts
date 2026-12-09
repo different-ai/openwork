@@ -84,6 +84,7 @@ async function stageProvider(fixture: string) {
   })
   assert.equal(created.status, 201, summary(created))
   const provider = field(created.body, "inferenceProvider")
+  assert.deepEqual(field(provider, "settings"), { project: "fixture-project", location: "global", vertexScope: "inference-only" })
   assert.deepEqual(field(provider, "credentialSets"), [])
   assert.deepEqual(field(provider, "accessGrants"), [])
   const groups = list(field(provider, "modelGroups"))
