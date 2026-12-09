@@ -211,3 +211,38 @@ test("the demo feature enabler is a no-op in self-hosted mode", async () => {
     env.features.deployment = deployment
   }
 })
+
+test("two starter seeds at the same time leave one active limit, three teams and one agent", async (t) => {
+  const sandbox = await createSandbox("Example Sandbox Seeded Twice At Once", { starterData: false })
+  const { organizationId, ownerMemberId } = sandbox
+  const errors = t.mock.method(appLogger, "error")
+  await Promise.all([seedSandboxStarterData({ organizationId, ownerMemberId }), seedSandboxStarterData({ organizationId, ownerMemberId })])
+  assert.deepEqual(errors.mock.calls.map((call) => call.arguments), [], "neither seed logged a failed step")
+  await assertStarterTeams(sandbox)
+  const active = (await sandbox.policies()).filter((policy) => policy.name === "Starter weekly limit" && policy.archivedAt === null)
+  assert.equal(active.length, 1, "one active starter limit")
+  assert.deepEqual(active[0]?.assignments.map(({ organization }) => organization), [true])
+  await assertSampleAgent(sandbox)
+  await seedSandboxStarterData({ organizationId, ownerMemberId })
+  assert.deepEqual((await sandbox.policies()).filter((policy) => policy.archivedAt === null).map(({ id }) => id), [active[0]?.id])
+})
+
+test("seeding again leaves a sample agent the owner resumed running", async () => {
+  const sandbox = await createSandbox("Example Sandbox With Resumed Agent")
+  const agent = await assertSampleAgent(sandbox)
+  await status(sandbox.request("POST", `${adminAgentsPath}/${agent.id}/resume`))
+  const { organizationId, ownerMemberId } = sandbox
+  assert.deepEqual(await seedSandboxStarterData({ organizationId, ownerMemberId }), { teams: 3, spendLimit: true, sampleAgent: true })
+  const [item] = await sandbox.ownerAgents()
+  assert.equal(item?.agent.id, agent.id)
+  assert.equal(item?.agent.pausedAt, null, "the resumed sample agent was not paused again")
+})
+
+test("a sandbox address with a query or a fragment is refused before anything is created", async () => {
+  for (const connectorBaseUrl of ["https://workplace.example.com/apps?demo=1", "https://workplace.example.com/apps#section"]) {
+    const refused = await status(den.asPlatformAdmin("POST", sandboxPath, { ...input, connectorBaseUrl, name: "Example Sandbox Refused" }), 400)
+    assert.equal(field(refused, "error"), "invalid_request")
+  }
+  const listed = sandboxListSchema.parse(await status(den.asPlatformAdmin("GET", sandboxPath)))
+  assert.equal(listed.sandboxes.some(({ name }) => name === "Example Sandbox Refused"), false)
+})

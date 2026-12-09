@@ -27,7 +27,9 @@ const domainSchema = z.string().trim().toLowerCase().regex(/^(?!-)[a-z0-9-]+(\.[
 /** Sandbox demo features and starter data are enabled unless explicitly disabled. */
 export const sandboxCreateInputSchema = z.object({
   name: z.string().trim().min(2).max(120),
-  connectorBaseUrl: z.url({ protocol: /^https?$/ }).max(1900).nullable(),
+  connectorBaseUrl: z.url({ protocol: /^https?$/ }).max(1900)
+    .refine((value) => !value.includes("?") && !value.includes("#"), "Enter the address without a query or fragment.")
+    .nullable(),
   days: z.number().int().min(1).max(SANDBOX_MAX_DAYS),
   memberLimit: z.number().int().min(1).max(SANDBOX_MAX_MEMBERS),
   allowedEmailDomains: z.array(domainSchema).max(20),
