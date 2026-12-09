@@ -258,6 +258,60 @@ async function ensureCloudCodingStagedChangeSchema(executor: Executor) {
   }
 }
 
+export const SUPPLEMENTARY_TEXT_COLUMNS: Record<string, string[]> = {
+  config_object: ["title", "description", "search_text"],
+  plugin: ["name", "description"],
+  marketplace: ["name", "description"],
+}
+
+async function columnsWithoutUtf8mb4(executor: Executor, table: string, columns: string[]) {
+  const rows = await executor.query(
+    `SELECT column_name AS name, column_type AS type, is_nullable AS nullable, character_set_name AS charset
+     FROM information_schema.COLUMNS
+     WHERE table_schema = DATABASE() AND table_name = ? AND column_name IN (${columns.map(() => "?").join(", ")})`,
+    [table, ...columns],
+  )
+  return rows.flatMap((row) => {
+    const { name, type, nullable, charset } = row
+    if (typeof name !== "string" || typeof type !== "string" || typeof charset !== "string") return []
+    if (charset.toLowerCase() === "utf8mb4") return []
+    return [{ name, type, nullable: nullable === "NO" ? "NOT NULL" : "NULL" }]
+  })
+}
+
+/** Lists the emoji-holding columns, as `table.column`, whose character set cannot store characters above U+FFFF. */
+export async function supplementaryTextColumnsWithoutUtf8mb4(executor: Executor) {
+  const missing: string[] = []
+  for (const [table, columns] of Object.entries(SUPPLEMENTARY_TEXT_COLUMNS)) {
+    missing.push(...(await columnsWithoutUtf8mb4(executor, table, columns)).map((column) => `${table}.${column.name}`))
+  }
+  return missing
+}
+
+/**
+ * Converts the user-facing name, title, description and search columns that
+ * hold emoji to utf8mb4 when a self-hosted database created them with another
+ * character set. Only these columns change, never ids, so joins keep working.
+ * Returns the columns that still cannot store emoji after the repair.
+ */
+export async function ensureSupplementaryTextColumns(executor: Executor, log: (message: string) => void = console.log) {
+  const remaining: string[] = []
+  for (const [table, columns] of Object.entries(SUPPLEMENTARY_TEXT_COLUMNS)) {
+    if (!(await tableExists(executor, table))) continue
+    const pending = await columnsWithoutUtf8mb4(executor, table, columns)
+    if (pending.length === 0) continue
+    const modifications = pending.map((column) => `MODIFY COLUMN ${quoteIdentifier(column.name)} ${column.type} CHARACTER SET utf8mb4 ${column.nullable}`)
+    try {
+      await runDdl(executor, `ALTER TABLE ${quoteIdentifier(table)} ${modifications.join(", ")}`)
+      log(`[den-db] ${table} ${pending.map((column) => column.name).join(", ")} converted to utf8mb4`)
+    } catch (error) {
+      remaining.push(...pending.map((column) => `${table}.${column.name}`))
+      log(`[den-db] could not convert ${table} to utf8mb4; Den keeps emoji there by folding them: ${messageFromUnknown(error)}`)
+    }
+  }
+  return remaining
+}
+
 export async function ensureSchemaRepairs(executor: Executor): Promise<void> {
   for (const repair of ORGANIZATION_REPAIRS) {
     if (!(await tableExists(executor, repair.table))) {
@@ -278,4 +332,5 @@ export async function ensureSchemaRepairs(executor: Executor): Promise<void> {
   await ensureOrgDefaultModelTeamIndex(executor)
   await ensureSessionSsoProofSchema(executor)
   await ensureCloudCodingStagedChangeSchema(executor)
+  await ensureSupplementaryTextColumns(executor)
 }

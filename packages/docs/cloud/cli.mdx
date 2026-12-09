@@ -1,7 +1,7 @@
 ---
 title: "OpenWork CLI"
 sidebarTitle: "Overview"
-description: "Install the OpenWork CLI, sign in from a terminal, and manage members, teams, connectors, models, limits, agents, audit logs, and org configuration."
+description: "Install the OpenWork CLI, sign in from a terminal, and manage members, teams, connectors, models, limits, agents, automations, audit logs, and org configuration."
 keywords: ["CLI", "OpenWork CLI", "openwork command", "install CLI", "terminal", "command line", "openwork auth login", "CI", "config deploy", "audit export"]
 ---
 
@@ -52,16 +52,22 @@ Don't run `npx openwork` or `npm install -g openwork`. The npm package named `op
     node packages/cli/bin/openwork.mjs --help
     ```
   </Tab>
-  <Tab title="Windows & CI">
-    Requires **Node.js 24.x (`24.22.1` or newer in 24.x)**. Clone the repository and run the entry point directly (no build step or `npm install` needed):
+  <Tab title="Windows">
+    Run this in PowerShell:
 
-    ```sh
-    git clone --depth 1 --branch dev https://github.com/different-ai/openwork.git
-    cd openwork
-    node packages/cli/bin/openwork.mjs --help
+    ```powershell
+    irm https://openworklabs.com/cli/install.ps1 | iex
     ```
+
+    The installer puts `openwork.cmd` in `%LOCALAPPDATA%\OpenWork\bin` without admin rights, and adds `openwork.ps1` next to it when your PowerShell execution policy runs local scripts. It uses Node.js 24.x if version `24.22.1` or newer in that series is available. Otherwise, it downloads a private copy and verifies its checksum.
+
+    If the installer says the folder is missing from `PATH`, open **Edit environment variables for your account**, edit the user **Path**, and add `%LOCALAPPDATA%\OpenWork\bin`. Open a new terminal for the change to take effect.
   </Tab>
 </Tabs>
+
+Both installers accept the same environment overrides: `OPENWORK_BIN_DIR` for the launcher folder, `OPENWORK_INSTALL_DIR` for the CLI install folder, `OPENWORK_CLI_TARBALL_URL` for the CLI download, and `OPENWORK_NODE_DIST_URL` for the Node.js download source.
+
+The **From a repo checkout** method also works in CI.
 
 You should see command groups starting with `auth` and `org`.
 
@@ -74,6 +80,13 @@ You should see command groups starting with `auth` and `org`.
     ```
 
     Open the link printed in your terminal and confirm the one-time code in your browser. No password reaches the CLI.
+
+    **From a coding agent or a script:**
+
+    1. Run `openwork auth login --start`. With output captured by the agent or script, it returns right away with the link, the one-time code, and `deviceCode` as JSON. A person opens the link and confirms the one-time code in the browser.
+    2. Run `openwork auth login --poll <device-code>` with the returned `deviceCode` to finish signing in. Use `--wait <seconds>` to change how long it waits (60 seconds by default). If it returns `authorization_pending`, approve in the browser and run the same command again.
+
+    The device code works like a short-lived password: anyone who can see it can finish the sign-in after you approve it, until it is used or expires (15 minutes). Keep it out of shared logs and transcripts.
   </Step>
   <Step title="Check your organization">
     ```sh
@@ -82,6 +95,8 @@ You should see command groups starting with `auth` and `org`.
     ```
 
     If you belong to more than one organization, pass `--org <slug-or-id>` for a single command or run `openwork org use <slug-or-id>` to make it the default for your current profile.
+
+    Changes to members, teams, invitations, and API keys need a recent sign-in (within 15 minutes unless your organization changed the setting), and `openwork auth whoami` shows whether yours is recent enough (in the `signIn` field in JSON output). To renew it, run `openwork auth login --force`, or run `openwork auth login --start --force` and finish with `openwork auth login --poll <device-code>` after approving in the browser.
   </Step>
   <Step title="Run your first commands">
     ```sh
@@ -105,23 +120,31 @@ Run `openwork help <group>` (for example `openwork help members` or `openwork he
     | Preview an invitation | `openwork invitations create sam@example.com --dry-run` |
     | Invite one person | `openwork invitations create sam@example.com` |
     | Invite several people at once | `openwork members add ada@example.com sam@example.com` |
-    | Invite from a CSV file into a team | `openwork members add --file team.csv --team Design` |
+    | Invite from a CSV file and create the team if needed | `openwork members add --file reviewers.csv --team Reviewers --create-team` |
     | Check pending invitations | `openwork invitations list` |
     | Create a team with an existing member | `openwork teams create Design --members ada@example.com` |
     | Add someone to a team after they join | `openwork teams update Design --add sam@example.com` |
     | Create an organization API key | `openwork api-keys create reporting` |
 
-    `members add` sends invitations — nobody joins until they accept. A new API key is shown once; store it when you create it. Destructive commands ask for confirmation at a terminal and require `--force` in scripts.
+    `members add` sends invitations. Nobody joins until they accept. With `--create-team`, the CLI creates the named team if it doesn't already exist. A new API key is shown once; store it when you create it. Destructive commands ask for confirmation at a terminal and require `--force` in scripts.
   </Tab>
   <Tab title="Connectors, models & limits">
     | Task | Command |
     | --- | --- |
     | Give everyone a connector | `openwork connectors add slack --everyone` |
     | Make a connector read-only | `openwork connectors read-only slack` |
+    | Block a connector tool for a team | `openwork connectors tools <connector> --teams Reviewers --block <tool>` |
+    | Block a connector tool for the whole organization | `openwork connectors tools <connector> --everyone --block <tool>` |
+    | Read written tool rules | `openwork connectors written-rules` |
+    | Replace written tool rules with text | `openwork connectors written-rules --set "<text>"` |
+    | Replace written tool rules from a file | `openwork connectors written-rules --file rules.md` |
+    | Clear written tool rules | `openwork connectors written-rules --clear` |
     | Allow a model for a team | `openwork models allow opus --teams Design` |
     | Set a per-person spending cap | `openwork limits set 50 --per week --everyone` |
 
-    Commands that grant access accept `--everyone`, `--teams`, or `--members`. Spending limits require the organization's [AI Gateway](/ai-gateway/overview).
+    Tool rules are a private-alpha feature that a platform admin turns on per organization; they're on by default in new sandbox organizations. For a sandbox's sample connectors, the tool list shows the sample catalog until you connect your own account. Written rules are plain-language guidance (up to 4,000 characters) and aren't enforced as tool rules.
+
+    Commands that grant access accept `--everyone`, `--teams`, or `--members`. If `models allow` finds no match, it lists the available models. Spending limits require the organization's [AI Gateway](/ai-gateway/overview).
   </Tab>
   <Tab title="Agents">
     | Task | Command |
@@ -131,6 +154,22 @@ Run `openwork help <group>` (for example `openwork help members` or `openwork he
     | Schedule a recurring run | `openwork agents schedule "Accounting Bot" "Month-end close" --instructions "Reconcile and report." --at 16:00 --on fri` |
 
     Agent commands require [Agents](/agents/overview) to be enabled for your organization.
+  </Tab>
+  <Tab title="Automations">
+    These commands manage your own standalone Cloud Automations; an agent's routines stay under `openwork agents`.
+
+    | Task | Command |
+    | --- | --- |
+    | List automations | `openwork automations list` |
+    | Inspect an automation | `openwork automations get "Status summary"` |
+    | Create a weekday automation | `openwork automations create "Status summary" --instructions "Summarize open work." --at 09:00 --on weekdays` |
+    | Create an automation that runs every four hours | `openwork automations create "Queue check" --instructions "Summarize the review queue." --every 4` |
+    | Start a run now | `openwork automations run "Status summary"` |
+    | Pause an automation | `openwork automations pause "Status summary"` |
+    | Resume an automation | `openwork automations resume "Status summary"` |
+    | Archive an automation | `openwork automations delete "Status summary"` |
+
+    The `delete` command archives the automation and keeps its run history. An automation uses the organization's default model unless you pass `--model` and `--provider` together.
   </Tab>
   <Tab title="Audit & config">
     ### Export audit history
@@ -242,6 +281,16 @@ Run `openwork help <group>` (for example `openwork help members` or `openwork he
     # Uninstall
     rm -f ~/.local/bin/openwork
     rm -rf ~/.openwork/cli
+    ```
+
+    On Windows, re-run the PowerShell installer to update. To uninstall a default installation, remove `%LOCALAPPDATA%\OpenWork\bin` and `%LOCALAPPDATA%\OpenWork\cli`:
+
+    ```powershell
+    # Update
+    irm https://openworklabs.com/cli/install.ps1 | iex
+
+    # Uninstall
+    Remove-Item -Recurse -Force "$env:LOCALAPPDATA\OpenWork\bin", "$env:LOCALAPPDATA\OpenWork\cli"
     ```
   </Accordion>
 </AccordionGroup>

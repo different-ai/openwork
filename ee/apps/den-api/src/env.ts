@@ -67,6 +67,7 @@ const EnvSchema = z.object({
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),
   EMAIL_FROM: z.string().optional(),
+  EMAIL_URL: z.string().optional(),
   EMAIL_SUPPORT_ADDRESS: z.string().optional(),
   DEN_ORG_MODE: z.string().optional(),
   DEN_SINGLE_ORG_NAME: z.string().optional(),
@@ -803,6 +804,7 @@ export const env = {
   },
   email: {
     from: optionalString(parsed.EMAIL_FROM),
+    url: optionalString(parsed.EMAIL_URL),
     supportAddress: optionalString(parsed.EMAIL_SUPPORT_ADDRESS),
   },
   resend: {
@@ -810,10 +812,10 @@ export const env = {
   },
   smtp: {
     host: optionalString(parsed.SMTP_HOST),
-    port: Number(parsed.SMTP_PORT ?? "587"),
+    port: Number(optionalString(parsed.SMTP_PORT) ?? "587"),
     user: optionalString(parsed.SMTP_USER),
     pass: optionalString(parsed.SMTP_PASS),
-    secure: (parsed.SMTP_SECURE ?? "false").toLowerCase() === "true",
+    secure: optionalString(parsed.SMTP_SECURE)?.toLowerCase() === "true",
   },
   loops: {
     apiKey: optionalString(parsed.LOOPS_API_KEY),

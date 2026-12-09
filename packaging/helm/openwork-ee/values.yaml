@@ -239,6 +239,7 @@ secret:
     inferenceAdminToken: INFERENCE_ADMIN_TOKEN
     inferenceWebhookSecret: INFERENCE_WEBHOOK_SECRET
     emailFrom: EMAIL_FROM
+    emailUrl: EMAIL_URL
     smtpHost: SMTP_HOST
     smtpPort: SMTP_PORT
     smtpUser: SMTP_USER
@@ -263,6 +264,12 @@ secret:
     inferenceAdminToken: ""
     inferenceWebhookSecret: ""
     emailFrom: ""
+    # The mail transport as one URL: smtp://user:password@smtp.example.com:587
+    # (STARTTLS required), smtps://user:password@smtp.example.com (TLS from the
+    # first byte) or ses://us-east-1 (Amazon SES with the pod's AWS
+    # credentials). Only rendered when set; when set, the smtp* values below
+    # are not read. See "Transactional Email" in the chart README.
+    emailUrl: ""
     smtpHost: ""
     smtpPort: "587"
     smtpUser: ""

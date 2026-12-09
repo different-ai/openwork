@@ -82,3 +82,29 @@ Proofs: `evals/proofs/sandbox-only.proof.test.ts` (native Electron/real microVM 
 Daytona had no usable KVM access for its default user, so microVM proof is explicitly local.
 
 Remote sandbox backends and guest secret injection are future work only; no gateway flag or remote routing changes.
+
+## Sample connector tool list before sign-in
+
+`GET /v1/mcp-connections/:connectionId/tools` normally returns
+`409 connection_not_ready` until the caller connects their own account. To
+list sample tools and set rules before connecting, the caller can request
+`?fallback=catalog`. Both `openwork connectors tools` and
+`openwork connectors read-only` request it.
+
+A fallback response has `source: "catalog"` and the same policy as a live
+response. Each tool has a name, an optional title and description,
+`inputSchema: { type: "object" }`, and `annotations.readOnlyHint`.
+
+- Tool execution and credential lookup are unchanged. No member's credential is used for another member.
+- The fallback returns static metadata only. It makes no upstream request
+  or token exchange and does not reuse another member's listing.
+- It applies only after membership, organization scope, and connection access
+  checks pass. It requires a sandbox record and an external MCP connection with
+  key `sandbox-<app>` and URL `<sandbox.connectorBaseUrl>/<app>/mcp`. It applies
+  when the caller has not connected, not when an issuer hold blocks access.
+- Without the query parameter, the route still returns the usual 409 and sign-in prompt for an unconnected caller.
+
+The catalog copies the sample workplace simulator's tool definitions.
+`ee/apps/den-api/test/sandbox-tool-catalog.test.ts` checks that they match.
+The native Microsoft 365 sample connector is not covered because this route
+never lists tools for native connectors.
