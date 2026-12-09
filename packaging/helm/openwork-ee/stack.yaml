@@ -58,31 +58,21 @@ profiles:
 
 parts:
   mail:
-    description: The mail server (SMTP) that sends sign-in and invitation email.
+    description: The mail service that sends sign-in and invitation email.
     inputs:
-      mailHost:
-        description: The mail server's host name.
-        example: smtp.example.com
-      mailPort:
-        description: The mail server's port, usually 587, or 465 when it takes TLS from the first byte.
-        example: "587"
-      mailUser:
-        description: The user name OpenWork signs in to the mail server with.
-        example: openwork
       mailFrom:
         description: The address the email comes from.
         example: openwork@example.com
-      mailSecure:
-        description: Say "true" when the server takes TLS from the first byte (port 465). Left out, the connection upgrades with STARTTLS.
-        example: "false"
-        optional: true
     keys:
-      SMTP_HOST: {input: mailHost}
-      SMTP_PORT: {input: mailPort}
-      SMTP_USER: {input: mailUser}
       EMAIL_FROM: {input: mailFrom}
-      SMTP_SECURE: {input: mailSecure}
-      SMTP_PASS: {description: The password of the mail server.}
+      # Den API reads it from secret.existingSecret through envFrom, so the
+      # chart's secret.values.emailUrl is not used here.
+      EMAIL_URL:
+        description: >-
+          The mail service as one URL: smtp://USER:PASSWORD@HOST:587 (STARTTLS
+          required), smtps://USER:PASSWORD@HOST:465 (TLS from the first byte), or
+          ses://REGION for Amazon SES with the pod's AWS identity. Percent-encode
+          @, : and / in the user name and password.
 
   gateway:
     description: The model gateway. Route its public hostname to openwork-inference on port 8791.
