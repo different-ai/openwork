@@ -13,6 +13,7 @@ let root: Root | null = null;
 let host: HTMLDivElement;
 let previousAct: unknown;
 let missingRoute = false;
+let unpriced = 0;
 let requests = 0;
 const opened: string[] = [];
 
@@ -53,7 +54,7 @@ mock.module("../src/app/lib/den", () => ({
       requests += 1;
       expect(orgId).toBe("org_test");
       if (missingRoute) throw new DenApiError(404);
-      return usage;
+      return { ...usage, usage: { ...usage.usage, unpricedRequests: unpriced } };
     },
   }),
 }));
@@ -74,6 +75,7 @@ beforeEach(() => {
   previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
   missingRoute = false;
+  unpriced = 0;
   requests = 0;
   opened.length = 0;
   host = document.createElement("div");
@@ -117,7 +119,18 @@ test("the member sees their past 30 days and what each usable model would cost",
   expect(rows[1]).toContain("What you use now");
   expect(rows[1]).toContain("$5.40");
   expect(rows[2]).toContain("No listed price");
+  expect(rows[0]).toContain("if only this model");
+  expect(host.querySelector('[data-testid="gateway-member-usage-catalog"]')?.textContent).toContain("Not your spend");
   const open = [...host.querySelectorAll("button")].find((button) => button.textContent === "Open My Usage on the web");
   await act(async () => { open?.click(); });
   expect(opened).toEqual(["https://den.example.test/dashboard/my-usage"]);
+});
+
+test("a spend total that leaves out unpriced requests says it is partial", async () => {
+  unpriced = 2;
+  await render();
+  const metrics = host.querySelector('[data-testid="gateway-member-usage-metrics"]')?.textContent ?? "";
+  expect(metrics).toContain("Partial spend");
+  expect(metrics).toContain("$4.25");
+  expect(metrics).toContain("2 without a price yet");
 });

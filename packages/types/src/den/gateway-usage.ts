@@ -30,3 +30,16 @@ export type GatewayUsageResponse = {
     filterOptions: GatewayUsageOption[]
   }
 }
+
+export type GatewaySpendCoverage = "complete" | "partial" | "unknown"
+
+/**
+ * How much of a period's activity its recorded spend covers. `partial` means the
+ * total leaves out requests without a price; `unknown` means no request had one.
+ */
+export function gatewaySpendCoverage(usage: Pick<GatewayUsageResponse["usage"], "totalCostMicroUsd" | "unpricedRequests" | "requestCount" | "totalTokens">): GatewaySpendCoverage {
+  const missing = usage.unpricedRequests === null || usage.unpricedRequests > 0
+  if (!missing) return "complete"
+  if (usage.totalCostMicroUsd > 0) return "partial"
+  return (usage.requestCount ?? usage.totalTokens) > 0 ? "unknown" : "complete"
+}
