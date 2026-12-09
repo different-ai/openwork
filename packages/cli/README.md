@@ -258,27 +258,33 @@ Agents need to be on for the organization.
 ### An agent in a Slack channel
 
 ```bash
-openwork agents slack add "Accounting Bot" --channel C0123ABCD
+openwork agents slack add "Accounting Bot" --channel "#accounting-help" --as "Accounting Help"
 openwork agents slack list "Accounting Bot"
-openwork agents slack remove "Accounting Bot" --channel C0123ABCD
+openwork agents slack remove "Accounting Bot" --channel "#accounting-help"
 ```
 
 Agents in Slack channels need to be on for the organization, and the
 organization needs Slack connected.
 
 - **`agents slack add`** sends mentions of the bot in one channel to this
-  agent. Give the channel by its id (`C0123ABCD`), found at the bottom of the
-  channel's details in Slack; names are not accepted. Invite the bot to the
-  channel in Slack first: `/invite @openwork`. A channel has one agent; an
-  agent can be in several channels.
+  agent. Use `--channel` with a `#channel-name` or the id at the bottom of
+  the channel's details in Slack. Looking up a name needs Slack's channel
+  list permissions (`channels:read` for public channels, `groups:read` for
+  private channels). Use the id if those permissions are missing. Invite the
+  bot to the channel in Slack first: `/invite @openwork`. A channel has one
+  agent; an agent can be in several channels.
 - Someone who mentions the bot in that channel is let through only when they
   can already use the agent: its owner, a person it is shared with, or a
   member of a team or organization it is shared with. Everyone else gets one
   private line saying they have no access, and nothing runs.
-- Agents do not answer in channels yet. A person who is let through is told so
-  privately, and nothing runs for their message either.
-- **`agents slack remove`** asks before it stops sending the channel's mentions
-  to the agent; pass `--force` to skip the question.
+- Each mention that is let through starts one run. The agent answers in the
+  thread with the tools it has been given. The reply uses the agent's name
+  unless you set a custom name with `--as` when adding the channel. If the
+  agent is paused or has used up its monthly budget, the person who mentioned
+  it gets one private line and nothing runs.
+- **`agents slack remove`** takes the channel id or the name saved when the
+  channel was added by name. It asks before it stops sending the channel's
+  mentions to the agent; pass `--force` to skip the question.
 - You need to be the agent's owner or a manager, hold the Manage connections
   permission and have signed in recently to add or remove a channel.
 
