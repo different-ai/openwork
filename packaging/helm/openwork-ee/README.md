@@ -1054,8 +1054,64 @@ the chart ConfigMap.
 
 ## Transactional Email
 
-Den API can send transactional email through SMTP. Configure the SMTP values in
-the chart Secret:
+Den API sends sign-in codes, password resets, invitations and notifications.
+Two settings describe the mail service: `EMAIL_URL`, the transport, and
+`EMAIL_FROM`, the sender.
+
+```yaml
+secret:
+  values:
+    emailFrom: "OpenWork <no-reply@example.com>"
+    emailUrl: "smtp://openwork%40example.com:REPLACE_ME@smtp.example.com:587"
+```
+
+`EMAIL_URL` takes one of these forms. Percent-encode `@`, `:` and `/` in the
+user name and password (`%40`, `%3A`, `%2F`).
+
+| Form | What it does |
+|---|---|
+| `smtp://user:password@host[:port]` | SMTP submission, port 587 by default. The connection must upgrade with STARTTLS before the user name and password are sent; a server that does not offer it is refused. |
+| `smtps://user:password@host[:port]` | TLS from the first byte, port 465 by default. |
+| `smtp://host[:port]?tls=none` | A relay on a trusted network that takes no TLS. It cannot carry a user name or password. |
+| `ses://REGION[?configurationSet=NAME]` | Amazon SES through its API, with the AWS credentials of the pod: an IAM role through EKS Pod Identity or IRSA, the ECS task role, or `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the Secret. No mail password exists. The chart runs Den API as the namespace's `default` service account, so associate the role with that one. |
+
+Any provider that offers SMTP works with the first two forms: SendGrid,
+Postmark, Mailgun, Resend, Microsoft 365, Google Workspace's SMTP relay and
+Azure Communication Services.
+
+For `ses://`, verify the `EMAIL_FROM` domain (or address) in SES, move the
+account out of the SES sandbox, and give the role these permissions:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["ses:SendEmail", "ses:SendRawEmail"],
+      "Resource": "arn:aws:ses:REGION:ACCOUNT:identity/example.com"
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["ses:GetAccount", "ses:GetEmailIdentity"],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+The second statement lets the Services page check the account and the sender
+without sending anything. A configuration set named in the URL also needs its
+ARN in the first statement's `Resource`.
+
+When `emailUrl` is set, the `smtp*` values below are not read. The chart renders
+`EMAIL_URL` only when `emailUrl` is set, so existing installations render the
+same Secret as before.
+
+### SMTP settings
+
+The six SMTP settings still work, with the behavior they have always had:
+`smtpSecure: "false"` upgrades with STARTTLS only when the server offers it.
 
 ```yaml
 secret:
@@ -1077,10 +1133,11 @@ These values are exposed to Den API as:
 - `SMTP_PASS`
 - `SMTP_SECURE`
 
-If `secret.create=false`, add those keys to the existing Secret referenced by
-`secret.existingSecret`. SMTP delivery requires both `EMAIL_FROM` and
-`SMTP_HOST`; leave `smtpHost` blank only when SMTP-backed transactional email
-should be disabled.
+If `secret.create=false`, add those keys, or `EMAIL_URL` and `EMAIL_FROM`, to
+the existing Secret referenced by `secret.existingSecret`. SMTP delivery
+requires both `EMAIL_FROM` and `SMTP_HOST`; leave `smtpHost` and `emailUrl`
+blank only when transactional email should be disabled. An empty `SMTP_PORT` or
+`SMTP_SECURE` means the default (587, STARTTLS when offered).
 
 Invitation emails tell people to reply for help and include a "Report abuse"
 link. Set `config.email.supportAddress` (rendered as `EMAIL_SUPPORT_ADDRESS`)

@@ -66,6 +66,11 @@ export const CHECKS = [
     fix: "Fix the picker rows, displayed states, chat targeting or @ menu selection.",
   },
   {
+    name: "email-transports",
+    command: ["pnpm", "--dir", "packages/email", "test"],
+    fix: "Keep EMAIL_URL parsing, STARTTLS enforcement and the Amazon SES send and readiness check working, and keep the legacy SMTP_* settings mapping to the same nodemailer options.",
+  },
+  {
     name: "computer-picker-contract",
     command: ["node", "--test", "packages/types/test/computer-picker.test.ts"],
     fix: "Keep computer picker requests and responses valid on both the client and server.",
