@@ -68,7 +68,7 @@ jobs:
       cancel-in-progress: false
     runs-on: blacksmith-4vcpu-ubuntu-2404
     environment: celld-production
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     # Secrets are given only to the steps that use them, never to the checkout, setup, install or build steps: this
     # repository's logs are public, and those steps run code this workflow does not control.
@@ -85,6 +85,12 @@ jobs:
       HEADLESS_COMPUTER_SNAPSHOT: ${{ vars.HEADLESS_COMPUTER_SNAPSHOT }}
       RENDER_OWNER_ID: tea-cspud29u0jms7384itk0
       RENDER_SERVICE_ID: srv-db3upfjbc2fs73c1ii70
+      # The workerd fleet ships from this job so both hosts always run the same commit: moved cells forward requests
+      # between them (OWNER-CELLS.md, "Moving cells to another host"). Off until WORKERD_RUNNER_DEPLOY_ENABLED is true.
+      WORKERD_DEPLOY: ${{ vars.WORKERD_RUNNER_DEPLOY_ENABLED }}
+      WORKERD_RUNNER_BUCKET: ${{ vars.WORKERD_RUNNER_BUCKET }}
+      WORKERD_SERVICE_ID: ${{ vars.WORKERD_RUNNER_RENDER_SERVICE_ID }}
+      WORKERD_ENDPOINT: ${{ vars.WORKERD_R2_ENDPOINT }}
 
     steps:
       # CELLD_RUNNER_VARS is one JSON object of the runner's HEADLESS_* settings (secrets included). GitHub masks the
@@ -274,6 +280,11 @@ jobs:
           HEADLESS_HOT_LIMIT_BYTES: ${{ vars.HEADLESS_HOT_LIMIT_BYTES }}
           HEADLESS_SEGMENT_TARGET_BYTES: ${{ vars.HEADLESS_SEGMENT_TARGET_BYTES }}
           HEADLESS_LARGE_BODY_BYTES: ${{ vars.HEADLESS_LARGE_BODY_BYTES }}
+          CELLD_TRANSFER_TOKEN: ${{ secrets.CELLD_RUNNER_TRANSFER_TOKEN }}
+          WORKERD_TRANSFER_TOKEN: ${{ secrets.WORKERD_RUNNER_TRANSFER_TOKEN }}
+          CELLD_RUNNER_PRIVATE_URL: ${{ vars.CELLD_RUNNER_PRIVATE_URL }}
+          WORKERD_RUNNER_PRIVATE_URL: ${{ vars.WORKERD_RUNNER_PRIVATE_URL }}
+          WORKERD_RUNNER_PULL: ${{ vars.WORKERD_RUNNER_PULL }}
         run: |
           set -euo pipefail
           umask 077
@@ -318,6 +329,34 @@ jobs:
               + (if $body != "" then { HEADLESS_LARGE_BODY_BYTES: $body } else {} end)
           ' "$RUNNER_TEMP/vars.json" > "$RUNNER_TEMP/vars.merged.json"
           mv "$RUNNER_TEMP/vars.merged.json" "$RUNNER_TEMP/vars.json"
+          # Moving cells between hosts: each host gets its own transfer token and the other host's origin and token.
+          # Only workerd ever pulls. The four settings come together or not at all.
+          jq 'del(.CELL_TRANSFER_TOKEN, .CELL_MOVE_PEER_URL, .CELL_MOVE_PEER_TOKEN, .CELL_MOVE_PULL)' \
+            "$RUNNER_TEMP/vars.json" > "$RUNNER_TEMP/vars.merged.json"
+          mv "$RUNNER_TEMP/vars.merged.json" "$RUNNER_TEMP/vars.json"
+          cp "$RUNNER_TEMP/vars.json" "$RUNNER_TEMP/vars-workerd.json"
+          moves="disabled"
+          if [ -n "${CELLD_TRANSFER_TOKEN:-}" ] && [ -n "${WORKERD_TRANSFER_TOKEN:-}" ] && [ -n "${CELLD_RUNNER_PRIVATE_URL:-}" ] && [ -n "${WORKERD_RUNNER_PRIVATE_URL:-}" ]; then
+            if [ "${#CELLD_TRANSFER_TOKEN}" -lt 32 ] || [ "${#WORKERD_TRANSFER_TOKEN}" -lt 32 ] || [ "$CELLD_TRANSFER_TOKEN" = "$WORKERD_TRANSFER_TOKEN" ]; then
+              echo "::error::CELLD_RUNNER_TRANSFER_TOKEN and WORKERD_RUNNER_TRANSFER_TOKEN must be different and at least 32 characters"; exit 1
+            fi
+            jq --arg own "$CELLD_TRANSFER_TOKEN" --arg url "$WORKERD_RUNNER_PRIVATE_URL" --arg peer "$WORKERD_TRANSFER_TOKEN" \
+              '. + { CELL_TRANSFER_TOKEN: $own, CELL_MOVE_PEER_URL: $url, CELL_MOVE_PEER_TOKEN: $peer }' \
+              "$RUNNER_TEMP/vars.json" > "$RUNNER_TEMP/vars.merged.json"
+            mv "$RUNNER_TEMP/vars.merged.json" "$RUNNER_TEMP/vars.json"
+            jq --arg own "$WORKERD_TRANSFER_TOKEN" --arg url "$CELLD_RUNNER_PRIVATE_URL" --arg peer "$CELLD_TRANSFER_TOKEN" \
+              --arg pull "$([ "${WORKERD_RUNNER_PULL:-}" = "on" ] && echo 1 || echo "")" \
+              '. + { CELL_TRANSFER_TOKEN: $own, CELL_MOVE_PEER_URL: $url, CELL_MOVE_PEER_TOKEN: $peer } + (if $pull != "" then { CELL_MOVE_PULL: $pull } else {} end)' \
+              "$RUNNER_TEMP/vars-workerd.json" > "$RUNNER_TEMP/vars.merged.json"
+            mv "$RUNNER_TEMP/vars.merged.json" "$RUNNER_TEMP/vars-workerd.json"
+            moves="enabled, workerd pulls: ${WORKERD_RUNNER_PULL:-off}"
+          elif [ -n "${CELLD_TRANSFER_TOKEN:-}${WORKERD_TRANSFER_TOKEN:-}${CELLD_RUNNER_PRIVATE_URL:-}${WORKERD_RUNNER_PRIVATE_URL:-}" ]; then
+            echo "::error::Set all of CELLD_RUNNER_TRANSFER_TOKEN, WORKERD_RUNNER_TRANSFER_TOKEN (secrets), CELLD_RUNNER_PRIVATE_URL and WORKERD_RUNNER_PRIVATE_URL (variables) on celld-production, or none"; exit 1
+          fi
+          if [ -n "${WORKERD_RUNNER_PULL:-}" ] && [ "$WORKERD_RUNNER_PULL" != "on" ] && [ "$WORKERD_RUNNER_PULL" != "off" ]; then
+            echo "::error::WORKERD_RUNNER_PULL must be on or off"; exit 1
+          fi
+          echo "Moving cells between hosts: $moves"
           # What the bundle is configured with, without any value: every value above is masked, so settings are named,
           # and a few that decide behaviour are described in words that are never a value.
           echo "Runner settings in the bundle: $(jq -r 'keys | join(", ")' "$RUNNER_TEMP/vars.json")"
@@ -409,13 +448,118 @@ jobs:
           jq -n --arg version "$VERSION" --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" '{version: $version, commit: $commit, run: $run}' \
             | aws s3 cp - "$DEPLOY_RECORD" --endpoint-url "$S3_ENDPOINT" --region auto --content-type application/json --only-show-errors
 
+      # The workerd fleet (render-workerd.yaml) serves a published version only after its nodes restart, so publish,
+      # then roll the Render service. Without WORKERD_RUNNER_RENDER_SERVICE_ID the run only publishes, which is how
+      # the first version gets into the bucket before the service exists.
+      - name: Bundle the runner for workerd
+        id: workerd_bundle
+        if: env.WORKERD_DEPLOY == 'true'
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${WORKERD_RUNNER_BUCKET:?set the WORKERD_RUNNER_BUCKET variable}" "${WORKERD_ENDPOINT:?set the WORKERD_R2_ENDPOINT variable}"
+          [[ "$WORKERD_RUNNER_BUCKET" == s3://*/headless-runner ]] || { echo "::error::WORKERD_RUNNER_BUCKET must end in /headless-runner"; exit 1; }
+          bash ee/apps/headless-runner/scripts/workerd-install-linux.sh "$RUNNER_TEMP/bin"
+          echo "WORKERD_BIN=$RUNNER_TEMP/bin/workerd" >> "$GITHUB_ENV"
+          jq 'del(.CELL_MOVE_PULL)' "$RUNNER_TEMP/vars-workerd.json" > "$RUNNER_TEMP/vars-workerd-preflight.json"
+          cd ee/apps/headless-runner
+          pnpm exec tsx scripts/celld-bundle.ts "$RUNNER_TEMP/workerd" "$RUNNER_TEMP/vars-workerd.json"
+          pnpm exec tsx scripts/celld-bundle.ts "$RUNNER_TEMP/workerd-preflight" "$RUNNER_TEMP/vars-workerd-preflight.json"
+
+      # The same bundle without pulling: a preflight cell must not try to take itself over from the live celld fleet.
+      - name: Preflight workerd on a throwaway prefix
+        if: env.WORKERD_DEPLOY == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          prefix="${WORKERD_RUNNER_BUCKET%/*}/ci/runner-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "WORKERD_PREFLIGHT=$prefix" >> "$GITHUB_ENV"
+          WORKERD_CLUSTER_KEY="$(openssl rand -hex 32)"
+          export AWS_ENDPOINT_URL="$WORKERD_ENDPOINT" WORKERD_CLUSTER_KEY
+          host=ee/packages/cell-host/bin/cell-host.mjs
+          node "$host" deploy "$RUNNER_TEMP/workerd-preflight" --bucket "$prefix"
+          node "$host" node --service openwork-headless-runner --bucket "$prefix" --listen 127.0.0.1:18090 \
+            --cluster-addr 127.0.0.1:17000 --outbound public,private --data-dir "$RUNNER_TEMP/workerd-node" \
+            > "$RUNNER_TEMP/workerd-node.log" 2>&1 &
+          node "$host" ready --cluster-addr 127.0.0.1:17000 --url http://127.0.0.1:18090 --timeout-ms 60000
+          cd ee/apps/headless-runner
+          SMOKE_BASE=http://127.0.0.1:18090 HEADLESS_API_TOKEN="$(jq -r .HEADLESS_API_TOKEN "$RUNNER_TEMP/vars.json")" pnpm exec tsx scripts/celld-smoke.ts
+
+      - name: Workerd preflight node log
+        if: failure() && env.WORKERD_DEPLOY == 'true'
+        run: |
+          grep -v -i -E "console|log_ship" "$RUNNER_TEMP/workerd-node.log" | tail -80 || true
+
+      - name: Publish the runner to the workerd fleet
+        id: workerd
+        if: env.WORKERD_DEPLOY == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          version="$(AWS_ENDPOINT_URL="$WORKERD_ENDPOINT" node ee/packages/cell-host/bin/cell-host.mjs deploy "$RUNNER_TEMP/workerd" \
+            --bucket "$WORKERD_RUNNER_BUCKET" --json | jq -er '.version')"
+          [[ "$version" =~ ^[a-f0-9]{64}$ ]] || { echo "::error::cell-host did not report a version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Published $version to the workerd fleet"
+
+      - name: Roll the workerd fleet onto it
+        id: workerd_roll
+        if: env.WORKERD_DEPLOY == 'true' && env.WORKERD_SERVICE_ID != ''
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: |
+          set -euo pipefail
+          endpoint="https://api.render.com/v1/services/$WORKERD_SERVICE_ID/deploys"
+          auth=(-H "Authorization: Bearer $RENDER_API_KEY")
+          deploy=$(curl -fsS "${auth[@]}" -H 'Content-Type: application/json' \
+            --data "$(jq -nc --arg commit "$GITHUB_SHA" '{commitId:$commit}')" "$endpoint" | jq -er '.id')
+          for _ in $(seq 1 90); do
+            status=$(curl -fsS --retry 3 "${auth[@]}" "$endpoint/$deploy" | jq -er '.status')
+            case "$status" in
+              live) echo "The workerd fleet restarted on $GITHUB_SHA"; exit 0 ;;
+              build_failed|update_failed|pre_deploy_failed|canceled|deactivated) echo "::error::Render deploy $status"; exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo "::error::Timed out waiting for the workerd fleet to restart"; exit 1
+
+      - name: Confirm the workerd fleet has two serving peers
+        if: steps.workerd_roll.outcome == 'success'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          sleep 25
+          for _ in $(seq 1 12); do
+            if AWS_ENDPOINT_URL="$WORKERD_ENDPOINT" node ee/packages/cell-host/bin/cell-host.mjs nodes --bucket "$WORKERD_RUNNER_BUCKET" --json \
+              | jq -e '[.[] | select(.fresh and (.draining | not)) | .address] | unique | length >= 2' >/dev/null; then
+              echo 'Two workerd runner peers hold fresh leases.'
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Expected two live workerd peers in the runner bucket"; exit 1
+
+      - name: Remove the workerd preflight prefix
+        if: always() && env.WORKERD_PREFLIGHT != ''
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
+        run: aws s3 rm --recursive "$WORKERD_PREFLIGHT/" --endpoint-url "$WORKERD_ENDPOINT" --region auto --only-show-errors || true
+
       - name: Clean up
         if: always()
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.CELLD_R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CELLD_R2_SECRET_ACCESS_KEY }}
         run: |
-          rm -rf "$RUNNER_TEMP/celld" "$RUNNER_TEMP/vars.json" "$RUNNER_TEMP/watch"
+          rm -rf "$RUNNER_TEMP/celld" "$RUNNER_TEMP/vars.json" "$RUNNER_TEMP/watch" "$RUNNER_TEMP/workerd" \
+            "$RUNNER_TEMP/workerd-preflight" "$RUNNER_TEMP/workerd-node" "$RUNNER_TEMP"/vars-workerd*.json
           aws s3 rm --recursive "$PREFLIGHT_BUCKET/" --endpoint-url "$S3_ENDPOINT" --region auto --only-show-errors || true
 
       # Posts only when CELLD_DEPLOY_SLACK_WEBHOOK_URL (a Slack incoming webhook) is set on the celld-production
@@ -437,6 +581,9 @@ jobs:
           PREVIOUS: ${{ steps.live.outputs.version }}
           ADOPTED: ${{ steps.adopt.outputs.adopted }}
           INSTANCES: ${{ steps.adopt.outputs.instances }}
+          WORKERD_VERSION: ${{ steps.workerd.outputs.version }}
+          WORKERD_BUNDLE_OUTCOME: ${{ steps.workerd_bundle.outcome }}
+          WORKERD_ROLL_OUTCOME: ${{ steps.workerd_roll.outcome }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           COMMIT_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
         run: |
@@ -453,6 +600,9 @@ jobs:
           elif [ "$JOB_STATUS" = "success" ]; then
             outcome="deployed"
             summary=":large_green_circle: Runner deployed: \`$VERSION\` (was \`$previous\`), adopted on ${ADOPTED:-?} of ${INSTANCES:-?} nodes."
+          elif [ "$FLEET_OUTCOME" = "success" ] && [ -n "$WORKERD_BUNDLE_OUTCOME" ] && [ "$WORKERD_BUNDLE_OUTCOME" != "skipped" ]; then
+            outcome="failed"
+            summary=":red_circle: Runner \`$VERSION\` is live on celld, but the workerd fleet deploy failed (published: \`${WORKERD_VERSION:-nothing}\`). Moved cells may run older code on workerd until a rerun."
           elif [ "$FLEET_OUTCOME" = "success" ]; then
             outcome="failed"
             summary=":red_circle: Runner \`$VERSION\` is in the fleet bucket but only ${ADOPTED:-?} of ${INSTANCES:-?} nodes adopted it (was \`$previous\`)."
@@ -465,6 +615,9 @@ jobs:
           else
             outcome="failed"
             summary=":red_circle: Runner deploy $ended before the fleet changed. The fleet stays on \`$previous\`."
+          fi
+          if [ "$JOB_STATUS" = "success" ] && [ -n "$WORKERD_VERSION" ]; then
+            summary="$summary Workerd fleet: \`$WORKERD_VERSION\`$([ "$WORKERD_ROLL_OUTCOME" = "success" ] && echo ", restarted" || echo ", published only")."
           fi
           text="$summary"$'\n'"Commit <$COMMIT_URL|${GITHUB_SHA:0:12}> · <$RUN_URL|run $GITHUB_RUN_ID>"
           if ! jq -n --arg text "$text" '{text: $text, unfurl_links: false}' \
