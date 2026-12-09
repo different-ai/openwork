@@ -105,7 +105,7 @@ jobs:
           echo "Verified tag: ${RELEASE_TAG}"
 
       - name: Checkout release source
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           ref: refs/tags/${{ steps.resolve.outputs.release_tag }}
@@ -166,7 +166,7 @@ jobs:
 
       - name: Checkout snapshot pin automation
         if: steps.publish.outcome == 'success' && vars.DAYTONA_CLOUD_ENV_GROUP_ID != '' && vars.DAYTONA_PIN_CHANNEL != 'dev'
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           path: .snapshot-pin-automation
@@ -283,7 +283,7 @@ jobs:
       # older tags without release-channel support still get pruned.
       - name: Checkout snapshot prune automation
         if: steps.publish.outcome == 'success'
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           path: .snapshot-prune-automation

@@ -39,7 +39,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ env.BASE_BRANCH }}
           fetch-depth: 1
@@ -55,7 +55,7 @@ jobs:
       # dispatcher-chosen base branch, and is checked out without credentials,
       # so a branch can't run its own code next to the persisted write token.
       - name: Checkout generator
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: .update-models-generator
