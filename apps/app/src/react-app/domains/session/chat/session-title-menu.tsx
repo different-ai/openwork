@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { COMPACT_MENU_CONTENT_CLASS } from "../sidebar/compact-menu-style";
 import { useSessionFindStore } from "../surface/find-store";
 
-export function SessionTitleMenu({ title, sessionId, actions, leading, main = false, focused = true, onFocus }: {
+export function SessionTitleMenu({ title, sessionId, actions, leading, main = false, focused = true, onFocus, onOpen }: {
   title: string;
   sessionId?: string | null;
   actions?: readonly MenuAction[];
@@ -20,14 +20,15 @@ export function SessionTitleMenu({ title, sessionId, actions, leading, main = fa
   main?: boolean;
   focused?: boolean;
   onFocus?: () => void;
+  onOpen?: () => void;
 }) {
-  return <DropdownMenu onOpenChange={open => { if (open) onFocus?.(); }}>
+  return <DropdownMenu onOpenChange={open => { if (open) { onFocus?.(); onOpen?.(); } }}>
     <DropdownMenuTrigger render={
-      <Button variant="ghost" size="sm" className={cn("h-7 min-w-0 gap-1 rounded-lg px-1.5 font-normal text-dls-text titlebar-no-drag", !main && "justify-start")}
+      <Button variant="ghost" size="sm" className={cn("h-7 min-w-0 max-w-full shrink overflow-hidden gap-1 rounded-lg px-1.5 font-normal text-dls-text titlebar-no-drag", !main && "justify-start")}
         aria-label={main ? t("session_management.session_menu") : t("session_management.named_session_menu", { title })} data-session-header-menu={main || undefined}>
-        {leading}
-        {main ? <h1 data-session-header-title className="truncate text-[13px] font-medium">{title}</h1>
-          : <span className={cn("truncate text-[13px]", focused ? "font-medium text-foreground" : "font-normal text-muted-foreground")}>{title}</span>}
+        {leading ? <span className="inline-flex shrink-0 items-center">{leading}</span> : null}
+        {main ? <h1 data-session-header-title className="min-w-0 truncate text-[13px] font-medium" title={title}>{title}</h1>
+          : <span className={cn("min-w-0 truncate text-[13px]", focused ? "font-medium text-foreground" : "font-normal text-muted-foreground")} title={title}>{title}</span>}
         <ChevronDown className="size-3.5 shrink-0 text-dls-secondary" />
       </Button>
     } />

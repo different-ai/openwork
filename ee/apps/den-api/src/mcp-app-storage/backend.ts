@@ -11,7 +11,7 @@ export type StorageWriteResult = { changes: number[]; sizeBytes: number }
 
 export type McpAppStorageSchema = { version: number; statements: string[] }
 
-export type McpAppStorageBackendKind = "local" | "celld"
+export type McpAppStorageBackendKind = "local" | "celld" | "workerd"
 
 export interface McpAppStorageBackend {
   readonly kind: McpAppStorageBackendKind
@@ -49,3 +49,5 @@ export const MCP_APP_STORAGE_SCHEMA: McpAppStorageSchema = {
     `CREATE INDEX IF NOT EXISTS ${MCP_APP_STORAGE_TABLE}_recent ON ${MCP_APP_STORAGE_TABLE} (collection, owner, created_at)`,
   ],
 }
+
+export class ArtifactMigrationInProgress extends McpAppStorageBackendError {}

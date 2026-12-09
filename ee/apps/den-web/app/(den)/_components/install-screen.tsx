@@ -3,6 +3,7 @@
 import { detectPlatform, DownloadPlatformGrid, type DetectedPlatform, type DownloadPlatformGroup, type DownloadPlatformOption } from "@openwork/ui/react";
 import { Check, ChevronDown, ShieldCheck } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { requestJson } from "../_lib/den-flow";
 import { getInstallConfigErrorMessage } from "../_lib/install-errors";
@@ -398,7 +399,8 @@ export function InstallScreen() {
     return (
       <JoinPanel state="install-error">
         <div className="grid gap-[18px]" data-testid="install-page">
-          <JoinHeading title="This install link can't be opened." copy={error ?? "Ask your workspace admin for a fresh install link."} />
+          <JoinHeading title="This install link can't be opened." copy={error ?? "Ask your workspace admin for help."} />
+          <Link href="/dashboard" className="den-button-secondary w-full">Open your workspace</Link>
         </div>
       </JoinPanel>
     );
@@ -432,10 +434,11 @@ export function InstallScreen() {
     config.desktopVersion,
   );
   const guidance = openGuidance(installerOsFor(downloadPlatform, detected), installerFile);
+  const setupAppName = config.appName === "OpenWork" ? "OpenWork Enterprise" : config.appName;
 
   return (
     <InstallGuideFrame organization={{ name: config.clientName, brand: { appName: config.appName, logoUrl: config.logoUrl, iconUrl: config.iconUrl } }}>
-          <div className="pb-3"><JoinHeading title="Set up OpenWork Enterprise." copy={`For ${config.clientName}.`} /></div>
+          <div className="pb-3"><JoinHeading title={`Set up ${setupAppName}.`} copy={`For ${config.clientName}.`} /></div>
 
         {isMobile ? (
           <div className="grid gap-3 border-t border-slate-200 pt-5" data-testid="install-mobile-note">

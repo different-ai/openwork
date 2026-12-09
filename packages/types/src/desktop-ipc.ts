@@ -285,7 +285,7 @@ export type DesktopFetchInit = {
   redirect?: "error";
   method?: string;
   headers?: Record<string, string>;
-  body?: string;
+  body?: string | Uint8Array<ArrayBuffer>;
   timeoutMs?: number;
   agentContextDiagnostics?: {
     deadlineAtMs: number;
@@ -296,7 +296,7 @@ export type DesktopFetchResult = {
   status: number;
   statusText: string;
   headers: [string, string][];
-  body: string;
+  body: Uint8Array<ArrayBuffer> | ArrayBuffer | string | null;
 };
 
 /**
@@ -587,7 +587,10 @@ export type DesktopCommandMap = {
   connectLinkVerify: { args: [rawUrl: string]; result: ConnectLinkVerifyResult };
   connectLinkAccept: {
     args: [rawUrl: string];
-    result: { ok: true; config: DesktopBootstrapConfig } | ConnectLinkVerifyFailure;
+    result:
+      | { ok: true; config: DesktopBootstrapConfig }
+      | ConnectLinkVerifyFailure
+      | { ok: false; code: "activation_declined"; message: string };
   };
   nukeOpenworkAndOpencodeConfigPreview: { args: [options?: NukeOptions]; result: NukeManifestPreview };
   nukeOpenworkAndOpencodeConfigAndExit: { args: [options?: NukeOptions]; result: NukeReceipt };

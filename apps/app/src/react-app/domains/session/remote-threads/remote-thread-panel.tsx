@@ -10,7 +10,7 @@ import type { RemoteThreadPanelTab } from "../panel/panel-tab-store"
 import { RemoteThreadAnswerSlot } from "./remote-thread-answer-card"
 import { useFollowRemoteThread, useRemoteThread, type RemoteThreadEntry } from "./remote-thread-store"
 import { REMOTE_THREAD_PAGE_MAX, REMOTE_THREAD_PAGE_SIZE, useRemoteThreadConversation } from "./use-remote-thread-conversation"
-import { RemoteFollowUpComposer } from "./remote-follow-up-composer"
+import { RemoteFollowUpComposer, useRemoteFollowUpComputerControl } from "./remote-follow-up-composer"
 import { RemoteTranscriptView } from "@/react-app/design-system/readonly-transcript-view"
 
 export function RemoteThreadPanel({ tab, onClose, onExpand }: {
@@ -45,6 +45,7 @@ function RemoteThreadConversation({ entry, onClose, onExpand }: {
 }) {
   const conversation = useRemoteThreadConversation(entry)
   const { view, stopping } = conversation
+  const computerControl = useRemoteFollowUpComputerControl(view.computer)
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-dls-surface" data-remote-thread-panel={entry.start.key} data-remote-thread-state={view.state}>
@@ -103,6 +104,7 @@ function RemoteThreadConversation({ entry, onClose, onExpand }: {
         onSend={() => void conversation.sendFollowUp()}
         onStop={() => void conversation.stop()}
         computer={view.computer}
+        computerControl={computerControl}
         running={view.active && view.started}
         disabled={!view.started}
         sending={conversation.sending}

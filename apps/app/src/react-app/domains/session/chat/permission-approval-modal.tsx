@@ -5,6 +5,7 @@ import type { RemoteSessionPending } from "@openwork/types/automations";
 
 import { ComposerApprovalActions, ComposerApprovalHeader, ComposerApprovalPanel } from "@/react-app/design-system/composer-approval-panel";
 import { Button } from "@/components/ui/button";
+import { parseFilename } from "@/components/tools/path";
 import { t } from "@/i18n";
 import type { PendingPermission } from "@/app/types";
 
@@ -58,11 +59,14 @@ export type FileSendPrompt = { kind: string; remember: Array<"session" | "always
 
 export function permissionFileSend(permission: PendingPermission): FileSendPrompt | null {
   const value = permission.metadata?.fileSend;
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const kind = "kind" in value && typeof value.kind === "string" ? value.kind : null;
-  const remember = "remember" in value && Array.isArray(value.remember) ? value.remember : null;
-  if (!kind || !remember) return null;
-  return { kind, remember: remember.flatMap(item => item === "session" || item === "always" ? [item] : []) };
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const kind = "kind" in value && typeof value.kind === "string" ? value.kind : null;
+    const remember = "remember" in value && Array.isArray(value.remember) ? value.remember : null;
+    if (kind && remember) {
+      return { kind, remember: remember.flatMap(item => item === "session" || item === "always" ? [item] : []) };
+    }
+  }
+  return permission.permission === "slack_upload_files" ? { kind: permission.permission, remember: [] } : null;
 }
 
 const fileSendTitleKeys: Record<string, string> = {
@@ -70,10 +74,15 @@ const fileSendTitleKeys: Record<string, string> = {
   drive_push_file: "session.file_send_title_drive_push",
   gmail_create_draft_with_attachments: "session.file_send_title_gmail_draft",
   outlook_create_draft_with_attachments: "session.file_send_title_outlook_draft",
+  slack_upload_files: "session.file_send_title_slack_upload",
 };
 
-function fileSendScope(metadata: Record<string, unknown>): string {
+function fileSendScope(metadata: Record<string, unknown>, kind: string): string {
   const paths = Array.isArray(metadata.paths) ? metadata.paths.filter(path => typeof path === "string") : [];
+  if (kind === "slack_upload_files") {
+    const target = typeof metadata.target === "string" ? metadata.target : "";
+    return [target, ...paths.map(parseFilename)].filter(Boolean).join("\n");
+  }
   const files = paths.length ? paths.join(", ") : typeof metadata.path === "string" ? metadata.path : "";
   return [files, metadata.target, metadata.connectionId].filter(value => typeof value === "string" && value.length > 0).join(" → ");
 }
@@ -217,12 +226,13 @@ function describePermissionRequest(permission: PendingPermission): PermissionPre
   const fileSend = permissionFileSend(permission);
   if (fileSend) {
     const titleKey = fileSendTitleKeys[fileSend.kind];
+    const isSlackUpload = fileSend.kind === "slack_upload_files";
     return {
       title: titleKey ? t(titleKey) : t("session.file_send_title"),
-      message: t("session.file_send_message"),
+      message: isSlackUpload ? t("session.file_send_message_slack_upload") : t("session.file_send_message"),
       permissionLabel: t("session.file_send_label"),
       scopeLabel: t("session.scope_label"),
-      scopeValue: fileSendScope(permission.metadata ?? {}) || patterns[0] || t("session.permission_scope_empty"),
+      scopeValue: fileSendScope(permission.metadata ?? {}, fileSend.kind) || (isSlackUpload ? "" : patterns[0]) || t("session.permission_scope_empty"),
       isDoomLoop: false,
       note: fileSend.remember.includes("always") ? t("session.file_send_note_always")
         : fileSend.remember.includes("session") ? t("session.file_send_note_session")
@@ -336,7 +346,7 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
               <div className="text-[10px] font-semibold uppercase tracking-[0.16em] text-dls-secondary">
                 {presentation.scopeLabel}
               </div>
-              <div title={presentation.scopeValue} className="mt-1 truncate rounded-lg border border-dls-border bg-dls-hover/55 px-2.5 py-1.5 font-mono text-[12px] leading-5 text-dls-text">
+              <div title={presentation.scopeValue} className={`mt-1 ${fileSend?.kind === "slack_upload_files" ? "whitespace-pre-line wrap-anywhere" : "truncate"} rounded-lg border border-dls-border bg-dls-hover/55 px-2.5 py-1.5 font-mono text-[12px] leading-5 text-dls-text`}>
                 {presentation.scopeValue}
               </div>
             </div>

@@ -1,5 +1,5 @@
 import type { RemoteSessionTranscriptMessage } from "@openwork/types/automations";
-import type { PersonalAgentArtifact, PersonalAgentChatTurn, PersonalAgentDesktopActivity, SendPersonalAgentChatMessage } from "@openwork/types/den/personal-agents";
+import type { PersonalAgentArtifact, PersonalAgentChatTurn, PersonalAgentDesktopActivity, PersonalAgentImage, SendPersonalAgentChatMessage } from "@openwork/types/den/personal-agents";
 import type { UIMessage } from "ai";
 
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "@/app/types";
@@ -66,6 +66,7 @@ export type AgentThreadItem<Run, Request = never> =
     kind: "chat";
     key: string;
     messages: UIMessage[];
+    inputs?: readonly PersonalAgentImage[];
     outputs?: readonly PersonalAgentArtifact[];
     desktop?: { turnId: string; title: string; activity: PersonalAgentDesktopActivity };
   }
@@ -95,6 +96,7 @@ export function agentThreadTimeline<Run extends { id: string; createdAt: number 
       kind: "chat",
       key,
       messages: agentThreadMessages(group, withPending ? pending : null),
+      inputs: [...group.flatMap(turn => turn.attachments ?? []), ...(withPending ? pending?.attachments ?? [] : [])],
       ...(extras?.outputs && extras.outputs.length > 0 ? { outputs: extras.outputs } : {}),
       ...(extras?.desktop ? { desktop: extras.desktop } : {}),
     });
@@ -103,7 +105,7 @@ export function agentThreadTimeline<Run extends { id: string; createdAt: number 
   for (const entry of entries) {
     if (entry.turn) {
       group.push(entry.turn);
-      const hasOutputs = Boolean(entry.turn.outputs && entry.turn.outputs.length > 0);
+      const hasOutputs = Boolean(entry.turn.outputs && entry.turn.outputs.length > 0) || Boolean(entry.turn.attachments?.length);
       const hasDesktop = Boolean(entry.turn.desktop);
       if (hasOutputs || hasDesktop) {
         flush(false, {

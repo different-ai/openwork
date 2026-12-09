@@ -23,7 +23,8 @@ import {
 } from "../settings-list";
 import { t } from "@/i18n";
 import { SignInFallbackNotice } from "@/react-app/domains/cloud/signin-fallback-notice";
-import { CloudAccountSection } from "../cloud/cloud-account-section";
+import { useControlPlaneDisplay } from "../cloud/control-plane-display";
+import { CloudAccountSection, CloudAccountServerRow } from "../cloud/cloud-account-section";
 import { useCloudSession } from "../cloud/cloud-session-provider";
 import { CloudDevMode } from "../cloud/dev-mode";
 import type { useDenSession } from "../cloud/use-den-session";
@@ -91,6 +92,7 @@ function DenSignedOutPanel({
   sessionBusy,
   signinFallbackUrl,
 }: DenSignedOutPanelProps) {
+  const display = useControlPlaneDisplay(useOrgRestrictions().brandAppName);
   const [manualAuthOpen, setManualAuthOpen] = React.useState(false);
   const [manualAuthInput, setManualAuthInput] = React.useState("");
   const controlsDisabled = [authBusy, sessionBusy].some(Boolean);
@@ -110,10 +112,12 @@ function DenSignedOutPanel({
     <SettingsSection>
       <SettingsSectionHeader>
         <SettingsSectionHeaderContent>
-          <SettingsSectionHeaderTitle>{t("den.signin_title")}</SettingsSectionHeaderTitle>
-          <SettingsSectionHeaderDescription className="max-w-[54ch]">
-            {t("den.cloud_sleep_hint")}
-          </SettingsSectionHeaderDescription>
+          <SettingsSectionHeaderTitle>{display.isHosted ? t("den.signin_title") : t("den.service_signin", { service: display.serviceName })}</SettingsSectionHeaderTitle>
+          {display.isHosted ? (
+            <SettingsSectionHeaderDescription className="max-w-[54ch]">
+              {t("den.cloud_sleep_hint")}
+            </SettingsSectionHeaderDescription>
+          ) : null}
         </SettingsSectionHeaderContent>
       </SettingsSectionHeader>
 
@@ -156,7 +160,7 @@ function DenSignedOutPanel({
                   placeholder={t("den.signin_link_placeholder")}
                   disabled={controlsDisabled}
                 />
-                <FieldDescription className="text-xs">{t("den.signin_link_hint")}</FieldDescription>
+                <FieldDescription className="text-xs">{t(display.isHosted ? "den.signin_link_hint" : "den.organization_signin_link_hint")}</FieldDescription>
               </Field>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -242,8 +246,7 @@ function AppPermissionsView() {
           </SettingsList>
         ) : null}
         <SettingsSectionHeaderDescription>
-          Your administrator manages team permissions in Cloud → Team → Access.
-          Ask them if you need a change, including access to an MCP server or skill.
+          {t("den.account_permissions_hint")}
         </SettingsSectionHeaderDescription>
       </SettingsSection>
     </SettingsStack>
@@ -252,6 +255,7 @@ function AppPermissionsView() {
 
 export function CloudAccountView({ developerMode, session }: CloudAccountViewProps) {
   const { activeOrganization, isSignedIn, statusMessage } = useCloudSession();
+  const display = useControlPlaneDisplay(useOrgRestrictions().brandAppName);
   const navigate = useNavigate();
 
   React.useEffect(() => {
@@ -267,13 +271,17 @@ export function CloudAccountView({ developerMode, session }: CloudAccountViewPro
         <SettingsSectionHeader>
           <SettingsSectionHeaderContent>
             <SettingsSectionHeaderTitle>
-              {t("den.cloud_section_title")}
+              {display.isHosted ? t("den.cloud_section_title") : display.serviceName}
               <SettingsStatusBadge tone={session.summaryTone} label={session.summaryLabel} />
             </SettingsSectionHeaderTitle>
             <SettingsSectionHeaderDescription>
-              {t(isSignedIn ? "den.cloud_signed_in_desc" : "den.cloud_section_desc")}
+              {display.isHosted
+                ? t(isSignedIn ? "den.cloud_signed_in_desc" : "den.cloud_section_desc")
+                : isSignedIn
+                  ? t("den.server_signed_in_desc", { host: display.host })
+                  : t("den.server_signin_desc", { host: display.host })}
             </SettingsSectionHeaderDescription>
-            {!isSignedIn ? (
+            {!isSignedIn && display.isHosted ? (
               <SettingsSectionHeaderDescription className="text-xs">
                 {t("den.cloud_sleep_hint")}
               </SettingsSectionHeaderDescription>
@@ -318,7 +326,7 @@ export function CloudAccountView({ developerMode, session }: CloudAccountViewPro
             onRefreshOrgs={session.onRefreshOrgs}
             onSignOut={session.onSignOut}
           />
-        ) : null}
+        ) : <CloudAccountServerRow />}
       </SettingsSection>
 
       <Separator />

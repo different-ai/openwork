@@ -4,6 +4,7 @@ import {
   closeWorkbenchTab,
   focusWorkbenchSideChat,
   navigateWorkbenchSideChat,
+  openWorkbenchSideChatForOwner,
   removeWorkbenchSideChat,
   replaceWorkbenchSideChat,
   setWorkbenchSideChat,
@@ -55,5 +56,35 @@ describe("several side chats open next to a chat", () => {
     const back = syncWorkbenchSnapshot(elsewhere, { workspaceId: "ws", primarySessionId: "main", sessions: [], sessionsKnown: true });
     expect(ids(back)).toEqual(["a", "b"]);
     expect(ids(closeWorkbenchTab(back, tab("a")))).toEqual(["b"]);
+  });
+});
+
+
+describe("single side pane", () => {
+  test.each([
+    { singleSlot: false, additionalPane: false, expected: ["a", "b"] },
+    { singleSlot: true, additionalPane: false, expected: ["b"] },
+    { singleSlot: true, additionalPane: true, expected: ["a", "b"] },
+  ])("opening with single slot=$singleSlot and Option/Alt=$additionalPane", ({ expected, ...options }) => {
+    const state = openWorkbenchSideChatForOwner(open("a"), main, tab("b"), options);
+    expect(ids(state)).toEqual(expected);
+    expect(state.secondary?.sessionId).toBe("b");
+    expect(state.tabs).toContainEqual(tab("a"));
+  });
+
+  test("reuses the focused position without adding or duplicating a column", () => {
+    const before = focusWorkbenchSideChat(open("a", "b"), tab("a"));
+    const replaced = openWorkbenchSideChatForOwner(before, main, tab("c"), { singleSlot: true });
+    expect(ids(replaced)).toEqual(["c", "b"]);
+    const refocused = openWorkbenchSideChatForOwner(replaced, main, tab("b"), { singleSlot: true, additionalPane: true });
+    expect(ids(refocused)).toEqual(["c", "b"]);
+    expect(refocused.secondary?.sessionId).toBe("b");
+  });
+
+  test("opening for a different parent does not hijack the current route", () => {
+    const state = openWorkbenchSideChatForOwner(open("a"), tab("child"), tab("b"), { singleSlot: true });
+    expect(state.primary).toEqual(main);
+    expect(state.secondary).toEqual(tab("a"));
+    expect(workbenchSideChatsOf(state, tab("child"))).toEqual([tab("b")]);
   });
 });

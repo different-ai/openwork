@@ -80,6 +80,7 @@ type SessionManagementState = {
 type SessionManagementActions = {
   togglePin: (sessionId: string) => void;
   promoteSideChat: (workspaceId: string, sessionId: string) => void;
+  unpromoteSideChat: (workspaceId: string, sessionId: string) => void;
   pruneSideChatPromotions: (workspaceId: string, ownedIds: ReadonlySet<string>) => void;
   reorderPins: (sessionIds: string[]) => void;
   markUnread: (sessionId: string) => void;
@@ -222,6 +223,11 @@ function syncServerState(request: Promise<SessionGroupServerState | null> | unde
     });
 }
 
+export function migrateSessionManagementState(persisted: unknown, version: number) {
+  if (version >= 1 || typeof persisted !== "object" || persisted === null) return persisted;
+  return { ...persisted, workedAtById: {} };
+}
+
 export const useSessionManagementStore = create<SessionManagementStore>()(
   persist(
     (set, get) => ({
@@ -231,6 +237,15 @@ export const useSessionManagementStore = create<SessionManagementStore>()(
         const ids = state.promotedSideChatIdsByWorkspace[workspaceId] ?? [];
         if (ids.includes(sessionId)) return state;
         return { promotedSideChatIdsByWorkspace: { ...state.promotedSideChatIdsByWorkspace, [workspaceId]: [...ids, sessionId] } };
+      }),
+      unpromoteSideChat: (workspaceId, sessionId) => set((state) => {
+        const ids = state.promotedSideChatIdsByWorkspace[workspaceId];
+        if (!ids?.includes(sessionId)) return state;
+        const promotedSideChatIdsByWorkspace = { ...state.promotedSideChatIdsByWorkspace };
+        const remaining = ids.filter((id) => id !== sessionId);
+        if (remaining.length) promotedSideChatIdsByWorkspace[workspaceId] = remaining;
+        else delete promotedSideChatIdsByWorkspace[workspaceId];
+        return { promotedSideChatIdsByWorkspace };
       }),
       pruneSideChatPromotions: (workspaceId, ownedIds) => set(state => {
         const ids = state.promotedSideChatIdsByWorkspace[workspaceId];
@@ -485,6 +500,8 @@ export const useSessionManagementStore = create<SessionManagementStore>()(
     {
       name: "openwork.react.sessionManagement",
       storage: createJSONStorage(sessionManagementStorage),
+      version: 1,
+      migrate: migrateSessionManagementState,
     },
   ),
 );

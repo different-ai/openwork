@@ -9,6 +9,9 @@ import { createErrorReporter, type ErrorReporter } from "../error-reporting.js"
 import { READY_MESSAGE } from "../events.js"
 import { scopedCatalogResponse } from "../model-catalog.js"
 import { createRuntime, gatewayModelCatalog, type StepHost } from "../runtime.js"
+import { PI_ENGINE, type PiWake } from "../pi/contract.js"
+import { LazyEngine } from "../pi/lazy.js"
+import type { SqlDriver } from "../sql.js"
 import { createModelProbe, modelProbeResponse, type ModelProbe } from "../model-probe.js"
 import { Store } from "../store.js"
 import { CellsStore } from "../cells-store.js"
@@ -17,6 +20,7 @@ import { localMemory } from "../memory.js"
 import { serviceHealthResponse } from "../service-health.js"
 import { cellIdsResponse } from "../cell-ids.js"
 import { computerDetailResponse, computerFleetResponse } from "../computer-fleet.js"
+import type { PiCellStorageQueue } from "./pi-host.js"
 import { durableObjectSql } from "./sql.js"
 import { CELL_UNAVAILABLE, CELL_UNAVAILABLE_RETRY_SECONDS, cellRouteFailure, type CellRouteFailure } from "./route-failure.js"
 
@@ -66,6 +70,7 @@ function sameSecret(left: string, right: string) {
 
 const CELL_NAME_KEY = "cell"
 const RESUME_ALARM_MS = 30_000
+const PI_HEARTBEAT_MS = 10_000
 
 type Runtime = Awaited<ReturnType<typeof createRuntime>>
 const SOCKET_PING = "ping"
@@ -78,15 +83,30 @@ function closeSocket(socket: WebSocket, code: number) {
   }
 }
 
+class CellStore extends Store {
+  constructor(db: SqlDriver, private readonly hasLoadedEngine: () => boolean) {
+    super(db)
+  }
+
+  override hasActiveTurns(): boolean {
+    if (!this.hasLoadedEngine()) return super.hasActiveTurns()
+    return this.db.prepare(`SELECT 1 FROM turns JOIN sessions ON sessions.id = turns.session_id
+      WHERE turns.status IN ('queued', 'running') AND (CASE WHEN json_valid(sessions.options) THEN json_extract(sessions.options, '$.engine') END) IS NOT ? LIMIT 1`).get(PI_ENGINE) !== undefined
+  }
+}
+
 export class HeadlessCell {
   private readonly ready: Promise<Runtime>
   private name: string | null = null
   private readonly store: Store
   private readonly cells: CellsStore
   private readonly sessionCells: SessionCells
+  private piWakes: Map<string, PiWake> | undefined
+  private piStorageQueue: PiCellStorageQueue | undefined
+  private runtime: Runtime | undefined
 
   constructor(private readonly ctx: DurableObjectState, private readonly env: CellEnv) {
-    const store = new Store(durableObjectSql(ctx.storage))
+    const store = new CellStore(durableObjectSql(ctx.storage), () => this.piStorageQueue !== undefined)
     this.store = store
     this.cells = CellsStore.of(store)
     const pause = Number(typeof env[SPLIT_PAUSE_VAR] === "string" ? env[SPLIT_PAUSE_VAR] : 0)
@@ -109,9 +129,30 @@ export class HeadlessCell {
         memory: this.sessionCells.memoryResolver(localMemory(store, this.cells)),
         cells: this.cells,
         indexHeld: () => this.cells.meta("index_hold") !== null,
+        createEngine: (options) => new LazyEngine(options, async () => {
+          const { durableObjectPiStorageHost, PiCellStorageQueue } = await import("./pi-host.js")
+          const queue = this.piStorageQueue = new PiCellStorageQueue()
+          const wakes = this.piWakes = new Map<string, PiWake>()
+          return durableObjectPiStorageHost(ctx, (sessionId, wake) => {
+            if (wake.active || wake.at !== undefined) wakes.set(sessionId, wake)
+            else wakes.delete(sessionId)
+            const armed = this.armPiResume(false)
+            this.ctx.waitUntil(armed)
+            return armed
+          }, queue)
+        }),
       })
       runtime.background.register(this.sessionCells.directoryJob())
-      runtime.background.register(this.sessionCells.splitJob())
+      const split = this.sessionCells.splitJob()
+      runtime.background.register({
+        ...split,
+        nextAt: () => {
+          const at = split.nextAt()
+          const cell = this.name === null ? null : parseCell(this.name)
+          return at !== null && cell?.kind === "owner" && this.hasOwnerPiSessions(cell.owner) ? null : at
+        },
+      })
+      this.runtime = runtime
       return this.withEventSockets(runtime)
     })
   }
@@ -200,6 +241,10 @@ export class HeadlessCell {
     return parseCell(name) !== null && this.ctx.id.equals(this.env.HEADLESS_CELL.idFromName(name))
   }
 
+  private hasOwnerPiSessions(owner: string) {
+    return this.store.db.prepare("SELECT 1 FROM sessions WHERE owner = ? AND (CASE WHEN json_valid(options) THEN json_extract(options, '$.engine') END) = ? LIMIT 1").get(owner, PI_ENGINE) !== undefined
+  }
+
   async fetch(request: Request) {
     try {
       return await this.serve(request)
@@ -254,6 +299,7 @@ export class HeadlessCell {
       }
       const runtime = await this.ready
       if (request.method === "POST" && url.pathname === "/v1/owner/split") {
+        if (this.hasOwnerPiSessions(cell.owner)) return json({ error: "owner_split_pi_session" }, 409)
         const split = this.sessionCells.startSplit()
         await this.armResume(runtime, false)
         return json({ split }, 200)
@@ -266,12 +312,17 @@ export class HeadlessCell {
     }
     const runtime = await this.ready
     const response = await runtime.app.fetch(request)
-    if (request.method === "POST" && url.pathname.endsWith("/turns") && response.status === 202) {
-      this.ctx.waitUntil(runtime.runner.idle())
+    const turnAccepted = request.method === "POST" && url.pathname.endsWith("/turns") && response.status === 202
+    const durableTurn = turnAccepted && this.piStorageQueue !== undefined && sessionId !== undefined && runtime.engine?.owns(sessionId)
+    if (turnAccepted && (!durableTurn || owned === null)) {
+      this.ctx.waitUntil(durableTurn ? runtime.idle().then(() => this.armResume(runtime, false)) : runtime.runner.idle())
     }
     if (owned !== null && request.method !== "GET") {
       if ((creating && response.status === 201) || (request.method === "DELETE" && response.ok)) await this.sessionCells.syncDirectory()
-      else this.ctx.waitUntil(runtime.runner.idle().then(() => this.sessionCells.syncDirectory()).then(() => this.armResume(runtime, false)))
+      else {
+        const idle = durableTurn ? runtime.idle() : runtime.runner.idle()
+        this.ctx.waitUntil(idle.then(() => this.sessionCells.syncDirectory()).then(() => this.armResume(runtime, false)))
+      }
     }
     await this.armResume(runtime, false)
     return response
@@ -285,8 +336,9 @@ export class HeadlessCell {
     await runtime.runner.runDueSteps()
     this.sessionCells.refreshDirectory()
     if (runtime.selfResume) await runtime.selfResume.sweep()
+    if (this.piWakes && this.hasDuePiDeadline(this.piWakes)) await runtime.engine?.wake()
     await runtime.background.runDue()
-    this.ctx.waitUntil(runtime.runner.idle())
+    this.ctx.waitUntil(this.piStorageQueue ? runtime.idle().then(() => this.armResume(runtime, false)) : runtime.runner.idle())
     await this.armResume(runtime, true)
   }
 
@@ -297,19 +349,49 @@ export class HeadlessCell {
     }
   }
 
-  private async armResume(runtime: Runtime, replace: boolean) {
-    const sweep = runtime.selfResume?.nextSweepAt()
-    const step = runtime.runner.nextStepAt()
-    const upkeep = runtime.background.nextAt()
-    const due = [
-      ...(sweep === null || sweep === undefined ? [] : [Math.max(sweep, Date.now() + RESUME_ALARM_MS)]),
+  private hasDuePiDeadline(wakes: ReadonlyMap<string, PiWake>) {
+    const now = Date.now()
+    for (const wake of wakes.values()) if (wake.at !== undefined && wake.at <= now) return true
+    return false
+  }
+
+  private alarmTimes(runtime?: Runtime) {
+    const sweep = runtime?.selfResume?.nextSweepAt() ?? null
+    const step = runtime?.runner.nextStepAt() ?? null
+    const upkeep = runtime?.background.nextAt() ?? null
+    return [
+      ...(sweep === null ? [] : [Math.max(sweep, Date.now() + RESUME_ALARM_MS)]),
       ...(step === null ? [] : [step]),
       ...(upkeep === null ? [] : [upkeep]),
     ]
+  }
+
+  private async armResume(runtime: Runtime, replace: boolean) {
+    if (this.piStorageQueue) return this.armPiResume(replace)
+    const due = this.alarmTimes(runtime)
     if (due.length === 0) return
     const at = Math.min(...due)
     const current = replace ? null : await this.ctx.storage.getAlarm()
     if (current === null || current > at) await this.ctx.storage.setAlarm(at)
+  }
+
+  private armPiResume(replace: boolean): Promise<void> {
+    if (!this.piStorageQueue) return Promise.reject(new Error("pi_storage_not_ready"))
+    return this.piStorageQueue.run(async () => {
+      const current = await this.ctx.storage.getAlarm()
+      const due = this.alarmTimes(this.runtime)
+      const heartbeat = Date.now() + PI_HEARTBEAT_MS
+      for (const wake of this.piWakes?.values() ?? []) {
+        if (wake.active) due.push(heartbeat)
+        if (wake.at !== undefined) due.push(wake.at)
+      }
+      if (!due.length) {
+        if (current !== null) await this.ctx.storage.deleteAlarm()
+        return
+      }
+      const at = Math.max(Date.now(), Math.min(...due))
+      if (replace || current === null || current > at) await this.ctx.storage.setAlarm(at)
+    })
   }
 }
 

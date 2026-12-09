@@ -77,10 +77,15 @@ import { resolveConnectLinkPublicKeys } from "./connect-link-keys.mjs";
 import { openExternalUrl } from "./open-external.mjs";
 import { chatOutputFolder, listChatOutputFiles, openChatWorkspaceFile, opensFromChatOutput, readChatOutputImage, resolveChatFilePath, resolveWorkspaceFileLaunch } from "./workspace-file-access.mjs";
 import { createOpenWithApplications, installedApplicationCommand } from "./open-with-applications.mjs";
+import { discoverOpenWithApplications } from "./open-with-discovery.mjs";
+import { createMacAppIconResolver } from "./open-with-app-icons.mjs";
 const openWithApplications = createOpenWithApplications();
+const resolveMacAppIcons = createMacAppIconResolver();
 import { resolveAppIdentifier, resolveUserDataPath } from "./dev-profile.mjs";
 import { fetchAgentContextDiagnosticsResponse } from "./agent-context-diagnostics-fetch.mjs";
 import { fetchFiniteDesktopHttp } from "./finite-http-fetch.mjs";
+import { createDesktopBootstrapSetter } from "./desktop-bootstrap-ipc.mjs";
+import { createEnterpriseActivationConfirm } from "./enterprise-activation-confirm.mjs";
 import { createDesktopTransferRegistry } from "./binary-transfer.mjs";
 import {
   createLinuxDesktopIntegration,
@@ -90,6 +95,7 @@ import { createComputerRequestAnswers } from "./session-runner-computer-requests
 import { applyDesktopEngineForcePolicy } from "./engine-force-policy.mjs";
 import {
   desktopActivationRequired,
+  enterpriseActivationComplete,
   enterprisePreactivationCommandAllowed,
   resolveDesktopDistribution,
 } from "./desktop-distribution.mjs";
@@ -1576,29 +1582,85 @@ async function acceptConnectLink(rawUrl) {
   return verifyConnectLink(rawUrl);
 }
 
-async function persistConnectLinkClaims(claims) {
-  return withStartupPhase("org.activation", () => persistConnectLinkClaimsInner(claims));
+async function onDesktopActivated() {
+  releaseSpellcheckerAfterActivation();
+  await uiControlServer.start().catch((error) => {
+    console.warn("[ui-control] failed to start", error);
+  });
+  await runtimeManager.prepareFreshRuntime();
 }
 
-async function persistConnectLinkClaimsInner(claims) {
+const confirmActivation = createEnterpriseActivationConfirm({
+  showMessageBox: (window, options) => dialog.showMessageBox(window, options),
+  getWindow: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow : null,
+  env: process.env,
+});
+
+const setDesktopBootstrapFromIpc = createDesktopBootstrapSetter({
+  store: workspaceStore,
+  fetcher: electronNet.fetch,
+  distribution: DESKTOP_DISTRIBUTION,
+  now: () => new Date(),
+  isDevMode,
+  onActivated: onDesktopActivated,
+  desktopActivationRequired,
+  confirmActivation,
+});
+
+/** @typedef {import("@openwork/types/desktop-ipc").DesktopCommandResult<"connectLinkAccept">} ConnectLinkAcceptResult */
+
+/**
+ * @param {import("@openwork/types/connect-link").ConnectLinkVerifySuccess} verified
+ * @returns {Promise<ConnectLinkAcceptResult>}
+ */
+async function persistConnectLinkClaims(verified) {
+  return setDesktopBootstrapFromIpc.runExclusive(() => persistConnectLinkClaimsInner(verified));
+}
+
+/**
+ * @param {import("@openwork/types/connect-link").ConnectLinkVerifySuccess} verified
+ * @returns {Promise<ConnectLinkAcceptResult>}
+ */
+async function persistConnectLinkClaimsInner({ claims, transport }) {
+  const signed = transport === "signed";
+  const replayed = /** @type {const} */ ({ ok: false, code: "replayed", message: "This connect link was already used on this machine." });
+  if (signed && await connectLinkReplayGuard.has(claims.jti)) return replayed;
+
   const previous = workspaceStore.readDesktopBootstrapConfigSync();
-  const config = await persistConnectLinkBranding(claims, {
-    persistBootstrap: (config, activation) => workspaceStore.setDesktopBootstrapConfig(config, activation),
-    applyBrandIconUrl: (iconUrl) => applyBrandIconUrl(iconUrl).catch((error) =>
-      brandIconFailure("connect-apply-failed", error)),
-    activatedAt: DESKTOP_DISTRIBUTION.flavor === "enterprise" ? new Date().toISOString() : null,
-  });
-  if (
-    desktopActivationRequired(DESKTOP_DISTRIBUTION, previous)
-    && !desktopActivationRequired(DESKTOP_DISTRIBUTION, config)
-  ) {
-    releaseSpellcheckerAfterActivation();
-    await uiControlServer.start().catch((error) => {
-      console.warn("[ui-control] failed to start", error);
-    });
-    await runtimeManager.prepareFreshRuntime();
+  const enterprise = DESKTOP_DISTRIBUTION.flavor === "enterprise";
+  if (enterprise) {
+    const origin = new URL(claims.den.baseUrl).origin;
+    const activation = enterpriseActivationComplete(previous) ? previous.enterpriseActivation : null;
+    const previousOrigin = activation ? new URL(activation.denBaseUrl).origin : null;
+    const previousApiOrigin = activation?.denApiBaseUrl ? URL.parse(activation.denApiBaseUrl)?.origin ?? null : null;
+    const claimedApiOrigin = claims.den.apiBaseUrl ? new URL(claims.den.apiBaseUrl).origin : null;
+    const apiOrigin = claimedApiOrigin && claimedApiOrigin !== origin ? claimedApiOrigin : null;
+    const trustChanges = origin !== previousOrigin || (apiOrigin !== null && apiOrigin !== previousApiOrigin);
+    if (trustChanges && !await confirmActivation({ origin, apiOrigin, previousOrigin })) {
+      return { ok: false, code: "activation_declined", message: "Activation was cancelled." };
+    }
   }
-  return config;
+
+  // Consume only after confirmation, but before mutating bootstrap. If the
+  // replay ledger cannot be persisted, fail closed and leave bootstrap alone.
+  if (signed && !await connectLinkReplayGuard.remember(claims.jti)) return replayed;
+
+  return withStartupPhase("org.activation", async () => {
+    const config = await persistConnectLinkBranding(claims, {
+      persistBootstrap: (config, activation) => workspaceStore.setDesktopBootstrapConfig(config, activation),
+      requireActivation: previous.requireActivation,
+      applyBrandIconUrl: (iconUrl) => applyBrandIconUrl(iconUrl).catch((error) =>
+        brandIconFailure("connect-apply-failed", error)),
+      activatedAt: enterprise ? new Date().toISOString() : null,
+    });
+    if (
+      desktopActivationRequired(DESKTOP_DISTRIBUTION, previous)
+      && !desktopActivationRequired(DESKTOP_DISTRIBUTION, config)
+    ) {
+      await onDesktopActivated();
+    }
+    return { ok: true, config };
+  });
 }
 
 function normalizePlatform(value) {
@@ -2223,6 +2285,13 @@ function applyNativeTheme(mode) {
   return true;
 }
 
+function assertDesktopBootstrapSender(event) {
+  const contents = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
+  if (!contents || event.sender !== contents || !event.senderFrame || event.senderFrame !== contents.mainFrame) {
+    throw new Error("Linking or changing the desktop configuration requires the main OpenWork window.");
+  }
+}
+
 // Desktop IPC command registry. Every command invokable from the renderer's
 // desktopBridge Proxy (apps/app/src/app/lib/desktop.ts) has exactly one
 // entry here; handlers receive the ipcMain event followed by the renderer
@@ -2230,7 +2299,8 @@ function applyNativeTheme(mode) {
 // DesktopCommandMap contract (packages/types/src/desktop-ipc.ts): a missing,
 // extra, or renamed command fails `pnpm --filter @openwork/desktop
 // typecheck:electron`.
-/** @type {import("@openwork/types/desktop-ipc").DesktopCommandHandlers<import("electron").IpcMainInvokeEvent>} */
+/** @typedef {import("@openwork/types/desktop-ipc").DesktopCommandHandlers<import("electron").IpcMainInvokeEvent>} DesktopCommandHandlers */
+/** @type {DesktopCommandHandlers} */
 const desktopCommandHandlers = {
   "__startNativeDictation": async (event, requestId) => startNativeDictation.start(event, mainWindow, requestId),
   "__cancelNativeDictationStart": async (event, requestId) => startNativeDictation.cancel(event, requestId),
@@ -2516,37 +2586,18 @@ const desktopCommandHandlers = {
       return typeof input?.sessionId === "string" && typeof input?.secretRef === "string" && browserSecrets.remove(input.sessionId, input.secretRef);
   },
   "getDesktopBootstrapConfig": async (event, ...args) => {
-      return workspaceStore.getDesktopBootstrapConfig();
+      return setDesktopBootstrapFromIpc.runExclusive(() => workspaceStore.getDesktopBootstrapConfig());
   },
   "debugDesktopBootstrapConfig": async (event, ...args) => {
       return workspaceStore.debugDesktopBootstrapConfig();
   },
-  "clearDesktopBootstrapConfig": async (event, ...args) => {
-      return workspaceStore.clearDesktopBootstrapConfig();
+  "clearDesktopBootstrapConfig": async (event) => {
+      assertDesktopBootstrapSender(event);
+      return setDesktopBootstrapFromIpc.runExclusive(() => workspaceStore.clearDesktopBootstrapConfig());
   },
   "setDesktopBootstrapConfig": async (event, ...args) => {
-      const previous = workspaceStore.readDesktopBootstrapConfigSync();
-      // A locked installation must never be able to unlock itself by writing
-      // policy through the bridge. The activation requirement is cleared only
-      // by an administrator editing desktop-bootstrap.json on disk (which this
-      // process reads, never writes) or by a completed Den activation.
-      const requested = args[0] ?? {};
-      const guarded = desktopActivationRequired(DESKTOP_DISTRIBUTION, previous)
-          && requested?.requireActivation === false
-        ? { ...requested, requireActivation: true }
-        : requested;
-      const next = await workspaceStore.setDesktopBootstrapConfig(guarded);
-      if (
-        desktopActivationRequired(DESKTOP_DISTRIBUTION, previous)
-        && !desktopActivationRequired(DESKTOP_DISTRIBUTION, next)
-      ) {
-        releaseSpellcheckerAfterActivation();
-        await uiControlServer.start().catch((error) => {
-          console.warn("[ui-control] failed to start", error);
-        });
-        await runtimeManager.prepareFreshRuntime();
-      }
-      return next;
+      assertDesktopBootstrapSender(event);
+      return setDesktopBootstrapFromIpc(args[0] ?? {});
   },
   "connectLinkVerify": async (event, ...args) => {
       // Read-only check — parses + verifies the deep link, writes nothing.
@@ -2560,24 +2611,12 @@ const desktopCommandHandlers = {
       return verified;
   },
   "connectLinkAccept": async (event, ...args) => {
-      // The renderer passes the raw URL back after the user confirmed; claims
-      // shaped in the renderer are never trusted (desktop-ipc trust boundary).
+      assertDesktopBootstrapSender(event);
+      // The renderer passes the raw URL back; only the main process verifies it
+      // and confirms any change of activation origin with a native dialog.
       const verified = await acceptConnectLink(String(args[0] ?? ""));
       if (verified.ok === false) return verified;
-      if (verified.transport === "exchange") {
-        const config = await persistConnectLinkClaims(verified.claims);
-        return { ok: true, config };
-      }
-      if (await connectLinkReplayGuard.has(verified.claims.jti)) {
-        return { ok: false, code: "replayed", message: "This connect link was already used on this machine." };
-      }
-      // Consume before mutation. If the replay ledger cannot be persisted,
-      // fail closed and leave the existing bootstrap untouched.
-      if (!(await connectLinkReplayGuard.remember(verified.claims.jti))) {
-        return { ok: false, code: "replayed", message: "This connect link was already used on this machine." };
-      }
-      const config = await persistConnectLinkClaims(verified.claims);
-      return { ok: true, config };
+      return persistConnectLinkClaims(verified);
   },
   "nukeOpenworkAndOpencodeConfigPreview": async (event, ...args) => {
       return buildNukeManifest({
@@ -2739,7 +2778,7 @@ const desktopCommandHandlers = {
       );
   },
   "resetOpenworkState": async (event, ...args) => {
-      return workspaceStore.resetOpenworkState();
+      return setDesktopBootstrapFromIpc.runExclusive(() => workspaceStore.resetOpenworkState());
   },
   "opencodeMcpAuth": async (event, ...args) => {
       return runtimeManager.opencodeMcpAuth(String(args[0] ?? "").trim(), String(args[1] ?? "").trim());
@@ -2810,63 +2849,20 @@ const desktopCommandHandlers = {
       if (!target) return [];
       const canonicalTarget = await realpath(target).catch(() => null);
       if (!canonicalTarget) return [];
-      const platform = process.platform;
+      const discovered = await discoverOpenWithApplications(canonicalTarget);
+      const isMac = process.platform === "darwin";
+      const macIcons = isMac ? await resolveMacAppIcons(discovered.map(({ appPath }) => appPath)).catch(() => null) : null;
       const results = [];
-
-      try {
-        if (platform === "darwin") {
-          // Scan /Applications and /System/Applications for .app bundles
-          const appDirs = ["/Applications", "/System/Applications", "/Applications/Utilities", `${os.homedir()}/Applications`];
-          const seen = new Set();
-          for (const dir of appDirs) {
-            let entries;
-            try { entries = await readdir(dir); } catch { continue; }
-            for (const entry of entries) {
-              if (!entry.endsWith(".app")) continue;
-              const appPath = path.join(dir, entry);
-              if (seen.has(appPath)) continue;
-              seen.add(appPath);
-              const name = entry.replace(/\.app$/i, "");
-              let icon = null;
-              try {
-                const img = await app.getFileIcon(appPath, { size: "small" });
-                icon = img.isEmpty() ? null : img.toDataURL();
-              } catch {}
-              results.push({ name, appPath, icon });
-            }
-          }
-        } else if (platform === "linux") {
-          // Parse .desktop files in standard directories
-          const desktopDirs = ["/usr/share/applications", "/usr/local/share/applications", `${os.homedir()}/.local/share/applications`];
-          const seen = new Set();
-          for (const dir of desktopDirs) {
-            let entries;
-            try { entries = await readdir(dir); } catch { continue; }
-            for (const entry of entries) {
-              if (!entry.endsWith(".desktop")) continue;
-              const filePath = path.join(dir, entry);
-              if (seen.has(filePath)) continue;
-              seen.add(filePath);
-              try {
-                const content = await readFile(filePath, "utf-8");
-                const nameMatch = content.match(/^Name=(.+)$/m);
-                const execMatch = content.match(/^Exec=(.+)$/m);
-                if (!nameMatch || !execMatch) continue;
-                const name = nameMatch[1].trim();
-                // The installed desktop entry is the identity. Never return its
-                // Exec string as an executable path controlled by the renderer.
-                const appPath = filePath;
-                let icon = null;
-                try {
-                  const img = await app.getFileIcon(filePath, { size: "small" });
-                  icon = img.isEmpty() ? null : img.toDataURL();
-                } catch {}
-                results.push({ name, appPath, icon });
-              } catch {}
-            }
-          }
+      for (const { name, appPath } of discovered) {
+        let icon = macIcons?.get(appPath) ?? null;
+        if (!isMac) {
+          try {
+            const img = await app.getFileIcon(appPath, { size: "small" });
+            icon = img.isEmpty() ? null : img.toDataURL();
+          } catch {}
         }
-      } catch {}
+        results.push({ name, appPath, icon });
+      }
 
       openWithApplications.remember(event.sender.id, canonicalTarget, results.map((application) => application.appPath));
       return results;
@@ -2902,7 +2898,7 @@ const desktopCommandHandlers = {
       const requestInit = {
         method: typeof init.method === "string" ? init.method : undefined,
         headers: init.headers && typeof init.headers === "object" ? init.headers : undefined,
-        body: typeof init.body === "string" ? init.body : undefined,
+        body: typeof init.body === "string" || init.body instanceof Uint8Array ? init.body : undefined,
         credentials: "omit",
         cache: "no-store",
         ...(init.redirect === "error" ? { redirect: "error" } : {}),
@@ -2924,7 +2920,8 @@ const desktopCommandHandlers = {
           status: response.status,
           statusText: response.statusText,
           headers: Array.from(response.headers.entries()),
-          body: await response.text(),
+          // IPC structured-clones typed arrays; leave decoding to the renderer's Response.
+          body: response.body === null ? null : new Uint8Array(await response.arrayBuffer()),
         };
       };
       const method = (requestInit.method ?? "GET").toUpperCase();
@@ -3058,7 +3055,12 @@ async function handleDesktopInvoke(event, command, ...args) {
   try {
     return await handler(event, ...args);
   } catch (error) {
-    throw new Error(desktopErrorMessageWithCauses(error), { cause: error });
+    const message = desktopErrorMessageWithCauses(error);
+    // Electron only carries the message of an invoke rejection to the renderer.
+    const prefix = command === "setDesktopBootstrapConfig" && error?.code === "activation_declined"
+      ? "activation_declined: "
+      : "";
+    throw new Error(prefix + message, { cause: error });
   }
 }
 

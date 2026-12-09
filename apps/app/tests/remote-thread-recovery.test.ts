@@ -1,11 +1,14 @@
-import { expect, test } from "bun:test"
+import { expect, jest, test } from "bun:test"
+import type { RemoteSessionThreadStatus } from "@openwork/types/automations"
 import type { UIMessage } from "ai"
 import { createSessionDraftStore, cloudSessionDraftScope } from "../src/react-app/domains/session/sync/draft-store"
 import {
   REMOTE_THREAD_FOLLOW_MAX_MS,
   remoteThreadNeedsStatus,
+  remoteThreadWorkingSessionIds,
   selectRemoteThreadKeysToCheck,
   useRemoteThreadStore,
+  type RemoteAnswerAttempt,
   type RemoteThreadEntry,
 } from "../src/react-app/domains/session/remote-threads/remote-thread-store"
 import { remoteSessionRouteId } from "../src/lib/remote-session-route"
@@ -46,6 +49,100 @@ function makeEntry(overrides: Partial<RemoteThreadEntry> & { id: string }): Remo
     lastViewedAt: overrides.lastViewedAt ?? now,
   }
 }
+
+const owner = { workspaceId: "ws_parent", sessionId: "ses_parent" }
+function threadWithStatus(state: RemoteSessionThreadStatus["state"]) {
+  return makeEntry({
+    id: "rsc_attention", owners: { parent: owner }, checkedAt: 1000,
+    status: {
+      ref: "rsc_attention", changed: true, version: "v1", target: "desktop", state,
+      waitingFor: state === "waiting" ? "question" : null, title: "Review notes", computerId: null,
+      computerLabel: null, sessionId: "ses_remote", workspaceId: "ws_remote", messageCount: null,
+      preview: null, error: null, observedAt: 1000,
+    },
+  })
+}
+
+test("remote work follows parent session IDs even if bound workspace IDs are missing or differ", () => {
+  const running = threadWithStatus("running")
+  if (!running.status) throw new Error("missing fixture status")
+  const store = useRemoteThreadStore.getState()
+  const bound = { title: "Review notes", prompt: null, target: running.status.target, status: running.status, activeSince: 500, updatedAt: 1000, tailUpdatedAt: null }
+  try {
+    store.applyBoundSessions("org_a", [
+      { ...bound, threadKey: "command:missing", commandId: "missing", parentSessionId: "ses_missing_workspace", parentWorkspaceId: null },
+      { ...bound, threadKey: "command:alias", commandId: "alias", parentSessionId: owner.sessionId, parentWorkspaceId: "ws_alias" },
+    ], { checkedAt: 1000 })
+    const foreign = { ...running, organizationId: "org_b", owners: { foreign: { workspaceId: "ws_foreign", sessionId: "ses_foreign" } } }
+    const threads = { ...useRemoteThreadStore.getState().threads, foreign }
+    expect(remoteThreadWorkingSessionIds(threads, "org_a", 1000)).toEqual(new Set([owner.sessionId, "ses_missing_workspace"]))
+    expect(remoteThreadWorkingSessionIds({ done: threadWithStatus("idle"), failed: threadWithStatus("error") }, "org_a").size).toBe(0)
+  } finally {
+    store.clearAll()
+  }
+})
+
+test("unviewed work stops counting when polling ends, even if the last status was stale and running", () => {
+  const now = 1_000_000
+  const running = { ...threadWithStatus("running"), viewers: 0, lastViewedAt: now - 15 * 60_000 - 1, stale: true }
+  expect(remoteThreadWorkingSessionIds({ running }, "org_a", now).size).toBe(0)
+  expect(remoteThreadWorkingSessionIds({ running: { ...running, lastViewedAt: now } }, "org_a", now)).toEqual(new Set([owner.sessionId]))
+  const tooOld = { ...running, activeSince: 0, lastViewedAt: REMOTE_THREAD_FOLLOW_MAX_MS }
+  expect(remoteThreadWorkingSessionIds({ tooOld }, "org_a", REMOTE_THREAD_FOLLOW_MAX_MS).size).toBe(0)
+  expect(remoteThreadWorkingSessionIds({ running }, "org_a", now, true).size).toBe(0)
+  expect(remoteThreadWorkingSessionIds({ running: { ...running, streamCovered: true } }, "org_a", now, true)).toEqual(new Set([owner.sessionId]))
+})
+
+test("the polling deadline notifies subscribers even when no more remote status arrives", () => {
+  const store = useRemoteThreadStore.getState()
+  store.clearAll()
+  jest.useFakeTimers()
+  const now = Date.now()
+  const entry = { ...threadWithStatus("running"), viewers: 0, activeSince: now, lastViewedAt: now }
+  const seen: number[] = []
+  const unsubscribe = useRemoteThreadStore.subscribe((state) => seen.push(remoteThreadWorkingSessionIds(state.threads, "org_a").size))
+  try {
+    useRemoteThreadStore.setState({ threads: { [entry.start.key]: entry } })
+    jest.advanceTimersByTime(15 * 60_000)
+    expect(seen).toEqual([1, 0])
+  } finally {
+    unsubscribe()
+    store.clearAll()
+    jest.useRealTimers()
+  }
+})
+
+test("a waiting remote thread is working only while an optimistic answer is in flight", () => {
+  const waiting = threadWithStatus("waiting")
+  const answerAttempt: RemoteAnswerAttempt = {
+    answer: { kind: "question", requestId: "question", answers: [["Yes"]] },
+    phase: "sending", failure: null, startedAt: 1000, settledAt: null,
+  }
+  expect(remoteThreadWorkingSessionIds({ waiting }, "org_a", 1000).size).toBe(0)
+  expect(remoteThreadWorkingSessionIds({ sending: { ...waiting, answerAttempt } }, "org_a", 1000)).toEqual(new Set([owner.sessionId]))
+  const sentAttempt: RemoteAnswerAttempt = { ...answerAttempt, phase: "sent", settledAt: 2000 }
+  const sent = { ...waiting, answerAttempt: sentAttempt }
+  expect(remoteThreadWorkingSessionIds({ sent }, "org_a", 2000)).toEqual(new Set([owner.sessionId]))
+  expect(remoteThreadWorkingSessionIds({ sent }, "org_a", 17_000).size).toBe(0)
+})
+
+test("a follow-up without a new remote turn does not create a sidebar busy-to-idle transition", () => {
+  const store = useRemoteThreadStore.getState()
+  store.clearAll()
+  jest.useFakeTimers()
+  const entry = { ...threadWithStatus("idle"), version: "v1" }
+  useRemoteThreadStore.setState({ threads: { [entry.start.key]: entry } })
+  try {
+    store.followedUp(entry.start.key)
+    expect(remoteThreadWorkingSessionIds(useRemoteThreadStore.getState().threads, "org_a").size).toBe(0)
+    jest.advanceTimersByTime(90_000)
+    expect(useRemoteThreadStore.getState().threads[entry.start.key]?.followUpVersion).toBe("v1")
+    expect(remoteThreadWorkingSessionIds(useRemoteThreadStore.getState().threads, "org_a").size).toBe(0)
+  } finally {
+    store.clearAll()
+    jest.useRealTimers()
+  }
+})
 
 test("opening an old remote task can resolve its session without polling it in the background", () => {
   const now = REMOTE_THREAD_FOLLOW_MAX_MS + 1000

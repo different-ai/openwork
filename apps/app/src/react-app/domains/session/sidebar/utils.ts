@@ -29,6 +29,10 @@ export const isActiveWorkSessionStatus = (status: string | undefined) =>
   status === "responding" ||
   status === "compacting";
 
+export function isNewUnreadSessionResult(previous: string | undefined, current: string, isSelected: boolean) {
+  return !isSelected && isActiveWorkSessionStatus(previous) && current === "idle";
+}
+
 export const isNeedsAttentionSessionStatus = (status: string | undefined) =>
   status === "waiting";
 

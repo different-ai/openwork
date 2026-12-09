@@ -355,6 +355,7 @@ const capabilityFields = (input: RunnerCapabilities & RunnerSessionSettings) => 
   ...(input.memoryScope ? { memoryScope: input.memoryScope } : {}),
 })
 
+const ENGINE_REFUSALS: ReadonlySet<string> = new Set(["invalid_request", "engine_unavailable"])
 const unknownSetting = (status: number, payload: unknown) => status === 400 && errorCode(payload, "invalid_request") === "invalid_request"
 
 const runnerLiveEventSchema = z.looseObject({ type: z.string() })
@@ -392,7 +393,7 @@ export function createHeadlessRunnerClient(deps: HeadlessRunnerDeps) {
       return { ok: status === 200, error: errorCode(payload, "desktop_unavailable") }
     },
     async createSession(
-      input: { title?: string; instructions?: string; repeats?: RunnerRepeatLimits; memoryScope?: "owner" } & RunnerCapabilities = {},
+      input: { title?: string; instructions?: string; repeats?: RunnerRepeatLimits } & RunnerCapabilities & Pick<RunnerSessionSettings, "timeZone" | "memoryScope"> = {},
     ): Promise<RunnerResult<{ id: string }>> {
       const base = {
         ...(input.title ? { title: input.title.slice(0, 200) } : {}),
@@ -410,18 +411,24 @@ export function createHeadlessRunnerClient(deps: HeadlessRunnerDeps) {
       id: string,
       input: { title?: string; instructions?: string; repeats?: RunnerRepeatLimits } & RunnerCapabilities & RunnerSessionSettings & {
         strict?: boolean
-      } & ({ profile?: undefined } | { profile: AgentChatProfile; owner: string }) = {},
-    ): Promise<RunnerResult<{ id: string; created: boolean }>> {
+      } & ({ profile?: undefined } | { profile: AgentChatProfile; owner: string; engine?: "pi-durable" }) = {},
+    ): Promise<RunnerResult<{ id: string; created: boolean; engine?: "pi-durable" }>> {
       const base = {
         ...(input.title ? { title: input.title.slice(0, 200) } : {}),
         ...(input.instructions !== undefined ? { instructions: input.instructions.slice(0, 20_000) } : {}),
       }
       const extras = { ...(input.repeats ? { repeats: input.repeats } : {}), ...capabilityFields(input) }
       if (input.profile === "agent_chat") {
-        const { status, payload } = await request(deps, "PUT", sessionPath(id), { ...base, ...extras, profile: input.profile })
-        const saved = z.object({ id: z.literal(id), profile: agentChatProfileSchema }).safeParse(payload)
+        const path = sessionPath(id)
+        const body = { ...base, ...extras, profile: input.profile }
+        let { status, payload } = await request(deps, "PUT", path, input.engine ? { ...body, engine: input.engine } : body)
+        if (input.engine && status === 400 && ENGINE_REFUSALS.has(errorCode(payload, ""))) {
+          ({ status, payload } = await request(deps, "PUT", path, body))
+        }
+        const saved = z.object({ id: z.literal(id), profile: agentChatProfileSchema, engine: z.literal("pi-durable").optional() }).safeParse(payload)
         if ((status !== 200 && status !== 201) || !saved.success) return { ok: false, status, error: errorCode(payload, "headless_agent_chat_unavailable") }
-        return { ok: true, value: { id: saved.data.id, created: status === 201 } }
+        const { engine } = saved.data
+        return { ok: true, value: { id: saved.data.id, created: status === 201, ...(engine ? { engine } : {}) } }
       }
       let { status, payload } = await request(deps, "PUT", sessionPath(id), { ...base, ...extras })
       let compatible: Record<string, unknown> = extras
@@ -510,14 +517,15 @@ export function createHeadlessRunnerClient(deps: HeadlessRunnerDeps) {
       messageId: string
       prompt: string
       model?: string
+      attachments?: string[]
       agentChatToken: string
       modelAccess?: HeadlessModelAccess
       resumeGrant?: string
       interrupt?: boolean
     }): Promise<RunnerResult<{ state: string }>> {
-      const { sessionId, messageId, prompt, model, agentChatToken, modelAccess, resumeGrant, interrupt } = input
+      const { sessionId, messageId, prompt, model, agentChatToken, modelAccess, resumeGrant, interrupt, attachments } = input
       const { status, payload } = await request(deps, "POST", `${sessionPath(sessionId)}/turns`, {
-        messageId, prompt, model, interrupt, credentials: { agentChatToken, modelAccess, ...(resumeGrant ? { resumeGrant } : {}) },
+        messageId, prompt, model, interrupt, ...(attachments?.length ? { attachments } : {}), credentials: { agentChatToken, modelAccess, ...(resumeGrant ? { resumeGrant } : {}) },
       })
       const accepted = z.object({ state: z.string(), turn: z.object({ profile: agentChatProfileSchema }) }).safeParse(payload)
       if (status !== 202 || !accepted.success) return { ok: false, status, error: errorCode(payload, "headless_agent_chat_unavailable") }

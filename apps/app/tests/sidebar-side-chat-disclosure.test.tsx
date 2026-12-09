@@ -1,0 +1,275 @@
+import { afterAll, beforeAll, expect, mock, test } from "bun:test";
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { act, useState } from "react";
+
+import type { SidebarContextValue } from "../src/react-app/domains/session/sidebar/app-sidebar-provider";
+import { sidebarRowPaddingInlineStart } from "../src/react-app/domains/session/sidebar/sidebar-lane-metrics";
+import { sessionNumberShortcutTargetKey } from "../src/react-app/shell/session-number-shortcuts";
+
+const ownsDom = !GlobalRegistrator.isRegistered && typeof document === "undefined";
+const actEnvironment = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+beforeAll(() => {
+  if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+});
+afterAll(async () => {
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", actEnvironment);
+  if (ownsDom) await GlobalRegistrator.unregister();
+});
+
+const session = { id: "disclosure-parent", title: "Parent conversation" };
+const children = [{ id: "child-a", title: "First child" }, { id: "child-b", title: "Second child" }];
+const workspaceId = "fixture-workspace";
+const noop = () => {};
+
+const layouts = [
+  { layout: "list", os: "macos", width: "2rem", shortcutWidth: "w-8" },
+  { layout: "list", os: "windows", width: "2.75rem", shortcutWidth: "w-11" },
+  { layout: "feed", os: "macos", width: "2rem", shortcutWidth: "w-8" },
+  { layout: "feed", os: "windows", width: "2.75rem", shortcutWidth: "w-11" },
+] as const;
+
+function createSidebarContext(os: SidebarContextValue["sessionNumberShortcutOs"], open = noop) {
+  return {
+    selectedWorkspaceId: workspaceId,
+    selectedSessionId: null,
+    developerMode: false,
+    newTaskDisabled: false,
+    connectingWorkspaceId: null,
+    workspaceConnectionStateById: {},
+    onSelectWorkspace: noop,
+    onOpenSession: open,
+    onCreateTaskInWorkspace: noop,
+    onCreateSplitTaskInWorkspace: noop,
+    onOpenRenameWorkspace: noop,
+    onRevealWorkspace: noop,
+    onForgetWorkspace: noop,
+    isSessionArchived: () => false,
+    expandWorkspace: noop,
+    toggleWorkspaceExpanded: noop,
+    expandedWorkspaceIds: new Set<string>(),
+    sessionNumberShortcutOs: os,
+    sessionNumberShortcutByTarget: new Map<string, number>(),
+  } satisfies SidebarContextValue;
+}
+
+test.each(layouts)("$layout ($os) keeps disclosure trailing and independent from opening the row", async ({ layout, os, width }) => {
+  const { createRoot } = await import("react-dom/client");
+  const { SessionMenuItem } = await import("../src/react-app/domains/session/sidebar/app-sidebar");
+  const { SidebarContext } = await import("../src/react-app/domains/session/sidebar/app-sidebar-provider");
+  const open = mock(noop);
+  const bubbled = mock(noop);
+  const toggle = mock((_workspaceId: string, _parentId: string) => {});
+  const context = createSidebarContext(os, open);
+
+  function Fixture() {
+    const [expanded, setExpanded] = useState(false);
+    return <SidebarContext.Provider value={{ ...context, sideChatDisclosure: {
+      childrenOf: () => children,
+      isExpanded: () => expanded,
+      toggle: (workspace, parent) => { toggle(workspace, parent); setExpanded(!expanded); },
+      openPanes: new Map(),
+      onOpen: noop,
+      onOpenAsMain: noop,
+    } }}>
+      <ul onClick={bubbled}>
+        <SessionMenuItem session={session} workspaceId={workspaceId} workspaceName="Fixture"
+          feedRow={layout === "feed" ? { subtitle: "Latest conversation activity" } : undefined} />
+      </ul>
+    </SidebarContext.Provider>;
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    const { createDefaultPlatform, PlatformProvider } = await import("../src/react-app/kernel/platform");
+    await act(async () => root.render(<PlatformProvider value={createDefaultPlatform()}><Fixture /></PlatformProvider>));
+    const row = container.querySelector<HTMLButtonElement>(`button[data-session-row-layout="${layout}"]`);
+    const button = container.querySelector<HTMLButtonElement>(`button[data-parent-side-chats-toggle="${session.id}"]`);
+    if (!button || !row) throw new Error("Missing session row or disclosure button");
+    expect(button.parentElement).toBe(row.parentElement);
+    expect(button.parentElement?.classList.contains("relative")).toBe(true);
+    expect(button.parentElement?.style.getPropertyValue("--session-metadata-width")).toBe(width);
+    expect(button.classList.contains("absolute")).toBe(true);
+    expect(button.classList.contains(layout === "list"
+      ? "end-[calc(var(--session-metadata-width)+0.625rem+0.5rem)]" : "end-3")).toBe(true);
+    expect(button.className.split(" ")).toEqual(expect.arrayContaining(layout === "list"
+      ? ["top-1/2", "h-5", "-translate-y-1/2", "-translate-x-px", "rtl:translate-x-px"]
+      : ["top-1.5", "h-[18px]"]));
+    expect(button.className.split(" ")).toEqual(expect.arrayContaining([
+      "transition-colors", "duration-150", "ease-out", "motion-reduce:transition-none",
+    ]));
+    const spacer = row.querySelector('span.w-9.shrink-0[aria-hidden="true"]');
+    expect(spacer).not.toBeNull();
+    if (layout === "feed") {
+      expect(spacer?.parentElement?.classList.contains("gap-2")).toBe(true);
+      expect(spacer?.parentElement?.nextElementSibling?.hasAttribute("data-session-feed-subtitle")).toBe(true);
+    }
+    expect(button.firstElementChild?.textContent).toBe("2");
+    expect(button.lastElementChild?.matches("svg.lucide-chevron-right[aria-hidden=true]")).toBe(true);
+    expect(button.lastElementChild?.classList.contains("rtl:rotate-180")).toBe(true);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(button.getAttribute("aria-label")).toBe("Show 2 side chats");
+    expect(button.title).toBe("Show 2 side chats");
+
+    await act(async () => button.click());
+    expect(toggle).toHaveBeenCalledWith(workspaceId, session.id);
+    expect(open).not.toHaveBeenCalled();
+    expect(bubbled).not.toHaveBeenCalled();
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(button.getAttribute("aria-label")).toBe("Hide 2 side chats");
+    expect(button.title).toBe("Hide 2 side chats");
+    expect(button.lastElementChild?.classList.contains("rotate-90")).toBe(true);
+    expect(button.lastElementChild?.classList.contains("rtl:rotate-180")).toBe(false);
+    expect(container.querySelectorAll("[data-sidebar-side-chat-parent]")).toHaveLength(2);
+
+    await act(async () => button.click());
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelectorAll("[data-sidebar-side-chat-parent]")).toHaveLength(0);
+    expect(open).not.toHaveBeenCalled();
+    await act(async () => row.click());
+    expect(open).toHaveBeenCalledWith(workspaceId, session.id);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+test.each(layouts)("$layout ($os) preserves the baseline row with parentSideChats off", async ({ layout, os, shortcutWidth }) => {
+  const { createRoot } = await import("react-dom/client");
+  const { SessionMenuItem } = await import("../src/react-app/domains/session/sidebar/app-sidebar");
+  const { SidebarContext } = await import("../src/react-app/domains/session/sidebar/app-sidebar-provider");
+  const { createDefaultPlatform, PlatformProvider } = await import("../src/react-app/kernel/platform");
+  const context = {
+    ...createSidebarContext(os),
+    sideChatDisclosure: undefined,
+    onArchiveSession: noop,
+    sessionNumberShortcutByTarget: new Map([[sessionNumberShortcutTargetKey(workspaceId, session.id), 1]]),
+  } satisfies SidebarContextValue;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(
+      <PlatformProvider value={createDefaultPlatform()}>
+        <SidebarContext.Provider value={context}>
+          <ul>
+            <SessionMenuItem session={session} workspaceId={workspaceId} workspaceName="Fixture"
+              feedRow={layout === "feed" ? { subtitle: "Latest conversation activity" } : undefined} />
+          </ul>
+        </SidebarContext.Provider>
+      </PlatformProvider>,
+    ));
+    const row = container.querySelector<HTMLButtonElement>(`button[data-session-row-layout="${layout}"]`);
+    if (!row?.parentElement) throw new Error("Missing session row wrapper");
+    expect(container.querySelector("[data-parent-side-chats-toggle]")).toBeNull();
+    expect(row.parentElement.hasAttribute("style")).toBe(false);
+    expect(row.parentElement.style.getPropertyValue("--session-metadata-width")).toBe("");
+    expect(row.querySelector(".w-9")).toBeNull();
+    const slot = row.querySelector('[data-session-action-slot="number-shortcut"]');
+    expect(slot?.className).toBe(`grid h-[18px] shrink-0 items-center justify-items-end ${shortcutWidth}`);
+    expect(slot?.querySelector("[data-session-shortcut-badge='1']")).not.toBeNull();
+    if (layout === "feed") {
+      const titleLine = row.querySelector("[data-session-title-slot]")?.parentElement;
+      expect(titleLine?.className).toBe("flex h-[18px] min-w-0 items-center leading-[18px]");
+      expect(slot?.parentElement?.hasAttribute("data-session-feed-subtitle")).toBe(true);
+    }
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+test.each([
+  { os: "macos", shortcut: "⌘2" },
+  { os: "windows", shortcut: "Ctrl+2" },
+] as const)("Pinned ($os) preserves the busy glyph, shortcut badge, and top-level sibling rail", async ({ os, shortcut }) => {
+  const { createRoot } = await import("react-dom/client");
+  const { SessionMenuItem } = await import("../src/react-app/domains/session/sidebar/app-sidebar");
+  const { SidebarContext } = await import("../src/react-app/domains/session/sidebar/app-sidebar-provider");
+  const { SessionReorderList } = await import("../src/react-app/domains/session/sidebar/session-reorder");
+  const { createDefaultPlatform, PlatformProvider } = await import("../src/react-app/kernel/platform");
+  const sibling = { id: "pinned-leaf", title: "Next pinned conversation" };
+  const orderIds = [session.id, sibling.id];
+  const context = {
+    ...createSidebarContext(os),
+    sessionStatusById: { [session.id]: "responding" },
+    sessionNumberShortcutByTarget: new Map([[sessionNumberShortcutTargetKey(workspaceId, session.id), 2]]),
+  } satisfies SidebarContextValue;
+
+  function Fixture({ enabled }: { enabled: boolean }) {
+    const [expanded, setExpanded] = useState(false);
+    return <SidebarContext.Provider value={{
+      ...context,
+      parentSideChats: enabled,
+      sideChatDisclosure: enabled ? {
+        childrenOf: (_, id) => id === session.id ? children.slice(0, 1) : [],
+        isExpanded: (_, id) => id === session.id && expanded,
+        toggle: () => setExpanded(value => !value),
+        openPanes: new Map(),
+        onOpen: noop,
+        onOpenAsMain: noop,
+      } : undefined,
+    }}>
+      <SessionReorderList sessionIds={orderIds} orderIds={orderIds} onReorder={noop}>
+        <SessionMenuItem session={session} workspaceId={workspaceId} workspaceName="Fixture" isPinned draggable />
+        <SessionMenuItem session={sibling} workspaceId={workspaceId} workspaceName="Fixture" isPinned draggable />
+      </SessionReorderList>
+    </SidebarContext.Provider>;
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const platform = createDefaultPlatform();
+  const render = (enabled: boolean) => act(async () => root.render(
+    <PlatformProvider value={platform}><Fixture enabled={enabled} /></PlatformProvider>,
+  ));
+  try {
+    await render(false);
+    const parentItem = container.querySelector(`[data-sidebar-session-id="${session.id}"]`);
+    const leafItem = container.querySelector(`[data-sidebar-session-id="${sibling.id}"]`);
+    const row = parentItem?.querySelector<HTMLButtonElement>('button[data-session-row-layout="list"]');
+    const leaf = leafItem?.querySelector<HTMLButtonElement>('button[data-session-row-layout="list"]');
+    if (!row?.parentElement || !leaf || !parentItem || !leafItem) throw new Error("Missing pinned rows");
+    const baseline = parentItem.outerHTML;
+    const leafBaseline = leafItem.outerHTML;
+    const rail = `${sidebarRowPaddingInlineStart(0)}px`;
+    expect(row.style.paddingInlineStart).toBe(rail);
+    expect(leaf.style.paddingInlineStart).toBe(rail);
+    expect(parentItem.getAttribute("draggable")).toBe("true");
+    expect(row.parentElement.hasAttribute("style")).toBe(false);
+    expect(parentItem.querySelector("[data-parent-side-chats-toggle], .w-9")).toBeNull();
+
+    await render(true);
+    const busySlot = row.querySelector("[data-session-loading-indicator]")?.parentElement;
+    const badge = row.querySelector("[data-session-shortcut-badge='2']");
+    const button = parentItem.querySelector<HTMLButtonElement>("[data-parent-side-chats-toggle]");
+    if (!button || !busySlot || !badge) throw new Error("Missing pinned disclosure, busy glyph, or shortcut badge");
+    expect(row.firstElementChild).toBe(busySlot);
+    expect(busySlot.className.split(" ")).toEqual(expect.arrayContaining(["size-4", "shrink-0"]));
+    expect(badge.textContent).toBe(shortcut);
+    expect(button.firstElementChild?.textContent).toBe("1");
+    expect(button.parentElement).toBe(row.parentElement);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(leafItem.outerHTML).toBe(leafBaseline);
+
+    await act(async () => button.click());
+    const child = parentItem.nextElementSibling;
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(child?.getAttribute("data-sidebar-side-chat-parent")).toBe(session.id);
+    expect(child?.nextElementSibling).toBe(leafItem);
+    expect(row.style.paddingInlineStart).toBe(rail);
+    expect(leaf.style.paddingInlineStart).toBe(rail);
+    expect(leafItem.outerHTML).toBe(leafBaseline);
+
+    await render(false);
+    expect(parentItem.outerHTML).toBe(baseline);
+    expect(leafItem.outerHTML).toBe(leafBaseline);
+    expect(parentItem.nextElementSibling).toBe(leafItem);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});

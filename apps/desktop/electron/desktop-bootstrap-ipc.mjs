@@ -1,0 +1,162 @@
+const MAX_RUNTIME_CONFIG_BYTES = 64 * 1024;
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+function parseActivationUrl(value, isDevMode) {
+  if (typeof value !== "string") return null;
+  const raw = value.trim();
+  if (!/^https?:\/\//i.test(raw) || /[\s\\?#]/.test(raw)) return null;
+  // URL strips empty userinfo, so also check the raw authority.
+  if (raw.split("/")[2]?.includes("@")) return null;
+  try {
+    const url = new URL(raw);
+    if (url.username || url.password) return null;
+    if (url.protocol === "https:") return url;
+    return isDevMode === true && url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname)
+      ? url
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** @param {ReadableStreamDefaultReader<Uint8Array>} reader @param {AbortSignal} signal */
+async function readRuntimeConfig(reader, signal) {
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    signal.throwIfAborted();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > MAX_RUNTIME_CONFIG_BYTES) return null;
+    text += decoder.decode(value, { stream: true });
+  }
+  return JSON.parse(text + decoder.decode());
+}
+
+async function resolveSplitApiOrigin(web, fetcher, isDevMode, timeoutMs) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  /** @type {ReadableStreamDefaultReader<Uint8Array> | undefined} */
+  let reader;
+  /** @type {ReturnType<typeof setTimeout>} */
+  let timer;
+  /** @type {Promise<null>} */
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      resolve(null);
+      controller.abort();
+    }, timeoutMs);
+  });
+  const fetchConfig = async () => {
+    const response = await fetcher(`${web.origin}/api/runtime-config`, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      redirect: "error",
+      signal,
+    });
+    if (signal.aborted || !response.ok || !response.body) {
+      void response.body?.cancel().catch(() => {});
+      return null;
+    }
+    reader = response.body.getReader();
+    const config = await readRuntimeConfig(reader, signal);
+    const api = parseActivationUrl(config?.denApiUrl, isDevMode);
+    if (!api || api.origin === web.origin) return null;
+    // Preserve the scheme and port; only the deterministic API subdomain is eligible.
+    return api.hostname === `api.${web.hostname}` && api.protocol === web.protocol && api.port === web.port
+      ? api.origin
+      : null;
+  };
+  try {
+    // Do not rely on the transport or the stream to reject when aborted.
+    return await Promise.race([fetchConfig(), deadline]);
+  } catch {
+    // Same-origin activation is still valid if runtime config is unavailable.
+    return null;
+  } finally {
+    clearTimeout(timer);
+    if (reader) {
+      void reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
+}
+
+export function createDesktopBootstrapSetter({
+  store, fetcher, distribution, now, isDevMode, onActivated, desktopActivationRequired, confirmActivation,
+  runtimeConfigTimeoutMs = 3_000,
+}) {
+  let queue = Promise.resolve();
+  const BACKFILL_RETRY_MS = 10 * 60_000;
+  const lastBackfillAttempt = new Map();
+  function runExclusive(fn) {
+    const operation = queue.then(() => fn());
+    queue = operation.then(() => {}, () => {});
+    return operation;
+  }
+
+  function setDesktopBootstrapConfig(requested = {}) {
+    return runExclusive(async () => {
+      const previous = store.readDesktopBootstrapConfigSync();
+      const activationRequired = desktopActivationRequired(distribution, previous);
+      // A locked installation cannot disable the activation requirement over IPC.
+      let requireActivation = requested?.requireActivation;
+      if (activationRequired && requireActivation === false) requireActivation = true;
+      if (typeof requireActivation !== "boolean") requireActivation = previous.requireActivation;
+      const guarded = typeof requireActivation === "boolean" ? { ...requested, requireActivation } : requested;
+
+      const web = parseActivationUrl(requested?.enterpriseActivation?.denBaseUrl, isDevMode);
+      const existing = previous.enterpriseActivation;
+      const previousDenBaseUrl = existing?.denBaseUrl;
+      const previousWeb = previousDenBaseUrl ? URL.parse(previousDenBaseUrl) : null;
+      const previousOrigin = previousWeb?.protocol === "https:" || previousWeb?.protocol === "http:"
+        ? previousWeb.origin
+        : null;
+      const bind = web && parseActivationUrl(requested?.baseUrl, isDevMode)?.origin === web.origin
+        && (activationRequired || (existing && previousOrigin !== web.origin));
+      const lastAttempt = previousOrigin ? lastBackfillAttempt.get(previousOrigin) : undefined;
+      const backfill = !activationRequired && web && existing && !existing.denApiBaseUrl && previousOrigin === web.origin
+        && parseActivationUrl(requested?.baseUrl, isDevMode)?.origin === web.origin
+        && (lastAttempt === undefined || now().getTime() - lastAttempt >= BACKFILL_RETRY_MS);
+      const previousSnapshot = JSON.stringify(previous);
+      const changedSinceRead = (current) => JSON.stringify(current) !== previousSnapshot;
+
+      if (web && (bind || backfill)) {
+        const activatedAt = bind ? now().toISOString() : null;
+        if (backfill) lastBackfillAttempt.set(web.origin, now().getTime());
+        const denApiBaseUrl = await resolveSplitApiOrigin(web, fetcher, isDevMode, runtimeConfigTimeoutMs);
+        if (backfill && denApiBaseUrl) lastBackfillAttempt.delete(web.origin);
+        const current = store.readDesktopBootstrapConfigSync();
+        if (changedSinceRead(current)) return current;
+
+        if (bind) {
+          const confirmed = await confirmActivation({
+            origin: web.origin,
+            previousOrigin: activationRequired ? null : previousOrigin,
+          });
+          if (!confirmed) {
+            throw Object.assign(new Error("Activation was cancelled."), { code: "activation_declined" });
+          }
+          const latest = store.readDesktopBootstrapConfigSync();
+          if (changedSinceRead(latest)) return latest;
+          const next = await store.setDesktopBootstrapConfig({ ...guarded, apiBaseUrl: denApiBaseUrl }, {
+            activatedAt,
+            denBaseUrl: web.origin,
+            ...(denApiBaseUrl ? { denApiBaseUrl } : {}),
+          });
+          if (activationRequired && !desktopActivationRequired(distribution, next)) await onActivated(next);
+          return next;
+        }
+
+        if (denApiBaseUrl && !current.enterpriseActivation?.denApiBaseUrl) {
+          return store.setDesktopBootstrapConfig(guarded, { ...existing, denApiBaseUrl });
+        }
+      }
+      return store.setDesktopBootstrapConfig(guarded);
+    });
+  }
+  setDesktopBootstrapConfig.runExclusive = runExclusive;
+  return setDesktopBootstrapConfig;
+}

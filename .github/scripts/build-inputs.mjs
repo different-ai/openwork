@@ -24,11 +24,9 @@ const CONTRACT_SCRIPTS = [
   "scripts/den-contract*.mjs", "scripts/api-lint.mjs", "scripts/features-sync.mjs",
   "scripts/tests/den-contract*.test.mjs", ".spectral.yaml", ".spectral-baseline.json",
 ];
-// app-smoke, the journey the packaged desktop smoke boots, and the evals files
-// it imports by relative path (packages it imports are under evals/packages).
-// build-inputs.test.mjs recomputes this import closure.
 export const APP_SMOKE = [
-  "evals/core/app-smoke.e2e.test.ts", "evals/worlds/chat-continuity.ts", "evals/worlds/chat.ts",
+  "evals/core/enterprise-first-launch-activation.e2e.test.ts", "evals/worlds/enterprise-first-launch-activation.ts",
+  "evals/worlds/packaged-first-launch.ts", "evals/core/app-smoke.e2e.test.ts", "evals/worlds/chat-continuity.ts", "evals/worlds/chat.ts",
   "evals/worlds/desktop-policies.ts", "evals/worlds/first-run.ts", "evals/worlds/library.ts",
   "evals/worlds/openwork-server-cli.ts", "evals/worlds/sessionless-transition.ts", "evals/worlds/signed-in-app-web.ts",
 ];
@@ -133,10 +131,10 @@ export function buildInputPatterns(target, options = {}) {
     "ee/apps/den-worker-runtime/scripts/cloud-desktop.sh",
     ".github/workflows/celld-runner-deploy.yml",
   ];
-  // The Worker Den keeps artifact data in. It is deployed to its own celld fleet and is in no image or installer.
+  // The Worker Den keeps artifact data in. It is deployed to its own workerd fleet and is in no image or installer.
   const artifactStorage = () => [
     ...closure("@openwork-ee/artifact-storage-cell"),
-    ".github/workflows/celld-artifact-storage-deploy.yml",
+    ".github/workflows/workerd-artifact-deploy.yml",
   ];
   const contract = () => [
     ...api(), ...closure("@openwork/sdk"), ...CONTRACT_SCRIPTS,

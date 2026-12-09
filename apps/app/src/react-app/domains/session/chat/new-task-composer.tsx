@@ -10,7 +10,11 @@ import { t } from "@/i18n";
 import { TaskRecovery } from "@/components/chat/task-recovery";
 import { presentOpencodeSessionError, type OpencodeSessionErrorPresentation } from "../sync/session-error";
 import type { ComposerSettingsSection } from "@/react-app/domains/settings/library";
+import { THIS_COMPUTER_ID } from "@openwork/types/computer-picker";
 import { ReactSessionComposer } from "@/react-app/domains/session/surface/composer/composer";
+import { SessionComputerPicker } from "@/react-app/domains/session/surface/composer/session-computer-picker";
+import { usePendingComputerStore } from "@/react-app/domains/session/surface/composer/pending-computer-store";
+import { useSessionComputer } from "@/react-app/domains/session/surface/composer/use-session-computer";
 import { WorkspaceRunModeMenu } from "@/react-app/domains/session/surface/composer/workspace-run-mode-menu";
 import { WorkspaceSandboxModePill } from "@/react-app/domains/session/surface/composer/sandbox-mode-pill";
 import {
@@ -25,6 +29,7 @@ import {
   insertDraftToken,
   resolvePastedTextPlaceholders,
   type PastedTextChip,
+  type PasteTextOptions,
 } from "@/react-app/domains/session/surface/composer/pasted-text";
 import {
   loadSessionConnectCapabilities,
@@ -38,6 +43,7 @@ import { draftHasWorkspaceFiles, draftWorkspaceChangeBlocked, newSessionDraftSlo
 import { useSessionManagementStore } from "../sidebar/session-management-store";
 import { NewTaskDestinationMenu } from "./new-task-destination-menu";
 import { clearSessionDraft, saveSessionDraft } from "../sync/draft-store";
+import { useDesktopFeature } from "../status/use-desktop-feature";
 
 export const MOVE_NEW_TASK_DRAFT_EVENT = "openwork:move-new-task-draft";
 
@@ -89,10 +95,12 @@ export type NewTaskComposerProps = {
   busy: boolean;
   context: NewTaskComposerContext | null;
   sandboxModeControl?: ReactNode;
+  computerScope?: Pick<NewTaskComposerContext, "client" | "workspaceId"> & { draftKey: string };
 };
 
 export type NewTaskComposerHandoff = {
   destination?: NewSessionDestination;
+  draftKey?: string | null;
   submitted: ComposerSessionState;
   getContinuation: () => ComposerSessionState;
   consume?: () => void;
@@ -122,6 +130,7 @@ const emptyFiles = async (): Promise<string[]> => [];
 const FALLBACK_MODEL: ModelRef = { providerID: "", modelID: "" };
 
 export function NewTaskComposer(props: NewTaskComposerProps) {
+  const pasteLinks = useDesktopFeature("composerPasteLinks");
   const context = props.context;
   const draftOwnerKey = context?.draftOwnerKey ?? "legacy";
   const [initialState] = useState(() => props.initialComposer ?? (context?.draftOwnerKey ? useComposerStateStore.getState().sessions[draftOwnerKey] : undefined));
@@ -163,6 +172,17 @@ export function NewTaskComposer(props: NewTaskComposerProps) {
   const pluginConnectPushRef = useRef(0);
   const workspaceClient = context?.client ?? null;
   const workspaceId = context?.workspaceId ?? null;
+  const draftKey = (props.computerScope?.draftKey ?? context?.draftOwnerKey) || null;
+  const computerWorkspaceId = (props.computerScope?.workspaceId ?? context?.destination?.workspaceId ?? workspaceId) || null;
+  const computerClient = draftKey && computerWorkspaceId ? props.computerScope?.client ?? workspaceClient : null;
+  const computerTarget = useSessionComputer({
+    client: computerClient,
+    workspaceId: computerClient ? computerWorkspaceId : null,
+    sessionId: null,
+    draftKey,
+    busy: props.busy || pendingSubmission !== null,
+  });
+  const hasChosenComputer = usePendingComputerStore((state) => Boolean(draftKey && state.choices[draftKey]));
   const groupsByWorkspace = useSessionManagementStore((state) => state.groupsByWorkspace);
 
   useEffect(() => {
@@ -327,10 +347,11 @@ export function NewTaskComposer(props: NewTaskComposerProps) {
     updateMentions({ ...continuationHolderRef.current.state.mentions, [value]: kind });
   };
 
-  const handlePasteText = (text: string, draftOffset?: number) => {
-    const pasted = createPastedTextChip(text);
+  const handlePasteText = (text: string, draftOffset?: number, restoredLinkCount?: number, options?: PasteTextOptions) => {
+    const pasted = createPastedTextChip(text, restoredLinkCount, options);
     updatePasteParts([...continuationHolderRef.current.state.pasteParts, pasted]);
-    updateDraft(insertDraftToken(continuationHolderRef.current.state.draft, `[pasted text ${pasted.label}]`, draftOffset));
+    if (!options?.editorOwnsDraft) updateDraft(insertDraftToken(continuationHolderRef.current.state.draft, `[pasted text ${pasted.label}]`, draftOffset));
+    return pasted;
   };
 
   const handleExpandPastedText = (id: string) => {
@@ -402,9 +423,13 @@ export function NewTaskComposer(props: NewTaskComposerProps) {
     setPendingSubmission(submitted);
     setSubmissionError(null);
     setDestinationError(null);
+    if (draftKey && computerTarget.visible && computerTarget.selectedId === THIS_COMPUTER_ID) {
+      usePendingComputerStore.getState().clear(draftKey);
+    }
     try {
       const work = props.onRunTask(resolved, submitted.attachments, {
         destination: context?.destination,
+        draftKey,
         submitted,
         getContinuation: () => snapshotComposerSessionState(submissionHolder.state),
         consume: () => {
@@ -500,16 +525,23 @@ export function NewTaskComposer(props: NewTaskComposerProps) {
       setFailedSubmission(null);
     }}>Clear the current draft to restore the unsent message</button> : null}
     <ReactSessionComposer
+      computerControl={<SessionComputerPicker target={computerTarget} />}
+      computerMentions={computerTarget.visible && !computerTarget.lockedReason ? {
+        computers: computerTarget.computers,
+        selectedId: computerTarget.selectedId,
+        onSelect: computerTarget.select,
+      } : undefined}
       inlineSuggestions={context?.inlineSuggestions}
       contextControl={context?.destination?.workspaceId && context.workspaceOptions ? <NewTaskDestinationMenu
         destination={context.destination}
         workspaces={context.workspaceOptions}
         groupsByWorkspace={Object.fromEntries(context.workspaceOptions.map((workspace) => [workspace.id, groupsByWorkspace[workspace.id]?.groups ?? []]))}
-        hasDraft={Boolean(props.draft || attachments.length)}
+        hasDraft={Boolean(props.draft || attachments.length || (computerTarget.visible && hasChosenComputer))}
         workspaceChangeBlocked={draftHasWorkspaceFiles({ draft: props.draft, attachments, mentions })}
         disabled={pendingSubmission !== null || failedSubmission !== null}
         onChange={changeDestination}
         onDiscard={() => {
+          if (draftKey) usePendingComputerStore.getState().clear(draftKey);
           attachments.forEach(revokeAttachmentPreview);
           restoreComposer(emptyNewTaskComposerState());
           setSubmissionError(null);
@@ -575,6 +607,7 @@ export function NewTaskComposer(props: NewTaskComposerProps) {
       recentFiles={[]}
       searchFiles={context?.searchFiles ?? emptyFiles}
       onInsertMention={handleInsertMention}
+      pasteLinks={pasteLinks}
       onPasteText={handlePasteText}
       onUnsupportedFileLinks={handleUnsupportedFileLinks}
       pastedText={pastedText}

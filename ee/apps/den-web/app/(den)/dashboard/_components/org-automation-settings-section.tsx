@@ -4,11 +4,12 @@ import { Lock } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { z } from "zod";
 import { organizationAutomationSettingsSchema, type OrganizationAutomationSettings } from "@openwork/types/den/automation-settings";
-import { getErrorMessage, requestJson } from "../../_lib/den-flow";
+import { getErrorMessage, getRequestError, requestJson } from "../../_lib/den-flow";
 import { permissionLockReason } from "../../_lib/den-org";
 import { ItemSection } from "./item-list";
 import { DenNotice } from "../../_components/ui/notice";
 import { DenSwitch } from "../../_components/ui/switch";
+import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 
 const viewSchema = z.object({
   settings: organizationAutomationSettingsSchema,
@@ -24,6 +25,7 @@ const kinds: { key: keyof OrganizationAutomationSettings; title: string; descrip
 ];
 
 export function OrgAutomationSettingsSection({ canManage }: { canManage: boolean }) {
+  const { runReauthableAction } = useOrgDashboard();
   const [view, setView] = useState<AutomationSettingsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState<keyof OrganizationAutomationSettings | null>(null);
@@ -46,11 +48,17 @@ export function OrgAutomationSettingsSection({ canManage }: { canManage: boolean
     setSaving(key);
     setError(null);
     try {
-      const { response, payload } = await requestJson("/v1/org/automation-settings", { method: "PUT", body: JSON.stringify({ [key]: value }) }, 12_000);
-      if (!response.ok) { setError(getErrorMessage(payload, "Could not save Automation settings.")); return; }
-      const parsed = viewSchema.safeParse(payload);
-      if (parsed.success) setView(parsed.data);
-      else await load();
+      await runReauthableAction("save-automation-settings", async () => {
+        const { response, payload } = await requestJson(
+          "/v1/org/automation-settings",
+          { method: "PUT", body: JSON.stringify({ [key]: value }) },
+          12_000,
+        );
+        if (!response.ok) throw getRequestError(payload, response, "Could not save Automation settings.");
+        const parsed = viewSchema.safeParse(payload);
+        if (parsed.success) setView(parsed.data);
+        else await load();
+      });
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not save Automation settings.");
     } finally {

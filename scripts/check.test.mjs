@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -20,6 +20,11 @@ test("every check names a script that exists and says how to fix a failure", () 
 test("the checks CI requires are the commands pnpm check runs", () => {
   const workflow = readFileSync(resolve(root, ".github/workflows/quick-check.yml"), "utf8");
   for (const command of [
+    "pnpm --dir apps/app exec bun test --isolate tests/desktop-fetch-binary.test.ts tests/opencode-archive-transport.test.ts",
+    "pnpm --dir apps/app exec bun test --isolate tests/file-action-parity.test.ts tests/file-action-surfaces.test.tsx tests/chat-file-context.test.tsx tests/chat-file-native-resolution.test.ts tests/browser-bounds-sync.test.ts",
+    "pnpm --dir packages/computers test",
+    "pnpm --dir apps/app exec bun test --isolate tests/computer-picker-model.test.ts tests/computer-picker.test.tsx tests/use-session-computer.test.tsx tests/composer-computer-mentions.test.ts tests/composer-mention-suggestions.test.ts tests/remote-follow-up-computer.test.tsx tests/openwork-server-session-computer.test.ts tests/new-task-computer-handoff.test.ts",
+    "node --test packages/types/test/computer-picker.test.ts",
     "node --test packages/types/test/desktop-update-policy.test.ts",
     "pnpm --dir apps/desktop test:updater",
     "pnpm --dir apps/server exec tsx --conditions=development --test test/desktop-update-mode-cache.test.ts",
@@ -46,7 +51,7 @@ test("the required desktop job runs updater, device policy, and activation grace
   assert.match(desktopJob, /uses: \.\/\.github\/actions\/setup-tests[\s\S]*pnpm --dir apps\/desktop test:updater/);
   const requiredJob = workflow.split("\n  openwork-tests-required:\n")[1];
   assert.match(requiredJob, /needs: \[[^\n]*\bdesktop-build\b/);
-  for (const check of CHECKS.filter(({ name }) => ["desktop-update-policy-contract", "desktop-updater", "desktop-update-cache", "desktop-updater-renderer"].includes(name))) {
+  for (const check of CHECKS.filter(({ name }) => ["file-action-parity", "desktop-update-policy-contract", "desktop-updater", "desktop-update-cache", "desktop-updater-renderer"].includes(name))) {
     assert.ok(desktopJob.includes(check.command.join(" ")), `${check.name} is not in the required desktop job`);
   }
   const desktop = JSON.parse(readFileSync(resolve(root, "apps/desktop/package.json"), "utf8"));
@@ -71,6 +76,23 @@ test("desktop electron main-process regressions run both locally and in the requ
   for (const path of check.command.filter((part) => part.endsWith(".test.mjs"))) {
     assert.ok(workflow.includes(path), `quick-check.yml no longer runs ${path}`);
   }
+});
+
+test("every isolated release test runs both locally and in the required CI check", () => {
+  const workflow = readFileSync(resolve(root, ".github/workflows/quick-check.yml"), "utf8");
+  const staticJob = workflow.split("\n  quick-static:\n")[1].split(/\n  [\w-]+:\n/)[0];
+  const check = CHECKS.find(({ name }) => name === "isolated-release");
+  const directory = "scripts/release/isolated";
+  const suites = readdirSync(resolve(root, directory)).filter((file) => file.endsWith(".test.mjs")).map((file) => `${directory}/${file}`);
+  assert.ok(suites.length > 0);
+  for (const suite of suites) {
+    assert.ok(check.command.includes(suite), `pnpm check does not run ${suite}`);
+    assert.ok(staticJob.includes(suite), `quick-static does not run ${suite}`);
+  }
+  assert.ok(staticJob.indexOf("Set up Helm") < staticJob.indexOf(suites[0]), "the lane tests need Helm set up first");
+  const den = JSON.parse(readFileSync(resolve(root, "ee/apps/den-api/package.json"), "utf8"));
+  assert.ok(den.scripts["pretest:api:security"].includes("test/isolated-release-guards.test.ts"));
+  assert.match(workflow, /pnpm --filter @openwork-ee\/den-api test:api:security/);
 });
 
 test("a check whose tool is absent is skipped, not failed", () => {

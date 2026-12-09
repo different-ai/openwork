@@ -39,6 +39,7 @@ export interface ProbeEvalOptions {
 export interface User {
   click(target: Target, options?: ClickOptions): Promise<void>;
   rightClick(target: Target, options?: ClickOptions): Promise<void>;
+  rightClickAt(point: { x: number; y: number }): Promise<void>;
   dblclick(target: Target): Promise<void>;
   type(target: Target, text: string, options?: TypeOptions): Promise<void>;
   /** Select fixtures on the browser's host through a real file input, without a native OS dialog. */

@@ -1,5 +1,7 @@
 /** @jsxImportSource react */
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { t } from "@/i18n";
+import type { FileEditorSaveState } from "@/components/ui/file-actions/types";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Loader2, Plus } from "lucide-react";
 
@@ -14,6 +16,7 @@ type ArtifactSpreadsheetEditorProps = {
   content: Data;
   saving?: boolean;
   onSave: (payload: Data) => void | Promise<void>;
+  onSaveStateChange?: (state: FileEditorSaveState | undefined) => void;
 };
 
 function cloneRows(rows: SpreadsheetRows): SpreadsheetRows {
@@ -26,13 +29,7 @@ function normalizeShape(rows: SpreadsheetRows): SpreadsheetRows {
   return rows.map((row) => Array.from({ length: width }, (_, index) => row[index] ?? ""));
 }
 
-interface UseSpreadsheetProps {
-  name: string;
-  content: Data;
-  onSave: (payload: Data) => void | Promise<void>;
-}
-
-function useSpreadsheet({ name, content, onSave }: UseSpreadsheetProps) {
+function useSpreadsheet({ name, content, onSave, onSaveStateChange }: ArtifactSpreadsheetEditorProps) {
   const { data, error, isLoading } = useQuery({
     queryKey: ["artifact-spreadsheet", name, content] as const,
     queryFn: async () => normalizeShape(await parseSpreadsheet({ name, content })),
@@ -44,29 +41,59 @@ function useSpreadsheet({ name, content, onSave }: UseSpreadsheetProps) {
   const [rows, setRows] = useState<SpreadsheetRows>([[""]]);
   const [baseRows, setBaseRows] = useState<SpreadsheetRows>([[""]]);
   const isDirty = useMemo(() => JSON.stringify(rows) !== JSON.stringify(baseRows), [baseRows, rows]);
+  const rowsRef = useRef(rows);
+  const stateListener = useRef(onSaveStateChange);
+  stateListener.current = onSaveStateChange;
+  const mounted = useRef(false);
+  const attachEditor = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      stateListener.current?.(undefined);
+    };
+  }, []);
+  const publish = (status: FileEditorSaveState["status"]) => {
+    if (mounted.current) stateListener.current?.({ editor: "spreadsheet", status });
+  };
 
   useEffect(() => {
     if (!data) {
       return;
     }
 
+    rowsRef.current = data;
     setRows(data);
     setBaseRows(cloneRows(data));
+    publish("clean");
   }, [data]);
 
-  const { mutate: save, isPending: isSaving } = useMutation({
-    mutationFn: async () => {
-      const serialized = await serializeSpreadsheet(name, rows);
+  const { mutate, reset, error: saveError, isPending: isSaving } = useMutation({
+    mutationFn: async (submittedRows: SpreadsheetRows) => {
+      const serialized = await serializeSpreadsheet(name, submittedRows);
 
       await onSave(serialized);
     },
-    onSuccess: () => {
-      setBaseRows(cloneRows(rows));
+    onSuccess: (_result, submittedRows) => {
+      setBaseRows(cloneRows(onSaveStateChange ? submittedRows : rows));
+      publish("clean");
     },
+    onError: () => publish("save-failed"),
   });
 
+  const changeRows = (update: (current: SpreadsheetRows) => SpreadsheetRows) => {
+    if (!onSaveStateChange) {
+      setRows(update);
+      return;
+    }
+    const next = update(rowsRef.current);
+    rowsRef.current = next;
+    setRows(next);
+    publish(JSON.stringify(next) === JSON.stringify(baseRows) ? "clean" : "dirty");
+  };
+
   const updateCell = (rowIndex: number, columnIndex: number, value: string) => {
-    setRows((current) => {
+    changeRows((current) => {
       const next = cloneRows(current);
 
       next[rowIndex] = [...(next[rowIndex] ?? [])];
@@ -76,16 +103,24 @@ function useSpreadsheet({ name, content, onSave }: UseSpreadsheetProps) {
     });
   };
 
-  const addRow = () => setRows((current) => [...current, Array.from({ length: Math.max(1, current[0]?.length ?? 1) }, () => "")]);
-  const addColumn = () => setRows((current) => current.map((row) => [...row, ""]));
-  const discard = () => setRows(cloneRows(baseRows));
+  const save = () => {
+    publish("saving");
+    mutate(onSaveStateChange ? rowsRef.current : rows);
+  };
+  const addRow = () => changeRows((current) => [...current, Array.from({ length: Math.max(1, current[0]?.length ?? 1) }, () => "")]);
+  const addColumn = () => changeRows((current) => current.map((row) => [...row, ""]));
+  const discard = () => {
+    changeRows(() => cloneRows(baseRows));
+    if (onSaveStateChange) reset();
+  };
 
-  return { rows, error, isLoading, updateCell, addRow, addColumn, discard, isDirty, save, isSaving };
+  return { attachEditor, rows, error, saveError, isLoading, updateCell, addRow, addColumn, discard, isDirty, save, isSaving };
 }
 
 export function ArtifactSpreadsheetEditor(props: ArtifactSpreadsheetEditorProps) {
-  const { rows, error, isLoading, updateCell, addRow, addColumn, discard, isDirty, save, isSaving } = useSpreadsheet(props);
+  const { attachEditor, rows, error, saveError, isLoading, updateCell, addRow, addColumn, discard, isDirty, save, isSaving } = useSpreadsheet(props);
   const saving = props.saving || isSaving;
+  const editsLocked = Boolean(props.onSaveStateChange && saving);
 
   if (isLoading) {
     return (
@@ -104,14 +139,15 @@ export function ArtifactSpreadsheetEditor(props: ArtifactSpreadsheetEditorProps)
   }
 
   return (
-    <div className={cn("flex h-full min-h-0 flex-col", props.className)}>
+    <div ref={attachEditor} className={cn("flex h-full min-h-0 flex-col", props.className)}>
       <div className="flex shrink-0 items-center gap-2 px-3 py-2 border-b border-border">
-        <Button variant="ghost" size="xs" onClick={addRow}><Plus className="size-3" /> Row</Button>
-        <Button variant="ghost" size="xs" onClick={addColumn}><Plus className="size-3" /> Column</Button>
+        <Button variant="ghost" size="xs" onClick={addRow} disabled={editsLocked}><Plus className="size-3" /> Row</Button>
+        <Button variant="ghost" size="xs" onClick={addColumn} disabled={editsLocked}><Plus className="size-3" /> Column</Button>
         <div className="min-w-0 flex-1" />
         <Button variant="ghost" size="xs" onClick={discard} disabled={!isDirty || saving}>Discard</Button>
-        <Button variant="default" size="xs" onClick={() => save()} disabled={!isDirty || saving}>{saving ? "Saving" : "Save"}</Button>
+        <Button variant="default" size="xs" onClick={save} disabled={!isDirty || saving}>{saving ? "Saving" : "Save"}</Button>
       </div>
+      {props.onSaveStateChange && saveError ? <p role="alert" className="px-3 py-2 text-sm text-muted-foreground">{t("file_actions.save_failed")}</p> : null}
       <div className="min-h-0 flex-1 overflow-auto">
         <table className="w-full border-collapse text-xs">
           <tbody>
@@ -122,6 +158,7 @@ export function ArtifactSpreadsheetEditor(props: ArtifactSpreadsheetEditorProps)
                     <input
                       className="h-8 w-full min-w-[120px] bg-transparent px-2 text-foreground outline-none focus:bg-muted/50"
                       value={cell}
+                      disabled={editsLocked}
                       onChange={(event) => updateCell(rowIndex, columnIndex, event.target.value)}
                     />
                   </td>

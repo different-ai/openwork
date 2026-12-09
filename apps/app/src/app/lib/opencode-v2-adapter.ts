@@ -49,7 +49,8 @@ import {
   backgroundShellNoticeLabel,
   readBackgroundShellCompletion,
   readEngineShell,
-  readRunningJob,
+  readWorkspaceRunningJob,
+  type WorkspaceRunningJob,
   SESSION_JOB_UPDATED,
   type RunningJob,
   type BackgroundShellNotice,
@@ -816,9 +817,10 @@ export function codeModeConnectionParts(part: ToolPart): ToolPart[] {
     const input = readRecord(entry, "input") ?? {};
     const status = readString(entry, "status");
     if (status === "completed") {
-      const output = toolOutput(undefined, entry.output);
+      const result = isRecord(entry.output) && Array.isArray(entry.output.content) ? entry.output : null;
+      const output = result ? toolOutput(result.content, result.structuredContent) : toolOutput(undefined, entry.output);
       return [{ ...base, state: { status, input, output, title: tool, time,
-        metadata: { openworkMcpResult: isRecord(entry.output) && Array.isArray(entry.output.content) ? entry.output : { content: [{ type: "text", text: output }], structuredContent: entry.output, ...(isRecord(entry.output) && isRecord(entry.output.launch) ? { _meta: { "openwork/mcpApp": entry.output.launch } } : {}) } } } }];
+        metadata: { openworkMcpResult: result ?? { content: [{ type: "text", text: output }], structuredContent: entry.output, ...(isRecord(entry.output) && isRecord(entry.output.launch) ? { _meta: { "openwork/mcpApp": entry.output.launch } } : {}) } } } }];
     }
     const error = readString(entry, "error");
     return status === "error" && error ? [{ ...base, state: { status, input, error, metadata: {}, time } }] : [];
@@ -1604,8 +1606,12 @@ export function translateV2Event(
   const sessionID = readSessionID(properties);
 
   if (type === SESSION_JOB_UPDATED) {
-    const owner = readString(readRecord(properties, "info"), "sessionID");
-    return owner ? [{ type, properties: { sessionID: owner } }] : null;
+    const info = readRecord(properties, "info");
+    const owner = readString(info, "sessionID");
+    if (!owner) return null;
+    const jobId = readString(info, "id");
+    const status = readString(info, "status");
+    return [{ type, properties: { sessionID: owner, ...(jobId && status ? { info } : {}) } }];
   }
 
   if (type === "session.shell.started" || type === "session.shell.ended") {
@@ -2642,7 +2648,7 @@ export function createClientV2(
     return failedResult({ ...result, payload: { name: "InvalidV2SessionResponse" } });
   };
 
-  const clearSessionSideChatOwnership = async (sessionId: string, parentId: string): Promise<void> => {
+  const setSessionSideChatOwnership = async (sessionId: string, parentId: string, owned: boolean): Promise<void> => {
     const path = `/api/session/${encodeURIComponent(sessionId)}`;
     const readMetadata = async () => {
       const response = await request("GET", path);
@@ -2652,14 +2658,24 @@ export function createClientV2(
     };
     const metadata = await readMetadata();
     const link = readSessionLink(metadata[SESSION_LINK_METADATA_KEY]);
-    if (link?.kind !== "side" || link.parentID !== parentId || !link.owned) return;
+    if (link?.kind !== "side" || link.parentID !== parentId) {
+      if (owned) throw new Error("The side chat no longer has that parent.");
+      return;
+    }
+    if (Boolean(link.owned) === owned) return;
     const oldLink = readRecord(metadata, SESSION_LINK_METADATA_KEY) ?? {};
     const { owned: _owned, ...standaloneLink } = oldLink;
-    const saved = await request("PATCH", path, { metadata: { ...metadata, [SESSION_LINK_METADATA_KEY]: standaloneLink } });
-    if (!saved.response.ok || readSessionLink((await readMetadata())[SESSION_LINK_METADATA_KEY])?.owned) {
-      throw new Error("Could not sync side chat promotion.");
+    const nextLink = owned ? { ...standaloneLink, kind: "side", parentID: parentId, owned: true } : standaloneLink;
+    const saved = await request("PATCH", path, { metadata: { ...metadata, [SESSION_LINK_METADATA_KEY]: nextLink } });
+    const verifiedLink = saved.response.ok ? readSessionLink((await readMetadata())[SESSION_LINK_METADATA_KEY]) : undefined;
+    if (verifiedLink?.kind !== "side" || verifiedLink.parentID !== parentId || Boolean(verifiedLink.owned) !== owned) {
+      throw new Error(owned ? "Could not restore side chat ownership." : "Could not sync side chat promotion.");
     }
   };
+  const clearSessionSideChatOwnership = (sessionId: string, parentId: string): Promise<void> =>
+    setSessionSideChatOwnership(sessionId, parentId, false);
+  const restoreSessionSideChatOwnership = (sessionId: string, parentId: string): Promise<void> =>
+    setSessionSideChatOwnership(sessionId, parentId, true);
 
   const createSession = async (
     parameters: SessionCreateParameters = {},
@@ -3307,13 +3323,23 @@ export function createClientV2(
   Object.assign(compatibilityClient.mcp, adapter.mcp);
   Object.assign(compatibilityClient.event, adapter.event);
   v2Clients.add(compatibilityClient);
-  const listRunningJobs = async (sessionId: string, options?: RequestOptions): Promise<FieldsResult<RunningJob[]>> => {
-    const query = new URLSearchParams({ sessionID: sessionId, status: "running" });
+  const fetchRunningJobs = async (sessionId?: string, options?: RequestOptions): Promise<FieldsResult<WorkspaceRunningJob[]>> => {
+    const query = new URLSearchParams({ status: "running" });
+    if (sessionId !== undefined) query.set("sessionID", sessionId);
     if (directory) query.set("location[directory]", directory);
     const result = await request("GET", `/api/experimental/job?${query}`, undefined, options?.signal);
     if (!result.response.ok) return failedResult(result);
     if (!Array.isArray(responseData(result.payload))) return failedResult({ ...result, payload: { name: "InvalidV2JobListResponse" } });
-    return successfulResult(result, responseItems(result.payload).flatMap(item => readRunningJob(item, sessionId) ?? []));
+    return successfulResult(result, responseItems(result.payload).flatMap((item) => {
+      const entry = readWorkspaceRunningJob(item);
+      return entry && (sessionId === undefined || entry.sessionId === sessionId) ? [entry] : [];
+    }));
+  };
+
+  const listRunningWorkspaceJobs = (options?: RequestOptions) => fetchRunningJobs(undefined, options);
+  const listRunningJobs = async (sessionId: string, options?: RequestOptions): Promise<FieldsResult<RunningJob[]>> => {
+    const result = await fetchRunningJobs(sessionId, options);
+    return result.data === undefined ? result : { ...result, data: result.data.map(({ job }) => job) };
   };
 
   const cancelRunningJob = async (sessionId: string, jobId: string): Promise<FieldsResult<void>> => {
@@ -3322,6 +3348,21 @@ export function createClientV2(
     if (!current.data.some(job => job.id === jobId)) throw new Error("This job is no longer running in this conversation.");
     return mutation(request("POST", `/api/experimental/job/${encodeURIComponent(jobId)}/cancel${locationQuery}`));
   };
+
+  const listUndeliveredInput = async (sessionID: string, options?: RequestOptions): Promise<FieldsResult<UndeliveredInput[]>> => {
+    const result = await request("GET", `/api/session/${encodeURIComponent(sessionID)}/inbox`, undefined, options?.signal);
+    if (!result.response.ok) return failedResult(result);
+    if (!Array.isArray(responseData(result.payload))) return failedResult({ ...result, payload: { name: "InvalidV2InboxResponse" } });
+    return successfulResult(result, responseItems(result.payload).flatMap((item) => {
+      const id = readString(item, "id");
+      const text = readString(readRecord(item, "payload"), "text");
+      if (!id || readString(item, "type") !== "user" || text === undefined) return [];
+      return [{ id, text: splitV2Prompt(text).segments.map((segment) => segment.kind === "attachment" ? "" : segment.text).join("").trim() }];
+    }));
+  };
+
+  const cancelUndeliveredInput = (sessionID: string, inboxID: string, options?: RequestOptions): Promise<FieldsResult<void>> =>
+    mutation(request("DELETE", `/api/session/${encodeURIComponent(sessionID)}/inbox/${encodeURIComponent(inboxID)}`, undefined, options?.signal));
 
   const listRunningShells = async (options?: RequestOptions): Promise<FieldsResult<EngineShell[]>> => {
     const query = directory ? `?${new URLSearchParams({ "location[directory]": directory }).toString()}` : "";
@@ -3424,15 +3465,19 @@ export function createClientV2(
   const client = Object.assign(compatibilityClient, {
     integration, forProviderWorkspace,
     listRunningJobs,
+    listRunningWorkspaceJobs,
     cancelRunningJob,
     listRunningShells,
     removeBackgroundShell,
+    listUndeliveredInput,
+    cancelUndeliveredInput,
     generateWithSmallModel,
     generateFromSession,
     sessionRunEnd,
     sessionLastTurn,
     addSessionNote,
     clearSessionSideChatOwnership,
+    restoreSessionSideChatOwnership,
     listSessionsPage: session.list, listMessagesPage: session.messages,
     listSessionQuestions: (parameters: SessionParameters, options?: RequestOptions) => listQuestions(parameters, options),
     replySessionQuestion: (parameters: SessionParameters & { requestID: string; answers: string[][] }, options?: RequestOptions) =>
@@ -3446,3 +3491,5 @@ export function createClientV2(
 }
 
 export type OpencodeV2Client = ReturnType<typeof createClientV2>;
+
+export type UndeliveredInput = { id: string; text: string };

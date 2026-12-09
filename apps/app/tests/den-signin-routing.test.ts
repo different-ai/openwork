@@ -4,6 +4,7 @@ import {
   shouldRenderPreparedRedirect,
   type DenSigninRouteInput,
 } from "../src/react-app/shell/den-signin-routing";
+import { resolveOrgOnboardingExit } from "../src/react-app/domains/cloud/org-onboarding-selection";
 
 const base: DenSigninRouteInput = {
   authChecking: false,
@@ -47,6 +48,37 @@ describe("den sign-in gate routing", () => {
     expect(route({ requireSignin: true, isSignedIn: true, onSignin: true })).toBe("signed-in-home");
     expect(route({ requireSignin: true, isSignedIn: true, hasPreparedBootstrap: true })).toBeNull();
     expect(route({ isSignedIn: true, onSignin: true })).toBe("/session");
+  });
+
+  const pendingEnterprise = {
+    requireSignin: true, isSignedIn: true, orgSelectionPending: true, hasActiveOrg: false,
+  };
+
+  test("forced sign-in routes newly signed-in users without an org to onboarding", () => {
+    expect(route(pendingEnterprise)).toBe("/onboarding");
+    expect(route({ ...pendingEnterprise, onOnboarding: true })).toBeNull();
+    expect(route({ ...pendingEnterprise, onSignin: true })).toBe("signed-in-home");
+  });
+
+  test("forced sign-in does not hijack routes while switching from an active organization", () => {
+    expect(route({ ...pendingEnterprise, hasActiveOrg: true })).toBeNull();
+  });
+
+  test("an empty organization list exits without reentering onboarding once pending selection is cleared", () => {
+    expect(resolveOrgOnboardingExit({
+      hasToken: true, hasPreparedBootstrap: false, authStatus: "signed_in", fetchedEmptyOrgList: true,
+    })).toBe("no-organizations");
+    expect(route({ ...pendingEnterprise, orgSelectionPending: false })).toBeNull();
+  });
+
+  test("onboarding waits if credentials are withheld while auth still retains the session", () => {
+    const input = { hasToken: false, hasPreparedBootstrap: false, fetchedEmptyOrgList: false };
+    expect(resolveOrgOnboardingExit({ ...input, authStatus: "signed_in" })).toBeNull();
+    expect(resolveOrgOnboardingExit({ ...input, authStatus: "unavailable" })).toBeNull();
+    expect(resolveOrgOnboardingExit({ ...input, authStatus: "checking" })).toBeNull();
+    expect(route({ ...pendingEnterprise, onOnboarding: true })).toBeNull();
+    expect(resolveOrgOnboardingExit({ ...input, authStatus: "signed_out" })).toBe("signed-out");
+    expect(resolveOrgOnboardingExit({ ...input, hasPreparedBootstrap: true, authStatus: "signed_out" })).toBeNull();
   });
 
   test("optional sign-in keeps the existing routing", () => {

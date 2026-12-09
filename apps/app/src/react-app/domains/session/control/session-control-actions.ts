@@ -20,7 +20,10 @@ import { isActiveWorkSessionStatus, isNeedsAttentionSessionStatus } from "../sid
 import { useSessionModelStore } from "../surface/session-model-store";
 import type { ArchiveSessionOptions, ArchiveSessionOutcome } from "../sidebar/use-session-archive";
 import { useSessionActivityStore } from "../status/session-activity-store";
-import { selectSessionAttention } from "../status/session-attention";
+import { getRemoteThreadWorkingSessionIds } from "../remote-threads/remote-thread-store";
+import { useBackgroundJobStore } from "../status/background-job-store";
+import { useBackgroundShellStore } from "../status/background-shell-store";
+import { backgroundWorkingSessionIds, selectSessionAttention, workspaceBackgroundSources } from "../status/session-attention";
 import { isSameWorkbenchSession, useWorkbenchStore, workbenchSideChatsOf } from "../chat/workbench-store";
 import { controlWorkspaceLabel as workspaceLabel, listControlSessions, type ControlSessionLike as SessionLike } from "./list-control-sessions";
 import { sessionTreeQuery } from "./session-tree-query";
@@ -187,7 +190,7 @@ export function useSessionControlActions(input: UseSessionControlActionsInput) {
   const listSessionsControlAction = useMemo<OpenworkControlAction>(() => ({
     id: "session.list_sessions",
     label: "List available sessions",
-    description: "Return every loaded session across workspaces (pinned first, then newest). Entries include `pinned`, `status` (idle, thinking, responding, waiting, compacting, error), `working` (own work or known busy/waiting descendants), `descendantActivity` ({ busy, waiting, unknown } counts), `inventoryComplete` (false when referenced descendant activity is unreadable; unknown alone does not imply working) and `model` ({ providerId, modelId, variant, displayName?, providerName? }: the model and reasoning effort the session is bound to, null before any model is bound). Check `working` before session.archive. Pass `limit` to cap the count or `workspaceId` to narrow to one workspace.",
+    description: "Return every loaded session across workspaces (pinned first, then newest). Entries include `pinned`, `status` (idle, thinking, responding, waiting, compacting, error), `working` (own work, known busy/waiting descendants, or running background shells, engine jobs, or remote threads), `descendantActivity` ({ busy, waiting, unknown } counts), `inventoryComplete` (false when referenced descendant activity is unreadable; unknown alone does not imply working) and `model` ({ providerId, modelId, variant, displayName?, providerName? }: the model and reasoning effort the session is bound to, null before any model is bound). A session error remains `status: error` even if background work or descendant activity makes `working` true. Check `working` before session.archive. Pass `limit` to cap the count or `workspaceId` to narrow to one workspace.",
     kind: "query",
     effects: { data: "read", ui: "none", external: false },
     sideEffect: "none",
@@ -203,6 +206,9 @@ export function useSessionControlActions(input: UseSessionControlActionsInput) {
         modelCatalogByWorkspaceId[workspace.id] = await workspaceModels(workspace).catch(() => []);
       }));
       const activity = useSessionActivityStore.getState();
+      const { jobsByWorkspaceId } = useBackgroundJobStore.getState();
+      const { booksByWorkspaceId } = useBackgroundShellStore.getState();
+      const remoteWorking = getRemoteThreadWorkingSessionIds();
       const attentionByWorkspaceId = new Map<string, ReturnType<typeof selectSessionAttention>>();
       return listControlSessions(args, {
         workspaces,
@@ -220,6 +226,7 @@ export function useSessionControlActions(input: UseSessionControlActionsInput) {
               (id) => ids.map((wid) => activity.statusesByWorkspaceId[wid]?.[id]).find((status) => status !== undefined),
               (id) => ids.map((wid) => activity.waitingByWorkspaceId[wid]?.[id]).find((kind) => kind !== undefined),
               (id) => ids.flatMap((wid) => activity.recordsByWorkspaceId[wid]?.[id]?.childSessionIds ?? []),
+              backgroundWorkingSessionIds({ ...workspaceBackgroundSources(workspaceId, runtimeId, booksByWorkspaceId, jobsByWorkspaceId), remoteWorking }),
             );
             attentionByWorkspaceId.set(workspaceId, attention);
           }

@@ -164,6 +164,7 @@ export function registerOrgMcpAppStorageRoutes<T extends { Variables: OrgRouteVa
         }
         const fields = declared?.fields.map(({ name }) => name) ?? []
         const csv = await exportMcpAppStorageCsv(artifact.ref, { collection, fields })
+        if (csv === null) return c.json({ error: "no_saved_data" }, 404)
         return c.body(csv, 200, attachment(`${slug}-${collection}.csv`, "text/csv; charset=utf-8"))
       } catch (error) {
         if (error instanceof McpAppStorageCsvLimitError) {

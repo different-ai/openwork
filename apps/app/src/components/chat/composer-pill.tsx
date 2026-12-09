@@ -123,7 +123,7 @@ export function SessionReferenceChip(props: { reference: SessionReferenceIdentit
 
 const PREVIEW_LINES = 6
 
-export function PastedTextChip(props: { text: string }) {
+export function PastedTextChip(props: { text: string; renderText?: (text: string) => React.ReactNode }) {
   const [open, setOpen] = React.useState(false)
   const [copied, setCopied] = React.useState(false)
   const lines = props.text.split(/\r\n|\r|\n/)
@@ -164,7 +164,7 @@ export function PastedTextChip(props: { text: string }) {
             </Button>
           </span>
           <span className="mt-1 block overflow-hidden whitespace-pre-wrap break-words font-mono text-xs leading-5 text-foreground">
-            {lines.slice(0, PREVIEW_LINES).join("\n")}
+            {props.renderText ? props.renderText(lines.slice(0, PREVIEW_LINES).join("\n")) : lines.slice(0, PREVIEW_LINES).join("\n")}
           </span>
           {more > 0 ? (
             <span className="mt-1 block text-[11px] text-muted-foreground">{more} more line{more === 1 ? "" : "s"}</span>
@@ -182,6 +182,7 @@ export function AttachmentFileChip(props: {
   onOpen?: () => void
   actions?: React.ReactNode
   className?: string
+  contextActions?: Pick<React.ComponentProps<"span">, "onContextMenu" | "onKeyDown">
 }) {
   const content = (
     <>
@@ -195,7 +196,7 @@ export function AttachmentFileChip(props: {
     </>
   )
   return (
-    <span className={cn(ATTACHMENT_CHIP_CLASS, props.actions ? "pr-1" : null, props.className)} title={props.filename} data-attachment-chip>
+    <span className={cn(ATTACHMENT_CHIP_CLASS, props.actions ? "pr-1" : null, props.className)} title={props.filename} data-attachment-chip {...props.contextActions}>
       {props.onOpen ? (
         <button
           type="button"

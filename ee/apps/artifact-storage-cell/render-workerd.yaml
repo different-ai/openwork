@@ -1,0 +1,34 @@
+services:
+  - name: artifact-workerd
+    type: pserv
+    runtime: node
+    repo: https://github.com/different-ai/openwork
+    branch: dev
+    region: virginia
+    plan: 1c-2g
+    numInstances: 2
+    autoDeployTrigger: off
+    maxShutdownDelaySeconds: 60
+    buildCommand: bash ee/apps/artifact-storage-cell/scripts/workerd-install-linux.sh .render-bin
+    startCommand: exec node ee/apps/artifact-storage-cell/scripts/workerd-render.mjs
+    envVars:
+      - key: NODE_VERSION
+        value: 24.22.1
+      - key: WORKERD_BIN
+        value: .render-bin/workerd
+      - key: PORT
+        value: "8080"
+      - key: WORKERD_PRIVATE_NETWORK_HOST
+        sync: false
+      - key: CELL_HOST_BUCKET
+        sync: false
+      - key: AWS_REGION
+        value: auto
+      - key: AWS_ENDPOINT_URL
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: WORKERD_CLUSTER_KEY
+        sync: false

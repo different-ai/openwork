@@ -13,12 +13,13 @@ export type ModelPrice = {
 }
 
 export type PricingCatalog = {
-  getModelPrice(providerId: string, modelId: string): ModelPrice | null
+  getModelPrice(providerId: string, modelId: string, responseModel?: string | null): ModelPrice | null
 }
 
 export type CostEstimateInput = {
   providerId: string
   modelId: string
+  responseModel?: string | null
   protocol?: GatewayRequestProtocol
   inputTokens: number | null
   outputTokens: number | null
@@ -80,12 +81,31 @@ export function createPricingCatalog(raw: unknown): PricingCatalog {
   }
 }
 
-export function fixedModelPricing(providerId: string, modelId: string, price: ModelPrice): PricingCatalog {
+export function fixedModelPricing(providerId: string, modelId: string, price: ModelPrice | null): PricingCatalog {
   const responseModelId = isTrueFoundryProviderId(providerId) ? splitTrueFoundryModelId(modelId).model : modelId
   return {
     getModelPrice(provider, model) {
       if (provider !== providerId) return null
       return model === modelId || (model !== "" && model === responseModelId) ? price : null
+    },
+  }
+}
+
+export function trueFoundryRequestPricing(settings: unknown, modelId: string, config: unknown): PricingCatalog {
+  const price = readModelPrice(config)
+  const fixed = fixedModelPricing("truefoundry", modelId, price)
+  if (price) return fixed
+  const upstream = isRecord(settings) && isRecord(settings.truefoundry) ? settings.truefoundry.upstream : null
+  const model: unknown = Array.isArray(upstream) ? upstream.find((entry: unknown) => isRecord(entry) && entry.id === modelId) : null
+  if (!isRecord(model) || !isRecord(model.config) || !Array.isArray(model.config.pricingTargets)) return fixed
+  const targets: unknown[] = model.config.pricingTargets
+
+  return {
+    getModelPrice(provider, selected, response) {
+      if (provider !== "truefoundry" || selected !== modelId || !response || response === selected) return null
+      const matches = targets.filter((entry: unknown) => isRecord(entry) && typeof entry.target === "string" &&
+        (entry.target === response || splitTrueFoundryModelId(entry.target).model === response))
+      return matches.length === 1 ? readModelPrice(matches[0]) : null
     },
   }
 }
@@ -105,7 +125,7 @@ function tokens(value: number | null) {
 }
 
 export function estimateCostMicroUsd(input: CostEstimateInput, catalog: PricingCatalog = loadPricingCatalogFromFile()): number | null {
-  let price = catalog.getModelPrice(input.providerId, input.modelId)
+  let price = catalog.getModelPrice(input.providerId, input.modelId, input.responseModel)
   if (!price) return null
   if (input.inputTokens === null || input.outputTokens === null
     || Object.values(input).some((value) => typeof value === "number" && (!Number.isFinite(value) || value < 0))) return null

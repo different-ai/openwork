@@ -14,6 +14,7 @@ export type DenSigninRouteInput = {
   onSignin: boolean;
   onOnboarding: boolean;
   orgSelectionPending: boolean;
+  hasActiveOrg?: boolean;
 };
 
 export type DenSigninRedirect = "/signin" | "/session" | "/onboarding" | "signed-in-home" | null;
@@ -28,7 +29,9 @@ export function resolveDenSigninRedirect(input: DenSigninRouteInput): DenSigninR
       }
       return input.onSignin ? null : "/signin";
     }
-    return input.onSignin ? "signed-in-home" : null;
+    if (input.onSignin) return "signed-in-home";
+    if (!input.onOnboarding && input.orgSelectionPending && !input.hasActiveOrg) return "/onboarding";
+    return null;
   }
 
   if (input.onSignin) {

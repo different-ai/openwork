@@ -89,7 +89,7 @@ remain separate qualification requirements.
 
 Preparation and smoke never publish or change installer defaults. Promotion still
 requires exact-byte real-cloud fresh-install **and** approved-Update review, the
-dedicated non-self-review approval environment, explicit opt-in and serialized
+dedicated approval environment, explicit opt-in and serialized
 expected-current checks. An existing immutable installer version cannot be reused
 with different bundle bytes: if an older two-image candidate was already published
 under that version, stop and obtain a separately approved new release version;

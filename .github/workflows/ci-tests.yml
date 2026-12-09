@@ -69,6 +69,9 @@ jobs:
             node --test apps/desktop/test/browser-secret-swap.test.mjs apps/desktop/test/browser-secret-pages.test.mjs apps/desktop/electron/browser-secret-hosts.review.test.mjs
             node --conditions=development --test apps/desktop/electron/private-values.test.mjs apps/desktop/electron/private-value-standing.test.mjs
           fi
+      - name: Check Open With app icons
+        if: (success() || failure()) && steps.setup.outcome == 'success'
+        run: node --test apps/desktop/electron/open-with-app-icons.test.mjs
       - name: Exercise desktop update policy
         if: (success() || failure()) && steps.setup.outcome == 'success'
         run: |

@@ -5,6 +5,10 @@ import type { DynamicToolUIPart } from "ai"
 import { ChevronRight, CodeXml, ExternalLink, FileText, FolderOpen, Monitor, MoreHorizontal, Paperclip, Pause, PictureInPicture2, Play } from "lucide-react"
 
 import { desktopBridge } from "@/app/lib/desktop"
+import { isMacPlatform, isWindowsPlatform } from "@/app/utils"
+import { revealFileLabel } from "@/components/ui/file-actions/build-file-actions"
+import type { FileActionOs } from "@/components/ui/file-actions/types"
+import { t } from "@/i18n"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -50,12 +54,13 @@ const FILES_SHOWN = 2
 
 const SPEEDS = [1, 2, 4, 0.5] as const
 
-export function ComputerSessionHistory({ history, active, renderAction, live, fileActions, turnEndedAt = null, turnStartedAt = null, crew }: {
+export function ComputerSessionHistory({ history, active, renderAction, live, fileActions, turnEndedAt = null, turnStartedAt = null, crew, os = isMacPlatform() ? "macos" : isWindowsPlatform() ? "windows" : "linux" }: {
   history: History
   active: boolean
   renderAction: (part: DynamicToolUIPart) => ReactNode
   live?: { watching: boolean; onWatch: (watching: boolean) => void }
   fileActions?: SavedFileActions
+  os?: FileActionOs
   turnEndedAt?: number | null
   turnStartedAt?: number | null
   crew?: { members: readonly ComputerCrewMember[]; onOpen: (member: ComputerCrewMember) => void }
@@ -155,7 +160,7 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-40">
                 <DropdownMenuItem onClick={() => fileActions.open(file.path)}><ExternalLink aria-hidden="true" />Open</DropdownMenuItem>
-                <DropdownMenuItem onClick={() => fileActions.reveal(file.path)}><FolderOpen aria-hidden="true" />Show in Finder</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => fileActions.reveal(file.path)}><FolderOpen aria-hidden="true" />{t(revealFileLabel(os))}</DropdownMenuItem>
                 <DropdownMenuItem onClick={() => fileActions.attach(file.path)}><Paperclip aria-hidden="true" />Attach to chat</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu> : null}

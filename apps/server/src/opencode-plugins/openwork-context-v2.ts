@@ -150,6 +150,19 @@ export default {
         options: { codemode: false },
         execute: (input, call) => driveCall("openwork_outlook_draft", input, call, "Outlook draft failed"),
       });
+      addProviderSafeTool(editor, {
+        name: "openwork_slack_upload",
+        description: "Upload one to ten local files, such as images, screenshots or PDFs, to a Slack channel or into an existing thread as the member, through their connected Slack account in OpenWork Cloud, outside model context. Use this when the user asks to upload, attach or share local files in Slack; Slack's own tools cannot read local files. channelId is the Slack conversation ID (such as C0123ABCD, not a #name; look it up with the Slack tools first); threadTs is the parent message's ts to reply in a thread; initialComment is optional text shown with the files. All files are shared together as one message. Up to 4 MiB in all; paths are workspace-relative or absolute under an authorized workspace root. connectionId (emc_...) selects one Slack connection and never falls back to another. The person approves each upload in the chat first; if they decline, do not send the files another way. Returns the Slack file ids and links. Never retry an unconfirmed upload automatically.",
+        input: { type: "object", properties: {
+          channelId: { type: "string", pattern: "^[CGD][A-Z0-9]{8,}$" },
+          threadTs: { type: "string", pattern: "^\\d{1,12}\\.\\d{1,8}$" },
+          initialComment: { type: "string", maxLength: 4000 },
+          connectionId: { type: "string", pattern: "^emc_[A-Za-z0-9]+$" },
+          paths: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 10 },
+        }, required: ["channelId", "paths"], additionalProperties: false },
+        options: { codemode: false },
+        execute: (input, call) => driveCall("openwork_slack_upload", input, call, "Slack upload failed"),
+      });
       for (const [name, tool] of Object.entries(DRIVE_FILE_TOOLS)) {
         addProviderSafeTool(editor, {
           name, description: tool.description, input: z.toJSONSchema(tool.args),
@@ -189,7 +202,7 @@ export default {
 
     const scoped = {
       bridged: new Set(Object.keys({ ...browserDefinitions, ...computerDefinitions })),
-      cloud: new Set(["openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", ...Object.keys(DRIVE_FILE_TOOLS)]),
+      cloud: new Set(["openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", "openwork_slack_upload", ...Object.keys(DRIVE_FILE_TOOLS)]),
     };
     const opened = sessionGroups(scoped);
     const singleAction = await context.tool.hook?.("execute.before", event => {

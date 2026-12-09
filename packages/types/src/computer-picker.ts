@@ -1,0 +1,49 @@
+import { z } from "zod"
+import { REMOTE_DEVICE_PLATFORMS, REMOTE_DEVICE_PROVIDERS } from "@openwork/types/den/remote-devices"
+
+/** A computer counts as recently active for this long after it was last used or seen. */
+export const COMPUTER_RECENT_ACTIVITY_MS = 3 * 24 * 60 * 60_000
+
+/** The computer the chat is typed on. Choosing it sends the chat's tools back here. */
+export const THIS_COMPUTER_ID = "this-computer"
+/** The sandbox OpenWork runs on this computer. */
+export const LOCAL_SANDBOX_ID = "local-sandbox"
+export const LOCAL_SANDBOX_PROVIDER = "microsandbox"
+
+export const PICKER_COMPUTER_KINDS = ["this_computer", "desktop", "cloud_sandbox", "local_sandbox"] as const
+export type PickerComputerKind = (typeof PICKER_COMPUTER_KINDS)[number]
+
+const timestampSchema = z.iso.datetime({ offset: true })
+
+/** One row of the list a person picks a computer from, whatever kind of computer it is. */
+export const pickerComputerSchema = z.object({
+  id: z.string().min(1).max(256),
+  name: z.string(),
+  kind: z.enum(PICKER_COMPUTER_KINDS),
+  provider: z.enum([...REMOTE_DEVICE_PROVIDERS, LOCAL_SANDBOX_PROVIDER]),
+  host: z.string().nullable(),
+  platform: z.enum(REMOTE_DEVICE_PLATFORMS).nullable(),
+  online: z.boolean(),
+  lastActiveAt: timestampSchema.nullable(),
+  lastInteractedAt: timestampSchema.nullable(),
+  selectable: z.boolean(),
+  unavailableReason: z.string().nullable(),
+})
+export type PickerComputer = z.infer<typeof pickerComputerSchema>
+
+export const sessionComputerStateSchema = z.object({
+  status: z.enum(["off", "unavailable", "enabled"]),
+  computers: z.array(pickerComputerSchema),
+  selectedId: z.string().nullable(),
+  lockedReason: z.string().nullable(),
+})
+export type SessionComputerState = z.infer<typeof sessionComputerStateSchema>
+
+export const sessionComputerSelectRequestSchema = z.strictObject({ computerId: z.string().min(1).max(256) })
+export type SessionComputerSelectRequest = z.infer<typeof sessionComputerSelectRequestSchema>
+
+export const sessionComputerSelectResponseSchema = sessionComputerStateSchema.extend({
+  selected: z.boolean(),
+  message: z.string(),
+})
+export type SessionComputerSelectResponse = z.infer<typeof sessionComputerSelectResponseSchema>

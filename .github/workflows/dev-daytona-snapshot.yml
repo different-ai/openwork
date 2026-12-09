@@ -269,6 +269,22 @@ jobs:
             exit 0
           fi
 
+          # Wait for any in-progress deploy so we do not cancel a running
+          # production-deploy or roll back past a commit that is about to go live.
+          active=""
+          for _ in $(seq 1 60); do
+            active="$(curl -sf "https://api.render.com/v1/services/${RENDER_DEN_SERVICE_ID}/deploys?limit=20" \
+              -H "Authorization: Bearer $RENDER_API_KEY" \
+              | jq -r '[.[] | (.deploy // .) | select(.status == "created" or .status == "queued" or .status == "build_in_progress" or .status == "update_in_progress" or .status == "pre_deploy_in_progress")][0] | if . then "\(.id) (\(.status))" else empty end')"
+            [ -z "$active" ] && break
+            echo "Waiting for active Render deploy $active to finish..."
+            sleep 10
+          done
+          if [ -n "$active" ]; then
+            echo "::warning::Active Render deploy $active did not finish within 10 minutes; skipping redeploy so it is not canceled. The pin will take effect on the next den-api deploy."
+            exit 0
+          fi
+
           # Redeploy the commit Den API runs now. An empty body would deploy
           # the dev head, which production-deploy.yml may not have released.
           live="$(curl -sf "https://api.render.com/v1/services/${RENDER_DEN_SERVICE_ID}/deploys?limit=20" \

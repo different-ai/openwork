@@ -37,10 +37,38 @@ export const CHECKS = [
       "apps/desktop/electron/client-certificates.test.mjs",
       "apps/desktop/electron/desktop-analytics.test.mjs",
       "apps/desktop/electron/computer-diagnostics.test.mjs",
+      "apps/desktop/electron/open-with-discovery.test.mjs",
+      "apps/desktop/electron/open-with-app-icons.test.mjs",
+      "apps/desktop/electron/finite-http-fetch.test.mjs",
       "scripts/release/verify-macos-dmg.test.mjs",
       "scripts/release/verify-macos-manifest-min-os.test.mjs",
     ],
-    fix: "Fix the Electron permission, pop-out, clipboard, client-certificate, or macOS installer/manifest regression above.",
+    fix: "Fix the Electron main-process regression above (Open With discovery, icons, or fetch transport), or repair the failing macOS installer/manifest check.",
+  },
+  {
+    name: "desktop-fetch-renderer",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/desktop-fetch-binary.test.ts", "tests/opencode-archive-transport.test.ts"],
+    fix: "Preserve binary bodies, request headers, and cancellation across the Electron fetch bridge.",
+  },
+  {
+    name: "file-action-parity",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/file-action-parity.test.ts", "tests/file-action-surfaces.test.tsx", "tests/chat-file-context.test.tsx", "tests/chat-file-native-resolution.test.ts", "tests/browser-bounds-sync.test.ts"],
+    fix: "Restore file menu policy and runtime parity, or fix native browser occlusion for overlapping menus.",
+  },
+  {
+    name: "computer-picker-logic",
+    command: ["pnpm", "--dir", "packages/computers", "test"],
+    fix: "Restore computer ordering and the 3-day cutoff. Keep inactive computers selectable and distinguish computers with the same name.",
+  },
+  {
+    name: "computer-picker-renderer",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/computer-picker-model.test.ts", "tests/computer-picker.test.tsx", "tests/use-session-computer.test.tsx", "tests/composer-computer-mentions.test.ts", "tests/composer-mention-suggestions.test.ts", "tests/remote-follow-up-computer.test.tsx", "tests/openwork-server-session-computer.test.ts", "tests/new-task-computer-handoff.test.ts"],
+    fix: "Fix the picker rows, displayed states, chat targeting or @ menu selection.",
+  },
+  {
+    name: "computer-picker-contract",
+    command: ["node", "--test", "packages/types/test/computer-picker.test.ts"],
+    fix: "Keep computer picker requests and responses valid on both the client and server.",
   },
   {
     name: "desktop-update-policy-contract",
@@ -98,6 +126,11 @@ export const CHECKS = [
     fix: "Den API and the Gateway load this source in plain Node: import what Node can resolve, as the message says.",
   },
   {
+    name: "enterprise-docs-parity",
+    command: ["node", "scripts/check-enterprise-docs-parity.mjs"],
+    fix: "Update Enterprise deployment docs to match the actual bootstrap paths, fields and activation flow.",
+  },
+  {
     name: "outbound-access",
     command: ["node", "scripts/check-outbound-access.mjs"],
     fix: "Declare the new outbound host in docs/enterprise/outbound-access.json, or remove the call.",
@@ -144,6 +177,12 @@ export const CHECKS = [
     command: ["pnpm", "--dir", "evals", "lint:specs"],
     requires: "evals/node_modules",
     fix: "Follow the rule named above; `write-a-spec` explains the spec layers.",
+  },
+  {
+    name: "isolated-release",
+    command: ["node", "--test", "scripts/release/isolated/identity.test.mjs", "scripts/release/isolated/desktop-ordering.test.mjs", "scripts/release/isolated/manifest.test.mjs", "scripts/release/isolated/triggers.test.mjs", "scripts/release/isolated/migrations.test.mjs", "scripts/release/isolated/selfhost.test.mjs", "scripts/release/isolated/store.test.mjs", "scripts/release/isolated/lane.test.mjs", "scripts/release/isolated/cli.test.mjs"],
+    needs: "helm",
+    fix: "Keep isolated releases invisible to stable: restore the version order, manifest, ref trigger, migration history or chart image tag rule the failing test names.",
   },
   {
     name: "repository-policy",

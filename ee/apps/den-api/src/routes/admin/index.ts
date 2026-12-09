@@ -1,6 +1,6 @@
 import { registerAdminMcpRegistrationRoutes } from "./mcp-registration.js"
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, sql } from "@openwork-ee/den-db/drizzle"
-import { expireUsageRequestsForMembers } from "@openwork-ee/den-db/gateway-usage-limits"
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, sql } from "@openwork-ee/den-db/drizzle"
+import { expireUsageRequestsForMembers, removeMemberUsageAssignments } from "@openwork-ee/den-db/gateway-usage-limits"
 import { revokeUpstreamCredentials, revokeInferenceCredentialsForMembers } from "../../llm/inference-provider-lifecycle.js"
 import type { SQL } from "@openwork-ee/den-db/drizzle"
 import {
@@ -12,6 +12,7 @@ import {
   FreeAutoPurchaseTable,
   ConnectedAccountTable,
   DesktopHandoffGrantTable,
+  GatewayUsageBucketTable,
   HeadlessResumeGrantTable,
   HeadlessResumeRevocationTable,
   ExternalIdentityTable,
@@ -1748,12 +1749,42 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
         .select({ id: AuthSessionTable.id, token: AuthSessionTable.token, userId: AuthSessionTable.userId, expiresAt: AuthSessionTable.expiresAt, activeOrganizationId: AuthSessionTable.activeOrganizationId })
         .from(AuthSessionTable)
         .where(eq(AuthSessionTable.userId, userId))
+      const preLockedOrgIds = [...new Set(membershipRows.map((member) => member.organizationId))].sort()
       const { oauthConsentRows, gatewayCredentials } = await db.transaction(async (tx) => {
-        const members = await tx.select({ id: MemberTable.id }).from(MemberTable)
-          .where(eq(MemberTable.userId, userId)).orderBy(MemberTable.id).for("update")
-        await expireUsageRequestsForMembers(tx, members.map((member) => member.id))
-        const credentials = await revokeInferenceCredentialsForMembers(tx, members.map((member) => member.id))
         const removedAt = new Date()
+        if (preLockedOrgIds.length > 0) {
+          await tx
+            .select({ id: OrganizationTable.id })
+            .from(OrganizationTable)
+            .where(inArray(OrganizationTable.id, preLockedOrgIds))
+            .orderBy(asc(OrganizationTable.id))
+            .for("update")
+        }
+        const members = await tx.select({ id: MemberTable.id, organizationId: MemberTable.organizationId }).from(MemberTable)
+          .where(eq(MemberTable.userId, userId)).orderBy(MemberTable.id).for("update")
+        const memberIdsByOrg = new Map<typeof OrganizationTable.$inferSelect.id, Array<typeof MemberTable.$inferSelect.id>>()
+        for (const member of members) {
+          const list = memberIdsByOrg.get(member.organizationId) ?? []
+          list.push(member.id)
+          memberIdsByOrg.set(member.organizationId, list)
+        }
+        for (const [organizationId, orgMemberIds] of [...memberIdsByOrg.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+          await removeMemberUsageAssignments(tx, {
+            organizationId,
+            memberIds: orgMemberIds,
+            actorId: null,
+            now: removedAt,
+          })
+        }
+        const memberIds = members.map((member) => member.id)
+        await expireUsageRequestsForMembers(tx, memberIds)
+        if (memberIds.length > 0) {
+          await tx
+            .update(GatewayUsageBucketTable)
+            .set({ extensionMicroUsd: 0 })
+            .where(and(inArray(GatewayUsageBucketTable.memberId, memberIds), gt(GatewayUsageBucketTable.resetAt, removedAt)))
+        }
+        const credentials = await revokeInferenceCredentialsForMembers(tx, memberIds)
         const consentRows = await tx
           .select({ id: OAuthConsentTable.id })
           .from(OAuthConsentTable)

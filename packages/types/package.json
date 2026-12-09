@@ -230,6 +230,14 @@
       "development": "./src/den/desktop-policies.ts",
       "default": "./src/den/desktop-policies.ts"
     },
+    "./computer-picker": {
+      "types": {
+        "openwork-build": "./dist/types/src/computer-picker.d.ts",
+        "default": "./src/computer-picker.ts"
+      },
+      "development": "./src/computer-picker.ts",
+      "default": "./src/computer-picker.ts"
+    },
     "./computer-sharing": {
       "types": {
         "openwork-build": "./dist/types/src/computer-sharing.d.ts",
@@ -779,6 +787,14 @@
       },
       "development": "./src/den/cloud-coding.ts",
       "default": "./src/den/cloud-coding.ts"
+    },
+    "./den/password-policy": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/password-policy.d.ts",
+        "default": "./src/den/password-policy.ts"
+      },
+      "development": "./src/den/password-policy.ts",
+      "default": "./src/den/password-policy.ts"
     }
   },
   "files": [

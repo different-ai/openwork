@@ -2,23 +2,31 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { accessSync, appendFileSync, constants, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describeEngineFindings, diagnoseEngine } from "./engine-diagnosis.mjs";
 import { runCommand } from "./packaged-smoke-runner.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 if (process.platform !== "linux") throw new Error("The fast packaged smoke gate currently targets Linux.");
-const output = resolve(process.env.OPENWORK_PACKAGED_SMOKE_DIR || join(tmpdir(), `openwork-packaged-smoke-${process.pid}`));
+const { values } = parseArgs({ options: {
+  flavor: { type: "string" },
+  journey: { type: "string" },
+  "artifact-only": { type: "boolean" },
+  "server-built": { type: "boolean" },
+} });
+const flavors = {
+  public: { config: "electron-builder.yml", binary: "openwork", journey: "app-smoke" },
+  enterprise: { config: "electron-builder.enterprise.yml", binary: "openwork-enterprise", journey: "enterprise-first-launch-activation" },
+};
+const flavor = values.flavor ?? (values.journey === flavors.enterprise.journey ? "enterprise" : "public");
+if (flavor !== "public" && flavor !== "enterprise") throw new Error(`Unsupported packaged smoke flavor: ${flavor}`);
+const target = flavors[flavor];
+if (values.journey && values.journey !== target.journey) throw new Error(`The ${flavor} smoke check runs ${target.journey}, not ${values.journey}.`);
+const output = resolve(process.env.OPENWORK_PACKAGED_SMOKE_DIR || join(tmpdir(), `openwork-packaged-smoke-${flavor}-${process.pid}`));
 mkdirSync(output, { recursive: true });
-const report = { commit: execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim(), phases: [], passed: false };
+const report = { commit: execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim(), flavor, journey: target.journey, phases: [], passed: false };
 const started = performance.now();
-
-// `--journey app-smoke` is accepted so PR proof can name the journey it runs;
-// app-smoke is the only journey this Linux gate boots. The macOS-only
-// packaged-update-install runs in packaged-smoke-macos.mjs.
-const JOURNEY = "app-smoke";
-const unknown = process.argv.flatMap((arg, index, all) => arg === "--journey" && all[index + 1] && all[index + 1] !== JOURNEY ? [all[index + 1]] : []);
-if (unknown.length) throw new Error(`No packaged smoke check runs journey ${unknown.join(", ")}.`);
 
 function run(name, command, args, timeout, extraEnv = {}, cwd = repo) {
   const phaseStarted = performance.now();
@@ -35,18 +43,20 @@ function run(name, command, args, timeout, extraEnv = {}, cwd = repo) {
 
 function packageDesktop() {
   run("package", "pnpm", ["--dir", "apps/desktop", "exec", "electron-builder",
-    "--config", "electron-builder.yml", "--linux", "--dir", "--publish", "never",
+    "--config", target.config, "--linux", "--dir", "--publish", "never",
     `--config.directories.output=${output}`], 120_000,
   { CSC_IDENTITY_AUTO_DISCOVERY: "false" });
 }
 
 async function bootPackagedDesktop(name, binary, timeout) {
   const phaseStarted = performance.now();
-  const result = await runCommand("xvfb-run", ["-a", "pnpm", "evals:e2e", JOURNEY, "--local"], {
+  const result = await runCommand("xvfb-run", ["-a", "pnpm", "evals:e2e", target.journey, "--local"], {
     cwd: repo, stdio: "inherit", timeout,
     env: {
       ...process.env,
       OPENWORK_EVAL_ELECTRON_BINARY: binary,
+      OPENWORK_EVAL_ENTERPRISE_ACTIVATION_SMOKE: flavor === "enterprise" ? "1" : "",
+      ...(flavor === "enterprise" ? { OPENWORK_ENTERPRISE_ACTIVATION_AUTO_CONFIRM: "1" } : {}),
       OPENWORK_EVAL_ELECTRON_RESOURCES_PREPARED: "1",
       OPENWORK_EVAL_ENGINE: "v1",
       OPENWORK_EVAL_SURFACES_DIR: join(output, "profiles", name),
@@ -64,12 +74,12 @@ async function bootPackagedDesktop(name, binary, timeout) {
 }
 
 try {
-  if (!process.argv.includes("--artifact-only")) {
+  if (!values["artifact-only"]) {
     run("prepare", process.execPath, ["apps/desktop/scripts/electron-build.mjs",
-      ...(process.argv.includes("--server-built") ? ["--server-built"] : [])], 240_000);
+      ...(values["server-built"] ? ["--server-built"] : [])], 240_000);
     packageDesktop();
   }
-  const binary = join(output, "linux-unpacked/openwork");
+  const binary = join(output, "linux-unpacked", target.binary);
   const resources = join(output, "linux-unpacked/resources");
   const archive = join(resources, "app.asar");
   if (!existsSync(archive)) throw new Error(`Missing packaged archive: ${archive}`);
@@ -87,7 +97,7 @@ try {
       OPENWORK_TEST_EMBEDDED_MODULE_URL: embedded,
       OPENWORK_TEST_ENGINE_BIN: sidecar,
     }, output);
-  await bootPackagedDesktop("desktop-boot", binary, 90_000);
+  await bootPackagedDesktop("desktop-boot", binary, 135_000);
   report.passed = true;
 } finally {
   report.totalMilliseconds = Math.round(performance.now() - started);
@@ -101,6 +111,6 @@ try {
   }
   writeFileSync(join(output, "timing.json"), `${JSON.stringify(report, null, 2)}\n`);
   if (process.env.GITHUB_STEP_SUMMARY) {
-    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n### Packaged desktop smoke\n\n${report.passed ? "Passed" : "Failed"}; ${Math.round(report.totalMilliseconds / 1000)} seconds after dependency setup${process.argv.includes("--server-built") ? " and server compilation" : ""}. Target: under 120 seconds on a warm runner.\n\n${engine ? `**The app's AI engine (OpenCode) did not answer.**\n\n\`\`\`\n${engine}\n\`\`\`\n\n` : ""}| Phase | Seconds |\n| --- | ---: |\n${report.phases.map(p => `| ${p.name} | ${(p.milliseconds / 1000).toFixed(1)} |`).join("\n")}\n`);
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n### Packaged desktop smoke\n\n${report.passed ? "Passed" : "Failed"}; ${Math.round(report.totalMilliseconds / 1000)} seconds after dependency setup${values["server-built"] ? " and server compilation" : ""}. Target: under 120 seconds on a warm runner.\n\n${engine ? `**The app's AI engine (OpenCode) did not answer.**\n\n\`\`\`\n${engine}\n\`\`\`\n\n` : ""}| Phase | Seconds |\n| --- | ---: |\n${report.phases.map(p => `| ${p.name} | ${(p.milliseconds / 1000).toFixed(1)} |`).join("\n")}\n`);
   }
 }

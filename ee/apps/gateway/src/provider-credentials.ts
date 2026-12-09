@@ -1,8 +1,10 @@
+import { mintFederatedCredential, type FederationIdentity } from "./credentials/cloud-federation.js"
 import { and, eq, isNull } from "@openwork-ee/den-db/drizzle"
 import { GatewayProviderCredentialTable, GatewayProviderTable } from "@openwork-ee/den-db"
 import { isInferenceCredentialKindSupported, pickInferenceApiKeyFromMap as pickApiKeyFromMap, liteLlmEntraScope, liteLlmOidcSettings } from "@openwork-ee/gateway-catalog"
 export { pickInferenceApiKeyFromMap as pickApiKeyFromMap } from "@openwork-ee/gateway-catalog"
 import { parseGatewayProviderSecret } from "@openwork/types/den/gateway"
+import { vertexGrantMatches, vertexOAuthScope } from "@openwork/types/den/inference"
 import type { GatewayAwsKeysSecret, GatewayProviderCredentialKind } from "@openwork/types/den/gateway"
 import type { MintAwsRoleCredentials, MintGcpAccessToken } from "@openwork-ee/gateway-upstreams"
 import { googleRenewalReason, type GoogleRenewalReason, hasRefreshToken, isAdminRepairableKind, isRefreshableCredentialKind, needsOauthRefresh } from "./credentials/oauth-refresh.js"
@@ -18,7 +20,7 @@ export type GatewayProvider = Pick<
 export type GatewayCredential = Pick<
   typeof GatewayProviderCredentialTable.$inferSelect,
   "id" | "kind" | "secret" | "expires_at" | "status"
-> & Partial<Pick<typeof GatewayProviderCredentialTable.$inferSelect, "last_error">>
+> & Partial<Pick<typeof GatewayProviderCredentialTable.$inferSelect, "last_error" | "scopes">>
 
 export type GatewayCredentialLookup = {
   scope: GatewayAccessScope
@@ -32,7 +34,7 @@ type CredentialId = GatewayCredential["id"]
 
 type MaterializedCredential =
   | { kind: "secret"; credentialId: CredentialId; credentialKind: GatewayProviderCredentialKind; secret: string }
-  | { kind: "aws_keys"; credentialId: CredentialId; credentialKind: "aws_keys" | "aws_sso"; awsKeys: GatewayAwsKeysSecret }
+  | { kind: "aws_keys"; credentialId: CredentialId; credentialKind: "aws_keys" | "aws_sso" | "aws_assume_role"; awsKeys: GatewayAwsKeysSecret }
   | { kind: "auth_required"; credentialId: CredentialId | null; reason: "missing" | "expired" | "inactive" | "refresh_failed"; googleReason?: GoogleRenewalReason }
   | { kind: "configuration_required"; credentialId: CredentialId }
   | { kind: "org_credential_missing" }
@@ -66,7 +68,7 @@ type ParsedSecret = Exclude<ReturnType<typeof parseSecret>, { kind: "invalid_sec
 async function materialize(
   credential: GatewayCredential,
   parsed: ParsedSecret,
-  input: { envNames: string[]; now: Date; mintGcpAccessToken?: MintGcpAccessToken; mintAwsRoleCredentials?: MintAwsRoleCredentials; set: GatewayGrantSelection["row"]["credentialSet"]; apiScope: string | null; apiIssuer: string | null },
+  input: { identity: FederationIdentity; envNames: string[]; now: Date; mintGcpAccessToken?: MintGcpAccessToken; mintAwsRoleCredentials?: MintAwsRoleCredentials; set: GatewayGrantSelection["row"]["credentialSet"]; apiScope: string | null; apiIssuer: string | null; vertexAiScope: boolean },
 ): Promise<MaterializedCredential> {
   switch (parsed.kind) {
     case "api_key":
@@ -79,6 +81,9 @@ async function materialize(
       return { kind: "secret", credentialId: credential.id, credentialKind: parsed.kind, secret }
     }
     case "oauth_google":
+      if (!vertexGrantMatches(input.vertexAiScope, credential.scopes)) {
+        return input.set.credential_mode === "member" ? { kind: "auth_required", credentialId: credential.id, reason: "inactive" } : { kind: "org_credential_missing" }
+      }
       return { kind: "secret", credentialId: credential.id, credentialKind: parsed.kind, secret: parsed.token.accessToken }
     case "oauth_azure": {
       const identity = parsed.token.microsoftIdentity
@@ -96,6 +101,14 @@ async function materialize(
         return { kind: "auth_required", credentialId: credential.id, reason: "inactive" }
       }
       return { kind: "secret", credentialId: credential.id, credentialKind: parsed.kind, secret: parsed.token.accessToken }
+    }
+    case "aws_assume_role":
+    case "gcp_workload_identity": {
+      if (input.set.credential_mode !== "org") return { kind: "invalid_secret", credentialId: credential.id, message: "Federation requires an organization credential set." }
+      const lease = await mintFederatedCredential(parsed, input.identity, vertexOAuthScope(input.vertexAiScope))
+      if (lease.kind === "error") return { kind: "token_mint_failed", credentialId: credential.id, message: lease.message }
+      if (lease.kind === "aws_keys") return { kind: "aws_keys", credentialId: credential.id, credentialKind: "aws_assume_role", awsKeys: lease.awsKeys }
+      return { kind: "secret", credentialId: credential.id, credentialKind: "gcp_workload_identity", secret: lease.secret }
     }
     case "aws_keys":
       return { kind: "aws_keys", credentialId: credential.id, credentialKind: parsed.kind, awsKeys: parsed.awsKeys }
@@ -122,7 +135,7 @@ async function materialize(
       if (!input.mintGcpAccessToken) {
         return { kind: "token_mint_failed", credentialId: credential.id, message: "service-account token minting is not configured" }
       }
-      const minted = await input.mintGcpAccessToken({ credentialId: credential.id, serviceAccount: parsed.serviceAccount, now: input.now })
+      const minted = await input.mintGcpAccessToken({ credentialId: credential.id, serviceAccount: parsed.serviceAccount, now: input.now, scope: vertexOAuthScope(input.vertexAiScope) })
       if (minted.kind === "error") return { kind: "token_mint_failed", credentialId: credential.id, message: minted.message }
       return { kind: "secret", credentialId: credential.id, credentialKind: parsed.kind, secret: minted.accessToken }
     }
@@ -131,6 +144,7 @@ async function materialize(
 
 export async function resolveUpstreamCredential(input: {
   provider: GatewayProvider
+  vertexAiScope?: boolean
   scope: GatewayAccessScope
   selection: GatewayGrantSelection
   envNames: string[]
@@ -191,13 +205,13 @@ export async function resolveUpstreamCredential(input: {
   if (isExpired(credential, clock())) return set.credential_mode === "member"
     ? { kind: "auth_required", credentialId: credential.id, reason: "expired" }
     : { kind: "org_credential_expired", credentialId: credential.id }
-  const result = await materialize(credential, parsed, { envNames: input.envNames, now: clock(), mintGcpAccessToken: input.mintGcpAccessToken, mintAwsRoleCredentials: input.mintAwsRoleCredentials, set, apiScope, apiIssuer })
+  const result = await materialize(credential, parsed, { identity: input.scope, envNames: input.envNames, now: clock(), mintGcpAccessToken: input.mintGcpAccessToken, mintAwsRoleCredentials: input.mintAwsRoleCredentials, set, apiScope, apiIssuer, vertexAiScope: input.vertexAiScope ?? false })
   const snapshot = credential
   const isCurrent = async () => {
     const current = await input.loadProviderCredential(lookup)
     return current !== null && current.status === "active" && current.id === snapshot.id && current.kind === snapshot.kind
       && current.secret === snapshot.secret && current.expires_at?.getTime() === snapshot.expires_at?.getTime()
-      && (current.last_error ?? null) === (snapshot.last_error ?? null)
+      && (current.last_error ?? null) === (snapshot.last_error ?? null) && (current.scopes ?? null) === (snapshot.scopes ?? null)
       && (!isAdminRepairableKind(current.kind) || current.last_error !== "invalid_client")
       && !isExpired(current, clock())
   }
@@ -222,6 +236,7 @@ export const loadProviderCredentialFromDb: LoadProviderCredential = async (input
       expires_at: table.expires_at,
       status: table.status,
       last_error: table.last_error,
+      scopes: table.scopes,
     })
     .from(table)
     .where(and(

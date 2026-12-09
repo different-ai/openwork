@@ -808,7 +808,7 @@ function ensureDenApiBasePath(input: string | null | undefined): string | null {
 
 const HOSTED_DEN_APEX_HOST = "openworklabs.com";
 
-function isHostedDenHost(hostname: string): boolean {
+export function isHostedDenHost(hostname: string): boolean {
   const normalized = hostname.trim().toLowerCase();
   return normalized === HOSTED_DEN_APEX_HOST || normalized.endsWith(`.${HOSTED_DEN_APEX_HOST}`);
 }
@@ -3904,6 +3904,12 @@ export function createDenClient(options: {
         return { ok: false, error, message: getErrorMessage(raw.json, "Your computer didn't respond. Try again.") };
       }
       return { ok: true };
+    },
+
+    async uploadPersonalAgentThreadImage(orgId: string, agentId: string, input: { name: string; mediaType: string; data: string }) {
+      return requestJson<import("@openwork/types/den/personal-agents").PersonalAgentImage>(baseUrls,
+        `/v1/personal-agents/${encodeURIComponent(agentId)}/standing-chat/images`,
+        { method: "POST", token, organizationId: orgId, body: input, timeoutMs: 120_000 });
     },
 
     async stopPersonalAgentThread(orgId: string, agentId: string): Promise<void> {
