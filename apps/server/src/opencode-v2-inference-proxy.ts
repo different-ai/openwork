@@ -4,6 +4,8 @@ import { gatewayBase, record } from "./gateway-quota.js";
 import type { CloudProviderDenSession } from "./cloud-provider-sync.js";
 
 export type ProviderProxyFetch = (url: string, init?: RequestInit) => Promise<Response>;
+export const PROVIDER_CONNECT_CACHE_MS = 60_000;
+export type ProviderConnectCache = Map<string, { expires: number; data: unknown }>;
 export function providerProxyBaseAllowed(base: string): boolean {
   try {
     const url = new URL(base);
@@ -51,8 +53,9 @@ export async function proxyV2ProviderInference(input: {
   current: () => boolean;
   fetch: ProviderProxyFetch;
   active: Set<AbortController>;
+  connectCache?: ProviderConnectCache;
 }): Promise<Response> {
-  const { request, session, current, fetch: fetcher, active } = input;
+  const { request, session, current, fetch: fetcher, active, connectCache } = input;
   const url = new URL(request.url);
   const route = /^\/api\/v1\/providers\/(ipr_[a-z0-9]{1,128})\/(.+)$/.exec(url.pathname);
   if (request.method !== "POST" || request.headers.has("origin") || !route) return fail(404, "not_found");
@@ -90,15 +93,21 @@ export async function proxyV2ProviderInference(input: {
       }
     } finally { void reader.cancel().catch(() => {}); }
     if (!current() || signal.aborted) { release(); return fail(409, "provider_identity_changed"); }
-    const connected = await fetcher(`${session.baseUrl.replace(/\/+$/, "")}/v1/inference-providers/${providerId}/connect`, {
-      method: "GET", redirect: "error", signal,
-      headers: { accept: "application/json", authorization: `Bearer ${session.token}`,
-        ...(session.orgId ? { "x-openwork-org-id": session.orgId, "x-openwork-legacy-org-id": session.orgId } : {}) },
-    });
-    if (!current() || signal.aborted) { void connected.body?.cancel().catch(() => {}); release(); return fail(409, "provider_identity_changed"); }
-    if (!connected.ok) { void connected.body?.cancel().catch(() => {}); release(); return fail(connected.status === 401 || connected.status === 403 ? connected.status : 502, "provider_inference_unavailable"); }
-    const data: unknown = await connected.json();
-    if (!current() || signal.aborted) { release(); return fail(409, "provider_identity_changed"); }
+    const remembered = connectCache?.get(providerId);
+    const fresh = !remembered || remembered.expires <= Date.now();
+    let data = remembered?.data;
+    if (fresh) {
+      connectCache?.delete(providerId);
+      const connected = await fetcher(`${session.baseUrl.replace(/\/+$/, "")}/v1/inference-providers/${providerId}/connect`, {
+        method: "GET", redirect: "error", signal,
+        headers: { accept: "application/json", authorization: `Bearer ${session.token}`,
+          ...(session.orgId ? { "x-openwork-org-id": session.orgId, "x-openwork-legacy-org-id": session.orgId } : {}) },
+      });
+      if (!current() || signal.aborted) { void connected.body?.cancel().catch(() => {}); release(); return fail(409, "provider_identity_changed"); }
+      if (!connected.ok) { void connected.body?.cancel().catch(() => {}); release(); return fail(connected.status === 401 || connected.status === 403 ? connected.status : 502, "provider_inference_unavailable"); }
+      data = await connected.json();
+      if (!current() || signal.aborted) { release(); return fail(409, "provider_identity_changed"); }
+    }
     const provider = record(data) && record(data.inferenceProvider) ? data.inferenceProvider : null;
     const config = provider && record(provider.providerConfig) ? provider.providerConfig : null;
     const options = config && record(config.options) ? config.options : null;
@@ -106,6 +115,7 @@ export async function proxyV2ProviderInference(input: {
     const key = provider?.apiKey;
     if (!provider || provider.id !== providerId || typeof key !== "string" || !/^ow_gw_[A-Za-z0-9_-]+$/.test(key)
       || !base || !providerProxyBaseAllowed(base.href)) { release(); return fail(502, "provider_inference_unavailable"); }
+    if (fresh) connectCache?.set(providerId, { expires: Date.now() + PROVIDER_CONNECT_CACHE_MS, data });
     const npm = config?.npm;
     if ((azureDeployment && npm !== "@ai-sdk/azure")
       || (query.has("beta") && npm !== "@ai-sdk/anthropic" && npm !== "@ai-sdk/google-vertex/anthropic")) {
@@ -123,6 +133,7 @@ export async function proxyV2ProviderInference(input: {
     });
     if (!current() || signal.aborted) { void response.body?.cancel().catch(() => {}); release(); return fail(409, "provider_identity_changed"); }
     if (response.status >= 300 && response.status < 400) { void response.body?.cancel().catch(() => {}); release(); return fail(502, "provider_inference_unavailable"); }
+    if (response.status === 401 || response.status === 403) connectCache?.delete(providerId);
     const secrets = [session.token, key, JSON.stringify(session.token).slice(1, -1), JSON.stringify(key).slice(1, -1)];
     const safeHeaders = new Headers({ "cache-control": "no-store" });
     for (const name of ["content-type", "retry-after", "x-openwork-error-code", "x-openwork-usage-state", "x-should-retry"]) {
