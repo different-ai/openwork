@@ -60,6 +60,28 @@ test("members add creates one team before sending invitations into it", async ()
   assert.deepEqual(cli.lastJson().team, NEW_TEAM)
 })
 
+test("members add uses a team someone else created a moment earlier instead of stopping", async () => {
+  let raced = false
+  const cli = setUp({ routes: (call) => {
+    if (call.path === "/v1/teams" && call.method === "POST") {
+      raced = true
+      return { status: 409, body: { error: "team_exists", message: "A team with this name already exists." } }
+    }
+    if (raced && call.path === "/v1/org" && call.method === "GET") return { body: {
+      organization: ORG,
+      currentMember: { role: "owner", permissions: ["members.update"] },
+      members: [{ id: "member_1", role: "owner", user: OWNER }],
+      invitations: [],
+      teams: [EXISTING_TEAM, { ...NEW_TEAM, memberIds: [] }],
+    } }
+    return undefined
+  } })
+  assert.equal(await cli.add(FIRST, "--team", NEW_TEAM.name, "--create-team"), 0)
+  assert.deepEqual(cli.posts().at(-1), { path: "/v1/invitations", body: { email: FIRST, role: "member", teamId: NEW_TEAM.id } })
+  assert.equal(cli.lastJson().teamCreated, false)
+  assert.deepEqual(cli.lastJson().team, NEW_TEAM)
+})
+
 test("members add reuses an existing team with --create-team", async () => {
   const cli = setUp()
   assert.equal(await cli.add(FIRST, "--team", "platform", "--create-team"), 0)

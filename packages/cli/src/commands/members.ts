@@ -130,12 +130,17 @@ export async function add(context: Context): Promise<void> {
   let current = session
   let teamCreated = false
   if (teamRequest) {
-    const created = await withRecentSignIn(context, current, (fresh) => {
-      current = fresh
-      return api(context.io, fresh, teamRequest.method, teamRequest.path, teamRequest.body)
-    })
-    team = { id: parseTeamId(created), name: teamRequest.body.name }
-    teamCreated = true
+    try {
+      const created = await withRecentSignIn(context, current, (fresh) => {
+        current = fresh
+        return api(context.io, fresh, teamRequest.method, teamRequest.path, teamRequest.body)
+      })
+      team = { id: parseTeamId(created), name: teamRequest.body.name }
+      teamCreated = true
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 409 || error.code !== "team_exists") throw error
+      team = teamByIdOrName(parseOrgDetails(await api(context.io, current, "GET", "/v1/org")), teamRequest.body.name)
+    }
   }
   for (const result of toInvite) {
     try {
