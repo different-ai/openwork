@@ -4,6 +4,7 @@ import * as approvals from "./commands/approvals.ts"
 import * as artifacts from "./commands/artifacts.ts"
 import * as agents from "./commands/agents.ts"
 import * as audit from "./commands/audit.ts"
+import * as automations from "./commands/automations.ts"
 import * as auth from "./commands/auth.ts"
 import * as computers from "./commands/computers.ts"
 import * as config from "./commands/config.ts"
@@ -97,6 +98,15 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     "slack list": { usage: "agents slack list <id-or-name>", summary: "List the Slack channels an agent is in", run: agents.slackList },
     "slack add": { usage: "agents slack add <id-or-name> --channel <#channel-or-id> [--as <name>]", summary: "Put an agent in a Slack channel (invite the bot there first: /invite @openwork)", run: agents.slackAdd },
     "slack remove": { usage: "agents slack remove <id-or-name> --channel <#channel-or-id> [--force]", summary: "Take an agent out of a Slack channel", run: agents.slackRemove },
+  },
+  automations: {
+    list: { usage: "automations list [--all]", summary: "List your Cloud Automations, or with --all include archived ones", run: automations.list },
+    get: { usage: "automations get <id-or-name>", summary: "Show a Cloud Automation, its schedule and its latest run", run: automations.get },
+    create: { usage: "automations create <name> (--instructions <text> | --instructions-file <file>) (--at <HH:MM> [--on <days>] | --every <hours> | --once <date-time>) [--timezone <zone>] [--model <model-id> --provider <provider-id>]", summary: "Create a Cloud Automation that runs on a schedule as you", run: automations.create },
+    run: { usage: "automations run <id-or-name>", summary: "Run a Cloud Automation now", run: automations.run },
+    pause: { usage: "automations pause <id-or-name>", summary: "Stop a Cloud Automation's schedule; it can still be run by hand", run: automations.pause },
+    resume: { usage: "automations resume <id-or-name>", summary: "Start a paused Cloud Automation's schedule again", run: automations.resume },
+    delete: { usage: "automations delete <id-or-name> [--force]", summary: "Archive a Cloud Automation; its run history is kept", run: automations.remove },
   },
   approvals: {
     list: { usage: "approvals list [--pending] [--agent <id-or-name>]", summary: "List your Cloud coding push approvals, or filter to pending or one agent", run: approvals.list },
@@ -240,7 +250,7 @@ const TEXT_OPTIONS = [
   "teams", "file", "brief", "brief-file", "connectors", "budget", "per", "instructions", "at", "on", "timezone", "provider",
   "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask", "storage", "input", "workflow", "run", "filter",
   "header", "prefix", "rule", "api", "login", "program", "env", "username", "data", "link", "via", "key",
-  "poll", "wait", "set",
+  "poll", "wait", "set", "instructions-file", "every", "once", "model",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -403,6 +413,10 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       createTeam: values["create-team"] === true,
       set: textOption(values, "set"),
       clear: values.clear === true,
+      instructionsFile: textOption(values, "instructions-file"),
+      every: textOption(values, "every"),
+      once: textOption(values, "once"),
+      model: textOption(values, "model"),
     }
     const exitCode = await command.run({ io, flags, json, args })
     return typeof exitCode === "number" ? exitCode : 0

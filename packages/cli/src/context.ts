@@ -90,6 +90,10 @@ export type Flags = {
   createTeam: boolean
   set?: string
   clear: boolean
+  instructionsFile?: string
+  every?: string
+  once?: string
+  model?: string
 }
 
 export type Context = { io: Io; flags: Flags; json: boolean; args: string[] }

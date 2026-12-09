@@ -516,7 +516,7 @@ export async function connectors(context: Context): Promise<void> {
 const DAYS: Record<string, number> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 }
 const DAY_GROUPS: Record<string, number[]> = { weekdays: [1, 2, 3, 4, 5], weekends: [0, 6] }
 
-function daysOfWeek(value: string): number[] {
+export function daysOfWeek(value: string): number[] {
   const days = splitList(value).flatMap((entry) => {
     const lower = entry.toLowerCase()
     const day = DAY_GROUPS[lower] ?? (/^(sun|mon|tues?|wed(nes)?|thu(rs?)?|fri|sat(ur)?)(day)?s?$/.test(lower) ? [DAYS[lower.slice(0, 3)]] : undefined)
@@ -526,7 +526,7 @@ function daysOfWeek(value: string): number[] {
   return [...new Set(days)].sort((a, b) => a - b)
 }
 
-function timeOfDay(value: string | undefined): { hour: number; minute: number } {
+export function timeOfDay(value: string | undefined): { hour: number; minute: number } {
   const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(value ?? "")
   if (!match) throw new CliError("usage", "Say when it runs: --at HH:MM on a 24-hour clock, such as --at 16:00.")
   return { hour: Number(match[1]), minute: Number(match[2]) }
