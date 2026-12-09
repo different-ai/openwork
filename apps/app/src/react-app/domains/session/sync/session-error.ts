@@ -38,7 +38,9 @@ const reasonsByKind = {
   "session-group-assignment": "session_group_assignment", "config-invalid": "config_invalid", generic: "unknown",
 } as const satisfies Record<OpencodeSessionErrorKind, string>;
 
-type ManagedReason = typeof reasonsByKind[OpencodeSessionErrorKind] | "allowance_exhausted" | "auto_access_wall" | "gateway_failure" | "request_rejected";
+type ManagedReason = typeof reasonsByKind[OpencodeSessionErrorKind] | "allowance_exhausted" | "auto_access_wall" | "gateway_failure" | "request_rejected"
+  | "provider_payment_required" | "provider_not_found" | "provider_resource_gone" | "model_retired";
+type ReasonSource = "openwork_limit" | "access_wall" | "error_code" | "error_kind" | "http_status" | "http_status_and_message" | "none";
 type Responsible = "openwork" | "provider" | "user_account" | "user_action" | "unknown";
 
 const upstreamCodes = {
@@ -78,9 +80,31 @@ const normalizedCodes = {
   sqlite_cantopen: "database_error", sqlite_corrupt: "database_error", opencode_config_invalid: "config_invalid",
 } as const satisfies Record<string, ManagedReason>;
 
-const genericStatusReasons: Partial<Record<number, ManagedReason>> = {
-  400: "request_rejected", 402: "allowance_exhausted", 404: "model_unavailable", 410: "model_unavailable",
+const genericStatusReasons: Partial<Record<number, { reason: ManagedReason; model?: ManagedReason }>> = {
+  400: { reason: "request_rejected" }, 402: { reason: "provider_payment_required" },
+  404: { reason: "provider_not_found", model: "model_unavailable" }, 410: { reason: "provider_resource_gone", model: "model_retired" },
 };
+const MESSAGE_NAMES_MISSING_MODEL = /\bmodels?\b[^\n]{0,120}\b(not found|not exist|does not exist|unknown|unsupported|not supported|unavailable|deprecated|retired|decommissioned|no longer)\b|\b(unknown|invalid|unsupported|deprecated|retired) model\b|\bmodel_not_found\b/i;
+
+const SAFE_PROVIDER_ERROR_TYPES = new Set([
+  "invalid_request_error", "authentication_error", "permission_error", "permission_denied", "not_found_error", "not_found",
+  "rate_limit_error", "api_error", "overloaded_error", "server_error", "insufficient_quota", "billing_error",
+  "payment_required", "insufficient_credits", "credit_limit_exceeded", "model_not_found", "model_not_available",
+  "model_deprecated", "context_length_exceeded", "invalid_argument", "failed_precondition", "resource_exhausted",
+  "unavailable", "unauthenticated", "deadline_exceeded", "bad_request", "invalid_model", "unsupported_model",
+  "content_filter", "content_policy_violation", "safety", "timeout",
+]);
+function providerErrorType(records: unknown[]): string | null {
+  for (const record of records) {
+    for (const key of ["type", "status", "code"]) {
+      const value = recordValue(record, key);
+      if (typeof value !== "string" || !value.trim()) continue;
+      const normalized = value.trim().toLowerCase();
+      return SAFE_PROVIDER_ERROR_TYPES.has(normalized) ? normalized : "other";
+    }
+  }
+  return null;
+}
 
 type NormalizedCode = keyof typeof normalizedCodes;
 function isNormalizedCode(code: string): code is NormalizedCode {
@@ -105,7 +129,7 @@ function runErrorResponsible(reason: ManagedReason, code: NormalizedCode | null,
   if (code && Object.hasOwn(upstreamCodes, code) && (reason !== "rate_limited" || routeProvider === "openwork" || routeProvider === "openwork-free" || routeProvider?.startsWith("ipr_"))) return "provider";
   const managed = routeProvider === "openwork" || routeProvider === "openwork-free" || routeProvider?.startsWith("ipr_");
   const direct = routeProvider && !managed && !["ollama", "ollama-cloud", "lmstudio", "llama.cpp", "local", "opencode"].includes(routeProvider);
-  if (["rate_limited", "allowance_exhausted", "provider_credentials", "provider_access_denied"].includes(reason)) {
+  if (["rate_limited", "allowance_exhausted", "provider_payment_required", "provider_credentials", "provider_access_denied"].includes(reason)) {
     return managed ? "openwork" : direct ? "user_account" : "unknown";
   }
   if (reason === "provider_unavailable") return managed ? "unknown" : direct ? "provider" : "unknown";
@@ -127,15 +151,21 @@ export function taskRunErrorAnalytics(error: unknown, presentation: OpencodeSess
     : presentation.kind === "gateway-selection-required" ? "gateway_selection_required"
     : knownCode(wall?.code) ?? knownCode(recordValue(nested, "code")) ?? knownCode(recordValue(body, "code")) ?? knownCode(fields.code);
   const status = fields.status ?? Number(/\bHTTP (\d{3})\b/i.exec(fields.message ?? "")?.[1]);
-  const reason = hasModelsLimit || wall?.state === "limit" ? "allowance_exhausted"
-    : wall && !(error_code && Object.hasOwn(upstreamCodes, error_code)) ? "auto_access_wall"
-    : error_code ? normalizedCodes[error_code]
-    : presentation.kind === "generic" ? genericStatusReasons[status] ?? "unknown" : reasonsByKind[presentation.kind];
+  const byStatus = presentation.kind === "generic" ? genericStatusReasons[status] : undefined;
+  const namesModel = Boolean(byStatus?.model) && MESSAGE_NAMES_MISSING_MODEL.test([fields.message, fields.responseBody].filter(Boolean).join("\n"));
+  const [reason, reason_source]: [ManagedReason, ReasonSource] = hasModelsLimit || wall?.state === "limit" ? ["allowance_exhausted", "openwork_limit"]
+    : wall && !(error_code && Object.hasOwn(upstreamCodes, error_code)) ? ["auto_access_wall", "access_wall"]
+    : error_code ? [normalizedCodes[error_code], "error_code"]
+    : presentation.kind !== "generic" ? [reasonsByKind[presentation.kind], "error_kind"]
+    : byStatus && namesModel && byStatus.model ? [byStatus.model, "http_status_and_message"]
+    : byStatus ? [byStatus.reason, "http_status"]
+    : ["unknown", "none"];
   const responsible = hasModelsLimit || (wall && reason === "allowance_exhausted") ? "openwork"
     : runErrorResponsible(reason, error_code, routeModel?.providerId ?? model?.providerId);
   const requestId = fields.requestId ?? safeRequestId(recordValue(nested, "request_id"));
   return {
-    ...sessionErrorAnalyticsProperties(presentation.kind, model), reason, responsible, error_code,
+    ...sessionErrorAnalyticsProperties(presentation.kind, model), reason, reason_source, responsible, error_code,
+    provider_error_type: providerErrorType([nested, body]),
     http_status: Number.isInteger(status) && status >= 100 && status <= 599 ? status : null,
     gateway_request_id: requestId && /^[0-9a-f]{32}$/i.test(requestId) ? requestId : null,
   };

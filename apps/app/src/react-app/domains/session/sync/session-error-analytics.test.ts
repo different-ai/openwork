@@ -52,22 +52,67 @@ test("managed gateway codes and numeric HTTP status can be extracted from a wrap
   assert.equal(analytics(apiError(401, "EXPIRED_API_KEY"), "direct-provider").error_code, "api_key_expired");
 });
 
-test("names common provider HTTP failures that arrive without a recognised code", () => {
+function providerError(statusCode: number, error: Record<string, unknown>, message = "Provider request failed") {
+  return { name: "APIError", data: { statusCode, message, responseBody: JSON.stringify({ error }) } };
+}
+
+test("names provider HTTP failures without a code, and says the status is the evidence", () => {
   const cases = [
-    [404, "direct-provider", "model_unavailable", "unknown"],
-    [410, "direct-provider", "model_unavailable", "unknown"],
     [400, "ollama", "request_rejected", "unknown"],
-    [402, "direct-provider", "allowance_exhausted", "user_account"],
-    [402, "ollama-cloud", "allowance_exhausted", "unknown"],
+    [402, "direct-provider", "provider_payment_required", "user_account"],
+    [402, "ollama-cloud", "provider_payment_required", "unknown"],
+    [404, "direct-provider", "provider_not_found", "unknown"],
+    [410, "direct-provider", "provider_resource_gone", "unknown"],
   ] as const;
   for (const [status, provider, reason, responsible] of cases) {
     const result = analytics(apiError(status), provider);
     assert.equal(result.error_kind, "generic");
     assert.equal(result.http_status, status);
     assert.equal(result.reason, reason);
+    assert.equal(result.reason_source, "http_status");
     assert.equal(result.responsible, responsible);
     assert.equal(result.error_code, null);
   }
-  assert.equal(analytics(apiError(418), "direct-provider").reason, "unknown");
-  assert.equal(analytics(new Error("Provider request failed with HTTP 404"), "direct-provider").reason, "model_unavailable");
+  const teapot = analytics(apiError(418), "direct-provider");
+  assert.equal(teapot.reason, "unknown");
+  assert.equal(teapot.reason_source, "none");
+  assert.equal(analytics(new Error("Provider request failed with HTTP 404"), "direct-provider").reason, "provider_not_found");
+});
+
+test("only calls a 404 or 410 a model problem when the provider's message names the model", () => {
+  const missing = analytics(providerError(404, { message: "models/gemini-9 is not found for API version v1beta", status: "NOT_FOUND" }), "google");
+  assert.equal(missing.reason, "model_unavailable");
+  assert.equal(missing.reason_source, "http_status_and_message");
+  assert.equal(missing.provider_error_type, "not_found");
+  const retired = analytics(providerError(410, { message: "The model old-model has been deprecated" }), "opencode-go");
+  assert.equal(retired.reason, "model_retired");
+  const wrongAddress = analytics(providerError(404, { message: "Cannot POST /v2/chat" }), "direct-provider");
+  assert.equal(wrongAddress.reason, "provider_not_found");
+  assert.equal(wrongAddress.reason_source, "http_status");
+});
+
+test("a provider's billing failure never counts as an OpenWork allowance", () => {
+  const credits = analytics(providerError(402, { message: "Insufficient credits", type: "insufficient_credits" }), "openrouter");
+  assert.equal(credits.reason, "provider_payment_required");
+  assert.equal(credits.provider_error_type, "insufficient_credits");
+  const allowance = analytics(apiError(429, "openwork_models_allowance_reached", "openwork_models"), "openwork");
+  assert.equal(allowance.reason, "allowance_exhausted");
+  assert.equal(allowance.reason_source, "openwork_limit");
+});
+
+test("explicit codes and error kinds keep precedence over the status fallback", () => {
+  const coded = analytics(providerError(404, { code: "model_not_found", message: "no such route" }), "direct-provider");
+  assert.equal(coded.reason, "model_unavailable");
+  assert.equal(coded.reason_source, "error_code");
+  const rateLimited = analytics(apiError(429), "direct-provider");
+  assert.equal(rateLimited.reason, "rate_limited");
+  assert.equal(rateLimited.reason_source, "error_kind");
+});
+
+test("provider error types are kept only from a fixed list, so free text never reaches analytics", () => {
+  assert.equal(analytics(providerError(400, { type: "invalid_request_error" }), "direct-provider").provider_error_type, "invalid_request_error");
+  const leaky = analytics(providerError(400, { type: "user test@example.org /private/path" }), "direct-provider");
+  assert.equal(leaky.provider_error_type, "other");
+  assert.doesNotMatch(JSON.stringify(leaky), /test@example.org|private\/path/);
+  assert.equal(analytics(apiError(400), "direct-provider").provider_error_type, null);
 });
