@@ -85,6 +85,7 @@ import { resolveAppIdentifier, resolveUserDataPath } from "./dev-profile.mjs";
 import { fetchAgentContextDiagnosticsResponse } from "./agent-context-diagnostics-fetch.mjs";
 import { fetchFiniteDesktopHttp } from "./finite-http-fetch.mjs";
 import { createDesktopBootstrapSetter } from "./desktop-bootstrap-ipc.mjs";
+import { createEnterpriseActivationConfirm } from "./enterprise-activation-confirm.mjs";
 import { createDesktopTransferRegistry } from "./binary-transfer.mjs";
 import {
   createLinuxDesktopIntegration,
@@ -94,6 +95,7 @@ import { createComputerRequestAnswers } from "./session-runner-computer-requests
 import { applyDesktopEngineForcePolicy } from "./engine-force-policy.mjs";
 import {
   desktopActivationRequired,
+  enterpriseActivationComplete,
   enterprisePreactivationCommandAllowed,
   resolveDesktopDistribution,
 } from "./desktop-distribution.mjs";
@@ -1588,6 +1590,12 @@ async function onDesktopActivated() {
   await runtimeManager.prepareFreshRuntime();
 }
 
+const confirmActivation = createEnterpriseActivationConfirm({
+  showMessageBox: (window, options) => dialog.showMessageBox(window, options),
+  getWindow: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow : null,
+  env: process.env,
+});
+
 const setDesktopBootstrapFromIpc = createDesktopBootstrapSetter({
   store: workspaceStore,
   fetcher: electronNet.fetch,
@@ -1596,27 +1604,63 @@ const setDesktopBootstrapFromIpc = createDesktopBootstrapSetter({
   isDevMode,
   onActivated: onDesktopActivated,
   desktopActivationRequired,
+  confirmActivation,
 });
 
-async function persistConnectLinkClaims(claims) {
-  return withStartupPhase("org.activation", () => persistConnectLinkClaimsInner(claims));
+/** @typedef {import("@openwork/types/desktop-ipc").DesktopCommandResult<"connectLinkAccept">} ConnectLinkAcceptResult */
+
+/**
+ * @param {import("@openwork/types/connect-link").ConnectLinkVerifySuccess} verified
+ * @returns {Promise<ConnectLinkAcceptResult>}
+ */
+async function persistConnectLinkClaims(verified) {
+  return setDesktopBootstrapFromIpc.runExclusive(() => persistConnectLinkClaimsInner(verified));
 }
 
-async function persistConnectLinkClaimsInner(claims) {
+/**
+ * @param {import("@openwork/types/connect-link").ConnectLinkVerifySuccess} verified
+ * @returns {Promise<ConnectLinkAcceptResult>}
+ */
+async function persistConnectLinkClaimsInner({ claims, transport }) {
+  const signed = transport === "signed";
+  const replayed = /** @type {const} */ ({ ok: false, code: "replayed", message: "This connect link was already used on this machine." });
+  if (signed && await connectLinkReplayGuard.has(claims.jti)) return replayed;
+
   const previous = workspaceStore.readDesktopBootstrapConfigSync();
-  const config = await persistConnectLinkBranding(claims, {
-    persistBootstrap: (config, activation) => workspaceStore.setDesktopBootstrapConfig(config, activation),
-    applyBrandIconUrl: (iconUrl) => applyBrandIconUrl(iconUrl).catch((error) =>
-      brandIconFailure("connect-apply-failed", error)),
-    activatedAt: DESKTOP_DISTRIBUTION.flavor === "enterprise" ? new Date().toISOString() : null,
-  });
-  if (
-    desktopActivationRequired(DESKTOP_DISTRIBUTION, previous)
-    && !desktopActivationRequired(DESKTOP_DISTRIBUTION, config)
-  ) {
-    await onDesktopActivated();
+  const enterprise = DESKTOP_DISTRIBUTION.flavor === "enterprise";
+  if (enterprise) {
+    const origin = new URL(claims.den.baseUrl).origin;
+    const activation = enterpriseActivationComplete(previous) ? previous.enterpriseActivation : null;
+    const previousOrigin = activation ? new URL(activation.denBaseUrl).origin : null;
+    const previousApiOrigin = activation?.denApiBaseUrl ? URL.parse(activation.denApiBaseUrl)?.origin ?? null : null;
+    const claimedApiOrigin = claims.den.apiBaseUrl ? new URL(claims.den.apiBaseUrl).origin : null;
+    const apiOrigin = claimedApiOrigin && claimedApiOrigin !== origin ? claimedApiOrigin : null;
+    const trustChanges = origin !== previousOrigin || (apiOrigin !== null && apiOrigin !== previousApiOrigin);
+    if (trustChanges && !await confirmActivation({ origin, apiOrigin, previousOrigin })) {
+      return { ok: false, code: "activation_declined", message: "Activation was cancelled." };
+    }
   }
-  return config;
+
+  // Consume only after confirmation, but before mutating bootstrap. If the
+  // replay ledger cannot be persisted, fail closed and leave bootstrap alone.
+  if (signed && !await connectLinkReplayGuard.remember(claims.jti)) return replayed;
+
+  return withStartupPhase("org.activation", async () => {
+    const config = await persistConnectLinkBranding(claims, {
+      persistBootstrap: (config, activation) => workspaceStore.setDesktopBootstrapConfig(config, activation),
+      requireActivation: previous.requireActivation,
+      applyBrandIconUrl: (iconUrl) => applyBrandIconUrl(iconUrl).catch((error) =>
+        brandIconFailure("connect-apply-failed", error)),
+      activatedAt: enterprise ? new Date().toISOString() : null,
+    });
+    if (
+      desktopActivationRequired(DESKTOP_DISTRIBUTION, previous)
+      && !desktopActivationRequired(DESKTOP_DISTRIBUTION, config)
+    ) {
+      await onDesktopActivated();
+    }
+    return { ok: true, config };
+  });
 }
 
 function normalizePlatform(value) {
@@ -2241,6 +2285,13 @@ function applyNativeTheme(mode) {
   return true;
 }
 
+function assertDesktopBootstrapSender(event) {
+  const contents = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
+  if (!contents || event.sender !== contents || !event.senderFrame || event.senderFrame !== contents.mainFrame) {
+    throw new Error("Linking or changing the desktop configuration requires the main OpenWork window.");
+  }
+}
+
 // Desktop IPC command registry. Every command invokable from the renderer's
 // desktopBridge Proxy (apps/app/src/app/lib/desktop.ts) has exactly one
 // entry here; handlers receive the ipcMain event followed by the renderer
@@ -2248,7 +2299,8 @@ function applyNativeTheme(mode) {
 // DesktopCommandMap contract (packages/types/src/desktop-ipc.ts): a missing,
 // extra, or renamed command fails `pnpm --filter @openwork/desktop
 // typecheck:electron`.
-/** @type {import("@openwork/types/desktop-ipc").DesktopCommandHandlers<import("electron").IpcMainInvokeEvent>} */
+/** @typedef {import("@openwork/types/desktop-ipc").DesktopCommandHandlers<import("electron").IpcMainInvokeEvent>} DesktopCommandHandlers */
+/** @type {DesktopCommandHandlers} */
 const desktopCommandHandlers = {
   "__startNativeDictation": async (event, requestId) => startNativeDictation.start(event, mainWindow, requestId),
   "__cancelNativeDictationStart": async (event, requestId) => startNativeDictation.cancel(event, requestId),
@@ -2534,15 +2586,17 @@ const desktopCommandHandlers = {
       return typeof input?.sessionId === "string" && typeof input?.secretRef === "string" && browserSecrets.remove(input.sessionId, input.secretRef);
   },
   "getDesktopBootstrapConfig": async (event, ...args) => {
-      return workspaceStore.getDesktopBootstrapConfig();
+      return setDesktopBootstrapFromIpc.runExclusive(() => workspaceStore.getDesktopBootstrapConfig());
   },
   "debugDesktopBootstrapConfig": async (event, ...args) => {
       return workspaceStore.debugDesktopBootstrapConfig();
   },
-  "clearDesktopBootstrapConfig": async (event, ...args) => {
-      return workspaceStore.clearDesktopBootstrapConfig();
+  "clearDesktopBootstrapConfig": async (event) => {
+      assertDesktopBootstrapSender(event);
+      return setDesktopBootstrapFromIpc.runExclusive(() => workspaceStore.clearDesktopBootstrapConfig());
   },
   "setDesktopBootstrapConfig": async (event, ...args) => {
+      assertDesktopBootstrapSender(event);
       return setDesktopBootstrapFromIpc(args[0] ?? {});
   },
   "connectLinkVerify": async (event, ...args) => {
@@ -2557,24 +2611,12 @@ const desktopCommandHandlers = {
       return verified;
   },
   "connectLinkAccept": async (event, ...args) => {
-      // The renderer passes the raw URL back after the user confirmed; claims
-      // shaped in the renderer are never trusted (desktop-ipc trust boundary).
+      assertDesktopBootstrapSender(event);
+      // The renderer passes the raw URL back; only the main process verifies it
+      // and confirms any change of activation origin with a native dialog.
       const verified = await acceptConnectLink(String(args[0] ?? ""));
       if (verified.ok === false) return verified;
-      if (verified.transport === "exchange") {
-        const config = await persistConnectLinkClaims(verified.claims);
-        return { ok: true, config };
-      }
-      if (await connectLinkReplayGuard.has(verified.claims.jti)) {
-        return { ok: false, code: "replayed", message: "This connect link was already used on this machine." };
-      }
-      // Consume before mutation. If the replay ledger cannot be persisted,
-      // fail closed and leave the existing bootstrap untouched.
-      if (!(await connectLinkReplayGuard.remember(verified.claims.jti))) {
-        return { ok: false, code: "replayed", message: "This connect link was already used on this machine." };
-      }
-      const config = await persistConnectLinkClaims(verified.claims);
-      return { ok: true, config };
+      return persistConnectLinkClaims(verified);
   },
   "nukeOpenworkAndOpencodeConfigPreview": async (event, ...args) => {
       return buildNukeManifest({
@@ -2736,7 +2778,7 @@ const desktopCommandHandlers = {
       );
   },
   "resetOpenworkState": async (event, ...args) => {
-      return workspaceStore.resetOpenworkState();
+      return setDesktopBootstrapFromIpc.runExclusive(() => workspaceStore.resetOpenworkState());
   },
   "opencodeMcpAuth": async (event, ...args) => {
       return runtimeManager.opencodeMcpAuth(String(args[0] ?? "").trim(), String(args[1] ?? "").trim());
@@ -3013,7 +3055,12 @@ async function handleDesktopInvoke(event, command, ...args) {
   try {
     return await handler(event, ...args);
   } catch (error) {
-    throw new Error(desktopErrorMessageWithCauses(error), { cause: error });
+    const message = desktopErrorMessageWithCauses(error);
+    // Electron only carries the message of an invoke rejection to the renderer.
+    const prefix = command === "setDesktopBootstrapConfig" && error?.code === "activation_declined"
+      ? "activation_declined: "
+      : "";
+    throw new Error(prefix + message, { cause: error });
   }
 }
 

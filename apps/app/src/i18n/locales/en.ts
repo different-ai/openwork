@@ -609,6 +609,8 @@ export default {
   "connect.confirm_signin_note": "The link only configures the app — it never signs you in. You'll sign in with your organization account next.",
   "connect.confirm_cta": "Connect",
   "connect.applying": "Connecting…",
+  "connect.linking_cancelled_title": "Link this app",
+  "connect.linking_cancelled": "Linking was cancelled. Open the link again to link this app, or ask your IT team for a new link.",
   "connect.error_title": "This link can't be used",
   "connect.error_expired": "The connection link has expired. Return to the organization download page and click Open again.",
   "connect.error_unknown_kid": "This link was signed with a newer key than this app knows. Update OpenWork and try again.",

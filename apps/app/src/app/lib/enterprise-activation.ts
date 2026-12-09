@@ -21,15 +21,29 @@ function activationRequirement(distribution: DesktopDistributionInfo, bootstrap:
         : distribution.requireActivation);
 }
 
+function enterpriseActivationComplete(activation: ActivationBootstrap["enterpriseActivation"]): boolean {
+  if (
+    !activation
+    || typeof activation !== "object"
+    || typeof activation.activatedAt !== "string"
+    || !activation.activatedAt.trim()
+    || typeof activation.denBaseUrl !== "string"
+  ) return false;
+
+  try {
+    const { protocol } = new URL(activation.denBaseUrl.trim());
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export function enterpriseActivationRequired(
   distribution: DesktopDistributionInfo,
   bootstrap: ActivationBootstrap,
 ) {
   return activationRequirement(distribution, bootstrap)
-    && !(
-      bootstrap.enterpriseActivation?.activatedAt
-      && bootstrap.enterpriseActivation?.denBaseUrl
-    );
+    && !enterpriseActivationComplete(bootstrap.enterpriseActivation);
 }
 
 export function outboundEgressAllowed(
