@@ -13,6 +13,8 @@ import { startWorkbotProactiveWorker } from "./workbot-proactive/worker.js"
 import { startHarnessFeedbackWorker } from "./harness-feedback/worker.js"
 import { startSupportTriageWorker } from "./support-triage/worker.js"
 import { env } from "./env.js"
+import { client } from "./db.js"
+import { configureSupplementaryTextStorage } from "@openwork-ee/den-db"
 import { describeRedisCacheConfig } from "./cache.js"
 import { appLogger } from "./observability/logger.js"
 import { shutdownObservability } from "./observability/runtime.js"
@@ -40,6 +42,13 @@ import { configureRemoteSessionSignalRedis } from "./remote-sessions/work-signal
 import { startRemoteSessionTailSweepLoop } from "./remote-sessions/tails.js"
 
 configureRemoteSessionSignalRedis(env.databaseRedisUrl)
+
+void configureSupplementaryTextStorage(client).then((columns) => {
+  if (columns.length === 0) return
+  appLogger.warn("database columns cannot store emoji; keeping emoji by folding them", { component: "server", columns, hint: "Run the den-db bootstrap to convert these columns to utf8mb4." })
+}, (error: unknown) => {
+  appLogger.warn("could not check database character sets", { component: "server", error })
+})
 
 const stopSlackAssistantWorker = startSlackAssistantWorker()
 const stopSlackDesktopHandoffWorker = startSlackDesktopHandoffWorker()

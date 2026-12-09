@@ -3,9 +3,11 @@ import { createRetryingPlanetScaleFetch } from "./transient-retry"
 import { drizzle } from "drizzle-orm/mysql2"
 import { drizzle as drizzlePlanetScale } from "drizzle-orm/planetscale-serverless"
 import { withReplicas, type MySQLWithReplicas } from "drizzle-orm/mysql-core"
-import type { FieldPacket, QueryOptions, QueryResult } from "mysql2"
+import type { FieldPacket, QueryOptions, QueryResult, RowDataPacket } from "mysql2"
 import mysql from "mysql2/promise"
 import { parseMySqlConnectionConfig } from "./mysql-config"
+import { supplementaryTextColumnsWithoutUtf8mb4 } from "./schema-repairs"
+import { setSupplementaryTextFolding } from "./supplementary-text"
 import * as schema from "./schema"
 import type { Logger } from "drizzle-orm/logger"
 
@@ -441,4 +443,21 @@ export function createDenDb(input: {
     ? (drizzle(readClient, { schema, mode: "default", logger: input.logger }) as unknown as DenPrimaryDb)
     : primary
   return { client, readClient, db: route(primary, replica) }
+}
+
+/**
+ * Checks once whether the emoji-holding columns can store characters above
+ * U+FFFF and turns folding on when they cannot, so writes keep emoji instead
+ * of failing. PlanetScale databases are utf8mb4 and need no check.
+ */
+export async function configureSupplementaryTextStorage(client: ReturnType<typeof createDenDb>["client"]) {
+  if (client instanceof Client) return []
+  const missing = await supplementaryTextColumnsWithoutUtf8mb4({
+    query: async (sql, args) => {
+      const [rows] = await client.query<RowDataPacket[]>(sql, args)
+      return rows
+    },
+  })
+  setSupplementaryTextFolding(missing.length > 0)
+  return missing
 }
