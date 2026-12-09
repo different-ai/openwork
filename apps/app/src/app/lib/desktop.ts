@@ -112,6 +112,10 @@ declare global {
         command: C,
         ...args: DesktopCommandArgs<C>
       ) => Promise<DesktopCommandResult<C>>;
+      windowInView?: {
+        get?: () => boolean;
+        onChange?: (callback: (inView: boolean) => void) => () => void;
+      };
       sessionPins?: {
         read: () => { ok: true; pins: string[] | null } | { ok: false; error: string };
         update: (change: { previous: string[]; next: string[] }) => { ok: true; pins: string[] } | { ok: false; error: string };

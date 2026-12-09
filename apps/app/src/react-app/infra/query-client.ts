@@ -1,5 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 
+import { pauseQueryPollingOutOfView } from "./window-in-view";
+
 type QueryClientGlobal = typeof globalThis & {
   __owReactQueryClient?: QueryClient;
 };
@@ -19,6 +21,7 @@ export function getReactQueryClient(): QueryClient {
     queryClient.setQueryDefaults(queryKey, { gcTime: Infinity });
   }
 
+  pauseQueryPollingOutOfView();
   target.__owReactQueryClient = queryClient;
   return target.__owReactQueryClient;
 }

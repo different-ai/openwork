@@ -138,6 +138,7 @@ import {
 } from "./floating-view-window.mjs";
 import { createStartupLog, startupPhase, withStartupPhase } from "./startup-log.mjs";
 import { createWindowStateStore } from "./window-state.mjs";
+import { trackWindowInView } from "./window-in-view.mjs";
 
 // Startup milestones (epoch ms) for the renderer's one-per-launch startup
 // report to Den. The OS process creation time includes module loading; the
@@ -1337,6 +1338,7 @@ const IDLE_ROUTER_INFO = Object.freeze({
 });
 
 let mainWindow = null;
+let mainWindowInView = null;
 const pendingDeepLinks = [];
 const nativeContextMenus = createNativeContextMenus({ Menu, clipboard, getWindow: () => mainWindow });
 
@@ -3152,6 +3154,17 @@ async function createMainWindowInner() {
   mainWindow.on("enter-full-screen", publishFullscreen);
   mainWindow.on("leave-full-screen", publishFullscreen);
 
+  const trackedWindow = mainWindow;
+  const windowInView = trackWindowInView({
+    window: trackedWindow,
+    powerMonitor,
+    alwaysInView: remoteDebugPort > 0,
+    publish: (inView) => {
+      if (!trackedWindow.isDestroyed()) trackedWindow.webContents.send("openwork:window-in-view", inView);
+    },
+  });
+  mainWindowInView = windowInView;
+
   mainWindow.webContents.on("context-menu", (_event, params) => {
     void nativeContextMenus.showEditing(params).catch((error) => {
       console.warn("[context-menu] Could not open editing menu", error);
@@ -3184,6 +3197,8 @@ async function createMainWindowInner() {
 
   mainWindow.on("closed", () => {
     browserPanel.destroy();
+    windowInView.dispose();
+    if (mainWindowInView === windowInView) mainWindowInView = null;
     mainWindow = null;
   });
 
@@ -3319,6 +3334,9 @@ ipcMain.on("openwork:desktop-distribution-sync", (event) => {
 });
 ipcMain.on("openwork:window-fullscreen-sync", (event) => {
   event.returnValue = BrowserWindow.fromWebContents(event.sender)?.isFullScreen() ?? false;
+});
+ipcMain.on("openwork:window-in-view-sync", (event) => {
+  event.returnValue = event.sender === mainWindow?.webContents ? mainWindowInView?.inView() ?? true : true;
 });
 const fromAnalyticsFrame = (event) => Boolean(mainWindow && event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame);
 /** @type {{ host: string, key: string, distinctId: string } | null | undefined} */
