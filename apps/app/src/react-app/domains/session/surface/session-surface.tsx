@@ -191,6 +191,7 @@ import {
   type ComposerSessionState,
   useComposerStateStore,
 } from "./composer-state-store";
+import { composerWithWithdrawnFollowUps } from "./composer/undelivered-follow-ups";
 import { MessageList } from "@/components/chat/message-list";
 import { MessageListProvider, type DispatchAction } from "@/components/chat/message-list-provider";
 import { createPortableReplyCopyAdapter } from "./message-copy-actions";
@@ -1068,8 +1069,18 @@ function restoreStoppedQueue(sessionId: string) {
 function restoreUndeliveredInput(sessionId: string, owner: string, input: readonly UndeliveredInput[]) {
   const withdrawn = new Set(input.map((item) => item.id));
   const composerState = useComposerStateStore.getState();
-  composerState.setDraft(sessionId, [getComposerDraft(composerState, sessionId), ...input.map((item) => item.text)]
-    .filter((text) => text.trim().length > 0).join("\n\n"));
+  const sent = new Map((composerState.pendingMessages[owner] ?? []).map((item) => [item.serverMessageId ?? item.draft.messageId, item.composer]));
+  const restored = composerWithWithdrawnFollowUps({
+    draft: getComposerDraft(composerState, sessionId),
+    attachments: getComposerAttachments(composerState, sessionId),
+    mentions: getComposerMentions(composerState, sessionId),
+    pasteParts: getComposerPasteParts(composerState, sessionId),
+    revertMessageId: null,
+  }, input, sent);
+  composerState.setDraft(sessionId, restored.draft);
+  composerState.setAttachments(sessionId, restored.attachments);
+  composerState.setMentions(sessionId, restored.mentions);
+  composerState.setPasteParts(sessionId, restored.pasteParts);
   useComposerStateStore.setState((state) => ({ pendingMessages: {
     ...state.pendingMessages,
     [owner]: (state.pendingMessages[owner] ?? []).filter((item) => !withdrawn.has(item.serverMessageId ?? item.draft.messageId ?? "")),
@@ -1658,6 +1669,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     [snapshot, snapshotOwnerMatches, transcriptState, hasFullHistory, openingHistory.latestHistory, openingHistory.pageMessages],
   );
   const pendingMessages = useComposerStateStore((state) => state.pendingMessages[sessionOwner]);
+  const waitingFollowUpIds = useFollowUpDeliveryStore((state) =>
+    state.booksByWorkspaceId[props.workspaceId]?.[props.sessionId] ?? NO_WAITING_FOLLOW_UPS);
   const [submittedMessage, setSubmittedMessage] = useState<{ owner: string; id: string } | null>(null);
   const failedDraft = useComposerStateStore((state) => state.failedDrafts[sessionOwner]?.[0]);
   const pendingReconciliation = useMemo(() => {
@@ -1676,6 +1689,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           && Boolean(acknowledgementText?.trim()) && v2AcknowledgementText(message.parts) === acknowledgementText)));
       const { parts, attachmentsReady } = pendingMessageParts(text, pending.attachments, match?.parts, pendingDraftTextParts(pending.parts));
       if (!match) {
+        if (item.heldForDelivery) return [];
         const submissionIds = new Set(item.submissionMessageIds);
         const previousIndex = messages.findLastIndex((message) => submissionIds.has(message.id) || precedingPendingIds.has(message.id));
         messages.splice(previousIndex + 1, 0, { id: pending.messageId, role: "user", parts,
@@ -1690,7 +1704,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       messages[messages.indexOf(match)] = { ...match, parts };
       const textReady = !text.trim()
         || match.parts.some((part) => part.type === "text" && part.text.trim());
-      if (attachmentsReady && textReady && item.settled) return [];
+      if (attachmentsReady && textReady && item.settled) {
+        if (!waitingFollowUpIds.includes(match.id)) return [];
+        return [item.serverMessageId === match.id && item.heldForDelivery ? item : { ...item, serverMessageId: match.id, heldForDelivery: true }];
+      }
       return [item.serverMessageId === match.id ? item : { ...item, serverMessageId: match.id }];
     });
     const acknowledgedIds = new Map([...messageIdReplacements].map(([serverId, pendingId]) => [pendingId, serverId]));
@@ -1703,7 +1720,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         ? { ...item, submissionMessageIds, previousMessageIds: [...item.previousMessageIds, ...claimed] }
         : item;
     }) };
-  }, [baseRenderedMessages, pendingMessages, props.opencodeBaseUrl, rejectedTurns, rejectedOwner]);
+  }, [baseRenderedMessages, pendingMessages, props.opencodeBaseUrl, rejectedTurns, rejectedOwner, waitingFollowUpIds]);
   const inputHistory = useMemo(() => deriveComposerHistory(pendingReconciliation.messages), [pendingReconciliation.messages]);
   const remainingPendingMessages = pendingReconciliation.remaining;
   useEffect(() => {
@@ -2231,8 +2248,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const shellBook = useBackgroundShellStore((state) => state.booksByWorkspaceId[props.workspaceId]);
   const runningShells = shellBook?.running;
   const backgroundShells = useMemo(() => sessionBackgroundShells(runningShells, props.sessionId), [runningShells, props.sessionId]);
-  const waitingFollowUpIds = useFollowUpDeliveryStore((state) =>
-    state.booksByWorkspaceId[props.workspaceId]?.[props.sessionId] ?? NO_WAITING_FOLLOW_UPS);
   const dismissThreadQuestionBeforeSendRef = useRef(false);
   const followUpSuggestion = useFollowUpSuggestion({
     enabled: !archived && !snapshot?.session.parentID,
