@@ -5,6 +5,7 @@ import { Hono } from "hono"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { createProviderCatalog } from "@openwork-ee/gateway-catalog"
 import { createGcpServiceAccountTokenMinter } from "@openwork-ee/gateway-upstreams"
+import { gatewayAccountingUnavailableResponse } from "@openwork/types/den/gateway-usage-limits"
 import type { GatewayAccessRow } from "../src/provider-access.js"
 import type { GatewayCredential } from "../src/provider-credentials.js"
 import type { InferenceAuthVariables } from "../src/middleware/inference-auth.js"
@@ -13,6 +14,8 @@ import type { OrganizationVariables } from "../src/middleware/org-context.js"
 process.env.DATABASE_URL ??= "mysql://fixture:fixture@127.0.0.1:1/fixture"
 process.env.DEN_DB_ENCRYPTION_KEY ??= "fixture-encryption-key-0000000000000000"
 const { registerGatewayRoutes, gatewayPathPrefix } = await import("../src/gateway.js")
+const { isGatewayUsageAccountable } = await import("../src/usage-limits.js")
+const priced = { getModelPrice: () => ({ input: 1, output: 1, cacheRead: null, cacheWrite: null, reasoning: null }) }
 const full = "https://www.googleapis.com/auth/cloud-platform"
 const narrow = "https://www.googleapis.com/auth/aiplatform"
 const privateKey = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" })
@@ -58,7 +61,7 @@ for (const mode of ["org", "member"] as const) {
       catalog: createProviderCatalog({ "google-vertex": config }), mintGcpAccessToken, now: () => now, vertexAiScopeEnabled: async () => limited,
       loadGatewayProvider: async () => ({ id: providerId, organization_id: organizationId, provider_id: config.id, provider_config: config, status: "active", settings }),
       loadGatewayAccess: async () => [row], loadMemberGatewayAccess: async () => [], loadProviderCredential: async () => credential,
-      checkUsage: async () => null, insertRequestLog: async () => {}, updateRequestLog: async () => true,
+      checkUsage: async (input) => isGatewayUsageAccountable(input, priced) ? null : gatewayAccountingUnavailableResponse(), insertRequestLog: async () => {}, updateRequestLog: async () => true,
       reporter: { request: () => {}, handledError: () => {} },
       fetch: async (url, init) => {
         const req = new Request(url, init)
@@ -73,6 +76,8 @@ for (const mode of ["org", "member"] as const) {
     assert.equal((await send("generateContent")).status, 200)
     assert.equal((await send("countTokens")).status, 200)
     assert.deepEqual(sent, ["generateContent Bearer compatible", "countTokens Bearer compatible"])
+    assert.equal((await send("embedContent")).status, 503)
+    assert.equal(sent.length, 2)
     limited = true
     if (mode === "member") {
       assert.notEqual((await send("generateContent")).status, 200)
