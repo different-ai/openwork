@@ -25,3 +25,29 @@ test("the form accepts exactly the passwords the server's rules accept", () => {
     assert.equal(passwordMeetsRules(password), firstFailedPasswordRule(password) === null, password);
   }
 });
+
+test("edge characters tick the same rules the server enforces", () => {
+  const cases: Array<[string, string[]]> = [
+    ["Élongpass1!", ["password_missing_uppercase"]],
+    ["ÉLONGPASS1!", ["password_missing_lowercase"]],
+    ["Longpass 1a", ["password_missing_special_character"]],
+    ["Longpass1😀", ["password_missing_special_character"]],
+    ["Longpass1€", ["password_missing_special_character"]],
+    ["Longpass１!", ["password_missing_digit"]],
+    ["Longpass٣!", ["password_missing_digit"]],
+    ["Aa1!aaa", ["password_too_short"]],
+    ["Aa1!aaaa", []],
+    [`Aa1!${"a".repeat(28)}`, []],
+  ];
+  for (const [password, expected] of cases) {
+    assert.deepEqual(unmet(password), expected, password);
+    assert.equal(firstFailedPasswordRule(password)?.id ?? null, expected[0] ?? null, password);
+  }
+});
+
+test("labels name the exact characters that count", () => {
+  const labels = passwordRuleStates("").map((rule) => rule.label);
+  assert.ok(labels.includes("An uppercase letter (A–Z)"));
+  assert.ok(labels.includes("A lowercase letter (a–z)"));
+  assert.ok(labels.includes("A number (0–9)"));
+});
