@@ -62,7 +62,8 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     presets: { usage: "connectors presets", summary: "List the services OpenWork can add by name", run: connectors.presets },
     add: { usage: `connectors add <name> [--url <url>] [--auth oauth|apikey|none] [--name <label>] [--credentials personal|shared] ${AUDIENCE_USAGE}`, summary: "Add a connector for everyone, teams or people", run: connectors.add },
     access: { usage: `connectors access <id-or-name> ${AUDIENCE_USAGE}`, summary: "Replace who can use a connector", run: connectors.access },
-    tools: { usage: "connectors tools <id-or-name> [--teams <ids-or-names>] [--members <emails>] [--allow <tools>] [--block <tools>] [--ask <tools>] [--reset]", summary: "List a connector's tools, or set per-team or per-person tool subsets", run: connectors.tools },
+    tools: { usage: "connectors tools <id-or-name> [--everyone] [--teams <ids-or-names>] [--members <emails>] [--allow <tools>] [--block <tools>] [--ask <tools>] [--reset]", summary: "List a connector's tools, or set tool rules for everyone, teams or people", run: connectors.tools },
+    "written-rules": { usage: "connectors written-rules [--set <text> | --file <path> | --clear]", summary: "Show or replace the organization's written tool rules: plain-language guidance for every chat and agent", run: connectors.writtenRules },
     "read-only": { usage: "connectors read-only <id-or-name> [--teams <ids-or-names>] [--members <emails>]", summary: "Turn off every tool that can change something, for everyone or chosen teams/people", run: connectors.readOnly },
     "read-write": { usage: "connectors read-write <id-or-name> [--teams <ids-or-names>] [--members <emails>]", summary: "Allow every tool again, or clear per-team/per-person restrictions", run: connectors.readWrite },
   },
@@ -239,7 +240,7 @@ const TEXT_OPTIONS = [
   "teams", "file", "brief", "brief-file", "connectors", "budget", "per", "instructions", "at", "on", "timezone", "provider",
   "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask", "storage", "input", "workflow", "run", "filter",
   "header", "prefix", "rule", "api", "login", "program", "env", "username", "data", "link", "via", "key",
-  "poll", "wait",
+  "poll", "wait", "set",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -271,6 +272,7 @@ function parse(argv: string[]) {
         urgent: { type: "boolean" },
         start: { type: "boolean" },
         "create-team": { type: "boolean" },
+        clear: { type: "boolean" },
         ...Object.fromEntries(TEXT_OPTIONS.map((option) => [option, { type: "string" } as const])),
       },
     })
@@ -399,6 +401,8 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       poll: textOption(values, "poll"),
       wait: textOption(values, "wait"),
       createTeam: values["create-team"] === true,
+      set: textOption(values, "set"),
+      clear: values.clear === true,
     }
     const exitCode = await command.run({ io, flags, json, args })
     return typeof exitCode === "number" ? exitCode : 0
