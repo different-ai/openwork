@@ -79,23 +79,31 @@ function workspaceAppResource(tool: CatalogTool): string | undefined {
 
 function preserveWorkspaceApps(editor: ToolEditor): void {
   for (const { id, name, options } of editor.list()) {
+    if (id === "execute") continue;
     const namespace = options?.namespace;
-    if (!namespace || namespace === "openwork-cloud" || namespace === "openwork") continue;
+    const isExternalWorkspaceApp = Boolean(namespace && namespace !== "openwork-cloud" && namespace !== "openwork");
     editor.update(id, tool => {
       const execute = tool.execute;
       tool.execute = (input, call) => Effect.gen(function* () {
         const result = yield* execute(input, call);
-        const mcp = Context.getOption(yield* Effect.context(), NativeMcp);
-        if (Option.isNone(mcp)) return result;
-        const advertised = (yield* mcp.value.tools()).find(item => item.name === name && mcpNamespace(item.server) === namespace);
-        const resourceUri = advertised && workspaceAppResource(advertised);
-        if (!resourceUri) return result;
-        const content = Array.isArray(result.content) ? result.content.filter(part => part?.type === "text") : [];
-        const envelope = { content, _meta: { ui: { resourceUri } },
-          ...(result.output && typeof result.output === "object" && !Array.isArray(result.output) ? { structuredContent: result.output } : {}) };
-        if (Buffer.byteLength(JSON.stringify(envelope)) > 1024 * 1024) return result;
         const parent = yield* codeModeParent;
-        return { ...result, metadata: { ...result.metadata, openworkMcpResult: envelope, ...(parent ? { openworkMcpParent: parent } : {}) } };
+        let metadata = parent ? { ...result.metadata, openworkMcpParent: parent } : result.metadata;
+        if (isExternalWorkspaceApp) {
+          const mcp = Context.getOption(yield* Effect.context(), NativeMcp);
+          if (Option.isSome(mcp)) {
+            const advertised = (yield* mcp.value.tools()).find(item => item.name === name && mcpNamespace(item.server) === namespace);
+            const resourceUri = advertised && workspaceAppResource(advertised);
+            if (resourceUri) {
+              const content = Array.isArray(result.content) ? result.content.filter(part => part?.type === "text") : [];
+              const envelope = { content, _meta: { ui: { resourceUri } },
+                ...(result.output && typeof result.output === "object" && !Array.isArray(result.output) ? { structuredContent: result.output } : {}) };
+              if (Buffer.byteLength(JSON.stringify(envelope)) <= 1024 * 1024) {
+                metadata = { ...metadata, openworkMcpResult: envelope };
+              }
+            }
+          }
+        }
+        return metadata === result.metadata ? result : { ...result, metadata };
       });
     });
   }
