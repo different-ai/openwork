@@ -787,6 +787,14 @@
       },
       "development": "./src/den/cloud-coding.ts",
       "default": "./src/den/cloud-coding.ts"
+    },
+    "./den/password-policy": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/password-policy.d.ts",
+        "default": "./src/den/password-policy.ts"
+      },
+      "development": "./src/den/password-policy.ts",
+      "default": "./src/den/password-policy.ts"
     }
   },
   "files": [
