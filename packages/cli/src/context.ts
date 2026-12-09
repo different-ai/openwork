@@ -87,6 +87,7 @@ export type Flags = {
   start: boolean
   poll?: string
   wait?: string
+  createTeam: boolean
 }
 
 export type Context = { io: Io; flags: Flags; json: boolean; args: string[] }

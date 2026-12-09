@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { api, ApiError } from "../api.ts"
 import type { Session } from "../config.ts"
 import { confirmDestructive, dryRun, noArgs, oneArg, openSession, splitList, withRecentSignIn, type Context } from "../context.ts"
-import { parseOrgDetails, type Member } from "../den.ts"
+import { parseOrgDetails, parseTeamId, type Member, type OrgDetails, type Team } from "../den.ts"
 import { teamByIdOrName } from "../directory.ts"
 import { CliError } from "../io.ts"
 import { emit, table } from "../output.ts"
@@ -76,12 +76,26 @@ function people(amount: number): string {
   return amount === 1 ? "1 person" : `${amount} people`
 }
 
+function findInvitationTeam(details: OrgDetails, wanted: string, createTeam: boolean): Pick<Team, "id" | "name"> | null {
+  try {
+    return teamByIdOrName(details, wanted)
+  } catch (error) {
+    if (!(error instanceof CliError) || error.code !== "unknown_team") throw error
+    if (!createTeam) throw new CliError(error.code, `${error.message} To create a new team, pass its name with --team and add --create-team.`)
+    if (wanted.startsWith("tem_")) throw error
+    return null
+  }
+}
+
 /**
  * Invite many people at once. Someone who is already a member or already has
  * a pending invitation is skipped, so running the same command again only
  * reaches the people it missed.
  */
 export async function add(context: Context): Promise<void> {
+  const { createTeam } = context.flags
+  const wantedTeam = createTeam ? context.flags.team?.trim() : context.flags.team
+  if (createTeam && !wantedTeam) throw new CliError("usage", "Pass --team <id-or-name> with --create-team.")
   const typed = context.args.flatMap((arg) => splitList(arg))
   const wanted = [...new Set([...typed, ...(context.flags.file ? emailsFromFile(context.flags.file) : [])].map((email) => email.toLowerCase()))]
   if (!wanted.length) throw new CliError("usage", "Say who to add: email addresses, or --file <csv> with an email column.")
@@ -91,27 +105,43 @@ export async function add(context: Context): Promise<void> {
   const role = context.flags.role ?? "member"
   const session = await openSession(context)
   const details = parseOrgDetails(await api(context.io, session, "GET", "/v1/org"))
-  const team = context.flags.team ? teamByIdOrName(details, context.flags.team) : null
+  let team = wantedTeam ? findInvitationTeam(details, wantedTeam, createTeam) : null
   const members = new Set(details.members.map((member) => member.email.toLowerCase()))
   const pending = new Set(details.invitations.filter((invitation) => invitation.status === "pending").map((invitation) => invitation.email.toLowerCase()))
   const results: AddResult[] = wanted.map((email) => ({ email, status: pending.has(email) ? "already_invited" : members.has(email) ? "already_member" : "not_attempted" }))
   const toInvite = results.filter((result) => result.status === "not_attempted")
-  const body = (email: string) => ({ email, role, ...(team ? { teamId: team.id } : {}) })
-  const destination = `as ${role}${team ? ` in team ${team.name}` : ""}`
+  const newTeamName = createTeam && !team && toInvite.length ? wantedTeam : undefined
+  if (newTeamName && newTeamName.length > 255) throw new CliError("usage", "Give the new team a name of at most 255 characters.")
+  if (newTeamName && (!role.trim() || role.trim().length > 64)) throw new CliError("usage", "Pass a role of 1 to 64 characters with --role.")
+  const teamRequest = newTeamName ? { method: "POST", path: "/v1/teams", body: { name: newTeamName, memberIds: [] } } as const : null
+  const body = (email: string, teamId?: string) => ({ email, role, ...(teamId ? { teamId } : {}) })
+  const destination = `as ${role}${team ? ` in team ${team.name}` : newTeamName ? ` in the new team ${newTeamName}` : ""}`
   if (context.flags.dryRun) {
     emit(context.io, context.json, {
       dryRun: true,
-      requests: toInvite.map((result) => ({ method: "POST", path: "/v1/invitations", body: body(result.email) })),
+      requests: [
+        ...(teamRequest ? [teamRequest] : []),
+        ...toInvite.map((result) => ({ method: "POST", path: "/v1/invitations", body: body(result.email, team?.id), ...(newTeamName ? { newTeam: newTeamName } : {}) })),
+      ],
       skipped: results.filter((result) => result.status !== "not_attempted"),
-    }, `Would invite ${people(toInvite.length)} ${destination}. ${results.length - toInvite.length} already here or invited.`)
+    }, `${newTeamName ? `Would create team ${newTeamName}. ` : ""}Would invite ${people(toInvite.length)} ${destination}. ${results.length - toInvite.length} already here or invited.`)
     return
   }
   let current = session
+  let teamCreated = false
+  if (teamRequest) {
+    const created = await withRecentSignIn(context, current, (fresh) => {
+      current = fresh
+      return api(context.io, fresh, teamRequest.method, teamRequest.path, teamRequest.body)
+    })
+    team = { id: parseTeamId(created), name: teamRequest.body.name }
+    teamCreated = true
+  }
   for (const result of toInvite) {
     try {
       await withRecentSignIn(context, current, (fresh) => {
         current = fresh
-        return api(context.io, fresh, "POST", "/v1/invitations", body(result.email))
+        return api(context.io, fresh, "POST", "/v1/invitations", body(result.email, team?.id))
       })
       result.status = "invited"
     } catch (error) {
@@ -134,8 +164,10 @@ export async function add(context: Context): Promise<void> {
     unfinished: unfinished.length,
     role,
     team: team ? { id: team.id, name: team.name } : null,
+    teamCreated,
     results,
   }, [
+    ...(teamCreated && team ? [`Created team ${team.name} (${team.id}).`] : []),
     `Invited ${people(invited)} ${destination}.`,
     ...(countOf(results, "already_member") ? [`${people(countOf(results, "already_member"))} already in the organization.`] : []),
     ...(countOf(results, "already_invited") ? [`${people(countOf(results, "already_invited"))} already invited.`] : []),

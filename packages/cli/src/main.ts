@@ -41,7 +41,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
   },
   members: {
     list: { usage: "members list", summary: "List the organization's members", run: members.list },
-    add: { usage: "members add <email>... [--file <csv>] [--role <role>] [--team <id-or-name>]", summary: "Invite many people at once, from a list or a CSV file", run: members.add },
+    add: { usage: "members add <email>... [--file <csv>] [--role <role>] [--team <id-or-name>] [--create-team]", summary: "Invite many people at once, from a list or a CSV file", run: members.add },
     "set-role": { usage: "members set-role <id-or-email> --role <role>", summary: "Change a member's role", run: members.setRole },
     remove: { usage: "members remove <id-or-email> [--force]", summary: "Remove a member from the organization", run: members.remove },
   },
@@ -270,6 +270,7 @@ function parse(argv: string[]) {
         mine: { type: "boolean" },
         urgent: { type: "boolean" },
         start: { type: "boolean" },
+        "create-team": { type: "boolean" },
         ...Object.fromEntries(TEXT_OPTIONS.map((option) => [option, { type: "string" } as const])),
       },
     })
@@ -397,6 +398,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       start: values.start === true,
       poll: textOption(values, "poll"),
       wait: textOption(values, "wait"),
+      createTeam: values["create-team"] === true,
     }
     const exitCode = await command.run({ io, flags, json, args })
     return typeof exitCode === "number" ? exitCode : 0
