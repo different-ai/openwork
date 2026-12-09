@@ -28,7 +28,7 @@ type Command = { usage: string; summary: string; run(context: Context): Promise<
 
 const COMMANDS: Record<string, Record<string, Command>> = {
   auth: {
-    login: { usage: "auth login [--profile <name>] [--base-url <url>] [--force]", summary: "Sign in from the browser with a one-time code", run: auth.login },
+    login: { usage: "auth login [--profile <name>] [--base-url <url>] [--force] [--start | --poll <device-code> [--wait <seconds>]]", summary: "Sign in from the browser with a one-time code; --start and --poll split it into two steps for scripts and agents", run: auth.login },
     logout: { usage: "auth logout [--profile <name>]", summary: "Sign out and delete the saved sign-in", run: auth.logout },
     whoami: { usage: "auth whoami", summary: "Show who is signed in, and to which organization", run: auth.whoami },
     list: { usage: "auth list", summary: "List saved profiles", run: auth.list },
@@ -239,6 +239,7 @@ const TEXT_OPTIONS = [
   "teams", "file", "brief", "brief-file", "connectors", "budget", "per", "instructions", "at", "on", "timezone", "provider",
   "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask", "storage", "input", "workflow", "run", "filter",
   "header", "prefix", "rule", "api", "login", "program", "env", "username", "data", "link", "via", "key",
+  "poll", "wait",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -268,6 +269,7 @@ function parse(argv: string[]) {
         pending: { type: "boolean" },
         mine: { type: "boolean" },
         urgent: { type: "boolean" },
+        start: { type: "boolean" },
         ...Object.fromEntries(TEXT_OPTIONS.map((option) => [option, { type: "string" } as const])),
       },
     })
@@ -392,6 +394,9 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       link: textOption(values, "link"),
       via: textOption(values, "via"),
       key: textOption(values, "key"),
+      start: values.start === true,
+      poll: textOption(values, "poll"),
+      wait: textOption(values, "wait"),
     }
     const exitCode = await command.run({ io, flags, json, args })
     return typeof exitCode === "number" ? exitCode : 0
