@@ -292,6 +292,8 @@ jobs:
         run: pnpm --filter @openwork-ee/den-db exec tsx --test 'test/migration-hygiene*.test.ts'
       - name: Build the Den API's workspace dependencies
         run: pnpm --filter @openwork-ee/den-api build:workspace-dependencies
+      - name: Test Slack file uploads against a mocked Slack
+        run: pnpm --filter @openwork-ee/den-api test:slack-uploads
       - name: Wait for MySQL
         run: docker compose -p openwork-den-local -f packaging/docker/docker-compose.web-local.yml -f packaging/docker/docker-compose.ci-mysql.yml up -d --wait mysql
       - name: Run the security tests, audit route coverage and Spectral lint
@@ -354,6 +356,10 @@ jobs:
           node --test apps/desktop/electron/connect-link-branding.test.mjs apps/desktop/electron/enterprise-activation-ipc.test.mjs apps/desktop/electron/enterprise-activation-regressions.test.mjs
           pnpm --dir apps/app exec bun test --isolate tests/den-signin-routing.test.ts tests/den-org-session.test.ts tests/enterprise-activation-prefill.test.ts tests/control-plane-display.test.ts tests/activation-declined.test.ts tests/den-handoff-activation-origin.test.ts tests/enterprise-activation-validity.test.ts tests/enterprise-signin-activation-request.test.ts
           pnpm --dir apps/server exec bun --conditions=development test --isolate test/enterprise-split-origin-app-host.test.ts
+      - name: Test Slack file upload approval and file confinement
+        run: |
+          pnpm --filter openwork-server test:slack-uploads
+          pnpm --dir apps/app exec bun test --isolate tests/permission-approval-panel.test.tsx tests/engine-tool-sentences.test.ts
       - name: Bundle the server plugins the way packaged builds do
         run: |
           rm -rf packages/types/dist

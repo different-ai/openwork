@@ -27,6 +27,7 @@ const GW = "/v1/capabilities/google-workspace"
 const MS = "/v1/capabilities/microsoft-365"
 const GWK = "capability.google_workspace"
 const MSK = "capability.microsoft_365"
+const SLACK_CAPABILITY = "capability.slack"
 const GOOGLE = "Google Workspace API (member's delegated account)"
 const GRAPH = "Microsoft Graph (member's delegated account)"
 const CAP = "Acts on the caller's own external account; conditional OAuth token refresh persists refreshed tokens; agents reach it via internal re-entry (origin mcp)."
@@ -160,6 +161,8 @@ export const integrationsAuditRoutes: readonly AuditRouteDeclaration[] = [
   access("GET", `${MS}/teams/:teamId/channels/:channelId/messages/:messageId/replies`, "capability.teams.channel_reply.list", MSK, res("teams_channel", "channelId"), CAP_CONTENT),
   external("POST", `${MS}/teams/:teamId/channels/:channelId/messages`, "capability.teams.channel_message.send", MSK, res("teams_channel", "channelId"), GRAPH, `${CAP} Posts a Teams channel message.`),
   external("POST", `${MS}/teams/:teamId/channels/:channelId/messages/:messageId/replies`, "capability.teams.channel_reply.send", MSK, res("teams_channel", "channelId"), GRAPH, `${CAP} Replies in a Teams channel thread.`),
+
+  external("POST", "/v1/direct-uploads/slack/files", "capability.slack.files.upload", SLACK_CAPABILITY, res("slack_file"), "Slack Web API", "cloudTransportRoute (MCP OAuth token, org from token); uploads the member's files to one Slack conversation as the member through their Slack connector credential. Bytes are not stored or audit evidence."),
 
   read("/v1/apps", "app.list", APP, res("artifact_view")),
   access("GET", "/v1/apps/:appId", "app.open", "app.access", res("artifact_view", "appId"), "Live apps execute their workflow (tool calls, run receipt write); response carries workflow result data and compiled HTML."),

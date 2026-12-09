@@ -484,7 +484,7 @@ test("browser, computer and file-transfer bridges deny host dispatch for root an
     for (const sessionId of ["root", "child"]) {
       await call(bridge.browser.url, bridge.browser.token, { name: "browser_open", input: { url: "https://must-not-open.invalid" }, sessionId, ...(sessionId === "child" ? { rootSessionId: "root" } : {}) });
       await call(bridge.browser.url, bridge.browser.token, { name: "computer_open", input: { app_id: "must-not-open" }, sessionId });
-      for (const name of ["openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", "drive_pull_file", "drive_push_file", "drive_file_status"]) {
+      for (const name of ["openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", "openwork_slack_upload", "drive_pull_file", "drive_push_file", "drive_file_status"]) {
         await call(bridge.url, bridge.token, { name, input: {}, sessionId });
       }
     }

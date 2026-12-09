@@ -201,6 +201,7 @@ export const orgAuditCoverage: Readonly<Record<string, AuditCoverageDeclaration>
   "resources.ts": routes("Organization resource reads."),
   "scim.ts": bridged(["organization.scim.token_rotated", "organization.scim.connection_deleted", "organization.scim.reconciliation_run", "organization.scim.group_mapping_updated"], ["scim_connection"]),
   "shared.ts": support("Organization authorization and context utilities, not an audit emitter."),
+  "slack-uploads.ts": routes("Direct uploads to Slack as the calling member. The request audit records status, not file bytes, names, comment text or Slack credentials."),
   "sso.ts": bridged(["organization.sso.connection_registered", "organization.sso.connection_enabled", "organization.sso.connection_disabled", "organization.sso.connection_deleted"], ["sso_connection"]),
   "teams.ts": routes("Team and membership management."),
   "web-origins.ts": bridged(["organization.web_origin.approved", "organization.web_origin.removed"], ["web_origin"]),
