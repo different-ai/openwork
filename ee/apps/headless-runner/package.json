@@ -23,7 +23,7 @@
     "test:storage": "tsx --test scripts/storage-migrations.test.ts scripts/storage-seal.test.ts scripts/storage-bodies.test.ts scripts/storage-outbox.test.ts",
     "session": "tsx scripts/session-cli.ts",
     "test:self-resume": "tsx --test scripts/self-resume.test.ts",
-    "test:agent-chat": "tsx --test scripts/agent-chat.test.ts",
+    "test:agent-chat": "tsx --test scripts/agent-chat.test.ts scripts/agent-chat-slack-channel.test.ts",
     "test:pi-engine": "tsx --test scripts/pi-model.test.ts scripts/pi-tools.test.ts scripts/pi-engine.test.ts scripts/pi-wiring.test.ts scripts/pi-http.test.ts scripts/pi-resume.test.ts scripts/pi-caller.test.ts scripts/pi-cell-host.test.ts scripts/pi-compaction.test.ts",
     "worker:e2e:pi": "tsx scripts/pi-cell-e2e.ts --runtime wrangler",
     "worker:e2e:pi:celld": "tsx scripts/pi-cell-e2e.ts --runtime celld",
