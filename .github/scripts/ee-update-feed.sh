@@ -14,10 +14,11 @@
 #   ee-update-feed.sh resign         sign the same list again before it expires
 set -euo pipefail
 
-# The first Differently release with `differently feed` (different-ai/differently#335).
-DIFFERENTLY_VERSION="v0.1.0-rc.6"
+# The Differently release the feed jobs run. `differently feed` arrived in
+# v0.1.0-rc.6 (different-ai/differently#335); rc.7 also runs stacks without Kubernetes.
+DIFFERENTLY_VERSION="v0.1.0-rc.7"
 # sha256 of differently_${DIFFERENTLY_VERSION}_linux_amd64.tar.gz, from that release's checksums.txt.
-DIFFERENTLY_SHA256="f677f8a6b298fc8ce0a5bd238a2604019e9c9e96870333316306057fd62067d1"
+DIFFERENTLY_SHA256="979f830e303acda6edcb73579a735536992586916adb09f44337b54dc3c90a1b"
 CHART="oci://ghcr.io/different-ai/charts/openwork-ee"
 # Installations stop trusting a feed when it expires; the weekly re-sign keeps
 # three weeks of margin.
