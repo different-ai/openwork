@@ -2,9 +2,17 @@ release: openwork
 
 secret:
   value: secret.existingSecret
+  # customCa reads its trust bundle from this Secret too.
+  also: [customCa.existingSecret]
   keys:
-    DATABASE_URL: {need: database}
+    # A managed MySQL is reached with its certificate and host name verified
+    # (ee/packages/den-db/src/mysql-config.ts). A container gets no TLS.
+    DATABASE_URL: {need: database, tlsQuery: sslaccept=strict}
     DATABASE_REDIS_URL: {need: cache}
+    # The authorities that sign a managed database's and cache's certificates
+    # (Amazon RDS, Cloud SQL, Memorystore), mounted by customCa as
+    # NODE_EXTRA_CA_CERTS. Empty when both run as containers.
+    CA_CERTIFICATE: {needs: [database, cache], field: caCertificate}
     BETTER_AUTH_SECRET: {generate: 32-bytes, rotate: restart}
     DEN_DB_ENCRYPTION_KEY: {generate: 32-bytes, rotate: never}
     DEN_INITIAL_ADMIN_BOOTSTRAP_CODE: {generate: 16-bytes, rotate: never}
@@ -46,6 +54,8 @@ values:
   ingress.enabled: true
   ingress.web.host: {address: web, field: host}
   ingress.api.host: {address: api, field: host}
+  customCa.enabled: true
+  customCa.key: CA_CERTIFICATE
 
 profiles:
   evaluation: {}
