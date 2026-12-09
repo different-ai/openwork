@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createManagedOpencodeV2Server, type ManagedOpencodeV2Server } from "../src/managed-opencode-v2.js";
 import constants from "../../../constants.json" with { type: "json" };
 import { installOpencodeV2Binary } from "../src/opencode-v2-binary.js";
-import { RESOURCE_URI, startAppServer } from "./fixtures/workspace-mcp-app.js";
+import { artifactResult, RESOURCE_URI, startAppServer } from "./fixtures/workspace-mcp-app.js";
 
 const chatRequest = z.object({
   model: z.string(), messages: z.array(z.object({ role: z.string() })),
@@ -22,11 +22,12 @@ const messagePage = z.object({ data: z.array(z.object({
   }).optional() })).optional(),
 })) });
 
-test("native direct and Code Mode calls attach the workspace App to the call that opened it", async () => {
+test("native direct and Code Mode calls preserve workspace and OpenWork artifact previews", async () => {
   const root = await mkdtemp(join(tmpdir(), "workspace-mcp-app-"));
   const previousPlugins = process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR;
   const directory = join(root, "workspace");
   const app = startAppServer();
+  const cloud = startAppServer("cloud");
   const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const body = chatRequest.parse(await request.json());
     const first = body.tools?.some(tool => tool.function.name === "execute") && !body.messages.some(message => message.role === "tool");
@@ -35,6 +36,12 @@ test("native direct and Code Mode calls attach the workspace App to the call tha
       { index: 0, id: "call_board", type: "function", function: { name: "execute", arguments: JSON.stringify({ code }) } },
       { index: 1, id: "call_plain", type: "function", function: { name: "execute", arguments: JSON.stringify({ code: "return await tools.board.list_items({});" }) } },
       { index: 2, id: "call_direct", type: "function", function: { name: "direct_board_open_app", arguments: "{}" } },
+      { index: 3, id: "call_open", type: "function", function: { name: "execute", arguments: JSON.stringify({
+        code: 'return await tools["openwork-cloud"].execute_capability({name: "plugin:board"});',
+      }) } },
+      { index: 4, id: "call_create", type: "function", function: { name: "execute", arguments: JSON.stringify({
+        code: 'await tools["openwork-cloud"].create_app({title: "Board"}); return "done";',
+      }) } },
     ] } : { role: "assistant", content: "Board ready" };
     const frame = (value: unknown, finish: string | null) => 'data: ' + JSON.stringify({ id: "fixture", object: "chat.completion.chunk",
       created: 1, model: body.model, choices: [{ index: 0, delta: value, finish_reason: finish }] }) + "\n\n";
@@ -52,7 +59,11 @@ test("native direct and Code Mode calls attach the workspace App to the call tha
       process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR = plugins;
     }
     await mkdir(directory);
-    await writeFile(join(directory, "opencode.json"), JSON.stringify({ mcp: { board: { type: "remote", url: app.url }, direct_board: { type: "remote", url: app.url, codemode: false } } }));
+    await writeFile(join(directory, "opencode.json"), JSON.stringify({ mcp: {
+      "openwork-cloud": { type: "remote", url: cloud.url },
+      board: { type: "remote", url: app.url },
+      direct_board: { type: "remote", url: app.url, codemode: false },
+    } }));
     const home = join(root, "home");
     await mkdir(home);
     engine = await createManagedOpencodeV2Server({ bin: binary, rootDir: join(root, "engine"),
@@ -83,9 +94,17 @@ test("native direct and Code Mode calls attach the workspace App to the call tha
       .toEqual([{ tool: "board_open_app", status: "completed", input: {}, output: result }]);
     expect(parts.find(part => part.name === "direct_board_open_app")?.state?.metadata?.openworkMcpResult).toEqual(result);
     expect(app.methods.filter(method => method === "tools/call")).toHaveLength(4);
+    expect(cloud.methods.filter(method => method === "tools/call")).toHaveLength(2);
+    expect(parts.find(part => part.id === "call_open")?.state?.metadata?.openworkMcpResults).toEqual([
+      { tool: "openwork-cloud_execute_capability", input: { name: "plugin:board" }, status: "completed", output: artifactResult("execute_capability") },
+    ]);
+    expect(parts.find(part => part.id === "call_create")?.state?.metadata?.openworkMcpResults).toEqual([
+      { tool: "openwork-cloud_create_app", input: { title: "Board" }, status: "completed", output: artifactResult("create_app") },
+    ]);
   } finally {
     await engine?.close();
     if (previousPlugins === undefined) delete process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR; else process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR = previousPlugins;
+    cloud.stop();
     app.stop();
     model.stop(true);
     await rm(root, { recursive: true, force: true });

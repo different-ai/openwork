@@ -1927,14 +1927,14 @@ describe("MCP App resolution", () => {
         } } } : {}),
       } } },
     }
-    const render = async (nextPart = part) => { await act(async () => root.render(createElement(MessageListProvider, {
+    const render = async (nextPart = part, View = McpAppFrame) => { await act(async () => root.render(createElement(MessageListProvider, {
       client, workspaceId: "fixture", sessionId: "session_fixture", mcpAppEngine: "v2",
       showThinking: false, developerMode: false, displaySuggestions: false, providerConnectedCount: 0,
       dispatchAction: () => {}, setPrompt: () => {}, onRevertToUserMessage: () => {},
       onForkAtMessage: () => {}, onEditUserMessage: () => {},
       onMcpReconnect: async () => { throw new Error("Unexpected reconnect") },
       onMcpReopenAuthorization: async () => {},
-      children: createElement(McpAppFrame, { part: nextPart }),
+      children: createElement(View, { part: nextPart }),
     }))) }
     return {
       part, container, resolveSpy, callSpy, releaseSpy, errorSpy, render,
@@ -1969,6 +1969,35 @@ describe("MCP App resolution", () => {
       await host.render(part)
       expect(host.resolveSpy.mock.calls[0]?.[1]).toBe("board_open_app")
       expect(host.container.querySelector('[data-mcp-app-resource="ui://board/app.html"] iframe')).not.toBeNull()
+    } finally { await host.dispose() }
+  })
+
+  test.each(["execute_capability", "create_app"] as const)("opens the recorded OpenWork artifact preview from %s in Code Mode", async tool => {
+    const { artifactResult } = await import("../../server/test/fixtures/workspace-mcp-app")
+    const { codeModeConnectionParts } = await import("../src/app/lib/opencode-v2-adapter")
+    const { parseDynamicToolUIPart } = await import("../src/react-app/domains/session/sync/parse-tool-parts")
+    const { BuiltAppChatPreview } = await import("../src/react-app/domains/apps/built-app-chat-preview")
+    const result = artifactResult(tool)
+    const [recorded] = codeModeConnectionParts({
+      id: "script", callID: "script", tool: "execute", type: "tool", sessionID: "session_fixture", messageID: "message_fixture",
+      metadata: { openworkV2CodeMode: true },
+      state: { status: "completed", title: "execute", input: {}, output: "done", time: { start: 1, end: 2 },
+        metadata: { openworkMcpResults: [{ tool: `openwork-cloud_${tool}`, input: {}, status: "completed", output: result }] } },
+    })
+    const part = parseDynamicToolUIPart(recorded)
+    if (!part) throw new Error("Expected an artifact tool part")
+    const host = resolutionFixture(false)
+    host.resolveSpy.mockResolvedValue({ app: fixture({ serverName: "openwork-cloud", toolName: "open_app", resourceUri: result.launch.resourceUri }) })
+    try {
+      if (tool === "create_app") {
+        await host.render(part, BuiltAppChatPreview)
+        const button = host.container.querySelector<HTMLButtonElement>(`[data-built-app-result="${result.app.appId}"] button[aria-label="Open preview"]`)
+        expect(button?.disabled).toBe(false)
+        return
+      }
+      await host.render(part)
+      expect(host.resolveSpy.mock.calls[0]?.[2]).toEqual(result.launch)
+      expect(host.container.querySelector(`[data-mcp-app-resource="${result.launch.resourceUri}"] iframe`)).not.toBeNull()
     } finally { await host.dispose() }
   })
 
