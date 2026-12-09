@@ -56,6 +56,21 @@ export const CHECKS = [
     fix: "Restore file menu policy and runtime parity, or fix native browser occlusion for overlapping menus.",
   },
   {
+    name: "computer-picker-logic",
+    command: ["pnpm", "--dir", "packages/computers", "test"],
+    fix: "Restore computer ordering and the 3-day cutoff. Keep inactive computers selectable and distinguish computers with the same name.",
+  },
+  {
+    name: "computer-picker-renderer",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/computer-picker-model.test.ts", "tests/computer-picker.test.tsx", "tests/use-session-computer.test.tsx", "tests/composer-computer-mentions.test.ts", "tests/composer-mention-suggestions.test.ts", "tests/remote-follow-up-computer.test.tsx", "tests/openwork-server-session-computer.test.ts", "tests/new-task-computer-handoff.test.ts"],
+    fix: "Fix the picker rows, displayed states, chat targeting or @ menu selection.",
+  },
+  {
+    name: "computer-picker-contract",
+    command: ["node", "--test", "packages/types/test/computer-picker.test.ts"],
+    fix: "Keep computer picker requests and responses valid on both the client and server.",
+  },
+  {
     name: "desktop-update-policy-contract",
     command: ["node", "--test", "packages/types/test/desktop-update-policy.test.ts"],
     fix: "Keep desktop policy normalization compatible with older Den responses and reject unknown modes.",

@@ -75,6 +75,8 @@ import type {
 } from "@/react-app/domains/connections/cloud-mcp-submit-readiness";
 import { ReactSessionComposer } from "./composer/composer";
 import { sessionComposerDiagnosticReasons } from "./composer/composer-diagnostics";
+import { SessionComputerPicker } from "./composer/session-computer-picker";
+import { useSessionComputer } from "./composer/use-session-computer";
 import { WorkspaceRunModeMenu } from "./composer/workspace-run-mode-menu";
 import { useSessionModelSelection } from "./session-model-store";
 import { useRestoreSessionModel } from "./use-restore-session-model";
@@ -2199,6 +2201,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     return "ready";
   }, [admissionOutcome, admissionOutcomeUnresolved, autoSending, evalThreadStatus, liveStatus, queuedDrainState.phase.kind, sending]);
   const composerBusy = chatStreaming || status === "submitted";
+  const runModeBusy = composerBusy || preparingCloudTools || Boolean(props.activePermission || props.activeQuestion);
+  const computerTarget = useSessionComputer({
+    client: props.client,
+    workspaceId: props.workspaceId,
+    sessionId: props.sessionId ?? null,
+    busy: runModeBusy,
+  });
   const subagentTrackerParentActive = status === "streaming" || status === "retrying" || status === "submitted";
   const jobsQueryKey = [...sessionJobsKey(props.workspaceId, props.sessionId), runtimeOwner, sessionHistoryCredential(props.openworkToken)];
   const jobsQuery = useQuery({
@@ -4141,7 +4150,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         <ReactSessionComposer
           inlineSuggestions={true}
           sandboxModeControl={<SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} />}
-          runModeControl={<WorkspaceRunModeMenu client={props.client} workspaceId={props.workspaceId} busy={composerBusy || preparingCloudTools || Boolean(props.activePermission || props.activeQuestion)} />}
+          runModeControl={<WorkspaceRunModeMenu client={props.client} workspaceId={props.workspaceId} busy={runModeBusy} />}
+          computerControl={<SessionComputerPicker target={computerTarget} />}
+          computerMentions={computerTarget.visible && !computerTarget.lockedReason && !computerTarget.pending ? {
+            computers: computerTarget.computers,
+            selectedId: computerTarget.selectedId,
+            onSelect: computerTarget.select,
+          } : undefined}
           draft={autoSendPayload ? draft : autoSending ? "" : draft}
           mentions={mentions}
           onDraftChange={handleComposerDraftChange}
@@ -4156,7 +4171,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         steering={steering}
         followUpDefault={local.prefs.followUpDefault}
         answeringQuestion={answeringThreadQuestion}
-        submissionPreparing={preparingCloudTools || sending || autoSending}
+        submissionPreparing={preparingCloudTools || sending || autoSending || computerTarget.pending}
         queuedCount={queuedItems.length}
         disabled={!archiveStateKnown || archiveHeld || model.transitionState !== "idle" || sessionModelPending || sessionModelUnavailable || queuedDrainState.phase.kind === "admission_unknown"}
         disabledReasons={sessionComposerDiagnosticReasons({

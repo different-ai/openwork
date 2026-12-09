@@ -11,7 +11,7 @@ import { openRemoteThreadPanel } from "@/components/chat/remote-thread-run-line"
 import { useDenAuth } from "@/react-app/kernel/den-auth-context"
 import { remoteHelperOrigin, type RemoteHelperOrigin } from "./remote-helper-navigation"
 import { useRemoteHelperScope } from "./use-remote-helper-scope"
-import { RemoteFollowUpComposer } from "./remote-follow-up-composer"
+import { RemoteFollowUpComposer, useRemoteFollowUpComputerControl } from "./remote-follow-up-composer"
 import { RemoteThreadTranscriptBody } from "./remote-thread-panel"
 import { stopRemoteThread } from "./remote-thread-actions"
 import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature"
@@ -171,6 +171,7 @@ function RemoteSessionConversation({ entry, origin, navigation }: { entry: Remot
   const threadKey = entry.start.key
   const conversation = useRemoteThreadConversation(entry)
   const { view } = conversation
+  const computerControl = useRemoteFollowUpComputerControl(view.computer)
   const returnToParent = useReturnToParent(threadKey, origin, navigation)
 
   useEffect(() => {
@@ -200,6 +201,7 @@ function RemoteSessionConversation({ entry, origin, navigation }: { entry: Remot
           onSend={() => void conversation.sendFollowUp()}
           onStop={() => void conversation.stop()}
           computer={view.computer}
+          computerControl={computerControl}
           running={view.active && view.started}
           disabled={!view.started}
           sending={conversation.sending}
