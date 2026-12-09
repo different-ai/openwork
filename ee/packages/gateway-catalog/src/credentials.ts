@@ -35,8 +35,8 @@ export function isInferenceCredentialKindSupported(kind: string, providerId: str
   const bedrock = providerId === "amazon-bedrock" || providerId === "amazon-bedrock-mantle"
   const entra = providerId === "microsoft-foundry" || liteLlmEntraScope({ provider_id: providerId, settings }) !== null
   const oidc = liteLlmOidcSettings({ provider_id: providerId, settings }) !== null
-  return !(((kind === "gcp_service_account" || kind === "oauth_google") && !vertex)
-    || ((kind === "aws_keys" || kind === "aws_sso") && !bedrock)
+  return !(((kind === "gcp_workload_identity" || kind === "gcp_service_account" || kind === "oauth_google") && !vertex)
+    || ((kind === "aws_assume_role" || kind === "aws_keys" || kind === "aws_sso") && !bedrock)
     || (kind === "oauth_azure" && !entra)
     || (kind === "oauth_oidc" && !oidc)
     || (kind === "api_key_map" && vertex))

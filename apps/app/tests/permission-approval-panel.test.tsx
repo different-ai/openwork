@@ -85,4 +85,26 @@ describe("one approval card for every file sent to a connected account", () => {
     expect(once).not.toContain("Allow for this chat");
     expect(once).toContain("This approval covers this send only.");
   });
+
+  test.each([true, false])("Slack shows the destination and filenames with single-use approval (fileSend metadata: %s)", (withFileSend) => {
+    const kind = "slack_upload_files";
+    const basenames = ["chart-1.png", "chart-2.png", "chart-3.png", "chart-4.png"];
+    const directory = "/workspace/private/reports";
+    const paths = basenames.map(name => `${directory}/${name}`);
+    const target = "Slack thread 1700000000.000100 in C0TESTCHAN1";
+    const request: PendingPermission = {
+      ...send(kind, []),
+      patterns: paths,
+      metadata: { paths, target, ...(withFileSend ? { fileSend: { kind, remember: [] } } : {}) },
+    };
+    const html = renderToStaticMarkup(<PermissionApprovalPanel permission={request} respondPermission={() => {}} />);
+    const visible = html.replace(/<details\b[^>]*>[\s\S]*?<\/details>/g, "");
+    expect(visible).toContain("Upload files to Slack?");
+    expect(visible).toContain("People in that conversation will see these files right away.");
+    expect(visible).toContain("whitespace-pre-line");
+    expect(visible).toContain(`>${[target, ...basenames].join("\n")}</div>`);
+    expect(visible).not.toContain(directory);
+    expect(visible).toContain("Allow once");
+    for (const label of ["Allow for this chat", "Always allow", "Allow for session"]) expect(visible).not.toContain(label);
+  });
 });

@@ -1,5 +1,5 @@
 import { createStore } from "zustand/vanilla";
-import { normalizeGatewayCustomBaseUrl, type GatewayCustomDiscoverResponse, type GatewayCustomTestResponse } from "@openwork/types/den/gateway-custom-providers";
+import { gatewayCustomDiscoverySourceSchema, type GatewayCustomDiscoverySource, databricksChatBaseUrl, normalizeGatewayCustomBaseUrl, type GatewayCustomDiscoverResponse, type GatewayCustomTestResponse } from "@openwork/types/den/gateway-custom-providers";
 import {
   applyTemplateSettings, checkSelectedModels, connectionError, EMPTY_MODEL_SETTINGS, mergeDiscoveredModels, resolveTestModelKey, testFailureTarget, testFingerprint,
   type ConnectionField, type ModelDraft, type ModelSettingsDraft, type ModelSettingsField,
@@ -33,6 +33,8 @@ export type WizardAccess = { orgWide: boolean; memberIds: string[]; teamIds: str
 
 export type WizardData = {
   step: WizardStep;
+  databricks?: boolean;
+  discoverySource: GatewayCustomDiscoverySource | null;
   name: string;
   baseUrl: string;
   apiKey: string;
@@ -51,6 +53,7 @@ export type WizardData = {
 export type WizardActions = {
   setName: (value: string) => void;
   setBaseUrl: (value: string) => void;
+  setDiscoverySource: (value: GatewayCustomDiscoverySource | null) => void;
   setApiKey: (value: string) => void;
   setAccess: (value: WizardAccess) => void;
   goTo: (step: WizardStep) => void;
@@ -76,13 +79,17 @@ export type WizardActions = {
 export type WizardState = WizardData & WizardActions;
 
 export const INITIAL_WIZARD: WizardData = {
-  step: 1, name: "", baseUrl: "", apiKey: "", highlight: null, message: null,
+  step: 1, discoverySource: null, name: "", baseUrl: "", apiKey: "", highlight: null, message: null,
   discovery: { state: "idle" }, listedModelIds: [], models: [], nextKey: 1, expandedKey: null, testModelKey: null,
   test: { state: "idle" }, access: { orgWide: true, memberIds: [], teamIds: [] },
 };
 
-export function connectionKey(state: Pick<WizardData, "baseUrl" | "apiKey">): string {
-  return JSON.stringify([normalizeGatewayCustomBaseUrl(state.baseUrl) ?? state.baseUrl.trim(), state.apiKey.trim()]);
+export function wizardBaseUrl(state: Pick<WizardData, "databricks" | "baseUrl">): string | null {
+  return state.databricks ? databricksChatBaseUrl(state.baseUrl) : normalizeGatewayCustomBaseUrl(state.baseUrl);
+}
+
+export function connectionKey(state: Pick<WizardData, "baseUrl" | "apiKey" | "databricks" | "discoverySource">): string {
+  return JSON.stringify([wizardBaseUrl(state) ?? state.baseUrl.trim(), state.apiKey.trim(), state.discoverySource]);
 }
 
 export function needsDiscovery(state: WizardData): boolean {
@@ -94,7 +101,7 @@ export function wizardTestModelKey(state: WizardData): string | null {
 }
 
 export function wizardFingerprint(state: WizardData): string {
-  return testFingerprint({ baseUrl: state.baseUrl, apiKey: state.apiKey, drafts: state.models, testModelKey: wizardTestModelKey(state) });
+  return testFingerprint({ baseUrl: wizardBaseUrl(state) ?? state.baseUrl, apiKey: state.apiKey, drafts: state.models, testModelKey: wizardTestModelKey(state) });
 }
 
 export function wizardTestPassed(state: WizardData): boolean {
@@ -125,6 +132,7 @@ export function createWizardStore(initial: Partial<WizardData> = {}) {
       ...INITIAL_WIZARD,
       ...initial,
       setName: (name) => set((state) => ({ name, ...clearHighlightFor(state, (highlight) => highlight.kind === "field" && highlight.field === "name") })),
+      setDiscoverySource: (discoverySource) => set({ discoverySource, message: null }),
       setBaseUrl: (baseUrl) => set((state) => ({ baseUrl, ...clearHighlightFor(state, (highlight) => highlight.kind === "field" && highlight.field === "baseUrl") })),
       setApiKey: (apiKey) => set((state) => ({ apiKey, ...clearHighlightFor(state, (highlight) => highlight.kind === "field" && highlight.field === "apiKey") })),
       setAccess: (access) => set({ access }),
@@ -132,6 +140,14 @@ export function createWizardStore(initial: Partial<WizardData> = {}) {
       next: () => {
         const state = get();
         if (state.step === 1) {
+          if (state.databricks && !wizardBaseUrl(state)) {
+            set({ highlight: { kind: "field", field: "baseUrl" }, message: "Enter your Databricks workspace HTTPS URL." });
+            return false;
+          }
+          if (state.discoverySource && !gatewayCustomDiscoverySourceSchema.safeParse(state.discoverySource).success) {
+            set({ message: "Check the model discovery settings." });
+            return false;
+          }
           const problem = connectionError({ name: state.name, baseUrl: state.baseUrl, apiKey: state.apiKey, apiKeyRequired: true });
           if (problem) { set({ highlight: { kind: "field", field: problem.field }, message: problem.message }); return false; }
           set({ step: 2, highlight: null, message: null });

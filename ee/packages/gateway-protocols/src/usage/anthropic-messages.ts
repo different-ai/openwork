@@ -26,6 +26,7 @@ function applyEvent(target: ParsedUsage, event: unknown) {
     return
   }
   if (event.type === "message_delta") {
+    if (isRecord(event.usage)) target.costUsd = readNumber(event.usage.cost) ?? target.costUsd
     applyUsage(target, event.usage, { partial: true })
   }
 }
@@ -35,6 +36,7 @@ export function parseAnthropicMessagesJsonUsage(body: unknown): ParsedUsage {
   if (!isRecord(body)) return usage
   captureResponseIdentity(usage, body)
   if (typeof body.model === "string") usage.model = body.model
+  if (isRecord(body.usage)) usage.costUsd = readNumber(body.usage.cost)
   applyUsage(usage, body.usage, { partial: false })
   return usage
 }

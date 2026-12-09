@@ -85,48 +85,78 @@ async function resolveSplitApiOrigin(web, fetcher, isDevMode, timeoutMs) {
 }
 
 export function createDesktopBootstrapSetter({
-  store, fetcher, distribution, now, isDevMode, onActivated, desktopActivationRequired, runtimeConfigTimeoutMs = 3_000,
+  store, fetcher, distribution, now, isDevMode, onActivated, desktopActivationRequired, confirmActivation,
+  runtimeConfigTimeoutMs = 3_000,
 }) {
-  const attemptedBackfillOrigins = new Set();
-  // A second renderer write must observe any activation or backfill persisted by the first.
   let queue = Promise.resolve();
-  return function setDesktopBootstrapConfig(requested = {}) {
-    const write = queue.then(async () => {
+  const BACKFILL_RETRY_MS = 10 * 60_000;
+  const lastBackfillAttempt = new Map();
+  function runExclusive(fn) {
+    const operation = queue.then(() => fn());
+    queue = operation.then(() => {}, () => {});
+    return operation;
+  }
+
+  function setDesktopBootstrapConfig(requested = {}) {
+    return runExclusive(async () => {
       const previous = store.readDesktopBootstrapConfigSync();
       const activationRequired = desktopActivationRequired(distribution, previous);
       // A locked installation cannot disable the activation requirement over IPC.
-      const guarded = activationRequired && requested?.requireActivation === false
-        ? { ...requested, requireActivation: true }
-        : requested;
+      let requireActivation = requested?.requireActivation;
+      if (activationRequired && requireActivation === false) requireActivation = true;
+      if (typeof requireActivation !== "boolean") requireActivation = previous.requireActivation;
+      const guarded = typeof requireActivation === "boolean" ? { ...requested, requireActivation } : requested;
+
       const web = parseActivationUrl(requested?.enterpriseActivation?.denBaseUrl, isDevMode);
       const existing = previous.enterpriseActivation;
-      if (activationRequired && web && parseActivationUrl(requested?.baseUrl, isDevMode)?.origin === web.origin) {
-        const activatedAt = now().toISOString();
+      const previousDenBaseUrl = existing?.denBaseUrl;
+      const previousWeb = previousDenBaseUrl ? URL.parse(previousDenBaseUrl) : null;
+      const previousOrigin = previousWeb?.protocol === "https:" || previousWeb?.protocol === "http:"
+        ? previousWeb.origin
+        : null;
+      const bind = web && parseActivationUrl(requested?.baseUrl, isDevMode)?.origin === web.origin
+        && (activationRequired || (existing && previousOrigin !== web.origin));
+      const lastAttempt = previousOrigin ? lastBackfillAttempt.get(previousOrigin) : undefined;
+      const backfill = !activationRequired && web && existing && !existing.denApiBaseUrl && previousOrigin === web.origin
+        && parseActivationUrl(requested?.baseUrl, isDevMode)?.origin === web.origin
+        && (lastAttempt === undefined || now().getTime() - lastAttempt >= BACKFILL_RETRY_MS);
+      const previousSnapshot = JSON.stringify(previous);
+      const changedSinceRead = (current) => JSON.stringify(current) !== previousSnapshot;
+
+      if (web && (bind || backfill)) {
+        const activatedAt = bind ? now().toISOString() : null;
+        if (backfill) lastBackfillAttempt.set(web.origin, now().getTime());
         const denApiBaseUrl = await resolveSplitApiOrigin(web, fetcher, isDevMode, runtimeConfigTimeoutMs);
-        // Do not replace an activation committed by the verified Connect flow while fetching.
-        if (desktopActivationRequired(distribution, store.readDesktopBootstrapConfigSync())) {
+        if (backfill && denApiBaseUrl) lastBackfillAttempt.delete(web.origin);
+        const current = store.readDesktopBootstrapConfigSync();
+        if (changedSinceRead(current)) return current;
+
+        if (bind) {
+          const confirmed = await confirmActivation({
+            origin: web.origin,
+            previousOrigin: activationRequired ? null : previousOrigin,
+          });
+          if (!confirmed) {
+            throw Object.assign(new Error("Activation was cancelled."), { code: "activation_declined" });
+          }
+          const latest = store.readDesktopBootstrapConfigSync();
+          if (changedSinceRead(latest)) return latest;
           const next = await store.setDesktopBootstrapConfig({ ...guarded, apiBaseUrl: denApiBaseUrl }, {
             activatedAt,
             denBaseUrl: web.origin,
             ...(denApiBaseUrl ? { denApiBaseUrl } : {}),
           });
-          if (!desktopActivationRequired(distribution, next)) await onActivated(next);
+          if (activationRequired && !desktopActivationRequired(distribution, next)) await onActivated(next);
           return next;
         }
-      } else if (!activationRequired && web && existing && !existing.denApiBaseUrl
-        && parseActivationUrl(existing.denBaseUrl, isDevMode)?.origin === web.origin
-        && !attemptedBackfillOrigins.has(web.origin)) {
-        attemptedBackfillOrigins.add(web.origin);
-        const denApiBaseUrl = await resolveSplitApiOrigin(web, fetcher, isDevMode, runtimeConfigTimeoutMs);
-        const current = store.readDesktopBootstrapConfigSync().enterpriseActivation;
-        if (denApiBaseUrl && current && !current.denApiBaseUrl
-          && current.activatedAt === existing.activatedAt && current.denBaseUrl === existing.denBaseUrl) {
+
+        if (denApiBaseUrl && !current.enterpriseActivation?.denApiBaseUrl) {
           return store.setDesktopBootstrapConfig(guarded, { ...existing, denApiBaseUrl });
         }
       }
       return store.setDesktopBootstrapConfig(guarded);
     });
-    queue = write.then(() => {}, () => {});
-    return write;
-  };
+  }
+  setDesktopBootstrapConfig.runExclusive = runExclusive;
+  return setDesktopBootstrapConfig;
 }

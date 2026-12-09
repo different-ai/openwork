@@ -8,7 +8,7 @@ import { buildInputPatterns, isBuildAffected } from "./build-inputs.mjs";
 const workflows = new Map([
   ["desktop", "alpha-macos-aarch64.yml"],
   ["headless-runner", "celld-runner-deploy.yml"],
-  ["artifact-storage-cell", "celld-artifact-storage-deploy.yml"],
+  ["artifact-storage-cell", "workerd-artifact-deploy.yml"],
   ["review", "review-app-deploy.yml"],
 ].map(([target, name]) => [target, readFileSync(new URL(`../workflows/${name}`, import.meta.url), "utf8")]));
 
@@ -31,7 +31,7 @@ for (const [target, workflow] of workflows) {
     assert.doesNotMatch(workflow.split("\njobs:\n")[0], /^concurrency:/m);
 
     const changes = job(workflow, "changes");
-    assert.match(changes, /runs-on: ubuntu-latest/);
+    assert.match(changes, /runs-on: ubuntu-(?:latest|24\.04)/);
     assert.match(changes, /affected: \$\{\{ steps\.classify\.outputs\.affected \}\}/);
     assert.match(changes, /persist-credentials: false/);
     assert.match(changes, /node-version: 24\.22\.1/);
@@ -109,7 +109,7 @@ test("the packaged desktop builds and boots before every alpha release", () => {
 test("deployment scope gates retain repository, environment and authentication checks", () => {
   const runner = job(workflows.get("headless-runner"), "deploy");
   const review = job(workflows.get("review"), "deploy");
-  const storage = job(workflows.get("artifact-storage-cell"), "deploy");
+  const storage = job(workflows.get("artifact-storage-cell"), "publish");
   for (const deploy of [runner, review, storage]) {
     assert.match(deploy, /needs: changes/);
     assert.match(deploy, /github\.repository == 'different-ai\/openwork'/);
@@ -121,24 +121,21 @@ test("deployment scope gates retain repository, environment and authentication c
   assert.match(runner, /name: Check the live runner and this one can serve each other/);
   assert.match(runner, /name: Preflight on a throwaway prefix/);
   assert.match(runner, /name: Wait for every node to adopt it/);
-  assert.match(storage, /concurrency:\n      group: celld-artifact-storage-deploy\n      cancel-in-progress: false/);
+  assert.match(storage, /concurrency:\n      group: workerd-artifact-deploy\n      cancel-in-progress: false/);
   assert.match(storage, /environment: celld-production/);
-  assert.match(storage, /name: Read the storage token/);
-  assert.match(storage, /name: Preflight on a throwaway prefix/);
-  assert.match(storage, /name: Wait for every node to adopt it/);
-  // The fleet health check reads the runner workflow's pin as the release every fleet's nodes should run.
-  const pin = /^      CELLD_VERSION: (v[0-9.]+)$/m;
-  assert.ok(runner.match(pin)?.[1]);
-  assert.equal(storage.match(pin)?.[1], runner.match(pin)[1]);
-  // Both deploys install that pinned release, never whatever an install script serves today.
-  for (const workflow of [runner, storage]) {
-    assert.match(workflow, /releases\/download\/\$\{CELLD_VERSION\}\/celld-/);
-    assert.doesNotMatch(workflow, /install\.sh \| sh/);
-  }
-  // The fleet is written only by a bundle that differs from the live one and passed its preflight.
-  for (const step of ["Preflight on a throwaway prefix", "Deploy to the fleet", "Wait for every node to adopt it"]) {
-    assert.ok(storage.includes(`      - name: ${step}\n        id: `), step);
-    assert.match(storage.split(`      - name: ${step}\n`)[1].split("\n      - name: ")[0], /^        if: steps\.bundle\.outputs\.unchanged != 'true'$/m, step);
+  assert.match(runner, /releases\/download\/\$\{CELLD_VERSION\}\/celld-/);
+  assert.doesNotMatch(runner, /install\.sh \| sh/);
+  const steps = [
+    "Verify writes survive an empty-disk restart on R2",
+    "Publish the artifact Worker",
+    "Roll Render to the published source and wait for it to go live",
+    "Confirm the bucket sees two serving peers",
+  ];
+  let previous = -1;
+  for (const step of steps) {
+    const index = storage.indexOf(`- name: ${step}`);
+    assert.ok(index > previous, step);
+    previous = index;
   }
   assert.match(review, /name: review-app/);
   assert.match(review, /vars\.OPENWORK_REVIEW_URL != ''/);

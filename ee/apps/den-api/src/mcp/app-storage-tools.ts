@@ -19,7 +19,7 @@ import {
 import { db } from "../db.js"
 import { env } from "../env.js"
 import { markFeaturesUsed } from "../feature-usage.js"
-import { getMcpAppStorageBackend } from "../mcp-app-storage/index.js"
+import { getMcpAppStorageHosts } from "../mcp-app-storage/index.js"
 import { claimMcpAppStorage, readMcpAppStorageRecord, recordMcpAppStorageUsage } from "../mcp-app-storage/registry.js"
 import { McpAppStorageError, readMcpAppStorage, writeMcpAppStorage, type McpAppStorageAccess } from "../mcp-app-storage/service.js"
 import { DEN_MCP_READ_SCOPE, DEN_MCP_WRITE_SCOPE } from "./scopes.js"
@@ -140,9 +140,9 @@ export function bindMcpAppStorage(input: {
   memberId: string
   enabled: boolean
 }): McpAppStorageBinding {
-  const backend = input.enabled ? getMcpAppStorageBackend() : null
+  const hosts = input.enabled ? getMcpAppStorageHosts() : null
   const collections = input.storage.collections.map((collection) => collection.name)
-  if (!backend) return { status: { available: false, collections }, storage: input.storage }
+  if (!hosts?.primary) return { status: { available: false, collections }, storage: input.storage }
   let actor: Promise<{ memberId: string; name: string }> | undefined
   return {
     status: { available: true, collections },
@@ -151,7 +151,8 @@ export function bindMcpAppStorage(input: {
       ref: { organizationId: input.organizationId, appId: input.appId },
       storage: input.storage,
       actor: await (actor ??= memberName(input.memberId).then((name) => ({ memberId: input.memberId, name }))),
-      backend,
+      backend: hosts.primary,
+      legacyCelld: hosts.legacyCelld,
       limits: { maxRows: env.artifactStorage.maxRows, maxBytes: env.artifactStorage.maxBytes },
       registry: { read: readMcpAppStorageRecord, claim: claimMcpAppStorage, record: recordMcpAppStorageUsage },
     }),

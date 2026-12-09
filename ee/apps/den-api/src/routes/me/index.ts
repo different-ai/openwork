@@ -377,13 +377,14 @@ export function registerMeRoutes<T extends { Variables: AuthContextVariables & P
         return c.json({ error: "rate_limited", message: "Too many download link emails. Try again later." }, 429)
       }
 
+      const { orgs } = await resolveUserOrganizations({ userId: normalizeDenTypeId("user", user.id), reader: db.$primary })
+      const downloadUrl = orgs.length > 0 ? new URL("/install", env.betterAuthUrl).toString() : OPENWORK_DOWNLOAD_URL
+
       try {
         await sendEmail({
           to: email,
           template: "downloadLink",
-          props: {
-            downloadUrl: OPENWORK_DOWNLOAD_URL,
-          },
+          props: { downloadUrl },
         })
       } catch (error) {
         if (error instanceof DenEmailSendError) {

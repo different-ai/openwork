@@ -104,6 +104,7 @@ export async function enterpriseFirstLaunchActivationWorld(seed: Seed) {
     const launch = await packagedLaunchWorld("enterprise-first-launch-activation", undefined, {
       NODE_EXTRA_CA_CERTS: cert.ca,
       OPENWORK_DESKTOP_BOOTSTRAP_PATH: bootstrapPath,
+      OPENWORK_ENTERPRISE_ACTIVATION_AUTO_CONFIRM: "1",
     });
     return {
       ...launch,

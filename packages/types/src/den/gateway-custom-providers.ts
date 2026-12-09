@@ -30,6 +30,19 @@ export function normalizeGatewayCustomBaseUrl(input: string): string | null {
   return value
 }
 
+const DATABRICKS_MLFLOW_PATH = "/ai-gateway/mlflow/v1"
+
+/** Resolve a Databricks workspace URL for the preset. Other custom providers keep their own base URL. */
+export function databricksChatBaseUrl(input: string): string | null {
+  const normalized = normalizeGatewayCustomBaseUrl(input)
+  if (!normalized) return null
+  const url = new URL(normalized)
+  const workspaceHost = /^(?:[a-z0-9-]+\.)+(?:(?:cloud|gcp)\.databricks\.com|azuredatabricks\.net)$/i
+  if (url.protocol !== "https:" || url.port || !workspaceHost.test(url.hostname)) return null
+  if (url.pathname !== "/" && url.pathname !== DATABRICKS_MLFLOW_PATH) return null
+  return url.origin + DATABRICKS_MLFLOW_PATH
+}
+
 export const gatewayCustomModalitySchema = z.enum(["text", "image", "audio", "video", "pdf"])
 export type GatewayCustomModality = z.infer<typeof gatewayCustomModalitySchema>
 
@@ -77,6 +90,26 @@ export type GatewayCustomDiscoveryStatus = z.infer<typeof gatewayCustomDiscovery
 
 const listedModelIdsSchema = z.array(z.string().min(1).max(255)).max(GATEWAY_CUSTOM_MAX_MODELS)
 
+const fieldPath = z.string().trim().min(1).max(255).regex(/^(?:\$|[\w-]+(?:\.[\w-]+)*)$/, "Use a dot-separated field path or $ for the whole value.")
+
+function validDiscoveryEndpoint(value: string) {
+  if (!value) return true
+  if (/[\\?#\s]/.test(value) || value.startsWith("//")) return false
+  if (!value.startsWith("/") && !/^https?:\/\//i.test(value)) return false
+  try {
+    const url = value.startsWith("/") ? new URL(value, "https://provider.example") : new URL(value)
+    return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password
+  } catch { return false }
+}
+
+export const gatewayCustomDiscoverySourceSchema = z.object({
+  endpoint: z.string().trim().max(2048).refine(validDiscoveryEndpoint, "Use an HTTP(S) URL or a path starting with /, without credentials, query, or fragment.").default(""),
+  listPath: fieldPath.default("data"),
+  idPath: fieldPath.default("id"),
+}).strict()
+export type GatewayCustomDiscoverySource = z.infer<typeof gatewayCustomDiscoverySourceSchema>
+export const DEFAULT_CUSTOM_DISCOVERY_SOURCE: GatewayCustomDiscoverySource = { endpoint: "", listPath: "data", idPath: "id" }
+
 export const gatewayCustomDiscoveryStateSchema = z.object({
   status: gatewayCustomDiscoveryStatusSchema,
   lastFetchedAt: z.string().datetime().nullable(),
@@ -88,12 +121,13 @@ export const gatewayCustomProviderSettingsSchema = z.object({
   version: z.literal(1),
   catalog: modelListSchema,
   discovery: gatewayCustomDiscoveryStateSchema,
+  discoverySource: gatewayCustomDiscoverySourceSchema.optional(),
 })
 export type GatewayCustomProviderSettings = z.infer<typeof gatewayCustomProviderSettingsSchema>
 
 export const gatewayCustomDiscoverRequestSchema = z.union([
-  z.object({ baseUrl: z.string().trim().min(1).max(2048), apiKey: z.string().trim().min(1).max(8192) }).strict(),
-  z.object({ inferenceProviderId: z.string().min(1), baseUrl: z.string().trim().min(1).max(2048).optional() }).strict(),
+  z.object({ baseUrl: z.string().trim().min(1).max(2048), apiKey: z.string().trim().min(1).max(8192), discoverySource: gatewayCustomDiscoverySourceSchema.nullish() }).strict(),
+  z.object({ inferenceProviderId: z.string().min(1), baseUrl: z.string().trim().min(1).max(2048).optional(), discoverySource: gatewayCustomDiscoverySourceSchema.nullish() }).strict(),
 ])
 export type GatewayCustomDiscoverRequest = z.infer<typeof gatewayCustomDiscoverRequestSchema>
 
@@ -152,6 +186,7 @@ export const gatewayCustomCreateRequestSchema = z.object({
   baseUrl: z.string().trim().min(1).max(2048),
   apiKey: z.string().trim().min(1).max(8192),
   models: modelListSchema,
+  discoverySource: gatewayCustomDiscoverySourceSchema.nullish(),
   discoveryStatus: gatewayCustomDiscoveryStatusSchema.optional(),
   listedModelIds: listedModelIdsSchema.optional(),
   allMembers: z.boolean().optional(),
@@ -170,6 +205,7 @@ export const gatewayCustomUpdateRequestSchema = z.object({
   baseUrl: z.string().trim().min(1).max(2048).optional(),
   apiKey: z.string().trim().min(1).max(8192).optional(),
   models: modelListSchema.optional(),
+  discoverySource: gatewayCustomDiscoverySourceSchema.nullish(),
   discoveryStatus: gatewayCustomDiscoveryStatusSchema.optional(),
   listedModelIds: listedModelIdsSchema.optional(),
 }).strict()
@@ -180,6 +216,7 @@ export const gatewayCustomProviderStatusSchema = z.object({
   baseUrl: z.string(),
   models: z.array(gatewayCustomModelSchema),
   discovery: gatewayCustomDiscoveryStateSchema,
+  discoverySource: gatewayCustomDiscoverySourceSchema.optional(),
   hasKey: z.boolean(),
 })
 export type GatewayCustomProviderStatus = z.infer<typeof gatewayCustomProviderStatusSchema>

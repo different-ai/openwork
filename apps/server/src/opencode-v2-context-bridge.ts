@@ -9,7 +9,7 @@ import { SESSION_LINK_METADATA_KEY, SESSION_PROMPT_SENDER_KEY, readSessionLink, 
 import { createV2BrowserBridge } from "./opencode-v2-browser-bridge.js";
 import { automationRuntimeKnowledge } from "./automation-runtime-knowledge.js";
 import { OPENWORK_CONTEXT_TOPICS, connectionQuestionInstructions } from "./openwork-agent-prompt.js";
-import { DRIVE_UPLOAD_PERMISSION, GMAIL_DRAFT_PERMISSION, OPENWORK_CLOUD_UPLOADS_EXTENSION_ID, OUTLOOK_DRAFT_PERMISSION } from "./extensions/cloud-upload-constants.js";
+import { DRIVE_UPLOAD_PERMISSION, GMAIL_DRAFT_PERMISSION, OPENWORK_CLOUD_UPLOADS_EXTENSION_ID, OUTLOOK_DRAFT_PERMISSION, SLACK_UPLOAD_PERMISSION } from "./extensions/cloud-upload-constants.js";
 import { createDriveFileTools, DRIVE_FILE_ACTIONS, type DriveFileAction } from "./opencode-plugins/drive-file-tools.js";
 import { SESSION_GROUP_COMMAND_IDS } from "./opencode-plugins/openwork-session-groups.js";
 import { ASK_FORM, ASK_WITHOUT_WAITING, askArgs, askFormArgs, formQuestions } from "./opencode-plugins/openwork-agent-questions.js";
@@ -24,7 +24,7 @@ import { createMcpEventWatches, listMcpEventServers, listMcpServerEvents, McpEve
 
 const contextInput = z.object({ topic: z.enum(OPENWORK_CONTEXT_TOPICS).optional() });
 const requestSchema = z.object({
-  name: z.enum(["openwork_context", "openwork_query", "openwork_execute", "openwork_skills", "openwork_skill_read", "openwork_skill_folder", "openwork_mcp_skills", "openwork_mcp_skill_read", "openwork_mcp_events", "openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", ASK_WITHOUT_WAITING, ASK_FORM, ...DRIVE_FILE_ACTIONS]),
+  name: z.enum(["openwork_context", "openwork_query", "openwork_execute", "openwork_skills", "openwork_skill_read", "openwork_skill_folder", "openwork_mcp_skills", "openwork_mcp_skill_read", "openwork_mcp_events", "openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", "openwork_slack_upload", ASK_WITHOUT_WAITING, ASK_FORM, ...DRIVE_FILE_ACTIONS]),
   input: z.unknown(),
   sessionId: z.string().max(256).optional(),
   caller: z.object({
@@ -174,6 +174,13 @@ const outlookDraftSchema = z.object({
   replyToMessageId: z.string().min(1).optional(), connectionId: z.string().optional(),
   paths: z.array(z.string().min(1)).min(1).max(10),
 }).strict();
+const slackUploadSchema = z.object({
+  channelId: z.string().regex(/^[CGD][A-Z0-9]{8,}$/),
+  threadTs: z.string().regex(/^\d{1,12}\.\d{1,8}$/).optional(),
+  initialComment: z.string().trim().min(1).max(4_000).optional(),
+  connectionId: z.string().regex(/^emc_[A-Za-z0-9]+$/).optional(),
+  paths: z.array(z.string().min(1)).min(1).max(10),
+}).strict();
 function bridgeAffordances(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(bridgeAffordances);
   if (!isRecord(value)) return value;
@@ -221,7 +228,7 @@ export async function createV2ContextBridge(
       const text = await request.text();
       if (text.length > 64_000) return new Response(null, { status: 413 });
       const call = requestSchema.parse(JSON.parse(text));
-      if (sandboxConfig && (isDriveFileAction(call.name) || ["openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft"].includes(call.name))) {
+      if (sandboxConfig && (isDriveFileAction(call.name) || ["openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", "openwork_slack_upload"].includes(call.name))) {
         await managedDesktopPolicy(sandboxConfig).assertHostExecution();
       }
       let deadline = AbortSignal.timeout(60_000);
@@ -231,7 +238,7 @@ export async function createV2ContextBridge(
         return hostRequest(path, { ...init, signal });
       };
       const approveFileSend = (policy: FileSendPolicy, sessionId: string, caller: NonNullable<typeof call.caller>, send: {
-        kind: string; paths: readonly string[]; account?: string; fileIdentity?: string;
+        kind: string; paths: readonly string[]; account?: string; fileIdentity?: string; everyTime?: boolean;
         metadata: Record<string, unknown>; subject: string; nothing: string;
       }) => {
         if (!fileSends) throw new Error(`OpenWork cannot ask for your approval right now, so ${send.nothing}.`);
@@ -240,6 +247,7 @@ export async function createV2ContextBridge(
           kind: send.kind, directory: caller.directory, sessionId, paths: send.paths,
           ...(caller.agent ? { agent: caller.agent } : {}), ...(current ? { engineUrl: current.url } : {}),
           ...(send.account ? { account: send.account } : {}), ...(send.fileIdentity ? { fileIdentity: send.fileIdentity } : {}),
+          ...(send.everyTime ? { everyTime: true } : {}),
         }, send.nothing, async prompt => {
           const reply = await askEngineApproval(current, {
             directory: caller.directory, sessionId, messageId: caller.messageId, callId: caller.callId, ...(caller.agent ? { agent: caller.agent } : {}),
@@ -397,6 +405,32 @@ export async function createV2ContextBridge(
         deadline = AbortSignal.timeout(130_000);
         return Response.json(await read("/experimental/extensions/call", { method: "POST", body: JSON.stringify({
           extensionId: OPENWORK_CLOUD_UPLOADS_EXTENSION_ID, action: OUTLOOK_DRAFT_PERMISSION, args, context: { directory: call.caller.directory },
+        }) }));
+      }
+      if (call.name === "openwork_slack_upload") {
+        const args = slackUploadSchema.parse(call.input);
+        if (!call.sessionId || !call.caller) throw new Error("This OpenWork engine cannot ask for your approval, so nothing was uploaded to Slack.");
+        if (!fileSends) throw new Error("OpenWork cannot ask for your approval right now, so nothing was uploaded to Slack.");
+        const metadata = {
+          paths: args.paths, ...(args.initialComment ? { subject: args.initialComment.slice(0, 120) } : {}),
+          target: args.threadTs ? `Slack thread ${args.threadTs} in ${args.channelId}` : `Slack channel ${args.channelId}`,
+          ...(args.connectionId ? { connectionId: args.connectionId } : {}),
+        };
+        const sendPolicy = await fileSends.approvals.policy();
+        if (sendPolicy) await approveFileSend(sendPolicy, call.sessionId, call.caller, {
+          kind: SLACK_UPLOAD_PERMISSION, paths: args.paths, metadata, subject: "this upload", nothing: "nothing was uploaded to Slack",
+          everyTime: true, ...(args.connectionId ? { account: args.connectionId } : {}),
+        });
+        else await askEngineApproval(engine?.(), {
+          directory: call.caller.directory, sessionId: call.sessionId, messageId: call.caller.messageId, callId: call.caller.callId,
+          ...(call.caller.agent ? { agent: call.caller.agent } : {}), action: SLACK_UPLOAD_PERMISSION, resources: args.paths,
+          metadata, subject: "this upload", nothing: "nothing was uploaded to Slack",
+        }, AbortSignal.any([request.signal, AbortSignal.timeout(APPROVAL_WAIT_MS)]));
+        deadline = AbortSignal.timeout(130_000);
+        const signal = AbortSignal.any([request.signal, deadline]);
+        signal.throwIfAborted();
+        return Response.json(await fileSends.approvedRequest("/experimental/extensions/call", { method: "POST", signal, body: JSON.stringify({
+          extensionId: OPENWORK_CLOUD_UPLOADS_EXTENSION_ID, action: SLACK_UPLOAD_PERMISSION, args, context: { directory: call.caller.directory },
         }) }));
       }
       if (isDriveFileAction(call.name)) {

@@ -3,3 +3,4 @@
 .env.local
 .celld/
 .deploy.*/
+.workerd/

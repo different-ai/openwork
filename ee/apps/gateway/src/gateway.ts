@@ -1,15 +1,16 @@
+import { applyFederatedAttribution } from "./credentials/federated-attribution.js"
 import { requestOutcome } from "./request-outcome.js"
 import { isDeepStrictEqual } from "node:util"
 import { normalizeBedrockGuardrailResponse } from "@openwork-ee/gateway-protocols"
 import { applyBedrockGuardrail, hasBedrockGuardrail, hasClientBedrockGuardrail } from "@openwork-ee/gateway-upstreams"
-import { bedrockGuardrailsEnabled } from "./features.js"
+import { bedrockGuardrailsEnabled, vertexAiScopeEnabled } from "./features.js"
 import { and, eq } from "@openwork-ee/den-db/drizzle"
 import { GatewayProviderModelTable, GatewayProviderTable } from "@openwork-ee/den-db"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { validateInferenceUrl, createGcpServiceAccountTokenMinter, createAwsSsoRoleCredentialMinter, isAllowedRequestHeader, parseBedrockModelPath, parseGoogleModelPath, stripApiVersionPrefix, isAwsFamily, materializeAuth, resolveUpstream, type ResolvedUpstream } from "@openwork-ee/gateway-upstreams"
 import { BEDROCK_MANTLE_DEFAULT_API_PATH, classifyLiteLlmAuthError, parseGatewayModelAlias, isLiteLlmProviderId, liteLlmEntraScope, liteLlmKeySource, liteLlmOidcSettings, liteLlmSpendTrackingEnabled, isTrueFoundryProviderId, trueFoundryTracksUsageCosts, type LiteLlmAuthErrorReason, type LiteLlmKeySource } from "@openwork-ee/gateway-catalog"
 import { isGatewayCustomProviderId } from "@openwork/types/den/gateway-custom-providers"
-import { fixedModelPricing, readModelPrice, type PricingCatalog } from "./pricing.js"
+import { fixedModelPricing, readModelPrice, trueFoundryRequestPricing, type PricingCatalog } from "./pricing.js"
 import { GATEWAY_REQUEST_MODEL_HEADER, GATEWAY_GRANT_HEADER, type GatewayRequestOutcome, type GatewayRequestProtocol } from "@openwork/types/den/gateway"
 import { HEADLESS_SESSION_HEADER, parseHeadlessSessionHeader } from "@openwork/types/den/workbot-usage"
 import type { Context, Hono } from "hono"
@@ -35,7 +36,7 @@ import { gatewayLog } from "./log.js"
 import { respondBeforeUpstream } from "./early-response.js"
 import type { EarlyStreamProtocol } from "./early-response.js"
 import { createRequestLogRecorder, REQUEST_LOG_UNAVAILABLE_MESSAGE } from "./request-log.js"
-import { checkGatewayUsage, type CheckGatewayUsage } from "./usage-limits.js"
+import { checkGatewayUsage, isFreeTokenCount, type CheckGatewayUsage } from "./usage-limits.js"
 import type { InsertRequestLog, RequestLogRecorder, RequestLogRecorderDependencies } from "./request-log.js"
 import type { ParsedUsage, UsageParser, ReasoningStore } from "@openwork-ee/gateway-protocols"
 import { autoRouterIdFromModel } from "@openwork/types/den/auto-router"
@@ -62,6 +63,7 @@ export type LoadGatewayProvider = (input: {
 
 export type GatewayDependencies = {
   bedrockGuardrailsEnabled: (organizationId: string) => Promise<boolean>
+  vertexAiScopeEnabled: (organizationId: string) => Promise<boolean>
   checkUsage: CheckGatewayUsage
   fetch: typeof fetch
   insertRequestLog: InsertRequestLog
@@ -757,6 +759,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
   const learnedOutputLimits = createLearnedOutputLimits()
   const dependencies: GatewayDependencies = {
     bedrockGuardrailsEnabled: input.bedrockGuardrailsEnabled ?? bedrockGuardrailsEnabled,
+    vertexAiScopeEnabled: input.vertexAiScopeEnabled ?? vertexAiScopeEnabled,
     checkUsage: input.checkUsage ?? checkGatewayUsage,
     fetch: input.fetch,
     insertRequestLog: input.insertRequestLog,
@@ -944,17 +947,16 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       const denied = await input.fundedModelGuard?.(identity, { kind: "sandbox", credentialSetId: selection.row.credentialSet.id })
       if (denied) return denied
     }
-    if (isLiteLlmProviderId(provider.provider_id)) {
-      spendTracking = liteLlmSpendTrackingEnabled(selection.row.credentialSet.credential_mode)
-      const price = spendTracking && selection.upstreamModel ? readModelPrice(selection.row.model?.model_config) : null
-      requestPricing = price && selection.upstreamModel ? fixedModelPricing(provider.provider_id, selection.upstreamModel, price) : undefined
-    } else if (isTrueFoundryProviderId(provider.provider_id)) {
-      const price = trueFoundryTracksUsageCosts(provider.settings) && selection.upstreamModel ? readModelPrice(selection.row.model?.model_config) : null
-      spendTracking = price !== null
-      requestPricing = spendTracking && price && selection.upstreamModel ? fixedModelPricing(provider.provider_id, selection.upstreamModel, price) : undefined
-    } else if (isGatewayCustomProviderId(provider.provider_id)) {
-      const price = selection.upstreamModel ? readModelPrice(selection.row.model?.model_config) : null
-      requestPricing = price && selection.upstreamModel ? fixedModelPricing(provider.provider_id, selection.upstreamModel, price) : undefined
+    if (isTrueFoundryProviderId(provider.provider_id)) {
+      spendTracking = trueFoundryTracksUsageCosts(provider.settings)
+      if (selection.upstreamModel) {
+        requestPricing = trueFoundryRequestPricing(provider.settings, selection.upstreamModel, selection.row.model?.model_config)
+      }
+    } else if (isLiteLlmProviderId(provider.provider_id) || isGatewayCustomProviderId(provider.provider_id)) {
+      spendTracking = !isLiteLlmProviderId(provider.provider_id) || liteLlmSpendTrackingEnabled(selection.row.credentialSet.credential_mode)
+      if (selection.upstreamModel) {
+        requestPricing = fixedModelPricing(provider.provider_id, selection.upstreamModel, readModelPrice(selection.row.model?.model_config))
+      }
     }
     rewriteSelectedModel(prepared, resolved, selection.upstreamModel)
     const outputLimitKey = selection.row.model ? `${selection.row.model.id}\u001f${selection.upstreamModel ?? ""}` : null
@@ -965,8 +967,25 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       prepared.url.pathname = prepared.url.pathname.replace(/^\/v1(?=\/)/, apiPath)
     }
 
+    let vertexAiScope = false
+    if (resolved.family === "google_vertex" || resolved.family === "google_vertex_anthropic") {
+      try { vertexAiScope = await dependencies.vertexAiScopeEnabled(identity.organizationId) } catch {
+        startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
+        return reject(gatewayError(503, "vertex_scope_unavailable", "Your organization's Google access scope could not be verified. Retry shortly or contact your administrator."), "vertex_scope_unavailable", "Vertex scope unavailable")
+      }
+    }
+    if (vertexAiScope && prepared.url.pathname.endsWith(":countTokens")) {
+      startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
+      return reject(
+        gatewayError(400, "vertex_scope_unsupported", "Your organization is limited to the Vertex AI scope, which Google does not accept for token counting. Ask your administrator to allow the Google Cloud scope.", { provider_id: provider.id }),
+        "vertex_scope_unsupported",
+        "Token counting needs the Google Cloud scope",
+      )
+    }
+
     const credential = await resolveUpstreamCredential({
       provider,
+      vertexAiScope,
       scope,
       selection,
       envNames: catalog?.env ?? [],
@@ -1063,7 +1082,8 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       upstreamOrigin: prepared.url.origin,
       upstreamPath: prepared.url.pathname,
       deferred: prepared.json?.background === true || prepared.json?.async === true || prepared.json?.deferred === true,
-      priced: requestPricing !== undefined,
+      priced: requestPricing && selection.upstreamModel ? requestPricing.getModelPrice(provider.provider_id, selection.upstreamModel) !== null : undefined,
+      tokenCount: isFreeTokenCount(resolved.family, prepared.url.pathname),
       inferenceProviderId: provider.id,
     })
     startRecorder({
@@ -1084,6 +1104,9 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     let guardrailApplied = false
     const authenticate = () => {
       const headers = buildUpstreamHeaders(request, resolved.family, catalog?.requestHeaders ?? [], openworkRequestId)
+      if (prepared.json && applyFederatedAttribution(credential.credentialKind, identity.orgMembershipId, resolved.family, prepared.url, headers, prepared.json)) {
+        prepared.body = JSON.stringify(prepared.json)
+      }
       const guarded = applyBedrockGuardrail({ enabled: guardrailsEnabled, settings: provider.settings, family: resolved.family, url: prepared.url, headers, body: prepared.body })
       if ("error" in guarded) return guarded
       prepared.body = guarded.body

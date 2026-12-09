@@ -19,11 +19,15 @@ export async function applyDesktopBootstrapBrandIcon(config, applyBrandIconUrl) 
  *   ) => Promise<import("@openwork/types/desktop-ipc").DesktopBootstrapConfig>,
  *   applyBrandIconUrl: (iconUrl: string) => Promise<unknown>,
  *   activatedAt: string | null,
+ *   requireActivation?: boolean,
  * }} dependencies
  */
 export async function persistConnectLinkBranding(claims, dependencies) {
+  const bootstrap = desktopBootstrapFromConnectClaims(claims);
   const config = await dependencies.persistBootstrap(
-    desktopBootstrapFromConnectClaims(claims),
+    typeof dependencies.requireActivation === "boolean"
+      ? { ...bootstrap, requireActivation: dependencies.requireActivation }
+      : bootstrap,
     dependencies.activatedAt ? {
       activatedAt: dependencies.activatedAt,
       denBaseUrl: claims.den.baseUrl,

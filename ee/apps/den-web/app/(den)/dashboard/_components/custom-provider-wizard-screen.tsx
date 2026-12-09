@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { useStore } from "zustand";
 import { Check, Loader2 } from "lucide-react";
 import { createAuditOperationContext } from "@openwork/types/den/audit";
-import { normalizeGatewayCustomBaseUrl, type GatewayCustomDiscoverResponse } from "@openwork/types/den/gateway-custom-providers";
+import type { GatewayCustomDiscoverResponse } from "@openwork/types/den/gateway-custom-providers";
 import { DenButton, buttonVariants } from "../../_components/ui/button";
 import { DenInput } from "../../_components/ui/input";
 import { DenNotice } from "../../_components/ui/notice";
@@ -17,9 +17,10 @@ import { getAiGatewayProvidersRoute, getNewAiGatewayProviderRoute } from "../../
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { createCustomProvider, discoverCustomProviderModels, testCustomProvider, testRequestFailure } from "./custom-provider-data";
 import { chatCompletionsUrl, checkSelectedModels, type ConnectionField } from "./custom-provider-models";
+import { CustomProviderDiscoveryFields } from "./custom-provider-discovery-fields";
 import { CustomProviderModelList, useModelTemplates } from "./custom-provider-model-list";
 import {
-  connectionKey, createWizardStore, currentTestResult, needsDiscovery, WIZARD_STEPS, wizardFingerprint, wizardTestModelKey, wizardTestPassed,
+  connectionKey, createWizardStore, currentTestResult, needsDiscovery, WIZARD_STEPS, wizardBaseUrl, wizardFingerprint, wizardTestModelKey, wizardTestPassed,
   type WizardState, type WizardStep, type WizardStore,
 } from "./custom-provider-wizard-store";
 import { WhoCanUseIt } from "./who-can-use-it";
@@ -29,8 +30,8 @@ const CARD_TITLE = "text-[13px] font-medium text-gray-900";
 const LABEL = "mt-3 block text-[12px] font-medium text-gray-700";
 const INVALID = "border-red-300 ring-2 ring-red-100";
 
-export function CustomProviderWizardScreen({ embedded = false }: { embedded?: boolean }) {
-  const [store] = useState(() => createWizardStore());
+export function CustomProviderWizardScreen({ embedded = false, databricks = false }: { embedded?: boolean; databricks?: boolean }) {
+  const [store] = useState(() => createWizardStore(databricks ? { databricks, name: "Databricks AI Gateway" } : {}));
   return <Wizard store={store} embedded={embedded} />;
 }
 
@@ -83,7 +84,7 @@ function Wizard({ store, embedded }: { store: WizardStore; embedded: boolean }) 
   const [addError, setAddError] = useState<string | null>(null);
   const displayName = state.name.trim() || "custom provider";
   const fieldHighlight = (field: ConnectionField) => state.highlight?.kind === "field" && state.highlight.field === field;
-  const endpoint = chatCompletionsUrl(state.baseUrl);
+  const endpoint = chatCompletionsUrl(wizardBaseUrl(state) ?? "");
   const selected = state.models.filter((draft) => draft.selected);
   const testModelKey = wizardTestModelKey(state);
   const testResult = currentTestResult(state);
@@ -91,17 +92,17 @@ function Wizard({ store, embedded }: { store: WizardStore; embedded: boolean }) 
   const testing = state.test.state === "running" && state.test.fingerprint === wizardFingerprint(state);
   const connection = connectionKey(state);
   const discoveryNeeded = needsDiscovery(state);
-  const discoveryLoading = state.discovery.state === "loading";
+  const discoveryLoading = state.discovery.state === "loading" && state.discovery.connection === connection;
 
   async function discover() {
     const current: WizardState = store.getState();
-    const baseUrl = normalizeGatewayCustomBaseUrl(current.baseUrl);
+    const baseUrl = wizardBaseUrl(current);
     if (!baseUrl) return;
     const key = connectionKey(current);
     current.discoveryStarted(key);
     try {
       await runReauthableAction("discover-custom-provider-models", async () => {
-        const response = await discoverCustomProviderModels({ baseUrl, apiKey: current.apiKey.trim() });
+        const response = await discoverCustomProviderModels({ baseUrl, apiKey: current.apiKey.trim(), discoverySource: current.discoverySource });
         store.getState().discoveryFinished(key, response);
       });
     } catch (cause) {
@@ -123,7 +124,7 @@ function Wizard({ store, embedded }: { store: WizardStore; embedded: boolean }) 
       store.setState({ step: 3, highlight: check.key ? { kind: "model", key: check.key, field: check.field } : null, message: check.message, expandedKey: check.key ?? current.expandedKey });
       return;
     }
-    const baseUrl = normalizeGatewayCustomBaseUrl(current.baseUrl);
+    const baseUrl = wizardBaseUrl(current);
     const key = wizardTestModelKey(current);
     const index = current.models.filter((draft) => draft.selected).findIndex((draft) => draft.key === key);
     const model = check.models[index];
@@ -145,7 +146,7 @@ function Wizard({ store, embedded }: { store: WizardStore; embedded: boolean }) 
     const current = store.getState();
     if (!wizardTestPassed(current)) return setAddError(`Test ${displayName} before adding it.`);
     const check = checkSelectedModels(current.models);
-    const baseUrl = normalizeGatewayCustomBaseUrl(current.baseUrl);
+    const baseUrl = wizardBaseUrl(current);
     if (!check.ok || !baseUrl) return setAddError(check.ok ? "Check the API URL." : check.message);
     setAdding(true);
     setAddError(null);
@@ -156,6 +157,7 @@ function Wizard({ store, embedded }: { store: WizardStore; embedded: boolean }) 
           baseUrl,
           apiKey: current.apiKey.trim(),
           models: check.models,
+          discoverySource: current.discoverySource,
           ...(current.discovery.state === "done" ? { discoveryStatus: current.discovery.response.status, listedModelIds: current.listedModelIds } : {}),
           allMembers: current.access.orgWide,
           memberIds: current.access.orgWide ? [] : [...new Set(current.access.memberIds)],
@@ -178,7 +180,7 @@ function Wizard({ store, embedded }: { store: WizardStore; embedded: boolean }) 
       <nav className="text-[12px] text-gray-500" aria-label="Breadcrumb">
         <Link href={getAiGatewayProvidersRoute(orgSlug)} className="hover:text-gray-900">AI Providers</Link>
         <span className="mx-1.5 text-gray-300">/</span><Link href={getNewAiGatewayProviderRoute(orgSlug)} className="hover:text-gray-900">Add a provider</Link>
-        <span className="mx-1.5 text-gray-300">/</span><span className="text-gray-900">Another provider</span>
+        <span className="mx-1.5 text-gray-300">/</span><span className="text-gray-900">{state.databricks ? "Databricks AI Gateway" : "Another provider"}</span>
       </nav>
       <Heading className="mt-3 text-[20px] font-medium tracking-[-0.02em] text-gray-900" data-testid="gateway-provider-title">Add {state.name.trim() || "a provider"}</Heading>
       <StepIndicator step={state.step} onGo={state.goTo} />
@@ -191,18 +193,20 @@ function Wizard({ store, embedded }: { store: WizardStore; embedded: boolean }) 
               aria-invalid={fieldHighlight("name")} data-testid="custom-provider-name" />
           </label>
           <FieldError show={fieldHighlight("name")} message={state.message} testId="custom-provider-name-error" />
-          <label className={LABEL}>API URL
-            <DenInput className={`mt-1.5 font-mono text-[12px] ${fieldHighlight("baseUrl") ? INVALID : ""}`} value={state.baseUrl} onChange={(event) => state.setBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" autoComplete="off" inputMode="url"
+          <label className={LABEL}>{state.databricks ? "Workspace URL" : "API URL"}
+            <DenInput className={`mt-1.5 font-mono text-[12px] ${fieldHighlight("baseUrl") ? INVALID : ""}`} value={state.baseUrl} onChange={(event) => state.setBaseUrl(event.target.value)} placeholder={state.databricks ? "https://your-workspace.cloud.databricks.com" : "https://api.example.com/v1"} autoComplete="off" inputMode="url"
               aria-invalid={fieldHighlight("baseUrl")} aria-describedby="custom-endpoint" data-testid="custom-provider-base-url" />
           </label>
           <FieldError show={fieldHighlight("baseUrl")} message={state.message} testId="custom-provider-base-url-error" />
           <p id="custom-endpoint" className="mt-1.5 text-[12px] text-gray-500" data-testid="custom-provider-endpoint">
             {endpoint ? <>Requests go to <span className="break-all font-mono text-gray-700">{endpoint}</span>. </> : null}Public HTTPS addresses only; private networks such as localhost or 10.x need your OpenWork operator&apos;s approval.
           </p>
+          {!state.databricks ? <CustomProviderDiscoveryFields value={state.discoverySource} onChange={state.setDiscoverySource} /> : null}
           <label className={LABEL}>API key
             <DenSecretInput className={`mt-1.5 font-mono text-[12px] ${fieldHighlight("apiKey") ? INVALID : ""}`} value={state.apiKey} onChange={state.setApiKey} placeholder="Paste the key" autoComplete="new-password"
               aria-invalid={fieldHighlight("apiKey")} data-testid="custom-provider-api-key" />
           </label>
+          {state.databricks ? <p className="mt-1.5 text-[12px] text-gray-500">For a scoped token, use <code>unity-catalog</code> to list models and <code>ai-gateway</code> to run them.</p> : null}
           <FieldError show={fieldHighlight("apiKey")} message={state.message} testId="custom-provider-api-key-error" />
         </section>
       ) : null}

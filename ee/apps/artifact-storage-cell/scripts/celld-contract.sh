@@ -46,29 +46,13 @@ start() {
 }
 
 restart_probe() {
-  node --conditions=development --import tsx --input-type=module - "$1" <<'JS'
-import assert from "node:assert/strict"
-import { createCelldStorageBackend } from "./src/mcp-app-storage/celld-backend.ts"
-
-const backend = createCelldStorageBackend({
-  url: process.env.OPENWORK_ARTIFACT_STORAGE_CELLD_URL,
-  token: process.env.OPENWORK_ARTIFACT_STORAGE_CELLD_TOKEN,
-  schema: { version: 1, statements: ["CREATE TABLE IF NOT EXISTS probe (message TEXT NOT NULL)"] },
-})
-const ref = { organizationId: `org_${"0".repeat(26)}`, appId: `cob_${"0".repeat(26)}` }
-const message = "durable across restart"
-if (process.argv[2] === "write") {
-  assert.deepEqual((await backend.write(ref, [{ sql: "INSERT INTO probe VALUES (?)", params: [message] }])).changes, [1])
-} else {
-  assert.deepEqual(await backend.query(ref, { sql: "SELECT message FROM probe" }), { rows: [{ message }] })
-  console.log("PASS: celld dev preserved the acknowledged row across restart without --clean")
-}
-JS
+  node --conditions=development --import tsx "$project/scripts/restart-probe.mjs" celld "$1"
 }
 
 cd "$den"
 start
 node --conditions=development --import tsx --test test/mcp-app-storage-backends.test.ts test/mcp-app-storage-service.test.ts
+node "$project/scripts/write-contract.mjs"
 restart_probe write
 stop
 start

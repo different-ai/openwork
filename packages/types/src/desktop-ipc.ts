@@ -590,7 +590,10 @@ export type DesktopCommandMap = {
   connectLinkVerify: { args: [rawUrl: string]; result: ConnectLinkVerifyResult };
   connectLinkAccept: {
     args: [rawUrl: string];
-    result: { ok: true; config: DesktopBootstrapConfig } | ConnectLinkVerifyFailure;
+    result:
+      | { ok: true; config: DesktopBootstrapConfig }
+      | ConnectLinkVerifyFailure
+      | { ok: false; code: "activation_declined"; message: string };
   };
   nukeOpenworkAndOpencodeConfigPreview: { args: [options?: NukeOptions]; result: NukeManifestPreview };
   nukeOpenworkAndOpencodeConfigAndExit: { args: [options?: NukeOptions]; result: NukeReceipt };

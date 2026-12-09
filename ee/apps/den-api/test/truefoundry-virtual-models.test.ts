@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { servedTrueFoundryModel } from "../src/llm/truefoundry-models.js"
 import type { ModelsDevProvider } from "../src/llm/models-dev.js"
 import { createTrueFoundryClient, planTrueFoundryCatalog } from "../src/llm/truefoundry.js"
 
@@ -92,7 +93,7 @@ test("enriches opaque TrueFoundry aliases without changing their IDs or exposing
   for (const { config } of models.slice(1)) {
     assert.deepEqual(config.limit, limit)
     assert.deepEqual(config.reasoning_options, options)
-    assert.equal(config.cost, undefined)
+    assert.deepEqual(config.cost, cost)
   }
   assert.deepEqual(await client.listModels("member-test-key"), models.map(({ id }) => id))
   assert.deepEqual(calls.filter(([url]) => url.includes("provider-integrations")), [
@@ -113,8 +114,30 @@ test("does not guess limits, effort, or cost for mixed, unknown, or overridden r
   for (const { id, config } of models) {
     assert.deepEqual(config.limit, id === "routes/consistent" ? limit : undefined)
     assert.deepEqual(config.reasoning_options, id === "routes/consistent" ? options : undefined)
-    assert.equal(config.cost, undefined)
+    assert.deepEqual(config.cost, id === "routes/mixed" || id === "routes/consistent" ? cost : undefined)
   }
+})
+
+test("different target prices retain provenance privately and ambiguous catalog matches stay unpriced", async () => {
+  const otherCost = { input: 4, output: 6 }
+  const providers = [{
+    ...catalog[0]!,
+    models: [catalog[0]!.models[0]!, { ...catalog[0]!.models[1]!, config: { cost: otherCost } }],
+  }]
+  const { client } = fixture([virtualRow("routes/chat")], [integration("chat", [{ target: "first/model-a" }, { target: "second/model-b" }])])
+  const [model] = await planTrueFoundryCatalog(client, "admin-test-key", async () => providers)
+  assert.ok(model)
+  assert.equal(model.config.cost, undefined)
+  assert.deepEqual(model.config.pricingTargets, [
+    { target: "first/model-a", sources: [{ provider: "openai", model: "model-a" }], cost },
+    { target: "second/model-b", sources: [{ provider: "openai", model: "model-b" }], cost: otherCost },
+  ])
+  for (const enabled of [true, false]) assert.equal(servedTrueFoundryModel(model, enabled).config.pricingTargets, undefined)
+  const conflicting = { ...providers[0]!, id: "other", models: [{ ...providers[0]!.models[0]!, config: { cost: otherCost } }] }
+  const [ambiguous] = await planTrueFoundryCatalog(client, "admin-test-key", async () => [...providers, conflicting])
+  assert.equal(ambiguous?.config.cost, undefined)
+  assert.ok(Array.isArray(ambiguous?.config.pricingTargets))
+  assert.equal(ambiguous.config.pricingTargets[0].cost, null)
 })
 
 test("keeps virtual models selectable without borrowing metadata from their name if discovery is denied", async () => {

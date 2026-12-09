@@ -13,6 +13,7 @@ import {
 } from "@openwork/types/mcp-app"
 import {
   MCP_APP_STORAGE_TABLE,
+  ArtifactMigrationInProgress,
   McpAppStorageBackendError,
   type McpAppStorageBackend,
   type StorageDatabaseRef,
@@ -20,6 +21,8 @@ import {
   type StorageStatement,
   type StorageValue,
 } from "./backend.js"
+
+import { resolveStorageBackend } from "./placement.js"
 
 const TABLE = MCP_APP_STORAGE_TABLE
 const DEFAULT_READ_ROWS = 50
@@ -47,7 +50,8 @@ export type McpAppStorageAccess = {
   ref: StorageDatabaseRef
   storage: McpAppStorage
   actor: McpAppStorageActor
-  backend: McpAppStorageBackend
+  backend: McpAppStorageBackend | null
+  legacyCelld?: McpAppStorageBackend
   limits: { maxRows: number; maxBytes: number }
   registry: McpAppStorageRegistry
 }
@@ -168,28 +172,25 @@ function unreachable(): McpAppStorageError {
   return new McpAppStorageError("storage_failed", "Saved data could not be reached. Try again in a moment.")
 }
 
-type Claim = "none" | "live"
+type BoundAccess = McpAppStorageAccess & { backend: McpAppStorageBackend }
 
-async function claimOf(access: McpAppStorageAccess, create: boolean): Promise<Claim> {
-  const known = await access.registry.read(access.ref) ?? (create ? await access.registry.claim(access.ref, access.backend.kind) : null)
-  if (!known) return "none"
-  if (known.deletedAt) {
-    if (!create) return "none"
+async function run<Result>(access: McpAppStorageAccess, create: boolean, missing: () => Result, work: (bound: BoundAccess) => Promise<Result>): Promise<Result> {
+  let known = await access.registry.read(access.ref)
+  if (!known && create) {
+    if (!access.backend) throw unreachable()
+    known = await access.registry.claim(access.ref, access.backend.kind)
+  }
+  if (!known || known.deletedAt) {
+    if (!create) return missing()
     throw new McpAppStorageError("storage_failed", "This artifact's earlier saved data is still being removed. Try again in a few minutes.")
   }
-  if (known.backend !== access.backend.kind) {
-    console.error("mcp_app_storage_backend_mismatch", { organizationId: access.ref.organizationId, appId: access.ref.appId, recorded: known.backend, configured: access.backend.kind })
-    throw unreachable()
-  }
-  return "live"
-}
-
-async function run<Result>(access: McpAppStorageAccess, work: () => Promise<Result>): Promise<Result> {
   try {
-    return await work()
+    const backend = resolveStorageBackend({ primary: access.backend, legacyCelld: access.legacyCelld }, access.ref, known.backend)
+    return await work({ ...access, backend })
   } catch (error) {
+    if (error instanceof ArtifactMigrationInProgress) throw new McpAppStorageError("artifact_migrating", error.message)
     if (error instanceof McpAppStorageBackendError) {
-      console.error("mcp_app_storage_failed", { organizationId: access.ref.organizationId, appId: access.ref.appId, backend: access.backend.kind, error: error.message })
+      console.error("mcp_app_storage_failed", { organizationId: access.ref.organizationId, appId: access.ref.appId, backend: known.backend, error: error.message })
       throw unreachable()
     }
     throw error
@@ -227,8 +228,7 @@ export async function readMcpAppStorage(access: McpAppStorageAccess, rawInput: u
   const offset = input.offset ?? 0
   const where = filters.join(" AND ")
   const empty = { collection: collection.name, rows: [], total: 0, limit, offset }
-  return run(access, async () => {
-    if (await claimOf(access, false) === "none") return empty
+  return run<McpAppStorageReadOutput>(access, false, () => empty, async (access) => {
     const page = await access.backend.query(access.ref, {
       sql: `SELECT id, created_by, created_by_name, updated_by_name, created_at, updated_at, data, COUNT(*) OVER () AS total FROM ${TABLE} WHERE ${where} ORDER BY ${orderSql}, id ASC LIMIT ? OFFSET ?`,
       params: [...params, ...orderParams, limit, offset],
@@ -267,7 +267,7 @@ function encoded(data: Record<string, unknown>): string {
   return text
 }
 
-async function visibleRow(access: McpAppStorageAccess, collection: McpAppStorageCollection, id: string): Promise<StoredRow> {
+async function visibleRow(access: BoundAccess, collection: McpAppStorageCollection, id: string): Promise<StoredRow> {
   const visible = visibility(collection, access.actor)
   const found = await access.backend.query(access.ref, {
     sql: `SELECT id, created_by, created_by_name, updated_by_name, created_at, updated_at, data FROM ${TABLE} WHERE ${visible.sql} AND id = ? LIMIT 1`,
@@ -294,7 +294,7 @@ function full(access: McpAppStorageAccess): McpAppStorageError {
   return new McpAppStorageError("storage_full", `This artifact's saved data is full: it holds at most ${access.limits.maxRows.toLocaleString("en-US")} entries and ${Math.floor(access.limits.maxBytes / 1024 / 1024)} MB. Remove entries you no longer need, or ask an OpenWork admin to export and clear it.`)
 }
 
-async function writeAndRecord(access: McpAppStorageAccess, statement: StorageStatement): Promise<number> {
+async function writeAndRecord(access: BoundAccess, statement: StorageStatement): Promise<number> {
   const result = await access.backend.write(access.ref, [statement])
   const claim = await access.registry.read(access.ref)
   if (!claim || claim.deletedAt) {
@@ -318,27 +318,29 @@ export async function writeMcpAppStorage(access: McpAppStorageAccess, rawInput: 
   const actor = access.actor
   const now = new Date().toISOString()
   const visible = visibility(collection, actor)
-  return run(access, async () => {
-    if (input.action === "delete") {
-      if (!input.id) throw new McpAppStorageError("invalid_input", "Removing an entry needs its id.")
-      if (input.values) throw new McpAppStorageError("invalid_input", "Removing an entry takes only its id. Leave values out.")
-      if (await claimOf(access, false) === "none") throw new McpAppStorageError("row_not_found", NOT_FOUND)
-      const rule = editRule(collection, actor, await visibleRow(access, collection, input.id))
+  const missing = (): never => { throw new McpAppStorageError("row_not_found", NOT_FOUND) }
+  const { id } = input
+  if (input.action === "delete") {
+    if (!id) throw new McpAppStorageError("invalid_input", "Removing an entry needs its id.")
+    if (input.values) throw new McpAppStorageError("invalid_input", "Removing an entry takes only its id. Leave values out.")
+    return run<McpAppStorageWriteOutput>(access, false, missing, async (access) => {
+      const rule = editRule(collection, actor, await visibleRow(access, collection, id))
       const changed = await writeAndRecord(access, {
         sql: `DELETE FROM ${TABLE} WHERE ${visible.sql} AND id = ?${rule.sql}`,
-        params: [...visible.params, input.id, ...rule.params],
+        params: [...visible.params, id, ...rule.params],
       })
       if (changed === 0) throw new McpAppStorageError("row_not_found", NOT_FOUND)
-      return { collection: collection.name, action: "delete", id: input.id }
-    }
+      return { collection: collection.name, action: "delete", id: id }
+    })
+  }
 
-    const values = checkedValues(collection, input.values ?? {})
+  const values = checkedValues(collection, input.values ?? {})
 
-    if (input.action === "insert") {
-      if (input.id) throw new McpAppStorageError("invalid_input", "OpenWork sets the id of a new entry. Leave id out.")
-      requireComplete(collection, values)
-      const data = encoded(values)
-      await claimOf(access, true)
+  if (input.action === "insert") {
+    if (id) throw new McpAppStorageError("invalid_input", "OpenWork sets the id of a new entry. Leave id out.")
+    requireComplete(collection, values)
+    const data = encoded(values)
+    return run<McpAppStorageWriteOutput>(access, true, missing, async (access) => {
       const id = randomUUID()
       const owner = collection.scope === "personal" ? actor.memberId : null
       const changed = await writeAndRecord(access, {
@@ -349,12 +351,13 @@ export async function writeMcpAppStorage(access: McpAppStorageAccess, rawInput: 
       if (changed === 0) throw full(access)
       const row = { id, created_by: actor.memberId, created_by_name: actor.name, updated_by_name: actor.name, created_at: now, updated_at: now, data }
       return { collection: collection.name, action: "insert", id, row: publicRow(collection, row, actor) }
-    }
+    })
+  }
 
-    if (!input.id) throw new McpAppStorageError("invalid_input", "Changing an entry needs its id.")
-    if (Object.keys(values).length === 0) throw new McpAppStorageError("invalid_input", "Changing an entry needs at least one value.")
-    if (await claimOf(access, false) === "none") throw new McpAppStorageError("row_not_found", NOT_FOUND)
-    const before = await visibleRow(access, collection, input.id)
+  if (!id) throw new McpAppStorageError("invalid_input", "Changing an entry needs its id.")
+  if (Object.keys(values).length === 0) throw new McpAppStorageError("invalid_input", "Changing an entry needs at least one value.")
+  return run<McpAppStorageWriteOutput>(access, false, missing, async (access) => {
+    const before = await visibleRow(access, collection, id)
     const rule = editRule(collection, actor, before)
     const merged = { ...storedData(before.data), ...values }
     requireComplete(collection, merged)
@@ -364,13 +367,13 @@ export async function writeMcpAppStorage(access: McpAppStorageAccess, rawInput: 
     const changed = await writeAndRecord(access, {
       sql: `UPDATE ${TABLE} SET data = json_patch(data, ?), updated_by = ?, updated_by_name = ?, updated_at = ?
         WHERE ${visible.sql} AND id = ?${rule.sql} AND ${patched} <= ? AND (${patched} <= ${BYTES} OR ${SAVED_BYTES} - ${BYTES} + ${patched} <= ?)`,
-      params: [patch, actor.memberId, actor.name, now, ...visible.params, input.id, ...rule.params, patch, MCP_APP_STORAGE_MAX_ROW_BYTES, patch, patch, access.limits.maxBytes],
+      params: [patch, actor.memberId, actor.name, now, ...visible.params, id, ...rule.params, patch, MCP_APP_STORAGE_MAX_ROW_BYTES, patch, patch, access.limits.maxBytes],
     })
     if (changed === 0) {
-      await visibleRow(access, collection, input.id)
+      await visibleRow(access, collection, id)
       throw full(access)
     }
-    const after = await visibleRow(access, collection, input.id).catch(() => ({ ...before, updated_by_name: actor.name, updated_at: now, data: snapshot }))
-    return { collection: collection.name, action: "update", id: input.id, row: publicRow(collection, after, actor) }
+    const after = await visibleRow(access, collection, id).catch(() => ({ ...before, updated_by_name: actor.name, updated_at: now, data: snapshot }))
+    return { collection: collection.name, action: "update", id: id, row: publicRow(collection, after, actor) }
   })
 }

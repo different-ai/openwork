@@ -69,6 +69,42 @@ afterEach(() => {
   else process.env.OPENWORK_DESKTOP_BOOTSTRAP_PATH = previousPath;
 });
 
+describe("Enterprise trust follows the configured base URL", () => {
+  test("trusts the activation when the base URL has the same origin", async () => {
+    writeBootstrap({ baseUrl: `${WEB}/setup`, enterpriseActivation: activation });
+    expect(await readActivatedEnterpriseDenOrigins()).toEqual({ webOrigin: WEB, apiOrigin: null });
+  });
+
+  test("trusts neither server when the base URL switches away from the activation", async () => {
+    activatedSplitOrigin({ baseUrl: OTHER });
+    expect(await readActivatedEnterpriseDenOrigins()).toBeNull();
+    for (const origin of [WEB, API, OTHER]) {
+      expect(await trustedAppHostCloudEndpoint({ url: `${origin}/mcp/agent` })).toBe(false);
+    }
+  });
+
+  test("trusts the split activation when the base URL uses its API origin", async () => {
+    activatedSplitOrigin({ baseUrl: API });
+    expect(await readActivatedEnterpriseDenOrigins()).toEqual({ webOrigin: WEB, apiOrigin: API });
+  });
+
+  test("keeps trust when the base URL carries a query or fragment", async () => {
+    writeBootstrap({ baseUrl: `${WEB}/?tenant=example#home`, enterpriseActivation: activation });
+    expect(await readActivatedEnterpriseDenOrigins()).toEqual({ webOrigin: WEB, apiOrigin: null });
+  });
+
+  test("keeps web trust for an older split install whose base URL is the API host", async () => {
+    writeBootstrap({ baseUrl: API, enterpriseActivation: activation });
+    expect(await readActivatedEnterpriseDenOrigins()).toEqual({ webOrigin: WEB, apiOrigin: null });
+    expect(await trustedAppHostCloudEndpoint({ url: `${API}/mcp/agent` })).toBe(false);
+  });
+
+  test("does not trust an activation without a base URL", async () => {
+    activatedSplitOrigin({ baseUrl: undefined });
+    expect(await readActivatedEnterpriseDenOrigins()).toBeNull();
+  });
+});
+
 describe("self-hosted Enterprise with separate web and API origins", () => {
   test("reads the API origin recorded for the activated Den", async () => {
     activatedSplitOrigin();

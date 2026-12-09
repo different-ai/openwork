@@ -1,7 +1,7 @@
 import type { Client } from "../types";
 import type { Message, Part } from "@opencode-ai/sdk/v2/client";
 import { createClient, createPromptMessageID, isPromptAdmissionUnknown, PromptAdmissionUnknownError, unwrap } from "./opencode";
-import { isOpencodeV2BaseUrl, isOpencodeV2Client } from "./opencode-v2-adapter";
+import { isOpencodeV2BaseUrl, isOpencodeV2Client, type UndeliveredInput } from "./opencode-v2-adapter";
 import { engineDirectory } from "./session-ownership";
 
 export function createSessionInterruptionClient(baseUrl: string, client: Client, directory?: string, token?: string): Client {
@@ -148,7 +148,13 @@ export function interruptSessionTurn(
   client: Client,
   sessionID: string,
   directory?: string,
-  options: { timeoutMs?: number; admissionUnknown?: boolean; admissionMessageID?: string; onStopped?: () => void } = {},
+  options: {
+    timeoutMs?: number;
+    admissionUnknown?: boolean;
+    admissionMessageID?: string;
+    onStopped?: () => void;
+    restoreUndeliveredInput?: (input: UndeliveredInput[]) => void;
+  } = {},
 ): Promise<void> {
   const turn = turnFor(baseUrl, sessionID);
   turn.generation += 1;
@@ -162,9 +168,11 @@ export function interruptSessionTurn(
     controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
   });
   const interruption = Promise.race([
-    stopForegroundTree(client, sessionID, directory, pending, controller.signal, options.admissionUnknown === true, options.admissionMessageID),
+    stopForegroundTree(client, sessionID, directory, pending, controller.signal, options.admissionUnknown === true, options.admissionMessageID)
+      .then(() => options.restoreUndeliveredInput ? withdrawUndeliveredInput(client, sessionID, controller.signal) : []),
     deadline,
-  ]).then(() => {
+  ]).then((withdrawn) => {
+    if (withdrawn.length > 0) options.restoreUndeliveredInput?.(withdrawn);
     options.onStopped?.();
     for (const submission of pending) turn.submissions.delete(submission);
     turn.interruption = undefined;
@@ -179,6 +187,18 @@ export function interruptSessionTurn(
   for (const listener of turn.listeners) listener();
   void interruption.catch(() => {});
   return interruption;
+}
+
+export async function withdrawUndeliveredInput(client: Client, sessionID: string, signal?: AbortSignal): Promise<UndeliveredInput[]> {
+  if (!isOpencodeV2Client(client)) return [];
+  const listed = await client.listUndeliveredInput(sessionID, { signal }).catch(() => undefined);
+  if (!listed?.data) return [];
+  const withdrawn: UndeliveredInput[] = [];
+  for (const item of listed.data) {
+    const cancelled = await client.cancelUndeliveredInput(sessionID, item.id, { signal }).catch(() => undefined);
+    if (cancelled && cancelled.error === undefined) withdrawn.push(item);
+  }
+  return withdrawn;
 }
 
 async function stopForegroundTree(

@@ -3,6 +3,7 @@
 import { detectPlatform, DownloadPlatformGrid, type DetectedPlatform, type DownloadPlatformGroup, type DownloadPlatformOption } from "@openwork/ui/react";
 import { Check, ChevronDown, ShieldCheck } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { requestJson } from "../_lib/den-flow";
 import { getInstallConfigErrorMessage } from "../_lib/install-errors";
@@ -398,7 +399,8 @@ export function InstallScreen() {
     return (
       <JoinPanel state="install-error">
         <div className="grid gap-[18px]" data-testid="install-page">
-          <JoinHeading title="This install link can't be opened." copy={error ?? "Ask your workspace admin for a fresh install link."} />
+          <JoinHeading title="This install link can't be opened." copy={error ?? "Ask your workspace admin for help."} />
+          <Link href="/dashboard" className="den-button-secondary w-full">Open your workspace</Link>
         </div>
       </JoinPanel>
     );
