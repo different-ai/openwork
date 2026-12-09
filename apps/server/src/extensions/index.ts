@@ -6,6 +6,7 @@ import {
   type ConnectSnapshot,
 } from "../connect-state.js";
 import type { ServerConfig } from "../types.js";
+import { SLACK_UPLOAD_PERMISSION } from "./cloud-upload-constants.js";
 import {
   callOpenAiImageGenerationExtensionAction,
   OPENAI_IMAGE_GENERATION_EXTENSION_ACTIONS,
@@ -39,7 +40,7 @@ export function listExperimentalExtensionActions(extensionId: string) {
     : OPENWORK_EXPERIMENTAL_EXTENSION_ACTIONS;
 }
 
-export async function callExperimentalExtensionAction(config: ServerConfig, env: EnvService, input: unknown, connectSnapshot?: ConnectSnapshot, signal?: AbortSignal, approvedDriveFile?: PreparedDriveUploadFile) {
+export async function callExperimentalExtensionAction(config: ServerConfig, env: EnvService, input: unknown, connectSnapshot?: ConnectSnapshot, signal?: AbortSignal, approvedDriveFile?: PreparedDriveUploadFile, approvedInChat = false) {
   if (!isRecord(input)) {
     throw new ApiError(400, "invalid_payload", "Expected extension action call payload");
   }
@@ -64,7 +65,10 @@ export async function callExperimentalExtensionAction(config: ServerConfig, env:
   }
 
   if (extensionId === OPENWORK_CLOUD_UPLOADS_EXTENSION_ID) {
-    const result = await callOpenWorkCloudUploadAction(config, action, args, context, { signal, ...(action === "drive_upload_file" ? { approvedDriveFile } : {}) });
+    const result = await callOpenWorkCloudUploadAction(config, action, args, context, {
+      signal, ...(action === "drive_upload_file" ? { approvedDriveFile } : {}),
+      ...(action === SLACK_UPLOAD_PERMISSION && approvedInChat ? { approvedInChat } : {}),
+    });
     if (result) return result;
   }
 
