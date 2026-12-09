@@ -129,7 +129,7 @@ function fakeWorker(options: WorkOptions = {}, slackFailures?: Record<string, st
 const eventRow = async (eventId: string) => (await db.select().from(Event).where(eq(Event.id, eventId)))[0]
 
 async function reclaim(eventId: string) {
-  await db.update(Event).set({ availableAt: new Date(0) }).where(eq(Event.id, eventId))
+  await db.update(Event).set({ availableAt: new Date(Date.now() - 60_000) }).where(eq(Event.id, eventId))
   const claimed = await claimSlackEvent()
   assert.ok(claimed, "the checkpointed event can be reclaimed")
   assert.equal(claimed.id, eventId)

@@ -149,7 +149,7 @@ async function mention(threadTs?: string) {
       const [event] = await db.select({ status: Event.status }).from(Event).where(eq(Event.id, eventKey))
       if (event?.status === "done") break
       assert.equal(event?.status, "running", "a claimed channel mention must run or finish")
-      await db.update(Event).set({ availableAt: new Date(0) }).where(eq(Event.id, eventKey))
+      await db.update(Event).set({ availableAt: new Date(Date.now() - 60_000) }).where(eq(Event.id, eventKey))
     }
   })
   const [event] = await db.select({ status: Event.status }).from(Event).where(eq(Event.id, eventKey))
