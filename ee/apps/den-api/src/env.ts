@@ -8,6 +8,7 @@ import { readReplicaCredentialsFromEnv } from "@openwork-ee/den-db"
 import { DEN_WORKER_POLL_INTERVAL_MS } from "./CONSTS.js"
 import { DEN_API_KEY_RATE_LIMIT_MAX_DEFAULT } from "./api-key-constants.js"
 import { normalizeConfiguredPublicApiBaseUrl } from "./request-url.js"
+import { poppyDomainSetting, poppyLogoUriSetting, poppyNameSetting } from "./poppy/organization.js"
 import { resolveDenServiceVersion } from "./service-version.js"
 import { denApiAppVersion } from "./version.js"
 import { z } from "zod"
@@ -33,6 +34,9 @@ const EnvSchema = z.object({
   DEN_BASE_URL: z.string().trim().min(1).optional(),
   DATABASE_REDIS_URL: z.string().optional(),
   DATABASE_REDIS_ALLOW_INSECURE_INTERNAL: z.string().optional(),
+  DEN_POPPY_ORGANIZATION_DOMAIN: poppyDomainSetting,
+  DEN_POPPY_ORGANIZATION_NAME: poppyNameSetting,
+  DEN_POPPY_ORGANIZATION_LOGO_URI: poppyLogoUriSetting,
   DEN_MCP_RESOURCE_URL: z.string().optional(),
   DEN_MCP_ADDITIONAL_RESOURCES: z.string().optional(),
   DEN_BETTER_AUTH_COOKIE_DOMAIN: z.string().optional(),
@@ -864,6 +868,11 @@ export const env = {
   microsoftGraphBaseUrl: optionalString(parsed.DEN_MICROSOFT_GRAPH_BASE_URL),
   desktopDenBaseUrl: optionalString(parsed.DEN_DESKTOP_DEN_BASE_URL),
   marketingUrl: optionalString(parsed.DEN_MARKETING_URL) ?? configuredDenUrls?.web,
+  poppy: {
+    domain: parsed.DEN_POPPY_ORGANIZATION_DOMAIN,
+    name: parsed.DEN_POPPY_ORGANIZATION_NAME,
+    logoUri: parsed.DEN_POPPY_ORGANIZATION_LOGO_URI,
+  },
   mcpClaimNamespace: normalizeOrigin(optionalString(parsed.DEN_MCP_CLAIM_NAMESPACE) ?? betterAuthUrl),
   bootstrapAdminEmails: splitCsv(parsed.DEN_BOOTSTRAP_ADMIN_EMAILS).map((email) => email.toLowerCase()),
   initialAdminBootstrapCode,

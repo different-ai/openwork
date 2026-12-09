@@ -81,6 +81,8 @@ export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
   highVolume("/.well-known/openid-configuration", "discovery.openid_configuration.read", "platform.discovery", "discovery_document"),
   highVolume("/.well-known/openid-configuration/api/auth", "discovery.openid_configuration.issuer_suffix.read", "platform.discovery", "discovery_document"),
   highVolume("/api/auth/.well-known/openid-configuration", "discovery.openid_configuration.issuer_prefix.read", "platform.discovery", "discovery_document"),
+  highVolume("/.well-known/poppy.json", "discovery.poppy.read", "platform.discovery", "discovery_document"),
+  highVolume("/.well-known/poppy/oauth-protected-resource", "discovery.poppy.oauth_protected_resource.read", "platform.discovery", "discovery_document"),
   highVolume("/.well-known/oauth-protected-resource", "discovery.oauth_protected_resource.read", "platform.discovery", "discovery_document"),
   highVolume("/.well-known/oauth-protected-resource/mcp", "discovery.oauth_protected_resource.mcp.read", "platform.discovery", "discovery_document"),
   highVolume("/.well-known/oauth-protected-resource/mcp/agent", "discovery.oauth_protected_resource.mcp_agent.read", "platform.discovery", "discovery_document"),

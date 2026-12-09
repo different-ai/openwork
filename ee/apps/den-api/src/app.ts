@@ -26,6 +26,7 @@ import { registerAgentMcpRoutes } from "./mcp/agent.js"
 import { registerExternalConnectionProxyRoutes } from "./mcp/external-connection-proxy.js"
 import { registerPublicMcpAppRoutes } from "./mcp/public-app-server.js"
 import { registerMcpRoutes } from "./mcp/index.js"
+import { registerPoppyRoutes } from "./poppy/index.js"
 import type { MemberTeamsContext, OrganizationContextVariables, UserOrganizationsContext } from "./middleware/index.js"
 import { buildOperationId, htmlResponse, jsonResponse } from "./openapi.js"
 import { publicOpenApiDocument } from "./openapi-public.js"
@@ -313,6 +314,7 @@ registerCloudCodingHelperRoute(app)
 registerCloudCodingGatewayRoutes(app)
 registerMcpTokenRoutes(app)
 registerMcpRoutes(app)
+registerPoppyRoutes(app)
 registerAgentMcpRoutes(app)
 registerAgentChatMcpRoutes(app)
 registerExternalConnectionProxyRoutes(app)
