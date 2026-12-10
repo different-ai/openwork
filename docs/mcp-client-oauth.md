@@ -32,8 +32,9 @@ and [RFC 9728 discovery](https://www.rfc-editor.org/rfc/rfc9728.html).
 
 A Personal Agent whose client ID is admitted by the deployment may omit `resource`
 when starting sign-in, exchanging the code, or refreshing. If it sends `resource`,
-it must send exactly one known value. Its access token is for `/mcp/agent` only;
-its refresh token keeps the approved scopes after browser sign-out.
+it must send exactly one known value. It can request `mcp:read`, `mcp:write`, and
+`offline_access`. Its access token is for `/mcp/agent` only; its refresh token
+keeps the approved scopes after browser sign-out.
 
 ## `invalid_target`: “must include the protected resource”
 
