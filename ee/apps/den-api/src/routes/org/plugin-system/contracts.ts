@@ -23,6 +23,7 @@ export const pluginArchRoutePaths = {
   mcps: `${orgBasePath}/mcps`,
   plugins: `${orgBasePath}/plugins`,
   pluginSkillZip: `${orgBasePath}/plugins/skill-zip`,
+  pluginSkillZipUploadTicket: `${orgBasePath}/plugins/skill-zip/upload-ticket`,
   anthropicSkillsPreview: `${orgBasePath}/plugins/anthropic-skills/preview`,
   anthropicSkillsImport: `${orgBasePath}/plugins/anthropic-skills/import`,
   plugin: `${orgBasePath}/plugins/:pluginId`,

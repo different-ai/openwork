@@ -12,6 +12,7 @@ import { db } from "./db.js"
 import { env } from "./env.js"
 import { appLogger } from "./observability/logger.js"
 import { sessionRefreshDue } from "./session-security-settings.js"
+import { isSkillZipUploadTicket, SKILL_ZIP_UPLOAD_PATH, SKILL_ZIP_UPLOAD_TICKET_TTL_SECONDS, verifySkillZipUploadTicket } from "./skill-zip-upload-ticket.js"
 
 type AuthSessionValue = {
   signInSessionId: CachedAuthSession["session"]["id"] | null
@@ -448,11 +449,66 @@ export async function getRequestSession(headers: Headers, context?: Context): Pr
   }
 
   const bearerToken = readBearerToken(headers)
+  if (bearerToken && isSkillZipUploadTicket(bearerToken)) {
+    return context ? getSessionFromSkillZipUploadTicket(bearerToken, context) : null
+  }
   if (!bearerToken || isMcpAccessToken(bearerToken)) {
     return null
   }
 
   return getSessionFromToken(bearerToken, sessionRequestContext(context))
+}
+
+async function getSessionFromSkillZipUploadTicket(token: string, context: Context): Promise<AuthSessionLike> {
+  if (context.req.method !== "POST" || context.req.path !== SKILL_ZIP_UPLOAD_PATH) {
+    return null
+  }
+  const ticket = verifySkillZipUploadTicket(token, { secret: env.betterAuthSecret })
+  if (!ticket) {
+    return null
+  }
+
+  const rows = await db.$primary
+    .select({
+      id: AuthSessionTable.id,
+      userId: AuthSessionTable.userId,
+      activeTeamId: AuthSessionTable.activeTeamId,
+      expiresAt: AuthSessionTable.expiresAt,
+      createdAt: AuthSessionTable.createdAt,
+      updatedAt: AuthSessionTable.updatedAt,
+      ipAddress: AuthSessionTable.ipAddress,
+      userAgent: AuthSessionTable.userAgent,
+    })
+    .from(AuthSessionTable)
+    .where(and(
+      eq(AuthSessionTable.id, normalizeDenTypeId("session", ticket.sessionId)),
+      eq(AuthSessionTable.userId, normalizeDenTypeId("user", ticket.userId)),
+      gt(AuthSessionTable.expiresAt, new Date()),
+    ))
+    .limit(1)
+  const session = rows[0]
+  if (!session || !(await cache.skillZipUploadTickets.claim(ticket.nonce, SKILL_ZIP_UPLOAD_TICKET_TTL_SECONDS))) {
+    return null
+  }
+  const user = await getUserById(session.userId)
+  if (!user) {
+    return null
+  }
+
+  const organizationId = normalizeDenTypeId("organization", ticket.organizationId)
+  return {
+    signInSessionId: normalizeDenTypeId("session", session.id),
+    user,
+    session: {
+      ...session,
+      id: normalizeDenTypeId("session", session.id),
+      token: "",
+      userId: user.id,
+      activeOrganizationId: organizationId,
+      organizationScopeId: organizationId,
+      activeTeamId: session.activeTeamId ? normalizeDenTypeId("team", session.activeTeamId) : null,
+    },
+  }
 }
 
 function isMcpAccessToken(token: string) {
