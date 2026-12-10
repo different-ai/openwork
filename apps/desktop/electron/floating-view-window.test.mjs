@@ -6,6 +6,7 @@ import {
   attachFloatingViewWindow,
   computerPopoutWindowOptions,
   floatingViewWindowOptions,
+  titleBarOverlayOptions,
 } from "./floating-view-window.mjs";
 
 function fakeChildWindow() {
@@ -50,6 +51,23 @@ describe("floatingViewWindowOptions", () => {
     assert.equal(floatingViewWindowOptions({ url: "https://example.com", frameName: "openwork-floating-browser" }), null);
     assert.equal(floatingViewWindowOptions({ url: "file:///tmp/x.html", frameName: "openwork-floating-browser" }), null);
     assert.equal(floatingViewWindowOptions({ url: "about:blank", frameName: "other-window" }), null);
+  });
+});
+
+describe("titleBarOverlayOptions", () => {
+  it("colors the Windows and Linux window buttons like the header in each theme", () => {
+    assert.deepEqual(titleBarOverlayOptions(true), { height: 40, color: "#111113", symbolColor: "#edeef0" });
+    assert.deepEqual(titleBarOverlayOptions(false), { height: 40, color: "#fcfcfd", symbolColor: "#1c2024" });
+  });
+
+  it("gives a popped-out browser on Windows the same themed buttons", () => {
+    const options = floatingViewWindowOptions({
+      url: "about:blank",
+      frameName: "openwork-floating-browser",
+      dark: true,
+      platform: "win32",
+    });
+    assert.deepEqual(options.titleBarOverlay, titleBarOverlayOptions(true));
   });
 });
 

@@ -28,6 +28,18 @@ function localPortalPopoutWebPreferences(extra = {}) {
 }
 
 /**
+ * Windows and Linux draw the minimize, maximize and close buttons over the title
+ * bar. Without colors they stay light in dark mode, so they take the header's
+ * own surface and text colors (--slate-1 and --slate-12, light and dark).
+ * @returns {{ height: number, color: string, symbolColor: string }}
+ */
+export function titleBarOverlayOptions(dark = false) {
+  return dark
+    ? { height: 40, color: "#111113", symbolColor: "#edeef0" }
+    : { height: 40, color: "#fcfcfd", symbolColor: "#1c2024" };
+}
+
+/**
  * BrowserWindow options for a popped-out browser, or null when the request is
  * not one. Only an empty page under the reserved name qualifies: the renderer
  * draws its toolbar itself, so no page ever loads in the window's own document.
@@ -40,7 +52,7 @@ export function floatingViewWindowOptions({ url, frameName, dark = false, platfo
     // The tab strip sits in the title bar, with the same controls as the app window.
     ...(platform === "darwin"
       ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 20, y: 18 } }
-      : { titleBarStyle: "hidden", titleBarOverlay: { height: 40 } }),
+      : { titleBarStyle: "hidden", titleBarOverlay: titleBarOverlayOptions(dark) }),
     minWidth: 480,
     minHeight: 320,
     // The app's --background, so the window never flashes before styles arrive.
