@@ -2,6 +2,7 @@ const permissions = [
   { scopes: ["openid", "profile", "email"], label: "See your name and email" },
   { scopes: ["mcp:read"], label: "Find and read what is in this workspace" },
   { scopes: ["mcp:write"], label: "Use your connected tools, including actions that create, change, or delete data" },
+  { scopes: ["library:read"], label: "Read your team's skills and saved workflow results" },
   { scopes: ["offline_access"], label: "Stay connected until you remove it" },
 ];
 

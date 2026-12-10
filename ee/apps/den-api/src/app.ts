@@ -23,6 +23,7 @@ import { publicRoute } from "./middleware/index.js"
 import { registerAdminMcpRoutes } from "./mcp/admin.js"
 import { registerAgentChatMcpRoutes } from "./mcp/agent-chat.js"
 import { registerAgentMcpRoutes } from "./mcp/agent.js"
+import { registerLibraryMcpRoutes } from "./mcp/library/route.js"
 import { registerExternalConnectionProxyRoutes } from "./mcp/external-connection-proxy.js"
 import { registerPublicMcpAppRoutes } from "./mcp/public-app-server.js"
 import { registerMcpRoutes } from "./mcp/index.js"
@@ -318,6 +319,7 @@ registerMcpTokenRoutes(app)
 registerMcpRoutes(app)
 registerPoppyRoutes(app)
 registerAgentMcpRoutes(app)
+registerLibraryMcpRoutes(app)
 registerAgentChatMcpRoutes(app)
 registerExternalConnectionProxyRoutes(app)
 registerPublicMcpAppRoutes(app)

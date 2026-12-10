@@ -38,11 +38,13 @@ import {
   McpRefreshGrantRevokedError,
   type McpRefreshGrantRow,
 } from "./mcp/refresh-grant-liveness.js";
-import { deriveDenMcpAgentResource, deriveDenMcpResource, mcpEndpointResource } from "./mcp/resource.js";
+import { deriveDenMcpPublicEndpointResource, deriveDenMcpResource, mcpEndpointResource } from "./mcp/resource.js";
 import { getDenAuthIssuer, getDenJwtOptions } from "./mcp/jwt-policy.js";
 import {
   addRequestedMcpClientScopes,
   DEN_MCP_DEFAULT_CLIENT_SCOPES,
+  DEN_MCP_LIBRARY_SCOPE,
+  DEN_MCP_REGISTRATION_SCOPES,
   DEN_MCP_SCOPES,
 } from "./mcp/scopes.js";
 import {
@@ -209,10 +211,9 @@ function mcpEndpointResourceAliases(resource: string) {
 }
 
 export const DEN_MCP_RESOURCE = env.mcpResourceUrl ?? deriveDenMcpResource(env.betterAuthUrl, env.webAppHosts);
-export const DEN_MCP_OAUTH_RESOURCE = deriveDenMcpAgentResource({
-  apiPublicUrl: env.apiPublicUrl,
-  mcpResource: DEN_MCP_RESOURCE,
-});
+const DEN_MCP_PUBLIC_BASE = { apiPublicUrl: env.apiPublicUrl, mcpResource: DEN_MCP_RESOURCE };
+export const DEN_MCP_OAUTH_RESOURCE = deriveDenMcpPublicEndpointResource({ ...DEN_MCP_PUBLIC_BASE, endpoint: "agent" });
+export const DEN_MCP_LIBRARY_RESOURCE = deriveDenMcpPublicEndpointResource({ ...DEN_MCP_PUBLIC_BASE, endpoint: "library" });
 export const DEN_MCP_FIRST_PARTY_CLIENT_ID = "openwork-desktop";
 const DEN_API_PUBLIC_MCP_RESOURCES = apiPublicMcpResource(env.apiPublicUrl);
 const DEN_MCP_BASE_RESOURCES = [
@@ -245,7 +246,7 @@ export { DEN_MCP_SCOPES } from "./mcp/scopes.js";
 
 export function normalizeMcpOAuthResource(resource: string): string | null {
   const normalized = resource.replace(/\/+$/, "");
-  if (normalized === DEN_MCP_OAUTH_RESOURCE) {
+  if (normalized === DEN_MCP_OAUTH_RESOURCE || normalized === DEN_MCP_LIBRARY_RESOURCE) {
     return DEN_MCP_OAUTH_RESOURCE;
   }
   return DEN_MCP_FIRST_PARTY_RESOURCES.includes(normalized) ? DEN_MCP_OAUTH_RESOURCE : null;
@@ -311,7 +312,7 @@ function buildInvitationLink(invitationId: string) {
 }
 
 function hasMcpScope(scopes: readonly string[]) {
-  return scopes.some((scope) => scope.startsWith("mcp:"));
+  return scopes.some((scope) => scope.startsWith("mcp:") || scope === DEN_MCP_LIBRARY_SCOPE);
 }
 
 async function revokeOrganizationMemberCredentials(input: {
@@ -1148,11 +1149,16 @@ export const auth = betterAuth({
       }
 
       if (ctx.path === "/oauth2/authorize") {
-        const clientId = maybeString(ctx.query?.client_id);
+        const formScopes = ctx.method === "POST" ? readStringProperty(ctx.body, "scope")?.split(/\s+/) : undefined;
+        const libraryForm = formScopes?.includes(DEN_MCP_LIBRARY_SCOPE) === true;
+        const clientId = libraryForm ? readStringProperty(ctx.body, "client_id") : maybeString(ctx.query?.client_id);
         if (clientId === WORKBOT_OAUTH_CLIENT_ID) {
           await ensureWorkbotOAuthClient(ctx.context.adapter);
         }
-        const requestedScopes = maybeString(ctx.query?.scope)?.split(/\s+/).filter(Boolean) ?? [];
+        const queryScopes = maybeString(ctx.query?.scope)?.split(/\s+/).filter(Boolean) ?? [];
+        const requestedScopes = libraryForm ? [DEN_MCP_LIBRARY_SCOPE] : ctx.method === "POST"
+          ? queryScopes.filter((scope) => scope !== DEN_MCP_LIBRARY_SCOPE)
+          : queryScopes;
 
         if (clientId) {
           const client = await ctx.context.adapter.findOne<{ scopes?: unknown }>({
@@ -1800,7 +1806,7 @@ export const auth = betterAuth({
       refreshTokenReuseInterval: 30,
       storeTokens: { hash: hashOAuthProviderToken },
       clientRegistrationDefaultScopes: [...DEN_MCP_DEFAULT_CLIENT_SCOPES],
-      clientRegistrationAllowedScopes: [...DEN_MCP_SCOPES],
+      clientRegistrationAllowedScopes: [...DEN_MCP_REGISTRATION_SCOPES],
       advertisedMetadata: {
         scopes_supported: [...DEN_MCP_SCOPES],
         claims_supported: [
