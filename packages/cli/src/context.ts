@@ -46,6 +46,12 @@ export type Flags = {
   instructions?: string
   at?: string
   on?: string
+  for?: string
+  read?: boolean
+  write?: boolean
+  askFirst?: boolean
+  permissionOnce?: boolean
+  until?: string
   eventOnly?: boolean
   timezone?: string
   provider?: string

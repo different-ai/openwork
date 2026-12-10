@@ -18,6 +18,7 @@ import * as limits from "./commands/limits.ts"
 import * as members from "./commands/members.ts"
 import * as models from "./commands/models.ts"
 import * as org from "./commands/org.ts"
+import * as permission from "./commands/permission.ts"
 import * as teams from "./commands/teams.ts"
 import type { Context, Flags } from "./context.ts"
 import { AUDIENCE_USAGE } from "./directory.ts"
@@ -100,6 +101,12 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     "slack list": { usage: "agents slack list <id-or-name>", summary: "List the Slack channels an agent is in", run: agents.slackList },
     "slack add": { usage: "agents slack add <id-or-name> --channel <#channel-or-id> [--as <name>]", summary: "Put an agent in a Slack channel (invite the bot there first: /invite @openwork)", run: agents.slackAdd },
     "slack remove": { usage: "agents slack remove <id-or-name> --channel <#channel-or-id> [--force]", summary: "Take an agent out of a Slack channel", run: agents.slackRemove },
+  },
+  permission: {
+    grant: { usage: "permission grant <record> <who> --read|--write [--ask-first] [--once|--until <date>]", summary: "Agent record permissions: Let an agent change its own name, brief, routines or memory without asking first, or say that it asks first", run: permission.grant },
+    revoke: { usage: "permission revoke <record> <who> [--read|--write]", summary: "Agent record permissions: Take away a permission on an agent's own record", run: permission.revoke },
+    list: { usage: "permission list --on <record> | --for <who>", summary: "Agent record permissions: List them by record or by agent, not tool rules (agents connectors tools) or Agent permissions (opencode-config)", run: permission.list },
+    reset: { usage: "permission reset <agent>", summary: "Agent record permissions: Replace an agent's record permissions with its starter permissions", run: permission.reset },
   },
   automations: {
     list: { usage: "automations list [--all]", summary: "List your Cloud Automations, or with --all include archived ones", run: automations.list },
@@ -254,7 +261,7 @@ const TEXT_OPTIONS = [
   "teams", "file", "brief", "brief-file", "connectors", "budget", "per", "instructions", "at", "on", "timezone", "provider",
   "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask", "storage", "input", "workflow", "run", "filter",
   "header", "prefix", "rule", "api", "login", "program", "env", "username", "data", "link", "via", "key",
-  "poll", "wait", "set", "instructions-file", "every", "once", "model",
+  "poll", "wait", "set", "instructions-file", "every", "model", "until", "for",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -266,30 +273,35 @@ function refuseOptionsTheCommandDoesNotTake(command: Command, given: string[]): 
 
 function parse(argv: string[]) {
   try {
-    return parseArgs({
-      args: argv,
-      allowPositionals: true,
-      options: {
-        json: { type: "boolean" },
-        force: { type: "boolean" },
-        "dry-run": { type: "boolean" },
-        "event-only": { type: "boolean" },
-        help: { type: "boolean", short: "h" },
-        version: { type: "boolean", short: "v" },
-        everyone: { type: "boolean" },
-        all: { type: "boolean" },
-        reset: { type: "boolean" },
-        lock: { type: "boolean" },
-        unlock: { type: "boolean" },
-        pending: { type: "boolean" },
-        mine: { type: "boolean" },
-        urgent: { type: "boolean" },
-        start: { type: "boolean" },
-        "create-team": { type: "boolean" },
-        clear: { type: "boolean" },
-        ...Object.fromEntries(TEXT_OPTIONS.map((option) => [option, { type: "string" } as const])),
-      },
-    })
+    const options = {
+      json: { type: "boolean" },
+      force: { type: "boolean" },
+      "dry-run": { type: "boolean" },
+      "event-only": { type: "boolean" },
+      help: { type: "boolean", short: "h" },
+      version: { type: "boolean", short: "v" },
+      everyone: { type: "boolean" },
+      all: { type: "boolean" },
+      reset: { type: "boolean" },
+      lock: { type: "boolean" },
+      unlock: { type: "boolean" },
+      pending: { type: "boolean" },
+      mine: { type: "boolean" },
+      urgent: { type: "boolean" },
+      start: { type: "boolean" },
+      "create-team": { type: "boolean" },
+      clear: { type: "boolean" },
+      read: { type: "boolean" },
+      write: { type: "boolean" },
+      "ask-first": { type: "boolean" },
+      once: { type: "string" },
+      ...Object.fromEntries(TEXT_OPTIONS.map((option) => [option, { type: "string" } as const])),
+    } as const
+    const permissionOptions = { ...options, once: { type: "boolean" } } as const
+    const forPermission = argv.includes("permission") && parseArgs({
+      args: argv, allowPositionals: true, strict: false, options: permissionOptions,
+    }).positionals[0] === "permission"
+    return parseArgs({ args: argv, allowPositionals: true, options: forPermission ? permissionOptions : options })
   } catch (error) {
     throw new CliError("usage", error instanceof Error ? error.message : String(error))
   }
@@ -373,6 +385,12 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       instructions: textOption(values, "instructions"),
       at: textOption(values, "at"),
       on: textOption(values, "on"),
+      for: textOption(values, "for"),
+      read: values.read === true,
+      write: values.write === true,
+      askFirst: values["ask-first"] === true,
+      permissionOnce: values.once === true,
+      until: textOption(values, "until"),
       eventOnly: values["event-only"] === true,
       timezone: textOption(values, "timezone"),
       provider: textOption(values, "provider"),
@@ -419,7 +437,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       clear: values.clear === true,
       instructionsFile: textOption(values, "instructions-file"),
       every: textOption(values, "every"),
-      once: textOption(values, "once"),
+      once: typeof values.once === "string" ? values.once : undefined,
       model: textOption(values, "model"),
     }
     const exitCode = await command.run({ io, flags, json, args })

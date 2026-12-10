@@ -342,6 +342,57 @@ organization needs Slack connected.
 - You need to be the agent's owner or a manager, hold the Manage connections
   permission and have signed in recently to add or remove a channel.
 
+## Agent record permissions
+
+Use `openwork permission` to see and change agent record permissions. A write
+row can let an agent skip asking before it changes its own name or brief,
+edits an existing routine, or adds a note to its memory. The row does nothing
+else. Read rows are recorded but do not limit reads. A history row does not
+change what the agent can do.
+
+Use `agent:"Morning Brief"` for its name or `agent:"Morning Brief"/brief` for
+its brief. The other suffixes are `/routines`, `/memory` and `/history`. Use
+`agent:<name-or-id>` to name who gets the row. It must be the same agent. The
+CLI refuses an email or `team:<name>` because rows for people and teams have
+no effect.
+
+```bash
+openwork permission grant agent:"Morning Brief"/routines agent:"Morning Brief" --write
+openwork permission grant agent:"Morning Brief"/routines agent:"Morning Brief" --write --ask-first
+openwork permission grant agent:"Morning Brief"/routines agent:"Morning Brief" --write --once
+openwork permission grant agent:"Morning Brief"/routines agent:"Morning Brief" --write --until 2027-01-31
+openwork permission revoke agent:"Morning Brief"/routines agent:"Morning Brief" --write
+openwork permission list --on agent:"Morning Brief"/routines
+openwork permission list --for agent:"Morning Brief" --json
+openwork permission reset "Morning Brief" --dry-run
+openwork permission reset "Morning Brief"
+```
+
+- **`permission grant`** sets a `--read` or `--write` row, or both. On a write
+  row, `--ask-first` leaves the default unchanged. Use `--once` to skip asking
+  one time. It is spent when the row lets a run's call through without asking,
+  even if the change is then refused for another reason. Do not combine `--once`
+  with `--ask-first` or `--until`. Use `--until` with a future date (end of day
+  UTC) or an ISO date and time with a time zone. The end time must be before
+  2038 in UTC.
+- **`permission revoke`** removes the matching row for `--read` or `--write`.
+  Leave both flags out to remove both. If nothing matches, the CLI says so.
+- **`permission list`** shows active rows. Use `--on` with a record, or leave
+  off the suffix for all of that agent's records. Use `--for` to see rows for
+  the agent. Use `--json` for JSON instead of a table.
+- **`permission reset`** replaces active rows with the starter rows. It asks
+  for confirmation unless you pass `--force`. New agents start with rows that
+  let them rename themselves and add memory notes without asking by default.
+  Older agents start with no rows. Their owner can run `reset` or grant
+  individual rows.
+
+Use `--dry-run` to preview a change without making it. A Block or Ask tool
+rule, or a connector that is off, still wins. Creating a routine asks by
+default, and no row changes that. These rows are not tool rules
+(`agents connectors tools`) or Agent permissions (`opencode-config`). The
+commands need the `personalAgents` feature. Only the agent's owner can change
+the rows, and changes need a recent sign-in.
+
 ## Automations
 
 Use `openwork automations` for Cloud Automations that are not attached to an
