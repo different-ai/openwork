@@ -52,6 +52,11 @@ export const CHECKS = [
     fix: "Preserve binary bodies, request headers, and cancellation across the Electron fetch bridge.",
   },
   {
+    name: "transcript-message-merge",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/message-merge.test.ts"],
+    fix: "Preserve transcript order and reference identity without unbounded merge scans.",
+  },
+  {
     name: "file-action-parity",
     command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/file-action-parity.test.ts", "tests/file-action-surfaces.test.tsx", "tests/chat-file-context.test.tsx", "tests/chat-file-native-resolution.test.ts", "tests/browser-bounds-sync.test.ts"],
     fix: "Restore file menu policy and runtime parity, or fix native browser occlusion for overlapping menus.",
