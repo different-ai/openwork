@@ -5,7 +5,7 @@ import {
   pickerComputerType,
   type PickerComputerType,
 } from "@openwork/computers/picker";
-import type { PickerComputer, PickerComputerKind } from "@openwork/types/computer-picker";
+import { pickerComputerSchema, type PickerComputer, type PickerComputerKind, type PickerUnavailableCode } from "@openwork/types/computer-picker";
 import fuzzysort from "fuzzysort";
 import { formatRelativeTime } from "@/app/utils";
 import { t } from "@/i18n";
@@ -16,7 +16,8 @@ export type ComputerPickerRow = {
   kind: PickerComputerKind;
   type: PickerComputerType;
   group: "recent" | "inactive";
-  section: "available" | "needs_setup" | "inactive" | "unsupported";
+  section: "available" | "inactive" | "setup" | "hidden";
+  code: PickerUnavailableCode | null;
   description: string;
   differentiator: string | null;
   differentiatorKey: string | null;
@@ -31,9 +32,8 @@ export type ComputerPickerRow = {
 
 type ComputerPickerSections = {
   available: ComputerPickerRow[];
-  needsSetup: ComputerPickerRow[];
   inactive: ComputerPickerRow[];
-  unsupported: ComputerPickerRow[];
+  setup: ComputerPickerRow[];
 };
 
 const typeLabels: Record<PickerComputerType, () => string> = {
@@ -154,11 +154,14 @@ export function computerPickerRows({ computers, selectedId, now, lockedReason, l
     if (entry?.lastActiveAt != null) parts.push(lastActiveLabel(entry.lastActiveAt));
     if (entry?.idSuffix != null) parts.push(idSuffixLabel(entry.idSuffix));
     const differentiator = entry ? parts.join(" · ") : null;
+    const code = selectable ? null : pickerComputerSchema.shape.unavailableCode.parse(unavailableCode) ?? null;
     const section = selected
       ? "available"
-      : isUnsupported(unavailableCode) ? "unsupported"
-        : group === "inactive" ? "inactive"
-          : selectable ? "available" : "needs_setup";
+      : isUnsupported(code)
+        ? "hidden"
+        : group === "recent" && (selectable || code === "offline")
+          ? "available"
+          : selectable ? "inactive" : "setup";
     const action = selectable
       ? null
       : canAllowAccess ? "allow_access"
@@ -171,6 +174,7 @@ export function computerPickerRows({ computers, selectedId, now, lockedReason, l
       type,
       group,
       section,
+      code,
       description: entry
         ? activityLabel
         : kind === "local_sandbox" && host !== null
@@ -210,10 +214,10 @@ export function computerPickerRows({ computers, selectedId, now, lockedReason, l
   const recent = rows.filter((row) => row.group === "recent");
   const inactive = rows.filter((row) => row.group === "inactive");
   const selected = recent.find((row) => row.selected) ?? inactive.find((row) => row.selected) ?? null;
-  const sections: ComputerPickerSections = { available: [], needsSetup: [], inactive: [], unsupported: [] };
+  const sections: ComputerPickerSections = { available: [], inactive: [], setup: [] };
   for (const row of rows) {
-    const key = row.section === "needs_setup" ? "needsSetup" : row.section;
-    sections[key].push(row);
+    if (row.section !== "hidden") sections[row.section].push(row);
+    if (!row.selected && row.section === "available" && row.code === "offline") sections.setup.push(row);
   }
   return { recent, inactive, selected, sections };
 }

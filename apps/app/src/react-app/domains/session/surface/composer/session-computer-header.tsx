@@ -1,7 +1,6 @@
 import { LOCAL_SANDBOX_ID, THIS_COMPUTER_ID } from "@openwork/types/computer-picker";
-import { computerFolderSchema } from "@openwork/types/den/computers";
 import { LoaderCircle } from "lucide-react";
-import { createContext, useCallback, useContext, useId, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router";
 import { create } from "zustand";
@@ -9,12 +8,6 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Field, FieldError } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { PortalContainerContext } from "@/components/ui/portal-container";
 import { toast } from "@/components/ui/sonner";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -22,6 +15,7 @@ import { useAllowComputerAccess } from "@/react-app/kernel/computer-access";
 import { settingsNavigationFromPathname, workspaceSettingsRoute } from "@/react-app/shell/workspace-routes";
 import { ComputerPicker } from "./computer-picker";
 import { computerPickerRows } from "./computer-picker-model";
+import { ComputerSetupDialog } from "./computer-setup-dialog";
 import type { SessionComputerTarget } from "./use-session-computer";
 
 type ComputerHeader = { slot: string; connection?: "connected" | "disconnected"; workspaceId?: string };
@@ -71,8 +65,6 @@ export function SessionHeaderComputerPicker(props: { target: SessionComputerTarg
 }
 
 type DialogComputer = { id: string; name: string };
-type AllowDialog = DialogComputer & { kind: "allow_access"; folder: string; error: "folder" | "access" | null };
-type ComputerDialog = (DialogComputer & { kind: "sandbox_off" }) | AllowDialog;
 
 function sandboxOffBody({ id, name }: DialogComputer) {
   if (id === THIS_COMPUTER_ID) return t("composer.computer_picker_sandbox_off_body_this");
@@ -85,11 +77,10 @@ function PortaledComputerPicker({ header, target }: { header: ComputerHeader; ta
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const allow = useAllowComputerAccess();
-  const [dialog, setDialog] = useState<ComputerDialog | null>(null);
+  const [sandboxDialog, setSandboxDialog] = useState<DialogComputer | null>(null);
+  const [setupOpen, setSetupOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const actionRunning = useRef(false);
-  const folderId = useId();
-  const folderInput = useRef<HTMLInputElement>(null);
   const sandboxCancel = useRef<HTMLButtonElement>(null);
   const picker = useRef<HTMLSpanElement>(null);
   const markFilled = useCallback((node: HTMLSpanElement | null) => {
@@ -98,25 +89,29 @@ function PortaledComputerPicker({ header, target }: { header: ComputerHeader; ta
     const unregister = registerHeaderElement("filled", slot, node);
     return () => { picker.current = null; unregister(); };
   }, [slot]);
-  const returnFocus = () => picker.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]') ?? true;
+  const pickerTrigger = () => picker.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]');
+  const returnFocus = () => pickerTrigger() ?? true;
+  const onSetupOpenChange = (open: boolean) => {
+    setSetupOpen(open);
+    if (!open) requestAnimationFrame(() => pickerTrigger()?.focus({ preventScroll: true }));
+  };
   const openSettings = (tab: "permissions" | "devices") => {
     const { to, state } = settingsNavigationFromPathname(pathname, tab);
     void navigate(workspaceId ? workspaceSettingsRoute(workspaceId, tab) : to, { state });
   };
-  const openDialog = (kind: ComputerDialog["kind"], id: string) => {
-    if (actionRunning.current) return;
+  const openSetupSettings = (tab: "permissions" | "devices") => {
+    setSetupOpen(false);
+    openSettings(tab);
+  };
+  const computerName = (id: string) => {
     const rows = computerPickerRows({ computers: target.computers, selectedId: target.selectedId, now: Date.now() });
     const row = rows.recent.find((computer) => computer.id === id) ?? rows.inactive.find((computer) => computer.id === id);
-    const name = row?.differentiator ? `${row.name} (${row.differentiator})` : row?.name ?? t("composer.computer_picker_other_computer");
-    setDialog(kind === "allow_access" ? { kind, id, name, folder: "/workspace", error: null } : { kind, id, name });
+    return row?.differentiator ? `${row.name} (${row.differentiator})` : row?.name ?? t("composer.computer_picker_other_computer");
   };
-  const updateAllowDialog = (update: Partial<Pick<AllowDialog, "folder" | "error">>) => {
-    setDialog((current) => current?.kind === "allow_access" ? { ...current, ...update } : current);
-  };
-  const onDialogOpenChange: NonNullable<ComponentProps<typeof Dialog>["onOpenChange"]> = (open, details) => {
+  const onDialogOpenChange: NonNullable<ComponentProps<typeof AlertDialog>["onOpenChange"]> = (open, details) => {
     if (open) return;
     if (actionRunning.current) details.cancel();
-    else setDialog(null);
+    else setSandboxDialog(null);
   };
   async function switchFromSandbox(id: string) {
     if (actionRunning.current || target.lockedCode !== "local_sandbox") return;
@@ -136,33 +131,15 @@ function PortaledComputerPicker({ header, target }: { header: ComputerHeader; ta
     } finally {
       actionRunning.current = false;
       setBusy(false);
-      setDialog(null);
+      setSandboxDialog(null);
     }
   }
-  async function allowAccess({ id, name, folder }: AllowDialog) {
-    if (actionRunning.current || !allow) return;
-    const parsed = computerFolderSchema.safeParse(folder);
-    if (!parsed.success) {
-      updateAllowDialog({ error: "folder" });
-      folderInput.current?.focus();
-      return;
+  const allowAccess = allow ? async (id: string, folder: string) => {
+    await allow(id, folder);
+    if (!(await target.refreshAndSelect(id))) {
+      toast(t("composer.computer_picker_allow_pick_again", { computer: computerName(id) }));
     }
-    actionRunning.current = true;
-    setBusy(true);
-    updateAllowDialog({ error: null });
-    try {
-      await allow(id, parsed.data);
-      if (!(await target.refreshAndSelect(id))) toast(t("composer.computer_picker_allow_pick_again", { computer: name }));
-      setDialog(null);
-    } catch {
-      updateAllowDialog({ error: "access" });
-    } finally {
-      actionRunning.current = false;
-      setBusy(false);
-    }
-  }
-  const sandboxDialog = dialog?.kind === "sandbox_off" ? dialog : null;
-  const allowDialog = dialog?.kind === "allow_access" ? dialog : null;
+  } : undefined;
   const cancelLabel = t("common.cancel");
   const loadingIcon = busy ? <LoaderCircle aria-hidden="true" data-icon="inline-start" className="motion-safe:animate-spin" /> : null;
   return (
@@ -181,9 +158,8 @@ function PortaledComputerPicker({ header, target }: { header: ComputerHeader; ta
           connection={connection}
           onOpenChange={(open) => { if (open) target.refresh(); }}
           onOpenSandboxSettings={() => openSettings("permissions")}
-          onOpenDevicesSettings={() => openSettings("devices")}
-          onSwitchFromSandbox={(id) => openDialog("sandbox_off", id)}
-          onAllowAccess={allow ? (id) => openDialog("allow_access", id) : undefined}
+          onSwitchFromSandbox={(id) => { if (!actionRunning.current) setSandboxDialog({ id, name: computerName(id) }); }}
+          onAddComputer={() => setSetupOpen(true)}
         />
       </span>
       <AlertDialog open={sandboxDialog !== null} onOpenChange={onDialogOpenChange}>
@@ -200,39 +176,15 @@ function PortaledComputerPicker({ header, target }: { header: ComputerHeader; ta
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      <PortalContainerContext.Provider value={undefined}>
-        <Dialog open={allowDialog !== null} onOpenChange={onDialogOpenChange}>
-          <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" showCloseButton={false} initialFocus={folderInput} finalFocus={returnFocus} data-testid="composer-computer-allow-dialog">
-            <DialogHeader className="min-w-0 [overflow-wrap:anywhere]">
-              <DialogTitle>{allowDialog ? t("composer.computer_picker_allow_title", { computer: allowDialog.name }) : null}</DialogTitle>
-              <DialogDescription>{allowDialog ? t("composer.computer_picker_allow_body", { computer: allowDialog.name }) : null}</DialogDescription>
-            </DialogHeader>
-            <form className="grid gap-4" onSubmit={(event) => { event.preventDefault(); if (allowDialog) void allowAccess(allowDialog); }}>
-              <Field className="gap-2">
-                <Label htmlFor={folderId}>{t("settings.devices.folder")}</Label>
-                <Input
-                  id={folderId}
-                  ref={folderInput}
-                  data-testid="composer-computer-allow-folder"
-                  value={allowDialog?.folder ?? ""}
-                  onChange={(event) => updateAllowDialog({ folder: event.currentTarget.value, error: null })}
-                  maxLength={1024}
-                  readOnly={busy}
-                  autoComplete="off"
-                  aria-invalid={allowDialog?.error === "folder" || undefined}
-                  aria-describedby={allowDialog?.error === "folder" ? `${folderId}-error` : undefined}
-                />
-                {allowDialog?.error === "folder" ? <FieldError id={`${folderId}-error`}>{t("settings.devices.folder_invalid")}</FieldError> : null}
-              </Field>
-              {allowDialog?.error === "access" ? <FieldError>{t("composer.computer_picker_allow_failed")}</FieldError> : null}
-              <DialogFooter>
-                <DialogClose aria-disabled={busy || undefined} render={<Button type="button" variant="outline" />}>{cancelLabel}</DialogClose>
-                <Button type="submit" aria-disabled={busy || !allow || undefined} aria-busy={busy}>{loadingIcon}{t("composer.computer_picker_allow_access")}</Button>
-              </DialogFooter>
-            </form>
-          </DialogContent>
-        </Dialog>
-      </PortalContainerContext.Provider>
+      <ComputerSetupDialog
+        open={setupOpen}
+        onOpenChange={onSetupOpenChange}
+        target={target}
+        onAllowAccess={allowAccess}
+        onTurnOffSandbox={target.turnOffSandbox}
+        onOpenSandboxSettings={() => openSetupSettings("permissions")}
+        onOpenDevicesSettings={() => openSetupSettings("devices")}
+      />
     </>
   );
 }

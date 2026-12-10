@@ -1,6 +1,6 @@
 import { THIS_COMPUTER_ID, type PickerComputer, type PickerComputerKind } from "@openwork/types/computer-picker";
 import { useId, useState } from "react";
-import { Box, ChevronRight, Cloud, Laptop, LoaderCircle, Lock, Monitor } from "lucide-react";
+import { Box, ChevronRight, Cloud, Laptop, LoaderCircle, Lock, Monitor, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -10,6 +10,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -24,6 +25,7 @@ export type ComputerPickerProps = {
   computers: readonly PickerComputer[];
   selectedId: string | null;
   onSelect: (computerId: string) => void;
+  onAddComputer: () => void;
   loading?: boolean;
   error?: string | null;
   onRetry?: () => void;
@@ -33,8 +35,6 @@ export type ComputerPickerProps = {
   connection?: "connected" | "disconnected";
   onOpenSandboxSettings?: () => void;
   onSwitchFromSandbox?: (computerId: string) => void;
-  onAllowAccess?: (computerId: string) => void;
-  onOpenDevicesSettings?: () => void;
   onOpenChange?: (open: boolean) => void;
   now?: number;
 };
@@ -58,119 +58,61 @@ const actionClass = cn(rowClass, "min-h-9!");
 const metaClass = "shrink-0 max-w-[45%] truncate text-xs text-gray-11!";
 const triggerIconClass = "size-4 shrink-0";
 
-type OptionAction = NonNullable<ComputerPickerRow["action"]>;
-
-function ComputerOption({ row, action, reason, lockId, pending, onActivate, onFocus }: {
+function ComputerOption({ row, lockId, pending, onSelect }: {
   row: ComputerPickerRow;
-  action: OptionAction | null;
-  reason: string | null | undefined;
   lockId?: string;
   pending: boolean;
-  onActivate?: () => void;
-  onFocus: () => void;
+  onSelect?: (id: string) => void;
 }) {
   const id = useId();
-  const reasonId = `${id}-reason`;
-  const unavailable = row.status !== null;
-  const differentiator = row.differentiator;
-  const inlineDifferentiator = unavailable && differentiator ? row.differentiatorKey ?? differentiator : null;
+  const offline = row.code === "offline";
   const disabled = Boolean(lockId) || (pending && !row.selected);
-  const caption = action === "allow_access" ? t("composer.computer_picker_allow_access")
-    : action === "devices_settings" ? t("composer.computer_picker_open_settings") : row.status ?? row.meta;
-  const labelIds = [`${id}-name`, inlineDifferentiator && `${id}-type`, caption !== row.name && `${id}-caption`].filter(Boolean);
-  const attributes = {
-    "aria-describedby": lockId ?? (reason ? reasonId : undefined),
-    "aria-labelledby": labelIds.join(" "),
-    "data-computer-id": row.id,
-    "data-computer-group": row.section,
-    label: row.name,
-    onFocus,
-  };
-  const contents = (
-    <>
-      <ComputerKindIcon kind={row.kind} className={cn("size-4 shrink-0", unavailable && "text-gray-10!")} />
+  const canSelect = !disabled && !row.disabled && !offline && !row.selected && Boolean(onSelect);
+  const caption = offline ? t("composer.computer_picker_status_offline") : row.meta;
+  const differentiator = !offline && row.differentiator;
+  return (
+    <DropdownMenuRadioItem
+      aria-describedby={lockId}
+      aria-labelledby={caption === row.name ? `${id}-name` : `${id}-name ${id}-caption`}
+      data-testid="composer-computer-option"
+      data-computer-id={row.id}
+      data-computer-group={row.section}
+      label={row.name}
+      value={row.id}
+      aria-disabled={disabled || row.disabled || offline || undefined}
+      disabled={disabled}
+      closeOnClick={canSelect}
+      onClick={() => { if (canSelect) onSelect?.(row.id); }}
+      className={cn(
+        rowClass,
+        "ps-2 pe-2 [&_[data-slot=dropdown-menu-radio-item-indicator]_svg]:stroke-[1.5]",
+        offline ? "data-disabled:opacity-100" : "data-disabled:opacity-55",
+      )}
+    >
+      <ComputerKindIcon kind={row.kind} className={cn("size-4 shrink-0", offline && "text-gray-10!")} />
       <span id={`${id}-name`} className={cn(
-        inlineDifferentiator ? "min-w-0 shrink truncate" : "min-w-0 flex-1 truncate",
-        row.selected && "font-medium", unavailable ? "text-gray-11!" : "text-gray-12!",
+        "min-w-0 flex-1 truncate", row.selected && "font-medium", offline ? "text-gray-11!" : "text-gray-12!",
       )} title={row.name}>
         {row.name}
       </span>
-      {inlineDifferentiator ? (
-        <span className="shrink-0 whitespace-nowrap text-xs text-gray-11!" title={differentiator ?? undefined} aria-hidden="true" data-testid="composer-computer-differentiator">
-          {inlineDifferentiator}
-        </span>
-      ) : null}
       <span
         id={`${id}-caption`}
-        className={cn(metaClass, inlineDifferentiator && "ms-auto", action && "font-medium text-gray-12!", !unavailable && differentiator && "max-w-[60%]")}
-        data-testid={action ? undefined : unavailable ? "composer-computer-reason" : differentiator ? "composer-computer-differentiator" : undefined}
+        className={cn(metaClass, differentiator && "max-w-[60%]")}
+        data-testid={offline ? "composer-computer-reason" : differentiator ? "composer-computer-differentiator" : undefined}
         title={caption}
       >
         {caption}
       </span>
       <span className="size-4 shrink-0" aria-hidden="true" />
-    </>
-  );
-  return (
-    <>
-      {action ? (
-        <DropdownMenuItem
-          {...attributes}
-          data-testid="composer-computer-action"
-          data-computer-action={action}
-          className={cn(actionClass, "data-disabled:opacity-100")}
-          disabled={disabled}
-          onClick={onActivate}
-        >
-          {contents}
-        </DropdownMenuItem>
-      ) : (
-        <DropdownMenuRadioItem
-          {...attributes}
-          data-testid="composer-computer-option"
-          value={row.id}
-          aria-disabled={disabled || row.disabled || undefined}
-          disabled={disabled}
-          closeOnClick={Boolean(onActivate)}
-          onClick={onActivate ?? onFocus}
-          className={cn(
-            rowClass,
-            "ps-2 pe-2 [&_[data-slot=dropdown-menu-radio-item-indicator]_svg]:stroke-[1.5]",
-            lockId && "data-disabled:pointer-events-auto",
-            unavailable ? "data-disabled:opacity-100" : "data-disabled:opacity-55",
-          )}
-        >
-          {contents}
-        </DropdownMenuRadioItem>
-      )}
-      {inlineDifferentiator ? <span id={`${id}-type`} className="sr-only" aria-hidden="true">{differentiator}</span> : null}
-      {reason && !lockId ? <span id={reasonId} className="sr-only" aria-hidden="true">{reason}</span> : null}
-    </>
+    </DropdownMenuRadioItem>
   );
 }
 
-function ComputerDisclosure({ label, expanded, disabled, onToggle, onFocus, testId }: {
-  label: string;
-  expanded: boolean;
-  disabled: boolean;
-  onToggle: () => void;
-  onFocus: () => void;
-  testId: string;
-}) {
-  return (
-    <DropdownMenuItem className={actionClass} aria-expanded={expanded} closeOnClick={false} disabled={disabled} onClick={onToggle} onFocus={onFocus} data-testid={testId}>
-      <ChevronRight size={16} strokeWidth={1.5} aria-hidden="true" className={cn("size-4 shrink-0 transition-transform motion-reduce:transition-none", expanded && "rotate-90")} />
-      <span className="truncate">{label}</span>
-    </DropdownMenuItem>
-  );
-}
-
-function ComputerLockNotice({ reason, code, pending, onOpenSettings, onFocus }: {
+function ComputerLockNotice({ reason, code, pending, onOpenSettings }: {
   reason: string;
   code: ComputerPickerProps["lockedCode"];
   pending: boolean;
   onOpenSettings?: () => void;
-  onFocus: () => void;
 }) {
   const sandbox = code === "local_sandbox";
   const required = code === "local_sandbox_required";
@@ -179,7 +121,7 @@ function ComputerLockNotice({ reason, code, pending, onOpenSettings, onFocus }: 
   const attributes = {
     "data-testid": "composer-computer-lock",
     "aria-description": sandbox || required ? reason : undefined,
-    title: sandbox || required ? reason : undefined,
+    title: reason,
   };
   const icon = <Lock size={16} strokeWidth={1.5} className="size-4 shrink-0" aria-hidden="true" />;
   if (sandbox && onOpenSettings) {
@@ -192,7 +134,6 @@ function ComputerLockNotice({ reason, code, pending, onOpenSettings, onFocus }: 
           title={reason}
           disabled={pending}
           onClick={onOpenSettings}
-          onFocus={onFocus}
         >
           {icon}
           <span className="min-w-0 flex-1 truncate text-xs text-gray-11!">{label}</span>
@@ -201,8 +142,8 @@ function ComputerLockNotice({ reason, code, pending, onOpenSettings, onFocus }: 
       </div>
     );
   }
-  return <div {...attributes} role="status" className={cn(noticeClass, "items-start")}>
-    {icon}<span className="min-w-0 wrap-anywhere">{label}</span>
+  return <div {...attributes} role="status" className={noticeClass}>
+    {icon}<span className="min-w-0 truncate">{label}</span>
   </div>;
 }
 
@@ -216,8 +157,6 @@ export function ComputerPicker(props: ComputerPickerProps) {
   });
   const [menuOpen, setMenuOpen] = useState(false);
   const [showInactive, setShowInactive] = useState(false);
-  const [showUnsupported, setShowUnsupported] = useState(false);
-  const [highlight, setHighlight] = useState<{ rowId: string } | "sandbox_notice" | null>(null);
   const thisComputer = props.selectedId === null || props.selectedId === THIS_COMPUTER_ID;
   const name = selected?.name
     ?? t(thisComputer ? "composer.computer_type_this_computer" : "composer.computer_picker_other_computer");
@@ -229,55 +168,21 @@ export function ComputerPicker(props: ComputerPickerProps) {
     ? t("composer.computer_picker_trigger_connection", { computer: name, connection })
     : t("composer.computer_picker_trigger", { computer: name });
   const lockNoticeId = useId();
-  const { lockedReason, lockedCode, onAllowAccess, onOpenDevicesSettings } = props;
+  const { lockedReason, lockedCode } = props;
   const lockId = lockedReason != null ? lockNoticeId : undefined;
   const sandboxLock = lockedCode === "local_sandbox";
   const pending = Boolean(props.pending);
-  const onlyThisComputer = props.computers.length === 1 && props.computers[0]?.kind === "this_computer";
   const select = sandboxLock ? props.onSwitchFromSandbox : lockedReason == null ? props.onSelect : undefined;
-  const clearHighlight = () => setHighlight(null);
-  const blockingLockId = (row: ComputerPickerRow) => !sandboxLock && !row.selected ? lockId : undefined;
-  const reasonFor = (row: ComputerPickerRow) => {
-    if (blockingLockId(row)) return lockedReason;
-    if (row.action === "allow_access" && !onAllowAccess) {
-      return t("composer.computer_picker_hint_vm_not_allowed", { setting: t("settings.devices.run_work") });
-    }
-    return row.reason;
-  };
-  const visibleRows = [
-    ...sections.available, ...sections.needsSetup,
-    ...(showInactive ? sections.inactive : []),
-    ...(showUnsupported ? sections.unsupported : []),
-  ];
-  const highlightedRow = highlight && highlight !== "sandbox_notice" ? visibleRows.find((row) => row.id === highlight.rowId) : undefined;
-  const reason = highlightedRow ? reasonFor(highlightedRow)
-    : highlight === "sandbox_notice" && sandboxLock && props.onOpenSandboxSettings ? lockedReason : null;
   const renderRows = (rows: readonly ComputerPickerRow[]) => (
     <DropdownMenuRadioGroup value={props.selectedId ?? ""}>
-      {rows.map((row) => {
-        const lockId = blockingLockId(row);
-        const access = row.action === "allow_access" && onAllowAccess;
-        const settings = row.action && onOpenDevicesSettings;
-        const action = lockId || row.selected ? null : access ? "allow_access" : settings ? "devices_settings" : null;
-        const optionReason = reasonFor(row);
-        const onActivate = pending || lockId || row.selected ? undefined
-          : action === "allow_access" ? () => onAllowAccess?.(row.id)
-            : action === "devices_settings" ? onOpenDevicesSettings
-              : !row.disabled && select ? () => select(row.id) : undefined;
-        return <ComputerOption key={row.id} row={row} action={action} lockId={lockId} pending={pending} reason={optionReason}
-          onActivate={onActivate} onFocus={() => setHighlight(optionReason ? { rowId: row.id } : null)} />;
-      })}
+      {rows.map((row) => <ComputerOption key={row.id} row={row} lockId={!sandboxLock && !row.selected ? lockId : undefined} pending={pending} onSelect={select} />)}
     </DropdownMenuRadioGroup>
   );
 
   return (
     <DropdownMenu onOpenChange={(open) => {
       setMenuOpen(open);
-      clearHighlight();
-      if (open) {
-        setShowInactive(false);
-        setShowUnsupported(false);
-      }
+      if (open) setShowInactive(false);
       props.onOpenChange?.(open);
     }}>
       <Tooltip disabled={menuOpen}>
@@ -322,7 +227,7 @@ export function ComputerPicker(props: ComputerPickerProps) {
       >
         <div className={headingClass}>{t("composer.computer_picker_heading")}</div>
         {lockedReason != null ? (
-          <ComputerLockNotice reason={lockedReason} code={lockedCode} pending={pending} onOpenSettings={props.onOpenSandboxSettings} onFocus={() => setHighlight("sandbox_notice")} />
+          <ComputerLockNotice reason={lockedReason} code={lockedCode} pending={pending} onOpenSettings={props.onOpenSandboxSettings} />
         ) : null}
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain [scrollbar-width:thin]">
           {props.error ? (
@@ -336,7 +241,6 @@ export function ComputerPicker(props: ComputerPickerProps) {
                   className={actionClass}
                   disabled={pending}
                   onClick={props.onRetry}
-                  onFocus={clearHighlight}
                 >
                   {t("composer.computer_picker_retry")}
                 </DropdownMenuItem>
@@ -356,24 +260,19 @@ export function ComputerPicker(props: ComputerPickerProps) {
             </div>
           ) : null}
           {sections.available.length > 0 ? renderRows(sections.available) : null}
-          {sections.needsSetup.length > 0 ? (
-            <DropdownMenuGroup className={sections.available.length > 0 ? "mt-1" : undefined}>
-              <DropdownMenuLabel className={headingClass} data-computer-group="needs_setup" data-testid="composer-computer-group-needs-setup">
-                {t("composer.computer_picker_needs_setup")}
-              </DropdownMenuLabel>
-              {renderRows(sections.needsSetup)}
-            </DropdownMenuGroup>
-          ) : null}
           {sections.inactive.length > 0 ? (
-            <div className={sections.available.length + sections.needsSetup.length > 0 ? "mt-1" : undefined}>
-              <ComputerDisclosure
-                label={t("composer.computer_picker_show_more", { count: sections.inactive.length })}
-                expanded={showInactive}
-                onToggle={() => { clearHighlight(); setShowInactive((open) => !open); }}
-                onFocus={clearHighlight}
+            <div className={sections.available.length > 0 ? "mt-1" : undefined}>
+              <DropdownMenuItem
+                className={actionClass}
+                aria-expanded={showInactive}
+                closeOnClick={false}
+                onClick={() => setShowInactive((open) => !open)}
                 disabled={pending}
-                testId="composer-computer-show-more"
-              />
+                data-testid="composer-computer-show-more"
+              >
+                <ChevronRight size={16} strokeWidth={1.5} aria-hidden="true" className={cn("size-4 shrink-0 transition-transform motion-reduce:transition-none", showInactive && "rotate-90")} />
+                <span className="truncate">{t("composer.computer_picker_show_more", { count: sections.inactive.length })}</span>
+              </DropdownMenuItem>
               {showInactive ? (
                 <DropdownMenuGroup>
                   <DropdownMenuLabel className={headingClass} data-testid="composer-computer-group-inactive">
@@ -384,29 +283,15 @@ export function ComputerPicker(props: ComputerPickerProps) {
               ) : null}
             </div>
           ) : null}
-          {sections.unsupported.length > 0 ? (
-            <div className={sections.available.length + sections.needsSetup.length + sections.inactive.length > 0 ? "mt-1" : undefined}>
-              <ComputerDisclosure
-                label={t("composer.computer_picker_unsupported", { count: sections.unsupported.length })}
-                expanded={showUnsupported}
-                onToggle={() => { clearHighlight(); setShowUnsupported((open) => !open); }}
-                onFocus={clearHighlight}
-                disabled={pending}
-                testId="composer-computer-show-unsupported"
-              />
-              {showUnsupported ? renderRows(sections.unsupported) : null}
-            </div>
-          ) : null}
-          {onlyThisComputer && !props.error ? (
-            <p className="px-2 py-1.5 text-xs text-gray-11">{t("composer.computer_picker_empty")}</p>
-          ) : null}
         </div>
         {lockId ? <span id={lockId} className="sr-only" aria-hidden="true">{lockedReason}</span> : null}
-        {reason ? (
-          <div data-testid="composer-computer-detail" aria-hidden="true" className="-mx-1.5 -mb-1.5 shrink-0 border-t border-border px-3.5 py-2 text-xs text-gray-11">
-            {reason}
-          </div>
-        ) : null}
+        <div role="presentation" className="shrink-0">
+          <DropdownMenuSeparator />
+          <DropdownMenuItem className={actionClass} data-testid="composer-computer-add" closeOnClick onClick={props.onAddComputer}>
+            <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
+            <span className="truncate">{t("composer.computer_picker_add")}</span>
+          </DropdownMenuItem>
+        </div>
       </DropdownMenuContent>
     </DropdownMenu>
   );

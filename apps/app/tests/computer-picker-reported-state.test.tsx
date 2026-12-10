@@ -1,6 +1,8 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { LOCAL_SANDBOX_ID, THIS_COMPUTER_ID, type PickerComputer } from "@openwork/types/computer-picker";
+import type { ReactNode } from "react";
+import type { SessionComputerTarget } from "../src/react-app/domains/session/surface/composer/use-session-computer";
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
@@ -8,9 +10,11 @@ if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { ComputerPicker } = await import("../src/react-app/domains/session/surface/composer/computer-picker");
+const { ComputerSetupDialog } = await import("../src/react-app/domains/session/surface/composer/computer-setup-dialog");
 const { TooltipProvider } = await import("../src/components/ui/tooltip");
 const { t } = await import("../src/i18n");
 type ComputerPickerProps = Parameters<typeof ComputerPicker>[0];
+type SetupDialogProps = Parameters<typeof ComputerSetupDialog>[0];
 const previousActEnvironment = Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 afterAll(async () => {
@@ -26,9 +30,9 @@ afterEach(async () => {
 
 const now = Date.parse("2026-12-08T12:00:00Z");
 const daysAgo = (days: number) => new Date(now - days * 86_400_000).toISOString();
-const oldLockReason = "This chat can't run on another computer while the local sandbox is enabled for this folder.";
 const toolsReason = t("composer.computer_picker_lock_sandbox_tools");
 const onlyReason = t("composer.computer_picker_lock_sandbox_only");
+const requiredReason = t("composer.computer_picker_lock_sandbox_required_detail");
 
 function computer(id: string, name: string, overrides: Partial<PickerComputer> = {}): PickerComputer {
   return {
@@ -58,7 +62,11 @@ const scratch = computer("scratch", "Scratch VM", {
   ...cloud, selectable: false, unavailableCode: "not_available_yet",
   unavailableReason: "Scratch VM can't take work from other computers yet.",
 });
-const computers = [studio, sandbox, laptop, travel, build, lab, scratch];
+const denLaptop = computer("den-laptop", "Den laptop", {
+  online: false, selectable: false, unavailableCode: "offline", lastActiveAt: daysAgo(1),
+  unavailableReason: "Not ready to take work. Open OpenWork on Den laptop, check that it is signed in and online, then try again.",
+});
+const computers = [studio, sandbox, laptop, travel, build, lab, scratch, denLaptop];
 
 function element(selector: string, parent: ParentNode): HTMLElement {
   const match = parent.querySelector<HTMLElement>(selector);
@@ -67,45 +75,43 @@ function element(selector: string, parent: ParentNode): HTMLElement {
 }
 
 const optionSelector = '[data-testid="composer-computer-option"]';
-const actionSelector = '[data-testid="composer-computer-action"]';
-const sandboxSettingsSelector = '[data-testid="composer-computer-open-sandbox-settings"]';
+const addSelector = '[data-testid="composer-computer-add"]';
 const noticeSelector = '[data-testid="composer-computer-lock"]';
-const detailSelector = '[data-testid="composer-computer-detail"]';
-const showMoreSelector = '[data-testid="composer-computer-show-more"]';
-const showUnsupportedSelector = '[data-testid="composer-computer-show-unsupported"]';
+const moreSelector = '[data-testid="composer-computer-show-more"]';
+const setupSelector = '[data-testid="composer-computer-setup-dialog"]';
+const setupRowSelector = '[data-testid="composer-computer-setup-row"]';
 const option = (popup: HTMLElement, id: string) => element(`${optionSelector}[data-computer-id="${id}"]`, popup);
-const description = (row: HTMLElement) => document.getElementById(row.getAttribute("aria-describedby") ?? "");
-const status = (row: HTMLElement) => element('[data-testid="composer-computer-reason"]', row).textContent;
+const setupRow = (dialog: HTMLElement, id: string) => element(`${setupRowSelector}[data-computer-id="${id}"]`, dialog);
+const menuItems = (popup: HTMLElement) => [...popup.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"], [role="separator"]')];
 
 async function click(row: HTMLElement) {
   await act(async () => { row.click(); });
 }
 
-async function focus(row: HTMLElement) {
-  await act(async () => { row.focus(); });
-}
-
-async function mount(overrides: Partial<ComputerPickerProps> = {}) {
+function createHarness() {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   cleanup.push(() => { root.unmount(); host.remove(); });
+  return {
+    host,
+    render: (node: ReactNode) => act(async () => { root.render(<TooltipProvider>{node}</TooltipProvider>); }),
+  };
+}
+
+async function mountPicker(overrides: Partial<ComputerPickerProps> = {}) {
+  const { host, render } = createHarness();
   const onSelect = mock((_id: string) => {});
   const onSwitchFromSandbox = mock((_id: string) => {});
-  await act(async () => {
-    root.render(
-      <TooltipProvider>
-        <ComputerPicker
-          computers={computers}
-          selectedId={THIS_COMPUTER_ID}
-          now={now}
-          onSelect={onSelect}
-          onSwitchFromSandbox={onSwitchFromSandbox}
-          {...overrides}
-        />
-      </TooltipProvider>,
-    );
-  });
-
+  const onAddComputer = mock(() => {});
+  await render(<ComputerPicker
+    computers={computers}
+    selectedId={THIS_COMPUTER_ID}
+    now={now}
+    onSelect={onSelect}
+    onSwitchFromSandbox={onSwitchFromSandbox}
+    onAddComputer={onAddComputer}
+    {...overrides}
+  />);
   const trigger = element('[data-testid="composer-computer-picker"]', host);
   const open = async () => {
     await act(async () => {
@@ -116,64 +122,70 @@ async function mount(overrides: Partial<ComputerPickerProps> = {}) {
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     return element('[data-composer-computer-menu][role="menu"]', document);
   };
-  return { open, onSelect, onSwitchFromSandbox };
+  return { trigger, open, onSelect, onSwitchFromSandbox, onAddComputer };
 }
 
-test("collapsed picker rows have one short label and no inline instructions", async () => {
-  const { open } = await mount({ onAllowAccess: mock((_id: string) => {}) });
+function sessionTarget(overrides: Partial<SessionComputerTarget> = {}): SessionComputerTarget {
+  return {
+    visible: true, computers, selectedId: studio.id, loading: false, error: null, pending: false,
+    sandboxMode: null, lockedCode: null, lockedReason: null,
+    select: mock((_id: string) => {}), refresh: mock(() => {}),
+    refreshAndSelect: mock(async (_id: string) => false),
+    turnOffSandbox: mock(async () => "off" as const),
+    switchFromSandbox: mock(async (_id: string) => "switched" as const),
+    ...overrides,
+  };
+}
+
+async function mountSetup(target: SessionComputerTarget, overrides: Partial<SetupDialogProps> = {}) {
+  const { render } = createHarness();
+  const renderSetup = (nextTarget: SessionComputerTarget, open = true) => render(<ComputerSetupDialog
+    open={open}
+    onOpenChange={mock((_open: boolean) => {})}
+    target={nextTarget}
+    now={now}
+    onAllowAccess={mock(async (_id: string, _folder: string) => {})}
+    onOpenSandboxSettings={mock(() => {})}
+    onOpenDevicesSettings={mock(() => {})}
+    {...overrides}
+  />);
+  await renderSetup(target);
+  return { dialog: element(setupSelector, document), renderSetup };
+}
+
+test("the collapsed picker lists only ready computers, the offline laptop, and the two menu actions", async () => {
+  const { open } = await mountPicker();
   const popup = await open();
-  const rows = [...popup.querySelectorAll<HTMLElement>(`${optionSelector}, ${actionSelector}`)];
-  const labels = new Map([
-    [studio.id, "This computer"], [sandbox.id, "On this computer"], [laptop.id, "Sharing off"],
-    [travel.id, "Not allowed"], [lab.id, "Allow access"],
+  const studioRow = option(popup, studio.id);
+  const offlineRow = option(popup, denLaptop.id);
+  expect(menuItems(popup)).toEqual([
+    studioRow, option(popup, sandbox.id), offlineRow, element(moreSelector, popup),
+    element('[role="separator"]', popup), element(addSelector, popup),
   ]);
-  expect(rows.map((row) => row.dataset.computerId).sort()).toEqual([...labels.keys()].sort());
-  for (const row of rows) {
-    const name = computers.find((computer) => computer.id === row.dataset.computerId)?.name;
-    const label = labels.get(row.dataset.computerId ?? "");
-    expect([...row.children].map((child) => child.textContent).filter(Boolean)).toEqual([name, label]);
+  expect(studioRow.textContent).toContain(studio.name);
+  expect(studioRow.getAttribute("aria-checked")).toBe("true");
+  const offlineName = [...offlineRow.children].find((child) => child.textContent === denLaptop.name);
+  expect(offlineName?.className).toMatch(/(?:^|\s)text-gray-11!?(?:\s|$)/);
+  expect(offlineRow.textContent).toContain("Offline");
+  expect(offlineRow.getAttribute("aria-disabled")).toBe("true");
+  expect(offlineRow.getAttribute("aria-describedby")).toBeNull();
+  expect(element(moreSelector, popup).textContent).toBe("Show 1 more");
+  expect(element(addSelector, popup).textContent).toBe("Add a computer…");
+  for (const name of [laptop.name, travel.name, lab.name, scratch.name, "Needs setup", "open Settings > Devices", "Choose \"Allow access\"", denLaptop.unavailableReason ?? "Open OpenWork"]) {
+    expect(popup.textContent).not.toContain(name);
   }
-  expect(popup.querySelector(detailSelector)).toBeNull();
-  const visiblePopup = popup.cloneNode(true);
-  if (!(visiblePopup instanceof HTMLElement)) throw new Error("Missing menu clone");
-  for (const hidden of visiblePopup.querySelectorAll(".sr-only")) hidden.remove();
-  for (const fragment of ["open Settings > Devices", 'Choose "Allow access"']) {
-    for (const row of rows) expect(row.textContent).not.toContain(fragment);
-    expect(popup.textContent).toContain(fragment);
-    expect(visiblePopup.textContent).not.toContain(fragment);
-  }
-  await focus(option(popup, laptop.id));
-  expect(element(detailSelector, popup).textContent).toContain("open Settings > Devices");
+  expect(popup.querySelector('[data-testid="composer-computer-action"], [data-testid="composer-computer-detail"]')).toBeNull();
+  expect(popup.textContent).toBe([
+    "Run this chat on", "Studio Mac", "This computer", "Local sandbox", "On this computer",
+    "Den laptop", "Offline", "Show 1 more", "Add a computer…",
+  ].join(""));
 });
 
-test("Needs setup describes the exact sharing switches, with the detail shown only on focus", async () => {
-  const { open } = await mount();
+test("Show 1 more reveals Build box as a selectable radio row", async () => {
+  const { open, onSelect } = await mountPicker();
   const popup = await open();
-  const heading = element('[data-testid="composer-computer-group-needs-setup"]', popup);
-  expect(heading.textContent).toBe("Needs setup");
-  const sharing = t("settings.devices.sharing_toggle");
-  const sources = t("settings.devices.sharing_sources");
-  const workInstruction = `Can't run this chat's files and commands yet. On Work laptop, open Settings > Devices and turn on "${sharing}".`;
-  const travelInstruction = `Doesn't take work from this computer yet. On Travel MacBook, open Settings > Devices and turn on this computer under "${sources}".`;
-  for (const [id, instruction] of [[laptop.id, workInstruction], [travel.id, travelInstruction]] as const) {
-    const row = option(popup, id);
-    expect(row.dataset.computerGroup).toBe("needs_setup");
-    expect(row.closest('[data-slot="dropdown-menu-group"]')?.getAttribute("aria-labelledby")).toBe(heading.id);
-    expect(row.getAttribute("aria-disabled")).toBe("true");
-    expect(description(row)?.textContent).toBe(instruction);
-  }
-  await focus(option(popup, laptop.id));
-  expect(element(detailSelector, popup).textContent).toBe(workInstruction);
-  await focus(option(popup, studio.id));
-  expect(popup.querySelector(detailSelector)).toBeNull();
-});
-
-test("Show 1 more reveals Build box as a selectable radio option", async () => {
-  const { open, onSelect } = await mount();
-  const popup = await open();
-  expect(document.querySelector('[data-computer-id="build"]')).toBeNull();
-  const disclosure = element(showMoreSelector, popup);
-  expect(disclosure.textContent).toBe("Show 1 more");
+  expect(popup.textContent).not.toContain(build.name);
+  const disclosure = element(moreSelector, popup);
   expect(disclosure.getAttribute("aria-expanded")).toBe("false");
   await click(disclosure);
   expect(disclosure.getAttribute("aria-expanded")).toBe("true");
@@ -186,149 +198,136 @@ test("Show 1 more reveals Build box as a selectable radio option", async () => {
   expect(onSelect).toHaveBeenCalledWith(build.id);
 });
 
-test("1 not supported yet reveals Scratch VM without enabling it", async () => {
-  const onAllowAccess = mock((_id: string) => {});
-  const onOpenDevicesSettings = mock(() => {});
-  const { open, onSelect, onSwitchFromSandbox } = await mount({ onAllowAccess, onOpenDevicesSettings });
-  const popup = await open();
-  expect(document.querySelector('[data-computer-id="scratch"]')).toBeNull();
-  const disclosure = element(showUnsupportedSelector, popup);
-  expect(disclosure.textContent).toBe("1 not supported yet");
-  expect(disclosure.getAttribute("aria-expanded")).toBe("false");
-  await click(disclosure);
-  expect(disclosure.getAttribute("aria-expanded")).toBe("true");
-  const row = option(popup, scratch.id);
-  expect(row.textContent).toContain(scratch.name);
-  expect(row.getAttribute("aria-disabled")).toBe("true");
-  expect(status(row)).toBe("Not supported");
-  await click(row);
+test("the Add a computer footer closes the picker and never selects a computer", async () => {
+  const { trigger, open, onAddComputer, onSelect, onSwitchFromSandbox } = await mountPicker();
+  await click(element(addSelector, await open()));
+  expect(onAddComputer).toHaveBeenCalledTimes(1);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
   expect(onSelect).not.toHaveBeenCalled();
   expect(onSwitchFromSandbox).not.toHaveBeenCalled();
-  expect(onAllowAccess).not.toHaveBeenCalled();
-  expect(onOpenDevicesSettings).not.toHaveBeenCalled();
 });
 
-test.each([
-  { direct: true, label: "Allow access", action: "allow_access" },
-  { direct: false, label: "Open settings", action: "devices_settings" },
-])("Lab VM offers $label as an enabled action", async ({ direct, label, action }) => {
-  const onAllowAccess = mock((_id: string) => {});
-  const onOpenDevicesSettings = mock(() => {});
-  const { open, onSelect } = await mount({ ...(direct ? { onAllowAccess } : {}), onOpenDevicesSettings });
+test("with only this computer the popup has just that choice and the Add a computer footer", async () => {
+  const { open } = await mountPicker({ computers: [studio] });
   const popup = await open();
-  const row = element(`${actionSelector}[data-computer-id="${lab.id}"]`, popup);
-  expect(row.getAttribute("role")).toBe("menuitem");
-  expect(row.getAttribute("aria-disabled")).not.toBe("true");
-  expect(row.dataset.computerAction).toBe(action);
-  expect([...row.children].map((child) => child.textContent).filter(Boolean)).toEqual([lab.name, label]);
-  await click(row);
-  if (direct) {
-    expect(onAllowAccess).toHaveBeenCalledTimes(1);
-    expect(onAllowAccess).toHaveBeenCalledWith(lab.id);
-    expect(onOpenDevicesSettings).not.toHaveBeenCalled();
-  } else {
-    expect(onAllowAccess).not.toHaveBeenCalled();
-    expect(onOpenDevicesSettings).toHaveBeenCalledTimes(1);
-  }
-  expect(onSelect).not.toHaveBeenCalled();
+  expect(menuItems(popup).filter((item) => item.getAttribute("role") !== "separator")).toEqual([
+    option(popup, studio.id), element(addSelector, popup),
+  ]);
+  expect(popup.textContent).not.toContain("No other computers yet");
 });
 
-test("optional tools mode checks Studio Mac and offers settings or a switch to Local sandbox", async () => {
-  const onOpenSandboxSettings = mock(() => {});
-  const { open, onSelect, onSwitchFromSandbox } = await mount({
-    lockedCode: "local_sandbox", lockedReason: toolsReason, onOpenSandboxSettings,
+test("tools mode shows a compact notice, checks Studio Mac, and allows switching to Local sandbox", async () => {
+  const { open, onSelect, onSwitchFromSandbox } = await mountPicker({
+    lockedCode: "local_sandbox", lockedReason: toolsReason, onOpenSandboxSettings: mock(() => {}),
   });
   const popup = await open();
   expect(popup.querySelectorAll(noticeSelector)).toHaveLength(1);
   const notice = element(noticeSelector, popup);
-  const settings = element(sandboxSettingsSelector, notice);
-  expect([...notice.querySelectorAll('[role="menuitem"]')]).toEqual([settings]);
-  expect(settings.getAttribute("aria-disabled")).not.toBe("true");
-  expect([...settings.children].map((child) => child.textContent).filter(Boolean)).toEqual([
-    "OpenWork Sandbox is on", "Sandbox settings",
-  ]);
-  expect(settings.getAttribute("aria-description")).toBe(toolsReason);
+  const settings = element('[data-testid="composer-computer-open-sandbox-settings"]', notice);
+  expect(notice.textContent).toBe("OpenWork Sandbox is onSandbox settings");
+  expect(settings.getAttribute("role")).toBe("menuitem");
   expect(option(popup, studio.id).getAttribute("aria-checked")).toBe("true");
-  expect(option(popup, sandbox.id).getAttribute("aria-disabled")).not.toBe("true");
-  await click(settings);
-  expect(onOpenSandboxSettings).toHaveBeenCalledTimes(1);
-  expect(onSwitchFromSandbox).not.toHaveBeenCalled();
-  await click(option(await open(), sandbox.id));
+  const row = option(popup, sandbox.id);
+  expect(row.getAttribute("aria-disabled")).not.toBe("true");
+  await click(row);
   expect(onSwitchFromSandbox).toHaveBeenCalledTimes(1);
   expect(onSwitchFromSandbox).toHaveBeenCalledWith(LOCAL_SANDBOX_ID);
   expect(onSelect).not.toHaveBeenCalled();
 });
 
-test("optional only mode checks Local sandbox and offers a switch to Studio Mac", async () => {
-  const { open, onSelect, onSwitchFromSandbox } = await mount({
+test("only mode checks Local sandbox instead of Studio Mac", async () => {
+  const { open } = await mountPicker({
     selectedId: LOCAL_SANDBOX_ID, lockedCode: "local_sandbox", lockedReason: onlyReason,
   });
   const popup = await open();
   expect(option(popup, sandbox.id).getAttribute("aria-checked")).toBe("true");
-  const row = option(popup, studio.id);
-  expect(row.getAttribute("aria-checked")).toBe("false");
-  expect(row.getAttribute("aria-disabled")).not.toBe("true");
-  await click(row);
-  expect(onSwitchFromSandbox).toHaveBeenCalledTimes(1);
-  expect(onSwitchFromSandbox).toHaveBeenCalledWith(THIS_COMPUTER_ID);
-  expect(onSelect).not.toHaveBeenCalled();
+  expect(option(popup, studio.id).getAttribute("aria-checked")).toBe("false");
 });
 
-test("organization-required mode disables every other computer without a settings action", async () => {
-  const onOpenSandboxSettings = mock(() => {});
-  const { open, onSelect, onSwitchFromSandbox } = await mount({
-    selectedId: LOCAL_SANDBOX_ID, lockedCode: "local_sandbox_required",
-    lockedReason: t("composer.computer_picker_lock_sandbox_required_detail"), onOpenSandboxSettings,
-    onAllowAccess: mock((_id: string) => {}), onOpenDevicesSettings: mock(() => {}),
+test("required sandbox mode disables the other computers but leaves the footer enabled", async () => {
+  const { open, onAddComputer, onSelect, onSwitchFromSandbox } = await mountPicker({
+    selectedId: LOCAL_SANDBOX_ID, lockedCode: "local_sandbox_required", lockedReason: requiredReason,
+    onOpenSandboxSettings: mock(() => {}),
   });
   const popup = await open();
   expect(element(noticeSelector, popup).textContent).toBe("Sandbox required by your organization");
-  expect(popup.querySelector(sandboxSettingsSelector)).toBeNull();
-  expect(popup.querySelector(actionSelector)).toBeNull();
   expect(option(popup, sandbox.id).getAttribute("aria-checked")).toBe("true");
-  await click(element(showMoreSelector, popup));
-  await click(element(showUnsupportedSelector, popup));
-  for (const { id } of computers) {
-    if (id !== LOCAL_SANDBOX_ID) expect(option(popup, id).getAttribute("aria-disabled")).toBe("true");
+  await click(element(moreSelector, popup));
+  for (const computer of [studio, denLaptop, build]) {
+    expect(option(popup, computer.id).getAttribute("aria-disabled")).toBe("true");
   }
   await click(option(popup, studio.id));
-  expect(onSelect).not.toHaveBeenCalled();
-  expect(onSwitchFromSandbox).not.toHaveBeenCalled();
-  expect(onOpenSandboxSettings).not.toHaveBeenCalled();
-});
-
-test("an old server's lock and unavailable instructions stay accessible without codes", async () => {
-  const legacyComputers = computers.map(({ unavailableCode, canAllowAccess, ...legacy }) => legacy);
-  const { open, onSelect, onSwitchFromSandbox } = await mount({
-    computers: legacyComputers, lockedCode: null, lockedReason: oldLockReason,
-  });
-  const popup = await open();
-  expect(element(noticeSelector, popup).textContent).toBe(oldLockReason);
-  expect(popup.querySelector(sandboxSettingsSelector)).toBeNull();
-  await click(element(showMoreSelector, popup));
-  expect(popup.querySelector(showUnsupportedSelector)).toBeNull();
-  for (const { id, unavailableReason } of legacyComputers) {
-    const row = option(popup, id);
-    if (id !== THIS_COMPUTER_ID) expect(row.getAttribute("aria-disabled")).toBe("true");
-    if (unavailableReason) {
-      expect(status(row)).toBe("Unavailable");
-      expect(row.textContent).not.toContain(unavailableReason);
-      expect(description(row)?.textContent).toBe(oldLockReason);
-    }
-  }
-  await click(option(popup, sandbox.id));
+  const footer = element(addSelector, popup);
+  expect(footer.getAttribute("aria-disabled")).not.toBe("true");
+  await click(footer);
+  expect(onAddComputer).toHaveBeenCalledTimes(1);
   expect(onSelect).not.toHaveBeenCalled();
   expect(onSwitchFromSandbox).not.toHaveBeenCalled();
 });
 
-test("the solid 20rem menu pins the heading above the scrolling options", async () => {
-  const { open } = await mount();
+test("the solid 20rem picker pins its heading and footer outside the scroller", async () => {
+  const { open } = await mountPicker();
   const popup = await open();
-  for (const token of ["before:hidden", "bg-popover", "w-80"]) expect(popup.classList.contains(token)).toBe(true);
+  for (const style of ["before:hidden", "bg-popover", "w-80"]) expect(popup.classList.contains(style)).toBe(true);
   expect(popup.classList.contains("overflow-y-auto")).toBe(false);
   const scroller = element(".overflow-y-auto", popup);
   const heading = [...popup.children].find((child) => child.textContent === "Run this chat on");
   expect(heading).toBeDefined();
+  expect(scroller.contains(heading ?? null)).toBe(false);
+  expect(scroller.contains(element(addSelector, popup))).toBe(false);
+  expect(scroller.contains(element('[role="separator"]', popup))).toBe(false);
   for (const row of popup.querySelectorAll(optionSelector)) expect(scroller.contains(row)).toBe(true);
-  expect(scroller.textContent).not.toContain("Run this chat on");
+});
+
+test("the setup dialog lists the four computers that need attention and their next steps", async () => {
+  const { dialog } = await mountSetup(sessionTarget());
+  const listed = [...dialog.querySelectorAll<HTMLElement>(setupRowSelector)].map((row) => row.dataset.computerId).sort();
+  expect(listed).toEqual([laptop.id, travel.id, lab.id, denLaptop.id].sort());
+  const workRow = setupRow(dialog, laptop.id);
+  expect(workRow.textContent).toContain(laptop.name);
+  expect(workRow.textContent).toContain("Sharing off");
+  expect(workRow.textContent).toContain(`open Settings > Devices and turn on "${t("settings.devices.sharing_toggle")}"`);
+  const travelRow = setupRow(dialog, travel.id);
+  expect(travelRow.textContent).toContain(travel.name);
+  expect(travelRow.textContent).toContain("Not allowed");
+  expect(travelRow.textContent).toContain(`turn on this computer under "${t("settings.devices.sharing_sources")}"`);
+  const labRow = setupRow(dialog, lab.id);
+  expect(labRow.textContent).toContain(lab.name);
+  expect([...labRow.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["Allow access"]);
+  const offlineRow = setupRow(dialog, denLaptop.id);
+  expect(offlineRow.textContent).toContain(denLaptop.name);
+  expect(offlineRow.textContent).toContain("Offline");
+  for (const computer of [scratch, studio, sandbox, build]) expect(dialog.textContent).not.toContain(computer.name);
+});
+
+test("the setup dialog shows the full sandbox notice and both sandbox controls", async () => {
+  const target = sessionTarget({ sandboxMode: "tools", lockedCode: "local_sandbox", lockedReason: toolsReason });
+  const { dialog } = await mountSetup(target, { onTurnOffSandbox: target.turnOffSandbox });
+  const notice = element('[data-testid="composer-computer-setup-sandbox"]', dialog);
+  expect(notice.textContent).toContain(toolsReason);
+  expect([...notice.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+    "Turn off Sandbox", "Sandbox settings",
+  ]);
+});
+
+test("newly granted access moves Lab VM from setup into the picker without a reload", async () => {
+  const target = sessionTarget();
+  const { dialog, renderSetup } = await mountSetup(target);
+  expect(setupRow(dialog, lab.id).textContent).toContain(lab.name);
+  const refreshed = computers.map((computer) => computer.id === lab.id
+    ? { ...computer, selectable: true, canAllowAccess: false, unavailableCode: null, unavailableReason: null }
+    : computer);
+  const updatedTarget = { ...target, computers: refreshed };
+  await renderSetup(updatedTarget);
+  expect(element(setupSelector, document)).toBe(dialog);
+  expect(dialog.querySelector(`${setupRowSelector}[data-computer-id="${lab.id}"]`)).toBeNull();
+  await renderSetup(updatedTarget, false);
+
+  const { open, onSelect } = await mountPicker({ computers: refreshed });
+  const row = option(await open(), lab.id);
+  expect(row.textContent).toContain(lab.name);
+  expect(row.getAttribute("role")).toBe("menuitemradio");
+  expect(row.getAttribute("aria-disabled")).not.toBe("true");
+  await click(row);
+  expect(onSelect).toHaveBeenCalledWith(lab.id);
 });

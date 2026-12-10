@@ -51,11 +51,10 @@ const thisComputer: PickerComputer = { ...studio, id: THIS_COMPUTER_ID, name: "T
 const localSandbox: PickerComputer = {
   ...studio, id: LOCAL_SANDBOX_ID, name: "Local sandbox", kind: "local_sandbox", provider: LOCAL_SANDBOX_PROVIDER,
 };
-const cloud: PickerComputer = {
+const ownedVm: PickerComputer = {
   ...studio, id: "cloud", name: "Lab VM", kind: "cloud_sandbox", provider: "daytona", platform: "linux",
-  selectable: false, unavailableCode: "computer_not_allowed",
+  selectable: false, unavailableCode: "computer_not_allowed", canAllowAccess: true,
 };
-const ownedVm: PickerComputer = { ...cloud, canAllowAccess: true };
 const sandboxLock = {
   lockedCode: "local_sandbox", lockedReason: "OpenWork Sandbox is on for every chat.", sandboxMode: "tools",
 } as const;
@@ -74,6 +73,7 @@ function makeTarget(overrides: Partial<SessionComputerTarget> = {}): SessionComp
     select: () => {},
     refresh: () => {},
     refreshAndSelect: async () => true,
+    turnOffSandbox: async () => "off",
     switchFromSandbox: async () => "switched",
     ...overrides,
   };
@@ -83,10 +83,10 @@ const pickerSelector = '[data-testid="composer-computer-picker"]';
 const menuSelector = '[role="menu"][data-composer-computer-menu]';
 const slotSelector = (slot: string) => `[data-session-header-computer-slot="${slot}"]`;
 const optionSelector = (id: string) => `[data-testid="composer-computer-option"][data-computer-id="${id}"]`;
-const computerActionSelector = (id: string) => `[data-testid="composer-computer-action"][data-computer-id="${id}"]`;
+const addComputerSelector = '[data-testid="composer-computer-add"]';
+const setupDialogSelector = '[data-testid="composer-computer-setup-dialog"]';
+const setupRowSelector = (id: string) => `[data-testid="composer-computer-setup-row"][data-computer-id="${id}"]`;
 const sandboxDialogSelector = '[data-testid="composer-computer-sandbox-off-dialog"]';
-const allowDialogSelector = '[data-testid="composer-computer-allow-dialog"]';
-const allowFolderSelector = '[data-testid="composer-computer-allow-folder"]';
 const sessionPath = "/workspace/ws_1/session/ses_1";
 
 function element<T extends HTMLElement = HTMLElement>(selector: string, parent: ParentNode = document): T {
@@ -280,17 +280,6 @@ test.each(settingsCases)("a sandbox lock explains why and opens workspace Permis
   expectSettingsLocation(destination, "permissions");
 });
 
-test.each(settingsCases)("a disallowed cloud computer offers navigation to workspace Devices $context", async ({ workspaceId, destination }) => {
-  await mount()(<HeaderScene workspaceId={workspaceId} target={makeTarget({ computers: [studio, cloud] })} />);
-  const menu = await openMenu(slotTrigger());
-  const item = element(computerActionSelector(cloud.id), menu);
-  expect(item.getAttribute("role")).toBe("menuitem");
-  expect(item.getAttribute("aria-disabled")).not.toBe("true");
-  expect(item.textContent).toContain("Open settings");
-  await click(item);
-  expectSettingsLocation(destination, "devices");
-});
-
 test("ArrowDown opens the focused picker and Escape closes it and restores trigger focus", async () => {
   await mount()(<HeaderScene target={makeTarget()} />);
   const trigger = slotTrigger();
@@ -321,23 +310,28 @@ async function chooseSandboxTarget(id: string) {
   return element(sandboxDialogSelector);
 }
 
-async function openAllowDialog(id = ownedVm.id) {
-  const trigger = slotTrigger();
-  const menu = await openMenu(trigger);
-  const item = element(computerActionSelector(id), menu);
-  expect(item.dataset.computerAction).toBe("allow_access");
-  expect(item.textContent).toContain("Allow access");
-  await click(item);
+async function openSetupFromMenu(trigger: HTMLButtonElement, menu: HTMLElement) {
+  const item = element(addComputerSelector, menu);
+  await act(async () => { item.focus(); item.click(); });
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
-  return element(allowDialogSelector);
+  return element(setupDialogSelector);
 }
 
-function AllowScene({ allow, refreshAndSelect }: { allow: AllowComputerAccess; refreshAndSelect?: SessionComputerTarget["refreshAndSelect"] }) {
-  return (
-    <ComputerAccessProvider allow={allow}>
-      <HeaderScene target={makeTarget({ computers: [studio, ownedVm], ...(refreshAndSelect ? { refreshAndSelect } : {}) })} />
-    </ComputerAccessProvider>
-  );
+async function openSetup() {
+  const trigger = slotTrigger();
+  return openSetupFromMenu(trigger, await openMenu(trigger));
+}
+
+async function closeSetup(dialog: HTMLElement) {
+  const focused = document.activeElement;
+  if (!focused || !dialog.contains(focused)) throw new Error("Missing setup dialog focus");
+  await press(focused, "Escape");
+  expect(document.querySelector(setupDialogSelector)).toBeNull();
+}
+
+async function expectSetupFocusRestored(trigger: HTMLButtonElement) {
+  await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
+  expect(document.activeElement === trigger).toBe(true);
 }
 
 test("the picker shows the effective target and still blocks switching under a required sandbox lock", async () => {
@@ -436,134 +430,107 @@ test("a rejected sandbox-settings write closes confirmation and shows a failure 
   expect(toastError).toHaveBeenCalledWith("OpenWork couldn't turn off OpenWork Sandbox. Try again.");
 });
 
-test("an owned VM falls back to Devices when there is no computer access provider", async () => {
-  await mount()(<HeaderScene target={makeTarget({ computers: [studio, ownedVm] })} />);
-  const menu = await openMenu(slotTrigger());
-  const item = element(computerActionSelector(ownedVm.id), menu);
-  expect(item.dataset.computerAction).toBe("devices_settings");
-  expect(item.textContent).toContain("Open settings");
-  await click(item);
-  expectSettingsLocation("ws_1", "devices");
-  expect(document.querySelector(allowDialogSelector)).toBeNull();
-});
-
-test("same-name cloud computers are identified in both dialogs and the grant uses the activated id", async () => {
-  const otherVm: PickerComputer = { ...ownedVm, id: "freestyle-vm", provider: "freestyle" };
-  const daytonaLabel = "Lab VM (Daytona VM)";
-  const freestyleLabel = "Lab VM (Freestyle VM)";
-  const allow = mock<AllowComputerAccess>().mockResolvedValue(undefined);
-  const render = mount();
-  await render(<ComputerAccessProvider allow={allow}>
-    <HeaderScene target={makeTarget({ computers: [studio, ownedVm, otherVm] })} />
-  </ComputerAccessProvider>);
-  const daytona = await openAllowDialog(ownedVm.id);
-  expect(element('[data-slot="dialog-title"]', daytona).textContent).toBe(`Allow access to ${daytonaLabel}?`);
-  expect(element('[data-slot="dialog-description"]', daytona).textContent).toContain(`anywhere on ${daytonaLabel}`);
-  await click(dialogButton(daytona, "Cancel"));
-  const freestyle = await openAllowDialog(otherVm.id);
-  expect(element('[data-slot="dialog-title"]', freestyle).textContent).toBe(`Allow access to ${freestyleLabel}?`);
-  expect(element('[data-slot="dialog-description"]', freestyle).textContent).toContain(`anywhere on ${freestyleLabel}`);
-  await click(dialogButton(freestyle, "Allow access"));
-  expect(allow).toHaveBeenCalledTimes(1);
-  expect(allow).toHaveBeenCalledWith(otherVm.id, "/workspace");
-  const computers = [studio, { ...ownedVm, selectable: true }, { ...otherVm, selectable: true }];
-  await render(<HeaderScene target={makeTarget({ ...sandboxLock, computers })} />);
-  const daytonaSwitch = await chooseSandboxTarget(ownedVm.id);
-  expect(element('[data-slot="alert-dialog-description"]', daytonaSwitch).textContent).toContain(`can't run on ${daytonaLabel}`);
+test("sandbox confirmation distinguishes same-name cloud computers and can scroll in a short viewport", async () => {
+  const daytona: PickerComputer = { ...ownedVm, selectable: true, unavailableCode: null };
+  const freestyle: PickerComputer = { ...daytona, id: "freestyle-vm", provider: "freestyle" };
+  await mount()(<HeaderScene target={makeTarget({ ...sandboxLock, computers: [studio, daytona, freestyle] })} />);
+  const daytonaSwitch = await chooseSandboxTarget(daytona.id);
+  expect(element('[data-slot="alert-dialog-description"]', daytonaSwitch).textContent).toContain("can't run on Lab VM (Daytona VM)");
+  expect(daytonaSwitch.classList.contains("max-h-[calc(100dvh-2rem)]")).toBe(true);
+  expect(daytonaSwitch.classList.contains("overflow-y-auto")).toBe(true);
   await click(dialogButton(daytonaSwitch, "Cancel"));
-  const freestyleSwitch = await chooseSandboxTarget(otherVm.id);
-  expect(element('[data-slot="alert-dialog-description"]', freestyleSwitch).textContent).toContain(`can't run on ${freestyleLabel}`);
+  const freestyleSwitch = await chooseSandboxTarget(freestyle.id);
+  expect(element('[data-slot="alert-dialog-description"]', freestyleSwitch).textContent).toContain("can't run on Lab VM (Freestyle VM)");
 });
 
-test("Allow access explains consent, validates the working folder, and resets it on reopen", async () => {
-  const allow = mock<AllowComputerAccess>().mockResolvedValue(undefined);
-  await mount()(<AllowScene allow={allow} />);
+test("the picker footer opens setup instead of listing blocked computers, and closing restores focus", async () => {
+  await mount()(<HeaderScene target={makeTarget({ computers: [studio, ownedVm] })} />);
   const trigger = slotTrigger();
-  const dialog = await openAllowDialog();
-  const folder = element<HTMLInputElement>(allowFolderSelector, dialog);
-  expect(element('[data-slot="dialog-title"]', dialog).textContent).toBe("Allow access to Lab VM?");
-  expect(element('[data-slot="dialog-description"]', dialog).textContent).toBe("Your signed-in OpenWork apps will be able to run commands and read, change or delete files anywhere on Lab VM. You can turn this off in Settings > Devices.");
-  expect(element(`label[for="${folder.id}"]`, dialog).textContent).toBe("Working folder");
-  expect(folder.value).toBe("/workspace");
+  const menu = await openMenu(trigger);
+  expect(menu.textContent).not.toContain("Lab VM");
+  expect(element(addComputerSelector, menu).textContent).toBe("Add a computer…");
+  const dialog = await openSetupFromMenu(trigger, menu);
+  expect(element('[data-slot="dialog-title"]', dialog).textContent).toBe("Add a computer");
+  expect(element(setupRowSelector(ownedVm.id), dialog).textContent).toContain("Lab VM");
   expect(element(slotSelector("primary")).contains(dialog)).toBe(false);
-  expect(document.activeElement).toBe(folder);
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(folder, "workspace");
-    folder.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  await click(dialogButton(dialog, "Allow access"));
-  expect(element('[role="alert"]', dialog).textContent).toBe("Enter a full folder path, such as /workspace.");
-  expect(allow).not.toHaveBeenCalled();
-  await click(dialogButton(dialog, "Cancel"));
-  expect(document.querySelector(allowDialogSelector)).toBeNull();
-  expect(document.activeElement).toBe(trigger);
-  const reopened = await openAllowDialog();
-  expect(element<HTMLInputElement>(allowFolderSelector, reopened).value).toBe("/workspace");
-  expect(reopened.querySelector('[role="alert"]')).toBeNull();
+  await closeSetup(dialog);
+  await expectSetupFocusRestored(trigger);
 });
 
-test.each([true, false])("granting access refreshes and selects after the grant (selectable: %s)", async (available) => {
+test.each([true, false])("confirming setup access grants before refreshing and selecting (selectable: %s)", async (available) => {
   const result = Promise.withResolvers<void>();
   const allow = mock<AllowComputerAccess>().mockReturnValue(result.promise);
   const refreshAndSelect = mock<SessionComputerTarget["refreshAndSelect"]>().mockResolvedValue(available);
-  await mount()(<AllowScene allow={allow} refreshAndSelect={refreshAndSelect} />);
-  const dialog = await openAllowDialog();
-  const confirm = dialogButton(dialog, "Allow access");
-  const cancel = dialogButton(dialog, "Cancel");
-  const folder = element<HTMLInputElement>(allowFolderSelector, dialog);
-  await act(async () => { confirm.focus(); confirm.click(); confirm.click(); });
+  await mount()(<ComputerAccessProvider allow={allow}>
+    <HeaderScene target={makeTarget({ computers: [studio, ownedVm], refreshAndSelect })} />
+  </ComputerAccessProvider>);
+  const trigger = slotTrigger();
+  const dialog = await openSetup();
+  await click(dialogButton(element(setupRowSelector(ownedVm.id), dialog), "Allow access"));
+  expect(element('[data-slot="dialog-title"]', dialog).textContent).toBe("Allow access to Lab VM?");
+  await click(dialogButton(dialog, "Allow access"));
   expect(allow).toHaveBeenCalledTimes(1);
   expect(allow).toHaveBeenCalledWith(ownedVm.id, "/workspace");
   expect(refreshAndSelect).not.toHaveBeenCalled();
-  expect(confirm.disabled).toBe(false);
-  expect(confirm.getAttribute("aria-busy")).toBe("true");
-  expect(document.activeElement).toBe(confirm);
-  expect(folder.readOnly).toBe(true);
-  expect(folder.disabled).toBe(false);
-  expect(cancel.getAttribute("aria-disabled")).toBe("true");
-  await click(cancel);
-  await press(confirm, "Escape");
-  expect(document.querySelector(allowDialogSelector)).toBe(dialog);
   await act(async () => { result.resolve(); });
   expect(refreshAndSelect).toHaveBeenCalledTimes(1);
   expect(refreshAndSelect).toHaveBeenCalledWith(ownedVm.id);
-  expect(document.querySelector(allowDialogSelector)).toBeNull();
+  expect(document.querySelector(setupDialogSelector)).toBeNull();
+  await expectSetupFocusRestored(trigger);
   if (available) expect(toast).not.toHaveBeenCalled();
   else expect(toast).toHaveBeenCalledWith("Access allowed. Pick Lab VM again in a moment.");
 });
 
-test("a rejected grant keeps focus in the dialog, displays an inline error and allows retry or cancel", async () => {
-  const result = Promise.withResolvers<void>();
-  const allow = mock<AllowComputerAccess>().mockReturnValue(result.promise);
-  const refreshAndSelect = mock<SessionComputerTarget["refreshAndSelect"]>().mockResolvedValue(true);
-  await mount()(<AllowScene allow={allow} refreshAndSelect={refreshAndSelect} />);
-  const dialog = await openAllowDialog();
-  const confirm = dialogButton(dialog, "Allow access");
-  const cancel = dialogButton(dialog, "Cancel");
-  await act(async () => { confirm.focus(); confirm.click(); });
-  expect(document.activeElement).toBe(confirm);
-  await act(async () => { result.reject(new Error("Grant failed")); });
-  expect(element('[role="alert"]', dialog).textContent).toBe("OpenWork couldn't allow access. Try again.");
-  expect(document.querySelector(allowDialogSelector)).toBe(dialog);
-  expect(document.activeElement).toBe(confirm);
-  expect(confirm.getAttribute("aria-busy")).toBe("false");
-  expect(cancel.getAttribute("aria-disabled")).toBeNull();
-  expect(element<HTMLInputElement>(allowFolderSelector, dialog).readOnly).toBe(false);
-  expect(refreshAndSelect).not.toHaveBeenCalled();
-  await click(cancel);
-  expect(document.querySelector(allowDialogSelector)).toBeNull();
+test.each(settingsCases)("without an access provider the VM row opens workspace Devices $context", async ({ workspaceId, destination }) => {
+  await mount()(<HeaderScene workspaceId={workspaceId} target={makeTarget({ computers: [studio, ownedVm] })} />);
+  const dialog = await openSetup();
+  await click(dialogButton(element(setupRowSelector(ownedVm.id), dialog), "Open settings"));
+  expect(document.querySelector(setupDialogSelector)).toBeNull();
+  expectSettingsLocation(destination, "devices");
 });
 
-test("both dialogs can scroll in a short viewport", async () => {
-  const allow = mock<AllowComputerAccess>().mockResolvedValue(undefined);
+test.each(settingsCases)("the setup Sandbox settings button opens workspace Permissions $context", async ({ workspaceId, destination }) => {
+  await mount()(<HeaderScene workspaceId={workspaceId} target={makeTarget(sandboxLock)} />);
+  const dialog = await openSetup();
+  await click(dialogButton(dialog, "Sandbox settings"));
+  expect(document.querySelector(setupDialogSelector)).toBeNull();
+  expectSettingsLocation(destination, "permissions");
+});
+
+test("Turn off Sandbox in setup does not try to select a computer", async () => {
+  const turnOffSandbox = mock<SessionComputerTarget["turnOffSandbox"]>().mockResolvedValue("off");
+  const switchFromSandbox = mock<SessionComputerTarget["switchFromSandbox"]>();
+  await mount()(<HeaderScene target={makeTarget({ ...sandboxLock, turnOffSandbox, switchFromSandbox })} />);
+  const dialog = await openSetup();
+  await click(dialogButton(dialog, "Turn off Sandbox"));
+  expect(turnOffSandbox).toHaveBeenCalledTimes(1);
+  expect(switchFromSandbox).not.toHaveBeenCalled();
+});
+
+test.each(settingsCases)("the Add another computer section opens workspace Devices $context", async ({ workspaceId, destination }) => {
+  await mount()(<HeaderScene workspaceId={workspaceId} target={makeTarget()} />);
+  const dialog = await openSetup();
+  expect(dialog.textContent).toContain("Add another computer");
+  await click(dialogButton(dialog, "Open Settings > Devices"));
+  expect(document.querySelector(setupDialogSelector)).toBeNull();
+  expectSettingsLocation(destination, "devices");
+});
+
+test("a newly selectable VM moves from setup into the picker without a reload", async () => {
   const render = mount();
-  await render(<HeaderScene target={makeTarget(sandboxLock)} />);
-  const sandbox = await chooseSandboxTarget(laptop.id);
-  expect(sandbox.classList.contains("max-h-[calc(100dvh-2rem)]")).toBe(true);
-  expect(sandbox.classList.contains("overflow-y-auto")).toBe(true);
-  await click(dialogButton(sandbox, "Cancel"));
-  await render(<AllowScene allow={allow} />);
-  const consent = await openAllowDialog();
-  expect(consent.classList.contains("max-h-[calc(100dvh-2rem)]")).toBe(true);
-  expect(consent.classList.contains("overflow-y-auto")).toBe(true);
+  const target = makeTarget({ computers: [studio, ownedVm] });
+  await render(<HeaderScene target={target} />);
+  const trigger = slotTrigger();
+  const menu = await openMenu(trigger);
+  expect(menu.querySelector(optionSelector(ownedVm.id))).toBeNull();
+  const dialog = await openSetupFromMenu(trigger, menu);
+  expect(element(setupRowSelector(ownedVm.id), dialog).textContent).toContain("Lab VM");
+  await act(async () => { dialogButton(dialog, "Check again").focus(); });
+  await render(<HeaderScene target={{ ...target, computers: [studio, { ...ownedVm, selectable: true, unavailableCode: null }] }} />);
+  expect(element(setupDialogSelector)).toBe(dialog);
+  expect(dialog.querySelector(setupRowSelector(ownedVm.id))).toBeNull();
+  await closeSetup(dialog);
+  expect(slotTrigger()).toBe(trigger);
+  const refreshedMenu = await openMenu(trigger);
+  expect(element(optionSelector(ownedVm.id), refreshedMenu).textContent).toContain("Lab VM");
 });

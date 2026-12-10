@@ -207,24 +207,25 @@ describe("computer picker rows", () => {
   ] as const)("shows the short status for %s with %s", (kind, unavailableCode, status) => {
     const { recent } = rows([computer("studio", "Studio Mac", { kind, selectable: false, unavailableCode })]);
 
-    expect(recent).toMatchObject([{ status }]);
+    expect(recent).toMatchObject([{ status, code: unavailableCode ?? null }]);
   });
 
-  test("does not show a status, reason, or action for a selectable computer", () => {
+  test("does not show a code, status, reason, or action for a selectable computer", () => {
     const { recent } = rows([
       computer("build", "Build box", { ...daytona, unavailableCode: "computer_not_allowed", canAllowAccess: true }),
     ]);
 
-    expect(recent).toMatchObject([{ disabled: false, status: null, reason: null, action: null }]);
+    expect(recent).toMatchObject([{ disabled: false, code: null, status: null, reason: null, action: null }]);
   });
 
   test("disables an unselectable computer with its reason, even when selected", () => {
     const reason = "This computer can't take new chats.";
-    const { selected } = rows([
+    const { selected, sections } = rows([
       computer("studio", "Studio Mac", { selectable: false, unavailableReason: reason }),
     ], "studio");
 
-    expect(selected).toMatchObject({ id: "studio", selected: true, disabled: true, reason, action: null });
+    expect(selected).toMatchObject({ id: "studio", selected: true, disabled: true, reason, action: null, section: "available" });
+    expect(sections).toEqual({ available: [selected], inactive: [], setup: [] });
   });
 
   test("names the desktop sharing switch when the computer cannot take work", () => {
@@ -288,29 +289,49 @@ describe("computer picker rows", () => {
   });
 
   test.each(["unsupported", "not_available_yet", "owner_app_only", "not_owner"] as const)(
-    "shows that a computer can't run chats from this app for %s", (unavailableCode) => {
-      const { recent } = rows([
-        computer("studio", "Studio Mac", { selectable: false, unavailableCode, unavailableReason: "Server reason." }),
-      ]);
+    "keeps %s out of all sections unless selected and preserves its reason", (unavailableCode) => {
+      const fixture = computer("studio", "Studio Mac", { selectable: false, unavailableCode, unavailableReason: "Server reason." });
+      const { recent, sections } = rows([fixture]);
 
       expect(recent).toMatchObject([{
-        disabled: true, reason: "Studio Mac can't run chats from this app yet.", action: null, section: "unsupported",
+        disabled: true, reason: "Studio Mac can't run chats from this app yet.", action: null, section: "hidden",
       }]);
+      expect(sections).toEqual({ available: [], inactive: [], setup: [] });
+      const selectedResult = rows([fixture], fixture.id);
+      expect(selectedResult.sections).toEqual({ available: [selectedResult.selected], inactive: [], setup: [] });
+      expect(selectedResult.selected).toMatchObject({ section: "available" });
     },
   );
 
   test("preserves the server sentence for an unmapped code", () => {
     const reason = "This computer can't take new chats.";
-    const { recent } = rows([
+    const { recent, sections } = rows([
       pickerComputerSchema.parse({
         ...computer("studio", "Studio Mac", { selectable: false, unavailableReason: reason }), unavailableCode: "future_reason",
       }),
     ]);
 
-    expect(recent).toMatchObject([{ disabled: true, reason, action: null, status: "Unavailable" }]);
+    expect(recent).toMatchObject([{ disabled: true, code: null, reason, action: null, status: "Unavailable", section: "setup" }]);
+    expect(sections).toEqual({ available: [], inactive: [], setup: recent });
   });
 
-  test("groups rows into sections in recent then inactive order", () => {
+  test.each([
+    "computer_not_allowed", "source_not_allowed", "nothing_shared", "organization_off",
+    "sandbox_unavailable", "connecting", null, undefined,
+  ] as const)("places an unselectable computer with code %s only in setup", (unavailableCode) => {
+    const { recent, inactive, sections } = rows([
+      computer("studio", "Studio Mac", { selectable: false, unavailableCode }),
+      computer("travel", "Travel MacBook", { selectable: false, unavailableCode, online: false, lastActiveAt: null }),
+    ]);
+
+    expect(sections).toEqual({ available: [], inactive: [], setup: [...recent, ...inactive] });
+    expect(sections.setup).toMatchObject([
+      { id: "studio", code: unavailableCode ?? null, section: "setup" },
+      { id: "travel", code: unavailableCode ?? null, section: "setup" },
+    ]);
+  });
+
+  test("groups selectable and offline rows into sections in recent then inactive order", () => {
     const { sections, selected } = rows([
       computer("inactive-selectable", "Travel MacBook", { online: false, lastActiveAt: null }),
       computer("unsupported-inactive", "Scratch VM", {
@@ -323,16 +344,23 @@ describe("computer picker rows", () => {
       computer("inactive-unavailable", "Work laptop", {
         online: false, lastActiveAt: minutesAgo(5 * 24 * 60), selectable: false, unavailableCode: "offline",
       }),
+      computer("recent-offline", "Travel MacBook", {
+        online: false, lastActiveAt: minutesAgo(3), selectable: false, unavailableCode: "offline",
+      }),
       computer("recent-selectable", "Studio Mac"),
       computer("inactive-selected", "Scratch VM", { ...daytona, online: false, lastActiveAt: null }),
     ], "inactive-selected");
 
     const placement = (items: typeof sections.available) => items.map(({ id, section }) => [id, section]);
-    expect(placement(sections.available)).toEqual([["recent-selectable", "available"], ["inactive-selected", "available"]]);
-    expect(placement(sections.needsSetup)).toEqual([["needs-setup", "needs_setup"]]);
-    expect(placement(sections.inactive)).toEqual([["inactive-unavailable", "inactive"], ["inactive-selectable", "inactive"]]);
-    expect(placement(sections.unsupported)).toEqual([["unsupported-recent", "unsupported"], ["unsupported-inactive", "unsupported"]]);
-    expect(sections.available[1]).toBe(selected);
+    expect(placement(sections.available)).toEqual([
+      ["recent-selectable", "available"], ["recent-offline", "available"], ["inactive-selected", "available"],
+    ]);
+    expect(placement(sections.inactive)).toEqual([["inactive-selectable", "inactive"]]);
+    expect(placement(sections.setup)).toEqual([
+      ["needs-setup", "setup"], ["recent-offline", "available"], ["inactive-unavailable", "setup"],
+    ]);
+    expect(sections.available[1]).toBe(sections.setup[1]);
+    expect(sections.available[2]).toBe(selected);
   });
 
   test("keeps the selected row available even when unsupported and inactive", () => {
@@ -345,7 +373,16 @@ describe("computer picker rows", () => {
     expect(sections.available).toMatchObject([{ id: "scratch", section: "available", disabled: true }]);
     expect(sections.available[0]).toBe(selected);
     expect(inactive[0]).toBe(selected);
-    expect(sections.unsupported).toEqual([]);
+    expect(sections.setup).toEqual([]);
+  });
+
+  test("does not put the selected offline computer in setup", () => {
+    const { selected, sections } = rows([
+      computer("studio", "Studio Mac", { online: false, selectable: false, unavailableCode: "offline" }),
+    ], "studio");
+
+    expect(selected).toMatchObject({ code: "offline", section: "available", disabled: true });
+    expect(sections).toEqual({ available: [selected], inactive: [], setup: [] });
   });
 
   test("disables other choices while locked without attaching the shared reason to each row", () => {

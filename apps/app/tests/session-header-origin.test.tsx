@@ -34,6 +34,7 @@ const target: SessionComputerTarget = {
   select: noop,
   refresh: noop,
   refreshAndSelect: async () => false,
+  turnOffSandbox: async () => "off",
   switchFromSandbox: async () => "pending",
 };
 

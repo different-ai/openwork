@@ -255,6 +255,58 @@ test("uses the server lock reason ahead of the busy reason and blocks selection"
   expect(client.setSessionComputer).not.toHaveBeenCalled();
 });
 
+test("turns the sandbox off and refreshes the picker without selecting a computer", async () => {
+  const client = fakeClient({ ...enabledState, ...sandboxLock });
+  const settingsKey = ["openwork-server", client.baseUrl, workspaceId, "sandbox-settings"];
+  const statusKey = ["openwork-server", client.baseUrl, workspaceId, "sandbox-status"];
+  queryClient.setQueryData(settingsKey, { useSandbox: true });
+  queryClient.setQueryData(statusKey, { mode: "use" });
+  const view = await mount({ client, workspaceId, sessionId });
+  client.getSessionComputers.mockResolvedValueOnce(enabledState);
+  await act(async () => {
+    expect(await view.target.turnOffSandbox()).toBe("off");
+  });
+  expect(client.setSandboxSettings.mock.calls).toEqual([[workspaceId, { useSandbox: false, forceSandbox: false }]]);
+  expect(queryClient.getQueryState(settingsKey)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(statusKey)?.isInvalidated).toBe(true);
+  expect(client.getSessionComputers).toHaveBeenCalledTimes(2);
+  expect(client.setSessionComputer).not.toHaveBeenCalled();
+  expect(view.target.lockedCode).toBeNull();
+});
+
+test("reports pending when the refreshed picker list is still locked", async () => {
+  const client = fakeClient({ ...enabledState, ...sandboxLock });
+  const view = await mount({ client, workspaceId, sessionId });
+  await act(async () => {
+    expect(await view.target.turnOffSandbox()).toBe("pending");
+  });
+  expect(client.setSandboxSettings).toHaveBeenCalledTimes(1);
+  expect(client.getSessionComputers).toHaveBeenCalledTimes(2);
+  expect(client.setSessionComputer).not.toHaveBeenCalled();
+});
+
+test("reports required and refreshes the picker when the settings are managed", async () => {
+  const client = fakeClient({ ...enabledState, ...sandboxLock });
+  const view = await mount({ client, workspaceId, sessionId });
+  client.setSandboxSettings.mockResolvedValueOnce({ ...sandboxSettingsOff, managedForce: true, effectiveForceSandbox: true });
+  client.getSessionComputers.mockResolvedValueOnce({ ...enabledState, ...sandboxLock, lockedCode: "local_sandbox_required" });
+  await act(async () => {
+    expect(await view.target.turnOffSandbox()).toBe("required");
+  });
+  expect(client.setSandboxSettings).toHaveBeenCalledTimes(1);
+  expect(client.setSessionComputer).not.toHaveBeenCalled();
+  expect(view.target.lockedCode).toBe("local_sandbox_required");
+});
+
+test("reports busy without writing sandbox settings or refreshing the picker", async () => {
+  const client = fakeClient({ ...enabledState, ...sandboxLock });
+  const view = await mount({ client, workspaceId, sessionId, busy: true });
+  expect(await view.target.turnOffSandbox()).toBe("busy");
+  expect(client.setSandboxSettings).not.toHaveBeenCalled();
+  expect(client.getSessionComputers).toHaveBeenCalledTimes(1);
+  expect(client.setSessionComputer).not.toHaveBeenCalled();
+});
+
 test("turns the sandbox off, invalidates its queries, and selects the session computer from the unlocked list", async () => {
   const client = fakeClient({ ...enabledState, ...sandboxLock });
   const settingsKey = ["openwork-server", client.baseUrl, workspaceId, "sandbox-settings"];

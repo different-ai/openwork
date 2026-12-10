@@ -23,6 +23,7 @@ export type SessionComputerTarget = {
   select(computerId: string): void;
   refresh(): void;
   refreshAndSelect(computerId: string): Promise<boolean>;
+  turnOffSandbox(): Promise<"off" | "pending" | "required" | "busy">;
   switchFromSandbox(computerId: string): Promise<"switched" | "pending" | "required" | "off" | "busy">;
 };
 
@@ -52,7 +53,7 @@ type SelectionVariables = SessionComputerSession & {
   queryKey: readonly [...ReturnType<typeof computerQueryKey>, number];
 };
 
-type FreshSelection = "selected" | "unconfirmed" | "unavailable";
+type FreshComputerList = { data: SessionComputerState; queryKey: SelectionVariables["queryKey"] };
 
 function selectErrorMessage(error: unknown) {
   return (error instanceof Error ? error.message : typeof error === "string" ? error : "")
@@ -165,35 +166,41 @@ export function useSessionComputer({
     }
   }, [client, draftKey, isPending, lockedReason, mutate, queryKey, sessionId, visible, workspaceId]);
 
-  const selectFromFreshList = useCallback(async (computerId: string): Promise<FreshSelection> => {
+  const readUnlockedList = useCallback(async (): Promise<FreshComputerList | null> => {
     const start = currentChat.current;
-    if (!canRead || !start.canRead || start.key !== selectionChatKey) return "unconfirmed";
+    if (!canRead || !start.canRead || start.key !== selectionChatKey) return null;
     const read = await refetch({ throwOnError: true }).catch(() => null);
     const current = currentChat.current;
     const data = read?.data;
     if (current.key !== selectionChatKey || !current.canRead || !read?.isSuccess || read.isPlaceholderData
-      || data?.status !== "enabled" || data.lockedReason != null) return "unconfirmed";
-    if (current.busy) return "unavailable";
-    if (computerId !== THIS_COMPUTER_ID && !data.computers.some((computer) => computer.id === computerId && computer.selectable)) return "unavailable";
+      || data?.status !== "enabled" || data.lockedReason != null) return null;
+    return { data, queryKey: current.queryKey };
+  }, [canRead, refetch, selectionChatKey]);
 
-    if (sessionId) {
+  const selectFromList = useCallback(async ({ data, queryKey }: FreshComputerList, computerId: string): Promise<boolean> => {
+    const current = currentChat.current;
+    if (current.key !== selectionChatKey || current.queryKey !== queryKey || !current.canRead || current.busy) return false;
+    if (computerId !== THIS_COMPUTER_ID && !data.computers.some((computer) => computer.id === computerId && computer.selectable)) return false;
+
+    if (sessionId && client && workspaceId) {
       try {
-        const result = await mutateAsync({ client, workspaceId, sessionId, computerId, queryKey: current.queryKey });
-        return result.selected ? "selected" : "unavailable";
+        const result = await mutateAsync({ client, workspaceId, sessionId, computerId, queryKey });
+        return result.selected;
       } catch {
-        return "unavailable";
+        return false;
       }
     }
-    if (!draftKey) return "unavailable";
+    if (!draftKey) return false;
     writeDraftComputer(draftKey, computerId);
-    return "selected";
-  }, [canRead, client, draftKey, mutateAsync, refetch, selectionChatKey, sessionId, workspaceId]);
+    return true;
+  }, [client, draftKey, mutateAsync, selectionChatKey, sessionId, workspaceId]);
 
-  const refreshAndSelect = useCallback(async (computerId: string) => (
-    await selectFromFreshList(computerId) === "selected"
-  ), [selectFromFreshList]);
+  const refreshAndSelect = useCallback(async (computerId: string) => {
+    const list = await readUnlockedList();
+    return list ? selectFromList(list, computerId) : false;
+  }, [readUnlockedList, selectFromList]);
 
-  const switchFromSandbox = useCallback<SessionComputerTarget["switchFromSandbox"]>(async (computerId) => {
+  const turnOffSandboxAndRead = useCallback(async (): Promise<FreshComputerList | "pending" | "required" | "busy"> => {
     if (!client || !workspaceId) throw new Error(t("context_panel.no_server_workspace"));
     if (currentChat.current.busy) return "busy";
     const settings = await client.setSandboxSettings(workspaceId, { useSandbox: false, forceSandbox: false });
@@ -203,11 +210,24 @@ export function useSessionComputer({
       queryClient.invalidateQueries({ queryKey: withBaseUrl(sandboxSettingsQuery(connection).queryKey) }),
       queryClient.invalidateQueries({ queryKey: withBaseUrl(sandboxStatusQueryKey(connection)) }),
     ]);
-    if (settings.managedUse || settings.managedForce) return "required";
+    if (settings.managedUse || settings.managedForce) {
+      await readUnlockedList();
+      return "required";
+    }
     if (settings.pending || settings.effectiveUseSandbox || settings.effectiveForceSandbox) return "pending";
-    const selection = await selectFromFreshList(computerId);
-    return selection === "selected" ? "switched" : selection === "unconfirmed" ? "pending" : "off";
-  }, [client, queryClient, selectFromFreshList, workspaceId]);
+    return await readUnlockedList() ?? "pending";
+  }, [client, queryClient, readUnlockedList, workspaceId]);
+
+  const turnOffSandbox = useCallback<SessionComputerTarget["turnOffSandbox"]>(async () => {
+    const result = await turnOffSandboxAndRead();
+    return typeof result === "string" ? result : "off";
+  }, [turnOffSandboxAndRead]);
+
+  const switchFromSandbox = useCallback<SessionComputerTarget["switchFromSandbox"]>(async (computerId) => {
+    const result = await turnOffSandboxAndRead();
+    if (typeof result === "string") return result;
+    return await selectFromList(result, computerId) ? "switched" : "off";
+  }, [selectFromList, turnOffSandboxAndRead]);
 
   return {
     visible,
@@ -222,6 +242,7 @@ export function useSessionComputer({
     select,
     refresh,
     refreshAndSelect,
+    turnOffSandbox,
     switchFromSandbox,
   };
 }
