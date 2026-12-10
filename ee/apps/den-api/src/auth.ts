@@ -74,7 +74,8 @@ import { SCIM_EMAIL_CHANGE_REFUSAL, scimEmailChangeAllowed } from "./scim-email-
 import { createScimExistingUserLinkCheck } from "./scim-existing-user-linking.js";
 import { isUserKnownToScimOrganization, releaseStaleScimAccountForCreate } from "./scim-reprovisioning.js";
 import { fetchCimdMetadataResource, isCimdClientIdUrlAllowed } from "./mcp/cimd-policy.js";
-import { withLoopbackRedirectRelaxation } from "./mcp/cimd-loopback-redirects.js";
+import { createProfiledCimdDiscovery } from "./poppy/client-discovery.js";
+import { assertPoppyClientAuthentication } from "./poppy/client-authentication.js";
 import { syncDenSignupContact } from "./loops.js";
 import { sendEmail } from "./utils/email/send-email.js";
 import { organizationInviteEmailProps } from "./invitation-email.js";
@@ -129,7 +130,6 @@ import { authorizeInitialAdminBootstrapSignup, readInitialAdminBootstrapGrantFro
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid";
 import * as schema from "@openwork-ee/den-db/schema";
 import { apiKey } from "@better-auth/api-key";
-import { createCimdClientDiscovery } from "@better-auth/cimd";
 import { extendOAuthProvider, oauthProvider } from "@better-auth/oauth-provider";
 import { scim } from "@better-auth/scim";
 import { sso } from "@better-auth/sso";
@@ -1114,6 +1114,7 @@ export const auth = betterAuth({
   },
   hooks: {
     before: createAuthMiddleware(async (ctx) => {
+      await assertPoppyClientAuthentication(ctx);
       if (ctx.path === "/device/token" && readStringProperty(ctx.body, "client_id") === DEN_DESKTOP_DEVICE_CLIENT_ID) {
         beginDesktopDeviceClaim();
       }
@@ -1886,7 +1887,7 @@ export const auth = betterAuth({
       id: "cimd",
       init(ctx) {
         extendOAuthProvider(ctx, {
-          clientDiscovery: withLoopbackRedirectRelaxation(createCimdClientDiscovery({
+          clientDiscovery: createProfiledCimdDiscovery({
             originBoundFields: ["post_logout_redirect_uris", "client_uri"],
             fetchClientMetadataResource: fetchCimdMetadataResource,
             isMetadataDocumentUrlAllowed: (url) => isCimdClientIdUrlAllowed(url),
@@ -1896,7 +1897,7 @@ export const auth = betterAuth({
                 clientName: client.name ?? null,
               });
             },
-          })),
+          }),
         });
       },
     },
