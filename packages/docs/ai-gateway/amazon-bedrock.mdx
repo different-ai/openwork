@@ -29,17 +29,26 @@ With the **Federated inference credentials** preview enabled, choose **Cross-acc
 
 1. Open **AI Gateway → AI Providers → Add a provider → Amazon Bedrock** and select **Cross-account role**. Copy the required external ID from the form. OpenWork derives it from the organization that authenticated the request.
 2. Get the dedicated Gateway workload role ARN from your deployment operator. For self-hosting, run Gateway with AWS workload credentials for a role allowed to assume your target role, set source identity and pass session tags. Configure the AWS SDK region with `AWS_REGION` on Gateway.
-3. Create the inference role in the account where you use Bedrock. Use a trust policy like the following, replacing the example principal and external ID. Require the exact external ID on every statement that lets the Gateway principal assume this role.
+3. Create the inference role in the account where you use Bedrock. Use a trust policy like the following, replacing the example principal and external ID. Require the exact external ID on every statement that allows `sts:AssumeRole` to the Gateway principal. Keep `sts:SetSourceIdentity` and `sts:TagSession` in a separate statement without that condition: AWS does not evaluate the external ID for those two actions, so putting them under it denies every request. They grant nothing without the assume statement.
 
 ```json
 {
   "Version": "2012-10-17",
-  "Statement": [{
-    "Effect": "Allow",
-    "Principal": { "AWS": "arn:aws:iam::111122223333:role/OpenWorkGateway" },
-    "Action": ["sts:AssumeRole", "sts:SetSourceIdentity", "sts:TagSession"],
-    "Condition": { "StringEquals": { "sts:ExternalId": "<external ID from OpenWork>" } }
-  }]
+  "Statement": [
+    {
+      "Sid": "AssumeWithExternalId",
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::111122223333:role/OpenWorkGateway" },
+      "Action": "sts:AssumeRole",
+      "Condition": { "StringEquals": { "sts:ExternalId": "<external ID from OpenWork>" } }
+    },
+    {
+      "Sid": "MemberAttribution",
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::111122223333:role/OpenWorkGateway" },
+      "Action": ["sts:SetSourceIdentity", "sts:TagSession"]
+    }
+  ]
 }
 ```
 
