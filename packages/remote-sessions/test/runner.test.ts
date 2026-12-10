@@ -566,34 +566,109 @@ test("same-clock and backward-clock progress is monotonic across reload", async 
   assert.equal(f.store.data.commands[0]?.lastObservedAt, 502)
 })
 
-for (const status of [404, 409]) {
-  test(`queued progress HTTP ${status} is discarded without losing receipts/acks; the next poll observes fresh progress`, async () => {
-    const f = fixture(); const observe = f.adapter.observe
-    f.adapter.observe = async (receipt, s) => ({ ...await observe(receipt, s), observedAt: 500 })
-    await f.runner().accept(assignment(), signal())
-    f.hooks.report = async () => { throw new TypeError("network disconnected") }
-    await assert.rejects(f.runner().reconcile(signal()), /disconnected/)
+for (const [status, code] of [[404, "command_not_found"], [409, "command_session_retired"]] as const) {
+  test(`${status} ${code} persists once and never watches again, even after reload`, async () => {
+    const f = fixture(); const runner = f.runner()
+    await runner.accept(assignment(), signal()); await runner.reconcile(signal())
+    f.hooks.request = async () => { throw new TypeError("request ack disconnected") }
+    await assert.rejects(runner.execute(readRequest(), signal()), /disconnected/)
+    f.native.status = "running"
+    f.hooks.report = async () => { throw new TypeError("progress disconnected") }
+    await assert.rejects(runner.reconcile(signal()), /disconnected/)
+    const pending = structuredClone(f.store.data)
+    // Simulate a v1 journal written before the marker existed.
+    const legacy = JSON.parse(JSON.stringify(pending))
+    delete legacy.commands[0].reportRetirement
+    f.store.data = legacy
+    assert.equal((await f.runner().inspect()).commands[0]?.reportRetirement, null)
+    f.hooks.report = async () => { throw new RemoteSessionHttpError(status, { error: code }) }
+    const savesBefore = f.store.saves
     const observations = f.calls.observe
-    f.hooks.report = async () => { throw new RemoteSessionHttpError(status) }
-    await f.runner().reconcile(signal())
-    assert.equal(f.calls.observe, observations); assert.equal(f.store.data.commands[0]?.progress, null)
-    assert.equal(f.store.data.commands[0]?.receipt?.sessionId, "session1"); assert.equal(f.store.data.commands[0]?.completionAcknowledged, true)
-    assert.equal(f.store.data.commands[0]?.lastObservedAt, 500)
-    f.hooks.report = undefined; f.native.finalText = "Fresh observation"
-    await f.runner().reconcile(signal())
-    assert.equal(f.calls.observe, observations + 1); assert.equal(f.calls.report.at(-1)?.observedAt, 501)
-    assert.equal(f.calls.report.at(-1)?.finalText, "Fresh observation")
+    const polls = f.runner()
+    await assert.rejects(polls.reconcile(signal()), /request ack disconnected/)
+    assert.equal(f.store.saves, savesBefore + 1, "queued retirement replaces the journal exactly once")
+    assert.deepEqual(f.store.data, { ...pending, commands: [{ ...pending.commands[0], progress: null, reportRetirement: code }] })
+    const posts = f.calls.report.length
+    f.hooks.request = undefined
+    const cold = f.runner()
+    await cold.reconcile(signal())
+    assert.equal(f.store.data.requests[0]?.completionAcknowledged, true, "pending result ack survives retirement")
+    assert.deepEqual(f.calls.request.at(-1), pending.requests[0]?.completion)
+    const settledSaves = f.store.saves
+    for (let pass = 0; pass < 4; pass++) {
+      await cold.reconcile(signal()); await cold.prune()
+    }
+    assert.equal(f.calls.observe, observations); assert.equal(f.calls.report.length, posts)
+    assert.equal(f.store.saves, settledSaves); assert.equal(f.calls.read, 1)
+    const blocked = await cold.execute(followup({ requestId: "another_request" }), signal())
+    assert.equal(blocked.status === "failed" && blocked.error.code, "command_session_retired")
+    assert.equal(f.calls.observe, observations)
+    f.advance(20_000)
+    const pruned = await cold.prune({ retainCommands: 0, retainRequests: 0 })
+    assert.deepEqual(pruned, emptyJournal())
   })
 }
 
+test("stale progress preserves acknowledgement and uses the server timestamp floor across reload", async () => {
+  const f = fixture(); const runner = f.runner()
+  await runner.accept(assignment(), signal()); await runner.reconcile(signal())
+  const acknowledged = structuredClone(f.store.data.commands[0]?.reportedProgress)
+  f.native.status = "running"
+  f.hooks.report = async () => { throw new RemoteSessionHttpError(409, { error: "command_session_stale", lastObservedAt: 900 }) }
+  await runner.reconcile(signal())
+  const stale = f.store.data.commands[0]!
+  assert.deepEqual(stale.reportedProgress, acknowledged)
+  assert.equal(stale.lastObservedAt, 900); assert.equal(stale.progress, null); assert.equal(stale.reportRetirement, null)
+  f.hooks.report = undefined
+  await f.runner().reconcile(signal())
+  assert.equal(f.calls.report.at(-1)?.observedAt, 901)
+})
+
+test("generic conflict discards only pending progress and never restarts an unchanged acknowledged report", async () => {
+  const f = fixture(); const runner = f.runner()
+  await runner.accept(assignment(), signal()); await runner.reconcile(signal())
+  const acknowledged = structuredClone(f.store.data.commands[0]?.reportedProgress)
+  const previousText = f.native.finalText
+  f.native.finalText = "Different observation"
+  f.hooks.report = async () => { throw new RemoteSessionHttpError(409, { error: "command_session_conflict" }) }
+  await runner.reconcile(signal())
+  const conflict = f.store.data.commands[0]!
+  assert.deepEqual(conflict.reportedProgress, acknowledged)
+  assert.equal(conflict.progress, null); assert.equal(conflict.reportRetirement, null)
+  f.native.finalText = previousText
+  const posts = f.calls.report.length; const saves = f.store.saves
+  await f.runner().reconcile(signal()); await runner.reconcile(signal())
+  assert.equal(f.calls.report.length, posts); assert.equal(f.store.saves, saves)
+})
+
+test("bare status, wrong status/code pair and malformed reports cannot retire or discard the outbox", async () => {
+  const f = fixture(); const runner = f.runner()
+  await runner.accept(assignment(), signal())
+  for (const error of [new RemoteSessionHttpError(404), new RemoteSessionHttpError(409),
+    new RemoteSessionHttpError(404, { error: "command_session_retired" }),
+    new RemoteSessionHttpError(409, { error: "command_session_retired", lastObservedAt: 100 }),
+    new RemoteSessionHttpError(409, { error: "command_session_stale", lastObservedAt: "900" })]) {
+    f.hooks.report = async () => { throw error }
+    await assert.rejects(runner.reconcile(signal()), error)
+    assert.equal(f.store.data.commands[0]?.reportRetirement, null)
+    assert.ok(f.store.data.commands[0]?.progress)
+  }
+  const invalid = structuredClone(f.store.data)
+  invalid.commands[0]!.reportRetirement = "command_not_found"
+  assert.throws(() => parseJournal(invalid), /Invalid/, "retired with pending progress is invalid")
+})
+
 test("terminal HTTP status handling applies only to progress, never command/request acknowledgement outboxes", async () => {
-  const f = fixture(); f.hooks.complete = async () => { throw new RemoteSessionHttpError(409) }
+  const f = fixture(); f.hooks.complete = async () => { throw new RemoteSessionHttpError(409, { error: "command_session_retired" }) }
   await assert.rejects(f.runner().accept(assignment(), signal()), RemoteSessionHttpError)
   assert.equal(f.store.data.commands[0]?.completionAcknowledged, false); assert.ok(f.store.data.commands[0]?.completion)
   f.hooks.complete = undefined; await f.runner().reconcile(signal())
-  f.hooks.request = async () => { throw new RemoteSessionHttpError(404) }
+  f.hooks.request = async () => { throw new RemoteSessionHttpError(404, { error: "command_not_found" }) }
   await assert.rejects(f.runner().execute(readRequest(), signal()), RemoteSessionHttpError)
   assert.equal(f.store.data.requests[0]?.completionAcknowledged, false); assert.ok(f.store.data.requests[0]?.completion)
+  assert.equal(f.store.data.commands[0]?.reportRetirement, null)
+  f.hooks.request = undefined; await f.runner().reconcile(signal())
+  assert.equal(f.store.data.requests[0]?.completionAcknowledged, true)
 })
 
 test("native context history is metadata, not a synthetic lastError, and survives request outbox replay", async () => {

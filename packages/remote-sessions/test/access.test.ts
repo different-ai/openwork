@@ -498,7 +498,7 @@ test("commands of both kinds parse strictly", () => {
   assert.throws(() => parseCommand({ ...creation(), model: { providerId: "p", modelId: "m" } }), SessionRunnerError)
 })
 
-test("a journal written before session access parses exactly as before", () => {
+test("a journal written before session access still parses with the retirement marker defaulted", () => {
   const delivered = { status: "delivered", sessionId: "session1", workspaceId: "workspace" }
   const command = { commandId: "cmd_01-a", kind: "remote_session_create", title: "Offload test", prompt: "First turn", model: null, expiresAt: 10_000, workspaceId: "workspace" }
   const turn = { messageId: "msg_cmd01a", baselineMessageCount: 0, seenActive: false }
@@ -510,11 +510,11 @@ test("a journal written before session access parses exactly as before", () => {
     engine: null, expiresAt: 10_000, action: "read", input: { from: "end", cursor: null, limit: 10 } }
   const written = { version: 1, commands: [entry], requests: [{ request: reading, sendReplay: "idempotent", messageId: null, turn: null,
     completion: { status: "failed", error: { code: "expired", message: "The request expired before its next native effect." } }, completionAcknowledged: false }] }
-  assert.deepEqual(parseJournal(structuredClone(written)), written)
+  assert.deepEqual(parseJournal(structuredClone(written)), { ...written, commands: [{ ...entry, reportRetirement: null }] })
   // The oldest entries carry no creation capability and migrate to at-most-once with a derived session ID.
   const { creation: _creation, intendedSessionId: _intended, sendReplay: _replay, lastObservedAt: _observed, ...legacy } = entry
   const migrated = parseJournal({ version: 1, commands: [legacy], requests: [] }).commands[0]
-  assert.deepEqual(migrated, { ...entry, creation: "at_most_once", sendReplay: "at_most_once" })
+  assert.deepEqual(migrated, { ...entry, creation: "at_most_once", sendReplay: "at_most_once", reportRetirement: null })
 })
 
 test("a journal with an attach round-trips and its invariants fail closed", async () => {

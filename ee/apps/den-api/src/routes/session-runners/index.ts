@@ -576,7 +576,11 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
         200: jsonResponse("The report was recorded.", remoteSessionCommandSessionReportResponseSchema),
         403: jsonResponse("The runner did not register the remote-session capability.", runnerErrorSchema),
         404: jsonResponse("The command does not exist for this runner's member.", runnerErrorSchema),
-        409: jsonResponse("Another runner claimed the command, or it is not delivered.", runnerErrorSchema),
+        409: jsonResponse("The command is retired, the observation is stale, or the update conflicts with its current state.", z.discriminatedUnion("error", [
+          z.object({ error: z.literal("command_session_retired") }),
+          z.object({ error: z.literal("command_session_stale"), lastObservedAt: z.number().int().nonnegative() }),
+          z.object({ error: z.literal("command_session_conflict") }),
+        ])),
       },
     }),
     paramValidator(idParamsSchema), jsonValidator(remoteSessionCommandSessionReportSchema),
@@ -597,6 +601,8 @@ export function registerSessionRunnerRoutes<T extends { Variables: Partial<Organ
       })
       if (result === "not_found") return c.json({ error: "command_not_found" }, 404)
       if (result === "conflict") return c.json({ error: "command_session_conflict" }, 409)
+      if (result === "retired") return c.json({ error: "command_session_retired" }, 409)
+      if (typeof result === "object") return c.json({ error: "command_session_stale", lastObservedAt: result.lastObservedAt }, 409)
       return c.json(remoteSessionCommandSessionReportResponseSchema.parse({ ok: true }))
     },
   )
