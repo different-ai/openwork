@@ -34,6 +34,7 @@ import { memberPromptsSchema } from "@openwork/types/den/prompts"
 import { requireFeature } from "../../features.js"
 import { DenEmailSendError, sendEmail } from "../../utils/email/send-email.js"
 import { findSsoAccessBlock, listMemberSsoSignIns, ssoRequiredErrorBody, ssoSignInUrl } from "../../organization-sso-access.js"
+import { registerMeConnectedAppsRoutes } from "./connected-apps.js"
 import { registerMeActivationRoutes } from "./activation.js"
 import { registerMeAgentRoutes } from "./agent.js"
 import { registerMeFeatureIntroRoutes } from "./feature-intros.js"
@@ -210,6 +211,7 @@ async function checkDownloadLinkRateLimit(userId: string, now: number) {
 }
 
 export function registerMeRoutes<T extends { Variables: AuthContextVariables & Partial<UserOrganizationsContext> & Partial<OrganizationContextVariables> }>(app: Hono<T>) {
+  registerMeConnectedAppsRoutes(app)
   registerMeActivationRoutes(app)
   registerMeAgentRoutes(app)
   registerMeFeatureIntroRoutes(app)

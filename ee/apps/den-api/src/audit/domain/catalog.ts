@@ -44,6 +44,7 @@ export const domainChangeEmitters: Readonly<Record<string, string>> = {
   "agent_permission_policy.updated": "audit/domain/agent-permissions.ts", "agent_permission_policy.removed": "audit/domain/agent-permissions.ts",
   "managed_deployment.renamed": "audit/domain/managed-deployments.ts", "managed_deployment.configuration_change_requested": "audit/domain/managed-deployments.ts",
   "managed_deployment.configuration_change_withdrawn": "audit/domain/managed-deployments.ts",
+  "oauth_consent.disconnected": "audit/domain/oauth-tokens.ts",
   "oauth_token.issued": "audit/domain/oauth-tokens.ts", "oauth_token.revoked": "audit/domain/oauth-tokens.ts",
   "session.created": "audit/domain/sessions.ts", "session.revoked": "audit/domain/sessions.ts", "session.organization_entered": "audit/domain/sessions.ts",
   "session.handed_off": "audit/domain/sessions.ts", "desktop_handoff.created": "audit/domain/sessions.ts",
