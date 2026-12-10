@@ -8,6 +8,7 @@ import {
   DEN_MCP_FIRST_PARTY_CLIENT_ID,
   DEN_MCP_FIRST_PARTY_RESOURCES,
   DEN_MCP_GRANT_ID_CLAIM,
+  DEN_MCP_SIGN_IN_ID_CLAIM,
   DEN_MCP_OPAQUE_ACCESS_TOKEN_PREFIX,
   DEN_MCP_ORG_ID_CLAIM,
   DEN_MCP_OAUTH_RESOURCE,
@@ -23,6 +24,7 @@ import { DEN_JWT_SIGNING_ALGORITHM, getDenAuthIssuer } from "./jwt-policy.js"
 import { mcpProtectedResourceMetadataUrl, mcpRouteResource, resolveMcpResourceFromRequest, type McpResourceRoute } from "./resource.js"
 import { DEN_MCP_REQUESTED_SCOPE } from "./scopes.js"
 import { getMcpGrantLiveness } from "./grant-liveness.js"
+import { getMcpSignInLiveness } from "./sign-in-liveness.js"
 import { getMcpSessionLiveness } from "./session-liveness.js"
 import { DEN_MCP_HEADLESS_RUN_CLIENT_ID, DEN_MCP_HEADLESS_RUN_TOKEN_ID_CLAIM, isHeadlessRunMcpToken } from "./headless-run-token.js"
 import { personalAgentChatTurnId } from "./workbot-turn-limits.js"
@@ -94,7 +96,7 @@ export function hashOpaqueMcpSecret(secret: string) {
   return crypto.createHash("sha256").update(secret).digest("base64url")
 }
 
-function readStoredScopes(scopes: string) {
+export function readStoredScopes(scopes: string) {
   try {
     const parsed = JSON.parse(scopes) as unknown
     if (Array.isArray(parsed)) return parsed.filter((entry): entry is string => typeof entry === "string")
@@ -470,6 +472,22 @@ export async function verifyMcpRequest(headers: Headers, optionsInput?: string |
         message,
         referenceId,
       }, bearerChallenge({ metadataUrl: options.metadataUrl, error: "invalid_token", message }))
+    }
+  }
+
+  if (DEN_MCP_SIGN_IN_ID_CLAIM in payload) {
+    const id = readStringClaim(payload, DEN_MCP_SIGN_IN_ID_CLAIM) ?? ""
+    const clientId = readStringClaim(payload, "client_id") ?? ""
+    const liveness = await getMcpSignInLiveness({ id, clientId, userId })
+    if (liveness === "check_failed") {
+      return mcpJsonResponse(503, {
+        error: "mcp_sign_in_check_unavailable", message: "OpenWork could not verify the token sign-in. Retry shortly.", referenceId,
+      }, undefined, { "retry-after": "10" })
+    }
+    if (liveness === "missing") {
+      const message = "The MCP bearer token sign-in is missing or revoked."
+      return mcpJsonResponse(401, { error: "mcp_sign_in_revoked", oauthError: "invalid_token", message, referenceId },
+        bearerChallenge({ metadataUrl: options.metadataUrl, error: "invalid_token", message }))
     }
   }
 

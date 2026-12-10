@@ -32,6 +32,7 @@ import {
   getMcpSessionLiveness,
 } from "./mcp/session-liveness.js";
 import { contributeMcpGrantClaim } from "./mcp/grant-claims.js";
+import { issuedSignInId, tombstoneRevokedSignIn } from "./mcp/sign-in-liveness.js";
 import {
   assertLiveMcpRefreshGrant,
   McpRefreshGrantRevokedError,
@@ -237,6 +238,7 @@ export const DEN_MCP_TOKEN_USE_CLAIM = `${env.mcpClaimNamespace}/token_use`;
 export const DEN_MCP_ORG_ID_CLAIM = `${env.mcpClaimNamespace}/org_id`;
 export const DEN_MCP_RESOURCE_CLAIM = `${env.mcpClaimNamespace}/resource`;
 export const DEN_MCP_GRANT_ID_CLAIM = `${env.mcpClaimNamespace}/grant_id`;
+export const DEN_MCP_SIGN_IN_ID_CLAIM = `${env.mcpClaimNamespace}/sign_in_id`;
 export const DEN_MCP_OPAQUE_ACCESS_TOKEN_PREFIX = "ow_mcp_at_";
 const DEN_MCP_REFRESH_TOKEN_PREFIX = "ow_mcp_rt_";
 export { DEN_MCP_SCOPES } from "./mcp/scopes.js";
@@ -1356,6 +1358,9 @@ export const auth = betterAuth({
       });
     }),
     after: createAuthMiddleware(async (ctx) => {
+      if (ctx.path === "/oauth2/revoke" && env.poppy.clientIds.length && ctx.context.returned == null) {
+        await tombstoneRevokedSignIn({ body: ctx.body, hash: hashOAuthProviderToken, strip: stripMcpRefreshTokenPrefix });
+      }
       if (env.auditCaptureEnabled && ctx.request && BETTER_AUTH_AUDIT_AFTER_PATHS.has(ctx.path)) {
         try {
           await auditBetterAuthAfter({
@@ -1803,6 +1808,7 @@ export const auth = betterAuth({
           DEN_MCP_ORG_ID_CLAIM,
           DEN_MCP_RESOURCE_CLAIM,
           DEN_MCP_GRANT_ID_CLAIM,
+          ...(env.poppy.clientIds.length ? [DEN_MCP_SIGN_IN_ID_CLAIM] : []),
         ],
       },
       extensions: [{
@@ -1822,6 +1828,8 @@ export const auth = betterAuth({
                 ],
               }),
             });
+            const lineage = await issuedSignInId({ body: ctx.body, clientId: client.clientId, userId: user?.id, grantType, hash: hashOAuthProviderToken, strip: stripMcpRefreshTokenPrefix });
+            if (lineage) claims[DEN_MCP_SIGN_IN_ID_CLAIM] = lineage;
             const resource = resources?.[0];
             noteOAuthTokenIssuance({
               clientId: client.clientId,
