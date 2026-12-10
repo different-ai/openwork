@@ -33,6 +33,8 @@ import {
 } from "../../initial-admin-bootstrap.js"
 import { getInvalidMcpOAuthRedirectUris, isAllowedMcpOAuthRedirectUri, MCP_OAUTH_REDIRECT_URI_ERROR_DESCRIPTION } from "../../mcp/oauth-client-policy.js"
 import { normalizeMcpOAuthClientScope } from "../../mcp/scopes.js"
+import { withPoppyProtectedResources } from "../../poppy/discovery.js"
+import { publishedPoppyConfig } from "../../poppy/index.js"
 import { ORGANIZATION_BOUND_SESSION_MESSAGE, publicRoute, queryValidator, tokenRoute } from "../../middleware/index.js"
 import { checkOAuthTokenRateLimit, recordOAuthTokenFailure, type OAuthTokenFailureBudgets } from "../../oauth-token-rate-limit.js"
 import {
@@ -451,7 +453,8 @@ async function getOAuthAuthorizationServerMetadata(request: Request) {
   if (!isRecord(metadata)) return response
   const headers = new Headers(response.headers)
   headers.delete("content-length")
-  return new Response(JSON.stringify(withAgentAuthMetadata(metadata, env.apiPublicUrl ?? env.betterAuthUrl)), { status: response.status, headers })
+  const agentMetadata = withAgentAuthMetadata(metadata, env.apiPublicUrl ?? env.betterAuthUrl)
+  return new Response(JSON.stringify(withPoppyProtectedResources(agentMetadata, await publishedPoppyConfig())), { status: response.status, headers })
 }
 
 async function getOAuthOpenIdConfiguration(request: Request) {

@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "OPENWORK_DEV_MODE=1 next dev --hostname 0.0.0.0",
     "check:agent-links": "node scripts/check-agent-links.mjs",
+    "check:poppy-discovery": "node --test lib/poppy-discovery-rewrites.test.mjs",
     "check:shadow-ai": "node scripts/check-shadow-ai.mjs",
     "check:governance-browser": "node scripts/check-governance-browser.mjs",
     "check:download-link-browser": "node scripts/check-download-link-browser.mjs",

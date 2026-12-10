@@ -88,6 +88,8 @@ export const HIGH_VOLUME_EXCLUSIONS: readonly AuditExclusion[] = [
   { method: "GET", path: "/.well-known/openid-configuration", reason: "Not audited. Public static OpenID Connect discovery metadata polled by OAuth and MCP clients." },
   { method: "GET", path: "/.well-known/openid-configuration/api/auth", reason: "Not audited. Public static OpenID Connect discovery metadata polled by OAuth and MCP clients." },
   { method: "GET", path: "/api/auth/.well-known/openid-configuration", reason: "Not audited. Public static OpenID Connect discovery metadata polled by OAuth and MCP clients." },
+  { method: "GET", path: "/.well-known/poppy.json", reason: "Not audited. Public Personal Agent Protocol discovery metadata." },
+  { method: "GET", path: "/.well-known/poppy/oauth-protected-resource", reason: "Not audited. Public RFC 9728 metadata for the company domain." },
   { method: "GET", path: "/.well-known/oauth-protected-resource", reason: "Not audited. Public static RFC 9728 OAuth protected-resource metadata polled by OAuth and MCP clients." },
   { method: "GET", path: "/.well-known/oauth-protected-resource/mcp", reason: "Not audited. Public static RFC 9728 OAuth protected-resource metadata polled by MCP clients." },
   { method: "GET", path: "/.well-known/oauth-protected-resource/mcp/agent", reason: "Not audited. Public static RFC 9728 OAuth protected-resource metadata polled by MCP clients." },
