@@ -20,6 +20,7 @@ export type ToolPermissionDispatchInput = {
   actingMemberId?: string
   teamIds?: readonly string[]
   toolPermissionsEnabled?: boolean
+  verifiedSelfGrant?: boolean
 }
 
 export type ToolPermissionRefusal =
@@ -75,7 +76,8 @@ async function agentToolPermissionRefusal(input: ToolPermissionDispatchInput, ex
     memberId: teamAndMember ? memberId : undefined, teamIds, connectionId: connection.id, toolName: tool.name })
   const wildcard = rules.find(({ kind, toolName }) => kind === "agent" && toolName === "*")?.rule
   const state = personalAgentConnectorState(context, { connections: wildcard ? { [connection.id]: wildcard } : {} }, connection.id)
-  const access = evaluateToolPermission(rules.filter(({ kind, toolName }) => kind !== "agent" || toolName !== "*").map(({ rule }) => rule), {
+  const explicitRules = rules.filter(({ kind, toolName }) => kind !== "agent" || toolName !== "*").map(({ rule }) => rule)
+  const access = evaluateToolPermission(explicitRules, {
     kind: "agent", readOnly: personalAgentToolIsReadOnly(tool.annotations),
   })
   if (state === "blocked" || access === "block") return personalAgentPolicyRefusal(`${tool.name} ${AGENT_TOOL_WITHHELD_MESSAGE}`)
@@ -88,6 +90,7 @@ async function agentToolPermissionRefusal(input: ToolPermissionDispatchInput, ex
     return personalAgentPolicyRefusal(`${connection.name} is off for this agent. Ask for access to use it.`)
   }
   if (access === "allow") return null
+  if (input.verifiedSelfGrant && !explicitRules.includes("ask")) return null
   if (tool.name.length > 128 || tool.name === "*") return personalAgentPolicyRefusal(PERSONAL_AGENT_UNAPPROVABLE_WRITE)
   const title = personalAgentToolTitle(tool)
   const approval = await claimOrRequestToolApproval({ ...key, connectionName: connection.name, toolTitle: title })

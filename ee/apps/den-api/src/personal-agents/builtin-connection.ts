@@ -12,6 +12,7 @@ import {
   type OpenWorkOperation,
 } from "./openwork-operation-policy.js"
 import { personalAgentExecutionContext, personalAgentPolicyRefusal } from "./permissions-dispatch.js"
+import { verifiedSelfGrant } from "./self-grants.js"
 
 export { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, SKILLS_CONNECTION_ID, SKILLS_CONNECTION_NAME }
 export { REMOTE_SESSION_AGENT_TOOLS, personalAgentRemoteSessionToolForExecution, remoteSessionAgentTool } from "./remote-session-policy.js"
@@ -54,11 +55,20 @@ export async function personalAgentOperationGate(input: PersonalAgentOperationIn
     if (widening) return { refusal: personalAgentPolicyRefusal(widening), agentId: null }
   }
   if (!input.connection && decidedBySecretGrant(input.operation)) return { refusal: null, agentId: context.agentId }
+  const grant = shouldCheckOpenWorkOperationPolicy(input) ? await verifiedSelfGrant({
+    operation: input.operation,
+    toolInput: input.toolInput,
+    organizationId: input.organizationId,
+    agentId: context.agentId,
+    connection: input.connection,
+  }) : null
+  if (grant && "refusal" in grant) return { refusal: personalAgentPolicyRefusal(grant.refusal), agentId: null }
   const refusal = await toolPermissionRefusal({
     scopes: input.scopes,
     connection: { ...(input.connection ?? { id: OPENWORK_CONNECTION_ID, name: OPENWORK_CONNECTION_NAME }), organizationId: input.organizationId },
     tool: operationTool(input.operation),
     actingMemberId: context.memberId,
+    verifiedSelfGrant: Boolean(grant),
   })
   return { refusal, agentId: refusal ? null : context.agentId }
 }
