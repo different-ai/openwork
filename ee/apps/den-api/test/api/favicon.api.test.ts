@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { createHash } from "node:crypto"
 import { after, test } from "node:test"
 import { bootDen } from "./harness.js"
 
@@ -7,7 +7,7 @@ const den = await bootDen()
 after(() => den.close())
 
 const faviconUrl = "https://api.openworklabs.com/favicon.ico"
-const expected = readFileSync(new URL("../../../landing/app/favicon.ico", import.meta.url))
+const landingFaviconSha256 = "0f522a689752ea4b2b8228b878d02dd277d2b4f682e6552e1ed26b1588bc6925"
 
 test("serves the landing favicon to signed-out callers with public caching", async () => {
   const response = await den.app.request(faviconUrl, { redirect: "manual" })
@@ -15,7 +15,9 @@ test("serves the landing favicon to signed-out callers with public caching", asy
   assert.equal(response.headers.get("content-type"), "image/x-icon")
   assert.equal(response.headers.get("cache-control"), "public, max-age=86400")
   assert.equal(response.headers.get("x-content-type-options"), "nosniff")
-  assert.deepEqual(Buffer.from(await response.arrayBuffer()), expected)
+  const icon = Buffer.from(await response.arrayBuffer())
+  assert.equal(icon.byteLength, 810)
+  assert.equal(createHash("sha256").update(icon).digest("hex"), landingFaviconSha256)
 })
 
 test("serves favicon headers without a body on HEAD", async () => {
