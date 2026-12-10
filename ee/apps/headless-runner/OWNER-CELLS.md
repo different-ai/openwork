@@ -446,6 +446,12 @@ into it, and on demand (Actions → "Deploy runner to celld" → Run workflow). 
 - **`HEADLESS_COMPUTER_SNAPSHOT`** (optional): a plain environment variable holding a Freestyle desktop snapshot
   slug. It overrides this field in `CELLD_RUNNER_VARS`; when unset, the JSON value remains in effect. Either way, a
   slug named by the builder is replaced by the one the run builds, so routine desktop and guest changes need neither.
+- **Differently pilot** (optional): the plain variables `HEADLESS_DIFFERENTLY_URL`,
+  `HEADLESS_DIFFERENTLY_ORGANIZATION_ID`, `HEADLESS_DIFFERENTLY_PROJECT_ID` and `HEADLESS_DIFFERENTLY_TEMPLATE`, and the
+  secret `HEADLESS_DIFFERENTLY_API_KEY` (a project key, never an operator key). The deploy merges all five or none and
+  fails if the Den callback settings are missing. `HEADLESS_DIFFERENTLY_PORT_MODE` and
+  `HEADLESS_DIFFERENTLY_CONTRACT_COMMIT` are optional variables. One runner serves one pilot organization; see
+  [Differently computers in Workbot](../../../docs/features/workbot-differently/README.md).
 
 **Keep the default model authorized.** `CELLD_RUNNER_VARS` carries a provider route, key, model alias and protocol as
 one configuration. Before replacing a retired alias, list `/models` on the intended route with that same key and
