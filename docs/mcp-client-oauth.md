@@ -30,6 +30,11 @@ any reverse-proxy prefix; do not substitute the web dashboard URL.
 These steps follow the [MCP authorization specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#resource-parameter-implementation)
 and [RFC 9728 discovery](https://www.rfc-editor.org/rfc/rfc9728.html).
 
+A Personal Agent whose client ID is admitted by the deployment may omit `resource`
+when starting sign-in, exchanging the code, or refreshing. If it sends `resource`,
+it must send exactly one known value. Its access token is for `/mcp/agent` only;
+its refresh token keeps the approved scopes after browser sign-out.
+
 ## `invalid_target`: “must include the protected resource”
 
 This response means an MCP OAuth request omitted `resource`. Confirm that the

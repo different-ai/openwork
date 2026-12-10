@@ -95,6 +95,7 @@ export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
   readOnly("/.well-known/muse-challenge/:token", "host_verification.read", "platform.discovery", "host_verification", null, "Public static plain-text file a connector directory fetches, signed out, to check who runs this host; no credentials or organization data."),
   readOnly("/v1/cloud-coding/gateway/helper.mjs", "cloud_coding.helper.download", "platform.discovery", "cloud_coding_helper", null, "Public static JavaScript with no credentials or organization data."),
   readOnly("/v1/orgs/sso/singleton", "auth.sso_singleton.read", "platform.discovery", "deployment", null),
+  readOnly("/v1/oauth/consent-profile", "oauth.consent_profile.read", "platform.discovery", "oauth_client", null),
   readOnly("/v1/auth/bootstrap/status", "auth.bootstrap.status.read", "platform.discovery", "deployment", null),
   highVolume("/v1/features", "feature.deployment.list", "platform.discovery", "feature"),
   readOnly("/v1/install-config", "install_config.public.read", "install.distribution", "install_config", null, "Public deployment setup for desktop builds resolving pasted install links; any token is ignored and no organization is identified. Side-effect free."),
