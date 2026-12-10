@@ -113,7 +113,7 @@ test("successful revoke publishes a Redis tombstone before returning", { skip: !
     assert.equal((await oauth.revoke(repeatClient, issued.refresh)).status, 200)
     assert.equal(await redis.exists(deadKey), 0)
     assert.equal((await oauth.probe(issued.access)).status, 200)
-    assert.equal((await oauth.revoke(agent, issued.refresh)).status, 200)
+    assert.equal((await oauth.revoke(agent, `Bearer ${issued.refresh}`)).status, 200)
     assert.equal(await redis.get(deadKey), "1")
     assert.equal((await oauth.probe(issued.access)).status, 401)
   } finally { restore(); await redis.del(liveKey, deadKey); redis.disconnect() }

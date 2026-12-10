@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { and, eq, sql } from "@openwork-ee/den-db/drizzle"
 import { OAuthRefreshTokenTable as refresh } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
+import { stripAccessTokenAuthorizationScheme } from "better-auth/oauth2"
 import { decodeJwt } from "jose"
 import { cache } from "../cache.js"
 import { db } from "../db.js"
@@ -74,6 +75,8 @@ export async function tombstoneRevokedSignIn(input: TokenRequest & TokenHelpers)
   if (typeof assertion !== "string" || input.body?.client_assertion_type !== "urn:ietf:params:oauth:client-assertion-type:jwt-bearer") return
   const clientId = decodeJwt(assertion).sub
   if (!isPoppyClientId(clientId)) return
-  const row = await refreshLineage(input, input.body?.token, clientId)
+  const token = input.body?.token
+  if (typeof token !== "string") return
+  const row = await refreshLineage(input, stripAccessTokenAuthorizationScheme(token), clientId)
   if (row?.authorizationCodeId && row.revoked && !row.rotatedAt) await cache.auth.revokeSignIn(signInId(row.authorizationCodeId))
 }
