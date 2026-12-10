@@ -27,6 +27,8 @@ export const VERSION = "0.1.0"
 
 type Command = { usage: string; summary: string; run(context: Context): Promise<void | number> }
 
+const NOTIFY_OPTIONS = "[--title <text>] [--link <https-url>] [--urgent] [--via auto|desktop,slack,email] [--key <name>]"
+
 const COMMANDS: Record<string, Record<string, Command>> = {
   auth: {
     login: { usage: "auth login [--profile <name>] [--base-url <url>] [--force] [--start | --poll <device-code> [--wait <seconds>]]", summary: "Sign in from the browser with a one-time code; --start and --poll split it into two steps for scripts and agents", run: auth.login },
@@ -160,7 +162,9 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     remove: { usage: "policies remove <name> [--force]", summary: "Delete a config that is assigned to nobody", run: opencodeConfig.remove }
   },
   notify: {
-    me: { usage: "notify me <message> [--title <text>] [--link <https-url>] [--urgent] [--via auto|desktop,slack,email] [--key <name>]", summary: "Send yourself a notification: your OpenWork list, and with --urgent or --via a desktop banner, Slack DM or email", run: notify.me },
+    me: { usage: `notify me <message> ${NOTIFY_OPTIONS}`, summary: "Send yourself a notification: your OpenWork list, and with --urgent or --via a desktop banner, Slack DM or email", run: notify.me },
+    everyone: { usage: `notify everyone <message> ${NOTIFY_OPTIONS} [--force]`, summary: "Send a notification to everyone in the organization, including you", run: notify.everyone },
+    member: { usage: `notify member <email-or-id>[,<email-or-id>...] <message> ${NOTIFY_OPTIONS}`, summary: "Send a notification to members by email address or ID", run: notify.member },
     list: { usage: "notify list", summary: "List your recent notifications and where each was delivered", run: notify.list },
   },
   listeners: {

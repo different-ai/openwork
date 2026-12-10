@@ -378,6 +378,23 @@ openwork automations delete "Daily report"
 
 Every change takes `--dry-run` to show what it would send without sending it.
 
+## Notifications
+
+```bash
+openwork notify me "The export is ready" --urgent
+openwork notify member sam@example.com,kim@example.com "The report is ready"
+openwork notify everyone "Scheduled maintenance starts at 6 pm" --dry-run
+openwork notify list
+```
+
+Notifications must be on for the organization. See the [CLI notifications guide](../docs/cloud/cli/notify.mdx) for all options.
+
+- **`notify me`** sends a notification to you. **`notify list`** shows your own notifications and where they were sent.
+- **`notify member`** takes up to 100 current members by email address or member ID, separated by commas. If any entry doesn't match a member, nothing is sent.
+- **`notify everyone`** includes every current member of the organization, including you. It asks before sending; with no one at the terminal it stops unless you pass `--force`. One send reaches at most 500 people. Use `--dry-run` to preview a send without sending it.
+- Sending to members or everyone requires **Notify members**. Owners and super admins have it by default, and it can be given to a role in permission settings. Other people see a `From <sender name>` line.
+- You can send to members or everyone 5 times a minute and 50 times a day. Each recipient's own limits and once-a-day duplicate check still apply. The command reports how many received it and how many were skipped.
+
 ## Configuration as a file
 
 An organization's configuration (teams, roles, connectors, AI providers,
