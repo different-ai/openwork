@@ -1,9 +1,3 @@
-/**
- * A stand-in Personal Agent for API tests: it publishes a client metadata
- * document and a key set at an HTTPS origin, and signs the client assertions it
- * sends to the token and revocation endpoints. Nothing leaves the process: the
- * two documents are answered from memory when den-api fetches them.
- */
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose"
 import { field, summary, text, type Call, type Session } from "./harness.js"
@@ -17,12 +11,10 @@ export type AssertionAlgorithm = "ES256" | "PS384"
 export type PersonalAgentOptions = {
   origin?: string
   algorithm?: AssertionAlgorithm
-  /** Replaces fields of the published client metadata document; `undefined` removes a field. */
   metadata?: Record<string, unknown>
 }
 
 export type AssertionOverrides = {
-  /** Replaces claims of the client assertion; `undefined` removes a claim. */
   claims?: Record<string, unknown>
   algorithm?: AssertionAlgorithm
 }
@@ -87,7 +79,6 @@ export async function startPersonalAgent(options: PersonalAgentOptions = {}) {
     return new SignJWT(claims).setProtectedHeader({ alg: overrides.algorithm ?? algorithm, kid: key.kid, typ: "JWT" }).sign(key.privateKey)
   }
 
-  /** Sends a form request to an OAuth endpoint, authenticated with a client assertion unless one is supplied. */
   async function post(den: Den, pathname: string, issuer: string, params: Record<string, string>, clientAssertion?: string | null) {
     const body = new URLSearchParams(params)
     const signed = clientAssertion === undefined ? await assertion(issuer) : clientAssertion
@@ -98,10 +89,6 @@ export async function startPersonalAgent(options: PersonalAgentOptions = {}) {
     return den.request(null, "POST", pathname, { headers: { "content-type": "application/x-www-form-urlencoded" }, rawBody: body.toString() })
   }
 
-  /**
-   * The person opens the authorization URL and answers the consent screen.
-   * Returns where their browser is sent, and the PKCE verifier for the exchange.
-   */
   async function signIn(den: Den, person: Session, input: { scope: string; approve?: string | false; resource?: string | null; redirectUri?: string; extra?: Record<string, string> }) {
     const headers = { cookie: person.cookie }
     const pkce = pkcePair()
