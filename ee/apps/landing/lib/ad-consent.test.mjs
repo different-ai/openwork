@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import vm from "node:vm";
 import {
   AD_CONSENT_COOKIE,
   CONSENT_REGION_COOKIE,
@@ -133,4 +134,23 @@ test("a refusal removes PostHog cookies and storage keys, including on the paren
   ]);
   assert.deepEqual(expiredCookies("ph_x", "127.0.0.1"), ["ph_x=; Path=/; Max-Age=0"]);
   assert.deepEqual(expiredCookies("ph_x", "localhost"), ["ph_x=; Path=/; Max-Age=0"]);
+});
+
+test("posthogInitScript replaces a non-stub global like a DOM script element so set_config queues without throwing", () => {
+  const scriptEl = { tagName: "SCRIPT", id: "posthog" };
+  const fakeDoc = {
+    cookie: "",
+    createElement: () => ({}),
+    getElementsByTagName: () => [{ parentNode: { insertBefore: () => {} } }],
+  };
+  const sandbox = { posthog: scriptEl, document: fakeDoc };
+  sandbox.window = sandbox;
+  const snippet = posthogInitScript("phc_test", posthogPersistenceExpression());
+  vm.runInNewContext(snippet, sandbox);
+  assert.equal(typeof sandbox.posthog.push, "function");
+  assert.doesNotThrow(() => {
+    sandbox.posthog.set_config({ persistence: "localStorage+cookie" });
+  });
+  assert.equal(sandbox.posthog[0][0], "set_config");
+  assert.equal(sandbox.posthog[0][1].persistence, "localStorage+cookie");
 });

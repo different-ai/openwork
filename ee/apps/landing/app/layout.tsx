@@ -74,7 +74,7 @@ export default async function RootLayout({
         <BotIdClient protect={protectedRoutes} />
         {posthogEnabled ? (
           <Script
-            id="posthog"
+            id="posthog-init"
             strategy="beforeInteractive"
             dangerouslySetInnerHTML={{
             __html: posthogInitScript(POSTHOG_PROJECT_KEY, adConsent ? posthogPersistenceExpression() : undefined)
