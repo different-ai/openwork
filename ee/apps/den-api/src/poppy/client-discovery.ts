@@ -11,12 +11,13 @@ function invalidClientMetadata() {
 
 export function createProfiledCimdDiscovery(options: CimdOptions): ClientDiscovery {
   const legacy = withLoopbackRedirectRelaxation(createCimdClientDiscovery(options))
-  // Require name and redirect_uris on the fetched document, not just on a reconciled database row.
   const strict = createCimdClientDiscovery({ ...options, metadataProfile: "mcp-2026-07-28" })
   return {
     ...legacy,
     async resolve(ctx, clientId, existing) {
-      if (!isPoppyClientId(clientId)) return legacy.resolve(ctx, clientId, existing)
+      const admitted = isPoppyClientId(clientId)
+      if (existing && existing.clientId !== clientId && (admitted || isPoppyClientId(existing.clientId))) throw invalidClientMetadata()
+      if (!admitted) return legacy.resolve(ctx, clientId, existing)
       try {
         const client = await strict.resolve(ctx, clientId, existing)
         if (!client || !isPoppyClientMetadataValid(clientId, client)) throw invalidClientMetadata()

@@ -6,7 +6,7 @@ import { isPoppyClientMetadataValid } from "../src/poppy/client-metadata.js"
 const issuer = "https://issuer.example/api/auth"
 const clientId = "https://agent.example:9443/client.json"
 const metadata = {
-  name: "Example Agent", tokenEndpointAuthMethod: "private_key_jwt", jwksUri: "https://AGENT.example:9443/keys",
+  clientId, name: "Example Agent", tokenEndpointAuthMethod: "private_key_jwt", jwksUri: "https://AGENT.example:9443/keys",
   redirectUris: ["https://agent.example:9443/callback", "http://127.0.0.1:4317/reply", "http://[::1]/reply"],
 } as const
 const client = { ...metadata, redirectUris: [...metadata.redirectUris] }
@@ -17,7 +17,7 @@ test("client metadata accepts same-host HTTPS, literal loopback callbacks and a 
 })
 
 test("client identity requires a name, asymmetric authentication and only remote keys", () => {
-  for (const changes of [{ name: "" }, { name: "  " }, { name: undefined }, { jwks: "{}" }, { jwksUri: undefined }, { tokenEndpointAuthMethod: "none" }, { tokenEndpointAuthMethod: undefined }] as const) {
+  for (const changes of [{ clientId: clientId.toUpperCase() }, { name: "" }, { name: "  " }, { name: undefined }, { jwks: "{}" }, { jwksUri: undefined }, { tokenEndpointAuthMethod: "none" }, { tokenEndpointAuthMethod: undefined }] as const) {
     assert.equal(isPoppyClientMetadataValid(clientId, { ...client, ...changes }), false)
   }
   for (const uri of ["https://agent.example/keys", "http://agent.example:9443/keys", "https://other.example:9443/keys", "https://user@agent.example:9443/keys", "https://agent.example:9443/keys#", "/keys"]) {
