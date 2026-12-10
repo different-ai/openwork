@@ -7,26 +7,32 @@ type ParsedMySqlConfig = {
   socketPath?: string
   ssl?: {
     rejectUnauthorized: boolean
+    verifyIdentity?: boolean
   }
+}
+
+const sslModesCheckingChainAndHostname = new Set(["verify-full", "verify-identity"])
+const sslModesCheckingChainOnly = new Set(["verify-ca", "require"])
+
+function readSslModeInEitherSpelling(parsed: URL) {
+  const sslMode = parsed.searchParams.get("sslmode") ?? parsed.searchParams.get("ssl-mode")
+  return sslMode?.trim().toLowerCase().replaceAll("_", "-")
 }
 
 function readSslSettings(parsed: URL) {
   const sslAccept = parsed.searchParams.get("sslaccept")?.trim().toLowerCase()
-  const sslMode =
-    parsed.searchParams.get("sslmode")?.trim().toLowerCase() ??
-    parsed.searchParams.get("ssl-mode")?.trim().toLowerCase()
+  const sslMode = readSslModeInEitherSpelling(parsed)
 
   const needsSsl = Boolean(sslAccept || sslMode)
   if (!needsSsl) {
     return undefined
   }
 
-  const rejectUnauthorized =
-    sslAccept === "strict" ||
-    sslMode === "verify-ca" ||
-    sslMode === "verify-full" ||
-    sslMode === "require"
+  if (sslMode && sslModesCheckingChainAndHostname.has(sslMode)) {
+    return { rejectUnauthorized: true, verifyIdentity: true }
+  }
 
+  const rejectUnauthorized = sslAccept === "strict" || Boolean(sslMode && sslModesCheckingChainOnly.has(sslMode))
   return { rejectUnauthorized }
 }
 
