@@ -104,6 +104,8 @@ on, the acting member's team and individual rules also apply. Block wins,
 then Ask, then Allow. An organization Ask also removes Always allow. A run
 with nobody watching still refuses a tool that has to ask.
 
+What an agent's run may change about itself without asking: see [Agent record permissions](../agent-record-permissions/README.md).
+
 ## Shared logins
 
 Off by default. When an admin allows them, the owner or a manager can lend
