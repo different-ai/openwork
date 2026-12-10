@@ -56,11 +56,11 @@ cookies, authorization codes, tokens, client secrets, or tenant identifiers.
 
 ## Regression evidence
 
-The existing `mcp-auth-rate-limit-recovery` journey follows the challenge to the
-protected-resource metadata, rejects missing, unknown, and repeated resources
-at authorization and code exchange, then exchanges the same code with the
-advertised resource and uses the token on MCP. Run:
+`ee/apps/den-api/test/api/poppy-sign-in-grants.api.test.ts` rejects missing,
+unknown, empty and repeated resources at authorization and at the token
+endpoint for a registered client and for a client identified by a metadata
+URL, and shows the exception for an admitted Personal Agent. Run:
 
 ```sh
-pnpm evals:e2e mcp-auth-rate-limit-recovery
+cd ee/apps/den-api && node --conditions=development --import tsx --test test/api/poppy-sign-in-grants.api.test.ts
 ```
