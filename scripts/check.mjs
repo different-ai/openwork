@@ -63,7 +63,7 @@ export const CHECKS = [
   },
   {
     name: "computer-picker-renderer",
-    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/computer-picker-model.test.ts", "tests/computer-picker.test.tsx", "tests/use-session-computer.test.tsx", "tests/composer-computer-mentions.test.ts", "tests/composer-mention-suggestions.test.ts", "tests/remote-follow-up-computer.test.tsx", "tests/openwork-server-session-computer.test.ts", "tests/new-task-computer-handoff.test.ts", "tests/session-header-origin.test.tsx", "tests/session-computer-header.test.tsx", "tests/computer-picker-reported-state.test.tsx"],
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/computer-picker-model.test.ts", "tests/computer-picker.test.tsx", "tests/use-session-computer.test.tsx", "tests/composer-computer-mentions.test.ts", "tests/composer-mention-suggestions.test.ts", "tests/remote-follow-up-computer.test.tsx", "tests/openwork-server-session-computer.test.ts", "tests/new-task-computer-handoff.test.ts", "tests/session-header-origin.test.tsx", "tests/session-computer-header.test.tsx", "tests/computer-picker-reported-state.test.tsx", "tests/computer-access.test.tsx", "tests/computer-setup-dialog.test.tsx"],
     fix: "Fix the picker rows, displayed states, chat targeting or @ menu selection.",
   },
   {

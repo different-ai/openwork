@@ -423,7 +423,11 @@ export function NewTaskComposer(props: NewTaskComposerProps) {
     setPendingSubmission(submitted);
     setSubmissionError(null);
     setDestinationError(null);
-    if (draftKey && computerTarget.visible && computerTarget.selectedId === THIS_COMPUTER_ID) {
+    if (draftKey && computerTarget.visible && (
+      computerTarget.selectedId === THIS_COMPUTER_ID
+      || computerTarget.lockedCode === "local_sandbox"
+      || computerTarget.lockedCode === "local_sandbox_required"
+    )) {
       usePendingComputerStore.getState().clear(draftKey);
     }
     try {

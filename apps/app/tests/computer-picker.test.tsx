@@ -21,26 +21,41 @@ afterEach(async () => {
 
 const now = Date.parse("2026-12-08T12:00:00Z");
 const daysAgo = (days: number) => new Date(now - days * 86_400_000).toISOString();
-const unavailableReason = "Start Travel MacBook before sending work there.";
-const lockedReason = "Wait for this chat to finish before changing where it runs.";
+const busyReason = "Wait for this chat to finish before changing where it runs.";
+const unverifiedReason = "OpenWork couldn't verify where this chat runs.";
+const requiredReason = t("composer.computer_picker_lock_sandbox_required_detail");
+const sandboxToolsReason = t("composer.computer_picker_lock_sandbox_tools");
 
 function computer(id: string, name: string, overrides: Partial<PickerComputer> = {}): PickerComputer {
   return {
     id, name, kind: "desktop", provider: "openwork_desktop", platform: "darwin",
     host: null, online: true, lastActiveAt: daysAgo(1), lastInteractedAt: null,
-    selectable: true, unavailableReason: null, ...overrides,
+    selectable: true, canAllowAccess: false, unavailableReason: null, ...overrides,
   };
 }
 
 const thisComputer = computer(THIS_COMPUTER_ID, "This computer", { kind: "this_computer", lastActiveAt: daysAgo(0) });
+const localSandbox = computer(LOCAL_SANDBOX_ID, "Local sandbox", { kind: "local_sandbox", provider: "microsandbox", host: "Studio Mac" });
+const cloud = { kind: "cloud_sandbox", provider: "daytona", platform: "linux" } as const;
+const scratch = computer("scratch", "Scratch VM", { ...cloud, online: false, lastActiveAt: daysAgo(10) });
+const travel = computer("travel", "Travel MacBook", { online: false, lastActiveAt: daysAgo(2), selectable: false, unavailableCode: "offline" });
+const hiddenComputers = [
+  computer("desktop-not-allowed", "Work laptop", { selectable: false, unavailableCode: "computer_not_allowed" }),
+  computer("vm-allow", "Lab VM", { ...cloud, selectable: false, unavailableCode: "computer_not_allowed", canAllowAccess: true }),
+  computer("vm-not-allowed", "Build VM", { ...cloud, selectable: false, unavailableCode: "computer_not_allowed" }),
+  computer("remote-source", "Office Mac", { selectable: false, unavailableCode: "source_not_allowed" }),
+  computer("no-folder", "Bench Mac", { selectable: false, unavailableCode: "nothing_shared" }),
+  computer("org-off", "Spare Mac", { selectable: false, unavailableCode: "organization_off" }),
+  computer("not-yet", "Preview VM", { ...cloud, selectable: false, unavailableCode: "not_available_yet" }),
+  computer("unsupported", "Test VM", { ...cloud, selectable: false, unavailableCode: "unsupported" }),
+  computer("older-offline", "Dormant Mac", { ...travel, id: "older-offline", name: "Dormant Mac", lastActiveAt: daysAgo(20) }),
+];
 const computers = [
-  computer("scratch", "Scratch VM", { kind: "cloud_sandbox", provider: "daytona", platform: "linux", online: false, lastActiveAt: daysAgo(10) }),
-  computer("travel", "Travel MacBook", { online: false, lastActiveAt: daysAgo(5), selectable: false, unavailableReason }),
+  scratch, travel, ...hiddenComputers,
   computer("studio", "Studio Mac", { lastInteractedAt: daysAgo(0) }),
   computer("build-mac", "Build box"),
-  computer("build-vm", "Build box", { kind: "cloud_sandbox", provider: "daytona", platform: "linux" }),
-  thisComputer,
-  computer(LOCAL_SANDBOX_ID, "Local sandbox", { kind: "local_sandbox", provider: "microsandbox", host: "Studio Mac" }),
+  computer("build-vm", "Build box", cloud),
+  thisComputer, localSandbox,
 ];
 
 function element<T extends HTMLElement = HTMLElement>(selector: string, parent: ParentNode = document): T {
@@ -50,13 +65,46 @@ function element<T extends HTMLElement = HTMLElement>(selector: string, parent: 
 }
 
 const optionSelector = '[data-testid="composer-computer-option"]';
+const addSelector = '[data-testid="composer-computer-add"]';
+const sandboxSettingsSelector = '[data-testid="composer-computer-open-sandbox-settings"]';
+const lockSelector = '[data-testid="composer-computer-lock"]';
+const showMoreSelector = '[data-testid="composer-computer-show-more"]';
+const inactiveHeadingSelector = '[data-testid="composer-computer-group-inactive"]';
+const menuItemSelector = '[role="menuitem"], [role="menuitemradio"]';
 const options = () => [...document.querySelectorAll<HTMLElement>(optionSelector)];
 const option = (id: string) => element(`${optionSelector}[data-computer-id="${id}"]`);
-const heading = (group: "recent" | "inactive") => `[data-testid="composer-computer-group-${group}"]`;
-const menu = () => element('[role="menu"]');
+const menu = () => element('[data-composer-computer-menu][role="menu"]');
+const scroller = () => element(".overflow-y-auto", menu());
+const description = (row: HTMLElement) => document.getElementById(row.getAttribute("aria-describedby") ?? "");
+const differentiatorSelector = '[data-testid="composer-computer-differentiator"]';
+const accessibleName = (row: HTMLElement) => row.getAttribute("aria-labelledby")?.split(" ")
+  .map((id) => document.getElementById(id)?.textContent).join(" ");
+
+function expectPinnedFooter(popup: HTMLElement) {
+  const add = element(addSelector, popup);
+  expect(popup.querySelectorAll(addSelector)).toHaveLength(1);
+  expect(add.getAttribute("role")).toBe("menuitem");
+  expect(add.getAttribute("aria-disabled")).not.toBe("true");
+  expect(add.textContent).toBe("Add a computer…");
+  expect(add.querySelector(".lucide-plus")).not.toBeNull();
+  expect([...popup.querySelectorAll(menuItemSelector)].at(-1)).toBe(add);
+  expect(scroller().contains(add)).toBe(false);
+  const separator = element('[role="separator"]', popup);
+  expect(popup.querySelectorAll('[role="separator"]')).toHaveLength(1);
+  expect(add.previousElementSibling).toBe(separator);
+  expect(separator.classList.contains("-mx-1.5")).toBe(true);
+  expect(scroller().contains(separator)).toBe(false);
+  return add;
+}
 
 async function click(target: HTMLElement) {
   await act(async () => { target.click(); });
+}
+
+async function press(target: EventTarget, key: string) {
+  await act(async () => {
+    target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  });
 }
 
 async function mount(overrides: Partial<ComputerPickerProps> = {}) {
@@ -64,11 +112,12 @@ async function mount(overrides: Partial<ComputerPickerProps> = {}) {
   const root = createRoot(host);
   cleanup.push(() => { root.unmount(); host.remove(); });
   const onSelect = mock((_id: string) => {});
+  const onAddComputer = mock(() => {});
   const onOpenChange = mock((_open: boolean) => {});
   await act(async () => {
     root.render(
       <TooltipProvider>
-        <ComputerPicker computers={computers} selectedId="studio" now={now} onSelect={onSelect} onOpenChange={onOpenChange} {...overrides} />
+        <ComputerPicker computers={computers} selectedId="studio" now={now} onSelect={onSelect} onAddComputer={onAddComputer} onOpenChange={onOpenChange} {...overrides} />
       </TooltipProvider>,
     );
   });
@@ -82,10 +131,10 @@ async function mount(overrides: Partial<ComputerPickerProps> = {}) {
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     return menu();
   };
-  return { trigger, open, onSelect, onOpenChange };
+  return { trigger, open, onSelect, onAddComputer, onOpenChange };
 }
 
-test("the trigger names the selected computer and the menu lists recent options first", async () => {
+test("the trigger names the selected computer and the menu shows only available computers and recent offline ones", async () => {
   const { trigger, open, onOpenChange } = await mount();
   expect(trigger.tagName).toBe("BUTTON");
   expect(trigger.textContent).toBe("");
@@ -96,21 +145,51 @@ test("the trigger names the selected computer and the menu lists recent options 
   await act(async () => { trigger.dispatchEvent(new MouseEvent("mouseenter")); });
   expect(element('[data-slot="tooltip-content"]').textContent).toBe("Runs on Studio Mac");
 
-  expect((await open()).textContent).toContain("Run this chat on");
+  const popup = await open();
+  expect(popup.textContent).toContain("Run this chat on");
   expect(onOpenChange).toHaveBeenCalledWith(true);
   expect(document.querySelector('[data-slot="tooltip-content"]:not([data-closed])')).toBeNull();
-  expect(element(heading("recent")).textContent).toBe("Recently active");
-  expect(element(heading("inactive")).textContent).toBe("Not recently active");
   expect(options().map((row) => row.dataset.computerId)).toEqual([
-    "studio", THIS_COMPUTER_ID, "build-mac", "build-vm", LOCAL_SANDBOX_ID, "travel", "scratch",
+    "studio", THIS_COMPUTER_ID, "build-mac", "build-vm", LOCAL_SANDBOX_ID, "travel",
   ]);
-  expect(options().map((row) => row.dataset.computerGroup)).toEqual([
-    "recent", "recent", "recent", "recent", "recent", "inactive", "inactive",
-  ]);
+  expect(new Set(options().map((row) => row.dataset.computerGroup))).toEqual(new Set(["available"]));
   expect(option("studio").getAttribute("role")).toBe("menuitemradio");
   expect(option("studio").getAttribute("aria-checked")).toBe("true");
-  expect(option("scratch").getAttribute("aria-checked")).toBe("false");
-  expect(option(LOCAL_SANDBOX_ID).textContent).toContain("Runs on Studio Mac");
+  expect(option("studio").textContent).toContain("Online");
+  expect(option("build-mac").getAttribute("aria-checked")).toBe("false");
+  expect(option(LOCAL_SANDBOX_ID).textContent).toContain("On this computer");
+  expect(popup.textContent).not.toContain("Needs setup");
+  expect(popup.textContent).not.toContain("not supported yet");
+  for (const testId of ["composer-computer-action", "composer-computer-detail", "composer-computer-show-unsupported"]) {
+    expect(popup.querySelector(`[data-testid="${testId}"]`)).toBeNull();
+  }
+  for (const { id, name } of hiddenComputers) {
+    expect(popup.querySelector(`[data-computer-id="${id}"]`)).toBeNull();
+    expect(popup.textContent).not.toContain(name);
+  }
+  expectPinnedFooter(popup);
+});
+
+test("the solid menu pins the heading, lock notice, and Add a computer around its scroller", async () => {
+  const { open } = await mount({ lockedReason: busyReason, lockedCode: "busy" });
+  const popup = await open();
+  expect(popup.classList.contains("before:hidden")).toBe(true);
+  expect(popup.classList.contains("bg-popover")).toBe(true);
+  expect(popup.classList.contains("w-80")).toBe(true);
+  expect(popup.classList.contains("bg-popover/70")).toBe(false);
+  expect(popup.classList.contains("overflow-y-auto")).toBe(false);
+  const list = scroller();
+  const notice = element(lockSelector, popup);
+  expect(list.previousElementSibling).toBe(notice);
+  expect(notice.previousElementSibling?.textContent).toBe("Run this chat on");
+  expect(list.contains(notice)).toBe(false);
+  for (const row of options()) {
+    expect(list.contains(row)).toBe(true);
+    for (const token of ["min-h-9", "ps-2", "pe-2"]) expect(row.classList.contains(token)).toBe(true);
+    expect(row.lastElementChild?.classList.contains("size-4")).toBe(true);
+    expect(row.textContent).not.toContain(busyReason);
+  }
+  expectPinnedFooter(popup);
 });
 
 test.each([
@@ -131,155 +210,287 @@ test("hovering the trigger only shows the tooltip when the menu is closed", asyn
   await open();
   await hover();
   expect(document.querySelector(tooltipSelector)).toBeNull();
-  await click(option("scratch"));
+  await click(option("build-mac"));
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
   await act(async () => { trigger.dispatchEvent(new MouseEvent("mouseleave")); });
   await hover();
   expect(element(tooltipSelector).textContent).toBe("Runs on Studio Mac · OpenWork is connected");
 });
 
-test("same-name options give the Mac and Daytona VM distinct labels", async () => {
+test("same-name selectable options give the Mac and Daytona VM distinct labels", async () => {
   const { open } = await mount();
   await open();
-  const differentiator = '[data-testid="composer-computer-differentiator"]';
   for (const id of ["build-mac", "build-vm"]) expect(option(id).textContent).toContain("Build box");
-  expect(element(differentiator, option("build-mac")).textContent).toBe("Mac");
-  expect(element(differentiator, option("build-vm")).textContent).toBe("Daytona VM");
-  expect(document.querySelectorAll(differentiator)).toHaveLength(2);
+  expect(element(differentiatorSelector, option("build-mac")).textContent).toBe("Mac");
+  expect(element(differentiatorSelector, option("build-vm")).textContent).toBe("Daytona VM");
+  expect(document.querySelectorAll(differentiatorSelector)).toHaveLength(2);
 });
 
-test("an inactive computer remains selectable and choosing it closes the menu", async () => {
-  const { open, onSelect, onOpenChange } = await mount();
+test("a long selectable name yields width to the full differentiator, including the ID suffix", async () => {
+  const name = "Lab VM for the shared build and evaluation workspace";
+  const twins = ["lab-g3e4", "lab-r2f6"].map((id) => computer(id, name, cloud));
+  const { open } = await mount({ computers: [thisComputer, ...twins] });
   await open();
-  const scratch = option("scratch");
-  expect(scratch.getAttribute("aria-disabled")).not.toBe("true");
-  await click(scratch);
+  const row = option("lab-g3e4");
+  const differentiator = element(differentiatorSelector, row);
+  const text = "Daytona VM · ID ends in g3e4";
+  expect(differentiator.textContent).toBe(text);
+  expect(differentiator.title).toBe(text);
+  expect(differentiator.classList.contains("shrink-0")).toBe(true);
+  expect(differentiator.classList.contains("max-w-[60%]")).toBe(true);
+  expect(differentiator.previousElementSibling?.classList.contains("flex-1")).toBe(true);
+  expect(accessibleName(row)).toBe(`${name} ${text}`);
+});
+
+test("Show more only reveals older selectable computers and resets on reopen", async () => {
+  const { open, onSelect, onOpenChange, trigger } = await mount();
+  const popup = await open();
+  const more = element(showMoreSelector);
+  expect(more.getAttribute("role")).toBe("menuitem");
+  expect(more.getAttribute("aria-expanded")).toBe("false");
+  expect(more.textContent).toBe("Show 1 more");
+  expect(document.querySelector('[data-computer-id="scratch"]')).toBeNull();
+  expect(document.querySelector(inactiveHeadingSelector)).toBeNull();
+  await click(more);
+  expect(more.getAttribute("aria-expanded")).toBe("true");
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  expect(element(inactiveHeadingSelector).textContent).toBe("Not recently active");
+  for (const { name } of hiddenComputers) expect(popup.textContent).not.toContain(name);
+  expectPinnedFooter(popup);
+  const row = option("scratch");
+  expect(row.getAttribute("aria-checked")).toBe("false");
+  expect(row.getAttribute("aria-disabled")).not.toBe("true");
+  expect(row.textContent).toContain("Starts when needed");
+  await click(row);
   expect(onSelect).toHaveBeenCalledTimes(1);
   expect(onSelect).toHaveBeenCalledWith("scratch");
   expect(onOpenChange).toHaveBeenLastCalledWith(false);
-});
-
-test("an unavailable computer explains why and clicking it does not select it", async () => {
-  const { open, onSelect } = await mount();
   await open();
-  const travel = option("travel");
-  expect(travel.getAttribute("aria-disabled")).toBe("true");
-  expect(travel.textContent).toContain(unavailableReason);
-  const description = document.getElementById(travel.getAttribute("aria-describedby") ?? "");
-  expect(description?.textContent).toBe(unavailableReason);
-  expect(travel.contains(description)).toBe(true);
-  await click(travel);
-  expect(onSelect).not.toHaveBeenCalled();
+  expect(element(showMoreSelector).getAttribute("aria-expanded")).toBe("false");
+  expect(document.querySelector('[data-computer-id="scratch"]')).toBeNull();
 });
 
-const sandboxSettingsSelector = '[data-testid="composer-computer-open-sandbox-settings"]';
-const devicesSettingsSelector = '[data-testid="composer-computer-open-devices-settings"]';
-
-test("a busy lock is explained once above the options and has no sandbox settings action", async () => {
-  const { open, onSelect } = await mount({ lockedReason, lockedCode: "busy", onOpenSandboxSettings: mock(() => {}) });
+test("the checked computer stays visible even if it was not recently active", async () => {
+  const { open } = await mount({ selectedId: "scratch" });
   const popup = await open();
-  const notices = popup.querySelectorAll('[role="status"]');
-  expect(notices).toHaveLength(1);
-  const notice = element('[role="status"]', popup);
-  expect(notice.textContent).toBe(lockedReason);
+  expect(popup.querySelector(showMoreSelector)).toBeNull();
+  expect(option("scratch").getAttribute("aria-checked")).toBe("true");
+  expect(option("scratch").dataset.computerGroup).toBe("available");
+});
+
+test("same-name offline desktops show distinct inline labels and accessible names without becoming selectable", async () => {
+  const twins = ["den-g3e4", "den-r2f6"].map((id) => computer(id, "Den laptop", {
+    online: false, selectable: false, unavailableCode: "offline",
+  }));
+  const { open, onSelect, trigger } = await mount({ computers: [thisComputer, ...twins], selectedId: THIS_COMPUTER_ID });
+  await open();
+  for (const { id } of twins) {
+    const row = option(id);
+    const differentiator = element(differentiatorSelector, row);
+    const key = `ID ends in ${id.slice(-4)}`;
+    expect(differentiator.textContent).toBe(key);
+    expect(differentiator.title).toBe(`Mac · ${key}`);
+    expect(differentiator.classList.contains("truncate")).toBe(false);
+    expect(differentiator.previousElementSibling?.classList.contains("shrink")).toBe(true);
+    expect(differentiator.nextElementSibling?.textContent).toBe("Offline");
+    expect(differentiator.nextElementSibling?.classList.contains("ms-auto")).toBe(true);
+    expect(accessibleName(row)).toBe(`Den laptop Mac · ${key} Offline`);
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    await click(row);
+  }
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+});
+
+test("the recent offline row is muted, has no setup instructions, and cannot be selected", async () => {
+  const { open, onSelect, trigger } = await mount({ computers: [thisComputer, travel], selectedId: THIS_COMPUTER_ID });
+  const popup = await open();
+  const row = option(travel.id);
+  expect(row.getAttribute("role")).toBe("menuitemradio");
+  expect(row.getAttribute("aria-disabled")).toBe("true");
+  expect(row.hasAttribute("data-disabled")).toBe(false);
+  expect(row.getAttribute("aria-describedby")).toBeNull();
+  expect(popup.querySelector(".sr-only")).toBeNull();
+  const status = element('[data-testid="composer-computer-reason"]', row);
+  expect(status.textContent).toBe("Offline");
+  expect(status.classList.contains("text-gray-11!")).toBe(true);
+  expect(status.previousElementSibling?.classList.contains("text-gray-11!")).toBe(true);
+  expect(row.querySelector("svg")?.classList.contains("text-gray-10!")).toBe(true);
+  await click(row);
+  for (const key of ["Enter", " "]) await press(row, key);
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  expect(row.getAttribute("aria-checked")).toBe("false");
+  expect(option(THIS_COMPUTER_ID).getAttribute("aria-checked")).toBe("true");
+});
+
+test.each([
+  { code: "busy", reason: busyReason, label: busyReason },
+  { code: "unverified", reason: unverifiedReason, label: unverifiedReason },
+  { code: "local_sandbox_required", reason: requiredReason, label: "Sandbox required by your organization" },
+  { code: null, reason: busyReason, label: busyReason },
+] as const)("a $code lock keeps the status and Add a computer available, but disables other computers", async ({ code, reason, label }) => {
+  const { open, onSelect } = await mount({ lockedReason: reason, lockedCode: code, onOpenSandboxSettings: mock(() => {}) });
+  const popup = await open();
+  expect(popup.querySelectorAll('[role="status"]')).toHaveLength(1);
+  const notice = element(lockSelector, popup);
+  expect(notice.getAttribute("role")).toBe("status");
+  expect(notice.textContent).toBe(label);
   expect(notice.querySelector(".lucide-lock")).not.toBeNull();
-  expect(popup.getAttribute("aria-describedby")).toBe(notice.id);
-  expect(option("scratch").getAttribute("aria-describedby")).toBe(notice.id);
+  expect(notice.title).toBe(reason);
+  const lockDescription = description(popup);
+  expect(lockDescription?.classList.contains("sr-only")).toBe(true);
+  expect(lockDescription?.textContent).toBe(reason);
+  if (code === "local_sandbox_required") expect(notice.getAttribute("aria-description")).toBe(reason);
   expect(popup.querySelector(sandboxSettingsSelector)).toBeNull();
-  expect(popup.textContent?.split(lockedReason)).toHaveLength(2);
-  expect(Boolean(notice.compareDocumentPosition(option("studio")) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-  expect(options()).toHaveLength(computers.length);
+  expectPinnedFooter(popup);
+  await click(element(showMoreSelector));
+  expect(options()).toHaveLength(7);
   for (const row of options()) {
-    expect(row.getAttribute("aria-disabled") === "true").toBe(row.dataset.computerId !== "studio");
+    const blocked = row.dataset.computerId !== "studio";
+    expect(row.getAttribute("aria-disabled") === "true").toBe(blocked);
+    expect(row.hasAttribute("data-disabled")).toBe(blocked);
+    expect(description(row)).toBe(blocked ? lockDescription : null);
   }
   await click(option("scratch"));
   expect(onSelect).not.toHaveBeenCalled();
 });
 
-test("a local sandbox lock offers an enabled settings action right after the explanation", async () => {
+test("the optional sandbox lock offers settings and keeps the Add a computer footer", async () => {
   const onOpenSandboxSettings = mock(() => {});
   const { trigger, open } = await mount({
-    lockedCode: "local_sandbox",
-    lockedReason: t("composer.computer_picker_locked_sandbox"),
-    onOpenSandboxSettings,
+    lockedCode: "local_sandbox", selectedId: THIS_COMPUTER_ID, lockedReason: sandboxToolsReason, onOpenSandboxSettings,
   });
   const popup = await open();
-  const notice = element('[role="status"]', popup);
-  expect(notice.textContent).toBe("OpenWork Sandbox is on, so this chat's files and commands stay on this computer. To choose another computer, turn it off in Settings > Permissions. If your organization requires it, only an admin can change that.");
-  const settings = element(sandboxSettingsSelector, popup);
-  expect(notice.nextElementSibling === settings).toBe(true);
+  const notice = element(lockSelector, popup);
+  const settings = element(sandboxSettingsSelector, notice);
+  expect(notice.querySelectorAll('[role="menuitem"]')).toHaveLength(1);
+  expect(popup.querySelector('[role="status"]')).toBeNull();
+  expect(description(popup)?.textContent).toBe(sandboxToolsReason);
+  expect(description(popup)?.classList.contains("sr-only")).toBe(true);
   expect(settings.getAttribute("role")).toBe("menuitem");
   expect(settings.getAttribute("aria-disabled")).not.toBe("true");
-  expect(settings.textContent).toBe("Open sandbox settings");
+  expect(settings.textContent).toContain("OpenWork Sandbox is on");
+  expect(settings.textContent).toContain("Sandbox settings");
+  expect(settings.getAttribute("aria-description")).toBe(sandboxToolsReason);
+  expect(settings.title).toBe(sandboxToolsReason);
+  expectPinnedFooter(popup);
   await click(settings);
   expect(onOpenSandboxSettings).toHaveBeenCalledTimes(1);
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
 });
 
-test("cloud computers that need access offer one enabled Devices settings action after the list", async () => {
-  const onOpenDevicesSettings = mock(() => {});
-  const cloudComputers = [
-    computer("cloud-a", "Cloud sandbox A", { kind: "cloud_sandbox", selectable: false, unavailableCode: "computer_not_allowed" }),
-    computer("cloud-b", "Cloud sandbox B", { kind: "cloud_sandbox", selectable: false, unavailableCode: "computer_not_allowed" }),
-  ];
-  const { trigger, open, onSelect } = await mount({ computers: [thisComputer, ...cloudComputers], selectedId: THIS_COMPUTER_ID, onOpenDevicesSettings });
+test("under a plain sandbox lock a selectable computer asks to switch from sandbox", async () => {
+  const onSwitchFromSandbox = mock((_id: string) => {});
+  const { trigger, open, onSelect } = await mount({
+    lockedCode: "local_sandbox", selectedId: THIS_COMPUTER_ID, lockedReason: sandboxToolsReason, onSwitchFromSandbox,
+  });
   const popup = await open();
-  expect(popup.querySelectorAll(devicesSettingsSelector)).toHaveLength(1);
-  const settings = element(devicesSettingsSelector, popup);
-  expect(Boolean(option("cloud-b").compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-  expect(settings.closest('[data-slot="dropdown-menu-radio-group"]')).toBeNull();
-  expect(settings.getAttribute("role")).toBe("menuitem");
-  expect(settings.getAttribute("aria-disabled")).not.toBe("true");
-  expect(settings.textContent).toBe("Open Settings > Devices");
-  for (const computer of cloudComputers) {
-    const row = option(computer.id);
-    expect(row.getAttribute("aria-disabled")).toBe("true");
-    const reason = document.getElementById(row.getAttribute("aria-describedby") ?? "");
-    expect(row.contains(reason)).toBe(true);
-    expect(reason?.textContent).toBe('Not allowed yet. In Settings > Devices, edit this computer and turn on "Allow my OpenWork apps to access this entire computer".');
-  }
-  await click(settings);
-  expect(onOpenDevicesSettings).toHaveBeenCalledTimes(1);
+  expect(element(lockSelector, popup).getAttribute("role")).toBe("status");
+  expect(popup.querySelector(sandboxSettingsSelector)).toBeNull();
+  expect(option("studio").getAttribute("aria-disabled")).not.toBe("true");
+  await click(option("studio"));
+  expect(onSwitchFromSandbox).toHaveBeenCalledTimes(1);
+  expect(onSwitchFromSandbox).toHaveBeenCalledWith("studio");
   expect(onSelect).not.toHaveBeenCalled();
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
 });
 
-test("an empty loading menu preserves row space with a skeleton and announces loading", async () => {
+test("sandbox-only mode checks Local sandbox, not This computer", async () => {
+  const { trigger, open } = await mount({
+    selectedId: LOCAL_SANDBOX_ID, lockedCode: "local_sandbox", lockedReason: t("composer.computer_picker_lock_sandbox_only"),
+  });
+  expect(trigger.getAttribute("aria-label")).toBe("Where this chat runs: Local sandbox");
+  await open();
+  expect(option(LOCAL_SANDBOX_ID).getAttribute("aria-checked")).toBe("true");
+  expect(option(THIS_COMPUTER_ID).getAttribute("aria-checked")).toBe("false");
+});
+
+test("loading reserves space with skeletons while Add a computer stays enabled", async () => {
   const { open } = await mount({ computers: [], selectedId: null, loading: true });
   const popup = await open();
   expect(element('[role="status"]', popup).textContent).toBe("Loading your computers…");
-  expect(popup.querySelector('[data-slot="skeleton"]')).not.toBeNull();
+  expect(scroller().querySelector('[data-slot="skeleton"]')).not.toBeNull();
   expect(options()).toHaveLength(0);
+  expectPinnedFooter(popup);
 });
 
-test("a load error shows a readable alert with a retry button when offered", async () => {
+test("a load error offers Retry without closing the menu and keeps Add a computer available", async () => {
   const onRetry = mock(() => {});
   const { open, trigger } = await mount({ computers: [], selectedId: null, error: "Network request failed", onRetry });
   const popup = await open();
   expect(element('[role="alert"]', popup).textContent).toBe("OpenWork couldn't load your computers.");
   const retry = element<HTMLButtonElement>('button[role="menuitem"]', popup);
   expect(retry.textContent).toBe("Try again");
+  expectPinnedFooter(popup);
   await click(retry);
   expect(onRetry).toHaveBeenCalledTimes(1);
   expect(trigger.getAttribute("aria-expanded")).toBe("true");
 });
 
-test("only this computer keeps its option and gives a quiet empty-state hint", async () => {
-  const { open } = await mount({ computers: [thisComputer], selectedId: THIS_COMPUTER_ID });
+test("only this computer shows just its checked option and Add a computer, which closes without selecting", async () => {
+  const { open, trigger, onAddComputer, onSelect, onOpenChange } = await mount({ computers: [thisComputer], selectedId: THIS_COMPUTER_ID });
   const popup = await open();
-  expect(options()).toHaveLength(1);
-  expect(option(THIS_COMPUTER_ID).getAttribute("aria-checked")).toBe("true");
-  expect(popup.textContent).toContain("No other computers yet. Open OpenWork on another computer and sign in with the same account.");
-  expect(popup.querySelector(heading("recent"))).toBeNull();
-  expect(popup.querySelector(heading("inactive"))).toBeNull();
+  const add = expectPinnedFooter(popup);
+  const current = option(THIS_COMPUTER_ID);
+  expect([...popup.querySelectorAll(menuItemSelector)]).toEqual([current, add]);
+  expect(current.getAttribute("aria-checked")).toBe("true");
+  expect(popup.textContent).not.toContain("No other computers yet");
+  await click(add);
+  expect(onAddComputer).toHaveBeenCalledTimes(1);
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
 });
 
-test("pending replaces the computer icon with a spinner while keeping the name", async () => {
-  const { trigger } = await mount({ pending: true });
+test("ArrowDown from the last computer reaches Add a computer, Enter opens setup, and Escape restores trigger focus", async () => {
+  const { open, trigger, onAddComputer, onSelect } = await mount({ computers: [thisComputer, travel], selectedId: THIS_COMPUTER_ID });
+  const popup = await open();
+  await act(async () => { option(travel.id).focus(); });
+  await press(option(travel.id), "ArrowDown");
+  const add = expectPinnedFooter(popup);
+  expect(document.activeElement).toBe(add);
+  await press(add, "Enter");
+  expect(onAddComputer).toHaveBeenCalledTimes(1);
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+  const reopened = await open();
+  await act(async () => { option(travel.id).focus(); });
+  await press(option(travel.id), "ArrowDown");
+  await press(element(addSelector, reopened), "Escape");
+  expect(document.activeElement).toBe(trigger);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(onAddComputer).toHaveBeenCalledTimes(1);
+});
+
+test("pending keeps the named trigger and spinner, with only Add a computer still actionable", async () => {
+  const onSwitchFromSandbox = mock((_id: string) => {});
+  const onOpenSandboxSettings = mock(() => {});
+  const onRetry = mock(() => {});
+  const { trigger, open, onSelect, onAddComputer } = await mount({
+    pending: true, lockedCode: "local_sandbox", lockedReason: sandboxToolsReason, error: "Network request failed",
+    onSwitchFromSandbox, onOpenSandboxSettings, onRetry,
+  });
   expect(trigger.getAttribute("aria-label")).toBe("Where this chat runs: Studio Mac");
   expect(trigger.getAttribute("aria-busy")).toBe("true");
   expect(trigger.querySelector(".lucide-loader-circle")).not.toBeNull();
   expect(trigger.querySelector(".lucide-laptop")).toBeNull();
+  const popup = await open();
+  const add = expectPinnedFooter(popup);
+  expect(option("studio").getAttribute("aria-checked")).toBe("true");
+  expect(option("studio").hasAttribute("data-disabled")).toBe(false);
+  for (const row of popup.querySelectorAll<HTMLElement>(menuItemSelector)) {
+    if (row === add || row.dataset.computerId === "studio") continue;
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    await click(row);
+  }
+  for (const callback of [onSelect, onSwitchFromSandbox, onOpenSandboxSettings, onRetry]) expect(callback).not.toHaveBeenCalled();
+  expect(element(showMoreSelector).getAttribute("aria-expanded")).toBe("false");
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  await click(add);
+  expect(onAddComputer).toHaveBeenCalledTimes(1);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
 });
 
 test("an unknown selection keeps its ID and is named Another computer", async () => {
@@ -289,9 +500,11 @@ test("an unknown selection keeps its ID and is named Another computer", async ()
   expect(trigger.querySelector(".lucide-monitor")).not.toBeNull();
 });
 
-test("choosing the already selected computer does not call onSelect", async () => {
-  const { open, onSelect } = await mount();
+test("choosing the already selected computer keeps the menu open without selecting it again", async () => {
+  const { trigger, open, onSelect } = await mount();
   await open();
   await click(option("studio"));
+  expect(option("studio").getAttribute("aria-checked")).toBe("true");
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
   expect(onSelect).not.toHaveBeenCalled();
 });

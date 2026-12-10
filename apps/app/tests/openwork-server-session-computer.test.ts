@@ -59,29 +59,38 @@ test("selects a session computer with an authenticated JSON PUT", async () => {
   expect(await request.json()).toEqual({ computerId: "computer/1" });
 });
 
-const unavailableDesktop = {
-  id: "work-laptop", name: "Work laptop", kind: "desktop", provider: "openwork_desktop", host: null,
-  platform: "darwin", online: false, lastActiveAt: null, lastInteractedAt: null, selectable: false,
-  unavailableReason: "Work laptop is offline.", unavailableCode: "offline",
+const vmNeedingAccess = {
+  id: "lab-vm", name: "Lab VM", kind: "cloud_sandbox", provider: "daytona", host: null,
+  platform: "linux", online: false, lastActiveAt: null, lastInteractedAt: null, selectable: false,
+  unavailableReason: "Lab VM needs approval for whole-computer access.", unavailableCode: "computer_not_allowed", canAllowAccess: true,
 } as const;
-const codedState: SessionComputerState = {
-  ...state, computers: [unavailableDesktop], lockedReason: "OpenWork Sandbox is on.", lockedCode: "local_sandbox",
+const lockedState: SessionComputerState = {
+  ...state, computers: [vmNeedingAccess], lockedReason: "Your organization requires OpenWork Sandbox.",
+  lockedCode: "local_sandbox_required", sandboxMode: "only",
 };
 
-test("preserves known picker codes in a computer list response", async () => {
-  mockResponse(codedState);
+test("preserves the sandbox mode, lock code, and access action in computer list and selection responses", async () => {
+  const response = { ...lockedState, selected: false, message: "Selection is locked." };
+  mockResponse(response);
   const client = createOpenworkServerClient({ baseUrl });
 
-  expect(await client.getSessionComputers("workspace")).toEqual(codedState);
+  expect(await client.getSessionComputers("workspace")).toEqual(lockedState);
+  expect(await client.setSessionComputer("workspace", "session", vmNeedingAccess.id)).toEqual(response);
 });
 
-test("keeps the reasons when a selection response has unknown picker codes", async () => {
-  const response = { ...codedState, selected: false, message: "Selection is locked." };
-  mockResponse({ ...response, computers: [{ ...unavailableDesktop, unavailableCode: "future_refusal" }], lockedCode: "future_lock" });
+test("keeps the reasons when a selection response has unknown picker values", async () => {
+  const response = { ...lockedState, selected: false, message: "Selection is locked." };
+  mockResponse({
+    ...response,
+    computers: [{ ...vmNeedingAccess, unavailableCode: "future_refusal", canAllowAccess: "true" }],
+    lockedCode: "future_lock", sandboxMode: "future_mode",
+  });
   const client = createOpenworkServerClient({ baseUrl });
 
-  expect(await client.setSessionComputer("workspace", "session", unavailableDesktop.id)).toEqual({
-    ...response, computers: [{ ...unavailableDesktop, unavailableCode: null }], lockedCode: null,
+  expect(await client.setSessionComputer("workspace", "session", vmNeedingAccess.id)).toEqual({
+    ...response,
+    computers: [{ ...vmNeedingAccess, unavailableCode: null, canAllowAccess: false }],
+    lockedCode: null, sandboxMode: null,
   });
 });
 
