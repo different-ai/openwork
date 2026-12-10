@@ -18,6 +18,7 @@ import { getRuntimeConfig } from "../../(den)/_lib/runtime-config";
 import { McpReturnLine, McpUnverifiedAppWarning, mcpIdentityFacts, useMcpRedirect } from "../client-identity";
 import { McpConsentPermissions, McpTechnicalDetails } from "../consent-permissions";
 import { McpStoryTiles, mcpStoryCopy } from "../mcp-story";
+import { useConsentScopeSelection } from "../use-consent-scope-selection";
 import { useLocationQuery } from "../use-location-query";
 import { useMcpClient } from "../use-mcp-client";
 
@@ -53,8 +54,9 @@ export default function McpConsentPage() {
   const [denied, setDenied] = useState(false);
   const [workspaceName, setWorkspaceName] = useState<string | null>(null);
   const [email, setEmail] = useState<string | null>(null);
-  const oauthQuery = useLocationQuery() ?? "";
-  const scope = new URLSearchParams(oauthQuery).get("scope") ?? "openid profile email mcp:read";
+  const locationQuery = useLocationQuery();
+  const oauthQuery = locationQuery ?? "";
+  const selection = useConsentScopeSelection(locationQuery);
   const client = useMcpClient(oauthQuery);
   const redirect = useMcpRedirect(oauthQuery);
   const story = mcpStoryCopy(client);
@@ -74,11 +76,12 @@ export default function McpConsentPage() {
   }, []);
 
   async function decide(accept: boolean) {
+    if (accept && selection.cannotApprove) return;
     setBusy(accept ? "accept" : "deny");
     setError(null);
     const result = await requestJson("/api/auth/oauth2/consent", {
       method: "POST",
-      body: JSON.stringify({ accept, scope, oauth_query: oauthQuery }),
+      body: JSON.stringify({ accept, scope: accept ? selection.approved : selection.requested, oauth_query: oauthQuery }),
     });
     const url = isRecord(result.payload) && typeof result.payload.url === "string" ? result.payload.url : null;
     if (!result.response.ok) {
@@ -129,16 +132,16 @@ export default function McpConsentPage() {
           ]}
         />
       </div>
-      <McpConsentPermissions scope={scope} actor={actor} />
+      <McpConsentPermissions selection={selection} actor={actor} busy={busy !== null} decline="deny" />
       <div className="flex flex-col gap-3.5">
         <McpUnverifiedAppWarning redirect={redirect} client={client} />
         <McpReturnLine client={client} redirect={redirect} />
         {error ? <SetupErrorLine>{error}</SetupErrorLine> : null}
-        <button type="button" className="den-button-primary w-full" disabled={busy !== null} onClick={() => void decide(true)}>
+        <button type="button" className="den-button-primary w-full" disabled={busy !== null || selection.cannotApprove} aria-describedby={selection.hintId} onClick={() => void decide(true)}>
           {busy === "accept" ? "Authorizing…" : client.name ? `Authorize ${client.name}` : "Authorize this app"}
         </button>
         <div className="flex items-start justify-between gap-4">
-          <McpTechnicalDetails scope={scope} clientId={client.clientId} redirect={redirect} />
+          <McpTechnicalDetails scope={selection.requested} clientId={client.clientId} redirect={redirect} />
           <SetupQuietButton onClick={() => void decide(false)} disabled={busy !== null}>
             Deny
           </SetupQuietButton>

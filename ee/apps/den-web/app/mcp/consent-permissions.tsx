@@ -1,18 +1,26 @@
-import { SetupCanList, SetupTechnicalDetails } from "../(den)/_components/setup-frame-parts";
+import { SetupCanList, SetupLine, SetupTechnicalDetails } from "../(den)/_components/setup-frame-parts";
+import { DenCheckbox } from "../(den)/_components/ui/checkbox";
 import type { McpRedirectDescription } from "./client-identity-model";
+import { mcpPermissionLines } from "./consent-scope-choices";
+import type { useConsentScopeSelection } from "./use-consent-scope-selection";
 
-export function mcpPermissionLines(scope: string): string[] {
-  const scopes = new Set(scope.split(/\s+/).filter(Boolean));
-  return [
-    ...(scopes.has("openid") || scopes.has("profile") || scopes.has("email") ? ["See your name and email"] : []),
-    ...(scopes.has("mcp:read") ? ["Find and read what is in this workspace"] : []),
-    ...(scopes.has("mcp:write") ? ["Use your connected tools, including actions that create, change, or delete data"] : []),
-    ...(scopes.has("offline_access") ? ["Stay connected until you remove it"] : []),
-  ];
-}
-
-export function McpConsentPermissions({ scope, actor = "This app" }: { scope: string; actor?: string }) {
-  return <SetupCanList actor={actor} items={mcpPermissionLines(scope)} />;
+export function McpConsentPermissions({ selection, actor, busy, decline }: {
+  selection: ReturnType<typeof useConsentScopeSelection>; actor: string; busy: boolean; decline: "cancel" | "deny";
+}) {
+  if (!selection.partial) return <SetupCanList actor={actor} items={mcpPermissionLines(selection.requested)} />;
+  return (
+    <fieldset disabled={busy} className="m-0 flex min-w-0 flex-col gap-2.5 border-0 p-0">
+      <legend className="mb-2.5 text-[13px] font-medium text-[var(--dls-text-primary)]">Allow {actor} to:</legend>
+      {selection.choices.map(({ label, checked }) => (
+        <label key={label} className="flex items-start gap-2.5 text-[13px] leading-5 text-[var(--dls-text-primary)]">
+          <DenCheckbox className="mt-0.5" checked={checked} disabled={busy} onCheckedChange={(value) => selection.setChecked(label, value)} />
+          {label}
+        </label>
+      ))}
+      <SetupLine muted>This app stays connected until it disconnects itself or you disconnect it in Connected apps.</SetupLine>
+      {selection.empty ? <p id={selection.hintId} role="status" className="m-0 text-[13px] text-[var(--dls-text-secondary)]">Choose at least one permission or {decline === "cancel" ? "cancel" : "deny this request"}.</p> : null}
+    </fieldset>
+  );
 }
 
 export function McpTechnicalDetails({ scope, clientId, redirect }: { scope: string; clientId: string | null; redirect?: McpRedirectDescription | null }) {

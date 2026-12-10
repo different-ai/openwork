@@ -28,6 +28,7 @@ import { FilterInput } from "../../(den)/dashboard/_components/item-list";
 import { McpReturnLine, McpUnverifiedAppWarning, mcpIdentityFacts, useMcpRedirect } from "../client-identity";
 import { McpConsentPermissions, McpTechnicalDetails } from "../consent-permissions";
 import { McpStoryTiles, mcpStoryCopy } from "../mcp-story";
+import { useConsentScopeSelection } from "../use-consent-scope-selection";
 import { useLocationQuery } from "../use-location-query";
 import { FIRST_PARTY_APP_CLIENT_IDS } from "../client-trust-constants";
 import { useMcpClient } from "../use-mcp-client";
@@ -167,8 +168,7 @@ export default function McpSelectOrganizationPage() {
 
   const locationQuery = useLocationQuery();
   const oauthQuery = locationQuery ?? "";
-  const params = useMemo(() => new URLSearchParams(oauthQuery), [oauthQuery]);
-  const requestedScope = params.get("scope") ?? "openid profile email mcp:read";
+  const selection = useConsentScopeSelection(locationQuery);
   const client = useMcpClient(oauthQuery);
   const workbot = isWorkbotSignIn(oauthQuery);
   const firstParty = client.clientId !== null && FIRST_PARTY_APP_CLIENT_IDS.has(client.clientId);
@@ -233,6 +233,7 @@ export default function McpSelectOrganizationPage() {
   }
 
   async function continueFlow(org: Organization | null = selectedOrg) {
+    if (selection.cannotApprove) return;
     if (!org) {
       if (selectedInvitation) await joinInvitationAndContinue(selectedInvitation);
       return;
@@ -252,7 +253,7 @@ export default function McpSelectOrganizationPage() {
 
     const continued = await requestJson("/api/auth/oauth2/consent", {
       method: "POST",
-      body: JSON.stringify({ accept: true, scope: requestedScope, oauth_query: oauthQuery }),
+      body: JSON.stringify({ accept: true, scope: selection.approved, oauth_query: oauthQuery }),
     });
     if (!continued.response.ok) {
       const message = describeMcpOAuthError(continued.payload, `Could not authorize ${appName}. Try again.`);
@@ -273,7 +274,7 @@ export default function McpSelectOrganizationPage() {
   async function createWorkspaceAndContinue(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const name = workspaceName.trim();
-    if (name.length < 2) return;
+    if (name.length < 2 || selection.cannotApprove) return;
     setFlowState("submitting");
     setCreateError(null);
     setCreateErrorContact(null);
@@ -304,7 +305,7 @@ export default function McpSelectOrganizationPage() {
     setErrorMessage(null);
     const denied = await requestJson("/api/auth/oauth2/consent", {
       method: "POST",
-      body: JSON.stringify({ accept: false, scope: requestedScope, oauth_query: oauthQuery }),
+      body: JSON.stringify({ accept: false, scope: selection.requested, oauth_query: oauthQuery }),
     });
     const redirectUrl = readPayloadString(denied.payload, "url");
     if (redirectUrl) {
@@ -495,7 +496,7 @@ export default function McpSelectOrganizationPage() {
 
       <SetupFacts rows={workbot ? [{ label: "Account", value: <span className="min-w-0 truncate" title={email ?? undefined}>{email ?? "…"}</span>, testId: "mcp-account-email" }] : facts} />
 
-      {firstParty ? null : <McpConsentPermissions scope={requestedScope} actor={actor} />}
+      {firstParty ? null : <McpConsentPermissions selection={selection} actor={actor} busy={isBusy} decline="cancel" />}
 
       <div className="flex flex-col gap-3.5">
         {firstParty ? null : <McpUnverifiedAppWarning redirect={redirect} client={client} />}
@@ -506,7 +507,8 @@ export default function McpSelectOrganizationPage() {
             type="submit"
             form="mcp-create-workspace"
             className="den-button-primary w-full"
-            disabled={isBusy || workspaceName.trim().length < 2}
+            disabled={isBusy || workspaceName.trim().length < 2 || selection.cannotApprove}
+            aria-describedby={selection.hintId}
           >
             {isBusy ? (firstParty ? "Opening…" : "Authorizing…") : workbot ? "Create workspace and open Workbot" : firstParty ? "Create workspace and continue" : "Create workspace and authorize"}
           </button>
@@ -515,13 +517,14 @@ export default function McpSelectOrganizationPage() {
             type="button"
             className="den-button-primary w-full"
             onClick={() => void continueFlow().catch(() => setFlowState("error"))}
-            disabled={isBusy || flowState === "loading" || !selectedOrgId}
+            disabled={isBusy || flowState === "loading" || !selectedOrgId || selection.cannotApprove}
+            aria-describedby={selection.hintId}
           >
             {isBusy ? (firstParty ? "Opening…" : "Authorizing…") : firstParty ? `Continue to ${client.name ?? "OpenWork"}` : client.name ? `Authorize ${client.name}` : "Authorize this app"}
           </button>
         )}
         <div className="flex items-start justify-between gap-4">
-          <McpTechnicalDetails scope={requestedScope} clientId={client.clientId} redirect={redirect} />
+          <McpTechnicalDetails scope={selection.requested} clientId={client.clientId} redirect={redirect} />
           <SetupQuietButton onClick={() => void cancelFlow().catch(() => setFlowState("error"))} disabled={isBusy || flowState === "loading"}>
             Cancel
           </SetupQuietButton>
