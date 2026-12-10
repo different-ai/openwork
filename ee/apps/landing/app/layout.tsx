@@ -58,6 +58,7 @@ const protectedRoutes = [
   { path: "/api/enterprise-contact", method: "POST" as const },
   { path: "/api/app-feedback", method: "POST" as const },
   { path: "/api/download-link", method: "POST" as const },
+  { path: "/api/christmas-apply", method: "POST" as const },
 ];
 
 export default async function RootLayout({
