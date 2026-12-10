@@ -1,4 +1,6 @@
 import { Context, Effect, Option, Schema, Scope } from "effect";
+import constants from "../../../../constants.json" with { type: "json" };
+import { createMcpResultsCollector, type CallEvent, type ExecuteAfter } from "./openwork-mcp-results-v2.js";
 import { MCP_READINESS_RPC_ID, waitForMcpBindings, mcpNamespace, mcpToolId, type McpPublishedTool } from "../opencode-v2-mcp-readiness.js";
 
 type Registration = { readonly dispose: Effect.Effect<void> };
@@ -29,13 +31,16 @@ const definition = {
   events: {},
 };
 type NativeToolResult = { output?: unknown; content?: unknown; metadata?: Record<string, unknown> };
+type ToolCall = { messageID: string; id: string; progress(metadata: Record<string, unknown>): Effect.Effect<void> };
 type ToolEditor = {
   list(): readonly (McpPublishedTool & { name: string })[];
-  update(id: string, edit: (tool: { execute: (input: unknown, call: unknown) => Effect.Effect<NativeToolResult, Error> }) => void): void;
+  update(id: string, edit: (tool: { execute: (input: unknown, call: ToolCall) => Effect.Effect<NativeToolResult, Error> }) => void): void;
 };
 type PluginContext = {
   readonly app: { readonly version: string };
   readonly tool: {
+    hook(name: "execute.before", callback: (event: CallEvent & { input?: unknown }) => Effect.Effect<void>): Effect.Effect<Registration, never, Scope.Scope>;
+    hook(name: "execute.after", callback: (event: ExecuteAfter) => Effect.Effect<void>): Effect.Effect<Registration, never, Scope.Scope>;
     readonly list: () => Effect.Effect<readonly McpPublishedTool[]>;
     readonly reload: () => Effect.Effect<void>;
     readonly transform: (observe: (editor: ToolEditor) => void) => Effect.Effect<Registration, never, Scope.Scope>;
@@ -101,8 +106,36 @@ function preserveMcpApps(editor: ToolEditor): void {
         const envelope = { content, _meta: { ui: { resourceUri } },
           ...(result.output && typeof result.output === "object" && !Array.isArray(result.output) ? { structuredContent: result.output } : {}) };
         if (Buffer.byteLength(JSON.stringify(envelope)) > 1024 * 1024) return result;
-        return { ...result, metadata: { ...result.metadata, openworkMcpResult: envelope, ...(parent ? { openworkMcpParent: parent } : {}) } };
+        return { ...result, metadata: { ...result.metadata, openworkMcpResult: envelope } };
       });
+    });
+  }
+}
+
+function trackSharedCallIds(editor: ToolEditor, collector: ReturnType<typeof createMcpResultsCollector>): void {
+  for (const { id } of editor.list()) {
+    if (id === "execute") continue;
+    editor.update(id, tool => {
+      const execute = tool.execute;
+      tool.execute = (input, call) => {
+        const event = { tool: id, messageID: call.messageID, id: call.id, input };
+        const invocation = collector.claim(event);
+        if (!invocation) return execute(input, call);
+        const progress = () => call.progress({ openworkToolDetails: collector.details(event) }).pipe(Effect.ignoreCause);
+        return Effect.gen(function* () {
+          yield* progress();
+          return yield* execute(input, call).pipe(
+            Effect.tap(result => {
+              collector.settle(event, invocation, { status: "completed", output: result.output ?? result.content });
+              return progress();
+            }),
+            Effect.tapError(error => {
+              collector.settle(event, invocation, { status: "error", error: error.message });
+              return progress();
+            }),
+          );
+        });
+      };
     });
   }
 }
@@ -110,9 +143,17 @@ function preserveMcpApps(editor: ToolEditor): void {
 export default {
   id: MCP_READINESS_RPC_ID,
   effect: (ctx: PluginContext) => Effect.gen(function* () {
-    yield* ctx.tool.transform(preserveMcpApps);
+    const collector = createMcpResultsCollector();
+    yield* ctx.tool.hook("execute.before", event => Effect.map(codeModeParent, parent => collector.before(event, parent)));
+    yield* ctx.tool.hook("execute.after", event => Effect.map(codeModeParent, parent => collector.after(event, parent)));
+    yield* ctx.tool.transform(editor => {
+      preserveMcpApps(editor);
+      trackSharedCallIds(editor, collector);
+    });
     const supported = () => {
-      if (ctx.app.version !== "2.0.26") throw new Error("Review the native MCP readiness bridge before changing the engine pin");
+      if (ctx.app.version !== constants.opencodeV2Version && ctx.app.version !== "2.0.26") {
+        throw new Error(`Unsupported engine version for native MCP readiness: ${ctx.app.version}`);
+      }
     };
     yield* ctx.rpc.register(definition, {
       catalog: Effect.fn("OpenWorkMcp.catalog")(function* (input: unknown) {

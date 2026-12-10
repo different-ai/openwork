@@ -22,11 +22,12 @@ const messagePage = z.object({ data: z.array(z.object({
   }).optional() })).optional(),
 })) });
 
-test("native direct and Code Mode calls attach workspace and OpenWork Cloud Apps to the call that opened them", async () => {
+test("native workspace and Cloud calls keep their own Apps and results and report workspace tool readiness", async () => {
   const root = await mkdtemp(join(tmpdir(), "workspace-mcp-app-"));
   const previousPlugins = process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR;
   const directory = join(root, "workspace");
   const app = startAppServer();
+  const cloud = startAppServer("cloud");
   const model = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const body = chatRequest.parse(await request.json());
     const first = body.tools?.some(tool => tool.function.name === "execute") && !body.messages.some(message => message.role === "tool");
@@ -35,7 +36,12 @@ test("native direct and Code Mode calls attach workspace and OpenWork Cloud Apps
       { index: 0, id: "call_board", type: "function", function: { name: "execute", arguments: JSON.stringify({ code }) } },
       { index: 1, id: "call_plain", type: "function", function: { name: "execute", arguments: JSON.stringify({ code: "return await tools.board.list_items({});" }) } },
       { index: 2, id: "call_direct", type: "function", function: { name: "direct_board_open_app", arguments: "{}" } },
-      { index: 3, id: "call_cloud", type: "function", function: { name: "execute", arguments: JSON.stringify({ code: 'return await tools["openwork-cloud"].open_app({});' }) } },
+      { index: 3, id: "call_cloud", type: "function", function: { name: "execute", arguments: JSON.stringify({
+        code: 'const cloud = tools["openwork-cloud"]; await cloud.open_app({}); await cloud.create_app({}); await cloud.connection_status({}); try { await cloud.update_app({}); } catch {} return "done";',
+      }) } },
+      { index: 4, id: "call_failing", type: "function", function: { name: "execute", arguments: JSON.stringify({
+        code: 'await tools.board.list_items({}); throw new Error("Script stopped");',
+      }) } },
     ] } : { role: "assistant", content: "Board ready" };
     const frame = (value: unknown, finish: string | null) => 'data: ' + JSON.stringify({ id: "fixture", object: "chat.completion.chunk",
       created: 1, model: body.model, choices: [{ index: 0, delta: value, finish_reason: finish }] }) + "\n\n";
@@ -53,7 +59,7 @@ test("native direct and Code Mode calls attach workspace and OpenWork Cloud Apps
       process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR = plugins;
     }
     await mkdir(directory);
-    await writeFile(join(directory, "opencode.json"), JSON.stringify({ mcp: { board: { type: "remote", url: app.url }, direct_board: { type: "remote", url: app.url, codemode: false }, "openwork-cloud": { type: "remote", url: app.url } } }));
+    await writeFile(join(directory, "opencode.json"), JSON.stringify({ mcp: { "openwork-cloud": { type: "remote", url: cloud.url }, board: { type: "remote", url: app.url }, direct_board: { type: "remote", url: app.url, codemode: false } } }));
     const home = join(root, "home");
     await mkdir(home);
     engine = await createManagedOpencodeV2Server({ bin: binary, rootDir: join(root, "engine"),
@@ -83,12 +89,38 @@ test("native direct and Code Mode calls attach workspace and OpenWork Cloud Apps
     expect(parts.find(part => part.id === "call_board")?.state?.metadata?.openworkMcpResults)
       .toEqual([{ tool: "board_open_app", status: "completed", input: {}, output: result }]);
     expect(parts.find(part => part.name === "direct_board_open_app")?.state?.metadata?.openworkMcpResult).toEqual(result);
-    expect(parts.find(part => part.id === "call_cloud")?.state?.metadata?.openworkMcpResults)
-      .toEqual([{ tool: "openwork-cloud_open_app", status: "completed", input: {}, output: result }]);
+    const cloudRun = parts.find(part => part.id === "call_cloud")?.state?.metadata;
+    expect(cloud.methods.filter(method => method === "tools/call")).toHaveLength(4);
+    expect(cloudRun?.openworkMcpResults).toEqual([
+      { tool: "openwork-cloud_open_app", status: "completed", input: {}, output: result },
+      { tool: "openwork-cloud_create_app", status: "completed", input: {}, output: { launch: { toolName: "open_app", resourceUri: RESOURCE_URI } } },
+      { tool: "openwork-cloud_connection_status", status: "completed", input: {}, output: { connectionId: "fixture", state: "needs_connection" } },
+      { tool: "openwork-cloud_update_app", status: "error", input: {}, error: expect.stringContaining("Revision unavailable") },
+    ]);
+    expect(parts.find(part => part.id === "call_board")?.state?.metadata?.openworkToolDetails).toMatchObject([
+      { invocationId: "call_board:0", tool: "board_list_items", status: "completed", input: {}, output: { count: 3 } },
+      { invocationId: "call_board:1", tool: "board_open_app", status: "completed", input: {}, output: { count: 3 } },
+    ]);
+    expect(parts.find(part => part.id === "call_failing")?.state).toMatchObject({ status: "completed", metadata: { error: true, openworkToolDetails: [
+      { invocationId: "call_failing:0", tool: "board_list_items", status: "completed", output: { count: 3 } },
+    ] } });
     expect(app.methods.filter(method => method === "tools/call")).toHaveLength(5);
+    const server = "registered_board";
+    const endpoint = `/api/experimental/mcp/${server}`;
+    const active = engine;
+    const bindings = (method: "catalog" | "waitForTools") => active.fetchJson(`/api/rpc/openwork.mcp-readiness/${method}`, {
+      method: "POST", directory, body: { input: { server } },
+    });
+    expect((await engine.fetchJson(endpoint, { method: "PUT", directory, body: { config: { type: "remote", url: app.url } } })).status).toBe(204);
+    expect(await bindings("waitForTools")).toMatchObject({ status: 200, json: { output: { ready: true } } });
+    expect(await bindings("catalog")).toMatchObject({ status: 200, json: { output: { tools: ["registered_board_list_items", "registered_board_open_app"] } } });
+    expect((await engine.fetchJson(endpoint, { method: "DELETE", directory })).status).toBe(204);
+    expect(await bindings("waitForTools")).toMatchObject({ status: 200, json: { output: { ready: true } } });
+    expect(await bindings("catalog")).toMatchObject({ status: 200, json: { output: { tools: [] } } });
   } finally {
     await engine?.close();
     if (previousPlugins === undefined) delete process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR; else process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR = previousPlugins;
+    cloud.stop();
     app.stop();
     model.stop(true);
     await rm(root, { recursive: true, force: true });
