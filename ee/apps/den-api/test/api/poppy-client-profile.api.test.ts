@@ -105,6 +105,41 @@ test("issuer, subject and body ID must identify one admitted client and the cred
   }))
 })
 
+test("form credential parameters are single-valued regardless of order or empty values", async () => {
+  const assertionType = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+  const admitted = await agent.assertion(issuer)
+  const other = await ordinary.assertion(issuer)
+  const cases: [string, string[]][] = [
+    ["client_assertion", [admitted, other]], ["client_assertion", [other, admitted]],
+    ["client_id", [ordinary.clientId, agent.clientId]], ["client_id", [agent.clientId, ordinary.clientId]],
+    ["client_assertion", [admitted, ""]], ["client_assertion", ["", admitted]],
+    ["client_assertion_type", [assertionType, assertionType]],
+  ]
+  for (const [key, values] of cases) {
+    const form = new URLSearchParams({ token: "unknown", client_assertion: key === "client_id" ? other : admitted, client_assertion_type: assertionType })
+    form.delete(key)
+    for (const value of values) form.append(key, value)
+    const response = await den.request(null, "POST", introspect, { headers: { "content-type": "application/x-www-form-urlencoded" }, rawBody: form.toString() })
+    assert.equal(response.status, 400, key)
+    assert.equal(field(response.body, "error"), "invalid_request", key)
+  }
+})
+
+test("Basic is not admitted client authentication even with a separate body assertion", async () => {
+  const basic = Buffer.from(`${encodeURIComponent(agent.clientId)}:test-only`).toString("base64")
+  const form = new URLSearchParams({ token: "unknown", client_assertion: await ordinary.assertion(issuer), client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer" })
+  assertInvalidClient(await den.request(null, "POST", introspect, {
+    headers: { authorization: `Basic ${basic}`, "content-type": "application/x-www-form-urlencoded" }, rawBody: form.toString(),
+  }))
+})
+
+test("credential endpoints reject JSON bodies before authentication", async () => {
+  for (const path of [token, revoke, introspect]) {
+    const response = await den.request(null, "POST", path, { body: { client_id: [agent.clientId], grant_type: "refresh_token", token: "unknown" } })
+    assert.equal(response.status, 415, path)
+  }
+})
+
 test("revocation and introspection also require the issuer audience", async () => {
   for (const path of [revoke, introspect]) {
     assertInvalidClient(await agent.post(den, path, issuer, { token: "unknown" }, await agent.assertion(issuer, { claims: { aud: `${issuer}/oauth2/${path.split("/").at(-1)}` } })))
