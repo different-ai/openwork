@@ -45,6 +45,7 @@ export function AutomationFailureNotifier() {
     enabled: context.ready,
     refetchInterval: AUTOMATIONS_SLOW_POLL_MS,
     refetchIntervalInBackground: true,
+    retry: false,
   })
   const items = listQuery.data?.items
 
