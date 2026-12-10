@@ -13,6 +13,7 @@ export type DenSkill = {
   body: string;
   rawSourceText: string;
   updatedAt: string;
+  syncedSource: { path: string | null } | null;
 };
 
 export type SkillDraft = {
@@ -68,6 +69,9 @@ export function parseSkillPayload(entry: unknown): DenSkill | null {
     body: parsed.body.trim(),
     rawSourceText,
     updatedAt,
+    syncedSource: entry.sourceMode === "connector" || stringValue(entry.connectorInstanceId)
+      ? { path: stringValue(entry.currentRelativePath) ?? null }
+      : null,
   };
 }
 

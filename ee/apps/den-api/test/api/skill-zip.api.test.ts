@@ -183,3 +183,39 @@ test("a member who can view a skill gets a download ticket for that skill only a
   const archive = readSkillZip(Buffer.from(await downloaded.arrayBuffer()))
   assert.deepEqual(archive.files.map((file) => [file.path, [...file.bytes]]), [["references/brand.png", [...logo]]])
 })
+
+test("a skill synced from a repository is read-only: edits are refused with where to change it, reads and downloads still work", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("Sam Synced"), "Synced skill org")
+  const ownerToken = await den.mintMcpToken(owner, orgId)
+  const skillName = `synced-skill-${den.stamp}`
+  const skillMarkdown = `---\nname: ${skillName}\ndescription: Comes from the brand repository.\n---\n\nUse references/brand.png.`
+  const imported = await send(owner, orgId, "POST", "/v1/plugins/skill-zip", zipForm(buildZip([
+    { name: `${skillName}/SKILL.md`, bytes: bytes(skillMarkdown) },
+    { name: `${skillName}/references/brand.png`, bytes: logo },
+  ])))
+  assert.equal(imported.status, 201, JSON.stringify(imported.json))
+  const loaded = await den.callMcpTool(ownerToken, "get_skill", { name: skillName })
+  const configObjectId = String(field(loaded.structured, "capability")).split(":")[2] ?? ""
+
+  const { db } = await import("../../src/db.js")
+  const { ConfigObjectTable } = await import("@openwork-ee/den-db/schema")
+  const { eq } = await import("@openwork-ee/den-db/drizzle")
+  await db.update(ConfigObjectTable).set({ sourceMode: "connector" }).where(eq(ConfigObjectTable.id, configObjectId))
+
+  const edit = await den.request(owner.token, "POST", `/v1/config-objects/${configObjectId}/versions`, { orgId, body: { input: { rawSourceText: `${skillMarkdown}\nEdited here.` } } })
+  assert.equal(edit.status, 409, summary(edit))
+  assert.equal(field(edit.body, "error"), "source_managed")
+  assert.match(String(field(edit.body, "message")), /read-only here\. Change it in the repository/)
+
+  const zipEdit = await send(owner, orgId, "POST", `/v1/config-objects/${configObjectId}/skill-zip`, zipForm(writeSkillZip({ folder: skillName, skillMarkdown, files: [] })))
+  assert.equal(zipEdit.status, 409, JSON.stringify(zipEdit.json))
+  assert.equal(field(zipEdit.json, "error"), "source_managed")
+
+  const agentEdit = await den.callMcpTool(ownerToken, "update_skill", { skillId: configObjectId, skillMarkdown: `${skillMarkdown}\nEdited by an agent.` })
+  assert.match(agentEdit.raw, /source_managed/)
+
+  const unchanged = await den.callMcpTool(ownerToken, "get_skill", { name: skillName })
+  assert.equal(text(field(unchanged.structured, "content"), "content").includes("Edited"), false)
+  assert.deepEqual(list(field(unchanged.structured, "files")).map((file) => file.path), ["references/brand.png"])
+  assert.equal((await send(owner, orgId, "GET", `/v1/config-objects/${configObjectId}/skill-zip`)).status, 200)
+})

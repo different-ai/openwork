@@ -221,6 +221,11 @@ const externalKeyConflictSchema = z.object({
   message: z.string().optional(),
 }).meta({ ref: "PluginArchExternalKeyConflictError" })
 
+const sourceManagedConflictSchema = z.object({
+  error: z.literal("source_managed"),
+  message: z.string().optional(),
+}).meta({ ref: "PluginArchSourceManagedError" })
+
 const marketplaceConflictSchema = z.object({
   error: z.string(),
   message: z.string().optional(),
@@ -571,6 +576,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
         401: jsonResponse("The caller must be signed in to create config object versions.", unauthorizedSchema),
         403: jsonResponse("The caller lacks permission to edit this config object.", forbiddenSchema),
         404: jsonResponse("The config object could not be found.", notFoundSchema),
+        409: jsonResponse("The config object is synced from a connected source and is read-only (source_managed). Change it in the source repository.", sourceManagedConflictSchema),
       },
     }),
     async (c: OrgContext) => {
@@ -596,6 +602,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
         401: jsonResponse("The caller must be signed in to update skills.", unauthorizedSchema),
         403: jsonResponse("The caller lacks permission to edit this skill.", forbiddenSchema),
         404: jsonResponse("The skill could not be found.", notFoundSchema),
+        409: jsonResponse("The skill is synced from a connected source and is read-only (source_managed). Change it in the source repository.", sourceManagedConflictSchema),
         413: jsonResponse("The archive is larger than 40 MB.", invalidRequestSchema),
       },
     }),
