@@ -27,6 +27,7 @@ export { default as landingAdConsent } from "@openwork/features/flags/landing-ad
 export { default as landingDownloadLinkEmail } from "@openwork/features/flags/landing-download-link-email"
 export { default as managedDeployments } from "@openwork/features/flags/managed-deployments"
 export { default as managedOpencodeConfig } from "@openwork/features/flags/managed-opencode-config"
+export { default as mcpLibrary } from "@openwork/features/flags/mcp-library"
 export { default as notify } from "@openwork/features/flags/notify"
 export { default as onboardingEmails } from "@openwork/features/flags/onboarding-emails"
 export { default as opencodeV2Only } from "@openwork/features/flags/opencode-v2-only"

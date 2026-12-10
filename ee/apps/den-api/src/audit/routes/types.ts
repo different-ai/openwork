@@ -60,11 +60,13 @@ export const MCP_CONSUMPTION_EXCLUSIONS: readonly AuditExclusion[] = [
   { method: "ALL", path: "/mcp", reason: "Streamable HTTP MCP transport for desktop agents; tool calls re-enter covered REST routes with origin mcp." },
   { method: "ALL", path: "/mcp/agent-chat", reason: "Restricted standing-chat transport; tool calls are recorded at the connector service layer." },
   { method: "ALL", path: "/mcp/agent", reason: "Agent MCP transport (search_capabilities/execute_capability) for desktop, external OAuth MCP clients and headless runs; direct service mutations are audited at the service layer." },
+  { method: "ALL", path: "/mcp/library", reason: "Read-only Library MCP transport for OAuth clients; tool calls do not change workspace data." },
   { method: "ALL", path: "/mcp/agent/connections/:connectionId", reason: "Per-connection MCP proxy through which agents consume an external MCP server or an authored App's MCP server." },
   { method: "ALL", path: "/mcp/admin", reason: "Platform-admin MCP transport consumed by agents; its org-mutating tools are audited at the service layer." },
   { method: "ALL", path: "/mcp/public/apps/:appIdOrName", reason: "An App marked public, consumed without sign-in: it serves only the App's current revision and has no tools, so it changes nothing. Marking an App public is an App write through create_app or update_app, audited at the service layer." },
   { method: "GET", path: "/mcp/.well-known/oauth-protected-resource", reason: "Static OAuth protected-resource metadata MCP clients fetch to consume /mcp." },
   { method: "GET", path: "/mcp/agent/.well-known/oauth-protected-resource", reason: "Static OAuth protected-resource metadata MCP clients fetch to consume /mcp/agent." },
+  { method: "GET", path: "/mcp/library/.well-known/oauth-protected-resource", reason: "OAuth protected-resource metadata MCP clients fetch to consume /mcp/library." },
   { method: "GET", path: "/mcp/admin/.well-known/oauth-protected-resource", reason: "Static OAuth protected-resource metadata MCP clients fetch to consume /mcp/admin." },
 ]
 
@@ -93,6 +95,7 @@ export const HIGH_VOLUME_EXCLUSIONS: readonly AuditExclusion[] = [
   { method: "GET", path: "/.well-known/oauth-protected-resource", reason: "Not audited. Public static RFC 9728 OAuth protected-resource metadata polled by OAuth and MCP clients." },
   { method: "GET", path: "/.well-known/oauth-protected-resource/mcp", reason: "Not audited. Public static RFC 9728 OAuth protected-resource metadata polled by MCP clients." },
   { method: "GET", path: "/.well-known/oauth-protected-resource/mcp/agent", reason: "Not audited. Public static RFC 9728 OAuth protected-resource metadata polled by MCP clients." },
+  { method: "GET", path: "/.well-known/oauth-protected-resource/mcp/library", reason: "Not audited. Public static RFC 9728 Library metadata polled by MCP clients." },
   { method: "GET", path: "/.well-known/oauth-protected-resource/mcp/admin", reason: "Not audited. Public static RFC 9728 OAuth protected-resource metadata polled by MCP clients." },
   { method: "GET", path: "/oauth/client-metadata.json", reason: "Not audited. Public static OAuth client metadata document." },
   { method: "GET", path: "/docs", reason: "Not audited. Public static API documentation page." },

@@ -8,6 +8,7 @@ import {
   DEN_MCP_FIRST_PARTY_CLIENT_ID,
   DEN_MCP_FIRST_PARTY_RESOURCES,
   DEN_MCP_GRANT_ID_CLAIM,
+  DEN_MCP_LIBRARY_RESOURCE,
   DEN_MCP_SIGN_IN_ID_CLAIM,
   DEN_MCP_OPAQUE_ACCESS_TOKEN_PREFIX,
   DEN_MCP_ORG_ID_CLAIM,
@@ -22,7 +23,7 @@ import { env } from "../env.js"
 import { publicRequestUrl } from "../request-url.js"
 import { DEN_JWT_SIGNING_ALGORITHM, getDenAuthIssuer } from "./jwt-policy.js"
 import { mcpProtectedResourceMetadataUrl, mcpRouteResource, resolveMcpResourceFromRequest, type McpResourceRoute } from "./resource.js"
-import { DEN_MCP_REQUESTED_SCOPE } from "./scopes.js"
+import { DEN_MCP_LIBRARY_SCOPE, DEN_MCP_READ_SCOPE, DEN_MCP_REQUESTED_SCOPE, DEN_MCP_WRITE_SCOPE } from "./scopes.js"
 import { getMcpGrantLiveness } from "./grant-liveness.js"
 import { getMcpSignInLiveness } from "./sign-in-liveness.js"
 import { getMcpSessionLiveness } from "./session-liveness.js"
@@ -45,6 +46,16 @@ type VerifiedMcpToken = {
   source: McpTokenSource
 }
 
+type McpScopePolicy = {
+  accepted: readonly string[]
+  requested: string
+}
+
+const defaultScopePolicy: McpScopePolicy = {
+  accepted: [DEN_MCP_READ_SCOPE, DEN_MCP_WRITE_SCOPE],
+  requested: DEN_MCP_REQUESTED_SCOPE,
+}
+
 export type McpAuthResourceContext = {
   route: McpResourceRoute
   resourceUrl: string
@@ -53,6 +64,7 @@ export type McpAuthResourceContext = {
   firstPartyResources: readonly string[]
   requestId?: string
   agentChatOnly?: boolean
+  scopePolicy?: McpScopePolicy
 }
 
 const MCP_JWT_SIGNING_ALGORITHMS = [DEN_JWT_SIGNING_ALGORITHM]
@@ -67,14 +79,17 @@ export function getMcpResourceContext(request: Request, route: McpResourceRoute,
     route,
     parentResource,
     agentResource: DEN_MCP_OAUTH_RESOURCE,
+    libraryResource: DEN_MCP_LIBRARY_RESOURCE,
   })
+  const library = route === "library"
   return {
     route,
     resourceUrl,
     metadataUrl: mcpProtectedResourceMetadataUrl(resourceUrl),
-    oauthResources: route === "agent" ? [DEN_MCP_OAUTH_RESOURCE] : [],
-    firstPartyResources: DEN_MCP_FIRST_PARTY_RESOURCES,
+    oauthResources: route === "agent" || library ? [DEN_MCP_OAUTH_RESOURCE] : [],
+    firstPartyResources: library ? [] : DEN_MCP_FIRST_PARTY_RESOURCES,
     requestId,
+    ...(library ? { scopePolicy: { accepted: [DEN_MCP_LIBRARY_SCOPE], requested: DEN_MCP_LIBRARY_SCOPE } } : {}),
   }
 }
 
@@ -192,6 +207,7 @@ export function isFirstPartyMcpPrincipal(principal: McpPrincipal): boolean {
 
 function bearerChallenge(input: {
   metadataUrl: string
+  scope: string
   error?: "invalid_token" | "insufficient_scope"
   message?: string
 }) {
@@ -199,7 +215,7 @@ function bearerChallenge(input: {
     input.error ? `error="${input.error}"` : null,
     input.message ? `error_description="${input.message.replace(/"/g, "'")}"` : null,
     `resource_metadata="${input.metadataUrl}"`,
-    `scope="${DEN_MCP_REQUESTED_SCOPE}"`,
+    `scope="${input.scope}"`,
   ].filter((entry): entry is string => typeof entry === "string")
   return `Bearer ${params.join(", ")}`
 }
@@ -246,7 +262,7 @@ function hasAcceptedResource(payload: Record<string, unknown>, source: McpTokenS
     return false
   }
 
-  if (source === "jwt" && options.route !== "agent") {
+  if (source === "jwt" && options.route !== "agent" && options.route !== "library") {
     return false
   }
 
@@ -335,13 +351,15 @@ async function verifyOpaqueMcpToken(token: string) {
 export async function verifyMcpRequest(headers: Headers, optionsInput?: string | McpAuthResourceContext): Promise<McpPrincipal | Response> {
   const options = verifyOptions(optionsInput)
   const referenceId = options.requestId ?? "unknown"
+  const scopePolicy = options.scopePolicy ?? defaultScopePolicy
+  const challenge = { metadataUrl: options.metadataUrl, scope: scopePolicy.requested }
   const token = readBearerToken(headers)
   if (!token) {
     return mcpJsonResponse(401, {
       error: "missing_mcp_token",
       message: "Provide a Bearer token with MCP scope to access this resource.",
       referenceId,
-    }, bearerChallenge({ metadataUrl: options.metadataUrl }))
+    }, bearerChallenge(challenge))
   }
 
   let verifiedToken: VerifiedMcpToken | null
@@ -360,7 +378,7 @@ export async function verifyMcpRequest(headers: Headers, optionsInput?: string |
       verifiedToken = null
     }
   } else {
-    const payload = await verifyOpaqueMcpToken(token)
+    const payload = options.route === "library" ? null : await verifyOpaqueMcpToken(token)
     verifiedToken = payload ? { payload, source: "opaque" } : null
   }
   if (!verifiedToken) {
@@ -370,20 +388,20 @@ export async function verifyMcpRequest(headers: Headers, optionsInput?: string |
       oauthError: "invalid_token",
       message,
       referenceId,
-    }, bearerChallenge({ metadataUrl: options.metadataUrl, error: "invalid_token", message }))
+    }, bearerChallenge({ ...challenge, error: "invalid_token", message }))
   }
   const { payload, source } = verifiedToken
 
   const scopes = readScopes(payload)
-  if (!scopes.has("mcp:read") && !scopes.has("mcp:write")) {
+  if (!scopePolicy.accepted.some((scope) => scopes.has(scope))) {
     const message = "The MCP bearer token is missing required MCP scopes."
     return mcpJsonResponse(403, {
       error: "insufficient_mcp_scope",
       oauthError: "insufficient_scope",
       message,
       referenceId,
-      scope: DEN_MCP_REQUESTED_SCOPE,
-    }, bearerChallenge({ metadataUrl: options.metadataUrl, error: "insufficient_scope", message }))
+      scope: scopePolicy.requested,
+    }, bearerChallenge({ ...challenge, error: "insufficient_scope", message }))
   }
 
   if (readStringClaim(payload, DEN_MCP_TOKEN_USE_CLAIM) !== "mcp") {
@@ -393,7 +411,7 @@ export async function verifyMcpRequest(headers: Headers, optionsInput?: string |
       oauthError: "invalid_token",
       message,
       referenceId,
-    }, bearerChallenge({ metadataUrl: options.metadataUrl, error: "invalid_token", message }))
+    }, bearerChallenge({ ...challenge, error: "invalid_token", message }))
   }
 
   const agentChat = personalAgentChatTurnId(scopes) !== undefined
@@ -408,7 +426,7 @@ export async function verifyMcpRequest(headers: Headers, optionsInput?: string |
       oauthError: "invalid_token",
       message,
       referenceId,
-    }, bearerChallenge({ metadataUrl: options.metadataUrl, error: "invalid_token", message }))
+    }, bearerChallenge({ ...challenge, error: "invalid_token", message }))
   }
 
   const userId = typeof payload.sub === "string" ? payload.sub : null
@@ -420,7 +438,7 @@ export async function verifyMcpRequest(headers: Headers, optionsInput?: string |
       oauthError: "invalid_token",
       message,
       referenceId,
-    }, bearerChallenge({ metadataUrl: options.metadataUrl, error: "invalid_token", message }))
+    }, bearerChallenge({ ...challenge, error: "invalid_token", message }))
   }
 
   const grantId = readStringClaim(payload, DEN_MCP_GRANT_ID_CLAIM)
@@ -441,7 +459,7 @@ export async function verifyMcpRequest(headers: Headers, optionsInput?: string |
         oauthError: "invalid_token",
         message,
         referenceId,
-      }, bearerChallenge({ metadataUrl: options.metadataUrl, error: "invalid_token", message }))
+      }, bearerChallenge({ ...challenge, error: "invalid_token", message }))
     }
   } else if (!isHeadlessRunMcpToken(payload, source)) {
     const sessionId = readStringClaim(payload, "sid")
@@ -452,7 +470,7 @@ export async function verifyMcpRequest(headers: Headers, optionsInput?: string |
         oauthError: "invalid_token",
         message,
         referenceId,
-      }, bearerChallenge({ metadataUrl: options.metadataUrl, error: "invalid_token", message }))
+      }, bearerChallenge({ ...challenge, error: "invalid_token", message }))
     }
 
     const sessionLiveness = await getMcpSessionLiveness(sessionId)
@@ -471,7 +489,7 @@ export async function verifyMcpRequest(headers: Headers, optionsInput?: string |
         oauthError: "invalid_token",
         message,
         referenceId,
-      }, bearerChallenge({ metadataUrl: options.metadataUrl, error: "invalid_token", message }))
+      }, bearerChallenge({ ...challenge, error: "invalid_token", message }))
     }
   }
 
@@ -487,7 +505,7 @@ export async function verifyMcpRequest(headers: Headers, optionsInput?: string |
     if (liveness === "missing") {
       const message = "The MCP bearer token sign-in is missing or revoked."
       return mcpJsonResponse(401, { error: "mcp_sign_in_revoked", oauthError: "invalid_token", message, referenceId },
-        bearerChallenge({ metadataUrl: options.metadataUrl, error: "invalid_token", message }))
+        bearerChallenge({ ...challenge, error: "invalid_token", message }))
     }
   }
 

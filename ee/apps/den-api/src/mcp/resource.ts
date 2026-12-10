@@ -23,15 +23,15 @@ export function deriveDenMcpResource(betterAuthUrl: string, webAppHosts: readonl
   return `${origin}/mcp`
 }
 
-export type McpResourceRoute = "mcp" | "agent" | "admin"
+export type McpResourceRoute = "mcp" | "agent" | "admin" | "library"
 
-export function mcpEndpointResource(resource: string, endpoint: "agent" | "admin"): string {
+export function mcpEndpointResource(resource: string, endpoint: Exclude<McpResourceRoute, "mcp">): string {
   return `${resource.replace(/\/+$/, "")}/${endpoint}`
 }
 
-export function deriveDenMcpAgentResource(input: { apiPublicUrl: string | undefined; mcpResource: string }): string {
+export function deriveDenMcpPublicEndpointResource(input: { apiPublicUrl: string | undefined; mcpResource: string; endpoint: "agent" | "library" }): string {
   const base = input.apiPublicUrl ? `${input.apiPublicUrl.replace(/\/+$/, "")}/mcp` : input.mcpResource
-  return mcpEndpointResource(base, "agent")
+  return mcpEndpointResource(base, input.endpoint)
 }
 
 export function mcpProtectedResourceMetadataUrl(resource: string): string {
@@ -44,8 +44,11 @@ export function mcpRouteResource(input: {
   route: McpResourceRoute
   parentResource: string
   agentResource: string
+  libraryResource: string
 }): string {
-  return input.route === "agent" ? input.agentResource : input.parentResource
+  if (input.route === "agent") return input.agentResource
+  if (input.route === "library") return input.libraryResource
+  return input.parentResource
 }
 
 export function resolveMcpResourceFromRequest(

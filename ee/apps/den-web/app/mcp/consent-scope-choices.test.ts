@@ -108,3 +108,15 @@ test("extra whitespace and duplicates do not create additional choices or permis
   assert.equal(choices.length, 2);
   assert.equal(selectedConsentScope(requested, choices[1].scopes), "mcp:read");
 });
+
+test("a Library connection is described as read access to skills and saved workflow results only", () => {
+  const library = "Read your team's skills and saved workflow results";
+  assert.deepEqual(mcpPermissionLines("library:read"), [library]);
+  assert.deepEqual(mcpPermissionLines("offline_access library:read"), [library, "Stay connected until you remove it"]);
+  assert.deepEqual(mcpPermissionLines("mcp:read mcp:write offline_access openid profile email"), [
+    "See your name and email",
+    "Find and read what is in this workspace",
+    "Use your connected tools, including actions that create, change, or delete data",
+    "Stay connected until you remove it",
+  ]);
+});

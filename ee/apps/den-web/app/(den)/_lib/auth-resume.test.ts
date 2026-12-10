@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { getAuthResumeUrl, signsInInPlace } from "./auth-resume";
+import { getMcpOAuthSelectOrganizationRoute } from "./mcp-oauth-route";
 
 const origin = "https://den.example.test";
 const search = `?id=cob_${"0".repeat(26)}&org=org_${"1".repeat(26)}`;
@@ -17,6 +18,12 @@ test("only the exact artifact route signs in in place", () => {
     assert.equal(signsInInPlace(pathname), false);
     assert.equal(getAuthResumeUrl({ pathname, search }, origin), null);
   }
+});
+
+test("Library-only OAuth sign-in keeps the request query for consent and social sign-in", () => {
+  const query = "response_type=code&client_id=example&scope=library%3Aread+offline_access&state=example";
+  assert.equal(getMcpOAuthSelectOrganizationRoute(`?${query}`), `/mcp/select-organization?${query}`);
+  assert.equal(getAuthResumeUrl({ pathname: "/", search: `?${query}` }, origin), `${origin}/?${query}`);
 });
 
 test("existing in-place links still resume on the same path", () => {

@@ -6,7 +6,7 @@ import type { Hono } from "hono"
 import type { Context } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
-import { auth, DEN_MCP_OAUTH_RESOURCE, normalizeMcpOAuthResource } from "../../auth.js"
+import { auth, DEN_MCP_LIBRARY_RESOURCE, DEN_MCP_OAUTH_RESOURCE, normalizeMcpOAuthResource } from "../../auth.js"
 import { buildLoginOptionsSessionCookieClearHeaders, normalizeLoginEmail, resolveLoginOptionKind } from "../../auth-login-options.js"
 import { verifyBotProtection } from "../../bot-protection.js"
 import {
@@ -21,6 +21,7 @@ import {
 import { db } from "../../db.js"
 import { withDesktopDeviceClaimRequest } from "../../desktop-device-login.js"
 import { env } from "../../env.js"
+import { deploymentFeatureEnabled } from "../../features.js"
 import { findDomainSsoRequirement, listOrganizationSsoSignInOptions, ssoSignInUrl } from "../../organization-sso-access.js"
 import { resolveLoginSsoRouting } from "@openwork-ee/den-sso"
 import {
@@ -32,7 +33,7 @@ import {
   verifyInitialAdminBootstrap,
 } from "../../initial-admin-bootstrap.js"
 import { getInvalidMcpOAuthRedirectUris, isAllowedMcpOAuthRedirectUri, MCP_OAUTH_REDIRECT_URI_ERROR_DESCRIPTION } from "../../mcp/oauth-client-policy.js"
-import { normalizeMcpOAuthClientScope } from "../../mcp/scopes.js"
+import { DEN_MCP_LIBRARY_SCOPE, hasUnsupportedLibraryOAuthScope, normalizeMcpOAuthClientScope } from "../../mcp/scopes.js"
 import { isPoppyClientId } from "../../poppy/client-profile.js"
 import { isPoppySignInGrant, normalizeRefreshGrantError } from "../../poppy/sign-in-policy.js"
 import { withPoppyProtectedResources } from "../../poppy/discovery.js"
@@ -114,7 +115,7 @@ function readOAuthScopeList(scope: string | null) {
 }
 
 function hasMcpOAuthScope(scopes: readonly string[]) {
-  return scopes.some((scope) => scope === "mcp:read" || scope === "mcp:write")
+  return scopes.some((scope) => scope === "mcp:read" || scope === "mcp:write" || scope === DEN_MCP_LIBRARY_SCOPE)
 }
 
 function readStoredOAuthClientScopes(scopes: string | null) {
@@ -129,14 +130,18 @@ function readStoredOAuthClientScopes(scopes: string | null) {
   return readOAuthScopeList(scopes)
 }
 
-async function registeredClientHasMcpScope(clientId: string) {
+async function registeredClientScopes(clientId: string) {
   const [client] = await db.$primary
     .select({ scopes: OAuthClientTable.scopes })
     .from(OAuthClientTable)
     .where(eq(OAuthClientTable.clientId, clientId))
     .limit(1)
 
-  return client ? hasMcpOAuthScope(readStoredOAuthClientScopes(client.scopes)) : false
+  return readStoredOAuthClientScopes(client?.scopes ?? null)
+}
+
+async function registeredClientHasMcpScope(clientId: string) {
+  return hasMcpOAuthScope(await registeredClientScopes(clientId))
 }
 
 function normalizeMcpOAuthResourceParams(searchParams: URLSearchParams, tokenEndpoint: boolean, resourceRequired: boolean): McpOAuthResourceNormalization {
@@ -191,8 +196,25 @@ async function normalizeMcpOAuthUrl(request: Request) {
   if (params.getAll("client_id").length > 1 && params.getAll("client_id").some(isPoppyClientId)) {
     return oauthRegistrationError(400, "invalid_request", "client_id must not be repeated.")
   }
-  const requestHasMcpScope = hasMcpOAuthScope(readOAuthScopeList(params.get("scope")))
-  if (!personalAgent && !requestHasMcpScope && !(clientId && await registeredClientHasMcpScope(clientId))) return request
+
+  const scopeOmitted = !params.has("scope")
+  const libraryResource = params.getAll("resource").some((resource) => resource.replace(/\/+$/, "") === DEN_MCP_LIBRARY_RESOURCE)
+  const scopes = params.getAll("scope").flatMap(readOAuthScopeList)
+  if (libraryResource && scopeOmitted) scopes.push(DEN_MCP_LIBRARY_SCOPE)
+  if (libraryResource && hasUnsupportedLibraryOAuthScope(scopes)) {
+    return oauthRegistrationError(400, "invalid_scope", "The OpenWork Library resource does not support one or more requested scopes.")
+  }
+  if (scopes.includes(DEN_MCP_LIBRARY_SCOPE) && !await deploymentFeatureEnabled("mcpLibrary")) {
+    return oauthRegistrationError(400, "invalid_scope", "OpenWork Library access is not available.")
+  }
+
+  const requestHasMcpScope = hasMcpOAuthScope(scopes)
+  const clientScopes = clientId && !requestHasMcpScope ? await registeredClientScopes(clientId) : []
+  const legacyDefault = scopeOmitted && clientScopes.includes(DEN_MCP_LIBRARY_SCOPE)
+  if (libraryResource && scopeOmitted) params.set("scope", DEN_MCP_LIBRARY_SCOPE)
+  if (legacyDefault) params.set("scope", clientScopes.filter((scope) => scope !== DEN_MCP_LIBRARY_SCOPE).join(" "))
+  const scopeChanged = scopeOmitted && params.has("scope")
+  if (!personalAgent && !libraryResource && !requestHasMcpScope && !hasMcpOAuthScope(clientScopes)) return request
 
   const redirectUri = params.get("redirect_uri")
   if (redirectUri && !isAllowedMcpOAuthRedirectUri(redirectUri)) {
@@ -201,7 +223,7 @@ async function normalizeMcpOAuthUrl(request: Request) {
 
   const result = normalizeMcpOAuthResourceParams(params, false, !personalAgent)
   if (!result.ok) return result.response
-  if (!result.changed) return request
+  if (!result.changed && !scopeChanged) return request
   return post ? replaceOAuthForm(request, params) : new Request(url, request)
 }
 
@@ -416,7 +438,9 @@ async function rewriteMcpClientRegistrationRequest(request: Request, path: strin
 
   const normalizedScope = normalizeMcpOAuthClientScope(body.scope)
   if (normalizedScope) {
-    body.scope = normalizedScope
+    const registrationScope = readOAuthScopeList(normalizedScope).filter((scope) => scope !== DEN_MCP_LIBRARY_SCOPE).join(" ")
+    if (registrationScope) body.scope = registrationScope
+    else delete body.scope
   }
 
   if (body.application_type === undefined && hasLoopbackRedirectUri(body.redirect_uris)) {

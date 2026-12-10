@@ -273,6 +273,7 @@
               "model-context-protocol/opencode",
               "model-context-protocol/claude-code",
               "model-context-protocol/codex",
+              "model-context-protocol/claude-and-chatgpt-connector",
               "model-context-protocol/claude-desktop",
               "model-context-protocol/chatgpt",
               "model-context-protocol/cursor",
