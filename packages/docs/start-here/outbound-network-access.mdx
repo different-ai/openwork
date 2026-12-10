@@ -64,7 +64,7 @@ Approve Den separately from desktop clients. A self-hosted Den behind VPN or ins
 | Destination | Requirement | Why it is reached | What breaks when blocked |
 | --- | --- | --- | --- |
 | Your MySQL-compatible database host | Required | Den control-plane state. | Den cannot start, migrate, sign users in, or store organization state. |
-| Your SMTP host or Resend | Optional | Transactional email when configured. | Invites, lifecycle, or notification email cannot send. |
+| Your SMTP host, Resend, or Amazon SES (`email.<region>.amazonaws.com`) | Optional | Transactional email when configured. | Invites, lifecycle, or notification email cannot send. |
 | `api.github.com`, `raw.githubusercontent.com` | Opt-in | GitHub-hosted plugin import and sync. | Plugin import cannot inspect repos or download manifests, skills, commands, agents, or MCP configs. |
 | Google Workspace hosts | Opt-in | Google OAuth and APIs. | Google sign-in or Workspace actions fail. |
 | `slack.com`, `files.slack.com` | Opt-in | Uploading a member's files to Slack when Slack file uploads are turned on. | Slack file uploads fail; other Slack connector tools are unaffected. |
