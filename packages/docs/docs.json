@@ -379,6 +379,12 @@
             ]
           },
           {
+            "group": "Command reference",
+            "pages": [
+              "cloud/cli/notify"
+            ]
+          },
+          {
             "group": "Alpha commands",
             "pages": [
               "cloud/cli/computers",
