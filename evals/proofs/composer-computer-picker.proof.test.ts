@@ -7,22 +7,42 @@ const headerButton = { testId: "composer-computer-picker" };
 const buttonSelector = `[data-testid="${headerButton.testId}"]`;
 const headerButtonSelector = `[data-session-header] [data-session-header-computer-slot="primary"] ${buttonSelector}`;
 const menuSelector = "[data-composer-computer-menu]";
+const menuHeading = "Run this chat on";
 const optionTestId = "composer-computer-option";
-const optionSelector = `[data-testid="${optionTestId}"]`;
+const optionSelector = `${menuSelector} [data-testid="${optionTestId}"]`;
 const optionWithId = (id: string) => `${optionSelector}[data-computer-id="${id}"]`;
+const disabled = ':disabled, [aria-disabled="true"], [data-disabled]';
+const showMore = { testId: "composer-computer-show-more", role: "menuitem" } as const;
+const showUnsupported = { testId: "composer-computer-show-unsupported", role: "menuitem" } as const;
+const labAction = { testId: "composer-computer-action", role: "menuitem" } as const;
+const allowDialog = { testId: "composer-computer-allow-dialog", role: "dialog" } as const;
 const localId = "this-computer";
 const localName = "Studio Mac";
 const buildName = "Build box";
-const scratchName = "Scratch VM";
+const labName = "Lab VM";
 
 test("a workspace member can choose which computer runs their chat from the header", async ({ world, user, probe, step, evidence }) => {
-  const inactiveHeading = { testId: "composer-computer-group-inactive" };
   const visibleRows = async (selector: string) => (await probe.dom(selector)).elements.filter(({ rect }) => rect.width > 0 && rect.height > 0);
   const seeHeaderSelection = async (id: string, name: string) => {
-    const label = new RegExp(`^Where this chat runs: ${name}\\. OpenWork is (?:not )?connected\\.$`);
-    await user.see({ ...headerButton, role: "button", label }, { timeoutMs: 20_000 });
-    const buttons = await visibleRows(`${headerButtonSelector}[data-computer-selected="${id}"][aria-label^="Where this chat runs: ${name}."]`);
+    await user.see({ ...headerButton, role: "button", label: new RegExp(`Where this chat runs: ${name}`) }, { timeoutMs: 20_000 });
+    const buttons = await visibleRows(`${headerButtonSelector}[data-computer-selected="${id}"][aria-label^="Where this chat runs: ${name}"]`);
     expect(buttons.map(button => button.text)).toEqual([""]);
+  };
+  const seeSelection = async (id: string, name: string) => {
+    await seeHeaderSelection(id, name);
+    const state = await world.computerState();
+    expect(state.selectedId).toBe(id);
+    return state;
+  };
+  const seeMenuHeading = async () => {
+    await user.see({ text: menuHeading });
+    const [menu] = await visibleRows(menuSelector);
+    const [heading] = await visibleRows(`${menuSelector} > :first-child`);
+    if (!menu || !heading) throw new Error("Expected the open computer menu and its heading.");
+    expect(heading.text).toContain(menuHeading);
+    expect(heading.rect.top).toBeGreaterThanOrEqual(menu.rect.top);
+    expect(heading.rect.bottom).toBeLessThanOrEqual(menu.rect.bottom);
+    return { menu, heading };
   };
   const clickComputer = async (id: string) => {
     const [target] = await visibleRows(optionWithId(id));
@@ -32,7 +52,7 @@ test("a workspace member can choose which computer runs their chat from the head
     await user.click({ testId: optionTestId, nth: index });
   };
 
-  const before = await step("before: the header button shows where this chat runs", async () => {
+  await step("The header button names the computer running this chat", async () => {
     await user.resizeViewport({ width: 1440, height: 1000, deviceScaleFactor: 1 });
     await user.click({ testId: `sidebar-session-${world.chat.sessionId}` });
     await user.see("composer");
@@ -45,80 +65,119 @@ test("a workspace member can choose which computer runs their chat from the head
     evidence.recordAssertionEvidence("The icon-only header button names the current computer for screen readers", `${localName}; ${composerButtons} picker buttons in the message box.`, composerButtons === 0);
     expect(composerButtons).toBe(0);
     await user.screenshot();
-    return state;
   });
 
-  await step("the menu opens below the header button with recently active computers first", async () => {
+  await step("The menu opens below the header button with pickable computers first", async () => {
     await user.click(headerButton);
-    await user.see({ testId: "composer-computer-group-recent" }, { text: "Recently active" });
-    await user.see(inactiveHeading, { text: "Not recently active" });
+    await user.see(labAction, { text: /Allow access/ });
+    const { menu, heading } = await seeMenuHeading();
     const [button] = await visibleRows(headerButtonSelector);
-    const [menu] = await visibleRows(menuSelector);
-    const opensBelow = Boolean(button && menu && menu.rect.top >= button.rect.bottom);
+    const opensBelow = Boolean(button && menu.rect.top >= button.rect.bottom);
     expect(opensBelow).toBe(true);
     expect(await visibleRows(`${optionWithId(localId)}[aria-checked="true"]`)).toHaveLength(1);
-    const groups: Array<"recent" | "inactive"> = ["recent", "inactive"];
-    const order = (await Promise.all(before.computers.flatMap(computer => groups.map(async group => {
-      const [row] = await visibleRows(`${optionWithId(computer.id)}[data-computer-group="${group}"]`);
-      if (!row) return null;
-      expect(row.text.startsWith(computer.name)).toBe(true);
-      return { name: computer.name, group, top: row.rect.top };
-    })))).flatMap(row => row ? [row] : []).sort((a, b) => a.top - b.top);
-    const firstOldRow = order.findIndex(row => row.group === "inactive");
-    const recentFirst = firstOldRow > 0 && order.slice(firstOldRow).every(row => row.group === "inactive");
-    const olderHeading = `[data-testid="${inactiveHeading.testId}"]`;
-    const selectableScratch = await visibleRows(`${olderHeading} ~ ${optionWithId(world.scratch.id)}[data-computer-group="inactive"]:not(:disabled, [aria-disabled="true"], [data-disabled])`);
-    expect(order).toHaveLength((await visibleRows(optionSelector)).length);
-    expect(recentFirst).toBe(true);
-    expect(order.filter(row => row.name === buildName && row.group === "recent")).toHaveLength(2);
-    expect(selectableScratch).toHaveLength(1);
-    expect(selectableScratch[0]?.text).toContain(scratchName);
+    const [needsSetup] = await visibleRows(`${menuSelector} [data-testid="composer-computer-group-needs-setup"]`);
+    expect(needsSetup?.text).toContain("Needs setup");
+    const available = await visibleRows(`${optionSelector}[data-computer-group="available"][role="menuitemradio"]:not(${disabled})`);
+    expect(available.length).toBeGreaterThanOrEqual(3);
+    const pickableFirst = available.every(({ rect }) => heading.rect.bottom <= rect.top && needsSetup && rect.bottom <= needsSetup.rect.top);
+    expect(pickableFirst).toBe(true);
+    const rows = await visibleRows(`${optionSelector}, ${menuSelector} [data-testid="${labAction.testId}"]`);
+    const rowText = rows.map(row => row.text).join("\n");
+    expect(rowText).not.toContain("Settings > Devices");
+    expect(rowText).not.toContain("Not allowed yet.");
     const details = await Promise.all([world.build.id, world.duplicate.id].map(async id => {
-      const rows = await visibleRows(`${optionWithId(id)} [data-testid="composer-computer-differentiator"]`);
-      expect(rows).toHaveLength(1);
-      return rows[0]?.text ?? "";
+      const rowSelector = `${optionWithId(id)}[data-computer-group="available"]`;
+      const [name] = await visibleRows(`${rowSelector} [title="${buildName}"]`);
+      const [label] = await visibleRows(`${rowSelector} [data-testid="composer-computer-differentiator"]`);
+      if (!name || !label) throw new Error("Expected each Build box to show a name and a right-hand label.");
+      expect(name.text).toContain(buildName);
+      expect(label.rect.left).toBeGreaterThan(name.rect.right);
+      return label.text;
     }));
     const distinguishable = details.every(Boolean) && new Set(details).size === 2;
     expect(distinguishable).toBe(true);
-    evidence.recordAssertionEvidence("Recent computers come first, and the two Build boxes can be told apart", `${order.map(row => `${row.name} (${row.group})`).join(" → ")}; Build box details: ${details.join(" / ")}; ${scratchName} is selectable.`, opensBelow && recentFirst && distinguishable && selectableScratch.length === 1);
+    evidence.recordAssertionEvidence("Pickable computers come first and the two Build boxes can be told apart", `${available.length} pickable rows before Needs setup; Build box labels: ${details.join(" / ")}.`, opensBelow && pickableFirst && distinguishable);
     await user.screenshot();
   });
 
-  await step("the unavailable Lab VM says how to enable it in Settings > Devices", async () => {
-    const devicesAction = { testId: "composer-computer-open-devices-settings" };
-    const actionLabel = "Open Settings > Devices";
-    await user.see({ ...devicesAction, role: "menuitem" }, { text: actionLabel });
-    const [menu] = await visibleRows(menuSelector);
-    const [row] = await visibleRows(`${menuSelector} ${optionWithId(world.lab.id)}:is(:disabled, [aria-disabled="true"])`);
-    const [action] = await visibleRows(`${menuSelector} [role="menuitem"][data-testid="${devicesAction.testId}"]:not(:disabled, [aria-disabled="true"], [data-disabled])`);
-    if (!menu || !row || !action) throw new Error("Expected the open menu to show a disabled Lab VM row and an enabled Settings > Devices action.");
-    const hintFragments = ["Settings > Devices", "Allow my OpenWork apps to access this entire computer"];
-    for (const fragment of hintFragments) expect(row.text).toContain(fragment);
-    expect(before.computers.find(computer => computer.id === world.lab.id)?.unavailableCode).toBe("computer_not_allowed");
-    const fullyVisible = [row, action].every(({ rect }) => rect.top >= menu.rect.top && rect.bottom <= menu.rect.bottom);
-    expect(fullyVisible, "The Lab VM hint and settings action must both fit in the visible menu").toBe(true);
-    evidence.recordAssertionEvidence("Lab VM is disabled and gives a next step", `${row.text}; ${action.text} is enabled.`, fullyVisible && hintFragments.every(fragment => row.text.includes(fragment)));
+  await step("Show more reveals a computer that was not recently active", async () => {
+    await user.see(showMore, { text: /Show \d+ more/ });
+    const disclosure = `${menuSelector} [data-testid="${showMore.testId}"]`;
+    expect(await visibleRows(`${disclosure}[aria-expanded="false"]`)).toHaveLength(1);
+    expect(await visibleRows(optionWithId(world.scratch.id))).toHaveLength(0);
+    await user.click(showMore);
+    await user.see({ testId: "composer-computer-group-inactive" }, { text: /Not recently active/ });
+    const [scratch] = await visibleRows(`${optionWithId(world.scratch.id)}[data-computer-group="inactive"]:not(${disabled})`);
+    expect(scratch?.text).toContain(world.scratch.label);
+    expect(await visibleRows(`${disclosure}[aria-expanded="true"]`)).toHaveLength(1);
+    await seeMenuHeading();
+    evidence.recordAssertionEvidence("An older computer is hidden until Show more is opened", `${world.scratch.label} appears and can still run the chat.`, Boolean(scratch));
     await user.screenshot();
   });
 
-  await step("after: the header button names the chosen Build box", async () => {
+  await step("A computer that cannot run chats stays behind its own disclosure", async () => {
+    await user.click(showMore);
+    await user.see(showUnsupported, { text: /\b1 not supported yet\b/ });
+    const disclosure = `${menuSelector} [data-testid="${showUnsupported.testId}"]`;
+    expect(await visibleRows(`${disclosure}[aria-expanded="false"]`)).toHaveLength(1);
+    expect(await visibleRows(optionWithId(world.unsupported.id))).toHaveLength(0);
+    await user.click(showUnsupported);
+    const [unsupported] = await visibleRows(`${optionWithId(world.unsupported.id)}[data-computer-group="unsupported"]:is(${disabled})`);
+    expect(unsupported?.text).toContain(world.unsupported.label);
+    expect(unsupported?.text).toContain("Not supported");
+    expect(await visibleRows(`${disclosure}[aria-expanded="true"]`)).toHaveLength(1);
+    await seeMenuHeading();
+    evidence.recordAssertionEvidence("A computer that cannot run chats never becomes a choice", `${world.unsupported.label} only appears under 1 not supported yet and is disabled.`, Boolean(unsupported));
+    await user.screenshot();
+  });
+
+  await step("The header names the chosen Build box", async () => {
     await clickComputer(world.build.id);
-    await seeHeaderSelection(world.build.id, buildName);
-    const state = await world.computerState();
-    expect(state.selectedId).toBe(world.build.id);
+    const state = await seeSelection(world.build.id, buildName);
     expect(state.selectedId).not.toBe(world.duplicate.id);
     evidence.recordAssertionEvidence("The header button and server agree which Build box runs the chat", `${localName} → ${buildName}; HTTP ${state.httpStatus} confirms the chosen row, not its duplicate.`, state.selectedId === world.build.id);
     await user.screenshot();
   });
 
-  await step("after: reselecting Studio Mac moves the chat back to this computer", async () => {
+  await step("Lab VM asks for consent and offers a working folder", async () => {
+    const before = await world.computerState();
+    const lab = before.computers.find(computer => computer.id === world.lab.id);
+    expect(lab).toMatchObject({ selectable: false, unavailableCode: "computer_not_allowed", canAllowAccess: true });
     await user.click(headerButton);
-    await user.see(inactiveHeading, { text: "Not recently active" });
+    await user.see(labAction, { text: /Allow access/ });
+    const [action] = await visibleRows(`${menuSelector} [data-testid="${labAction.testId}"][data-computer-id="${world.lab.id}"][data-computer-group="needs_setup"][data-computer-action="allow_access"]:not(${disabled})`);
+    expect(action?.text).toContain(labName);
+    await user.hover(labAction);
+    await user.see({ testId: "composer-computer-detail" }, { text: /let your OpenWork apps use this computer/ });
+    await user.click(labAction);
+    const dialogSelector = `[data-testid="${allowDialog.testId}"]`;
+    await user.see({ ...allowDialog, label: /Allow access to Lab VM/ });
+    const [dialog] = await visibleRows(dialogSelector);
+    expect(dialog?.text).toContain("run commands and read, change or delete files");
+    expect(dialog?.text).toContain(`anywhere on ${labName}`);
+    await user.see({ testId: "composer-computer-allow-folder", role: "textbox", label: "Working folder" }, { editable: true, value: "/workspace" });
+    evidence.recordAssertionEvidence("Lab VM explains what access permits before the member grants it", `${labName} discloses whole-computer access and offers /workspace as the working folder.`, Boolean(dialog?.text.includes(`anywhere on ${labName}`)));
+    await user.screenshot();
+  });
+
+  await step("Granting access moves the chat to Lab VM", async () => {
+    await user.click({ role: "button", label: "Allow access" });
+    const state = await seeSelection(world.lab.id, labName);
+    expect(state.computers.find(computer => computer.id === world.lab.id)).toMatchObject({ selectable: true, unavailableCode: null });
+    await user.click(headerButton);
+    await seeMenuHeading();
+    const checked = await visibleRows(`${optionSelector}[aria-checked="true"]`);
+    const [checkedLab] = await visibleRows(`${optionWithId(world.lab.id)}[data-computer-group="available"][aria-checked="true"]`);
+    expect(checked).toHaveLength(1);
+    expect(checkedLab?.text).toContain(labName);
+    evidence.recordAssertionEvidence("Lab VM is checked and the server confirms where the chat runs", `HTTP ${state.httpStatus} confirms ${labName}; it is the only checked computer.`, Boolean(checkedLab) && checked.length === 1 && state.selectedId === world.lab.id);
+    await user.screenshot();
+  });
+
+  await step("Switching to Studio Mac moves the chat back to this computer", async () => {
     await clickComputer(localId);
-    await seeHeaderSelection(localId, localName);
-    const restored = await world.computerState();
-    expect(restored.selectedId).toBe(localId);
-    evidence.recordAssertionEvidence("The header button and server agree the chat is back on this computer", `${buildName} → ${localName}; HTTP ${restored.httpStatus} confirms the chat runs on ${localName}.`, restored.selectedId === localId);
+    const restored = await seeSelection(localId, localName);
+    evidence.recordAssertionEvidence("The header button and server agree the chat is back on this computer", `${labName} → ${localName}; HTTP ${restored.httpStatus} confirms the chat runs on ${localName}.`, restored.selectedId === localId);
     await user.screenshot();
   });
 });

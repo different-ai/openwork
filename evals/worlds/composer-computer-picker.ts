@@ -4,7 +4,7 @@ import { denFetch } from "@openwork/behaviors";
 import { queryDenDatabase, type Seed } from "@openwork/env";
 import { sessionComputerStateSchema } from "@openwork/types/computer-picker";
 import { COMPUTER_SHELL_RUNNER_CAPABILITY } from "@openwork/types/den/computers";
-import { remoteDeviceResponseSchema } from "@openwork/types/den/remote-devices";
+import { remoteDeviceResponseSchema, type RemoteDeviceRegisterableProvider } from "@openwork/types/den/remote-devices";
 import { z } from "zod";
 import { enableOrganizationCapabilities } from "./organization-capabilities.ts";
 import { denForAppWeb, signedInAppWeb } from "./signed-in-app-web.ts";
@@ -29,10 +29,14 @@ export async function composerComputerPickerWorld(seed: Seed) {
     return result.body;
   }
 
-  async function register(label: string, minutesAgo: number, choice: "allow" | "off" = "allow") {
-    const device = remoteDeviceResponseSchema.parse(await putDen("POST", "/v1/remote-devices", {
-      provider: "daytona", label, platform: "linux", externalId: `composer-proof-${randomUUID()}`, shared: false,
+  async function registerVm(label: string, provider: RemoteDeviceRegisterableProvider) {
+    return remoteDeviceResponseSchema.parse(await putDen("POST", "/v1/remote-devices", {
+      provider, label, platform: "linux", externalId: `composer-proof-${randomUUID()}`, shared: false,
     })).device;
+  }
+
+  async function registerDaytonaVm(label: string, minutesAgo: number, choice: "allow" | "off" = "allow") {
+    const device = await registerVm(label, "daytona");
     await putDen("PUT", `/v1/computers/${device.id}/access`, choice === "allow"
       ? { choice, scope: "whole_vm", folders: ["/workspace"] }
       : { choice });
@@ -42,10 +46,11 @@ export async function composerComputerPickerWorld(seed: Seed) {
     return device;
   }
   const observedAtUtc = new Date().toISOString().slice(0, 23).replace("T", " ");
-  const build = await register("Build box", 30);
-  const duplicate = await register("Build box", 30);
-  const scratch = await register("Scratch VM", 10 * 24 * 60);
-  const lab = await register("Lab VM", 60, "off");
+  const build = await registerDaytonaVm("Build box", 30);
+  const duplicate = await registerDaytonaVm("Build box", 30);
+  const scratch = await registerDaytonaVm("Scratch VM", 10 * 24 * 60);
+  const lab = await registerDaytonaVm("Lab VM", 60, "off");
+  const unsupported = await registerVm("Archive VM", "other");
 
   const runnerId = `composer-proof-${randomUUID()}`;
   const computer = { label: "Studio Mac", platform: "darwin", appVersion: "1.6.0" };
@@ -78,7 +83,7 @@ export async function composerComputerPickerWorld(seed: Seed) {
   const chat = await seed.session(app, { title: "Release notes" });
 
   return {
-    app, chat, build, duplicate, scratch, lab,
+    app, chat, build, duplicate, scratch, lab, unsupported,
     async computerState() {
       const path = `/workspace/${encodeURIComponent(workspace.workspaceId)}/computers?sessionId=${encodeURIComponent(chat.sessionId)}`;
       const response = await fetch(`${app.openworkUrl}${path}`, {
