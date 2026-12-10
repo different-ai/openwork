@@ -1,6 +1,5 @@
 export type RemoteSessionReportResult = "reported" | "not_found" | "conflict" | "retired" | { lastObservedAt: number }
 
-/** Classify a failed update using only the primary read scoped to the command's org and member. */
 export function classifyUnchangedSessionReport(
   row: { status: string; claimed_by_runner_id: string | null; session_observed_at: Date | null } | undefined,
   input: { runnerId: string; observedAt: number },

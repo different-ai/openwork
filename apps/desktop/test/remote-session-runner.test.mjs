@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import test from "node:test"
@@ -54,8 +55,7 @@ async function until(check, message) {
 }
 
 async function journalFixture(t, ids = ["retired"]) {
-  // Keep the synthetic journal in the checkout, not in Electron userData.
-  const root = await mkdtemp(join(process.cwd(), ".session-runner-test-"))
+  const root = await mkdtemp(join(tmpdir(), "openwork-session-runner-test-"))
   const runners = []
   t.after(async () => {
     for (const runner of runners) runner.stop()
@@ -74,9 +74,7 @@ async function journalFixture(t, ids = ["retired"]) {
       expiresAt: Date.now() + 60_000, workspaceId }, signal())
   }
   await seed.reconcile(signal())
-  const legacy = await store.load()
-  for (const command of legacy.commands) delete command.reportRetirement
-  await writeFile(path, JSON.stringify(legacy))
+  assert.doesNotMatch(await readFile(path, "utf8"), /"reportRetirement"/)
   return { root, path, store, runners }
 }
 
@@ -144,7 +142,6 @@ for (const [http, error] of [[404, "command_not_found"], [409, "command_session_
     assert.deepEqual(native.hits.map(h => [h.cursor, h.limit]), [[0, 200], [0, 50]])
     const stamp = async () => { const { ino, mtimeMs } = await stat(journal.path); return { ino, mtimeMs } }
     const retiredStamp = await stamp()
-    // Let any in-flight request-poll iteration finish before counting idle loops.
     await delay(60)
     const pending = hot.counts.pending
     await delay(75)

@@ -171,7 +171,6 @@ export interface HarnessAdapter {
 export interface Transport {
   complete(commandId: string, body: Complete, signal: AbortSignal): Promise<void>
   report(commandId: string, progress: Progress, signal: AbortSignal, receipt: Receipt): Promise<void>
-  /** Optionally refresh the transcript for unchanged active progress. Return true only if posted and acknowledged. */
   refreshReport?(commandId: string, progress: Progress, signal: AbortSignal, receipt: Receipt): Promise<boolean>
   completeRequest(requestId: string, body: RequestComplete, signal: AbortSignal): Promise<void>
 }

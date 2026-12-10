@@ -82,8 +82,8 @@ test("missing token and dot-segment IDs never issue an HTTP request", async () =
 test("only reports decode allowlisted Den rejections; malformed and non-report bodies stay opaque", async () => {
   for (const [status, response, expected] of [
     [404, { error: "command_not_found" }, { code: "command_not_found" }],
-    [409, { error: "command_session_retired" }, { code: "command_session_retired" }],
-    [409, { error: "command_session_stale", lastObservedAt: 300 }, { code: "command_session_stale", lastObservedAt: 300 }],
+    [409, { error: "command_session_retired", message: "Retired", detail: { retryable: false } }, { code: "command_session_retired" }],
+    [409, { error: "command_session_stale", lastObservedAt: 300, message: "Newer progress exists" }, { code: "command_session_stale", lastObservedAt: 300 }],
     [409, { error: "command_session_stale" }, { code: "command_session_stale" }],
     [409, { error: "command_session_conflict" }, { code: "command_session_conflict" }],
     [409, { error: "command_session_stale", lastObservedAt: -1 }, null],

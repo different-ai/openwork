@@ -31,7 +31,6 @@ type ProgressReportRejection =
   | { code: "command_not_found" | "command_session_retired" | "command_session_conflict" }
   | { code: "command_session_stale"; lastObservedAt?: number }
 
-/** Only classify a matching HTTP status and JSON contract from the report endpoint. */
 export function parseProgressReportRejection(error: unknown): ProgressReportRejection | null {
   if (typeof error !== "object" || error === null || !("status" in error) || !("responseBody" in error)) return null
   try {
@@ -39,13 +38,11 @@ export function parseProgressReportRejection(error: unknown): ProgressReportReje
     const code = body.error
     if ("responseError" in error && error.responseError !== code) return null
     if (error.status === 409 && code === "command_session_stale") {
-      if (Object.keys(body).some(key => key !== "error" && key !== "lastObservedAt")) return null
       return body.lastObservedAt === undefined ? { code } : { code, lastObservedAt: integer(body.lastObservedAt, 0, 8_640_000_000_000_000 - 1) }
     }
-    if (Object.keys(body).length !== 1) return null
     if ((error.status === 404 && code === "command_not_found")
       || (error.status === 409 && (code === "command_session_retired" || code === "command_session_conflict"))) return { code }
-  } catch { /* Malformed response: leave it retryable. */ }
+  } catch { return null }
   return null
 }
 const MAX_RESPONSE_BYTES = 512 * 1024

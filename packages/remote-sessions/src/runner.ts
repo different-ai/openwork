@@ -70,8 +70,6 @@ export function createSessionRunner(options: SessionRunnerOptions): SessionRunne
   let journal: Journal | undefined
   let poisoned = false
   let queue: Promise<void> = Promise.resolve()
-  // Tail-only refreshes avoid a journal write. Keep their high-water mark in
-  // memory while connected; Den returns the floor if a restart races it.
   const refreshedAt = new Map<string, number>()
 
   function state(): Journal {
@@ -169,7 +167,7 @@ export function createSessionRunner(options: SessionRunnerOptions): SessionRunne
       if (access !== "all") throw new SessionRunnerError("session_access_denied", "This computer only allows sessions that were started remotely.")
       const attach = adapter.attach
       if (!attach) throw new SessionRunnerError("attach_unsupported", "This computer can't attach to a session that was started on it.")
-      const creator = state().commands.find(e => e.command.kind === "remote_session_create" && e.phase !== "failed"
+      const creator = state().commands.find(e => e.command.kind === "remote_session_create" && e.phase !== "failed" && e.reportRetirement === null
         && e.receipt?.sessionId === value.sessionId && e.receipt.workspaceId === value.workspaceId)
       if (creator) {
         throw new SessionRunnerError("session_already_attached", creator.phase === "delivered"
@@ -463,7 +461,6 @@ export function createSessionRunner(options: SessionRunnerOptions): SessionRunne
       }
     }
     if (progress.status === "running" || progress.status === "waiting") progress = { ...progress, finalText: "", error: null }
-    // Normalize field order after turn/status shaping, just as the journal does.
     progress = parseProgress(progress)
     const nextObservedAt = () => integer(Math.max(progress.observedAt, Math.max(e.lastObservedAt ?? -1, refreshedAt.get(id) ?? -1) + 1))
     if (!sameProgress(e.reportedProgress, progress)) {

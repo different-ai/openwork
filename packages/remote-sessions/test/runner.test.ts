@@ -576,7 +576,6 @@ for (const [status, code] of [[404, "command_not_found"], [409, "command_session
     f.hooks.report = async () => { throw new TypeError("progress disconnected") }
     await assert.rejects(runner.reconcile(signal()), /disconnected/)
     const pending = structuredClone(f.store.data)
-    // Simulate a v1 journal written before the marker existed.
     const legacy = JSON.parse(JSON.stringify(pending))
     delete legacy.commands[0].reportRetirement
     f.store.data = legacy
@@ -616,7 +615,8 @@ test("stale progress preserves acknowledgement and uses the server timestamp flo
   f.native.status = "running"
   f.hooks.report = async () => { throw new RemoteSessionHttpError(409, { error: "command_session_stale", lastObservedAt: 900 }) }
   await runner.reconcile(signal())
-  const stale = f.store.data.commands[0]!
+  const stale = f.store.data.commands[0]
+  assert.ok(stale)
   assert.deepEqual(stale.reportedProgress, acknowledged)
   assert.equal(stale.lastObservedAt, 900); assert.equal(stale.progress, null); assert.equal(stale.reportRetirement, null)
   f.hooks.report = undefined
@@ -632,7 +632,8 @@ test("generic conflict discards only pending progress and never restarts an unch
   f.native.finalText = "Different observation"
   f.hooks.report = async () => { throw new RemoteSessionHttpError(409, { error: "command_session_conflict" }) }
   await runner.reconcile(signal())
-  const conflict = f.store.data.commands[0]!
+  const conflict = f.store.data.commands[0]
+  assert.ok(conflict)
   assert.deepEqual(conflict.reportedProgress, acknowledged)
   assert.equal(conflict.progress, null); assert.equal(conflict.reportRetirement, null)
   f.native.finalText = previousText
@@ -646,7 +647,7 @@ test("bare status, wrong status/code pair and malformed reports cannot retire or
   await runner.accept(assignment(), signal())
   for (const error of [new RemoteSessionHttpError(404), new RemoteSessionHttpError(409),
     new RemoteSessionHttpError(404, { error: "command_session_retired" }),
-    new RemoteSessionHttpError(409, { error: "command_session_retired", lastObservedAt: 100 }),
+    new RemoteSessionHttpError(409, { error: ["command_session_retired"] }),
     new RemoteSessionHttpError(409, { error: "command_session_stale", lastObservedAt: "900" })]) {
     f.hooks.report = async () => { throw error }
     await assert.rejects(runner.reconcile(signal()), error)
@@ -654,7 +655,9 @@ test("bare status, wrong status/code pair and malformed reports cannot retire or
     assert.ok(f.store.data.commands[0]?.progress)
   }
   const invalid = structuredClone(f.store.data)
-  invalid.commands[0]!.reportRetirement = "command_not_found"
+  const entry = invalid.commands[0]
+  assert.ok(entry)
+  entry.reportRetirement = "command_not_found"
   assert.throws(() => parseJournal(invalid), /Invalid/, "retired with pending progress is invalid")
 })
 

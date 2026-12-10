@@ -29,6 +29,8 @@ test("the checks CI requires are the commands pnpm check runs", () => {
     "pnpm --dir apps/app exec bun test --isolate tests/window-in-view.test.tsx",
     "node --test packages/types/test/desktop-update-policy.test.ts",
     "pnpm --dir apps/desktop test:updater",
+    "pnpm --dir apps/desktop test:session-runner",
+    "pnpm --filter @openwork-ee/den-api test:remote-session-report",
     "pnpm --dir apps/server exec tsx --conditions=development --test test/desktop-update-mode-cache.test.ts",
     "pnpm --dir apps/app exec bun test --isolate tests/electron-updater-managed.test.tsx tests/electron-updater-check-now.test.ts tests/electron-updater-install-policy.test.ts",
     "node scripts/check-outbound-access.mjs",
@@ -95,6 +97,14 @@ test("every isolated release test runs both locally and in the required CI check
   const den = JSON.parse(readFileSync(resolve(root, "ee/apps/den-api/package.json"), "utf8"));
   assert.ok(den.scripts["pretest:api:security"].includes("test/isolated-release-guards.test.ts"));
   assert.match(workflow, /pnpm --filter @openwork-ee\/den-api test:api:security/);
+});
+
+test("the Den security suite includes the DB-backed remote session report regressions", () => {
+  const den = JSON.parse(readFileSync(resolve(root, "ee/apps/den-api/package.json"), "utf8"));
+  const tests = den.scripts["test:api:security"].split(" ");
+  assert.ok(tests.includes("test/api/remote-session-access.api.test.ts"));
+  assert.ok(tests.includes("test/api/remote-session-live-sync.api.test.ts"));
+  assert.match(den.scripts["test:remote-session-report"], /test\/remote-session-report-result\.test\.ts/);
 });
 
 test("a check whose tool is absent is skipped, not failed", () => {

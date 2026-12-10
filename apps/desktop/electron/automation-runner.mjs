@@ -728,7 +728,7 @@ export async function requestJson(fetchImpl, baseUrl, token, requestPath, option
   })
   if (options.redirect === "error" && (response.redirected || (response.status >= 300 && response.status < 400))) {
     await response.body?.cancel()
-    throw new Error("Remote-session progress reports cannot follow redirects")
+    throw new Error("This request cannot follow redirects")
   }
   const text = await response.text()
   let payload = null
@@ -1702,8 +1702,6 @@ export function createDesktopAutomationRunner(options) {
       })
       const readTail = (receipt, signal) => adapter.readTail(receipt, { limit: 20 }, signal)
       const postProgress = async (id, progress, tail, signal) => {
-        // The tail has a smaller native window than observe(). Keep the reported
-        // count as a floor so readers don't mistake the cached tail for stale data.
         const body = tail ? { ...progress, tail: { ...tail, messageCount: Math.max(tail.messageCount, progress.messageCount ?? 0) } } : progress
         await deliver(`/v1/remote-session-commands/${encodeURIComponent(id)}/session`, body, signal, "error")
         entry.reportBackoff.delete(id)
@@ -1779,30 +1777,34 @@ export function createDesktopAutomationRunner(options) {
     if (!entry || !isCurrent(state)) return
     if (entry.reconcilePromise) return entry.reconcilePromise
     const promise = (async () => {
+      let reconciled = false
       try {
         await runner.reconcile(state.controller.signal)
+        reconciled = true
       } finally {
-        // Reconcile can surface a failed report after processing other work.
-        // Recompute eligibility even on error so backoff suppresses fast polling.
-        let journal = await runner.inspect()
-        if (journal.commands.length > 192 || journal.requests.length > 192) journal = await runner.prune()
-        const access = sessionAccess()
-        const sending = new Set(journal.requests.filter(r => r.request.action === "send" && r.completion === null).map(r => r.request.commandId))
-        const eligible = journal.commands.filter((command) => command.phase === "delivered"
-          && command.completionAcknowledged && command.reportRetirement === null && !sending.has(command.command.commandId)
-          && (command.command.kind === "remote_session_attach" ? access === "all" : access !== "off"))
-        const liveIds = new Set(journal.commands.filter(command => command.reportRetirement === null).map(command => command.command.commandId))
-        for (const id of entry.reportBackoff.keys()) if (!liveIds.has(id)) entry.reportBackoff.delete(id)
-        for (const id of entry.tailPush.keys()) if (!liveIds.has(id)) entry.tailPush.delete(id)
-        entry.nextReportRetryAt = Infinity
-        entry.watching = false
-        for (const command of eligible) {
-          const retryAt = entry.reportBackoff.get(command.command.commandId)?.retryAt ?? 0
-          if (retryAt > 0) {
-            entry.nextReportRetryAt = Math.min(entry.nextReportRetryAt, retryAt)
-          } else if (command.progress || !["idle", "error"].includes(command.reportedProgress?.status)) {
-            entry.watching = true
+        try {
+          let journal = await runner.inspect()
+          if (journal.commands.length > 192 || journal.requests.length > 192) journal = await runner.prune()
+          const access = sessionAccess()
+          const sending = new Set(journal.requests.filter(r => r.request.action === "send" && r.completion === null).map(r => r.request.commandId))
+          const eligible = journal.commands.filter((command) => command.phase === "delivered"
+            && command.completionAcknowledged && command.reportRetirement === null && !sending.has(command.command.commandId)
+            && (command.command.kind === "remote_session_attach" ? access === "all" : access !== "off"))
+          const liveIds = new Set(journal.commands.filter(command => command.reportRetirement === null).map(command => command.command.commandId))
+          for (const id of entry.reportBackoff.keys()) if (!liveIds.has(id)) entry.reportBackoff.delete(id)
+          for (const id of entry.tailPush.keys()) if (!liveIds.has(id)) entry.tailPush.delete(id)
+          entry.nextReportRetryAt = Infinity
+          entry.watching = false
+          for (const command of eligible) {
+            const retryAt = entry.reportBackoff.get(command.command.commandId)?.retryAt ?? 0
+            if (retryAt > 0) {
+              entry.nextReportRetryAt = Math.min(entry.nextReportRetryAt, retryAt)
+            } else if (command.progress || !["idle", "error"].includes(command.reportedProgress?.status)) {
+              entry.watching = true
+            }
           }
+        } catch (error) {
+          if (reconciled) throw error
         }
       }
     })().finally(() => {

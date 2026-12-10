@@ -290,7 +290,6 @@ export function createDesktopSessionAdapter(options) {
     },
     async readTail(receipt, { limit }, signal) {
       const operationSignal = bounded(signal)
-      // A single native page gives headroom for messages the transcript filters out.
       const native = await snapshotFor(receipt, operationSignal, 50)
       const { pending, items: pendingItems } = await openRequestsFor(native, receipt, operationSignal)
       return parseReadResult({
