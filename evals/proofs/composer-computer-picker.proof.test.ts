@@ -175,7 +175,7 @@ test("a workspace member can choose which computer runs their chat from the head
   });
 
   await step("Granting access moves the chat to Lab VM without a reload", async () => {
-    await user.click({ role: "button", label: "Allow access" });
+    await user.click(allowLab);
     await probe.eventually(async () => (await visibleRows(setupSelector)).length === 0, { within: 20_000, label: "setup dialog closes after access is granted" });
     const state = await seeSelection(world.lab.id, labName);
     expect(state.computers.find(computer => computer.id === world.lab.id)).toMatchObject({ selectable: true, unavailableCode: null });

@@ -141,6 +141,8 @@ Computers that need setup aren't in the picker, except the one the chat is alrea
 
 ### Adding a computer
 
+![The Add a computer dialog with the sandbox notice and three computers that need a step](add-computer-dialog.png)
+
 **Add a computer…** at the bottom of the picker opens a dialog. It shows your other computers that need one more step, with their state and what to do next:
 
 - **Cloud computer.** If you own a registered Daytona or Freestyle computer that you haven't allowed, choose **Allow access**. OpenWork asks once: allowing access lets your signed-in OpenWork apps run commands and read, change or delete files anywhere on that computer. The **Working folder** starts at `/workspace` and doesn't limit which files the apps can reach. Confirming saves the same permission as **Settings > Devices > Allow my OpenWork apps to access this entire computer**, then switches the chat to that computer when nothing else blocks the switch (a busy chat or OpenWork Sandbox being on). You can turn access off again in **Settings > Devices**. If OpenWork can't offer **Allow access**, the row offers **Open settings** instead.
