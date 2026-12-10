@@ -2,11 +2,17 @@ import type { Hono } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
 import { listConnectedApps, disconnectApp } from "../../connected-apps.js"
-import { userSessionRoute } from "../../middleware/index.js"
-import { denTypeIdSchema, forbiddenSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
+import { keysetCursorQuerySchema, nextCursorSchema } from "../../list-pagination.js"
+import { queryValidator, userSessionRoute } from "../../middleware/index.js"
+import { denTypeIdSchema, forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
 import type { AuthContextVariables } from "../../session.js"
 
 const idSchema = denTypeIdSchema("oauthConsent")
+const listQuery = z.object({
+  cursor: keysetCursorQuerySchema.pipe(z.object({ at: z.date(), id: idSchema })).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50)
+    .meta({ description: "Apps per page; defaults to 50, maximum 100." }),
+})
 const connectedApp = z.object({ id: idSchema, clientId: z.string(), name: z.string().nullable(),
   organizationId: z.string().nullable(), organizationName: z.string().nullable(), scopes: z.array(z.string()), connectedAt: z.iso.datetime(),
 }).meta({ ref: "ConnectedApp" })
@@ -18,11 +24,14 @@ const authResponses = {
 export function registerMeConnectedAppsRoutes<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
   app.get("/v1/me/connected-apps", describeRoute({
     tags: ["Users"], operationId: "listMyConnectedApps", "x-mcp": false, "x-mcp-reason": "browser_session_only",
-    summary: "List my connected apps", description: "Lists the external OAuth apps this user approved and the scopes granted in each organization.",
-    responses: { 200: jsonResponse("The user's connected apps.", z.object({ items: z.array(connectedApp) })), ...authResponses },
-  }), userSessionRoute(), async c => {
+    summary: "List my connected apps", description: "Lists this user's external OAuth consents newest first, then by consent ID. Pass nextCursor as cursor for the next page; null means the last page.",
+    responses: {
+      200: jsonResponse("The user's connected apps.", z.object({ items: z.array(connectedApp), nextCursor: nextCursorSchema })),
+      400: jsonResponse("The cursor or limit was invalid.", invalidRequestSchema), ...authResponses,
+    },
+  }), userSessionRoute(), queryValidator(listQuery), async c => {
     c.header("Cache-Control", "no-store")
-    return c.json({ items: await listConnectedApps(c.get("user").id) })
+    return c.json(await listConnectedApps(c.get("user").id, c.req.valid("query")))
   })
   app.delete("/v1/me/connected-apps/:id", describeRoute({
     tags: ["Users"], operationId: "disconnectMyApp", "x-mcp": false, "x-mcp-reason": "browser_session_only",

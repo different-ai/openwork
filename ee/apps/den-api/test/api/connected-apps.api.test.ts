@@ -20,6 +20,56 @@ test("listing and disconnect require a user session", async () => {
   assert.equal((await den.request(null, "DELETE", `${path}/${createDenTypeId("oauthConsent")}`)).status, 401)
 })
 
+async function pagedConsents(memberName: string, timestamps: number[]) {
+  const member = await den.signUp(memberName)
+  const userId = normalizeDenTypeId("user", member.userId)
+  const rows = timestamps.map((time, index) => ({
+    id: createDenTypeId("oauthConsent"), userId, clientId: `https://app-${index}.example/client.json`, createdAt: new Date(time), scopes: "[]",
+  }))
+  await db.insert(consent).values(rows)
+  async function page(limit: number, cursor?: string) {
+    const query = new URLSearchParams({ limit: String(limit) })
+    if (cursor) query.set("cursor", cursor)
+    const call = await den.request(member.token, "GET", `${path}?${query}`)
+    assert.equal(call.status, 200)
+    return { ids: list(field(call.body, "items")).map(item => item.id), nextCursor: field(call.body, "nextCursor") }
+  }
+  return { member, rows, page }
+}
+
+test("pages of one break a connected-at tie by ascending consent ID and end with a null cursor", async () => {
+  const now = Date.now()
+  const { rows, page } = await pagedConsents("Paging Order Member", [now, now])
+  const [firstId, secondId] = rows.map(row => row.id).sort()
+  const first = await page(1)
+  assert.deepEqual(first.ids, [firstId])
+  assert.deepEqual(await page(1, text(first.nextCursor, "next page")), { ids: [secondId], nextCursor: null })
+})
+
+test("disconnecting the last item on a page neither skips nor repeats the remaining apps", async () => {
+  const now = Date.now()
+  const { member, rows: [oldest, newest, middle], page } = await pagedConsents("Paging Disconnect Member", [now - 2000, now, now - 1000])
+  assert.ok(oldest && newest && middle)
+  const first = await page(1)
+  assert.deepEqual(first.ids, [newest.id])
+  assert.equal((await den.request(member.token, "DELETE", `${path}/${newest.id}`)).status, 204)
+  const second = await page(1, text(first.nextCursor, "page two"))
+  assert.deepEqual(second.ids, [middle.id])
+  assert.deepEqual(await page(1, text(second.nextCursor, "page three")), { ids: [oldest.id], nextCursor: null })
+})
+
+test("invalid cursors and out-of-range or fractional limits use the standard invalid request response", async () => {
+  const member = await den.signUp("Query Member")
+  const wrongId = Buffer.from(JSON.stringify({ at: Date.now(), id: "wrong-kind-of-id" })).toString("base64url")
+  for (const query of ["cursor=bad!", `cursor=${wrongId}`, "limit=0", "limit=101", "limit=1.5"]) {
+    const invalid = await den.request(member.token, "GET", `${path}?${query}`)
+    assert.equal(invalid.status, 400)
+    assert.equal(field(invalid.body, "error"), "invalid_request")
+    assert.equal(typeof field(invalid.body, "message"), "string")
+    assert.ok(list(field(invalid.body, "details")).length)
+  }
+})
+
 test("disconnect never acknowledges success in a rotation gap and retires the replacement on retry", async () => {
   const person = await den.signUp("Rotating Member")
   const { orgId } = await den.createOrg(person, "Rotation Workspace")

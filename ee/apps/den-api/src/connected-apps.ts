@@ -1,11 +1,12 @@
 import { setTimeout as delay } from "node:timers/promises"
-import { and, desc, eq, isNull, isNotNull, ne } from "@openwork-ee/den-db/drizzle"
+import { and, asc, desc, eq, gt, isNull, isNotNull, lt, ne, or } from "@openwork-ee/den-db/drizzle"
 import { OAuthAccessTokenTable as access, OAuthClientTable as client, OAuthConsentTable as consent, OAuthRefreshTokenTable as refresh, OrganizationTable as org } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { DEN_MCP_FIRST_PARTY_CLIENT_ID } from "./auth.js"
 import { recordAppDisconnected } from "./audit/domain/oauth-tokens.js"
 import { cache } from "./cache.js"
 import { db } from "./db.js"
+import { keysetPage } from "./list-pagination.js"
 import { readStoredScopes } from "./mcp/auth.js"
 import { DEN_MCP_HEADLESS_RUN_CLIENT_ID } from "./mcp/headless-run-token.js"
 import { signInId } from "./mcp/sign-in-liveness.js"
@@ -16,12 +17,18 @@ function ownedExternalConsent(userId: string) {
     ...[DEN_MCP_FIRST_PARTY_CLIENT_ID, DEN_MCP_HEADLESS_RUN_CLIENT_ID, WORKBOT_OAUTH_CLIENT_ID].map(id => ne(consent.clientId, id)))
 }
 
-export async function listConnectedApps(userId: string) {
+export async function listConnectedApps(userId: string, { cursor, limit }: {
+  cursor?: { at: Date; id: typeof consent.$inferSelect.id }; limit: number
+}) {
   const rows = await db.$primary.select({ id: consent.id, clientId: consent.clientId, name: client.name,
     organizationId: consent.referenceId, organizationName: org.name, scopes: consent.scopes, connectedAt: consent.createdAt,
   }).from(consent).leftJoin(client, eq(consent.clientId, client.clientId)).leftJoin(org, eq(consent.referenceId, org.id))
-    .where(ownedExternalConsent(userId)).orderBy(desc(consent.createdAt), consent.id)
-  return rows.map(row => ({ ...row, scopes: readStoredScopes(row.scopes), connectedAt: row.connectedAt.toISOString() }))
+    .where(and(ownedExternalConsent(userId), cursor && or(
+      lt(consent.createdAt, cursor.at), and(eq(consent.createdAt, cursor.at), gt(consent.id, cursor.id)),
+    )))
+    .orderBy(desc(consent.createdAt), asc(consent.id)).limit(limit + 1)
+  const { items, nextCursor } = keysetPage(rows, limit, row => ({ at: row.connectedAt, id: row.id }))
+  return { items: items.map(row => ({ ...row, scopes: readStoredScopes(row.scopes), connectedAt: row.connectedAt.toISOString() })), nextCursor }
 }
 
 function eraseGrant(userId: string, id: ReturnType<typeof normalizeDenTypeId<"oauthConsent">>) {
