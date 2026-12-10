@@ -47,6 +47,16 @@ export const CHECKS = [
     fix: "Fix the Electron main-process regression above (Open With discovery, icons, or fetch transport), or repair the failing macOS installer/manifest check.",
   },
   {
+    name: "desktop-session-runner",
+    command: ["pnpm", "--dir", "apps/desktop", "test:session-runner"],
+    fix: "Stop retired commands from reading native history or rewriting the journal; keep explicit transcript reads intact.",
+  },
+  {
+    name: "den-remote-session-report",
+    command: ["pnpm", "--filter", "@openwork-ee/den-api", "test:remote-session-report"],
+    fix: "Classify report replays, stale progress and retirement without exposing another runner's command state.",
+  },
+  {
     name: "desktop-fetch-renderer",
     command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/desktop-fetch-binary.test.ts", "tests/opencode-archive-transport.test.ts"],
     fix: "Preserve binary bodies, request headers, and cancellation across the Electron fetch bridge.",

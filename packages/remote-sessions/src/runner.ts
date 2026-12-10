@@ -6,6 +6,7 @@ import { DEFAULT_OPERATION_TIMEOUT_MS, MAX_COMMAND_ENTRIES, MAX_REQUEST_ENTRIES,
 import { integer, parseCommand, parseError, parseJournal, parseProgress, parseReadResult, parseReceipt,
   parseRequest, parseRequestComplete, parseSendResult, parseStopResult, stableMessageId, sessionIdForCommand } from "./protocol.ts"
 import { bounded, throwIfAborted } from "./timeout.ts"
+import { parseProgressReportRejection } from "./remote-client.ts"
 
 export interface SessionRunnerOptions {
   adapter: HarnessAdapter
@@ -14,6 +15,8 @@ export interface SessionRunnerOptions {
   now?: () => number
   operationTimeoutMs?: number
   sessionAccess?: () => SessionAccess
+  canReportProgress?: (commandId: string) => boolean
+  onProgressReportError?: (commandId: string, error: unknown) => void
 }
 function failure(code: string, message: string): SessionError { return { code, message } }
 function ambiguousSend(receipt: Receipt): SessionError {
@@ -54,7 +57,8 @@ export function createSessionRunner(options: SessionRunnerOptions): SessionRunne
   const closed = (entry: CommandEntry | undefined): SessionError | null => {
     const access = sessionAccess()
     if (access === "off") return failure("remote_access_off", "This computer no longer takes anything from other devices.")
-    return entry?.command.kind === "remote_session_attach" && access !== "all" ? accessRevoked() : null
+    if (entry?.command.kind === "remote_session_attach" && access !== "all") return accessRevoked()
+    return entry?.reportRetirement ? failure("command_session_retired", "This remote session is no longer connected.") : null
   }
   const creation = adapter.creation ?? "at_most_once"
   if (creation !== "idempotent" && creation !== "at_most_once") throw new SessionRunnerError("invalid_data", "Invalid adapter creation capability.")
@@ -66,6 +70,7 @@ export function createSessionRunner(options: SessionRunnerOptions): SessionRunne
   let journal: Journal | undefined
   let poisoned = false
   let queue: Promise<void> = Promise.resolve()
+  const refreshedAt = new Map<string, number>()
 
   function state(): Journal {
     if (!journal || poisoned) throw new SessionRunnerError("journal_unavailable", "Reload the runner from a valid durable journal before continuing.")
@@ -76,6 +81,10 @@ export function createSessionRunner(options: SessionRunnerOptions): SessionRunne
     try { await store.save(structuredClone(validated)) }
     catch (error) { poisoned = true; throw error }
     journal = validated
+    if (refreshedAt.size) {
+      const liveIds = new Set(journal.commands.filter(e => !e.reportRetirement).map(e => e.command.commandId))
+      for (const id of refreshedAt.keys()) if (!liveIds.has(id)) refreshedAt.delete(id)
+    }
   }
   async function load(): Promise<void> {
     if (poisoned) state()
@@ -104,7 +113,7 @@ export function createSessionRunner(options: SessionRunnerOptions): SessionRunne
       if (e.completion || e.request.action !== "send" || !e.turn || canReplaySend(e)) return e
       changed = true
       const completion: RequestComplete = { status: "failed", error: ambiguousSend(e.request) }
-      commands = commands.map(c => c.command.commandId === e.request.commandId && c.phase === "delivered" && c.lastMessageId !== e.messageId
+      commands = commands.map(c => c.command.commandId === e.request.commandId && c.phase === "delivered" && !c.reportRetirement && c.lastMessageId !== e.messageId
         ? { ...c, turn: e.turn, lastMessageId: e.messageId, progress: null, reportedProgress: null } : c)
       return { ...e, completion }
     })
@@ -158,7 +167,7 @@ export function createSessionRunner(options: SessionRunnerOptions): SessionRunne
       if (access !== "all") throw new SessionRunnerError("session_access_denied", "This computer only allows sessions that were started remotely.")
       const attach = adapter.attach
       if (!attach) throw new SessionRunnerError("attach_unsupported", "This computer can't attach to a session that was started on it.")
-      const creator = state().commands.find(e => e.command.kind === "remote_session_create" && e.phase !== "failed"
+      const creator = state().commands.find(e => e.command.kind === "remote_session_create" && e.phase !== "failed" && e.reportRetirement === null
         && e.receipt?.sessionId === value.sessionId && e.receipt.workspaceId === value.workspaceId)
       if (creator) {
         throw new SessionRunnerError("session_already_attached", creator.phase === "delivered"
@@ -380,7 +389,7 @@ export function createSessionRunner(options: SessionRunnerOptions): SessionRunne
       }
     }
     e = request(id)
-    const updatedCommand = applyTurn && c && e.turn && c.lastMessageId !== e.messageId ? {
+    const updatedCommand = applyTurn && c && !c.reportRetirement && e.turn && c.lastMessageId !== e.messageId ? {
       ...command(c.command.commandId), turn: e.turn, lastMessageId: e.messageId, progress: null, reportedProgress: null,
     } : null
     await persist({ ...state(),
@@ -391,24 +400,49 @@ export function createSessionRunner(options: SessionRunnerOptions): SessionRunne
     return completion
   }
 
-  async function flushProgress(id: string, progress: Progress, signal: AbortSignal): Promise<boolean> {
-    if (closed(command(id))) return false
-    try { await local(signal, s => transport.report(id, structuredClone(progress), s)) }
+  async function reportProgress(id: string, progress: Progress, signal: AbortSignal, refresh = false): Promise<boolean> {
+    const e = command(id)
+    if (!e.receipt || closed(e)) return false
+    const { receipt } = e
+    try {
+      const posted = await local(signal, async s => refresh
+        ? transport.refreshReport?.(id, structuredClone(progress), s, structuredClone(receipt))
+        : transport.report(id, structuredClone(progress), s, structuredClone(receipt)))
+      if (refresh && posted === true) refreshedAt.set(id, progress.observedAt)
+    }
     catch (error) {
       if (signal.aborted) throw error
-      if (typeof error !== "object" || error === null || !("status" in error) || (error.status !== 404 && error.status !== 409)) throw error
-      await saveCommand({ ...command(id), progress: null, reportedProgress: null })
+      const rejection = parseProgressReportRejection(error)
+      if (!rejection || rejection.code === "command_session_conflict") options.onProgressReportError?.(id, error)
+      if (!rejection) throw error
+      switch (rejection.code) {
+        case "command_not_found":
+        case "command_session_retired":
+          await saveCommand({ ...e, progress: null, reportRetirement: rejection.code })
+          break
+        case "command_session_stale": {
+          const lastObservedAt = Math.max(e.lastObservedAt ?? -1, rejection.lastObservedAt ?? -1)
+          if (e.progress || lastObservedAt !== (e.lastObservedAt ?? -1)) {
+            await saveCommand({ ...e, progress: null, lastObservedAt: lastObservedAt < 0 ? null : lastObservedAt })
+          }
+          break
+        }
+        case "command_session_conflict":
+          if (e.progress) await saveCommand({ ...e, progress: null })
+          break
+      }
       return false
     }
-    await saveCommand({ ...command(id), progress: null, reportedProgress: progress })
+    if (!refresh) await saveCommand({ ...e, progress: null, reportedProgress: progress })
     return true
   }
   async function watch(id: string, signal: AbortSignal): Promise<void> {
     let e = command(id)
-    if (e.phase !== "delivered" || !e.receipt || !e.completionAcknowledged) return
+    if (e.phase !== "delivered" || !e.receipt || !e.completionAcknowledged || closed(e)) return
     if (state().requests.some(r => r.request.commandId === id && r.request.action === "send" && r.completion === null)) return
+    if (options.canReportProgress?.(id) === false) return
     if (e.progress) {
-      if (!await flushProgress(id, e.progress, signal)) return
+      if (!await reportProgress(id, e.progress, signal)) return
       e = command(id)
     }
     if (closed(e)) return
@@ -427,11 +461,18 @@ export function createSessionRunner(options: SessionRunnerOptions): SessionRunne
       }
     }
     if (progress.status === "running" || progress.status === "waiting") progress = { ...progress, finalText: "", error: null }
+    progress = parseProgress(progress)
+    const nextObservedAt = () => integer(Math.max(progress.observedAt, Math.max(e.lastObservedAt ?? -1, refreshedAt.get(id) ?? -1) + 1))
     if (!sameProgress(e.reportedProgress, progress)) {
-      progress = { ...progress, observedAt: integer(Math.max(progress.observedAt, (e.lastObservedAt ?? -1) + 1)) }
+      progress = { ...progress, observedAt: nextObservedAt() }
       await saveCommand({ ...e, turn, progress, lastObservedAt: progress.observedAt })
-      await flushProgress(id, progress, signal)
-    } else if (!same(turn, e.turn)) await saveCommand({ ...e, turn })
+      await reportProgress(id, progress, signal)
+    } else {
+      if (!same(turn, e.turn)) await saveCommand({ ...e, turn })
+      if (transport.refreshReport && (progress.status === "running" || progress.status === "waiting")) {
+        await reportProgress(id, { ...progress, observedAt: nextObservedAt() }, signal, true)
+      }
+    }
   }
 
   return {
@@ -450,7 +491,7 @@ export function createSessionRunner(options: SessionRunnerOptions): SessionRunne
             phase: expired ? "failed" : "prepared", receipt: null,
             promptMessageId: value.prompt === null ? null : stableMessageId(value.commandId), turn: null, lastMessageId: null,
             completion: expired ? { status: "failed", error: failure("expired", "The command expired before creation.") } : null,
-            completionAcknowledged: false, progress: null, reportedProgress: null,
+            completionAcknowledged: false, progress: null, reportedProgress: null, reportRetirement: null,
           }] })
         }
         await createPrepared(value.commandId, signal, !existing)
@@ -534,13 +575,15 @@ export function createSessionRunner(options: SessionRunnerOptions): SessionRunne
         })
         toRemove = Math.max(0, state().commands.length - retainCommands)
         const commands = state().commands.filter(e => {
-          const terminal = e.phase === "failed" || e.reportedProgress?.status === "idle" || e.reportedProgress?.status === "error"
+          const terminal = e.reportRetirement !== null || e.phase === "failed" || e.reportedProgress?.status === "idle" || e.reportedProgress?.status === "error"
           const settled = revoked(e) || (terminal && e.progress === null)
           if (toRemove > 0 && settled && e.completionAcknowledged && e.command.expiresAt <= now()
             && !retainedRequests.some(r => r.request.commandId === e.command.commandId)) { toRemove--; return false }
           return true
         })
-        await persist({ ...state(), commands, requests: retainedRequests })
+        if (commands.length !== state().commands.length || retainedRequests.length !== requests.length) {
+          await persist({ ...state(), commands, requests: retainedRequests })
+        }
         return structuredClone(state())
       })
     },

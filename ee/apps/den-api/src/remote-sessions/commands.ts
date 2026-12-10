@@ -12,6 +12,7 @@ import { db } from "../db.js"
 import { automationUpdateChangedRows } from "../automations/update-result.js"
 import { signalRemoteSessionCommandUpdated, signalRemoteSessionUserUpdate, signalRemoteSessionWork } from "./work-signal.js"
 import { deleteRemoteSessionTailsForCommands, saveRemoteSessionTail } from "./tails.js"
+import { classifyUnchangedSessionReport, type RemoteSessionReportResult } from "./report-result.js"
 
 export const DEFAULT_TTL_MS = 10 * 60_000
 const SESSION_COMMAND_LIMIT = 20
@@ -160,7 +161,7 @@ type ReportInput = RemoteSessionCommandSessionReport & {
   runnerId: string
 }
 
-export type RemoteSessionReportResult = "reported" | "not_found" | "conflict"
+export type { RemoteSessionReportResult } from "./report-result.js"
 
 export type RemoteSessionDesktopSession = {
   commandId: string
@@ -672,12 +673,12 @@ export const databaseRemoteSessionCommandStore: RemoteSessionCommandStore = {
       }
       return "reported"
     }
-    const existing = await db.$primary.select().from(RemoteSessionCommandTable).where(scope).limit(1)
-    const row = existing[0]
-    if (!row) return "not_found"
-    if (row.status === "delivered" && row.claimed_by_runner_id === input.runnerId
-      && row.session_observed_at?.getTime() === input.observedAt) return "reported"
-    return "conflict"
+    const [row] = await db.$primary.select({
+      status: RemoteSessionCommandTable.status,
+      claimed_by_runner_id: RemoteSessionCommandTable.claimed_by_runner_id,
+      session_observed_at: RemoteSessionCommandTable.session_observed_at,
+    }).from(RemoteSessionCommandTable).where(scope).limit(1)
+    return classifyUnchangedSessionReport(row, input)
   },
 
   async latestSettled(input) {
