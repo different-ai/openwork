@@ -13,6 +13,7 @@ test("an owner replaces shared Bedrock keys with a cross-account role", async ({
   });
   await step("the owner selects the role and saves the provider", async () => {
     await user.click({ text: "Cross-account role" });
+    await user.see({ testId: "gateway-role-external-id" });
     await user.type({ testId: "gateway-federated-target" }, "arn:aws:iam::123456789012:role/BedrockInference");
     await user.click({ testId: "gateway-provider-save" });
     await user.see({ text: BEDROCK_NAME }, { timeoutMs: 60_000 });
@@ -26,9 +27,11 @@ test("an owner replaces shared Bedrock keys with a cross-account role", async ({
     const { body } = await probe.api(world.den.admin, world.providerPath);
     if (!isRecord(body) || !isRecord(body.inferenceProvider)) throw new Error("Expected Bedrock provider details.");
     const credentials = body.inferenceProvider.credentials;
-    const saved = Array.isArray(credentials) && credentials.some(row => isRecord(row) && row.kind === "aws_assume_role" && row.status === "active");
-    expect(saved).toBe(true);
-    evidence.recordAssertionEvidence("The saved credential is a cross-account role", "The reopened editor shows the role and its organization external ID.", saved);
+    const role = Array.isArray(credentials) ? credentials.find(row => isRecord(row) && row.kind === "aws_assume_role" && row.status === "active") : undefined;
+    const externalId = isRecord(role) && typeof role.externalId === "string" ? role.externalId : "";
+    expect(externalId).toMatch(/^owx_[a-z0-9]{32}$/);
+    await user.see({ text: externalId });
+    evidence.recordAssertionEvidence("The saved role has its own external ID", "The reopened editor shows the provider's generated external ID, not the organization ID.", externalId);
     await user.screenshot();
   });
 });
