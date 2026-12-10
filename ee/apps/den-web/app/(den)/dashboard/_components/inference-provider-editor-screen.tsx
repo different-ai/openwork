@@ -20,7 +20,7 @@ import { GatewayModelScopePicker } from "./gateway-model-scope-picker";
 import { DenStickyActionBar } from "../../_components/ui/sticky-action-bar";
 import { DenSwitch } from "../../_components/ui/switch";
 import { getAiGatewayProvidersRoute, getNewAiGatewayProviderRoute, orgFeatureEnabled } from "../../_lib/den-org";
-import { bedrockGuardrailSettingsError, gatewayMemberSignInMethod } from "@openwork/types/den/inference";
+import { bedrockGuardrailSettingsError, gatewayMemberSignInMethod, generateAwsExternalId } from "@openwork/types/den/inference";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { ConfirmDialog } from "./item-list";
 import { deleteGatewayResource, deleteInferenceProvider, saveGatewayResource, saveInferenceProvider, testInferenceProvider, useInferenceProvider, useOrgInferenceProviders } from "./inference-provider-data";
@@ -70,6 +70,8 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
   const [credentialMode, setCredentialMode] = useState<"org" | "member">("org");
   const [federated, setFederated] = useState(false);
   const [federationTarget, setFederationTarget] = useState("");
+  const [roleExternalId, setRoleExternalId] = useState("");
+  const [externalIdCopied, setExternalIdCopied] = useState(false);
   const [apiKey, setApiKey] = useState("");
   const [apiKeyValues, setApiKeyValues] = useState<Record<string, string>>({});
   const [serviceAccountJson, setServiceAccountJson] = useState("");
@@ -107,9 +109,11 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
     setAllowAllModels(provider.modelIds !== null && provider.modelIds.length === 0);
     setSettings(provider.settings);
     setCredentialMode(provider.credentialSets[0]?.credentialMode ?? provider.credentialMode);
-    const savedKind = provider.credentials?.find(row => row.credentialSetId === provider.credentialSets[0]?.id && row.subject === "org" && row.status === "active")?.kind;
+    const savedCredential = provider.credentials?.find(row => row.credentialSetId === provider.credentialSets[0]?.id && row.subject === "org" && row.status === "active");
+    const savedKind = savedCredential?.kind;
     setFederated(savedKind === "aws_assume_role" || savedKind === "gcp_workload_identity");
     setFederationTarget("");
+    setRoleExternalId(savedCredential?.externalId ?? "");
     setOauthClientId(provider.credentialSets[0]?.oauthClientId ?? provider.oauthClientId ?? "");
     setOauthClientSecret("");
     setOauthTenantId(provider.credentialSets[0]?.oauthTenantId ?? "");
@@ -177,9 +181,13 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
     name, providerId, modelIds: allowAllModels ? [] : modelIds, credentialMode, status: "active",
     settings, envNames, apiKey, apiKeyValues, serviceAccountJson, oauthClientId, oauthClientSecret, access,
     ...(signInMethod === "microsoft" ? { oauthTenantId } : {}), ...(signInMethod === "aws_sso" ? { awsSso } : {}),
-    ...(usingFederation ? { federation: { kind: bedrock ? "aws_assume_role" as const : "gcp_workload_identity" as const, target: federationTarget } } : {}),
+    ...(usingFederation ? { federation: bedrock ? { kind: "aws_assume_role" as const, target: federationTarget, externalId: roleExternalId } : { kind: "gcp_workload_identity" as const, target: federationTarget } } : {}),
     ...(bedrock ? { awsKeys, reuseCredentialFrom: reuseSource?.id ?? null } : {}),
   };
+  useEffect(() => {
+    if (usingFederation && bedrock && !roleExternalId) setRoleExternalId(generateAwsExternalId());
+  }, [usingFederation, bedrock, roleExternalId]);
+
   const testRequired = !provider && credentialMode === "org";
   const testModelId = pickTestModel(models, allowAllModels ? null : modelIds);
   const configFingerprint = JSON.stringify(formInput);
@@ -423,7 +431,14 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
           </>
         ) : usingFederation ? (
           <>
-            {bedrock ? <p className="mt-3 text-sm">Required external ID <code>{orgId}</code></p> : null}
+            {bedrock ? <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+              <span>Required external ID</span>
+              <code data-testid="gateway-role-external-id" className="break-all">{roleExternalId}</code>
+              <DenButton variant="secondary" size="sm" onClick={() => {
+                if (!navigator.clipboard) { setSaveError("Clipboard access is unavailable. Select and copy the external ID manually."); return; }
+                void navigator.clipboard.writeText(roleExternalId).then(() => setExternalIdCopied(true)).catch(() => setSaveError("Could not copy the external ID. Select and copy it manually."));
+              }}>{externalIdCopied ? "External ID copied" : "Copy external ID"}</DenButton>
+            </div> : null}
             <label className={LABEL}>{bedrock ? "Role ARN" : "Federated service account email"}
               <DenInput data-testid="gateway-federated-target" className={`mt-1.5 ${MONO_INPUT}`} value={federationTarget} onChange={event => setFederationTarget(event.target.value)} placeholder={provider?.credentials?.some(row => row.credentialSetId === configuredSet?.id && row.kind === formInput.federation?.kind && row.status === "active") ? "Enter a replacement to change the saved target" : bedrock ? "arn:aws:iam::123456789012:role/BedrockInference" : "inference@project.iam.gserviceaccount.com"} />
             </label>

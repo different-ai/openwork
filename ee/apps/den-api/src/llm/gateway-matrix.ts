@@ -283,6 +283,14 @@ export async function writeGatewayGroup(tx: GatewayTx, provider: GatewayProvider
   return id
 }
 
+function savedRoleExternalId(credential: Credential): { externalId?: string } {
+  if (credential.kind !== "aws_assume_role" || credential.status !== "active") return {}
+  try {
+    const parsed = parseGatewayProviderSecret(credential.kind, credential.secret)
+    return parsed.kind === "aws_assume_role" ? { externalId: parsed.externalId } : {}
+  } catch { return {} }
+}
+
 export function normalizeCredential(input: GatewayCredentialSetPatch, provider: GatewayProvider, existing?: Credential): CredentialInput | null {
   const envNames = readProviderEnvNames(provider.provider_config)
   let credential = input.credential ?? null
@@ -935,7 +943,7 @@ export async function gatewaySummary(provider: GatewayProvider, memberId: Gatewa
     && credential.subject === "org" && credential.org_membership_id === null && credential.status === "active")) : undefined
   return { ...summary, ...(litellm ? { litellm } : {}), ...(truefoundry ? { truefoundry } : {}), ...(custom ? { custom } : {}), settings, modelGroups, credentialSets: setSummaries, accessGrants: access.map(gatewayGrantSummary), oauthCallbackUrl: `${baseUrl}/v1/inference-providers/oauth/callback`,
     ...(identities
-      ? { credentials: credentials.map(({ credential, memberName, memberEmail }) => ({ id: credential.id, credentialSetId: credential.credential_set_id, subject: credential.subject, orgMembershipId: credential.org_membership_id, memberName, memberEmail, kind: credential.kind, status: credential.status, expiresAt: credential.expires_at?.toISOString() ?? null })) }
+      ? { credentials: credentials.map(({ credential, memberName, memberEmail }) => ({ id: credential.id, credentialSetId: credential.credential_set_id, subject: credential.subject, orgMembershipId: credential.org_membership_id, memberName, memberEmail, kind: credential.kind, status: credential.status, expiresAt: credential.expires_at?.toISOString() ?? null, ...savedRoleExternalId(credential) })) }
       : { credentialCounts: {
         total: credentials.length,
         active: credentials.filter(({ credential }) => credential.status === "active").length,

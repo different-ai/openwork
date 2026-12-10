@@ -4,7 +4,7 @@ import { AssumeRoleCommand, STSClient, type AssumeRoleCommandInput } from "@aws-
 import { createInferenceEgressFetch } from "@openwork-ee/gateway-upstreams"
 import { z } from "zod"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
-import { GOOGLE_CLOUD_PLATFORM_SCOPE, type InferenceProviderSecret } from "@openwork/types/den/inference"
+import { GOOGLE_CLOUD_PLATFORM_SCOPE, generateAwsExternalId, type InferenceProviderSecret } from "@openwork/types/den/inference"
 import type { GatewayAwsKeysSecret } from "@openwork/types/den/gateway"
 import { cloudFederationEnabled } from "../features.js"
 
@@ -55,19 +55,19 @@ export async function googleLease(email: string, org: string, scope: string, dir
 const sts = new STSClient({ region: process.env.AWS_REGION || "us-east-1", maxAttempts: 2 })
 const assumeRole = (input: AssumeRoleCommandInput) => sts.send(new AssumeRoleCommand(input), { abortSignal: AbortSignal.timeout(10_000) })
 
-export async function bedrockLease(role: string, identity: FederationIdentity, assume = assumeRole): Promise<Lease> {
+export async function bedrockLease(role: string, externalId: string, identity: FederationIdentity, assume = assumeRole): Promise<Lease> {
   const member = identity.orgMembershipId
   const input = { RoleArn: role, RoleSessionName: member, SourceIdentity: member, DurationSeconds: 900,
     Tags: [{ Key: "OpenWorkMember", Value: member }] }
-  for (const externalId of [undefined, "invalid-" + identity.organizationId]) {
-    try { await assume({ ...input, ExternalId: externalId }) }
+  for (const wrongId of [undefined, generateAwsExternalId()]) {
+    try { await assume({ ...input, ExternalId: wrongId }) }
     catch (error) {
       if (error instanceof Error && error.name === "AccessDenied") continue
       throw error
     }
     throw new Error("Role must require the assigned external ID")
   }
-  const { Credentials: keys } = await assume({ ...input, ExternalId: identity.organizationId })
+  const { Credentials: keys } = await assume({ ...input, ExternalId: externalId })
   if (!keys?.AccessKeyId || !keys.SecretAccessKey || !keys.SessionToken || !keys.Expiration) throw new Error("AWS returned no credentials")
   return { kind: "aws_keys", awsKeys: { accessKeyId: keys.AccessKeyId, secretAccessKey: keys.SecretAccessKey, sessionToken: keys.SessionToken }, expires: keys.Expiration.getTime() }
 }
@@ -88,7 +88,7 @@ export function createFederationMinter(deps = { enabled: cloudFederationEnabled,
       let flight = pending.get(key)
       if (!flight) {
         if (pending.size >= 256) return { kind: "error", message: "Federation is busy. Try again shortly." }
-        flight = (aws ? deps.bedrock(target.roleArn, identity) : deps.vertex(target.serviceAccountEmail, identity.organizationId, googleScope))
+        flight = (aws ? deps.bedrock(target.roleArn, target.externalId, identity) : deps.vertex(target.serviceAccountEmail, identity.organizationId, googleScope))
           .then(lease => {
             if (!Number.isFinite(lease.expires) || lease.expires <= deps.now()) throw new Error("Expired credentials")
             if (cache.size >= 1024) {

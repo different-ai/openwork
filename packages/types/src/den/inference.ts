@@ -676,15 +676,30 @@ export const gatewayMemberConnectionsResponseSchema = z.object({
 });
 export type GatewayMemberConnectionsResponse = z.infer<typeof gatewayMemberConnectionsResponseSchema>;
 
+export const AWS_EXTERNAL_ID_PATTERN = /^owx_[a-z0-9]{32}$/;
+const AWS_EXTERNAL_ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
+
+/** A new unguessable external ID for one provider's cross-account role. */
+export function generateAwsExternalId(): string {
+  const bytes = new Uint8Array(32);
+  let id = "";
+  while (id.length < 32) {
+    globalThis.crypto.getRandomValues(bytes);
+    for (const byte of bytes) if (byte < 252 && id.length < 32) id += AWS_EXTERNAL_ID_ALPHABET[byte % 36];
+  }
+  return `owx_${id}`;
+}
+
 export const awsAssumeRoleSchema = z.object({
   roleArn: z.string().max(2048).regex(/^arn:aws:iam::\d{12}:role\/(?:[\w+=,.@-]+\/)*[\w+=,.@-]+$/),
+  externalId: z.string().regex(AWS_EXTERNAL_ID_PATTERN),
 }).strict();
 export const gcpWorkloadIdentitySchema = z.object({
   serviceAccountEmail: z.string().max(254).regex(/^[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$/),
 }).strict();
 
 export type InferenceProviderSecret =
-  | { kind: "aws_assume_role"; roleArn: string }
+  | { kind: "aws_assume_role"; roleArn: string; externalId: string }
   | { kind: "gcp_workload_identity"; serviceAccountEmail: string }
   | { kind: "api_key"; apiKey: string }
   | { kind: "api_key_map"; apiKeys: InferenceApiKeyMapSecret }

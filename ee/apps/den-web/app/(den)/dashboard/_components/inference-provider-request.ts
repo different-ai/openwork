@@ -35,6 +35,7 @@ export type DenInferenceProviderCredential = {
   kind: InferenceProviderCredentialKind;
   status: string;
   expiresAt: string | null;
+  externalId?: string;
 };
 
 export type DenInferenceProvider = {
@@ -283,6 +284,7 @@ function asCredential(value: unknown): DenInferenceProviderCredential | null {
     kind,
     status,
     expiresAt: asString(value.expiresAt),
+    ...(typeof value.externalId === "string" ? { externalId: value.externalId } : {}),
   };
 }
 
@@ -487,7 +489,7 @@ export type InferenceProviderFormInput = {
   apiKey: string;
   apiKeyValues: Record<string, string>;
   serviceAccountJson: string;
-  federation?: { kind: "aws_assume_role" | "gcp_workload_identity"; target: string };
+  federation?: { kind: "aws_assume_role" | "gcp_workload_identity"; target: string; externalId?: string };
   awsKeys?: AwsKeysInput;
   reuseCredentialFrom?: string | null;
   oauthClientId: string;
@@ -565,8 +567,8 @@ export function buildInferenceProviderRequestBody(input: InferenceProviderFormIn
   }
 
   if (input.federation) {
-    const { kind, target } = input.federation;
-    if (target.trim()) body.credential = { kind, secret: JSON.stringify(kind === "aws_assume_role" ? { roleArn: target.trim() } : { serviceAccountEmail: target.trim() }) };
+    const { kind, target, externalId } = input.federation;
+    if (target.trim()) body.credential = { kind, secret: JSON.stringify(kind === "aws_assume_role" ? { roleArn: target.trim(), externalId } : { serviceAccountEmail: target.trim() }) };
     return body;
   }
   const serviceAccountJson = input.serviceAccountJson.trim();
@@ -691,7 +693,7 @@ export function validateInferenceProviderForm(input: {
   modelIds: string[];
   settings: Record<string, string>;
   serviceAccountJson: string;
-  federation?: { kind: "aws_assume_role" | "gcp_workload_identity"; target: string };
+  federation?: { kind: "aws_assume_role" | "gcp_workload_identity"; target: string; externalId?: string };
   credentialMode: InferenceProviderCredentialMode;
   oauthClientId: string;
   oauthClientSecret: string;

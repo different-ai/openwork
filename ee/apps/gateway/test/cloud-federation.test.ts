@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { bedrockLease, googleLease, createFederationMinter } from "../src/credentials/cloud-federation.js"
-import { parseInferenceProviderSecret } from "@openwork/types/den/inference"
+import { AWS_EXTERNAL_ID_PATTERN, parseInferenceProviderSecret } from "@openwork/types/den/inference"
 
 test("streaming Gemini, Claude and Bedrock calls carry the authenticated member", () => {
   const url = (path: string) => new URL(path, "https://example.test")
@@ -26,24 +26,30 @@ const roleArn = "arn:aws:iam::123456789012:role/inference"
 const organizationId = "org_01arzg3ndektsv4rrffq69g5fa"
 const orgMembershipId = "om_01arzg3ndektsv4rrffq69g5fa"
 const identity = { organizationId, orgMembershipId }
-const target = { kind: "aws_assume_role" as const, roleArn }
+const externalId = "owx_0123456789abcdefghijklmnopqrstuv"
+const target = { kind: "aws_assume_role" as const, roleArn, externalId }
 const awsKeys = { accessKeyId: "example", sessionToken: "session", secretAccessKey: "secret" }
 const credentials = { AccessKeyId: "example", SessionToken: "session", SecretAccessKey: "secret", Expiration: new Date(900_000) }
 
-test("Bedrock binds the customer and audit and billing identities at role assumption", async () => {
-  const calls: unknown[] = []
-  const lease = await bedrockLease(roleArn, identity, async input => {
+test("Bedrock assumes the role with the provider's external ID and binds the member", async () => {
+  const calls: Array<string | undefined> = []
+  const lease = await bedrockLease(roleArn, externalId, identity, async input => {
     calls.push(input.ExternalId)
-    if (input.ExternalId !== organizationId) throw Object.assign(new Error("Denied"), { name: "AccessDenied" })
+    if (input.ExternalId !== externalId) throw Object.assign(new Error("Denied"), { name: "AccessDenied" })
     assert.equal(input.RoleArn, roleArn)
     assert.equal(input.RoleSessionName, orgMembershipId)
     assert.equal(input.SourceIdentity, orgMembershipId)
     assert.deepEqual(input.Tags, [{ Key: "OpenWorkMember", Value: orgMembershipId }])
     return { Credentials: credentials, $metadata: {} }
   })
-  assert.deepEqual(calls, [undefined, "invalid-" + organizationId, organizationId])
+  assert.equal(calls.length, 3)
+  assert.equal(calls[0], undefined)
+  assert.match(calls[1] ?? "", AWS_EXTERNAL_ID_PATTERN)
+  assert.notEqual(calls[1], externalId)
+  assert.notEqual(calls[1], organizationId)
+  assert.equal(calls[2], externalId)
   assert.deepEqual(lease, { kind: "aws_keys", awsKeys, expires: 900_000 })
-  await assert.rejects(bedrockLease(roleArn, identity, async () => ({ Credentials: credentials, $metadata: {} })), /external ID/)
+  await assert.rejects(bedrockLease(roleArn, externalId, identity, async () => ({ Credentials: credentials, $metadata: {} })), /external ID/)
 })
 
 test("concurrent calls coalesce by member, rotate at expiry and honor the kill switch with a warm cache", async () => {
