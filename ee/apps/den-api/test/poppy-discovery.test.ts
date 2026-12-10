@@ -67,3 +67,16 @@ test("a blank setting counts as unset, and an invalid one is still refused", () 
   assert.equal(poppyDomainSetting.safeParse("https://example.com").success, false)
   assert.equal(poppyLogoUriSetting.safeParse("http://example.com/mark.svg").success, false)
 })
+
+test("admitted Personal Agent client IDs are exact HTTPS metadata document URLs, and none by default", async () => {
+  const { poppyClientIdsSetting } = await import("../src/poppy/client-ids.js")
+  assert.deepEqual(poppyClientIdsSetting.parse(undefined), [])
+  assert.deepEqual(poppyClientIdsSetting.parse("  "), [])
+  assert.deepEqual(
+    poppyClientIdsSetting.parse("https://agent.example/agent.json, https://other.example/poppy/agent.json"),
+    ["https://agent.example/agent.json", "https://other.example/poppy/agent.json"],
+  )
+  for (const invalid of ["http://agent.example/agent.json", "https://agent.example", "https://agent.example/agent.json#key", "https://user@agent.example/agent.json", "https://AGENT.example/agent.json", "agent.example/agent.json"]) {
+    assert.equal(poppyClientIdsSetting.safeParse(invalid).success, false, invalid)
+  }
+})
