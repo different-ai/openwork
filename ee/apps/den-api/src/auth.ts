@@ -25,6 +25,7 @@ import { getInitialActiveOrganizationIdForUser } from "./active-organization.js"
 import { db } from "./db.js";
 import { resolveOrganizationMemberAuthority } from "./organization-team-roles.js";
 import { env } from "./env.js";
+import { isPersonalAgentClient, personalAgentSignInScopes } from "./poppy/sign-in-policy.js";
 import { appLogger } from "./observability/logger.js";
 import {
   deleteMcpOAuthGrantFamilyForSession,
@@ -1775,6 +1776,9 @@ export const auth = betterAuth({
       },
     }),
     oauthProvider({
+      persistentRefreshGrant: isPersonalAgentClient,
+      signInScopes: personalAgentSignInScopes,
+      dpop: { bearerOnlyResource: (client, resources) => isPersonalAgentClient(client) && resources?.length === 1 && resources[0] === DEN_MCP_OAUTH_RESOURCE },
       loginPage: env.betterAuthUrl,
       consentPage: `${env.betterAuthUrl}/mcp/select-organization`,
       scopes: [...DEN_MCP_SCOPES],

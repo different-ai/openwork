@@ -1,5 +1,5 @@
 diff --git a/dist/authorize-K1WHCNih.mjs b/dist/authorize-K1WHCNih.mjs
-index 892e39ff5f37078ee30b8c950be5f12adf96262e..9d2b77adbdb9dada4cb94d6cfde019b33ccba39d 100644
+index 892e39ff5f37078ee30b8c950be5f12adf96262e..b3d994d77bc21b41e41d82c0dcf77ec4fec941b4 100644
 --- a/dist/authorize-K1WHCNih.mjs
 +++ b/dist/authorize-K1WHCNih.mjs
 @@ -40,7 +40,8 @@ async function consentEndpoint(ctx, opts, authorize) {
@@ -7,7 +7,7 @@ index 892e39ff5f37078ee30b8c950be5f12adf96262e..9d2b77adbdb9dada4cb94d6cfde019b3
  	});
  	const requestedScopes = ctx.body.scope?.split(" ");
 -	if (requestedScopes) {
-+	const emptyChoice = ctx.body.scope?.trim() === "" && opts.requireNonEmptyScope?.(clientId);
++	const emptyChoice = ctx.body.scope?.trim() === "" && opts.signInScopes?.(clientId) !== void 0;
 +	if (requestedScopes && !emptyChoice) {
  		if (!requestedScopes.every((sc) => originalRequestedScopes?.includes(sc))) throw new APIError("BAD_REQUEST", {
  			error_description: "Scope not originally requested",
@@ -30,16 +30,22 @@ index 892e39ff5f37078ee30b8c950be5f12adf96262e..9d2b77adbdb9dada4cb94d6cfde019b3
  		const eligibleClients = opts.disableJwtPlugin ? [] : clients.filter((c) => Boolean(c.backchannelLogoutUri) && !c.disabled);
  		return {
  			accessTokenIds: accessToRevokeIds,
-@@ -5583,6 +5584,7 @@ async function authorizeEndpoint(ctx, opts, settings) {
+@@ -5583,10 +5584,12 @@ async function authorizeEndpoint(ctx, opts, settings) {
  	}
  	if (!isValidRedirectUri) return handleRedirect(ctx, getErrorURL(ctx, "invalid_redirect", "invalid redirect uri"));
  	let requestedScopes = query.scope?.split(" ").filter((s) => s);
-+	if (!query.scope?.trim() && opts.requireNonEmptyScope?.(client.clientId)) return handleRedirect(ctx, formatErrorURL(query.redirect_uri, "invalid_scope", "A nonempty scope is required", query.state, getIssuer(ctx, opts)));
++	const signInScopes = opts.signInScopes?.(client.clientId);
++	if (!query.scope?.trim() && signInScopes) return handleRedirect(ctx, formatErrorURL(query.redirect_uri, "invalid_scope", "A nonempty scope is required", query.state, getIssuer(ctx, opts)));
  	if (requestedScopes) {
  		const validScopes = new Set(client.scopes ?? opts.scopes);
  		const invalidScopes = requestedScopes.filter((scope) => {
+-			return !validScopes?.has(scope);
++			return !validScopes?.has(scope) || (signInScopes && !signInScopes.includes(scope));
+ 		});
+ 		if (invalidScopes.length) return handleRedirect(ctx, formatErrorURL(query.redirect_uri, "invalid_scope", `The following scopes are invalid: ${invalidScopes.join(", ")}`, query.state, getIssuer(ctx, opts)));
+ 	}
 diff --git a/dist/introspect-CNR06Oy3.mjs b/dist/introspect-CNR06Oy3.mjs
-index e633e0e33a23a0c41537d099585ddb4138a6b5fa..e0120369e9994e1bb118aac153a1bc9cafb9ef21 100644
+index e633e0e33a23a0c41537d099585ddb4138a6b5fa..f693ae02d2918f382cf083a17ff7313882f7fc1c 100644
 --- a/dist/introspect-CNR06Oy3.mjs
 +++ b/dist/introspect-CNR06Oy3.mjs
 @@ -1557,7 +1557,7 @@ async function createRefreshToken(ctx, opts, user, referenceId, authorizationCod
@@ -51,7 +57,16 @@ index e633e0e33a23a0c41537d099585ddb4138a6b5fa..e0120369e9994e1bb118aac153a1bc9c
  		resources,
  		createdAt: /* @__PURE__ */ new Date(iat * 1e3),
  		expiresAt: /* @__PURE__ */ new Date(exp * 1e3)
-@@ -1796,7 +1796,7 @@ async function createUserTokens(ctx, opts, params) {
+@@ -1778,6 +1778,8 @@ function replayRefreshTokenRotationResponse(ctx, response) {
+ }
+ async function createUserTokens(ctx, opts, params) {
+ 	const { client, scopes, user, grantType, referenceId, sessionId, nonce, refreshToken: existingRefreshToken, authTime, verificationValue } = params;
++	const signInScopes = user && opts.signInScopes?.(client.clientId);
++	if (signInScopes && (!scopes.length || scopes.some((scope) => !signInScopes.includes(scope)))) throw new APIError("BAD_REQUEST", { error: "invalid_scope", error_description: "Scope not offered to this client" });
+ 	const iat = Math.floor(Date.now() / 1e3);
+ 	const defaultExp = iat + (user ? opts.accessTokenExpiresIn ?? 3600 : opts.m2mAccessTokenExpiresIn ?? 3600);
+ 	const scopeExp = opts.scopeExpirations ? scopes.map((sc) => opts.scopeExpirations?.[sc] ? toExpJWT(opts.scopeExpirations[sc], iat) : defaultExp).reduce((prev, curr) => {
+@@ -1796,7 +1798,7 @@ async function createUserTokens(ctx, opts, params) {
  	const effectiveScopes = grantIssuance.effectiveScopes;
  	const exp = grantIssuance.accessTokenExpiresAtSeconds;
  	const refreshTokenExp = grantIssuance.refreshTokenExpiresAtSeconds;
@@ -60,7 +75,7 @@ index e633e0e33a23a0c41537d099585ddb4138a6b5fa..e0120369e9994e1bb118aac153a1bc9c
  	const isJwtAccessToken = audienceClaim && !opts.disableJwtPlugin;
  	const isIdToken = user && effectiveScopes.includes("openid");
  	const metadata = parseClientMetadata(client.metadata);
-@@ -1829,6 +1829,11 @@ async function createUserTokens(ctx, opts, params) {
+@@ -1829,6 +1831,11 @@ async function createUserTokens(ctx, opts, params) {
  		verificationValue,
  		refreshToken: existingRefreshToken
  	});
@@ -72,7 +87,7 @@ index e633e0e33a23a0c41537d099585ddb4138a6b5fa..e0120369e9994e1bb118aac153a1bc9c
  	const requestedUserInfoClaims = params.requestedUserInfoClaims ?? existingRefreshToken?.requestedUserInfoClaims ?? [];
  	const earlyRefreshToken = isRefreshToken && user && !isJwtAccessToken ? await createRefreshToken(ctx, opts, user, referenceId, params.authorizationCodeId, client, effectiveScopes, {
  		iat,
-@@ -1856,12 +1861,12 @@ async function createUserTokens(ctx, opts, params) {
+@@ -1856,12 +1863,12 @@ async function createUserTokens(ctx, opts, params) {
  		signingAlgorithm: grantIssuance.signingAlgorithm,
  		signingKeyId: grantIssuance.signingKeyId,
  		accessTokenClaims,
@@ -87,7 +102,7 @@ index e633e0e33a23a0c41537d099585ddb4138a6b5fa..e0120369e9994e1bb118aac153a1bc9c
  		iat,
  		exp: refreshTokenExp,
  		sid: sessionId
-@@ -1873,7 +1878,7 @@ async function createUserTokens(ctx, opts, params) {
+@@ -1873,7 +1880,7 @@ async function createUserTokens(ctx, opts, params) {
  		access_token: accessToken,
  		expires_in: exp - iat,
  		expires_at: exp,
@@ -97,7 +112,7 @@ index e633e0e33a23a0c41537d099585ddb4138a6b5fa..e0120369e9994e1bb118aac153a1bc9c
  		scope: effectiveScopes.join(" "),
  		id_token: idToken
 diff --git a/dist/oauth-C_7TvkRL.d.mts b/dist/oauth-C_7TvkRL.d.mts
-index 11279b41bb6ce329ef73263e935d2a257df9ac02..12cff911502e360d70975368aefb505e991b577a 100644
+index 11279b41bb6ce329ef73263e935d2a257df9ac02..abc7c91f5127dd38a35308f5a44ab9cffdb7d112 100644
 --- a/dist/oauth-C_7TvkRL.d.mts
 +++ b/dist/oauth-C_7TvkRL.d.mts
 @@ -1276,6 +1276,10 @@ interface OAuthOptions<Scopes extends readonly Scope[] = InternallySupportedScop
@@ -106,8 +121,8 @@ index 11279b41bb6ce329ef73263e935d2a257df9ac02..12cff911502e360d70975368aefb505e
    refreshTokenExpiresIn?: number;
 +  /** Issue a rotating refresh grant independent of the browser session, without requiring offline_access. */
 +  persistentRefreshGrant?: (client: Pick<SchemaClient, "clientId">) => boolean;
-+  /** Require a nonempty scope at authorization and decline an explicitly empty selection at consent. */
-+  requireNonEmptyScope?: (clientId: string) => boolean;
++  /** When defined for a client, require an explicit, nonempty selection from these scopes. */
++  signInScopes?: (clientId: string) => readonly string[] | undefined;
    /**
     * Seconds that a rotated refresh token can be reused to receive the same
     * token response for the same effective scopes, requested resources, and
