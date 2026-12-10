@@ -1,0 +1,21 @@
+CREATE TABLE IF NOT EXISTS `record_permission` (
+	`id` varchar(64) NOT NULL,
+	`organization_id` varchar(64) NOT NULL,
+	`subject_kind` enum('member','team','agent') NOT NULL,
+	`subject_id` varchar(64) NOT NULL,
+	`access` enum('read','write') NOT NULL,
+	`record_kind` enum('agent','agent_brief','agent_routines','agent_memory','agent_history') NOT NULL,
+	`record_id` varchar(64) NOT NULL,
+	`asks_first` boolean NOT NULL DEFAULT false,
+	`once` boolean NOT NULL DEFAULT false,
+	`expires_at` timestamp(3),
+	`used_at` timestamp(3),
+	`source` enum('starter','person','approval') NOT NULL,
+	`created_by_org_membership_id` varchar(64),
+	`created_at` timestamp(3) NOT NULL DEFAULT (now()),
+	`removed_at` timestamp(3),
+	`removed_by_org_membership_id` varchar(64),
+	CONSTRAINT `record_permission_id` PRIMARY KEY(`id`),
+	INDEX `record_permission_record` (`organization_id`,`record_id`,`record_kind`),
+	INDEX `record_permission_subject` (`organization_id`,`subject_kind`,`subject_id`)
+);
