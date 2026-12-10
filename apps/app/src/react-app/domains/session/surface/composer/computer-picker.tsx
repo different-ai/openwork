@@ -70,41 +70,53 @@ function ComputerOption({ row, lockId, pending, onSelect }: {
   const canSelect = !disabled && !row.disabled && !offline && !row.selected && Boolean(onSelect);
   const caption = offline ? t("composer.computer_picker_status_offline") : row.meta;
   const differentiator = !offline && row.differentiator;
+  const offlineKey = offline && row.differentiatorKey;
+  const offlineLabel = row.differentiator ?? row.differentiatorKey ?? undefined;
+  const labelIds = [`${id}-name`, offlineKey && `${id}-type`, caption !== row.name && `${id}-caption`].filter(Boolean);
   return (
-    <DropdownMenuRadioItem
-      aria-describedby={lockId}
-      aria-labelledby={caption === row.name ? `${id}-name` : `${id}-name ${id}-caption`}
-      data-testid="composer-computer-option"
-      data-computer-id={row.id}
-      data-computer-group={row.section}
-      label={row.name}
-      value={row.id}
-      aria-disabled={disabled || row.disabled || offline || undefined}
-      disabled={disabled}
-      closeOnClick={canSelect}
-      onClick={() => { if (canSelect) onSelect?.(row.id); }}
-      className={cn(
-        rowClass,
-        "ps-2 pe-2 [&_[data-slot=dropdown-menu-radio-item-indicator]_svg]:stroke-[1.5]",
-        offline ? "data-disabled:opacity-100" : "data-disabled:opacity-55",
-      )}
-    >
-      <ComputerKindIcon kind={row.kind} className={cn("size-4 shrink-0", offline && "text-gray-10!")} />
-      <span id={`${id}-name`} className={cn(
-        "min-w-0 flex-1 truncate", row.selected && "font-medium", offline ? "text-gray-11!" : "text-gray-12!",
-      )} title={row.name}>
-        {row.name}
-      </span>
-      <span
-        id={`${id}-caption`}
-        className={cn(metaClass, differentiator && "max-w-[60%]")}
-        data-testid={offline ? "composer-computer-reason" : differentiator ? "composer-computer-differentiator" : undefined}
-        title={caption}
+    <>
+      <DropdownMenuRadioItem
+        aria-describedby={lockId}
+        aria-labelledby={labelIds.join(" ")}
+        data-testid="composer-computer-option"
+        data-computer-id={row.id}
+        data-computer-group={row.section}
+        label={row.name}
+        value={row.id}
+        aria-disabled={disabled || row.disabled || offline || undefined}
+        disabled={disabled}
+        closeOnClick={canSelect}
+        onClick={() => { if (canSelect) onSelect?.(row.id); }}
+        className={cn(
+          rowClass,
+          "ps-2 pe-2 [&_[data-slot=dropdown-menu-radio-item-indicator]_svg]:stroke-[1.5]",
+          offline ? "data-disabled:opacity-100" : "data-disabled:opacity-55",
+        )}
       >
-        {caption}
-      </span>
-      <span className="size-4 shrink-0" aria-hidden="true" />
-    </DropdownMenuRadioItem>
+        <ComputerKindIcon kind={row.kind} className={cn("size-4 shrink-0", offline && "text-gray-10!")} />
+        <span id={`${id}-name`} className={cn(
+          offlineKey ? "min-w-0 shrink truncate" : "min-w-0 flex-1 truncate",
+          row.selected && "font-medium", offline ? "text-gray-11!" : "text-gray-12!",
+        )} title={row.name}>
+          {row.name}
+        </span>
+        {offlineKey ? (
+          <span className="shrink-0 whitespace-nowrap text-xs text-gray-11!" title={offlineLabel} aria-hidden="true" data-testid="composer-computer-differentiator">
+            {offlineKey}
+          </span>
+        ) : null}
+        <span
+          id={`${id}-caption`}
+          className={cn(metaClass, offlineKey && "ms-auto", differentiator && "max-w-[60%]")}
+          data-testid={offline ? "composer-computer-reason" : differentiator ? "composer-computer-differentiator" : undefined}
+          title={caption}
+        >
+          {caption}
+        </span>
+        <span className="size-4 shrink-0" aria-hidden="true" />
+      </DropdownMenuRadioItem>
+      {offlineKey ? <span id={`${id}-type`} className="sr-only" aria-hidden="true">{offlineLabel}</span> : null}
+    </>
   );
 }
 

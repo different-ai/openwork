@@ -304,7 +304,7 @@ test("the setup dialog shows the full sandbox notice and both sandbox controls",
   const target = sessionTarget({ sandboxMode: "tools", lockedCode: "local_sandbox", lockedReason: toolsReason });
   const { dialog } = await mountSetup(target, { onTurnOffSandbox: target.turnOffSandbox });
   const notice = element('[data-testid="composer-computer-setup-sandbox"]', dialog);
-  expect(notice.textContent).toContain(toolsReason);
+  expect(notice.textContent).toContain(t("composer.computer_setup_sandbox_tools"));
   expect([...notice.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
     "Turn off Sandbox", "Sandbox settings",
   ]);

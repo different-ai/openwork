@@ -163,6 +163,27 @@ test("copying writes the exact instructions and announces which computer was cop
   expect(button("Copy steps", row(travel.id))).toBeTruthy();
 });
 
+test.each(["missing", "rejecting"])("a %s clipboard shows an error under the affected row instead of Copied", async (availability) => {
+  if (availability === "missing") {
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+    disposers.push(() => {
+      if (original) Object.defineProperty(navigator, "clipboard", original);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    });
+  } else {
+    clipboard().mockRejectedValue(new Error("Clipboard unavailable"));
+  }
+  await mount()(<ComputerSetupDialog {...setup()} />);
+  const studioRow = row(studio.id);
+  const copy = button("Copy steps", studioRow);
+  await click(copy);
+  expect(element('[role="alert"]', studioRow).textContent).toBe(t("composer.computer_setup_copy_failed"));
+  expect(row(travel.id).querySelector('[role="alert"]')).toBeNull();
+  expect(copy.textContent).toBe("Copy steps");
+  expect(element('[aria-live="polite"]').textContent).toBe("");
+});
+
 test("Allow access explains consent, validates the folder, and Back restores the row action's focus", async () => {
   const onAllowAccess = mock<NonNullable<SetupProps["onAllowAccess"]>>().mockResolvedValue(undefined);
   await mount()(<ComputerSetupDialog {...setup({ onAllowAccess })} />);
@@ -237,7 +258,9 @@ test("same-name computers are distinguished in the list and the consent step", a
   expect(row(freestyle.id).textContent).toContain("Freestyle VM");
   await click(button("Allow access", row(freestyle.id)));
   expect(element('[data-slot="dialog-title"]').textContent).toBe("Allow access to Lab VM (Freestyle VM)?");
-  await click(button("Allow access"));
+  const confirm = button("Allow access");
+  expect(confirm.getAttribute("aria-label")).toBe("Allow access: Lab VM (Freestyle VM)");
+  await click(confirm);
   expect(onAllowAccess).toHaveBeenCalledWith(freestyle.id, "/workspace");
 });
 
@@ -276,17 +299,18 @@ test("Check again refreshes for a connecting row and from the footer", async () 
 });
 
 test.each([
-  ["pending", "composer.computer_picker_sandbox_off_pending"],
-  ["busy", "composer.computer_picker_busy"],
-] as const)("a sandbox lock explains the block and reports a %s turn-off result", async (outcome, message) => {
+  ["pending", "tools", t("composer.computer_setup_sandbox_tools"), t("composer.computer_picker_sandbox_off_pending")],
+  ["busy", "only", t("composer.computer_setup_sandbox_only"), t("composer.computer_picker_busy")],
+] as const)("a sandbox lock reports a %s turn-off result in %s mode", async (outcome, sandboxMode, reason, message) => {
   const onTurnOffSandbox = mock<NonNullable<SetupProps["onTurnOffSandbox"]>>().mockResolvedValue(outcome);
   const onOpenSandboxSettings = mock(() => {});
-  await mount()(<ComputerSetupDialog {...setup({ target: makeTarget(sandboxLock), onTurnOffSandbox, onOpenSandboxSettings })} />);
+  await mount()(<ComputerSetupDialog {...setup({ target: makeTarget({ ...sandboxLock, sandboxMode }), onTurnOffSandbox, onOpenSandboxSettings })} />);
   const sandbox = element(sandboxSelector);
-  expect(sandbox.textContent).toContain(sandboxLock.lockedReason);
+  expect(sandbox.textContent).toContain(reason);
+  expect(sandbox.textContent).not.toContain(sandboxLock.lockedReason);
   await click(button("Turn off Sandbox", sandbox));
   expect(onTurnOffSandbox).toHaveBeenCalledTimes(1);
-  expect(element('[role="status"]', sandbox).textContent).toBe(t(message));
+  expect(element('[role="status"]', sandbox).textContent).toBe(message);
   await click(button("Sandbox settings", sandbox));
   expect(onOpenSandboxSettings).toHaveBeenCalledTimes(1);
 });

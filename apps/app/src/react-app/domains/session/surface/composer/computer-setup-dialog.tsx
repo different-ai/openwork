@@ -37,6 +37,7 @@ export function ComputerSetupDialog(props: ComputerSetupDialogProps): ReactNode 
 function OpenComputerSetupDialog({ target, onOpenChange, onAllowAccess, onTurnOffSandbox, onOpenSandboxSettings, onOpenDevicesSettings, now = Date.now() }: ComputerSetupDialogProps) {
   const [step, setStep] = useState<AccessStep | null>(null);
   const [copied, setCopied] = useState<{ id: string; name: string } | null>(null);
+  const [copyFailedId, setCopyFailedId] = useState<string | null>(null);
   const [busy, setBusy] = useState<"access" | "sandbox" | null>(null);
   const [sandboxOutcome, setSandboxOutcome] = useState<"pending" | "busy" | "failed" | null>(null);
   const refreshed = useRef(false);
@@ -126,12 +127,21 @@ function OpenComputerSetupDialog({ target, onOpenChange, onAllowAccess, onTurnOf
     if (!instruction) return null;
     return {
       label: copied?.id === row.id ? copiedLabel : copySteps,
-      run: () => {
-        void navigator.clipboard?.writeText(instruction).then(() => setCopied({ id: row.id, name }), () => undefined);
+      run: async () => {
+        const success = await navigator.clipboard?.writeText(instruction).then(() => true, () => false);
+        if (success) {
+          setCopied({ id: row.id, name });
+          setCopyFailedId(null);
+        } else {
+          setCopied(current => current?.id === row.id ? null : current);
+          setCopyFailedId(row.id);
+        }
       },
     };
   }
 
+  const sandboxReason = sandboxRequired ? target.lockedReason
+    : target.sandboxMode === "only" ? t("composer.computer_setup_sandbox_only") : t("composer.computer_setup_sandbox_tools");
   const sandboxMessage = sandboxOutcome === "pending" ? t("composer.computer_picker_sandbox_off_pending")
     : sandboxOutcome === "busy" ? t("composer.computer_picker_busy") : null;
   const loadingIcon = busy ? <LoaderCircle aria-hidden size={16} strokeWidth={1.5} data-icon="inline-start" className="motion-safe:animate-spin" /> : null;
@@ -172,7 +182,7 @@ function OpenComputerSetupDialog({ target, onOpenChange, onAllowAccess, onTurnOf
                   returnToRow.current = step.id;
                   setStep(null);
                 }}>{t("composer.computer_setup_back")}</Button>
-                <Button type="submit" size="sm" aria-disabled={busy === "access" || !onAllowAccess || undefined} aria-busy={busy === "access"}>{loadingIcon}{allowAccess}</Button>
+                <Button type="submit" size="sm" aria-label={`${allowAccess}: ${step.name}`} aria-disabled={busy === "access" || !onAllowAccess || undefined} aria-busy={busy === "access"}>{loadingIcon}{allowAccess}</Button>
               </DialogFooter>
             </form>
           ) : (
@@ -181,7 +191,7 @@ function OpenComputerSetupDialog({ target, onOpenChange, onAllowAccess, onTurnOf
                 <div className="flex items-start gap-2.5 text-sm text-muted-foreground" data-testid="composer-computer-setup-sandbox">
                   <Lock aria-hidden size={16} strokeWidth={1.5} className="mt-0.5 shrink-0" />
                   <div className="min-w-0 space-y-2">
-                    <p>{target.lockedReason}</p>
+                    <p>{sandboxReason}</p>
                     {sandboxRequired ? <p className="font-medium">{askAdmin}</p> : (
                       <>
                         <div className="flex flex-wrap items-center gap-2">
@@ -216,10 +226,11 @@ function OpenComputerSetupDialog({ target, onOpenChange, onAllowAccess, onTurnOf
                                 returnToRow.current = null;
                                 node.focus();
                               }
-                            }} onClick={() => { if (!running.current) action.run(); }}>{action.label}</Button> : null}
+                            }} onClick={() => { if (!running.current) void action.run(); }}>{action.label}</Button> : null}
                           </div>
                           {reason ? <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">{reason}</p> : null}
                           {row.code === "organization_off" ? <p className="text-sm font-medium text-muted-foreground">{askAdmin}</p> : null}
+                          {copyFailedId === row.id ? <FieldError>{t("composer.computer_setup_copy_failed")}</FieldError> : null}
                         </li>
                       );
                     })}

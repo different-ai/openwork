@@ -137,13 +137,13 @@ Computers you can pick that haven't been active or used in the last three days, 
 
 To tell same-name choices apart, the short label shows the kind, such as Mac or Daytona VM, and the host name for a local sandbox. If that's not enough, it shows the last active time when it tells them apart, or the end of the id when it doesn't.
 
-Computers that need setup aren't in the picker. Computers that can't run a chat from this app, such as Workbot's own computer and cloud computers that can't run work, aren't listed in the picker or the setup dialog.
+Computers that need setup aren't in the picker, except the one the chat is already set to, which always stays visible. Computers that can't run a chat from this app, such as Workbot's own computer and cloud computers that can't run work, aren't listed in the picker or the setup dialog.
 
 ### Adding a computer
 
 **Add a computer…** at the bottom of the picker opens a dialog. It shows your other computers that need one more step, with their state and what to do next:
 
-- **Cloud computer.** If you own a registered Daytona or Freestyle computer that you haven't allowed, choose **Allow access**. OpenWork asks once: allowing access lets your signed-in OpenWork apps run commands and read, change or delete files anywhere on that computer. The **Working folder** starts at `/workspace` and doesn't limit which files the apps can reach. Confirming saves the same permission as **Settings > Devices > Allow my OpenWork apps to access this entire computer**, then switches the chat to that computer. You can turn access off again in **Settings > Devices**. If OpenWork can't offer **Allow access**, the row offers **Open settings** instead.
+- **Cloud computer.** If you own a registered Daytona or Freestyle computer that you haven't allowed, choose **Allow access**. OpenWork asks once: allowing access lets your signed-in OpenWork apps run commands and read, change or delete files anywhere on that computer. The **Working folder** starts at `/workspace` and doesn't limit which files the apps can reach. Confirming saves the same permission as **Settings > Devices > Allow my OpenWork apps to access this entire computer**, then switches the chat to that computer when nothing else blocks the switch (a busy chat or OpenWork Sandbox being on). You can turn access off again in **Settings > Devices**. If OpenWork can't offer **Allow access**, the row offers **Open settings** instead.
 - **Desktop.** The dialog names the setting you need to change on that computer. For example, if Studio Mac shows **Sharing off**, open **Settings > Devices** on Studio Mac and turn on **Let my other computers run code here (in the sandbox)**. Use **Copy steps** to take the instructions with you.
 - **Organization settings.** If the organization turned off running code from other computers, the row says **Ask your admin**. Use **Copy steps** to copy a message you can send to your admin.
 - **Sandbox.** If OpenWork Sandbox is blocking other computers, the dialog shows why. Use **Turn off Sandbox** or open **Sandbox settings**. If your organization requires the sandbox, only an admin can change that.

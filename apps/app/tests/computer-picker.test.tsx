@@ -278,6 +278,30 @@ test("the checked computer stays visible even if it was not recently active", as
   expect(option("scratch").dataset.computerGroup).toBe("available");
 });
 
+test("same-name offline desktops show distinct inline labels and accessible names without becoming selectable", async () => {
+  const twins = ["den-g3e4", "den-r2f6"].map((id) => computer(id, "Den laptop", {
+    online: false, selectable: false, unavailableCode: "offline",
+  }));
+  const { open, onSelect, trigger } = await mount({ computers: [thisComputer, ...twins], selectedId: THIS_COMPUTER_ID });
+  await open();
+  for (const { id } of twins) {
+    const row = option(id);
+    const differentiator = element(differentiatorSelector, row);
+    const key = `ID ends in ${id.slice(-4)}`;
+    expect(differentiator.textContent).toBe(key);
+    expect(differentiator.title).toBe(`Mac · ${key}`);
+    expect(differentiator.classList.contains("truncate")).toBe(false);
+    expect(differentiator.previousElementSibling?.classList.contains("shrink")).toBe(true);
+    expect(differentiator.nextElementSibling?.textContent).toBe("Offline");
+    expect(differentiator.nextElementSibling?.classList.contains("ms-auto")).toBe(true);
+    expect(accessibleName(row)).toBe(`Den laptop Mac · ${key} Offline`);
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    await click(row);
+  }
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+});
+
 test("the recent offline row is muted, has no setup instructions, and cannot be selected", async () => {
   const { open, onSelect, trigger } = await mount({ computers: [thisComputer, travel], selectedId: THIS_COMPUTER_ID });
   const popup = await open();
