@@ -33,6 +33,8 @@ import {
 } from "../../initial-admin-bootstrap.js"
 import { getInvalidMcpOAuthRedirectUris, isAllowedMcpOAuthRedirectUri, MCP_OAUTH_REDIRECT_URI_ERROR_DESCRIPTION } from "../../mcp/oauth-client-policy.js"
 import { normalizeMcpOAuthClientScope } from "../../mcp/scopes.js"
+import { isPoppyClientId } from "../../poppy/client-profile.js"
+import { isPoppySignInGrant, normalizeRefreshGrantError } from "../../poppy/sign-in-policy.js"
 import { withPoppyProtectedResources } from "../../poppy/discovery.js"
 import { publishedPoppyConfig } from "../../poppy/index.js"
 import { ORGANIZATION_BOUND_SESSION_MESSAGE, publicRoute, queryValidator, tokenRoute } from "../../middleware/index.js"
@@ -58,6 +60,7 @@ import { betterAuthRequest, requestClientIpKey, resolveRequestClientIp } from ".
 import { registerDesktopAuthRoutes } from "./desktop-handoff.js"
 import { exchangePreclaimAssertion, JWT_BEARER_GRANT_TYPE } from "../../workspace-preclaim.js"
 import { withAgentAuthMetadata } from "../../agent-auth-metadata.js"
+import { registerConsentProfileRoute } from "./consent-profile.js"
 import { registerDeviceAuthRoutes } from "./device.js"
 import { normalizeOAuthAuthorizeRedirect } from "./oauth-redirect.js"
 import { registerRawRoleRefusalRoutes } from "./raw-role-refusals.js"
@@ -172,23 +175,34 @@ function normalizeMcpOAuthResourceParams(searchParams: URLSearchParams, tokenEnd
   return { ok: true, changed: true }
 }
 
+function replaceOAuthForm(request: Request, body: URLSearchParams) {
+  const headers = new Headers(request.headers)
+  headers.delete("content-length")
+  return new Request(request.url, { method: request.method, headers, body })
+}
+
 async function normalizeMcpOAuthUrl(request: Request) {
   const url = new URL(request.url)
-  const clientId = url.searchParams.get("client_id")
-  const requestHasMcpScope = hasMcpOAuthScope(readOAuthScopeList(url.searchParams.get("scope")))
-  const registeredClientHasMcp = clientId ? await registeredClientHasMcpScope(clientId) : false
-  if (!requestHasMcpScope && !registeredClientHasMcp) {
-    return request
+  const post = request.method === "POST"
+  if (post && !request.headers.get("content-type")?.toLowerCase().includes("application/x-www-form-urlencoded")) return request
+  const params = post ? new URLSearchParams(await request.clone().text()) : url.searchParams
+  const clientId = params.get("client_id")
+  const personalAgent = isPoppyClientId(clientId)
+  if (params.getAll("client_id").length > 1 && params.getAll("client_id").some(isPoppyClientId)) {
+    return oauthRegistrationError(400, "invalid_request", "client_id must not be repeated.")
   }
+  const requestHasMcpScope = hasMcpOAuthScope(readOAuthScopeList(params.get("scope")))
+  if (!personalAgent && !requestHasMcpScope && !(clientId && await registeredClientHasMcpScope(clientId))) return request
 
-  const redirectUri = url.searchParams.get("redirect_uri")
+  const redirectUri = params.get("redirect_uri")
   if (redirectUri && !isAllowedMcpOAuthRedirectUri(redirectUri)) {
     return oauthRegistrationError(400, "invalid_redirect_uri", MCP_OAUTH_REDIRECT_URI_ERROR_DESCRIPTION)
   }
 
-  const result = normalizeMcpOAuthResourceParams(url.searchParams, false, true)
+  const result = normalizeMcpOAuthResourceParams(params, false, !personalAgent)
   if (!result.ok) return result.response
-  return result.changed ? new Request(url, request) : request
+  if (!result.changed) return request
+  return post ? replaceOAuthForm(request, params) : new Request(url, request)
 }
 
 export async function normalizeMcpOAuthRequest(request: Request) {
@@ -215,11 +229,11 @@ export async function normalizeMcpOAuthRequest(request: Request) {
 
   const clientId = body.get("client_id") ?? readBasicAuthClientId(headers)
   const resourceRequired = clientId ? await registeredClientHasMcpScope(clientId) : false
-  const inferredRefreshResource = resourceRequired
-    && body.get("grant_type") === "refresh_token"
-    && !body.has("resource")
+  const inferredResource = !body.has("resource") && (
+    (resourceRequired && body.get("grant_type") === "refresh_token") || isPoppySignInGrant(body)
+  )
 
-  if (inferredRefreshResource) {
+  if (inferredResource) {
     body.set("resource", DEN_MCP_OAUTH_RESOURCE)
   }
 
@@ -227,16 +241,8 @@ export async function normalizeMcpOAuthRequest(request: Request) {
   if (!result.ok) {
     return result.response
   }
-  if (!inferredRefreshResource && !result.changed) {
-    return request
-  }
-
-  headers.delete("content-length")
-  return new Request(request.url, {
-    method: request.method,
-    headers,
-    body,
-  })
+  if (!inferredResource && !result.changed) return request
+  return replaceOAuthForm(request, body)
 }
 
 function singleOrgModeResponse() {
@@ -851,6 +857,7 @@ async function handleAuthRequest(c: Context) {
   if (emailSignInAttempt) {
     await recordEmailSignInResult(emailSignInAttempt, response)
   }
+  if (observabilityRequest) response = await normalizeRefreshGrantError(observabilityRequest, response)
   if (observabilityRequest && oauthTokenRateLimit) {
     await recordOAuthTokenFailureWithLog(oauthTokenRateLimit.failure, observabilityRequest, response)
   }
@@ -1159,4 +1166,5 @@ export function registerAuthRoutes<T extends { Variables: AuthContextVariables }
   )
   registerDesktopAuthRoutes(app)
   registerDeviceAuthRoutes(app)
+  registerConsentProfileRoute(app)
 }

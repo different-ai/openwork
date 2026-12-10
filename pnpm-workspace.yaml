@@ -158,6 +158,7 @@ allowBuilds:
   # ESLint's resolver ships prebuilt bindings; do not run its fallback installer.
   unrs-resolver: false
 patchedDependencies:
+  '@better-auth/oauth-provider@1.7.7': patches/@better-auth__oauth-provider@1.7.7.patch
   '@better-auth/sso@1.7.7': patches/@better-auth__sso@1.7.7.patch
   '@daytonaio/sdk@0.214.0': patches/@daytonaio__sdk@0.214.0.patch
   '@modelcontextprotocol/client@2.3.1': patches/@modelcontextprotocol__client@2.3.1.patch

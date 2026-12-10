@@ -95,6 +95,7 @@ export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
   readOnly("/.well-known/muse-challenge/:token", "host_verification.read", "platform.discovery", "host_verification", null, "Public static plain-text file a connector directory fetches, signed out, to check who runs this host; no credentials or organization data."),
   readOnly("/v1/cloud-coding/gateway/helper.mjs", "cloud_coding.helper.download", "platform.discovery", "cloud_coding_helper", null, "Public static JavaScript with no credentials or organization data."),
   readOnly("/v1/orgs/sso/singleton", "auth.sso_singleton.read", "platform.discovery", "deployment", null),
+  readOnly("/v1/oauth/consent-profile", "oauth.consent_profile.read", "platform.discovery", "oauth_client", null),
   readOnly("/v1/auth/bootstrap/status", "auth.bootstrap.status.read", "platform.discovery", "deployment", null),
   highVolume("/v1/features", "feature.deployment.list", "platform.discovery", "feature"),
   readOnly("/v1/install-config", "install_config.public.read", "install.distribution", "install_config", null, "Public deployment setup for desktop builds resolving pasted install links; any token is ignored and no organization is identified. Side-effect free."),
@@ -129,6 +130,8 @@ export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
   platform("GET", "/v1/dev/emails", "dev_email.list", "platform.dev", "dev_email", null, "devMode only (404 otherwise); exposes OTP codes and links."),
   platform("GET", "/v1/dev/emails/last", "dev_email.last.read", "platform.dev", "dev_email", null, "devMode only (404 otherwise)."),
 
+  readOnly("/v1/me/connected-apps", "user.connected_apps.list", "platform.oauth", "oauth_consent", null, "The user's own external app consents across organizations."),
+  userScoped("DELETE", "/v1/me/connected-apps/:id", "user.connected_apps.disconnect", "platform.oauth", "oauth_consent", "audit/domain/oauth-tokens.ts", "Emits oauth_consent.disconnected only to the consent's organization after checking ownership; organization-less consents stay platform evidence."),
   highVolume("/v1/me", "user.read", "platform.user", "user"),
   userScoped("PATCH", "/v1/me/profile", "user.profile.update", "platform.user", "user", "audit/domain/account.ts", "Direct database update (no better-auth hook): the handler appends account.profile_updated (name before/after) to every organization where the user is an active member."),
   platform("GET", "/v1/me/sso-sign-in", "user.sso_sign_in.list", "platform.user", "organization", null, "Lists the caller's member organizations with ready SSO and their sign-in URLs, for re-authentication; no tenant is chosen."),
