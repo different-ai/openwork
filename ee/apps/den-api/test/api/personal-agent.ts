@@ -12,6 +12,7 @@ export type PersonalAgentOptions = {
   origin?: string
   algorithm?: AssertionAlgorithm
   metadata?: Record<string, unknown>
+  metadataCacheControl?: string
 }
 
 export type AssertionOverrides = {
@@ -68,7 +69,8 @@ export async function startPersonalAgent(options: PersonalAgentOptions = {}) {
     const document = documents().get(url)
     if (document === undefined) return realFetch(input, init)
     fetched.push(url)
-    return new Response(JSON.stringify(document), { status: 200, headers: { "content-type": "application/json", "cache-control": "no-store" } })
+    const cacheControl = url === clientId ? options.metadataCacheControl ?? "no-store" : "no-store"
+    return new Response(JSON.stringify(document), { status: 200, headers: { "content-type": "application/json", "cache-control": cacheControl } })
   }
 
   async function assertion(issuer: string, overrides: AssertionOverrides = {}) {

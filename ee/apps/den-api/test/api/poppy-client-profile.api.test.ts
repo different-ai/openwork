@@ -7,6 +7,7 @@ const agent = await startPersonalAgent({ metadata: { extension_example: "ignored
 const ordinary = await startPersonalAgent()
 const revalidating = await startPersonalAgent()
 const loopback = await startPersonalAgent({ metadata: { redirect_uris: ["http://127.0.0.1:9/reply"] } })
+const cached = await startPersonalAgent({ metadata: { logo_uri: "http://images.example/logo" }, metadataCacheControl: "max-age=120" })
 const { keys } = await (await fetch(agent.jwksUri)).json()
 const invalidDocuments: [string, Record<string, unknown>][] = [
   ["missing name", { client_name: undefined }], ["blank name", { client_name: " " }],
@@ -21,9 +22,9 @@ const invalidDocuments: [string, Record<string, unknown>][] = [
   ["HTTP logo", { logo_uri: "http://images.example/logo" }],
 ]
 const originFor = (index: number) => `https://profile-${index}.example`
-const den = await bootDen({ env: { DEN_POPPY_CLIENT_IDS: [agent.clientId, revalidating.clientId, loopback.clientId,
+const den = await bootDen({ env: { DEN_POPPY_CLIENT_IDS: [agent.clientId, revalidating.clientId, loopback.clientId, cached.clientId,
   ...invalidDocuments.map((_, index) => `${originFor(index)}/agent.json`)].join(",") } })
-after(async () => { loopback.close(); revalidating.close(); ordinary.close(); agent.close(); await den.close() })
+after(async () => { cached.close(); loopback.close(); revalidating.close(); ordinary.close(); agent.close(); await den.close() })
 
 const { DEN_MCP_OAUTH_RESOURCE: resource } = await import("../../src/auth.js")
 const scope = "mcp:read offline_access"
@@ -137,6 +138,12 @@ test("a non-admitted URL client retains Den's localhost callback matching", asyn
   const redirect = new URL(text(response.headers.get("location"), "localhost callback"))
   assert.equal(redirect.origin, "http://localhost:8123")
   assert.equal(redirect.searchParams.get("error"), "login_required")
+})
+
+test("an invalid admitted client is refused even when discovery returns a fresh cached row", async () => {
+  assertInvalidClient(await authorize(cached))
+  assertInvalidClient(await authorize(cached))
+  assert.equal(cached.fetched.filter((url) => url === cached.clientId).length, 1)
 })
 
 test("revalidation checks the new redirect set and rejects a removed name instead of trusting the previous row", async () => {
