@@ -4,6 +4,7 @@ import {
   validateAgentPluginV1Manifest,
 } from "./agent-plugin-v1.js"
 import type { AgentPluginV1Version } from "./agent-plugin-v1.js"
+import { createHash } from "node:crypto"
 
 type GithubDiscoveryTreeEntryKind = "blob" | "tree"
 
@@ -466,8 +467,37 @@ function agentPluginAssetWarnings(input: {
     )).length
   }, 0)
   return extraAssetCount > 0
-    ? [`${extraAssetCount} additional skill file${extraAssetCount === 1 ? " was" : "s were"} found. OpenWork imports text files beside SKILL.md; binary or very large files are left out.`]
+    ? [`${extraAssetCount} additional skill file${extraAssetCount === 1 ? " was" : "s were"} found. OpenWork imports them with the skill; files over the size limits are left out.`]
     : []
+}
+
+export type GithubSkillFolderFile = {
+  path: string
+  repositoryPath: string
+  sha: string
+  size: number | null
+}
+
+export function githubSkillFolderFiles(input: { skillPath: string; treeEntries: GithubDiscoveryTreeEntry[] }): GithubSkillFolderFile[] {
+  const skillPath = normalizePath(input.skillPath)
+  const directory = skillPath === "SKILL.md" ? "" : skillPath.endsWith("/SKILL.md") ? skillPath.slice(0, -"/SKILL.md".length) : null
+  if (directory === null) return []
+  const prefix = directory ? `${directory}/` : ""
+  return input.treeEntries
+    .flatMap((entry) => {
+      const path = normalizePath(entry.path)
+      if (entry.kind !== "blob" || !entry.sha || path === skillPath || !path.startsWith(prefix)) return []
+      return [{ path: path.slice(prefix.length), repositoryPath: path, sha: entry.sha, size: entry.size }]
+    })
+    .sort((a, b) => a.path.localeCompare(b.path))
+}
+
+export function githubSkillFolderRevisionRef(input: { skillSha: string; files: readonly GithubSkillFolderFile[] }): string {
+  if (input.files.length === 0) return input.skillSha
+  const digest = createHash("sha256")
+    .update(JSON.stringify([input.skillSha, ...input.files.map((file) => [file.path, file.sha])]))
+    .digest("hex")
+  return `skill-folder:${digest}`
 }
 
 function inferredRootsFromKnownFolders(entries: GithubDiscoveryTreeEntry[]) {
