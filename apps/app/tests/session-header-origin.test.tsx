@@ -28,10 +28,13 @@ const target: SessionComputerTarget = {
   loading: false,
   error: null,
   pending: false,
+  sandboxMode: null,
   lockedReason: null,
   lockedCode: null,
   select: noop,
   refresh: noop,
+  refreshAndSelect: async () => false,
+  switchFromSandbox: async () => "pending",
 };
 
 const origins = [

@@ -28,8 +28,13 @@ function computer(id: string, name: string, overrides: Partial<PickerComputer> =
 
 const daytona = { kind: "cloud_sandbox", provider: "daytona", platform: "linux" } satisfies Partial<PickerComputer>;
 
-function rows(computers: readonly PickerComputer[], selectedId: string | null = null, lockedReason?: string) {
-  return computerPickerRows({ computers, selectedId, now, lockedReason });
+function rows(
+  computers: readonly PickerComputer[],
+  selectedId: string | null = null,
+  lockedReason?: string,
+  lockedCode?: Parameters<typeof computerPickerRows>[0]["lockedCode"],
+) {
+  return computerPickerRows({ computers, selectedId, now, lockedReason, lockedCode });
 }
 
 describe("computer picker rows", () => {
@@ -80,8 +85,8 @@ describe("computer picker rows", () => {
     ]);
 
     expect(recent).toMatchObject([
-      { id: "mac", type: "mac", differentiator: "Mac", description: "Online" },
-      { id: "vm", type: "daytona", differentiator: "Daytona VM", description: "Online" },
+      { id: "mac", type: "mac", differentiator: "Mac", differentiatorKey: "Mac", description: "Online", meta: "Mac" },
+      { id: "vm", type: "daytona", differentiator: "Daytona VM", differentiatorKey: "Daytona VM", description: "Online", meta: "Daytona VM" },
     ]);
   });
 
@@ -94,9 +99,10 @@ describe("computer picker rows", () => {
       ]);
 
       expect(recent).toMatchObject([
-        { id: "recent", differentiator: "Mac · Last seen 2m ago", description: "Online" },
-        { id: "older", differentiator: "Mac · Last seen 7m ago", description: "Last seen 7m ago" },
+        { id: "recent", differentiator: "Mac · Last seen 2m ago", description: "Online", meta: "Mac · Last seen 2m ago" },
+        { id: "older", differentiator: "Mac · Last seen 7m ago", description: "Last seen 7m ago", meta: "Mac · Last seen 7m ago" },
       ]);
+      expect(recent.map(({ differentiatorKey }) => differentiatorKey)).toEqual(["Last seen 2m ago", "Last seen 7m ago"]);
     } finally {
       clock.mockRestore();
     }
@@ -111,18 +117,36 @@ describe("computer picker rows", () => {
     expect(recent.map(({ differentiator }) => differentiator)).toEqual([
       "Mac · ID ends in 1234", "Mac · ID ends in 5678",
     ]);
+    expect(recent.map(({ meta }) => meta)).toEqual(recent.map(({ differentiator }) => differentiator));
+    expect(recent.map(({ differentiatorKey }) => differentiatorKey)).toEqual(["ID ends in 1234", "ID ends in 5678"]);
+  });
+
+  test("uses ID suffixes for same-name same-type computers without known activity", () => {
+    const { inactive } = rows([
+      computer("computer-1234", "Build box", { ...daytona, online: false, lastActiveAt: null }),
+      computer("computer-5678", "Build box", { ...daytona, online: false, lastActiveAt: null }),
+    ]);
+
+    expect(inactive.map(({ differentiatorKey }) => differentiatorKey)).toEqual(["ID ends in 1234", "ID ends in 5678"]);
   });
 
   test("adds the ID when two same-name computers would otherwise read the same", () => {
-    const fiveDaysAgo = 5 * 24 * 60;
-    const { inactive } = rows([
-      computer("computer-1234", "Build box", { online: false, lastActiveAt: minutesAgo(fiveDaysAgo) }),
-      computer("computer-5678", "Build box", { online: false, lastActiveAt: minutesAgo(fiveDaysAgo + 3) }),
-    ]);
-    const labels = inactive.map(({ differentiator }) => differentiator);
+    const clock = spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const fiveDaysAgo = 5 * 24 * 60;
+      const { inactive } = rows([
+        computer("computer-1234", "Build box", { online: false, lastActiveAt: minutesAgo(fiveDaysAgo) }),
+        computer("computer-5678", "Build box", { online: false, lastActiveAt: minutesAgo(fiveDaysAgo + 3) }),
+      ]);
+      const labels = inactive.map(({ differentiator }) => differentiator);
 
-    expect(new Set(labels).size).toBe(2);
-    expect(labels.map((label) => label?.slice(-15))).toEqual(["ID ends in 1234", "ID ends in 5678"]);
+      expect(new Set(labels).size).toBe(2);
+      expect(labels.map((label) => label?.slice(-15))).toEqual(["ID ends in 1234", "ID ends in 5678"]);
+      expect(inactive.map(({ meta }) => meta)).toEqual(labels);
+      expect(inactive.map(({ differentiatorKey }) => differentiatorKey)).toEqual(["ID ends in 1234", "ID ends in 5678"]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   test("names the local sandbox in the reader's language and a paused cloud computer as starting when needed", () => {
@@ -143,6 +167,55 @@ describe("computer picker rows", () => {
     expect(recent).toMatchObject([{
       kind: "local_sandbox", type: "local_sandbox", description: "Runs on Studio Mac · Online", differentiator: null,
     }]);
+  });
+
+  test.each([
+    ["this computer", computer("this-computer", "This computer", { kind: "this_computer" }), "This computer"],
+    ["the local sandbox", computer("local-sandbox", "Local sandbox", { kind: "local_sandbox", provider: "microsandbox" }), "On this computer"],
+    ["an online desktop", computer("studio", "Studio Mac"), "Online"],
+    ["an online cloud computer", computer("build", "Build box", daytona), "Online"],
+    ["a paused cloud computer", computer("build", "Build box", { ...daytona, online: false, lastActiveAt: minutesAgo(4) }), "Starts when needed"],
+    ["an unseen desktop", computer("studio", "Studio Mac", { online: false, lastActiveAt: null }), "Not seen yet"],
+    ["an unseen unavailable cloud computer", computer("build", "Build box", { ...daytona, selectable: false, online: false, lastActiveAt: null }), "Not seen yet"],
+    ["a previously seen desktop", computer("studio", "Studio Mac", { online: false, lastActiveAt: minutesAgo(4) }), "Last seen 4m ago"],
+    ["a previously seen unavailable cloud computer", computer("build", "Build box", { ...daytona, selectable: false, online: false, lastActiveAt: minutesAgo(4) }), "Last seen 4m ago"],
+  ] as const)("uses a short meta label for %s", (_label, fixture, meta) => {
+    const clock = spyOn(Date, "now").mockReturnValue(now);
+    try {
+      expect(rows([fixture], fixture.id).selected).toMatchObject({ meta, differentiator: null, differentiatorKey: null });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test.each([
+    ["desktop", "computer_not_allowed", "Sharing off"],
+    ["cloud_sandbox", "computer_not_allowed", "Not allowed"],
+    ["local_sandbox", "computer_not_allowed", "Unavailable"],
+    ["desktop", "source_not_allowed", "Not allowed"],
+    ["desktop", "nothing_shared", "No shared folder"],
+    ["desktop", "organization_off", "Disabled by admin"],
+    ["desktop", "sandbox_unavailable", "Sandbox unavailable"],
+    ["desktop", "connecting", "Connecting"],
+    ["desktop", "offline", "Offline"],
+    ["desktop", "unsupported", "Not supported"],
+    ["desktop", "not_available_yet", "Not supported"],
+    ["desktop", "owner_app_only", "Not supported"],
+    ["desktop", "not_owner", "Not supported"],
+    ["desktop", null, "Unavailable"],
+    ["desktop", undefined, "Unavailable"],
+  ] as const)("shows the short status for %s with %s", (kind, unavailableCode, status) => {
+    const { recent } = rows([computer("studio", "Studio Mac", { kind, selectable: false, unavailableCode })]);
+
+    expect(recent).toMatchObject([{ status }]);
+  });
+
+  test("does not show a status, reason, or action for a selectable computer", () => {
+    const { recent } = rows([
+      computer("build", "Build box", { ...daytona, unavailableCode: "computer_not_allowed", canAllowAccess: true }),
+    ]);
+
+    expect(recent).toMatchObject([{ disabled: false, status: null, reason: null, action: null }]);
   });
 
   test("disables an unselectable computer with its reason, even when selected", () => {
@@ -183,6 +256,22 @@ describe("computer picker rows", () => {
     expect(recent[0]?.reason).toMatch(/Settings > Devices.*Allow my OpenWork apps to access this entire computer/);
   });
 
+  test("offers Allow access directly when a cloud computer can be granted access", () => {
+    const { recent } = rows([
+      computer("build", "Build box", {
+        ...daytona, selectable: false, unavailableCode: "computer_not_allowed", canAllowAccess: true,
+        unavailableReason: "Server reason.",
+      }),
+    ]);
+
+    expect(recent).toMatchObject([{
+      disabled: true,
+      status: "Not allowed",
+      reason: `Not allowed yet. Choose "Allow access" to let your OpenWork apps use this computer.`,
+      action: "allow_access",
+    }]);
+  });
+
   test.each([
     ["source_not_allowed", `Doesn't take work from this computer yet. On Work laptop, open Settings > Devices and turn on this computer under "Who can run code here".`],
     ["nothing_shared", `No folder is shared yet. On Work laptop, open Settings > Devices and choose "Share a folder".`],
@@ -198,15 +287,65 @@ describe("computer picker rows", () => {
     expect(recent).toMatchObject([{ disabled: true, reason, action: null }]);
   });
 
-  test.each(["unsupported", "future_reason"])("preserves the server sentence for an unmapped code (%s)", (unavailableCode) => {
+  test.each(["unsupported", "not_available_yet", "owner_app_only", "not_owner"] as const)(
+    "shows that a computer can't run chats from this app for %s", (unavailableCode) => {
+      const { recent } = rows([
+        computer("studio", "Studio Mac", { selectable: false, unavailableCode, unavailableReason: "Server reason." }),
+      ]);
+
+      expect(recent).toMatchObject([{
+        disabled: true, reason: "Studio Mac can't run chats from this app yet.", action: null, section: "unsupported",
+      }]);
+    },
+  );
+
+  test("preserves the server sentence for an unmapped code", () => {
     const reason = "This computer can't take new chats.";
     const { recent } = rows([
       pickerComputerSchema.parse({
-        ...computer("studio", "Studio Mac", { selectable: false, unavailableReason: reason }), unavailableCode,
+        ...computer("studio", "Studio Mac", { selectable: false, unavailableReason: reason }), unavailableCode: "future_reason",
       }),
     ]);
 
-    expect(recent).toMatchObject([{ disabled: true, reason, action: null }]);
+    expect(recent).toMatchObject([{ disabled: true, reason, action: null, status: "Unavailable" }]);
+  });
+
+  test("groups rows into sections in recent then inactive order", () => {
+    const { sections, selected } = rows([
+      computer("inactive-selectable", "Travel MacBook", { online: false, lastActiveAt: null }),
+      computer("unsupported-inactive", "Scratch VM", {
+        ...daytona, online: false, lastActiveAt: null, selectable: false, unavailableCode: "not_owner",
+      }),
+      computer("needs-setup", "Lab VM", { ...daytona, selectable: false, unavailableCode: "computer_not_allowed" }),
+      computer("unsupported-recent", "Build box", {
+        ...daytona, selectable: false, unavailableCode: "unsupported", lastActiveAt: minutesAgo(2),
+      }),
+      computer("inactive-unavailable", "Work laptop", {
+        online: false, lastActiveAt: minutesAgo(5 * 24 * 60), selectable: false, unavailableCode: "offline",
+      }),
+      computer("recent-selectable", "Studio Mac"),
+      computer("inactive-selected", "Scratch VM", { ...daytona, online: false, lastActiveAt: null }),
+    ], "inactive-selected");
+
+    const placement = (items: typeof sections.available) => items.map(({ id, section }) => [id, section]);
+    expect(placement(sections.available)).toEqual([["recent-selectable", "available"], ["inactive-selected", "available"]]);
+    expect(placement(sections.needsSetup)).toEqual([["needs-setup", "needs_setup"]]);
+    expect(placement(sections.inactive)).toEqual([["inactive-unavailable", "inactive"], ["inactive-selectable", "inactive"]]);
+    expect(placement(sections.unsupported)).toEqual([["unsupported-recent", "unsupported"], ["unsupported-inactive", "unsupported"]]);
+    expect(sections.available[1]).toBe(selected);
+  });
+
+  test("keeps the selected row available even when unsupported and inactive", () => {
+    const { sections, selected, inactive } = rows([
+      computer("scratch", "Scratch VM", {
+        ...daytona, online: false, lastActiveAt: null, selectable: false, unavailableCode: "owner_app_only",
+      }),
+    ], "scratch");
+
+    expect(sections.available).toMatchObject([{ id: "scratch", section: "available", disabled: true }]);
+    expect(sections.available[0]).toBe(selected);
+    expect(inactive[0]).toBe(selected);
+    expect(sections.unsupported).toEqual([]);
   });
 
   test("disables other choices while locked without attaching the shared reason to each row", () => {
@@ -222,6 +361,28 @@ describe("computer picker rows", () => {
     ]);
     expect(inactive).toMatchObject([{ id: "scratch", selected: false, disabled: true, reason: null }]);
     expect(selected).toBe(recent[0]);
+  });
+
+  test.each([
+    ["no lock", undefined, undefined, false],
+    ["sandbox", "OpenWork Sandbox is on.", "local_sandbox", false],
+    ["required sandbox", "OpenWork Sandbox is required.", "local_sandbox_required", true],
+    ["busy", "Start a new chat to change computers.", "busy", true],
+    ["unverified", "Couldn't verify computer access.", "unverified", true],
+    ["no lock with a code", undefined, "busy", false],
+    ["lock with a null code", "Start a new chat to change computers.", null, true],
+  ] as const)("sets disabled state under %s", (_label, lockReason, lockCode, otherDisabled) => {
+    const { recent } = rows([
+      computer("local-sandbox", "Local sandbox", { kind: "local_sandbox", provider: "microsandbox" }),
+      computer("studio", "Studio Mac"),
+      computer("travel", "Travel MacBook", { selectable: false, unavailableCode: "offline" }),
+    ], "studio", lockReason, lockCode);
+
+    expect(recent).toMatchObject([
+      { id: "local-sandbox", selected: false, disabled: otherDisabled },
+      { id: "studio", selected: true, disabled: false },
+      { id: "travel", selected: false, disabled: true },
+    ]);
   });
 });
 
