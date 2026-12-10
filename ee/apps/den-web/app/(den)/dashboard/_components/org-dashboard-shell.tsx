@@ -497,6 +497,12 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
     workbotEntry: workbot.entry,
   });
 
+  const connectedAppsLink = (closeMenu?: () => void) => connectedApps ? (
+    <Link href={getConnectedAppsRoute()} className="block rounded-lg px-2 py-1.5 text-[13px] font-medium text-[var(--dls-text-secondary)] hover:bg-[var(--dls-hover)]" onClick={() => { closeMenu?.(); setSidebarOpen(false); }}>
+      Connected apps
+    </Link>
+  ) : null;
+
   const orgSwitcher = isSingleOrgMode ? (
     <div className="flex w-full items-center justify-between gap-3 rounded-xl px-2 py-2">
       <div className="flex min-w-0 items-center gap-3">
@@ -568,13 +574,7 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
                     {user?.email ?? "OpenWork user"}
                   </p>
                 </div>
-                {connectedApps ? (
-                  <div className="shrink-0 px-1.5">
-                    <Link href={getConnectedAppsRoute()} className="block rounded-lg px-2 py-1.5 text-[13px] font-medium text-[var(--dls-text-secondary)] hover:bg-[var(--dls-hover)]" onClick={() => { close(); setSidebarOpen(false); }}>
-                      Connected apps
-                    </Link>
-                  </div>
-                ) : null}
+                {connectedAppsLink(close)}
 
                 <div className="mx-2 my-1 h-px shrink-0 bg-gray-100" />
 
@@ -815,6 +815,7 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
       </nav>
 
       <div className="mt-auto shrink-0 p-3" data-testid="den-org-sidebar-footer">
+        {isSingleOrgMode ? connectedAppsLink() : null}
         {orgSwitcher}
 
         {orgBusy ? (
