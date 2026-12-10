@@ -10,6 +10,7 @@ import { personalAgentPeople, personOrUnknown } from "../personal-agents/access.
 import { personalAgentRequestEventDetail, recordPersonalAgentEvent } from "../personal-agents/events.js"
 import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentExecutionContext, personalAgentPolicyRefusal } from "../personal-agents/permissions-dispatch.js"
 import { personalAgentToolIsReadOnly, personalAgentToolTitle } from "../personal-agents/permissions-policy.js"
+import type { RecordPermissionDecision } from "../personal-agents/record-permissions.js"
 import { agentApprovalContext, claimAgentConnectorToolApproval, claimOrRequestToolApproval, type AgentConnectorApprovalKey, type ToolApprovalKey } from "./approvals.js"
 import { evaluateToolPermission, loadApplicableToolPermissionRules } from "./evaluate.js"
 
@@ -20,7 +21,7 @@ export type ToolPermissionDispatchInput = {
   actingMemberId?: string
   teamIds?: readonly string[]
   toolPermissionsEnabled?: boolean
-  verifiedSelfGrant?: boolean
+  recordPermission?: () => Promise<RecordPermissionDecision>
 }
 
 export type ToolPermissionRefusal =
@@ -90,7 +91,11 @@ async function agentToolPermissionRefusal(input: ToolPermissionDispatchInput, ex
     return personalAgentPolicyRefusal(`${connection.name} is off for this agent. Ask for access to use it.`)
   }
   if (access === "allow") return null
-  if (input.verifiedSelfGrant && !explicitRules.includes("ask")) return null
+  if (input.recordPermission && !explicitRules.includes("ask")) {
+    const decision = await input.recordPermission()
+    if (decision.kind === "refuse") return personalAgentPolicyRefusal(decision.message)
+    if (decision.kind === "allow") return null
+  }
   if (tool.name.length > 128 || tool.name === "*") return personalAgentPolicyRefusal(PERSONAL_AGENT_UNAPPROVABLE_WRITE)
   const title = personalAgentToolTitle(tool)
   const approval = await claimOrRequestToolApproval({ ...key, connectionName: connection.name, toolTitle: title })

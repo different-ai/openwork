@@ -795,3 +795,54 @@ export const rememberForPersonalAgentSchema = z.object({
   note: z.string().trim().min(1).max(PERSONAL_AGENT_MEMORY_NOTE_MAX_LENGTH).describe("One short fact or preference, in plain words."),
 }).strict().meta({ ref: "RememberForPersonalAgent" })
 export type RememberForPersonalAgent = z.infer<typeof rememberForPersonalAgentSchema>
+
+export const recordPermissionRecordKindSchema = z.enum(["agent", "agent_brief", "agent_routines", "agent_memory", "agent_history"])
+  .describe("Which record of the agent: the agent itself (its name), its brief, its routines, its memory or its history.")
+  .meta({ ref: "RecordPermissionRecordKind" })
+export type RecordPermissionRecordKind = z.infer<typeof recordPermissionRecordKindSchema>
+
+export const recordPermissionAccessSchema = z.enum(["read", "write"]).meta({ ref: "RecordPermissionAccess" })
+export type RecordPermissionAccess = z.infer<typeof recordPermissionAccessSchema>
+
+export const recordPermissionSubjectKindSchema = z.enum(["member", "team", "agent"]).meta({ ref: "RecordPermissionSubjectKind" })
+export type RecordPermissionSubjectKind = z.infer<typeof recordPermissionSubjectKindSchema>
+
+export const recordPermissionSourceSchema = z.enum(["starter", "person", "approval"])
+  .describe("Where the row came from: the starter rows every new agent gets, a person, or an approval.")
+  .meta({ ref: "RecordPermissionSource" })
+export type RecordPermissionSource = z.infer<typeof recordPermissionSourceSchema>
+
+export const personalAgentRecordPermissionSchema = z.object({
+  id: idSchema,
+  agentId: idSchema,
+  recordKind: recordPermissionRecordKindSchema,
+  subject: z.object({ kind: recordPermissionSubjectKindSchema, id: idSchema, name: z.string().max(255) }),
+  access: recordPermissionAccessSchema,
+  asksFirst: z.boolean().describe("Does not skip asking: a person still says yes first, the same as having no row."),
+  once: z.boolean().describe("Skips asking one time, then it is used up."),
+  expiresAt: timestampSchema.nullable().describe("Stops skipping at this time."),
+  source: recordPermissionSourceSchema,
+  createdBy: personalAgentPersonSchema.nullable(),
+  createdAt: timestampSchema,
+}).meta({ ref: "PersonalAgentRecordPermission" })
+export type PersonalAgentRecordPermission = z.infer<typeof personalAgentRecordPermissionSchema>
+
+export const personalAgentRecordPermissionListSchema = z.object({
+  permissions: z.array(personalAgentRecordPermissionSchema),
+}).meta({ ref: "PersonalAgentRecordPermissionList" })
+export type PersonalAgentRecordPermissionList = z.infer<typeof personalAgentRecordPermissionListSchema>
+
+export const grantPersonalAgentRecordPermissionSchema = z.object({
+  recordKind: recordPermissionRecordKindSchema,
+  subject: z.object({ kind: recordPermissionSubjectKindSchema, id: idSchema }).strict(),
+  access: recordPermissionAccessSchema,
+  asksFirst: z.boolean().optional().describe("Does not skip asking: a person still says yes first, the same as having no row."),
+  once: z.boolean().optional().describe("Skips asking one time, then it is used up."),
+  expiresAt: timestampSchema.optional().describe("Stops skipping at this time."),
+}).strict().meta({ ref: "GrantPersonalAgentRecordPermission" })
+export type GrantPersonalAgentRecordPermission = z.infer<typeof grantPersonalAgentRecordPermissionSchema>
+
+export const personalAgentRecordPermissionResponseSchema = z.object({
+  permission: personalAgentRecordPermissionSchema,
+}).meta({ ref: "PersonalAgentRecordPermissionResponse" })
+export type PersonalAgentRecordPermissionResponse = z.infer<typeof personalAgentRecordPermissionResponseSchema>
