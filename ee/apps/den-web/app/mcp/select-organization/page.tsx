@@ -215,9 +215,24 @@ export default function McpSelectOrganizationPage() {
     };
   }, [locationQuery, oauthQuery]);
 
-  async function joinInvitationAndContinue(invitation: Invitation) {
+  async function beginApproval() {
+    if (selection.cannotApprove) return null;
     setFlowState("submitting");
     setErrorMessage(null);
+    const scope = await selection.scopeForApproval();
+    if (scope === null) setFlowState(flowState);
+    return scope;
+  }
+
+  async function approveAndContinue(org: Organization | null = selectedOrg) {
+    if (!org && !selectedInvitation) return;
+    const scope = await beginApproval();
+    if (scope === null) return;
+    if (org) await continueFlow(org, scope);
+    else if (selectedInvitation) await joinInvitationAndContinue(selectedInvitation, scope);
+  }
+
+  async function joinInvitationAndContinue(invitation: Invitation, scope: string) {
     const accepted = await requestJson("/v1/orgs/invitations/accept", { method: "POST", body: JSON.stringify({ id: invitation.id }) });
     if (!accepted.response.ok) {
       setFlowState("ready");
@@ -229,18 +244,10 @@ export default function McpSelectOrganizationPage() {
     setOrgs((current) => [...current, org]);
     setInvitations((current) => current.filter((entry) => entry.id !== invitation.id));
     setSelectedOrgId(org.id);
-    await continueFlow(org);
+    await continueFlow(org, scope);
   }
 
-  async function continueFlow(org: Organization | null = selectedOrg) {
-    if (selection.cannotApprove) return;
-    if (!org) {
-      if (selectedInvitation) await joinInvitationAndContinue(selectedInvitation);
-      return;
-    }
-    setFlowState("submitting");
-    setErrorMessage(null);
-
+  async function continueFlow(org: Organization, scope: string) {
     const active = await requestJson("/api/auth/organization/set-active", {
       method: "POST",
       body: JSON.stringify({ organizationId: org.id, organizationSlug: org.slug ?? null }),
@@ -253,7 +260,7 @@ export default function McpSelectOrganizationPage() {
 
     const continued = await requestJson("/api/auth/oauth2/consent", {
       method: "POST",
-      body: JSON.stringify({ accept: true, scope: selection.approved, oauth_query: oauthQuery }),
+      body: JSON.stringify({ accept: true, scope, oauth_query: oauthQuery }),
     });
     if (!continued.response.ok) {
       const message = describeMcpOAuthError(continued.payload, `Could not authorize ${appName}. Try again.`);
@@ -274,11 +281,11 @@ export default function McpSelectOrganizationPage() {
   async function createWorkspaceAndContinue(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const name = workspaceName.trim();
-    if (name.length < 2 || selection.cannotApprove) return;
-    setFlowState("submitting");
+    if (name.length < 2) return;
+    const scope = await beginApproval();
+    if (scope === null) return;
     setCreateError(null);
     setCreateErrorContact(null);
-    setErrorMessage(null);
 
     const created = await requestJson("/v1/org", { method: "POST", body: JSON.stringify({ name }) });
     const org = created.response.ok ? parseCreatedOrg(created.payload) : null;
@@ -297,7 +304,7 @@ export default function McpSelectOrganizationPage() {
       setTeamToolsFor(org);
       return;
     }
-    await continueFlow(org);
+    await continueFlow(org, scope);
   }
 
   async function cancelFlow() {
@@ -373,7 +380,7 @@ export default function McpSelectOrganizationPage() {
         request={requestJson}
         onContinue={() => {
           setTeamToolsFor(null);
-          void continueFlow(org).catch(() => setFlowState("error"));
+          void approveAndContinue(org).catch(() => setFlowState("error"));
         }}
       />,
     );
@@ -516,7 +523,7 @@ export default function McpSelectOrganizationPage() {
           <button
             type="button"
             className="den-button-primary w-full"
-            onClick={() => void continueFlow().catch(() => setFlowState("error"))}
+            onClick={() => void approveAndContinue().catch(() => setFlowState("error"))}
             disabled={isBusy || flowState === "loading" || !selectedOrgId || selection.cannotApprove}
             aria-describedby={selection.hintId}
           >

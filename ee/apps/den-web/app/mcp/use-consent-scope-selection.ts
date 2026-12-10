@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { requestJson } from "../(den)/_lib/den-flow";
 import { consentSelection } from "./consent-scope-choices";
 
@@ -13,23 +13,37 @@ export async function fetchPartialScopes(clientId: string): Promise<boolean> {
   }
 }
 
+export function createConsentProfileCheck(clientId: string) {
+  let request: Promise<boolean> | undefined;
+  const read = () => request ??= fetchPartialScopes(clientId);
+  return {
+    read,
+    async scopeForApproval(displayed: ReturnType<typeof consentSelection>) {
+      if (displayed.empty || (!displayed.partial && await read())) return null;
+      return displayed.approved;
+    },
+  };
+}
+
 export function useConsentScopeSelection(oauthQuery: string | null) {
   const params = new URLSearchParams(oauthQuery ?? "");
   const clientId = params.get("client_id");
   const profileId = clientId && /^https:\/\//i.test(clientId) ? clientId : null;
-  const [profile, setProfile] = useState<{ id: string; partialScopes: boolean } | null>(null);
+  const check = useMemo(() => profileId ? createConsentProfileCheck(profileId) : null, [profileId]);
+  const activeCheck = useRef(check);
+  const [profile, setProfile] = useState<{ check: typeof check; partialScopes: boolean } | null>(null);
   const [selection, setSelection] = useState<{ query: string | null; excluded: string[] } | null>(null);
 
   useEffect(() => {
-    if (!profileId) return;
-    let cancelled = false;
-    void fetchPartialScopes(profileId).then((partialScopes) => {
-      if (!cancelled) setProfile({ id: profileId, partialScopes });
+    activeCheck.current = check;
+    if (!check) return;
+    void check.read().then((partialScopes) => {
+      if (activeCheck.current === check) setProfile({ check, partialScopes });
     });
-    return () => { cancelled = true; };
-  }, [profileId]);
+    return () => { activeCheck.current = null; };
+  }, [check]);
 
-  const partial = profileId !== null && profile?.id === profileId && profile.partialScopes;
+  const partial = check !== null && profile?.check === check && profile.partialScopes;
   const excluded = selection?.query === oauthQuery ? selection.excluded : [];
   const consent = consentSelection(params.get("scope"), partial, excluded);
 
@@ -40,9 +54,17 @@ export function useConsentScopeSelection(oauthQuery: string | null) {
     });
   }
 
+  const cannotApprove = oauthQuery === null || consent.empty;
+  async function scopeForApproval() {
+    if (cannotApprove) return null;
+    if (!check) return consent.approved;
+    const approved = await check.scopeForApproval(consent);
+    return activeCheck.current === check ? approved : null;
+  }
+
   return {
-    ...consent, setChecked,
-    cannotApprove: oauthQuery === null || (profileId !== null && profile?.id !== profileId) || consent.empty,
+    requested: consent.requested, partial: consent.partial, choices: consent.choices, empty: consent.empty,
+    setChecked, scopeForApproval, cannotApprove,
     hintId: consent.empty ? "consent-permission-hint" : undefined,
   };
 }

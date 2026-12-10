@@ -1,7 +1,42 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { consentScopeChoices, consentSelection, mcpPermissionLines, selectedConsentScope } from "./consent-scope-choices";
-import { fetchPartialScopes } from "./use-consent-scope-selection";
+import { createConsentProfileCheck, fetchPartialScopes, useConsentScopeSelection } from "./use-consent-scope-selection";
+
+test("a pending HTTPS profile does not disable approval or display optional choices", () => {
+  function Approval() {
+    const selection = useConsentScopeSelection("client_id=https%3A%2F%2Fagent.example%2Fapp.json&scope=mcp%3Aread");
+    assert.equal(selection.partial, false);
+    return createElement("button", { disabled: selection.cannotApprove }, "Authorize");
+  }
+  assert.equal(renderToStaticMarkup(createElement(Approval)), "<button>Authorize</button>");
+});
+
+for (const partialScopes of [false, true]) {
+  test(`an early approval shares the pending lookup and ${partialScopes ? "requires a fresh choice from an admitted app’s user" : "continues for a legacy app without a second click"}`, async (t) => {
+    let reply!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { reply = resolve; });
+    const fetch = t.mock.method(globalThis, "fetch", () => pending);
+    const profile = createConsentProfileCheck("https://agent.example/app.json");
+    const startedOnMount = profile.read();
+    const requested = "mcp:write mcp:read";
+    let result: string | null | undefined;
+    const click = profile.scopeForApproval(consentSelection(requested, false, [])).then((approved) => { result = approved; });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(result, undefined, "no scope may be posted before the lookup settles");
+    reply(Response.json({ partialScopes }));
+    assert.equal(await startedOnMount, partialScopes);
+    await click;
+    assert.equal(result, partialScopes ? null : requested);
+    if (partialScopes) {
+      assert.equal(await profile.scopeForApproval(consentSelection(requested, true, ["mcp:write"])), "mcp:read");
+      assert.equal(await profile.scopeForApproval(consentSelection(requested, true, ["mcp:read", "mcp:write"])), null);
+    }
+    assert.equal(fetch.mock.callCount(), 1);
+  });
+}
 
 test("only an explicit true profile response enables choices for the exact app", async (t) => {
   const clientId = "https://agent.example/app.json?part=1&revision=2";

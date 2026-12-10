@@ -79,9 +79,14 @@ export default function McpConsentPage() {
     if (accept && selection.cannotApprove) return;
     setBusy(accept ? "accept" : "deny");
     setError(null);
+    const scope = accept ? await selection.scopeForApproval() : selection.requested;
+    if (scope === null) {
+      setBusy(null);
+      return;
+    }
     const result = await requestJson("/api/auth/oauth2/consent", {
       method: "POST",
-      body: JSON.stringify({ accept, scope: accept ? selection.approved : selection.requested, oauth_query: oauthQuery }),
+      body: JSON.stringify({ accept, scope, oauth_query: oauthQuery }),
     });
     const url = isRecord(result.payload) && typeof result.payload.url === "string" ? result.payload.url : null;
     if (!result.response.ok) {
