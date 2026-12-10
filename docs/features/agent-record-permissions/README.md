@@ -100,14 +100,21 @@ Turn on `personalAgents` for the organization. There is no separate switch. Turn
 
 Apply the migration that creates `record_permission` before the new API serves requests. The new API writes the starter rows in the same transaction that creates the agent. An agent created by the old API after the migration has no rows.
 
+The read-only queries to run before and after the deploy are in [pre-deploy-check.md](./pre-deploy-check.md). Rollback is a revert of the pull request. The table can stay: nothing else reads it.
+
 ## Not built
 
-- **Rows for people, teams, or another agent's records.** The same table can hold them, but the API refuses them for now.
-- **Request cards that name the record.**
-- **Organization-wide defaults.**
-- **`permission check`.**
-- **Records inside outside connectors.**
-- **A change request for a manager's permission edit.** The API refuses the edit.
+Planned next, in this order:
+
+1. **Request cards that name the record**, so "ask first" can show which record a run wants to change, and an approval can write a row (`source` `approval`).
+2. **A change request for a manager's permission edit.** The API refuses the edit for now.
+3. **Organization-wide defaults** (`permission defaults agent`) and **`permission check`**, which prints the answer and the rule that decided it.
+4. **Rows for people, teams, or another agent's records.** The same table can hold them, but the API refuses them for now because nothing enforces them yet.
+5. **Any screen** in the app or the admin dashboard.
+6. **Records inside outside connectors**, and turning `computers grant`, `artifacts grant`, `agents secrets add` and `models allow` into aliases of this command.
+
+Known gaps in this slice:
+
 - **Record checks in `agent_update_self`, `agent_remember`, and `agent_note_progress`.** An owner's run can already rename the agent or rewrite its brief through `agent_update_self` without asking.
 - **Using a row to override Always allow.** An "Always allow" approval for the same operation sets a tool rule that still skips asking when the row says to ask first.
 - **A hard refusal for `defaultExecutionTarget` in agent runs.** No row covers this change. The existing tool rules and role check still apply.
@@ -116,4 +123,12 @@ Apply the migration that creates `record_permission` before the new API serves r
 
 ## How it was verified
 
-See the pull request for the test list and output.
+The three API suites run against a real database. The run cases use a real run token calling `execute_capability`.
+
+- `ee/apps/den-api/test/personal-agent-record-permissions.test.ts`: which calls map to which record, the nine starter rows, and the hard refusal of row changes by a run.
+- `ee/apps/den-api/test/api/personal-agent-record-permissions.api.test.ts`: a new agent has its starter rows. With them, a rename and a memory note need no approval while a brief or routine edit asks. After a routines write row, a routine edit needs no approval. Another agent's routine, an archived routine and a standalone Automation are refused. An organization Block and an explicit Ask still win. Revoke returns the edit to asking. A once row works one time. A run cannot grant, revoke or reset. An agent with no rows asks for everything, as before.
+- `ee/apps/den-api/test/api/personal-agent-record-permission-routes.api.test.ts`: validation, owner only, recent sign-in on all three writes, history kept on replace and reset, events, another organization's ids answer 404, feature off answers 404.
+- `ee/apps/den-api/test/api/personal-agent-record-permission-roles.api.test.ts`: a collaborator's run is let through the gate and still refused by the operation. A manager's routine edit still becomes a change request.
+- `packages/cli/test/permission.test.ts`: the four commands, their flags, `--dry-run` and `--json`.
+
+Not covered by a test: the route's refusal of a request dispatched from MCP (the writes are not offered to MCP at all, so no test can reach it), and two calls racing a revoke.
