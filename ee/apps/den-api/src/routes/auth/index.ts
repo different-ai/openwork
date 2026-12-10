@@ -432,23 +432,8 @@ async function handleMcpClientRegistrationRequest(request: Request, path: string
   return rewritten instanceof Response ? rewritten : auth.handler(betterAuthRequest(rewritten))
 }
 
-async function makeAuthorizationResponseIssuerOptional(response: Response) {
-  const metadata: unknown = await response.clone().json()
-  if (!isRecord(metadata)) {
-    return response
-  }
-
-  const headers = new Headers(response.headers)
-  headers.delete("content-length")
-  metadata.authorization_response_iss_parameter_supported = false
-  return new Response(JSON.stringify(metadata), {
-    status: response.status,
-    headers,
-  })
-}
-
 async function getOAuthAuthorizationServerMetadata(request: Request) {
-  const response = await makeAuthorizationResponseIssuerOptional(await oauthProviderAuthServerMetadata(auth)(request))
+  const response = await oauthProviderAuthServerMetadata(auth)(request)
   const metadata: unknown = await response.clone().json().catch(() => null)
   if (!isRecord(metadata)) return response
   const headers = new Headers(response.headers)
@@ -457,8 +442,8 @@ async function getOAuthAuthorizationServerMetadata(request: Request) {
   return new Response(JSON.stringify(withPoppyProtectedResources(agentMetadata, await publishedPoppyConfig())), { status: response.status, headers })
 }
 
-async function getOAuthOpenIdConfiguration(request: Request) {
-  return makeAuthorizationResponseIssuerOptional(await oauthProviderOpenIdConfigMetadata(auth)(request))
+function getOAuthOpenIdConfiguration(request: Request) {
+  return oauthProviderOpenIdConfigMetadata(auth)(request)
 }
 
 const authLoginLockedSchema = z.object({

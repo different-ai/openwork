@@ -40,8 +40,8 @@ before(async () => {
   assert.equal(metadata.status, 200, summary(metadata))
   issuer = text(field(metadata.body, "issuer"), "issuer")
 
-  person = await den.signUp("Priya Member")
-  const { orgId } = await den.createOrg(person, "Priya's workspace")
+  person = await den.signUp("Workspace Member")
+  const { orgId } = await den.createOrg(person, "Example workspace")
   const active = await den.request(person.token, "POST", "/api/auth/organization/set-active", { headers: { cookie: person.cookie }, body: { organizationId: orgId } })
   assert.equal(active.status, 200, summary(active))
 })
@@ -89,7 +89,32 @@ test("declining sends the client access_denied, its state and this issuer, and n
   assert.equal(reply.searchParams.get("iss"), issuer)
 })
 
-test("the issuer's metadata does not yet promise the issuer parameter", async () => {
-  const metadata = await den.request(null, "GET", "/.well-known/oauth-authorization-server")
-  assert.equal(field(metadata.body, "authorization_response_iss_parameter_supported"), false)
+for (const [scope, error] of [["unknown:scope", "invalid_scope"], [SCOPE, "login_required"]]) {
+  test(`the ${error} callback to a registered URI carries the state and exact issuer`, async () => {
+    const state = randomBytes(8).toString("hex")
+    const query = new URLSearchParams({
+      client_id: clientId, redirect_uri: REDIRECT_URI, response_type: "code", state, scope,
+      resource: DEN_MCP_OAUTH_RESOURCE, prompt: "none", code_challenge_method: "S256",
+      code_challenge: randomBytes(32).toString("base64url"),
+    })
+    const response = await den.request(null, "GET", `/api/auth/oauth2/authorize?${query}`, { headers: { accept: "application/json" } })
+    assert.equal(response.status, 302)
+    const reply = new URL(text(response.headers.get("location"), "error callback"))
+    assert.equal(`${reply.origin}${reply.pathname}`, REDIRECT_URI)
+    assert.equal(reply.searchParams.get("error"), error)
+    assert.equal(reply.searchParams.has("code"), false)
+    assert.equal(reply.searchParams.get("state"), state)
+    assert.deepEqual(reply.searchParams.getAll("iss"), [issuer])
+  })
+}
+
+test("both issuer documents advertise RFC 9207 on all aliases", async () => {
+  for (const name of ["oauth-authorization-server", "openid-configuration"]) {
+    for (const path of [`/.well-known/${name}`, `/api/auth/.well-known/${name}`, `/.well-known/${name}/api/auth`]) {
+      const metadata = await den.request(null, "GET", path)
+      assert.equal(metadata.status, 200, path)
+      assert.equal(field(metadata.body, "issuer"), issuer, path)
+      assert.equal(field(metadata.body, "authorization_response_iss_parameter_supported"), true, path)
+    }
+  }
 })
