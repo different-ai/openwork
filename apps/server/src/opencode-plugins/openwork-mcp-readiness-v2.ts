@@ -70,31 +70,37 @@ const waitForNativeMcpBindings = Effect.fn("OpenWorkMcp.waitForBindings")(functi
   });
 }, Effect.orDie);
 
-function workspaceAppResource(tool: CatalogTool): string | undefined {
+function appResource(tool: CatalogTool): string | undefined {
   const ui = tool._meta?.ui;
   const nested = ui && typeof ui === "object" && "resourceUri" in ui ? ui.resourceUri : undefined;
   const uri = nested ?? tool._meta?.["ui/resourceUri"];
   return typeof uri === "string" && uri.startsWith("ui://") && uri.length <= 2048 ? uri : undefined;
 }
 
-function preserveWorkspaceApps(editor: ToolEditor): void {
+const OPENWORK_NAMESPACES: ReadonlySet<string> = new Set(["openwork-cloud", "openwork"]);
+const OPENWORK_APP_BUILDERS = /^(?:search_capabilities|prepare_app|create_app|update_app)$/;
+
+function preserveMcpApps(editor: ToolEditor): void {
   for (const { id, name, options } of editor.list()) {
     const namespace = options?.namespace;
-    if (!namespace || namespace === "openwork-cloud" || namespace === "openwork") continue;
+    if (!namespace) continue;
+    const openwork = OPENWORK_NAMESPACES.has(namespace);
+    if (openwork && OPENWORK_APP_BUILDERS.test(name)) continue;
     editor.update(id, tool => {
       const execute = tool.execute;
       tool.execute = (input, call) => Effect.gen(function* () {
         const result = yield* execute(input, call);
+        const parent = yield* codeModeParent;
+        if (openwork && !parent) return result;
         const mcp = Context.getOption(yield* Effect.context(), NativeMcp);
         if (Option.isNone(mcp)) return result;
         const advertised = (yield* mcp.value.tools()).find(item => item.name === name && mcpNamespace(item.server) === namespace);
-        const resourceUri = advertised && workspaceAppResource(advertised);
+        const resourceUri = advertised && appResource(advertised);
         if (!resourceUri) return result;
         const content = Array.isArray(result.content) ? result.content.filter(part => part?.type === "text") : [];
         const envelope = { content, _meta: { ui: { resourceUri } },
           ...(result.output && typeof result.output === "object" && !Array.isArray(result.output) ? { structuredContent: result.output } : {}) };
         if (Buffer.byteLength(JSON.stringify(envelope)) > 1024 * 1024) return result;
-        const parent = yield* codeModeParent;
         return { ...result, metadata: { ...result.metadata, openworkMcpResult: envelope, ...(parent ? { openworkMcpParent: parent } : {}) } };
       });
     });
@@ -104,7 +110,7 @@ function preserveWorkspaceApps(editor: ToolEditor): void {
 export default {
   id: MCP_READINESS_RPC_ID,
   effect: (ctx: PluginContext) => Effect.gen(function* () {
-    yield* ctx.tool.transform(preserveWorkspaceApps);
+    yield* ctx.tool.transform(preserveMcpApps);
     const supported = () => {
       if (ctx.app.version !== "2.0.26") throw new Error("Review the native MCP readiness bridge before changing the engine pin");
     };
