@@ -93,6 +93,7 @@ export const platformAuditRoutes: readonly AuditRouteDeclaration[] = [
   readOnly("/v1/config-blobs/schema/:formatVersion", "config_blob.schema.read", "platform.discovery", "api_document", null, "Public JSON Schema of the config blob format (envelope and area spec schemas); no organization, no flag, side-effect free."),
   highVolume("/v1/app-version", "app_version.read", "platform.discovery", "app_version"),
   readOnly("/.well-known/muse-challenge/:token", "host_verification.read", "platform.discovery", "host_verification", null, "Public static plain-text file a connector directory fetches, signed out, to check who runs this host; no credentials or organization data."),
+  readOnly("/favicon.ico", "favicon.read", "platform.discovery", "favicon", null, "Public static brand icon with no credentials or organization data."),
   readOnly("/v1/cloud-coding/gateway/helper.mjs", "cloud_coding.helper.download", "platform.discovery", "cloud_coding_helper", null, "Public static JavaScript with no credentials or organization data."),
   readOnly("/v1/orgs/sso/singleton", "auth.sso_singleton.read", "platform.discovery", "deployment", null),
   readOnly("/v1/auth/bootstrap/status", "auth.bootstrap.status.read", "platform.discovery", "deployment", null),

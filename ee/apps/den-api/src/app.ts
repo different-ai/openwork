@@ -65,6 +65,7 @@ import { registerTelemetryRoutes } from "./routes/telemetry/index.js"
 import { registerVersionRoutes } from "./routes/version/index.js"
 import { registerDownloadLinkRoutes } from "./routes/download-link/index.js"
 import { registerFeatureRoutes } from "./routes/features/index.js"
+import { registerFaviconRoutes } from "./routes/favicon/index.js"
 import { registerHostVerificationRoutes } from "./routes/host-verification/index.js"
 import { registerWebhookRoutes } from "./routes/webhooks/index.js"
 import { registerWorkerRoutes } from "./routes/workers/index.js"
@@ -307,6 +308,7 @@ registerNotificationRoutes(app)
 registerHeadlessRunnerRoutes(app)
 registerVersionRoutes(app)
 registerFeatureRoutes(app)
+registerFaviconRoutes(app)
 registerHostVerificationRoutes(app)
 registerDownloadLinkRoutes(app)
 registerWebhookRoutes(app)
