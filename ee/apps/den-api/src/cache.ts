@@ -1335,8 +1335,6 @@ async function getActiveSignIn(identity: { id: string; clientId: string; userId:
 }
 
 async function revokeAuthSignIn(id: string) {
-  // Reads check the tombstone first. A concurrent fill cannot overwrite it;
-  // the older positive entry will expire on its own.
   await activeRedisClient?.set(cacheKey({ parent: "auth", child: "sign-in-revoked", id }), "1", "EX", AUTH_SESSION_MAX_TTL_SECONDS)
 }
 

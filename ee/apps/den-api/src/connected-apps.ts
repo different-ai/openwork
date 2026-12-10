@@ -41,15 +41,10 @@ function eraseGrant(userId: string, id: ReturnType<typeof normalizeDenTypeId<"oa
     const lineages = await tx.select({ code: refresh.authorizationCodeId, rotatedAt: refresh.rotatedAt,
       replaySaved: isNotNull(refresh.rotationReplayResponse),
     }).from(refresh).where(owned(refresh)).for("update")
-    // Rotation is two separate writes. If it already won the CAS, let it
-    // insert its child before erasing credentials. If it hasn't, erasing the
-    // locked row makes the provider's CAS fail. A saved replay is written
-    // only after the child exists.
-    const settled = new Set(lineages.flatMap(row => row.code && !row.rotatedAt ? [row.code] : []))
-    if (lineages.some(row => row.rotatedAt && !Number(row.replaySaved) && !(row.code && settled.has(row.code)))) return "rotation_pending" as const
+    const lineagesWithCurrentToken = new Set(lineages.flatMap(row => row.code && !row.rotatedAt ? [row.code] : []))
+    const rotationAwaitingReplacement = lineages.some(row => row.rotatedAt && !Number(row.replaySaved) && !(row.code && lineagesWithCurrentToken.has(row.code)))
+    if (rotationAwaitingReplacement) return "rotation_pending" as const
     await tx.delete(access).where(owned(access))
-    // Erasure also prevents a later replay from reaching the provider's
-    // client/user-wide reuse handler and destroying grants in other orgs.
     await tx.delete(refresh).where(owned(refresh))
     await tx.delete(consent).where(eq(consent.id, grant.id))
     return { grant, lineages: new Set(lineages.flatMap(({ code }) => code ? [signInId(code)] : [])) }

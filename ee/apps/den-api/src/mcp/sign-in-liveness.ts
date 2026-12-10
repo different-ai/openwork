@@ -16,8 +16,6 @@ export function signInId(authorizationCodeId: string) {
 type Identity = { id: string; clientId: string; userId: string }
 type Select = (identity: Identity, primary: boolean) => Promise<boolean>
 
-// MAX is null for an empty lineage, 1 for any explicit revocation and 0 even
-// for a lineage consisting solely of rotated rows awaiting their replacement.
 const selectLineage: Select = async ({ id, clientId, userId }, primary) => {
   const [row] = await (primary ? db.$primary : db).select({
     explicitlyRevoked: sql<number | null>`max(${refresh.revoked} is not null and ${refresh.rotatedAt} is null)`,
@@ -25,7 +23,8 @@ const selectLineage: Select = async ({ id, clientId, userId }, primary) => {
     eq(refresh.userId, normalizeDenTypeId("user", userId)), eq(refresh.clientId, clientId),
     sql`sha2(concat(${domain}, ${refresh.authorizationCodeId}), 256) = ${id}`,
   ))
-  return row?.explicitlyRevoked != null && Number(row.explicitlyRevoked) === 0
+  const lineageHasRows = row?.explicitlyRevoked != null
+  return lineageHasRows && Number(row.explicitlyRevoked) === 0
 }
 
 let select = selectLineage
@@ -67,9 +66,6 @@ export async function issuedSignInId(input: TokenRequest & TokenHelpers & { clie
   return row?.authorizationCodeId && row.userId === input.userId ? signInId(row.authorizationCodeId) : null
 }
 
-// Only called after the provider has authenticated this assertion and returned
-// success. Success alone does not imply ownership: the provider also succeeds
-// for a different client's active token, without changing its row.
 export async function tombstoneRevokedSignIn(input: TokenRequest & TokenHelpers) {
   const assertion = input.body?.client_assertion
   if (typeof assertion !== "string" || input.body?.client_assertion_type !== "urn:ietf:params:oauth:client-assertion-type:jwt-bearer") return
