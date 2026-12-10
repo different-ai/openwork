@@ -14,6 +14,8 @@ import { binaryResponse, emptyResponse, forbiddenSchema, invalidRequestSchema, j
 import { readSkillFileBytes } from "../../../skill-file-blobs.js"
 import { skillFilesFromPayload, type SkillFileBody } from "../../../skill-files.js"
 import { SKILL_ZIP_MAX_BYTES, SkillZipError, readSkillZip, writeSkillZip } from "../../../skill-zip.js"
+import { createSkillZipUploadTicket, SKILL_ZIP_UPLOAD_PATH, SKILL_ZIP_UPLOAD_TICKET_TTL_SECONDS } from "../../../skill-zip-upload-ticket.js"
+import { env } from "../../../env.js"
 import type { PermissionKey } from "@openwork/types/den/permissions"
 import type { OrgRouteVariables } from "../shared.js"
 import {
@@ -357,6 +359,12 @@ const anthropicSkillsImportResponseSchema = z.object({
 function anthropicFailure(error: unknown): unknown {
   return error instanceof AnthropicSkillsError ? new PluginArchRouteFailure(error.status, error.code, error.message) : error
 }
+
+const skillZipUploadTicketResponseSchema = z.object({
+  ticket: z.string().describe("Send as `Authorization: Bearer <ticket>` with the archive. Works once."),
+  uploadUrl: z.string().url().nullable().describe("Where to send the archive: den-api's public POST /v1/plugins/skill-zip. Null when this deployment has no public API address; upload through the usual route then."),
+  expiresAt: z.string().datetime({ offset: true }),
+}).meta({ ref: "SkillZipUploadTicketResponse" })
 
 const skillZipBodyLimit = bodyLimit({
   maxSize: SKILL_ZIP_MAX_BYTES + 64 * 1024,
@@ -965,6 +973,44 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
             orgWide: body.orgWide,
             sourceRepositoryUrl: body.sourceRepositoryUrl,
           }),
+        }, 201)
+      } catch (error) {
+        return routeErrorResponse(c, error)
+      }
+    })
+
+  withPluginArchOrgContext(app, "post", pluginArchRoutePaths.pluginSkillZipUploadTicket,
+    describeRoute({
+      "x-mcp": false,
+      "x-mcp-reason": "browser_session_only",
+      tags: ["Plugins"],
+      summary: "Get a ticket to upload a skill ZIP directly",
+      description: `Signs a ticket that stands in for the caller's sign-in session on POST /v1/plugins/skill-zip only, so a browser can send a large archive straight to den-api instead of through the web app's proxy. Send it as \`Authorization: Bearer <ticket>\` to \`uploadUrl\`. It works once and expires after ${SKILL_ZIP_UPLOAD_TICKET_TTL_SECONDS} seconds. Only a signed-in member who may create plugins gets one; API keys and agent tokens upload directly instead.`,
+      responses: {
+        201: jsonResponse("Upload ticket issued.", skillZipUploadTicketResponseSchema),
+        401: jsonResponse("The caller must be signed in to import skills.", unauthorizedSchema),
+        403: jsonResponse("The caller lacks permission to create plugins, or did not sign in with a browser session.", forbiddenSchema),
+      },
+    }),
+    async (c: OrgContext) => {
+      try {
+        const context = actorContext(c)
+        await requirePluginArchCapability(context, "plugin.create")
+        await requirePluginArchCapability(context, "config_object.create")
+        const signInSessionId = c.get("signInSessionId")
+        const user = c.get("user")
+        if (!signInSessionId || !user || c.get("apiKey") || !c.get("session")?.token) {
+          throw new PluginArchAuthorizationError(403, "forbidden", "Upload tickets are for members signed in to the web app. Send the archive to POST /v1/plugins/skill-zip directly.", "browser_session_required")
+        }
+        const issued = createSkillZipUploadTicket({
+          sessionId: signInSessionId,
+          userId: user.id,
+          organizationId: context.organizationContext.organization.id,
+        }, { secret: env.betterAuthSecret })
+        return c.json({
+          ticket: issued.ticket,
+          uploadUrl: env.apiPublicUrl ? `${env.apiPublicUrl.replace(/\/+$/, "")}${SKILL_ZIP_UPLOAD_PATH}` : null,
+          expiresAt: issued.expiresAt.toISOString(),
         }, 201)
       } catch (error) {
         return routeErrorResponse(c, error)

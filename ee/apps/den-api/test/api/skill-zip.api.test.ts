@@ -100,3 +100,47 @@ test("an archive that is not one skill is refused with what to fix", async () =>
   assert.equal(noFile.status, 400)
   assert.equal(field(noFile.json, "error"), "invalid_skill_zip")
 })
+
+test("a signed-in member gets a one-route upload ticket and sends a skill archive straight to den-api with it", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("Tara Ticket"), "Skill zip ticket org")
+  const skillName = `ticket-skill-${den.stamp}`
+  const zip = buildZip([
+    { name: `${skillName}/SKILL.md`, bytes: bytes(`---\nname: ${skillName}\ndescription: Uploaded with a ticket.\n---\n\nUse references/brand.png.`) },
+    { name: `${skillName}/references/brand.png`, bytes: logo },
+  ])
+
+  const issued = await send(owner, orgId, "POST", "/v1/plugins/skill-zip/upload-ticket")
+  assert.equal(issued.status, 201, JSON.stringify(issued.json))
+  const ticket = String(field(issued.json, "ticket"))
+  assert.match(String(field(issued.json, "uploadUrl")), /\/v1\/plugins\/skill-zip$/)
+
+  async function withTicket(method: "GET" | "POST", path: string, form?: FormData) {
+    const response = await den.app.request(new URL(path, "http://127.0.0.1:8790").toString(), {
+      method,
+      headers: new Headers({ origin: "http://localhost:3005", authorization: `Bearer ${ticket}` }),
+      body: form,
+    })
+    return response.status
+  }
+
+  assert.equal(await withTicket("GET", "/v1/plugins"), 401)
+  assert.equal(await withTicket("POST", "/v1/plugins/skill-zip/upload-ticket"), 401)
+  assert.equal(await withTicket("POST", "/v1/plugins/skill-zip", zipForm(zip)), 201)
+  const ownerToken = await den.mintMcpToken(owner, orgId)
+  const loaded = await den.callMcpTool(ownerToken, "get_skill", { name: skillName })
+  assert.deepEqual(list(field(loaded.structured, "files")).map((file) => file.path), ["references/brand.png"])
+
+  const tampered = `${ticket.slice(0, -2)}xx`
+  const tamperedStatus = (await den.app.request(new URL("/v1/plugins/skill-zip", "http://127.0.0.1:8790").toString(), {
+    method: "POST",
+    headers: new Headers({ authorization: `Bearer ${tampered}` }),
+    body: zipForm(zip),
+  })).status
+  assert.equal(tamperedStatus, 401)
+
+  const agentTicket = await den.app.request(new URL("/v1/plugins/skill-zip/upload-ticket", "http://127.0.0.1:8790").toString(), {
+    method: "POST",
+    headers: new Headers({ authorization: `Bearer ${ownerToken}`, "x-openwork-org-id": orgId }),
+  })
+  assert.equal(agentTicket.status, 401)
+})

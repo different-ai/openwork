@@ -8,6 +8,33 @@ import { getPluginRoute } from "../../_lib/den-org";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 
 const SKILL_ZIP_TIMEOUT_MS = 120_000;
+const SKILL_ZIP_TOO_LARGE_MESSAGE = "That archive is too large. A skill archive can be at most 40 MB, with up to 30 MB of supporting files.";
+
+export function skillZipUploadTicketFrom(payload: unknown): { ticket: string; uploadUrl: string } | null {
+  if (typeof payload !== "object" || payload === null || !("ticket" in payload) || !("uploadUrl" in payload)) return null;
+  const { ticket, uploadUrl } = payload;
+  if (typeof ticket !== "string" || !ticket || typeof uploadUrl !== "string" || !/^https?:\/\//i.test(uploadUrl)) return null;
+  return { ticket, uploadUrl };
+}
+
+async function sendSkillZip(form: FormData) {
+  const issued = await requestJson("/v1/plugins/skill-zip/upload-ticket", { method: "POST" });
+  if (!issued.response.ok && issued.response.status !== 404) return issued;
+  const direct = issued.response.ok ? skillZipUploadTicketFrom(issued.payload) : null;
+  const viaWebApp = () => requestJson("/v1/plugins/skill-zip", { method: "POST", body: form }, SKILL_ZIP_TIMEOUT_MS);
+  if (!direct) return viaWebApp();
+  try {
+    return await requestJson(direct.uploadUrl, {
+      method: "POST",
+      body: form,
+      credentials: "omit",
+      headers: { Authorization: `Bearer ${direct.ticket}` },
+    }, SKILL_ZIP_TIMEOUT_MS);
+  } catch (error) {
+    if (error instanceof TypeError) return viaWebApp();
+    throw error;
+  }
+}
 
 export function SkillZipUploadButton() {
   const router = useRouter();
@@ -24,7 +51,8 @@ export function SkillZipUploadButton() {
       form.set("file", file);
       const created: { pluginId: string | null } = { pluginId: null };
       await runReauthableAction("import-skill-zip", async () => {
-        const result = await requestJson("/v1/plugins/skill-zip", { method: "POST", body: form }, SKILL_ZIP_TIMEOUT_MS);
+        const result = await sendSkillZip(form);
+        if (result.response.status === 413) throw new Error(SKILL_ZIP_TOO_LARGE_MESSAGE);
         if (!result.response.ok) throw getRequestError(result.payload, result.response, "That archive could not be imported.");
         const item = (result.payload as { item?: { id?: unknown } } | null)?.item;
         created.pluginId = typeof item?.id === "string" ? item.id : null;
