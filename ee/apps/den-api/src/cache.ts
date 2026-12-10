@@ -1603,19 +1603,19 @@ export const cache = {
       } catch {}
     },
   },
-  skillZipUploadTickets: {
+  skillZipTickets: {
     async claim(nonce: string, ttlSeconds: number): Promise<boolean> {
       if (!activeRedisClient?.eval || !/^[A-Za-z0-9_-]{24}$/.test(nonce)) return true
       try {
         const claimed = await activeRedisClient.eval(
           "if redis.call('set', KEYS[1], '1', 'EX', ARGV[1], 'NX') then return 1 else return 0 end",
           1,
-          `cache:skill-zip-upload-ticket:v1:${nonce}`,
+          `cache:skill-zip-ticket:v1:${nonce}`,
           ttlSeconds,
         )
         return claimed === 1
       } catch (error) {
-        console.error("openwork_cache_set_failed", { parent: "skill-zip-upload-ticket", error })
+        console.error("openwork_cache_set_failed", { parent: "skill-zip-ticket", error })
         return true
       }
     },
