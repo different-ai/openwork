@@ -191,48 +191,46 @@ export async function removeMemberUsageAssignments(
     ...new Set(allAssignments.flatMap((row) => (row.memberId ? [row.memberId] : []))),
   ]
 
-  const [teams, memberRows] = await Promise.all([
-    referencedTeamIds.length
-      ? tx
-          .select({ id: TeamTable.id, name: TeamTable.name })
-          .from(TeamTable)
-          .where(
-            and(
-              eq(TeamTable.organizationId, input.organizationId),
-              inArray(TeamTable.id, referencedTeamIds),
-            ),
-          )
-          .for("share")
-      : Promise.resolve([]),
-    referencedMemberIds.length
-      ? tx
-          .select({
-            id: MemberTable.id,
-            userId: MemberTable.userId,
-            removedAt: MemberTable.removedAt,
-            userName: AuthUserTable.name,
-            userEmail: AuthUserTable.email,
-            invitationStatus: InvitationTable.status,
-            invitationEmail: InvitationTable.email,
-          })
-          .from(MemberTable)
-          .leftJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
-          .leftJoin(
-            InvitationTable,
-            and(
-              eq(InvitationTable.id, MemberTable.inviteId),
-              eq(InvitationTable.organizationId, input.organizationId),
-            ),
-          )
-          .where(
-            and(
-              eq(MemberTable.organizationId, input.organizationId),
-              inArray(MemberTable.id, referencedMemberIds),
-            ),
-          )
-          .for("share")
-      : Promise.resolve([]),
-  ])
+  const teams = referencedTeamIds.length
+    ? await tx
+        .select({ id: TeamTable.id, name: TeamTable.name })
+        .from(TeamTable)
+        .where(
+          and(
+            eq(TeamTable.organizationId, input.organizationId),
+            inArray(TeamTable.id, referencedTeamIds),
+          ),
+        )
+        .for("share")
+    : []
+  const memberRows = referencedMemberIds.length
+    ? await tx
+        .select({
+          id: MemberTable.id,
+          userId: MemberTable.userId,
+          removedAt: MemberTable.removedAt,
+          userName: AuthUserTable.name,
+          userEmail: AuthUserTable.email,
+          invitationStatus: InvitationTable.status,
+          invitationEmail: InvitationTable.email,
+        })
+        .from(MemberTable)
+        .leftJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
+        .leftJoin(
+          InvitationTable,
+          and(
+            eq(InvitationTable.id, MemberTable.inviteId),
+            eq(InvitationTable.organizationId, input.organizationId),
+          ),
+        )
+        .where(
+          and(
+            eq(MemberTable.organizationId, input.organizationId),
+            inArray(MemberTable.id, referencedMemberIds),
+          ),
+        )
+        .for("share")
+    : []
 
   const teamById = new Map(teams.map((team) => [team.id, team]))
   const memberById = new Map(memberRows.map((member) => [member.id, member]))
