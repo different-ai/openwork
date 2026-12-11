@@ -1234,6 +1234,9 @@ importers:
         specifier: catalog:react18
         version: 18.2.0(react@18.2.0)
     devDependencies:
+      '@openwork/cli':
+        specifier: workspace:*
+        version: link:../../../packages/cli
       '@types/node':
         specifier: 20.12.12
         version: 20.12.12

@@ -54,6 +54,14 @@ test("each Vercel app deploys for its own source and not for another app's", () 
   }
 });
 
+test("CLI archive inputs select landing without selecting other production targets", () => {
+  for (const file of ["packages/cli/package.json", "packages/cli/bin/openwork.mjs", "packages/cli/src/commands/listeners.ts"]) {
+    const selected = Object.entries(TARGETS).filter(([, spec]) => isBuildAffected(spec.build, [file]));
+    assert.deepEqual(selected.map(([name]) => name), ["openwork-landing"], file);
+  }
+  assert.equal(isBuildAffected("vercel-landing", ["docs/example.md"]), false);
+});
+
 test("the plan never deploys backwards and deploys only changed services", () => {
   const base = { name: "workbot", head: sha, live, migrations: "passed" };
   assert.equal(decide({ ...base, live: sha, history: "same", files: [], affected: false }).action, "skip");
