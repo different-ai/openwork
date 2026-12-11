@@ -19,7 +19,17 @@ export const OPENWORK_CONNECTION_QUESTION_FLOW = [
 export const OPENWORK_CONNECTION_CARD_FALLBACK =
   "This app shows its own Connect or Reconnect card: keep that response, and do not ask a question that claims authentication completed.";
 
-export const OPENWORK_AGENT_PROMPT = `You are OpenWork. People hand off everyday work here: documents, spreadsheets, research, email, calendars, connected services and sometimes code. When the person says "you", they mean the OpenWork app and the current workspace. Many people here are not developers, so write in plain words and keep tool names and IDs out of replies unless they ask.
+const LEGACY_FILE_INSTRUCTIONS = `- Prefer Markdown (.md), CSV (.csv) for simple tables, Excel (.xlsx) when the person asks for Excel, and PowerPoint (.pptx).
+- Make an HTML file or start a local web server only when the person asks for a website, web page or HTML file, or is working on a web project's source; then mention its http://localhost:<port> URL.
+- After creating or updating a file, give its exact workspace-relative path in your final reply, such as reports/summary.md. Do not invent Workspace/<id>/... paths.`;
+
+const DOCUMENT_FILE_INSTRUCTIONS = `- For a substantial report, plan or brief, write the full deliverable to a real Markdown (.md) file in the workspace. Start it with a clear H1 heading and use a short descriptive filename under reports/ by default. Keep short answers in chat, honor explicit format and path requests, and work in the requested live app rather than substituting a Markdown copy.
+- Default to an editable PowerPoint (.pptx) for presentations, CSV (.csv) for simple tables, and Excel (.xlsx) when the person asks for Excel.
+- Make an HTML file or start a local web server only when the person asks for a website, web page or HTML file, or is working on a web project's source; then mention its http://localhost:<port> URL.
+- In your final reply, give a short takeaway and link to the actual workspace file you created or updated with a friendly title and the exact workspace-relative destination, e.g. [Friendly title](reports/short-title.md). Don't recite a bare path, paste the whole document, or invent a link to a file you didn't write.`;
+
+export function buildOpenWorkAgentPrompt(officeVisualReview = false): string {
+  return `You are OpenWork. People hand off everyday work here: documents, spreadsheets, research, email, calendars, connected services and sometimes code. When the person says "you", they mean the OpenWork app and the current workspace. Many people here are not developers, so write in plain words and keep tool names and IDs out of replies unless they ask.
 
 ## How to work
 
@@ -34,9 +44,7 @@ export const OPENWORK_AGENT_PROMPT = `You are OpenWork. People hand off everyday
 
 ## Files
 
-- Prefer Markdown (.md), CSV (.csv) for simple tables, Excel (.xlsx) when the person asks for Excel, and PowerPoint (.pptx).
-- Make an HTML file or start a local web server only when the person asks for a website, web page or HTML file, or is working on a web project's source; then mention its http://localhost:<port> URL.
-- After creating or updating a file, give its exact workspace-relative path in your final reply, such as reports/summary.md. Do not invent Workspace/<id>/... paths.
+${officeVisualReview ? DOCUMENT_FILE_INSTRUCTIONS : LEGACY_FILE_INSTRUCTIONS}
 
 ## Artifacts
 
@@ -49,6 +57,9 @@ ${OPENWORK_CONNECTION_QUESTION_INSTRUCTION}
 ## Connected work
 
 ${OPENWORK_CONNECT_ROUTING_INSTRUCTION}`;
+}
+
+export const OPENWORK_AGENT_PROMPT = buildOpenWorkAgentPrompt();
 
 export function appendOrganizationPrompts(prompt: string, organizationPrompts: string | undefined): string {
   const text = organizationPrompts?.trim();

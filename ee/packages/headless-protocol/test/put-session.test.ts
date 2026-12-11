@@ -41,6 +41,21 @@ test("putSession sends and reports the requested engine", async () => {
   assert.deepEqual(bodies, [durableBody])
 })
 
+test("office review can be switched off and older runners retain the other settings", async () => {
+  const ok = { status: 200, body: { id } }
+  const { client, bodies } = fixture([ok, ok, { status: 400, body: { error: "invalid_request" } }, ok])
+  const settings = { files: true, teachingNavigation: true, strict: true }
+  for (const officeVisualReview of [true, false, true]) {
+    const response = await client.putSession(id, { ...settings, officeVisualReview })
+    assert.equal(response.ok, true)
+  }
+  const base = { files: true, teachingNavigation: true }
+  assert.deepEqual(bodies.map(body => JSON.parse(body)), [
+    { ...base, officeVisualReview: true }, { ...base, officeVisualReview: false },
+    { ...base, officeVisualReview: true }, base,
+  ])
+})
+
 const olderRunnerRefusal = { error: "invalid_request", issues: [{ code: "unrecognized_keys", keys: ["engine"], path: [] }] }
 
 test("putSession retries once when an older runner does not recognize the engine field", async () => {

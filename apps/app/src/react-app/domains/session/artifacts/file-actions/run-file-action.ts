@@ -18,6 +18,7 @@ type FileTarget = Extract<FileActionTarget, { kind: "reference" | "scoped-file" 
 type FileActionError = { title: string; description?: string; action?: { label: string; onClick: () => void } };
 
 type FileActionBinding = {
+  officeVisualReview?: boolean;
   runtimeKey: string;
   desktop: boolean;
   os?: FileActionOs;
@@ -124,6 +125,7 @@ export function createFileActionController(binding: FileActionBinding): OpenTarg
   const { client, workspaceId, workspaceRoot, onPreview } = binding;
   const origin = fileOriginForRuntime({ desktop: binding.desktop, serverUrl: client?.baseUrl, sandboxBackend: binding.sandboxBackend });
   const runtime: FileActionRuntime = {
+    officeVisualReview: binding.officeVisualReview,
     runtimeKey: binding.runtimeKey, desktop: binding.desktop, origin, os: binding.os, workspaceAvailable: Boolean(client && workspaceId),
   };
   const local = binding.desktop && origin === "local";
@@ -195,6 +197,7 @@ export function createFileActionController(binding: FileActionBinding): OpenTarg
         const plan = await planFileOpen(candidate, {
           origin, workspaceRoot, canOpenLocally: local,
           intent: intent.kind === "preview" ? "preview" : "workspace",
+          officeVisualReview: runtime.officeVisualReview,
           homeDir: local && target.kind === "reference" ? await getCachedDesktopHomeDir() : undefined,
           sessionTargets: binding.sessionTargets,
           findOnComputer: local ? resolveDesktopChatFilePath : undefined,
@@ -205,7 +208,7 @@ export function createFileActionController(binding: FileActionBinding): OpenTarg
         if (plan.kind !== "workspace") throw new Error(t("file_actions.action_failed"));
         const file = plan.target;
         if (intent.kind === "preview") {
-          if (!onPreview || !canPreviewInPanel({ preview: file.preview, path: file.value })) throw new Error(t("file_actions.action_failed"));
+          if (!onPreview || !canPreviewInPanel({ preview: file.preview, path: file.value }, runtime.officeVisualReview)) throw new Error(t("file_actions.action_failed"));
           await onPreview(file, sessionId);
         } else {
           await flushPersistedAction({ ...target, kind: "scoped-file", path: file.value, scope: file.fileScope ?? "workspace" }, sessionId);

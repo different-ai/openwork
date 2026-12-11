@@ -7,6 +7,7 @@ import { isCollectibleArtifactTarget, isOpenableFileTarget, type OpenTarget } fr
 import { fileOriginForRuntime, nativeFileAction, planFileOpen, resolveCollectibleOpenTarget, unavailableFileMessage } from "./resolve-open-target";
 
 type SessionFileRuntime = {
+  officeVisualReview?: boolean;
   desktop: boolean;
   client: Pick<OpenworkServerClient, "baseUrl" | "resolveArtifacts"> | null;
   runtimeWorkspaceId: string | null;
@@ -50,6 +51,7 @@ export async function openSessionFile(runtime: SessionFileRuntime, target: OpenT
       canOpenLocally,
       reveal: options?.reveal,
       intent: namedApp ? undefined : options?.intent,
+      officeVisualReview: runtime.officeVisualReview,
       sessionTargets: options?.sessionTargets,
       findOnComputer: canOpenLocally ? resolveDesktopChatFilePath : undefined,
       findInWorkspace: client && runtimeWorkspaceId

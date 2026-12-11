@@ -1,17 +1,18 @@
 "use client";
 
 import { AppWindow, File, FileSpreadsheet, FileText, Film, Globe, Image as ImageIcon, Music, Presentation, type LucideIcon } from "lucide-react";
-import { useMemo } from "react";
+import { useId, useMemo } from "react";
 import {
   useArtifactHost,
   useArtifactHtml,
   useArtifactImageUrl,
+  useArtifactMarkdownCardText,
   useArtifactPreview,
   useArtifactPreviewPage,
   useOpenArtifact,
   useOpenArtifactId,
 } from "./adapter";
-import { artifactColor, artifactKind, artifactLabel, artifactTitle, staticAppHtml, type ArtifactItem, type ArtifactKind } from "./artifact";
+import { artifactColor, artifactKind, artifactLabel, artifactTitle, documentExcerpt, documentTitle, staticAppHtml, visualOfficeKind, type ArtifactItem, type ArtifactKind } from "./artifact";
 
 const ICONS: Record<ArtifactKind, LucideIcon> = {
   html: Globe,
@@ -50,11 +51,14 @@ export function ArtifactCard({ file }: { file: ArtifactItem }) {
   const host = useArtifactHost();
   const open = useOpenArtifact();
   const openId = useOpenArtifactId();
-  const kind = artifactKind(file);
+  const kind = visualOfficeKind(file, host.officeVisualReview) ?? artifactKind(file);
   const html = useArtifactHtml(file);
   const title = artifactTitle(file, html);
-  const label = artifactLabel(file);
+  const label = artifactLabel(file, host.officeVisualReview);
   const isOpen = openId === file.id;
+  if (host.officeVisualReview === true && kind === "markdown") {
+    return <MarkdownCard file={file} isOpen={isOpen} workbotCompat={host.workbotCompat} onOpen={() => open(file)} />;
+  }
   return (
     <div
       className="group relative flex w-full min-w-0 flex-col gap-2.5"
@@ -85,6 +89,34 @@ export function ArtifactCard({ file }: { file: ArtifactItem }) {
         className="absolute -inset-1.5 rounded-[20px] focus-visible:outline-none focus-visible:shadow-[var(--oa-focus)]"
       />
     </div>
+  );
+}
+
+function MarkdownCard({ file, isOpen, workbotCompat, onOpen }: { file: ArtifactItem; isOpen: boolean; workbotCompat?: boolean; onOpen: () => void }) {
+  const content = useArtifactMarkdownCardText(file);
+  const { title, excerpt } = useMemo(() => ({
+    title: documentTitle(file.name, content),
+    excerpt: content ? documentExcerpt(content) : "",
+  }), [file.name, content]);
+  const excerptId = useId();
+  return (
+    <button
+      type="button"
+      data-artifact-card={file.id}
+      data-open={isOpen || undefined}
+      {...(workbotCompat ? { "data-workbot-artifact-card": file.id } : {})}
+      onClick={onOpen}
+      aria-label={`Open ${title}`}
+      aria-describedby={excerpt ? excerptId : undefined}
+      className={`flex w-full min-w-0 cursor-pointer items-start gap-3 rounded-xl bg-[var(--oa-surface)] p-3 text-left text-sm transition-shadow duration-150 ease-out motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--oa-ink)] ${isOpen ? "shadow-[0_0_0_2px_var(--oa-open-ring)]" : "shadow-[var(--oa-card-shadow)] hover:shadow-[var(--oa-card-shadow-hover)]"}`}
+    >
+      <ArtifactIcon kind="markdown" workbotCompat={workbotCompat} />
+      <span className="flex min-w-0 flex-1 flex-col self-center leading-5">
+        <span className="truncate font-semibold text-[var(--oa-text)]">{title}</span>
+        {excerpt && <span id={excerptId} className="line-clamp-2 break-words text-[var(--oa-muted)]">{excerpt}</span>}
+      </span>
+      <span aria-hidden className="shrink-0 self-center font-medium text-[var(--oa-ink)]">Open</span>
+    </button>
   );
 }
 

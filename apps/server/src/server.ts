@@ -1545,8 +1545,11 @@ async function forwardOpencodeV2Request(input: {
     const mcpPayload: unknown = mcpResponse.ok ? await mcpResponse.json() : null;
     const connectReady = isRecord(mcpPayload) && Array.isArray(mcpPayload.data) && mcpPayload.data.some((entry) =>
       isRecord(entry) && entry.name === "openwork-cloud" && isRecord(entry.status) && entry.status.status === "connected");
-    const organizationPrompts = (await readGlobalRuntimeOpencodeConfig(input.config)).managedPrompt;
-    const value = buildOpenWorkV2Instructions(connectReady, organizationPrompts);
+    const [runtimeConfig, officeVisualReview] = await Promise.all([
+      readGlobalRuntimeOpencodeConfig(input.config),
+      managedDesktopPolicy(input.config).officeVisualReviewEnabled(),
+    ]);
+    const value = buildOpenWorkV2Instructions(connectReady, runtimeConfig.managedPrompt, officeVisualReview);
     const configured = ENGINE_IGNORES_CONFIGURED_INSTRUCTIONS
       ? await readConfiguredInstructions(input.workspace.path).catch(() => undefined)
       : null;

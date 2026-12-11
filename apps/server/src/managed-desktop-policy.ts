@@ -698,7 +698,19 @@ class ManagedDesktopPolicy {
     return { ok: false, code: "den_unavailable" };
   }
 
-  private async organizationFeatureEnabled(key: "privateValues"): Promise<boolean> {
+  private officeReviewFlag?: { generation: number; expires: number; enabled: Promise<boolean> };
+  async officeVisualReviewEnabled(): Promise<boolean> {
+    if (!this.session) return false;
+    const generation = this.generation;
+    const now = performance.now();
+    if (this.officeReviewFlag?.generation !== generation || this.officeReviewFlag.expires <= now) {
+      this.officeReviewFlag = { generation, expires: now + 60_000, enabled: this.organizationFeatureEnabled("officeVisualReview") };
+    }
+    const enabled = await this.officeReviewFlag.enabled;
+    return generation === this.generation && enabled;
+  }
+
+  private async organizationFeatureEnabled(key: "privateValues" | "officeVisualReview"): Promise<boolean> {
     const session = this.session;
     const generation = this.generation;
     if (!session) return false;

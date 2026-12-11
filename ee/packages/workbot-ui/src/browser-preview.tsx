@@ -25,6 +25,7 @@ function useWorkbotArtifactAdapter(chat: string | null): ArtifactHostAdapter {
   const host = workbotHost();
   const orgId = host.identity?.organizationId ?? "";
   const principalId = host.identity?.principalId ?? "";
+  const reported = useRef<string | null>(null);
   return useMemo<ArtifactHostAdapter>(
     () => ({
       scopeKey: ["workbot", orgId, principalId, chat ?? "main"],
@@ -32,6 +33,15 @@ function useWorkbotArtifactAdapter(chat: string | null): ArtifactHostAdapter {
       theme: "light",
       menuPopupClassName: "workbot",
       workbotCompat: true,
+      officeVisualReview: host.officeVisualReview === true && Boolean(orgId && principalId),
+      onOfficeVisualReview: () => {
+        const scope = JSON.stringify([orgId, principalId, new Date().toISOString().slice(0, 10)]);
+        if (reported.current === scope) return;
+        reported.current = scope;
+        void hostFetch("/v1/workbot/office-visual-review/usage", { method: "POST" })
+          .then((response) => response.ok, () => false)
+          .then((ok) => { if (!ok && reported.current === scope) reported.current = null; });
+      },
       copyLinkFor: (file) => artifactLink(file.id),
       downloadFile: (file) => downloadWorkbotFile(file, chat),
       renderMarkdown: (text) => <WorkbotMarkdown text={text} />,
@@ -74,7 +84,7 @@ function useWorkbotArtifactAdapter(chat: string | null): ArtifactHostAdapter {
         return called.data.result;
       },
     }),
-    [chat, orgId, principalId],
+    [chat, orgId, principalId, host.officeVisualReview],
   );
 }
 

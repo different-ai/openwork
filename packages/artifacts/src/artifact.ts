@@ -1,3 +1,5 @@
+import { Lexer, type MarkedToken, type Token } from "marked";
+
 export type ArtifactItem = {
   id: string;
   name: string;
@@ -74,6 +76,14 @@ export function artifactKind(file: Pick<ArtifactItem, "name" | "mediaType">): Ar
   return "other";
 }
 
+/** Only opted-in hosts can route an Office file to the visual reader. */
+export function visualOfficeKind(file: Pick<ArtifactItem, "name" | "mediaType">, enabled?: boolean) {
+  if (enabled !== true) return null;
+  const kind = artifactKind(file);
+  if (kind === "slides" || kind === "document" || kind === "sheet") return kind;
+  return kind === "other" && extensionOf(file.name) === "potx" ? "slides" : null;
+}
+
 const LABELS: Record<ArtifactKind, string> = {
   html: "Web page",
   app: "Artifact",
@@ -91,8 +101,8 @@ const LABELS: Record<ArtifactKind, string> = {
 };
 
 /** Human-readable type label shown beneath an artifact card's title. */
-export function artifactLabel(file: Pick<ArtifactItem, "name" | "mediaType">): string {
-  return LABELS[artifactKind(file)];
+export function artifactLabel(file: Pick<ArtifactItem, "name" | "mediaType">, officeVisualReview?: boolean): string {
+  return LABELS[visualOfficeKind(file, officeVisualReview) ?? artifactKind(file)];
 }
 
 /** Semantic CSS color variable for an artifact kind's icon and placeholder tint. */
@@ -130,6 +140,94 @@ export function artifactTitle(file: Pick<ArtifactItem, "name"> & { mediaType?: s
   const extension = extensionOf(file.name);
   const base = extension ? file.name.slice(0, -(extension.length + 1)) : file.name;
   return base.trim() || file.name;
+}
+
+const DOCUMENT_SCAN_LIMIT = 65_536;
+const DOCUMENT_TITLE_LIMIT = 120;
+const DOCUMENT_EXCERPT_LIMIT = 200;
+
+function documentTokens(content: string) {
+  const source = content.slice(0, DOCUMENT_SCAN_LIMIT)
+    .replace(/^\uFEFF/, "")
+    .replace(/^---[ \t]*\r?\n(?:[^\n]*\n)*?(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/, "");
+  return Lexer.lex(source);
+}
+
+function isDocumentToken<T extends MarkedToken["type"]>(
+  token: Token,
+  ...types: T[]
+): token is Extract<MarkedToken, { type: T }> {
+  return types.some((type) => token.type === type);
+}
+
+function documentInline(tokens: Token[], includeCode: boolean): string {
+  return tokens.map((token) => {
+    if (isDocumentToken(token, "strong", "em", "del", "link")) return documentInline(token.tokens, includeCode);
+    if (isDocumentToken(token, "text")) return token.tokens ? documentInline(token.tokens, includeCode) : token.text;
+    if (isDocumentToken(token, "escape", "image")) return token.text;
+    if (isDocumentToken(token, "codespan")) return includeCode ? token.text : " ";
+    return token.type === "br" ? " " : "";
+  }).join("");
+}
+
+function documentDisplayText(text: string): string {
+  return text
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (entity, code: string) => {
+      if (!code.startsWith("#")) return ENTITIES[code.toLowerCase()] ?? entity;
+      const hex = code[1].toLowerCase() === "x";
+      const point = Number.parseInt(code.slice(hex ? 2 : 1), hex ? 16 : 10);
+      return point <= 0x10ffff && (point < 0xd800 || point > 0xdfff) ? String.fromCodePoint(point) : "";
+    })
+    .replace(/(^|[\s(\[{=:])(?:"(?:file:\/\/|[a-z]:[\\/]|\.{1,2}[\\/]|~?[\\/])[^"\r\n]*"|'(?:file:\/\/|[a-z]:[\\/]|\.{1,2}[\\/]|~?[\\/])[^'\r\n]*')/gi, "$1")
+    .replace(/(^|[\s("'\[{=:])(?:file:\/\/|https?:\/\/|[a-z]:[\\/]|\.{1,2}[\\/]|~?[\\/]|[^\s<>"'()[\]{}\\/:=]+[\\/])[^\s<>"'()[\]{}]*/gi, "$1")
+    .replace(/\(\s*\)|\[\s*\]|"\s*"|'\s*'/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function boundedDocumentText(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const prefix = text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, "");
+  const space = prefix.lastIndexOf(" ");
+  return `${(space >= limit / 2 ? prefix.slice(0, space) : prefix).trimEnd()}…`;
+}
+
+/** Plain display title from the first usable Markdown heading, or the file's basename stem. */
+export function documentTitle(filename: string, content?: string): string {
+  if (content) {
+    for (const token of documentTokens(content)) {
+      if (!isDocumentToken(token, "heading")) continue;
+      const title = documentDisplayText(documentInline(token.tokens, true));
+      if (/[\p{L}\p{N}]/u.test(title)) return boundedDocumentText(title, DOCUMENT_TITLE_LIMIT);
+    }
+  }
+  const basename = filename.trim().split(/[\\/]/).pop() ?? "";
+  const stem = basename.replace(/(.+)\.[^.]*$/, "$1").replace(/^\.+/, "");
+  const title = documentDisplayText(stem.replace(/[_-]+/g, " "));
+  return boundedDocumentText(title.replace(/^\p{Ll}/u, (letter) => letter.toUpperCase()) || "Document", DOCUMENT_TITLE_LIMIT);
+}
+
+function* documentProse(tokens: Token[]): Generator<string> {
+  for (const token of tokens) {
+    if (isDocumentToken(token, "paragraph")) {
+      yield documentInline(token.tokens, false);
+    } else if (isDocumentToken(token, "text")) {
+      yield token.tokens ? documentInline(token.tokens, false) : token.text;
+    } else if (isDocumentToken(token, "blockquote")) {
+      yield* documentProse(token.tokens);
+    } else if (isDocumentToken(token, "list")) {
+      for (const item of token.items) yield* documentProse(item.tokens);
+    }
+  }
+}
+
+/** Bounded plain-text preview of the first readable body passage; skips Markdown code and headings. */
+export function documentExcerpt(content: string): string {
+  for (const passage of documentProse(documentTokens(content))) {
+    const text = documentDisplayText(passage);
+    if (/[\p{L}\p{N}]/u.test(text)) return boundedDocumentText(text, DOCUMENT_EXCERPT_LIMIT);
+  }
+  return "";
 }
 
 /** Content Security Policy blocking all network requests in static HTML thumbnails. */

@@ -8,6 +8,19 @@ import { Store } from "../src/store.js"
 
 const owner = "test-owner"
 
+test("office review is opt-in, survives unrelated updates and can be turned off", t => {
+  const store = new Store(nodeSqlite(":memory:"))
+  t.after(() => store.close())
+  const original = store.createSession({ computer: true })
+  assert.equal(original.officeVisualReview, undefined)
+  store.putSession(original.id, { officeVisualReview: true })
+  assert.equal(store.putSession(original.id, { title: "Updated" }).session.officeVisualReview, true)
+  assert.equal(store.putSession(original.id, { instructions: "Updated", computer: true }).session.officeVisualReview, undefined)
+  store.putSession(original.id, { officeVisualReview: true })
+  assert.equal(store.putSession(original.id, { officeVisualReview: false }).session.officeVisualReview, undefined)
+  assert.equal(store.createSession({ owner, profile: "agent_chat", officeVisualReview: true }).officeVisualReview, undefined)
+})
+
 test("SQLite state survives reopen, recovers turns, and keeps owner conversations and shared memory", () => {
   const directory = mkdtempSync(join(tmpdir(), "headless-sql-"))
   const path = join(directory, "runner.sqlite")

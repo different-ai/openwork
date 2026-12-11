@@ -19,6 +19,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useMemo, useRef, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
+import { markFeatureUsed } from "@/app/lib/den";
+import { useOfficeVisualReview } from "@/lib/target-provider";
 import { PanelTab, PanelTabClose, PanelTabItem, PanelTabList } from "@/components/panel-tabs";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -225,8 +227,11 @@ export function AgentArtifactSurface({
     if (back?.isConnected) requestAnimationFrame(() => back.focus({ preventScroll: true }));
   }, [setOpened]);
 
+  const officeVisualReview = useOfficeVisualReview();
   const artifactAdapter = useMemo<ArtifactHostAdapter>(
     () => ({
+      officeVisualReview,
+      onOfficeVisualReview: () => markFeatureUsed("officeVisualReview"),
       scopeKey: ["personal-agent", runtime.denBaseUrl, runtime.organizationId, runtime.principal, agentId],
       hostName: "OpenWork",
       theme: currentTheme(),
@@ -251,7 +256,7 @@ export function AgentArtifactSurface({
         return response.result;
       },
     }),
-    [agentId, runtime.client, runtime.denBaseUrl, runtime.organizationId, runtime.principal],
+    [agentId, officeVisualReview, runtime.client, runtime.denBaseUrl, runtime.organizationId, runtime.principal],
   );
 
   const desktopAdapter = useMemo<RemoteDesktopHostAdapter>(

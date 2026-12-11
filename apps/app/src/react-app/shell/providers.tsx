@@ -19,6 +19,7 @@ import { RestrictionNoticeProvider } from "@/react-app/domains/cloud/restriction
 import { LocalProvider } from "@/react-app/kernel/local-provider";
 import { KeepAwakeBridge } from "@/react-app/domains/session/status/keep-awake-bridge";
 import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
+import { OfficeVisualReviewEnabled } from "@/lib/target-provider";
 import { ClientlessFileActionsEnabled } from "@/react-app/design-system/clientless-file-action-provider";
 import { ServerProvider } from "@/react-app/kernel/server-provider";
 import { ArchitectureMismatchGate } from "./architecture-mismatch-gate";
@@ -65,7 +66,12 @@ function RunnerBridge() {
 
 function FileActionFeatureProvider({ children }: AppProvidersProps) {
   const enabled = useDesktopFeature("unifiedFileActions");
-  return <ClientlessFileActionsEnabled.Provider value={enabled}>{children}</ClientlessFileActionsEnabled.Provider>;
+  const officeVisualReview = useDesktopFeature("officeVisualReview");
+  return (
+    <OfficeVisualReviewEnabled.Provider value={officeVisualReview}>
+      <ClientlessFileActionsEnabled.Provider value={enabled}>{children}</ClientlessFileActionsEnabled.Provider>
+    </OfficeVisualReviewEnabled.Provider>
+  );
 }
 
 export function EnterpriseAwareAppProviders({ children }: AppProvidersProps) {

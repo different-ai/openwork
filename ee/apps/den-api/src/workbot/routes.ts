@@ -94,6 +94,7 @@ const sessionSchema = z.object({
   calmChat: z.boolean().optional(),
   devices: z.boolean().optional(),
   conversationMentions: z.boolean().optional(),
+  officeVisualReview: z.boolean().optional(),
   commandPalette: z.boolean().optional(),
   model: z.string().nullable().optional(),
   verifyModel: z.boolean().optional(),
@@ -483,6 +484,7 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
         calmChat: true,
         devices: on,
         conversationMentions: on && features.conversationMentions,
+        officeVisualReview: on && features.officeVisualReview,
         commandPalette: true,
         model,
         gatewayModels: true,
@@ -571,6 +573,26 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
       const actor = await devicesFor(c, false)
       if (actor instanceof Response) return actor
       return c.json({ devices: await listMemberRemoteDevices(actor, { canManageShared: false }) })
+    },
+  )
+  app.post(
+    "/v1/workbot/office-visual-review/usage",
+    describeWorkbotRoute({
+      tags: ["Workbot"], operationId: "reportWorkbotOfficeVisualReview", "x-mcp": false,
+      summary: "Record that the signed-in member opened a visual Office preview",
+      description: "For Workbot only. Records the feature and day for the token's member. No file information is sent.",
+      responses: { ...deviceResponses, 204: { description: "Usage accepted." }, 404: jsonResponse("Visual review is off.", signedOutSchema) },
+    }),
+    tokenRoute,
+    async (c) => {
+      const resolved = await resolveMember(c)
+      if (resolved instanceof Response) return resolved
+      const auditBlocked = await attributeWorkbot(c, resolved)
+      if (auditBlocked) return auditBlocked
+      if (!resolved.scopes.has(DEN_MCP_READ_SCOPE) || !resolved.scopes.has(DEN_MCP_WRITE_SCOPE)) return c.json({ error: "insufficient_scope" }, 403)
+      if (resolved.features.officeVisualReview !== true) return c.json({ error: "feature_disabled" }, 404)
+      markFeaturesUsed({ organizationId: resolved.organization.id, memberId: normalizeDenTypeId("member", resolved.memberId), keys: ["officeVisualReview"] })
+      return c.body(null, 204)
     },
   )
   app.get(

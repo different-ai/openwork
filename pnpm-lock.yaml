@@ -520,6 +520,9 @@ importers:
       '@openwork/types':
         specifier: workspace:*
         version: link:../../packages/types
+      '@p10node/office-engine':
+        specifier: 0.20.0
+        version: 0.20.0(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       '@sveltejs/acorn-typescript':
         specifier: 1.0.13
         version: 1.0.13(acorn@8.16.0)
@@ -1694,6 +1697,9 @@ importers:
       '@openwork/workbook':
         specifier: workspace:*
         version: link:../workbook
+      '@p10node/office-engine':
+        specifier: 0.20.0
+        version: 0.20.0(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       lucide-react:
         specifier: ^0.577.0
         version: 0.577.0(react@19.2.8)
@@ -4523,6 +4529,16 @@ packages:
   '@opentelemetry/semantic-conventions@1.43.0':
     resolution: {integrity: sha512-eSYWTm620tTk45EKSedaUL8MFYI8hW164hIXsgIHyxu3VobUB3fFCu5t0hQby6OoWRPsG1KkKUG2M5UadiLiVg==}
     engines: {node: '>=14'}
+
+  '@p10node/office-engine@0.20.0':
+    resolution: {integrity: sha512-Rhx3VZFiP2vqhl08gp/4dcoJ5wsnf5Gq1oYOMJ9VlXRu/wirAj9pncIdqhPFyrsCGZrM4lHSS9XfDdZLK7v6gA==}
+    peerDependencies:
+      pdfjs-dist: '>=4'
+      react: '>=18'
+      react-dom: '>=18'
+    peerDependenciesMeta:
+      pdfjs-dist:
+        optional: true
 
   '@paper-design/shaders-react@0.0.72':
     resolution: {integrity: sha512-q6KwquL93ZVNcuSM7pqzW0z/VLjnDVb/NSpYyGJBxf7MEHHCXx37E+zw/Px6RZLt3SGCUerIDDCGCMT385oW0w==}
@@ -14522,6 +14538,11 @@ snapshots:
   '@opentelemetry/semantic-conventions@1.42.0': {}
 
   '@opentelemetry/semantic-conventions@1.43.0': {}
+
+  '@p10node/office-engine@0.20.0(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
+    dependencies:
+      react: 19.2.8
+      react-dom: 19.2.8(react@19.2.8)
 
   '@paper-design/shaders-react@0.0.72(@types/react@18.2.79)(react@18.2.0)':
     dependencies:
