@@ -363,6 +363,14 @@ function bytesDigest(bytes: Uint8Array): string {
   return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 }
 
+function utf8BytesForDigest(text: string, digest: string): Uint8Array | null {
+  const bytes = new Uint8Array(Buffer.from(text, "utf8"));
+  if (bytesDigest(bytes) === digest) return bytes;
+  if (text.startsWith("\uFEFF")) return null;
+  const withBom = new Uint8Array(Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from(text, "utf8")]));
+  return bytesDigest(withBom) === digest ? withBom : null;
+}
+
 function skillFileUrl(skillUrl: string, path: string): string {
   return `${skillUrl.slice(0, -"SKILL.md".length)}${path.split("/").map(encodeURIComponent).join("/")}`;
 }
@@ -387,7 +395,7 @@ export async function readOpenWorkConnectSkillSource(
       const result = await reader.readContents(fileUrl);
       const text = result?.texts.get(fileUrl);
       const blob = result?.blobs.get(fileUrl);
-      const bytes = text !== undefined ? new Uint8Array(Buffer.from(text, "utf8")) : blob !== undefined ? new Uint8Array(Buffer.from(blob, "base64")) : null;
+      const bytes = text !== undefined ? utf8BytesForDigest(text, file.digest) : blob !== undefined ? new Uint8Array(Buffer.from(blob, "base64")) : null;
       if (!bytes || bytesDigest(bytes) !== file.digest) return null;
       files.push({ path: file.path, bytes });
     }
