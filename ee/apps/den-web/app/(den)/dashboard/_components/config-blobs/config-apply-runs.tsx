@@ -56,8 +56,9 @@ function ApplyRun({ run, areaLabel, canRestore, defaultOpen }: {
   const irreversible = runIrreversible(run, areaLabel);
   const paused = run.items.filter((item) => item.area === "members.automations" && item.status === "applied" && item.op === "create").length;
   const reviewSkips = run.automationReviewSkips ?? [];
-  const alreadyImported = reviewSkips.reduce((total, skip) => total + (skip.alreadyImported ? skip.count : 0), 0);
-  const leftOut = reviewSkips.reduce((total, skip) => total + (skip.alreadyImported ? 0 : skip.count), 0);
+  const alreadyImported = reviewSkips.filter((skip) => skip.alreadyImported).reduce((total, skip) => total + skip.count, 0);
+  const reviewOmissions = reviewSkips.filter((skip) => !skip.alreadyImported);
+  const leftOut = reviewOmissions.reduce((total, skip) => total + skip.count, 0);
   const warnings = [...run.warnings, ...run.items.flatMap((item) => item.warnings.map((warning) => `${item.name}: ${warning}`))];
   return (
     <details className="group py-2" open={defaultOpen} data-testid="config-apply-run" data-status={run.status} data-attempt={run.attempt}>
@@ -87,10 +88,16 @@ function ApplyRun({ run, areaLabel, canRestore, defaultOpen }: {
             <ul className="list-disc pl-4">{irreversible.map((line) => <li key={line}>{line}</li>)}</ul>
           </div>
         ) : null}
-        {reviewSkips.length > 0 ? (
+        {reviewOmissions.length > 0 ? (
           <div className="text-[12px] text-gray-600" data-testid="config-automation-review-skips">
             <p className="font-medium text-gray-900">Desktop Automations left out in Review</p>
-            <ul className="list-disc pl-4">{reviewSkips.map(({ reason, count }) => <li key={reason}>{count}: {reason}</li>)}</ul>
+            <ul className="list-disc pl-4">{reviewOmissions.map(({ reason, count }) => <li key={reason}>{count}: {reason}</li>)}</ul>
+          </div>
+        ) : null}
+        {alreadyImported > 0 ? (
+          <div className="text-[12px] text-gray-600" data-testid="config-automation-already-imported">
+            <p className="font-medium text-gray-900">Desktop Automations already imported</p>
+            <p>{alreadyImported === 1 ? "1 destination copy was" : `${alreadyImported} destination copies were`} left unchanged.</p>
           </div>
         ) : null}
         {warnings.length > 0 ? (
