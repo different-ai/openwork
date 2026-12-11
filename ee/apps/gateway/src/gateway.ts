@@ -1082,7 +1082,10 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       upstreamOrigin: prepared.url.origin,
       upstreamPath: prepared.url.pathname,
       deferred: prepared.json?.background === true || prepared.json?.async === true || prepared.json?.deferred === true,
-      priced: requestPricing && selection.upstreamModel ? requestPricing.getModelPrice(provider.provider_id, selection.upstreamModel) !== null : undefined,
+      priced: requestPricing && selection.upstreamModel
+        ? (requestPricing.getModelPrice(provider.provider_id, selection.upstreamModel)
+          ?? requestPricing.getRouteUpperBoundPrice?.(provider.provider_id, selection.upstreamModel)) != null
+        : undefined,
       tokenCount: isFreeTokenCount(resolved.family, prepared.url.pathname),
       inferenceProviderId: provider.id,
     })

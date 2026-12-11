@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import test from "node:test"
 import { servedTrueFoundryModel } from "../src/llm/truefoundry-models.js"
 import type { ModelsDevProvider } from "../src/llm/models-dev.js"
@@ -79,6 +80,74 @@ test("discards partial discovery when a later integration page fails or makes no
 })
 
 const loadCatalog = async () => catalog
+
+test("both virtual owner spellings trigger discovery regardless of case", async () => {
+  for (const owned_by of ["virtual-model", "Virtual-Model", "VIRTUAL", "virtual"]) {
+    const { client, calls } = fixture([{ ...virtualRow("routes/chat"), owned_by }], [integration("chat", [{ target: "openai/model-a" }])])
+    const [model] = await planTrueFoundryCatalog(client, "admin-test-key", loadCatalog)
+    assert.equal(calls.filter(([url]) => url.includes("provider-integrations")).length, 1, owned_by)
+    assert.deepEqual(model?.config.cost, cost)
+  }
+})
+
+test("virtual aliases use the catalog's exact regional Bedrock rate, not their display name's rate", async () => {
+  const regional = "eu.anthropic.claude-sonnet-5-5"
+  const bare = "claude-sonnet-5-5"
+  const base = JSON.parse(readFileSync(new URL("../../gateway/src/models/base.json", import.meta.url), "utf8"))
+  const standardCost = base.anthropic.models[bare].cost
+  const regionalCost = base["amazon-bedrock"].models[regional].cost
+  assert.ok(regionalCost.input > standardCost.input)
+  assert.ok(regionalCost.output > standardCost.output)
+  const providers = [
+    { ...catalog[0]!, id: "anthropic", models: [{ id: bare, name: "Claude Sonnet 5.5", config: { cost: standardCost } }] },
+    { ...catalog[0]!, id: "amazon-bedrock", models: [{ id: regional, name: "Claude Sonnet 5.5 (EU)", config: { cost: regionalCost } }] },
+  ]
+  const { client } = fixture([{ ...virtualRow(`routes/${bare}`), owned_by: "virtual-model" }], [
+    integration(bare, [{ target: `bedrock/${regional}` }]),
+  ])
+  const [model] = await planTrueFoundryCatalog(client, "admin-test-key", async () => providers)
+  assert.deepEqual(model?.config.cost, regionalCost)
+  assert.deepEqual(model?.config.pricingTargets, [
+    { target: `bedrock/${regional}`, sources: [{ provider: "amazon-bedrock", model: regional }], cost: regionalCost },
+  ])
+})
+
+test("discovers rule and fallback targets together and discards unsafe route shapes", async () => {
+  const primary = { target: "openai/model-a" }
+  const backup = { target: "openai/model-b" }
+  const cases = [
+    ["routing_rules", { routing_rules: [primary], fallback_targets: [backup] }, [primary.target, backup.target]],
+    ["rules", { rules: [primary], fallback_targets: [backup] }, [primary.target, backup.target]],
+    ["targets", { targets: [primary], fallback_targets: [backup] }, [primary.target, backup.target]],
+    ["weighted-with-fallback", { type: "weight-based-routing", load_balance_targets: [primary], fallback_targets: [backup] }, [primary.target, backup.target]],
+    ["overridden", { rules: [primary], fallback_targets: [{ ...backup, headers_override: { example: "value" } }] }, []],
+    ["malformed", { load_balance_targets: [primary], rules: [{ condition: "example" }] }, []],
+    ["unsupported", { load_balance_targets: [primary], default_target: backup.target }, []],
+  ] as const
+  const rows = cases.map(([name, routing_config]) => {
+    const row = integration(name, [])
+    return { ...row, manifest: { ...row.manifest, routing_config } }
+  })
+  const { client } = fixture([], rows)
+  const aliases = await client.listVirtualModelTargets("admin-test-key")
+  for (const [name, , expected] of cases) assert.deepEqual(aliases.get(`routes/${name}`), expected, name)
+})
+
+test("does not resolve a virtual target as a catalog model even if the names match", async () => {
+  for (const listed of [true, false]) {
+    const { client } = fixture([virtualRow("routes/outer"), ...(listed ? [virtualRow("routes/model-a")] : [])], [
+      integration("outer", [{ target: "routes/model-a" }, { target: "openai/model-b" }]),
+      integration("model-a", [{ target: "openai/model-a" }]),
+    ])
+    const models = await planTrueFoundryCatalog(client, "admin-test-key", loadCatalog)
+    if (listed) assert.deepEqual(models.find(({ id }) => id === "routes/model-a")?.config.cost, cost)
+    const outer = models.find(({ id }) => id === "routes/outer")
+    assert.ok(outer)
+    assert.equal(outer.config.cost, undefined)
+    assert.equal(outer.config.limit, undefined)
+    assert.deepEqual(outer.config.pricingTargets, [])
+  }
+})
 
 test("enriches opaque TrueFoundry aliases without changing their IDs or exposing unlisted targets", async () => {
   const { client, calls } = fixture([

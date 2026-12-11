@@ -142,7 +142,8 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
       const id = readString(entry.id)
       const types = Array.isArray(entry.model_types) ? entry.model_types.flatMap((type) => readString(type) ?? []) : []
       if (id && (!types.length || types.some((type) => CHAT_TYPES.has(type)))) {
-        models.set(id, entry.owned_by === "virtual" || models.get(id) === true)
+        const owner = readString(entry.owned_by)?.toLowerCase()
+        models.set(id, owner === "virtual" || owner === "virtual-model" || models.get(id) === true)
       }
     }
     return [...models.keys()].sort().map((id) => ({ id, virtual: models.get(id) === true }))
@@ -270,6 +271,31 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
 
 export type TrueFoundryClient = ReturnType<typeof createTrueFoundryClient>
 
+const VIRTUAL_TARGET_FIELDS = ["load_balance_targets", "routing_rules", "rules", "targets", "fallback_targets"] as const
+const VIRTUAL_ROUTE_FIELDS = new Set<string>(["type", ...VIRTUAL_TARGET_FIELDS])
+
+function readVirtualRouteTargets(route: unknown): string[] {
+  if (!isRecord(route) || (route.type != null && typeof route.type !== "string")) return []
+  if (Object.keys(route).some((key) => !VIRTUAL_ROUTE_FIELDS.has(key))) return []
+  const targets: string[] = []
+  for (const field of VIRTUAL_TARGET_FIELDS) {
+    const entries = route[field]
+    if (entries == null) continue
+    if (!Array.isArray(entries)) return []
+    for (const entry of entries) {
+      if (!isRecord(entry)) return []
+      for (const key of ["override_params", "headers_override"]) {
+        const value = entry[key]
+        if (value != null && (!isRecord(value) || Object.keys(value).length > 0)) return []
+      }
+      const target = readString(entry.target)
+      if (!target) return []
+      targets.push(target)
+    }
+  }
+  return targets
+}
+
 function addVirtualModelTargets(aliases: Map<string, readonly string[]>, rows: readonly unknown[]): void {
   for (const row of rows) {
     if (!isRecord(row) || !isRecord(row.manifest) || row.manifest.type !== "integration/model/virtual") continue
@@ -278,22 +304,12 @@ function addVirtualModelTargets(aliases: Map<string, readonly string[]>, rows: r
       ? readString(row.providerAccount.manifest.name) : null
     const name = readString(manifest.name)
     const slug = readString(manifest.slug)
-    const route = manifest.routing_config
-    const entries = isRecord(route) && Array.isArray(route.load_balance_targets) ? route.load_balance_targets : []
-    const targets = entries.flatMap((entry) => {
-      if (!isRecord(entry)) return []
-      for (const key of ["override_params", "headers_override"]) {
-        const value = entry[key]
-        if (value != null && (!isRecord(value) || Object.keys(value).length > 0)) return []
-      }
-      const target = readString(entry.target)
-      return target ? [target] : []
-    })
+    const targets = readVirtualRouteTargets(manifest.routing_config)
     for (const id of new Set([account && name ? `${account}/${name}` : null, slug])) {
       if (!id) continue
       const duplicate = aliases.has(id)
-      if (duplicate) console.warn("[truefoundry] Duplicate virtual route identifier; target pricing unavailable")
-      aliases.set(id, duplicate || targets.length !== entries.length ? [] : targets)
+      if (duplicate) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "duplicate_alias" })
+      aliases.set(id, duplicate ? [] : targets)
     }
   }
 }
@@ -305,17 +321,32 @@ export async function planTrueFoundryCatalog(
   previous: readonly TrueFoundryModel[] = [],
 ): Promise<TrueFoundryModel[]> {
   await client.requireAdmin(adminKey)
-  const listed = (await client.listChatModels(adminKey)).slice(0, 500)
+  const inventory = await client.listChatModels(adminKey)
+  const listed = inventory.slice(0, 500)
+  const virtualIds = new Set(inventory.filter(({ virtual }) => virtual).map(({ id }) => id))
   if (!listed.length) throw new TrueFoundryError("no_models", "TrueFoundry lists no chat models for this key. Give the virtual account access to your models in TrueFoundry, then try again.")
   const [catalog, aliases] = await Promise.all([
     loadCatalog().catch((): readonly ModelsDevProvider[] => []),
     listed.some(({ virtual }) => virtual)
       ? client.listVirtualModelTargets(adminKey).catch(() => {
-        console.warn("[truefoundry] Could not complete virtual route discovery")
+        console.warn("[truefoundry] Virtual route discovery unavailable", { reason: "request_failed" })
         return new Map<string, readonly string[]>()
       })
       : new Map<string, readonly string[]>(),
   ])
+  let nestedRoutes = 0
+  let unresolvedRoutes = 0
+  for (const { id, virtual } of listed) {
+    if (!virtual) continue
+    const targets = aliases.get(id)
+    if (!targets?.length) unresolvedRoutes++
+    else if (targets.some((target) => virtualIds.has(target) || aliases.has(target))) {
+      aliases.set(id, [])
+      nestedRoutes++
+    }
+  }
+  if (nestedRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "virtual_target", count: nestedRoutes })
+  if (unresolvedRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "missing_or_unsupported_targets", count: unresolvedRoutes })
   return listed.map(({ id, virtual }) => {
     if (!virtual && !catalog.length) {
       const cached = previous.find((entry) => entry.id === id)
