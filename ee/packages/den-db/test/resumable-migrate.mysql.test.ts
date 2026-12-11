@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -11,7 +11,7 @@ import { localConnectionConfig, migrateLocalDatabase } from "../scripts/dev-migr
 import { loadUpgradePlan } from "../scripts/migration-0097-compat.ts"
 import { foundationSql, journalTable, record, stateTable } from "../scripts/migration-baseline.ts"
 import { runResumableMigrations } from "../src/resumable-migrate.ts"
-import type { Executor } from "../src/schema-repairs.ts"
+import { supplementaryTextColumnsWithoutUtf8mb4, type Executor } from "../src/schema-repairs.ts"
 
 const fixtureUrl = process.env.OPENWORK_MIGRATION_TEST_MYSQL_URL
 const packageDir = fileURLToPath(new URL("../", import.meta.url))
@@ -40,20 +40,30 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
   const admin = await mysql.createConnection({ ...config, database: undefined })
   let sequence = 0
 
-  async function database(body: (db: Executor, env: NodeJS.ProcessEnv) => Promise<void>) {
+  async function database(body: (db: Executor, env: NodeJS.ProcessEnv, disconnect: () => Promise<void>) => Promise<void>, defaults = "") {
     const name = `exp_resumable_${process.pid}_${sequence++}`
-    await admin.query(`CREATE DATABASE \`${name}\``)
-    const conn = await mysql.createConnection({ ...config, database: name, multipleStatements: true })
+    await admin.query(`CREATE DATABASE \`${name}\` ${defaults}`)
+    const connect = () => mysql.createConnection({ ...config, database: name, multipleStatements: true })
+    let conn: mysql.Connection | undefined = await connect()
+    async function disconnect() {
+      await conn?.end()
+      conn = undefined
+    }
     const url = new URL(fixtureUrl!)
     url.pathname = `/${name}`
     const env = { ...process.env, DATABASE_URL: url.href, DEN_DB_ENCRYPTION_KEY: "disposable-migration-test-key-1234567890",
-      DEN_ADMINISTRATOR_RECOVERY_MODE: "", DEN_DB_0097_WRITERS_STOPPED: "" }
+      DEN_ADMINISTRATOR_RECOVERY_MODE: "", DEN_DB_0097_WRITERS_STOPPED: "", DEN_DB_UTF8MB4_WRITERS_STOPPED: "", DEN_DB_UTF8MB4_DECODE_FOLDED: "" }
     const db: Executor = { query: async (sql, args = []) => {
-      const [rows] = await conn.query(sql, args)
-      return Array.isArray(rows) ? rows.filter(record) : []
+      const connection = conn ?? await connect()
+      try {
+        const [rows] = await connection.query(sql, args)
+        return Array.isArray(rows) ? rows.filter(record) : []
+      } finally {
+        if (!conn) await connection.end()
+      }
     } }
-    try { await body(db, env) } finally {
-      await conn.end()
+    try { await body(db, env, disconnect) } finally {
+      await disconnect()
       await admin.query(`DROP DATABASE \`${name}\``)
     }
   }
@@ -261,6 +271,108 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
       await db.query(`UPDATE \`${journalTable}\` SET hash=?, created_at=created_at+1 WHERE created_at=?`, [original0235.hash, original0235.created_at])
       await rejectHelm(env, /history is not an exact hash\/timestamp prefix at receipt 235/)
     }))
+
+    for (const [defaults, expectedCollation] of [
+      ["CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci", "utf8mb4_0900_ai_ci"],
+      ["CHARACTER SET utf8mb3", "utf8mb4_unicode_ci"],
+    ]) await t.test(`packaged fresh bootstrap and future migrations share the database collation: ${defaults}`, () => database(async (db, env) => {
+      await helm(env)
+      await db.query("CREATE TABLE future_check (id varchar(64), organization_id varchar(64))")
+      await db.query("INSERT INTO organization (id, name, slug) VALUES ('fixture', 'Fixture', 'fixture')")
+      await db.query("INSERT INTO future_check (id, organization_id) VALUES ('future', 'fixture')")
+      assert.deepEqual(await db.query("SELECT f.id FROM future_check f JOIN organization o ON f.organization_id = o.id"), [{ id: "future" }])
+      const tables = await db.query("SELECT DISTINCT table_collation AS collation FROM information_schema.TABLES WHERE table_schema = DATABASE()")
+      assert.deepEqual(tables, [{ collation: expectedCollation }])
+      await helm(env)
+    }, defaults))
+
+    await t.test("fresh legacy database with restricted ALTER privileges fails before creating any tables", () => database(async (db, env) => {
+      const url = new URL(env.DATABASE_URL!)
+      const user = `exp_utf8_contract_${process.pid}`
+      await admin.query(`CREATE USER '${user}'@'localhost'`)
+      try {
+        await admin.query(`GRANT CREATE, SELECT ON \`${url.pathname.slice(1)}\`.* TO '${user}'@'localhost'`)
+        url.username = user
+        url.password = ""
+        await rejectHelm({ ...env, DATABASE_URL: url.href }, /Ask the database administrator to run ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci/)
+        assert.deepEqual(await db.query("SHOW TABLES"), [])
+      } finally {
+        await admin.query(`DROP USER '${user}'@'localhost'`)
+      }
+    }, "CHARACTER SET utf8mb3"))
+
+    await t.test("packaged .76 upgrade gates pending migrations and converts without decoding literal private-use text", () => database(async (db, env) => {
+      await seed(db, 235)
+      const literal = "\uE03D\uE680"
+      await db.query("INSERT INTO plugin (id, organization_id, name, description, created_by_org_membership_id) VALUES ('literal', 'fixture', 'Literal', ?, 'fixture')", [literal])
+      const readLiteral = () => db.query("SELECT HEX(description) AS bytes, CHARSET(description) AS charset FROM plugin WHERE id = 'literal'")
+      const bytes = Buffer.from(literal).toString("hex").toUpperCase()
+      await rejectHelm(env, /--set migrations.writersStoppedForUtf8mb4=true/)
+      await receipts(db, 235)
+      assert.deepEqual(await readLiteral(), [{ bytes, charset: "utf8mb3" }])
+      await helm({ ...env, DEN_DB_UTF8MB4_WRITERS_STOPPED: "1" })
+      await receipts(db)
+      assert.deepEqual(await readLiteral(), [{ bytes, charset: "utf8mb4" }])
+    }, "CHARACTER SET utf8mb3"))
+
+    await t.test("packaged bootstrap refuses to convert without an explicit writer acknowledgement", async () => database(async (db, env) => {
+      await helm(env)
+      await db.query("ALTER TABLE plugin MODIFY description text CHARACTER SET utf8mb3 NULL")
+      await assert.rejects(helm(env), (error: unknown) => {
+        assert.ok(record(error))
+        assert.match(String(error.stderr), /requires stopped writers/)
+        return true
+      })
+      const metadata = "SELECT character_set_name AS charset, collation_name AS collation FROM information_schema.COLUMNS WHERE table_schema = DATABASE() AND table_name = 'plugin' AND column_name = 'description'"
+      assert.equal((await db.query(metadata))[0]?.charset, "utf8mb3")
+      await helm({ ...env, DEN_DB_UTF8MB4_WRITERS_STOPPED: "1" })
+      assert.deepEqual(await db.query(metadata), [{ charset: "utf8mb4", collation: "utf8mb4_0900_ai_ci" }])
+      await receipts(db)
+    }, "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"))
+
+    await t.test("packaged 0010-to-0097 upgrade preflights without marketplace and verifies the complete columns after migration", () => database(async (db, env, disconnect) => {
+      await seed(db, 10)
+      await receipts(db, 10)
+      assert.deepEqual(await db.query("SHOW TABLES LIKE 'marketplace'"), [])
+      await disconnect()
+      const fixtureDir = mkdtempSync(path.join(packageDir, "dist/.bootstrap-0097-"))
+      try {
+        const scripts = path.join(fixtureDir, "scripts")
+        const drizzle = path.join(fixtureDir, "drizzle")
+        const meta = path.join(drizzle, "meta")
+        mkdirSync(scripts)
+        mkdirSync(meta, { recursive: true })
+        const script = path.join(scripts, "bootstrap.js")
+        copyFileSync(bootstrap, script)
+        const entries = journal.entries.slice(0, 97)
+        for (const { tag } of entries) copyFileSync(path.join(folder, `${tag}.sql`), path.join(drizzle, `${tag}.sql`))
+        for (const name of ["0096_snapshot.json", "0097_snapshot.json"]) copyFileSync(path.join(folder, "meta", name), path.join(meta, name))
+        writeFileSync(path.join(meta, "_journal.json"), JSON.stringify({ ...journal, entries }))
+        const { stdout } = await run(process.execPath, [script], { cwd: packageDir, env: { ...env, DEN_DB_0097_WRITERS_STOPPED: "1" }, timeout: 60_000 })
+        assert.match(stdout, /ensuring schema repairs/)
+        await receipts(db, 97)
+        assert.equal((await db.query("SHOW TABLES LIKE 'marketplace'")).length, 1)
+        assert.deepEqual(await supplementaryTextColumnsWithoutUtf8mb4(db), [])
+      } finally {
+        rmSync(fixtureDir, { recursive: true, force: true })
+      }
+    }, "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"))
+
+    await t.test("empty local utf8mb3 database writes nothing without acknowledgement and succeeds on retry", () => database(async (db) => {
+      const comparisonSnapshots = new Set(["0078", "0146", "0147", plan.at(-1)?.tag.slice(0, 4)])
+      const localPlan = plan.map((entry) => {
+        const number = entry.tag.slice(0, 4)
+        return comparisonSnapshots.has(number)
+          ? { ...entry, snapshot: JSON.parse(readFileSync(path.join(folder, `meta/${number}_snapshot.json`), "utf8")) }
+          : entry
+      })
+      await assert.rejects(migrateLocalDatabase(db, localPlan), /DEN_DB_UTF8MB4_WRITERS_STOPPED=1.*no schema or migration state was written/)
+      assert.deepEqual(await db.query("SHOW TABLES"), [])
+      await migrateLocalDatabase(db, localPlan, false, { writersStopped: true })
+      await receipts(db)
+      assert.deepEqual(await db.query(`SELECT * FROM \`${stateTable}\``), [])
+      assert.deepEqual(await supplementaryTextColumnsWithoutUtf8mb4(db), [])
+    }, "CHARACTER SET utf8mb3"))
 
     await t.test("the local runner still refuses an interrupted upgrade rather than resume", async () => database(async (db) => {
       await seed(db)

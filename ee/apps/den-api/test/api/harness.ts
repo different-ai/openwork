@@ -129,7 +129,7 @@ async function createDatabase(): Promise<{ url: string; drop: () => Promise<void
         for (const row of values) if (isRecord(row)) records.push(row)
         return records
       },
-    })
+    }, { writersStopped: true })
   } finally {
     await target.end()
   }

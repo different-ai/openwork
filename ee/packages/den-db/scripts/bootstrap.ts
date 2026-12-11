@@ -4,7 +4,9 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { readMigrationFiles } from "drizzle-orm/migrator"
 import { parseMySqlConnectionConfig } from "../src/mysql-config.ts"
-import { ensureSchemaRepairs } from "../src/schema-repairs.ts"
+import { ensureSchemaRepairs, preflightSupplementaryTextRepair } from "../src/schema-repairs.ts"
+import { supplementaryTextRepairOptionsFromEnv } from "./supplementary-text-options.ts"
+import { ensureFreshDatabaseUsesUtf8mb4 } from "./fresh-database-charset.ts"
 import { withMigrationLock } from "../src/resumable-migrate.ts"
 import { createExecutor, createMysqlExecutor, type Executor } from "./db-executor.ts"
 import { migrateWith0097Compatibility } from "./migration-0097-compat.ts"
@@ -124,6 +126,7 @@ export async function initializeDenDb(executor: Executor) {
     if (tables.includes(MIGRATIONS_TABLE) && (await executor.query(`SELECT 1 FROM \`${MIGRATIONS_TABLE}\` LIMIT 1`)).length) {
       rejectMatrix("migration receipts exist but application tables are missing")
     }
+    await ensureFreshDatabaseUsesUtf8mb4(executor)
     console.log("[den-db] empty database detected; applying current schema snapshot")
     await applyCurrentSchema(executor)
     await baselineCommittedMigrations(executor)
@@ -131,6 +134,9 @@ export async function initializeDenDb(executor: Executor) {
     rejectMatrix("existing schema has no migration ledger; refusing to stamp unverified 0097")
   }
 }
+
+/** Trusted historical migration files 0007, 0010, and 0011 contain multiple statements without breakpoints. */
+export const bootstrapMigrationSqlOptions = { multipleStatements: true }
 
 export async function bootstrapDenDb() {
   if (await administratorRecoveryRequestedFromEnv()) {
@@ -147,17 +153,19 @@ export async function bootstrapDenDb() {
     await recoverAdministratorsFromEnv()
     return
   }
-  const executor = await createMysqlExecutor(mysqlConnectionConfigFromEnv())
+  const executor = await createMysqlExecutor({ ...mysqlConnectionConfigFromEnv(), ...bootstrapMigrationSqlOptions })
   const log = console.log
   try {
     await withMigrationLock(executor, { advisoryLock: true, log }, async () => {
+      const supplementaryTextOptions = supplementaryTextRepairOptionsFromEnv()
       await initializeDenDb(executor)
+      await preflightSupplementaryTextRepair(executor, supplementaryTextOptions)
       log("[den-db] running committed migrations")
       await migrateWith0097Compatibility(executor, migrationsFolder, {
         writersStoppedFor0097: process.env.DEN_DB_0097_WRITERS_STOPPED === "1",
       })
       log("[den-db] ensuring schema repairs")
-      await ensureSchemaRepairs(executor)
+      await ensureSchemaRepairs(executor, supplementaryTextOptions)
     })
   } finally {
     await executor.close()

@@ -1,68 +1,94 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { Server } from "node:http"
 import test from "node:test"
-import ts from "typescript"
+import { initializeSupplementaryTextStorage } from "../src/supplementary-text-startup.js"
 
-const source = ts.createSourceFile("server.ts", readFileSync(new URL("../src/server.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest)
-const imports = source.statements.filter(ts.isImportDeclaration)
-const names = imports.flatMap(({ importClause }) => {
-  const bindings = importClause?.namedBindings
-  return [importClause?.name?.text, ...(bindings && ts.isNamedImports(bindings) ? bindings.elements.map(({ name }) => name.text) : [])].filter((name) => name !== undefined)
-})
-const body = ts.transpile(source.text.slice(imports.at(-1)?.end ?? 0), { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext })
-const runEntrypoint = new Function(...names, "setInterval", "setTimeout", "clearTimeout", `return (async () => { ${body}\n })()`)
+const failureMessage = "could not check database character sets; refusing to start"
 
-// Exercise the entrypoint with a controlled probe and no sockets or workers.
-function startServer(probe: () => Promise<string[]>, events: string[], logs: unknown[], timeout: (callback: () => void, ms: number) => ReturnType<typeof setTimeout> = setTimeout) {
-  const stubs = new Map<string, unknown>(Object.entries({
-    configureSupplementaryTextStorage: probe,
-    serveDenHttp: () => { events.push("serve"); return new Server() },
-    Server,
-    env: { automations: {} },
-    appLogger: { warn: (...args: unknown[]) => logs.push(args), error: (...args: unknown[]) => logs.push(args), info: () => {} },
-    app: {},
-    describeRedisCacheConfig: () => ({ enabled: false }),
-    startSlackAssistantWorker: () => { events.push("worker") },
-  }))
-  return runEntrypoint(...names.map((name) => stubs.get(name) ?? (() => {})), () => ({ unref() {} }), timeout, clearTimeout)
+function captureLogs() {
+  const warnings: unknown[] = []
+  const errors: unknown[] = []
+  return {
+    warnings, errors,
+    warn: (...args: unknown[]) => { warnings.push(args) },
+    error: (...args: unknown[]) => { errors.push(args) },
+  }
 }
 
-test("server waits for supplementary text storage before starting workers or serving", async () => {
-  const events: string[] = []
+test("the entrypoint awaits storage configuration before starting workers or serving", () => {
+  const source = readFileSync(new URL("../src/server.ts", import.meta.url), "utf8")
+  const gate = source.indexOf("\nawait initializeSupplementaryTextStorage(() => configureSupplementaryTextStorage(client), appLogger)")
+  assert.ok(gate !== -1)
+  assert.doesNotMatch(source.slice(0, gate), /(?:=|^)\s*(?:start\w+|serveDenHttp)\(/m)
+  assert.match(source.slice(gate), /startSlackAssistantWorker\(\)[\s\S]*serveDenHttp\(/)
+})
+
+test("storage startup stays pending until the probe settles and warns about folding", async () => {
   const { promise, resolve } = Promise.withResolvers<string[]>()
-  const boot = startServer(() => { events.push("probe"); return promise }, events, [])
-  try {
-    assert.deepEqual(events, ["probe"])
-  } finally {
-    resolve(["config_object.description"])
-    await boot
+  const logs = captureLogs()
+  let ready = false
+  const boot = initializeSupplementaryTextStorage(() => promise, logs).then(() => { ready = true })
+  await Promise.resolve()
+  assert.equal(ready, false)
+  resolve(["config_object.description"])
+  await boot
+  assert.equal(ready, true)
+  assert.equal(logs.warnings.length, 1)
+  assert.deepEqual(logs.errors, [])
+})
+
+test("storage startup retries a connection refusal", async () => {
+  const logs = captureLogs()
+  let attempts = 0
+  await initializeSupplementaryTextStorage(async () => {
+    if (++attempts === 1) throw Object.assign(new Error("raw driver details"), { code: "ECONNREFUSED" })
+    return []
+  }, logs)
+  assert.equal(attempts, 2)
+  assert.deepEqual(logs.errors, [])
+})
+
+test("a connection refusal with no retry time left reports db_unreachable without raw details", async () => {
+  const logs = captureLogs()
+  const failure = Object.assign(new Error("raw driver details"), { code: "ECONNREFUSED", errno: -61 })
+  await assert.rejects(initializeSupplementaryTextStorage(async () => { throw failure }, logs, 10), { message: /\(db_unreachable\)/ })
+  assert.deepEqual(logs.errors, [[failureMessage, { component: "server", reason: "db_unreachable", errorCode: "ECONNREFUSED", errno: -61 }]])
+})
+
+test("an unfinished repair fails immediately without retrying", async () => {
+  const logs = captureLogs()
+  let attempts = 0
+  await assert.rejects(initializeSupplementaryTextStorage(async () => {
+    attempts++
+    throw Object.assign(new Error("raw repair details"), { code: "SUPPLEMENTARY_TEXT_REPAIR_INCOMPLETE" })
+  }, logs), { message: /\(repair_incomplete\)/ })
+  assert.equal(attempts, 1)
+  assert.deepEqual(logs.errors, [[failureMessage, { component: "server", reason: "repair_incomplete" }]])
+})
+
+test("nontransient errors log safe metadata only and do not retry", async () => {
+  const logs = captureLogs()
+  const errors = [
+    Object.assign(new Error("raw driver details"), { code: "ER_TABLEACCESS_DENIED_ERROR", errno: 1142, sql: "raw SQL" }),
+    Object.assign(new Error("raw driver details"), { code: "private driver data", errno: "not an errno" }),
+  ]
+  for (const error of errors) {
+    let attempts = 0
+    await assert.rejects(initializeSupplementaryTextStorage(async () => { attempts++; throw error }, logs), { message: /\(query_failed\)/ })
+    assert.equal(attempts, 1)
   }
-  assert.deepEqual(events, ["probe", "worker", "serve"])
+  assert.deepEqual(logs.errors, [
+    [failureMessage, { component: "server", reason: "query_failed", errorCode: "ER_TABLEACCESS_DENIED_ERROR", errno: 1142 }],
+    [failureMessage, { component: "server", reason: "query_failed" }],
+  ])
 })
 
-test("a failed storage probe prevents startup without exposing driver details", async () => {
-  const events: string[] = []
-  const logs: unknown[] = []
-  await assert.rejects(startServer(async () => { throw new Error("raw driver details") }, events, logs), {
-    message: /character sets \(query_failed\)/,
-  })
-  assert.deepEqual(events, [])
-  assert.deepEqual(logs, [["could not check database character sets; refusing to start", { component: "server", reason: "query_failed" }]])
-})
-
-test("a stalled probe cannot start the server even if it eventually succeeds", async () => {
-  const events: string[] = []
-  const logs: unknown[] = []
+test("a stalled probe times out and cannot authorize startup even if it later succeeds", async () => {
+  const logs = captureLogs()
   const { promise, resolve } = Promise.withResolvers<string[]>()
-  let armedFor: number | undefined
-  await assert.rejects(startServer(() => promise, events, logs, (callback, ms) => {
-    armedFor = ms
-    return setTimeout(callback, 0)
-  }), { message: /character sets \(timeout\)/ })
-  assert.equal(armedFor, 15_000)
-  resolve([])
+  await assert.rejects(initializeSupplementaryTextStorage(() => promise, logs, 10), { message: /\(timeout\)/ })
+  resolve(["config_object.description"])
   await promise
-  assert.deepEqual(events, [])
-  assert.deepEqual(logs, [["could not check database character sets; refusing to start", { component: "server", reason: "timeout" }]])
+  assert.deepEqual(logs.warnings, [])
+  assert.deepEqual(logs.errors, [[failureMessage, { component: "server", reason: "timeout" }]])
 })

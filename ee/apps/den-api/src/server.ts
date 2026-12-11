@@ -15,6 +15,7 @@ import { startSupportTriageWorker } from "./support-triage/worker.js"
 import { env } from "./env.js"
 import { client } from "./db.js"
 import { configureSupplementaryTextStorage } from "@openwork-ee/den-db"
+import { initializeSupplementaryTextStorage } from "./supplementary-text-startup.js"
 import { describeRedisCacheConfig } from "./cache.js"
 import { appLogger } from "./observability/logger.js"
 import { shutdownObservability } from "./observability/runtime.js"
@@ -43,34 +44,7 @@ import { startRemoteSessionTailSweepLoop } from "./remote-sessions/tails.js"
 
 configureRemoteSessionSignalRedis(env.databaseRedisUrl)
 
-const SUPPLEMENTARY_TEXT_PROBE_TIMEOUT_MS = 15_000
-
-async function initializeSupplementaryTextStorage() {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let timedOut = false
-  try {
-    const columns = await Promise.race([
-      configureSupplementaryTextStorage(client),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          timedOut = true
-          reject(new Error("database character set check timed out"))
-        }, SUPPLEMENTARY_TEXT_PROBE_TIMEOUT_MS)
-      }),
-    ])
-    if (columns.length > 0) {
-      appLogger.warn("database columns cannot store emoji; keeping emoji by folding them", { component: "server", columns, hint: "Run the den-db bootstrap to convert these columns to utf8mb4." })
-    }
-  } catch {
-    const reason = timedOut ? "timeout" : "query_failed"
-    appLogger.error("could not check database character sets; refusing to start", { component: "server", reason })
-    throw new Error(`Could not check database character sets (${reason}). Check the connection and column metadata access, and finish any interrupted database migration before restarting Den.`)
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-await initializeSupplementaryTextStorage()
+await initializeSupplementaryTextStorage(() => configureSupplementaryTextStorage(client), appLogger)
 
 const stopSlackAssistantWorker = startSlackAssistantWorker()
 const stopSlackDesktopHandoffWorker = startSlackDesktopHandoffWorker()

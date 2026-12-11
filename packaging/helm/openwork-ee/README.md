@@ -1498,7 +1498,65 @@ migrations:
     - /app/ee/packages/den-db/dist/scripts/bootstrap.js
 ```
 
-The default hook executes the precompiled Den DB bootstrap runner already built into the Den API image. On a completely empty database it applies the build-time current-schema SQL snapshot, records the committed migrations as the baseline, then runs pending migrations with Drizzle ORM. On an existing schema without a Drizzle ledger, it records the baseline before migrating.
+The default hook runs the compiled bootstrap from the Den API image. On an
+empty database it applies the current schema and baselines the migration ledger.
+On an existing schema without a ledger it refuses to guess its migration history.
+
+### MySQL character set and legacy upgrades
+
+For a new Den database, use `utf8mb4`. Bootstrap keeps the database's existing
+`utf8mb4` collation, including MySQL 8.4's `utf8mb4_0900_ai_ci`. If an empty
+database has a legacy default, bootstrap changes it to `utf8mb4_unicode_ci`
+before creating tables. If the migration account cannot change the default,
+ask the DBA to do so before retrying. The snapshot and future migrations both
+inherit the database default. For example:
+
+```sql
+CREATE DATABASE openwork CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+```
+
+If you provision MySQL with the Bitnami chart, set these values on the **MySQL
+release**, not the OpenWork release:
+
+```yaml
+primary:
+  extraFlags: "--character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci"
+secondary:
+  extraFlags: "--character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci"
+```
+
+Server flags do not convert an existing database or change its saved defaults.
+
+For a legacy or partially converted Den database, schedule downtime and verify a
+restorable backup. Before `helm upgrade`, fence all writers: scale down the old
+Den API and other writer workloads in a separate step, stop import and external
+writers, and prevent controllers from bringing them back. Setting replicas to
+zero in the same upgrade is too late: the pre-upgrade Job runs before Helm
+updates the Deployment.
+
+Only after verifying the fence, run the upgrade with
+`--set migrations.writersStoppedForUtf8mb4=true`. This flag acknowledges the
+external fence; it does not stop any writers. Bootstrap checks the acknowledgement
+before pending migrations. Keep old writers fenced until the Job succeeds and
+only the upgraded workloads can write.
+
+Charset conversion preserves stored text by default. Use that default for
+upgrades from versions that never folded text, such as v0.18.76. If you have
+confirmed that matching pairs should be decoded, also set
+`--set migrations.decodeFoldedUtf8mb4=true`. Both conversion modes create a
+marker that blocks Den startup until the Job finishes. A retry resumes the
+recorded mode without the decode flag and still requires writers to be stopped.
+If the Job reports `concurrent_writer_detected`, verify
+the fence before rerunning. Do not remove the marker manually. Helm rollback
+does not undo database changes; use the verified backup if you need to restore
+pre-upgrade data. Reset both flags to `false` after maintenance, including when
+reusing release values.
+
+**Databases already converted on v0.18.79:** all seven target columns may report
+`utf8mb4` while still containing folded text. If that history is possible,
+check a restored copy before opting in to decoding: folded pairs can look
+identical to literal private-use characters. See the
+[Den DB supplementary text notes](../../../ee/packages/den-db/README.md#supplementary-text-on-self-hosted-mysql).
 
 ### First install on a cold cluster
 

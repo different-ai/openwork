@@ -44,33 +44,74 @@ permission catalog changes take effect even when there is no pending migration.
 
 ### Supplementary text on self-hosted MySQL
 
-Use a `utf8mb4` database default for new installs. Fresh-schema SQL still
-inherits that default; bootstrap checks and repairs the seven plugin,
-marketplace, and config-object text columns without converting ID columns.
-Declaring the charset in the Drizzle column type also generates unconditional
-`ALTER TABLE ... MODIFY COLUMN` migrations for existing installs. Changing the
-DDL contract requires a separately planned migration; no such migration is
-required by the runtime codec.
+On an empty database, packaged bootstrap preserves an existing `utf8mb4`
+collation, including MySQL 8.4's `utf8mb4_0900_ai_ci`. When the database has a
+legacy default, bootstrap changes the empty database to `utf8mb4_unicode_ci`
+before creating any tables. The snapshot and later migrations inherit the same
+default. If bootstrap cannot change it, ask the DBA to set the default on the
+empty database before retrying. For example:
 
-Stop Den writers and take a backup before running bootstrap against a legacy
-or partially converted database. Bootstrap converts the eligible columns, then
-rewrites folded text in primary-key batches, including columns already converted
-while fallback was active. Bootstrap marks the repair as in progress before the
-first conversion. If interrupted, rerun the migration job before restarting Den; it
-resumes automatically, even if every column already reports `utf8mb4`.
+```sql
+CREATE DATABASE openwork CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+```
 
-Bootstrap does not scan or rewrite text if every target is already `utf8mb4`
-and no repair is pending. The old codec did not tag its encoded pairs, so during
-a legacy conversion a matching literal private-use pair cannot be distinguished
-from folded text. If you use
-private-use pairs on a legacy database, validate that content in a backup or
-staging copy before conversion. After the repair completes and Den is in native
-mode, literal private-use text passes through unchanged and MySQL enforces
-column size limits.
+With the Bitnami MySQL chart, set `primary.extraFlags` to
+`--character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci`. If using
+its secondary instances, set `secondary.extraFlags` the same way. These flags
+do not change the default of a database already on disk or convert its tables.
 
-Den checks the target column charsets and for an unfinished repair before
-starting HTTP or workers. If the 15-second check fails, verify connectivity and
-metadata access, then complete any interrupted migration before restarting.
+**Do not use a rolling upgrade to convert legacy or partially converted data.**
+Take a restorable backup and fence every Den API, worker, importer, and external
+writer before invoking the new bootstrap. With Helm, scale down old writers in a
+separate step and suspend controllers that could restore them. The pre-upgrade
+Job runs before the new release changes replica counts. Set
+`migrations.writersStoppedForUtf8mb4=true` for that upgrade, or set
+`DEN_DB_UTF8MB4_WRITERS_STOPPED=1` for standalone bootstrap, only after verifying
+the fence. Reset the acknowledgement after the upgrade.
+
+By default, bootstrap converts the seven plugin, marketplace, and config-object
+text columns without changing their contents. Use this mode when upgrading from
+a release that never folded text, such as v0.18.76. It does not change existing
+table defaults, ID columns, or other tables. A repaired column can still differ
+from its legacy table default.
+
+If a release folded text before or during conversion, check a restored copy
+against known-good content first. The old encoding did not tag pairs, so a match
+could be literal private-use text rather than folded data. This also applies to
+databases already converted on v0.18.79. Opt in to a rewrite only after verifying
+that the matching pairs should be decoded. With writers fenced, set
+`DEN_DB_UTF8MB4_DECODE_FOLDED=1` or `migrations.decodeFoldedUtf8mb4=true` in Helm.
+Without that opt-in or a marker for an interrupted folded rewrite, bootstrap
+leaves matching pairs unchanged.
+
+Both conversion modes record a marker before altering columns. It blocks Den
+startup until the Job finishes. A retry resumes the recorded mode, even if all
+seven columns are already `utf8mb4`, and still requires the writer
+acknowledgement. A charset-only retry preserves stored text unless you explicitly
+opt in to decoding. If any rewrite update detects a conflict or the final scan
+finds a remaining pair, the Job fails and leaves the marker in place. Verify the
+fence before rerunning. Do not remove the marker manually. Reset both flags after
+the maintenance run.
+
+Pre-migration checks inspect only target tables that already exist. After
+migrations run, all seven target columns must be present. The packaged bootstrap
+uses a dedicated connection that can replay early migration files containing
+more than one SQL statement; it does not change the application connection.
+
+The local migration runner also checks empty databases before writing migration
+state. For an empty database with a legacy default, stop writers and set
+`DEN_DB_UTF8MB4_WRITERS_STOPPED=1` before replay. The runner changes the empty
+database default to `utf8mb4` before creating tables.
+
+Den checks the repair marker and target column charsets before starting HTTP or
+workers. The runtime account needs access to the seven target columns and to
+query `__openwork_supplementary_text_repair` if it exists. Table-scoped grants
+that deny the marker query will block startup even when the marker is absent.
+Verify access with the runtime account during rehearsal. Den retries transient
+connection errors within a 15-second budget. For
+`db_unreachable` or `timeout`, check MySQL connectivity and availability; for
+`query_failed`, check the reported code and metadata access; for
+`repair_incomplete`, finish the migration with writers stopped before restarting.
 
 ### Resuming an interrupted Helm or Cloud migration
 
