@@ -340,7 +340,7 @@ export async function planTrueFoundryCatalog(
     if (!virtual) continue
     const targets = aliases.get(id)
     if (!targets?.length) unresolvedRoutes++
-    else if (targets.some((target) => virtualIds.has(target))) {
+    else if (targets.some((target) => virtualIds.has(target) || aliases.has(target))) {
       aliases.set(id, [])
       nestedRoutes++
     }

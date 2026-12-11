@@ -301,6 +301,32 @@ test("an ambiguous bare Claude response uses the regional rate, while full targe
   }
 })
 
+for (const [responseModel, regional, input, output, expected] of [
+  ["claude-opus-4-6", "aws-bedrock/au.anthropic.claude-opus-4-6-v1", 5, 25, 19250],
+  ["claude-haiku-4-5-20251001", "aws-bedrock/eu.anthropic.claude-haiku-4-5-20251001-v1:0", 1, 5, 3850],
+  ["claude-opus-4-6", "vertex/claude-opus-4-6@default", 5, 25, 19250],
+] as const) {
+  test(`bare ${responseModel} cannot rule out ${regional}`, async () => {
+    const selectedModel = "routes/production"
+    const pricingTargets = [
+      { target: `anthropic/${responseModel}`, cost: { input, output } },
+      { target: regional, cost: { input: input * 1.1, output: output * 1.1 } },
+    ]
+    const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: {
+      trackUsageCosts: true, upstream: [{ id: selectedModel, config: { pricingTargets } }],
+    } }
+    const { harness, send } = app(settings, null, { providerId: "truefoundry", selectedModel, responseModel, rejectUnpriced: true })
+    const response = await send()
+    assert.equal(response.status, 200)
+    await response.text()
+    const log = await settled(harness)
+    assert.equal(log?.cost_micro_usd, expected)
+    assert.equal(log?.metadata?.cost_source, "route_upper_bound_estimate")
+    assert.equal(log?.metadata?.cost_complete, true)
+    assert.equal(log?.metadata?.response_model, responseModel)
+  })
+}
+
 test("uniform routes settle at the shared catalog rate even when the response is not a target ID", async () => {
   const selectedModel = "routes/claude-sonnet-5-5"
   const cost = { input: 2, output: 8 }

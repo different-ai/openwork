@@ -136,7 +136,7 @@ export function trueFoundryRequestPricing(settings: unknown, modelId: string, co
   const targets = entries.flatMap((entry) => {
     if (!isRecord(entry) || typeof entry.target !== "string" || !entry.target) return []
     const { model } = splitTrueFoundryModelId(entry.target)
-    return [{ id: entry.target, model, underlying: trueFoundryCollisionKey(model), price: readModelPrice(entry) }]
+    return [{ id: entry.target, model, price: readModelPrice(entry) }]
   })
   const prices = targets.flatMap(({ price }) => price ? [price] : [])
   const firstPrice = prices[0]
@@ -155,9 +155,9 @@ export function trueFoundryRequestPricing(settings: unknown, modelId: string, co
       if (exact.length) return exact.length === 1 ? exact[0]?.price ?? null : null
       if (response === selected || response === alias) return null
       const underlying = trueFoundryCollisionKey(response)
-      const matches = targets.filter((target) => target.underlying === underlying || target.model.endsWith(`.${underlying}`))
-      const [target] = matches
-      return matches.length === 1 && target?.model === response ? target.price : null
+      const shortMatches = targets.filter(({ model }) => model === response || model.includes(underlying))
+      const [target] = shortMatches
+      return shortMatches.length === 1 && target?.model === response ? target.price : null
     },
     getRouteUpperBoundPrice(provider, selected) {
       return isSelected(provider, selected) ? upperBound : null

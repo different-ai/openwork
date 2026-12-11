@@ -134,15 +134,19 @@ test("discovers rule and fallback targets together and discards unsafe route sha
 })
 
 test("does not resolve a virtual target as a catalog model even if the names match", async () => {
-  const { client } = fixture([virtualRow("routes/outer"), virtualRow("routes/model-a")], [
-    integration("outer", [{ target: "routes/model-a" }, { target: "openai/model-b" }]),
-    integration("model-a", [{ target: "openai/model-a" }]),
-  ])
-  const [inner, outer] = await planTrueFoundryCatalog(client, "admin-test-key", loadCatalog)
-  assert.deepEqual(inner?.config.cost, cost)
-  assert.equal(outer?.config.cost, undefined)
-  assert.equal(outer?.config.limit, undefined)
-  assert.deepEqual(outer?.config.pricingTargets, [])
+  for (const listed of [true, false]) {
+    const { client } = fixture([virtualRow("routes/outer"), ...(listed ? [virtualRow("routes/model-a")] : [])], [
+      integration("outer", [{ target: "routes/model-a" }, { target: "openai/model-b" }]),
+      integration("model-a", [{ target: "openai/model-a" }]),
+    ])
+    const models = await planTrueFoundryCatalog(client, "admin-test-key", loadCatalog)
+    if (listed) assert.deepEqual(models.find(({ id }) => id === "routes/model-a")?.config.cost, cost)
+    const outer = models.find(({ id }) => id === "routes/outer")
+    assert.ok(outer)
+    assert.equal(outer.config.cost, undefined)
+    assert.equal(outer.config.limit, undefined)
+    assert.deepEqual(outer.config.pricingTargets, [])
+  }
 })
 
 test("enriches opaque TrueFoundry aliases without changing their IDs or exposing unlisted targets", async () => {
