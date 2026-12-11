@@ -2,7 +2,7 @@
 title: "Manage plugins"
 sidebarTitle: "Plugins"
 description: "Create plugins in Manage › Plugins, import them from GitHub, choose who can use them, and group them into Collections."
-keywords: ["plugins", "Manage Plugins", "create a plugin", "import from GitHub", "share plugin", "who can use it", "collections", "skills", "commands", "connectors"]
+keywords: ["plugins", "Manage Plugins", "create a plugin", "import from GitHub", "share plugin", "who can use it", "collections", "skills", "commands", "connectors", "skill zip", "upload skill", "download skill", "skill size limit"]
 ---
 
 A plugin gives your team's AI the same playbook for one kind of work. It bundles
@@ -55,6 +55,40 @@ To add more skills later, open the plugin and use its **⋯** menu: **Edit
 contents**. For tips on writing a good skill, see
 [Publish and copy a skill](/start-here/do-work-with-it/publish-and-copy-a-skill#1-create-the-skill).
 
+## Upload or download a skill as a .zip
+
+A skill can carry supporting files beside its `SKILL.md`: references, scripts,
+templates and images. Move a skill with its files as one `.zip`, in the layout
+Claude uses for skills.
+
+**Upload a skill:** on **Create a plugin**, click **Upload skill .zip** and pick
+the archive. OpenWork makes a private plugin holding that one skill. Only you
+can use it until you share it.
+
+The archive needs `SKILL.md` at its root, or inside one folder named after the
+skill, with the supporting files beside it. Any file type works. The limits are:
+
+| Limit | Size |
+|---|---|
+| Archive | 40 MB |
+| One supporting file | 10 MB |
+| All supporting files together | 30 MB |
+| Number of supporting files | 500 |
+
+If an archive breaks a rule, the upload stops and says which file and why. An
+archive over 40 MB says **That archive is too large**.
+
+**Download a skill:** open the skill and choose **Download .zip** from its **⋯**
+menu. You get one folder named after the skill, with `SKILL.md` and every
+supporting file. It uploads to OpenWork or Claude again as it is.
+
+<Note>
+Self-hosting OpenWork? The browser sends and fetches large archives straight
+from the API at `DEN_API_PUBLIC_URL`, not through the web app. If browsers can't
+reach that address, OpenWork falls back to the web app, and any request size
+limit on your web host applies.
+</Note>
+
 ## Import a plugin from GitHub
 
 Start from a plugin someone already wrote instead of from scratch. This copies
@@ -78,6 +112,10 @@ add a plugin to a [Collection](/cloud/share-with-your-team/collections#add-plugi
 5. Finish the plugin like any other, then click **Create plugin**.
 
 If an MCP server matches a connector you already have, OpenWork reuses it.
+
+Each skill comes in with the files in its folder, images included, within the
+[skill file limits](#upload-or-download-a-skill-as-a-zip). The preview says how
+many files were left out for being over a limit.
 
 ## Choose who can use it
 
