@@ -1,6 +1,10 @@
 /** @jsxImportSource react */
+import { documentExcerpt, documentTitle } from "@openwork/artifacts/artifact";
+import { FileText } from "lucide-react";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -9,7 +13,7 @@ import {
 import { cn } from "@/lib/utils";
 import { desktopBridge } from "@/app/lib/desktop";
 import { isElectronRuntime } from "@/app/lib/runtime-env";
-import { useOpenTargets } from "@/lib/target-provider";
+import { useOfficeVisualReview, useOpenTargets } from "@/lib/target-provider";
 import { useSessionReferencesMaybe } from "@/components/chat/session-reference-context";
 import { useUntrustedMarkdown } from "./untrusted-markdown";
 import { contextualizeFileTarget, precedingDirectory } from "@/react-app/domains/session/artifacts/path-reference-context";
@@ -21,11 +25,13 @@ import {
   CODE_RUN_BUTTON_HTML,
   createStreamingMarkdownRenderer,
   hasFencedCodeBlock,
+  isDocumentOutputPath,
   renderHighlightedMarkdownHtml,
   renderMarkdownHtml,
   setCopyButtonState,
   setCodeWrapButtonState,
   syncMarkdownImagePreviews,
+  workspaceDocumentLinks,
   type MarkdownBlockHtml,
 } from "./markdown-primitive";
 import { LinkActionMenu, UnifiedLinkActionMenu, markdownFileActionTarget, type MarkdownFileMenuState } from "./link-action-menu";
@@ -61,6 +67,7 @@ type MarkdownBlockInnerProps = {
   className?: string;
   text: string;
   streaming?: boolean;
+  finalAssistantReply?: boolean;
   sessionReferences?: boolean;
   highlightQuery?: string;
   githubReferences?: boolean;
@@ -90,10 +97,16 @@ type RenderedMarkdown =
   | { kind: "document"; html: string; source: string }
   | { kind: "blocks"; blocks: MarkdownBlockHtml[]; source: string };
 
+type DocumentCardContents = { target: OpenTarget; title: string; excerpt: string };
+type DocumentCard = DocumentCardContents & { slot: HTMLElement; href: string };
+const MAX_DOCUMENT_LINKS = 3;
+const MAX_DOCUMENT_METADATA_BYTES = 64 * 1024;
+
 function MarkdownBlockInner({
   className,
   text,
   streaming,
+  finalAssistantReply = false,
   sessionReferences = false,
   highlightQuery,
   githubReferences = false,
@@ -155,6 +168,7 @@ function MarkdownBlockInner({
   const [expandedTableMarkdown, setExpandedTableMarkdown] = useState<string | null>(null);
   const references = useSessionReferencesMaybe();
   const untrusted = useUntrustedMarkdown();
+  const officeVisualReview = useOfficeVisualReview();
   const presentation = untrusted ? (unifiedFileActionsEnabled ? "remote-file-actions" : "remote")
     : !unifiedFileActionsEnabled ? "chat" : fileActionController ? "chat-file-actions" : "chat-clientless-file-actions";
   const runCommand = onRunCommand && !untrusted && !streaming ? onRunCommand : null;
@@ -228,15 +242,73 @@ function MarkdownBlockInner({
   }, [highlightedHtml, streamedBlocks, streaming, syncHtml, text, resolveReference]);
   const rendered = useSelectionStableValue(rootRef, candidate);
   const renderedSource = onRenderedMarkdown ? rendered.source : null;
+  const documentSource = officeVisualReview && finalAssistantReply && !streaming && !untrusted && rendered.kind === "document" ? rendered : null;
+  const documentController = unifiedFileActionsEnabled ? fileActionController : undefined;
+  const canOpenDocument = Boolean(documentController || onOpenTarget);
+  const [documentCards, setDocumentCards] = useState<DocumentCard[]>([]);
+  const documentReads = useMemo(() => new Map<string, Promise<DocumentCardContents | null>>(), [client, workspaceId, sessionId, documentSource?.source]);
+  const attachDocumentCards = useCallback((node: HTMLDivElement) => {
+    if (!documentSource || !client || !workspaceId || !canOpenDocument) return;
+    setDocumentCards((current) => current.length ? [] : current);
+    const allowed = workspaceDocumentLinks(documentSource.source);
+    if (allowed.size === 0 || allowed.size > MAX_DOCUMENT_LINKS) return;
+    const links = [...node.querySelectorAll<HTMLAnchorElement>("a[data-openwork-link-href]")].filter((link) => (
+      allowed.has(occurrenceHref(link)) && !link.querySelector("code, img") && !link.closest("pre, code")
+    )).slice(0, MAX_DOCUMENT_LINKS);
+    let cancelled = false;
+    const replacements = new Map<HTMLElement, HTMLElement>();
+    const stopObserving = enhanceNearViewport(links, (link) => {
+      const chip = link.parentElement;
+      const href = occurrenceHref(link);
+      const path = allowed.get(href);
+      if (!path || !chip?.querySelector(":scope > button[data-openwork-link-chevron]")) return;
+      const absolutePath = workspaceRoot ? `${workspaceRoot.replace(/\/$/, "")}/${path}` : undefined;
+      const fromSession = sessionFileEvidence?.some((file) => file.kind === "file" && file.fileScope !== "conversation"
+        && (file.value === path || file.value === absolutePath));
+      if (!fromSession && !isDocumentOutputPath(path)) return;
+      let pending = documentReads.get(path);
+      if (!pending) {
+        const reference = openTargetFromLocalPath(path);
+        if (!reference) return;
+        pending = (async () => {
+          const matchesPath = (file: OpenTarget) => file.kind === "file" && file.value === path && file.fileScope === "workspace";
+          const known = openTargets.find(matchesPath);
+          const result = known ?? (await client.resolveArtifacts(workspaceId, [{ ...reference, fileScope: "workspace" }], { search: false })).items.find(matchesPath);
+          if (!result?.exists || result.preview !== "markdown") return null;
+          const target: OpenTarget = { ...result, name: reference.name, verification: "verified-present" };
+          const content = result.size !== undefined && result.size > 0 && result.size <= MAX_DOCUMENT_METADATA_BYTES
+            ? await client.readWorkspaceFile(workspaceId, path, { fileScope: "workspace" }).then((file) => file.content.slice(0, MAX_DOCUMENT_METADATA_BYTES)).catch(() => undefined)
+            : undefined;
+          return { target, title: documentTitle(target.name, content), excerpt: content ? documentExcerpt(content) : "" };
+        })().catch(() => null);
+        documentReads.set(path, pending);
+      }
+      void pending.then((contents) => {
+        if (!contents || cancelled || !node.contains(link)) return;
+        const slot = document.createElement("span");
+        chip.replaceWith(slot);
+        replacements.set(slot, chip);
+        setDocumentCards((current) => [...current, { ...contents, slot, href }]);
+      });
+    });
+    return () => {
+      cancelled = true;
+      stopObserving();
+      for (const [slot, chip] of replacements) slot.replaceWith(chip);
+    };
+  }, [canOpenDocument, client, documentReads, documentSource, openTargets, sessionFileEvidence, workspaceId, workspaceRoot]);
+  const attachCards = documentSource ? attachDocumentCards : undefined;
   const setRootRef = useCallback((node: HTMLDivElement | null) => {
     rootRef.current = node;
-    if (!node || !onRenderedMarkdown || renderedSource === null) return;
-    const cleanup = onRenderedMarkdown(node, renderedSource);
+    if (!node || (!onRenderedMarkdown && !attachCards)) return;
+    const cleanup = renderedSource !== null ? onRenderedMarkdown?.(node, renderedSource) : undefined;
+    const detachCards = attachCards?.(node);
     return () => {
       cleanup?.();
+      detachCards?.();
       if (rootRef.current === node) rootRef.current = null;
     };
-  }, [renderedSource, onRenderedMarkdown]);
+  }, [renderedSource, onRenderedMarkdown, attachCards]);
   const stableInnerHtml = useMemo(
     () => ({ __html: rendered.kind === "document" ? rendered.html : "" }),
     [rendered],
@@ -643,6 +715,22 @@ function MarkdownBlockInner({
           {...props}
         />
       )}
+      {documentSource ? documentCards.map(({ slot, target, href, title, excerpt }, index) => createPortal(
+        <span data-openwork-document-path={target.value} data-openwork-link-href={href}
+          className="my-2 flex w-full min-w-0 max-w-xl items-start gap-3 rounded-lg border border-border bg-background px-3 py-2.5">
+          <FileText aria-hidden="true" className="mt-1 size-4 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1">
+            <span className="line-clamp-2 wrap-anywhere text-sm font-medium text-foreground">{title}</span>
+            {excerpt ? <span className="mt-0.5 line-clamp-2 wrap-anywhere text-xs text-muted-foreground">{excerpt}</span> : null}
+          </span>
+          <Button type="button" variant="outline" size="sm" className="shrink-0" aria-label={`Open ${title}`} onClick={() => {
+            if (documentController) void documentController.execute(documentController.normalizeTarget(target), { kind: "preview" });
+            else onOpenTarget?.(target, { intent: "preview" });
+          }}>
+            Open
+          </Button>
+        </span>, slot, index,
+      )) : null}
       {unifiedFileActionsEnabled && linkMenu?.kind === "unified" && linkMenu.owner === menuOwner ? (
         <UnifiedLinkActionMenu key={linkMenu.id} menu={linkMenu} controller={fileActionController}
           onClose={() => setLinkMenu((current) => current?.kind === "unified" && current.id === linkMenu.id ? null : current)} />

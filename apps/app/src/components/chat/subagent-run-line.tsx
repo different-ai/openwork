@@ -18,6 +18,7 @@ import { hasNoNewActivity } from "@/react-app/domains/session/status/session-pro
 import { statusKey } from "@/react-app/domains/session/sync/session-sync"
 import { useQueryCacheSelection, useQueryCacheState } from "@/react-app/infra/query-cache-state"
 import type { SessionStatus } from "@opencode-ai/sdk/v2/client"
+import { NO_RUNNING_JOBS, type RunningJob } from "@/app/lib/background-shell-tasks"
 
 type SubagentRunLineProps = {
   part: TaskToolPart
@@ -65,7 +66,12 @@ export function subagentChildRunning(runActive: boolean | undefined, status: Ses
   return runActive === true || status?.type === "busy" || status?.type === "retry"
 }
 
-export function useRunningSubagentIds(workspaceId: string, childSessionIds: readonly string[]): string[] {
+export function useRunningSubagentIds(
+  workspaceId: string,
+  childSessionIds: readonly string[],
+  jobs: readonly RunningJob[] = NO_RUNNING_JOBS,
+): string[] {
+  const jobChildIds = useMemo(() => new Set(jobs.flatMap((job) => job.kind === "subagent" ? [job.childSessionId] : [])), [jobs])
   const runningByRecord = useSessionActivityStore((state) => {
     const records = state.recordsByWorkspaceId[workspaceId]
     return childSessionIds.filter((id) => records?.[id]?.runActive).join("\n")
@@ -75,8 +81,8 @@ export function useRunningSubagentIds(workspaceId: string, childSessionIds: read
     .join("\n"), "")
   return useMemo(() => {
     const running = new Set([...runningByRecord.split("\n"), ...runningByEngineStatus.split("\n")])
-    return childSessionIds.filter((id) => running.has(id))
-  }, [runningByRecord, runningByEngineStatus, childSessionIds])
+    return [...new Set([...childSessionIds, ...jobChildIds])].filter((id) => jobChildIds.has(id) || running.has(id))
+  }, [runningByRecord, runningByEngineStatus, childSessionIds, jobChildIds])
 }
 
 export function useSubagentRunState(part: TaskToolPart, parentActive: boolean, workspaceId: string, syncDegraded: boolean, jobStartedAt?: number) {

@@ -4,7 +4,7 @@ import { createClientV2 } from "../src/app/lib/opencode-v2-adapter";
 import { getReactQueryClient } from "../src/react-app/infra/query-client";
 import type { ComputerRequest } from "@openwork/types/desktop-ipc";
 import { useComputerStore } from "../src/react-app/domains/session/computer/computer-store";
-import { dismissSessionQuestion, submitAfterDismissingSessionQuestions } from "../src/react-app/domains/session/sync/session-question-dismissal";
+import { dismissSessionQuestion, replyToSessionQuestion, submitAfterDismissingSessionQuestions } from "../src/react-app/domains/session/sync/session-question-dismissal";
 import { permissionKey, questionKey } from "../src/react-app/domains/session/sync/session-sync";
 
 const workspaceId = "ws_steering";
@@ -199,4 +199,47 @@ test("native v2 steer and manual Dismiss use the same session-scoped form deleti
   await dismissSessionQuestion(context, first.id);
   await submitAfterDismissingSessionQuestions(context, current, async () => { events.push("steer"); });
   expect(events).toEqual([`GET ${path}/${first.id}`, `DELETE ${path}/${first.id}`, `GET ${path}`, `DELETE ${path}/${first.id}`, "steer"]);
+});
+
+for (const state of ["gone", "pending", "unavailable"]) {
+  test(`answering a question after a reply fails when the session's pending list is ${state}`, async () => {
+    const cache = seedCache();
+    const events: string[] = [];
+    useFetch(request => {
+      const path = new URL(request.url).pathname;
+      events.push(`${request.method} ${path}`);
+      if (path === `/opencode/question/${first.id}/reply` && request.method === "POST") {
+        return Response.json({ name: "ReplyFailed" }, { status: 404 });
+      }
+      if (path === "/opencode/question" && request.method === "GET") {
+        if (state === "unavailable") return Response.json({ name: "ListFailed" }, { status: 503 });
+        return Response.json([{ ...first, sessionID: other }, second, ...(state === "pending" ? [first] : [])]);
+      }
+      throw new Error(`Unexpected request: ${request.method} ${path}`);
+    });
+    const reply = replyToSessionQuestion(v1(), first.id, [["Video"]]);
+    if (state === "gone") await expect(reply).resolves.toBeUndefined();
+    else await expect(reply).rejects.toThrow("ReplyFailed");
+    expect(events).toEqual([`POST /opencode/question/${first.id}/reply`, "GET /opencode/question"]);
+    expect(cache.getQueryData(questionKey(workspaceId, sessionId))).toEqual(state === "gone" ? [second, privateDecision] : [first, second, privateDecision]);
+    expect(cache.getQueryData(questionKey(workspaceId, other))).toEqual([unrelated]);
+  });
+}
+
+test.each(["skip", "answer"])("native v2 %s clears a form that is already gone", async action => {
+  const context = { ...v1(), client: createClientV2("http://fixture.invalid/opencode2", directory, {}) };
+  const path = `/opencode2/api/session/${sessionId}/form`;
+  const events: string[] = [];
+  useFetch(request => {
+    const requestPath = new URL(request.url).pathname;
+    events.push(`${request.method} ${requestPath}`);
+    if (requestPath === `${path}/${first.id}` && request.method === "GET") return new Response(null, { status: 404 });
+    if (requestPath === path && request.method === "GET") return Response.json({ data: [] });
+    throw new Error(`Unexpected request: ${request.method} ${requestPath}`);
+  });
+  const cache = seedCache();
+  const result = action === "skip" ? dismissSessionQuestion(context, first.id) : replyToSessionQuestion(context, first.id, [["Video"]]);
+  await expect(result).resolves.toBeUndefined();
+  expect(events).toEqual([`GET ${path}/${first.id}`, `GET ${path}`]);
+  expect(cache.getQueryData(questionKey(workspaceId, sessionId))).toEqual([second, privateDecision]);
 });

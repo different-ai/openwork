@@ -7,6 +7,7 @@ import { ChevronRight } from "lucide-react"
 import {
   agentName,
   useElapsedSeconds,
+  useRunningSubagentIds,
   useSubagentRunState,
 } from "@/components/chat/subagent-run-line"
 import { isTaskToolPart, taskChildSessionId, type TaskToolPart } from "@/lib/build-in-tools"
@@ -100,11 +101,14 @@ export function useComposerSubagentParts(
     () => options.enabled && options.keepEarlier ? earlierTurnSubagentParts(messages) : [],
     [options.enabled, options.keepEarlier, messages],
   )
-  const jobs = options.jobs ?? NO_RUNNING_JOBS
+  const jobs = options.enabled ? options.jobs ?? NO_RUNNING_JOBS : NO_RUNNING_JOBS
   const turnKey = currentTurnKey(messages)
-  const candidates = earlier
+  const candidates = useMemo(() => earlier
     .map((part) => ({ part, childSessionId: taskChildSessionId(part) }))
-    .filter((entry): entry is { part: TaskToolPart; childSessionId: string } => Boolean(entry.childSessionId))
+    .filter((entry): entry is { part: TaskToolPart; childSessionId: string } => Boolean(entry.childSessionId)), [earlier])
+  const earlierChildIds = useMemo(() => candidates.map((entry) => entry.childSessionId), [candidates])
+  const runningEarlierChildIds = useRunningSubagentIds(workspaceId, earlierChildIds)
+  const runningEarlier = useMemo(() => new Set(runningEarlierChildIds), [runningEarlierChildIds])
   const activeSignature = useSessionActivityStore((state) => {
     const statuses = state.statusesByWorkspaceId[workspaceId]
     return candidates
@@ -113,7 +117,10 @@ export function useComposerSubagentParts(
       .join("\n")
   })
   const kept = useRef<{ turnKey: string; ids: Set<string> }>({ turnKey, ids: new Set() })
-  const active = activeSignature ? activeSignature.split("\n") : []
+  const active = [
+    ...(activeSignature ? activeSignature.split("\n") : []),
+    ...candidates.filter((entry) => runningEarlier.has(entry.childSessionId)).map((entry) => entry.part.toolCallId),
+  ]
   if (kept.current.turnKey !== turnKey) kept.current = { turnKey, ids: new Set(active) }
   else for (const id of active) kept.current.ids.add(id)
   const keptSignature = [...kept.current.ids].sort().join("\n")
@@ -330,6 +337,36 @@ type ComposerSubagentTrackerProps = {
 
 const NO_REMOTE_TASKS: readonly RemoteTrackerTask[] = []
 
+type BatchStop = { callId: string; confirmed: boolean }
+
+function useBatchSubagentStops(turnKey: string, callsByChild: ReadonlyMap<string, string>, runningIds: readonly string[]) {
+  const [state, setState] = useState(() => ({ turnKey, callsByChild, runningIds, byChild: new Map<string, BatchStop>() }))
+  if (state.turnKey !== turnKey || state.callsByChild !== callsByChild || state.runningIds !== runningIds) {
+    const byChild = new Map<string, BatchStop>()
+    if (state.turnKey === turnKey) {
+      for (const [id, stop] of state.byChild) {
+        const restarted = runningIds.includes(id) && !state.runningIds.includes(id)
+        if (!restarted && callsByChild.get(id) === stop.callId) byChild.set(id, stop)
+      }
+    }
+    setState({ turnKey, callsByChild, runningIds, byChild })
+  }
+  const stopAll = (stopChild: NonNullable<ComposerSubagentTrackerProps["onStopSubagentSession"]>) => {
+    const attempts = runningIds.flatMap((id): [string, BatchStop][] => {
+      const callId = callsByChild.get(id)
+      return callId === undefined ? [] : [[id, { callId, confirmed: false }]]
+    })
+    setState((current) => ({ ...current, byChild: new Map([...current.byChild, ...attempts]) }))
+    return Promise.allSettled(attempts.map(async ([id, attempt]) => {
+      await stopChild(id)
+      setState((current) => current.byChild.get(id) === attempt
+        ? { ...current, byChild: new Map(current.byChild).set(id, { ...attempt, confirmed: true }) }
+        : current)
+    }))
+  }
+  return { stoppedByBatch: state.byChild, stopAll }
+}
+
 export function ComposerSubagentTracker(props: ComposerSubagentTrackerProps) {
   const includeLocal = props.includeLocal !== false
   const providedParts = props.parts
@@ -337,6 +374,32 @@ export function ComposerSubagentTracker(props: ComposerSubagentTrackerProps) {
     () => !includeLocal ? [] : providedParts ?? currentTurnSubagentParts(props.messages),
     [includeLocal, providedParts, props.messages],
   )
+  const callsByChild = useMemo(() => new Map(parts.flatMap((part): [string, string][] => {
+    const id = taskChildSessionId(part)
+    return id ? [[id, part.toolCallId]] : []
+  })), [parts])
+  const childSessionIds = useMemo(() => [...callsByChild.keys()], [callsByChild])
+  const runningIds = useRunningSubagentIds(props.workspaceId, childSessionIds, includeLocal ? props.jobs : undefined)
+  const runningLocalIds = useMemo(() => runningIds.filter((id) => callsByChild.has(id)), [runningIds, callsByChild])
+  const { stoppedByBatch, stopAll } = useBatchSubagentStops(currentTurnKey(props.messages), callsByChild, runningLocalIds)
+  const [stoppingAll, setStoppingAll] = useState(false)
+  const toggleButtonRef = useRef<HTMLButtonElement>(null)
+  const stopButtonRef = useRef<HTMLButtonElement>(null)
+  const attachStopButton = useCallback((button: HTMLButtonElement | null) => {
+    stopButtonRef.current = button
+    if (!button) return
+    return () => {
+      stopButtonRef.current = null
+      const doc = button.ownerDocument
+      if (doc.activeElement !== button) return
+      queueMicrotask(() => {
+        const toggle = toggleButtonRef.current
+        if (!stopButtonRef.current && toggle?.isConnected && !toggle.closest("[hidden]") &&
+          (doc.activeElement === doc.body || doc.activeElement === button)) toggle.focus({ preventScroll: true })
+      })
+    }
+  }, [])
+  const stopSubagent = props.onStopSubagentSession
   const remote = props.remote
   const remoteTasks = remote?.tasks ?? NO_REMOTE_TASKS
   const ids = [...parts.map((part) => part.toolCallId), ...remoteTasks.map((task) => task.start.key)]
@@ -354,11 +417,15 @@ export function ComposerSubagentTracker(props: ComposerSubagentTrackerProps) {
   const settled = current.length === ids.length && current.every((kind) => kind === "done" || kind === "stopped" || kind === "error")
   const allQuiet = current.length === ids.length && current.every((kind) => kind === "done" || kind === "stopped")
   const expanded = manualExpanded ?? (anyAttention || ((!allQuiet || remoteTasks.length > 0) && ids.length <= 3))
-  const summary = subagentTrackerSummary(current)
+  const summary = current.length === 0 && runningLocalIds.length > 0
+    ? [{ kind: "working" as const, text: t("session.subagent_tracker_summary_working", { count: runningLocalIds.length }) }]
+    : subagentTrackerSummary(current)
 
   if (ids.length === 0) return null
-  const finished = !props.parentActive && settled && remoteTasks.length === 0
-  const unresolved = !props.parentActive && current.length < ids.length
+  const hasLiveLocalControls = runningLocalIds.length > 0 || stoppingAll
+  const finished = !props.parentActive && !hasLiveLocalControls && settled && remoteTasks.length === 0
+  const unresolved = !props.parentActive && !hasLiveLocalControls && current.length < ids.length
+  const showStopAll = !props.syncDegraded && stopSubagent && (stoppingAll || runningLocalIds.length >= (expanded ? 2 : 1))
 
   return (
     <div
@@ -369,33 +436,55 @@ export function ComposerSubagentTracker(props: ComposerSubagentTrackerProps) {
       data-subagent-tracker-parts={partIds}
       className="overflow-hidden bg-transparent"
     >
-      <button
-        type="button"
-        data-testid="subagent-tracker-toggle"
-        aria-expanded={expanded}
-        className="group/toggle flex w-full cursor-pointer items-center gap-1.5 px-4 pt-3 pb-1.5 text-start text-xs"
-        onClick={() => setManualExpanded(!expanded)}
-      >
-        <span className="shrink-0 font-medium text-gray-12">{t("session.subagent_tracker_label")}</span>
-        <span data-subagent-tracker-summary className="min-w-0 truncate text-gray-9 transition-colors group-hover/toggle:text-gray-11">
-          {summary.map((entry, index) => (
-            <span key={entry.kind} className={cn(entry.kind === "attention" && "font-medium text-amber-11")}>
-              {index > 0 ? ", " : ""}{entry.text}
-            </span>
-          ))}
-        </span>
-        <ChevronRight
-          aria-hidden="true"
-          size={14}
-          className={cn("shrink-0 text-gray-9 transition-transform duration-150 ease-out group-hover/toggle:text-gray-11 motion-reduce:transition-none", expanded && "rotate-90")}
-        />
-      </button>
+      <div className="flex items-center">
+        <button
+          type="button"
+          ref={toggleButtonRef}
+          data-testid="subagent-tracker-toggle"
+          aria-expanded={expanded}
+          className="group/toggle flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-4 pt-3 pb-1.5 text-start text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          onClick={() => setManualExpanded(!expanded)}
+        >
+          <span className="shrink-0 font-medium text-gray-12">{t("session.subagent_tracker_label")}</span>
+          <span data-subagent-tracker-summary className="min-w-0 truncate text-gray-9 transition-colors group-hover/toggle:text-gray-11">
+            {summary.map((entry, index) => (
+              <span key={entry.kind} className={cn(entry.kind === "attention" && "font-medium text-amber-11")}>
+                {index > 0 ? ", " : ""}{entry.text}
+              </span>
+            ))}
+          </span>
+          <ChevronRight
+            aria-hidden="true"
+            size={14}
+            className={cn("shrink-0 text-gray-9 transition-transform duration-150 ease-out group-hover/toggle:text-gray-11 motion-reduce:transition-none", expanded && "rotate-90")}
+          />
+        </button>
+        {showStopAll ? (
+          <button
+            type="button"
+            ref={attachStopButton}
+            data-subagent-tracker-stop-all
+            aria-disabled={stoppingAll}
+            className="mr-4 mt-1.5 shrink-0 cursor-pointer rounded-sm text-xs text-muted-foreground/70 underline-offset-2 outline-none transition-colors hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 aria-disabled:cursor-default aria-disabled:opacity-50"
+            onClick={() => {
+              if (stoppingAll) return
+              setStoppingAll(true)
+              void stopAll(stopSubagent).finally(() => setStoppingAll(false))
+            }}
+          >
+            {stoppingAll ? t("session.subagent_tracker_stopping") : runningLocalIds.length === 1 ? t("text_activity.stop") : t("session.subagent_tracker_stop_all")}
+          </button>
+        ) : null}
+      </div>
       <div hidden={!expanded} className="max-h-44 overflow-y-auto pt-0.5 pb-2">
-        {parts.map((part) => (
-          <SubagentTrackerRow
+        {parts.map((part) => {
+          const childId = taskChildSessionId(part)
+          const stop = childId ? stoppedByBatch.get(childId) : undefined
+          return <SubagentTrackerRow
             key={part.toolCallId}
             part={part}
-            job={props.jobs?.find(job => job.kind === "subagent" && job.childSessionId === taskChildSessionId(part))}
+            job={props.jobs?.find(job => job.kind === "subagent" && job.childSessionId === childId)}
+            stoppedByParent={stop?.confirmed === true && stop.callId === part.toolCallId}
             workspaceId={props.workspaceId}
             parentActive={props.parentActive}
             syncDegraded={props.syncDegraded}
@@ -403,7 +492,7 @@ export function ComposerSubagentTracker(props: ComposerSubagentTrackerProps) {
             onStopSubagentSession={props.onStopSubagentSession}
             onKind={report}
           />
-        ))}
+        })}
         {remote ? remoteTasks.map((task) => (
           <RemoteTrackerRow
             key={task.start.key}
@@ -432,6 +521,7 @@ function focusComposerInteraction(): boolean {
 function SubagentTrackerRow(props: {
   part: TaskToolPart
   job?: RunningJob
+  stoppedByParent: boolean
   workspaceId: string
   parentActive: boolean
   syncDegraded: boolean
@@ -446,7 +536,7 @@ function SubagentTrackerRow(props: {
   const elapsedSeconds = useElapsedSeconds(state.inFlight, state.startedAt, props.syncDegraded, part.toolCallId)
   const agent = agentName(part.input?.subagent_type ?? "")
   const task = part.input?.description?.trim().slice(0, 160) || t("session.subagent_task")
-  const stopped = (stoppedByPerson.current || state.stoppedByError) && !state.childRunning
+  const stopped = (stoppedByPerson.current || props.stoppedByParent || state.stoppedByError) && !state.childRunning
   const kind: SubagentTrackerKind = state.activity === "waiting-permission" || state.activity === "waiting-question" ? "attention"
     : stopped ? "stopped"
     : state.activity === "failed" ? "error"

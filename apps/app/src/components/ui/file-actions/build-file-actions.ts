@@ -44,7 +44,7 @@ export function buildFileActions({ target, runtime, surface, editorState }: {
   const missing = target.verification === "verified-missing" ? "file_actions.file_not_found" : undefined;
   const persistedDisabled = missing ?? persistedFileActionDisabled(editorState);
   const path = target.kind === "scoped-file" ? target.path : target.reference;
-  if (runtime.workspaceAvailable && surface !== "artifact-header" && !unservable && canPreviewInPanel({ preview: target.preview, path })) {
+  if (runtime.workspaceAvailable && surface !== "artifact-header" && !unservable && canPreviewInPanel({ preview: target.preview, path }, runtime.officeVisualReview)) {
     view.push(item("open-in-panel", "file_actions.open_in_panel", missing));
   }
   if (native?.access === "open" && runtime.os && target.verification === "verified-present") {

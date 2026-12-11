@@ -1,4 +1,5 @@
 import type {
+  BudgetAuthority,
   GatewayAwsSsoSettings,
   InferenceProviderCredentialKind,
   InferenceProviderCredentialMode,
@@ -279,9 +280,12 @@ export interface GatewayTrueFoundryStatus {
   gatewayBaseUrl: string | null;
   createMissingUsers: boolean;
   trackUsageCosts: boolean;
+  budgetAuthority: BudgetAuthority;
+  activeOpenWorkLimits: { provider: boolean; organization: boolean };
   hasAdminKey: boolean;
   lastSyncedAt: string | null;
   lastSyncError: string | null;
+  discoveryWarning?: string | null;
   modelCount: number;
   availableModels: Array<{ id: string; name: string }>;
   selectedModelIds: string[] | null;

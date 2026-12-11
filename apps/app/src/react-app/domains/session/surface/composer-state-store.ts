@@ -20,6 +20,7 @@ export type ComposerPastePart = {
 
 export type ComposerSessionState = {
   draft: string;
+  plainTextOnly?: boolean;
   attachments: ComposerAttachment[];
   mentions: Record<string, ComposerMentionKind>;
   pasteParts: ComposerPastePart[];
@@ -29,6 +30,7 @@ export type ComposerSessionState = {
 export function snapshotComposerSessionState(state: ComposerSessionState): ComposerSessionState {
   return {
     draft: state.draft,
+    ...(state.plainTextOnly ? { plainTextOnly: true } : {}),
     attachments: state.attachments.map((attachment) => ({ ...attachment })),
     mentions: { ...state.mentions },
     pasteParts: state.pasteParts.map((part) => ({ ...part })),
@@ -46,6 +48,7 @@ export type ComposerStateStore = {
     serverMessageId?: string;
     preparedText?: string;
     settled: boolean;
+    heldForDelivery?: boolean;
     autoAccessWall?: AutoAccessWall;
   }[]>;
   settleAutoAccessWall: (owner: string, messageId: string, wall: AutoAccessWall) => void;
@@ -116,7 +119,7 @@ export function restoreFailedComposer(input: {
   const state = useComposerStateStore.getState();
   const existing = failedComposerLocation(state, sessionId, owner, draft);
   if (existing) return existing;
-  if (!composerSessionHasContent(cleared) && state.sessions[sessionId] === cleared && getComposerSessionDraftScope(sessionId) === scope) {
+  if (!draft.plainTextOnly && !composerSessionHasContent(cleared) && state.sessions[sessionId] === cleared && getComposerSessionDraftScope(sessionId) === scope) {
     useComposerStateStore.setState({ sessions: { ...state.sessions, [sessionId]: draft } });
     return "composer";
   }

@@ -71,6 +71,12 @@ async function click(element: HTMLElement) {
   await act(async () => { element.click(); });
 }
 
+async function keydown(element: HTMLElement, key: string) {
+  await act(async () => {
+    element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  });
+}
+
 async function type(input: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
   // react-dom loads before the DOM is registered here, so it reads text
@@ -292,34 +298,175 @@ describe("minimizing a question from another computer (questionMinimize)", () =>
 describe("a question in the conversation", () => {
   beforeEach(() => clearQuestionDrafts());
 
-  test("single choice waits for Submit instead of answering on click", async () => {
+  const shortQuestions: QuestionInfo[] = [{
+    header: "Deployment branch",
+    question: "Which branch?",
+    options: [{ label: "dev", description: "" }, { label: "main", description: "main" }, { label: "release", description: "" }],
+  }];
+
+  test("the question reads like prose without a box, header, or status label", async () => {
+    await render(<QuestionPanel variant="thread" questions={shortQuestions} busy={false} onReply={() => {}} />, ({ container }) => {
+      const section = container.querySelector("section[data-question-variant='thread']");
+      const text = section?.querySelector("[data-question-text]");
+      expect(section?.getAttribute("aria-label")).toBe("Deployment branch");
+      expect(section?.className).not.toMatch(/(?:^|\s)(?:border|rounded|bg-)/);
+      expect(text?.textContent).toBe("Which branch?");
+      expect(text?.className).not.toMatch(/max-h-|overflow-/);
+      expect(section?.textContent).not.toContain("Deployment branch");
+      expect(section?.textContent).not.toContain("Needs your input");
+      expect(section?.querySelector("[data-question-actions]")?.textContent).toBe("Send");
+    });
+  });
+
+  test("single choice renders radio pills and waits for Send instead of answering on click", async () => {
     const replies: string[][][] = [];
-    await render(<QuestionPanel variant="thread" questions={twoQuestions.slice(0, 1)} busy={false} onReply={(a) => replies.push(a)} />, async ({ container }) => {
-      expect(container.querySelector("[data-question-variant='thread']")).not.toBeNull();
+    await render(<QuestionPanel variant="thread" questions={shortQuestions} busy={false} onReply={(a) => replies.push(a)} />, async ({ container }) => {
+      const group = container.querySelector("[data-question-options][role='radiogroup']");
+      expect(group?.getAttribute("aria-labelledby")).toBe(container.querySelector("[data-question-text]")?.id);
+      expect(Array.from(group?.querySelectorAll("button[role='radio']") ?? [], (option) => option.textContent)).toEqual(["dev", "main", "release", "Something else…"]);
+      expect(button(container, "main").classList.contains("rounded-full")).toBe(true);
+      expect(button(container, "Send").disabled).toBe(true);
       await click(button(container, "main"));
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await settle(200);
+      expect(button(container, "main").getAttribute("aria-checked")).toBe("true");
       expect(replies).toEqual([]);
-      await click(button(container, "Submit"));
+      await click(button(container, "Send"));
       expect(replies).toEqual([[["main"]]]);
     });
   });
 
-  test("Other takes a typed answer in place of a picked option", async () => {
+  test("radio arrows move focus and select with wrapping and one tab stop", async () => {
     const replies: string[][][] = [];
-    await render(<QuestionPanel variant="thread" questions={twoQuestions.slice(0, 1)} busy={false} onReply={(a) => replies.push(a)} />, async ({ container }) => {
-      await click(button(container, "dev"));
-      await click(button(container, "Other"));
-      const input = container.querySelector("input[type='text']") as HTMLInputElement;
-      await type(input, "release");
-      await click(button(container, "Submit"));
-      expect(replies).toEqual([[["release"]]]);
+    const singleChoice = [{ ...shortQuestions[0], custom: false }];
+    await render(<QuestionPanel variant="thread" questions={singleChoice} busy={false} onReply={(a) => replies.push(a)} />, async ({ container }) => {
+      const radios = Array.from(container.querySelectorAll<HTMLButtonElement>("button[role='radio']"));
+      expect(radios.map((radio) => radio.tabIndex)).toEqual([0, -1, -1]);
+      radios[0].focus();
+      let from = 0;
+      for (const [key, to] of [["ArrowRight", 1], ["ArrowDown", 2], ["ArrowRight", 0], ["ArrowLeft", 2], ["ArrowUp", 1]] as const) {
+        await keydown(radios[from], key);
+        expect(document.activeElement).toBe(radios[to]);
+        expect(radios.filter((radio) => radio.getAttribute("aria-checked") === "true")).toEqual([radios[to]]);
+        expect(radios.filter((radio) => radio.tabIndex === 0)).toEqual([radios[to]]);
+        from = to;
+      }
+      await settle(200);
+      expect(replies).toEqual([]);
     });
   });
 
-  test("Skip at the bottom dismisses the question", async () => {
+  test("arrowing onto Something else selects without moving focus to the input", async () => {
+    const panel = <QuestionPanel variant="thread" collapsible requestId="que_thread_custom" questions={shortQuestions} busy={false} onReply={() => {}} />;
+    await render(panel, async ({ container, remount }) => {
+      const dev = button(container, "dev");
+      const other = button(container, "Something else…");
+      dev.focus();
+      await keydown(dev, "ArrowLeft");
+      const input = customInput(container);
+      expect(document.activeElement).toBe(other);
+      expect(other.getAttribute("aria-checked")).toBe("true");
+      expect(other.tabIndex).toBe(0);
+      expect(dev.tabIndex).toBe(-1);
+
+      await click(other);
+      expect(document.activeElement).toBe(input);
+      await remount(panel);
+      expect(button(container, "Something else…").getAttribute("aria-checked")).toBe("true");
+      expect(document.activeElement).not.toBe(customInput(container));
+    });
+  });
+
+  test("multiple choice renders checkbox pills and toggles each independently", async () => {
+    const replies: string[][][] = [];
+    const multiple = [{ ...shortQuestions[0], multiple: true, custom: false }];
+    await render(<QuestionPanel variant="thread" questions={multiple} busy={false} onReply={(a) => replies.push(a)} />, async ({ container }) => {
+      const group = container.querySelector("[data-question-options][role='group']");
+      expect(group?.querySelectorAll("button[role='checkbox'].rounded-full").length).toBe(3);
+      const dev = button(container, "dev");
+      const main = button(container, "main");
+      expect(Array.from(group?.querySelectorAll<HTMLButtonElement>("button[role='checkbox']") ?? [], (checkbox) => checkbox.tabIndex)).toEqual([0, 0, 0]);
+      dev.focus();
+      await keydown(dev, "ArrowRight");
+      expect(document.activeElement).toBe(dev);
+      expect(main.getAttribute("aria-checked")).toBe("false");
+      await click(dev);
+      await click(main);
+      expect(dev.getAttribute("aria-checked")).toBe("true");
+      expect(main.getAttribute("aria-checked")).toBe("true");
+      await click(dev);
+      expect(dev.getAttribute("aria-checked")).toBe("false");
+      await click(button(container, "Send"));
+      expect(replies).toEqual([[["main"]]]);
+    });
+  });
+
+  test("Something else reveals and focuses a typed answer in place of a picked option; Enter sends it", async () => {
+    const replies: string[][][] = [];
+    await render(<QuestionPanel variant="thread" questions={shortQuestions} busy={false} onReply={(a) => replies.push(a)} />, async ({ container }) => {
+      expect(container.querySelector("input")).toBeNull();
+      await click(button(container, "dev"));
+      await click(button(container, "Something else…"));
+      const input = customInput(container);
+      expect(document.activeElement).toBe(input);
+      expect(button(container, "Send").disabled).toBe(true);
+      await type(input, "preview branch");
+      const enter = (isComposing: boolean) => act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing }));
+      });
+      await enter(true);
+      expect(replies).toEqual([]);
+      await enter(false);
+      expect(replies).toEqual([[["preview branch"]]]);
+    });
+  });
+
+  test("distinct descriptions use rows that wrap, so no description is cut off", async () => {
+    const long = "Accept any file, send text-like formats as plain text, and add a server-side fallback for binaries, with tests.";
+    const questions = [{ ...twoQuestions[0], options: [{ label: "dev", description: "Default" }, { label: "main", description: long }] }];
+    await render(<QuestionPanel variant="thread" questions={questions} busy={false} onReply={() => {}} />, ({ container }) => {
+      expect(container.querySelector("[data-question-options]")?.classList.contains("flex-col")).toBe(true);
+      const row = button(container, "main");
+      expect(row.classList.contains("rounded-full")).toBe(false);
+      expect(row.classList.contains("w-full")).toBe(true);
+      expect(row.classList.contains("items-start")).toBe(true);
+      expect(row.querySelector("[data-option-label]")?.textContent).toBe("main");
+      const description = row.querySelector("[data-option-description]");
+      expect(description?.textContent).toBe(long);
+      expect(row.textContent).toBe(`main ${long}`);
+      for (const node of [row, ...row.querySelectorAll("*")]) {
+        expect(node.className).not.toMatch(/truncate|line-clamp|overflow-hidden|whitespace-nowrap|max-w-\[/);
+        expect(node.getAttribute("title")).toBeNull();
+      }
+    });
+  });
+
+  test("a text-only question shows the input directly without stealing focus", async () => {
+    const textOnly = [{ ...shortQuestions[0], options: [] }];
+    await render(<QuestionPanel variant="thread" questions={textOnly} busy={false} onReply={() => {}} />, ({ container }) => {
+      expect(container.querySelector("[data-question-options]")).toBeNull();
+      expect(document.activeElement).not.toBe(customInput(container));
+      expect(button(container, "Send").disabled).toBe(true);
+    });
+  });
+
+  test("busy disables controls without showing Submitting", async () => {
+    const panel = (busy: boolean) => <QuestionPanel variant="thread" questions={shortQuestions} busy={busy} onReply={() => {}} onDismiss={() => {}} />;
+    await render(panel(false), async ({ container, rerender }) => {
+      await click(button(container, "main"));
+      expect(button(container, "Send").disabled).toBe(false);
+      await rerender(panel(true));
+      expect(container.textContent).not.toContain("Submitting");
+      expect(button(container, "Send").disabled).toBe(true);
+      expect(button(container, "Skip").disabled).toBe(true);
+      expect(button(container, "main").disabled).toBe(true);
+    });
+  });
+
+  test("Skip dismisses the question and shows the hint only as a title", async () => {
     let dismissed = 0;
     await render(<QuestionPanel variant="thread" questions={questions} busy={false} onReply={() => {}} onDismiss={() => { dismissed += 1; }} />, async ({ container }) => {
-      expect(container.textContent).toContain("Sending a message skips this question");
+      expect(container.textContent).not.toContain("Skip this question without answering");
+      expect(button(container, "Skip").title).toBe("Skip this question without answering");
       await click(button(container, "Skip"));
       expect(dismissed).toBe(1);
     });
@@ -385,11 +532,12 @@ describe("several questions in a row", () => {
 
   test("Back in the conversation restores a typed answer", async () => {
     await render(<QuestionPanel variant="thread" questions={twoQuestions} busy={false} onReply={() => {}} />, async ({ container }) => {
-      await click(button(container, "Other"));
-      await type(container.querySelector("input[type='text']") as HTMLInputElement, "release");
+      await click(button(container, "Something else…"));
+      await type(customInput(container), "release");
       await click(button(container, "Next"));
       await click(button(container, "Back"));
-      expect((container.querySelector("input[type='text']") as HTMLInputElement).value).toBe("release");
+      expect(customInput(container).value).toBe("release");
+      expect(document.activeElement).not.toBe(customInput(container));
     });
   });
 
@@ -402,10 +550,10 @@ describe("several questions in a row", () => {
     };
     await render(<QuestionPanel variant="thread" questions={questions} busy={false} onReply={onReply} />, async ({ container }) => {
       await click(button(container, "Archive sessions"));
-      await click(button(container, "Submit"));
+      await click(button(container, "Send"));
       await settle(0);
       fail = false;
-      await doubleClick(button(container, "Submit"));
+      await doubleClick(button(container, "Send"));
       expect(calls).toBe(2);
     });
   });

@@ -1,3 +1,4 @@
+import { BUDGET_AUTHORITIES } from "@openwork/types/den/inference";
 import { isSupportedGatewayNpm, MICROSOFT_FOUNDRY_PROVIDER_ID } from "@openwork-ee/gateway-catalog";
 import { bedrockGuardrailSettingsError, gatewayMemberSignInMethod, gatewayModelConfigurationError } from "@openwork/types/den/inference";
 import type {
@@ -118,7 +119,9 @@ const liteLlmStatusSchema: z.ZodType<GatewayLiteLlmStatus> = z.object({
 const trueFoundryStatusSchema: z.ZodType<GatewayTrueFoundryStatus> = z.object({
   controlPlaneUrl: z.string().nullable(), gatewayBaseUrl: z.string().nullable(),
   createMissingUsers: z.boolean().catch(false), trackUsageCosts: z.boolean().catch(false), hasAdminKey: z.boolean(),
-  lastSyncedAt: z.string().nullable(), lastSyncError: z.string().nullable(),
+  budgetAuthority: z.enum(BUDGET_AUTHORITIES).default("openwork"),
+  activeOpenWorkLimits: z.object({ provider: z.boolean(), organization: z.boolean() }).default({ provider: false, organization: false }),
+  lastSyncedAt: z.string().nullable(), lastSyncError: z.string().nullable(), discoveryWarning: z.string().nullable().optional(),
   modelCount: z.number(),
   availableModels: z.array(z.object({ id: z.string(), name: z.string() })).catch([]),
   selectedModelIds: z.array(z.string()).nullable().catch(null),

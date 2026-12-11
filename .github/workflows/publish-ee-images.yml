@@ -195,10 +195,13 @@ jobs:
   # Differently updates installations from this signed feed (update.feed in
   # stack.yaml). The feed digest is of the archive helm push just pushed.
   # ee-update-feed.yml signs it again every week under the same lock.
+  # A version is listed only once every image its chart runs is pushed:
+  # updaters read the feed as soon as it changes, and a listed version whose
+  # images are still building cannot be installed.
   update-feed:
     name: List the chart in the update feed
     runs-on: ubuntu-latest
-    needs: [artifact-version, helm-chart]
+    needs: [artifact-version, helm-chart, ee-images]
     if: ${{ github.repository == 'different-ai/openwork' && needs.helm-chart.outputs.chart_pushed == 'true' }}
     environment:
       name: update-feed

@@ -1,8 +1,11 @@
+import { BUDGET_AUTHORITIES } from "@openwork/types/den/inference"
 import { z } from "zod"
-import { and, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
-import { AuthUserTable, GatewayProviderCredentialTable, GatewayTrueFoundryUserTable, MemberTable } from "@openwork-ee/den-db/schema"
+import { and, eq, inArray, isNull, or } from "@openwork-ee/den-db/drizzle"
+import { AuthUserTable, GatewayProviderCredentialTable, GatewayProviderTable, GatewayTrueFoundryUserTable, GatewayUsageAssignmentTable, GatewayUsageLimitTable, GatewayUsagePolicyTable, MemberTable } from "@openwork-ee/den-db/schema"
 import { TRUEFOUNDRY_ADMIN_CREDENTIAL_SUBJECT, TRUEFOUNDRY_DOC_URL, TRUEFOUNDRY_ENV, TRUEFOUNDRY_NPM, TRUEFOUNDRY_PROVIDER_ID, TRUEFOUNDRY_PROVIDER_NAME, isTrueFoundryProviderId } from "@openwork-ee/gateway-catalog"
 import type { GatewayTrueFoundryAttentionReason, GatewayTrueFoundryStatus } from "@openwork/types/den/gateway"
+import { servedTrueFoundryModel } from "./truefoundry-models.js"
+import type { GatewayTx } from "./gateway-matrix.js"
 import { db } from "../db.js"
 import type { ModelsDevProvider } from "./models-dev.js"
 
@@ -13,12 +16,14 @@ const settingsSchema = z.object({
   credentialSetId: z.string().min(1),
   createMissingUsers: z.boolean().default(false),
   trackUsageCosts: z.boolean().default(false),
+  budgetAuthority: z.enum(BUDGET_AUTHORITIES).default("openwork"),
   catalog: z.array(storedModelSchema).max(500),
   upstream: z.array(storedModelSchema).max(500).optional(),
   selectedModelIds: z.array(z.string().min(1).max(255)).max(500).nullable().default(null),
   groups: z.record(z.string(), z.string()),
   lastSyncedAt: z.string().nullable(),
   lastSyncError: z.string().nullable(),
+  discoveryWarning: z.string().nullable().default(null),
 })
 export type TrueFoundrySettings = z.infer<typeof settingsSchema>
 
@@ -38,10 +43,11 @@ export function selectTrueFoundryModels<T extends { id: string }>(upstream: read
 }
 
 export function trueFoundryCatalogProvider(provider: { settings: Record<string, unknown> }): ModelsDevProvider {
+  const settings = readTrueFoundrySettings(provider.settings)
   return {
     id: TRUEFOUNDRY_PROVIDER_ID, name: TRUEFOUNDRY_PROVIDER_NAME, npm: TRUEFOUNDRY_NPM, env: [...TRUEFOUNDRY_ENV], doc: TRUEFOUNDRY_DOC_URL, api: null,
     config: { id: TRUEFOUNDRY_PROVIDER_ID, name: TRUEFOUNDRY_PROVIDER_NAME, npm: TRUEFOUNDRY_NPM, env: [...TRUEFOUNDRY_ENV], doc: TRUEFOUNDRY_DOC_URL },
-    models: readTrueFoundrySettings(provider.settings)?.catalog ?? [],
+    models: settings?.catalog.map((model) => servedTrueFoundryModel(model, settings.trackUsageCosts)) ?? [],
   }
 }
 
@@ -68,6 +74,7 @@ export type TrueFoundryStatusPreloaded = {
   hasAdminKey: boolean
   userRows: readonly TrueFoundryStatusUserRow[]
   people?: readonly TrueFoundryStatusMember[]
+  activeOpenWorkLimits?: GatewayTrueFoundryStatus["activeOpenWorkLimits"]
 }
 
 export function trueFoundryAttentionMemberIds(
@@ -76,8 +83,20 @@ export function trueFoundryAttentionMemberIds(
   return rows.filter((row) => attentionReason(row.status) !== null).slice(0, 50).map((row) => row.memberId)
 }
 
+type Provider = typeof GatewayProviderTable.$inferSelect
+
+export async function readTrueFoundryHardLimitScopes(reader: GatewayTx | typeof db | typeof db.$primary, organizationId: Provider["organization_id"], providerIds: Provider["id"][]) {
+  const policy = GatewayUsagePolicyTable
+  const rows = await reader.selectDistinct({ providerId: policy.inferenceProviderId }).from(policy)
+    .innerJoin(GatewayUsageLimitTable, eq(GatewayUsageLimitTable.policyId, policy.id))
+    .innerJoin(GatewayUsageAssignmentTable, eq(GatewayUsageAssignmentTable.policyId, policy.id))
+    .where(and(eq(policy.organizationId, organizationId), eq(policy.hardLimit, true), isNull(policy.archivedAt),
+      or(isNull(policy.inferenceProviderId), inArray(policy.inferenceProviderId, providerIds))))
+  return new Set(rows.map(({ providerId }) => providerId))
+}
+
 export async function trueFoundryStatus(
-  provider: { id: typeof GatewayTrueFoundryUserTable.$inferSelect.gateway_provider_id; provider_id: string; settings: Record<string, unknown> },
+  provider: Pick<Provider, "id" | "organization_id" | "provider_id" | "settings">,
   primary = false,
   preloaded?: TrueFoundryStatusPreloaded,
 ): Promise<GatewayTrueFoundryStatus | undefined> {
@@ -99,14 +118,18 @@ export async function trueFoundryStatus(
       ? await reader.select({ id: MemberTable.id, name: AuthUserTable.name, email: AuthUserTable.email }).from(MemberTable)
           .innerJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId)).where(inArray(MemberTable.id, attentionRows.slice(0, 50).map((row) => row.memberId)))
       : []
+  const limitScopes = preloaded?.activeOpenWorkLimits ? null : await readTrueFoundryHardLimitScopes(reader, provider.organization_id, [provider.id])
   return {
     controlPlaneUrl: settings.controlPlaneUrl,
     gatewayBaseUrl: typeof provider.settings.upstreamBaseUrl === "string" ? provider.settings.upstreamBaseUrl : null,
     createMissingUsers: settings.createMissingUsers,
     trackUsageCosts: settings.trackUsageCosts,
+    budgetAuthority: settings.budgetAuthority,
+    activeOpenWorkLimits: preloaded?.activeOpenWorkLimits ?? { provider: limitScopes?.has(provider.id) === true, organization: limitScopes?.has(null) === true },
     hasAdminKey,
     lastSyncedAt: settings.lastSyncedAt,
     lastSyncError: settings.lastSyncError,
+    discoveryWarning: settings.discoveryWarning,
     modelCount: settings.catalog.length,
     availableModels: trueFoundryUpstreamModels(settings).map((model) => ({ id: model.id, name: model.name })),
     selectedModelIds: settings.selectedModelIds,

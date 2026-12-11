@@ -50,6 +50,7 @@
     "zustand": "^5.0.12"
   },
   "devDependencies": {
+    "@happy-dom/global-registrator": "21.0.4",
     "@tailwindcss/postcss": "^4.3.3",
     "@types/node": "20.12.12",
     "@types/react": "19.2.14",

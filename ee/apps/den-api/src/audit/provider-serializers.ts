@@ -1,3 +1,4 @@
+import { isTrueFoundryProviderId, trueFoundryBudgetAuthority } from "@openwork-ee/gateway-catalog/truefoundry"
 import { AuditLogError, canonicalAuditJson, type AuditEventInput } from "@openwork-ee/den-db/audit-log"
 import type { GatewayCredentialSetTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderModelTable, GatewayProviderTable } from "@openwork-ee/den-db/schema"
 
@@ -77,6 +78,7 @@ export function serializeProvider(row: typeof GatewayProviderTable.$inferSelect)
   const baseURL = field(field(row.provider_config, "options"), "baseURL")
   if (baseURL !== undefined) config.baseURL = url(baseURL)
   const settings = pickStrings(row.settings, ["project", "location", "resourceName", "apiVersion", "region"])
+  if (isTrueFoundryProviderId(row.provider_id)) settings.budgetAuthority = trueFoundryBudgetAuthority(row.settings)
   const upstream = field(row.settings, "upstreamBaseUrl")
   if (upstream !== undefined) settings.upstreamBaseUrl = url(upstream)
   return snapshot({ id: row.id, catalogProviderId: text(row.provider_id), name: text(row.name, 1020), status: row.status, createdByMemberId: row.created_by_org_membership_id, config, settings })

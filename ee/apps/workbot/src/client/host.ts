@@ -21,6 +21,7 @@ export const meSchema = z.object({
   canSchedule: z.boolean().default(false),
   sideChats: z.boolean().default(false),
   conversationMentions: z.boolean().default(false),
+  officeVisualReview: z.boolean().catch(false),
   calmChat: z.boolean().default(false),
   denUrl: z.string().nullable(),
 })
@@ -130,6 +131,7 @@ export function createHost(me: Me, recovery: { authorization?: WorkbotHost["docu
     },
     sideChats: me.sideChats,
     conversationMentions: me.conversationMentions,
+    officeVisualReview: me.officeVisualReview === true,
     calmChat: me.calmChat,
     account: { email: me.email, organizationName: me.organizationName, signOut, switchWorkspace },
     identity: me.userId && me.organizationId ? { principalId: me.userId, organizationId: me.organizationId } : undefined,

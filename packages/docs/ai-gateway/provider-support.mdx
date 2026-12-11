@@ -16,7 +16,7 @@ Both appear under **AI Gateway → AI Providers**. Add a normal Gateway provider
 | Request path | App → OpenWork AI Gateway → provider | App or OpenWork Web runtime → provider directly |
 | Where upstream credentials live | Encrypted on the server; the app receives an OpenWork Gateway key, not the upstream credential | Synced to the member's app or Web runtime |
 | Provider definitions | Compatible catalog providers, plus the dedicated LiteLLM integration | Catalog providers or custom JSON/model definitions supported by the runtime |
-| Custom endpoint | Concrete upstream URL overrides for compatible providers; dedicated LiteLLM proxy setup. Not arbitrary custom model definitions | Custom base URL and manually entered model IDs, or advanced JSON |
+| Custom endpoint | Any OpenAI-compatible API through [**Another provider**](#custom-openai-compatible-providers), Databricks AI Gateway, concrete upstream URL overrides for compatible providers, and dedicated LiteLLM proxy setup | Custom base URL and manually entered model IDs, or advanced JSON |
 | Access control | Model groups and credential sets granted to the organization, teams, or people; checked on each request | Provider access granted to the organization, teams, or people; changes reach apps through sync |
 | Per-person authentication | Google Vertex AI, Bedrock and Microsoft Foundry sign-in; personal or OpenWork-created LiteLLM keys; Microsoft sign-in for LiteLLM proxies that only accept JWTs (rolling out) | Generic per-member key bindings through the API |
 | Token reporting in OpenWork | Per-person reporting for supported response protocols, when the upstream reports usage | No AI Gateway usage reporting |
@@ -31,25 +31,33 @@ The table describes supported integration paths, not a guarantee that every mode
 
 **Organization credential** means an admin saves a shared upstream credential. **Per-person credential** means Gateway uses the requesting person's own sign-in or key; it never falls back to an organization credential when theirs is missing.
 
-| Provider | Organization credential | Per-person credential | Supported model request API | Setup notes and limits |
-| --- | --- | --- | --- | --- |
-| OpenAI | API key | Not supported | Chat Completions and Responses | Catalog models using the OpenAI SDK; not ChatGPT subscription sign-in |
-| Anthropic | API key | Not supported | Messages, including streaming; token counting | Claude API credentials, not a Claude subscription login |
-| Google Gemini | Gemini API key | Not supported | Generate Content and streaming Generate Content | Also allows embedding and token-count operations; these do not have the chat usage parser |
-| [Google Vertex AI](/ai-gateway/google-agent-platform) | Google service-account JSON or workload identity federation (Preview) | Google OAuth sign-in | Generate Content and streaming Generate Content | Requires a Google Cloud project and location; member sign-in needs an admin-configured OAuth client |
-| [Claude on Vertex AI](/ai-gateway/google-agent-platform) | Google service-account JSON or workload identity federation (Preview) | Google OAuth sign-in | Anthropic Messages, adapted to Vertex prediction endpoints | Separate `google-vertex-anthropic` provider; Messages token-count endpoint is not supported |
-| [Amazon Bedrock](/ai-gateway/amazon-bedrock) | AWS keys, Bedrock API key or cross-account role (Preview) | AWS IAM Identity Center sign-in | Converse and ConverseStream | Requires an AWS region and model permissions. InvokeModel operations are also allowed, but without the Converse usage parser |
-| [Amazon Bedrock (OpenAI / Mantle)](/ai-gateway/amazon-bedrock) | AWS keys, Bedrock API key or cross-account role (Preview) | AWS IAM Identity Center sign-in | Chat Completions and Responses | Separate `amazon-bedrock-mantle` provider and AWS permissions; not the Converse endpoint |
-| Azure OpenAI | Azure resource API key | Not supported | Chat Completions and Responses, including deployment-addressed paths | Requires the resource name; optional API version. Does not provide Entra member sign-in for Azure OpenAI |
-| [Microsoft Foundry (Claude)](/ai-gateway/microsoft-foundry) | Foundry resource API key | Microsoft Entra ID sign-in | Anthropic Messages and token counting | Requires a resource name; member mode also needs a tenant and OAuth app. This integration is for Claude, not every Foundry API |
-| Mistral | API key | Not supported | Chat Completions | Embeddings are also allowed, without the chat usage parser |
-| OpenRouter | API key | Not supported | OpenAI-compatible Chat Completions and Responses, where supported by the upstream/model | Alternate model selectors, fallback routing and plugins that could bypass model grants are rejected |
-| Concentrate | API key | Not supported | OpenAI-compatible Chat Completions and Responses, where supported by the upstream/model | Catalog provider `concentrate`, using the OpenAI SDK with base URL `https://api.concentrate.ai/v1` |
-| Other compatible catalog providers | API key | Not supported | The catalog provider's supported OpenAI-compatible or Anthropic API | Includes compatible catalog entries such as DeepSeek and other providers using an allowed SDK; subject to the checks below |
-| [LiteLLM](/ai-gateway/litellm) | One organization LiteLLM virtual key | Personal LiteLLM virtual key, keys OpenWork creates for each person, or Microsoft Entra ID sign-in for a proxy that only accepts JWTs (rolling out) | OpenAI-compatible chat requests for models synced from your proxy | Syncs models and teams from LiteLLM. Embedding, image and audio models are skipped. LiteLLM JWT auth works with Microsoft Entra ID through [Microsoft sign-in](/ai-gateway/litellm#microsoft-sign-in), with a model list you enter instead of a sync; other identity providers are not supported |
-| [TrueFoundry](/ai-gateway/truefoundry) | Not supported (one admin key creates each person's key) | A personal access token OpenWork creates for each person's TrueFoundry user | OpenAI-compatible chat requests for the chat models synced from your TrueFoundry AI Gateway | Finds people by email, optionally adds missing users. Spend is tracked in TrueFoundry, not OpenWork. Embedding, image and audio models are skipped |
+| Provider | Organization credential | Per-person credential | Supported model request API | Workbot / cloud agents | Setup notes and limits |
+| --- | --- | --- | --- | --- | --- |
+| OpenAI | API key | Not supported | Chat Completions and Responses | Supported (`openai-responses`) | Catalog models using the OpenAI SDK; not ChatGPT subscription sign-in |
+| Anthropic | API key | Not supported | Messages, including streaming; token counting | Supported (`anthropic`) | Claude API credentials, not a Claude subscription login |
+| Google Gemini | Gemini API key | Not supported | Generate Content and streaming Generate Content | Not supported directly | Also allows embedding and token-count operations; these do not have the chat usage parser |
+| [Google Vertex AI](/ai-gateway/google-agent-platform) | Google service-account JSON or workload identity federation (Preview) | Google OAuth sign-in | Generate Content and streaming Generate Content | Not supported directly | Requires a Google Cloud project and location; member sign-in needs an admin-configured OAuth client |
+| [Claude on Vertex AI](/ai-gateway/google-agent-platform) | Google service-account JSON or workload identity federation (Preview) | Google OAuth sign-in | Anthropic Messages, adapted to Vertex prediction endpoints | Supported (`anthropic`) | Separate `google-vertex-anthropic` provider; Messages token-count endpoint is not supported |
+| [Amazon Bedrock](/ai-gateway/amazon-bedrock) | AWS keys, Bedrock API key or cross-account role (Preview) | AWS IAM Identity Center sign-in | Converse and ConverseStream | Not supported directly | Requires an AWS region and model permissions. InvokeModel operations are also allowed, but without the Converse usage parser |
+| [Amazon Bedrock (OpenAI / Mantle)](/ai-gateway/amazon-bedrock) | AWS keys, Bedrock API key or cross-account role (Preview) | AWS IAM Identity Center sign-in | Chat Completions and Responses | Supported (`openai`) | Separate `amazon-bedrock-mantle` provider and AWS permissions; not the Converse endpoint |
+| Azure OpenAI | Azure resource API key | Not supported | Chat Completions and Responses, including deployment-addressed paths | Not supported directly | Requires the resource name; optional API version. Does not provide Entra member sign-in for Azure OpenAI |
+| [Microsoft Foundry (Claude)](/ai-gateway/microsoft-foundry) | Foundry resource API key | Microsoft Entra ID sign-in | Anthropic Messages and token counting | Supported (`anthropic`) | Requires a resource name; member mode also needs a tenant and OAuth app. This integration is for Claude, not every Foundry API |
+| Mistral | API key | Not supported | Chat Completions | Not supported directly | Embeddings are also allowed, without the chat usage parser |
+| OpenRouter | API key | Not supported | OpenAI-compatible Chat Completions and Responses, where supported by the upstream/model | Supported (`openai`) | Alternate model selectors, fallback routing and plugins that could bypass model grants are rejected |
+| Concentrate | API key | Not supported | OpenAI-compatible Chat Completions and Responses, where supported by the upstream/model | Supported (`openai-responses`) | Catalog provider `concentrate`, using the OpenAI SDK with base URL `https://api.concentrate.ai/v1` |
+| Other compatible catalog providers | API key | Not supported | The catalog provider's supported OpenAI-compatible or Anthropic API | Supported (`openai`, `anthropic`, or `openai-responses` matching the catalog SDK) | Includes compatible catalog entries such as DeepSeek and other providers using an allowed SDK; subject to the checks below |
+| [LiteLLM](/ai-gateway/litellm) | One organization LiteLLM virtual key | Personal LiteLLM virtual key, keys OpenWork creates for each person, or Microsoft Entra ID sign-in for a proxy that only accepts JWTs (rolling out) | OpenAI-compatible chat requests for models synced from your proxy | Supported (`openai`) | Syncs models and teams from LiteLLM. Embedding, image and audio models are skipped. LiteLLM JWT auth works with Microsoft Entra ID through [Microsoft sign-in](/ai-gateway/litellm#microsoft-sign-in), with a model list you enter instead of a sync; other identity providers are not supported |
+| [TrueFoundry](/ai-gateway/truefoundry) | Not supported (one admin key creates each person's key) | A personal access token OpenWork creates for each person's TrueFoundry user | OpenAI-compatible chat requests for the chat models synced from your TrueFoundry AI Gateway | Supported (`openai`) | Finds people by email, optionally adds missing users. Spend is tracked in TrueFoundry, not OpenWork. Embedding, image and audio models are skipped |
 
 All supported chat integrations support streaming on their streaming operation. Tool calling, reasoning, structured output, attachments and context limits depend on the **selected model and upstream API**, not just the provider row. Gateway is not a universal API translator: an OpenAI request cannot be sent to an Anthropic-only model merely by changing its model ID.
+
+**Workbot and headless cloud agents** (Workbot, OpenWork in Slack, and headless Cloud Automations) accept Gateway providers whose Gateway SDK maps to one of the cloud runner's three protocols:
+
+- `anthropic`: `@ai-sdk/anthropic` (direct Anthropic, Claude on Vertex AI, and Claude on Microsoft Foundry)
+- `openai-responses`: `@ai-sdk/openai`
+- `openai`: `@ai-sdk/openai-compatible`, `@openrouter/ai-sdk-provider`, and `@ai-sdk/amazon-bedrock/mantle`
+
+Providers whose native SDK is not supported directly by the cloud runner (Google Gemini, Google Vertex AI, classic Amazon Bedrock, Azure OpenAI, and Mistral) can be fronted by an OpenAI-compatible proxy such as [LiteLLM](/ai-gateway/litellm) or [TrueFoundry](/ai-gateway/truefoundry).
 
 ### What “compatible catalog provider” means
 
@@ -73,7 +81,34 @@ Supported SDK families are:
 
 A model that switches to a different SDK or contains unresolved configuration templates is excluded. Selecting it explicitly is rejected. **All models** means all compatible catalog models, not every model enabled in your upstream account. A new catalog model is not automatically granted to existing model groups.
 
-For an arbitrary endpoint or model definition outside this contract, use a [custom legacy provider](/cloud/share-with-your-team/custom-llm-provider). For LiteLLM, prefer the dedicated [Gateway integration](/ai-gateway/litellm) rather than the legacy custom-provider route.
+For any other OpenAI-compatible endpoint, add it as a [custom OpenAI-compatible provider](#custom-openai-compatible-providers). Use a [custom legacy provider](/cloud/share-with-your-team/custom-llm-provider) only for an endpoint or model definition the Gateway cannot route. For LiteLLM, prefer the dedicated [Gateway integration](/ai-gateway/litellm) rather than the legacy custom-provider route.
+
+## Custom OpenAI-compatible providers
+
+In **AI Gateway → AI Providers**, choose **Add provider**, then **Another provider** for anything with an OpenAI-compatible API, self-hosted included. Choose **Databricks AI Gateway** for chat models from your Databricks workspace. Both open the same four steps: **Connection**, **Fetch models**, **Choose models** and **Test and add**. **Add** turns on only after a test prompt to one model passes.
+
+### How OpenWork finds models
+
+On **Fetch models**, OpenWork asks the provider for its model list:
+
+- **Another provider:** OpenWork reads `/models` under the **API URL** and takes each ID from `data[].id`.
+- **Databricks AI Gateway:** enter your **Workspace URL** and key. OpenWork lists the chat model services in your workspace's Unity Catalog `system.ai` schema. For a scoped token, use the `unity-catalog` scope to list models and `ai-gateway` to run them. A key without catalog access still works if you enter model IDs yourself.
+
+When the provider lists nothing, add the models by hand on **Choose models**. Later, **Re-fetch models** on the provider's page runs the same lookup with the saved key.
+
+### Read a model list from another URL
+
+If your provider publishes its model list at another address or in other JSON fields, open **Model discovery settings** in the **Connection** step:
+
+| Field | What to enter |
+| --- | --- |
+| **Model list URL** | A path starting with `/`, such as `/catalog/models`, or a full URL. Leave it blank for automatic discovery. |
+| **Model list field** | The field that holds the list, such as `catalog.items`. The default is `data`. |
+| **Model ID field within each item** | The field that holds each ID, such as `identity.key`. The default is `id`. |
+
+Use dots for nested fields. Use `$` for a top-level array or for items that are plain strings. For example, if the list returns `{"catalog":{"items":[{"identity":{"key":"example-chat"}}]}}`, set **Model list field** to `catalog.items` and **Model ID field within each item** to `identity.key`.
+
+OpenWork reads the list with one GET request. A path starting with `/` uses the API URL's origin and the provider key. A full URL on a different origin gets no key, so that catalog must be public. Chat requests and model tests always use the **API URL**. The provider keeps these settings for **Re-fetch models**. To go back to automatic discovery, clear the URL and set the fields back to `data` and `id`.
 
 ## Usage and API boundaries
 

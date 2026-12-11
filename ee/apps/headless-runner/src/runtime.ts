@@ -1,3 +1,4 @@
+import { MAX_COMPRESSED_BYTES, reviewPresentation } from "@openwork/workbook"
 import { createApp } from "./app.js"
 import { BackgroundJobs } from "./background.js"
 import { SessionEvents } from "./events.js"
@@ -100,6 +101,11 @@ export async function createRuntime(config: Config, store: Store, stepHost?: Ste
     const { Computers, COMPUTER_DEFAULTS, createComputerProvider, createDifferentlyProvider, verifyDifferentlyTemplate } = await import("@openwork-ee/headless-computer")
     const deps = {
       files,
+      presentationReview: {
+        enabled: (id: string) => store.getSession(id)?.officeVisualReview === true,
+        maxBytes: MAX_COMPRESSED_BYTES,
+        inspect: reviewPresentation,
+      },
       readFile: (file: { name: string; bytes: Uint8Array }, counts: Parameters<typeof readToolFile>[1]) =>
         readToolFile({ name: file.name, mimeType: mediaTypeFor(file.name), data: Buffer.from(file.bytes).toString("base64") }, counts),
     }

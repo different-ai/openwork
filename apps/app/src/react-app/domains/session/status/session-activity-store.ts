@@ -343,7 +343,6 @@ export const useSessionActivityStore = create<SessionActivityStore>((set, get) =
             errorMessage: runActive ? null : record.errorMessage,
             compacting: runActive ? record.compacting : false,
             waitingPermissionIds: runActive ? record.waitingPermissionIds : [],
-            waitingQuestionIds: runActive ? record.waitingQuestionIds : [],
           };
         });
       }
@@ -376,7 +375,6 @@ export const useSessionActivityStore = create<SessionActivityStore>((set, get) =
         errorMessage: runActive ? null : record.errorMessage,
         compacting: runActive ? record.compacting : false,
         waitingPermissionIds: runActive ? record.waitingPermissionIds : [],
-        waitingQuestionIds: runActive ? record.waitingQuestionIds : [],
       });
     }));
   },
@@ -399,7 +397,6 @@ export const useSessionActivityStore = create<SessionActivityStore>((set, get) =
         errorMessage: runActive ? null : record.errorMessage,
         compacting: runActive ? record.compacting : false,
         waitingPermissionIds: runActive ? record.waitingPermissionIds : [],
-        waitingQuestionIds: runActive ? record.waitingQuestionIds : [],
       };
     }));
   },

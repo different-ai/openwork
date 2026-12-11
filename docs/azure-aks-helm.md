@@ -5,16 +5,17 @@ Related: `packaging/helm/openwork-ee`, `packaging/helm/openwork-ee/examples/valu
 
 This is the recommended Azure path for a first production-like OpenWork EE
 self-host install. Use Helm on Azure Kubernetes Service with Azure Database for
-MySQL Flexible Server. For web/API exposure, use the AKS application routing
-add-on's managed NGINX Ingress controller so OpenWork gets stable HTTPS host
-names through a standard Kubernetes `Ingress`.
+MySQL Flexible Server.
 
-Azure is moving long-term L7 traffic management toward Gateway API, and
-Microsoft notes that AKS application routing NGINX remains supported for
-production workloads through November 2026. The current OpenWork chart emits
-Ingress resources, so managed NGINX application routing is the simplest
-supported Azure path today. Treat Gateway API support as a future chart/platform
-hardening item.
+> **Warning:** Microsoft ended security patches for the AKS application-routing
+> managed NGINX Ingress add-on in November 2026. Review Microsoft's
+> [AKS application-routing documentation](https://learn.microsoft.com/en-us/azure/aks/app-routing)
+> and use a supported AKS ingress controller or external reverse proxy instead
+> of relying on the legacy managed NGINX add-on for production traffic. If you
+> also enable Workbot, configure your ingress controller or external reverse
+> proxy for unbuffered streaming and long-lived connections. The commands below
+> still show the legacy `webapprouting.kubernetes.azure.com` example until the
+> chart's ingress starter is updated.
 
 Do not use raw Kubernetes `LoadBalancer` Services as the normal Azure path for
 OpenWork. Azure Load Balancer is a layer 4 load balancer. It is useful for TCP
@@ -28,7 +29,7 @@ and host routing experience customers expect for auth and SSO.
 - optional OpenWork Gateway service, disabled by default (`inference.enabled`)
 - one Azure Database for MySQL Flexible Server database
 - one single-org OpenWork deployment
-- one managed NGINX Ingress entry point for web and API hosts
+- one HTTPS Ingress entry point for web and API hosts (via your supported AKS ingress controller or external reverse proxy)
 
 Azure owns the AKS cluster, node lifecycle, VNet networking, managed ingress
 controller, DNS, TLS certificate storage, MySQL Flexible Server, managed

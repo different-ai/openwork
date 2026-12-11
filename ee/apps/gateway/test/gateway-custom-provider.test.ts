@@ -3,6 +3,9 @@
 // and usage is priced from the saved model's cost when it has one.
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { createTrueFoundryClient, planTrueFoundryCatalog } from "../../den-api/src/llm/truefoundry.js"
+import { GATEWAY_EARLY_BUDGET_HEADER, GATEWAY_EARLY_UPSTREAM_READY, PROVIDER_BUDGET_ERROR_CODE, PROVIDER_BUDGET_ERROR_MESSAGE } from "@openwork/types/den/inference"
+import { gatewayAccountingUnavailableResponse } from "@openwork/types/den/gateway-usage-limits"
 import { Hono } from "hono"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import type { GatewayAccessRow } from "../src/provider-access.js"
@@ -16,6 +19,7 @@ process.env.DATABASE_URL ??= "mysql://fixture:fixture@127.0.0.1:1/fixture"
 process.env.DEN_DB_ENCRYPTION_KEY ??= "fixture-encryption-key-0000000000000000"
 const { registerGatewayRoutes, gatewayPathPrefix } = await import("../src/gateway.js")
 const { createProviderCatalog } = await import("@openwork-ee/gateway-catalog")
+const { isGatewayUsageAccountable } = await import("../src/usage-limits.js")
 
 const organizationId = createDenTypeId("organization")
 const orgMembershipId = createDenTypeId("member")
@@ -55,10 +59,16 @@ type Harness = { sent: Request[]; logs: GatewayRequestLogRow[]; priced: (boolean
 type UsageFixture = {
   providerId?: string
   selectedModel?: string
-  responseModel?: string
+  responseModel?: string | null
   reportedCost?: number
+  costInUSD?: number
+  resolvedModel?: string
+  missingTokens?: boolean
   stream?: boolean
   rejectUnpriced?: boolean
+  upstream?: () => Response | Promise<Response>
+  earlyMs?: number
+  loadTrueFoundryEnforcement?: import("../src/gateway.js").GatewayDependencies["loadTrueFoundryEnforcement"]
 }
 
 function app(settings: Record<string, unknown>, cost: Record<string, number> | null = null, usage: UsageFixture = {}) {
@@ -77,20 +87,24 @@ function app(settings: Record<string, unknown>, cost: Record<string, number> | n
   registerGatewayRoutes(api, {
     fetch: async (input, init) => {
       harness.sent.push(new Request(input, init))
+      if (usage.upstream) return usage.upstream()
       const completion = {
-        id: "chatcmpl-1", object: "chat.completion", model: usage.responseModel ?? selectedModel,
+        id: "chatcmpl-1", object: "chat.completion",
+        ...(usage.responseModel === null ? {} : { model: usage.responseModel ?? selectedModel }),
         choices: [{ index: 0, message: { role: "assistant", content: "OK" }, finish_reason: "stop" }],
-        usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500, cost: usage.reportedCost },
+        ...(usage.missingTokens ? {} : { usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500, cost: usage.reportedCost, costInUSD: usage.costInUSD } }),
       }
-      if (usage.stream) return new Response(`data: ${JSON.stringify(completion)}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } })
-      return Response.json(completion)
+      const headers = new Headers()
+      if (usage.resolvedModel !== undefined) headers.set("X-TfY-Resolved-Model", usage.resolvedModel)
+      if (usage.stream) return new Response(`data: ${JSON.stringify(completion)}\n\ndata: [DONE]\n\n`, { headers: { ...Object.fromEntries(headers), "content-type": "text/event-stream" } })
+      return Response.json(completion, { headers })
     },
     insertRequestLog: async (log) => { harness.logs.push(log) },
     updateRequestLog: async (log) => { harness.logs.push(log); return true },
     reporter: { request: () => {}, handledError: () => {} },
     checkUsage: async (input) => {
       harness.priced.push(input.priced)
-      return usage.rejectUnpriced && !input.priced ? new Response(null, { status: 503 }) : null
+      return usage.rejectUnpriced && !isGatewayUsageAccountable(input, null) ? gatewayAccountingUnavailableResponse() : null
     },
     loadGatewayProvider: async () => ({ ...provider(settings), provider_id: usage.providerId ?? "openwork-custom" }),
     loadGatewayAccess: async () => [row],
@@ -98,6 +112,8 @@ function app(settings: Record<string, unknown>, cost: Record<string, number> | n
     // A models.dev entry under the reserved id must not give custom rows an address.
     catalog: createProviderCatalog({ "openwork-custom": { npm: "@ai-sdk/openai-compatible", api: "https://models-dev.example/v1", env: [] } }),
     now: () => now,
+    responseStartMs: usage.earlyMs,
+    loadTrueFoundryEnforcement: usage.loadTrueFoundryEnforcement,
   })
   const send = () => api.request(`${gatewayPathPrefix}/${providerId}/chat/completions`, {
     method: "POST",
@@ -227,7 +243,200 @@ test("tracked unpriced routes check admission and keep reported cost, including 
   assert.equal(log?.metadata?.spend_tracking, "disabled")
 })
 
-test("a mixed-price alias uses only an identified target or upstream cost", async () => {
+for (const stream of [false, true]) {
+  for (const [label, body, header, costInUSD, expected, source, resolvedModel] of [
+    ["alias echo", "routes/chat", undefined, undefined, null, "unknown", undefined],
+    ["header beats body", "bedrock/opus", "bedrock/haiku", undefined, 385, "catalog_estimate", "bedrock/haiku"],
+    ["integration alias header", "routes/chat", "fast-endpoint", undefined, 385, "catalog_estimate", "fast-endpoint"],
+    ["unrecognized header", "bedrock/opus", "unknown-model", undefined, null, "unknown", undefined],
+    ["body-only attribution", "haiku", undefined, undefined, 385, "catalog_estimate", undefined],
+    ["reported cost only", "routes/chat", undefined, 0.001, 1000, "upstream", undefined],
+    ["zero beats estimate", "routes/chat", "bedrock/haiku", 0, 0, "upstream", "bedrock/haiku"],
+  ] as const) {
+    test(`mixed TrueFoundry settlement (${stream ? "SSE" : "JSON"}, ${label})`, async () => {
+      const selectedModel = "routes/chat"
+      const pricingTargets = [
+        { target: "bedrock/haiku", aliases: ["fast-endpoint"], cost: { input: 0.11, output: 0.55 } },
+        { target: "bedrock/opus", cost: { input: 4.4, output: 22 } },
+      ]
+      const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: {
+        trackUsageCosts: true, upstream: [{ id: selectedModel, config: { pricingTargets } }],
+      } }
+      const { harness, send } = app(settings, null, { providerId: "truefoundry", selectedModel, stream, responseModel: body, resolvedModel: header, costInUSD })
+      const response = await send()
+      assert.equal(response.status, 200)
+      await response.text()
+      const log = await settled(harness)
+      assert.equal(log?.cost_micro_usd, expected)
+      assert.equal(log?.metadata?.cost_source, source)
+      assert.equal(log?.metadata?.cost_complete, expected !== null)
+      assert.equal(log?.metadata?.response_model, body)
+      assert.equal(log?.metadata?.resolved_model, resolvedModel)
+      assert.deepEqual(harness.priced, [false])
+    })
+  }
+}
+
+for (const failure of [403, "timeout", 200] as const) {
+  test(`unverified discovery ${failure} cannot admit a provider-owned alias under a hard limit`, async () => {
+    const selectedModel = "routes/gpt-5.4"
+    const upstreamBaseUrl = "https://gateway.example.com/v1"
+    const controlPlaneUrl = "https://control.example.com"
+    const client = createTrueFoundryClient({ controlPlaneUrl, gatewayBaseUrl: upstreamBaseUrl }, async (input) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith("/users/register")) return Response.json({})
+      if (url.pathname === "/v1/models") return Response.json({ data: [{ id: selectedModel, owned_by: "routes" }] })
+      assert.equal(url.pathname, "/api/svc/v1/provider-integrations")
+      if (failure === "timeout") throw new DOMException("fixture timeout", "TimeoutError")
+      return failure === 200 ? Response.json({ data: [] }) : new Response(null, { status: failure })
+    })
+    const staleCost = { input: 2.5, output: 15 }
+    const { catalog: upstream } = await planTrueFoundryCatalog(client, "fixture-admin-key", async () => [{
+      id: "openai", name: "OpenAI", npm: null, env: [], api: null, doc: null, config: {},
+      models: [{ id: "gpt-5.4", name: "GPT-5.4", config: { cost: staleCost } }],
+    }], [{ id: selectedModel, name: selectedModel, config: { cost: staleCost } }])
+    assert.equal(upstream[0]?.id, selectedModel)
+    assert.equal(upstream[0]?.config.cost, undefined)
+    const settings = { upstreamBaseUrl, truefoundry: { trackUsageCosts: true, upstream } }
+    const { harness, send } = app(settings, staleCost, { providerId: "truefoundry", selectedModel, rejectUnpriced: true })
+    const response = await send()
+    assert.equal(response.status, 503)
+    assert.deepEqual(harness.priced, [false])
+    assert.deepEqual(harness.sent, [])
+  })
+}
+
+for (const stream of [false, true]) {
+  test(`single-target TrueFoundry pricing distinguishes verified, echoed, and unverified headers (${stream ? "SSE" : "JSON"})`, async (t) => {
+    const selectedModel = "routes/chat"
+    const target = "aws-bedrock/eu.anthropic.claude-haiku-5-5"
+    const unexpected = "aws-bedrock/eu.anthropic.claude-opus-5-5"
+    const cost = { input: 0.11, output: 0.55 }
+    const pricingTargets = [{ target, cost }]
+    const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: {
+      trackUsageCosts: true, upstream: [{ id: selectedModel, config: { cost, pricingTargets } }],
+    } }
+    const warning = t.mock.method(console, "warn", () => {})
+    for (const [resolvedModel, costInUSD, expected, source, complete, verified] of [
+      [undefined, undefined, 385, "catalog_estimate", true, undefined],
+      [target, undefined, 385, "catalog_estimate", true, target],
+      [`tenant/providers/${target}`, undefined, 385, "catalog_estimate", true, target],
+      [`tenant:${target}`, undefined, 385, "catalog_estimate", true, target],
+      [selectedModel, undefined, 385, "catalog_estimate", true, undefined],
+      ["chat", undefined, 385, "catalog_estimate", true, undefined],
+      [unexpected, undefined, 385, "selected_model_estimate", false, undefined],
+      ["", undefined, 385, "selected_model_estimate", false, undefined],
+      [unexpected, 0.003, 3000, "upstream", true, undefined],
+    ] as const) {
+      const { harness, send } = app(settings, cost, { providerId: "truefoundry", selectedModel, stream, resolvedModel, costInUSD, rejectUnpriced: true })
+      const response = await send()
+      assert.equal(response.status, 200)
+      await response.text()
+      const log = await settled(harness)
+      assert.equal(log?.cost_micro_usd, expected)
+      assert.equal(log?.metadata?.cost_source, source)
+      assert.equal(log?.metadata?.cost_complete, complete)
+      assert.equal(log?.metadata?.resolved_model, verified)
+      assert.equal(log?.metadata?.resolved_model_unverified, complete ? undefined : true)
+      assert.deepEqual(harness.priced, [true])
+    }
+    assert.deepEqual(warning.mock.calls.map(({ arguments: [, fields] }) => fields), [
+      { stage: "settlement", reason: "resolved_model_unverified", costSource: "selected_model_estimate" },
+      { stage: "settlement", reason: "resolved_model_unverified", costSource: "selected_model_estimate" },
+    ])
+  })
+}
+
+test("a fully known mixed route fails hard-limit admission before dispatch", async () => {
+  const selectedModel = "routes/production"
+  const pricingTargets = [
+    { target: "first/model-a", cost: { input: 2, output: 8 } },
+    { target: "second/model-b", cost: { input: 4, output: 6 } },
+  ]
+  const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: {
+    trackUsageCosts: true, upstream: [{ id: selectedModel, config: { pricingTargets } }],
+  } }
+  const { harness, send } = app(settings, { input: 2, output: 8 }, { providerId: "truefoundry", selectedModel, rejectUnpriced: true })
+  assert.equal((await send()).status, 503)
+  assert.deepEqual(harness.priced, [false])
+  assert.equal(harness.sent.length, 0)
+})
+
+test("an ambiguous bare Claude response stays unpriced, while full target IDs stay exact", async () => {
+  const selectedModel = "routes/production"
+  const standard = "anthropic/claude-sonnet-5-5"
+  const regional = "aws-bedrock/eu.anthropic.claude-sonnet-5-5"
+  const pricingTargets = [
+    { target: standard, cost: { input: 2, output: 10 } },
+    { target: regional, cost: { input: 2.2, output: 11 } },
+  ]
+  const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: {
+    trackUsageCosts: true, upstream: [{ id: selectedModel, config: { pricingTargets } }],
+  } }
+  for (const [responseModel, cost, source] of [
+    ["claude-sonnet-5-5", null, "unknown"],
+    [standard, 7000, "catalog_estimate"],
+    [regional, 7700, "catalog_estimate"],
+  ] as const) {
+    const { harness, send } = app(settings, null, { providerId: "truefoundry", selectedModel, responseModel })
+    const response = await send()
+    assert.equal(response.status, 200)
+    await response.text()
+    const log = await settled(harness)
+    assert.equal(log?.cost_micro_usd, cost, responseModel)
+    assert.equal(log?.metadata?.cost_source, source)
+    assert.equal(log?.metadata?.cost_complete, cost !== null)
+    assert.equal(log?.metadata?.response_model, responseModel)
+  }
+})
+
+for (const [responseModel, regional, input, output] of [
+  ["claude-opus-4-6", "aws-bedrock/au.anthropic.claude-opus-4-6-v1", 5, 25],
+  ["claude-haiku-4-5-20251001", "aws-bedrock/eu.anthropic.claude-haiku-4-5-20251001-v1:0", 1, 5],
+  ["claude-opus-4-6", "vertex/claude-opus-4-6@default", 5, 25],
+] as const) {
+  test(`bare ${responseModel} cannot rule out ${regional}`, async () => {
+    const selectedModel = "routes/production"
+    const pricingTargets = [
+      { target: `anthropic/${responseModel}`, cost: { input, output } },
+      { target: regional, cost: { input: input * 1.1, output: output * 1.1 } },
+    ]
+    const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: {
+      trackUsageCosts: true, upstream: [{ id: selectedModel, config: { pricingTargets } }],
+    } }
+    const { harness, send } = app(settings, null, { providerId: "truefoundry", selectedModel, responseModel })
+    const response = await send()
+    assert.equal(response.status, 200)
+    await response.text()
+    const log = await settled(harness)
+    assert.equal(log?.cost_micro_usd, null)
+    assert.equal(log?.metadata?.cost_source, "unknown")
+    assert.equal(log?.metadata?.cost_complete, false)
+    assert.equal(log?.metadata?.response_model, responseModel)
+  })
+}
+
+test("uniform routes settle at the shared catalog rate even when the response is not a target ID", async () => {
+  const selectedModel = "routes/claude-sonnet-5-5"
+  const cost = { input: 2, output: 8 }
+  for (const targetIds of [["first/model-a"], ["first/model-a", "second/model-b"]]) {
+    const pricingTargets = targetIds.map((target) => ({ target, cost }))
+    const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: {
+      trackUsageCosts: true, upstream: [{ id: selectedModel, config: { cost, pricingTargets } }],
+    } }
+    for (const responseModel of [selectedModel, "gpt-5.5"]) {
+      const { harness, send } = app(settings, cost, { providerId: "truefoundry", selectedModel, responseModel, rejectUnpriced: true })
+      const response = await send()
+      assert.equal(response.status, 200)
+      await response.text()
+      const log = await settled(harness)
+      assert.equal(log?.cost_micro_usd, 6000)
+      assert.equal(log?.metadata?.cost_source, "catalog_estimate")
+    }
+  }
+})
+
+test("a partially priced alias uses only an identified target or upstream cost", async () => {
   const selectedModel = "routes/production"
   const pricingTargets = [
     { target: "first/model-a", cost: { input: 2, output: 8 } },
@@ -248,5 +457,165 @@ test("a mixed-price alias uses only an identified target or upstream cost", asyn
     assert.deepEqual(harness.priced, [false])
     assert.equal(log?.upstream_model, selectedModel)
     assert.equal(log?.cost_micro_usd, expected, responseModel)
+  }
+})
+
+test("provider budgets bypass local admission for a mixed route but still record its verified private cost", async () => {
+  const selectedModel = "routes/auto"
+  const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: {
+    budgetAuthority: "provider", trackUsageCosts: true, upstream: [{ id: selectedModel, config: { pricingTargets: [
+      { target: "first/model-a", privatePricing: { cost: { input: 2, output: 8 } } },
+      { target: "second/model-b", cost: { input: 4, output: 6 } },
+    ] } }],
+  } }
+  for (const stream of [false, true]) {
+    const { harness, send } = app(settings, null, { providerId: "truefoundry", selectedModel, resolvedModel: "first/model-a", rejectUnpriced: true, stream })
+    const response = await send()
+    assert.equal(response.status, 200)
+    await response.text()
+    assert.equal(harness.sent.length, 1)
+    assert.deepEqual(harness.priced, [])
+    const log = await settled(harness)
+    assert.equal(log?.cost_micro_usd, 6000)
+    assert.equal(log?.metadata?.cost_source, "provider_manifest")
+    assert.equal(log?.metadata?.cost_complete, true)
+  }
+})
+
+test("a catalog outage preserves hard-limit dispatch only until verified direct pricing expires", async () => {
+  const selectedModel = "azure/deployment"
+  const providerId = "truefoundry"
+  const providers = [{ id: "azure", name: "Azure", npm: null, env: [], doc: null, api: null, config: {}, models: [
+    { id: "gpt-example", name: "Fixture model", config: { cost: { input: 2, output: 8 } } },
+  ] }]
+  const sync = async (foundationModel: string, age: number, loadCatalog: () => Promise<typeof providers>, previous?: Awaited<ReturnType<typeof planTrueFoundryCatalog>>["catalog"]) => {
+    const client = createTrueFoundryClient({ controlPlaneUrl: "https://control.example.com", gatewayBaseUrl: "https://gateway.example.com" }, async (input) => {
+      const path = new URL(String(input)).pathname
+      if (path.endsWith("/users/register")) return Response.json({})
+      if (path === "/models") return Response.json({ data: [{ id: selectedModel }] })
+      assert.equal(path, "/api/svc/v1/provider-integrations")
+      return Response.json({ data: [{ providerAccount: { manifest: { name: "azure", type: "provider-account/azure-openai" } }, manifest: { name: "deployment", type: "integration/model/azure-openai", foundation_model: foundationModel } }] })
+    })
+    return planTrueFoundryCatalog(client, "fixture-admin-key", loadCatalog, previous, () => now.getTime() - age)
+  }
+  const unavailable = async () => { throw new Error("catalog unavailable") }
+  const age = 86_399_999
+  const healthy = await sync("gpt-example", age, async () => providers)
+  for (const [foundation, expected] of [["gpt-example", 200], ["gpt-changed", 503]] as const) {
+    const { catalog: upstream, discoveryWarning } = await sync(foundation, 0, unavailable, healthy.catalog)
+    const { harness, send } = app({ upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: { trackUsageCosts: true, upstream } }, null, { providerId, selectedModel, rejectUnpriced: true })
+    assert.match(discoveryWarning ?? "", /Public model pricing could not be refreshed/)
+    assert.equal((await send()).status, expected)
+    assert.deepEqual(harness.priced, [expected === 200])
+    assert.equal(harness.sent.length, Number(expected === 200))
+  }
+  const older = await sync("gpt-example", age + 1, async () => providers)
+  const { catalog: upstream } = await sync("gpt-example", 1, unavailable, older.catalog)
+  const { harness, send } = app({ upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: { trackUsageCosts: true, upstream } }, { input: 2, output: 8 }, { providerId, selectedModel, rejectUnpriced: true })
+  assert.equal((await send()).status, 503, "Gateway must expire cached pricing without another sync")
+  assert.deepEqual(harness.priced, [false])
+})
+
+for (const [selectedModel, responseModel] of [
+  ["openai/gpt-example-2024-05-13", "gpt-example-2024-08-06"],
+  ["bedrock/eu.anthropic.claude-example", "us.anthropic.claude-example-20260101-v1:0"],
+]) {
+  test(`conflicting direct ${selectedModel} response qualifiers settle only reported spend`, async () => {
+    for (const [body, header] of [[responseModel, selectedModel], [responseModel, responseModel], [selectedModel, responseModel]]) {
+      for (const costInUSD of [undefined, 0]) {
+        const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: { trackUsageCosts: true } }
+        const { harness, send } = app(settings, { input: 2, output: 8 }, { providerId: "truefoundry", selectedModel, responseModel: body, costInUSD, resolvedModel: header })
+        await (await send()).text()
+        const log = await settled(harness)
+        assert.equal(log?.cost_micro_usd, costInUSD ?? null)
+        assert.equal(log?.metadata?.cost_source, costInUSD === 0 ? "upstream" : "unknown")
+      }
+    }
+  })
+}
+
+const budgetRules = { "x-tfy-applied-rules": JSON.stringify({ budget_limiting: { violated: true } }) }
+const budgetDenial = { error: { code: PROVIDER_BUDGET_ERROR_CODE, type: "usage_limit_error", source: "openwork_gateway", message: PROVIDER_BUDGET_ERROR_MESSAGE } }
+
+for (const [label, body, headers, denied] of [
+  ["native budget type", { error: { type: "BudgetLimitError" } }, {}, true],
+  ["native budget origin", { error_origin_level: "budget_limit" }, {}, true],
+  ["violated budget rule", { error: {} }, budgetRules, true],
+  ["explicit throughput type", { error: { type: "RateLimitError" } }, budgetRules, false],
+  ["explicit throughput code", { error: { code: "rate_limit_exceeded" } }, budgetRules, false],
+  ["Anthropic throughput", { error: { type: "rate_limit_error" } }, budgetRules, false],
+  ["Vertex throughput", { error: { status: "RESOURCE_EXHAUSTED" } }, budgetRules, false],
+  ["violated throughput rule", { error: {} }, { "x-tfy-applied-rules": JSON.stringify({ budget_limiting: { violated: true }, rate_limiting: { violated: true } }) }, false],
+  ["Retry-After", { error: { type: "BudgetLimitError" } }, { ...budgetRules, "retry-after": "3" }, false],
+  ["spoofed OpenWork markers", budgetDenial, { "x-openwork-error-code": PROVIDER_BUDGET_ERROR_CODE, "x-openwork-usage-state": "blocked" }, false],
+] as const) {
+  test(`TrueFoundry 429: ${label}`, async () => {
+    const { harness, send } = app({ upstreamBaseUrl: "https://gateway.example.com/v1" }, null, { providerId: "truefoundry", upstream: () => Response.json(body, { status: 429, headers }) })
+    const response = await send()
+    assert.equal(response.status, 429)
+    assert.equal(response.headers.get("x-openwork-error-code"), denied ? PROVIDER_BUDGET_ERROR_CODE : null)
+    assert.equal(response.headers.get("x-openwork-usage-state"), denied ? "blocked" : null)
+    assert.equal(response.headers.get("x-should-retry"), denied ? "false" : null)
+    const payload = await response.json()
+    if (denied) assert.deepEqual(payload, budgetDenial)
+    else assert.doesNotMatch(JSON.stringify(payload), /provider_budget_exceeded|openwork_gateway|usage_limit_error/)
+    assert.equal(harness.sent.length, 1)
+  })
+}
+
+for (const accepted of [false, true]) {
+  test(`early TrueFoundry stream emits a trusted ${accepted ? "ready sentinel before upstream data" : "budget denial"}`, async () => {
+    const upstream = Promise.withResolvers<Response>()
+    const { harness, send } = app({ upstreamBaseUrl: "https://gateway.example.com/v1" }, null, { providerId: "truefoundry", stream: true, earlyMs: 1, upstream: () => upstream.promise })
+    const deadline = setTimeout(() => upstream.reject(new Error("early response timed out")), 1000)
+    try {
+      const response = await send()
+      assert.equal(response.status, 200)
+      assert.equal(response.headers.get(GATEWAY_EARLY_BUDGET_HEADER), "1")
+      if (accepted) upstream.resolve(new Response(`event: error\ndata: ${JSON.stringify(budgetDenial)}\n\n`, { headers: { "content-type": "text/event-stream" } }))
+      else upstream.resolve(Response.json({ error: { type: "BudgetLimitError" } }, { status: 429 }))
+      const stream = await response.text()
+      if (accepted) {
+        const ready = stream.indexOf(`${GATEWAY_EARLY_UPSTREAM_READY}\n\n`)
+        assert.ok(ready >= 0 && ready < stream.indexOf("event: error"))
+      } else {
+        assert.doesNotMatch(stream, /upstream ready/)
+        assert.match(stream, /^event: error\ndata: .*provider_budget_exceeded/m)
+      }
+      assert.equal(harness.sent.length, 1)
+    } finally { clearTimeout(deadline) }
+  })
+}
+
+
+test("a stale replica cannot bypass restored OpenWork limits or disable active tracking", async () => {
+  for (const replica of [{ budgetAuthority: "provider", trackUsageCosts: true }, { budgetAuthority: "openwork", trackUsageCosts: false }]) {
+    let checks = 0
+    const { harness, send } = app({ upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: { ...replica, lastSyncedAt: "stale" } }, null, {
+      providerId: "truefoundry", rejectUnpriced: true,
+      loadTrueFoundryEnforcement: async () => { checks++; return { budgetAuthority: "openwork", trackUsageCosts: true, status: "active" } },
+    })
+    assert.equal((await send()).status, 503)
+    assert.deepEqual(harness.priced, [false])
+    assert.equal(checks, 1)
+    assert.equal(harness.sent.length, 0)
+  }
+})
+
+test("a budget denial retains reported zero and never estimates omitted spend", async () => {
+  for (const costInUSD of [0, undefined]) {
+    const selectedModel = "openai/direct"
+    const { harness, send } = app({ upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: { trackUsageCosts: true } }, { input: 4, output: 4 }, {
+      providerId: "truefoundry", selectedModel,
+      upstream: () => Response.json({ model: selectedModel, error: { type: "BudgetLimitError" }, usage: { prompt_tokens: 5, completion_tokens: 1, costInUSD } },
+        { status: 429, headers: { "x-tfy-resolved-model": selectedModel } }),
+    })
+    const response = await send()
+    assert.equal(response.headers.get("x-openwork-error-code"), PROVIDER_BUDGET_ERROR_CODE)
+    await response.text()
+    const entry = await settled(harness)
+    assert.equal(entry?.cost_micro_usd, costInUSD ?? null)
+    assert.equal(entry?.metadata?.cost_source, costInUSD === 0 ? "upstream" : "unknown")
+    assert.equal(entry?.metadata?.resolved_model, selectedModel)
   }
 })

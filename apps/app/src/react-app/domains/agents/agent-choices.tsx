@@ -1,12 +1,24 @@
+import { useState } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 
-export type AgentChoice = {
+type AgentChoiceBase = {
   id: string;
   label: string;
-  muted?: boolean;
   disabled?: boolean;
-  onSelect: () => void;
 };
+
+type AgentTextChoice = AgentChoiceBase & {
+  onSubmit: (text: string) => Promise<boolean>;
+};
+
+export type AgentChoice = (AgentChoiceBase & {
+  muted?: boolean;
+  onSelect: () => void;
+}) | AgentTextChoice;
 
 export function AgentChoices(props: { title?: string; choices: AgentChoice[]; description?: string | null }) {
   return (
@@ -14,7 +26,9 @@ export function AgentChoices(props: { title?: string; choices: AgentChoice[]; de
       {props.title ? <p className="pb-1 text-[13px] font-medium text-dls-text">{props.title}</p> : null}
       {props.description ? <p className="pb-1 text-xs text-dls-secondary">{props.description}</p> : null}
       <div className="flex flex-col">
-        {props.choices.map((choice, index) => (
+        {props.choices.map((choice, index) => "onSubmit" in choice ? (
+          <AgentTextChoiceRow key={choice.id} choice={choice} index={index} />
+        ) : (
           <button
             key={choice.id}
             type="button"
@@ -26,13 +40,58 @@ export function AgentChoices(props: { title?: string; choices: AgentChoice[]; de
               choice.muted ? "text-dls-secondary" : "text-dls-text",
             )}
           >
-            <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded-md border border-dls-border bg-dls-surface text-[11px] font-medium text-dls-secondary group-hover/choice:border-gray-8">
-              {String.fromCharCode(65 + index)}
-            </span>
+            <ChoiceLetter index={index} />
             <span className="min-w-0 truncate">{choice.label}</span>
           </button>
         ))}
       </div>
     </div>
+  );
+}
+
+function ChoiceLetter({ index }: { index: number }) {
+  return (
+    <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded-md border border-dls-border bg-dls-surface text-[11px] font-medium text-dls-secondary group-hover/choice:border-gray-8">
+      {String.fromCharCode(65 + index)}
+    </span>
+  );
+}
+
+function AgentTextChoiceRow({ choice, index }: { choice: AgentTextChoice; index: number }) {
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const disabled = choice.disabled || sending;
+  const trimmed = text.trim();
+
+  return (
+    <form
+      data-agent-choice={choice.id}
+      className="-mx-2 flex items-center gap-3 px-2 py-1.5"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (disabled || !trimmed) return;
+        setSending(true);
+        try {
+          if (await choice.onSubmit(trimmed)) setText("");
+        } finally {
+          setSending(false);
+        }
+      }}
+    >
+      <ChoiceLetter index={index} />
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <Input
+          aria-label={choice.label}
+          placeholder={choice.label}
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          disabled={disabled}
+        />
+        <Button type="submit" variant="secondary" disabled={disabled || !trimmed} aria-label={t("agents.chat_send")}>
+          {t("question_modal.custom_answer_send")}
+        </Button>
+      </div>
+    </form>
   );
 }

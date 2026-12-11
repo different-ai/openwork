@@ -14,6 +14,7 @@
       "types": "./src/artifact.ts",
       "default": "./src/artifact.ts"
     },
+    "./office-visual-preview": "./src/office-visual-preview.tsx",
     "./styles.css": "./src/styles.css"
   },
   "sideEffects": [
@@ -26,6 +27,7 @@
   "dependencies": {
     "@base-ui/react": "^1.4.1",
     "@openwork/workbook": "workspace:*",
+    "@p10node/office-engine": "0.20.0",
     "lucide-react": "^0.577.0",
     "marked": "^17.0.1",
     "zod": "^4.6.6"

@@ -1,5 +1,47 @@
 import { z } from "zod";
 
+export const BUDGET_AUTHORITIES = ["openwork", "provider"] as const;
+export type BudgetAuthority = (typeof BUDGET_AUTHORITIES)[number];
+
+export const GATEWAY_QUOTA_ADAPTER = "openwork_gateway_quota";
+export const PROVIDER_BUDGET_ERROR_CODE = "provider_budget_exceeded";
+export const PROVIDER_BUDGET_ERROR_MESSAGE = "Your organization's model provider spending budget has been reached. Check your usage or switch to another model.";
+export const GATEWAY_EARLY_BUDGET_HEADER = "x-openwork-early-budget";
+export const GATEWAY_EARLY_UPSTREAM_READY = ": openwork upstream ready";
+
+function transportField(value: unknown, key: string): unknown {
+  return value && typeof value === "object" ? Reflect.get(value, key) : undefined;
+}
+
+const URL_FIELDS = ["url", "requestUrl", "responseUrl"];
+const ORIGIN_FIELDS = ["origin", "requestOrigin", "responseOrigin"];
+
+function collectFields(records: readonly unknown[], keys: readonly string[], mappedPrefix: string): string[] {
+  return [...new Set(records.flatMap((record) => {
+    if (!record || typeof record !== "object") return [];
+    const mappedKeys = Object.keys(record).filter((key) => key.startsWith(mappedPrefix));
+    return [...keys, ...mappedKeys].map((key) => transportField(record, key)).filter((value): value is string => typeof value === "string");
+  }))];
+}
+
+export function inferenceErrorTransport(error: unknown) {
+  const cause = transportField(error, "cause");
+  const records = [error, transportField(error, "data"), cause, transportField(cause, "data")].flatMap((record) =>
+    [record, transportField(record, "metadata"), transportField(record, "request"), transportField(record, "response")]);
+  return {
+    urls: collectFields(records, URL_FIELDS, "openworkTransportUrl"),
+    origins: collectFields(records, ORIGIN_FIELDS, "openworkTransportOrigin"),
+  };
+}
+
+export function inferenceErrorTransportMetadata(error: unknown): Record<string, string> {
+  const { urls, origins } = inferenceErrorTransport(error);
+  return {
+    ...Object.fromEntries(urls.map((url, index) => [`openworkTransportUrl${index}`, url])),
+    ...Object.fromEntries(origins.map((origin, index) => [`openworkTransportOrigin${index}`, origin])),
+  };
+}
+
 export const INFERENCE_USAGE_CONVERSION_FACTOR = 100_000_000;
 
 function readOrganizationMetadata(input: unknown): Record<string, unknown> {

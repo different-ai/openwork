@@ -10,6 +10,7 @@ import {
   integrationQueryKeys,
 } from "./integration-data";
 import { parsePluginAccessGrants, pluginAccessQueryKeys } from "./plugin-access-data";
+import { isSourceManagedSkill } from "./skill-preview-model";
 
 export type PluginCategory =
   | "integrations"
@@ -23,6 +24,7 @@ export type PluginSkill = {
   name: string;
   description: string;
   body?: string;
+  synced?: boolean;
 };
 
 export type PluginHookEvent =
@@ -584,6 +586,7 @@ function parseMembershipConfigObject(entry: unknown) {
     rawSourceText: latestVersion ? asString(latestVersion.rawSourceText) : null,
     normalizedPayload,
     objectType,
+    synced: isSourceManagedSkill(configObject.sourceMode, configObject.connectorInstanceId),
     title,
   };
 }
@@ -673,6 +676,7 @@ function buildDenPlugin(pluginItem: Record<string, unknown>, contents: unknown):
       name: item.title,
       description: item.description,
       body: item.rawSourceText ? parseSkillMarkdown(item.rawSourceText).body.trim() : "",
+      synced: item.synced,
     } satisfies PluginSkill));
   const agents = membershipItems
     .filter((item) => item.objectType === "agent")

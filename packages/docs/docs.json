@@ -406,6 +406,7 @@
             "group": "Overview",
             "pages": [
               "start-here/self-host",
+              "self-host/phased-rollout",
               "self-host/evaluate-with-docker-compose"
             ]
           },

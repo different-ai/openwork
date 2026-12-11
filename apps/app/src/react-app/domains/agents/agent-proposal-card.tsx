@@ -134,7 +134,12 @@ export function AgentProposalCard(props: SessionProposalCardProps) {
             onSelect: () => start.mutate(),
           },
           { id: "cadence", label: t("agents.start_cadence"), disabled: start.isPending || props.readOnly, onSelect: () => props.setPrompt(t("agents.start_cadence_prompt")) },
-          { id: "else", label: t("agents.start_else"), muted: true, disabled: start.isPending || props.readOnly, onSelect: () => props.setPrompt("") },
+          {
+            id: "else",
+            label: t("agents.start_else"),
+            disabled: start.isPending || props.readOnly || props.submitPromptDisabled,
+            onSubmit: props.submitPrompt,
+          },
         ]}
       />
     </div>

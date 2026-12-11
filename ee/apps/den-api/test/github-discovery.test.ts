@@ -171,6 +171,14 @@ test("a synced skill lists every file in its folder, images included, and its re
     ["references/voice.md", "plugins/brand/skills/brand-guidelines/references/voice.md", 10],
   ])
   assert.deepEqual(githubSkillFolderFiles({ skillPath: "plugins/brand/README.md", treeEntries }), [])
+  const withNestedSkill = [
+    blob("SKILL.md", "1".repeat(40)),
+    blob("README.md", "2".repeat(40)),
+    blob("skills/inner/SKILL.md", "3".repeat(40)),
+    blob("skills/inner/references/big.png", "4".repeat(40)),
+  ]
+  assert.deepEqual(githubSkillFolderFiles({ skillPath: "SKILL.md", treeEntries: withNestedSkill }).map((file) => file.path), ["README.md"])
+  assert.deepEqual(githubSkillFolderFiles({ skillPath: "skills/inner/SKILL.md", treeEntries: withNestedSkill }).map((file) => file.path), ["references/big.png"])
 
   const skillSha = "a".repeat(40)
   const revision = githubSkillFolderRevisionRef({ skillSha, files })

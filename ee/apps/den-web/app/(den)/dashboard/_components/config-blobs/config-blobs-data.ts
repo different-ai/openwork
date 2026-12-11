@@ -285,7 +285,7 @@ export function useConfigRequestAction(orgId: string | null, id: string) {
   });
 }
 
-export async function downloadConfigFile(orgId: string, path: string, fileName: string, fallback: string): Promise<void> {
+export async function downloadConfigFile(orgId: string, path: string, fileName: string, fallback: string): Promise<{ fileName: string; omission: string | null }> {
   const response = await requestResponse(
     path,
     {
@@ -317,6 +317,7 @@ export async function downloadConfigFile(orgId: string, path: string, fileName: 
   anchor.click();
   anchor.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return { fileName: resolvedName, omission: response.headers.get("X-Config-Automations-Omitted") };
 }
 
 const DOWNLOAD_REAUTH_PROMPT: ReauthPrompt = {
@@ -326,10 +327,17 @@ const DOWNLOAD_REAUTH_PROMPT: ReauthPrompt = {
 
 export function useConfigDownload(orgId: string | null) {
   const { runReauthableAction } = useOrgDashboard();
-  return async function download(path: string, fileName: string, fallback: string): Promise<void> {
+  return createConfigDownload(orgId, runReauthableAction);
+}
+
+export function createConfigDownload(orgId: string | null, runReauthableAction: ReturnType<typeof useOrgDashboard>["runReauthableAction"]) {
+  return async function download(path: string, fileName: string, fallback: string, onDownloaded?: (result: { fileName: string; omission: string | null }) => void): Promise<void> {
     if (!orgId) throw new Error(fallback);
     try {
-      await runReauthableAction("Download config", () => downloadConfigFile(orgId, path, fileName, fallback), DOWNLOAD_REAUTH_PROMPT);
+      await runReauthableAction("Download config", async () => {
+        const result = await downloadConfigFile(orgId, path, fileName, fallback);
+        onDownloaded?.(result);
+      }, DOWNLOAD_REAUTH_PROMPT);
     } catch (cause) {
       if (cause instanceof Error && cause.message === WORKSPACE_REAUTH_SECURITY_MESSAGE) {
         throw new Error("Not downloaded. Confirm it's you to download the file.");

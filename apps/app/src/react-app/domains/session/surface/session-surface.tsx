@@ -173,7 +173,7 @@ import {
   workspaceSyncStreamKey,
 } from "@/react-app/domains/session/sync/session-sync";
 import { resolveForkBoundaryId } from "@/react-app/domains/session/sync/transcript-reconcile";
-import { submitAfterDismissingSessionQuestions } from "@/react-app/domains/session/sync/session-question-dismissal";
+import { settleStoppedSessionQuestions, submitAfterDismissingSessionQuestions } from "@/react-app/domains/session/sync/session-question-dismissal";
 import {
   claimComposerSessionDraftScope,
   composerDraftNeedsHydration,
@@ -195,6 +195,7 @@ import {
   type ComposerSessionState,
   useComposerStateStore,
 } from "./composer-state-store";
+import { composerWithWithdrawnFollowUps } from "./composer/undelivered-follow-ups";
 import { MessageList } from "@/components/chat/message-list";
 import { MessageListProvider, type DispatchAction } from "@/components/chat/message-list-provider";
 import { createPortableReplyCopyAdapter } from "./message-copy-actions";
@@ -220,10 +221,11 @@ import {
   authenticateChatConnection,
   type ChatMcpReconnectScope,
 } from "./mcp-chat-reconnect";
-import { OpenTargetProvider, type OpenTargetOptions } from "@/lib/target-provider";
+import { OpenTargetProvider, useOfficeVisualReview, type OpenTargetOptions } from "@/lib/target-provider";
 import { createFileActionController, fileActionDesktopOs, fileActionRuntimeKey } from "../artifacts/file-actions/run-file-action";
 import { RAN_COMMAND_NOTE_SOURCE, ranCommandNote, runCommandPrompt } from "./run-command-prompt";
 import { fileOriginForRuntime, verifySessionOpenTargets } from "../artifacts/resolve-open-target";
+import { createMarkdownDeliveryTracker, markdownDeliveryTarget, resolveMarkdownDelivery } from "../artifacts/markdown-delivery";
 import type { ThreadStatus } from "@/lib/messages";
 import {
   EnvironmentVariableProvider,
@@ -824,6 +826,7 @@ export type SessionSurfaceProps = {
   sessionTitle?: string;
 
   onOpenTarget?: (target: OpenTarget, options?: OpenTargetOptions, sessionId?: string) => void;
+  onMarkdownDelivery?: (target: OpenTarget) => void;
   environmentRuntimeKey?: string | null;
   onApplyEnvironmentChanges?: () => Promise<ApplyEnvironmentChangesResult>;
 };
@@ -1072,8 +1075,18 @@ function restoreStoppedQueue(sessionId: string) {
 function restoreUndeliveredInput(sessionId: string, owner: string, input: readonly UndeliveredInput[]) {
   const withdrawn = new Set(input.map((item) => item.id));
   const composerState = useComposerStateStore.getState();
-  composerState.setDraft(sessionId, [getComposerDraft(composerState, sessionId), ...input.map((item) => item.text)]
-    .filter((text) => text.trim().length > 0).join("\n\n"));
+  const sent = new Map((composerState.pendingMessages[owner] ?? []).map((item) => [item.serverMessageId ?? item.draft.messageId, item.composer]));
+  const restored = composerWithWithdrawnFollowUps({
+    draft: getComposerDraft(composerState, sessionId),
+    attachments: getComposerAttachments(composerState, sessionId),
+    mentions: getComposerMentions(composerState, sessionId),
+    pasteParts: getComposerPasteParts(composerState, sessionId),
+    revertMessageId: null,
+  }, input, sent);
+  composerState.setDraft(sessionId, restored.draft);
+  composerState.setAttachments(sessionId, restored.attachments);
+  composerState.setMentions(sessionId, restored.mentions);
+  composerState.setPasteParts(sessionId, restored.pasteParts);
   useComposerStateStore.setState((state) => ({ pendingMessages: {
     ...state.pendingMessages,
     [owner]: (state.pendingMessages[owner] ?? []).filter((item) => !withdrawn.has(item.serverMessageId ?? item.draft.messageId ?? "")),
@@ -1662,6 +1675,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     [snapshot, snapshotOwnerMatches, transcriptState, hasFullHistory, openingHistory.latestHistory, openingHistory.pageMessages],
   );
   const pendingMessages = useComposerStateStore((state) => state.pendingMessages[sessionOwner]);
+  const waitingFollowUpIds = useFollowUpDeliveryStore((state) =>
+    state.booksByWorkspaceId[props.workspaceId]?.[props.sessionId] ?? NO_WAITING_FOLLOW_UPS);
   const [submittedMessage, setSubmittedMessage] = useState<{ owner: string; id: string } | null>(null);
   const failedDraft = useComposerStateStore((state) => state.failedDrafts[sessionOwner]?.[0]);
   const pendingReconciliation = useMemo(() => {
@@ -1680,6 +1695,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           && Boolean(acknowledgementText?.trim()) && v2AcknowledgementText(message.parts) === acknowledgementText)));
       const { parts, attachmentsReady } = pendingMessageParts(text, pending.attachments, match?.parts, pendingDraftTextParts(pending.parts));
       if (!match) {
+        if (item.heldForDelivery) return [];
         const submissionIds = new Set(item.submissionMessageIds);
         const previousIndex = messages.findLastIndex((message) => submissionIds.has(message.id) || precedingPendingIds.has(message.id));
         messages.splice(previousIndex + 1, 0, { id: pending.messageId, role: "user", parts,
@@ -1694,7 +1710,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       messages[messages.indexOf(match)] = { ...match, parts };
       const textReady = !text.trim()
         || match.parts.some((part) => part.type === "text" && part.text.trim());
-      if (attachmentsReady && textReady && item.settled) return [];
+      if (attachmentsReady && textReady && item.settled) {
+        if (!waitingFollowUpIds.includes(match.id)) return [];
+        return [item.serverMessageId === match.id && item.heldForDelivery ? item : { ...item, serverMessageId: match.id, heldForDelivery: true }];
+      }
       return [item.serverMessageId === match.id ? item : { ...item, serverMessageId: match.id }];
     });
     const acknowledgedIds = new Map([...messageIdReplacements].map(([serverId, pendingId]) => [pendingId, serverId]));
@@ -1707,7 +1726,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         ? { ...item, submissionMessageIds, previousMessageIds: [...item.previousMessageIds, ...claimed] }
         : item;
     }) };
-  }, [baseRenderedMessages, pendingMessages, props.opencodeBaseUrl, rejectedTurns, rejectedOwner]);
+  }, [baseRenderedMessages, pendingMessages, props.opencodeBaseUrl, rejectedTurns, rejectedOwner, waitingFollowUpIds]);
   const inputHistory = useMemo(() => deriveComposerHistory(pendingReconciliation.messages), [pendingReconciliation.messages]);
   const remainingPendingMessages = pendingReconciliation.remaining;
   useEffect(() => {
@@ -2112,7 +2131,28 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     props.onOpenTarget?.(target, { ...options, sessionTargets: sessionFileEvidence }, props.sessionId);
   }, [props.onOpenTarget, props.sessionId, sessionFileEvidence]);
   const unifiedFileActionsEnabled = useDesktopFeature("unifiedFileActions");
+  const officeVisualReview = useOfficeVisualReview();
+  const deliveryTracker = useMemo(createMarkdownDeliveryTracker, [sessionOwner, props.client.baseUrl, props.openworkToken]);
+  const observeDelivery = officeVisualReview && props.isControlTarget && !archived && !archiveHeld && !stopping
+    && snapshotOwnerMatches && !revertMessageId && !extensionOwnsSession;
+  const deliveryReady = observeDelivery && Boolean(snapshot);
+  const deliveryRunning = observeDelivery && chatStreaming;
+  const deliveryTranscript = observeDelivery ? baseRenderedMessages : EMPTY_TRANSCRIPT;
+  const deliveryBlocked = !observeDelivery || !props.onMarkdownDelivery || Boolean(draft.trim() || attachments.length || pasteParts.length
+    || queuedItems.length || failedDraft || editing || attachmentsUploading || autoSending
+    || error || usageError || props.activePermission || props.activeQuestion || findOwned);
+  const showMarkdownDelivery = useEffectEvent((tracker: typeof deliveryTracker, messageId: string, target: OpenTarget) => {
+    const latest = baseRenderedMessages.at(-1);
+    if (!autoSubmissionRef.current.mounted || tracker !== deliveryTracker || !observeDelivery || deliveryBlocked
+      || chatStreaming || latest?.id !== messageId || markdownDeliveryTarget(latest)?.value !== target.value) return;
+    const composer = useComposerStateStore.getState();
+    if (getComposerDraft(composer, props.sessionId).trim() || getComposerAttachments(composer, props.sessionId).length
+      || getComposerPasteParts(composer, props.sessionId).length || getComposerQueuedDrafts(composer, props.sessionId).length
+      || getComposerRevertMessageId(composer, props.sessionId)) return;
+    props.onMarkdownDelivery?.(target);
+  });
   const fileActionController = useMemo(() => unifiedFileActionsEnabled ? createFileActionController({
+    officeVisualReview,
     runtimeKey: fileActionRuntimeKey(props.client, props.workspaceRoot),
     desktop: isDesktopRuntime(),
     os: fileActionDesktopOs(),
@@ -2123,7 +2163,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     sessionId: props.sessionId,
     sessionTargets: sessionFileEvidence,
     onPreview: (target, sourceSessionId) => props.onOpenTarget?.(target, { intent: "preview" }, sourceSessionId ?? props.sessionId),
-  }) : undefined, [unifiedFileActionsEnabled, props.client, props.workspaceId, props.workspaceRoot, props.sandboxBackend, props.sessionId, props.onOpenTarget, sessionFileEvidence]);
+  }) : undefined, [unifiedFileActionsEnabled, officeVisualReview, props.client, props.workspaceId, props.workspaceRoot, props.sandboxBackend, props.sessionId, props.onOpenTarget, sessionFileEvidence]);
   const pendingSessionLoad = (!hasFullHistory && Boolean(revertMessageId))
     || (!snapshot && renderedMessages.length === 0);
   const assistantOutputAfterAwaitStart = useMemo(() => {
@@ -2172,7 +2212,15 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
   useEffect(() => {
     usePanelTabStore.getState().syncTranscriptArtifacts(props.sessionId, verifiedOpenTargets);
-  }, [props.sessionId, verifiedOpenTargets]);
+    const target = deliveryTracker.observe({ observing: observeDelivery, ready: deliveryReady,
+      running: deliveryRunning, blocked: deliveryBlocked, messages: deliveryTranscript });
+    const last = deliveryTranscript.at(-1);
+    if (!target || !last) return;
+    void resolveMarkdownDelivery(props.client, props.workspaceId, target).then((file) => {
+      if (file) showMarkdownDelivery(deliveryTracker, last.id, file);
+    });
+  }, [deliveryBlocked, deliveryReady, deliveryRunning, deliveryTracker, deliveryTranscript, observeDelivery,
+    props.client, props.sessionId, props.workspaceId, verifiedOpenTargets]);
 
   const admissionOutcome = useMemo(() => resolveAdmissionOutcome({
     messages: renderedMessages,
@@ -2238,12 +2286,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     remoteTrackerOwner,
     subagentTrackerParentActive,
   );
-  const subagentTrackerShown = subagentTrackerToolCallIds.size > 0 || remoteTrackerTasks.length > 0;
+  const showLocalSubagentTracker = !archived && subagentTrackerToolCallIds.size > 0;
+  const subagentTrackerShown = showLocalSubagentTracker || remoteTrackerTasks.length > 0;
   const shellBook = useBackgroundShellStore((state) => state.booksByWorkspaceId[props.workspaceId]);
   const runningShells = shellBook?.running;
   const backgroundShells = useMemo(() => sessionBackgroundShells(runningShells, props.sessionId), [runningShells, props.sessionId]);
-  const waitingFollowUpIds = useFollowUpDeliveryStore((state) =>
-    state.booksByWorkspaceId[props.workspaceId]?.[props.sessionId] ?? NO_WAITING_FOLLOW_UPS);
   const dismissThreadQuestionBeforeSendRef = useRef(false);
   const followUpSuggestion = useFollowUpSuggestion({
     enabled: !archived && !snapshot?.session.parentID,
@@ -2308,6 +2355,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     nextAttachments: ComposerAttachment[],
     sourceComposer?: ComposerSessionState,
   ): ComposerDraft => {
+    if (sourceComposer?.plainTextOnly) {
+      return { mode: "prompt", text, resolvedText: text, parts: [{ type: "text", text }], attachments: [] };
+    }
     const sourceMentions = sourceComposer?.mentions ?? mentions;
     const sourcePasteParts = sourceComposer?.pasteParts ?? pasteParts;
     const parts: ComposerPart[] = text.split(COMPOSER_DRAFT_TOKEN_RE).flatMap((segment, index, segments) => {
@@ -2424,6 +2474,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     let replacement: ReturnType<typeof taskTurns.intent> | undefined;
     let turn: TrackedTaskTurn | undefined;
     const origin = nextDraft.revertMessageId ? "edit_resend" : options.steer ? "steer" : options.consumeQueuedItem ? "queue" : "composer";
+    if (observeDelivery && activeSessionOwnerRef.current === sessionOwner && !options.steer) {
+      deliveryTracker.start(baseRenderedMessages);
+    }
     pendingSendsRef.current.set(submissionId, sessionOwner);
     setPendingSendSessions([...pendingSendsRef.current.values()]);
     setError(null);
@@ -2550,7 +2603,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       pendingSendsRef.current.delete(submissionId);
       setPendingSendSessions([...pendingSendsRef.current.values()]);
     }
-  }, [snapshot?.session.parentID, archived, archiveStateKnown, sessionModelPending, interruptionClient, openingHistory.readSendHistory, props.onSendDraft, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, props.workspaceId, props.workspaceRoot, removeQueuedDraftFromStore, renderedMessages.length, sessionOwner, setError, props.client, props.openWorkModelsSyncing, sessionModel.selectedModel, rejectedOwner, localRejectedRuntime, baseRenderedMessages, sandboxPending, sandboxMode]);
+  }, [snapshot?.session.parentID, archived, archiveStateKnown, sessionModelPending, interruptionClient, openingHistory.readSendHistory, props.onSendDraft, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, props.workspaceId, props.workspaceRoot, removeQueuedDraftFromStore, renderedMessages.length, sessionOwner, setError, props.client, props.openWorkModelsSyncing, sessionModel.selectedModel, rejectedOwner, localRejectedRuntime, baseRenderedMessages, deliveryTracker, observeDelivery, sandboxPending, sandboxMode]);
 
   const clearComposer = useCallback(() => {
     clearPersistedDraft();
@@ -2687,6 +2740,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           [sessionOwner]: (state.pendingMessages[sessionOwner] ?? []).map((item) => item.draft === nextDraft ? { ...item, settled: true } : item),
         } }));
       }
+      return true;
     } catch {
       restore();
     } finally {
@@ -2712,11 +2766,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     void handleSend();
   }, [archived, archiveStateKnown, archiveHeld, attachments.length, autoSendPayload, chatStreaming, draft, handleSend, model.transitionState, sessionModelUnavailable, sessionModelPending, props.sessionId, sessionOwner]);
 
-  const continueAfterChatApproval = useCallback(() => {
-    if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
-    const message = "Approved — continue with the previous request.";
+  const sendInlinePrompt = useCallback(async (message: string) => {
+    if (!message.trim() || archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return false;
     const syntheticComposer: ComposerSessionState = {
       draft: message,
+      plainTextOnly: true,
       attachments: [],
       mentions: {},
       pasteParts: [],
@@ -2724,11 +2778,16 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     };
     if (chatStreaming || sending) {
       const queuedDraft = withoutRevertTarget(buildDraft(message, [], syntheticComposer));
-      if (queuedDraft) appendQueuedDraft(props.sessionId, queuedDraft);
-      return;
+      if (!queuedDraft) return false;
+      appendQueuedDraft(props.sessionId, queuedDraft);
+      return true;
     }
-    void handleSend(syntheticComposer);
+    return (await handleSend(syntheticComposer)) === true;
   }, [appendQueuedDraft, archived, archiveStateKnown, buildDraft, chatStreaming, handleSend, props.opencodeBaseUrl, props.sessionId, sending]);
+
+  const continueAfterChatApproval = useCallback(() => {
+    sendInlinePrompt("Approved — continue with the previous request.");
+  }, [sendInlinePrompt]);
 
   const handleQueue = useCallback((steer = false) => {
     if (getComposerRevertMessageId(useComposerStateStore.getState(), props.sessionId)) {
@@ -2866,9 +2925,16 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       async id => unwrap(await stopClient.session.get({ sessionID: id, directory })));
     restoreStoppedQueue(childSessionId);
     await withTaskTurnInterruption(props.opencodeBaseUrl, childSessionId, "stopped", () =>
-      interruptSessionTurn(props.opencodeBaseUrl, stopClient, childSessionId, directory,
-        { onStopped: () => dispatchQueuedDrain(childSessionId, { type: "stop_confirmed" }) }));
+      interruptSessionTurn(props.opencodeBaseUrl, stopClient, childSessionId, directory, {
+        onStopped: () => dispatchQueuedDrain(childSessionId, { type: "stop_confirmed" }),
+        onStoppedQuestions: (sessionID, rejected, pending, snapshotStartedAt) => settleStoppedSessionQuestions(props.workspaceId, sessionID, rejected, pending, snapshotStartedAt),
+      }));
   }, [baseRenderedMessages, interruptionClient, props.workspaceId, props.sessionId, props.opencodeBaseUrl, props.workspaceRoot]);
+
+  const stopSubagent = useCallback((childId: string) => {
+    const job = runningJobs.find(job => job.kind === "subagent" && job.childSessionId === childId);
+    return job ? cancelJob(job.id) : handleStopSubagentSession(childId);
+  }, [runningJobs, cancelJob, handleStopSubagentSession]);
 
   const handleAbort = useCallback(async () => {
     if (pendingStopsRef.current.has(sessionOwner)) return;
@@ -2892,6 +2958,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
             admissionUnknown: phase.kind === "admission_unknown",
             admissionMessageID: phase.kind === "admission_unknown" ? phase.messageID : undefined,
             onStopped: () => dispatchQueuedDrain(props.sessionId, { type: "stop_confirmed" }),
+            onStoppedQuestions: (sessionID, rejected, pending, snapshotStartedAt) => settleStoppedSessionQuestions(props.workspaceId, sessionID, rejected, pending, snapshotStartedAt),
             restoreUndeliveredInput: (input) => restoreUndeliveredInput(props.sessionId, sessionOwner, input),
           }));
       if (isDesktopRuntime() && !isOpencodeV2BaseUrl(props.opencodeBaseUrl)) {
@@ -2907,7 +2974,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       pendingStopsRef.current.delete(sessionOwner);
       setPendingStopSessions([...pendingStopsRef.current]);
     }
-  }, [composerBusy, opencodeClient, openingHistory.refreshFullSnapshot, props.opencodeBaseUrl, props.openworkToken, props.sessionId, props.workspaceRoot, queryClient, sessionOwner, snapshotQueryKey, setError]);
+  }, [composerBusy, opencodeClient, openingHistory.refreshFullSnapshot, props.opencodeBaseUrl, props.openworkToken, props.sessionId, props.workspaceId, props.workspaceRoot, queryClient, sessionOwner, snapshotQueryKey, setError]);
 
   const checkUnknownAdmission = useCallback(async (notify = false) => {
     const phase = getQueuedDrainState(props.sessionId).phase;
@@ -3504,8 +3571,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       latest={latestAgentProposalId === null || latestAgentProposalId === part.toolCallId}
       readOnly={archived || !archiveStateKnown || archiveHeld}
       setPrompt={handleMessageListSetPrompt}
+      submitPrompt={sendInlinePrompt}
+      submitPromptDisabled={sessionModelUnavailable || sessionModelPending || model.transitionState !== "idle"}
     />
-  ), [AgentProposalCard, archived, archiveStateKnown, archiveHeld, handleMessageListSetPrompt, latestAgentProposalId, props.sessionId, props.workspaceId]);
+  ), [AgentProposalCard, archived, archiveStateKnown, archiveHeld, handleMessageListSetPrompt, latestAgentProposalId, model.transitionState, props.sessionId, props.workspaceId, sendInlinePrompt, sessionModelPending, sessionModelUnavailable]);
 
   const resumeGuardRef = useRef(createSingleFlight());
   const [resuming, setResuming] = useState(false);
@@ -4032,7 +4101,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       onEditUserMessage={handleEditUserMessage}
                       onOpenSubagentSession={openChild}
                       onOpenRemoteTask={props.onOpenRemoteTask ? openRemoteTask : undefined}
-                      onStopSubagentSession={archived ? undefined : handleStopSubagentSession}
+                      onStopSubagentSession={archived ? undefined : stopSubagent}
                       composerSubagentToolCallIds={subagentTrackerToolCallIds}
                       onResumeInterrupted={canRetryFailedTurn && retryOwner === "transcript" ? handleResumeInterrupted : undefined}
                       onRunCommand={!archived && archiveStateKnown && !archiveHeld ? handleRunCommand : undefined}
@@ -4053,12 +4122,15 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                           messageIdReplacements={pendingReconciliation.messageIdReplacements}
                           viewport={messageViewport}
                           messages={visibleMessages}
+                          runningJobs={archived ? NO_RUNNING_JOBS : runningJobs}
+                          hideBackgroundAgentsBanner={showLocalSubagentTracker}
                           sessionErrorHandled={hideGatewayError || hideDirectGatewayError || showDirectErrorAboveTranscript}
                           status={status}
                           activityStatus={effectiveActivityStatus}
                           retryStatus={liveStatus.type === "retry" ? liveStatus : null}
                           syncHealth={runSyncHealth}
                           trailing={threadQuestionCard}
+                          trailingWaitsForPerson={Boolean(threadQuestion?.tool)}
                         />
                         </SandboxActivityContext.Provider>
                       </SkillSharingProvider>
@@ -4163,7 +4235,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           draft={autoSendPayload ? draft : autoSending ? "" : draft}
           mentions={mentions}
           onDraftChange={handleComposerDraftChange}
-        onSend={() => handleSend()}
+        onSend={async () => { await handleSend(); }}
         onSteer={handleSteer}
         childConversation={Boolean(snapshot?.session.parentID)}
         onQueue={handleQueue}
@@ -4260,12 +4332,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                     parentActive={subagentTrackerParentActive}
                     syncDegraded={runSyncHealth.degraded}
                     onOpenSubagentSession={openChild}
-                    onStopSubagentSession={childId => {
-                      const job = runningJobs.find(job => job.kind === "subagent" && job.childSessionId === childId);
-                      return job ? cancelJob(job.id) : handleStopSubagentSession(childId);
-                    }}
+                    onStopSubagentSession={stopSubagent}
                     jobs={runningJobs}
-                    includeLocal={subagentTrackerToolCallIds.size > 0}
+                    includeLocal={showLocalSubagentTracker}
                     parts={subagentTrackerParts}
                     remote={remoteTrackerTasks.length > 0 ? {
                       tasks: remoteTrackerTasks,
