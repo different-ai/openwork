@@ -13,6 +13,7 @@ export const pluginArchRoutePaths = {
   configObjectAccessGrant: `${orgBasePath}/config-objects/:configObjectId/access/:grantId`,
   configObjectVersions: `${orgBasePath}/config-objects/:configObjectId/versions`,
   configObjectSkillZip: `${orgBasePath}/config-objects/:configObjectId/skill-zip`,
+  configObjectSkillZipDownloadTicket: `${orgBasePath}/config-objects/:configObjectId/skill-zip/download-ticket`,
   configObjectVersion: `${orgBasePath}/config-objects/:configObjectId/versions/:versionId`,
   configObjectLatestVersion: `${orgBasePath}/config-objects/:configObjectId/versions/latest`,
   configObjectCompareVersions: `${orgBasePath}/config-objects/:configObjectId/versions/compare`,

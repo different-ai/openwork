@@ -144,3 +144,42 @@ test("a signed-in member gets a one-route upload ticket and sends a skill archiv
   })
   assert.equal(agentTicket.status, 401)
 })
+
+test("a member who can view a skill gets a download ticket for that skill only and downloads its archive straight from den-api", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("Dana Download"), "Skill zip download ticket org")
+  const outsider = await den.newMember(owner, orgId, "Omar Outsider")
+  const skillName = `download-ticket-skill-${den.stamp}`
+  const zip = buildZip([
+    { name: `${skillName}/SKILL.md`, bytes: bytes(`---\nname: ${skillName}\ndescription: Downloaded with a ticket.\n---\n\nUse references/brand.png.`) },
+    { name: `${skillName}/references/brand.png`, bytes: logo },
+  ])
+  assert.equal((await send(owner, orgId, "POST", "/v1/plugins/skill-zip", zipForm(zip))).status, 201)
+  const ownerToken = await den.mintMcpToken(owner, orgId)
+  const loaded = await den.callMcpTool(ownerToken, "get_skill", { name: skillName })
+  const configObjectId = String(field(loaded.structured, "capability")).split(":")[2] ?? ""
+  const downloadPath = `/v1/config-objects/${configObjectId}/skill-zip`
+
+  assert.equal((await send(outsider, orgId, "POST", `${downloadPath}/download-ticket`)).status, 403)
+
+  const issued = await send(owner, orgId, "POST", `${downloadPath}/download-ticket`)
+  assert.equal(issued.status, 201, JSON.stringify(issued.json))
+  const ticket = String(field(issued.json, "ticket"))
+  assert.ok(String(field(issued.json, "downloadUrl")).endsWith(downloadPath))
+
+  async function withTicket(method: "GET" | "POST", path: string, form?: FormData) {
+    return den.app.request(new URL(path, "http://127.0.0.1:8790").toString(), {
+      method,
+      headers: new Headers({ origin: "http://localhost:3005", authorization: `Bearer ${ticket}` }),
+      body: form,
+    })
+  }
+
+  assert.equal((await withTicket("POST", downloadPath, zipForm(zip))).status, 401)
+  assert.equal((await withTicket("POST", "/v1/plugins/skill-zip", zipForm(zip))).status, 401)
+  assert.equal((await withTicket("GET", `/v1/config-objects/${configObjectId}`)).status, 401)
+  const downloaded = await withTicket("GET", downloadPath)
+  assert.equal(downloaded.status, 200)
+  assert.equal(downloaded.headers.get("content-disposition"), `attachment; filename="${skillName}.zip"`)
+  const archive = readSkillZip(Buffer.from(await downloaded.arrayBuffer()))
+  assert.deepEqual(archive.files.map((file) => [file.path, [...file.bytes]]), [["references/brand.png", [...logo]]])
+})
