@@ -89,7 +89,7 @@ export function SkillDetailScreen({ pluginId, skillId, mode = "admin" }: { plugi
       />
       {downloadError ? <p role="alert" className="text-[13px] text-red-700">{downloadError}</p> : null}
       {mode === "admin" && skill.syncedSource ? (
-        <SyncedSkillNotice path={skill.syncedSource.path} />
+        <SyncedSkillNotice source={skill.syncedSource} />
       ) : null}
       <InstructionsSection>
         <SkillInstructions markdown={skill.body} title={title} />

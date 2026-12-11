@@ -154,6 +154,7 @@ import {
   deleteResourceAccessGrant,
   disconnectConnectorAccount,
   getConfigObjectDetail,
+  readConfigObjectDetail,
   getConfigObjectVersion,
   getConnectorAccountDetail,
   getConnectorInstanceDetail,
@@ -556,7 +557,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
     async (c: OrgContext) => {
       try {
         const params = validParam<any>(c)
-        return c.json({ item: await getConfigObjectDetail(actorContext(c), params.configObjectId) })
+        return c.json({ item: await readConfigObjectDetail(actorContext(c), params.configObjectId) })
       } catch (error) {
         return routeErrorResponse(c, error)
       }

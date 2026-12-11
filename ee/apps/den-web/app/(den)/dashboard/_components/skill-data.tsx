@@ -6,6 +6,7 @@ import { getErrorMessage, getRequestError, requestJson } from "../../_lib/den-fl
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { pluginQueryKeys } from "./plugin-data";
 import { isSourceManagedSkill } from "./skill-preview-model";
+import { parseSkillCurrentSource } from "./skill-current-source";
 
 export type DenSkill = {
   id: string;
@@ -14,7 +15,7 @@ export type DenSkill = {
   body: string;
   rawSourceText: string;
   updatedAt: string;
-  syncedSource: { path: string | null } | null;
+  syncedSource: { path: string | null; current: ReturnType<typeof parseSkillCurrentSource> } | null;
 };
 
 export type SkillDraft = {
@@ -71,7 +72,7 @@ export function parseSkillPayload(entry: unknown): DenSkill | null {
     rawSourceText,
     updatedAt,
     syncedSource: isSourceManagedSkill(entry.sourceMode, entry.connectorInstanceId)
-      ? { path: stringValue(entry.currentRelativePath) ?? null }
+      ? { path: stringValue(entry.currentRelativePath), current: parseSkillCurrentSource(entry.currentSource) }
       : null,
   };
 }

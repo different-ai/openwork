@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { countDiscoveryItems, githubDiscoveryResult } from "./app/(den)/dashboard/_components/github-discovery-result.ts";
 import { itemMenuEntryState } from "./app/(den)/dashboard/_components/item-menu-entry.ts";
+import { parseSkillCurrentSource } from "./app/(den)/dashboard/_components/skill-current-source.ts";
 import { isSourceManagedSkill, skillShortcutLabel } from "./app/(den)/dashboard/_components/skill-preview-model.ts";
 
 test("clean discovery keeps its success title and has no skipped section", () => {
@@ -39,13 +40,25 @@ test("the applied screen renders a warning, not a success icon, for partial resu
 test("both routes are safe if a synced skill is attached to a plugin from another repo", () => {
   for (const name of ["skill-detail-screen", "skill-editor-screen"]) {
     const source = componentSource(name);
-    assert.match(source, /<SyncedSkillNotice path=\{[^}]+\} \/>/);
+    assert.match(source, /<SyncedSkillNotice source=\{skill\.syncedSource\} \/>/);
     assert.doesNotMatch(source, /sourceRepositoryUrl/);
   }
   const notice = componentSource("synced-skill-notice");
   assert.match(notice, /Synced from a connected repository/);
   assert.match(notice, /live=\{false\}/);
-  assert.doesNotMatch(notice, /repositoryUrl|Open repository|href=/);
+  assert.match(notice, /action=\{current \?/);
+  assert.match(notice, /href=\{current\.href\}/);
+});
+
+test("the skill handoff uses the server file link, branch root, or no action", () => {
+  const source = { provider: "github", repositoryOwner: "example-org", repositoryName: "writing-kit" };
+  const file = "https://github.com/example-org/writing-kit/blob/docs%2Fcurrent/skills/Brand%20caf%C3%A9/SKILL.md";
+  const root = "https://github.com/example-org/writing-kit/tree/docs%2Fcurrent";
+  assert.deepEqual(parseSkillCurrentSource({ ...source, webUrl: file }), { repository: "example-org/writing-kit", href: file, actionLabel: "Open file" });
+  assert.deepEqual(parseSkillCurrentSource({ ...source, webUrl: root }), { repository: "example-org/writing-kit", href: root, actionLabel: "Open repository" });
+  assert.equal(parseSkillCurrentSource(undefined), null);
+  assert.equal(parseSkillCurrentSource({ ...source, webUrl: file.replace("writing-kit", "other-repo") }), null);
+  assert.equal(parseSkillCurrentSource({ ...source, webUrl: file.replace("github.com", "github.com.example.test") }), null);
 });
 
 test("a disabled reason disables an item and wins over its link or an explicit false", () => {

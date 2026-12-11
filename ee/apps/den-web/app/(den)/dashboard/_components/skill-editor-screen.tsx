@@ -91,7 +91,7 @@ export function SkillEditorScreen({ pluginId, skillId }: { pluginId: string; ski
           back={{ href: getPluginSkillRoute(orgSlug, pluginId, skillId), label: "Back to skill" }}
           title={skillTitle(skill.name)}
         />
-        <SyncedSkillNotice path={skill.syncedSource.path} />
+        <SyncedSkillNotice source={skill.syncedSource} />
       </ItemPage>
     );
   }
