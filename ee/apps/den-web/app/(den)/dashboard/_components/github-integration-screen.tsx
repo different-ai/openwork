@@ -43,6 +43,7 @@ import {
   useSyncConnectorInstanceNow,
 } from "./integration-data";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
+import { ItemSection } from "./item-list";
 
 function parseInstallationId(value: string | null) {
   if (!value) return null;
@@ -1278,17 +1279,19 @@ function DiscoveryAppliedState({
           ) : null}
 
           {skippedSkills.length > 0 ? (
-            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-[12.5px] leading-[1.6] text-amber-900">
-              <p className="font-semibold">
-                {skippedSkills.length} skill{skippedSkills.length === 1 ? " was" : "s were"} not synced and kept the last synced version
-              </p>
-              <ul className="mt-1.5 space-y-1">
-                {skippedSkills.map((skill) => (
-                  <li key={skill.path}>
-                    <span className="font-mono text-[11.5px]">{skill.file ?? skill.path}</span>: {skill.problem}
-                  </li>
-                ))}
-              </ul>
+            <div className="mt-4">
+              <ItemSection
+                variant="rule"
+                title={`${skippedSkills.length} skill${skippedSkills.length === 1 ? " was" : "s were"} not synced and kept the last synced version`}
+              >
+                <ul className="mt-2 space-y-1 text-[13px] leading-5 text-[var(--dls-text-secondary)]">
+                  {skippedSkills.map((skill) => (
+                    <li key={skill.path}>
+                      <code className="break-words font-mono text-[var(--dls-text-primary)]">{skill.file ?? skill.path}</code>: {skill.problem}
+                    </li>
+                  ))}
+                </ul>
+              </ItemSection>
             </div>
           ) : null}
         </div>

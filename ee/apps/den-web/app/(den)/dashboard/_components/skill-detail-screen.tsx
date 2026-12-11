@@ -67,7 +67,9 @@ export function SkillDetailScreen({ pluginId, skillId, mode = "admin" }: { plugi
         actions={mode === "member" ? chat : (
           <>
             <ItemMenu size="md" label={`More for ${title}`} entries={[
-              ...(skill.syncedSource ? [] : [{ label: "Edit", href: getEditPluginSkillRoute(orgSlug, pluginId, skill.id) }]),
+              skill.syncedSource
+                ? { label: "Edit", disabledReason: "Edit in the repository" }
+                : { label: "Edit", href: getEditPluginSkillRoute(orgSlug, pluginId, skill.id) },
               {
                 label: "Download .zip",
                 testId: "skill-download-zip",

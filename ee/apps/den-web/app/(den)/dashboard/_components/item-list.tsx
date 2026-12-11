@@ -2,9 +2,9 @@
 
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Menu } from "@base-ui/react/menu";
-import { ChevronRight, MoreHorizontal, Search } from "lucide-react";
+import { ChevronRight, Lock, MoreHorizontal, Search } from "lucide-react";
 import Link from "next/link";
-import { type ComponentProps, type ReactNode, useRef, useState } from "react";
+import { type ComponentProps, type ReactNode, useId, useRef, useState } from "react";
 import { type ButtonSize, type ButtonVariant, buttonVariants, DenButton } from "../../_components/ui/button";
 import { DenNotice } from "../../_components/ui/notice";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
@@ -145,6 +145,7 @@ export type ItemMenuEntry = {
   href?: string;
   destructive?: boolean;
   disabled?: boolean;
+  disabledReason?: string;
   confirm?: { title: string; description: string; action: string };
   testId?: string;
 };
@@ -213,6 +214,7 @@ export function ConfirmDialog({ confirm, destructive = false, onConfirm, onClose
 
 export function ItemMenu({ label, entries, size = "sm", testId }: { label: string; entries: ItemMenuEntry[]; size?: "sm" | "md"; testId?: string }) {
   const [confirming, setConfirming] = useState<ItemMenuEntry | null>(null);
+  const reasonId = useId();
   if (entries.length === 0) return null;
   const trigger = size === "md"
     ? "flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 transition-colors hover:bg-gray-50 hover:text-gray-900"
@@ -226,7 +228,7 @@ export function ItemMenu({ label, entries, size = "sm", testId }: { label: strin
       <Menu.Portal>
         <Menu.Positioner side="bottom" align="end" sideOffset={6} className="z-50">
           <Menu.Popup className="min-w-[160px] rounded-xl border border-gray-200 bg-white p-1 text-[13px] shadow-[0_8px_24px_rgba(15,23,42,0.08)] outline-none">
-            {entries.map((entry) => entry.href ? (
+            {entries.map((entry, index) => entry.href ? (
               <Menu.Item
                 key={entry.label}
                 disabled={entry.disabled}
@@ -239,12 +241,22 @@ export function ItemMenu({ label, entries, size = "sm", testId }: { label: strin
             ) : (
               <Menu.Item
                 key={entry.label}
-                disabled={entry.disabled}
+                disabled={entry.disabled || Boolean(entry.disabledReason)}
+                aria-label={entry.disabledReason ? entry.label : undefined}
+                aria-describedby={entry.disabledReason ? `${reasonId}-${index}` : undefined}
                 data-testid={entry.testId}
                 onClick={() => (entry.confirm ? setConfirming(entry) : void entry.onSelect?.())}
-                className={`flex cursor-pointer items-center rounded-lg px-3 py-2 outline-none data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-gray-50 ${entry.destructive ? "text-red-600" : "text-gray-700 data-[highlighted]:text-gray-900"}`}
+                className={`flex cursor-pointer rounded-lg px-3 py-2 outline-none data-[disabled]:cursor-not-allowed data-[highlighted]:bg-gray-50 ${entry.disabledReason ? "flex-col items-start text-gray-600" : `items-center data-[disabled]:opacity-50 ${entry.destructive ? "text-red-600" : "text-gray-700 data-[highlighted]:text-gray-900"}`}`}
               >
-                {entry.label}
+                {entry.disabledReason ? (
+                  <>
+                    <span className="inline-flex items-center gap-1.5">
+                      <Lock className="size-4" strokeWidth={1.5} aria-hidden="true" />
+                      {entry.label}
+                    </span>
+                    <span id={`${reasonId}-${index}`} className="text-xs">{entry.disabledReason}</span>
+                  </>
+                ) : entry.label}
               </Menu.Item>
             ))}
           </Menu.Popup>
