@@ -458,10 +458,12 @@ export async function configureSupplementaryTextStorage(client: ReturnType<typeo
       return rows
     },
   }
-  const missing = await supplementaryTextColumnsWithoutUtf8mb4(executor)
   if (await supplementaryTextRepairPending(executor)) {
-    throw new Error("A supplementary text repair is unfinished; rerun the database migration job before starting Den.")
+    throw Object.assign(new Error("A supplementary text repair is unfinished; rerun the database migration job before starting Den."), {
+      code: "SUPPLEMENTARY_TEXT_REPAIR_INCOMPLETE",
+    })
   }
+  const missing = await supplementaryTextColumnsWithoutUtf8mb4(executor)
   setSupplementaryTextFolding(missing.length > 0)
   return missing
 }

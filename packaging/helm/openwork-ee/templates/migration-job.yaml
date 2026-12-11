@@ -4,6 +4,9 @@
 {{- if and (hasKey .Values.migrations "writersStoppedFor0097") (not (kindIs "bool" .Values.migrations.writersStoppedFor0097)) }}
 {{- fail "migrations.writersStoppedFor0097 must be a boolean acknowledgement of externally stopped writers" }}
 {{- end }}
+{{- if and (hasKey .Values.migrations "writersStoppedForUtf8mb4") (not (kindIs "bool" .Values.migrations.writersStoppedForUtf8mb4)) }}
+{{- fail "migrations.writersStoppedForUtf8mb4 must be a boolean acknowledgement of externally stopped writers" }}
+{{- end }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -74,6 +77,10 @@ spec:
             {{- end }}
             {{- if .Values.migrations.writersStoppedFor0097 }}
             - name: DEN_DB_0097_WRITERS_STOPPED
+              value: "1"
+            {{- end }}
+            {{- if .Values.migrations.writersStoppedForUtf8mb4 }}
+            - name: DEN_DB_UTF8MB4_WRITERS_STOPPED
               value: "1"
             {{- end }}
             - name: DB_MODE

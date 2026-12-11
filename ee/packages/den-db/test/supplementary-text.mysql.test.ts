@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { randomBytes } from "node:crypto"
 import test from "node:test"
-import mysql from "mysql2/promise"
+import mysql, { type ResultSetHeader } from "mysql2/promise"
 import { eq } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/mysql2"
 import { mysqlTable, varchar } from "drizzle-orm/mysql-core"
@@ -48,6 +48,9 @@ async function fixture(charset: "utf8mb3" | "utf8mb4", run: (fixture: { executor
       const [rows] = await connection.query(sql, args)
       const result: unknown = rows
       return Array.isArray(result) ? result.filter(record) : []
+    }, async executeUpdate(sql, args) {
+      const [result] = await connection.execute<ResultSetHeader>(sql, args)
+      return result.affectedRows
     } }
     const url = new URL(databaseUrl)
     url.pathname = `/${name}`
@@ -108,13 +111,8 @@ test("emoji are stored on a utf8mb3 database before and after the column repair"
 }))
 
 test("finishing a partial conversion rewrites folded writes on both legacy and already-native tables", mysqlTest, () => fixture("utf8mb3", async ({ executor, db, configure }) => {
-  const denyConfigAlter: Executor = { query(sql, args) {
-    if (sql.startsWith("ALTER TABLE `config_object`")) throw new Error("fixture denied ALTER")
-    return executor.query(sql, args)
-  } }
-  const stillLegacy = ["config_object.title", "config_object.description", "config_object.search_text"].sort()
-  assert.deepEqual((await ensureSupplementaryTextColumns(denyConfigAlter, () => {})).sort(), stillLegacy)
-  assert.deepEqual((await configure()).sort(), stillLegacy)
+  await executor.query("ALTER TABLE plugin MODIFY name varchar(255) CHARACTER SET utf8mb4 NOT NULL, MODIFY description text CHARACTER SET utf8mb4 NULL")
+  assert.ok((await configure()).includes("config_object.title"))
 
   await db.insert(plugin).values({ id: "plugin", name: "Launch 🚀", description: emojiDescription })
   await db.insert(configObject).values({ id: "config", organizationId: "org", title: "Launch 🚀", description: emojiDescription })
@@ -134,9 +132,11 @@ test("an interrupted rewrite resumes after every column was converted", mysqlTes
   await configure()
   await db.insert(plugin).values(Array.from({ length: 202 }, (_, index) => ({ id: String(index).padStart(3, "0"), name: "Launch 🚀", description: emojiDescription })))
   let writes = 0
-  const interruptRewrite: Executor = { query(sql, args) {
+  const update = executor.executeUpdate
+  assert.ok(update)
+  const interruptRewrite: Executor = { ...executor, executeUpdate(sql, args) {
     if (sql.startsWith("UPDATE `plugin`") && ++writes === 2) throw new Error("fixture interrupted update")
-    return executor.query(sql, args)
+    return update(sql, args)
   } }
   await assert.rejects(ensureSupplementaryTextColumns(interruptRewrite, () => {}), /rewrite failed/)
   assert.equal(writes, 2)
@@ -150,6 +150,68 @@ test("an interrupted rewrite resumes after every column was converted", mysqlTes
   const rows = await db.select().from(plugin)
   assert.equal(rows.length, 202)
   assert.ok(rows.every((row) => row.name === "Launch 🚀" && row.description === emojiDescription))
+}))
+
+test("repeated concurrent folded writes fail the repair and keep its marker", mysqlTest, () => fixture("utf8mb3", async ({ executor, db, configure }) => {
+  await configure()
+  await db.insert(plugin).values({ id: "raced", name: "Launch 🚀", description: emojiDescription })
+  let writes = 0
+  const update = executor.executeUpdate
+  assert.ok(update)
+  const racingWriter: Executor = { ...executor, async executeUpdate(sql, args) {
+    if (sql.startsWith("UPDATE `plugin`")) {
+      await executor.query("UPDATE plugin SET description = CONCAT(description, '!') WHERE id = 'raced'")
+      writes++
+    }
+    return update(sql, args)
+  } }
+  await assert.rejects(ensureSupplementaryTextColumns(racingWriter, () => {}), /concurrent_writer_detected/)
+  assert.equal(writes, 2)
+  await assert.rejects(configure, /supplementary text repair/i)
+  assert.deepEqual(await ensureSupplementaryTextColumns(executor, () => {}), [])
+  assert.deepEqual(await configure(), [])
+  assert.equal((await db.select().from(plugin))[0]?.description, `${emojiDescription}!!`)
+}))
+
+test("the final sweep catches folded writes to a table already rewritten", mysqlTest, () => fixture("utf8mb3", async ({ executor, db, configure }) => {
+  await configure()
+  await db.insert(configObject).values({ id: "early", organizationId: "org", title: "Early", description: emojiDescription })
+  await db.insert(plugin).values({ id: "late", name: "Late", description: emojiDescription })
+  const update = executor.executeUpdate
+  assert.ok(update)
+  let raced = false
+  const lateWriter: Executor = { ...executor, async executeUpdate(sql, args) {
+    if (!raced && sql.startsWith("UPDATE `plugin`")) {
+      raced = true
+      await db.update(configObject).set({ description: "Late 🚀" }).where(eq(configObject.id, "early"))
+    }
+    return update(sql, args)
+  } }
+  const log: string[] = []
+  await ensureSupplementaryTextColumns(lateWriter, (message) => log.push(message))
+  assert.ok(raced)
+  assert.ok(log.some((line) => line.includes('"remaining":[{"table":"config_object","column":"description","count":1}]')))
+  assert.deepEqual(await configure(), [])
+  assert.equal((await db.select().from(configObject))[0]?.description, "Late 🚀")
+}))
+
+test("conversion requires the requested writer acknowledgement and keeps the marker on denied DDL", mysqlTest, () => fixture("utf8mb3", async ({ executor, configure }) => {
+  const denyPluginAlter: Executor = { ...executor, query(sql, args) {
+    if (sql.startsWith("ALTER TABLE `plugin`")) throw new Error("fixture denied ALTER")
+    return executor.query(sql, args)
+  } }
+  await assert.rejects(ensureSupplementaryTextColumns(executor, assert.fail, false), /requires stopped writers/)
+  assert.equal((await configure()).length, 7)
+  await assert.rejects(ensureSupplementaryTextColumns(denyPluginAlter, () => {}, true), /could not convert plugin/)
+  await assert.rejects(configure, { code: "SUPPLEMENTARY_TEXT_REPAIR_INCOMPLETE" })
+  await assert.rejects(ensureSupplementaryTextColumns(executor, assert.fail, false), /requires stopped writers/)
+  await ensureSupplementaryTextColumns(executor, () => {}, true)
+  assert.deepEqual(await configure(), [])
+}))
+
+test("the runtime refuses incomplete supplementary text metadata", mysqlTest, () => fixture("utf8mb4", async ({ executor, configure }) => {
+  await executor.query("ALTER TABLE plugin DROP COLUMN description")
+  await assert.rejects(configure, { code: "SUPPLEMENTARY_TEXT_METADATA_INCOMPLETE" })
 }))
 
 test("repair never reads or rewrites text on a database provisioned as native utf8mb4", mysqlTest, () => fixture("utf8mb4", async ({ executor, db, configure }) => {

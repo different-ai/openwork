@@ -40,14 +40,14 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
   const admin = await mysql.createConnection({ ...config, database: undefined })
   let sequence = 0
 
-  async function database(body: (db: Executor, env: NodeJS.ProcessEnv) => Promise<void>) {
+  async function database(body: (db: Executor, env: NodeJS.ProcessEnv) => Promise<void>, charset?: "utf8mb3") {
     const name = `exp_resumable_${process.pid}_${sequence++}`
-    await admin.query(`CREATE DATABASE \`${name}\``)
+    await admin.query(`CREATE DATABASE \`${name}\`${charset ? ` CHARACTER SET ${charset}` : ""}`)
     const conn = await mysql.createConnection({ ...config, database: name, multipleStatements: true })
     const url = new URL(fixtureUrl!)
     url.pathname = `/${name}`
     const env = { ...process.env, DATABASE_URL: url.href, DEN_DB_ENCRYPTION_KEY: "disposable-migration-test-key-1234567890",
-      DEN_ADMINISTRATOR_RECOVERY_MODE: "", DEN_DB_0097_WRITERS_STOPPED: "" }
+      DEN_ADMINISTRATOR_RECOVERY_MODE: "", DEN_DB_0097_WRITERS_STOPPED: "", DEN_DB_UTF8MB4_WRITERS_STOPPED: "" }
     const db: Executor = { query: async (sql, args = []) => {
       const [rows] = await conn.query(sql, args)
       return Array.isArray(rows) ? rows.filter(record) : []
@@ -260,6 +260,29 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
       await rejectHelm(env, /history is not an exact hash\/timestamp prefix at receipt 235/)
       await db.query(`UPDATE \`${journalTable}\` SET hash=?, created_at=created_at+1 WHERE created_at=?`, [original0235.hash, original0235.created_at])
       await rejectHelm(env, /history is not an exact hash\/timestamp prefix at receipt 235/)
+    }))
+
+    await t.test("packaged bootstrap creates native tables even with a utf8mb3 database default", async () => database(async (db, env) => {
+      await helm(env)
+      const tables = await db.query("SELECT table_name AS name, table_collation AS collation FROM information_schema.TABLES WHERE table_schema = DATABASE() AND table_name NOT IN ('__drizzle_migrations', '__openwork_resumable_migration')")
+      assert.ok(tables.some(({ name }) => name === "organization"))
+      assert.deepEqual([...new Set(tables.map(({ collation }) => collation))], ["utf8mb4_unicode_ci"])
+      await helm(env)
+    }, "utf8mb3"))
+
+    await t.test("packaged bootstrap refuses to convert without an explicit writer acknowledgement", async () => database(async (db, env) => {
+      await helm(env)
+      await db.query("ALTER TABLE plugin MODIFY description text CHARACTER SET utf8mb3 NULL")
+      await assert.rejects(helm(env), (error: unknown) => {
+        assert.ok(record(error))
+        assert.match(String(error.stderr), /requires stopped writers/)
+        return true
+      })
+      const metadata = "SELECT character_set_name AS charset, collation_name AS collation FROM information_schema.COLUMNS WHERE table_schema = DATABASE() AND table_name = 'plugin' AND column_name = 'description'"
+      assert.equal((await db.query(metadata))[0]?.charset, "utf8mb3")
+      await helm({ ...env, DEN_DB_UTF8MB4_WRITERS_STOPPED: "1" })
+      assert.deepEqual(await db.query(metadata), [{ charset: "utf8mb4", collation: "utf8mb4_unicode_ci" }])
+      await receipts(db)
     }))
 
     await t.test("the local runner still refuses an interrupted upgrade rather than resume", async () => database(async (db) => {

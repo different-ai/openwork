@@ -191,6 +191,16 @@ try {
   for (const value of ['"true"', '"false"', '"1"', "1", "{}", "[]"]) {
     test(`0097-acknowledgement-rejects-nonboolean-${value}`, () => render(chart, [...created, "--set-json", `migrations.writersStoppedFor0097=${value}`], "writersStoppedFor0097 must be a boolean"));
   }
+  test("utf8mb4 writer acknowledgement is opt-in and scoped to the migration Job", () => {
+    const key = "DEN_DB_UTF8MB4_WRITERS_STOPPED";
+    const value = "migrations.writersStoppedForUtf8mb4";
+    assert.ok(!render(chart, created).includes(key));
+    assert.ok(!render(chart, [...created, "--set", `${value}=false`]).includes(key));
+    const output = render(chart, ["--set", `${value}=true`]);
+    assert.equal(migrationEnv(output)[key], "1");
+    assert.equal(output.split(`- name: ${key}`).length, 2);
+    render(chart, [...created, "--set-string", `${value}=true`], "writersStoppedForUtf8mb4 must be a boolean");
+  });
   test("legacy-local-tcp-url-still-supported", () => {
     const output = render(chart, [...created, "--set-string", "secret.values.databaseUrl=mysql://fixture:fixture@127.0.0.1/local_db"]);
     assert.equal(bootstrapConfig(migrationEnv(output)).database, "local_db");

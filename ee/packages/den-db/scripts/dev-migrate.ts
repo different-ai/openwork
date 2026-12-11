@@ -1,7 +1,7 @@
 import path from "node:path"
 import { createHash } from "node:crypto"
 import { fileURLToPath } from "node:url"
-import mysql from "mysql2/promise"
+import mysql, { type ResultSetHeader } from "mysql2/promise"
 import { parseMySqlConnectionConfig } from "../src/mysql-config.ts"
 import { ensureSchemaRepairs, type Executor } from "../src/schema-repairs.ts"
 import {
@@ -167,6 +167,9 @@ async function main() {
       const [rows] = await connection.query(sql, args)
       const result: unknown = rows
       return Array.isArray(result) ? result.filter(record) : []
+    }, executeUpdate: async (sql, args) => {
+      const [result] = await connection.execute<ResultSetHeader>(sql, args)
+      return result.affectedRows
     } }, plan, args.includes("--check"))
   } finally { await connection.end() }
 }

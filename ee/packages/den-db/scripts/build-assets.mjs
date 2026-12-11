@@ -36,7 +36,13 @@ function generateCurrentSchemaSql() {
     process.exit(result.status ?? 1)
   }
 
-  return sqlFromDrizzleKitExport(result.stdout, result.stderr)
+  const sql = sqlFromDrizzleKitExport(result.stdout, result.stderr)
+  // This is only the fresh-install snapshot; committed migrations stay byte-for-byte unchanged.
+  return sql.split(/;(?=[ \t]*(?:\n|$))/).map((statement) => {
+    if (!/^\s*CREATE TABLE\b/i.test(statement)) return statement
+    if (!statement.endsWith(")")) throw new Error("Unexpected CREATE TABLE format in drizzle-kit export")
+    return `${statement} DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
+  }).join(";")
 }
 
 mkdirSync(distDir, { recursive: true })

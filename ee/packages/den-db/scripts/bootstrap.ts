@@ -157,7 +157,9 @@ export async function bootstrapDenDb() {
         writersStoppedFor0097: process.env.DEN_DB_0097_WRITERS_STOPPED === "1",
       })
       log("[den-db] ensuring schema repairs")
-      await ensureSchemaRepairs(executor)
+      await ensureSchemaRepairs(executor, {
+        writersStoppedForUtf8mb4: process.env.DEN_DB_UTF8MB4_WRITERS_STOPPED === "1",
+      })
     })
   } finally {
     await executor.close()

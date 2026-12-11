@@ -44,33 +44,55 @@ permission catalog changes take effect even when there is no pending migration.
 
 ### Supplementary text on self-hosted MySQL
 
-Use a `utf8mb4` database default for new installs. Fresh-schema SQL still
-inherits that default; bootstrap checks and repairs the seven plugin,
-marketplace, and config-object text columns without converting ID columns.
-Declaring the charset in the Drizzle column type also generates unconditional
-`ALTER TABLE ... MODIFY COLUMN` migrations for existing installs. Changing the
-DDL contract requires a separately planned migration; no such migration is
-required by the runtime codec.
+The packaged snapshot creates all application tables with `utf8mb4` and
+`utf8mb4_unicode_ci`. Provision the database with the same defaults so future
+tables and migration statements that inherit the database defaults match:
 
-Stop Den writers and take a backup before running bootstrap against a legacy
-or partially converted database. Bootstrap converts the eligible columns, then
-rewrites folded text in primary-key batches, including columns already converted
-while fallback was active. Bootstrap marks the repair as in progress before the
-first conversion. If interrupted, rerun the migration job before restarting Den; it
-resumes automatically, even if every column already reports `utf8mb4`.
+```sql
+CREATE DATABASE openwork CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+```
 
-Bootstrap does not scan or rewrite text if every target is already `utf8mb4`
-and no repair is pending. The old codec did not tag its encoded pairs, so during
-a legacy conversion a matching literal private-use pair cannot be distinguished
-from folded text. If you use
-private-use pairs on a legacy database, validate that content in a backup or
-staging copy before conversion. After the repair completes and Den is in native
-mode, literal private-use text passes through unchanged and MySQL enforces
-column size limits.
+With the Bitnami MySQL chart, set `primary.extraFlags` to
+`--character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci`. If using
+its secondary instances, set `secondary.extraFlags` the same way. These flags
+do not change the default of a database already on disk or convert its tables.
 
-Den checks the target column charsets and for an unfinished repair before
-starting HTTP or workers. If the 15-second check fails, verify connectivity and
-metadata access, then complete any interrupted migration before restarting.
+**Do not use a rolling upgrade to convert legacy or partially converted data.**
+Take a restorable backup and fence every Den API, worker, importer, and external
+writer before invoking the new bootstrap. With Helm, scale down old writers in a
+separate step and suspend controllers that could restore them. The pre-upgrade
+Job runs before the new release changes replica counts. Set
+`migrations.writersStoppedForUtf8mb4=true` for that upgrade, or set
+`DEN_DB_UTF8MB4_WRITERS_STOPPED=1` for standalone bootstrap, only after verifying
+the fence. Reset the acknowledgement after the upgrade.
+
+Bootstrap marks the repair before converting the seven plugin, marketplace,
+and config-object text columns. It does not change existing table defaults or
+convert ID columns or other tables. A repaired text column can still differ from
+its legacy table default; this is not a database-wide collation migration.
+Bootstrap rewrites folded text in primary-key batches and
+checks for leftovers after all tables, retrying the rewrite once if it finds
+raced rows or remaining pairs. That check does not replace the fence. If the job
+fails, keep writers stopped and review its logs. Rerun it with the acknowledgement
+after fixing the issue; it resumes even if every target now reports `utf8mb4`.
+Do not remove the repair marker manually.
+
+**Already converted on v0.18.79:** if the database accepted folded writes before
+all seven columns were converted, folded pairs can remain even though every
+column now reports `utf8mb4`. Bootstrap does not scan or rewrite all-native
+columns unless a repair marker exists. Check a restored copy before upgrading
+if this history is possible. The old encoding did not tag pairs, so a match is
+not proof that a value was folded. Compare candidates against known-good content
+and plan recovery before cutover; do not blindly decode every pair. Native-mode
+Den preserves literal private-use text and lets MySQL enforce column sizes.
+
+Den checks the repair marker and target column charsets before starting HTTP or
+workers. If you use a separate runtime account, verify that MySQL exposes the
+seven target columns and the repair marker to that account during rehearsal.
+It retries transient connection errors within a 15-second budget. For
+`db_unreachable` or `timeout`, check MySQL connectivity and availability; for
+`query_failed`, check the reported code and metadata access; for
+`repair_incomplete`, finish the migration with writers stopped before restarting.
 
 ### Resuming an interrupted Helm or Cloud migration
 
