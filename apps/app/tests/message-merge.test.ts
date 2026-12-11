@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
 import type { UIMessage } from "ai";
@@ -203,13 +202,14 @@ for (const n of [200, 500, 2_500, 6_000, 12_000]) {
   }
 }
 
-test("matches the legacy merge and upsert in 10,000 small and 300 deep fixed-seed cases", () => {
+test("matches the legacy merge and upsert in 10,000 small and 300 deep fixed-seed cases", async () => {
   // Mixed NaN timestamps make the legacy comparator non-transitive. Compare
   // exact order in V8, the Electron renderer's engine, rather than JSC's sort.
   const oracle = fileURLToPath(new URL("../test-fixtures/message-merge-oracle.ts", import.meta.url));
-  const result = spawnSync("node", [oracle], { encoding: "utf8", timeout: 55_000 });
-  if (result.error) throw result.error;
-  expect(result.status, result.stderr).toBe(0);
+  const child = Bun.spawn(["node", oracle], { stdout: "inherit", stderr: "inherit", timeout: 55_000 });
+  const code = await child.exited;
+  if (child.signalCode) throw new Error(`Message merge oracle terminated by ${child.signalCode}`);
+  expect(code).toBe(0);
 }, 60_000);
 
 function message(id: string, role: "user" | "assistant", text: string, created: number): UIMessage {
