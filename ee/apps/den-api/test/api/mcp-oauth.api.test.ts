@@ -10,6 +10,9 @@
  * and evals/specs/mcp-oauth-response-issuer.test.ts, mcp-oauth-declared-resource.test.ts.
  */
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { and, eq } from "@openwork-ee/den-db/drizzle"
+import { AuthVerificationTable } from "@openwork-ee/den-db/schema"
 import { after, before, test } from "node:test"
 import { bootDen, field, list, startFakeHttpServer, startFakeMcpServer, startFakeOAuthMcpServer, summary, text, type Member } from "./harness.js"
 
@@ -65,6 +68,8 @@ async function providerReply(connectionId: string): Promise<URL> {
   const started = await den.as(owner, orgId)("GET", `/v1/mcp-connections/${connectionId}/connect/start`)
   assert.equal(started.status, 200, summary(started))
   const authorizeUrl = text(field(started.body, "authorizeUrl"), "authorize URL")
+  const state = text(new URL(authorizeUrl).searchParams.get("state"), "provider state")
+  assert.ok(state.length <= 128, `provider state exceeds 128 characters: ${state.length}`)
   const redirect = await fetch(authorizeUrl, { redirect: "manual" })
   assert.equal(redirect.status, 302)
   return new URL(text(redirect.headers.get("location"), "provider redirect"))
@@ -152,6 +157,33 @@ test("a sign-in reply is exchanged only for the person who started the connectio
   assert.equal(finished.status, 200)
   assert.equal(finished.tokenRequests, 1)
   assert.equal(await connected(id), true)
+})
+
+test("short state routing rejects altered and expired handles without exchanging tokens", async () => {
+  const { db } = await import("../../src/db.js")
+  const id = await saveOAuthConnection("Short state notes", issuer.mcpUrl, "per_member")
+  const altered = await providerReply(id)
+  const state = text(altered.searchParams.get("state"), "state")
+  altered.searchParams.set("state", state.slice(0, -1) + (state.endsWith("A") ? "B" : "A"))
+  const rejected = await visit(altered)
+  assert.equal(rejected.status, 400)
+  assert.equal(rejected.tokenRequests, 0)
+
+  const expired = await providerReply(id)
+  const expiredId = createHash("sha256").update(text(expired.searchParams.get("state"), "state")).digest("hex")
+  await db.update(AuthVerificationTable).set({ expiresAt: new Date(Date.now() - 60_000) }).where(eq(AuthVerificationTable.id, expiredId))
+  assert.equal((await visit(expired)).status, 400)
+
+  const legacy = await providerReply(id)
+  const legacyId = createHash("sha256").update(text(legacy.searchParams.get("state"), "state")).digest("hex")
+  const [row] = await db.$primary.select().from(AuthVerificationTable).where(and(eq(AuthVerificationTable.id, legacyId), eq(AuthVerificationTable.identifier, "external-mcp-oauth-state")))
+  assert.ok(row)
+  legacy.searchParams.set("state", row.value)
+  // A signed state resolves as before; there is no matching authorization for
+  // this substituted handle, so persistence must refuse it without exchanging.
+  const legacyReply = await visit(legacy)
+  assert.equal(legacyReply.status, 400)
+  assert.equal(legacyReply.tokenRequests, 0)
 })
 
 test("a native provider reply is exchanged only for the person who started the connection", async () => {
