@@ -1,7 +1,7 @@
 import { verifyDifferentlyTemplate } from "@openwork-ee/headless-computer"
 import { loadConfig } from "../src/config.js"
 import { differentlyWorkspaces } from "../src/differently-workspace.js"
-import { differentlyPolicy } from "../src/workbot-computers.js"
+import { differentlyPolicy } from "../src/sandbox-links.js"
 
 async function check() {
   const config = loadConfig().differently
