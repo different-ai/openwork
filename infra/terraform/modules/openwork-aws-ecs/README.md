@@ -607,8 +607,8 @@ The runner, Workbot and Slack can install and run without computers: provider
 credentials and snapshots are required only when that provider is selected.
 Terraform configures the runner's tools; it does not provision a Daytona or
 Freestyle sandbox during installation. Daytona uses `daytona.api_url` (default
-`https://app.daytona.io/api`) and `daytona.target` (default empty), but **not the
-OpenWork Web snapshot**:
+`https://app.daytona.io/api`, tested against hosted `daytona.io`) and
+`daytona.target` (default empty), but **not the OpenWork Web snapshot**:
 
 ```hcl
   headless_computer = {
@@ -640,8 +640,8 @@ and retention policies and can be explicitly cleaned up by their owner.
 > the module-managed ACM certificate (which can trigger certificate replacement).
 
 OpenWork Web lets members chat with OpenWork in the browser. Each member gets
-their own workspace in a [Daytona](https://www.daytona.io) sandbox (daytona.io
-or a self-hosted Daytona); nothing runs on member machines. With
+their own workspace in a [Daytona](https://www.daytona.io) sandbox (tested
+against hosted `daytona.io`; self-hosted Daytona is untested); nothing runs on member machines. With
 `openwork_web_enabled = true` the module adds:
 
 - a `den-gateway` service at `openwork_web_domain_name` (default

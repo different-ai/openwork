@@ -38,17 +38,14 @@ for image details.
 
 ## What you deploy
 
-A self-hosted OpenWork control plane is split into normal services:
+OpenWork is split into normal services:
 
-- **Den web**: serves the **OpenWork dashboard** for sign-in, organization management, connectors, AI Gateway settings, and SSO/SCIM (not browser chat).
-- **Den API (Den controller)**: the control plane for authentication, teams, access, policy, and MCP gateway traffic.
-- **OpenWork AI Gateway**: optional model-request routing and metering service (`openwork-inference` from `ee/apps/gateway`), including the existing OpenWork Models proxy.
-- **Private headless runner and Workbot**: optional Phase 2 services enabled via Helm (`v0.18.74+`) for browser chat, connected MCP tools, and Cloud Automations without a computer sandbox.
+- **Den web**: the **OpenWork dashboard** for sign-in, organization settings, connectors, and SSO/SCIM.
+- **Den API**: the control plane for authentication, teams, access, and MCP traffic.
+- **OpenWork AI Gateway** (optional): model routing and usage metering.
+- **Headless runner and Workbot** (optional, Helm `v0.18.74+`): browser chat, connected MCP tools, and Cloud Automations; optionally pair with [sandboxes on your own server](/self-host/sandbox-link).
 
-We recommend rolling out self-hosted OpenWork in two phases:
-
-- **Phase 1 (core control plane and Enterprise Desktop):** Deploy Den web, Den API, MySQL, AI Gateway, and SSO/SCIM, then connect the [Enterprise desktop app](/start-here/enterprise-desktop-deployment) for full local files, skills, scripts, document workflows, and MCP connectors.
-- **Phase 2 (opt-in browser chat and Cloud Automations):** Enable the private headless runner and [Workbot](/self-host/workbot-kubernetes) via Helm (`v0.18.74+`) for browser chat, connected MCP tools, and Cloud Automations without a computer sandbox.
+Start with **Phase 1** (Den web, Den API, MySQL, AI Gateway, and the [Enterprise desktop app](/start-here/enterprise-desktop-deployment) for local files and workflows). When you are ready for browser chat, Cloud Automations, or self-hosted sandboxes, add [Workbot on Kubernetes](/self-host/workbot-kubernetes) or [talk to our team](/cloud/enterprise) about the setup that fits your infrastructure.
 
 <Note>
   OpenWork Web is offered on OpenWork Cloud only and is not supported on self-hosted installations. Use [Workbot](/self-host/workbot-kubernetes) for self-hosted browser access.
@@ -147,7 +144,7 @@ For self-hosted deployments, configure the desktop `baseUrl` to the public Den w
 
 These three pieces cover most features, but do not include:
 
-- Browser chat and Cloud Automations (add the private headless runner and [Workbot](/self-host/workbot-kubernetes) in Phase 2)
+- Browser chat, Cloud Automations, and server-side sandboxes (add [Workbot](/self-host/workbot-kubernetes) and optional [self-hosted sandboxes](/self-host/sandbox-link) later)
 - Analytics
 - Telemetry through OpenTelemetry
 - Transactional email for invitations and lifecycle messages
@@ -157,7 +154,7 @@ These three pieces cover most features, but do not include:
 OpenWork does not require many third-party services for the core runtime. These are optional or deployment-specific:
 
 - Render: our current hosted service and worker deployment path.
-- Daytona: sandbox provider used for hosted OpenWork Cloud workers; not required for self-hosted Den or Workbot.
+- Daytona: sandbox provider used for hosted OpenWork Cloud workers (tested against hosted `daytona.io`); not required for self-hosted Den or Workbot.
 - Vercel: optional Den web hosting and worker DNS automation.
 - PostHog: optional analytics for public web surfaces. You can point it at self-hosted PostHog with `NEXT_PUBLIC_POSTHOG_HOST`, or remove/clear the key in your self-hosted web build if you do not want analytics. The Den API sends product events only when `POSTHOG_KEY` is set; leave it unset to send nothing.
 - Loops: optional user sync and lifecycle messaging.
