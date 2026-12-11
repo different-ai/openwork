@@ -11,7 +11,7 @@ import { isWellFormedScimBearerToken } from "../../scim-token-storage.js"
 import { betterAuthRequest } from "../../request-client-ip.js"
 import { rawRefusalAttribution } from "../../audit/better-auth.js"
 import { attributeAuditRequest, auditServiceAttribution } from "../../audit/request-capture.js"
-import { deleteScimProvisionedAccessForProvider, recordScimSyncFailure, recordScimSyncFailureFromBearerToken, resolveScimProviderFromBearerToken, syncExternalIdentityFromScimResource, syncExternalIdentityFromScimUserId } from "../../scim.js"
+import { deleteScimProvisionedAccessForProvider, getScimBaseUrl, recordScimSyncFailure, recordScimSyncFailureFromBearerToken, resolveScimProviderFromBearerToken, syncExternalIdentityFromScimResource, syncExternalIdentityFromScimUserId } from "../../scim.js"
 import {
   createScimGroup,
   deleteScimGroup,
@@ -27,6 +27,7 @@ import { authenticatedRoute, tokenRoute } from "../../middleware/index.js"
 import { appLogger } from "../../observability/logger.js"
 import { createScimDiagnosticsMiddleware, timeScimDiagnosticStage } from "../../observability/scim-diagnostics.js"
 import { emptyObjectSchema, emptyResponse, scimJsonResponse } from "../../openapi.js"
+import { listOrganizationScimUsers, parseScimUserFilter } from "../../scim-user-list.js"
 import type { AuthContextVariables } from "../../session.js"
 
 const scimErrorSchema = z.object({
@@ -821,6 +822,41 @@ export function registerScimAuthRoutes<T extends { Variables: AuthContextVariabl
     }
     return response
   }
+
+  const listUsers = async (c: Context) => {
+    const authorized = await authorizeScimRequest(c)
+    if (!authorized.provider) return authorized.response
+    const filter = parseScimUserFilter(c.req.query("filter"))
+    if (filter === false) {
+      return scimJson({
+        schemas: ["urn:ietf:params:scim:api:messages:2.0:Error"],
+        detail: "Expected a userName or externalId equality filter",
+        scimType: "invalidFilter",
+        status: "400",
+      }, 400)
+    }
+    return scimJson(await listOrganizationScimUsers({
+      provider: authorized.provider,
+      baseUrl: getScimBaseUrl(),
+      filter,
+      startIndex: c.req.query("startIndex"),
+      count: c.req.query("count"),
+    }))
+  }
+  app.get(
+    "/api/auth/scim/v2/Users",
+    scimRoute({
+      summary: "List SCIM users",
+      description: "Lists the organization's SCIM users. Supports userName or externalId equality filters and one-based startIndex pagination. Count defaults to and is capped at 100.",
+      responses: {
+        200: scimResourceResponse("SCIM ListResponse of User resources."),
+        400: scimJsonResponse("The user filter is invalid or unsupported.", scimErrorSchema),
+      },
+    }),
+    tokenRoute,
+    listUsers,
+  )
+  app.get("/api/auth/scim/v2/Users/", describeRoute({ hide: true }), tokenRoute, listUsers)
 
   const scimUserMutationDescription = "Forwarded to the Better Auth SCIM server after the bearer token is validated; the resulting user is then synchronized into the organization's membership."
   app.post(
