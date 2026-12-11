@@ -4,6 +4,7 @@ import { PERSONAL_AGENT_NAME_MAX_LENGTH, PERSONAL_AGENT_ROUTINE_STATE_MAX_LENGTH
 import { canManagePersonalAgent, personalAgentAccess, personalAgentOwnerScope, type PersonalAgentAccess } from "../personal-agents/access.js"
 import { PERSONAL_AGENT_MEMORY_ERRORS, rememberPersonalAgentNote, rememberPersonalAgentRunNote, savePersonalAgentRoutineState } from "../personal-agents/memory.js"
 import { personalAgentExecutionContext } from "../personal-agents/permissions-dispatch.js"
+import { recordsRequiringApproval } from "../personal-agents/record-permissions.js"
 import { createPersonalAgentChangeRequest } from "../personal-agents/requests.js"
 import { personalAgentService } from "../personal-agents/service.js"
 import type { PersonalAgentExecution } from "./workbot-turn-limits.js"
@@ -67,7 +68,7 @@ export function registerAgentMemoryTools(server: McpServer, input: {
     const context = await runAccess()
     if (!context.access) return result(context.error, true)
     const { access, caller } = context
-    if (!savesNotesDirectly(access)) {
+    if (!savesNotesDirectly(access) || (await recordsRequiringApproval(access, ["agent_memory"])).has("agent_memory")) {
       await createPersonalAgentChangeRequest(access, caller, { summary: `Remember: ${note.slice(0, 120)}`, change: { memoryNote: note } })
       return result("The note is waiting for the owner's approval. It has not been saved yet.")
     }
@@ -92,7 +93,11 @@ export function registerAgentMemoryTools(server: McpServer, input: {
     if (name !== undefined && !canManagePersonalAgent(access.role)) {
       return result("Only the owner or a manager can rename this agent. Nothing was changed.", true)
     }
-    const briefWaits = brief !== undefined && access.role !== "owner"
+    const asks = await recordsRequiringApproval(access, ["agent", "agent_brief"])
+    if (name !== undefined && asks.has("agent")) {
+      return result("This rename needs approval. Request it through OpenWork's updatePersonalAgent tool. Nothing was changed.", true)
+    }
+    const briefWaits = brief !== undefined && (access.role !== "owner" || asks.has("agent_brief"))
     const changes = { ...(name === undefined ? {} : { name }), ...(brief === undefined || briefWaits ? {} : { brief }) }
     const updated = Object.keys(changes).length > 0
       ? await personalAgentService.update(personalAgentOwnerScope(access), access.agentId, changes, caller.memberId)

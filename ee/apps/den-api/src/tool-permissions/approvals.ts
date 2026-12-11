@@ -6,6 +6,8 @@ import { db } from "../db.js"
 import { cachedOrganizationFeatureEnabled, organizationFeatureEnabled } from "../features.js"
 import { loadApplicableToolPermissionRules, type ToolPermissionRuleScope } from "./evaluate.js"
 import { grantAgentSkillByCapability, SKILLS_CONNECTION_ID, syncAgentMemberConnectionGrants } from "../personal-agents/agent-member.js"
+import { OPENWORK_CONNECTION_ID } from "../personal-agents/connector-access.js"
+import { recordsRequiringApproval } from "../personal-agents/record-permissions.js"
 import { limitAgentConnectionToChosenTools, setSubjectToolRule, type ToolPermissionTransaction } from "./rules.js"
 
 export type ToolApprovalRow = typeof ToolApprovalTable.$inferSelect
@@ -160,7 +162,15 @@ export async function toolApprovalRules(row: Pick<ToolApprovalRow, "organization
 }
 
 export async function toolApprovalRequiresAsk(row: ToolApprovalRow, tx?: ToolPermissionTransaction) {
-  return (await toolApprovalRules(row, { mode: "ordinary" }, tx)).some(({ rule }) => rule === "ask")
+  if ((await toolApprovalRules(row, { mode: "ordinary" }, tx)).some(({ rule }) => rule === "ask")) return true
+  if (row.context_kind !== "agent" || !row.context_id || row.connection_id !== OPENWORK_CONNECTION_ID || row.connector_access) return false
+  const agent = { organizationId: row.organization_id, agentId: row.context_id }
+  switch (row.tool_name) {
+    case "updatePersonalAgent": return (await recordsRequiringApproval(agent, ["agent", "agent_brief"], tx)).size > 0
+    case "updatePersonalAgentRoutine": return (await recordsRequiringApproval(agent, ["agent_routines"], tx)).size > 0
+    case "rememberForPersonalAgent": return (await recordsRequiringApproval(agent, ["agent_memory"], tx)).size > 0
+    default: return false
+  }
 }
 
 type ConnectorApprovalAgent = typeof PersonalAgentTable.$inferSelect

@@ -468,6 +468,14 @@
       "development": "./src/den/tool-permissions.ts",
       "default": "./src/den/tool-permissions.ts"
     },
+    "./den/record-permissions": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/record-permissions.d.ts",
+        "default": "./src/den/record-permissions.ts"
+      },
+      "development": "./src/den/record-permissions.ts",
+      "default": "./src/den/record-permissions.ts"
+    },
     "./den/workbot-proactive": {
       "types": {
         "openwork-build": "./dist/types/src/den/workbot-proactive.d.ts",

@@ -217,8 +217,12 @@ test("an agent keeps its own memory, name and brief from chat without approval, 
   assert.equal(field(result(throughOpenWork), "isError"), true, throughOpenWork.text)
   assert.deepEqual(await reply(ownerTurn.entry.token, "agent_remember", { note: "Invoices are due on Fridays." }), { isError: false, text: "Saved the note for future runs and chats." })
   assert.deepEqual(await reply(ownerTurn.entry.token, "agent_update_self", { name: "Invoice tracker", brief: "Track invoices and flag late ones." }), {
-    isError: false, text: "Renamed this agent to Invoice tracker. Saved the new brief. It applies from the next run or message.",
+    isError: false, text: "Renamed this agent to Invoice tracker. The new brief is waiting for the owner's approval. It has not been changed yet.",
   })
+  assert.notEqual((await detail()).revision.brief, "Track invoices and flag late ones.")
+  const [briefRequest] = await requests()
+  assert.equal(field(briefRequest, "change", "brief"), "Track invoices and flag late ones.")
+  assert.equal((await asOwner("POST", `${path}/requests/${field(briefRequest, "id")}/decision`, { decision: "approve" })).status, 200)
   const updated = await detail()
   assert.equal(updated.agent.name, "Invoice tracker")
   assert.equal(updated.revision.brief, "Track invoices and flag late ones.")
@@ -257,6 +261,16 @@ test("an agent keeps its own memory, name and brief from chat without approval, 
   assert.equal(next.prepared.title, "Invoice desk")
   assert.ok(next.prepared.instructions.includes("Agent brief:\nTrack invoices and flag late ones."), next.prepared.instructions)
   assert.ok(next.prepared.instructions.includes('<file name="memory/notes.md">\n- Invoices are due on Fridays.\n- Post in the finance channel.\n</file>'), next.prepared.instructions)
+  for (const part of [undefined, "memory"]) {
+    const grant = await asOwner("POST", "/v1/record-permissions", {
+      record: { kind: "agent", id: agentId, part }, who: { kind: "agent", id: agentId }, access: "write", asksFirst: true,
+    })
+    assert.equal(grant.status, 200, summary(grant))
+  }
+  assert.equal((await reply(next.entry.token, "agent_update_self", { name: "Needs review" })).isError, true)
+  assert.equal((await detail()).agent.name, "Invoice desk")
+  assert.match((await reply(next.entry.token, "agent_remember", { note: "Needs review" })).text, /waiting for the owner's approval/)
+  assert.equal(field((await asOwner("GET", `${path}/memory`)).body, "notes"), "- Invoices are due on Fridays.\n- Post in the finance channel.")
   await finish(asOwner, next.entry)
 })
 
