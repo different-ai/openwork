@@ -164,13 +164,14 @@ export const orderRootSessions = (
   roots: SessionListItem[],
   pinnedIds: Set<string>,
   orderIds: string[],
+  workedAtById: Readonly<Record<string, number>> = EMPTY_RECORD,
 ): SessionListItem[] => {
   const byId = new Map<string, SessionListItem>();
   for (const root of roots) {
     if (!byId.has(root.id)) byId.set(root.id, root);
   }
   const ordered: SessionListItem[] = [];
-  for (const id of getSessionOrder(roots, orderIds)) {
+  for (const id of getSessionOrder(roots, orderIds, workedAtById)) {
     const root = byId.get(id);
     if (root) ordered.push(root);
   }
@@ -186,9 +187,10 @@ export const flattenSessionRows = (
   pinnedIds: Set<string> = EMPTY_SET,
   orderIds: string[] = EMPTY_ARRAY,
   rootFilter?: { include?: Set<string>; exclude?: Set<string> },
+  workedAtById: Readonly<Record<string, number>> = EMPTY_RECORD,
 ): FlattenedSessionRow[] => {
   const { active } = partitionArchivedSessions(sessions);
-  return orderRootSessions(getRootSessions(active), pinnedIds, orderIds)
+  return orderRootSessions(getRootSessions(active), pinnedIds, orderIds, workedAtById)
     .filter((root) => (
       (!rootFilter?.include || rootFilter.include.has(root.id)) &&
       !rootFilter?.exclude?.has(root.id)
@@ -199,6 +201,7 @@ export const flattenSessionRows = (
 
 const EMPTY_SET: Set<string> = new Set();
 const EMPTY_ARRAY: string[] = [];
+const EMPTY_RECORD: Readonly<Record<string, number>> = {};
 
 export const workspaceLabel = (workspace: WorkspaceInfo) =>
   workspace.displayName?.trim() ||
