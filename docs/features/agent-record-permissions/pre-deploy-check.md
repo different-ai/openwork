@@ -76,4 +76,4 @@ GROUP BY day_utc
 ORDER BY day_utc;
 ```
 
-Expect nine starter rows for each new agent and for each reset. Nothing writes `approval` rows yet, so any count there needs a look.
+Expect four starter rows for each new agent and for each reset. Nothing writes `approval` rows yet, so any count there needs a look.

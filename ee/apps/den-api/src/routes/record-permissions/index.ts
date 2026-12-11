@@ -32,7 +32,7 @@ type RouteVariables = Partial<OrganizationContextVariables> & Partial<AuthContex
 type ChangeTarget = { record: RecordReference } | { permissionId: string }
 const permissionParams = z.object({ permissionId: z.string().min(1).max(160) })
 const mcpRefusal = { error: "record_permission_forbidden", message: "An agent cannot change permissions. It can ask its owner with a change request." }
-const about = "A permission row says who has read or write access to which record. For now, the only supported records are an agent's own name, brief, routines, memory, and history, and only that agent can hold the permission. A write row can let the agent's run skip asking a person before changing that record. A Block or Ask tool rule still wins, and a connector that is off stays off. Only the agent's owner can change these rows. Other combinations are refused because they are not supported yet."
+const about = "Record permissions control whether an agent must ask a person before changing its own name, brief, routines or memory. They do not control reads. History is read-only. A Block or Ask tool rule still wins, and a connector that is off stays off. Only the agent's owner can change these rows. Other combinations are refused because they are not supported yet."
 const accessForbidden = jsonResponse("The caller cannot use this organization.", z.union([forbiddenSchema, ssoRequiredSchema]))
 const writeForbidden = jsonResponse("Only the owner can change these rows after a recent sign-in. Agents cannot change them.", z.union([
   forbiddenSchema,
@@ -53,7 +53,7 @@ const failures = {
   record_permission_forbidden: { status: 403, message: "You cannot change permissions on this record." },
   record_permission_record_unsupported: { status: 400, message: "Not supported yet. Permissions on this kind of record are not stored or enforced yet." },
   record_permission_who_unsupported: { status: 400, message: "Not supported yet. This permission cannot be given to that person, team, or agent." },
-  record_permission_invalid: { status: 400, message: "Choose once or an end date in the future, not both. A read permission cannot ask first or be once." },
+  record_permission_invalid: { status: 400, message: "Choose once or an end date in the future, not both. A one-time permission cannot ask first." },
 } satisfies Record<RecordPermissionErrorCode, { status: 400 | 403 | 404; message: string }>
 
 function describe(options: DescribeRouteOptions & { "x-mcp"?: true }) {
@@ -118,7 +118,7 @@ export function registerRecordPermissionRoutes<T extends { Variables: RouteVaria
     })
 
   app.post("/v1/record-permissions",
-    describe({ operationId: "grantRecordPermission", summary: "Grant a record permission", description: `Adds or replaces a permission for the specified agent, access, and record. ${about}`,
+    describe({ operationId: "grantRecordPermission", summary: "Grant a record permission", description: `Adds or replaces a write permission for the specified agent and record. ${about}`,
       responses: { ...responses, 200: jsonResponse("The granted permission.", recordPermissionResponseSchema), 403: writeForbidden } }),
     orgMemberRoute(), gate, jsonValidator(grantRecordPermissionSchema), refuseMcpChange, async (c) => {
       const grant = c.req.valid("json")

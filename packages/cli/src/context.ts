@@ -47,7 +47,6 @@ export type Flags = {
   at?: string
   on?: string
   for?: string
-  read?: boolean
   write?: boolean
   askFirst?: boolean
   permissionOnce?: boolean

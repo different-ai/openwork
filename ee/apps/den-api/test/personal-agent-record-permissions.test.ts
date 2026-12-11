@@ -154,18 +154,13 @@ test("recordPermissionTarget requires the matching operation name, method, and p
   }
 })
 
-test("starter permissions are exactly nine self-only rows, with approval only for brief and routine writes", () => {
+test("starter permissions are four self-only writes, with approval only for brief and routines", () => {
   assert.equal(typeof NEW_AGENT, "symbol")
   assert.deepEqual(STARTER_RECORD_PERMISSIONS, [
-    { who: NEW_AGENT, access: "read", record: { kind: "agent", of: NEW_AGENT }, asksFirst: false },
     { who: NEW_AGENT, access: "write", record: { kind: "agent", of: NEW_AGENT }, asksFirst: false },
-    { who: NEW_AGENT, access: "read", record: { kind: "agent_brief", of: NEW_AGENT }, asksFirst: false },
     { who: NEW_AGENT, access: "write", record: { kind: "agent_brief", of: NEW_AGENT }, asksFirst: true },
-    { who: NEW_AGENT, access: "read", record: { kind: "agent_routines", of: NEW_AGENT }, asksFirst: false },
     { who: NEW_AGENT, access: "write", record: { kind: "agent_routines", of: NEW_AGENT }, asksFirst: true },
-    { who: NEW_AGENT, access: "read", record: { kind: "agent_memory", of: NEW_AGENT }, asksFirst: false },
     { who: NEW_AGENT, access: "write", record: { kind: "agent_memory", of: NEW_AGENT }, asksFirst: false },
-    { who: NEW_AGENT, access: "read", record: { kind: "agent_history", of: NEW_AGENT }, asksFirst: false },
   ])
 })
 

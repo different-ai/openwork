@@ -201,7 +201,11 @@ test("owner-only progress survives a failed run, cannot be overwritten by an old
     await tool(run.token, "agent_note_progress", { state }, "Saved the progress for this routine's next run.")
     const ownBrief = "Review urgent reports and flag late ones."
     await tool(run.token, "agent_update_self", { name: "Report reviewer", brief: ownBrief },
-      "Renamed this agent to Report reviewer. Saved the new brief. It applies from the next run or message.")
+      "Renamed this agent to Report reviewer. The new brief is waiting for the owner's approval. It has not been changed yet.")
+    const pending = personalAgentRequestListSchema.parse(await expectStatus(asDana("GET", `${path}/requests`), 200)).items
+    const briefRequest = pending.find((item) => item.change?.brief === ownBrief && item.status === "pending")
+    assert.ok(briefRequest)
+    await expectStatus(asDana("POST", `${path}/requests/${briefRequest.id}/decision`, { decision: "approve" }), 200)
     const renamed = personalAgentDetailSchema.parse(await expectStatus(asDana("GET", path), 200))
     assert.equal(renamed.agent.name, "Report reviewer")
     assert.equal(renamed.revision.brief, ownBrief)

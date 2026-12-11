@@ -1,4 +1,5 @@
-import type { RecordPermissionAccess, RecordPermissionRecordKind, RecordPermissionSubjectKind } from "@openwork-ee/den-db/schema"
+import type { RecordPermissionRecordKind, RecordPermissionSubjectKind } from "@openwork-ee/den-db/schema"
+import type { RecordPermissionAccess } from "@openwork/types/den/record-permissions"
 import type { PersonalAgentTransaction } from "../personal-agents/access.js"
 
 export type RecordPermissionCaller = { organizationId: string; memberId: string; isOrgAdmin: boolean }

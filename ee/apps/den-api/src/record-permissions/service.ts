@@ -7,7 +7,8 @@ import { personalAgentPeople, personOrUnknown, type PersonalAgentTransaction } f
 import { recordKindEntry, recordKindEntryForStorage, storageRecordKind, wirePart } from "./registry.js"
 import { RecordPermissionError, type RecordKindEntry, type RecordPermissionCaller } from "./types.js"
 
-type PermissionRow = typeof RecordPermissionTable.$inferSelect
+type StoredPermission = typeof RecordPermissionTable.$inferSelect
+type PermissionRow = StoredPermission & { access: RecordPermission["access"] }
 type PermissionWithKind = { row: PermissionRow; entry: RecordKindEntry }
 type Caller = RecordPermissionCaller & { organizationId: DenTypeId<"organization">; memberId: DenTypeId<"member"> }
 type ResolvedRecord = { entry: RecordKindEntry; recordKind: RecordPermissionRecordKind; recordId: string; canGrant: boolean }
@@ -40,6 +41,7 @@ async function resolvePermission(caller: Caller | null, rawPermissionId: string)
   if (!caller || !permissionId) throw new RecordPermissionError("record_permission_not_found")
   const [row] = await db.$primary.select().from(RecordPermissionTable).where(and(
     eq(RecordPermissionTable.organizationId, caller.organizationId), eq(RecordPermissionTable.id, permissionId),
+    eq(RecordPermissionTable.access, "write"),
   )).limit(1)
   const entry = row && recordKindEntryForStorage(row.recordKind)
   const access = entry && await entry.access(caller, row.recordId)
@@ -68,14 +70,15 @@ function recordScope(organizationId: Caller["organizationId"], recordId: string,
 
 function activePermission(now: Date) {
   return and(
+    eq(RecordPermissionTable.access, "write"),
     isNull(RecordPermissionTable.removedAt),
     or(isNull(RecordPermissionTable.expiresAt), gt(RecordPermissionTable.expiresAt, now)),
     or(eq(RecordPermissionTable.once, false), isNull(RecordPermissionTable.usedAt)),
   )
 }
 
-function isActive(row: PermissionRow, now: Date): boolean {
-  return row.removedAt === null
+function isActive(row: StoredPermission, now: Date): row is PermissionRow {
+  return row.access === "write" && row.removedAt === null
     && (row.expiresAt === null || (row.expiresAt instanceof Date && row.expiresAt > now))
     && (row.once === false || (row.once === true && row.usedAt === null))
 }
@@ -215,11 +218,11 @@ export async function grantRecordPermission(input: { caller: RecordPermissionCal
     if (!whoId || !entry.enforces({ who: { kind: who.kind, id: whoId }, recordId })) {
       throw new RecordPermissionError("record_permission_who_unsupported", entry.whoRefusal)
     }
-    if (access === "write" && entry.readOnly.includes(recordKind)) {
+    if (entry.readOnly.includes(recordKind)) {
       throw new RecordPermissionError("record_permission_record_unsupported", entry.readOnlyRefusal)
     }
     const expiresAt = parsed.data.expiresAt === undefined ? null : new Date(parsed.data.expiresAt)
-    if ((expiresAt && (once || !(expiresAt > now) || expiresAt >= LATEST_EXPIRY)) || (asksFirst && once) || (access === "read" && (asksFirst || once))) {
+    if ((expiresAt && (once || !(expiresAt > now) || expiresAt >= LATEST_EXPIRY)) || (asksFirst && once)) {
       throw new RecordPermissionError("record_permission_invalid")
     }
     const row = newPermission(caller, recordId, { kind: who.kind, id: whoId }, { recordKind, access, asksFirst, once, expiresAt, source: "person" }, now)

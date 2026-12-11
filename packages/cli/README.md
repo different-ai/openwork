@@ -345,14 +345,13 @@ organization needs Slack connected.
 
 ## Agent record permissions
 
-Use `openwork permission` to see and change agent record permissions. A write
-row can let an agent skip asking before it changes its own name or brief,
-edits an existing routine, or adds a note to its memory. The row does nothing
-else. Read rows are recorded but do not limit reads. A history row does not
-change what the agent can do.
+Use `openwork permission` to control whether an agent can skip approval when
+it changes its own name or brief, edits an existing routine, or adds a note
+to its memory. These permissions do not give the agent access to tools or
+control what it can read. Agent history is not supported.
 
 Use `agent:"Morning Brief"` for its name or `agent:"Morning Brief"/brief` for
-its brief. The other suffixes are `/routines`, `/memory` and `/history`. Use
+its brief. The other suffixes are `/routines` and `/memory`. Use
 `agent:<name-or-id>` to name who gets the row. It must be the same agent. The
 CLI refuses an email or `team:<name>` because rows for people and teams have
 no effect.
@@ -369,21 +368,23 @@ openwork permission reset "Morning Brief" --dry-run
 openwork permission reset "Morning Brief"
 ```
 
-- **`permission grant`** sets a `--read` or `--write` row, or both. For `/history`,
-  only `--read` is allowed. On a write row, `--ask-first` leaves the default
-  unchanged. Use `--once` to skip asking one time. It is spent when the row lets
-  a run's call through without asking, even if the change is then refused for
-  another reason. Do not combine `--once` with `--ask-first` or `--until`. Use
+- **`permission grant --write`** lets the agent skip approval for the specified
+  change. Add `--ask-first` to require approval for that change even when a
+  broader tool rule says Allow. Use `--once` to skip asking one time. It is
+  spent as soon as the agent skips approval, even if the change later fails
+  for another reason. Do not combine `--once` with `--ask-first` or `--until`. Use
   `--until` with a future date (end of day UTC) or an ISO date and time with a
   time zone. The end time must be before 2038 in UTC.
-- **`permission revoke`** removes the matching row for `--read` or `--write`.
-  Leave both flags out to remove both. If nothing matches, the CLI says so.
+- **`permission revoke`** removes the matching approval setting. `--write` is
+  optional. Existing tool rules still apply, including a standing Allow. To
+  require approval instead, use `permission grant --write --ask-first`.
 - **`permission list`** shows active rows. Use `--on` with a record, or leave
   off the suffix for all of that agent's records. Use `--for` to see rows for
   the agent. Use `--json` for JSON instead of a table.
 - **`permission reset`** replaces active rows with the starter rows. It asks
-  for confirmation unless you pass `--force`. New agents start with rows that
-  let them rename themselves and add memory notes without asking by default.
+  for confirmation unless you pass `--force`. New agents start with four write
+  settings: they can rename themselves and add memory notes without asking,
+  but must ask before changing their brief or editing an existing routine.
   Older agents start with no rows. Their owner can run `reset` or grant
   individual rows.
 

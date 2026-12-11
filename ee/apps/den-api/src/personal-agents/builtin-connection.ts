@@ -61,7 +61,8 @@ export async function personalAgentOperationGate(input: PersonalAgentOperationIn
     tool: operationTool(input.operation),
     actingMemberId: context.memberId,
     recordPermission: shouldCheckOpenWorkOperationPolicy(input) && (!input.connection || input.connection.id === OPENWORK_CONNECTION_ID)
-      ? () => recordPermissionDecision({
+      ? (toolAlreadyAllows) => recordPermissionDecision({
+        toolAlreadyAllows,
         operation: input.operation,
         toolInput: input.toolInput,
         organizationId: input.organizationId,

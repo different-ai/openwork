@@ -16,15 +16,10 @@ function starter(recordKind: RecordPermissionRecordKind, access: RecordPermissio
 }
 
 export const STARTER_RECORD_PERMISSIONS: readonly StarterRecordPermission[] = [
-  starter("agent", "read"),
   starter("agent", "write"),
-  starter("agent_brief", "read"),
   starter("agent_brief", "write", true),
-  starter("agent_routines", "read"),
   starter("agent_routines", "write", true),
-  starter("agent_memory", "read"),
   starter("agent_memory", "write"),
-  starter("agent_history", "read"),
 ]
 
 export type RecordPermissionTarget = { records: RecordPermissionRecordKind[]; routineId?: string }
@@ -89,6 +84,21 @@ function activePermission(scope: PermissionScope, now: Date) {
   )
 }
 
+function activeWrites(scope: PermissionScope, now: Date, records: RecordPermissionRecordKind[]) {
+  return and(activePermission(scope, now), eq(RecordPermissionTable.subjectKind, "agent"),
+    eq(RecordPermissionTable.subjectId, scope.agentId), eq(RecordPermissionTable.access, "write"),
+    inArray(RecordPermissionTable.recordKind, records))
+}
+
+export async function recordsRequiringApproval(input: Agent, records: RecordPermissionRecordKind[], tx?: PersonalAgentTransaction) {
+  const scope = permissionScope(input)
+  if (!scope) throw new RecordPermissionError("record_not_found")
+  const database = tx ?? (await import("../db.js")).db.$primary
+  const rows = await database.select({ kind: RecordPermissionTable.recordKind }).from(RecordPermissionTable)
+    .where(and(activeWrites(scope, new Date(), records), eq(RecordPermissionTable.asksFirst, true)))
+  return new Set(rows.map(({ kind }) => kind))
+}
+
 function isActive(row: PermissionRow, now: Date): boolean {
   return row.removedAt === null
     && (row.expiresAt === null || (row.expiresAt instanceof Date && row.expiresAt > now))
@@ -147,6 +157,7 @@ function allowsTarget(rows: PermissionRow[], scope: PermissionScope, records: Re
 
 export type RecordPermissionDecision =
   | { kind: "none" }
+  | { kind: "ask" }
   | { kind: "allow"; permissionIds: string[]; records: RecordPermissionRecordKind[] }
   | { kind: "refuse"; message: string }
 
@@ -154,9 +165,15 @@ export async function recordPermissionDecision(input: Agent & {
   operation: Pick<OpenWorkOperation, "name" | "method" | "path">
   toolInput: { path?: Record<string, unknown>; body?: unknown }
   actingMemberId: string
+  toolAlreadyAllows: boolean
 }): Promise<RecordPermissionDecision> {
   try {
-    const target = recordPermissionTarget(input.operation, input.toolInput, input.agentId)
+    const exact = recordPermissionTarget(input.operation, input.toolInput, input.agentId)
+    const body = input.toolInput.body
+    const target = exact ?? (input.operation.name === "updatePersonalAgent" && isPlainObject(body)
+      ? recordPermissionTarget(input.operation, { ...input.toolInput, body: Object.fromEntries(
+        Object.entries(body).filter(([key]) => key === "name" || key === "brief"),
+      ) }, input.agentId) : null)
     if (!target) return { kind: "none" }
     const scope = permissionScope(input)
     const actorMemberId = normalizedId("member", input.actingMemberId)
@@ -168,14 +185,10 @@ export async function recordPermissionDecision(input: Agent & {
       )).limit(1).for("share")
       if (!agent) return { kind: "none" }
       const now = new Date()
-      const rows = await tx.select().from(RecordPermissionTable).where(and(
-        activePermission(scope, now),
-        eq(RecordPermissionTable.subjectKind, "agent"),
-        eq(RecordPermissionTable.subjectId, scope.agentId),
-        eq(RecordPermissionTable.access, "write"),
-        inArray(RecordPermissionTable.recordKind, target.records),
-      )).orderBy(asc(RecordPermissionTable.recordKind), asc(RecordPermissionTable.id))
-      if (!allowsTarget(rows, scope, target.records, now)) return { kind: "none" }
+      const rows = await tx.select().from(RecordPermissionTable).where(activeWrites(scope, now, target.records))
+        .orderBy(asc(RecordPermissionTable.recordKind), asc(RecordPermissionTable.id))
+      if (rows.some((row) => row.asksFirst)) return { kind: "ask" }
+      if (input.toolAlreadyAllows || !exact || !allowsTarget(rows, scope, target.records, now)) return { kind: "none" }
       if (target.routineId && !(await routineBelongsToAgent(tx, scope, target.routineId))) {
         return { kind: "refuse", message: RECORD_PERMISSION_ROUTINE_REFUSAL }
       }
@@ -195,7 +208,7 @@ export async function recordPermissionDecision(input: Agent & {
       return { kind: "allow", permissionIds, records: target.records }
     })
   } catch {
-    return { kind: "none" }
+    return { kind: "ask" }
   }
 }
 

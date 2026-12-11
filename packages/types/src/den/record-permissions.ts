@@ -6,9 +6,9 @@ const timestampSchema = z.string().datetime({ offset: true })
 const kindPattern = /^[a-z][a-z_]{0,31}$/
 const referenceIdPattern = /^[A-Za-z0-9_-]{1,160}$/
 
-const recordDescription = "Which record: its kind, its id and, when the permission is about one part of it, the part. Only agent records are supported for now: the agent itself (its name) or its brief, routines, memory or history."
+const recordDescription = "Which record: its kind, its id and, when the permission is about one part of it, the part. Only agent records are supported for now: the agent itself (its name) or its brief, routines or memory. History is read-only."
 const whoDescription = "Who the permission is for: a member, a team or an agent."
-const asksFirstDescription = "Does not skip asking: a person still says yes first, the same as having no row."
+const asksFirstDescription = "Require approval for this write even when the tool has a standing Allow rule."
 const onceDescription = "Skips asking one time, then it is used up."
 const expiresAtDescription = "Stops skipping at this time."
 
@@ -28,7 +28,7 @@ export const recordPermissionWhoSchema = z.object({
 }).strict().describe(whoDescription).meta({ ref: "RecordPermissionWho" })
 export type RecordPermissionWho = z.infer<typeof recordPermissionWhoSchema>
 
-export const recordPermissionAccessSchema = z.enum(["read", "write"]).meta({ ref: "RecordPermissionAccess" })
+export const recordPermissionAccessSchema = z.enum(["write"], { error: "Only write permissions are supported." }).meta({ ref: "RecordPermissionAccess" })
 export type RecordPermissionAccess = z.infer<typeof recordPermissionAccessSchema>
 
 export const recordPermissionSourceSchema = z.enum(["starter", "person", "approval"])

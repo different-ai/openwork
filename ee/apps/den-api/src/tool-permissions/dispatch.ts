@@ -21,7 +21,7 @@ export type ToolPermissionDispatchInput = {
   actingMemberId?: string
   teamIds?: readonly string[]
   toolPermissionsEnabled?: boolean
-  recordPermission?: () => Promise<RecordPermissionDecision>
+  recordPermission?: (toolAlreadyAllows: boolean) => Promise<RecordPermissionDecision>
 }
 
 export type ToolPermissionRefusal =
@@ -90,11 +90,10 @@ async function agentToolPermissionRefusal(input: ToolPermissionDispatchInput, ex
       && await claimAgentConnectorToolApproval(key)) return null
     return personalAgentPolicyRefusal(`${connection.name} is off for this agent. Ask for access to use it.`)
   }
-  if (access === "allow") return null
-  if (input.recordPermission && !explicitRules.includes("ask")) {
-    const decision = await input.recordPermission()
-    if (decision.kind === "refuse") return personalAgentPolicyRefusal(decision.message)
-    if (decision.kind === "allow") return null
+  if (!explicitRules.includes("ask")) {
+    const decision = await input.recordPermission?.(access === "allow")
+    if (decision?.kind === "refuse") return personalAgentPolicyRefusal(decision.message)
+    if (decision?.kind === "allow" || (access === "allow" && decision?.kind !== "ask")) return null
   }
   if (tool.name.length > 128 || tool.name === "*") return personalAgentPolicyRefusal(PERSONAL_AGENT_UNAPPROVABLE_WRITE)
   const title = personalAgentToolTitle(tool)

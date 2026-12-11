@@ -215,9 +215,9 @@ async function assertRoutineCreationAsks() {
 
 const wrongRoutine = /That routine does not belong to this agent\./
 
-test("a new agent gets nine starter permissions in record order", async () => {
+test("a new agent gets four starter write permissions in record order", async () => {
   const permissions = await readPermissions()
-  assert.equal(permissions.length, 9)
+  assert.equal(permissions.length, 4)
   for (const permission of permissions) {
     assert.equal(permission.source, "starter")
     assert.equal(permission.record.kind, "agent")
@@ -226,11 +226,10 @@ test("a new agent gets nine starter permissions in record order", async () => {
     assert.deepEqual(permission.who, { kind: "agent", id: a.id, name: "Agent A" })
   }
   assert.deepEqual(permissions.map(({ record, access, asksFirst }) => [record.part, access, asksFirst]), [
-    [null, "read", false], [null, "write", false],
-    ["brief", "read", false], ["brief", "write", true],
-    ["routines", "read", false], ["routines", "write", true],
-    ["memory", "read", false], ["memory", "write", false],
-    ["history", "read", false],
+    [null, "write", false],
+    ["brief", "write", true],
+    ["routines", "write", true],
+    ["memory", "write", false],
   ])
 })
 
@@ -412,27 +411,45 @@ test("revoking the routine write permission makes routine edits ask again", asyn
   assert.deepEqual(await readOwnRoutine(), previous)
 })
 
-test("an asks-first row is the same as no row", async () => {
+test("an asks-first record overrides explicit tool Allow, but revoking it restores tool Allow until regranted", async () => {
   await resetPermissions()
-  const agent = await readAgent()
-  await assertAsks(agentTool, () => execute(agentTool, { id: a.id }, { brief: "Summarize the latest report." }))
-  assert.equal((await readAgent()).revision.brief, agent.revision.brief)
+  const starter = (await readPermissions()).find(({ record }) => record.part === "routines")
+  assert.ok(starter?.asksFirst)
+  const tools = { openwork: { [routineTool]: "allow", [agentTool]: "allow" } }
+  await expectStatus(asDana("PATCH", a.path, { toolPolicy: { ...openWorkOn, tools } }), 200)
+  try {
+    const agent = await readAgent()
+    await assertAsks(agentTool, () => execute(agentTool, { id: a.id }, { name: "Combined edit", brief: "Summarize the latest report." }))
+    const unchanged = await readAgent()
+    assert.equal(unchanged.agent.name, agent.agent.name)
+    assert.equal(unchanged.revision.brief, agent.revision.brief)
 
-  const { permission } = recordPermissionResponseSchema.parse(await expectStatus(asDana("POST", permissionsPath, {
-    ...routineGrant, asksFirst: true,
-  }), 200))
-  assert.equal(permission.asksFirst, true)
-  const routine = await readOwnRoutine()
-  const edit = { name: "Routine after permission is granted" }
-  assert.notEqual(routine.automation.name, edit.name)
-  await assertAsks(routineTool, () => updateOwnRoutine(edit))
-  assert.deepEqual(await readOwnRoutine(), routine)
+    const routine = await readOwnRoutine()
+    const edit = { name: "Routine allowed by tool policy" }
+    assert.notEqual(routine.automation.name, edit.name)
+    await assertAsks(routineTool, () => updateOwnRoutine(edit))
+    assert.deepEqual(await readOwnRoutine(), routine)
+    for (const request of await pendingRequests()) {
+      assert.deepEqual(request.canDecide, ["deny", "allow_once"])
+    }
+    await denyPending()
 
-  await grantRoutineWrite()
-  const pending = await pendingIds()
-  assertAllowed(await updateOwnRoutine(edit))
-  assert.equal((await readOwnRoutine()).automation.name, edit.name)
-  assert.deepEqual(await pendingIds(), pending)
+    await expectStatus(asDana("DELETE", `${permissionsPath}/${starter.id}`), 200)
+    assert.equal((await readPermissions()).some(({ record }) => record.part === "routines"), false)
+    assertAllowed(await updateOwnRoutine(edit))
+    const saved = await readOwnRoutine()
+    assert.equal(saved.automation.name, edit.name)
+    assert.deepEqual(await pendingIds(), [])
+
+    const { permission } = recordPermissionResponseSchema.parse(await expectStatus(asDana("POST", permissionsPath, {
+      ...routineGrant, asksFirst: true,
+    }), 200))
+    assert.equal(permission.asksFirst, true)
+    await assertAsks(routineTool, () => updateOwnRoutine({ name: "Routine after regrant" }))
+    assert.deepEqual(await readOwnRoutine(), saved)
+  } finally {
+    await expectStatus(asDana("PATCH", a.path, { toolPolicy: openWorkOn }), 200)
+  }
 })
 
 test("a one-time routine write permission allows just the first edit", async () => {
@@ -485,8 +502,7 @@ test("a run can list its record permissions but cannot change them", async () =>
   const reference = `agent:${a.id}`
   assert.deepEqual(await listRunPermissions({ record: reference }), previous)
   const routinePermissions = previous.filter(({ record }) => record.part === "routines")
-  assert.equal(routinePermissions.length, 2)
-  assert.ok(routinePermissions.some(({ id }) => id === permission.id))
+  assert.deepEqual(routinePermissions.map(({ id }) => id), [permission.id])
   assert.deepEqual(await listRunPermissions({ record: `${reference}/routines` }), routinePermissions)
   assert.deepEqual(await listRunPermissions({ for: reference }), previous)
   assert.deepEqual(await pendingIds(), pending)
@@ -495,7 +511,7 @@ test("a run can list its record permissions but cannot change them", async () =>
 test("a run can list another agent's permissions through the owner but cannot change that agent", async () => {
   const previous = await readAgent(b.path)
   const permissions = await readPermissions(b.id)
-  assert.equal(permissions.length, 9)
+  assert.equal(permissions.length, 4)
   const pending = await pendingIds()
   const otherPending = await pendingIds(b.path)
   assert.deepEqual(await listRunPermissions({ record: `agent:${b.id}` }), permissions)
@@ -509,7 +525,7 @@ test("a run can list another agent's permissions through the owner but cannot ch
 test("a connector that was never turned on still prevents an allowed rename", async () => {
   const d = await createAgent("Agent D", "D's routine")
   const permissions = await readPermissions(d.id)
-  assert.equal(permissions.length, 9)
+  assert.equal(permissions.length, 4)
   assert.ok(permissions.some(({ record, access, source, asksFirst }) => record.kind === "agent" && record.part === null && access === "write" && source === "starter" && !asksFirst))
   const off = await startRun(d)
   const previous = await readAgent(d.path)
@@ -549,6 +565,18 @@ test("an agent with no rows, as one created before this feature, keeps the old a
   await assertAsks(routineTool, () => updateRoutine(a.id, b.routine.id, { name: "Legacy mismatched routine" }))
   assert.deepEqual(await readAutomation(b.routine.id), other)
   assert.deepEqual(await readOwnRoutine(), routine)
+
+  const tools = { openwork: { [routineTool]: "allow" } }
+  await expectStatus(asDana("PATCH", a.path, { toolPolicy: { ...openWorkOn, tools } }), 200)
+  try {
+    const pending = await pendingIds()
+    const name = "Legacy edit with explicit tool Allow"
+    assertAllowed(await updateOwnRoutine({ name }))
+    assert.equal((await readOwnRoutine()).automation.name, name)
+    assert.deepEqual(await pendingIds(), pending)
+  } finally {
+    await expectStatus(asDana("PATCH", a.path, { toolPolicy: openWorkOn }), 200)
+  }
   assert.deepEqual(await readRows(), [])
   assert.deepEqual(await readPermissions(), [])
 })

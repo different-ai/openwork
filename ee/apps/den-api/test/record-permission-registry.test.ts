@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
-import { formatRecordReference, formatWhoReference, parseRecordReference, parseWhoReference } from "@openwork/types/den/record-permissions"
+import { formatRecordReference, formatWhoReference, grantRecordPermissionSchema, parseRecordReference, parseWhoReference, recordPermissionSchema } from "@openwork/types/den/record-permissions"
 import { filterPersonalAgents } from "../src/mcp/catalog-availability.js"
 
 process.env.DATABASE_URL ??= "mysql://test:test@127.0.0.1:3306/record_permissions_unit_test"
@@ -61,6 +61,14 @@ test("who references round-trip without a part and reject parts and unknown kind
   assert.equal(parseWhoReference("computer:cmp_abc"), null)
 })
 
+test("grant requests and permission responses accept only write access", () => {
+  const agent = { kind: "agent", id: "pga_abc" }
+  const grant = { record: agent, who: agent }
+  assert.ok(grantRecordPermissionSchema.safeParse({ ...grant, access: "write" }).success)
+  assert.equal(grantRecordPermissionSchema.safeParse({ ...grant, access: "read" }).success, false)
+  assert.deepEqual(recordPermissionSchema.shape.access.options, ["write"])
+})
+
 test("the registry recognizes only the exact agent kind", () => {
   assert.equal(recordKindEntry("agent")?.kind, "agent")
   for (const kind of ["computer", "", "Agent"]) {
@@ -102,22 +110,17 @@ test("the agent entry enforces permissions only for the agent on its own record"
   }
 })
 
-test("the agent entry exposes the ordered nine-row starter template", () => {
+test("the agent entry exposes the ordered four-write starter template", () => {
   const entry = recordKindEntry("agent")
   assert.ok(entry)
   assert.ok(entry.starter)
   const recordId = createDenTypeId("personalAgent")
   assert.deepEqual(entry.starter.who(recordId), { kind: "agent", id: recordId })
   assert.deepEqual(entry.starter.rows, [
-    { recordKind: "agent", access: "read", asksFirst: false },
     { recordKind: "agent", access: "write", asksFirst: false },
-    { recordKind: "agent_brief", access: "read", asksFirst: false },
     { recordKind: "agent_brief", access: "write", asksFirst: true },
-    { recordKind: "agent_routines", access: "read", asksFirst: false },
     { recordKind: "agent_routines", access: "write", asksFirst: true },
-    { recordKind: "agent_memory", access: "read", asksFirst: false },
     { recordKind: "agent_memory", access: "write", asksFirst: false },
-    { recordKind: "agent_history", access: "read", asksFirst: false },
   ])
 })
 
@@ -126,7 +129,7 @@ test("the agent entry marks history read-only and never grants starter writes on
   assert.ok(entry?.starter)
   assert.deepEqual(entry.readOnly, ["agent_history"])
   assert.equal(entry.readOnlyRefusal, "Not supported yet. An agent's history can only be read.")
-  assert.ok(entry.starter.rows.every((row) => row.access !== "write" || !entry.readOnly.includes(row.recordKind)))
+  assert.ok(entry.starter.rows.every((row) => !entry.readOnly.includes(row.recordKind)))
 })
 
 test("the MCP catalog gates record permissions alongside personal agents", () => {

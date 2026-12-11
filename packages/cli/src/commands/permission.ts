@@ -7,7 +7,7 @@ import { emit, table } from "../output.ts"
 import { mineOrAnyAgent, myAgent } from "./agents.ts"
 
 const PATH = "/v1/record-permissions"
-const SUBRECORDS = ["brief", "routines", "memory", "history"] as const
+const SUBRECORDS = ["brief", "routines", "memory"] as const
 const UNSUPPORTED_WHO = 'For now a permission on an agent\'s records can only be given to that agent itself, for example agent:"Morning Brief".'
 const END_OF_DAY = "T23:59:59.999Z"
 const LATEST_EXPIRY = Date.parse("2038-01-01T00:00:00.000Z")
@@ -15,8 +15,7 @@ const FULL_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|
 
 type Subrecord = typeof SUBRECORDS[number]
 type AgentReference = { kind: "agent"; id: string }
-type Access = "read" | "write"
-type Grant = { record: AgentReference & { part?: Subrecord }; who: AgentReference; access: Access; asksFirst?: boolean; once?: boolean; expiresAt?: string }
+type Grant = { record: AgentReference & { part?: Subrecord }; who: AgentReference; access: "write"; asksFirst?: boolean; once?: boolean; expiresAt?: string }
 type PermissionRequest = { method: "POST"; path: string; body: Grant } | { method: "DELETE"; path: string; body?: never }
 
 function agentName(value: string): string | null {
@@ -31,6 +30,7 @@ function agentName(value: string): string | null {
 function recordTarget(value: string): { wanted: string; part?: Subrecord } {
   if (value.startsWith("agent:")) {
     const ref = value.slice("agent:".length)
+    if (ref.endsWith("/history")) throw new CliError("usage", "Record permissions do not support agent history.")
     const slash = ref.lastIndexOf("/")
     const subrecord = slash < 0 ? undefined : SUBRECORDS.find((part) => part === ref.slice(slash + 1))
     const wanted = agentName(subrecord ? ref.slice(0, slash) : ref)
@@ -75,9 +75,8 @@ function changeAction(part: string): string {
 
 function grantMessage(name: string, grant: Grant): string {
   const part = grant.record.part ?? "name"
-  if (grant.access === "read") return `Recorded: ${name} may read its ${part}. Reads are not limited by these rows yet.`
   const action = changeAction(part)
-  if (grant.asksFirst) return `By default, ${name} asks first before it can ${action}.`
+  if (grant.asksFirst) return `${name} must ask before it can ${action}, even if a tool rule allows it.`
   if (grant.once) return `${name} can ${action} once without asking first.`
   if (grant.expiresAt) return `${name} can ${action} without asking first until ${expiryLabel(grant.expiresAt)}.`
   return `${name} can now ${action} without asking first. A Block or Ask tool rule still wins.`
@@ -87,11 +86,8 @@ function revokeMessage(subject: { id: string; name: string }, agent: { id: strin
   const part = optionalText(field(row, "record"), "part") ?? "name"
   const access = text(row, "access")
   const ownRecord = subject.id === agent.id
-  if (ownRecord && access === "write" && field(row, "asksFirst") !== true) {
-    return `By default, ${subject.name} asks first again before it can ${changeAction(part)}.`
-  }
   const owner = ownRecord ? "its" : `${agent.name}'s`
-  return `Removed: ${access} on ${owner} ${part} for ${subject.name}.`
+  return `Removed: ${access} on ${owner} ${part} for ${subject.name}. Existing tool rules still apply. Use --ask-first to require approval.`
 }
 
 async function writeRows(context: Context, session: Session, requests: PermissionRequest[], messages: string[]): Promise<void> {
@@ -117,49 +113,37 @@ export async function grant(context: Context): Promise<void> {
   const [record, who] = twoArgs(context, "a record", "who gets the permission")
   const target = recordTarget(record)
   const grantee = agentSubject(who)
-  const { read, write, askFirst, permissionOnce, until } = context.flags
-  if (!read && !write) throw new CliError("usage", "Choose --read, --write, or both.")
-  if (target.part === "history" && write) throw new CliError("usage", "An agent's history can only be read. Use --read.")
+  const { write, askFirst, permissionOnce, until } = context.flags
+  if (!write) throw new CliError("usage", "Use --write to set approval for this change.")
   if (permissionOnce && until !== undefined) throw new CliError("usage", "Choose --once or --until, not both.")
   if (askFirst && permissionOnce) throw new CliError("usage", "Choose --ask-first or --once, not both.")
-  if (!write && (askFirst || permissionOnce || until !== undefined)) {
-    throw new CliError("usage", "Use --ask-first, --once, and --until only with --write.")
-  }
   const expiresAt = until === undefined ? undefined : expiryFrom(until)
   const session = await openSession(context)
   const agent = await myAgent(context, session, target.wanted)
   const subject = grantee === target.wanted || grantee === agent.id ? agent : await mineOrAnyAgent(context, session, grantee)
   if (subject.id !== agent.id) throw new CliError("unsupported_who", UNSUPPORTED_WHO)
-  const base = {
+  const body: Grant = {
     record: { kind: "agent", id: agent.id, ...(target.part === undefined ? {} : { part: target.part }) },
     who: { kind: "agent", id: subject.id },
-  } as const
-  const grants: Grant[] = []
-  if (read) grants.push({ ...base, access: "read" })
-  if (write) grants.push({
-    ...base,
     access: "write",
     ...(askFirst ? { asksFirst: true } : {}),
     ...(permissionOnce ? { once: true } : {}),
     ...(expiresAt === undefined ? {} : { expiresAt }),
-  })
-  await writeRows(context, session, grants.map((body) => ({ method: "POST", path: PATH, body })), grants.map((body) => grantMessage(agent.name, body)))
+  }
+  await writeRows(context, session, [{ method: "POST", path: PATH, body }], [grantMessage(agent.name, body)])
 }
 
 export async function revoke(context: Context): Promise<void> {
   const [record, who] = twoArgs(context, "a record", "who has the permission")
   const target = recordTarget(record)
   const grantee = agentSubject(who)
-  const { read, write } = context.flags
-  if (read && write) throw new CliError("usage", "Choose --read or --write, or leave both out to revoke both.")
-  const access = read ? "read" : write ? "write" : undefined
   const session = await openSession(context)
   const agent = await myAgent(context, session, target.wanted)
   const subject = grantee === target.wanted || grantee === agent.id ? agent : await mineOrAnyAgent(context, session, grantee)
   const rows = items(await api(context.io, session, "GET", recordPath(agent.id, target.part)), "permissions").filter((row) => {
     const who = field(row, "who")
     return field(field(row, "record"), "part") === (target.part ?? null) && text(who, "kind") === "agent" && text(who, "id") === subject.id
-      && (access === undefined || text(row, "access") === access)
+      && text(row, "access") === "write"
   })
   if (!rows.length) throw new CliError("unknown_permission", `${subject.name} has no matching permission on that record.`)
   await writeRows(context, session, rows.map((row) => ({ method: "DELETE", path: `${PATH}/${encodeURIComponent(requiredText(row, "id"))}` })),

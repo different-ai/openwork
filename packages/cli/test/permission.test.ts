@@ -7,7 +7,7 @@ const AGENT = { id: "pga_morningbrief", name: "Morning Brief", state: "active" }
 const PATH = "/v1/record-permissions"
 const RECORD_QUERY = `?record=agent%3A${AGENT.id}`
 const ROUTINES_QUERY = `${RECORD_QUERY}%2Froutines`
-const HISTORY_QUERY = `${RECORD_QUERY}%2Fhistory`
+const MEMORY_QUERY = `${RECORD_QUERY}%2Fmemory`
 const WHO_QUERY = `?for=agent%3A${AGENT.id}`
 const RESET = `${PATH}/reset`
 const WHO = 'agent:"Morning Brief"'
@@ -16,26 +16,24 @@ const AGENT_REF = { kind: "agent", id: AGENT.id }
 const RESET_REQUEST = { method: "POST", path: RESET, body: { record: AGENT_REF } }
 const DANA = { memberId: "member_dana", name: "Dana" }
 const UNTIL = "2027-01-31T23:59:59.999Z"
-const READ = { record: { ...AGENT_REF, part: "routines" }, who: AGENT_REF, access: "read" }
-const WRITE = { ...READ, access: "write" }
+const WRITE = { record: { ...AGENT_REF, part: "routines" }, who: AGENT_REF, access: "write" }
 
 function rowRecord(part: string | null) {
   return { ...AGENT_REF, part, name: AGENT.name }
 }
 
-const READ_ROW = {
-  id: "rcp_routines_read",
-  ...READ,
+const WRITE_ROW = {
+  id: "rcp_routines_write",
+  ...WRITE,
   record: rowRecord("routines"),
   who: { ...AGENT_REF, name: AGENT.name },
   asksFirst: false,
-  once: false,
+  once: true,
   expiresAt: null,
-  source: "starter",
+  source: "person",
   createdBy: DANA,
   createdAt: "2026-12-01T09:00:00.000Z",
 }
-const WRITE_ROW = { ...READ_ROW, id: "rcp_routines_write", access: "write", source: "person", once: true }
 const BRIEF_ROW = { ...WRITE_ROW, id: "rcp_brief_write", record: rowRecord("brief"), asksFirst: true, once: false, expiresAt: UNTIL }
 const OTHER_SUBJECT_ROW = {
   ...WRITE_ROW,
@@ -43,8 +41,15 @@ const OTHER_SUBJECT_ROW = {
   who: { kind: "agent", id: "pga_eveningbrief", name: "Evening Brief" },
   once: false,
 }
-const ROWS = [BRIEF_ROW, READ_ROW, WRITE_ROW, OTHER_SUBJECT_ROW]
-const STARTER_ROWS = [READ_ROW, { ...WRITE_ROW, id: "rcp_starter_write", source: "starter", once: false, asksFirst: true }]
+const ROWS = [BRIEF_ROW, WRITE_ROW, OTHER_SUBJECT_ROW]
+const STARTER_ROWS = [null, "brief", "routines", "memory"].map((part) => ({
+  ...WRITE_ROW,
+  id: `rcp_starter_${part ?? "name"}`,
+  record: rowRecord(part),
+  source: "starter",
+  once: false,
+  asksFirst: part === "brief" || part === "routines",
+}))
 const GRANT_ARGS = ["permission", "grant", ROUTINES, WHO]
 const REVOKE_ARGS = ["permission", "revoke", ROUTINES, WHO]
 
@@ -94,7 +99,7 @@ function remove(id: string) {
   return { method: "DELETE", path: `${PATH}/${id}` }
 }
 
-function grantReplies(...permissions: (Omit<typeof READ_ROW, "expiresAt"> & { expiresAt: string | null })[]): Route {
+function grantReplies(...permissions: (Omit<typeof WRITE_ROW, "expiresAt"> & { expiresAt: string | null })[]): Route {
   let index = 0
   return (call) => call.method === "POST" && call.path === PATH
     ? { body: { permission: permissions[index++] } }
@@ -109,11 +114,11 @@ test("permission grant --write keeps the server response in JSON", async () => {
   assert.deepEqual(cli.lastJson(), { permission })
 })
 
-test("permission grant sends read before write and only the write asks first", async () => {
-  const cli = setUp({ interactive: true, route: grantReplies(READ_ROW, { ...WRITE_ROW, asksFirst: true, once: false }) })
-  assert.equal(await cli.run(...GRANT_ARGS, "--read", "--write", "--ask-first"), 0)
-  assert.deepEqual(cli.writes(), [post(READ), post({ ...WRITE, asksFirst: true })])
-  assert.equal(cli.out.at(-1), "Recorded: Morning Brief may read its routines. Reads are not limited by these rows yet.\nBy default, Morning Brief asks first before it can change its routines.")
+test("permission grant --ask-first requires approval even with a broad tool allow", async () => {
+  const cli = setUp({ interactive: true, route: grantReplies({ ...WRITE_ROW, asksFirst: true, once: false }) })
+  assert.equal(await cli.run(...GRANT_ARGS, "--write", "--ask-first"), 0)
+  assert.deepEqual(cli.writes(), [post({ ...WRITE, asksFirst: true })])
+  assert.equal(cli.out.at(-1), "Morning Brief must ask before it can change its routines, even if a tool rule allows it.")
 })
 
 test("permission grant accepts a bare --once at the end of the command", async () => {
@@ -155,12 +160,12 @@ test("permission grant --until sends an offset date-time as the same instant in 
 })
 
 for (const [label, record, flags, message] of [
-  ["no access flag", ROUTINES, [], /Choose --read, --write, or both/],
+  ["no access flag", ROUTINES, [], /Use --write/],
   ["both --once and --until", ROUTINES, ["--write", "--once", "--until", "2027-01-31"], /Choose --once or --until/],
   ["both --ask-first and --once", ROUTINES, ["--write", "--ask-first", "--once"], /^Choose --ask-first or --once, not both\.$/],
   ["an end date in 2038", ROUTINES, ["--write", "--until", "2038-01-01"], /^Choose an end date before 2038\.$/],
   ["an offset date-time at the 2038 cutoff in UTC", ROUTINES, ["--write", "--until", "2037-12-31T23:00:00-01:00"], /^Choose an end date before 2038\.$/],
-  ["--ask-first with read only", ROUTINES, ["--read", "--ask-first"], /only with --write/],
+  ["--ask-first without --write", ROUTINES, ["--ask-first"], /Use --write/],
   ["an invalid date", ROUTINES, ["--write", "--until", "2027-02-30"], /Give --until a date/],
   ["a record without the agent prefix", "Morning Brief/routines", ["--write"], /Name the record with agent:/],
 ] as const) {
@@ -214,27 +219,23 @@ for (const [record, part, label] of [
   })
 }
 
-test("permission grant reports that a history read row changes nothing", async () => {
-  const cli = setUp({ interactive: true, route: grantReplies({ ...READ_ROW, record: rowRecord("history") }) })
-  assert.equal(await cli.run("permission", "grant", `${WHO}/history`, WHO, "--read"), 0)
-  assert.equal(cli.out.at(-1), "Recorded: Morning Brief may read its history. Reads are not limited by these rows yet.")
-})
-
-for (const flags of [["--write"], ["--read", "--write"]]) {
-  test(`permission grant rejects ${flags.join(" ")} on history before making a request`, async () => {
+for (const args of [
+  ["grant", `${WHO}/history`, WHO, "--write"],
+  ["revoke", `${WHO}/history`, WHO],
+  ["list", "--on", `${WHO}/history`],
+]) {
+  test(`permission ${args[0]} rejects history before making a request`, async () => {
     const cli = setUp()
-    assert.equal(await cli.run("permission", "grant", `${WHO}/history`, WHO, ...flags), 1)
-    assert.deepEqual(cli.lastError(), { error: "usage", message: "An agent's history can only be read. Use --read." })
+    assert.equal(await cli.run("permission", ...args), 1)
+    assert.deepEqual(cli.lastError(), { error: "usage", message: "Record permissions do not support agent history." })
     assert.deepEqual(cli.calls, [])
   })
 }
 
-test("permission grant dry-run prints one request or ordered requests without sending a POST", async () => {
+test("permission grant dry-run prints one request without sending a POST", async () => {
   const cli = setUp()
   assert.equal(await cli.run(...GRANT_ARGS, "--write", "--dry-run"), 0)
   assert.deepEqual(cli.lastJson(), { dryRun: true, request: post(WRITE) })
-  assert.equal(await cli.run(...GRANT_ARGS, "--read", "--write", "--dry-run"), 0)
-  assert.deepEqual(cli.lastJson(), { dryRun: true, requests: [post(READ), post(WRITE)] })
   assert.deepEqual(cli.sent("POST", PATH), [])
   assert.deepEqual(cli.writes(), [])
 })
@@ -244,51 +245,44 @@ test("permission revoke --write deletes only the matching active write row", asy
   assert.equal(await cli.run(...REVOKE_ARGS, "--write"), 0)
   assert.deepEqual(cli.sent("GET", PATH).map(listRequest), [{ method: "GET", path: PATH, query: ROUTINES_QUERY }])
   assert.deepEqual(cli.writes(), [remove(WRITE_ROW.id)])
-  assert.equal(cli.out.at(-1), "By default, Morning Brief asks first again before it can change its routines.")
+  assert.equal(cli.out.at(-1), "Removed: write on its routines for Morning Brief. Existing tool rules still apply. Use --ask-first to require approval.")
 })
 
-test("permission revoke --read says the row was removed, not that reading is blocked", async () => {
-  const cli = setUp({ interactive: true })
-  assert.equal(await cli.run(...REVOKE_ARGS, "--read"), 0)
-  assert.deepEqual(cli.writes(), [remove(READ_ROW.id)])
-  assert.equal(cli.out.at(-1), "Removed: read on its routines for Morning Brief.")
-})
-
-test("permission revoke says the ask-first row was removed, since it does not change the default", async () => {
+test("permission revoke reports removal of the ask-first setting", async () => {
   const cli = setUp({ interactive: true })
   assert.equal(await cli.run("permission", "revoke", `${WHO}/brief`, WHO, "--write"), 0)
   assert.deepEqual(cli.writes(), [remove(BRIEF_ROW.id)])
-  assert.equal(cli.out.at(-1), "Removed: write on its brief for Morning Brief.")
+  assert.equal(cli.out.at(-1), "Removed: write on its brief for Morning Brief. Existing tool rules still apply. Use --ask-first to require approval.")
 })
 
-test("permission revoke without an access flag deletes both matching rows", async () => {
+test("permission revoke without --write deletes the matching write row", async () => {
   const cli = setUp()
   assert.equal(await cli.run(...REVOKE_ARGS), 0)
   assert.deepEqual(cli.sent("GET", PATH).map(listRequest), [{ method: "GET", path: PATH, query: ROUTINES_QUERY }])
-  assert.deepEqual(cli.writes(), [remove(READ_ROW.id), remove(WRITE_ROW.id)])
-  assert.deepEqual(cli.lastJson(), { permissions: [READ_ROW, WRITE_ROW] })
+  assert.deepEqual(cli.writes(), [remove(WRITE_ROW.id)])
+  assert.deepEqual(cli.lastJson(), { permission: WRITE_ROW })
 })
 
 test("permission revoke reports unknown_permission and sends no DELETE when no row matches", async () => {
   const cli = setUp()
-  assert.equal(await cli.run("permission", "revoke", `${WHO}/history`, WHO, "--write"), 1)
+  assert.equal(await cli.run("permission", "revoke", `${WHO}/memory`, WHO, "--write"), 1)
   assert.deepEqual(cli.lastError(), { error: "unknown_permission", message: "Morning Brief has no matching permission on that record." })
-  assert.deepEqual(cli.sent("GET", PATH).map(listRequest), [{ method: "GET", path: PATH, query: HISTORY_QUERY }])
+  assert.deepEqual(cli.sent("GET", PATH).map(listRequest), [{ method: "GET", path: PATH, query: MEMORY_QUERY }])
   assert.deepEqual(cli.writes(), [])
 })
 
-test("permission revoke dry-run shows the matching deletes without sending them", async () => {
+test("permission revoke dry-run shows the matching delete without sending it", async () => {
   const cli = setUp()
   assert.equal(await cli.run(...REVOKE_ARGS, "--dry-run"), 0)
-  assert.deepEqual(cli.lastJson(), { dryRun: true, requests: [remove(READ_ROW.id), remove(WRITE_ROW.id)] })
+  assert.deepEqual(cli.lastJson(), { dryRun: true, request: remove(WRITE_ROW.id) })
   assert.deepEqual(cli.sent("GET", PATH).map(listRequest), [{ method: "GET", path: PATH, query: ROUTINES_QUERY }])
   assert.deepEqual(cli.writes(), [])
 })
 
 for (const [label, flags, query, permissions] of [
   ["all rows on the agent", ["--on", WHO], RECORD_QUERY, ROWS],
-  ["only rows on routines", ["--on", ROUTINES], ROUTINES_QUERY, [READ_ROW, WRITE_ROW, OTHER_SUBJECT_ROW]],
-  ["only rows with the agent as subject", ["--for", WHO], WHO_QUERY, [BRIEF_ROW, READ_ROW, WRITE_ROW]],
+  ["only rows on routines", ["--on", ROUTINES], ROUTINES_QUERY, [WRITE_ROW, OTHER_SUBJECT_ROW]],
+  ["only rows with the agent as subject", ["--for", WHO], WHO_QUERY, [BRIEF_ROW, WRITE_ROW]],
 ] as const) {
   test(`permission list --json prints ${label}`, async () => {
     const cli = setUp({ interactive: true })
@@ -320,7 +314,6 @@ test("permission list shows typed records, approval, limits and sources in the t
   assert.deepEqual(cli.out.at(-1)?.split("\n").map((line) => line.split(/ {2,}/)), [
     ["Record", "Who", "Access", "Asks first", "Limit", "From"],
     [`${WHO}/brief`, WHO, "write", "yes", "until 2027-01-31", "person (Dana)"],
-    [`${WHO}/routines`, WHO, "read", "no", "starter"],
     [`${WHO}/routines`, WHO, "write", "no", "once", "person (Dana)"],
     [`${WHO}/routines`, 'agent:"Evening Brief"', "write", "no", "person (Dana)"],
   ])
@@ -387,8 +380,8 @@ for (const args of [["help", "permission"], ["permission", "--help"]]) {
     const cli = setUp()
     assert.equal(await cli.run(...args), 0)
     assert.deepEqual(cli.out.at(-1)?.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("openwork permission ")), [
-      "openwork permission grant <record> <who> --read|--write [--ask-first] [--once|--until <date>]",
-      "openwork permission revoke <record> <who> [--read|--write]",
+      "openwork permission grant <record> <who> --write [--ask-first] [--once|--until <date>]",
+      "openwork permission revoke <record> <who> [--write]",
       "openwork permission list --on <record> | --for <who>",
       "openwork permission reset <agent>",
     ])

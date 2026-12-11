@@ -4,9 +4,9 @@ Part of `personalAgents` (cloud only, off by default); no flag of its own. Owner
 
 ## What it does
 
-A permission row says who (a member, a team, or an agent) has what access (read or write) to which record (a kind, an ID, and optionally one part). Today the only supported records are an agent's own records: the agent itself (its name) and its parts (brief, routines, memory, and history). Only that same agent can be the who. The API refuses unsupported combinations and never stores them.
+A row controls approval for a write by an agent to its own name, brief, routines or memory through the OpenWork connector. It does not grant the underlying authority to edit a record. The API rejects read grants and omits historical read rows from listings. Read access is unchanged.
 
-A write row can let an agent's own run skip asking before changing one of its records. A row marked to ask first has the same effect as no row. Read rows are stored because they are part of the starter template, but no read is checked against them yet. One routines row can cover edits to any of its routines, including ones created later. No row covers changes to tool settings, budget, sharing, or permissions.
+A write row can skip approval or require it. Revoking a row restores the tool's normal behavior, which can include a standing Allow. To require approval instead, use `--ask-first`. One routines row can cover edits to any of its routines, including ones created later. No row covers changes to tool settings, budget, sharing, or permissions.
 
 The OpenWork connector must be on for a row to matter. A row cannot turn it on or bypass the refusal when it is off. Existing connector approvals and rules still work as before.
 
@@ -14,9 +14,9 @@ The gate checks calls in this order:
 
 1. The run must still be active and the agent must not be paused. Hard refusals still apply.
 2. Any Block or blocked connector stops the call. A connector that is off also stops the call unless an existing tool rule or connector approval covers it.
-3. An explicit Allow tool rule lets the call through as before. An earlier "Always allow" approval sets an Allow rule. An explicit Ask takes precedence over a conflicting Allow.
-4. An explicit Ask tool rule uses the existing approval flow and skips the row check.
-5. A covered write skips asking only if every record it touches has an active write row and none of those rows say to ask first. If those rows match a routine edit, the gate refuses the call unless the routine belongs to the agent and is not archived.
+3. An explicit tool Ask or an active Ask on any touched record requires approval, even with a standing tool Allow. Use Allow once to approve that request.
+4. Otherwise a standing tool Allow applies without spending a one-time row.
+5. Without a tool rule, a write skips asking only if all fields are covered by active write grants. For a routine grant, the routine must belong to this agent and not be archived.
 6. Otherwise, the default still applies: a write asks and a read is allowed.
 
 After the gate, the operation checks the acting person's role. A call that passed the gate can still be refused or turned into a request. A collaborator's run still cannot rename the agent. A manager's routine edit still becomes a change request for the owner.
@@ -36,19 +36,14 @@ After the gate, the operation checks the acting person's role. A call that passe
 
 ### Starter rows
 
-Every new agent gets these nine rows for itself:
+Every new agent gets these four rows for itself:
 
 | Record | Access | Asks first |
 |---|---|---|
-| `agent` | Read | No |
 | `agent` | Write | No |
-| `agent_brief` | Read | No |
 | `agent_brief` | Write | Yes |
-| `agent_routines` | Read | No |
 | `agent_routines` | Write | Yes |
-| `agent_memory` | Read | No |
 | `agent_memory` | Write | No |
-| `agent_history` | Read | No |
 
 Agents created before this feature have no rows and behave as before. Their owner can run `openwork permission reset <agent>` to install the starter rows or grant individual rows.
 
@@ -140,8 +135,7 @@ Planned next, in this order:
 
 Known gaps in this slice:
 
-- **Record checks in `agent_update_self`, `agent_remember`, and `agent_note_progress`.** An owner's run can already rename the agent or rewrite its brief through `agent_update_self` without asking.
-- **Using a row to override Always allow.** An "Always allow" approval for the same operation sets a tool rule that still skips asking when the row says to ask first.
+- **Direct tools.** `agent_update_self` and `agent_remember` respect active Ask rows. Brief and note changes go to the owner's change requests. A rename requiring approval must go through `updatePersonalAgent` instead. Routine progress (`agent_note_progress`) is separate from routine configuration.
 - **A hard refusal for `defaultExecutionTarget` in agent runs.** No row covers this change. The existing tool rules and role check still apply.
 - **Tying a `once` row to a successful change.** The gate spends the row before the operation runs.
 - **A cap or cleanup for removed rows.** History is kept forever.
@@ -150,7 +144,7 @@ Known gaps in this slice:
 
 The three API suites run against a real database. The run cases use a real run token calling `execute_capability`.
 
-- `ee/apps/den-api/test/personal-agent-record-permissions.test.ts`: which calls map to which record, the nine starter rows, and the hard refusal of row changes by a run.
+- `ee/apps/den-api/test/personal-agent-record-permissions.test.ts`: which calls map to which record, the four starter rows, and the hard refusal of row changes by a run.
 - `ee/apps/den-api/test/api/personal-agent-record-permissions.api.test.ts`: a new agent has its starter rows. With them, a rename and a memory note need no approval while a brief or routine edit asks. After a routines write row, a routine edit needs no approval. Another agent's routine, an archived routine and a standalone Automation are refused. An organization Block and an explicit Ask still win. Revoke returns the edit to asking. A once row works one time. A run cannot grant, revoke or reset. An agent with no rows asks for everything, as before.
 - `ee/apps/den-api/test/api/record-permissions.api.test.ts`: validation, owner only, recent sign-in on all three writes, history kept on replace and reset, events, another organization's ids answer 404, feature off answers 404. Requests for a member, a team, another agent, an unregistered record kind, or an unknown part are refused and store nothing.
 - `ee/apps/den-api/test/api/personal-agent-record-permission-roles.api.test.ts`: a collaborator's run is let through the gate and still refused by the operation. A manager's routine edit still becomes a change request.

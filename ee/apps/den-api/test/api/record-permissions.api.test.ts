@@ -28,7 +28,8 @@ const ownerOnly = [403, "record_permission_forbidden", "Only the owner can chang
 const unsupportedRecord = [400, "record_permission_record_unsupported", "Not supported yet. Permissions on this kind of record are not stored or enforced yet."] as const
 const unsupportedGrantWho = [400, "record_permission_who_unsupported", "Not supported yet. For now a permission on an agent's records can only be given to that agent itself."] as const
 const unsupportedListWho = [400, "record_permission_who_unsupported", "Not supported yet. Permissions for people and teams are not stored or enforced yet."] as const
-const invalidGrant = [400, "record_permission_invalid", "Choose once or an end date in the future, not both. A read permission cannot ask first or be once."] as const
+const invalidGrant = [400, "record_permission_invalid", "Choose once or an end date in the future, not both. A one-time permission cannot ask first."] as const
+const invalidAccess = [400, "invalid_request", "access: Only write permissions are supported."] as const
 
 async function expectStatus(pending: Promise<Call>, status: number) {
   const result = await pending
@@ -119,15 +120,10 @@ function assertRemoved(row: (typeof RecordPermissionTable.$inferSelect) | undefi
 
 function assertStarters(actual: RecordPermission[], agent: { id: string; name: string }) {
   const template = [
-    [null, "read", false],
     [null, "write", false],
-    ["brief", "read", false],
     ["brief", "write", true],
-    ["routines", "read", false],
     ["routines", "write", true],
-    ["memory", "read", false],
     ["memory", "write", false],
-    ["history", "read", false],
   ] as const
   assert.deepEqual(actual.map(({ id: _id, createdAt: _createdAt, ...permission }) => permission),
     template.map(([part, access, asksFirst]) => ({
@@ -194,7 +190,7 @@ test("lists the whole record, just one part, or the permissions held by one agen
   assertStarters(whole, agent)
   const routines = await expectStatus(asDana("GET", listPath({ record: `agent:${agent.id}/routines` })), 200)
   const matching = whole.filter((row) => row.record.part === "routines")
-  assert.equal(matching.length, 2)
+  assert.equal(matching.length, 1)
   assert.deepEqual(routines, { permissions: matching })
   assert.deepEqual(await expectStatus(asDana("GET", listPath({ for: `agent:${agent.id}` })), 200), { permissions: whole })
 })
@@ -226,7 +222,7 @@ test("an owner replaces a routine permission without deleting its history", asyn
   assert.deepEqual(await permissions(agent.id), before.map((row) => row.id === previous.id ? granted : row))
 
   const history = await rows(agent.id)
-  assert.equal(history.length, 10)
+  assert.equal(history.length, 5)
   assertRemoved(history.find((row) => row.id === previous.id))
   const replacement = history.find((row) => row.id === granted.id)
   assert.ok(replacement)
@@ -239,8 +235,6 @@ test("write access on an agent's history is refused and nothing is stored", asyn
   const record = { ...who, part: "history" }
   const path = listPath({ record: `agent:${agent.id}/history` })
   const before = await rows(agent.id)
-  const historyRecord = { ...record, name: agent.name }
-  const historyWho = { ...who, name: agent.name }
   const message = "Not supported yet. An agent's history can only be read."
   const error = "record_permission_record_unsupported"
 
@@ -251,23 +245,24 @@ test("write access on an agent's history is refused and nothing is stored", asyn
   )
   assert.deepEqual(refused, { error, message })
   assert.deepEqual(await rows(agent.id), before)
-  const listed = recordPermissionListSchema.parse(await expectStatus(asDana("GET", path), 200)).permissions
-  const [starter] = listed
-  assert.equal(listed.length, 1)
-  assert.ok(starter)
-  assert.deepEqual([starter.record, starter.who, starter.access, starter.source], [historyRecord, historyWho, "read", "starter"])
+  assert.deepEqual(await expectStatus(asDana("GET", path), 200), { permissions: [] })
+})
 
-  const body = await expectStatus(asDana("POST", base, { record, who, access: "read" }), 200)
-  const granted = recordPermissionResponseSchema.parse(body).permission
-  assert.notEqual(granted.id, starter.id)
-  assert.deepEqual(granted, { ...starter, id: granted.id, createdAt: granted.createdAt, source: "person" })
-  assert.deepEqual(await expectStatus(asDana("GET", path), 200), { permissions: [granted] })
-
-  const stored = await rows(agent.id)
-  assertRemoved(stored.find((row) => row.id === starter.id))
-  const unremoved = stored.filter((row) => row.removedAt === null && row.recordKind === "agent_history"
-    && row.subjectKind === who.kind && row.subjectId === who.id && row.access === "read")
-  assert.deepEqual(unremoved.map((row) => row.id), [granted.id])
+test("legacy read rows are invisible by record, part and holder and cannot be revoked", async () => {
+  const agent = await createAgent()
+  const writes = await permissions(agent.id)
+  const routine = (await rows(agent.id)).find((row) => row.recordKind === "agent_routines")
+  assert.ok(routine)
+  const id = createDenTypeId("recordPermission")
+  await db.insert(RecordPermissionTable).values({ ...routine, id, access: "read", asksFirst: false })
+  assert.deepEqual(await permissions(agent.id), writes)
+  const part = listPath({ record: `agent:${agent.id}/routines` })
+  assert.deepEqual(await expectStatus(asDana("GET", part), 200), { permissions: writes.filter((row) => row.id === routine.id) })
+  const holder = listPath({ for: `agent:${agent.id}` })
+  assert.deepEqual(await expectStatus(asDana("GET", holder), 200), { permissions: writes })
+  await expectRefusal(() => asDana("DELETE", `${base}/${id}`), permissionMissing, "legacy read")
+  assertStarters(await reset(agent.id), agent)
+  assertRemoved((await rows(agent.id)).find((row) => row.id === id))
 })
 
 test("a new grant replaces a spent one-time grant for the same record who and access", async () => {
@@ -314,8 +309,9 @@ test("invalid grants leave the active list and its history unchanged", async () 
     ["malformed who id", { who: agentRecord("not-an-agent-id") }, unsupportedGrantWho],
     ["once with an end date", { once: true, expiresAt }, invalidGrant],
     ["past end date", { expiresAt: new Date(Date.now() - oneDay).toISOString() }, invalidGrant],
-    ["read with asks first", { access: "read", asksFirst: true }, invalidGrant],
-    ["read with once", { access: "read", once: true }, invalidGrant],
+    ["read", { access: "read" }, invalidAccess],
+    ["read with asks first", { access: "read", asksFirst: true }, invalidAccess],
+    ["read with once", { access: "read", once: true }, invalidAccess],
     ["unknown record kind", { record: { kind: "unknown", id: agent.id } }, unsupportedRecord],
     ["unknown body key", { extra: true }, [400, "invalid_request", 'Unrecognized key: "extra"']],
     ["unknown who key", { who: { ...agentRecord(agent.id), extra: true } }, [400, "invalid_request", 'who: Unrecognized key: "extra"']],
@@ -439,7 +435,7 @@ test("an owner can revoke an active row by id without affecting other rows", asy
   assert.deepEqual(await revoke(first.id), first)
   assert.deepEqual(await permissions(agent.id), before.slice(1))
   const history = await rows(agent.id)
-  assert.equal(history.length, 9)
+  assert.equal(history.length, 4)
   assertRemoved(history.find((row) => row.id === first.id))
   for (const id of [first.id, createDenTypeId("recordPermission"), "not-a-permission-id"]) {
     await expectRefusal(() => asDana("DELETE", `${base}/${id}`), permissionMissing, `revoke ${id}`)
@@ -468,7 +464,7 @@ test("used one time permissions and expired permissions cannot be listed or revo
   }
 })
 
-test("reset restores nine starter permissions and removes all earlier rows including spent and expired grants", async () => {
+test("reset restores four starter permissions and removes all earlier rows including spent and expired grants", async () => {
   const agent = await createAgent()
   const replaced = await grant(agent.id)
   const once = await grant(agent.id, { record: { ...agentRecord(agent.id), part: "brief" }, once: true })
@@ -477,7 +473,7 @@ test("reset restores nine starter permissions and removes all earlier rows inclu
   await spend(once.id)
   await expire(dated.id)
   const before = await rows(agent.id)
-  assert.equal(before.length, 12)
+  assert.equal(before.length, 7)
   const spent = before.find((row) => row.id === once.id)
   const expired = before.find((row) => row.id === dated.id)
   assert.ok(spent?.usedAt instanceof Date)
@@ -489,14 +485,14 @@ test("reset restores nine starter permissions and removes all earlier rows inclu
   assertStarters(restored, agent)
   assert.deepEqual(await permissions(agent.id), restored)
   const history = await rows(agent.id)
-  assert.equal(history.length, 21)
+  assert.equal(history.length, 11)
   for (const previous of before) {
     const current = history.find((row) => row.id === previous.id)
     assertRemoved(current)
     if (previous.removedAt) assert.deepEqual(current, previous)
   }
   const unremoved = history.filter((row) => row.removedAt === null)
-  assert.equal(unremoved.length, 9)
+  assert.equal(unremoved.length, 4)
   assert.ok(unremoved.every((row) => row.source === "starter"))
   assert.deepEqual(unremoved.map((row) => row.id).sort(), restored.map((row) => row.id).sort())
 })
@@ -527,7 +523,7 @@ test("grant revoke and reset record events with the owner and change details", a
     action: event.action, actor: event.actor_member_id, detail: event.detail,
   })), [
     { action: "permission.granted", actor: dana.memberId, detail: { record: "agent_routines", access: "write", who: "agent", asksFirst: true, once: false, until: expiresAt } },
-    { action: "permission.reset", actor: dana.memberId, detail: { removed: 8, starter: 9 } },
+    { action: "permission.reset", actor: dana.memberId, detail: { removed: 3, starter: 4 } },
     { action: "permission.revoked", actor: dana.memberId, detail: { record: "agent_routines", access: "write", who: "agent" } },
   ])
 })
@@ -535,7 +531,7 @@ test("grant revoke and reset record events with the owner and change details", a
 test("archiving an agent keeps its rows but prevents new grants", async () => {
   const agent = await createAgent()
   const before = await rows(agent.id)
-  assert.equal(before.length, 9)
+  assert.equal(before.length, 4)
   await expectStatus(asDana("DELETE", `${agents}/${agent.id}`), 200)
   await expectRefusal(() => asDana("POST", base, routineGrant(agent.id)), recordMissing, "archived agent")
   assert.deepEqual(await rows(agent.id), before)

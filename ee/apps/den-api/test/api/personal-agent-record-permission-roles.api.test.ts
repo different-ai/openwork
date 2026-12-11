@@ -139,7 +139,7 @@ function assertForbidden(result: McpToolResult, message: string) {
 
 test("The owner's run renames the agent without asking", () => withRun("owner", async (token) => {
   const permissions = await listPermissions()
-  assert.equal(permissions.length, 9)
+  assert.equal(permissions.length, 4)
   const write = permissions.find(({ record, access }) => record.kind === "agent" && record.part === null && access === "write")
   assert.equal(write?.source, "starter")
   assert.equal(write?.asksFirst, false)
