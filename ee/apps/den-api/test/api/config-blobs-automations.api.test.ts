@@ -179,13 +179,17 @@ test("an oversized Automation selection is never stored; a whole export retains 
   const baseline = status(await api("GET", "/v1/config-blobs/export"), 200)
   const originalScope = field(baseline, "scope")
   assert.ok(Array.isArray(originalScope) && originalScope.length > 0 && !originalScope.includes(area))
-  const key = text(field(status(await api("POST", "/v1/api-keys", {
+  const created = status(await api("POST", "/v1/api-keys", {
     name: "Other areas only", type: "config", scopes: ["config:export"], areas: ["settings.general"],
-  }), 201), "key"), "scoped Config token")
+  }), 201)
+  const key = text(field(created, "key"), "scoped Config token")
+  const { getApiKeySessionById } = await import("../../src/api-keys.js")
+  const configScope = await getApiKeySessionById(text(field(created, "apiKey", "id"), "config API key id"))
+  assert.deepEqual(configScope?.configAreas, ["settings.general"], "database scope of test key")
   const restricted = await den.request(null, "GET", "/v1/config-blobs/export", { orgId: source.orgId, headers: { "x-api-key": key } })
   assert.equal(restricted.status, 200)
-  assert.equal(restricted.headers.get("X-Config-Automations-Omitted"), "token-scope")
-  assert.deepEqual(field(restricted.body, "scope"), ["settings.general"])
+  assert.deepEqual(field(restricted.body, "scope"), ["settings.general"], "export scope with restricted key")
+  assert.equal(restricted.headers.get("X-Config-Automations-Omitted"), "token-scope", "restricted export omission header")
   const modelProvider = await provider(source.orgId, source.owner.memberId, "export-limit-provider")
   const original = text(field(status(await api("POST", "/v1/automations", {
     name: "Large fixture template", instructions: "abcdefghij".repeat(9_900),
