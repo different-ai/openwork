@@ -60,7 +60,7 @@ test("a stalled probe cannot start the server even if it eventually succeeds", a
     armedFor = ms
     return setTimeout(callback, 0)
   }), { message: /character sets \(timeout\)/ })
-  assert.equal(armedFor, 5_000)
+  assert.equal(armedFor, 15_000)
   resolve([])
   await promise
   assert.deepEqual(events, [])

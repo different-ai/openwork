@@ -34,17 +34,11 @@ test("native columns round-trip literal private-use pairs and supplementary char
   assert.equal(title.mapFromDriverValue(title.mapToDriverValue(text)), text)
 })
 
-test("native truncation keeps a literal private-use character", () => {
+test("native storage leaves size enforcement to MySQL", () => {
   setSupplementaryTextFolding(false)
-  assert.equal(supplementaryTextToDriver("\uE000xx", { maxChars: 1 }), "\uE000")
-})
-
-test("native limits count MySQL characters and retain whole graphemes", () => {
-  setSupplementaryTextFolding(false)
-  assert.equal(supplementaryTextToDriver("👩‍💻", { maxChars: 3 }), "👩‍💻")
-  assert.equal(supplementaryTextToDriver("👩‍💻", { maxChars: 2 }), "")
-  assert.equal(supplementaryTextToDriver("a🇨🇦", { maxBytes: 8 }), "a")
-  assert.equal(supplementaryTextToDriver("e\u0301", { maxChars: 1 }), "")
+  assert.equal(supplementaryTextToDriver("\uE000xx", { maxChars: 1 }), "\uE000xx")
+  assert.equal(supplementaryTextToDriver("👩‍💻", { maxChars: 2 }), "👩‍💻")
+  assert.equal(supplementaryTextToDriver("a🇨🇦", { maxBytes: 8 }), "a🇨🇦")
 })
 
 test("folded truncation keeps a literal private-use character", () => {

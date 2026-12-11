@@ -6,7 +6,7 @@ import { withReplicas, type MySQLWithReplicas } from "drizzle-orm/mysql-core"
 import type { FieldPacket, QueryOptions, QueryResult, RowDataPacket } from "mysql2"
 import mysql from "mysql2/promise"
 import { parseMySqlConnectionConfig } from "./mysql-config"
-import { supplementaryTextColumnsWithoutUtf8mb4 } from "./schema-repairs"
+import { supplementaryTextColumnsWithoutUtf8mb4, supplementaryTextRepairPending, type Executor } from "./schema-repairs"
 import { setSupplementaryTextFolding } from "./supplementary-text"
 import * as schema from "./schema"
 import type { Logger } from "drizzle-orm/logger"
@@ -452,12 +452,16 @@ export function createDenDb(input: {
  */
 export async function configureSupplementaryTextStorage(client: ReturnType<typeof createDenDb>["client"]) {
   if (client instanceof Client) return []
-  const missing = await supplementaryTextColumnsWithoutUtf8mb4({
+  const executor: Executor = {
     query: async (sql, args) => {
       const [rows] = await client.query<RowDataPacket[]>(sql, args)
       return rows
     },
-  })
+  }
+  const missing = await supplementaryTextColumnsWithoutUtf8mb4(executor)
+  if (await supplementaryTextRepairPending(executor)) {
+    throw new Error("A supplementary text repair is unfinished; rerun the database migration job before starting Den.")
+  }
   setSupplementaryTextFolding(missing.length > 0)
   return missing
 }

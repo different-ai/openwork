@@ -52,15 +52,25 @@ Declaring the charset in the Drizzle column type also generates unconditional
 DDL contract requires a separately planned migration; no such migration is
 required by the runtime codec.
 
-Den checks the target column charsets before starting HTTP or workers. If the
-check fails or times out, verify connectivity and column metadata access before
-restarting. When fallback folding is active, Den continues to decode existing
-folded rows. The old encoding does not distinguish folded characters from
-literal private-use text. After conversion to native mode, Den preserves both
-as stored rather than guessing. Before switching out of fallback mode, identify
-affected content from a trusted original source or verified row provenance and
-plan a targeted restore or republish after conversion. Do not bulk-decode
-private-use pairs in a native database.
+Stop Den writers and take a backup before running bootstrap against a legacy
+or partially converted database. Bootstrap converts the eligible columns, then
+rewrites folded text in primary-key batches, including columns already converted
+while fallback was active. Bootstrap marks the repair as in progress before the
+first conversion. If interrupted, rerun the migration job before restarting Den; it
+resumes automatically, even if every column already reports `utf8mb4`.
+
+Bootstrap does not scan or rewrite text if every target is already `utf8mb4`
+and no repair is pending. The old codec did not tag its encoded pairs, so during
+a legacy conversion a matching literal private-use pair cannot be distinguished
+from folded text. If you use
+private-use pairs on a legacy database, validate that content in a backup or
+staging copy before conversion. After the repair completes and Den is in native
+mode, literal private-use text passes through unchanged and MySQL enforces
+column size limits.
+
+Den checks the target column charsets and for an unfinished repair before
+starting HTTP or workers. If the 15-second check fails, verify connectivity and
+metadata access, then complete any interrupted migration before restarting.
 
 ### Resuming an interrupted Helm or Cloud migration
 

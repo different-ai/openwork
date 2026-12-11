@@ -4,7 +4,8 @@ const HIGH_HALF_BASE = 0xe000
 const LOW_HALF_BASE = 0xe400
 const HALF_MASK = 0x3ff
 const SUPPLEMENTARY_BASE = 0x10000
-const FOLDED_PAIR = /[-][-]/g
+export const FOLDED_PAIR_PATTERN = "[\uE000-\uE3FF][\uE400-\uE7FF]"
+const FOLDED_PAIR = new RegExp(FOLDED_PAIR_PATTERN, "g")
 const FOLDED_HALF = /[-]/
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 
@@ -47,17 +48,18 @@ export function unfoldSupplementaryCharacters(value: string) {
 }
 
 export function supplementaryTextToDriver(value: string, limit: { maxChars?: number; maxBytes?: number }) {
+  if (!foldingEnabled) return value
   const maxChars = limit.maxChars ?? Infinity
   const maxBytes = limit.maxBytes ?? Infinity
-  const stored = foldingEnabled ? foldSupplementaryCharacters(value) : value
+  const stored = foldSupplementaryCharacters(value)
   if (stored.length <= maxChars && (limit.maxBytes === undefined || Buffer.byteLength(stored, "utf8") <= maxBytes)) return stored
 
   let chars = 0
   let bytes = 0
   let end = 0
   for (const { segment } of graphemes.segment(value)) {
-    const encoded = foldingEnabled ? foldSupplementaryCharacters(segment) : segment
-    if (limit.maxChars !== undefined) chars += foldingEnabled ? encoded.length : [...encoded].length
+    const encoded = foldSupplementaryCharacters(segment)
+    chars += encoded.length
     if (limit.maxBytes !== undefined) bytes += Buffer.byteLength(encoded, "utf8")
     if (chars > maxChars || bytes > maxBytes) break
     end += encoded.length

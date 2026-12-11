@@ -43,7 +43,7 @@ import { startRemoteSessionTailSweepLoop } from "./remote-sessions/tails.js"
 
 configureRemoteSessionSignalRedis(env.databaseRedisUrl)
 
-const SUPPLEMENTARY_TEXT_PROBE_TIMEOUT_MS = 5_000
+const SUPPLEMENTARY_TEXT_PROBE_TIMEOUT_MS = 15_000
 
 async function initializeSupplementaryTextStorage() {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -64,7 +64,7 @@ async function initializeSupplementaryTextStorage() {
   } catch {
     const reason = timedOut ? "timeout" : "query_failed"
     appLogger.error("could not check database character sets; refusing to start", { component: "server", reason })
-    throw new Error(`Could not check database character sets (${reason}). Check the database connection and access to column metadata before restarting Den.`)
+    throw new Error(`Could not check database character sets (${reason}). Check the connection and column metadata access, and finish any interrupted database migration before restarting Den.`)
   } finally {
     clearTimeout(timer)
   }
