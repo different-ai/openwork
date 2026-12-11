@@ -295,6 +295,7 @@ function sanitizeMarkdownHtml(value: string) {
   }
 
   return DOMPurify.sanitize(value, {
+    FORBID_ATTR: ["data-openwork-document-path"],
     ADD_TAGS: ["annotation", "semantics"],
     ADD_ATTR: [
       "controls",
@@ -695,6 +696,40 @@ export function renderMarkdownHtml(text: string, presentation: MarkdownPresentat
 
   const { markdownParser } = parsersForPresentation(presentation, resolveReference);
   return sanitizeMarkdownHtml(markdownParser.parse(text, { async: false }));
+}
+
+const SOURCE_DOCUMENT_DIR = /^(?:docs?|documentation|src|tests?|__tests__|packages|node_modules|scripts|vendor)$/i;
+const SOURCE_DOCUMENT_NAME = /^(?:readme|agents|claude|gemini|changelog|changes|contributing|code[-_]of[-_]conduct|security|license|design|architecture)(?:[._-]|$)/i;
+const DOCUMENT_OUTPUT_DIR = /^(?:reports?|deliverables?|outputs?|artifacts?|exports?)\//i;
+
+export function isDocumentOutputPath(path: string): boolean {
+  return DOCUMENT_OUTPUT_DIR.test(path);
+}
+
+export function workspaceDocumentLinkPath(href: string): string | null {
+  let path: string;
+  try {
+    path = decodeURIComponent(href).replace(/^\.\//, "");
+  } catch {
+    return null;
+  }
+  if (path.length > 512 || !/\.(?:md|markdown)$/i.test(path) || /[%\\:?#<>|"*\u0000-\u001f\u007f]/.test(path)) return null;
+  const segments = path.split("/");
+  const name = segments.at(-1);
+  if (!name || segments.some((part) => !part || part !== part.trim() || /^[.~]/.test(part) || part.endsWith("."))) return null;
+  if (segments.slice(0, -1).some((part) => SOURCE_DOCUMENT_DIR.test(part)) || SOURCE_DOCUMENT_NAME.test(name)) return null;
+  return path;
+}
+
+export function workspaceDocumentLinks(source: string): ReadonlyMap<string, string> {
+  const { markdownParser } = chatParsers.chat;
+  const links = new Map<string, string>();
+  markdownParser.walkTokens(markdownParser.lexer(source), (token) => {
+    if (token.type !== "link" || !token.raw.startsWith("[")) return;
+    const path = workspaceDocumentLinkPath(token.href);
+    if (path) links.set(token.href, path);
+  });
+  return links;
 }
 
 export type MarkdownBlockHtml = { readonly __html: string };

@@ -14,6 +14,11 @@ import type { ComputerFile, ComputerFiles } from "./types.js"
 
 const SESSION = "conversation"
 const encode = (text: string) => new Uint8Array(Buffer.from(text))
+function signal() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => { resolve = done })
+  return { promise, resolve }
+}
 
 /** The conversation's kept files in memory. `carried` lists what went through the runner: `in:<id>` and `out:<name>`. */
 function keptFiles(links?: Pick<ComputerFiles, "downloadUrl" | "receive">) {
@@ -51,15 +56,16 @@ function keptFiles(links?: Pick<ComputerFiles, "downloadUrl" | "receive">) {
 }
 
 /** A computer whose commands answer from `answer` (by the command's text), recording commands, file writes and provider calls. */
-function scripted(files: ComputerFiles, answer: (command: string) => string | undefined, options: { desktop?: boolean } = {}) {
+function scripted(files: ComputerFiles, answer: (command: string, spec: RunSpec) => string | RunResult | undefined | Promise<string | RunResult | undefined>, options: { desktop?: boolean } = {}) {
   const commands: string[] = []
   const written = new Map<string, { text: string; mode: number | undefined }>()
   const calls: string[] = []
   const fake = createFakeProvider({
     onOperation: (operation) => void calls.push(operation.name),
-    onRun: (spec) => {
+    onRun: async (spec) => {
       commands.push(spec.command)
-      return { exitCode: 0, stdout: answer(spec.command) ?? "", stderr: "" }
+      const result = await answer(spec.command, spec)
+      return typeof result === "object" ? result : { exitCode: 0, stdout: result ?? "", stderr: "" }
     },
   })
   const inner = fake.blocks?.files
@@ -87,21 +93,40 @@ const isTransfer = (command: string) => command.includes("curl ")
 const SIGNATURE = "X-Amz-Signature=0123abcd"
 const link = (id: string) => `https://store.example/files/${id}?${SIGNATURE}`
 
-for (const scenario of ["off", "complete", "bounded", "failed", "oversize"] as const) {
-  test(`PowerPoint review: ${scenario}`, async t => {
+for (const scenario of ["off", "complete", "bounded", "failed", "missing-office", "truncated", "gapped", "revised", "long-output", "oversize"] as const) {
+  test(`PowerPoint review: ${scenario}`, { timeout: 5_000 }, async t => {
     const kept = keptFiles()
     const png = encode("123456789012345678901234")
     const total = scenario === "bounded" ? 5 : 2
-    const paths = Array.from({ length: total }, (_, i) => `/tmp/page-${i + 1}.png`)
-    const pages: Uint8Array[] = []
-    kept.files.putPreview = async (_session, _id, rendered) => { pages.push(...rendered); return true }
+    const installation = signal()
+    const installStarted = signal()
+    const previewSaved = signal()
+    let pages: Uint8Array[] = []
+    let installed = scenario !== "missing-office"
+    kept.files.putPreview = async (_session, _id, rendered) => {
+      pages = rendered
+      if (scenario === "revised") kept.rows[0] = { ...kept.rows[0], updatedAt: 2 }
+      previewSaved.resolve()
+      return true
+    }
     kept.files.readPreviewPage = async (_session, _id, page) => pages[page - 1] ?? null
     let manifest = "{}"
-    const { provider, written, commands } = scripted(kept.files, command => {
+    const { provider, written, commands } = scripted(kept.files, async (command, spec) => {
       if (isListing(command)) return `Deck.PPTX\t4\t7.5\n---computer-exported---\n${manifest}`
-      if (command.includes("command -v soffice")) return "yes"
-      if (command.includes("timeout 120 soffice")) return scenario === "failed" ? "" : "/tmp/deck.pdf"
-      if (command.includes("pdftoppm")) return paths.join("\n")
+      if (command.includes("command -v soffice")) return installed ? "yes" : ""
+      if (command.includes("apt-get install")) {
+        installStarted.resolve()
+        await installation.promise
+        installed = true
+      }
+      if (command.includes("timeout 120 soffice")) return scenario === "failed" ? "" : `${spec.env?.OUT}/deck.pdf`
+      if (command.includes("pdftoppm")) {
+        const paths = Array.from({ length: total }, (_, i) => `${spec.env?.OUT}/page-${i + 1}.png`)
+        if (scenario === "truncated") return paths.join("\n")
+        if (scenario === "gapped") paths.shift()
+        return [...paths, "---computer-review-pages-done---"].join("\n")
+      }
+      if (scenario === "long-output" && spec.env?.WORKBOT_COMMAND?.includes("run='make'")) return { exitCode: 0, stdout: "x".repeat(30_000), stderr: "y".repeat(30_000) }
     })
     const inspect = t.mock.fn(async (bytes: Uint8Array) => {
       assert.deepEqual(bytes, encode("deck"))
@@ -112,10 +137,13 @@ for (const scenario of ["off", "complete", "bounded", "failed", "oversize"] as c
       presentationReview: { enabled: id => id === SESSION && scenario !== "off", maxBytes: scenario === "oversize" ? 3 : 100, inspect },
       readFile: async ({ bytes }, counts) => counts.images++ < 4 ? { text: "image", image: { mediaType: "image/png", data: Buffer.from(bytes).toString("base64") } } : { text: "omitted" },
     })
-    t.after(() => computers.delete(SESSION))
+    t.after(() => { installation.resolve(); return computers.delete(SESSION) })
     const vm = await computers.vm(SESSION)
-    await provider.blocks?.files?.write(vm, "/workspace/out/Deck.PPTX", encode("deck"), { timeoutMs: 1_000 })
-    for (const path of paths) await provider.blocks?.files?.write(vm, path, png, { timeoutMs: 1_000 })
+    const sandboxFiles = provider.blocks?.files
+    assert.ok(sandboxFiles)
+    const read = sandboxFiles.read
+    t.mock.method(sandboxFiles, "read", (...args: Parameters<typeof read>) => /^\/tmp\/computer-preview\/[^/]+\/page-\d+\.png$/.test(args[1]) ? Promise.resolve(png) : read(...args))
+    await sandboxFiles.write(vm, "/workspace/out/Deck.PPTX", encode("deck"), { timeoutMs: 1_000 })
     written.clear()
     const result = await computers.bash(SESSION, "make", 10)
     assert.equal(result.isError, false)
@@ -128,17 +156,46 @@ for (const scenario of ["off", "complete", "bounded", "failed", "oversize"] as c
       else assert.match(result.output, /Review incomplete: exceeds/)
       return
     }
-    assert.match(result.output, /Slide 2 \(overflow\): Text may overflow/)
+    if (scenario === "revised") {
+      assert.match(result.output, /deck revised during review/)
+      assert.doesNotMatch(result.output, /Text may overflow/)
+    } else assert.match(result.output, /Slide 2 \(overflow\): Text may overflow/)
     assert.match(result.output, /review the new render before delivery/)
+    const complete = scenario === "complete" || scenario === "long-output"
+    if (complete) assert.doesNotMatch(result.output, /Review incomplete/)
+    else assert.match(result.output, /Review incomplete/)
+    assert.equal(result.images?.length ?? 0, complete || scenario === "bounded" ? Math.min(total, 4) : 0)
+    if (scenario === "missing-office") {
+      await installStarted.promise
+      assert.equal(commands.filter(command => command.includes("timeout 120 soffice")).length, 0)
+      installation.resolve()
+      await previewSaved.promise
+      assert.equal(pages.length, 2)
+    }
     assert.equal(commands.filter(command => command.includes("timeout 120 soffice")).length, 1)
     assert.ok(commands.some(command => command.includes("-env:UserInstallation=file:///tmp/computer-preview/")))
-    if (scenario === "complete") assert.doesNotMatch(result.output, /Review incomplete/)
-    else assert.match(result.output, /Review incomplete/)
-    assert.equal(result.images?.length ?? 0, scenario === "failed" ? 0 : Math.min(total, 4))
+    if (scenario === "long-output") {
+      assert.ok(result.output.length > 50_000)
+      assert.match(result.output.slice(0, 50_000), /\[Added to their Files: Deck.PPTX\]/)
+    }
+    if (scenario === "truncated" || scenario === "gapped") assert.equal(pages.length, 0)
     if (scenario === "bounded") {
-      assert.match(result.output, /slide:\/\/fl_1\/1\/5/)
-      assert.equal((await computers.look(SESSION, ["slide://fl_1/1/5"])).images?.length, 1)
-      assert.match((await computers.look(SESSION, ["slide://fl_1/2/5"])).output, /deck revised/)
+      const slide = result.output.match(/slide:\/\/fl_1\/1\/5\/[a-f0-9]{24}/)?.[0]
+      assert.ok(slide)
+      assert.equal((await computers.look(SESSION, [slide])).images?.length, 1)
+      assert.match((await computers.look(SESSION, [slide.replace("/1/5/", "/2/5/")])).output, /deck revised/)
+      const fifth = pages[4]
+      pages[4] = encode("stale preview from a competing write")
+      const stale = await computers.look(SESSION, [slide])
+      assert.equal(stale.images, undefined)
+      assert.match(stale.output, /Review incomplete/)
+      kept.files.readPreviewPage = async () => {
+        kept.rows[0] = { ...kept.rows[0], updatedAt: 2 }
+        return fifth
+      }
+      const revised = await computers.look(SESSION, [slide])
+      assert.equal(revised.images, undefined)
+      assert.match(revised.output, /deck revised/)
     }
     manifest = written.get("/workspace/.jobs/.exported.json")!.text
     assert.equal((await computers.bash(SESSION, "true", 10)).output, "[exit 0]")

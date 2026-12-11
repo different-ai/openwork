@@ -224,6 +224,7 @@ import { OpenTargetProvider, useOfficeVisualReview, type OpenTargetOptions } fro
 import { createFileActionController, fileActionDesktopOs, fileActionRuntimeKey } from "../artifacts/file-actions/run-file-action";
 import { RAN_COMMAND_NOTE_SOURCE, ranCommandNote, runCommandPrompt } from "./run-command-prompt";
 import { fileOriginForRuntime, verifySessionOpenTargets } from "../artifacts/resolve-open-target";
+import { createMarkdownDeliveryTracker, markdownDeliveryTarget, resolveMarkdownDelivery } from "../artifacts/markdown-delivery";
 import type { ThreadStatus } from "@/lib/messages";
 import {
   EnvironmentVariableProvider,
@@ -824,6 +825,7 @@ export type SessionSurfaceProps = {
   sessionTitle?: string;
 
   onOpenTarget?: (target: OpenTarget, options?: OpenTargetOptions, sessionId?: string) => void;
+  onMarkdownDelivery?: (target: OpenTarget) => void;
   environmentRuntimeKey?: string | null;
   onApplyEnvironmentChanges?: () => Promise<ApplyEnvironmentChangesResult>;
 };
@@ -2113,6 +2115,25 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }, [props.onOpenTarget, props.sessionId, sessionFileEvidence]);
   const unifiedFileActionsEnabled = useDesktopFeature("unifiedFileActions");
   const officeVisualReview = useOfficeVisualReview();
+  const deliveryTracker = useMemo(createMarkdownDeliveryTracker, [sessionOwner, props.client.baseUrl, props.openworkToken]);
+  const observeDelivery = officeVisualReview && props.isControlTarget && !archived && !archiveHeld && !stopping
+    && snapshotOwnerMatches && !revertMessageId && !extensionOwnsSession;
+  const deliveryReady = observeDelivery && Boolean(snapshot);
+  const deliveryRunning = observeDelivery && chatStreaming;
+  const deliveryTranscript = observeDelivery ? baseRenderedMessages : EMPTY_TRANSCRIPT;
+  const deliveryBlocked = !observeDelivery || !props.onMarkdownDelivery || Boolean(draft.trim() || attachments.length || pasteParts.length
+    || queuedItems.length || failedDraft || editing || attachmentsUploading || autoSending
+    || error || usageError || props.activePermission || props.activeQuestion || findOwned);
+  const showMarkdownDelivery = useEffectEvent((tracker: typeof deliveryTracker, messageId: string, target: OpenTarget) => {
+    const latest = baseRenderedMessages.at(-1);
+    if (!autoSubmissionRef.current.mounted || tracker !== deliveryTracker || !observeDelivery || deliveryBlocked
+      || chatStreaming || latest?.id !== messageId || markdownDeliveryTarget(latest)?.value !== target.value) return;
+    const composer = useComposerStateStore.getState();
+    if (getComposerDraft(composer, props.sessionId).trim() || getComposerAttachments(composer, props.sessionId).length
+      || getComposerPasteParts(composer, props.sessionId).length || getComposerQueuedDrafts(composer, props.sessionId).length
+      || getComposerRevertMessageId(composer, props.sessionId)) return;
+    props.onMarkdownDelivery?.(target);
+  });
   const fileActionController = useMemo(() => unifiedFileActionsEnabled ? createFileActionController({
     officeVisualReview,
     runtimeKey: fileActionRuntimeKey(props.client, props.workspaceRoot),
@@ -2174,7 +2195,15 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
   useEffect(() => {
     usePanelTabStore.getState().syncTranscriptArtifacts(props.sessionId, verifiedOpenTargets);
-  }, [props.sessionId, verifiedOpenTargets]);
+    const target = deliveryTracker.observe({ observing: observeDelivery, ready: deliveryReady,
+      running: deliveryRunning, blocked: deliveryBlocked, messages: deliveryTranscript });
+    const last = deliveryTranscript.at(-1);
+    if (!target || !last) return;
+    void resolveMarkdownDelivery(props.client, props.workspaceId, target).then((file) => {
+      if (file) showMarkdownDelivery(deliveryTracker, last.id, file);
+    });
+  }, [deliveryBlocked, deliveryReady, deliveryRunning, deliveryTracker, deliveryTranscript, observeDelivery,
+    props.client, props.sessionId, props.workspaceId, verifiedOpenTargets]);
 
   const admissionOutcome = useMemo(() => resolveAdmissionOutcome({
     messages: renderedMessages,
@@ -2427,6 +2456,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     let replacement: ReturnType<typeof taskTurns.intent> | undefined;
     let turn: TrackedTaskTurn | undefined;
     const origin = nextDraft.revertMessageId ? "edit_resend" : options.steer ? "steer" : options.consumeQueuedItem ? "queue" : "composer";
+    if (observeDelivery && activeSessionOwnerRef.current === sessionOwner && !options.steer) {
+      deliveryTracker.start(baseRenderedMessages);
+    }
     pendingSendsRef.current.set(submissionId, sessionOwner);
     setPendingSendSessions([...pendingSendsRef.current.values()]);
     setError(null);
@@ -2553,7 +2585,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       pendingSendsRef.current.delete(submissionId);
       setPendingSendSessions([...pendingSendsRef.current.values()]);
     }
-  }, [snapshot?.session.parentID, archived, archiveStateKnown, sessionModelPending, interruptionClient, openingHistory.readSendHistory, props.onSendDraft, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, props.workspaceId, props.workspaceRoot, removeQueuedDraftFromStore, renderedMessages.length, sessionOwner, setError, props.client, props.openWorkModelsSyncing, sessionModel.selectedModel, rejectedOwner, localRejectedRuntime, baseRenderedMessages, sandboxPending, sandboxMode]);
+  }, [snapshot?.session.parentID, archived, archiveStateKnown, sessionModelPending, interruptionClient, openingHistory.readSendHistory, props.onSendDraft, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, props.workspaceId, props.workspaceRoot, removeQueuedDraftFromStore, renderedMessages.length, sessionOwner, setError, props.client, props.openWorkModelsSyncing, sessionModel.selectedModel, rejectedOwner, localRejectedRuntime, baseRenderedMessages, deliveryTracker, observeDelivery, sandboxPending, sandboxMode]);
 
   const clearComposer = useCallback(() => {
     clearPersistedDraft();

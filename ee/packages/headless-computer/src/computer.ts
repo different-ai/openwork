@@ -69,6 +69,9 @@ const PREVIEWABLE = /\.(pptx|ppt|docx|doc|odp|odt|key|pages|pdf)$/i
 const MAX_PREVIEW_PAGES = 60
 const MAX_REVIEW_DECKS = 2
 const MAX_REVIEW_ISSUES = 20
+const REVIEW_PAGES_DONE = "---computer-review-pages-done---"
+const pageDigest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex").slice(0, 24)
+type ReviewRender = { dir: string; version: number; allowInstall: boolean }
 export const canPreview = (name: string) => PREVIEWABLE.test(name)
 const OFFICE_PACKAGES = "fonts-liberation fonts-noto-core libreoffice-impress-nogui libreoffice-writer-nogui libreoffice-calc-nogui"
 
@@ -901,7 +904,7 @@ export class Computers {
     await this.renderPreview(sessionId, fileId, path, false)
   }
 
-  private async renderPreview(sessionId: string, fileId: string, path: string, floating = true, review?: { dir: string; version: number }) {
+  private async renderPreview(sessionId: string, fileId: string, path: string, floating = true, review?: ReviewRender) {
     if (!this.files) return
     const started = Date.now()
     console.log(`[headless-computer] preview started ${JSON.stringify({ sessionId, fileId, floating })}`)
@@ -910,38 +913,52 @@ export class Computers {
     finally { console.log(`[headless-computer] preview finished ${JSON.stringify({ sessionId, fileId, floating, ...done, ms: Date.now() - started })}`) }
   }
 
-  private async renderPages(sessionId: string, fileId: string, path: string, done: { outcome: string; pages: number }, review?: { dir: string; version: number }) {
+  private async renderPages(sessionId: string, fileId: string, path: string, done: { outcome: string; pages: number }, review?: ReviewRender) {
     if (!this.files) return
     const version = review?.version ?? this.files.list(sessionId).find((file) => file.id === fileId)?.updatedAt
     const vm = await this.vm(sessionId)
     const has = await this.execute(vm, { command: "command -v soffice >/dev/null && echo yes", timeoutMs: 10_000 })
     if (has.stdout?.trim() !== "yes" && !path.toLowerCase().endsWith(".pdf")) {
-      if (review) return
-      await this.execute(vm, {
+      if (review && !review.allowInstall) {
+        done.outcome = "office_unavailable"
+        return { officeMissing: true } as const
+      }
+      const installed = await this.execute(vm, {
         command: `sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ${OFFICE_PACKAGES} >/dev/null 2>&1`,
         timeoutMs: 290_000,
       })
+      if (review && installed.exitCode !== 0) return
     }
     const outDir = review?.dir ?? `/tmp/computer-preview/${fileId}`
     const profile = review ? `-env:UserInstallation=file://${outDir}/profile ` : ""
     const rendered = path.toLowerCase().endsWith(".pdf")
       ? await this.execute(vm, { command: `mkdir -p "$OUT" && echo "$SRC"`, env: { OUT: outDir, SRC: path }, timeoutMs: 10_000 })
       : await this.execute(vm, {
-          command: `mkdir -p "$OUT" && timeout 120 soffice ${profile}--headless --norestore --convert-to pdf --outdir "$OUT" "$SRC" >/dev/null 2>&1; ls "$OUT"/*.pdf 2>/dev/null | head -1`,
+          command: `mkdir -p "$OUT" && timeout 120 soffice ${profile}--headless --norestore --convert-to pdf --outdir "$OUT" "$SRC" >/dev/null 2>&1${review ? " &&" : ";"} ls "$OUT"/*.pdf 2>/dev/null | head -1`,
           env: { OUT: outDir, SRC: path, HOME: "/tmp/computer-preview", PATH: GUEST_PATH },
           timeoutMs: 150_000,
         })
     const pdfPath = rendered.stdout?.trim()
-    if (!pdfPath) {
+    if (!pdfPath || (review && (rendered.exitCode !== 0 || pdfPath !== `${outDir}/deck.pdf`))) {
       done.outcome = "not_rendered"
       return
     }
     const paged = await this.execute(vm, {
-      command: `pdftoppm -png -l ${MAX_PREVIEW_PAGES} -scale-to 1600 "$PDF" "$OUT/page" && ls "$OUT"/page-*.png | sort -V`,
+      command: `pdftoppm -png -l ${MAX_PREVIEW_PAGES} -scale-to 1600 "$PDF" "$OUT/page" && ls "$OUT"/page-*.png | sort -V${review ? ` && echo '${REVIEW_PAGES_DONE}'` : ""}`,
       env: { OUT: outDir, PDF: pdfPath, PATH: GUEST_PATH },
       timeoutMs: 120_000,
     })
     const pagePaths = (paged.stdout ?? "").split("\n").map((line) => line.trim()).filter(Boolean)
+    if (review && (
+      paged.exitCode !== 0 || pagePaths.pop() !== REVIEW_PAGES_DONE || pagePaths.length > MAX_PREVIEW_PAGES ||
+      pagePaths.some((pagePath, index) => {
+        const page = posix.dirname(pagePath) === outDir && /^page-(\d+)\.png$/.exec(posix.basename(pagePath))
+        return !page || Number(page[1]) !== index + 1
+      })
+    )) {
+      done.outcome = "incomplete_pages"
+      return
+    }
     const pages: Array<Uint8Array<ArrayBuffer>> = []
     for (const pagePath of pagePaths) pages.push(new Uint8Array(await this.blocks.files.read(vm, pagePath, { timeoutMs: 30_000 })))
     const size = pngSize(pages[0])
@@ -957,14 +974,19 @@ export class Computers {
     if (!review) await this.execute(vm, { command: `rm -rf "$OUT"`, env: { OUT: outDir }, timeoutMs: 10_000 }).catch(() => undefined)
   }
 
-  private async renderDeck(sessionId: string, file: ComputerFile, bytes: Uint8Array<ArrayBuffer>) {
+  private isCurrentFile(sessionId: string, file: ComputerFile) {
+    return this.files?.list(sessionId).find(item => item.id === file.id)?.updatedAt === file.updatedAt
+  }
+
+  private async renderDeck(sessionId: string, file: ComputerFile, bytes: Uint8Array<ArrayBuffer>, allowInstall = false) {
+    if (!this.isCurrentFile(sessionId, file)) return
     const vm = await this.vm(sessionId)
     const dir = `/tmp/computer-preview/${randomUUID()}`
     const path = `${dir}/deck.pptx`
     try {
       await this.execute(vm, { command: `mkdir -p ${dir}`, timeoutMs: 10_000 })
       await this.blocks.files.write(vm, path, bytes, { timeoutMs: 30_000 })
-      return await this.renderPreview(sessionId, file.id, path, false, { dir, version: file.updatedAt })
+      return await this.renderPreview(sessionId, file.id, path, allowInstall, { dir, version: file.updatedAt, allowInstall })
     } finally {
       await this.execute(vm, { command: `rm -rf ${dir}`, timeoutMs: 10_000 }).catch(() => undefined)
     }
@@ -987,30 +1009,42 @@ export class Computers {
         continue
       }
       const found = await this.files.read(sessionId, file.id).catch(() => null)
-      if (!found || found.file.updatedAt !== file.updatedAt) {
+      if (!found || found.file.updatedAt !== file.updatedAt || !this.isCurrentFile(sessionId, file)) {
         notes.push("Review incomplete: saved version unavailable.")
         continue
       }
       const report = await review.inspect(found.bytes).catch(() => null)
+      const rendered = await this.renderDeck(sessionId, file, found.bytes).catch(() => undefined)
+      if (rendered?.officeMissing) {
+        void this.renderDeck(sessionId, file, found.bytes, true).catch(() => undefined)
+      }
+      const pages = rendered?.pages ?? []
+      const deckImages: typeof images = []
+      const deckCounts = { ...counts }
+      for (const [index, bytes] of pages.entries()) {
+        const reading = await this.readFile({ name: `page-${index + 1}.png`, bytes }, deckCounts).catch(() => null)
+        if (!reading?.image) break
+        deckImages.push(reading.image)
+      }
+      if (!this.isCurrentFile(sessionId, file)) {
+        notes.push("Review incomplete: deck revised during review.")
+        continue
+      }
       if (!report) notes.push("Review incomplete: layout checks unavailable.")
       else {
         for (const issue of report.issues.slice(0, MAX_REVIEW_ISSUES)) notes.push(`Slide ${issue.slide} (${issue.kind}): ${issue.message.slice(0, 300)}`)
         if (report.issues.length > MAX_REVIEW_ISSUES) notes.push(`Review incomplete: showing ${MAX_REVIEW_ISSUES} of ${report.issues.length} findings.`)
       }
-      const rendered = await this.renderDeck(sessionId, file, found.bytes).catch(() => undefined)
-      const pages = rendered?.pages
       const first = images.length
-      for (const [index, bytes] of (pages ?? []).entries()) {
-        const reading = await this.readFile({ name: `page-${index + 1}.png`, bytes }, counts)
-        if (!reading.image) break
-        images.push(reading.image)
-      }
-      const shown = images.length - first
+      images.push(...deckImages)
+      Object.assign(counts, deckCounts)
+      const shown = deckImages.length
       if (shown) notes.push(`Images ${first + 1}–${images.length}: rendered pages 1–${shown} in order.`)
-      if (!shown || shown !== report?.slideCount || shown !== pages?.length) {
-        notes.push(`Review incomplete: ${shown} pages attached, ${pages?.length ?? 0} rendered, ${report?.slideCount ?? "unknown"} slides. Do not claim full verification if any remain unseen.`)
-        if (rendered?.kept && pages && pages.length > shown && this.files.readPreviewPage) {
-          notes.push(`Use look on pages ${shown + 1}–${pages.length} in batches of four, starting with slide://${file.id}/${file.updatedAt}/${shown + 1} and incrementing the last number.`)
+      if (!shown || shown !== report?.slideCount || shown !== pages.length) {
+        notes.push(`Review incomplete: ${shown} pages attached, ${pages.length} rendered, ${report?.slideCount ?? "unknown"} slides. Do not claim full verification if any remain unseen.`)
+        if (rendered?.kept && pages.length > shown && this.files.readPreviewPage) {
+          const links = pages.slice(shown).map((page, index) => `slide://${file.id}/${file.updatedAt}/${shown + index + 1}/${pageDigest(page)}`)
+          notes.push(`Use look in batches of four for the remaining rendered pages:\n${links.join("\n")}`)
         }
       }
     }
@@ -1070,15 +1104,14 @@ export class Computers {
     }
     const { saved, skipped, decks = [] } = await this.exportOutputs(sessionId).catch(() => ({ saved: [], skipped: [], decks: [] }))
     const review = await this.reviewDecks(sessionId, decks).catch(() => ({ text: "PowerPoint review incomplete. Render and inspect every slide before delivery.", images: [] }))
-    const parts = [
-      copiedNote,
-      `[exit ${outcome.exitCode}]`,
-      review?.text,
-      outcome.stdout,
-      outcome.stderr ? `[stderr]\n${outcome.stderr}` : "",
+    const handoff = [
       saved.length ? `[Added to their Files: ${saved.join(", ")}]` : "",
       skipped.length ? `[Not added to their Files: ${skipped.join("; ")}. Make it smaller, or tell them it is too big to hand over.]` : "",
     ]
+    const commandOutput = [outcome.stdout, outcome.stderr ? `[stderr]\n${outcome.stderr}` : ""]
+    const parts = [copiedNote, `[exit ${outcome.exitCode}]`, ...(review
+      ? [review.text, ...handoff, ...commandOutput]
+      : [...commandOutput, ...handoff])]
     return { output: parts.filter(Boolean).join("\n"), isError: outcome.exitCode !== 0, ...(review?.images.length ? { images: review.images } : {}) }
   }
 
@@ -1089,16 +1122,25 @@ export class Computers {
     const texts: string[] = []
     const result: ToolResult = { output: "", isError: false, images: [], documents: [] }
     for (const raw of paths) {
-      const slide = /^slide:\/\/(fl_[a-z0-9]+)\/(\d+)\/([1-9]\d?)$/.exec(raw)
+      const slide = /^slide:\/\/(fl_[a-z0-9]+)\/(\d+)\/([1-9]\d?)(?:\/([a-f0-9]{24}))?$/.exec(raw)
       if (slide && this.files?.readPreviewPage && this.presentationReview?.enabled(sessionId)) {
-        const [, id, version, page] = slide
+        const [, id, version, page, digest] = slide
         const file = this.files.list(sessionId).find(item => item.id === id && item.source === "agent" && /\.pptx$/i.test(item.name))
-        const bytes = file?.updatedAt === Number(version) && Number(page) <= MAX_PREVIEW_PAGES
-          ? await this.files.readPreviewPage(sessionId, id, Number(page)).catch(() => null)
-          : null
-        const reading = bytes ? await this.readFile({ name: `page-${page}.png`, bytes }, counts) : null
+        let reading: Awaited<ReturnType<FileReader>> | null = null
+        if (digest && file?.updatedAt === Number(version) && Number(page) <= MAX_PREVIEW_PAGES) {
+          const bytes = await this.files.readPreviewPage(sessionId, id, Number(page)).catch(() => null)
+          if (bytes && this.isCurrentFile(sessionId, file) && pageDigest(bytes) === digest) {
+            const pageCounts = { ...counts }
+            const attached = await this.readFile({ name: `page-${page}.png`, bytes }, pageCounts).catch(() => null)
+            if (this.isCurrentFile(sessionId, file)) {
+              reading = attached
+              Object.assign(counts, pageCounts)
+            }
+          }
+        }
         if (reading?.image) result.images?.push(reading.image)
-        texts.push(`${raw}: ${reading?.text ?? "Review incomplete: preview unavailable or deck revised. Render this slide again."}`)
+        const status = reading?.image ? reading.text : `Review incomplete: ${reading?.text ?? "preview unavailable or deck revised. Render this slide again."}`
+        texts.push(`${raw}: ${status}`)
         continue
       }
       const path = posix.resolve(WORKSPACE, raw)

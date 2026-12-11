@@ -4,7 +4,9 @@ import { buildFileActions } from "@/components/ui/file-actions/build-file-action
 import { FileActionMenu } from "@/components/ui/file-actions/file-action-menu";
 import type { FileEditorSaveState } from "@/components/ui/file-actions/types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Ellipsis, ExternalLink, FolderOpen, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
+import { Copy, Download, Ellipsis, ExternalLink, FolderOpen, PanelLeftClose, PanelLeftOpen, Printer, X } from "lucide-react";
+import { documentTitle } from "@openwork/artifacts/artifact";
+import { toast } from "sonner";
 import { featureAnalytics } from "@/app/lib/analytics";
 import { t } from "@/i18n";
 
@@ -14,6 +16,7 @@ import { officePreviewFormat } from "@/components/ui/file-actions/can-preview-in
 import { markFeatureUsed } from "@/app/lib/den";
 import { fileEditorStateKey, useFileEditorState, type FileEditorIdentity } from "./file-actions/file-editor-state";
 import { bindArtifactHeaderController } from "./file-actions/run-file-action";
+import { canPrintMarkdownDocument, printMarkdownDocument, renderedMarkdownText } from "./markdown-document-export";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -379,6 +382,38 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
   const isTextEditing = data?.kind === "text" && (editing || isDirectTextEdit);
   const isEditingSurface = data?.kind === "text" && (editing || isDirectTextEdit || isDirectCodeEdit);
   const isDirty = data?.kind === "text" && draft !== data.data;
+  const markdownPreviewRef = useRef<HTMLDivElement>(null);
+  const isMarkdownDocument = officeVisualReview && target.kind === "file" && target.preview === "markdown" && !isMermaidArtifact;
+  const markdownContent = data?.kind === "text" ? data.data : undefined;
+  const headerTitle = useMemo(() => isMarkdownDocument && !editing ? documentTitle(target.name, markdownContent) : target.name,
+    [editing, isMarkdownDocument, markdownContent, target.name]);
+  const showMarkdownActions = isMarkdownDocument && !editing && !isError && Boolean(markdownContent?.trim());
+  const canCopyMarkdown = typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function";
+  const documentBody = () => markdownPreviewRef.current?.querySelector<HTMLElement>(".markdown-content");
+  const copyMarkdown = async () => {
+    const body = documentBody();
+    if (!body) return;
+    const text = renderedMarkdownText(body);
+    if (!text) {
+      toast.info("There is no text to copy.");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success("Copied document text");
+    } catch {
+      toast.error("Could not copy document text. Select the text to copy it.");
+    }
+  };
+  const printMarkdown = () => {
+    const body = documentBody();
+    if (!body) return;
+    try {
+      printMarkdownDocument(body, headerTitle);
+    } catch {
+      toast.error("Could not print this document. Try opening it in a browser that supports printing.");
+    }
+  };
 
   useEffect(() => {
     if (
@@ -448,8 +483,8 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
             <TooltipContent>{treeOpen ? "Hide workspace files" : "Show workspace files"}</TooltipContent>
           </Tooltip>
           <div className="min-w-0 flex-1 flex items-center gap-1.5">
-            <h3 className="min-w-0 truncate text-sm font-medium text-foreground">
-              {target.name}
+            <h3 className="min-w-0 truncate text-sm font-medium text-foreground" title={headerTitle !== target.name ? target.name : undefined}>
+              {headerTitle}
             </h3>
             <span className="shrink-0 text-xs text-muted-foreground">
               {target.exists === false ? "missing" : retryTextSave ? t("file_actions.save_failed") : isEditingSurface ? (isSaving || isDirty ? "Saving\u2026" : "Saved") : ""}
@@ -468,6 +503,18 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
                   )}
                 />
                 <TooltipContent>{editing ? "Stop editing" : "Edit artifact"}</TooltipContent>
+              </Tooltip>
+            ) : null}
+            {showMarkdownActions && canCopyMarkdown ? (
+              <Tooltip>
+                <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Copy document text" onClick={() => void copyMarkdown()}><Copy /></Button>} />
+                <TooltipContent>Copy document text</TooltipContent>
+              </Tooltip>
+            ) : null}
+            {showMarkdownActions && canPrintMarkdownDocument(platform.platform) ? (
+              <Tooltip>
+                <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Print or save as PDF" onClick={printMarkdown}><Printer /></Button>} />
+                <TooltipContent>Print or save as PDF</TooltipContent>
               </Tooltip>
             ) : null}
             {headerController && actionTarget && actions.length > 0 ? (
@@ -566,7 +613,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
         ) : data?.kind === "text" && (editing || isDirectTextEdit) ? (
           <TextEditor value={draft} language={target.preview === "markdown" ? "markdown" : "text"} onChange={changeDraft} />
         ) : target.preview === "markdown" && data?.kind === "text" ? (
-          <MarkdownPreview content={data.data} mermaidSource={isMermaidArtifact} />
+          <MarkdownPreview ref={markdownPreviewRef} content={data.data} mermaidSource={isMermaidArtifact} />
         ) : target.preview === "code" && data?.kind === "text" ? (
           <Suspense fallback={<PreviewLoading />}>
             <ArtifactCodeView

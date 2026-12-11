@@ -5,6 +5,8 @@ import {
   artifactKind,
   artifactLabel,
   artifactTitle,
+  documentExcerpt,
+  documentTitle,
   htmlTitle,
   openworkAppId,
   staticAppHtml,
@@ -61,6 +63,42 @@ describe("@openwork/artifacts classification", () => {
   test("returns null from staticAppHtml when DOMParser is absent", () => {
     expect(staticAppHtml("<html><body><p>Hello world from an artifact</p></body></html>", null)).toBeNull();
     expect(THUMBNAIL_CSP).toContain("default-src 'none'");
+  });
+});
+
+describe("document titles and excerpts", () => {
+  test("reads an actual Markdown heading, not front matter or example code", () => {
+    const content = "\uFEFF---\r\ntitle: Hidden metadata\r\n---\r\n```md\r\n# Example only\r\n```\r\n## **Weekly** [plan](/private/internal.md) &amp; notes ##";
+    expect(documentTitle("fallback.md", content)).toBe("Weekly plan & notes");
+    expect(documentTitle("fallback.md", "Launch **plan**\n==========")).toBe("Launch plan");
+  });
+
+  test("humanizes filename stems without exposing parent folders", () => {
+    expect(documentTitle("/private/work/weekly_plan-v2.md", "No heading here.")).toBe("Weekly plan v2");
+    expect(documentTitle("C:\\private\\work\\Q4-results.DOCX", "# /private/internal.md")).toBe("Q4 results");
+    expect(documentTitle("Release Notes")).toBe("Release Notes");
+    expect(documentTitle("/private/work/")).toBe("Document");
+  });
+
+  test("takes readable prose without heading, code, markup, or path details", () => {
+    const content = [
+      "# Report", "", "~~~", "do_not_show()", "~~~", "", "    another_example()", "",
+      "<!-- hidden -->", "", "Keep **this** [label](../private/report.md) and `C:\\private\\setup.ps1` review the notes.",
+    ].join("\n");
+    expect(documentExcerpt(content)).toBe("Keep this label and review the notes.");
+    expect(documentExcerpt('"C:\\Private Folder\\data.xlsx"\n\n/private/report.md\n\n./workspace/report.md\n\nRead the summary.')).toBe("Read the summary.");
+    expect(documentExcerpt("# No prose\n\n```\nexample()\n```\n\n`only_code`\n\n/private/data.xlsx")).toBe("");
+    expect(documentExcerpt("- Read the *summary*.\n- Review the details.")).toBe("Read the summary.");
+    expect(documentExcerpt("\n ")).toBe("");
+  });
+
+  test("bounds output and prefers to truncate at a word boundary", () => {
+    const excerpt = documentExcerpt("A readable sentence with details. ".repeat(40));
+    expect(excerpt.length).toBeLessThanOrEqual(200);
+    expect(excerpt).toMatch(/[a-z.]…$/);
+    const title = documentTitle("fallback.md", `# ${"😀".repeat(80)} Report`);
+    expect(title.length).toBeLessThanOrEqual(120);
+    expect(title).toBe(`${"😀".repeat(59)}…`);
   });
 });
 

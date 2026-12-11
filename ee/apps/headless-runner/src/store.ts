@@ -542,6 +542,7 @@ export class Store {
       this.sessionCreated(id)
     } else {
       const options = { ...optionsOf(existing), ...optionsOf(input) }
+      if (input.instructions !== undefined && input.computer !== undefined) options.officeVisualReview = input.officeVisualReview === true
       const changed =
         (input.title !== undefined && input.title !== existing.title) ||
         (input.instructions !== undefined && input.instructions !== existing.instructions) ||

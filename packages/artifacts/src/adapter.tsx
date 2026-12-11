@@ -97,15 +97,29 @@ export async function downloadArtifactFile(host: ArtifactHostAdapter, file: Arti
 }
 
 /** Reads raw bytes of a file artifact via TanStack Query. */
-export function useArtifactFileBytes(id: string | null, version?: number) {
+export function useArtifactFileBytes(id: string | null, version?: number, { speculative = false } = {}) {
   const host = useArtifactHost();
   return useQuery({
     queryKey: ["openwork-artifacts", ...host.scopeKey, "bytes", id, version ?? 0],
     enabled: Boolean(id),
     staleTime: Number.POSITIVE_INFINITY,
     gcTime: 5 * 60_000,
+    ...(speculative ? { retry: false, retryOnMount: false, refetchOnWindowFocus: false, refetchOnReconnect: false } : {}),
     queryFn: ({ signal }) => host.fetchFileBytes(id ?? "", { signal }),
   });
+}
+
+const MARKDOWN_CARD_MAX_FILE_BYTES = 128 * 1024;
+const MARKDOWN_CARD_SCAN_BYTES = 8 * 1024;
+
+/** Reads a small note's lead from the same scoped bytes cache as the document reader. */
+export function useArtifactMarkdownCardText(file: ArtifactItem): string | undefined {
+  const small = file.size > 0 && file.size <= MARKDOWN_CARD_MAX_FILE_BYTES;
+  const bytes = useArtifactFileBytes(small ? file.id : null, file.updatedAt, { speculative: true }).data;
+  return useMemo(() => {
+    if (!bytes || bytes.byteLength > MARKDOWN_CARD_MAX_FILE_BYTES) return undefined;
+    return new TextDecoder().decode(bytes.subarray(0, MARKDOWN_CARD_SCAN_BYTES), { stream: bytes.byteLength > MARKDOWN_CARD_SCAN_BYTES });
+  }, [bytes]);
 }
 
 /** Creates an object URL for a file artifact via TanStack Query. */

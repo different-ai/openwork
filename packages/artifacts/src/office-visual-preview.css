@@ -1,3 +1,23 @@
+.oa-office-bar { position: relative; z-index: 2; }
+.oa-slide-results {
+  position: absolute;
+  top: 100%;
+  right: 8px;
+  max-width: calc(100% - 16px);
+  width: 340px;
+  max-height: min(42vh, 360px);
+  overflow: auto;
+  padding: 16px;
+  text-align: left;
+  color: var(--oa-text, CanvasText);
+  background: var(--oa-bg, Canvas);
+  border: 1px solid var(--oa-hairline, #8884);
+  border-radius: 12px;
+  box-shadow: 0 6px 22px #0002;
+}
+.oa-slide-results li, .oa-slide-results p { margin-top: 8px; }
+.oa-slide-results p:last-child { font-size: 12px; color: var(--oa-muted); }
+
 .oa-office-text {
   padding: 16px;
   overflow-wrap: anywhere;

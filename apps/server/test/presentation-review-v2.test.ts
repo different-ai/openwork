@@ -57,7 +57,7 @@ test("V2 host shell returns real findings for an unprinted deck before delivery,
   assert.match(text, /Slide 1 \(off-slide\)/);
   assert.match(text, /preserve.*Inspect every attached.*Correct.*recheck/);
   assert.match(text, /Offline slide previews: 1/);
-  assert.match(text, /Missing fonts: .*unavailablefixturefont/i);
+  assert.match(text, /Visual review incomplete: Missing fonts: .*unavailablefixturefont/i);
   const image = reviewed.content[2];
   assert.match(image.uri, /^data:image\/png;base64,/);
   const { width, height, data } = decode(Buffer.from(image.uri.split(",")[1], "base64"));
@@ -82,10 +82,44 @@ test("two distinct slides render in manifest order, unsupported media stays offl
   assert.deepEqual(files.map(file => [...decode(Buffer.from(file.uri.split(",")[1], "base64")).data.slice(0, 3)]), [[0, 255, 0], [255, 0, 0]]);
 });
 
-test("unavailable renderer input or exhausted budget explicitly marks verification incomplete", async () => {
-  const images = { files: [], remaining: 0, deadline: performance.now() + 5000 };
-  assert.match(await renderSlides(await deck(), images), /Visual review incomplete/);
-  assert.match(await renderSlides(new Uint8Array(), images), /Visual review incomplete/);
+test("long decks attach bounded contact sheets in slide order and report uncovered slides", async () => {
+  const colors = ["FF0000", "00FF00", "0000FF", "FFFF00"];
+  const slides = Array.from({ length: 13 }, (_, i) => ({
+    id: i + 1,
+    xml: `<p:sld><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="${colors[i % colors.length]}"/></a:solidFill></p:bgPr></p:bg><p:spTree/></p:cSld></p:sld>`,
+  }));
+  const parts = [
+    { name: "ppt/presentation.xml", data: utf8Bytes(`<p:presentation><p:sldIdLst>${slides.map(({ id }) => `<p:sldId id="${255 + id}" r:id="s${id}"/>`).join("")}</p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>`) },
+    { name: "ppt/_rels/presentation.xml.rels", data: utf8Bytes(`<Relationships>${slides.map(({ id }) => `<Relationship Id="s${id}" Type="rel/slide" Target="slides/slide${id}.xml"/>`).join("")}</Relationships>`) },
+    ...slides.map(({ id, xml }) => ({ name: `ppt/slides/slide${id}.xml`, data: utf8Bytes(xml) })),
+  ];
+  const bytes = await buildZip(parts);
+  const files: { type: "file"; mime: string; uri: string }[] = [];
+  const budget = { files, remaining: 100_000, deadline: performance.now() + 5000 };
+  const summary = await renderSlides(bytes, budget);
+  assert.match(summary, /Offline slide previews: 13.*4 contact sheets?/);
+  assert.doesNotMatch(summary, /Visual review incomplete/);
+  assert.equal(files.length, 4);
+  const { width, height, data } = decode(Buffer.from(files[0].uri.split(",")[1], "base64"));
+  assert.deepEqual([width, height], [968, 548]);
+  const pixels = [[0, 0], [488, 0], [0, 278], [488, 278]].map(([x, y]) => {
+    const offset = (y * width + x) * 4;
+    return Buffer.from(data.subarray(offset, offset + 3)).toString("hex").toUpperCase();
+  });
+  assert.deepEqual(pixels, colors);
+  const limited = { files: Array(11).fill(files[0]) as typeof files, remaining: 100_000, deadline: performance.now() + 5000 };
+  const partial = await renderSlides(bytes, limited);
+  assert.equal(limited.files.length, 12);
+  assert.match(partial, /Offline slide previews: 4, starting at image 12/);
+  assert.match(partial, /Visual review incomplete for slides 5–13: image limit reached/);
+});
+
+test("a bad deck, exhausted byte budget, and expired deadline have distinct incomplete warnings", async () => {
+  const images = { files: [], remaining: 100_000, deadline: performance.now() + 5000 };
+  assert.match(await renderSlides(new Uint8Array(), images), /Visual review incomplete: the offline renderer could not open the deck/);
+  const bytes = await deck();
+  assert.match(await renderSlides(bytes, { ...images, remaining: 1 }), /Visual review incomplete for slide 1: image byte budget insufficient/);
+  assert.match(await renderSlides(bytes, { ...images, deadline: 0 }), /Visual review incomplete: rendering time budget reached/);
   assert.deepEqual(images.files, []);
 });
 
@@ -107,6 +141,43 @@ test("workspace containment, unchanged files, failed lookup, explicit nested pat
     const reviewed = z.object({ content: z.array(z.object({ text: z.string() })) }).parse(await reviewHostResult(tool, input, result, directory, 0, on));
     assert.match(reviewed.content[1].text, /automatic review failed/);
   }
+});
+
+test("shell review recognizes escaped spaces and standalone printed paths without scanning siblings", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "deck-shell-paths-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const workdir = "nested folder";
+  await mkdir(join(directory, workdir));
+  await writeFile(join(directory, workdir, "Quarterly plan.PPTX"), "invalid");
+  await writeFile(join(directory, workdir, "Unmentioned.pptx"), "invalid");
+  for (const [command, text] of [
+    ["create Quarterly\\ plan.PPTX", "wrote file"],
+    ["create", "writing…\nQuarterly plan.PPTX\nfinished"],
+    ["create", join(directory, workdir, "Quarterly plan.PPTX")],
+  ]) {
+    const original = { content: [{ type: "text", text }] };
+    const reviewed = z.object({ content: z.array(z.object({ text: z.string() })) }).parse(
+      await reviewHostResult("shell", { command, workdir }, original, directory, 0, on),
+    );
+    assert.match(reviewed.content[1].text, /Quarterly plan.PPTX.*automatic review failed/);
+    assert.doesNotMatch(reviewed.content[1].text, /Unmentioned/);
+  }
+});
+
+test("deck limit only warns when candidate paths remain unchecked", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "deck-limit-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const paths = ["one.pptx", "two.pptx", "three.pptx", "four.pptx"];
+  await Promise.all(paths.map(path => writeFile(join(directory, path), "invalid")));
+  const summary = async (count: number) => {
+    const command = `create ${paths.slice(0, count).join(" ")}`;
+    const reviewed = z.object({ content: z.array(z.object({ text: z.string() })) }).parse(
+      await reviewHostResult("shell", { command }, result, directory, 0, on),
+    );
+    return reviewed.content[1].text;
+  };
+  assert.doesNotMatch(await summary(3), /Deck review limit reached/);
+  assert.match(await summary(4), /Deck review limit reached; additional candidate paths were not checked/);
 });
 
 test("Den member flag uses the active token and organization; missing and signed-out are off", async t => {

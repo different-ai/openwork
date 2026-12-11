@@ -30,10 +30,26 @@ function normalizeShape(rows: SpreadsheetRows): SpreadsheetRows {
   return rows.map((row) => Array.from({ length: width }, (_, index) => row[index] ?? ""));
 }
 
+const workbookKeys = new WeakMap<ArrayBuffer, number>();
+let nextWorkbookKey = 0;
+
+function workbookKey(bytes: ArrayBuffer) {
+  let key = workbookKeys.get(bytes);
+  if (key === undefined) {
+    key = nextWorkbookKey++;
+    workbookKeys.set(bytes, key);
+  }
+  return key;
+}
+
+function sameRows(left: SpreadsheetRows, right: SpreadsheetRows) {
+  return left === right || JSON.stringify(left) === JSON.stringify(right);
+}
+
 function useSpreadsheet({ name, content, onSave, onSaveStateChange }: ArtifactSpreadsheetEditorProps, enabled: boolean) {
   const { data, error, isLoading } = useQuery({
     enabled,
-    queryKey: ["artifact-spreadsheet", name, content] as const,
+    queryKey: ["artifact-spreadsheet", name, content.kind, content.kind === "binary" ? workbookKey(content.data) : content.data] as const,
     queryFn: async () => normalizeShape(await parseSpreadsheet({ name, content })),
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
@@ -42,8 +58,10 @@ function useSpreadsheet({ name, content, onSave, onSaveStateChange }: ArtifactSp
 
   const [rows, setRows] = useState<SpreadsheetRows>([[""]]);
   const [baseRows, setBaseRows] = useState<SpreadsheetRows>([[""]]);
-  const isDirty = useMemo(() => JSON.stringify(rows) !== JSON.stringify(baseRows), [baseRows, rows]);
+  const isDirty = useMemo(() => !sameRows(rows, baseRows), [baseRows, rows]);
   const rowsRef = useRef(rows);
+  const baseRowsRef = useRef(baseRows);
+  const savingRef = useRef(false);
   const stateListener = useRef(onSaveStateChange);
   stateListener.current = onSaveStateChange;
   const mounted = useRef(false);
@@ -64,10 +82,13 @@ function useSpreadsheet({ name, content, onSave, onSaveStateChange }: ArtifactSp
       return;
     }
 
-    rowsRef.current = data;
-    setRows(data);
-    setBaseRows(cloneRows(data));
-    publish("clean");
+    if (!savingRef.current && sameRows(rowsRef.current, baseRowsRef.current)) {
+      rowsRef.current = data;
+      setRows(data);
+    }
+    baseRowsRef.current = data;
+    setBaseRows(data);
+    if (!savingRef.current && sameRows(rowsRef.current, data)) publish("clean");
   }, [data]);
 
   const { mutate, reset, error: saveError, isPending: isSaving } = useMutation({
@@ -77,21 +98,22 @@ function useSpreadsheet({ name, content, onSave, onSaveStateChange }: ArtifactSp
       await onSave(serialized);
     },
     onSuccess: (_result, submittedRows) => {
-      setBaseRows(cloneRows(onSaveStateChange ? submittedRows : rows));
-      publish("clean");
+      savingRef.current = false;
+      baseRowsRef.current = submittedRows;
+      setBaseRows(submittedRows);
+      publish(sameRows(rowsRef.current, submittedRows) ? "clean" : "dirty");
     },
-    onError: () => publish("save-failed"),
+    onError: () => {
+      savingRef.current = false;
+      publish("save-failed");
+    },
   });
 
   const changeRows = (update: (current: SpreadsheetRows) => SpreadsheetRows) => {
-    if (!onSaveStateChange) {
-      setRows(update);
-      return;
-    }
     const next = update(rowsRef.current);
     rowsRef.current = next;
     setRows(next);
-    publish(JSON.stringify(next) === JSON.stringify(baseRows) ? "clean" : "dirty");
+    if (!savingRef.current) publish(sameRows(next, baseRowsRef.current) ? "clean" : "dirty");
   };
 
   const updateCell = (rowIndex: number, columnIndex: number, value: string) => {
@@ -106,13 +128,14 @@ function useSpreadsheet({ name, content, onSave, onSaveStateChange }: ArtifactSp
   };
 
   const save = () => {
+    savingRef.current = true;
     publish("saving");
-    mutate(onSaveStateChange ? rowsRef.current : rows);
+    mutate(rowsRef.current);
   };
   const addRow = () => changeRows((current) => [...current, Array.from({ length: Math.max(1, current[0]?.length ?? 1) }, () => "")]);
   const addColumn = () => changeRows((current) => current.map((row) => [...row, ""]));
   const discard = () => {
-    changeRows(() => cloneRows(baseRows));
+    changeRows(() => baseRowsRef.current);
     if (onSaveStateChange) reset();
   };
 

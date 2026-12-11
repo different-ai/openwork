@@ -705,11 +705,12 @@ type AssistantMessageProps = {
   isLastMessage: boolean
   isStreaming: boolean
   isLastStep: boolean
+  finalAssistantReply?: boolean
   hideReasoning?: boolean
 }
 
 const AssistantMessage = React.memo(
-  ({ message, isStreaming, hideReasoning }: AssistantMessageProps) => {
+  ({ message, isStreaming, finalAssistantReply, hideReasoning }: AssistantMessageProps) => {
     const { showThinking, highlightQuery, onRunCommand, assistantBubbles, portableReplyCopy } = useMessageList()
     const computerHistory = React.useContext(ComputerHistoryContext)
     const renderedProse = React.useContext(RenderedReplyProseContext)
@@ -725,6 +726,8 @@ const AssistantMessage = React.memo(
       },
       [hideReasoning, message.parts, showThinking, computerHistory]
     )
+
+    const finalReplyGroup = finalAssistantReply ? assistantRenderGroups.findLast((group) => group.kind !== "file" && group.kind !== "reasoning") : undefined
 
     return (
       <Message
@@ -754,6 +757,7 @@ const AssistantMessage = React.memo(
                     onRunCommand={onRunCommand}
                     onRenderedMarkdown={portableReplyCopy?.enabled && renderedProse ? registerRenderedMarkdown : undefined}
                     isStreaming={isStreaming}
+                    finalAssistantReply={group === finalReplyGroup}
                     highlightQuery={highlightQuery}
                   >
                     {group.text}
@@ -1191,11 +1195,12 @@ type MessageComponentProps = {
   isLastMessage: boolean
   isStreaming: boolean
   isLastStep: boolean
+  finalAssistantReply?: boolean
   hideReasoning?: boolean
 }
 
 const MessageComponent = React.memo(
-  ({ message, isLastMessage, isStreaming, isLastStep, hideReasoning }: MessageComponentProps) => {
+  ({ message, isLastMessage, isStreaming, isLastStep, finalAssistantReply, hideReasoning }: MessageComponentProps) => {
     if (isSessionErrorMessage(message)) {
       return <ErrorMessage
         error={getMessagesText([message]) || "Session failed"}
@@ -1220,6 +1225,7 @@ const MessageComponent = React.memo(
           isLastMessage={isLastMessage}
           isStreaming={isStreaming}
           isLastStep={isLastStep}
+          finalAssistantReply={finalAssistantReply}
           hideReasoning={hideReasoning}
         />
       )
@@ -1675,7 +1681,7 @@ function MessageGroup({
     ))
     : []
 
-  const renderItem = (item: UIMessageWithIndex, groupIndex: number, hideReasoning?: boolean) => {
+  const renderItem = (item: UIMessageWithIndex, groupIndex: number, hideReasoning?: boolean, finalAssistantReply?: boolean) => {
     const isLastMessage = isLastGroup && item.index === lastItem.index
 
     return (
@@ -1685,13 +1691,14 @@ function MessageGroup({
           isLastMessage={isLastMessage}
           isStreaming={isLastMessage && isStreaming}
           isLastStep={groupIndex === items.length - 1}
+          finalAssistantReply={finalAssistantReply}
           hideReasoning={hideReasoning}
         />
       </div>
     )
   }
 
-  const renderItems = (slice: UIMessageWithIndex[], offset: number, hideReasoning?: boolean) => {
+  const renderItems = (slice: UIMessageWithIndex[], offset: number, hideReasoning?: boolean, finalReply = false) => {
     const nodes: React.ReactNode[] = []
     let run: { parts: AnyToolPart[]; key: string } | null = null
     const flush = () => {
@@ -1722,7 +1729,7 @@ function MessageGroup({
         return
       }
       flush()
-      nodes.push(renderItem(item, offset + sliceIndex, hideReasoning))
+      nodes.push(renderItem(item, offset + sliceIndex, hideReasoning, finalReply && item.message.id === lastTextMessage?.message.id))
     })
     flush()
     return nodes
@@ -1788,7 +1795,7 @@ function MessageGroup({
           <RemoteThreadRunLine start={start} part={part} />
         </Message>
       ))}
-      {renderItems(proseItems, stepItems.length, collapseSteps || panelLive)}
+      {renderItems(proseItems, stepItems.length, collapseSteps || panelLive, !isLiveGroup)}
       {pinnedProposals.map((part) => (
         <Message key={`automation-proposal-${part.toolCallId}`} className="mx-auto flex w-full max-w-3xl flex-col px-2 md:px-10">
           <ProposalCard part={part} />
