@@ -179,6 +179,13 @@ test("an oversized Automation selection is never stored; a whole export retains 
   const baseline = status(await api("GET", "/v1/config-blobs/export"), 200)
   const originalScope = field(baseline, "scope")
   assert.ok(Array.isArray(originalScope) && originalScope.length > 0 && !originalScope.includes(area))
+  const key = text(field(status(await api("POST", "/v1/api-keys", {
+    name: "Other areas only", type: "config", scopes: ["config:export"], areas: ["settings.general"],
+  }), 201), "key"), "scoped Config token")
+  const restricted = await den.request(null, "GET", "/v1/config-blobs/export", { orgId: source.orgId, headers: { "x-api-key": key } })
+  assert.equal(restricted.status, 200)
+  assert.equal(restricted.headers.get("X-Config-Automations-Omitted"), "token-scope")
+  assert.deepEqual(field(restricted.body, "scope"), ["settings.general"])
   const modelProvider = await provider(source.orgId, source.owner.memberId, "export-limit-provider")
   const original = text(field(status(await api("POST", "/v1/automations", {
     name: "Large fixture template", instructions: "abcdefghij".repeat(9_900),

@@ -109,7 +109,7 @@ export function ConfigExportSection() {
           onChange={(next) => {
             setWholeOrganization(next);
             setError(null);
-    setOmission(null);
+            setOmission(null);
           }}
           testId="config-export-whole"
         />
