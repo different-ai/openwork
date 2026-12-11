@@ -66,7 +66,7 @@ test.each([200, 404])("V2 Stop withdraws only the interrupted tree's requests (c
   }
 });
 
-function serveStoppableSession(inbox: { status: number; items: unknown[] }) {
+function serveStoppableSession(inbox: { status: number; items: unknown[]; cancelDelayMs?: number }) {
   const directory = "/tmp/v2-undelivered-input";
   const sessionID = "ses_steered";
   const requests: string[] = [];
@@ -82,7 +82,11 @@ function serveStoppableSession(inbox: { status: number; items: unknown[] }) {
     if (path === `/opencode2/api/session/${sessionID}/inbox`) {
       return inbox.status === 200 ? Response.json({ data: inbox.items }) : new Response(null, { status: inbox.status });
     }
-    if (path.startsWith(`/opencode2/api/session/${sessionID}/inbox/`) && request.method === "DELETE") return new Response(null, { status: 204 });
+    if (path.startsWith(`/opencode2/api/session/${sessionID}/inbox/`) && request.method === "DELETE") {
+      return inbox.cancelDelayMs
+        ? new Promise<Response>((resolve) => setTimeout(() => resolve(new Response(null, { status: 204 })), inbox.cancelDelayMs))
+        : new Response(null, { status: 204 });
+    }
     return new Response(null, { status: 404 });
   } });
   const baseUrl = `http://127.0.0.1:${server.port}/opencode2`;
@@ -108,6 +112,27 @@ test("Stop hands back follow-ups the engine had not yet given to the agent, in t
     expect(engine.requests).not.toContain(`DELETE /opencode2/api/session/${engine.sessionID}/inbox/cmp_pending`);
     expect(engine.requests.indexOf(`POST /opencode2/api/session/${engine.sessionID}/interrupt`))
       .toBeLessThan(engine.requests.indexOf(`GET /opencode2/api/session/${engine.sessionID}/inbox`));
+  } finally {
+    engine.server.stop(true);
+  }
+});
+
+test("a follow-up Stop already withdrew still comes back when Stop times out, and no more are withdrawn", async () => {
+  const engine = serveStoppableSession({ status: 200, cancelDelayMs: 150, items: [
+    { id: "msg_first", type: "user", delivery: "steer", payload: { text: "First question" } },
+    { id: "msg_second", type: "user", delivery: "steer", payload: { text: "Second question" } },
+  ] });
+  try {
+    let restored: UndeliveredInput[] = [];
+    const handedBack = new Promise<void>((resolve) => {
+      void interruptSessionTurn(engine.baseUrl, engine.client, engine.sessionID, engine.directory, {
+        timeoutMs: 100,
+        restoreUndeliveredInput: (input) => { restored = input; resolve(); },
+      }).catch(() => {});
+    });
+    await handedBack;
+    expect(restored).toEqual([{ id: "msg_first", text: "First question" }]);
+    expect(engine.requests).not.toContain(`DELETE /opencode2/api/session/${engine.sessionID}/inbox/msg_second`);
   } finally {
     engine.server.stop(true);
   }

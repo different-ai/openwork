@@ -167,12 +167,11 @@ export function interruptSessionTurn(
   const deadline = new Promise<never>((_, reject) => {
     controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
   });
-  const interruption = Promise.race([
-    stopForegroundTree(client, sessionID, directory, pending, controller.signal, options.admissionUnknown === true, options.admissionMessageID)
-      .then(() => options.restoreUndeliveredInput ? withdrawUndeliveredInput(client, sessionID, controller.signal) : []),
-    deadline,
-  ]).then((withdrawn) => {
-    if (withdrawn.length > 0) options.restoreUndeliveredInput?.(withdrawn);
+  const restore = options.restoreUndeliveredInput;
+  const stopped = stopForegroundTree(client, sessionID, directory, pending, controller.signal, options.admissionUnknown === true, options.admissionMessageID);
+  const withdrawal = restore ? stopped.then(() => withdrawUndeliveredInput(client, sessionID, controller.signal)) : undefined;
+  void withdrawal?.then((withdrawn) => { if (withdrawn.length > 0) restore?.(withdrawn); }, () => {});
+  const interruption = Promise.race([withdrawal ?? stopped, deadline]).then(() => {
     options.onStopped?.();
     for (const submission of pending) turn.submissions.delete(submission);
     turn.interruption = undefined;
@@ -195,7 +194,8 @@ export async function withdrawUndeliveredInput(client: Client, sessionID: string
   if (!listed?.data) return [];
   const withdrawn: UndeliveredInput[] = [];
   for (const item of listed.data) {
-    const cancelled = await client.cancelUndeliveredInput(sessionID, item.id, { signal }).catch(() => undefined);
+    if (signal?.aborted) break;
+    const cancelled = await client.cancelUndeliveredInput(sessionID, item.id).catch(() => undefined);
     if (cancelled && cancelled.error === undefined) withdrawn.push(item);
   }
   return withdrawn;
