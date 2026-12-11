@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { createEnterpriseActivationConfirm } from "./enterprise-activation-confirm.mjs";
+import { connectLinkActivationPrompt, createEnterpriseActivationConfirm } from "./enterprise-activation-confirm.mjs";
 
 const origin = "https://den.example.com";
 const previousOrigin = "https://previous.example.com";
@@ -79,6 +79,38 @@ test("a minimized window is restored and brought forward before the dialog", asy
   });
   assert.equal(await confirm({ origin }), true);
   assert.deepEqual(callsAtDialog, ["restore", "show", "focus"]);
+});
+
+test("a separate API server is named in the dialog", async () => {
+  let detail = "";
+  const confirm = createEnterpriseActivationConfirm({
+    getWindow: () => fakeWindow(),
+    env: {},
+    showMessageBox: async (_window, options) => {
+      detail = options.detail;
+      return { response: 1 };
+    },
+  });
+  assert.equal(await confirm({ origin, apiOrigin: "https://api.den.example.com" }), false);
+  assert.match(detail, /https:\/\/api\.den\.example\.com/);
+});
+
+test("a Connect link introducing a custom API must show both origins even with auto-confirm enabled", async () => {
+  const origin = "https://console.example.test";
+  const apiOrigin = "https://api-console.example.test";
+  const confirm = createEnterpriseActivationConfirm({
+    getWindow: () => fakeWindow(),
+    env: { OPENWORK_ENTERPRISE_ACTIVATION_AUTO_CONFIRM: "1" },
+    showMessageBox: async (_window, options) => {
+      assert.ok(options.message.includes(origin));
+      assert.ok(options.detail.includes(apiOrigin));
+      return { response: 1 };
+    },
+  });
+  assert.equal(await confirm(connectLinkActivationPrompt({ origin, apiOrigin, previousOrigin: origin })), false);
+  assert.equal(await confirm(connectLinkActivationPrompt({
+    origin, apiOrigin: "https://api.console.example.test", previousOrigin: origin,
+  })), true);
 });
 
 test("a sibling API requires interactive confirmation that names both hosts", async () => {

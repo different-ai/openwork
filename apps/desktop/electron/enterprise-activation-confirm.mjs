@@ -1,3 +1,13 @@
+export function isDeterministicApiOrigin(api, web) {
+  return api.hostname === `api.${web.hostname}` && api.protocol === web.protocol && api.port === web.port;
+}
+
+/** @param {{ origin: string, apiOrigin: string | null, previousOrigin: string | null }} origins */
+export function connectLinkActivationPrompt({ origin, apiOrigin, previousOrigin }) {
+  const requireInteractive = apiOrigin !== null && !isDeterministicApiOrigin(new URL(apiOrigin), new URL(origin));
+  return { origin, apiOrigin, previousOrigin, requireInteractive };
+}
+
 /**
  * @param {{
  *   showMessageBox: (window: import("electron").BrowserWindow, options: import("electron").MessageBoxOptions) => Promise<{ response: number }>,

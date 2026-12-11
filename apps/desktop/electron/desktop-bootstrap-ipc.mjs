@@ -1,3 +1,5 @@
+import { isDeterministicApiOrigin } from "./enterprise-activation-confirm.mjs";
+
 const MAX_RUNTIME_CONFIG_BYTES = 64 * 1024;
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -33,10 +35,6 @@ async function readRuntimeConfig(reader, signal) {
     text += decoder.decode(value, { stream: true });
   }
   return JSON.parse(text + decoder.decode());
-}
-
-function isDeterministicApiOrigin(api, web) {
-  return api.hostname === `api.${web.hostname}` && api.protocol === web.protocol && api.port === web.port;
 }
 
 function isSiblingApiOrigin(api, web) {
@@ -135,11 +133,12 @@ export function createDesktopBootstrapSetter({
       const previousOrigin = previousWeb?.protocol === "https:" || previousWeb?.protocol === "http:"
         ? previousWeb.origin
         : null;
-      const bind = web && parseActivationUrl(requested?.baseUrl, isDevMode)?.origin === web.origin
+      const requestedOrigin = parseActivationUrl(requested?.baseUrl, isDevMode)?.origin;
+      const bind = web && requestedOrigin === web.origin
         && (activationRequired || (existing && previousOrigin !== web.origin));
       const lastAttempt = previousOrigin ? lastBackfillAttempt.get(previousOrigin) : undefined;
       const backfill = !activationRequired && web && existing && !existing.denApiBaseUrl && previousOrigin === web.origin
-        && parseActivationUrl(requested?.baseUrl, isDevMode)?.origin === web.origin
+        && requestedOrigin === web.origin
         && (lastAttempt === undefined || now().getTime() - lastAttempt >= BACKFILL_RETRY_MS);
       const previousSnapshot = JSON.stringify(previous);
       const changedSinceRead = (current) => JSON.stringify(current) !== previousSnapshot;
@@ -148,11 +147,8 @@ export function createDesktopBootstrapSetter({
         const activatedAt = bind ? now().toISOString() : null;
         if (backfill) lastBackfillAttempt.set(web.origin, now().getTime());
         const api = await resolveSplitApiOrigin(web, fetcher, isDevMode, runtimeConfigTimeoutMs);
-        // Silent backfill keeps the original api.<web> rule. An api-<web>
-        // sibling is a separate host and needs explicit approval of the pair.
-        const siblingApiOrigin = bind && api && isSiblingApiOrigin(api, web) ? api.origin : null;
+        const siblingApiOrigin = api && isSiblingApiOrigin(api, web) ? api.origin : null;
         const denApiBaseUrl = api && isDeterministicApiOrigin(api, web) ? api.origin : siblingApiOrigin;
-        if (backfill && denApiBaseUrl) lastBackfillAttempt.delete(web.origin);
         const current = store.readDesktopBootstrapConfigSync();
         if (changedSinceRead(current)) return current;
 
@@ -178,9 +174,30 @@ export function createDesktopBootstrapSetter({
           return next;
         }
 
-        if (denApiBaseUrl && !current.enterpriseActivation?.denApiBaseUrl) {
-          return store.setDesktopBootstrapConfig(guarded, { ...existing, denApiBaseUrl });
+        if (backfill && denApiBaseUrl) {
+          if (siblingApiOrigin) {
+            const confirmed = await confirmActivation({
+              origin: web.origin,
+              apiOrigin: siblingApiOrigin,
+              previousOrigin: web.origin,
+              requireInteractive: true,
+            });
+            // Start the retry window after the dialog, which may stay open for a while.
+            lastBackfillAttempt.set(web.origin, now().getTime());
+            const latest = store.readDesktopBootstrapConfigSync();
+            if (!confirmed || changedSinceRead(latest)) return latest;
+          }
+          const config = siblingApiOrigin ? { ...guarded, apiBaseUrl: siblingApiOrigin } : guarded;
+          const next = await store.setDesktopBootstrapConfig(config, { ...existing, denApiBaseUrl });
+          lastBackfillAttempt.delete(web.origin);
+          return next;
         }
+      }
+      const boundApi = parseActivationUrl(existing?.denApiBaseUrl, isDevMode);
+      // A queued save may predate confirmation. Keep the confirmed sibling
+      // routing on saves for that web origin, but never carry it to another server.
+      if (previousWeb && requestedOrigin === previousOrigin && boundApi && isSiblingApiOrigin(boundApi, previousWeb)) {
+        return store.setDesktopBootstrapConfig({ ...guarded, apiBaseUrl: boundApi.origin });
       }
       return store.setDesktopBootstrapConfig(guarded);
     });

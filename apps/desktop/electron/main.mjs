@@ -85,7 +85,7 @@ import { resolveAppIdentifier, resolveUserDataPath } from "./dev-profile.mjs";
 import { fetchAgentContextDiagnosticsResponse } from "./agent-context-diagnostics-fetch.mjs";
 import { fetchFiniteDesktopHttp } from "./finite-http-fetch.mjs";
 import { createDesktopBootstrapSetter } from "./desktop-bootstrap-ipc.mjs";
-import { createEnterpriseActivationConfirm } from "./enterprise-activation-confirm.mjs";
+import { connectLinkActivationPrompt, createEnterpriseActivationConfirm } from "./enterprise-activation-confirm.mjs";
 import { createDesktopTransferRegistry } from "./binary-transfer.mjs";
 import {
   createLinuxDesktopIntegration,
@@ -1638,7 +1638,7 @@ async function persistConnectLinkClaimsInner({ claims, transport }) {
     const claimedApiOrigin = claims.den.apiBaseUrl ? new URL(claims.den.apiBaseUrl).origin : null;
     const apiOrigin = claimedApiOrigin && claimedApiOrigin !== origin ? claimedApiOrigin : null;
     const trustChanges = origin !== previousOrigin || (apiOrigin !== null && apiOrigin !== previousApiOrigin);
-    if (trustChanges && !await confirmActivation({ origin, apiOrigin, previousOrigin })) {
+    if (trustChanges && !await confirmActivation(connectLinkActivationPrompt({ origin, apiOrigin, previousOrigin }))) {
       return { ok: false, code: "activation_declined", message: "Activation was cancelled." };
     }
   }

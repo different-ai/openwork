@@ -354,6 +354,8 @@ for (const [label, web, api] of [
   ["different port", SPLIT_WEB, `${SPLIT_API}:8443`],
   ["HTTP downgrade", SPLIT_WEB, "http://api-console.example.test"],
   ["single-label parent", "https://console.test", "https://api-console.test"],
+  ["trailing dots on both hosts", `${SPLIT_WEB}.`, `${SPLIT_API}.`],
+  ["trailing dot on the API host", SPLIT_WEB, `${SPLIT_API}.`],
 ]) {
   test(`a runtime-config API with ${label} does not bind`, async () => {
     const { set, confirmations } = setup({ runtime: () => Response.json({ denApiUrl: api }) });
@@ -364,16 +366,94 @@ for (const [label, web, api] of [
   });
 }
 
-test("an existing web-only activation cannot silently backfill a sibling API", async () => {
-  const enterpriseActivation = { ...EXISTING, denBaseUrl: SPLIT_WEB };
-  const { set, requests, confirmations } = setup({
-    previous: { baseUrl: SPLIT_WEB, enterpriseActivation },
-    runtime: () => Response.json({ denApiUrl: SPLIT_API }),
+test("uppercase sibling hostnames are canonicalized before confirmation and persistence", async () => {
+  const { set, confirmations, requests } = setup({
+    runtime: () => Response.json({ denApiUrl: "https://API-CONSOLE.EXAMPLE.TEST" }),
+  });
+  const web = "https://CONSOLE.EXAMPLE.TEST";
+  const next = await set(request(web, web));
+  assert.deepEqual(next.enterpriseActivation, { activatedAt: NOW, denBaseUrl: SPLIT_WEB, denApiBaseUrl: SPLIT_API });
+  assert.deepEqual(confirmations, [{ origin: SPLIT_WEB, apiOrigin: SPLIT_API, previousOrigin: null, requireInteractive: true }]);
+  assert.deepEqual(requests.map(({ url }) => url), [`${SPLIT_WEB}/api/runtime-config`]);
+});
+
+test("a sibling API advertised after the runtime-config deadline is not bound", { timeout: 1_000 }, async () => {
+  const response = Promise.withResolvers();
+  const { set, requests, confirmations, writes } = setup({
+    runtime: () => response.promise,
+    runtimeConfigTimeoutMs: 20,
   });
   const next = await set(request(SPLIT_WEB, SPLIT_WEB));
-  assert.deepEqual(next.enterpriseActivation, enterpriseActivation);
+  assert.equal(requests[0].init.signal.aborted, true);
+  response.resolve(Response.json({ denApiUrl: SPLIT_API }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(next.enterpriseActivation, { activatedAt: NOW, denBaseUrl: SPLIT_WEB });
+  assert.deepEqual(confirmations, [{ origin: SPLIT_WEB, previousOrigin: null }]);
+  assert.equal(writes.length, 1);
+});
+
+const WEB_ONLY_ACTIVATION = { ...EXISTING, denBaseUrl: `${SPLIT_WEB}/` };
+const SIBLING_BACKFILL_PROMPT = { origin: SPLIT_WEB, apiOrigin: SPLIT_API, previousOrigin: SPLIT_WEB, requireInteractive: true };
+
+test("an upgraded web-only seat confirms and persists the sibling API without reactivating", async (t) => {
+  const store = await setupWorkspaceStore(t);
+  await store.setDesktopBootstrapConfig({ baseUrl: SPLIT_WEB }, WEB_ONLY_ACTIVATION);
+  const { set, requests, confirmations, activated } = setup({
+    store,
+    runtime: () => Response.json({ denApiUrl: SPLIT_API }),
+  });
+  const payload = request(SPLIT_WEB, SPLIT_WEB);
+  const [first, second] = await Promise.all([set(payload), set(payload)]);
+  const activation = { ...WEB_ONLY_ACTIVATION, denApiBaseUrl: SPLIT_API };
+  for (const config of [first, second, store.readDesktopBootstrapConfigSync()]) {
+    assert.deepEqual(config.enterpriseActivation, activation);
+    assert.equal(config.apiBaseUrl, SPLIT_API);
+  }
+  assert.deepEqual(confirmations, [SIBLING_BACKFILL_PROMPT]);
   assert.equal(requests.length, 1);
-  assert.deepEqual(confirmations, []);
+  assert.deepEqual(activated, []);
+});
+
+test("declining sibling backfill leaves activation unchanged and throttles repeat prompts", async () => {
+  let clock = Date.parse(NOW);
+  const previous = { baseUrl: SPLIT_WEB, enterpriseActivation: WEB_ONLY_ACTIVATION };
+  const { set, requests, confirmations, writes } = setup({
+    previous,
+    now: () => new Date(clock),
+    runtime: () => Response.json({ denApiUrl: SPLIT_API }),
+    confirmActivation: async () => {
+      clock += 11 * 60_000; // A dialog can be open longer than the retry window.
+      return false;
+    },
+  });
+  const payload = request(SPLIT_WEB, SPLIT_WEB);
+  assert.deepEqual(await set(payload), previous);
+  assert.deepEqual(writes, []);
+  assert.deepEqual((await set(payload)).enterpriseActivation, WEB_ONLY_ACTIVATION);
+  assert.deepEqual(confirmations, [SIBLING_BACKFILL_PROMPT]);
+  assert.equal(requests.length, 1);
+
+  clock += 10 * 60_000;
+  assert.deepEqual((await set(payload)).enterpriseActivation, WEB_ONLY_ACTIVATION);
+  assert.deepEqual(confirmations, [SIBLING_BACKFILL_PROMPT, SIBLING_BACKFILL_PROMPT]);
+  assert.equal(requests.length, 2);
+});
+
+test("confirming sibling backfill cannot overwrite a store change made during the dialog", async (t) => {
+  const store = await setupWorkspaceStore(t);
+  await store.setDesktopBootstrapConfig({ baseUrl: SPLIT_WEB }, WEB_ONLY_ACTIVATION);
+  const { set } = setup({
+    store,
+    runtime: () => Response.json({ denApiUrl: SPLIT_API }),
+    confirmActivation: async () => {
+      await store.clearDesktopBootstrapConfig();
+      return true;
+    },
+  });
+  const next = await set(request(SPLIT_WEB, SPLIT_WEB));
+  assert.equal(next.enterpriseActivation, undefined);
+  assert.equal(next.fromFile, false);
+  assert.deepEqual(store.readDesktopBootstrapConfigSync(), next);
 });
 
 test("a store change during runtime-config survives and runExclusive waits behind the setter", async (t) => {
