@@ -57,6 +57,7 @@ type UsageFixture = {
   selectedModel?: string
   responseModel?: string | null
   reportedCost?: number
+  missingTokens?: boolean
   stream?: boolean
   rejectUnpriced?: boolean
 }
@@ -81,7 +82,7 @@ function app(settings: Record<string, unknown>, cost: Record<string, number> | n
         id: "chatcmpl-1", object: "chat.completion",
         ...(usage.responseModel === null ? {} : { model: usage.responseModel ?? selectedModel }),
         choices: [{ index: 0, message: { role: "assistant", content: "OK" }, finish_reason: "stop" }],
-        usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500, cost: usage.reportedCost },
+        ...(usage.missingTokens ? {} : { usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500, cost: usage.reportedCost } }),
       }
       if (usage.stream) return new Response(`data: ${JSON.stringify(completion)}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } })
       return Response.json(completion)
@@ -257,7 +258,64 @@ test("a fully priced mixed route passes hard-limit admission and settles with th
       assert.equal(log?.upstream_model, selectedModel)
       assert.equal(log?.cost_micro_usd, expected, String(responseModel))
       assert.equal(log?.metadata?.cost_source, source)
+      assert.equal(log?.metadata?.cost_complete, true)
+      assert.equal(log?.metadata?.response_model, responseModel ?? undefined)
     }
+  }
+  const { harness, send } = app(settings, null, { providerId: "truefoundry", selectedModel, missingTokens: true, rejectUnpriced: true })
+  const response = await send()
+  assert.equal(response.status, 200)
+  await response.text()
+  const log = await settled(harness)
+  assert.deepEqual(harness.priced, [true])
+  assert.equal(log?.cost_micro_usd, null)
+  assert.equal(log?.metadata?.cost_source, "unknown")
+  assert.equal(log?.metadata?.cost_complete, false)
+})
+
+test("an ambiguous bare Claude response uses the regional rate, while full target IDs stay exact", async () => {
+  const selectedModel = "routes/production"
+  const standard = "anthropic/claude-sonnet-5-5"
+  const regional = "aws-bedrock/eu.anthropic.claude-sonnet-5-5"
+  const pricingTargets = [
+    { target: standard, cost: { input: 2, output: 10 } },
+    { target: regional, cost: { input: 2.2, output: 11 } },
+  ]
+  const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: {
+    trackUsageCosts: true, upstream: [{ id: selectedModel, config: { pricingTargets } }],
+  } }
+  for (const [responseModel, cost, source] of [
+    ["claude-sonnet-5-5", 7700, "route_upper_bound_estimate"],
+    [standard, 7000, "catalog_estimate"],
+    [regional, 7700, "catalog_estimate"],
+  ] as const) {
+    const { harness, send } = app(settings, null, { providerId: "truefoundry", selectedModel, responseModel, rejectUnpriced: true })
+    const response = await send()
+    assert.equal(response.status, 200)
+    await response.text()
+    const log = await settled(harness)
+    assert.equal(log?.cost_micro_usd, cost, responseModel)
+    assert.equal(log?.metadata?.cost_source, source)
+    assert.equal(log?.metadata?.cost_complete, true)
+    assert.equal(log?.metadata?.response_model, responseModel)
+  }
+})
+
+test("uniform routes settle at the shared catalog rate even when the response is not a target ID", async () => {
+  const selectedModel = "routes/claude-sonnet-5-5"
+  const cost = { input: 2, output: 8 }
+  const pricingTargets = ["first/model-a", "second/model-b"].map((target) => ({ target, cost }))
+  const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: {
+    trackUsageCosts: true, upstream: [{ id: selectedModel, config: { cost, pricingTargets } }],
+  } }
+  for (const responseModel of [selectedModel, "gpt-5.5"]) {
+    const { harness, send } = app(settings, cost, { providerId: "truefoundry", selectedModel, responseModel, rejectUnpriced: true })
+    const response = await send()
+    assert.equal(response.status, 200)
+    await response.text()
+    const log = await settled(harness)
+    assert.equal(log?.cost_micro_usd, 6000)
+    assert.equal(log?.metadata?.cost_source, "catalog_estimate")
   }
 })
 

@@ -133,6 +133,18 @@ test("discovers rule and fallback targets together and discards unsafe route sha
   for (const [name, , expected] of cases) assert.deepEqual(aliases.get(`routes/${name}`), expected, name)
 })
 
+test("does not resolve a virtual target as a catalog model even if the names match", async () => {
+  const { client } = fixture([virtualRow("routes/outer"), virtualRow("routes/model-a")], [
+    integration("outer", [{ target: "routes/model-a" }, { target: "openai/model-b" }]),
+    integration("model-a", [{ target: "openai/model-a" }]),
+  ])
+  const [inner, outer] = await planTrueFoundryCatalog(client, "admin-test-key", loadCatalog)
+  assert.deepEqual(inner?.config.cost, cost)
+  assert.equal(outer?.config.cost, undefined)
+  assert.equal(outer?.config.limit, undefined)
+  assert.deepEqual(outer?.config.pricingTargets, [])
+})
+
 test("enriches opaque TrueFoundry aliases without changing their IDs or exposing unlisted targets", async () => {
   const { client, calls } = fixture([
     { id: "openai/model-a" }, virtualRow("routes/production"), virtualRow("prod"),

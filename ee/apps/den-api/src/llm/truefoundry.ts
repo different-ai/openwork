@@ -276,7 +276,6 @@ const VIRTUAL_ROUTE_FIELDS = new Set<string>(["type", ...VIRTUAL_TARGET_FIELDS])
 
 function readVirtualRouteTargets(route: unknown): string[] {
   if (!isRecord(route) || (route.type != null && typeof route.type !== "string")) return []
-  // Unknown route fields may encode additional branches. Do not price a partial target set.
   if (Object.keys(route).some((key) => !VIRTUAL_ROUTE_FIELDS.has(key))) return []
   const targets: string[] = []
   for (const field of VIRTUAL_TARGET_FIELDS) {
@@ -322,7 +321,9 @@ export async function planTrueFoundryCatalog(
   previous: readonly TrueFoundryModel[] = [],
 ): Promise<TrueFoundryModel[]> {
   await client.requireAdmin(adminKey)
-  const listed = (await client.listChatModels(adminKey)).slice(0, 500)
+  const inventory = await client.listChatModels(adminKey)
+  const listed = inventory.slice(0, 500)
+  const virtualIds = new Set(inventory.filter(({ virtual }) => virtual).map(({ id }) => id))
   if (!listed.length) throw new TrueFoundryError("no_models", "TrueFoundry lists no chat models for this key. Give the virtual account access to your models in TrueFoundry, then try again.")
   const [catalog, aliases] = await Promise.all([
     loadCatalog().catch((): readonly ModelsDevProvider[] => []),
@@ -333,7 +334,18 @@ export async function planTrueFoundryCatalog(
       })
       : new Map<string, readonly string[]>(),
   ])
-  const unresolvedRoutes = listed.filter(({ id, virtual }) => virtual && !aliases.get(id)?.length).length
+  let nestedRoutes = 0
+  let unresolvedRoutes = 0
+  for (const { id, virtual } of listed) {
+    if (!virtual) continue
+    const targets = aliases.get(id)
+    if (!targets?.length) unresolvedRoutes++
+    else if (targets.some((target) => virtualIds.has(target))) {
+      aliases.set(id, [])
+      nestedRoutes++
+    }
+  }
+  if (nestedRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "virtual_target", count: nestedRoutes })
   if (unresolvedRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "missing_or_unsupported_targets", count: unresolvedRoutes })
   return listed.map(({ id, virtual }) => {
     if (!virtual && !catalog.length) {

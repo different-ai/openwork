@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import type { GatewayRequestProtocol } from "@openwork/types/den/gateway"
 import { isTrueFoundryProviderId, splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
 import { withBedrockMantleProvider, withMicrosoftFoundryProvider } from "@openwork-ee/gateway-catalog"
@@ -13,6 +14,7 @@ export type ModelPrice = {
 }
 
 export type PricingCatalog = {
+  kind?: "virtual_route"
   getModelPrice(providerId: string, modelId: string, responseModel?: string | null): ModelPrice | null
   getRouteUpperBoundPrice?(providerId: string, modelId: string): ModelPrice | null
 }
@@ -120,27 +122,42 @@ function upperBoundPrice(prices: readonly ModelPrice[]): ModelPrice {
   }
 }
 
+function trueFoundryCollisionKey(model: string): string {
+  return model.replace(/^(?:(?:af|apac|ca|eu|global|me|sa|us|ai21|amazon|anthropic|cohere|deepseek|google|meta|minimax|mistral|nvidia|openai|qwen|stability|twelvelabs|writer)\.)+/i, "")
+}
+
 export function trueFoundryRequestPricing(settings: unknown, modelId: string, config: unknown): PricingCatalog {
   const upstream = isRecord(settings) && isRecord(settings.truefoundry) ? settings.truefoundry.upstream : null
   const model: unknown = Array.isArray(upstream) ? upstream.find((entry: unknown) => isRecord(entry) && entry.id === modelId) : null
   if (!isRecord(model) || !isRecord(model.config) || !("pricingTargets" in model.config)) {
     return fixedModelPricing("truefoundry", modelId, readModelPrice(config))
   }
-  // Current discovery wins over any fixed price carried by the selected grant.
   const entries: unknown[] = Array.isArray(model.config.pricingTargets) ? model.config.pricingTargets : []
-  const targets = entries.map((entry) => ({
-    id: isRecord(entry) && typeof entry.target === "string" ? entry.target : null,
-    price: readModelPrice(entry),
-  }))
-  const prices = targets.flatMap(({ id, price }) => id && price ? [price] : [])
-  const upperBound = prices.length > 0 && prices.length === targets.length ? upperBoundPrice(prices) : null
+  const targets = entries.flatMap((entry) => {
+    if (!isRecord(entry) || typeof entry.target !== "string" || !entry.target) return []
+    const { model } = splitTrueFoundryModelId(entry.target)
+    return [{ id: entry.target, model, underlying: trueFoundryCollisionKey(model), price: readModelPrice(entry) }]
+  })
+  const prices = targets.flatMap(({ price }) => price ? [price] : [])
+  const firstPrice = prices[0]
+  const allPriced = firstPrice !== undefined && prices.length === entries.length
+  const uniform = allPriced && prices.every((price) => isDeepStrictEqual(price, firstPrice)) ? firstPrice : null
+  const upperBound = allPriced && !uniform ? upperBoundPrice(prices) : null
   const alias = splitTrueFoundryModelId(modelId).model
   const isSelected = (provider: string, selected: string) => provider === "truefoundry" && selected === modelId
   return {
+    kind: "virtual_route",
     getModelPrice(provider, selected, response) {
-      if (!isSelected(provider, selected) || !response || response === selected || response === alias) return null
-      const matches = targets.filter(({ id }) => id && (id === response || splitTrueFoundryModelId(id).model === response))
-      return matches.length === 1 ? matches[0]!.price : null
+      if (!isSelected(provider, selected)) return null
+      if (uniform) return uniform
+      if (!response) return null
+      const exact = targets.filter(({ id }) => id === response)
+      if (exact.length) return exact.length === 1 ? exact[0]?.price ?? null : null
+      if (response === selected || response === alias) return null
+      const underlying = trueFoundryCollisionKey(response)
+      const matches = targets.filter((target) => target.underlying === underlying || target.model.endsWith(`.${underlying}`))
+      const [target] = matches
+      return matches.length === 1 && target?.model === response ? target.price : null
     },
     getRouteUpperBoundPrice(provider, selected) {
       return isSelected(provider, selected) ? upperBound : null
