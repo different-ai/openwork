@@ -24,7 +24,7 @@ function virtualRow(id: string) {
 function integration(name: string, targets: unknown[], slug?: string) {
   return {
     providerAccount: { manifest: { name: "routes", type: "provider-account/virtual-model" } },
-    manifest: { name, slug, type: "integration/model/virtual", routing_config: { load_balance_targets: targets } },
+    manifest: { name, slug, type: "integration/model/virtual", routing_config: { type: "latency-based-routing", load_balance_targets: targets } },
   }
 }
 
@@ -63,23 +63,66 @@ test("reads capped integration pages and detects duplicate aliases across pages"
     { data: [route("first"), route("duplicate")], pagination: { total: 4, offset: 0 } },
     { data: [route("duplicate"), route("last")], pagination: { total: 4, offset: 2 } },
   ])
-  const aliases = await client.listVirtualModelTargets("admin-test-key")
+  const aliases = await client.listModelIntegrations("admin-test-key")
   assert.deepEqual(offsets, [0, 2])
-  assert.deepEqual(aliases.get("routes/first"), ["openai/model-a"])
-  assert.deepEqual(aliases.get("routes/last"), ["openai/model-a"])
-  assert.deepEqual(aliases.get("routes/duplicate"), [])
+  assert.deepEqual(aliases.get("routes/first")?.integration, { kind: "virtual", targets: ["openai/model-a"] })
+  assert.deepEqual(aliases.get("routes/last")?.integration, { kind: "virtual", targets: ["openai/model-a"] })
+  assert.equal(aliases.get("routes/duplicate")?.integration, null)
 })
 
 test("discards partial discovery when a later integration page fails or makes no progress", async () => {
   const page = { data: [integration("first", [{ target: "openai/model-a" }])], pagination: { total: 2, offset: 0 } }
   for (const second of [503, { data: [], pagination: { total: 2, offset: 1 } }, page]) {
     const { client, offsets } = pagedFixture([page, second])
-    assert.deepEqual(await client.listVirtualModelTargets("admin-test-key"), new Map())
+    assert.deepEqual(await client.listModelIntegrations("admin-test-key"), new Map())
     assert.deepEqual(offsets, [0, 1])
   }
 })
 
 const loadCatalog = async () => catalog
+
+const realCatalog = JSON.parse(readFileSync(new URL("../../gateway/src/models/base.json", import.meta.url), "utf8")) as Record<string, {
+  id: string
+  models: Record<string, { id?: string; name: string; cost?: unknown }>
+}>
+const realProviders: ModelsDevProvider[] = Object.entries(realCatalog).map(([key, provider]) => ({
+  ...catalog[0]!, id: provider.id ?? key,
+  models: Object.entries(provider.models).map(([id, config]) => ({ id: config.id ?? id, name: config.name, config })),
+}))
+
+for (const [account, provider, nativeId] of [
+  ["anthropic", "anthropic", "claude-sonnet-5-5"],
+  ...["haiku", "sonnet", "opus"].map((family) => ["aws-bedrock", "amazon-bedrock", `eu.anthropic.claude-${family}-5-5`] as const),
+  ["openai", "openai", "gpt-5.4"],
+  ["google", "google", "gemini-2.5-pro"],
+] as const) {
+  test(`prices virtual ${account}/${nativeId} from the full catalog`, async () => {
+    const target = `${account}/${nativeId}`
+    const row = integration("chat", [{ target }])
+    const { client } = fixture([virtualRow("routes/chat")], [{
+      ...row, manifest: { ...row.manifest, routing_config: { type: "latency-based-routing", load_balance_targets: [{ target }] } },
+    }])
+    const [model] = await planTrueFoundryCatalog(client, "admin-test-key", async () => realProviders)
+    const expected = realCatalog[provider]?.models[nativeId]?.cost
+    assert.ok(expected)
+    assert.deepEqual(model?.config.cost, expected)
+  })
+}
+
+for (const [type, options] of [
+  ["weight-based-routing", { sticky_routing: { ttl_seconds: 1800, session_identifiers: [{ source: "headers", key: "x-session" }] } }],
+  ["complexity-based-routing", { classification_strategy: { type: "heuristic" } }],
+] as const) {
+  test(`discovers serving targets for documented ${type} options`, async () => {
+    const target = "openai/model-a"
+    const row = integration("chat", [])
+    const { client } = fixture([virtualRow("routes/chat")], [{
+      ...row, manifest: { ...row.manifest, routing_config: { type, ...options, load_balance_targets: [{ target, ...(type === "weight-based-routing" ? { weight: 1 } : { tier: "simple" }) }] } },
+    }])
+    const [model] = await planTrueFoundryCatalog(client, "admin-test-key", loadCatalog)
+    assert.deepEqual(model?.config.pricingTargets, [{ target, sources: [{ provider: "openai", model: "model-a" }], cost }])
+  })
+}
 
 test("both virtual owner spellings trigger discovery regardless of case", async () => {
   for (const owned_by of ["virtual-model", "Virtual-Model", "VIRTUAL", "virtual"]) {
@@ -112,25 +155,34 @@ test("virtual aliases use the catalog's exact regional Bedrock rate, not their d
   ])
 })
 
-test("discovers rule and fallback targets together and discards unsafe route shapes", async () => {
-  const primary = { target: "openai/model-a" }
-  const backup = { target: "openai/model-b" }
+test("reads only documented serving lists and rejects unsupported strategies and overrides", async () => {
+  const primary = { target: "openai/model-a", priority: 1 }
+  const backup = { target: "openai/model-b", priority: 2, fallback_candidate: true, retry_config: { attempts: 1 } }
+  const weighted = { type: "weight-based-routing", load_balance_targets: [{ target: primary.target, weight: 1 }] }
+  const complexity = { type: "complexity-based-routing", load_balance_targets: [{ target: primary.target, tier: "simple" }] }
   const cases = [
-    ["routing_rules", { routing_rules: [primary], fallback_targets: [backup] }, [primary.target, backup.target]],
-    ["rules", { rules: [primary], fallback_targets: [backup] }, [primary.target, backup.target]],
-    ["targets", { targets: [primary], fallback_targets: [backup] }, [primary.target, backup.target]],
-    ["weighted-with-fallback", { type: "weight-based-routing", load_balance_targets: [primary], fallback_targets: [backup] }, [primary.target, backup.target]],
-    ["overridden", { rules: [primary], fallback_targets: [{ ...backup, headers_override: { example: "value" } }] }, []],
-    ["malformed", { load_balance_targets: [primary], rules: [{ condition: "example" }] }, []],
-    ["unsupported", { load_balance_targets: [primary], default_target: backup.target }, []],
+    ["priority", { type: "priority-based-routing", load_balance_targets: [primary, backup] }, [primary.target, backup.target]],
+    ["sticky-null", { ...weighted, sticky_routing: null }, [primary.target]],
+    ["complexity-omitted", complexity, [primary.target]],
+    ["complexity-null", { ...complexity, classification_strategy: null }, [primary.target]],
+    ["llm-classifier", { ...complexity, classification_strategy: { type: "llm-classifier", model: "classifier/chat", fallback_strategy: { type: "heuristic" } } }, [primary.target]],
+    ["decision-classifier", { ...complexity, classification_strategy: { type: "decision-classifier", model: "classifier/decision", fallback_strategy: { type: "heuristic" } } }, [primary.target]],
+    ["custom", { ...complexity, classification_strategy: { type: "custom", url: "https://classifier.example.com", fallback_strategy: { type: "heuristic" } } }, [primary.target]],
+    ...["routing_rules", "rules", "targets", "fallback_targets"].map((key) => [key, { ...weighted, [key]: [backup] }, []] as const),
+    ["overridden-headers", { ...weighted, load_balance_targets: [{ ...backup, headers_override: { set: { example: "value" } } }] }, []],
+    ["unknown-strategy", { ...weighted, type: "unknown" }, []],
+    ["unknown-classifier", { ...complexity, classification_strategy: { type: "unknown" } }, []],
+    ["missing-type", { load_balance_targets: [primary] }, []],
+    ["malformed", { ...weighted, load_balance_targets: [null] }, []],
+    ["unknown-field", { ...weighted, default_target: backup.target }, []],
   ] as const
   const rows = cases.map(([name, routing_config]) => {
     const row = integration(name, [])
     return { ...row, manifest: { ...row.manifest, routing_config } }
   })
   const { client } = fixture([], rows)
-  const aliases = await client.listVirtualModelTargets("admin-test-key")
-  for (const [name, , expected] of cases) assert.deepEqual(aliases.get(`routes/${name}`), expected, name)
+  const aliases = await client.listModelIntegrations("admin-test-key")
+  for (const [name, , expected] of cases) assert.deepEqual(aliases.get(`routes/${name}`)?.integration, { kind: "virtual", targets: expected }, name)
 })
 
 test("does not resolve a virtual target as a catalog model even if the names match", async () => {
@@ -187,7 +239,7 @@ test("does not guess limits, effort, or cost for mixed, unknown, or overridden r
   }
 })
 
-test("different target prices retain provenance privately and ambiguous catalog matches stay unpriced", async () => {
+test("different target prices retain provenance and ignore conflicting reseller rates", async () => {
   const otherCost = { input: 4, output: 6 }
   const providers = [{
     ...catalog[0]!,
@@ -203,10 +255,8 @@ test("different target prices retain provenance privately and ambiguous catalog 
   ])
   for (const enabled of [true, false]) assert.equal(servedTrueFoundryModel(model, enabled).config.pricingTargets, undefined)
   const conflicting = { ...providers[0]!, id: "other", models: [{ ...providers[0]!.models[0]!, config: { cost: otherCost } }] }
-  const [ambiguous] = await planTrueFoundryCatalog(client, "admin-test-key", async () => [...providers, conflicting])
-  assert.equal(ambiguous?.config.cost, undefined)
-  assert.ok(Array.isArray(ambiguous?.config.pricingTargets))
-  assert.equal(ambiguous.config.pricingTargets[0].cost, null)
+  const [withReseller] = await planTrueFoundryCatalog(client, "admin-test-key", async () => [...providers, conflicting])
+  assert.deepEqual(withReseller?.config.pricingTargets, model.config.pricingTargets)
 })
 
 test("keeps virtual models selectable without borrowing metadata from their name if discovery is denied", async () => {
@@ -218,11 +268,11 @@ test("keeps virtual models selectable without borrowing metadata from their name
   assert.equal(model?.config.reasoning, undefined)
 })
 
-test("does not request integration metadata for direct models", async () => {
+test("requests integration metadata even without virtual owner markers", async () => {
   const { client, calls } = fixture([{ id: "openai/model-a" }], [])
   const [model] = await planTrueFoundryCatalog(client, "admin-test-key", loadCatalog)
   assert.deepEqual(model?.config.limit, limit)
-  assert.equal(calls.length, 2)
+  assert.equal(calls.length, 3)
 })
 
 test("virtual routes keep tool calls available unless a matching model explicitly rules them out", async () => {
@@ -251,7 +301,7 @@ test("virtual routes keep tool calls available unless a matching model explicitl
   }
 })
 
-test("virtual routes compare exact integration names across providers, even for provider-like account names", async () => {
+test("virtual routes prioritize provider hints and preserve exact model IDs", async () => {
   const shared = { id: "shared", name: "Shared", config: { limit, reasoning: true, tool_call: true } }
   const restricted = { ...shared, config: { limit: { context: 32_000 }, reasoning: true, tool_call: false } }
   const providers = [
@@ -264,9 +314,9 @@ test("virtual routes compare exact integration names across providers, even for 
         integration("chat", [{ target: `${account}/shared` }]),
       ])
       const [alias] = await planTrueFoundryCatalog(client, "admin-test-key", async () => source)
-      assert.equal(alias?.config.limit, undefined, account)
+      assert.deepEqual(alias?.config.limit, account === "azure" ? { context: 32_000 } : limit, account)
       assert.equal(alias?.config.reasoning, true, account)
-      assert.equal(alias?.config.tool_call, false, account)
+      assert.equal(alias?.config.tool_call, account !== "azure", account)
     }
   }
   const { client } = fixture(["account-prefix", "nested", "unique"].map((name) => virtualRow(`routes/${name}`)), [
@@ -280,4 +330,69 @@ test("virtual routes compare exact integration names across providers, even for 
     assert.deepEqual(alias?.config.limit, limit)
     assert.equal(alias?.config.tool_call, true)
   }
+})
+
+
+test("joins provider-owned aliases and concrete display names without exposing management-only IDs", async () => {
+  const regional = "eu.anthropic.claude-sonnet-5-5"
+  const concrete = {
+    providerAccount: { manifest: { name: "model-account", type: "provider-account/aws-bedrock" } },
+    manifest: { name: "sonnet-5.5", type: "integration/model/bedrock", model_id: regional, alias: ["serving-id"] },
+  }
+  const row = integration("router", [{ target: "model-account/sonnet-5.5" }], "router-slug")
+  const { client } = fixture([
+    { id: "router-alias", owned_by: "model-account" }, { id: "router-slug" }, { id: "routes/router" }, { id: "serving-id" },
+  ], [concrete, { ...row, manifest: { ...row.manifest, alias: ["router-alias"] } }])
+  const models = await planTrueFoundryCatalog(client, "admin-test-key", async () => realProviders)
+  const regionalCost = realCatalog["amazon-bedrock"]?.models[regional]?.cost
+  assert.deepEqual(models.map(({ id }) => id), ["router-alias", "router-slug", "routes/router", "serving-id"])
+  for (const { config } of models) {
+    assert.deepEqual(config.cost, regionalCost)
+    assert.ok(config.limit)
+  }
+  assert.deepEqual(models[0]?.config.pricingTargets, [{
+    target: "model-account/sonnet-5.5", aliases: ["serving-id"], sources: [{ provider: "amazon-bedrock", model: regional }], cost: regionalCost,
+  }])
+  assert.equal(models[3]?.config.pricingTargets, undefined)
+})
+
+test("slug beats alias, equal-priority aliases fail closed, and nested aliases are rejected", async () => {
+  const first = integration("first", [{ target: "openai/model-a" }], "shared")
+  const second = integration("second", [{ target: "openai/model-b" }])
+  const { client } = fixture([{ id: "shared" }, { id: "duplicate" }, { id: "routes/outer" }, { id: "routes/outer-ambiguous" }], [
+    { ...first, manifest: { ...first.manifest, alias: ["duplicate"] } },
+    { ...second, manifest: { ...second.manifest, alias: ["shared", "duplicate", "nested-only"] } },
+    integration("outer", [{ target: "nested-only" }]),
+    integration("outer-ambiguous", [{ target: "duplicate" }, { target: "openai/model-a" }]),
+  ])
+  const [duplicate, outer, outerAmbiguous, shared] = await planTrueFoundryCatalog(client, "admin-test-key", loadCatalog)
+  for (const model of [duplicate, outer, outerAmbiguous]) {
+    assert.deepEqual(model?.config.pricingTargets, [])
+    assert.equal(model?.config.cost, undefined)
+  }
+  assert.deepEqual(shared?.config.limit, limit)
+})
+
+test("keeps known serving capabilities even when its catalog price is missing", async () => {
+  const { client } = fixture([{ id: "routes/chat" }], [integration("chat", [{ target: "openai/model-a" }])])
+  const [model] = await planTrueFoundryCatalog(client, "admin-test-key", async () => [{ ...catalog[0]!, models: [
+    { id: "model-a", name: "Model A", config: { limit, reasoning: true, attachment: true, modalities: { input: ["text", "image"], output: ["text"] } } },
+  ] }])
+  assert.equal(model?.config.cost, undefined)
+  assert.deepEqual(model?.config.limit, limit)
+  assert.equal(model?.config.reasoning, true)
+  assert.equal(model?.config.attachment, true)
+  assert.deepEqual(model?.config.modalities, { input: ["text", "image"], output: ["text"] })
+})
+
+
+test("a failed management lookup warns without reclassifying a known virtual alias as a direct model", async () => {
+  const id = "routes/model-a"
+  const { client } = fixture([{ id }, { id: "openai/model-a" }], [])
+  const [direct, virtual] = await planTrueFoundryCatalog({
+    ...client, listModelIntegrations: async () => { throw new Error("fixture network failure") },
+  }, "admin-test-key", loadCatalog, [{ id, name: id, config: { pricingTargets: [{ target: "openai/model-a", cost }], cost } }])
+  assert.deepEqual(direct?.config.cost, cost)
+  assert.deepEqual(virtual?.config.pricingTargets, [])
+  assert.equal(virtual?.config.cost, undefined)
 })

@@ -12,7 +12,7 @@ import type {
 import type { InferenceReporter } from "./inference-reporting.js"
 import type { InferenceContext } from "./middleware/inference-auth.js"
 import type { GatewayContext } from "./middleware/gateway-auth.js"
-import { estimateCostMicroUsd, fixedModelPricing, loadPricingCatalogFromFile, type PricingCatalog } from "./pricing.js"
+import { estimateCostMicroUsd, loadPricingCatalogFromFile, type PricingCatalog } from "./pricing.js"
 import { gatewayUsageWrites, UsageWriteAdmissionError } from "./usage-write-queue.js"
 
 export type GatewayRequestLogRow = typeof GatewayRequestLogTable.$inferInsert
@@ -68,6 +68,7 @@ export type RequestLogFinishInput = {
   errorCode?: string | null
   upstreamRequestId?: string | null
   responseBytes?: number | null
+  resolvedModel?: string | null
 }
 
 export type RequestLogRecorderDependencies = {
@@ -149,12 +150,12 @@ function hasUsageTokens(usage: RequestLogUsageInput) {
     .some((value) => typeof value === "number")
 }
 
-function estimateCost(started: RequestLogStartInput, usage: RequestLogUsageInput | null, upstreamModel: string | null, pricing: PricingCatalog) {
+function estimateCost(started: RequestLogStartInput, usage: RequestLogUsageInput | null, upstreamModel: string | null, pricing: PricingCatalog, responseModel: string | null | undefined) {
   if (!usage || !upstreamModel || !hasUsageTokens(usage)) return null
   return estimateCostMicroUsd({
     providerId: started.upstreamProviderId,
     modelId: upstreamModel,
-    responseModel: usage.upstreamModel,
+    responseModel,
     protocol: started.protocol,
     inputTokens: usage.inputTokens ?? null,
     outputTokens: usage.outputTokens ?? null,
@@ -291,18 +292,11 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
         ?? (started.identity.kind === "models" && started.protocol !== "passthrough" ? started.requestedModel : null)
       const reported = costMicroUsd(usage?.costUsd)
       const tracking = started.spendTracking !== false
-      let cost = tracking ? reported ?? estimateCost(started, usage, upstreamModel, pricing) : null
+      const verifiedResolvedModel = input.resolvedModel ? started.pricing?.resolveUpstreamModel?.(input.resolvedModel) : null
+      const attributedModel = input.resolvedModel ? verifiedResolvedModel : responseModel
+      const cost = tracking ? reported ?? estimateCost(started, usage, upstreamModel, pricing, attributedModel) : null
       let costSource = "unknown"
-      const upperBound = cost === null && started.spendTracking === true && upstreamModel
-        ? started.pricing?.getRouteUpperBoundPrice?.(started.upstreamProviderId, upstreamModel)
-        : null
-      if (upperBound && upstreamModel) {
-        cost = estimateCost(started, usage, upstreamModel, fixedModelPricing(started.upstreamProviderId, upstreamModel, upperBound))
-        if (cost !== null) {
-          costSource = "route_upper_bound_estimate"
-          console.warn("[gateway-usage] Virtual route settled with upper-bound pricing", { stage: "settlement", reason: "target_unidentified" })
-        }
-      } else if (cost !== null) {
+      if (cost !== null) {
         costSource = reported === null ? "catalog_estimate" : "upstream"
         if (reported === null && started.pricing && started.pricing.kind !== "virtual_route" && responseModel && started.upstreamModel &&
             started.pricing.getModelPrice(started.upstreamProviderId, started.upstreamModel)) {
@@ -353,6 +347,7 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
         metadata: {
           ...pending.metadata,
           ...(started.pricing && responseModel ? { response_model: responseModel } : {}),
+          ...(verifiedResolvedModel ? { resolved_model: verifiedResolvedModel } : {}),
           ...(!tracking ? { spend_tracking: "disabled" } : {}),
           cost_source: costSource,
           cost_complete: outcome === "ok" && cost !== null && usage?.complete !== false &&

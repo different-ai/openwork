@@ -16,7 +16,7 @@ export type ModelPrice = {
 export type PricingCatalog = {
   kind?: "virtual_route"
   getModelPrice(providerId: string, modelId: string, responseModel?: string | null): ModelPrice | null
-  getRouteUpperBoundPrice?(providerId: string, modelId: string): ModelPrice | null
+  resolveUpstreamModel?(model: string): string | null
 }
 
 export type CostEstimateInput = {
@@ -94,32 +94,10 @@ export function fixedModelPricing(providerId: string, modelId: string, price: Mo
   }
 }
 
-function maximumRates(prices: readonly ModelPrice[]): ModelPrice {
-  const max = (rate: (price: ModelPrice) => number) => prices.reduce((highest, price) => Math.max(highest, rate(price)), 0)
-  return {
-    input: max((price) => price.input),
-    output: max((price) => price.output),
-    cacheRead: max((price) => price.cacheRead ?? price.input),
-    cacheWrite: max((price) => price.cacheWrite ?? price.input),
-    reasoning: max((price) => price.reasoning ?? price.output),
-  }
-}
-
 function priceAtContext(price: ModelPrice, applies: (threshold: number) => boolean): ModelPrice {
   let effective = price
   for (const tier of price.contextTiers ?? []) if (applies(tier.above)) effective = tier.price
   return effective
-}
-
-function upperBoundPrice(prices: readonly ModelPrice[]): ModelPrice {
-  const thresholds = [...new Set(prices.flatMap((price) => price.contextTiers?.map(({ above }) => above) ?? []))].sort((a, b) => a - b)
-  return {
-    ...maximumRates(prices),
-    contextTiers: thresholds.map((above) => ({
-      above,
-      price: maximumRates(prices.map((price) => priceAtContext(price, (threshold) => threshold <= above))),
-    })),
-  }
 }
 
 function trueFoundryCollisionKey(model: string): string {
@@ -130,37 +108,42 @@ export function trueFoundryRequestPricing(settings: unknown, modelId: string, co
   const upstream = isRecord(settings) && isRecord(settings.truefoundry) ? settings.truefoundry.upstream : null
   const model: unknown = Array.isArray(upstream) ? upstream.find((entry: unknown) => isRecord(entry) && entry.id === modelId) : null
   if (!isRecord(model) || !isRecord(model.config) || !("pricingTargets" in model.config)) {
-    return fixedModelPricing("truefoundry", modelId, readModelPrice(config))
+    const fixed = fixedModelPricing("truefoundry", modelId, readModelPrice(config))
+    return { ...fixed, resolveUpstreamModel: (id) => id === modelId ? id : null }
   }
   const entries: unknown[] = Array.isArray(model.config.pricingTargets) ? model.config.pricingTargets : []
   const targets = entries.flatMap((entry) => {
     if (!isRecord(entry) || typeof entry.target !== "string" || !entry.target) return []
-    const { model } = splitTrueFoundryModelId(entry.target)
-    return [{ id: entry.target, model, price: readModelPrice(entry) }]
+    const ids = [entry.target, ...(Array.isArray(entry.aliases) ? entry.aliases.filter((id): id is string => typeof id === "string") : [])]
+    const models = ids.map((id) => splitTrueFoundryModelId(id).model)
+    if (Array.isArray(entry.sources)) {
+      for (const source of entry.sources) if (isRecord(source) && typeof source.model === "string") models.push(source.model)
+    }
+    return [{ ids, models, price: readModelPrice(entry) }]
   })
   const prices = targets.flatMap(({ price }) => price ? [price] : [])
   const firstPrice = prices[0]
   const allPriced = firstPrice !== undefined && prices.length === entries.length
   const uniform = allPriced && prices.every((price) => isDeepStrictEqual(price, firstPrice)) ? firstPrice : null
-  const upperBound = allPriced && !uniform ? upperBoundPrice(prices) : null
   const alias = splitTrueFoundryModelId(modelId).model
   const isSelected = (provider: string, selected: string) => provider === "truefoundry" && selected === modelId
+  const exactTargets = (id: string) => targets.filter(({ ids }) => ids.includes(id))
   return {
     kind: "virtual_route",
+    resolveUpstreamModel(id) {
+      return id !== modelId && exactTargets(id).length === 1 ? id : null
+    },
     getModelPrice(provider, selected, response) {
       if (!isSelected(provider, selected)) return null
       if (uniform) return uniform
-      if (!response) return null
-      const exact = targets.filter(({ id }) => id === response)
+      if (!response || response === selected) return null
+      const exact = exactTargets(response)
       if (exact.length) return exact.length === 1 ? exact[0]?.price ?? null : null
-      if (response === selected || response === alias) return null
+      if (response === alias) return null
       const underlying = trueFoundryCollisionKey(response)
-      const shortMatches = targets.filter(({ model }) => model === response || model.includes(underlying))
+      const shortMatches = targets.filter(({ models }) => models.some((model) => model === response || trueFoundryCollisionKey(model).includes(underlying)))
       const [target] = shortMatches
-      return shortMatches.length === 1 && target?.model === response ? target.price : null
-    },
-    getRouteUpperBoundPrice(provider, selected) {
-      return isSelected(provider, selected) ? upperBound : null
+      return shortMatches.length === 1 && target?.models.includes(response) ? target.price : null
     },
   }
 }

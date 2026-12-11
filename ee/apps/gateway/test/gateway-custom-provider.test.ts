@@ -57,6 +57,8 @@ type UsageFixture = {
   selectedModel?: string
   responseModel?: string | null
   reportedCost?: number
+  costInUSD?: number
+  resolvedModel?: string
   missingTokens?: boolean
   stream?: boolean
   rejectUnpriced?: boolean
@@ -82,10 +84,12 @@ function app(settings: Record<string, unknown>, cost: Record<string, number> | n
         id: "chatcmpl-1", object: "chat.completion",
         ...(usage.responseModel === null ? {} : { model: usage.responseModel ?? selectedModel }),
         choices: [{ index: 0, message: { role: "assistant", content: "OK" }, finish_reason: "stop" }],
-        ...(usage.missingTokens ? {} : { usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500, cost: usage.reportedCost } }),
+        ...(usage.missingTokens ? {} : { usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500, cost: usage.reportedCost, costInUSD: usage.costInUSD } }),
       }
-      if (usage.stream) return new Response(`data: ${JSON.stringify(completion)}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } })
-      return Response.json(completion)
+      const headers = new Headers()
+      if (usage.resolvedModel) headers.set("X-TfY-Resolved-Model", usage.resolvedModel)
+      if (usage.stream) return new Response(`data: ${JSON.stringify(completion)}\n\ndata: [DONE]\n\n`, { headers: { ...Object.fromEntries(headers), "content-type": "text/event-stream" } })
+      return Response.json(completion, { headers })
     },
     insertRequestLog: async (log) => { harness.logs.push(log) },
     updateRequestLog: async (log) => { harness.logs.push(log); return true },
@@ -229,7 +233,41 @@ test("tracked unpriced routes check admission and keep reported cost, including 
   assert.equal(log?.metadata?.spend_tracking, "disabled")
 })
 
-test("a fully priced mixed route passes hard-limit admission and settles with the best available price", async () => {
+for (const stream of [false, true]) {
+  for (const [label, body, header, costInUSD, expected, source, resolvedModel] of [
+    ["alias echo", "routes/chat", undefined, undefined, null, "unknown", undefined],
+    ["header beats body", "bedrock/opus", "bedrock/haiku", undefined, 385, "catalog_estimate", "bedrock/haiku"],
+    ["integration alias header", "routes/chat", "fast-endpoint", undefined, 385, "catalog_estimate", "fast-endpoint"],
+    ["unrecognized header", "bedrock/opus", "unknown-model", undefined, null, "unknown", undefined],
+    ["body-only attribution", "haiku", undefined, undefined, 385, "catalog_estimate", undefined],
+    ["reported cost only", "routes/chat", undefined, 0.001, 1000, "upstream", undefined],
+    ["zero beats estimate", "routes/chat", "bedrock/haiku", 0, 0, "upstream", "bedrock/haiku"],
+  ] as const) {
+    test(`mixed TrueFoundry settlement (${stream ? "SSE" : "JSON"}, ${label})`, async () => {
+      const selectedModel = "routes/chat"
+      const pricingTargets = [
+        { target: "bedrock/haiku", aliases: ["fast-endpoint"], cost: { input: 0.11, output: 0.55 } },
+        { target: "bedrock/opus", cost: { input: 4.4, output: 22 } },
+      ]
+      const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: {
+        trackUsageCosts: true, upstream: [{ id: selectedModel, config: { pricingTargets } }],
+      } }
+      const { harness, send } = app(settings, null, { providerId: "truefoundry", selectedModel, stream, responseModel: body, resolvedModel: header, costInUSD })
+      const response = await send()
+      assert.equal(response.status, 200)
+      await response.text()
+      const log = await settled(harness)
+      assert.equal(log?.cost_micro_usd, expected)
+      assert.equal(log?.metadata?.cost_source, source)
+      assert.equal(log?.metadata?.cost_complete, expected !== null)
+      assert.equal(log?.metadata?.response_model, body)
+      assert.equal(log?.metadata?.resolved_model, resolvedModel)
+      assert.deepEqual(harness.priced, [false])
+    })
+  }
+}
+
+test("a fully known mixed route fails hard-limit admission before dispatch", async () => {
   const selectedModel = "routes/production"
   const pricingTargets = [
     { target: "first/model-a", cost: { input: 2, output: 8 } },
@@ -238,42 +276,13 @@ test("a fully priced mixed route passes hard-limit admission and settles with th
   const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: {
     trackUsageCosts: true, upstream: [{ id: selectedModel, config: { pricingTargets } }],
   } }
-  for (const stream of [false, true]) {
-    for (const [responseModel, reportedCost, expected, source] of [
-      ["first/model-a", undefined, 6000, "catalog_estimate"],
-      ["model-b", undefined, 7000, "catalog_estimate"],
-      [selectedModel, undefined, 8000, "route_upper_bound_estimate"],
-      ["production", undefined, 8000, "route_upper_bound_estimate"],
-      ["unknown", undefined, 8000, "route_upper_bound_estimate"],
-      [null, undefined, 8000, "route_upper_bound_estimate"],
-      [selectedModel, 0.005, 5000, "upstream"],
-    ] as const) {
-      const { harness, send } = app(settings, null, { providerId: "truefoundry", selectedModel, responseModel, reportedCost, stream, rejectUnpriced: true })
-      const response = await send()
-      assert.equal(response.status, 200, String(responseModel))
-      await response.text()
-      const log = await settled(harness)
-      assert.deepEqual(harness.priced, [true])
-      assert.equal(harness.sent.length, 1)
-      assert.equal(log?.upstream_model, selectedModel)
-      assert.equal(log?.cost_micro_usd, expected, String(responseModel))
-      assert.equal(log?.metadata?.cost_source, source)
-      assert.equal(log?.metadata?.cost_complete, true)
-      assert.equal(log?.metadata?.response_model, responseModel ?? undefined)
-    }
-  }
-  const { harness, send } = app(settings, null, { providerId: "truefoundry", selectedModel, missingTokens: true, rejectUnpriced: true })
-  const response = await send()
-  assert.equal(response.status, 200)
-  await response.text()
-  const log = await settled(harness)
-  assert.deepEqual(harness.priced, [true])
-  assert.equal(log?.cost_micro_usd, null)
-  assert.equal(log?.metadata?.cost_source, "unknown")
-  assert.equal(log?.metadata?.cost_complete, false)
+  const { harness, send } = app(settings, { input: 2, output: 8 }, { providerId: "truefoundry", selectedModel, rejectUnpriced: true })
+  assert.equal((await send()).status, 503)
+  assert.deepEqual(harness.priced, [false])
+  assert.equal(harness.sent.length, 0)
 })
 
-test("an ambiguous bare Claude response uses the regional rate, while full target IDs stay exact", async () => {
+test("an ambiguous bare Claude response stays unpriced, while full target IDs stay exact", async () => {
   const selectedModel = "routes/production"
   const standard = "anthropic/claude-sonnet-5-5"
   const regional = "aws-bedrock/eu.anthropic.claude-sonnet-5-5"
@@ -285,26 +294,26 @@ test("an ambiguous bare Claude response uses the regional rate, while full targe
     trackUsageCosts: true, upstream: [{ id: selectedModel, config: { pricingTargets } }],
   } }
   for (const [responseModel, cost, source] of [
-    ["claude-sonnet-5-5", 7700, "route_upper_bound_estimate"],
+    ["claude-sonnet-5-5", null, "unknown"],
     [standard, 7000, "catalog_estimate"],
     [regional, 7700, "catalog_estimate"],
   ] as const) {
-    const { harness, send } = app(settings, null, { providerId: "truefoundry", selectedModel, responseModel, rejectUnpriced: true })
+    const { harness, send } = app(settings, null, { providerId: "truefoundry", selectedModel, responseModel })
     const response = await send()
     assert.equal(response.status, 200)
     await response.text()
     const log = await settled(harness)
     assert.equal(log?.cost_micro_usd, cost, responseModel)
     assert.equal(log?.metadata?.cost_source, source)
-    assert.equal(log?.metadata?.cost_complete, true)
+    assert.equal(log?.metadata?.cost_complete, cost !== null)
     assert.equal(log?.metadata?.response_model, responseModel)
   }
 })
 
-for (const [responseModel, regional, input, output, expected] of [
-  ["claude-opus-4-6", "aws-bedrock/au.anthropic.claude-opus-4-6-v1", 5, 25, 19250],
-  ["claude-haiku-4-5-20251001", "aws-bedrock/eu.anthropic.claude-haiku-4-5-20251001-v1:0", 1, 5, 3850],
-  ["claude-opus-4-6", "vertex/claude-opus-4-6@default", 5, 25, 19250],
+for (const [responseModel, regional, input, output] of [
+  ["claude-opus-4-6", "aws-bedrock/au.anthropic.claude-opus-4-6-v1", 5, 25],
+  ["claude-haiku-4-5-20251001", "aws-bedrock/eu.anthropic.claude-haiku-4-5-20251001-v1:0", 1, 5],
+  ["claude-opus-4-6", "vertex/claude-opus-4-6@default", 5, 25],
 ] as const) {
   test(`bare ${responseModel} cannot rule out ${regional}`, async () => {
     const selectedModel = "routes/production"
@@ -315,14 +324,14 @@ for (const [responseModel, regional, input, output, expected] of [
     const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: {
       trackUsageCosts: true, upstream: [{ id: selectedModel, config: { pricingTargets } }],
     } }
-    const { harness, send } = app(settings, null, { providerId: "truefoundry", selectedModel, responseModel, rejectUnpriced: true })
+    const { harness, send } = app(settings, null, { providerId: "truefoundry", selectedModel, responseModel })
     const response = await send()
     assert.equal(response.status, 200)
     await response.text()
     const log = await settled(harness)
-    assert.equal(log?.cost_micro_usd, expected)
-    assert.equal(log?.metadata?.cost_source, "route_upper_bound_estimate")
-    assert.equal(log?.metadata?.cost_complete, true)
+    assert.equal(log?.cost_micro_usd, null)
+    assert.equal(log?.metadata?.cost_source, "unknown")
+    assert.equal(log?.metadata?.cost_complete, false)
     assert.equal(log?.metadata?.response_model, responseModel)
   })
 }
@@ -330,18 +339,20 @@ for (const [responseModel, regional, input, output, expected] of [
 test("uniform routes settle at the shared catalog rate even when the response is not a target ID", async () => {
   const selectedModel = "routes/claude-sonnet-5-5"
   const cost = { input: 2, output: 8 }
-  const pricingTargets = ["first/model-a", "second/model-b"].map((target) => ({ target, cost }))
-  const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: {
-    trackUsageCosts: true, upstream: [{ id: selectedModel, config: { cost, pricingTargets } }],
-  } }
-  for (const responseModel of [selectedModel, "gpt-5.5"]) {
-    const { harness, send } = app(settings, cost, { providerId: "truefoundry", selectedModel, responseModel, rejectUnpriced: true })
-    const response = await send()
-    assert.equal(response.status, 200)
-    await response.text()
-    const log = await settled(harness)
-    assert.equal(log?.cost_micro_usd, 6000)
-    assert.equal(log?.metadata?.cost_source, "catalog_estimate")
+  for (const targetIds of [["first/model-a"], ["first/model-a", "second/model-b"]]) {
+    const pricingTargets = targetIds.map((target) => ({ target, cost }))
+    const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: {
+      trackUsageCosts: true, upstream: [{ id: selectedModel, config: { cost, pricingTargets } }],
+    } }
+    for (const responseModel of [selectedModel, "gpt-5.5"]) {
+      const { harness, send } = app(settings, cost, { providerId: "truefoundry", selectedModel, responseModel, rejectUnpriced: true })
+      const response = await send()
+      assert.equal(response.status, 200)
+      await response.text()
+      const log = await settled(harness)
+      assert.equal(log?.cost_micro_usd, 6000)
+      assert.equal(log?.metadata?.cost_source, "catalog_estimate")
+    }
   }
 })
 

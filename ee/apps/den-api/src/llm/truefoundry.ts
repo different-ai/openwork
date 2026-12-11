@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto"
 import { createInferenceEgressFetch, validateInferenceUrl } from "@openwork-ee/gateway-upstreams"
 import type { ModelsDevProvider } from "./models-dev.js"
-import { matchTrueFoundryModel, trueFoundryModelConfig, trueFoundryVirtualModelConfig } from "./truefoundry-models.js"
+import { matchTrueFoundryConcreteModel, matchTrueFoundryModel, trueFoundryModelConfig, trueFoundryVirtualModelConfig, type TrueFoundryConcreteModel, type TrueFoundryServingTarget } from "./truefoundry-models.js"
 
 type JsonRecord = Record<string, unknown>
 export type TrueFoundryFetch = typeof fetch
@@ -153,31 +153,37 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
     return (await listChatModels(key)).map(({ id }) => id)
   }
 
-  async function listVirtualModelTargets(adminKey: string): Promise<Map<string, readonly string[]>> {
+  async function listModelIntegrations(adminKey: string): Promise<ModelIntegrationIndex> {
     const path = "/api/svc/v1/provider-integrations?type=model&limit=1000"
-    const aliases = new Map<string, readonly string[]>()
+    const index: ModelIntegrationIndex = new Map()
     const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     let offset = 0
     let total: number | undefined
     do {
       const { status, body } = await request(offset ? `${path}&offset=${offset}` : path, adminKey, { signal })
       if (status < 200 || status >= 300 || !isRecord(body) || !Array.isArray(body.data)) {
-        console.warn("[truefoundry] Virtual route discovery unavailable", { status })
+        console.warn("[truefoundry] Model integration discovery unavailable", { status })
         return new Map()
       }
       if (offset === 0 && body.pagination == null) {
-        addVirtualModelTargets(aliases, body.data)
-        return aliases
+        indexModelIntegrations(index, body.data)
+        return index
       }
       const page = body.pagination
       if (!isRecord(page) || typeof page.total !== "number" || !Number.isSafeInteger(page.total)
-        || (page.offset != null && page.offset !== offset) || (total !== undefined && total !== page.total)) return new Map()
+        || (page.offset != null && page.offset !== offset) || (total !== undefined && total !== page.total)) {
+        console.warn("[truefoundry] Model integration discovery unavailable", { reason: "invalid_pagination" })
+        return new Map()
+      }
       total = page.total
       offset += body.data.length
-      if (offset > total || (!body.data.length && offset < total)) return new Map()
-      addVirtualModelTargets(aliases, body.data)
+      if (offset > total || (!body.data.length && offset < total)) {
+        console.warn("[truefoundry] Model integration discovery unavailable", { reason: "incomplete_pagination" })
+        return new Map()
+      }
+      indexModelIntegrations(index, body.data)
     } while (offset < total)
-    return aliases
+    return index
   }
 
   async function requireAdmin(adminKey: string): Promise<void> {
@@ -266,95 +272,134 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
     fail(path, status, body)
   }
 
-  return { listModels, listChatModels, listVirtualModelTargets, requireAdmin, findUserByEmail, registerUser, createUserToken, listOwnTokens, ownTokenId, deleteOwnToken, revokeAllUserTokens }
+  return { listModels, listChatModels, listModelIntegrations, requireAdmin, findUserByEmail, registerUser, createUserToken, listOwnTokens, ownTokenId, deleteOwnToken, revokeAllUserTokens }
 }
 
 export type TrueFoundryClient = ReturnType<typeof createTrueFoundryClient>
 
-const VIRTUAL_TARGET_FIELDS = ["load_balance_targets", "routing_rules", "rules", "targets", "fallback_targets"] as const
-const VIRTUAL_ROUTE_FIELDS = new Set<string>(["type", ...VIRTUAL_TARGET_FIELDS])
+const CLASSIFIER_TYPES = new Set(["heuristic", "llm-classifier", "decision-classifier", "custom"])
 
 function readVirtualRouteTargets(route: unknown): string[] {
-  if (!isRecord(route) || (route.type != null && typeof route.type !== "string")) return []
-  if (Object.keys(route).some((key) => !VIRTUAL_ROUTE_FIELDS.has(key))) return []
-  const targets: string[] = []
-  for (const field of VIRTUAL_TARGET_FIELDS) {
-    const entries = route[field]
-    if (entries == null) continue
-    if (!Array.isArray(entries)) return []
-    for (const entry of entries) {
-      if (!isRecord(entry)) return []
-      for (const key of ["override_params", "headers_override"]) {
-        const value = entry[key]
-        if (value != null && (!isRecord(value) || Object.keys(value).length > 0)) return []
-      }
-      const target = readString(entry.target)
-      if (!target) return []
-      targets.push(target)
-    }
+  if (!isRecord(route) || !Array.isArray(route.load_balance_targets)) return []
+  let optional: string | undefined
+  switch (route.type) {
+    case "weight-based-routing":
+      optional = "sticky_routing"
+      if (route.sticky_routing != null && !isRecord(route.sticky_routing)) return []
+      break
+    case "complexity-based-routing":
+      optional = "classification_strategy"
+      if (route.classification_strategy != null && (!isRecord(route.classification_strategy)
+        || typeof route.classification_strategy.type !== "string" || !CLASSIFIER_TYPES.has(route.classification_strategy.type))) return []
+      break
+    case "latency-based-routing":
+    case "priority-based-routing":
+      break
+    default:
+      return []
   }
-  return targets
+  if (Object.keys(route).some((key) => key !== "type" && key !== "load_balance_targets" && key !== optional)) return []
+  const targets = new Set<string>()
+  for (const entry of route.load_balance_targets) {
+    if (!isRecord(entry)) return []
+    for (const key of ["override_params", "headers_override"]) {
+      const value = entry[key]
+      if (value != null && (!isRecord(value) || Object.keys(value).length > 0)) return []
+    }
+    const target = readString(entry.target)
+    if (!target) return []
+    targets.add(target)
+  }
+  return [...targets]
 }
 
-function addVirtualModelTargets(aliases: Map<string, readonly string[]>, rows: readonly unknown[]): void {
+type ModelIntegration =
+  | { kind: "virtual"; targets: readonly string[] }
+  | { kind: "concrete"; model: TrueFoundryConcreteModel; ids: readonly string[] }
+const integrationIdPrecedence = { alias: 0, accountName: 1, slug: 2 }
+type ModelIntegrationIndex = Map<string, { precedence: number; integration: ModelIntegration | null }>
+
+function indexModelIntegrations(index: ModelIntegrationIndex, rows: readonly unknown[]): void {
   for (const row of rows) {
-    if (!isRecord(row) || !isRecord(row.manifest) || row.manifest.type !== "integration/model/virtual") continue
+    if (!isRecord(row) || !isRecord(row.manifest)) continue
     const manifest = row.manifest
-    const account = isRecord(row.providerAccount) && isRecord(row.providerAccount.manifest)
-      ? readString(row.providerAccount.manifest.name) : null
+    const accountManifest = isRecord(row.providerAccount) && isRecord(row.providerAccount.manifest) ? row.providerAccount.manifest : null
+    const account = readString(accountManifest?.name)
+    const accountType = readString(accountManifest?.type)
     const name = readString(manifest.name)
     const slug = readString(manifest.slug)
-    const targets = readVirtualRouteTargets(manifest.routing_config)
-    for (const id of new Set([account && name ? `${account}/${name}` : null, slug])) {
-      if (!id) continue
-      const duplicate = aliases.has(id)
-      if (duplicate) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "duplicate_alias" })
-      aliases.set(id, duplicate ? [] : targets)
+    const aliases = Array.isArray(manifest.alias) ? manifest.alias.flatMap((alias) => readString(alias) ?? []) : []
+    const ids = new Map<string, number>(aliases.map((alias) => [alias, integrationIdPrecedence.alias]))
+    if (account && name) ids.set(`${account}/${name}`, integrationIdPrecedence.accountName)
+    if (slug) ids.set(slug, integrationIdPrecedence.slug)
+    const modelId = readString(manifest.model_id)
+    const providerHint = accountType?.startsWith("provider-account/") ? accountType.slice("provider-account/".length) : null
+    const integration: ModelIntegration | null = manifest.type === "integration/model/virtual"
+      ? { kind: "virtual", targets: readVirtualRouteTargets(manifest.routing_config) }
+      : modelId ? { kind: "concrete", model: { modelId, account, providerHint }, ids: [...ids.keys()] } : null
+    if (!integration) continue
+    for (const [id, precedence] of ids) {
+      const previous = index.get(id)
+      if (previous && previous.precedence > precedence) continue
+      const duplicate = previous?.precedence === precedence
+      if (duplicate && previous.integration) console.warn("[truefoundry] Model integration discovery skipped", { reason: "duplicate_id" })
+      index.set(id, { precedence, integration: duplicate ? null : integration })
     }
   }
 }
 
 export async function planTrueFoundryCatalog(
-  client: Pick<TrueFoundryClient, "requireAdmin" | "listChatModels" | "listVirtualModelTargets">,
+  client: Pick<TrueFoundryClient, "requireAdmin" | "listChatModels" | "listModelIntegrations">,
   adminKey: string,
   loadCatalog: () => Promise<readonly ModelsDevProvider[]>,
   previous: readonly TrueFoundryModel[] = [],
 ): Promise<TrueFoundryModel[]> {
   await client.requireAdmin(adminKey)
   const inventory = await client.listChatModels(adminKey)
-  const listed = inventory.slice(0, 500)
-  const virtualIds = new Set(inventory.filter(({ virtual }) => virtual).map(({ id }) => id))
-  if (!listed.length) throw new TrueFoundryError("no_models", "TrueFoundry lists no chat models for this key. Give the virtual account access to your models in TrueFoundry, then try again.")
-  const [catalog, aliases] = await Promise.all([
+  if (!inventory.length) throw new TrueFoundryError("no_models", "TrueFoundry lists no chat models for this key. Give the virtual account access to your models in TrueFoundry, then try again.")
+  const [catalog, index] = await Promise.all([
     loadCatalog().catch((): readonly ModelsDevProvider[] => []),
-    listed.some(({ virtual }) => virtual)
-      ? client.listVirtualModelTargets(adminKey).catch(() => {
-        console.warn("[truefoundry] Virtual route discovery unavailable", { reason: "request_failed" })
-        return new Map<string, readonly string[]>()
-      })
-      : new Map<string, readonly string[]>(),
+    client.listModelIntegrations(adminKey).catch((): ModelIntegrationIndex => {
+      console.warn("[truefoundry] Model integration discovery unavailable", { reason: "request_failed" })
+      return new Map()
+    }),
   ])
+  const virtualIds = new Set(inventory.filter(({ virtual }) => virtual).map(({ id }) => id))
+  const cachedById = new Map(previous.map((model) => [model.id, model]))
   let nestedRoutes = 0
+  let ambiguousRoutes = 0
   let unresolvedRoutes = 0
-  for (const { id, virtual } of listed) {
-    if (!virtual) continue
-    const targets = aliases.get(id)
-    if (!targets?.length) unresolvedRoutes++
-    else if (targets.some((target) => virtualIds.has(target) || aliases.has(target))) {
-      aliases.set(id, [])
-      nestedRoutes++
+  const models = inventory.slice(0, 500).map(({ id, virtual }) => {
+    const indexed = index.get(id)
+    const integration = indexed?.integration
+    const cached = cachedById.get(id)
+    const knownVirtual = virtual || integration?.kind === "virtual" || (!indexed && cached && "pricingTargets" in cached.config)
+    let config: JsonRecord
+    if (knownVirtual || (indexed && !integration)) {
+      const targets: TrueFoundryServingTarget[] = []
+      const serving = integration?.kind === "virtual" ? integration.targets : []
+      if (!serving.length) unresolvedRoutes++
+      else if (serving.some((target) => virtualIds.has(target) || index.get(target)?.integration?.kind === "virtual")) nestedRoutes++
+      else if (serving.some((target) => index.get(target)?.integration === null)) ambiguousRoutes++
+      else for (const target of serving) {
+        const concrete = index.get(target)?.integration
+        if (concrete?.kind === "concrete") {
+          const aliases = concrete.ids.filter((alias) => alias !== target && index.get(alias)?.integration === concrete && !virtualIds.has(alias))
+          targets.push({ target, integration: concrete.model, aliases })
+        } else targets.push({ target })
+      }
+      config = trueFoundryVirtualModelConfig(id, targets, catalog)
+    } else {
+      if (!catalog.length && cached && !("pricingTargets" in cached.config)) return cached
+      const match = integration?.kind === "concrete"
+        ? matchTrueFoundryConcreteModel(id, catalog, integration.model)
+        : matchTrueFoundryModel(id, catalog)
+      config = trueFoundryModelConfig(id, match)
     }
-  }
-  if (nestedRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "virtual_target", count: nestedRoutes })
-  if (unresolvedRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "missing_or_unsupported_targets", count: unresolvedRoutes })
-  return listed.map(({ id, virtual }) => {
-    if (!virtual && !catalog.length) {
-      const cached = previous.find((entry) => entry.id === id)
-      if (cached) return cached
-    }
-    const config = virtual
-      ? trueFoundryVirtualModelConfig(id, aliases.get(id) ?? [], catalog)
-      : trueFoundryModelConfig(id, matchTrueFoundryModel(id, catalog))
     return { id, name: typeof config.name === "string" ? config.name : id, config }
   })
+  if (nestedRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "virtual_target", count: nestedRoutes })
+  if (ambiguousRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "ambiguous_target", count: ambiguousRoutes })
+  if (unresolvedRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "missing_or_unsupported_targets", count: unresolvedRoutes })
+  return models
 }
