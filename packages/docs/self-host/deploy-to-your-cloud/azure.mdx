@@ -3,12 +3,16 @@ title: "Deploy on Azure"
 description: "Run OpenWork on Azure Kubernetes Service or Azure Container Apps with Azure Database for MySQL."
 ---
 
-The recommended Azure path is Helm on Azure Kubernetes Service with Azure Database for MySQL Flexible Server. Use the AKS application-routing add-on's managed NGINX Ingress controller for browser-facing HTTPS and host routing.
+The recommended Azure path is Helm on Azure Kubernetes Service with Azure Database for MySQL Flexible Server.
+
+<Warning>
+  **AKS managed NGINX Ingress patches ended.** Microsoft ended security patches for the AKS application-routing managed NGINX Ingress add-on in November 2026. Review [Microsoft's AKS application-routing documentation](https://learn.microsoft.com/en-us/azure/aks/app-routing) and use a supported AKS ingress controller or external reverse proxy for new and existing deployments. If you also enable [Workbot](/self-host/workbot-kubernetes), configure your ingress or reverse proxy for unbuffered streaming and long-lived connections.
+</Warning>
 
 ## What Azure manages
 
 - AKS control plane, node pools, virtual networking, and managed identities
-- the managed NGINX ingress entry point and public IP
+- the ingress entry point and public IP (via your chosen supported AKS ingress controller or external reverse proxy)
 - Azure Database for MySQL Flexible Server, encryption, backups, and failover
 - Azure DNS and certificate storage when you use those services
 

@@ -23,8 +23,8 @@ Runs a private, single-organization OpenWork control plane (Den) on AWS
 | Certificate | Your ACM ARN, or created and DNS-validated in a Route 53 zone |
 | Secrets | One Secrets Manager secret, injected as ECS `secrets` |
 | Logs | CloudWatch `/ecs/<name>/den-api` and `/ecs/<name>/den-web` |
-| Headless runner and Workbot (optional) | Managed Node runner (Service Connect, SQLite on EFS) or an existing celld/S3 fleet; diskless `workbot` at `chat.<domain_name>` (`headless_runner`, `workbot`) |
-| OpenWork Web (optional) | `den-gateway` Fargate service at `web.<domain_name>`, sandboxes in your Daytona organization (`openwork_web_enabled = true`) |
+| Headless runner, Workbot and Slack assistant (optional; experimental for direct Terraform installs) | Managed Node runner (Service Connect, SQLite on EFS) or an existing celld/S3 fleet; diskless `workbot` for browser chat at `chat.<domain_name>` by default (`headless_runner`, `workbot`, `slack_assistant_enabled`) |
+| OpenWork Web (optional; off by default; offered on OpenWork Cloud only and not supported on self-hosted installations) | `den-gateway` Fargate service at `web.<domain_name>`, sandboxes in your Daytona organization (`openwork_web_enabled = true`) |
 | AI Gateway (optional, off by default) | Separate `openwork-inference` service on 8791, private Cloud Map, HTTPS host rule (`ai_gateway_enabled`) |
 
 **Three different gateways:** the AI Gateway handles inference; **den-gateway**
@@ -61,7 +61,7 @@ What has been applied end to end in an AWS test account with
 | Fresh browser and isolated native desktop sign-in against the same preserved database | Passed | dev ef455ca | 2026-10-15 |
 | Destroy with protection explicitly disabled; independent absence including automated snapshots | Passed | Contract-v1 disposable stack | 2026-10-15 |
 | HTTPS on both hosts, migrations, `/setup` first administrator, sign-in, optional Redis | Passed | 0.18.54 | 2026-09 |
-| OpenWork Web: sign-in through the gateway, a Daytona sandbox per member, a chat that edits files | Passed | 0.18.54 | 2026-09 |
+| OpenWork Web: sign-in through the gateway, a Daytona sandbox per member, a chat that edits files | Passed (historical; before contract-v1) | 0.18.54 | 2026-09 |
 | Tasks in private subnets behind a NAT gateway (`private_subnets = true` in the example) | Passed | 0.18.57 | 2026-10-13 |
 | Two den-api tasks (`den_api.desired_count = 2`): both healthy, one session served by both, no Redis | Passed | 0.18.57, 0.18.58 | 2026-10-13 |
 | Upgrade 0.18.57 → 0.18.58 with two den-api tasks: migrations ran, users and sessions kept | Passed | 0.18.57 → 0.18.58 | 2026-10-13 |
@@ -70,7 +70,7 @@ What has been applied end to end in an AWS test account with
 | Legacy per-task migrations with two API tasks (fresh install and release → dev) | Failed: concurrent peers required ECS replacement; eventual apply success did not mean every migration succeeded | 0.18.58 → dev | 2026-10-14 |
 | Certificate created and validated by the module in a Route 53 zone (`route53_zone_id`) | Not run live (offline tests only) | | |
 | Existing ECS cluster, ALB or HTTPS listener | Not run live (offline tests only) | | |
-| Headless runner, Workbot, Slack assistant | Not run live | | |
+| Headless runner, Workbot, Slack assistant | Not run live; experimental for direct installs | | |
 | Upgrades across more than one release, rollback | Not run | | |
 
 ## Support level
@@ -80,11 +80,27 @@ What has been applied end to end in an AWS test account with
 > - **Everyone else:** [open a GitHub issue](https://github.com/different-ai/openwork/issues/new/choose).
 > - **Security issues:** report them privately ([SECURITY.md](https://github.com/different-ai/openwork/blob/dev/SECURITY.md)).
 
-Only the recorded core scenarios above are qualified. Optional headless runner,
-Workbot and Slack paths remain unqualified by the contract-v1 live run. Complete your review before pinning a
-source commit. The module and its deployment-contract improvements are available
-on `dev` in **beta**. The shared [module contract](../../MODULE_CONTRACT.md) describes the
-baseline and known limits, not a production load or legacy-upgrade guarantee.
+Only the recorded core scenarios above are qualified for direct Terraform installs.
+Optional `headless_runner`, `workbot`, and `slack_assistant_enabled` paths are
+**experimental for direct Terraform installs** and have not been live-verified
+outside the separate managed AWS installer. OpenWork Web (`openwork_web_enabled`)
+is off by default; OpenWork Web is offered on OpenWork Cloud only and is not
+supported on self-hosted installations. For browser chat on a new self-hosted
+AWS deployment, use
+[Set up Workbot on Kubernetes](https://openworklabs.com/docs/self-host/workbot-kubernetes).
+
+The separate managed AWS installer consumes this module through its own approval
+and qualification workflow. In its isolated 17 November 2026 Gateway-profile test,
+Workbot chat and scheduled headless Automations passed, while Slack thread
+delivery and backup restore remained NotRun and the overall qualification gate
+remains unqualified until every required observation passes (see
+[the managed installer README](../../../managed-deployments/README.md#observed-isolated-qualification-17-november-2026)).
+Those managed-installer results do not qualify direct Terraform installs.
+
+Complete your review before pinning a source commit. The module and its
+deployment-contract improvements are available on `dev` in **beta**. The shared
+[module contract](../../MODULE_CONTRACT.md) describes the baseline and known
+limits, not a production load or legacy-upgrade guarantee.
 
 ## Before you start
 
@@ -439,6 +455,11 @@ concepts use the common names below. AWS uses `tags` rather than GCP `labels`.
 
 ## Slack, headless Automations and Workbot
 
+> **Experimental for direct Terraform installs:** `headless_runner`, `workbot`,
+> and `slack_assistant_enabled` have not been live-verified for direct Terraform
+> callers. For browser chat on a new self-hosted AWS deployment, use
+> [Set up Workbot on Kubernetes](https://openworklabs.com/docs/self-host/workbot-kubernetes).
+
 These run agent turns without a member's desktop or a sandbox, on the
 **headless runner**: a private service that calls your model provider directly
 and reaches the organization's tools through Den's `/mcp/agent`, with
@@ -494,15 +515,18 @@ AWS-managed backup policy. Existing direct runner deployments will see these
 external fleets create none. The vault cannot be force-deleted with recovery
 points. Restoring a backup is a separate customer-approved recovery operation;
 file-level snapshots do not prove SQLite application-consistent recovery.
-The 17 November 2026 isolated **managed-installer** test observed encrypted
-triggered and scheduled daily backups with this role/vault, plus Workbot
-DNS/certificate/service enablement. It did **not** qualify application use:
-Workbot and a scheduled headless Automation failed because the legacy/direct
-configuration lacked the Gateway expected by the published `0.18.67` runtime.
-The selected managed `gateway` profile now includes this module's native Gateway,
-with existing scoped authorization unchanged; it needs its own approved Update
-and application proof. No direct-model runtime change was implemented. Restore
-remains **NotRun**. See [the managed installer README](../../../managed-deployments/README.md).
+The 17 November 2026 isolated **managed-installer** tests recorded two separate
+results. Under the earlier legacy/direct configuration, encrypted triggered and
+scheduled daily backups and Workbot DNS/certificate/service enablement passed,
+while Workbot chat and a scheduled headless Automation failed because the
+legacy configuration lacked the Gateway expected by the `0.18.67` runtime. On
+the separate managed `gateway` profile (which includes this module's native AI
+Gateway), Workbot chat and scheduled headless Automations passed on 17 November
+2026, while Slack thread delivery and backup restore remained **NotRun** and the
+overall live proof gate remains unqualified until every required observation
+passes. Direct Terraform installs of these paths remain experimental and
+unverified live. See
+[the managed installer README](../../../managed-deployments/README.md#observed-isolated-qualification-17-november-2026).
 
 ### Existing celld/S3 fleet
 
@@ -583,8 +607,8 @@ The runner, Workbot and Slack can install and run without computers: provider
 credentials and snapshots are required only when that provider is selected.
 Terraform configures the runner's tools; it does not provision a Daytona or
 Freestyle sandbox during installation. Daytona uses `daytona.api_url` (default
-`https://app.daytona.io/api`) and `daytona.target` (default empty), but **not the
-OpenWork Web snapshot**:
+`https://app.daytona.io/api`, tested against hosted `daytona.io`) and
+`daytona.target` (default empty), but **not the OpenWork Web snapshot**:
 
 ```hcl
   headless_computer = {
@@ -604,9 +628,20 @@ and retention policies and can be explicitly cleaned up by their owner.
 
 ## OpenWork Web
 
+> **Offered on OpenWork Cloud only:** `openwork_web_enabled` is off by default,
+> and OpenWork Web is not supported on self-hosted installations. For browser
+> chat on a new self-hosted AWS deployment, use
+> [Set up Workbot on Kubernetes](https://openworklabs.com/docs/self-host/workbot-kubernetes).
+>
+> **Existing `openwork_web_enabled = true` callers:** inspect the full Terraform
+> plan before setting `openwork_web_enabled = false`. Disabling it removes the
+> `den-gateway` service, drops module-managed ALB routing and Route 53 records
+> for `openwork_web_domain_name`, and removes `openwork_web_domain_name` from
+> the module-managed ACM certificate (which can trigger certificate replacement).
+
 OpenWork Web lets members chat with OpenWork in the browser. Each member gets
-their own workspace in a [Daytona](https://www.daytona.io) sandbox (daytona.io
-or a self-hosted Daytona); nothing runs on member machines. With
+their own workspace in a [Daytona](https://www.daytona.io) sandbox (tested
+against hosted `daytona.io`; self-hosted Daytona is untested); nothing runs on member machines. With
 `openwork_web_enabled = true` the module adds:
 
 - a `den-gateway` service at `openwork_web_domain_name` (default
