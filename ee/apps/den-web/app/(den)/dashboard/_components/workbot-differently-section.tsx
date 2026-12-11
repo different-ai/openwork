@@ -239,13 +239,13 @@ function LoadedConnection({ orgId, connection, canManage }: {
         <div className="flex min-h-12 flex-wrap items-center justify-end gap-2 py-2">
           {editing ? (
             <>
-              {connection && <DenButton variant="ghost" size="sm" disabled={disabled} onClick={() => toggleEditor(false)} data-testid="workbot-differently-cancel">Cancel</DenButton>}
-              <DenButton type="submit" size="sm" disabled={disabled} loading={save.isPending} aria-label="Save connection" data-testid="workbot-differently-save">Save connection</DenButton>
+              {connection && <DenButton key="cancel" variant="ghost" size="sm" disabled={disabled} onClick={() => toggleEditor(false)} data-testid="workbot-differently-cancel">Cancel</DenButton>}
+              <DenButton key="save" type="submit" size="sm" disabled={disabled} loading={save.isPending} aria-label="Save connection" data-testid="workbot-differently-save">Save connection</DenButton>
             </>
           ) : (
             <>
-              <DenButton variant="ghost" size="sm" disabled={disabled} onClick={() => setConfirming(true)} data-testid="workbot-differently-remove">Remove</DenButton>
-              <DenButton variant="secondary" size="sm" disabled={disabled} onClick={() => toggleEditor(true)} data-testid="workbot-differently-edit">Edit</DenButton>
+              <DenButton key="remove" variant="ghost" size="sm" disabled={disabled} onClick={() => setConfirming(true)} data-testid="workbot-differently-remove">Remove</DenButton>
+              <DenButton key="edit" variant="secondary" size="sm" disabled={disabled} onClick={() => toggleEditor(true)} data-testid="workbot-differently-edit">Edit</DenButton>
             </>
           )}
         </div>
