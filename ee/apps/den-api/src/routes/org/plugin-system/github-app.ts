@@ -95,15 +95,9 @@ export function clearGithubInstallationTokenCache() {
   githubInstallationTokenRequests.clear()
 }
 
-const PUBLIC_GITHUB_API_BASE = "https://api.github.com"
-
 function githubApiBase(): string {
   const override = process.env.GITHUB_CONNECTOR_API_BASE?.trim()
-  return override ? override.replace(/\/+$/, "") : PUBLIC_GITHUB_API_BASE
-}
-
-export function usesPublicGithubConnectorApi(): boolean {
-  return githubApiBase() === PUBLIC_GITHUB_API_BASE
+  return override ? override.replace(/\/+$/, "") : "https://api.github.com"
 }
 
 function base64UrlEncode(value: unknown) {

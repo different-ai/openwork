@@ -53,12 +53,10 @@ import {
   getGithubRepositoryTree,
   getGithubInstallationSummary,
   listGithubInstallationRepositories,
-  usesPublicGithubConnectorApi,
   validateGithubInstallationTarget,
   verifyGithubInstallStateToken,
 } from "./github-app.js"
 import { approvedGithubInstallationOwner, githubAccountInstallationId, GithubInstallationApprovalError, requireApprovedGithubInstallation } from "./github-installation-policy.js"
-import { githubSkillSource } from "./github-skill-source.js"
 import {
   buildGithubRepoDiscovery,
   githubSkillFolderFiles,
@@ -1682,48 +1680,6 @@ export async function getConfigObjectDetail(context: PluginArchActorContext, con
   const row = await ensureVisibleConfigObject(context, configObjectId)
   const latest = await getLatestVersions([row.id])
   return serializeConfigObject(row, latest.get(row.id) ?? null)
-}
-
-export async function readConfigObjectDetail(context: PluginArchActorContext, configObjectId: ConfigObjectId) {
-  return withPrimaryReads(async () => {
-    const row = await ensureVisibleConfigObject(context, configObjectId)
-    const latest = await getLatestVersions([row.id])
-    const item = serializeConfigObject(row, latest.get(row.id) ?? null)
-    const currentSource = await resolveCurrentSkillSource(context, row)
-    return currentSource ? { ...item, currentSource } : item
-  })
-}
-
-async function resolveCurrentSkillSource(context: PluginArchActorContext, row: ConfigObjectRow) {
-  if (row.objectType !== "skill" || !row.connectorInstanceId || !usesPublicGithubConnectorApi()) return undefined
-  const instance = await getConnectorInstanceRow(row.organizationId, row.connectorInstanceId)
-  if (!instance || instance.connectorType !== "github" || instance.status !== "active") return undefined
-  const role = await resolvePluginArchResourceRole({ context, resourceId: instance.id, resourceKind: "connector_instance" })
-  if (!role) return undefined
-
-  const [binding] = await db.select().from(ConnectorSourceBindingTable).where(and(
-    eq(ConnectorSourceBindingTable.organizationId, row.organizationId),
-    eq(ConnectorSourceBindingTable.configObjectId, row.id),
-    eq(ConnectorSourceBindingTable.connectorInstanceId, instance.id),
-    eq(ConnectorSourceBindingTable.connectorType, "github"),
-    eq(ConnectorSourceBindingTable.status, "active"),
-    isNull(ConnectorSourceBindingTable.deletedAt),
-  )).limit(1)
-  if (!binding) return undefined
-  const target = await getConnectorTargetRow(row.organizationId, binding.connectorTargetId)
-  if (!target || target.targetKind !== "repository_branch" || target.targetConfigJson.status === "disabled") return undefined
-  try {
-    await requireApprovedGithubSyncTarget(instance, target)
-  } catch (error) {
-    if (error instanceof GithubInstallationApprovalError) return undefined
-    throw error
-  }
-
-  const config = target.targetConfigJson
-  const repositoryFullName = typeof config.repositoryFullName === "string" ? config.repositoryFullName.trim() : target.remoteId.trim()
-  const branch = typeof config.branch === "string" ? config.branch.trim() : target.externalTargetRef?.trim() ?? ""
-  if (typeof config.ref === "string" && config.ref.trim() !== `refs/heads/${branch}`) return undefined
-  return githubSkillSource({ repositoryFullName, branch, path: binding.externalLocator })
 }
 
 export async function createConfigObject(input: {

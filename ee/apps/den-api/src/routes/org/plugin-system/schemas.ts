@@ -972,22 +972,7 @@ export function pluginArchAsyncResponseSchema<TSchema extends z.ZodTypeAny>(ref:
 }
 
 export const configObjectListResponseSchema = pluginArchListResponseSchema("PluginArchConfigObjectListResponse", configObjectSchema)
-const configObjectCurrentSourceSchema = z.object({
-  provider: z.literal("github"),
-  repositoryOwner: z.string(),
-  repositoryName: z.string(),
-  repositoryUrl: z.url().describe("Web URL of the configured repository."),
-  branch: z.string().describe("Currently configured branch, not the ref that produced the latest version."),
-  path: z.string().optional().describe("Skill file path on the configured branch, when a usable path is known."),
-  webUrl: z.url().describe("Web URL of the skill file or repository tree on the configured branch."),
-}).meta({ ref: "PluginArchConfigObjectCurrentSource" })
-
-export const configObjectDetailResponseSchema = pluginArchDetailResponseSchema(
-  "PluginArchConfigObjectDetailResponse",
-  configObjectSchema.extend({
-    currentSource: configObjectCurrentSourceSchema.optional().describe("Current source of a skill synced from public GitHub. Returned only to viewers of both the skill and its active, approved public GitHub connection. This is not version provenance."),
-  }).meta({ ref: "PluginArchConfigObjectDetail" }),
-)
+export const configObjectDetailResponseSchema = pluginArchDetailResponseSchema("PluginArchConfigObjectDetailResponse", configObjectSchema)
 export const configObjectMutationResponseSchema = pluginArchMutationResponseSchema("PluginArchConfigObjectMutationResponse", configObjectSchema)
 export const configObjectVersionListResponseSchema = pluginArchListResponseSchema("PluginArchConfigObjectVersionListResponse", configObjectVersionSchema)
 export const configObjectVersionDetailResponseSchema = pluginArchDetailResponseSchema("PluginArchConfigObjectVersionDetailResponse", configObjectVersionSchema)
