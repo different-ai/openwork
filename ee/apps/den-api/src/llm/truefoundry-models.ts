@@ -124,6 +124,22 @@ export function trueFoundryModelConfig(id: string, match: ReturnType<typeof matc
   return { tool_call: true, modalities: { input: ["text"], output: ["text"] }, ...facts, id, name: match.model.name }
 }
 
+export function matchTrueFoundryFirstPartyDirect(id: string, providers: readonly ModelsDevProvider[]): ReturnType<typeof matchTrueFoundryModel> {
+  const { account, model } = splitTrueFoundryModelId(id)
+  if (!account || !model) return null
+  const name = account.toLowerCase()
+  if (/(?:^|[-_])(?:azure|foundry|bedrock|vertex|aws|route|virtual|proxy|custom)/.test(name)) return null
+  const providerId = /^(openai|anthropic)(?:$|[-_])/.exec(name)?.[1]
+  const provider = providers.find((entry) => entry.id === providerId)
+  const exact = provider?.models.find((entry) => entry.id === model)
+  return provider && exact ? { provider, model: exact } : null
+}
+
+export function withoutTrueFoundryPricing(config: JsonRecord): JsonRecord {
+  const { cost: _cost, pricingProvenance: _provenance, pricingTargets, ...facts } = config
+  return pricingTargets === undefined ? facts : { ...facts, pricingTargets: [] }
+}
+
 export type TrueFoundryConcreteModel = { modelId: string | null; account: string | null; providerHint: string | null }
 
 export function matchTrueFoundryConcreteModel(
@@ -173,7 +189,7 @@ export function trueFoundryVirtualModelConfig(id: string, targets: readonly True
 }
 
 export function servedTrueFoundryModel<T extends { config: JsonRecord }>(model: T, trackUsageCosts: boolean): T {
-  const { pricingTargets: _targets, ...served } = model.config
+  const { pricingTargets: _targets, pricingProvenance: _provenance, ...served } = model.config
   const config = trackUsageCosts ? served : Object.fromEntries(Object.entries(served).filter(([key]) => key !== "cost"))
   return { ...model, config }
 }

@@ -3,7 +3,11 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 import { servedTrueFoundryModel } from "../src/llm/truefoundry-models.js"
 import type { ModelsDevProvider } from "../src/llm/models-dev.js"
-import { createTrueFoundryClient, planTrueFoundryCatalog } from "../src/llm/truefoundry.js"
+import { createTrueFoundryClient, planTrueFoundryCatalog as planCatalog } from "../src/llm/truefoundry.js"
+
+async function planTrueFoundryCatalog(...args: Parameters<typeof planCatalog>) {
+  return (await planCatalog(...args)).catalog
+}
 
 const controlPlaneUrl = "https://control.example.com"
 const gatewayBaseUrl = "https://gateway.example.com/api/llm"
@@ -210,12 +214,13 @@ test("enriches opaque TrueFoundry aliases without changing their IDs or exposing
   const { client, calls } = fixture([
     { id: "openai/model-a" }, virtualRow("routes/production"), virtualRow("prod"),
     { ...virtualRow("routes/non-chat"), model_types: ["embedding"] },
-  ], [integration("production", [{ target: "openai/model-a" }], "prod"), integration("not-listed", [{ target: "openai/model-b" }])])
+  ], [concrete("openai", "openai", { name: "model-a", type: "integration/model/openai", model_id: "model-a" }), integration("production", [{ target: "openai/model-a" }], "prod"), integration("not-listed", [{ target: "openai/model-b" }])])
   const models = await planTrueFoundryCatalog(client, "admin-test-key", loadCatalog)
   assert.deepEqual(models.map(({ id, name }) => [id, name]), [
     ["openai/model-a", "Model A"], ["prod", "prod"], ["routes/production", "routes/production"],
   ])
   assert.deepEqual(models[0]?.config.cost, cost)
+  assert.equal(models[0]?.config.pricingProvenance, "integration")
   for (const { config } of models.slice(1)) {
     assert.deepEqual(config.limit, limit)
     assert.deepEqual(config.reasoning_options, options)
@@ -258,7 +263,12 @@ test("different target prices retain provenance and ignore conflicting reseller 
     { target: "first/model-a", sources: [{ provider: "openai", model: "model-a" }], cost },
     { target: "second/model-b", sources: [{ provider: "openai", model: "model-b" }], cost: otherCost },
   ])
-  for (const enabled of [true, false]) assert.equal(servedTrueFoundryModel(model, enabled).config.pricingTargets, undefined)
+  assert.equal(model.config.pricingProvenance, "integration")
+  for (const enabled of [true, false]) {
+    const served = servedTrueFoundryModel(model, enabled)
+    assert.equal(served.config.pricingTargets, undefined)
+    assert.equal(served.config.pricingProvenance, undefined)
+  }
   const conflicting = { ...providers[0]!, id: "other", models: [{ ...providers[0]!.models[0]!, config: { cost: otherCost } }] }
   const [withReseller] = await planTrueFoundryCatalog(client, "admin-test-key", async () => [...providers, conflicting])
   assert.deepEqual(withReseller?.config.pricingTargets, model.config.pricingTargets)
@@ -277,6 +287,7 @@ test("requests integration metadata even without virtual owner markers", async (
   const { client, calls } = fixture([{ id: "openai/model-a" }], [])
   const [model] = await planTrueFoundryCatalog(client, "admin-test-key", loadCatalog)
   assert.deepEqual(model?.config.limit, limit)
+  assert.equal(model?.config.cost, undefined)
   assert.equal(calls.length, 3)
 })
 
@@ -397,10 +408,10 @@ test("a failed management lookup warns without reclassifying a known virtual ali
   const [direct, virtual] = await planTrueFoundryCatalog({
     ...client, listModelIntegrations: async () => { throw new Error("fixture network failure") },
   }, "admin-test-key", loadCatalog, [{ id, name: id, config: { pricingTargets: [{ target: "openai/model-a", cost }], cost } }])
-  assert.equal(direct?.config.cost, undefined)
+  assert.deepEqual(direct?.config.cost, cost)
   assert.deepEqual(direct?.config.limit, limit)
-  assert.deepEqual(virtual?.config.pricingTargets, [{ target: "openai/model-a", cost }])
-  assert.deepEqual(virtual?.config.cost, cost)
+  assert.deepEqual(virtual?.config.pricingTargets, [])
+  assert.equal(virtual?.config.cost, undefined)
 })
 
 
@@ -430,17 +441,26 @@ for (const [accountType, type, deploymentId] of [
   })
 }
 
-for (const deploymentId of ["prod-eastus-01", "gpt-4o"]) {
-  test(`Azure deployment ${deploymentId} without a foundation model is not priced`, async () => {
+for (const [deploymentId, expectedCost] of [
+  ["prod-eastus-01", undefined],
+  ["gpt-4o", { input: 2.50, output: 10, cache_read: 1.25 }],
+] as const) {
+  test(`Azure without a foundation model uses only an exact deployment ID match: ${deploymentId}`, async () => {
     const id = "azure-prod/custom-deploy"
     const { client } = fixture([{ id }, { id: "routes/chat" }], [
-      concrete("azure-prod", "azure-openai", { name: "custom-deploy", type: "integration/model/azure-openai", model_id: deploymentId }),
+      concrete("azure-prod", "azure-openai", { name: "custom-deploy", type: "integration/model/azure-openai", model_id: deploymentId, foundation_model: " " }),
       integration("chat", [{ target: id }]),
     ])
     const [direct, route] = await planTrueFoundryCatalog(client, "admin-test-key", async () => realProviders)
-    assert.equal(direct?.config.cost, undefined)
-    assert.equal(route?.config.cost, undefined)
-    assert.deepEqual(route?.config.pricingTargets, [{ target: id, sources: [], cost: null }])
+    assert.deepEqual(direct?.config.cost, expectedCost)
+    assert.deepEqual(route?.config.cost, expectedCost)
+    assert.deepEqual(route?.config.pricingTargets, [{
+      target: id, sources: expectedCost ? [{ provider: "azure", model: deploymentId }] : [], cost: expectedCost ?? null,
+    }])
+    if (expectedCost) for (const model of [direct, route]) {
+      assert.equal(model?.config.pricingProvenance, "integration")
+      assert.deepEqual(model?.config.modalities, { input: ["text", "image", "pdf"], output: ["text"] })
+    }
   })
 }
 
@@ -514,4 +534,41 @@ test("healthy integration discovery does not reuse a cached Azure deployment pri
   assert.equal(model?.config.cost, undefined)
   assert.deepEqual(model?.config.limit, limit)
   assert.deepEqual(model?.config.modalities, modalities)
+})
+
+
+for (const status of [403, 200]) {
+  test(`discovery HTTP ${status} cannot reuse an unverified cached price on an unjoined model`, async () => {
+    const id = "routes/gpt-5.4"
+    const { client } = fixture([{ id, owned_by: "routes" }], [], status)
+    for (const previous of [[], [{ id, name: id, config: { cost, limit } }]]) {
+      const [model] = await planTrueFoundryCatalog(client, "admin-test-key", async () => realProviders, previous)
+      assert.equal(model?.id, id)
+      assert.equal(model?.config.cost, undefined)
+      assert.equal(model?.config.pricingProvenance, undefined)
+      assert.ok(model?.config.limit)
+    }
+  })
+}
+
+test("an unavailable model integration lookup preserves verified cached pricing only", async () => {
+  const directId = "model-account/sonnet"
+  const virtualId = "routes/chat"
+  const { client } = fixture([{ id: directId }, { id: virtualId }], [
+    concrete("model-account", "anthropic", { name: "sonnet", type: "integration/model/anthropic", model_id: "claude-sonnet-5-5" }),
+    integration("chat", [{ target: directId }]),
+  ])
+  const previous = await planTrueFoundryCatalog(client, "admin-test-key", async () => realProviders)
+  assert.deepEqual(previous.map((model) => model.config.pricingProvenance), ["integration", "integration"])
+  const failed = fixture([{ id: directId }, { id: virtualId }], [], 403)
+  assert.deepEqual(await planTrueFoundryCatalog(failed.client, "admin-test-key", async () => [], previous), previous)
+})
+
+test("degraded discovery prices only exact OpenAI and Anthropic first-party IDs", async () => {
+  const ids = ["openai-main/gpt-4o", "anthropic-main/claude-sonnet-5-5", "openai-main/gpt-4o-1900-01-01", "routes/gpt-4o", "azure-openai/gpt-4o", "openai-azure/gpt-4o", "bedrock/claude-sonnet-5-5", "vertex/claude-sonnet-5-5", "openai-virtual/gpt-4o"]
+  const { client } = fixture(ids.map((id) => id.startsWith("openai-virtual/") ? virtualRow(id) : { id }), [], 403)
+  const { catalog, discoveryWarning } = await planCatalog(client, "admin-test-key", async () => realProviders)
+  assert.deepEqual(catalog.filter(({ config }) => config.cost != null).map(({ id }) => id), ids.slice(0, 2).sort())
+  assert.ok(catalog.every(({ config }) => config.pricingProvenance === undefined))
+  assert.equal(discoveryWarning, "TrueFoundry model integration discovery unavailable (HTTP 403). 7 models have no verified upfront price.")
 })

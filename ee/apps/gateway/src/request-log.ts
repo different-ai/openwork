@@ -294,14 +294,18 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
       const reported = costMicroUsd(usage?.costUsd)
       const tracking = started.spendTracking !== false
       const resolvedModel = input.resolvedModel
-      const verifiedResolvedModel = resolvedModel != null ? pricing.resolveUpstreamModel?.(resolvedModel) : null
-      if (tracking && reported === null && resolvedModel != null && !verifiedResolvedModel && pricing.kind === "virtual_route") {
-        console.warn("[gateway-usage] TrueFoundry route price unavailable", { stage: "settlement", reason: "resolved_model_unverified" })
-      }
+      const resolved = resolvedModel != null ? pricing.resolveUpstreamModel?.(resolvedModel) : undefined
+      const verifiedResolvedModel = resolved?.kind === "target" ? resolved.id : null
+      const resolvedModelUnverified = tracking && reported === null && pricing.kind === "virtual_route" && resolved?.kind === "unverified"
       const cost = tracking ? reported ?? estimateCost(started, usage, upstreamModel, pricing, resolvedModel) : null
+      if (resolvedModelUnverified) {
+        console.warn("[gateway-usage] TrueFoundry resolved model could not be verified", {
+          stage: "settlement", reason: "resolved_model_unverified", costSource: cost === null ? "unknown" : "selected_model_estimate",
+        })
+      }
       let costSource = "unknown"
       if (cost !== null) {
-        costSource = reported === null ? "catalog_estimate" : "upstream"
+        costSource = reported !== null ? "upstream" : resolvedModelUnverified ? "selected_model_estimate" : "catalog_estimate"
         if (reported === null && started.pricing && started.pricing.kind !== "virtual_route" && responseModel && started.upstreamModel &&
             started.pricing.getModelPrice(started.upstreamProviderId, started.upstreamModel)) {
           const selectedFamily = modelFamily(started.upstreamModel)
@@ -352,9 +356,10 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
           ...pending.metadata,
           ...(started.pricing && responseModel ? { response_model: responseModel } : {}),
           ...(verifiedResolvedModel ? { resolved_model: verifiedResolvedModel } : {}),
+          ...(resolvedModelUnverified ? { resolved_model_unverified: true } : {}),
           ...(!tracking ? { spend_tracking: "disabled" } : {}),
           cost_source: costSource,
-          cost_complete: outcome === "ok" && cost !== null && usage?.complete !== false &&
+          cost_complete: outcome === "ok" && !resolvedModelUnverified && cost !== null && usage?.complete !== false &&
             (reported !== null || typeof usage?.inputTokens === "number" && typeof usage?.outputTokens === "number"),
         },
       }

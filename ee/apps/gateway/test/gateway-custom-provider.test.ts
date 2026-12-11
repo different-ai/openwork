@@ -270,8 +270,8 @@ for (const stream of [false, true]) {
   }
 }
 
-for (const failure of [403, "timeout"] as const) {
-  test(`cold-start discovery ${failure} cannot admit a provider-owned alias under a hard limit`, async () => {
+for (const failure of [403, "timeout", 200] as const) {
+  test(`unverified discovery ${failure} cannot admit a provider-owned alias under a hard limit`, async () => {
     const selectedModel = "routes/gpt-5.4"
     const upstreamBaseUrl = "https://gateway.example.com/v1"
     const controlPlaneUrl = "https://control.example.com"
@@ -281,13 +281,13 @@ for (const failure of [403, "timeout"] as const) {
       if (url.pathname === "/v1/models") return Response.json({ data: [{ id: selectedModel, owned_by: "routes" }] })
       assert.equal(url.pathname, "/api/svc/v1/provider-integrations")
       if (failure === "timeout") throw new DOMException("fixture timeout", "TimeoutError")
-      return new Response(null, { status: failure })
+      return failure === 200 ? Response.json({ data: [] }) : new Response(null, { status: failure })
     })
     const staleCost = { input: 2.5, output: 15 }
-    const upstream = await planTrueFoundryCatalog(client, "fixture-admin-key", async () => [{
+    const { catalog: upstream } = await planTrueFoundryCatalog(client, "fixture-admin-key", async () => [{
       id: "openai", name: "OpenAI", npm: null, env: [], api: null, doc: null, config: {},
       models: [{ id: "gpt-5.4", name: "GPT-5.4", config: { cost: staleCost } }],
-    }])
+    }], [{ id: selectedModel, name: selectedModel, config: { cost: staleCost } }])
     assert.equal(upstream[0]?.id, selectedModel)
     assert.equal(upstream[0]?.config.cost, undefined)
     const settings = { upstreamBaseUrl, truefoundry: { trackUsageCosts: true, upstream } }
@@ -300,7 +300,7 @@ for (const failure of [403, "timeout"] as const) {
 }
 
 for (const stream of [false, true]) {
-  test(`stale single-target TrueFoundry pricing requires a verified header (${stream ? "SSE" : "JSON"})`, async (t) => {
+  test(`single-target TrueFoundry pricing distinguishes verified, echoed, and unverified headers (${stream ? "SSE" : "JSON"})`, async (t) => {
     const selectedModel = "routes/chat"
     const target = "aws-bedrock/eu.anthropic.claude-haiku-5-5"
     const unexpected = "aws-bedrock/eu.anthropic.claude-opus-5-5"
@@ -310,12 +310,16 @@ for (const stream of [false, true]) {
       trackUsageCosts: true, upstream: [{ id: selectedModel, config: { cost, pricingTargets } }],
     } }
     const warning = t.mock.method(console, "warn", () => {})
-    for (const [resolvedModel, costInUSD, expected, source] of [
-      [undefined, undefined, 385, "catalog_estimate"],
-      [target, undefined, 385, "catalog_estimate"],
-      [unexpected, undefined, null, "unknown"],
-      ["", undefined, null, "unknown"],
-      [unexpected, 0.003, 3000, "upstream"],
+    for (const [resolvedModel, costInUSD, expected, source, complete, verified] of [
+      [undefined, undefined, 385, "catalog_estimate", true, undefined],
+      [target, undefined, 385, "catalog_estimate", true, target],
+      [`tenant/providers/${target}`, undefined, 385, "catalog_estimate", true, target],
+      [`tenant:${target}`, undefined, 385, "catalog_estimate", true, target],
+      [selectedModel, undefined, 385, "catalog_estimate", true, undefined],
+      ["chat", undefined, 385, "catalog_estimate", true, undefined],
+      [unexpected, undefined, 385, "selected_model_estimate", false, undefined],
+      ["", undefined, 385, "selected_model_estimate", false, undefined],
+      [unexpected, 0.003, 3000, "upstream", true, undefined],
     ] as const) {
       const { harness, send } = app(settings, cost, { providerId: "truefoundry", selectedModel, stream, resolvedModel, costInUSD, rejectUnpriced: true })
       const response = await send()
@@ -324,13 +328,14 @@ for (const stream of [false, true]) {
       const log = await settled(harness)
       assert.equal(log?.cost_micro_usd, expected)
       assert.equal(log?.metadata?.cost_source, source)
-      assert.equal(log?.metadata?.cost_complete, expected !== null)
-      assert.equal(log?.metadata?.resolved_model, resolvedModel === target ? target : undefined)
+      assert.equal(log?.metadata?.cost_complete, complete)
+      assert.equal(log?.metadata?.resolved_model, verified)
+      assert.equal(log?.metadata?.resolved_model_unverified, complete ? undefined : true)
       assert.deepEqual(harness.priced, [true])
     }
     assert.deepEqual(warning.mock.calls.map(({ arguments: [, fields] }) => fields), [
-      { stage: "settlement", reason: "resolved_model_unverified" },
-      { stage: "settlement", reason: "resolved_model_unverified" },
+      { stage: "settlement", reason: "resolved_model_unverified", costSource: "selected_model_estimate" },
+      { stage: "settlement", reason: "resolved_model_unverified", costSource: "selected_model_estimate" },
     ])
   })
 }

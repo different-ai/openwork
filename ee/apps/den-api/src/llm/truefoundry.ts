@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
 import { createInferenceEgressFetch, validateInferenceUrl } from "@openwork-ee/gateway-upstreams"
 import type { ModelsDevProvider } from "./models-dev.js"
-import { isTrueFoundryAzure, matchTrueFoundryConcreteModel, matchTrueFoundryModel, trueFoundryModelConfig, trueFoundryVirtualModelConfig, type TrueFoundryConcreteModel, type TrueFoundryServingTarget } from "./truefoundry-models.js"
+import { isTrueFoundryAzure, matchTrueFoundryConcreteModel, matchTrueFoundryFirstPartyDirect, matchTrueFoundryModel, trueFoundryModelConfig, trueFoundryVirtualModelConfig, withoutTrueFoundryPricing, type TrueFoundryConcreteModel, type TrueFoundryServingTarget } from "./truefoundry-models.js"
 
 type JsonRecord = Record<string, unknown>
 export type TrueFoundryFetch = typeof fetch
@@ -348,7 +348,7 @@ function indexModelIntegrations(index: ModelIntegrationIndex, rows: readonly unk
     const azureProvider = [modelProvider, accountProvider].find(isTrueFoundryAzure)
     const providerHint = azureProvider ?? modelProvider ?? accountProvider
     if (!providerHint || (!modelProvider && providerHint === "virtual-model")) continue
-    const modelId = readString(azureProvider ? manifest.foundation_model : manifest.model_id)
+    const modelId = (azureProvider ? readString(manifest.foundation_model) : null) ?? readString(manifest.model_id)
     const integration: ModelIntegration = modelProvider === "virtual"
       ? { kind: "virtual", targets: readVirtualRouteTargets(manifest.routing_config) }
       : { kind: "concrete", model: { modelId, account, providerHint }, ids: [...ids.keys()] }
@@ -362,12 +362,14 @@ function indexModelIntegrations(index: ModelIntegrationIndex, rows: readonly unk
   }
 }
 
+export type TrueFoundryCatalogDiscovery = { catalog: TrueFoundryModel[]; discoveryWarning: string | null }
+
 export async function planTrueFoundryCatalog(
   client: Pick<TrueFoundryClient, "requireAdmin" | "listChatModels" | "listModelIntegrations">,
   adminKey: string,
   loadCatalog: () => Promise<readonly ModelsDevProvider[]>,
   previous: readonly TrueFoundryModel[] = [],
-): Promise<TrueFoundryModel[]> {
+): Promise<TrueFoundryCatalogDiscovery> {
   await client.requireAdmin(adminKey)
   const inventory = await client.listChatModels(adminKey)
   if (!inventory.length) throw new TrueFoundryError("no_models", "TrueFoundry lists no chat models for this key. Give the virtual account access to your models in TrueFoundry, then try again.")
@@ -391,10 +393,16 @@ export async function planTrueFoundryCatalog(
     const knownVirtual = virtual || indexed?.virtual || (!indexed && cached && "pricingTargets" in cached.config)
     const azureAccount = isTrueFoundryAzure(splitTrueFoundryModelId(id).account)
     let config: JsonRecord
+    const displayCapabilities = () => azureAccount ? null : matchTrueFoundryModel(id, catalog)
     if (discovery.status === "unavailable") {
-      if (cached && (!virtual || "pricingTargets" in cached.config)) return cached
-      config = knownVirtual ? trueFoundryVirtualModelConfig(id, [], catalog)
-        : trueFoundryModelConfig(id, azureAccount ? null : matchTrueFoundryModel(id, catalog), false)
+      const verified = cached?.config.pricingProvenance === "integration"
+      if (cached && verified && (!virtual || "pricingTargets" in cached.config)) return cached
+      if (knownVirtual) config = { ...(cached ? withoutTrueFoundryPricing(cached.config) : trueFoundryModelConfig(id, null)), pricingTargets: [] }
+      else {
+        const direct = matchTrueFoundryFirstPartyDirect(id, catalog)
+        config = direct ? trueFoundryModelConfig(id, direct) : cached ? withoutTrueFoundryPricing(cached.config)
+          : trueFoundryModelConfig(id, displayCapabilities(), false)
+      }
     } else if (indexed && !integration) {
       config = knownVirtual ? trueFoundryVirtualModelConfig(id, [], catalog) : trueFoundryModelConfig(id, null)
     } else if (knownVirtual) {
@@ -411,20 +419,25 @@ export async function planTrueFoundryCatalog(
         } else targets.push({ target })
       }
       config = trueFoundryVirtualModelConfig(id, targets, catalog)
+      if (integration?.kind === "virtual" && Array.isArray(config.pricingTargets)
+        && config.pricingTargets.some((target: unknown) => isRecord(target) && target.cost != null)) config.pricingProvenance = "integration"
     } else {
-      const concrete = integration?.kind === "concrete" ? integration.model : undefined
-      if (!catalog.length && cached && !("pricingTargets" in cached.config)) {
-        if (!concrete && !azureAccount) return cached
-        const { cost: _cost, ...config } = cached.config
-        return { ...cached, config }
-      }
-      const { match, capabilities } = matchTrueFoundryConcreteModel(id, catalog, concrete)
-      config = trueFoundryModelConfig(id, capabilities ?? (!concrete && !azureAccount ? matchTrueFoundryModel(id, catalog) : null), match !== null)
+      if (!catalog.length && cached) return { ...cached, config: withoutTrueFoundryPricing(cached.config) }
+      if (integration?.kind === "concrete") {
+        const { match, capabilities } = matchTrueFoundryConcreteModel(id, catalog, integration.model)
+        config = trueFoundryModelConfig(id, capabilities, match !== null)
+        if (config.cost != null) config.pricingProvenance = "integration"
+      } else config = trueFoundryModelConfig(id, displayCapabilities(), false)
     }
     return { id, name: typeof config.name === "string" ? config.name : id, config }
   })
   if (nestedRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "virtual_target", count: nestedRoutes })
   if (ambiguousRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "ambiguous_target", count: ambiguousRoutes })
   if (unresolvedRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "missing_or_unsupported_targets", count: unresolvedRoutes })
-  return models
+  const unpriced = models.filter(({ config }) => config.cost == null).length
+  const detail = discovery.status === "ok" ? null : discovery.httpStatus !== undefined ? `HTTP ${discovery.httpStatus}`
+    : discovery.reason === "timeout" ? "request timed out" : null
+  const discoveryWarning = discovery.status === "ok" ? null
+    : `TrueFoundry model integration discovery unavailable${detail ? ` (${detail})` : ""}. ${unpriced} ${unpriced === 1 ? "model has" : "models have"} no verified upfront price.`
+  return { catalog: models, discoveryWarning }
 }
