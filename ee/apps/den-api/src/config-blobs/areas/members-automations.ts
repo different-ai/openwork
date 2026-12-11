@@ -11,6 +11,7 @@ import { z } from "zod"
 import { resolveAutomationModelAccess } from "../../automations/authority.js"
 import { automationTargetAllowed } from "../../automations/organization-availability.js"
 import { automationService } from "../../automations/service.js"
+import { resolvePermissionsForMember } from "../../permissions/resolve.js"
 import { isDuplicateEntry } from "../../routes/org/declarative.js"
 import { ConfigCreateSkipped, defineConfigArea, type ConfigAreaContext, type ConfigItem } from "../area.js"
 import { ConfigApplyError } from "./route-support.js"
@@ -22,6 +23,8 @@ const MISSING_MODEL = "The provider or model is not available to this owner. Imp
 const MISSING_SHARE = "A shared member has not joined or no longer has the same email. Import again after they join."
 const MISSING_TEAM = "A shared team is missing. Import again after the matching team is available."
 const WIDER_TEAM = "The destination team includes additional people or its roster cannot be verified. This Automation was skipped; review the team before re-importing."
+const ORG_WIDE_PERMISSION_REQUIRED = "Sharing with everyone requires the Share with everyone permission."
+const ORG_WIDE_REVIEW_WARNING = "Everyone in the destination organization can read this Automation's prompt."
 const DESKTOP_DISABLED = "Desktop Automations are disabled here. Import again after they are enabled."
 const unsupportedCodeSchema = z.enum(["archived", "personal_agent", "saved_script", "event_trigger", "owner", "definition", "cloud", "provider"])
 const UNSUPPORTED = {
@@ -231,6 +234,15 @@ async function lockedProvider(ctx: ConfigAreaContext, tx: Transaction, id: strin
   return symbols.safeParse(id).success
 }
 
+async function canShareWithEveryone(ctx: ConfigAreaContext, database?: Transaction) {
+  const permissions = await resolvePermissionsForMember({
+    organizationId: normalizeDenTypeId("organization", ctx.organizationId),
+    memberId: normalizeDenTypeId("member", ctx.actor.memberId),
+    database,
+  })
+  return permissions.has("sharing.share_org_wide")
+}
+
 function canUseModel(ctx: ConfigAreaContext, ownerMemberId: string, providerId: string, modelId: string) {
   return resolveAutomationModelAccess({ organizationId: ctx.organizationId, ownerMemberId, providerId, modelId, executionTarget: "desktop" })
     .then(({ ok }) => ok)
@@ -269,6 +281,7 @@ export const membersAutomationsArea = defineConfigArea({
     if (!ctx.importSource || !validAutomationId(op.item.sourceId)) return { block: "An Automation needs its original export source and ID." }
     if (spec.schedule.kind === "calendar" || spec.schedule.kind === "event") return { skip: UNSUPPORTED.event_trigger }
     if (!await automationTargetAllowed(ctx.organizationId, "desktop")) return { skip: DESKTOP_DISABLED }
+    if (spec.orgWide && !await canShareWithEveryone(ctx)) return { skip: ORG_WIDE_PERMISSION_REQUIRED }
     const owner = refs?.find((ref) => ref.path === "owner")
     const ownerRow = owner?.resolution === "target" && owner.id && await activePerson(ctx, owner.id, spec.owner.$ref)
     if (!ownerRow) return { skip: MISSING_OWNER }
@@ -290,7 +303,11 @@ export const membersAutomationsArea = defineConfigArea({
         }
       }
     }
-    return { warnings: ["Imports paused with no next run.", ...(spec.schedule.kind === "once" && spec.schedule.at <= Date.now() ? ["Past date — reschedule to run."] : [])] }
+    return { warnings: [
+      "Imports paused with no next run.",
+      ...(spec.orgWide ? [ORG_WIDE_REVIEW_WARNING] : []),
+      ...(spec.schedule.kind === "once" && spec.schedule.at <= Date.now() ? ["Past date — reschedule to run."] : []),
+    ] }
   },
 
   async apply(ctx, op) {
@@ -308,6 +325,7 @@ export const membersAutomationsArea = defineConfigArea({
     try {
       if (await existingAlias(ctx, source, sourceId)) throw new ConfigCreateSkipped(AUTOMATION_ALREADY_IMPORTED)
       return await ctx.db.transaction(async (tx) => {
+        if (spec.orgWide && !await canShareWithEveryone(ctx, tx)) throw new ConfigCreateSkipped(ORG_WIDE_PERMISSION_REQUIRED)
         const owner = await activePerson(ctx, spec.owner.id, spec.owner.$ref, tx)
         if (!owner) throw new ConfigCreateSkipped(MISSING_OWNER)
         if (!await lockedProvider(ctx, tx, provider)) throw new ConfigCreateSkipped(MISSING_MODEL)

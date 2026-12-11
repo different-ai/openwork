@@ -6,7 +6,7 @@ description: "Download an organization's configuration as one JSON file, review 
 A **config blob** is one JSON file holding all or part of an organization's
 configuration: teams, roles and people, connectors, AI Gateway providers and
 limits, plugins and skills, desktop policies, Workbot, settings and the feature flags
-that are on (28 areas, listed
+that are on (29 areas, listed
 below). You can export it, keep it in version control, edit it, and
 import it again into the same organization or into another OpenWork (for example
 from OpenWork Cloud to a self-hosted Den).
@@ -81,6 +81,7 @@ the file.
 | `members.agent-permissions` | Members › Teams › Agents | `agent_permissions.view` | `agent_permissions.manage` |
 | `members.default-models` | Members › Teams › Models | `inference.view` | `inference.manage` |
 | `members.prompts` | Members › Teams › Prompts | `prompts.view` | `prompts.manage` |
+| `members.automations` | Members › Automations | `sharing.manage_all` | `sharing.manage_all`; sharing with everyone also needs `sharing.share_org_wide` |
 | `connectors.oauth-clients` | Connectors › OAuth apps | `oauth_clients.view` | `oauth_clients.manage` |
 | `connectors.mcp` | Connectors (MCP connections, and built-in ones such as Google Workspace and Microsoft 365) | `connections.view` | `connections.manage`; changing a built-in connection's OAuth app also needs `oauth_clients.manage` |
 | `ai-gateway.providers` | AI Gateway › AI Providers | `gateway_providers.manage` | `gateway_providers.manage` |
@@ -155,7 +156,7 @@ Some areas carry only part of what their screen shows:
   Exporting `plugins.skills` without `plugins.plugins` copies the skill records but
   not their plugin links, so agents cannot load the imported skills. Use **Whole
   organization** to carry People, Plugins, and Skills together.
-- **Automations** (`members.automations`) are included in **Whole organization** and can be unchecked. The file contains member prompts in plain text; keep it confidential. Standalone scheduled Desktop Automations arrive paused with no next run. Owners manage and turn on imported Automations in OpenWork Desktop. Inspect workspace pins and expired one-time dates first: saving edits can turn an Automation on, so edit only when it is safe to run at the destination. The owner must already have joined the target with the same email; import the same file again after later owners join. An existing imported copy will not change, even if its owner edited or enabled it. Review provider access and any unresolved shares; a missing audience is never converted to Everyone. Cloud placement, personal-agent routines, pinned Workflows, calendar/event triggers, archived Automations, and definitions using Desktop-local providers or AI Gateway model aliases do not migrate. Runners and run history are not exported. Team shares are carried only if the destination roster has no additional people. If a share or provider is not ready, that Automation is skipped; retry the same file after provisioning it. Choosing **Drop** on a share also leaves out the whole Automation, not just that share. Verify the download actually contains `members.automations`: a restricted Config token, permissions, or the whole-file size limit can leave it out. Files containing this area require a destination running this release or newer.
+- **Automations** (`members.automations`) are included in **Whole organization** and can be unchecked. The file contains member prompts in plain text; keep it confidential. Standalone scheduled Desktop Automations arrive paused with no next run. Owners manage and turn on imported Automations in OpenWork Desktop. Inspect workspace pins and expired one-time dates first: saving edits can turn an Automation on, so edit only when it is safe to run at the destination. The owner must already have joined the target with the same email; import the same file again after later owners join. An existing imported copy will not change, even if its owner edited or enabled it. Review provider access and any unresolved shares; a missing audience is never converted to Everyone. An Automation shared with Everyone lets every member of the destination organization read its prompt. Cloud placement, personal-agent routines, pinned Workflows, calendar/event triggers, archived Automations, and definitions using Desktop-local providers or AI Gateway model aliases do not migrate. Runners and run history are not exported. Team shares are carried only if the destination roster has no additional people. If a share or provider is not ready, that Automation is skipped; retry the same file after provisioning it. Choosing **Drop** on a share also leaves out the whole Automation, not just that share. Verify the download actually contains `members.automations`: a restricted Config token, permissions, or the whole-file size limit can leave it out. Files containing this area require a destination running this release or newer.
 - **OAuth apps** (`connectors.oauth-clients`) are the organization's own apps for
   the built-in providers, such as Google Workspace or Microsoft 365. The client ID,
   the optional features chosen and the tenant ID are exported; the client secret
@@ -375,6 +376,7 @@ Every apply first saves a **before-snapshot** of the items it is about to write.
 **Restore previous config** (API: `POST …/revert`) creates a new change request
 from it, reviewed and applied like any other: items it created are deleted, items it
 changed are changed back, and changes made since show up as conflicts.
+Restoring does not remove imported Automations. **Restore previous config** is not offered for an Automations-only import.
 
 It restores **configuration only**. It can't undo what the apply set off:
 invitation emails sent, sign-ins revoked or ended, credentials replaced or deleted

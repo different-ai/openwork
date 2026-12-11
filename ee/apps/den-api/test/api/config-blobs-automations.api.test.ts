@@ -221,3 +221,51 @@ test("an oversized Automation selection is never stored; a whole export retains 
     }
   }
 })
+
+test("importing an Automation shared with everyone requires the applying member's share permission", async () => {
+  const source = await den.createOrg(await den.signUp("Sharing source"), "Sharing source")
+  const target = await den.createOrg(await den.signUp("Sharing target"), "Sharing target")
+  const automationOwner = await den.join(target.owner, target.orgId, source.owner)
+  const importer = await den.newMember(target.owner, target.orgId, "Config importer")
+  const src = den.as(source.owner, source.orgId), dest = den.as(target.owner, target.orgId)
+  const limited = den.as(importer, target.orgId), asOwner = den.as(automationOwner, target.orgId)
+  const teamId = await den.createTeam(target.owner, target.orgId, "Config importers", [importer.memberId])
+  const role = status(await dest("POST", "/v1/permissions/sets", {
+    name: "Config without organization sharing", teamIds: [teamId],
+    permissions: [{ key: "sharing.manage_all", status: "allow" }, { key: "sharing.share_org_wide", status: "deny" }],
+  }), 201)
+  const setId = text(field(role, "set", "id"), "Config importer role ID")
+  const changeSharePermission = async (permission: "allow" | "deny") => status(await dest("PUT", `/v1/permissions/sets/${setId}/permissions`, {
+    changes: [{ key: "sharing.share_org_wide", status: permission }],
+  }), 200)
+  const srcProvider = await provider(source.orgId, source.owner.memberId, "sharing-check")
+  await provider(target.orgId, target.owner.memberId, "sharing-check")
+  const shared = await create(src, "Everyone", srcProvider)
+  status(await src("PUT", `/v1/automations/${shared}/sharing`, { orgWide: true, memberIds: [], teamIds: [] }), 200)
+  const blob = status(await src("GET", `/v1/config-blobs/export?areas=${area}`), 200)
+  const skipMessage = "Sharing with everyone requires the Share with everyone permission."
+
+  const denied = await review(limited, blob)
+  assert.equal(field(denied.plan, "summary", "create"), 0)
+  assert.equal(field(denied.plan, "summary", "skip"), 1)
+  assert.ok(JSON.stringify(denied.plan).includes(skipMessage))
+  await apply(limited, denied)
+  assert.equal((await rows(asOwner)).length, 0)
+
+  await changeSharePermission("allow")
+  const allowed = await review(limited, blob)
+  assert.equal(field(allowed.plan, "summary", "create"), 1)
+  assert.ok(JSON.stringify(allowed.plan).includes("Everyone in the destination organization can read this Automation's prompt."))
+  status(await limited("POST", `${allowed.route}/apply`, { planHash: allowed.hash }), 200)
+  await changeSharePermission("deny")
+  const applied = await settle(limited, allowed.route)
+  assert.equal(field(applied, "changeRequest", "status"), "applied")
+  assert.equal(field(applied, "report", "counts", "skipped"), 1)
+  assert.ok(JSON.stringify(field(applied, "report", "items")).includes(skipMessage))
+  assert.equal((await rows(asOwner)).length, 0)
+
+  await apply(dest, await review(dest, blob))
+  const [item] = await rows(asOwner)
+  const id = text(field(item, "automation", "id"), "imported Automation")
+  assert.equal(field(status(await asOwner("GET", `/v1/automations/${id}/sharing`), 200), "orgWide"), true)
+})

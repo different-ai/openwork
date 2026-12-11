@@ -523,8 +523,8 @@ export function formatFieldPath(path: string): string {
 
 export const RESTORE_ACTION_LABEL = "Restore previous config";
 
-export function canRestoreRequest(request: Pick<ConfigChangeRequestSummary, "status" | "revertedByChangeRequestId">, runCount: number): boolean {
-  return (request.status === "applied" || request.status === "failed") && !request.revertedByChangeRequestId && runCount > 0;
+export function canRestoreRequest(request: Pick<ConfigChangeRequestSummary, "status" | "revertedByChangeRequestId" | "areas">, runCount: number): boolean {
+  return (request.status === "applied" || request.status === "failed") && !request.revertedByChangeRequestId && runCount > 0 && request.areas.some((area) => area !== "members.automations");
 }
 
 export function deletesHeading(restore: boolean): string {

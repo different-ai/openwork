@@ -56,11 +56,12 @@ Run `pnpm --filter @openwork-ee/den-api config-blobs:coverage` for the live tabl
 
 | Reason | Count | What |
 |---|---|---|
-| `runtime` | 65 | usage, logs, rollups, buckets and events (gateway, inference, telemetry, audit), sync state of sources, SCIM groups and events (pushed by the IdP), member agent checks and deliveries, sessions, workers, workflow runs |
-| `secret` | 6 | tables holding only credentials: `gateway_provider_credentials` (carried as `$secret` placeholders of `ai-gateway.providers`), LiteLLM issued keys, OpenWork Models upstream keys, analytics settings, the Slack installation, diagnostic credentials |
+| `runtime` | 76 | usage, logs, rollups, buckets and events (gateway, inference, telemetry, audit), sync state of sources, SCIM groups and events (pushed by the IdP), member agent checks and deliveries, sessions, workers, workflow runs |
+| `secret` | 7 | tables holding only credentials: `gateway_provider_credentials` (carried as `$secret` placeholders of `ai-gateway.providers`), LiteLLM issued keys, OpenWork Models upstream keys, analytics settings, the Slack installation, diagnostic credentials |
 | `personal` | 12 | one member's: their Gateway and inference keys, the AI Gateway API keys they create, BYOK member credentials, connected accounts, their agent, artifacts, dashboard apps, intro state |
 | `billing` | 4 | subscriptions, purchases, grants, benefit settings |
-| `platform` | 5 | feature flag change history (`feature_change`; the overrides themselves are `settings.features`), sandbox organizations, managed deployments, account follow-ups |
+| `platform` | 6 | feature flag change history (`feature_change`; the overrides themselves are `settings.features`), sandbox organizations, managed deployments, account follow-ups |
+| `not_yet` | 1 | direct member role assignments (`permission_set_member`) |
 | `config_blobs_internal` | 4 | `config_change_request`, `config_apply_run`, `config_blob_alias`, `config_blob_export` |
 
 Also never exported: the organization's name and slug (target identity; `source` info only), API keys (secrets; recreate them), billing.
