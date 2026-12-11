@@ -5,7 +5,7 @@
 // command or credential.
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { validValueAsk, validValueCommand, validValueUnlock } from "./value-command.mjs";
+import { validRunCommand, validValueAsk, validValueCommand, validValueUnlock } from "./value-command.mjs";
 
 export const COMPUTER_TOOLS = Object.freeze({
   computer_discover: "computer_discover",
@@ -169,7 +169,7 @@ const validShownSeal = (seal) => Array.isArray(seal) && seal.length >= 1 && seal
 const validValueUseTarget = (use) => {
   if (!use || typeof use !== "object") return false;
   const target = /** @type {Record<string, unknown>} */ (use);
-  if (target.kind === "run") return Object.keys(target).length === 2 && validValueCommand(target.command);
+  if (target.kind === "run") return Object.keys(target).length === 2 && validRunCommand(target.command);
   if (target.kind !== "request" || Object.keys(target).length !== 4 + (target.seal === undefined ? 0 : 1) + (target.digest === undefined ? 0 : 1)) return false;
   if (target.digest !== undefined && (typeof target.digest !== "string" || !/^[a-f0-9]{64}$/.test(target.digest))) return false;
   if (typeof target.method !== "string" || !["GET", "POST", "PUT", "PATCH", "DELETE"].includes(target.method)) return false;

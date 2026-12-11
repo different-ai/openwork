@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { COMPUTER_PROTOCOL, createComputerControl } from "../../../packages/computer-use/computer-control.mjs";
 import { createPrivateValueStandingStore, privateValueAccountKey } from "./private-value-standing.mjs";
 import { createPrivateValues, createPrivateValueSwitchStore, privateValueEventReport, privateValueReport } from "./private-values.mjs";
 
@@ -17,7 +18,7 @@ const rule = (dial, extra = {}) => ({ id: "default", secret: "*", place: "*", di
 const layers = (everyone = [], teams = []) => ({ version: 1, organization: "Acme", everyone, teams });
 const offered = (card) => card.limits.decision.offers.filter((o) => o.available).map((o) => o.scope);
 
-async function host(t) {
+async function host(t, approveValues) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "pv-layers-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const storeDir = path.join(dir, "standing");
@@ -25,10 +26,10 @@ async function host(t) {
   const switches = createPrivateValueSwitchStore({ file: path.join(dir, "switches.json") });
   const state = { policy: { enabled: true, scope: member, rules: [], layers: layers() }, cards: [], records: [], events: [], changes: [], scope: undefined, yes: true, pasted: [], onCard: () => {} };
   const values = createPrivateValues({ readPolicy: async () => { if (!state.policy) throw new Error("Unavailable"); return state.policy; }, switches, standing,
-    approveValues: async (_sid, card) => {
+    approveValues: approveValues ?? (async (_sid, card) => {
       state.cards.push(card); state.onCard();
       return { approved: state.yes, values: card.fills.map((_, i) => state.pasted[i] ?? null), keep: card.fills.map(() => false), scope: state.scope };
-    }, grants: { list: () => [], remove: () => false }, secrets: { listAllKept: () => [], forget: () => false, forgetAllKept: () => {} },
+    }), grants: { list: () => [], remove: () => false }, secrets: { listAllKept: () => [], forget: () => false, forgetAllKept: () => {} },
     onRecord: (r) => state.records.push(r), onEvent: (e) => state.events.push(e), onChange: (id) => state.changes.push(id),
   });
   return { values, state, standing, file: path.join(storeDir, `${privateValueAccountKey(member)}.json`),
@@ -36,6 +37,31 @@ async function host(t) {
     last: async (sid = "chat") => (await values.chat(sid)).receipts.at(-1),
     team: (dial, extra) => { state.policy.layers = layers([], [{ name: "Engineering", rules: [rule(dial, extra)] }]); } };
 }
+
+test("the broker approves exact run arguments up to 16,384 joined characters", async (t) => {
+  const cards = [];
+  const control = createComputerControl({
+    adapters: [{ id: "local", label: "This computer", placement: "local", protocol: COMPUTER_PROTOCOL,
+      readiness: async () => ({ readiness: "ready", detail: "" }), connect: async () => { throw new Error("No app is opened in this test."); } }],
+    onRequest: (sessionId, request) => {
+      if (!request) return;
+      cards.push(request);
+      return control.answerRequest({ sessionId, id: request.id, answer: "allow" });
+    },
+  });
+  const { use } = await host(t, (sessionId, card, signal) => control.approveValues({ sessionId, ...card }, { signal }));
+  const program = "deploy.sh";
+  const script = "a".repeat(8_192);
+  const tail = "b".repeat(16_384 - program.length - script.length - 2);
+  const tooLong = run([program, script, `${tail}b`]);
+  assert.equal((await use(tooLong)).approved, false);
+  assert.equal(cards.length, 0);
+
+  const requested = run([program, script, tail]);
+  assert.equal((await use(requested)).approved, true);
+  assert.equal(cards.length, 1);
+  assert.deepEqual(cards[0].credential.use, requested.use);
+});
 
 test("a chat approval follows the same secret to other programs here, not into another chat", async (t) => {
   const { use, values, state, last } = await host(t);
