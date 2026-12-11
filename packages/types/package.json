@@ -616,6 +616,15 @@
       "bun": "./src/den/agent-permissions.ts",
       "default": "./dist/den/agent-permissions.js"
     },
+    "./den/private-value-layers": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/private-value-layers.d.ts",
+        "default": "./src/den/private-value-layers.ts"
+      },
+      "development": "./src/den/private-value-layers.ts",
+      "bun": "./src/den/private-value-layers.ts",
+      "default": "./dist/den/private-value-layers.js"
+    },
     "./den/service-health": {
       "types": {
         "openwork-build": "./dist/types/src/den/service-health.d.ts",
