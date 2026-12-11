@@ -28,7 +28,6 @@ export type SidebarContextValue = {
   developerMode: boolean;
   showSessionActions?: boolean;
   sessionStatusById?: Record<string, string>;
-  sideChatErrorParentIds?: ReadonlySet<string>;
   sideChatCreateDisabledReason?: string;
   sessionAttentionLabelById?: Record<string, string>;
   sessionAttentionSourceById?: Record<string, "child" | "descendant">;
