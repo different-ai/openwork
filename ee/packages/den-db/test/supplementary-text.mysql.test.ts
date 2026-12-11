@@ -123,6 +123,7 @@ test("resuming an empty legacy marker rewrites folded writes on legacy and alrea
   assert.equal((await db.select().from(plugin))[0]?.description, emojiDescription)
 
   await executor.query("CREATE TABLE `__openwork_supplementary_text_repair` (id tinyint PRIMARY KEY) ENGINE=InnoDB")
+  assert.deepEqual(await executor.query("SELECT id FROM `__openwork_supplementary_text_repair`"), [])
   assert.deepEqual(await ensureSupplementaryTextColumns(executor, fenced, () => {}), [])
   assert.deepEqual(await configure(), [])
   assert.equal((await db.select().from(plugin))[0]?.description, emojiDescription)
@@ -215,23 +216,43 @@ test("conversion requires the requested writer acknowledgement and keeps the mar
 
 test("resuming interrupted charset-only conversion preserves literal private-use bytes", mysqlTest, () => fixture("utf8mb3", async ({ executor, configure }) => {
   const marker = "SELECT id FROM `__openwork_supplementary_text_repair`"
+  const markerFields = async () => (await executor.query("SHOW COLUMNS FROM `__openwork_supplementary_text_repair`")).map(({ Field }) => Field)
   const readLiteral = () => executor.query("SELECT HEX(description) AS bytes FROM plugin WHERE id = 'literal'")
   await executor.query("INSERT INTO plugin (id, name, description) VALUES ('literal', 'Literal', ?)", [literal])
   const before = await readLiteral()
   assert.deepEqual(before, [{ bytes: Buffer.from(literal).toString("hex").toUpperCase() }])
   const denyPluginAlter: Executor = { ...executor, async query(sql, args) {
-    if (sql.startsWith("ALTER TABLE ")) assert.deepEqual(await executor.query(marker), [{ id: 1 }])
+    if (sql.startsWith("ALTER TABLE ")) {
+      assert.deepEqual(await markerFields(), ["id", "mode_charset_only"])
+      assert.deepEqual(await executor.query(marker), [])
+    }
     if (sql.startsWith("ALTER TABLE `plugin`")) throw new Error("fixture denied ALTER")
     return executor.query(sql, args)
   } }
   await assert.rejects(ensureSupplementaryTextColumns(denyPluginAlter, fenced, () => {}), /could not convert plugin/)
-  assert.deepEqual(await executor.query(marker), [{ id: 1 }])
+  assert.deepEqual(await markerFields(), ["id", "mode_charset_only"])
+  assert.deepEqual(await executor.query(marker), [])
   assert.deepEqual((await supplementaryTextColumnsWithoutUtf8mb4(executor)).sort(), ["marketplace.description", "marketplace.name", "plugin.description", "plugin.name"])
   await assert.rejects(configure, { code: "SUPPLEMENTARY_TEXT_REPAIR_INCOMPLETE" })
   await ensureSupplementaryTextColumns(executor, fenced, () => {})
   assert.deepEqual(await configure(), [])
   await assert.rejects(executor.query(marker), { errno: 1146 })
   assert.deepEqual(await readLiteral(), before)
+}))
+
+test("an explicit decode opt-in changes an empty charset marker before rewriting and survives a retry", mysqlTest, () => fixture("utf8mb4", async ({ executor, configure }) => {
+  await executor.query("INSERT INTO plugin (id, name, description) VALUES ('folded', 'Folded', ?)", [literal])
+  await executor.query("CREATE TABLE `__openwork_supplementary_text_repair` (id tinyint PRIMARY KEY, mode_charset_only tinyint NOT NULL DEFAULT 1) ENGINE=InnoDB")
+  const interrupted: Executor = { ...executor, async executeUpdate() {
+    assert.deepEqual((await executor.query("SHOW COLUMNS FROM `__openwork_supplementary_text_repair`")).map(({ Field }) => Field), ["id", "mode_decode"])
+    assert.deepEqual(await executor.query("SELECT id FROM `__openwork_supplementary_text_repair`"), [])
+    throw new Error("fixture interrupted rewrite")
+  } }
+  await assert.rejects(ensureSupplementaryTextColumns(interrupted, decode, () => {}), /rewrite failed/)
+  await assert.rejects(configure, { code: "SUPPLEMENTARY_TEXT_REPAIR_INCOMPLETE" })
+  await ensureSupplementaryTextColumns(executor, fenced, () => {})
+  assert.deepEqual(await configure(), [])
+  assert.deepEqual(await executor.query("SELECT description FROM plugin"), [{ description: "🚀" }])
 }))
 
 test("the runtime refuses incomplete supplementary text metadata", mysqlTest, () => fixture("utf8mb4", async ({ executor, configure }) => {

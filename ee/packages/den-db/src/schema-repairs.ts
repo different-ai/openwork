@@ -384,18 +384,28 @@ async function findFoldedText(executor: Executor, table: string, columns: string
 
 export type SupplementaryTextRepairOptions = { writersStopped?: boolean; decodeFoldedRows?: boolean }
 
+function isRepairMarkerColumn(column: Record<string, unknown> | undefined, key: string) {
+  return typeof column?.Type === "string" && /^tinyint(?:\(4\))?$/i.test(column.Type)
+    && column.Null === "NO" && column.Key === key && column.Extra === ""
+}
+
 async function readSupplementaryTextRepairMode(executor: Executor) {
-  let rows: Record<string, unknown>[]
+  let columns: Record<string, unknown>[]
   try {
-    rows = await executor.query(`SELECT id FROM ${quoteIdentifier(SUPPLEMENTARY_TEXT_REPAIR_MARKER)} LIMIT 2`)
+    columns = await executor.query(`SHOW COLUMNS FROM ${quoteIdentifier(SUPPLEMENTARY_TEXT_REPAIR_MARKER)}`)
   } catch (error) {
     if (isMissingTableError(error)) return
     throw error
   }
-  if (rows.length === 0) return "decode"
-  if (rows.length === 1 && rows[0].id === 1) return "charset"
-  if (rows.length === 1 && rows[0].id === 2) return "decode"
-  throw new Error("[den-db] supplementary text repair marker has an unknown mode; keep writers stopped and investigate before proceeding.")
+  const [id, mode] = columns
+  if (id?.Field === "id" && id.Default === null && isRepairMarkerColumn(id, "PRI")) {
+    if (columns.length === 1) return "decode"
+    if (columns.length === 2 && isRepairMarkerColumn(mode, "") && (mode.Default === "1" || mode.Default === 1)) {
+      if (mode.Field === "mode_charset_only") return "charset"
+      if (mode.Field === "mode_decode") return "decode"
+    }
+  }
+  throw new Error("[den-db] supplementary text repair marker has an unknown mode or schema; keep writers stopped and investigate before proceeding.")
 }
 
 async function planSupplementaryTextRepair(executor: Executor, options: SupplementaryTextRepairOptions, allowMissingTables = false) {
@@ -425,9 +435,10 @@ export async function ensureSupplementaryTextColumns(executor: Executor, options
   const marker = quoteIdentifier(SUPPLEMENTARY_TEXT_REPAIR_MARKER)
   try {
     if (!recordedMode) {
-      await runDdl(executor, `CREATE TABLE ${marker} (id tinyint PRIMARY KEY) ENGINE=InnoDB AS SELECT ${executeUpdate ? 2 : 1} AS id`)
+      const mode = executeUpdate ? "mode_decode" : "mode_charset_only"
+      await runDdl(executor, `CREATE TABLE ${marker} (id tinyint PRIMARY KEY, ${mode} tinyint NOT NULL DEFAULT 1) ENGINE=InnoDB`)
     } else if (recordedMode === "charset" && executeUpdate) {
-      if (await executeUpdate(`UPDATE ${marker} SET id = 2 WHERE id = 1`, []) !== 1) throw new Error("Unexpected repair mode update count")
+      await runDdl(executor, `ALTER TABLE ${marker} RENAME COLUMN mode_charset_only TO mode_decode`)
     }
   } catch {
     throw new Error("[den-db] could not record supplementary text repair state; no conversion attempted. Check permissions and retry with writers stopped.")

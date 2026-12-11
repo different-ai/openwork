@@ -5,7 +5,9 @@ import {
   supplementaryTextColumnsWithoutUtf8mb4, supplementaryTextRepairPending, type Executor,
 } from "../src/schema-repairs.ts"
 
-function metadataExecutor(charset: "utf8mb3" | "utf8mb4", options: { incomplete?: boolean; marker?: boolean; missingTable?: string } = {}): Executor {
+const markerId = { Field: "id", Type: "tinyint", Null: "NO", Key: "PRI", Default: null, Extra: "" }
+
+function metadataExecutor(charset: "utf8mb3" | "utf8mb4", options: { incomplete?: boolean; marker?: Record<string, unknown>[]; missingTable?: string } = {}): Executor {
   return { async query(sql, args = []) {
     if (sql.includes("FROM information_schema.COLUMNS")) {
       const [table, ...names] = args
@@ -14,8 +16,8 @@ function metadataExecutor(charset: "utf8mb3" | "utf8mb4", options: { incomplete?
         .map((name) => ({ name, type: "text", nullable: "YES", charset }))
     }
     if (sql.includes("FROM information_schema.TABLES")) return args[0] === options.missingTable ? [] : [{ present: 1 }]
-    if (sql === "SELECT id FROM `__openwork_supplementary_text_repair` LIMIT 2") {
-      if (options.marker) return []
+    if (sql === "SHOW COLUMNS FROM `__openwork_supplementary_text_repair`") {
+      if (options.marker) return options.marker
       throw Object.assign(new Error("No marker"), { errno: 1146 })
     }
     assert.fail(`Expected metadata queries only, got ${sql}`)
@@ -56,12 +58,41 @@ test("omitting the writer acknowledgement prevents all mutation for conversion, 
   const expected = /DEN_DB_UTF8MB4_WRITERS_STOPPED=1.*--set migrations.writersStoppedForUtf8mb4=true/
   await assert.rejects(ensureSchemaRepairs(metadataExecutor("utf8mb3")), expected)
   await assert.rejects(ensureSupplementaryTextColumns(metadataExecutor("utf8mb4"), { decodeFoldedRows: true }), expected)
-  await assert.rejects(ensureSupplementaryTextColumns(metadataExecutor("utf8mb4", { marker: true })), expected)
+  await assert.rejects(ensureSupplementaryTextColumns(metadataExecutor("utf8mb4", { marker: [markerId] })), expected)
 })
 
 test("decode requires affected-row reporting before marker creation or ALTER", async () => {
   await assert.rejects(ensureSupplementaryTextColumns(metadataExecutor("utf8mb3"), { writersStopped: true, decodeFoldedRows: true }), /requires an executor with executeUpdate/)
-  await assert.rejects(ensureSupplementaryTextColumns(metadataExecutor("utf8mb4", { marker: true }), { writersStopped: true }), /requires an executor with executeUpdate/)
+  await assert.rejects(ensureSupplementaryTextColumns(metadataExecutor("utf8mb4", { marker: [markerId] }), { writersStopped: true }), /requires an executor with executeUpdate/)
+})
+
+test("both modes record intent in a plain CREATE TABLE without AS SELECT", async () => {
+  for (const [decodeFoldedRows, mode] of [[false, "mode_charset_only"], [true, "mode_decode"]] as const) {
+    const metadata = metadataExecutor("utf8mb3")
+    const creation: string[] = []
+    await assert.rejects(ensureSupplementaryTextColumns({
+      async query(sql, args) {
+        if (sql.startsWith("CREATE TABLE")) {
+          creation.push(sql)
+          throw new Error("fixture stops after recording the CREATE statement")
+        }
+        return metadata.query(sql, args)
+      },
+      executeUpdate: async () => assert.fail("no rewrite before marker creation"),
+    }, { writersStopped: true, decodeFoldedRows }), /could not record supplementary text repair state/)
+    assert.deepEqual(creation, [`CREATE TABLE \`__openwork_supplementary_text_repair\` (id tinyint PRIMARY KEY, ${mode} tinyint NOT NULL DEFAULT 1) ENGINE=InnoDB`])
+    assert.doesNotMatch(creation.join(" "), /\bAS\s+SELECT\b/i)
+  }
+})
+
+test("a marker with unknown or conflicting schema fails closed before any mutation", async () => {
+  const charsetColumn = { Field: "mode_charset_only", Type: "tinyint", Null: "NO", Key: "", Default: "1", Extra: "" }
+  for (const marker of [
+    [{ ...markerId, Key: "" }],
+    [markerId, { ...charsetColumn, Field: "unexpected_mode" }],
+    [markerId, { ...charsetColumn, Default: "0" }],
+    [markerId, charsetColumn, { ...charsetColumn, Field: "mode_decode" }],
+  ]) await assert.rejects(ensureSupplementaryTextColumns(metadataExecutor("utf8mb3", { marker }), { writersStopped: true }), /unknown mode or schema/)
 })
 
 test("the direct runtime marker probe distinguishes an empty table, genuine absence, and access denial", async () => {

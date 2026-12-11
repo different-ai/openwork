@@ -135,6 +135,9 @@ export async function initializeDenDb(executor: Executor) {
   }
 }
 
+/** Trusted historical migration files 0007, 0010, and 0011 contain multiple statements without breakpoints. */
+export const bootstrapMigrationSqlOptions = { multipleStatements: true }
+
 export async function bootstrapDenDb() {
   if (await administratorRecoveryRequestedFromEnv()) {
     const check = await createExecutor()
@@ -150,7 +153,7 @@ export async function bootstrapDenDb() {
     await recoverAdministratorsFromEnv()
     return
   }
-  const executor = await createMysqlExecutor({ ...mysqlConnectionConfigFromEnv(), multipleStatements: true })
+  const executor = await createMysqlExecutor({ ...mysqlConnectionConfigFromEnv(), ...bootstrapMigrationSqlOptions })
   const log = console.log
   try {
     await withMigrationLock(executor, { advisoryLock: true, log }, async () => {
