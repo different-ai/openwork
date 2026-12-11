@@ -55,7 +55,7 @@ type Harness = { sent: Request[]; logs: GatewayRequestLogRow[]; priced: (boolean
 type UsageFixture = {
   providerId?: string
   selectedModel?: string
-  responseModel?: string
+  responseModel?: string | null
   reportedCost?: number
   stream?: boolean
   rejectUnpriced?: boolean
@@ -78,7 +78,8 @@ function app(settings: Record<string, unknown>, cost: Record<string, number> | n
     fetch: async (input, init) => {
       harness.sent.push(new Request(input, init))
       const completion = {
-        id: "chatcmpl-1", object: "chat.completion", model: usage.responseModel ?? selectedModel,
+        id: "chatcmpl-1", object: "chat.completion",
+        ...(usage.responseModel === null ? {} : { model: usage.responseModel ?? selectedModel }),
         choices: [{ index: 0, message: { role: "assistant", content: "OK" }, finish_reason: "stop" }],
         usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500, cost: usage.reportedCost },
       }
@@ -227,7 +228,40 @@ test("tracked unpriced routes check admission and keep reported cost, including 
   assert.equal(log?.metadata?.spend_tracking, "disabled")
 })
 
-test("a mixed-price alias uses only an identified target or upstream cost", async () => {
+test("a fully priced mixed route passes hard-limit admission and settles with the best available price", async () => {
+  const selectedModel = "routes/production"
+  const pricingTargets = [
+    { target: "first/model-a", cost: { input: 2, output: 8 } },
+    { target: "second/model-b", cost: { input: 4, output: 6 } },
+  ]
+  const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: {
+    trackUsageCosts: true, upstream: [{ id: selectedModel, config: { pricingTargets } }],
+  } }
+  for (const stream of [false, true]) {
+    for (const [responseModel, reportedCost, expected, source] of [
+      ["first/model-a", undefined, 6000, "catalog_estimate"],
+      ["model-b", undefined, 7000, "catalog_estimate"],
+      [selectedModel, undefined, 8000, "route_upper_bound_estimate"],
+      ["production", undefined, 8000, "route_upper_bound_estimate"],
+      ["unknown", undefined, 8000, "route_upper_bound_estimate"],
+      [null, undefined, 8000, "route_upper_bound_estimate"],
+      [selectedModel, 0.005, 5000, "upstream"],
+    ] as const) {
+      const { harness, send } = app(settings, null, { providerId: "truefoundry", selectedModel, responseModel, reportedCost, stream, rejectUnpriced: true })
+      const response = await send()
+      assert.equal(response.status, 200, String(responseModel))
+      await response.text()
+      const log = await settled(harness)
+      assert.deepEqual(harness.priced, [true])
+      assert.equal(harness.sent.length, 1)
+      assert.equal(log?.upstream_model, selectedModel)
+      assert.equal(log?.cost_micro_usd, expected, String(responseModel))
+      assert.equal(log?.metadata?.cost_source, source)
+    }
+  }
+})
+
+test("a partially priced alias uses only an identified target or upstream cost", async () => {
   const selectedModel = "routes/production"
   const pricingTargets = [
     { target: "first/model-a", cost: { input: 2, output: 8 } },

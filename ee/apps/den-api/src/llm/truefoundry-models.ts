@@ -93,6 +93,8 @@ export function trueFoundryModelConfig(id: string, match: { provider: ModelsDevP
 export function trueFoundryVirtualModelConfig(id: string, targets: readonly string[], providers: readonly ModelsDevProvider[]): JsonRecord {
   const base = trueFoundryModelConfig(id, null)
   const matches = [...new Set(targets)].map((target) => {
+    // Strip only the TrueFoundry account. The remaining exact key can encode a
+    // Bedrock region, inference profile or version with a different price.
     const { model } = splitTrueFoundryModelId(target)
     const candidates = providers.flatMap((provider) =>
       provider.models.filter((entry) => entry.id === model).map((entry) => ({ provider: provider.id, model: entry })),

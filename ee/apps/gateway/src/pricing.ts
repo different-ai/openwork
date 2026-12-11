@@ -14,6 +14,7 @@ export type ModelPrice = {
 
 export type PricingCatalog = {
   getModelPrice(providerId: string, modelId: string, responseModel?: string | null): ModelPrice | null
+  getRouteUpperBoundPrice?(providerId: string, modelId: string): ModelPrice | null
 }
 
 export type CostEstimateInput = {
@@ -91,21 +92,58 @@ export function fixedModelPricing(providerId: string, modelId: string, price: Mo
   }
 }
 
+function maximumRates(prices: readonly ModelPrice[]): ModelPrice {
+  const max = (rate: (price: ModelPrice) => number) => prices.reduce((highest, price) => Math.max(highest, rate(price)), 0)
+  return {
+    input: max((price) => price.input),
+    output: max((price) => price.output),
+    cacheRead: max((price) => price.cacheRead ?? price.input),
+    cacheWrite: max((price) => price.cacheWrite ?? price.input),
+    reasoning: max((price) => price.reasoning ?? price.output),
+  }
+}
+
+function priceAtContext(price: ModelPrice, applies: (threshold: number) => boolean): ModelPrice {
+  let effective = price
+  for (const tier of price.contextTiers ?? []) if (applies(tier.above)) effective = tier.price
+  return effective
+}
+
+function upperBoundPrice(prices: readonly ModelPrice[]): ModelPrice {
+  const thresholds = [...new Set(prices.flatMap((price) => price.contextTiers?.map(({ above }) => above) ?? []))].sort((a, b) => a - b)
+  return {
+    ...maximumRates(prices),
+    contextTiers: thresholds.map((above) => ({
+      above,
+      price: maximumRates(prices.map((price) => priceAtContext(price, (threshold) => threshold <= above))),
+    })),
+  }
+}
+
 export function trueFoundryRequestPricing(settings: unknown, modelId: string, config: unknown): PricingCatalog {
-  const price = readModelPrice(config)
-  const fixed = fixedModelPricing("truefoundry", modelId, price)
-  if (price) return fixed
   const upstream = isRecord(settings) && isRecord(settings.truefoundry) ? settings.truefoundry.upstream : null
   const model: unknown = Array.isArray(upstream) ? upstream.find((entry: unknown) => isRecord(entry) && entry.id === modelId) : null
-  if (!isRecord(model) || !isRecord(model.config) || !Array.isArray(model.config.pricingTargets)) return fixed
-  const targets: unknown[] = model.config.pricingTargets
-
+  if (!isRecord(model) || !isRecord(model.config) || !("pricingTargets" in model.config)) {
+    return fixedModelPricing("truefoundry", modelId, readModelPrice(config))
+  }
+  // Current discovery wins over any fixed price carried by the selected grant.
+  const entries: unknown[] = Array.isArray(model.config.pricingTargets) ? model.config.pricingTargets : []
+  const targets = entries.map((entry) => ({
+    id: isRecord(entry) && typeof entry.target === "string" ? entry.target : null,
+    price: readModelPrice(entry),
+  }))
+  const prices = targets.flatMap(({ id, price }) => id && price ? [price] : [])
+  const upperBound = prices.length > 0 && prices.length === targets.length ? upperBoundPrice(prices) : null
+  const alias = splitTrueFoundryModelId(modelId).model
+  const isSelected = (provider: string, selected: string) => provider === "truefoundry" && selected === modelId
   return {
     getModelPrice(provider, selected, response) {
-      if (provider !== "truefoundry" || selected !== modelId || !response || response === selected) return null
-      const matches = targets.filter((entry: unknown) => isRecord(entry) && typeof entry.target === "string" &&
-        (entry.target === response || splitTrueFoundryModelId(entry.target).model === response))
-      return matches.length === 1 ? readModelPrice(matches[0]) : null
+      if (!isSelected(provider, selected) || !response || response === selected || response === alias) return null
+      const matches = targets.filter(({ id }) => id && (id === response || splitTrueFoundryModelId(id).model === response))
+      return matches.length === 1 ? matches[0]!.price : null
+    },
+    getRouteUpperBoundPrice(provider, selected) {
+      return isSelected(provider, selected) ? upperBound : null
     },
   }
 }
@@ -125,8 +163,8 @@ function tokens(value: number | null) {
 }
 
 export function estimateCostMicroUsd(input: CostEstimateInput, catalog: PricingCatalog = loadPricingCatalogFromFile()): number | null {
-  let price = catalog.getModelPrice(input.providerId, input.modelId, input.responseModel)
-  if (!price) return null
+  const basePrice = catalog.getModelPrice(input.providerId, input.modelId, input.responseModel)
+  if (!basePrice) return null
   if (input.inputTokens === null || input.outputTokens === null
     || Object.values(input).some((value) => typeof value === "number" && (!Number.isFinite(value) || value < 0))) return null
   const disjointCache = input.protocol === "anthropic_messages" || input.protocol === "bedrock_converse"
@@ -135,7 +173,7 @@ export function estimateCostMicroUsd(input: CostEstimateInput, catalog: PricingC
   const contextTokens = input.inputTokens + (disjointCache ? cache : 0)
   const uncachedInput = input.inputTokens - (disjointCache ? 0 : cache)
   if (uncachedInput < 0) return null
-  for (const tier of price.contextTiers ?? []) if (contextTokens > tier.above) price = tier.price
+  const price = priceAtContext(basePrice, (threshold) => contextTokens > threshold)
   const separateReasoning = input.protocol === "google_generate_content"
   const microUsd =
     uncachedInput * price.input +
