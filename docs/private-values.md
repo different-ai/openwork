@@ -143,6 +143,12 @@ once" is also a separate button when the suggestion is longer. If once is
 suggested, the separate button offers the shortest longer choice. When no
 longer approval is available, "Allow once" is the only approval button.
 
+![The prompt for a first use: one question, and one primary button that holds the suggested choice and the menu of the others](private-values/prompt-split-button.png)
+
+![The menu of choices, one line each, with a lock on the one that is not available](private-values/prompt-menu.png)
+
+![With a locked "Ask every time" rule, the lock line names who set it and "Allow once" is the only choice](private-values/prompt-ask-every-time.png)
+
 ### Receipts and keys in the chat
 
 At the end of the transcript, receipts list the last 50 decisions in this
@@ -165,6 +171,8 @@ mode for programs, even without a prior program approval. It starts off. The
 switch is available only when the rules for programs allow at least a chat
 approval. Each use is checked again. Hands-off never covers a new website,
 hidden characters or a needed paste. It does not approve page fills or requests.
+
+![Receipts at the end of the transcript and the keys pill showing hands-off mode](private-values/receipts-and-keys.png)
 
 ## Pasting a value
 
@@ -355,6 +363,8 @@ once, chat or always on the card. Changing the dial does not revoke approvals
 or force a card for a use already allowed. The organization can cap the dial;
 a narrower rule for a particular use can shorten the suggestion on its card.
 
+![Settings with the Ask dial capped by the organization, the three switches and the list of secrets](private-values/settings.png)
+
 Under **Where values come from**, three switches start on. They and the Ask
 dial are saved on this computer and apply to every workspace and chat.
 
@@ -395,6 +405,8 @@ With the feature on, Members › Teams › Everyone › Browser and each team's
 Browser tab have a "Private values" group below "Websites".
 
 ### When members are asked
+
+![The admin's rules for Everyone: the default rule set to Ask every time and locked, and a preview of who decides](private-values/admin-rules.png)
 
 "Any private value, anywhere" is the default rule. Use "Add a rule" for a
 route: which secrets, where they go, and when to ask. Each list holds up to
