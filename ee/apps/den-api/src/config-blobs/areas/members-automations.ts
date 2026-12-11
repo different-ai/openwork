@@ -17,14 +17,14 @@ import { ConfigCreateSkipped, defineConfigArea, type ConfigAreaContext, type Con
 import { ConfigApplyError } from "./route-support.js"
 
 export const AUTOMATIONS_AREA = "members.automations"
-export const AUTOMATION_ALREADY_IMPORTED = "This source Automation was already imported. The destination copy is left as it is."
+export const AUTOMATION_ALREADY_IMPORTED = "Already imported. The destination copy is left unchanged."
 const MISSING_OWNER = "The owner is not an active member with the same email. Import again after they join."
 const MISSING_MODEL = "The provider or model is not available to this owner. Import again once the provider and model access are available."
 const MISSING_SHARE = "A shared member has not joined or no longer has the same email. Import again after they join."
 const MISSING_TEAM = "A shared team is missing. Import again after the matching team is available."
-const WIDER_TEAM = "The destination team includes additional people or its roster cannot be verified. This Automation was skipped; review the team before re-importing."
-const ORG_WIDE_PERMISSION_REQUIRED = "Sharing with everyone requires the Share with everyone permission."
-const ORG_WIDE_REVIEW_WARNING = "Everyone in the destination can read this prompt unless you skip this Automation."
+const WIDER_TEAM = "The destination team has extra members or an unverified roster. Review the team before re-importing."
+const ORG_WIDE_PERMISSION_REQUIRED = "Shared with everyone. You need the Share with everyone permission to import this Automation."
+const ORG_WIDE_REVIEW_WARNING = "Everyone in this organization will be able to read this prompt. Leave this item out of the change to skip importing it."
 const DESKTOP_DISABLED = "Desktop Automations are disabled here. Import again after they are enabled."
 const unsupportedCodeSchema = z.enum(["archived", "personal_agent", "saved_script", "event_trigger", "owner", "definition", "cloud", "provider"])
 const UNSUPPORTED = {
@@ -33,9 +33,9 @@ const UNSUPPORTED = {
   saved_script: "Pinned Workflow Automations are not imported; their saved version does not travel.",
   event_trigger: "Calendar and event Automations are not imported; their trigger connections do not travel.",
   owner: "The source Automation has no active owner.",
-  definition: "The source Automation has an unsupported or incomplete definition.",
-  cloud: "Cloud Automations do not migrate in this version.",
-  provider: "Only BYOK and OpenWork models can be moved in this version. Desktop-local providers and AI Gateway model aliases do not migrate.",
+  definition: "This Automation cannot be imported because its exported definition is incomplete or unsupported.",
+  cloud: "Cloud Automations are not imported.",
+  provider: "Desktop-local providers and AI Gateway model aliases are not imported.",
 } satisfies Record<z.infer<typeof unsupportedCodeSchema>, string>
 
 const definitionFields = {
@@ -276,9 +276,9 @@ export const membersAutomationsArea = defineConfigArea({
     const unsupported = skippedSchema.safeParse(op.item.spec)
     if (unsupported.success) return { skip: UNSUPPORTED[unsupported.data.unsupported] }
     const parsed = definitionSchema.safeParse(op.item.spec)
-    if (!parsed.success) return { block: "Invalid Automation definition." }
+    if (!parsed.success) return { block: "This Automation definition is unreadable. Export a fresh file and try again." }
     const spec = parsed.data
-    if (!ctx.importSource || !validAutomationId(op.item.sourceId)) return { block: "An Automation needs its original export source and ID." }
+    if (!ctx.importSource || !validAutomationId(op.item.sourceId)) return { block: "Missing export metadata for this Automation. Export a fresh file and try again." }
     if (spec.schedule.kind === "calendar" || spec.schedule.kind === "event") return { skip: UNSUPPORTED.event_trigger }
     if (!await automationTargetAllowed(ctx.organizationId, "desktop")) return { skip: DESKTOP_DISABLED }
     if (spec.orgWide && !await canShareWithEveryone(ctx)) return { skip: ORG_WIDE_PERMISSION_REQUIRED }
@@ -306,7 +306,7 @@ export const membersAutomationsArea = defineConfigArea({
     return { warnings: [
       "Imports paused with no next run.",
       ...(spec.orgWide ? [ORG_WIDE_REVIEW_WARNING] : []),
-      ...(spec.schedule.kind === "once" && spec.schedule.at <= Date.now() ? ["Past date — reschedule to run."] : []),
+      ...(spec.schedule.kind === "once" && spec.schedule.at <= Date.now() ? ["Past date. Reschedule to run."] : []),
     ] }
   },
 
@@ -314,9 +314,9 @@ export const membersAutomationsArea = defineConfigArea({
     if (op.kind !== "create") return { localId: op.targetId, steps: [] }
     const source = ctx.importSource
     const sourceId = op.item.sourceId
-    if (!source?.changeRequestId || !sourceId || !validAutomationId(sourceId)) throw new ConfigApplyError("automation_source_required", "The original export source and Automation ID are required.", 400)
+    if (!source?.changeRequestId || !sourceId || !validAutomationId(sourceId)) throw new ConfigApplyError("automation_source_required", "Missing export metadata for this Automation. Export a fresh file and try again.", 400)
     const parsed = resolvedSchema.safeParse(op.item.spec)
-    if (!parsed.success) throw new ConfigApplyError("invalid_automation_spec", "Invalid Automation definition or reference.", 400)
+    if (!parsed.success) throw new ConfigApplyError("invalid_automation_spec", "This Automation definition or reference is unreadable.", 400)
     const spec = parsed.data
     const provider = providerId(spec)
     if (!provider) throw new ConfigCreateSkipped(MISSING_MODEL)
@@ -334,7 +334,7 @@ export const membersAutomationsArea = defineConfigArea({
         }
         const model = { providerId: provider, modelId: spec.modelId, variant: spec.modelVariant ?? null }
         const common = { name: op.item.name.trim(), schedule: spec.schedule }
-        if (!common.name || common.name.length > 120) throw new ConfigApplyError("invalid_automation_name", "The Automation name is invalid.", 400)
+        if (!common.name || common.name.length > 120) throw new ConfigApplyError("invalid_automation_name", "The Automation name must be 1 to 120 characters.", 400)
         const definition: CreateAutomationDefinition = { ...common, model, instructions: spec.instructions, workspaceId: spec.workspaceId }
         const members = new Set<typeof MemberTable.$inferSelect.id>()
         const teams = new Set<typeof TeamTable.$inferSelect.id>()

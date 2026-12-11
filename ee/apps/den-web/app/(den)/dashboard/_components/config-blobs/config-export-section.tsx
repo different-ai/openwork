@@ -74,6 +74,7 @@ export function ConfigExportSection({ omission, onOmission }: {
     if (!orgId || disabledReason) return;
     setPreparing(true);
     setError(null);
+    onOmission(null);
     try {
       const path = configBlobPaths.export(wholeOrganization ? null : exportAreasParam(areas, selected));
       await download(path, configExportFileName(activeOrg?.slug), EXPORT_FAILED, ({ fileName, omission: reason }) => {
@@ -88,37 +89,37 @@ export function ConfigExportSection({ omission, onOmission }: {
   }
 
   const prepareButton = (position: ConfigExportOmission["position"]) => (
-    <div className="flex min-w-0 flex-col gap-2">
-      <div className="flex flex-wrap items-center justify-end gap-3">
-        {disabledReason && !areasQuery.isPending ? <p className="text-[12px] text-gray-500" data-testid={`config-export-disabled-reason-${position}`}>{disabledReason}</p> : null}
-        <DenButton
-          icon={Download}
-          size="sm"
-          loading={preparing}
-          disabled={Boolean(disabledReason) || areasQuery.isPending}
-          onClick={() => void prepareDownload(position)}
-          data-testid={position === "top" ? "config-export-download" : "config-export-download-bottom"}
-        >
-          {preparing ? "Preparing download…" : "Prepare download"}
-        </DenButton>
-      </div>
-      {omission && (wholeOrganization ? position === "top" : position === omission.position) ? (
-        <div role="status" data-testid="config-export-omission" className="flex min-w-0 flex-wrap items-center justify-between gap-3 border-y border-gray-200 py-3 text-[13px] text-gray-700">
-          <div className="min-w-0">
-            <p className="break-all font-medium text-gray-950">{omission.fileName}</p>
-            <p>Downloaded without Desktop Automations. {OMISSION_COPY[omission.reason]}</p>
-          </div>
-          {omission.reason === "size" && canExportAutomations ? (
-            <DenButton variant="secondary" size="sm" disabled={preparing} onClick={() => {
-              setWholeOrganization(false);
-              setSelected(new Set(["members.automations"]));
-              setError(null);
-            }}>Select Automations only</DenButton>
-          ) : null}
-        </div>
-      ) : null}
+    <div className="flex flex-wrap items-center justify-end gap-3">
+      {disabledReason && !areasQuery.isPending ? <p className="text-[12px] text-gray-500" data-testid={`config-export-disabled-reason-${position}`}>{disabledReason}</p> : null}
+      <DenButton
+        icon={Download}
+        size="sm"
+        loading={preparing}
+        disabled={Boolean(disabledReason) || areasQuery.isPending}
+        onClick={() => void prepareDownload(position)}
+        data-testid={position === "top" ? "config-export-download" : "config-export-download-bottom"}
+      >
+        {preparing ? "Preparing download…" : "Prepare download"}
+      </DenButton>
     </div>
   );
+
+  const automationsOnly = !wholeOrganization && selected.size === 1 && selected.has("members.automations");
+  const omissionRow = (position: ConfigExportOmission["position"]) => omission && (wholeOrganization ? position === "top" : position === omission.position) ? (
+    <div role="status" data-testid="config-export-omission" className="flex w-full min-w-0 flex-wrap items-center justify-between gap-3 border-y border-gray-200 py-3 text-[13px] text-gray-700">
+      <div className="min-w-0">
+        <p className="break-all font-medium text-gray-950">{omission.fileName}</p>
+        <p>Downloaded without Desktop Automations. {OMISSION_COPY[omission.reason]}</p>
+      </div>
+      {omission.reason === "size" && canExportAutomations && !automationsOnly ? (
+        <DenButton variant="secondary" size="sm" disabled={preparing} onClick={() => {
+          setWholeOrganization(false);
+          setSelected(new Set(["members.automations"]));
+          setError(null);
+        }}>Select Automations only</DenButton>
+      ) : null}
+    </div>
+  ) : null;
 
   return (
     <section className="flex flex-col gap-6" aria-label="Export" data-testid="config-export">
@@ -145,14 +146,17 @@ export function ConfigExportSection({ omission, onOmission }: {
       <DenNotice
         tone="neutral"
         presentation="inline"
-        message="Keep the download confidential because skill content and Automation prompts are in plain text."
+        message="Skill content and Automation prompts are plain text. Keep the download confidential."
         action={<DenButton href={`${getLibraryRoute(activeOrg?.slug)}/private-skills`} variant="secondary" size="sm">Move my private skills</DenButton>}
       />
 
       {areasQuery.isError ? (
         <DenNotice tone="error" message={areasQuery.error.message} action={<DenButton variant="secondary" size="sm" onClick={() => void areasQuery.refetch()}>Try again</DenButton>} />
       ) : wholeOrganization ? (
-        prepareButton("top")
+        <>
+          {prepareButton("top")}
+          {omissionRow("top")}
+        </>
       ) : (
         <section className="flex flex-col gap-4" aria-labelledby="config-export-select-title" data-testid="config-export-select">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -164,6 +168,7 @@ export function ConfigExportSection({ omission, onOmission }: {
             </div>
             {prepareButton("top")}
           </div>
+          {omissionRow("top")}
 
           {areasQuery.isPending ? (
             <div className="flex flex-col gap-3" aria-busy="true">
@@ -210,6 +215,7 @@ export function ConfigExportSection({ omission, onOmission }: {
 
           <p className="text-[12px] text-gray-500">Never exported: credentials and API keys, billing, usage and activity history.</p>
           {prepareButton("bottom")}
+          {omissionRow("bottom")}
         </section>
       )}
 

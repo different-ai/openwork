@@ -313,7 +313,7 @@ export function buildPlan(input: BuildPlanInput): BuildPlanResult {
         targetRev: itemRev(state.area, target),
       }
       const draft: Draft = { item }
-      if (state.area.createOnly) item.reasons = ["this area only creates new items"]
+      if (state.area.createOnly) item.reasons = ["Only creates new items."]
       else if (input.mode === "merge") item.reasons = [notInBlob]
       else if (!deleteTicks.has(`${state.area.key}\u0000${target.id}`)) item.reasons = [`${notInBlob} — tick to delete`]
       else {
@@ -439,7 +439,7 @@ export function buildPlan(input: BuildPlanInput): BuildPlanResult {
       if (area.createOnly && match.target) {
         item.op = "unchanged"
         item.flags = []
-        item.reasons = ["existing item left as it is"]
+        item.reasons = ["Existing item left unchanged."]
         continue
       }
 

@@ -230,7 +230,7 @@ export function createRefResolver(input: RefResolverInput): (itemArea: ConfigAre
       const stable = stableIndex(area)
       const planned = input.scope.has(area) ? stable.blob.get(handle) ?? [] : []
       const target = stable.target.get(handle) ?? []
-      if (planned.length > 1 || target.length > 1) return { kind: "unresolved", reason: "More than one provider has this stable key. Choose a provider explicitly." }
+      if (planned.length > 1 || target.length > 1) return { kind: "unresolved", reason: "More than one provider matches this key." }
       if (planned[0]) return fromBlobMatch(area, planned[0])
       if (target[0]) return { kind: "target", id: target[0].id, via: "target" }
     }

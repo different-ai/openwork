@@ -20,7 +20,7 @@ test("Config export notices and download headers survive the browser proxy", asy
   let reason: string | null = null;
   let zip = false;
   let refused = false;
-  const fileLimitError = { error: "export_too_large", message: "This selection exceeds the Config file limit." };
+  const fileLimitError = { error: "export_too_large", message: "Desktop Automations exceed the Config file limit and cannot be exported in one file." };
 
   context.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;

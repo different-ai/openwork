@@ -63,9 +63,10 @@ function ApplyRun({ run, areaLabel, canRestore, latest }: {
   const omitted = leftOut + automationSkips;
   const unchanged = run.counts.noop + alreadyImported;
   const hasAutomationOutcome = paused + omitted + alreadyImported > 0;
+  const done = run.counts.applied - paused;
   const summary = hasAutomationOutcome ? [
-    `${run.counts.applied} done`,
-    ...(paused > 0 ? [`${paused} paused`] : []),
+    ...(done > 0 ? [`${done} done`] : []),
+    ...(paused > 0 ? [`${paused} imported paused`] : []),
     ...(omitted > 0 ? [`${omitted} left out`] : []),
     ...(unchanged > 0 ? [`${unchanged} unchanged`] : []),
     ...(run.counts.failed > 0 ? [`${run.counts.failed} failed`] : []),

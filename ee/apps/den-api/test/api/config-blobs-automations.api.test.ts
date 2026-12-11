@@ -117,12 +117,12 @@ test("Desktop Config migration skips missing audiences and imports once, paused,
   const added = createDenTypeId("teamMember")
   await mysql.execute("INSERT INTO team_member (id, team_id, org_membership_id) VALUES (?,?,?)", [added, destTeam, destRecipient.memberId])
   const wider = await review(dest, blob)
-  assert.match(JSON.stringify(wider.plan), /destination team includes additional people/)
+  assert.match(JSON.stringify(wider.plan), /destination team has extra members/)
   await apply(dest, wider)
   assert.equal((await rows(b)).length, 1)
   await mysql.execute("DELETE FROM team_member WHERE team_id = ?", [destTeam])
   const empty = await review(dest, blob)
-  assert.match(JSON.stringify(empty.plan), /its roster cannot be verified/)
+  assert.match(JSON.stringify(empty.plan), /an unverified roster/)
   await apply(dest, empty)
   assert.equal((await rows(b)).length, 1)
   await mysql.execute("INSERT INTO team_member (id, team_id, org_membership_id) VALUES (?,?,?)", [createDenTypeId("teamMember"), destTeam, destOwner.memberId])
@@ -210,6 +210,9 @@ test("an oversized Automation selection is never stored; a whole export retains 
   const before = await records()
   const tooLarge = status(await api("GET", `/v1/config-blobs/export?areas=${area}`), 413)
   assert.equal(field(tooLarge, "error"), "export_too_large")
+  assert.equal(field(tooLarge, "message"), "Desktop Automations exceed the Config file limit and cannot be exported in one file.")
+  const mixedTooLarge = status(await api("GET", `/v1/config-blobs/export?areas=settings.general,${area}`), 413)
+  assert.equal(field(mixedTooLarge, "message"), field(tooLarge, "message"))
   assert.deepEqual(await records(), before)
   for (const format of ["auto", "zip"]) {
     const response = await api("GET", `/v1/config-blobs/export?format=${format}`)
@@ -246,7 +249,7 @@ test("importing an Automation shared with everyone requires the applying member'
   const shared = await create(src, "Everyone", srcProvider)
   status(await src("PUT", `/v1/automations/${shared}/sharing`, { orgWide: true, memberIds: [], teamIds: [] }), 200)
   const blob = status(await src("GET", `/v1/config-blobs/export?areas=${area}`), 200)
-  const skipMessage = "Sharing with everyone requires the Share with everyone permission."
+  const skipMessage = "Shared with everyone. You need the Share with everyone permission to import this Automation."
 
   const denied = await review(limited, blob)
   assert.equal(field(denied.plan, "summary", "create"), 0)
@@ -258,7 +261,7 @@ test("importing an Automation shared with everyone requires the applying member'
   await changeSharePermission("allow")
   const allowed = await review(limited, blob)
   assert.equal(field(allowed.plan, "summary", "create"), 1, JSON.stringify(allowed.plan))
-  assert.ok(JSON.stringify(allowed.plan).includes("Everyone in the destination can read this prompt unless you skip this Automation."))
+  assert.ok(JSON.stringify(allowed.plan).includes("Everyone in this organization will be able to read this prompt. Leave this item out of the change to skip importing it."))
   status(await limited("POST", `${allowed.route}/apply`, { planHash: allowed.hash }), 200)
   await changeSharePermission("deny")
   const applied = await settle(limited, allowed.route)

@@ -355,13 +355,20 @@ export async function exportBlob(org: ConfigOrganization, caller: ConfigCaller, 
   const automations = included.find(({ area }) => area.key === AUTOMATIONS_AREA)
   const automationExportBytes = automations ? Buffer.byteLength(JSON.stringify(blob, null, 2), "utf8") : 0
   if (automations && (automations.items.length > CONFIG_BLOB_MAX_ITEMS_PER_AREA || automationExportBytes > CONFIG_BLOB_MAX_BYTES)) {
-    if (areas !== null) throw new ConfigBlobError(413, {
-      error: "export_too_large", bytes: automationExportBytes,
-      message: "This selection with Desktop Automations exceeds the Config file limit. Export fewer areas, or arrange a separate migration if Automations alone exceed the limit.",
-    })
+    if (areas !== null) {
+      const automationBlob = included.length === 1 ? blob : await assembleBlob(org, [automations], [])
+      const automationsExceedLimit = automations.items.length > CONFIG_BLOB_MAX_ITEMS_PER_AREA
+        || Buffer.byteLength(JSON.stringify(automationBlob, null, 2), "utf8") > CONFIG_BLOB_MAX_BYTES
+      throw new ConfigBlobError(413, {
+        error: "export_too_large", bytes: automationExportBytes,
+        message: automationsExceedLimit
+          ? "Desktop Automations exceed the Config file limit and cannot be exported in one file."
+          : "This selection exceeds the Config file limit. Export fewer areas, or export Automations on their own.",
+      })
+    }
     onAutomationOmitted?.("size")
     const previousAreas = included.filter(({ area }) => area.key !== AUTOMATIONS_AREA)
-    const reason = "Adding Desktop Automations would exceed the Config file limit. They were left out. Try exporting them separately."
+    const reason = "Desktop Automations were left out because including them would exceed the file limit. Export Automations separately."
     const withNotice = await assembleBlob(org, previousAreas, [...omitted, { area: AUTOMATIONS_AREA, reason }])
     blob = Buffer.byteLength(JSON.stringify(withNotice, null, 2), "utf8") <= CONFIG_BLOB_MAX_BYTES
       ? withNotice : await assembleBlob(org, previousAreas, omitted)
@@ -1610,7 +1617,7 @@ async function applyClaimedChangeRequestAsActor(claim: ClaimedChangeRequest, app
   const automationReviewSkips = new Map<string, NonNullable<ConfigApplyReport["automationReviewSkips"]>[number]>()
   for (const item of claim.plan?.areas.find((area) => area.area === AUTOMATIONS_AREA)?.items ?? []) {
     if (item.op !== "skip") continue
-    const reason = storedError(item.reasons?.at(-1) ?? "Left out during Review.")
+    const reason = storedError(item.reasons?.at(-1) ?? "Left out in Review.")
     const existing = automationReviewSkips.get(reason)
     if (existing) existing.count++
     else automationReviewSkips.set(reason, { reason, count: 1, alreadyImported: reason === AUTOMATION_ALREADY_IMPORTED })
