@@ -103,7 +103,9 @@ test("a person can answer an inline question, or stop and leave no question behi
       await film?.hold();
       await user.click(stop);
       const after = await waitForNoCard();
-      evidence.recordAssertionEvidence("Stopping clears a pending question", `Open questions: ${before} before Stop, ${after} after Stop.`, before === 1 && after === 0);
+      await user.see({ text: `Not answered · ${world.stop.question}` }, { timeoutMs: WAIT_MS });
+      await user.notSee({ text: /failed/ }, { timeoutMs: 1_000 });
+      evidence.recordAssertionEvidence("Stopping clears a pending question", `Open questions: ${before} before Stop, ${after} after Stop. The transcript says the question was not answered, not that something failed.`, before === 1 && after === 0);
       await user.screenshot();
       expect(before).toBe(1);
       expect(after).toBe(0);

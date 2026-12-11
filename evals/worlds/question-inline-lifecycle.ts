@@ -4,10 +4,10 @@ import type { AppWeb, Seed } from "@openwork/env";
 import { configureProvider } from "./chat.ts";
 
 const captions = {
-  direct: "A · Normal task — the agent just does it, no question",
+  direct: "A · Normal task — the agent just does it, no question (scripted model)",
   pending: "B · A question it really needs — compact, inline in the conversation",
   answer: "C · Answer it — the question clears and the work continues",
-  stop: "D · Stop the conversation — no question left behind (even after reload)",
+  stop: "D · Stop while it waits — no question left behind, even after reload",
   multi: "E · Pick several — multi-choice question",
 };
 
@@ -24,7 +24,7 @@ async function startFilm(app: AppWeb) {
       pill.style.cssText = "position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;pointer-events:none;background:#202124;color:#fff;padding:8px 16px;border-radius:999px;font:600 14px/20px system-ui;white-space:nowrap;box-shadow:0 2px 8px #0003";
       if (!pill.isConnected) document.body.append(pill);
     }, [captions[beat]])),
-    hold: () => holdFrame(2_000),
+    hold: () => holdFrame(2_500),
     stop: film.stop,
   };
 }
@@ -71,7 +71,7 @@ export async function questionInlineLifecycle(seed: Seed) {
       { promptMarker: multi.marker, latestUserTurn: true, finalReply: multi.reply, steps: [questionStep("Topics", multi.question, multi.options, true)] },
     ] }),
   } });
-  await setViewport(app, { width: 1280, height: 800, deviceScaleFactor: 1 });
+  await setViewport(app, { width: 1280, height: 800, deviceScaleFactor: process.env.QUESTION_UX_FILM ? 2 : 1 });
   const workspace = await seed.workspace(app, workspacePath);
   const mock = app.mocks.agent;
   if (!mock) throw new Error("The isolated model did not start.");

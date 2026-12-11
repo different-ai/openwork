@@ -1,0 +1,169 @@
+# Compact inline questions: design note
+
+How the in-chat question flow was reworked, why, and how it was checked.
+
+## The three problems
+
+1. **Agents ask too often.** Questions appeared for things the agent could
+   decide, and for optional extras at the end of a reply.
+2. **Questions stick.** A question could stay at the end of a conversation
+   after the conversation was over, answered or cancelled.
+3. **Questions are large.** The question was a boxed form about 280 to 390
+   pixels tall, so it did not read as part of the conversation.
+
+## Root causes
+
+### Asking too often
+
+| Cause | Where |
+| --- | --- |
+| The tool text said "never end your turn on a question written in the chat: ask with one of these tools instead". Every polite closing question became a question card. | `apps/server/src/opencode-plugins/openwork-agent-questions.ts` |
+| The system prompt allowed a question "when the decision is theirs", with no need to first try to work it out or to weigh the cost of a wrong guess. | `apps/server/src/openwork-agent-prompt.ts` |
+| The engine's own description of its `question` tool invites asking ("gather user preferences", "offer choices"). On the v2 engine nothing balanced it. | `apps/server/src/opencode-plugins/openwork-context-v2.ts` |
+| "Do not ask again while a question is open" was only a sentence. Nothing in code stopped several open questions in one conversation. | `apps/server/src/opencode-v2-context-bridge.ts` |
+
+### Questions that stick
+
+The card is drawn from a local list of pending questions. Before this change it
+was removed only when a "replied" or "rejected" event arrived, or when the tool
+call it belonged to finished in the transcript.
+
+| Cause | Where |
+| --- | --- |
+| When a run ended, the recovery check that re-reads pending questions switched itself off, because it only ran for sessions marked as waiting and the end of a run cleared that mark. A missed event then left the card for good. | `use-session-interactions.ts`, `session-activity-store.ts` |
+| Nothing re-read the pending list when a run ended or failed. Permissions had this, questions did not. The legacy engine also had no re-read after a reconnect. | `session-sync.ts` |
+| Stop withdrew the questions on the engine but never told the app which ones. On the legacy engine an aborted question is dropped with no event at all. | `opencode-interruption.ts` |
+| Answering or skipping a question that the engine no longer had showed an error and kept the dead card. | `use-session-interactions.ts`, `session-question-dismissal.ts` |
+| A question that arrived after its tool call had already finished was added and never removed. | `session-sync.ts` |
+| A background question (`ask_without_waiting`) outlived its listener. After a day, a dropped stream or a restart, the card stayed but the answer went nowhere. | `apps/server/src/opencode-v2-background-questions.ts` |
+| The legacy question list could answer "success" with only part of the list while an engine was being replaced. | `apps/server/src/server.ts` |
+| A question that was skipped or stopped stayed in the transcript as "Format failed. This action couldn't finish." | `apps/app/src/components/tools/question.tsx` |
+
+### Too much space
+
+| Cause | Where |
+| --- | --- |
+| The in-conversation question was a bordered card with a "Needs your input" header, one full-width divided row per option, an "Other" row and a footer with a hint, Skip and Submit. Measured 283 px for three options and 362 px for five. | `question-modal.tsx` |
+| While a question waited, the conversation kept blank space reserved under it for the running turn, so the card could float above an empty area. | `message-list.tsx` |
+
+## ChatGPT as the reference
+
+What we could check, stated plainly:
+
+- The ChatGPT desktop app on the build Mac refuses automation ("protected
+  app"), and chatgpt.com asked for a sign-in we do not have. So there are **no
+  live captures of ChatGPT** in this work, and nothing below is claimed as
+  observed in the running product.
+- The reference is built from OpenAI's public pages instead. The closest
+  published picture is the Plan mode example on
+  [openai.com/chatgpt-work](https://openai.com/chatgpt-work/)
+  ([image](https://images.ctfassets.net/kftzwdyauwt9/69tFVX5FdyA7TRHqJ1lYyl/339e7e84d87f3c125bed51cac48c073c/Card_6_-_opt_23.png)):
+  one question at a time with a "1 of 3" counter, one line per option with the
+  label then a short reason in a quieter tone, a "Recommended" mark, and a
+  write-in row.
+
+What we took from the public material:
+
+| Principle | Source |
+| --- | --- |
+| Ask only when the answer matters. Weigh the cost of a wrong assumption against the cost of interrupting, and do useful work while waiting where possible. | [Model Spec, "Ask clarifying questions"](https://model-spec.openai.com/2026-10-29.html#ask_clarifying_questions) |
+| Make the reasonable assumption, go on, and say what was assumed. | [GPT-5 prompting guide](https://cookbook.openai.com/examples/gpt-5/gpt-5_prompting_guide) |
+| A bounded choice is a small card in the flow of the conversation: one question, one line per option, a way to answer differently. | [ChatGPT Work](https://openai.com/chatgpt-work/) |
+| Inline cards fit their content, do not scroll inside, and carry at most two actions. | [Apps SDK design guidelines](https://developers.openai.com/apps-sdk/concepts/design-guidelines/) |
+| Approval of a risky action and sign-in are separate from clarification. | [Cloud browser help](https://help.openai.com/en/articles/20001280) |
+
+## The new flow
+
+**When the agent asks.** The agent goes ahead on a reasonable assumption it can
+undo, and says what it assumed. It asks only when all of these hold: the answer
+changes the work, it cannot find the answer in the conversation or with its
+tools, and a wrong guess would be costly or cannot be undone, or it needs a
+sign-in, a permission or a preference only the person has. It never asks to
+confirm a plan, to pick something it can choose, or whether to continue.
+Optional next steps are plain text at the end of the reply. One question is
+open at a time, and related decisions go in one question. Passwords and keys
+are never collected in a question. Sending, posting, sharing, paying and
+deleting still need the person to have asked for that action.
+
+**What the person sees.**
+
+| Before | After |
+| --- | --- |
+| ![Before: boxed card, 283 px](./before-single-choice.png) | ![After: inline, 93 px](./after-single-choice.png) |
+| ![Before: multiple choice, 362 px](./before-multi-choice.png) | ![After: multiple choice](./after-multi-choice.png) |
+| ![Before: a stopped question reads as a failure](./before-stopped.png) | ![After: a stopped question reads as not answered](./after-stopped.png) |
+
+- The question is the last lines of the conversation, in the agent's text
+  column. No box, header or footer, and no blank space under it.
+- Short options are pills on one wrapping row. Options with a description are
+  one line each, label then description, like the reference.
+- "Something else…" opens a one line text field.
+- Picking only selects. Send sends. Skip declines. Typing a message in the
+  message box skips the question and sends the message.
+- Arrow keys move between single choice options. Nothing takes focus when a
+  question arrives.
+- Answered: one line, "You answered", with the answer. Skipped or stopped: one
+  quiet line, "Not answered", with the question.
+
+**When a question goes away.** A question is shown only while the engine has
+it pending. The app re-reads the engine's pending list when a run ends or
+fails, when the connection returns, every five seconds while a card is on
+screen, after Stop, and after an answer or skip the engine refused. Anything
+the engine no longer lists is removed. Anything it still lists stays, which
+includes a background question that is meant to outlive the turn.
+
+## What changed
+
+| Area | Change |
+| --- | --- |
+| Policy | New wording for the system prompt, `ask_without_waiting`, `ask_form` and the native `question` tool on both engines. The engine's inviting description is replaced, not appended to. |
+| Policy in code | One open background question per conversation. A second ask is not created and the agent is told to carry on. The global cap now counts asks that are still being created. |
+| Card | The in-conversation question is flat and compact: 283 px to 93 px for three options. |
+| Layout | A waiting question replaces the reserved blank space under the running turn. |
+| Lifecycle, app | Re-read on run end, failure and reconnect for both engines. The recovery check keeps running while a card is shown. Stop reports which questions are gone. Answer and Skip on a question that is already gone clear the card without an error. A late question for a finished tool call is not shown. |
+| Lifecycle, server | A background question is cancelled on the engine when its listener ends (a day, a lost stream, shutdown, a deleted conversation). An answer is delivered with a bounded retry. The legacy question and permission lists fail instead of returning part of the list. |
+| Transcript | A skipped or stopped question is "Not answered", not a failure. |
+
+No feature flag. `questionInThread` is already generally available, so this is
+a density and correctness change to an existing surface, plus bug fixes.
+
+## How it was checked
+
+- **Real product, scripted model:** `evals/proofs/question-inline-lifecycle.proof.test.ts`
+  runs the app, server and v2 engine and drives it like a person through five
+  cases: a normal task with no question, a single choice question, answering,
+  Stop then reload, and a multiple choice question. It asserts one card, inside
+  the conversation, at most 130 px tall with no gap under it. On `dev` the same
+  proof fails at 283 px. The recorded video is this proof with captions.
+- **Unit and regression tests:** `question-panel`, `thread-question-above-reserve`,
+  `session-question-reconcile`, `session-stop-clears-questions`,
+  `session-question-dismissal`, `opencode-interruption-v2`,
+  `unanswered-question-row` in `apps/app/tests`, and `background-questions`,
+  `legacy-question-list-complete`, `agent-question-guidance` in
+  `apps/server/test`.
+
+What is **not** proven:
+
+- **How much less the agent asks with a live model.** The video uses a scripted
+  model, so case A shows the screen, not a model's judgment. A role-play sample
+  of 16 tasks gave the same result with the old and the new wording: 5 asks,
+  all on real blockers. That shows the new wording still asks where it should.
+  It does not measure a drop. A live sample is the open follow-up.
+- **Stuck questions end to end.** With the v2 engine and a healthy connection
+  the old app also cleared the card on Stop. The stuck cases need a missed
+  event or the legacy engine, which the local harness could not reproduce, so
+  they are covered by the regression tests above rather than by the video.
+
+## Decisions and follow-ups
+
+- **Send stays explicit.** Picking an option does not send, as decided when the
+  question moved into the conversation. One accidental click should not commit
+  the agent to a path.
+- **A background question can still outlive its turn.** That is its purpose:
+  the answer starts a new turn. It now always has a live listener and is
+  cancelled when it cannot be delivered.
+- **Follow-up:** measure ask frequency on live conversations.
+- **Follow-up:** the reserved sign-in question asks for `custom: false`, which
+  the v2 engine may not carry through. Worth a check; it predates this work.
+- **Follow-up:** the `ask_form` prototype card and the remote task answer card
+  keep their current layout.

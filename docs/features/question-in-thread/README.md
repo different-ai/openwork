@@ -1,23 +1,41 @@
 # Questions in the conversation (`questionInThread`)
 
-- **Feature key:** `questionInThread`
-- **Deployments:** cloud and self-hosted (`everywhere`), off by default
+> **Generally available:** `questionInThread` is retired; the behavior below is standard. See [the retirement guide](../ga-rollout-retirement/README.md).
 
 ## What people get
 
-When an agent asks a question, it appears as a card at the end of the
-conversation instead of above the message box. The person can scroll the
-conversation and keep using the message box while the question waits.
+When an agent needs an answer, the question reads as the last lines of the
+conversation, in the same column as the agent's text. There is no box, header
+or footer around it. The person can scroll the conversation and keep using the
+message box while the question waits.
 
-The card shows "Needs your input", the question, and one row per option with a
-radio (or a checkbox for multiple choice). **Other** opens a text field for a
-typed answer. **Submit** sends the answer; picking an option no longer answers
-on its own. **Skip** at the bottom declines the question.
+![A single choice question at the end of the conversation](./after-single-choice.png)
 
-Sending a message from the message box while a question waits skips the
-question first, then sends the message. The card says so next to **Skip**.
+- The question is plain text. Short options are a row of pills. Options that
+  come with a description are one line each: the label, then the description
+  in a quieter tone.
+- **Something else…** opens a one line text field for a typed answer.
+- Picking an option only selects it. **Send** sends the answer, and so does
+  Enter in the text field. Multiple choice shows a check on each picked pill.
+- **Skip** declines the question. Sending a message from the message box also
+  skips the question first, then sends the message.
+- Arrow keys move between single choice options. Nothing takes keyboard focus
+  when a question arrives.
 
-Off, the question opens above the message box, as before.
+After an answer the question is replaced by one line, "You answered", with the
+answer. A question that was skipped or stopped leaves one quiet line, "Not
+answered", with the question. It is never shown as a failure.
+
+## When a question goes away
+
+A question is on screen only while the engine still has it pending. It clears
+when it is answered or skipped, when the person sends a message instead, when
+the person presses Stop, and when the engine drops it for any other reason.
+The app checks the engine's list of pending questions when a run ends, when
+the connection comes back, after Stop, and after an answer that the engine
+refused, so a missed event cannot leave a question behind.
+
+[How this was designed and what changed](./compact-inline-design.md).
 
 ## Forms from the agent (prototype)
 
