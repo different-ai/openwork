@@ -6,7 +6,6 @@ import { requestClientIpKey } from "./request-client-ip.js"
 import { checkFixedWindowRateLimit } from "./utils/rate-limit.js"
 
 export const SCIM_RATE_LIMIT_WINDOW_MS = 60_000
-export const SCIM_ORGANIZATION_RATE_LIMIT = 600
 export const SCIM_INVALID_TOKEN_RATE_LIMIT = 20
 
 export type ScimProviderRow = typeof ScimProviderTable.$inferSelect
@@ -30,7 +29,7 @@ export function checkScimRateLimit(headers: Headers, provider: ScimProviderRow |
     : `scim:invalid:${createHmac("sha256", env.betterAuthSecret).update(requestClientIpKey(headers)).digest("hex")}`
   return checkFixedWindowRateLimit(
     key,
-    provider ? SCIM_ORGANIZATION_RATE_LIMIT : SCIM_INVALID_TOKEN_RATE_LIMIT,
+    provider ? env.scimRateLimitMax : SCIM_INVALID_TOKEN_RATE_LIMIT,
     SCIM_RATE_LIMIT_WINDOW_MS,
     Date.now(),
   )

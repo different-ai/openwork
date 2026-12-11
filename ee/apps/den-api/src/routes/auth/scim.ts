@@ -6,7 +6,8 @@ import { z } from "zod"
 import { auth } from "../../auth.js"
 import { db } from "../../db.js"
 import { env } from "../../env.js"
-import { checkScimRateLimit, getVerifiedScimProvider, withScimRateLimitContext, type ScimProviderRow } from "../../scim-rate-limit.js"
+import { checkScimRateLimit, getVerifiedScimProvider, withScimRateLimitContext, SCIM_RATE_LIMIT_WINDOW_MS, type ScimProviderRow } from "../../scim-rate-limit.js"
+import { isWellFormedScimBearerToken } from "../../scim-token-storage.js"
 import { betterAuthRequest } from "../../request-client-ip.js"
 import { rawRefusalAttribution } from "../../audit/better-auth.js"
 import { attributeAuditRequest, auditServiceAttribution } from "../../audit/request-capture.js"
@@ -281,12 +282,13 @@ export function registerScimAuthRoutes<T extends { Variables: AuthContextVariabl
   }))
   app.use("/api/auth/scim/v2/*", async (c, next) => {
     const token = readBearerToken(c.req.raw.headers)
+    if (token && !isWellFormedScimBearerToken(token)) return scimError("Invalid SCIM token", 401)
     const provider = token ? await resolveScimProviderFromBearerToken(token) : null
     if (!env.devMode) {
       const retryAfter = await checkScimRateLimit(c.req.raw.headers, provider)
       if (retryAfter !== null) {
         return scimError("Too many SCIM requests. Retry after the indicated delay.", 429, {
-          "Retry-After": String(retryAfter),
+          "Retry-After": String(Math.min(retryAfter, Math.ceil(SCIM_RATE_LIMIT_WINDOW_MS / 1000))),
           "Cache-Control": "no-store",
         })
       }

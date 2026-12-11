@@ -88,6 +88,9 @@ config:
     # Applies to keys created after the change; existing keys keep their limit.
     # Renders DEN_API_KEY_RATE_LIMIT_MAX.
     apiKeyRateLimitMax: ""
+    # Authenticated SCIM requests per organization per minute. Blank keeps 600.
+    # Use the same value on every Den API replica. Renders DEN_SCIM_RATE_LIMIT_MAX.
+    scimRateLimitMax: ""
   email:
     # Where replies to invitation emails and their "Report abuse" link go, such as
     # your IT help desk. Leave blank to send replies to the person who invited them.

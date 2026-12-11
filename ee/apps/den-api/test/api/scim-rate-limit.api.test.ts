@@ -7,10 +7,16 @@ import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { AuthAccountTable, AuthUserTable, ExternalIdentityTable, MemberTable, RateLimitTable, SsoProviderTable } from "@openwork-ee/den-db/schema"
 import { bootDen, field, list, text } from "./harness.js"
 
-const den = await bootDen({ http: true, env: { OPENWORK_DEV_MODE: "0", NODE_ENV: "production" } })
+const CONFIGURED_SCIM_MAX = 360
+const den = await bootDen({ http: true, env: {
+  OPENWORK_DEV_MODE: "0",
+  NODE_ENV: "production",
+  DEN_SCIM_RATE_LIMIT_MAX: String(CONFIGURED_SCIM_MAX),
+} })
 after(() => den.close())
 const { db } = await import("../../src/db.js")
-const { SCIM_ORGANIZATION_RATE_LIMIT, SCIM_RATE_LIMIT_WINDOW_MS } = await import("../../src/scim-rate-limit.js")
+const { parseScimRateLimitMax } = await import("../../src/env.js")
+const { SCIM_RATE_LIMIT_WINDOW_MS } = await import("../../src/scim-rate-limit.js")
 
 const USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User"
 const ERROR_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:Error"
@@ -58,6 +64,14 @@ function assertThrottled(call: Awaited<ReturnType<typeof scim>>) {
   assert.match(retryAfter, /^[1-9]\d*$/)
   assert.ok(Number(retryAfter) <= 60)
 }
+
+test("the SCIM limit defaults to 600 and only accepts whole numbers in the operator range", () => {
+  for (const missing of [undefined, "", "  "]) assert.equal(parseScimRateLimitMax(missing), 600)
+  for (const limit of [60, 600, 1200, 6000]) assert.equal(parseScimRateLimitMax(String(limit)), limit)
+  for (const bad of ["0", "59", "6001", "60.1", "1e3", "0xff", "-100", "oops"]) {
+    assert.throws(() => parseScimRateLimitMax(bad), /DEN_SCIM_RATE_LIMIT_MAX/)
+  }
+})
 
 test("SCIM admits an Okta-shaped burst across two API processes, with isolated quotas and intact sign-in limits", { timeout: 90_000 }, async (t) => {
   // The harness has already set the disposable MySQL URL and cleared Redis.
@@ -130,10 +144,19 @@ test("SCIM admits an Okta-shaped burst across two API processes, with isolated q
   const key = `scim:organization:${alpha.orgId}`
   const [quota] = await db.select().from(RateLimitTable).where(eq(RateLimitTable.key, key))
   assert.equal(quota?.count, 240, "both processes consumed the same MySQL quota")
+  const oneUser = `${USERS}/${expected[0]}`
+  const userSchema = `/api/auth/scim/v2/Schemas/${USER_SCHEMA}`
+  for (let index = 0; index < 22; index += 1) {
+    const origin = origins[index % 2]!
+    assert.equal((await scim(origin, "GET", oneUser, alpha.bearer)).status, 200, `same-user read ${index + 1}`)
+    assert.equal((await scim(origin, "GET", userSchema, alpha.bearer)).status, 200, `same-schema read ${index + 1}`)
+    const otherAuth = await den.request(null, "GET", `${origin}/api/auth/ok`, { headers: { "x-real-ip": IP } })
+    assert.equal(otherAuth.status, index < 20 ? 200 : 429, `non-SCIM default limit, request ${index + 1}`)
+  }
   // Put the existing row near the cap without needing hundreds of extra reads.
-  await db.update(RateLimitTable).set({ count: SCIM_ORGANIZATION_RATE_LIMIT - 1, lastRequest: Date.now() - 15_000 })
+  await db.update(RateLimitTable).set({ count: CONFIGURED_SCIM_MAX - 1, lastRequest: Date.now() - 15_000 })
     .where(eq(RateLimitTable.key, key))
-  const capped = await Promise.all(origins.map((origin) => scim(origin, "GET", `${USERS}/${expected[0]}`, alpha.bearer)))
+  const capped = await Promise.all(origins.map((origin) => scim(origin, "GET", oneUser, alpha.bearer)))
   assert.deepEqual(capped.map((call) => call.status).sort(), [200, 429])
   const throttled = capped.find((call) => call.status === 429)!
   assertThrottled(throttled)
@@ -141,19 +164,29 @@ test("SCIM admits an Okta-shaped burst across two API processes, with isolated q
   assert.ok(retry >= 42 && retry <= 45, "Retry-After counts down to the window end, not a fresh minute")
 
   const groups = "/api/auth/scim/v2/Groups"
-  assertThrottled(await scim(origins[1]!, "GET", groups, alpha.bearer))
+  await db.update(RateLimitTable).set({ lastRequest: Date.now() + 10_000 }).where(eq(RateLimitTable.key, key))
+  const skewed = await scim(origins[1]!, "GET", groups, alpha.bearer)
+  assertThrottled(skewed)
+  assert.equal(skewed.headers.get("retry-after"), "60", "a future window timestamp does not inflate Retry-After")
   const unrelated = await scim(origins[1]!, "GET", USERS, beta.bearer)
   assert.equal(unrelated.status, 200, "another organization on the same IP is not throttled")
   assert.equal(list(field(unrelated.body, "Resources")).length, 0)
 
   const discovery = "/api/auth/scim/v2/ServiceProviderConfig"
-  assert.equal((await scim(origins[0]!, "GET", discovery)).status, 200, "public discovery remains available")
+  const invalidOrganization = Buffer.from("fixture:provider:not-an-org-id").toString("base64url")
+  const stale = Buffer.from(`fixture:openwork-scim-${alpha.orgId}:${alpha.orgId}`).toString("base64url")
+  for (let index = 0; index < 22; index += 1) {
+    const malformed = index % 2 ? "not%base64" : invalidOrganization
+    assert.equal((await scim(origins[index % 2]!, "GET", USERS, malformed)).status, 401)
+  }
+  assert.equal((await scim(origins[0]!, "GET", discovery)).status, 200, "malformed tokens did not drain the public discovery quota")
   for (let index = 1; index < 21; index += 1) {
-    const call = await scim(origins[index % 2]!, "GET", index % 2 ? USERS : groups, index % 2 ? "invalid" : undefined)
+    const call = await scim(origins[index % 2]!, "GET", index % 2 ? USERS : groups, index % 2 ? stale : undefined)
     if (index === 20) assertThrottled(call)
     else assert.equal(call.status, 401)
   }
   assertThrottled(await scim(origins[0]!, "GET", discovery))
+  assert.equal((await scim(origins[0]!, "GET", USERS, invalidOrganization)).status, 401, "malformed tokens always return 401")
   assert.equal((await scim(origins[1]!, "GET", USERS, beta.bearer)).status, 200, "invalid traffic does not consume a valid organization's quota")
 
   await db.update(RateLimitTable).set({ lastRequest: Date.now() - SCIM_RATE_LIMIT_WINDOW_MS }).where(eq(RateLimitTable.key, key))

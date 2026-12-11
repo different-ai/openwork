@@ -1388,10 +1388,22 @@ The limit is saved on each key when it is created, so it applies to keys created
 after the change. Existing keys keep their limit until they are replaced.
 
 SCIM provisioning has a separate limit: 600 authenticated requests per
-organization per 60-second window, shared by all Den API replicas through the
-SQL database. Redis is not required. Requests over the limit receive HTTP `429`
-with a `Retry-After` delay in seconds. The organization API key setting does
-not change the SCIM limit.
+organization per 60-second window by default. All Den API replicas share the
+limit through the SQL database. Redis is not required. Requests over the limit
+receive HTTP `429` with a `Retry-After` delay in seconds.
+
+To change the SCIM limit, set `config.auth.scimRateLimitMax` (renders
+`DEN_SCIM_RATE_LIMIT_MAX`):
+
+```yaml
+config:
+  auth:
+    scimRateLimitMax: 1200
+```
+
+Use a whole number from 60 to 6000, or leave the value blank for 600. Every
+Den API replica must use the same value. This setting does not affect sign-in,
+organization API keys, or the fixed limit for invalid SCIM credentials.
 
 Den API also protects External MCP connection URLs with an SSRF guard. On a
 hosted multi-tenant deployment, someone who can add an MCP connection could

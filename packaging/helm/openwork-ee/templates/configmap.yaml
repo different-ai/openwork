@@ -40,6 +40,10 @@ data:
   {{- with .Values.config.auth.apiKeyRateLimitMax }}
   DEN_API_KEY_RATE_LIMIT_MAX: {{ toString . | quote }}
   {{- end }}
+  {{- $scimRateLimitMax := toString .Values.config.auth.scimRateLimitMax }}
+  {{- if ne $scimRateLimitMax "" }}
+  DEN_SCIM_RATE_LIMIT_MAX: {{ $scimRateLimitMax | quote }}
+  {{- end }}
   {{- with (.Values.config.email).supportAddress }}
   EMAIL_SUPPORT_ADDRESS: {{ . | quote }}
   {{- end }}

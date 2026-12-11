@@ -1583,6 +1583,7 @@ export const auth = betterAuth({
       ...Object.fromEntries(DEN_LIMITED_BETTER_AUTH_PATHS.map((path) => [path, false] as const)),
       "/oauth2/token": false,
       "/scim/v2/*": (_request, rule) => hasScimRateLimitContext() ? false : rule,
+      "/scim/v2/*/*": (_request, rule) => hasScimRateLimitContext() ? false : rule,
       "/get-session": {
         window: 60,
         max: 120,
