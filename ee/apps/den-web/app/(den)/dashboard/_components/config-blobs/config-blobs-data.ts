@@ -327,11 +327,16 @@ const DOWNLOAD_REAUTH_PROMPT: ReauthPrompt = {
 
 export function useConfigDownload(orgId: string | null) {
   const { runReauthableAction } = useOrgDashboard();
+  return createConfigDownload(orgId, runReauthableAction);
+}
+
+export function createConfigDownload(orgId: string | null, runReauthableAction: ReturnType<typeof useOrgDashboard>["runReauthableAction"]) {
   return async function download(path: string, fileName: string, fallback: string, onDownloaded?: (result: { fileName: string; omission: string | null }) => void): Promise<void> {
     if (!orgId) throw new Error(fallback);
     try {
       await runReauthableAction("Download config", async () => {
-        onDownloaded?.(await downloadConfigFile(orgId, path, fileName, fallback));
+        const result = await downloadConfigFile(orgId, path, fileName, fallback);
+        onDownloaded?.(result);
       }, DOWNLOAD_REAUTH_PROMPT);
     } catch (cause) {
       if (cause instanceof Error && cause.message === WORKSPACE_REAUTH_SECURITY_MESSAGE) {
