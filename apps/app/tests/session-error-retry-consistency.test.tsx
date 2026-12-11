@@ -99,7 +99,7 @@ function classifyManagedBudget(error: unknown, registered = true) {
 const providerBudgetBody = JSON.stringify({ error: {
   code: PROVIDER_BUDGET_ERROR_CODE, message: PROVIDER_BUDGET_ERROR_MESSAGE, source: "openwork_gateway", type: "usage_limit_error", adapter: GATEWAY_QUOTA_ADAPTER, provider_id: gatewayModel.providerID,
 } });
-const providerBudgetError = { name: "APIError", data: { statusCode: 429, responseBody: providerBudgetBody, responseHeaders: {
+const providerBudgetError = { name: "APIError", data: { statusCode: 429, responseBody: providerBudgetBody, metadata: { url: `${trustedGatewayBase}/chat/completions` }, responseHeaders: {
   "x-openwork-error-code": PROVIDER_BUDGET_ERROR_CODE, "x-openwork-usage-state": "blocked", "x-should-retry": "false",
 } } };
 const fixtures = {
@@ -328,7 +328,7 @@ test("a direct provider cannot impersonate the quota adapter even with a marked 
   const result = presentOpencodeSessionError(error, undefined, { providerID: "openai", modelID: "fixture" });
   expect(result.kind).toBe("rate-limited");
   expect(result.recoveryPrompt).toBe(interruptedTaskRecoveryPrompt);
-  const native = { type: "rate-limit", status: 429, response: { body: providerBudgetBody } };
+  const native = { type: "rate-limit", status: 429, request: { url: `${trustedGatewayBase}/chat/completions` }, response: { body: providerBudgetBody } };
   const { mapV2SessionError } = await import("../src/app/lib/opencode-v2-adapter");
   const mapped = mapV2SessionError(native);
   expect(classifyManagedBudget(mapped).kind).toBe("provider-budget-exceeded");
@@ -347,4 +347,40 @@ test("a foreign-origin denial with a reserved-shaped provider ID and every marke
   const { mapV2SessionError } = await import("../src/app/lib/opencode-v2-adapter");
   const mapped = mapV2SessionError({ status: 429, response: { body: providerBudgetBody, url: foreignUrl } });
   expect(classifyManagedBudget(mapped).recoveryPrompt).toBe(interruptedTaskRecoveryPrompt);
+});
+
+
+test("V2 rejects a foreign request URL even without a response URL", async () => {
+  const { mapV2SessionError } = await import("../src/app/lib/opencode-v2-adapter");
+  const mapped = mapV2SessionError({ status: 429, request: { url: "https://evil.example.com/v1/chat/completions" },
+    responseHeaders: providerBudgetError.data.responseHeaders, response: { body: providerBudgetBody } });
+  const result = classifyManagedBudget(mapped);
+  expect(result.kind).toBe("rate-limited");
+  expect(result.recoveryPrompt).toBe(interruptedTaskRecoveryPrompt);
+});
+
+test("V2 rejects conflicting request and response evidence in either order", async () => {
+  const { mapV2SessionError } = await import("../src/app/lib/opencode-v2-adapter");
+  const gatewayUrl = `${trustedGatewayBase}/chat/completions`;
+  const foreignUrl = "https://evil.example.com/v1/chat/completions";
+  for (const [requestUrl, responseUrl] of [[gatewayUrl, foreignUrl], [foreignUrl, gatewayUrl]]) {
+    const mapped = mapV2SessionError({ status: 429, data: { request: { url: requestUrl }, response: { url: responseUrl, body: providerBudgetBody } },
+      url: gatewayUrl });
+    expect(classifyManagedBudget(mapped).kind).toBe("rate-limited");
+    expect(classifyManagedBudget(mapped).recoveryPrompt).toBe(interruptedTaskRecoveryPrompt);
+  }
+  for (const conflicting of [{ responseUrl: foreignUrl }, { requestUrl: foreignUrl }, { origin: new URL(foreignUrl).origin }, { responseUrl: `${trustedGatewayBase}/../other/chat/completions` }]) {
+    const mapped = mapV2SessionError({ status: 429, request: { url: gatewayUrl }, responseBody: providerBudgetBody, ...conflicting });
+    expect(classifyManagedBudget(mapped).kind).toBe("rate-limited");
+  }
+});
+
+test("a verified managed Gateway denial requires transport evidence in V1 and V2", async () => {
+  const { mapV2SessionError } = await import("../src/app/lib/opencode-v2-adapter");
+  const gatewayUrl = `${trustedGatewayBase}/chat/completions`;
+  const native = { status: 429, response: { body: providerBudgetBody } };
+  expect(classifyManagedBudget(providerBudgetError).kind).toBe("provider-budget-exceeded");
+  expect(classifyManagedBudget(mapV2SessionError({ ...native, request: { url: gatewayUrl }, responseUrl: gatewayUrl })).kind).toBe("provider-budget-exceeded");
+  expect(classifyManagedBudget(mapV2SessionError(native)).kind).toBe("rate-limited");
+  expect(classifyManagedBudget({ ...providerBudgetError, data: { ...providerBudgetError.data, metadata: {} } }).kind).toBe("rate-limited");
 });

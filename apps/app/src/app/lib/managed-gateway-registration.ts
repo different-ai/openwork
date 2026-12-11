@@ -1,3 +1,4 @@
+import type { inferenceErrorTransport } from "./inference-error-transport";
 import { readGatewayUsageScope } from "./gateway-usage-scope";
 
 type ManagedGateway = { id: string; source: string; credentialStatus: string; gatewayBaseUrl?: string };
@@ -23,13 +24,16 @@ export function rememberManagedGatewayProviders(scope: ReturnType<typeof readGat
   inventory = { scope, routes };
 }
 
-export function isManagedGatewayTransport(providerId: string, requestUrls: readonly string[]): boolean {
+export function isManagedGatewayTransport(providerId: string, { urls, origins }: ReturnType<typeof inferenceErrorTransport>): boolean {
   const scope = readGatewayUsageScope();
   if (!scope.token || !scope.organizationId || inventory?.scope !== scope) return false;
   const route = inventory.routes.get(providerId);
-  if (!route) return false;
-  return requestUrls.every((value) => {
+  if (!route || (!urls.length && !origins.length)) return false;
+  return urls.every((value) => {
     const url = httpUrl(value);
     return url?.origin === route.origin && url.pathname.startsWith(`${route.pathname}/`);
+  }) && origins.every((value) => {
+    const url = httpUrl(value);
+    return url?.origin === route.origin && url.pathname === "/" && !url.search && !url.hash;
   });
 }
