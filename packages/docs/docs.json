@@ -436,6 +436,7 @@
               "self-host/gateway",
               "self-host/gateway-upgrade",
               "self-host/workbot-kubernetes",
+              "self-host/sandbox-link",
               "self-host/scale-kubernetes",
               "self-host/declarative-configuration",
               "self-host/export-import-configuration",

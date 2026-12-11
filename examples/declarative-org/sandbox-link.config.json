@@ -1,0 +1,28 @@
+{
+  "format": "openwork.config-blob",
+  "formatVersion": 1,
+  "scope": ["settings.sandbox-link"],
+  "areas": {
+    "settings": {
+      "sandbox-link": {
+        "specVersion": 1,
+        "items": [
+          {
+            "name": "Where sandboxes run",
+            "spec": {
+              "url": "https://differently.example",
+              "projectId": "prj_example",
+              "template": "workbot-desktop",
+              "portMode": "native",
+              "contractCommit": null,
+              "apiKey": {
+                "$secret": "settings.sandbox-link/organization/apiKey",
+                "env": "OPENWORK_IMPORT_SANDBOX_KEY"
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}
