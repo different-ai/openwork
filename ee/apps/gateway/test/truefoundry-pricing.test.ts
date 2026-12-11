@@ -46,30 +46,10 @@ test("route admission rejects empty and incomplete discovery even if the grant c
   for (const pricingTargets of [[], [{ target: "first/model-a", cost }, { target: "second/model-b", cost: null }]]) {
     const pricing = trueFoundryRequestPricing({ truefoundry: { upstream: [{ id: modelId, config: { pricingTargets } }] } }, modelId, { cost })
     assert.equal(pricing.getModelPrice("truefoundry", modelId), null)
-    assert.equal(pricing.getRouteUpperBoundPrice?.("truefoundry", modelId), null)
   }
 })
 
-test("route upper bound includes each target's effective cache rates and context tiers", () => {
-  const modelId = "routes/production"
-  const pricingTargets = [
-    { target: "first/model-a", cost: { input: 2, output: 8, cache_read: 0.5, context_over_200k: { input: 6, output: 12 } } },
-    { target: "second/model-b", cost: { input: 4, output: 6, reasoning: 10, tiers: [{ tier: { type: "context", size: 250_000 }, input: 5, output: 14 }] } },
-  ]
-  const pricing = trueFoundryRequestPricing({ truefoundry: { upstream: [{ id: modelId, config: { pricingTargets } }] } }, modelId, {})
-  const bound = pricing.getRouteUpperBoundPrice?.("truefoundry", modelId)
-  assert.deepEqual(bound, {
-    input: 4, output: 8, cacheRead: 4, cacheWrite: 4, reasoning: 10,
-    contextTiers: [
-      { above: 200_000, price: { input: 6, output: 12, cacheRead: 4, cacheWrite: 6, reasoning: 12 } },
-      { above: 250_000, price: { input: 6, output: 14, cacheRead: 5, cacheWrite: 6, reasoning: 12 } },
-    ],
-  })
-  assert.equal(pricing.getRouteUpperBoundPrice?.("truefoundry", "routes/other"), null)
-  assert.equal(pricing.getRouteUpperBoundPrice?.("litellm", modelId), null)
-})
-
-test("upper-bound settlement accounts for Messages cache reads and writes and Responses cache reads", async () => {
+test("identified target settlement accounts for Messages cache reads and writes and Responses cache reads", async () => {
   const modelId = "routes/production"
   const pricingTargets = [
     { target: "first/model-a", cost: { input: 2, output: 8, cache_read: 1, cache_write: 10 } },
@@ -82,7 +62,7 @@ test("upper-bound settlement accounts for Messages cache reads and writes and Re
   const responses = parseOpenAiResponsesJsonUsage({ model: modelId, usage: {
     input_tokens: 1000, output_tokens: 500, input_tokens_details: { cached_tokens: 200 },
   } })
-  for (const [protocol, parsed, expected] of [["anthropic_messages", messages, 9400], ["openai_responses", responses, 7600]] as const) {
+  for (const [protocol, parsed, expected] of [["anthropic_messages", messages, 7200], ["openai_responses", responses, 5800]] as const) {
     const rows: GatewayRequestLogRow[] = []
     const recorder = createRequestLogRecorder({
       insertRequestLog: async () => {},
@@ -99,12 +79,12 @@ test("upper-bound settlement accounts for Messages cache reads and writes and Re
       method: "POST", requestedModel: modelId, upstreamModel: modelId, stream: false, pricing, spendTracking: true,
     })
     recorder.setUsage({ ...parsed, upstreamModel: parsed.model, usageSource: "json" })
-    await recorder.finish({ status: 200, outcome: "ok" })
+    await recorder.finish({ status: 200, outcome: "ok", resolvedModel: "first/model-a" })
     const [row] = rows
     assert.equal(row?.cache_read_tokens, 200)
     assert.equal(row?.cache_write_tokens, protocol === "anthropic_messages" ? 100 : null)
     assert.equal(row?.cost_micro_usd, expected)
-    assert.equal(row?.metadata?.cost_source, "route_upper_bound_estimate")
+    assert.equal(row?.metadata?.cost_source, "catalog_estimate")
     assert.equal(row?.metadata?.cost_complete, true)
     assert.equal(row?.metadata?.response_model, modelId)
   }

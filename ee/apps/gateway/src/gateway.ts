@@ -550,14 +550,14 @@ function upstreamOutcome(upstream: Response): GatewayRequestOutcome {
   return upstream.ok ? "ok" : "upstream_error"
 }
 
-function parseJsonUsage(protocol: GatewayRequestProtocol, body: unknown): ParsedUsage | null {
+function parseJsonUsage(protocol: GatewayRequestProtocol, body: unknown, trueFoundry = false): ParsedUsage | null {
   switch (protocol) {
     case "openai_chat":
-      return parseOpenAiChatJsonUsage(body)
+      return parseOpenAiChatJsonUsage(body, { trueFoundry })
     case "openai_responses":
-      return parseOpenAiResponsesJsonUsage(body)
+      return parseOpenAiResponsesJsonUsage(body, { trueFoundry })
     case "anthropic_messages":
-      return parseAnthropicMessagesJsonUsage(body)
+      return parseAnthropicMessagesJsonUsage(body, { trueFoundry })
     case "google_generate_content":
       return parseGoogleGenerateContentJsonUsage(body)
     case "bedrock_converse":
@@ -567,18 +567,18 @@ function parseJsonUsage(protocol: GatewayRequestProtocol, body: unknown): Parsed
   }
 }
 
-function createStreamUsageParser(protocol: GatewayRequestProtocol, contentType: string | null): UsageParser | null {
+function createStreamUsageParser(protocol: GatewayRequestProtocol, contentType: string | null, trueFoundry: boolean): UsageParser | null {
   if (protocol === "bedrock_converse" && isAwsEventStreamContentType(contentType)) {
     return createBedrockConverseEventStreamUsageParser()
   }
   if (isEventStreamContentType(contentType)) {
     switch (protocol) {
       case "openai_chat":
-        return createOpenAiChatSseUsageParser()
+        return createOpenAiChatSseUsageParser({ trueFoundry })
       case "openai_responses":
-        return createOpenAiResponsesSseUsageParser()
+        return createOpenAiResponsesSseUsageParser({ trueFoundry })
       case "anthropic_messages":
-        return createAnthropicMessagesSseUsageParser()
+        return createAnthropicMessagesSseUsageParser({ trueFoundry })
       case "google_generate_content":
         return createGoogleGenerateContentSseUsageParser()
       case "passthrough":
@@ -587,7 +587,7 @@ function createStreamUsageParser(protocol: GatewayRequestProtocol, contentType: 
     }
   }
   if (isJsonContentType(contentType) && parseJsonUsage(protocol, null)) {
-    return createJsonBodyUsageParser((body) => parseJsonUsage(protocol, body) ?? emptyUsage())
+    return createJsonBodyUsageParser((body) => parseJsonUsage(protocol, body, trueFoundry) ?? emptyUsage())
   }
   return null
 }
@@ -615,9 +615,9 @@ function relayStreamResponse(
   headers: Headers,
   recorder: RequestLogRecorder,
   lifetime: ReturnType<typeof upstreamLifetime>,
-  sseKeepaliveMs = env.relayKeepaliveMs,
-  leadingHeartbeatEmitted: boolean | (() => boolean) = false,
+  options: { trueFoundry: boolean; sseKeepaliveMs: number; leadingHeartbeatEmitted: () => boolean },
 ) {
+  const resolvedModel = options.trueFoundry ? upstream.headers.get("x-tfy-resolved-model")?.trim() ?? null : null
   if (!upstream.body) {
     lifetime.dispose()
     void recorder.finish({
@@ -625,12 +625,13 @@ function relayStreamResponse(
       outcome: upstreamOutcome(upstream),
       upstreamRequestId: upstreamRequestId(upstream.headers),
       responseBytes: 0,
+      resolvedModel,
     })
     return new Response(null, { status: upstream.status, statusText: upstream.statusText, headers })
   }
 
   const contentType = upstream.headers.get("content-type")
-  const parser = createStreamUsageParser(protocol, contentType)
+  const parser = createStreamUsageParser(protocol, contentType, options.trueFoundry)
   const decoder = new TextDecoder()
   let responseBytes = 0
   const finish = (outcome: GatewayRequestOutcome, errorCode?: string) => {
@@ -643,6 +644,7 @@ function relayStreamResponse(
       errorCode,
       upstreamRequestId: upstreamRequestId(upstream.headers),
       responseBytes,
+      resolvedModel,
     })
   }
   const plaintextEventStream = isEventStreamContentType(contentType)
@@ -664,7 +666,7 @@ function relayStreamResponse(
       })
       finish(outcome, lifetime.timedOut ? "upstream_timeout" : undefined)
     },
-  }, lifetime, plaintextEventStream ? { sseKeepaliveMs, leadingHeartbeatEmitted } : undefined)
+  }, lifetime, plaintextEventStream ? options : undefined)
   return new Response(body, { status: upstream.status, statusText: upstream.statusText, headers })
 }
 
@@ -1083,8 +1085,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       upstreamPath: prepared.url.pathname,
       deferred: prepared.json?.background === true || prepared.json?.async === true || prepared.json?.deferred === true,
       priced: requestPricing && selection.upstreamModel
-        ? (requestPricing.getModelPrice(provider.provider_id, selection.upstreamModel)
-          ?? requestPricing.getRouteUpperBoundPrice?.(provider.provider_id, selection.upstreamModel)) != null
+        ? requestPricing.getModelPrice(provider.provider_id, selection.upstreamModel) != null
         : undefined,
       tokenCount: isFreeTokenCount(resolved.family, prepared.url.pathname),
       inferenceProviderId: provider.id,
@@ -1316,7 +1317,9 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       if (guardrailApplied && upstream.ok) upstream = await normalizeBedrockGuardrailResponse(upstream, prepared.url.pathname.split("/").at(-1) ?? "")
       const responseHeaders = relayHeaders(upstream, openworkRequestId)
       if (!upstream.ok) return relayErrorResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime)
-      return relayStreamResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime, relayKeepaliveMs, () => committedEarly)
+      return relayStreamResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime, {
+        trueFoundry: isTrueFoundryProviderId(provider.provider_id), sseKeepaliveMs: relayKeepaliveMs, leadingHeartbeatEmitted: () => committedEarly,
+      })
     }
     const pending = dispatch()
     const earlyProtocol = earlyStreamProtocol(resolved.protocol, prepared)

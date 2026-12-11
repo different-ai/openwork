@@ -282,6 +282,7 @@ export interface GatewayTrueFoundryStatus {
   hasAdminKey: boolean;
   lastSyncedAt: string | null;
   lastSyncError: string | null;
+  discoveryWarning?: string | null;
   modelCount: number;
   availableModels: Array<{ id: string; name: string }>;
   selectedModelIds: string[] | null;
