@@ -144,13 +144,87 @@ test("renders geometry-less minimal slides cleanly without flattening everything
   expect(host.textContent).not.toContain("Layout, images, and colors are not shown.");
 });
 
-test("renders Word headings and paragraphs, then replaces stale text on failure", async () => {
-  await render(await part("word/document.xml", `<w:document><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Lab notes</w:t></w:r></w:p><w:p><w:r><w:t>Tests are complete.</w:t></w:r></w:p></w:body></w:document>`), "docx");
-  expect(host.querySelector("h4 + p")?.textContent).toBe("Tests are complete.");
-  expect(host.textContent).toContain("Layout, images, and colors are not shown.");
+test("renders Word documents visually with headings, styles, lists, tables, images, links, headers, footers, and footnotes without text-only banner", async () => {
+  const docx = new Uint8Array(await buildZip([
+    {
+      name: "word/styles.xml",
+      data: utf8Bytes(`<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+        <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:rPr><w:b/><w:sz w:val="36"/><w:color w:val="1D4ED8"/></w:rPr></w:style>
+      </w:styles>`),
+    },
+    {
+      name: "word/numbering.xml",
+      data: utf8Bytes(`<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+      </w:numbering>`),
+    },
+    {
+      name: "word/_rels/document.xml.rels",
+      data: utf8Bytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/diagram.png"/>
+        <Relationship Id="rIdLink" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://openwork.software" TargetMode="External"/>
+        <Relationship Id="rIdHdr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>
+        <Relationship Id="rIdFtr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>
+        <Relationship Id="rIdFn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>
+      </Relationships>`),
+    },
+    { name: "word/media/diagram.png", data: PNG_1X1 },
+    {
+      name: "word/header1.xml",
+      data: utf8Bytes(`<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Architecture Brief</w:t></w:r></w:p></w:hdr>`),
+    },
+    {
+      name: "word/footer1.xml",
+      data: utf8Bytes(`<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Internal Draft</w:t></w:r></w:p></w:ftr>`),
+    },
+    {
+      name: "word/footnotes.xml",
+      data: utf8Bytes(`<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t>Verified in Q4.</w:t></w:r></w:p></w:footnote></w:footnotes>`),
+    },
+    {
+      name: "word/document.xml",
+      data: utf8Bytes(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+        <w:body>
+          <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Lab notes</w:t></w:r></w:p>
+          <w:p>
+            <w:r><w:t xml:space="preserve">Tests are complete </w:t></w:r>
+            <w:hyperlink r:id="rIdLink"><w:r><w:t>OpenWork</w:t></w:r></w:hyperlink>
+            <w:r><w:footnoteReference w:id="1"/></w:r>
+          </w:p>
+          <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Action item one</w:t></w:r></w:p>
+          <w:tbl>
+            <w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>
+            <w:tr><w:tc><w:p><w:r><w:t>Metric</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>99.9%</w:t></w:r></w:p></w:tc></w:tr>
+          </w:tbl>
+          <w:p><w:r><w:drawing><wp:inline><wp:extent cx="952500" cy="476250"/><wp:docPr id="1" name="Diagram" descr="Architecture diagram"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rIdImg"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+          <w:sectPr><w:headerReference w:type="default" r:id="rIdHdr"/><w:footerReference w:type="default" r:id="rIdFtr"/></w:sectPr>
+        </w:body>
+      </w:document>`),
+    },
+  ])).buffer;
+
+  await render(docx, "docx");
+  expect(host.querySelector('[data-docx-page="1"]')).not.toBeNull();
+  expect(host.querySelector("h1")?.textContent).toBe("Lab notes");
+  expect(host.textContent).toContain("Tests are complete");
+  expect(host.querySelector('a[href="https://openwork.software"]')?.textContent).toBe("OpenWork");
+  expect(host.querySelector('[role="listitem"]')?.textContent).toContain("1.");
+  expect(host.querySelector('[role="listitem"]')?.textContent).toContain("Action item one");
+  expect(host.querySelector("table")?.textContent).toContain("99.9%");
+  expect(host.querySelector('img[alt="Architecture diagram"]')).not.toBeNull();
+  expect(host.querySelector("[data-docx-header]")?.textContent).toContain("Architecture Brief");
+  expect(host.querySelector("[data-docx-footer]")?.textContent).toContain("Internal Draft");
+  expect(host.querySelector("[data-docx-footnotes]")?.textContent).toContain("Verified in Q4.");
+  expect(host.textContent).not.toContain("Layout, images, and colors are not shown.");
+  expect(host.querySelector("ul")).toBeNull();
+
   await render(new ArrayBuffer(0), "docx");
   expect(host.textContent).toContain("This file couldn’t be read.");
   expect(host.textContent).not.toContain("Lab notes");
+  await render(new ArrayBuffer(MAX_COMPRESSED_BYTES + 1), "docx");
+  expect(host.textContent).toContain("This file is too large to preview.");
   await render(new ArrayBuffer(MAX_COMPRESSED_BYTES + 1), "pptx");
   expect(host.textContent).toContain("This file is too large to preview.");
 });
@@ -176,9 +250,13 @@ test("different buffers and formats do not reuse another preview", async () => {
   expect(host.textContent).not.toContain("Word body");
 });
 
-test("local PPTX preview runs while the query client is offline", async () => {
+test("local PPTX and DOCX previews run while the query client is offline", async () => {
   onlineManager.setOnline(false);
   await render(await part("ppt/slides/slide1.xml", "<p:sld><a:p><a:t>Offline outline</a:t></a:p></p:sld>"), "pptx");
   expect(host.textContent).toContain("Offline outline");
+  expect(host.querySelector('[aria-label="Loading text outline"]')).toBeNull();
+
+  await render(await part("word/document.xml", "<w:document><w:body><w:p><w:r><w:t>Offline Word memo</w:t></w:r></w:p></w:body></w:document>"), "docx");
+  expect(host.textContent).toContain("Offline Word memo");
   expect(host.querySelector('[aria-label="Loading text outline"]')).toBeNull();
 });
