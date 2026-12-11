@@ -1387,10 +1387,13 @@ config:
 The limit is saved on each key when it is created, so it applies to keys created
 after the change. Existing keys keep their limit until they are replaced.
 
-SCIM provisioning has a separate limit: 600 authenticated requests per
-organization per 60-second window by default. All Den API replicas share the
-limit through the SQL database. Redis is not required. Requests over the limit
-receive HTTP `429` with a `Retry-After` delay in seconds.
+SCIM provisioning defaults to 1,500 authenticated requests per organization
+per 60-second window. That is 25 requests per second on average, up from 10,
+in line with the [Microsoft Entra provisioning requirement](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/app-gallery-user-provisioning-requirements).
+The limiter counts across the whole window rather than enforcing a per-second
+cap. All Den API replicas share the limit through the SQL database. Redis is
+not required. Requests over the limit receive HTTP `429` with a `Retry-After`
+delay in seconds.
 
 To change the SCIM limit, set `config.auth.scimRateLimitMax` (renders
 `DEN_SCIM_RATE_LIMIT_MAX`):
@@ -1398,11 +1401,11 @@ To change the SCIM limit, set `config.auth.scimRateLimitMax` (renders
 ```yaml
 config:
   auth:
-    scimRateLimitMax: 1200
+    scimRateLimitMax: 2400
 ```
 
 Use a whole number from 60 to 6000. A blank or null value uses the default of
-600. Every Den API replica must use the same value. Compare `scim_rate_limit_max`
+1,500. Every Den API replica must use the same value. Compare `scim_rate_limit_max`
 in each replica's `server listening` log to confirm. This setting does not
 affect sign-in, organization API keys, or the fixed limit for invalid SCIM
 credentials.

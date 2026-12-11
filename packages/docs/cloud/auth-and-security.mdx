@@ -107,9 +107,13 @@ connector, then give your identity provider the **SCIM base URL** and the
 bearer token shown once after you create or rotate it. Failed syncs are retried
 and listed on the same tab until they are resolved.
 
-By default, OpenWork allows 600 authenticated SCIM requests per organization in a
-60-second window, shared across API replicas. Lookups, writes, and group sync
-all count toward the same limit. For example, [Okta looks up each user before
+By default, OpenWork allows 1,500 authenticated SCIM requests per organization
+in a 60-second window, shared across API replicas. This is 25 requests per
+second on average, up from 10, in line with the [Microsoft Entra provisioning requirement](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/app-gallery-user-provisioning-requirements).
+Microsoft's [provisioning validation troubleshooting](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/troubleshoot-user-provisioning-validation)
+recommends the same minimum when provisioning receives HTTP `429`. OpenWork
+counts requests across the whole window, not against a per-second cap.
+Lookups, writes, and group sync all count toward the same limit. For example, [Okta looks up each user before
 creating them](https://developer.okta.com/docs/api/openapi/okta-scim/guides/scim-20/#determine-if-the-user-already-exists),
 so one new user typically takes two requests. If a sync receives `429 Too Many
 Requests`, wait the number of seconds in `Retry-After` before retrying.

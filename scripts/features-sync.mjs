@@ -176,7 +176,7 @@ function renderSchema(full) {
             type: "object",
             properties: {
               scimRateLimitMax: {
-                description: "Authenticated SCIM requests per organization per minute. An empty string or null uses the server default (600).",
+                description: "Authenticated SCIM requests per organization per minute. An empty string or null uses the server default (1500).",
                 anyOf: [
                   { enum: ["", null] },
                   { type: "integer", minimum: 60, maximum: 6000 },

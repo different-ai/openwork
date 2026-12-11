@@ -7,11 +7,11 @@ import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { AuthAccountTable, AuthUserTable, ExternalIdentityTable, MemberTable, RateLimitTable, SsoProviderTable } from "@openwork-ee/den-db/schema"
 import { bootDen, field, list, text } from "./harness.js"
 
-const CONFIGURED_SCIM_MAX = 360
+const DEFAULT_SCIM_MAX = 1500
 const den = await bootDen({ http: true, env: {
   OPENWORK_DEV_MODE: "0",
   NODE_ENV: "production",
-  DEN_SCIM_RATE_LIMIT_MAX: String(CONFIGURED_SCIM_MAX),
+  DEN_SCIM_RATE_LIMIT_MAX: "",
 } })
 after(() => den.close())
 const { db } = await import("../../src/db.js")
@@ -65,9 +65,9 @@ function assertThrottled(call: Awaited<ReturnType<typeof scim>>) {
   assert.ok(Number(retryAfter) <= 60)
 }
 
-test("the SCIM limit defaults to 600 and only accepts whole numbers in the operator range", () => {
-  for (const missing of [undefined, "", "  "]) assert.equal(parseScimRateLimitMax(missing), 600)
-  for (const limit of [60, 600, 1200, 6000]) assert.equal(parseScimRateLimitMax(String(limit)), limit)
+test("the SCIM limit defaults to 1500 and only accepts whole numbers in the operator range", () => {
+  for (const missing of [undefined, "", "  "]) assert.equal(parseScimRateLimitMax(missing), DEFAULT_SCIM_MAX)
+  for (const limit of [60, 600, 1500, 2400, 6000]) assert.equal(parseScimRateLimitMax(String(limit)), limit)
   for (const bad of ["0", "59", "6001", "60.1", "1e3", "0xff", "-100", "oops"]) {
     assert.throws(() => parseScimRateLimitMax(bad), /DEN_SCIM_RATE_LIMIT_MAX/)
   }
@@ -96,10 +96,10 @@ test("SCIM admits an Okta-shaped burst across two API processes, with isolated q
   const beta = await scimOrg("Beta")
   const before = Date.now()
   const createdIds: string[] = []
-  const cohortSize = 120
-  const usersPerBatch = 4
+  const cohortSize = 700
+  const usersPerBatch = 8
   for (let start = 0; start < cohortSize; start += usersPerBatch) {
-    const ids = await Promise.all(Array.from({ length: usersPerBatch }, async (_, offset) => {
+    const ids = await Promise.all(Array.from({ length: Math.min(usersPerBatch, cohortSize - start) }, async (_, offset) => {
       const index = start + offset
       const email = `directory-${index}@${alpha.domain}`
       const query = new URLSearchParams({ filter: `userName eq "${email}"`, startIndex: "1", count: "100" })
@@ -121,8 +121,8 @@ test("SCIM admits an Okta-shaped burst across two API processes, with isolated q
     createdIds.push(...ids)
   }
   const durationMs = Date.now() - before
-  assert.ok(durationMs < SCIM_RATE_LIMIT_WINDOW_MS, "240 requests must land within one rate-limit window")
-  t.diagnostic(`120 lookups (200) + 120 creations (201) across two HTTP processes in ${durationMs} ms; zero 429`)
+  assert.ok(durationMs < SCIM_RATE_LIMIT_WINDOW_MS, "provisioning must finish within one rate-limit window")
+  t.diagnostic(`${cohortSize} lookups (200) + ${cohortSize} creations (201) across two HTTP processes in ${durationMs} ms; zero 429`)
 
   const users = await db.select({ id: AuthUserTable.id }).from(AuthUserTable)
     .where(sql`${AuthUserTable.email} like ${`directory-%@${alpha.domain}`}`)
@@ -139,11 +139,12 @@ test("SCIM admits an Okta-shaped burst across two API processes, with isolated q
     assert.deepEqual(projection.map((row) => row.id).sort(), expected)
   }
   assert.equal(new Set(identities.map((row) => row.externalId)).size, cohortSize)
-  t.diagnostic("MySQL: 120 distinct and matching users, SCIM accounts, active memberships, and external identities")
+  t.diagnostic(`MySQL: ${cohortSize} distinct and matching users, SCIM accounts, active memberships, and external identities`)
 
   const key = `scim:organization:${alpha.orgId}`
   const [quota] = await db.select().from(RateLimitTable).where(eq(RateLimitTable.key, key))
-  assert.equal(quota?.count, 240, "both processes consumed the same MySQL quota")
+  assert.ok(quota)
+  assert.equal(quota.count, cohortSize * 2, "both processes consumed the same MySQL quota")
   const oneUser = `${USERS}/${expected[0]}`
   const userSchema = `/api/auth/scim/v2/Schemas/${USER_SCHEMA}`
   for (let index = 0; index < 22; index += 1) {
@@ -153,15 +154,26 @@ test("SCIM admits an Okta-shaped burst across two API processes, with isolated q
     const otherAuth = await den.request(null, "GET", `${origin}/api/auth/ok`, { headers: { "x-real-ip": IP } })
     assert.equal(otherAuth.status, index < 20 ? 200 : 429, `non-SCIM default limit, request ${index + 1}`)
   }
-  // Put the existing row near the cap without needing hundreds of extra reads.
-  await db.update(RateLimitTable).set({ count: CONFIGURED_SCIM_MAX - 1, lastRequest: Date.now() - 15_000 })
-    .where(eq(RateLimitTable.key, key))
+  const nestedReads = 44
+  const remainingBeforeLastSlot = DEFAULT_SCIM_MAX - quota.count - nestedReads - 1
+  for (let index = 0; index < remainingBeforeLastSlot; index += 1) {
+    assert.equal((await scim(origins[index % 2]!, "GET", oneUser, alpha.bearer)).status, 200)
+  }
+  const windowEnds = quota.lastRequest + SCIM_RATE_LIMIT_WINDOW_MS
+  const capSent = Date.now()
   const capped = await Promise.all(origins.map((origin) => scim(origin, "GET", oneUser, alpha.bearer)))
+  const capReceived = Date.now()
   assert.deepEqual(capped.map((call) => call.status).sort(), [200, 429])
   const throttled = capped.find((call) => call.status === 429)!
   assertThrottled(throttled)
   const retry = Number(throttled.headers.get("retry-after"))
-  assert.ok(retry >= 42 && retry <= 45, "Retry-After counts down to the window end, not a fresh minute")
+  assert.ok(capReceived < windowEnds, "request 1501 was sent and rejected within the original window")
+  assert.ok(retry >= Math.ceil((windowEnds - capReceived) / 1000)
+    && retry <= Math.ceil((windowEnds - capSent) / 1000), "Retry-After counts down to the original window end")
+  const [atCap] = await db.select().from(RateLimitTable).where(eq(RateLimitTable.key, key))
+  assert.equal(atCap?.count, DEFAULT_SCIM_MAX)
+  assert.equal(atCap.lastRequest, quota.lastRequest)
+  t.diagnostic(`request ${DEFAULT_SCIM_MAX + 1} returned 429 after ${capReceived - quota.lastRequest} ms; Retry-After: ${retry}s`)
 
   const groups = "/api/auth/scim/v2/Groups"
   await db.update(RateLimitTable).set({ lastRequest: Date.now() + 10_000 }).where(eq(RateLimitTable.key, key))

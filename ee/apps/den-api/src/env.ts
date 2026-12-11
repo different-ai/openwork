@@ -414,7 +414,7 @@ export function parseApiKeyRateLimitMax(value: string | undefined): number {
 
 export function parseScimRateLimitMax(value: string | undefined): number {
   const trimmed = value?.trim()
-  if (!trimmed) return 600
+  if (!trimmed) return 1500
   const parsed = Number(trimmed)
   if (!/^\d+$/.test(trimmed) || parsed < 60 || parsed > 6000) {
     throw new Error("DEN_SCIM_RATE_LIMIT_MAX must be a whole number from 60 to 6000")
