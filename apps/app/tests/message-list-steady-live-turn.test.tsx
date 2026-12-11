@@ -1,6 +1,6 @@
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
-import { act, createElement } from "react"
+import { act, createElement, Fragment, type ComponentProps } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import type { UIMessage } from "ai"
 import { MemoryRouter } from "react-router"
@@ -17,6 +17,7 @@ afterAll(() => {
 const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform")
 const { MessageListProvider } = await import("../src/components/chat/message-list-provider")
 const { MessageList } = await import("../src/components/chat/message-list")
+const { ComposerSubagentTracker, useComposerSubagentParts } = await import("../src/react-app/domains/session/surface/composer/composer-subagent-tracker")
 const { DenAuthProvider } = await import("../src/react-app/domains/cloud/den-auth-provider")
 const { DesktopConfigProvider } = await import("../src/react-app/domains/cloud/desktop-config-provider")
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })
@@ -51,18 +52,38 @@ const messages: UIMessage[] = [{
   metadata: { opencode: { created: 2 } },
 }]
 
-function liveTurnView(status: "streaming" | "ready", content: UIMessage[] = messages) {
+const fixtureWorkspace = "workspace_fixture"
+
+type AgentControlsProps = Pick<ComponentProps<typeof MessageList>, "runningJobs"> & {
+  onStopSubagentSession?: ComponentProps<typeof MessageListProvider>["onStopSubagentSession"]
+  trackLocalAgents?: boolean
+}
+
+function AgentControls({ messages, status, runningJobs, trackLocalAgents = false, onStopSubagentSession }: AgentControlsProps & Pick<ComponentProps<typeof MessageList>, "messages" | "status">) {
+  const parts = useComposerSubagentParts(messages, fixtureWorkspace, { enabled: trackLocalAgents, keepEarlier: true, jobs: runningJobs })
+  const showLocal = parts.length > 0
+  return createElement(Fragment, null,
+    createElement(MessageList, { messages, status, activityStatus: status === "streaming" ? "responding" : "idle", runningJobs, hideBackgroundAgentsBanner: showLocal }),
+    showLocal ? createElement(ComposerSubagentTracker, {
+      messages, parts, jobs: runningJobs, workspaceId: fixtureWorkspace, parentActive: false, syncDegraded: false, onStopSubagentSession,
+    }) : null,
+  )
+}
+
+function liveTurnView(status: "streaming" | "ready", content: UIMessage[] = messages, controls?: AgentControlsProps) {
   return createElement(QueryClientProvider, { client: queryClient,
     children: createElement(DenAuthProvider, { children: createElement(PlatformProvider, {
       value: createDefaultPlatform(),
       children: createElement(MemoryRouter, null, createElement(DesktopConfigProvider, null, createElement(MessageListProvider, {
-        workspaceId: "workspace_fixture", sessionId: "session_fixture",
+        workspaceId: fixtureWorkspace, sessionId: "session_fixture",
         showThinking: false, developerMode: false, displaySuggestions: false, providerConnectedCount: 0,
         dispatchAction: () => {}, setPrompt: () => {}, onRevertToUserMessage: () => {},
         onForkAtMessage: () => {}, onEditUserMessage: () => {},
         onMcpReconnect: async () => { throw new Error("Unexpected reconnect") },
         onMcpReopenAuthorization: async () => {},
-        children: createElement(MessageList, { messages: content, status, activityStatus: status === "streaming" ? "responding" : "idle" }),
+        onStopSubagentSession: controls?.onStopSubagentSession,
+        children: controls ? createElement(AgentControls, { messages: content, status, ...controls })
+          : createElement(MessageList, { messages: content, status, activityStatus: status === "streaming" ? "responding" : "idle" }),
       }))),
     }) }) })
 }
@@ -129,6 +150,45 @@ test("a finished turn splits its steps from the answer as before", async () => {
   const container = await renderLiveTurn("ready")
   expect(container.textContent).toContain(answer)
   expect(container.querySelector("[data-live-turn-reserve]")?.getAttribute("style") ?? "").not.toContain("height")
+})
+
+test("paginated subagents have one stop surface, with a complete MessageList fallback when the tracker is off", async () => {
+  const childIds = ["ses_visible_a", "ses_visible_b", "ses_older_a", "ses_older_b", "ses_older_c"]
+  const runningJobs = childIds.map((childSessionId) => ({
+    id: `job_${childSessionId}`, childSessionId, kind: "subagent" as const, agent: "general", label: "Review", startedAt: 1,
+  }))
+  const tail: UIMessage[] = [messages[0]!, {
+    id: "assistant_tail",
+    role: "assistant",
+    parts: childIds.slice(0, 2).map((childSessionId) => ({
+      type: "dynamic-tool", toolName: "task", toolCallId: `call_${childSessionId}`, state: "output-available",
+      input: { description: "Review", prompt: "Review", subagent_type: "general" }, output: "Started in background",
+      callProviderMetadata: { openwork: { childSessionId } },
+    })),
+  }]
+  const stopped: string[] = []
+  const onStopSubagentSession = (id: string) => { stopped.push(id) }
+  const container = document.createElement("div")
+  document.body.append(container)
+  const root = createRoot(container)
+  mounted = { root, container }
+  const render = (trackLocalAgents: boolean) => act(async () => root.render(liveTurnView("ready", tail, {
+    runningJobs, trackLocalAgents, onStopSubagentSession,
+  })))
+  await render(true)
+  expect(container.querySelector("[data-subagent-tracker]:not([hidden]) [data-subagent-tracker-summary]")?.textContent).toBe("5 working")
+  expect(container.querySelector("[data-background-agents]")).toBeNull()
+  await act(async () => container.querySelector<HTMLButtonElement>("[data-subagent-tracker-stop-all]")?.click())
+  expect(stopped.splice(0)).toEqual(childIds)
+
+  await render(false)
+  expect(container.querySelector("[data-subagent-tracker]")).toBeNull()
+  const banner = container.querySelector("[data-background-agents]")
+  expect(banner?.querySelector("span")?.textContent).toBe("5 agents running")
+  const stop = banner?.querySelector("button")
+  expect(stop?.textContent).toBe("Stop all")
+  await act(async () => stop?.click())
+  expect(stopped).toEqual(childIds)
 })
 
 /** Lays out each group and the reserve as a real list would, and drives the reserve's ResizeObserver. */

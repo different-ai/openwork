@@ -2238,7 +2238,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     remoteTrackerOwner,
     subagentTrackerParentActive,
   );
-  const subagentTrackerShown = subagentTrackerToolCallIds.size > 0 || remoteTrackerTasks.length > 0;
+  const showLocalSubagentTracker = !archived && subagentTrackerToolCallIds.size > 0;
+  const subagentTrackerShown = showLocalSubagentTracker || remoteTrackerTasks.length > 0;
   const shellBook = useBackgroundShellStore((state) => state.booksByWorkspaceId[props.workspaceId]);
   const runningShells = shellBook?.running;
   const backgroundShells = useMemo(() => sessionBackgroundShells(runningShells, props.sessionId), [runningShells, props.sessionId]);
@@ -2869,6 +2870,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       interruptSessionTurn(props.opencodeBaseUrl, stopClient, childSessionId, directory,
         { onStopped: () => dispatchQueuedDrain(childSessionId, { type: "stop_confirmed" }) }));
   }, [baseRenderedMessages, interruptionClient, props.workspaceId, props.sessionId, props.opencodeBaseUrl, props.workspaceRoot]);
+
+  const stopSubagent = useCallback((childId: string) => {
+    const job = runningJobs.find(job => job.kind === "subagent" && job.childSessionId === childId);
+    return job ? cancelJob(job.id) : handleStopSubagentSession(childId);
+  }, [runningJobs, cancelJob, handleStopSubagentSession]);
 
   const handleAbort = useCallback(async () => {
     if (pendingStopsRef.current.has(sessionOwner)) return;
@@ -4032,7 +4038,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       onEditUserMessage={handleEditUserMessage}
                       onOpenSubagentSession={openChild}
                       onOpenRemoteTask={props.onOpenRemoteTask ? openRemoteTask : undefined}
-                      onStopSubagentSession={archived ? undefined : handleStopSubagentSession}
+                      onStopSubagentSession={archived ? undefined : stopSubagent}
                       composerSubagentToolCallIds={subagentTrackerToolCallIds}
                       onResumeInterrupted={canRetryFailedTurn && retryOwner === "transcript" ? handleResumeInterrupted : undefined}
                       onRunCommand={!archived && archiveStateKnown && !archiveHeld ? handleRunCommand : undefined}
@@ -4053,6 +4059,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                           messageIdReplacements={pendingReconciliation.messageIdReplacements}
                           viewport={messageViewport}
                           messages={visibleMessages}
+                          runningJobs={archived ? NO_RUNNING_JOBS : runningJobs}
+                          hideBackgroundAgentsBanner={showLocalSubagentTracker}
                           sessionErrorHandled={hideGatewayError || hideDirectGatewayError || showDirectErrorAboveTranscript}
                           status={status}
                           activityStatus={effectiveActivityStatus}
@@ -4260,12 +4268,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                     parentActive={subagentTrackerParentActive}
                     syncDegraded={runSyncHealth.degraded}
                     onOpenSubagentSession={openChild}
-                    onStopSubagentSession={childId => {
-                      const job = runningJobs.find(job => job.kind === "subagent" && job.childSessionId === childId);
-                      return job ? cancelJob(job.id) : handleStopSubagentSession(childId);
-                    }}
+                    onStopSubagentSession={stopSubagent}
                     jobs={runningJobs}
-                    includeLocal={subagentTrackerToolCallIds.size > 0}
+                    includeLocal={showLocalSubagentTracker}
                     parts={subagentTrackerParts}
                     remote={remoteTrackerTasks.length > 0 ? {
                       tasks: remoteTrackerTasks,
