@@ -9,6 +9,8 @@ export type SessionProposalCardProps = {
   latest: boolean;
   readOnly: boolean;
   setPrompt: (text: string) => void;
+  submitPrompt: (text: string) => Promise<boolean>;
+  submitPromptDisabled?: boolean;
 };
 
 export type SessionGreetingProps = {

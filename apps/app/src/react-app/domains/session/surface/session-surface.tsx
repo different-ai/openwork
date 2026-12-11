@@ -2340,6 +2340,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     nextAttachments: ComposerAttachment[],
     sourceComposer?: ComposerSessionState,
   ): ComposerDraft => {
+    if (sourceComposer?.plainTextOnly) {
+      return { mode: "prompt", text, resolvedText: text, parts: [{ type: "text", text }], attachments: [] };
+    }
     const sourceMentions = sourceComposer?.mentions ?? mentions;
     const sourcePasteParts = sourceComposer?.pasteParts ?? pasteParts;
     const parts: ComposerPart[] = text.split(COMPOSER_DRAFT_TOKEN_RE).flatMap((segment, index, segments) => {
@@ -2722,6 +2725,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           [sessionOwner]: (state.pendingMessages[sessionOwner] ?? []).map((item) => item.draft === nextDraft ? { ...item, settled: true } : item),
         } }));
       }
+      return true;
     } catch {
       restore();
     } finally {
@@ -2747,11 +2751,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     void handleSend();
   }, [archived, archiveStateKnown, archiveHeld, attachments.length, autoSendPayload, chatStreaming, draft, handleSend, model.transitionState, sessionModelUnavailable, sessionModelPending, props.sessionId, sessionOwner]);
 
-  const continueAfterChatApproval = useCallback(() => {
-    if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
-    const message = "Approved — continue with the previous request.";
+  const sendInlinePrompt = useCallback(async (message: string) => {
+    if (!message.trim() || archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return false;
     const syntheticComposer: ComposerSessionState = {
       draft: message,
+      plainTextOnly: true,
       attachments: [],
       mentions: {},
       pasteParts: [],
@@ -2759,11 +2763,16 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     };
     if (chatStreaming || sending) {
       const queuedDraft = withoutRevertTarget(buildDraft(message, [], syntheticComposer));
-      if (queuedDraft) appendQueuedDraft(props.sessionId, queuedDraft);
-      return;
+      if (!queuedDraft) return false;
+      appendQueuedDraft(props.sessionId, queuedDraft);
+      return true;
     }
-    void handleSend(syntheticComposer);
+    return (await handleSend(syntheticComposer)) === true;
   }, [appendQueuedDraft, archived, archiveStateKnown, buildDraft, chatStreaming, handleSend, props.opencodeBaseUrl, props.sessionId, sending]);
+
+  const continueAfterChatApproval = useCallback(() => {
+    sendInlinePrompt("Approved — continue with the previous request.");
+  }, [sendInlinePrompt]);
 
   const handleQueue = useCallback((steer = false) => {
     if (getComposerRevertMessageId(useComposerStateStore.getState(), props.sessionId)) {
@@ -3547,8 +3556,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       latest={latestAgentProposalId === null || latestAgentProposalId === part.toolCallId}
       readOnly={archived || !archiveStateKnown || archiveHeld}
       setPrompt={handleMessageListSetPrompt}
+      submitPrompt={sendInlinePrompt}
+      submitPromptDisabled={sessionModelUnavailable || sessionModelPending || model.transitionState !== "idle"}
     />
-  ), [AgentProposalCard, archived, archiveStateKnown, archiveHeld, handleMessageListSetPrompt, latestAgentProposalId, props.sessionId, props.workspaceId]);
+  ), [AgentProposalCard, archived, archiveStateKnown, archiveHeld, handleMessageListSetPrompt, latestAgentProposalId, model.transitionState, props.sessionId, props.workspaceId, sendInlinePrompt, sessionModelPending, sessionModelUnavailable]);
 
   const resumeGuardRef = useRef(createSingleFlight());
   const [resuming, setResuming] = useState(false);
@@ -4209,7 +4220,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           draft={autoSendPayload ? draft : autoSending ? "" : draft}
           mentions={mentions}
           onDraftChange={handleComposerDraftChange}
-        onSend={() => handleSend()}
+        onSend={async () => { await handleSend(); }}
         onSteer={handleSteer}
         childConversation={Boolean(snapshot?.session.parentID)}
         onQueue={handleQueue}
