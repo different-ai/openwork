@@ -1161,7 +1161,8 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     let guardrailApplied = false
     const authenticate = () => {
       const headers = buildUpstreamHeaders(request, resolved.family, catalog?.requestHeaders ?? [], openworkRequestId)
-      if (prepared.json && applyFederatedAttribution(credential.credentialKind, identity.orgMembershipId, resolved.family, prepared.url, headers, prepared.json)) {
+      if (applyFederatedAttribution(credential.credentialKind, identity.orgMembershipId, resolved.family, prepared.url, headers,
+        prepared.json, resolved.regionDerived && credential.kind === "aws_keys" ? credential.attributionEmail : undefined)) {
         prepared.body = JSON.stringify(prepared.json)
       }
       const guarded = applyBedrockGuardrail({ enabled: guardrailsEnabled, settings: provider.settings, family: resolved.family, url: prepared.url, headers, body: prepared.body })

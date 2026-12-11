@@ -6,11 +6,12 @@ import { z } from "zod"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { GOOGLE_CLOUD_PLATFORM_SCOPE, generateAwsExternalId, type InferenceProviderSecret } from "@openwork/types/den/inference"
 import type { GatewayAwsKeysSecret } from "@openwork/types/den/gateway"
+import { bedrockEmail } from "./bedrock-email.js"
 import { cloudFederationEnabled } from "../features.js"
 
 type Target = Extract<InferenceProviderSecret, { kind: "aws_assume_role" | "gcp_workload_identity" }>
 export type FederationIdentity = { organizationId: string; orgMembershipId: string }
-type Lease = { expires: number } & ({ kind: "aws_keys"; awsKeys: GatewayAwsKeysSecret } | { kind: "secret"; secret: string })
+type Lease = { expires: number } & ({ kind: "aws_keys"; awsKeys: GatewayAwsKeysSecret; attributionEmail?: string } | { kind: "secret"; secret: string })
 type Unavailable = { kind: "error"; message: string }
 
 const configSchema = z.object({
@@ -55,9 +56,9 @@ export async function googleLease(email: string, org: string, scope: string, dir
 const sts = new STSClient({ region: process.env.AWS_REGION || "us-east-1", maxAttempts: 2 })
 const assumeRole = (input: AssumeRoleCommandInput) => sts.send(new AssumeRoleCommand(input), { abortSignal: AbortSignal.timeout(10_000) })
 
-export async function bedrockLease(role: string, externalId: string, identity: FederationIdentity, assume = assumeRole): Promise<Lease> {
+export async function bedrockLease(role: string, externalId: string, identity: FederationIdentity, assume = assumeRole, attributionEmail?: string): Promise<Lease> {
   const member = identity.orgMembershipId
-  const input = { RoleArn: role, RoleSessionName: member, SourceIdentity: member, DurationSeconds: 900,
+  const input = { RoleArn: role, RoleSessionName: attributionEmail ?? member, SourceIdentity: member, DurationSeconds: 900,
     Tags: [{ Key: "OpenWorkMember", Value: member }] }
   for (const wrongId of [undefined, generateAwsExternalId()]) {
     try { await assume({ ...input, ExternalId: wrongId }) }
@@ -69,10 +70,10 @@ export async function bedrockLease(role: string, externalId: string, identity: F
   }
   const { Credentials: keys } = await assume({ ...input, ExternalId: externalId })
   if (!keys?.AccessKeyId || !keys.SecretAccessKey || !keys.SessionToken || !keys.Expiration) throw new Error("AWS returned no credentials")
-  return { kind: "aws_keys", awsKeys: { accessKeyId: keys.AccessKeyId, secretAccessKey: keys.SecretAccessKey, sessionToken: keys.SessionToken }, expires: keys.Expiration.getTime() }
+  return { kind: "aws_keys", ...(attributionEmail ? { attributionEmail } : {}), awsKeys: { accessKeyId: keys.AccessKeyId, secretAccessKey: keys.SecretAccessKey, sessionToken: keys.SessionToken }, expires: keys.Expiration.getTime() }
 }
 
-export function createFederationMinter(deps = { enabled: cloudFederationEnabled, bedrock: bedrockLease, vertex: googleLease, now: Date.now }) {
+export function createFederationMinter(deps = { enabled: cloudFederationEnabled, bedrock: bedrockLease, vertex: googleLease, now: Date.now }, resolveEmail = bedrockEmail) {
   const cache = new Map<string, Lease>()
   const pending = new Map<string, Promise<Lease>>()
   return async (target: Target, identity: FederationIdentity, googleScope = GOOGLE_CLOUD_PLATFORM_SCOPE): Promise<Lease | Unavailable> => {
@@ -82,13 +83,14 @@ export function createFederationMinter(deps = { enabled: cloudFederationEnabled,
     try {
       if (!await deps.enabled(identity.organizationId)) return { kind: "error", message: "Federated inference credentials are disabled." }
       const aws = target.kind === "aws_assume_role"
-      const key = JSON.stringify([identity.organizationId, target, aws ? identity.orgMembershipId : googleScope])
+      const email = aws ? await resolveEmail(identity, target.roleArn) : undefined
+      const key = JSON.stringify([identity.organizationId, target, aws ? identity.orgMembershipId : googleScope, email])
       const current = cache.get(key)
       if (current && current.expires > deps.now() + 60_000) return current
       let flight = pending.get(key)
       if (!flight) {
         if (pending.size >= 256) return { kind: "error", message: "Federation is busy. Try again shortly." }
-        flight = (aws ? deps.bedrock(target.roleArn, target.externalId, identity) : deps.vertex(target.serviceAccountEmail, identity.organizationId, googleScope))
+        flight = (aws ? deps.bedrock(target.roleArn, target.externalId, identity, undefined, email) : deps.vertex(target.serviceAccountEmail, identity.organizationId, googleScope))
           .then(lease => {
             if (!Number.isFinite(lease.expires) || lease.expires <= deps.now()) throw new Error("Expired credentials")
             if (cache.size >= 1024) {
