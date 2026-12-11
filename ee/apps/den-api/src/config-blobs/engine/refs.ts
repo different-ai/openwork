@@ -10,11 +10,11 @@ import type { ConfigArea, ConfigItem } from "../area.js"
 import type { ItemMatch } from "./match.js"
 import { isPlainObject, isUnsafeKey, joinPath, normalizeEmail } from "./util.js"
 
-export type RefOccurrence = { path: string; ref: string; name?: string }
+export type RefOccurrence = { path: string; ref: string; name?: string; fallbackKeys?: string[] }
 
 export function findRefs(spec: unknown, path = "", out: RefOccurrence[] = []): RefOccurrence[] {
   if (isConfigRef(spec)) {
-    out.push(spec.name === undefined ? { path, ref: spec.$ref } : { path, ref: spec.$ref, name: spec.name })
+    out.push({ path, ref: spec.$ref, ...(spec.name === undefined ? {} : { name: spec.name }), ...(Array.isArray(spec.fallbackKeys) ? { fallbackKeys: spec.fallbackKeys } : {}) })
     return out
   }
   if (isConfigSecret(spec)) return out
@@ -284,7 +284,15 @@ export function createRefResolver(input: RefResolverInput): (itemArea: ConfigAre
         : known
           ? { kind: "target", id: decision.targetId, via: "decision" }
           : { kind: "unresolved", reason: `chosen target ${decision.targetId} does not exist` }
-    } else resolution = resolveAuto(parsed.area, parsed.target, occurrence.name)
+    } else {
+      resolution = resolveAuto(parsed.area, parsed.target, occurrence.name)
+      if (resolution.kind === "unresolved" && itemArea === "members.automations" && occurrence.path === "provider" && parsed.area === "ai-gateway.byok") {
+        for (const key of occurrence.fallbackKeys ?? []) {
+          const fallback = resolveAuto(parsed.area, key, undefined)
+          if (fallback.kind === "target" || fallback.kind === "planned") { resolution = fallback; break }
+        }
+      }
+    }
     const refuses: ConfigRefRefusal[] = []
     if (parsed && (decision || resolution.kind === "unresolved") && resolveAuto(parsed.area, parsed.target, occurrence.name).kind === "unresolved") {
       if (resolveDrop(itemArea, parsed, occurrence).kind === "unresolved") refuses.push("drop")

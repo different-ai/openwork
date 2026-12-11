@@ -109,7 +109,7 @@ export function ConfigExportSection() {
       <DenNotice
         tone="neutral"
         presentation="inline"
-        message="This export can include private server-stored skills and plugins, and member Desktop Automations. Downloaded prompts and skill content are in plain text. Keep the file confidential. Credentials, billing, and activity history are excluded."
+        message="This export can include private server-stored skills and plugins, and member Desktop Automations. Downloaded prompts and skill content are in plain text. Keep the file confidential. Check the download includes Automations: permissions, token scope, or file size can leave them out. Credentials, billing, and activity history are excluded."
         action={<DenButton href={`${getLibraryRoute(activeOrg?.slug)}/private-skills`} variant="secondary" size="sm">Move my private skills</DenButton>}
       />
 

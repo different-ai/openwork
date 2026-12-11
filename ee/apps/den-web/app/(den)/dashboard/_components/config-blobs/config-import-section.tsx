@@ -162,7 +162,7 @@ export function ConfigImportSection() {
           checked={mode === "merge"}
           onChange={() => setMode("merge")}
           title="Keep existing"
-          description="Keep all existing items and only import new items from the config file."
+          description="Keep items that are not in the file. Matching items, including people’s team access, can change; check Review before applying."
           testId="config-import-mode-merge"
         />
         <DenOptionCard

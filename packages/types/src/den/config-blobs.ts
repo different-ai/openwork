@@ -106,6 +106,7 @@ export const configItemKeySchema = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,127}
  */
 export const configRefSchema = z.object({
   $ref: z.string().min(3).max(300),
+  fallbackKeys: z.array(z.string().min(1).max(280)).max(2).optional(),
   name: z.string().max(300).optional(),
 }).strict();
 export type ConfigRef = z.infer<typeof configRefSchema>;

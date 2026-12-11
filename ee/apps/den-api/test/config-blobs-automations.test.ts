@@ -74,4 +74,13 @@ test("stable provider refs resolve only an unambiguous provider key", () => {
     targetItems: new Map([["ai-gateway.byok", targets]]) })(area.key, item.id, { path: "provider", ref: "ai-gateway.byok/provider-key:litellm" })
   assert.deepEqual(input([provider]).resolution, { kind: "target", id: provider.id, via: "target" })
   assert.equal(input([provider, { ...provider, id: "lpr_other" }]).resolution.kind, "unresolved")
+  const resolve = (targets: ConfigItem[]) => createRefResolver({ scope: new Set(), blobMatches: new Map(),
+    areas: new Map([["ai-gateway.byok", { naturalKeys: [], referenceKey: () => "provider-key:litellm" }]]),
+    targetItems: new Map([["ai-gateway.byok", targets]]) })(area.key, item.id, {
+    path: "provider", ref: "ai-gateway.byok/lpr_source", fallbackKeys: ["intended", "provider-key:litellm"],
+  }).resolution
+  assert.deepEqual(resolve([provider]), { kind: "target", id: provider.id, via: "target" })
+  assert.deepEqual(resolve([provider, { ...provider, id: "lpr_source" }]), { kind: "target", id: "lpr_source", via: "target" })
+  assert.deepEqual(resolve([provider, { ...provider, id: "lpr_other", key: "intended" }]), { kind: "target", id: "lpr_other", via: "target" })
+  assert.equal(resolve([provider, { ...provider, id: "lpr_other" }]).kind, "unresolved")
 })

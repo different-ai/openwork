@@ -112,6 +112,7 @@ export type ConfigArea = {
   assignedKeys?: boolean
   createOnly?: boolean
   ownsImportAlias?: boolean
+  checksOwnRefs?: boolean
   identityOnly?: (item: ConfigItem) => boolean
   similarity?: ConfigSimilarity
   secretFields: string[]

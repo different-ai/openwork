@@ -54,6 +54,7 @@ function ApplyRun({ run, areaLabel, canRestore, defaultOpen }: {
   const duration = formatDuration(runDurationMs(run));
   const failure = runFailure(run, areaLabel);
   const irreversible = runIrreversible(run, areaLabel);
+  const paused = run.items.filter((item) => item.area === "members.automations" && item.status === "applied" && item.op === "create").length;
   const warnings = [...run.warnings, ...run.items.flatMap((item) => item.warnings.map((warning) => `${item.name}: ${warning}`))];
   return (
     <details className="group py-2" open={defaultOpen} data-testid="config-apply-run" data-status={run.status} data-attempt={run.attempt}>
@@ -62,6 +63,7 @@ function ApplyRun({ run, areaLabel, canRestore, defaultOpen }: {
         <span className="font-medium text-gray-900">Attempt {run.attempt}</span>
         <DenChip tone={status.tone} spinning={run.status === "running"}>{status.label}</DenChip>
         <span className="text-gray-500">{formatRunCounts(run.counts)}</span>
+        {paused > 0 ? <span className="text-gray-500">{paused} Desktop {paused === 1 ? "Automation imported" : "Automations imported"} paused. Owners manage and turn them on in OpenWork Desktop.</span> : null}
         <span className="ml-auto text-gray-500">
           {formatRelativeTime(run.startedAt)}{duration ? `, took ${duration}` : ""}
         </span>

@@ -9,6 +9,7 @@ import { automationModelSchema, automationScheduleSchema, automationWorkspaceIdS
 import { configRefSchema, parseConfigRef, type ConfigRef } from "@openwork/types/den/config-blobs"
 import { z } from "zod"
 import { resolveAutomationModelAccess } from "../../automations/authority.js"
+import { automationTargetAllowed } from "../../automations/organization-availability.js"
 import { automationService } from "../../automations/service.js"
 import { isDuplicateEntry } from "../../routes/org/declarative.js"
 import { ConfigCreateSkipped, defineConfigArea, type ConfigAreaContext, type ConfigItem } from "../area.js"
@@ -17,7 +18,11 @@ import { ConfigApplyError } from "./route-support.js"
 export const AUTOMATIONS_AREA = "members.automations"
 const ALREADY_IMPORTED = "This source Automation was already imported. The destination copy is left as it is."
 const MISSING_OWNER = "The owner is not an active member with the same email. Import again after they join."
-const MISSING_MODEL = "The model is not available to this owner. Map its provider or grant access before retrying."
+const MISSING_MODEL = "The provider or model is not available to this owner. Import again once the provider and model access are available."
+const MISSING_SHARE = "A shared member has not joined or no longer has the same email. Import again after they join."
+const MISSING_TEAM = "A shared team is missing. Import again after the matching team is available."
+const WIDER_TEAM = "The destination team includes additional people or its roster cannot be verified. This Automation was skipped; review the team before re-importing."
+const DESKTOP_DISABLED = "Desktop Automations are disabled here. Import again after they are enabled."
 const UNSUPPORTED = {
   archived: "Archived Automations are not imported.",
   personal_agent: "Personal-agent routines are not imported; their agent and permissions do not travel.",
@@ -116,7 +121,7 @@ async function safeTeamShare(ctx: ConfigAreaContext, id: string, ref: string, ro
     eq(TeamTable.organizationId, normalizeDenTypeId("organization", ctx.organizationId)), eq(TeamTable.id, normalizeDenTypeId("team", id)),
   )).limit(1)
   const [team] = tx ? await query.for("share") : await query
-  if (!team || (parsed.target !== team.id && parsed.target !== team.key)) return null
+  if (!team) return null
   const allowed = new Set(source)
   const destination = (await readTeamRosters(ctx, [team.id], tx)).get(team.id) ?? []
   return destination.every((person) => allowed.has(person)) ? team.id : null
@@ -148,13 +153,16 @@ async function readItems(ctx: ConfigAreaContext, ids?: string[]): Promise<Config
     ctx.db.select({ id: MemberTable.id, email: AuthUserTable.email }).from(MemberTable)
       .innerJoin(AuthUserTable, eq(MemberTable.userId, AuthUserTable.id))
       .where(and(eq(MemberTable.organizationId, orgId), isNull(MemberTable.removedAt), isNotNull(MemberTable.joinedAt))),
-    ctx.db.select({ id: TeamTable.id, key: TeamTable.externalKey }).from(TeamTable).where(eq(TeamTable.organizationId, orgId)),
-    ctx.db.select({ id: LlmProviderTable.id, key: LlmProviderTable.externalKey, providerId: LlmProviderTable.providerId }).from(LlmProviderTable).where(eq(LlmProviderTable.organizationId, orgId)),
+    ctx.db.select({ id: TeamTable.id, key: TeamTable.externalKey, name: TeamTable.name }).from(TeamTable).where(eq(TeamTable.organizationId, orgId)),
+    ctx.db.select({ id: LlmProviderTable.id, key: LlmProviderTable.externalKey, providerId: LlmProviderTable.providerId, name: LlmProviderTable.name }).from(LlmProviderTable).where(eq(LlmProviderTable.organizationId, orgId)),
     ctx.db.select().from(AutomationShareTable).where(and(eq(AutomationShareTable.organization_id, orgId), wanted ? inArray(AutomationShareTable.automation_id, wanted) : undefined)),
   ])
   const emails = new Map<string, string>(people.map(({ id, email }) => [id, email]))
   const teamKeys = new Map<string, string>(teams.map(({ id, key }) => [id, key ?? id]))
-  const providerKeys = new Map<string, string>(providers.map(({ id, key, providerId }) => [id, key ?? `provider-key:${providerId}`]))
+  const teamNames = new Map<string, string>(teams.map(({ id, name }) => [id, name]))
+  const providerById = new Map<string, (typeof providers)[number]>(providers.map((provider) => [provider.id, provider]))
+  const providersByType = new Map<string, number>()
+  for (const provider of providers) providersByType.set(provider.providerId, (providersByType.get(provider.providerId) ?? 0) + 1)
   const sharedTeamIds = [...new Set(shares.flatMap((share) => share.team_id ? [share.team_id] : []))]
   const rosters = await readTeamRosters(ctx, sharedTeamIds)
   const byAutomation = new Map<string, typeof shares>()
@@ -177,8 +185,12 @@ async function readItems(ctx: ConfigAreaContext, ids?: string[]): Promise<Config
     const grants = byAutomation.get(automation.id) ?? []
     const model = revision.action?.model ?? { providerId: revision.provider_id, modelId: revision.model_id, variant: revision.model_variant }
     if (revision.action && (model.providerId !== revision.provider_id || model.modelId !== revision.model_id || (model.variant ?? null) !== revision.model_variant)) return skip("definition")
+    const byok = providerById.get(model.providerId)
     const provider = symbols.safeParse(model.providerId).success ? model.providerId
-      : model.providerId.startsWith("lpr_") ? { $ref: `ai-gateway.byok/${providerKeys.get(model.providerId) ?? model.providerId}` }
+      : model.providerId.startsWith("lpr_") ? { $ref: `ai-gateway.byok/${model.providerId}`,
+        ...(byok ? { name: byok.name, fallbackKeys: [
+          ...(byok.key ? [byok.key] : []), ...(providersByType.get(byok.providerId) === 1 ? [`provider-key:${byok.providerId}`] : []),
+        ] } : {}) }
       : null
     if (!provider) return skip("provider")
     const spec = definitionSchema.safeParse({
@@ -192,7 +204,7 @@ async function readItems(ctx: ConfigAreaContext, ids?: string[]): Promise<Config
         const email = emails.get(grant.org_membership_id)
         return [email ? emailRef(email) : { $ref: `people/${grant.org_membership_id}` }]
       }),
-      teams: grants.flatMap((grant) => grant.team_id ? [{ $ref: `members.teams/${teamKeys.get(grant.team_id) ?? grant.team_id}` }] : []),
+      teams: grants.flatMap((grant) => grant.team_id ? [{ $ref: `members.teams/${teamKeys.get(grant.team_id) ?? grant.team_id}`, name: teamNames.get(grant.team_id) }] : []),
       ...(grants.some((grant) => grant.team_id) ? { teamRosters: Object.fromEntries(grants.flatMap((grant) => grant.team_id
         ? [[digest(`members.teams/${teamKeys.get(grant.team_id) ?? grant.team_id}`), rosters.get(grant.team_id) ?? []]] : [])) } : {}),
     })
@@ -239,6 +251,7 @@ export const membersAutomationsArea = defineConfigArea({
   identityOnly: () => true,
   createOnly: true,
   ownsImportAlias: true,
+  checksOwnRefs: true,
   secretFields: [],
   containsConfidentialContent: true,
   // Keep it in the revision/approval hash, but never show the instructions in Review.
@@ -256,25 +269,25 @@ export const membersAutomationsArea = defineConfigArea({
     const spec = parsed.data
     if (!ctx.importSource || !validAutomationId(op.item.sourceId)) return { block: "An Automation needs its original export source and ID." }
     if (spec.schedule.kind === "calendar" || spec.schedule.kind === "event") return { skip: UNSUPPORTED.event_trigger }
+    if (!await automationTargetAllowed(ctx.organizationId, "desktop")) return { skip: DESKTOP_DISABLED }
     const owner = refs?.find((ref) => ref.path === "owner")
     const ownerRow = owner?.resolution === "target" && owner.id && await activePerson(ctx, owner.id, spec.owner.$ref)
     if (!ownerRow) return { skip: MISSING_OWNER }
     const provider = refs?.find((ref) => ref.path === "provider")
-    if (provider && provider.resolution !== "target" && provider.resolution !== "planned") return { block: MISSING_MODEL }
+    if (provider && provider.resolution !== "target" && provider.resolution !== "planned") return { skip: MISSING_MODEL }
     const id = typeof spec.provider === "string" ? spec.provider : provider?.id
     if (id && !await canUseModel(ctx, ownerRow.id, id, spec.modelId)) return { skip: MISSING_MODEL }
     for (const ref of refs ?? []) {
       if (ref.path.startsWith("members[")) {
-        if (ref.resolution === "drop" || ref.resolution === "unresolved") continue
         if (!ref.id || ref.resolution !== "target" || !await activePerson(ctx, ref.id, ref.ref)) {
-          return { block: "A shared member is unavailable or has a different email. Leave out that share or provision the matching member." }
+          return { skip: MISSING_SHARE }
         }
       }
       if (ref.path.startsWith("teams[")) {
-        if (ref.resolution === "drop" || ref.resolution === "unresolved") continue
+        if (ref.resolution !== "target" && ref.resolution !== "planned") return { skip: MISSING_TEAM }
         if (parseConfigRef(ref.ref)?.area !== "members.teams" || !spec.teamRosters?.[digest(ref.ref)]
           || (ref.resolution === "target" && (!ref.id || !await safeTeamShare(ctx, ref.id, ref.ref, spec.teamRosters)))) {
-          return { block: "The destination team does not match the source team or includes additional people. Leave out that share to continue." }
+          return { skip: WIDER_TEAM }
         }
       }
     }
@@ -287,19 +300,19 @@ export const membersAutomationsArea = defineConfigArea({
     const sourceId = op.item.sourceId
     if (!source?.changeRequestId || !sourceId || !validAutomationId(sourceId)) throw new ConfigApplyError("automation_source_required", "The original export source and Automation ID are required.", 400)
     const prior = await existingAlias(ctx, sourceId)
-    if (prior) return { localId: prior, steps: [], warnings: [ALREADY_IMPORTED] }
+    if (prior) throw new ConfigCreateSkipped(ALREADY_IMPORTED)
     const parsed = resolvedSchema.safeParse(op.item.spec)
     if (!parsed.success) throw new ConfigApplyError("invalid_automation_spec", "Invalid Automation definition or reference.", 400)
     const spec = parsed.data
     const provider = providerId(spec)
-    if (!provider) throw new ConfigApplyError("automation_model_unavailable", MISSING_MODEL, 409)
+    if (!provider) throw new ConfigCreateSkipped(MISSING_MODEL)
     const changeRequestId = normalizeDenTypeId("configChangeRequest", source.changeRequestId)
     const organization_id = normalizeDenTypeId("organization", ctx.organizationId)
     try {
       return await ctx.db.transaction(async (tx) => {
         const owner = await activePerson(ctx, spec.owner.id, spec.owner.$ref, tx)
         if (!owner) throw new ConfigCreateSkipped(MISSING_OWNER)
-        if (!await lockedProvider(ctx, tx, provider)) throw new ConfigApplyError("automation_model_unavailable", MISSING_MODEL, 409)
+        if (!await lockedProvider(ctx, tx, provider)) throw new ConfigCreateSkipped(MISSING_MODEL)
         if (spec.schedule.kind === "calendar" || spec.schedule.kind === "event") {
           throw new ConfigApplyError("automation_not_portable", "This Automation definition cannot be imported.", 400)
         }
@@ -311,7 +324,7 @@ export const membersAutomationsArea = defineConfigArea({
         const teams = new Set<typeof TeamTable.$inferSelect.id>()
         for (const ref of spec.members) {
           const member = await activePerson(ctx, ref.id, ref.$ref, tx)
-          if (!member) throw new ConfigApplyError("automation_share_unavailable", "A shared member is no longer available.", 409)
+          if (!member) throw new ConfigCreateSkipped(MISSING_SHARE)
           if (member.id !== owner.id) members.add(member.id)
         }
         for (const ref of spec.teams) {
@@ -319,6 +332,8 @@ export const membersAutomationsArea = defineConfigArea({
           if (!team) throw new ConfigCreateSkipped("The shared team changed after Review. Review its audience before retrying.")
           teams.add(team)
         }
+        if (!await automationTargetAllowed(ctx.organizationId, "desktop")) throw new ConfigCreateSkipped(DESKTOP_DISABLED)
+        if (!await canUseModel(ctx, owner.id, provider, spec.modelId)) throw new ConfigCreateSkipped(MISSING_MODEL)
         const { automation } = await automationService.create({ organizationId: organization_id, ownerMemberId: owner.id, userId: owner.userId }, definition,
           { initialState: "inactive", tx, pausedConfigImport: true })
         const base = { automation_id: normalizeDenTypeId("automation", automation.id), organization_id, created_by_org_membership_id: owner.id }
@@ -337,11 +352,13 @@ export const membersAutomationsArea = defineConfigArea({
     } catch (error) {
       if (isDuplicateEntry(error)) {
         const winner = await existingAlias(ctx, sourceId)
-        if (winner) return { localId: winner, steps: [], warnings: [ALREADY_IMPORTED] }
+        if (winner) throw new ConfigCreateSkipped(ALREADY_IMPORTED)
       }
       if (error instanceof ConfigApplyError || error instanceof ConfigCreateSkipped) throw error
-      // Never let SQL/codec errors or validation details containing instructions into reports.
-      throw new ConfigApplyError("automation_import_failed", "The Automation could not be imported. Check the owner's model access and runtime settings.", 409)
+      if (error instanceof Error && error.message === "automation_desktop_disabled") throw new ConfigCreateSkipped(DESKTOP_DISABLED)
+      if (error instanceof Error && (error.message === "config_import_model_unavailable" || ["model_access_lost", "provider_unavailable", "owner_membership_lost"].includes(error.name))) throw new ConfigCreateSkipped(MISSING_MODEL)
+      // The item transaction rolled back. Never include SQL/codec errors or instructions in reports.
+      throw new ConfigCreateSkipped("The Automation could not be saved. No changes were made for this item. Import again to retry.")
     }
   },
 })
