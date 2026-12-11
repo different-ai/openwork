@@ -17,7 +17,10 @@ const { TooltipProvider } = await import("../src/components/ui/tooltip");
 const { FileMessage } = await import("../src/components/chat/message-list");
 const { MessageListProvider } = await import("../src/components/chat/message-list-provider");
 const { MarkdownBlock } = await import("../src/components/markdown/markdown");
-const { OpenTargetProvider } = await import("../src/lib/target-provider");
+const { OpenTargetProvider, OfficeVisualReviewEnabled } = await import("../src/lib/target-provider");
+const { ArtifactSpreadsheetEditor } = await import("../src/react-app/domains/session/artifacts/artifact-spreadsheet-editor");
+const { serializeSpreadsheet } = await import("../src/react-app/domains/session/artifacts/artifact-spreadsheet-model");
+const den = await import("../src/app/lib/den");
 const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform");
 const { ArtifactPanel } = await import("../src/react-app/domains/session/artifacts/artifact-panel");
 const { WorkspaceFileTree } = await import("../src/react-app/domains/session/artifacts/workspace-file-tree");
@@ -152,6 +155,55 @@ test("Markdown chip context and chevron keep the legacy popover when disabled, a
   await press(item("Open with"), "ArrowRight");
   await eventually(() => expect(labels()).toContain("Fixture Editor"));
   expect(f.loadCompatibleApps).toHaveBeenCalledWith(`${workspaceRoot}/${path}`);
+});
+
+test("Office review is gated independently of unified file actions and falls back on unreadable files", async () => {
+  const f = fixture();
+  const used = spyOn(den, "markFeatureUsed").mockImplementation(() => {});
+  try {
+    for (const extension of ["pptx", "POTX", "docx", "xlsx"]) {
+      const target = required(openTargetFromWorkspaceFile(`reports/Notes.${extension}`));
+      const panel = (enabled: boolean) => <OfficeVisualReviewEnabled.Provider value={enabled}>
+        <ArtifactPanel client={f.client} workspaceId="work" workspaceRoot={workspaceRoot} sessionId="chat" onClose={() => {}}
+          tab={{ id: target.id, type: "artifact", label: target.name, preview: target.preview, target }} />
+      </OfficeVisualReviewEnabled.Provider>;
+      used.mockClear();
+      await f.render(panel(false));
+      await eventually(() => expect(f.client.downloadWorkspaceFile).toHaveBeenCalledWith("work", target.value, expect.anything()));
+      await settle();
+      expect(container.querySelector(".oa-office")).toBeNull();
+      expect(used).not.toHaveBeenCalled();
+      await f.render(panel(true));
+      await eventually(() => expect(query(".oa-office").getAttribute("aria-label")).toBe(target.name));
+      await eventually(() => expect(container.textContent).toContain("Visual preview unavailable"));
+      expect(used).toHaveBeenCalledWith("officeVisualReview");
+    }
+  } finally {
+    used.mockRestore();
+  }
+});
+
+test("switching between the saved workbook preview and editor retains unsaved cells and dirty state", async () => {
+  const f = fixture();
+  const content = await serializeSpreadsheet("report.xlsx", [["Original"]]);
+  const save = mock(async () => {});
+  const state = mock(() => {});
+  const render = (preview: boolean) => f.render(<ArtifactSpreadsheetEditor name="report.xlsx" content={content} onSave={save}
+    onSaveStateChange={state} renderPreview={editor => preview ? <span>Saved preview</span> : editor} />);
+  await render(true);
+  expect(container.querySelector("input")).toBeNull();
+  await render(false);
+  await eventually(() => expect(query<HTMLInputElement>("input").value).toBe("Original"));
+  await click(button("Row"));
+  expect(container.querySelectorAll("input")).toHaveLength(2);
+  await render(true);
+  expect(container.querySelector("input")).toBeNull();
+  expect(state).toHaveBeenLastCalledWith({ editor: "spreadsheet", status: "dirty" });
+  await render(false);
+  expect(container.querySelectorAll("input")).toHaveLength(2);
+  expect(query<HTMLInputElement>("input").value).toBe("Original");
+  expect(button("Save").disabled).toBe(false);
+  expect(save).not.toHaveBeenCalled();
 });
 
 test("the viewer header retains legacy actions off and shares file and URL actions on", async () => {

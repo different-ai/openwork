@@ -149,6 +149,7 @@ export function unavailableFileMessage(origin: FileOrigin): string {
 }
 
 export type FileOpenContext = {
+  officeVisualReview?: boolean;
   origin: FileOrigin;
   workspaceRoot?: string | null;
   homeDir?: string | null;
@@ -169,7 +170,7 @@ export async function planFileOpen(target: OpenTarget, context: FileOpenContext)
   const fallback: FileOpenPlan = { kind: "unavailable", message: unavailableFileMessage(context.origin) };
   const verificationError: FileOpenPlan = { kind: "unavailable", reason: "verification-error", message: t("file_actions.verify_failed") };
   const previewUnavailable: FileOpenPlan = { kind: "unavailable", reason: "preview-unavailable", message: t("file_actions.preview_unavailable") };
-  const workspace = (file: OpenTarget): FileOpenPlan => context.intent === "preview" && !canPreviewInPanel({ preview: file.preview, path: file.value })
+  const workspace = (file: OpenTarget): FileOpenPlan => context.intent === "preview" && !canPreviewInPanel({ preview: file.preview, path: file.value }, context.officeVisualReview)
     ? previewUnavailable : { kind: "workspace", target: file };
   const status = openTargetVerification(target);
   if (isOpenableFileTarget(target) && !context.findInWorkspace) return workspace(target);

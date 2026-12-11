@@ -322,6 +322,7 @@ export type RunnerCapabilities = {
   tasks?: boolean
   documentNavigation?: boolean
   teachingNavigation?: boolean
+  officeVisualReview?: boolean
   browserRecovery?: boolean
 }
 export const RUNNER_DESKTOP_VIEWS = ["browser", "computer"] as const
@@ -344,6 +345,7 @@ const capabilityFields = (input: RunnerCapabilities & RunnerSessionSettings) => 
   ...(input.tasks !== undefined ? { tasks: input.tasks } : {}),
   ...(input.documentNavigation !== undefined ? { documentNavigation: input.documentNavigation } : {}),
   ...(input.teachingNavigation !== undefined ? { teachingNavigation: input.teachingNavigation } : {}),
+  ...(input.officeVisualReview !== undefined ? { officeVisualReview: input.officeVisualReview } : {}),
   ...(input.browserRecovery !== undefined ? { browserRecovery: input.browserRecovery } : {}),
   ...(input.owner ? { owner: input.owner } : {}),
   ...(input.differentlyUserId ? { differentlyUserId: input.differentlyUserId } : {}),
@@ -432,6 +434,11 @@ export function createHeadlessRunnerClient(deps: HeadlessRunnerDeps) {
       }
       let { status, payload } = await request(deps, "PUT", sessionPath(id), { ...base, ...extras })
       let compatible: Record<string, unknown> = extras
+      if (unknownSetting(status, payload) && input.officeVisualReview !== undefined) {
+        const { officeVisualReview: _review, ...rest } = compatible
+        compatible = rest
+        ;({ status, payload } = await request(deps, "PUT", sessionPath(id), { ...base, ...compatible }))
+      }
       if (unknownSetting(status, payload) && input.differentlyOrganizationId !== undefined) {
         const { differentlyOrganizationId: _organization, differentlyUserId: _user, ...rest } = compatible
         compatible = rest

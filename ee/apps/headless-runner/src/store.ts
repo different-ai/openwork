@@ -68,6 +68,7 @@ const sessionOptions = z.object({
   tasks: z.boolean().optional(),
   documentNavigation: z.boolean().optional(),
   teachingNavigation: z.boolean().optional(),
+  officeVisualReview: z.boolean().optional(),
   browserRecovery: z.boolean().optional(),
   timeZone: z.string().optional(),
   autoTitle: z.boolean().optional(),
@@ -129,6 +130,7 @@ export type Session = {
   tasks: boolean
   documentNavigation: boolean
   teachingNavigation: boolean
+  officeVisualReview?: boolean
   browserRecovery: boolean
   owner: string | null
   ref: string | null
@@ -155,6 +157,7 @@ export type SessionInput = {
   tasks?: boolean
   documentNavigation?: boolean
   teachingNavigation?: boolean
+  officeVisualReview?: boolean
   browserRecovery?: boolean
   owner?: string
   ref?: string
@@ -177,6 +180,7 @@ function optionsOf(input: {
   tasks?: boolean
   documentNavigation?: boolean
   teachingNavigation?: boolean
+  officeVisualReview?: boolean
   browserRecovery?: boolean
   timeZone?: string | null
   autoTitle?: boolean
@@ -195,6 +199,7 @@ function optionsOf(input: {
     ...(input.tasks !== undefined ? { tasks: input.tasks } : {}),
     ...(input.documentNavigation !== undefined ? { documentNavigation: input.documentNavigation } : {}),
     ...(input.teachingNavigation !== undefined ? { teachingNavigation: input.teachingNavigation } : {}),
+    ...(input.officeVisualReview !== undefined ? { officeVisualReview: input.officeVisualReview } : {}),
     ...(input.browserRecovery !== undefined ? { browserRecovery: input.browserRecovery } : {}),
     ...(input.timeZone ? { timeZone: input.timeZone } : {}),
     ...(input.autoTitle !== undefined ? { autoTitle: input.autoTitle } : {}),
@@ -219,6 +224,7 @@ function serializeOptions(options: SessionOptions) {
     ...(options.tasks ? { tasks: true } : {}),
     ...(options.documentNavigation ? { documentNavigation: true } : {}),
     ...(options.teachingNavigation ? { teachingNavigation: true } : {}),
+    ...(options.officeVisualReview ? { officeVisualReview: true } : {}),
     ...(options.browserRecovery ? { browserRecovery: true } : {}),
     ...(options.timeZone ? { timeZone: options.timeZone } : {}),
     ...(options.autoTitle ? { autoTitle: true } : {}),
@@ -593,6 +599,7 @@ export class Store {
       tasks: !isolated && options.tasks === true,
       documentNavigation: !isolated && options.documentNavigation === true,
       teachingNavigation: !isolated && options.teachingNavigation === true,
+      ...(!isolated && options.officeVisualReview ? { officeVisualReview: true } : {}),
       browserRecovery: !isolated && options.browserRecovery === true,
       owner: value.owner ?? null,
       ref: value.ref ?? null,

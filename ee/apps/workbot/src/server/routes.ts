@@ -167,6 +167,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
       guidedNavigation: async () => member.den.guidedNavigation && member.den.documents === true,
       teachingNavigation: async () => member.den.browser === true && member.den.browserDemonstrations === true,
       conversationMentions: member.den.conversationMentions === true,
+      officeVisualReview: member.den.officeVisualReview === true,
       connectors: () => connectors(`${member.den.organization.id}:${member.den.memberId}`, member.accessToken),
       browserRecovery: member.den.browserRecovery,
       differently: member.den.workbotDifferently,
@@ -305,6 +306,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
       calmChat: who.enabled && who.calmChat,
       devices: who.enabled,
       conversationMentions: who.enabled && who.conversationMentions,
+      officeVisualReview: who.enabled && who.officeVisualReview === true,
       commandPalette: true,
       mobile: who.enabled && who.mobile,
       denUrl: config.denWebUrl ?? (await den.webUrl().catch(() => null)),
@@ -449,6 +451,12 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
     if (!member.den.enabled) return c.json({ error: "feature_disabled" }, 403)
     const result = await den.devices(member.accessToken)
     return new Response(JSON.stringify(result.payload), { status: result.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } })
+  })
+  app.post("/v1/workbot/office-visual-review/usage", async (c) => {
+    const member = c.get("member")
+    if (!member.den.enabled || member.den.officeVisualReview !== true) return c.json({ error: "feature_disabled" }, 404)
+    const result = await den.reportOfficeVisualReview(member.accessToken).catch(() => null)
+    return result?.status === 204 ? c.body(null, 204) : c.json({ error: "report_unavailable" }, 502)
   })
   app.get("/v1/workbot/sessions", async (c) => {
     c.header("Cache-Control", "no-store")

@@ -9,10 +9,24 @@ import {
   openworkAppId,
   staticAppHtml,
   tabType,
+  visualOfficeKind,
 } from "./artifact";
 import { answerAppRequest } from "./openwork-app";
 
 describe("@openwork/artifacts classification", () => {
+  test("visual Office routing requires an explicit opt-in and preserves legacy classification", () => {
+    const file = (name: string) => ({ name, mediaType: "application/octet-stream" });
+    for (const [name, kind] of [["deck.PPTX", "slides"], ["template.potx", "slides"], ["doc.docx", "document"], ["data.xlsx", "sheet"]] as const) {
+      expect(visualOfficeKind(file(name))).toBeNull();
+      expect(visualOfficeKind(file(name), false)).toBeNull();
+      expect(visualOfficeKind(file(name), true)).toBe(kind);
+    }
+    expect(artifactLabel(file("template.potx"))).toBe("File");
+    expect(artifactLabel(file("template.potx"), true)).toBe("Presentation");
+    expect(visualOfficeKind(file("data.csv"), true)).toBeNull();
+    expect(visualOfficeKind({ name: "deck.pptx", mediaType: OPENWORK_APP_MEDIA_TYPE }, true)).toBeNull();
+  });
+
   test("classifies files and OpenWork Apps accurately", () => {
     expect(artifactKind({ name: "Pipeline Dashboard", mediaType: OPENWORK_APP_MEDIA_TYPE })).toBe("app");
     expect(artifactLabel({ name: "Pipeline Dashboard", mediaType: OPENWORK_APP_MEDIA_TYPE })).toBe("Artifact");

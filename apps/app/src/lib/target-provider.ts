@@ -4,6 +4,9 @@ import type { AttachmentFileActionController, FileActionTarget } from "@/compone
 
 import type { OpenTarget } from "@/react-app/domains/session/artifacts/open-target";
 
+export const OfficeVisualReviewEnabled = React.createContext(false);
+export const useOfficeVisualReview = () => React.useContext(OfficeVisualReviewEnabled);
+
 export type OpenTargetOptions = {
   external?: boolean;
   reveal?: boolean;

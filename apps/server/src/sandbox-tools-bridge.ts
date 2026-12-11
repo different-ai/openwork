@@ -11,7 +11,7 @@ import { computersSandboxConflict } from "./computers/tool-names.js";
 import { computerApprovalUnavailable } from "./computers/messages.js";
 
 const requestSchema = z.object({
-  operation: z.enum(["status", "prompt", "execute", "host", "computers-status", "computer-binding", "computer-select", "computer-permissions", "computer-execute"]), directory: z.string().min(1).max(4096),
+  operation: z.enum(["status", "prompt", "execute", "host", "office-review-enabled", "computers-status", "computer-binding", "computer-select", "computer-permissions", "computer-execute"]), directory: z.string().min(1).max(4096),
   name: z.string().min(1).max(80).optional(), input: z.unknown().optional(), bindingId: z.string().min(1).max(256).optional(),
   sessionId: z.string().min(1).max(256).optional(), callId: z.string().min(1).max(256).optional(),
 }).strict();
@@ -39,6 +39,12 @@ export async function createSandboxToolsBridge(
       if (call.operation === "prompt") {
         void runtime.prepare(call.directory, "prompt");
         return Response.json({ accepted: true });
+      }
+      if (call.operation === "office-review-enabled") {
+        const policy = managedDesktopPolicy(config);
+        const enabled = await policy.officeVisualReviewEnabled();
+        if (enabled) await policy.assertHostExecution();
+        return Response.json({ enabled });
       }
       if (call.operation === "host") {
         await managedDesktopPolicy(config).assertHostExecution();

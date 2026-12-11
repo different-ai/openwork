@@ -63,6 +63,7 @@ export type WorkbotDeps = {
   workspaceAssistant?: (organizationId: string) => Promise<boolean>
   guidedNavigation?: (organizationId: string) => Promise<boolean>
   teachingNavigation?: (organizationId: string) => Promise<boolean>
+  officeVisualReview?: boolean
   conversationMentions?: boolean
   connectors?: () => Promise<WorkbotConnectors>
   browserRecovery?: boolean
@@ -413,6 +414,7 @@ async function settleSession(actor: WorkbotActor, timeZone: string, deps: Workbo
     reactions: true,
     tasks: true,
     documentNavigation: guidedNavigation,
+    ...(deps.officeVisualReview !== undefined ? { officeVisualReview: deps.officeVisualReview } : {}),
     browserRecovery: deps.browserRecovery === true,
     owner: workbotOwner(actor.organizationId, actor.memberId),
     ...(deps.differently ? { differentlyOrganizationId: actor.organizationId, differentlyUserId: actor.userId } : {}),

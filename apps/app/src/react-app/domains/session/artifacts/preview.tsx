@@ -17,9 +17,9 @@ export function PreviewLoading({ className, ...props }: PreviewLoadingProps) {
   );
 }
 
-export function OfficePreviewLoading() {
+export function OfficePreviewLoading({ visual = false }: { visual?: boolean } = {}) {
   return (
-    <div role="status" aria-label={t("artifact.office_loading")} className="space-y-3 p-4">
+    <div role="status" aria-label={visual ? "Opening preview" : t("artifact.office_loading")} className="space-y-3 p-4">
       <Skeleton className="h-4 w-1/2" />
       <Skeleton className="h-16 w-full" />
       <Skeleton className="h-16 w-full" />

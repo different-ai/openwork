@@ -104,7 +104,7 @@ import { isElectronRuntime, isMacPlatform } from "../../../../app/utils";
 import { isCollectibleArtifactTarget, isLocalhostBrowserTarget, isOpenableFileTarget, type OpenTarget } from "../artifacts/open-target";
 import { openSessionFile } from "../artifacts/open-session-file";
 import { fileOriginForRuntime } from "../artifacts/resolve-open-target";
-import { OpenTargetProvider, type OpenTargetOptions } from "@/lib/target-provider";
+import { OpenTargetProvider, useOfficeVisualReview, type OpenTargetOptions } from "@/lib/target-provider";
 import { createFileActionController, fileActionDesktopOs, fileActionRuntimeKey } from "../artifacts/file-actions/run-file-action";
 import { SidePanel } from "../panel/side-panel";
 import { getSidePanelSessionKey } from "../panel/side-panel-session";
@@ -760,6 +760,7 @@ export function SessionPage(props: SessionPageProps) {
     (chatSessionId: string) => panelSessionForItemFrom(chatSessionId) ?? chatSessionId,
     [panelSessionForItemFrom],
   );
+  const officeVisualReview = useOfficeVisualReview();
   const openTargetForRuntime = useCallback((runtime: {
     client: OpenworkServerClient | null;
     runtimeWorkspaceId: string | null;
@@ -797,7 +798,7 @@ export function SessionPage(props: SessionPageProps) {
     }
 
     const sessionId = sourceSessionId ?? panelSessionId ?? undefined;
-    void openSessionFile({ ...runtime, desktop: isElectronRuntime() }, target, options, sessionId, (fileTarget) => {
+    void openSessionFile({ ...runtime, desktop: isElectronRuntime(), officeVisualReview }, target, options, sessionId, (fileTarget) => {
       const tabSessionId = panelSessionForItemFrom(sessionId ?? null);
       if (!tabSessionId) return;
       openTab(tabSessionId, {
@@ -809,7 +810,7 @@ export function SessionPage(props: SessionPageProps) {
       });
       openOwnerSidePanel(tabSessionId);
     });
-  }, [browserUrlForTarget, createBrowserTab, openOwnerSidePanel, openTab, panelSessionForItemFrom, panelSessionId]);
+  }, [browserUrlForTarget, createBrowserTab, openOwnerSidePanel, openTab, panelSessionForItemFrom, panelSessionId, officeVisualReview]);
   const openTarget = useCallback((target: OpenTarget, options?: OpenTargetOptions, sourceSessionId?: string) => {
     openTargetForRuntime({
       client: props.openworkServerClient,
@@ -1118,6 +1119,7 @@ export function SessionPage(props: SessionPageProps) {
   const canRenderSplitSurface = Boolean(canRenderReactSurface && splitSession);
   const unifiedFileActionsEnabled = useDesktopFeature("unifiedFileActions");
   const fileActionController = useMemo(() => unifiedFileActionsEnabled ? createFileActionController({
+    officeVisualReview,
     runtimeKey: fileActionRuntimeKey(props.openworkServerClient, props.selectedWorkspaceRoot),
     desktop: isElectronRuntime(),
     os: fileActionDesktopOs(),
@@ -1127,7 +1129,7 @@ export function SessionPage(props: SessionPageProps) {
     sandboxBackend: props.selectedWorkspaceDisplay.sandboxBackend,
     sessionId: panelSessionId ?? undefined,
     onPreview: (target, sourceSessionId) => openTarget(target, { intent: "preview" }, sourceSessionId),
-  }) : undefined, [unifiedFileActionsEnabled, props.openworkServerClient, props.runtimeWorkspaceId, props.selectedWorkspaceRoot, props.selectedWorkspaceDisplay.sandboxBackend, panelSessionId, openTarget]);
+  }) : undefined, [unifiedFileActionsEnabled, officeVisualReview, props.openworkServerClient, props.runtimeWorkspaceId, props.selectedWorkspaceRoot, props.selectedWorkspaceDisplay.sandboxBackend, panelSessionId, openTarget]);
   const sideQuestionsEnabled = useDesktopFeature("sideQuestions");
   const sideQuestionEndpoint = useMemo(() => sideQuestionsEnabled && props.surface && reactSessionToken && isOpencodeV2BaseUrl(reactSessionBaseUrl)
     ? { opencodeBaseUrl: reactSessionBaseUrl, workspaceRoot: props.surface.workspaceRoot ?? "", openworkToken: reactSessionToken } : null,

@@ -1,0 +1,89 @@
+import { Button } from "@base-ui/react/button";
+import { Component, lazy, Suspense, useCallback, useId, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { extractOfficeText } from "@openwork/workbook";
+import "./office-visual-preview.css";
+
+const OfficeViewer = lazy(() => import("./office-visual-preview-engine"));
+
+type PreviewProps = {
+  bytes: ArrayBuffer;
+  filename: string;
+  fallback: ReactNode;
+};
+
+export function OfficeVisualPreview(props: PreviewProps) {
+  const { bytes, filename } = props;
+  const [source, setSource] = useState({ bytes, filename, revision: 0 });
+  if (source.bytes !== bytes || source.filename !== filename) {
+    setSource({ bytes, filename, revision: source.revision + 1 });
+  }
+  return <PreviewSession key={source.revision} {...props} />;
+}
+
+class ViewerBoundary extends Component<{ children: ReactNode; onFailure: () => void }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch() {
+    this.props.onFailure();
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
+
+function OfficeText({ bytes, filename, fallback }: PreviewProps) {
+  const id = useId();
+  const kind = /\.docx$/i.test(filename) ? "docx" : "pptx";
+  const { data, isPending } = useQuery({
+    queryKey: ["office-text", id],
+    queryFn: () => extractOfficeText(kind, new Uint8Array(bytes), { format: "outline" }),
+    networkMode: "always", staleTime: Infinity, gcTime: 0, retry: false,
+  });
+  if (isPending) return <div role="status">Reading text…</div>;
+  if (!data) return fallback;
+  return <div className="oa-office-text">
+    {data.truncated && <p role="status">Showing part of the text.</p>}
+    {data.kind === "docx" ? data.paragraphs.map(({ text, heading }, index) =>
+      heading ? <h3 key={index}>{text}</h3> : <p key={index}>{text}</p>,
+    ) : data.slides.map(({ title, bullets }, index) => (
+      <section key={index}>
+        <h3>Slide {index + 1}{title && ` · ${title}`}</h3>
+        {!title && !bullets.length && <p>No slide text.</p>}
+        {bullets.map((text, line) => <p key={line}>{text}</p>)}
+      </section>
+    ))}
+  </div>;
+}
+
+function PreviewSession({ bytes, filename, fallback }: PreviewProps) {
+  const [mode, setMode] = useState<"visual" | "alternate" | "failed">("visual");
+  const spreadsheet = /\.xlsx$/i.test(filename);
+  const fail = useCallback(() => setMode("failed"), []);
+  return (
+    <section className="oa-office" aria-label={filename}>
+      {mode === "visual" ? (
+        <ViewerBoundary onFailure={fail}>
+          <Suspense fallback={<div className="oa-office-placeholder" role="status" aria-label="Opening preview" />}>
+            <OfficeViewer bytes={bytes} filename={filename} onFailure={fail}>
+              <Button onClick={() => setMode("alternate")}>{spreadsheet ? "Open spreadsheet" : "Show text"}</Button>
+            </OfficeViewer>
+          </Suspense>
+        </ViewerBoundary>
+      ) : (
+        <>
+          <div className="oa-office-bar">
+            {mode === "failed" && <span role="status">Visual preview unavailable</span>}
+            <Button onClick={() => setMode("visual")}>{mode === "failed" ? "Retry preview" : "Show preview"}</Button>
+          </div>
+          <div className="oa-office-alternate">{spreadsheet ? fallback : <OfficeText bytes={bytes} filename={filename} fallback={fallback} />}</div>
+        </>
+      )}
+    </section>
+  );
+}

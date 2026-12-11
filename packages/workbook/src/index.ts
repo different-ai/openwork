@@ -60,6 +60,7 @@ export {
   type OfficeTextOptions,
 } from "./office-text.js";
 export type { OfficeOutline } from "./office-outline.js";
+export { reviewPresentation } from "./presentation-review.js";
 export {
   extractPptxDeck,
   type PptxArrowHead,

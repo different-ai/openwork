@@ -11,7 +11,7 @@ import {
   useOpenArtifact,
   useOpenArtifactId,
 } from "./adapter";
-import { artifactColor, artifactKind, artifactLabel, artifactTitle, staticAppHtml, type ArtifactItem, type ArtifactKind } from "./artifact";
+import { artifactColor, artifactKind, artifactLabel, artifactTitle, staticAppHtml, visualOfficeKind, type ArtifactItem, type ArtifactKind } from "./artifact";
 
 const ICONS: Record<ArtifactKind, LucideIcon> = {
   html: Globe,
@@ -50,10 +50,10 @@ export function ArtifactCard({ file }: { file: ArtifactItem }) {
   const host = useArtifactHost();
   const open = useOpenArtifact();
   const openId = useOpenArtifactId();
-  const kind = artifactKind(file);
+  const kind = visualOfficeKind(file, host.officeVisualReview) ?? artifactKind(file);
   const html = useArtifactHtml(file);
   const title = artifactTitle(file, html);
-  const label = artifactLabel(file);
+  const label = artifactLabel(file, host.officeVisualReview);
   const isOpen = openId === file.id;
   return (
     <div

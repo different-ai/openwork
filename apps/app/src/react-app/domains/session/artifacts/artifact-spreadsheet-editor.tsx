@@ -12,6 +12,7 @@ import type { Data } from "./open-target";
 
 type ArtifactSpreadsheetEditorProps = {
   className?: string;
+  renderPreview?: (editor: React.ReactNode) => React.ReactNode;
   name: string;
   content: Data;
   saving?: boolean;
@@ -29,8 +30,9 @@ function normalizeShape(rows: SpreadsheetRows): SpreadsheetRows {
   return rows.map((row) => Array.from({ length: width }, (_, index) => row[index] ?? ""));
 }
 
-function useSpreadsheet({ name, content, onSave, onSaveStateChange }: ArtifactSpreadsheetEditorProps) {
+function useSpreadsheet({ name, content, onSave, onSaveStateChange }: ArtifactSpreadsheetEditorProps, enabled: boolean) {
   const { data, error, isLoading } = useQuery({
+    enabled,
     queryKey: ["artifact-spreadsheet", name, content] as const,
     queryFn: async () => normalizeShape(await parseSpreadsheet({ name, content })),
     refetchOnReconnect: false,
@@ -118,7 +120,19 @@ function useSpreadsheet({ name, content, onSave, onSaveStateChange }: ArtifactSp
 }
 
 export function ArtifactSpreadsheetEditor(props: ArtifactSpreadsheetEditorProps) {
-  const { attachEditor, rows, error, saveError, isLoading, updateCell, addRow, addColumn, discard, isDirty, save, isSaving } = useSpreadsheet(props);
+  const [opened, setOpened] = useState(!props.renderPreview);
+  const enabled = opened || !props.renderPreview;
+  const sheet = useSpreadsheet(props, enabled);
+  const grid = enabled ? <SpreadsheetGrid {...props} sheet={sheet} /> : <div ref={(node) => { if (node) setOpened(true); }} />;
+  return (
+    <div ref={sheet.attachEditor} className="h-full min-h-0">
+      {props.renderPreview ? props.renderPreview(grid) : grid}
+    </div>
+  );
+}
+
+function SpreadsheetGrid(props: ArtifactSpreadsheetEditorProps & { sheet: ReturnType<typeof useSpreadsheet> }) {
+  const { rows, error, saveError, isLoading, updateCell, addRow, addColumn, discard, isDirty, save, isSaving } = props.sheet;
   const saving = props.saving || isSaving;
   const editsLocked = Boolean(props.onSaveStateChange && saving);
 
@@ -139,7 +153,7 @@ export function ArtifactSpreadsheetEditor(props: ArtifactSpreadsheetEditorProps)
   }
 
   return (
-    <div ref={attachEditor} className={cn("flex h-full min-h-0 flex-col", props.className)}>
+    <div className={cn("flex h-full min-h-0 flex-col", props.className)}>
       <div className="flex shrink-0 items-center gap-2 px-3 py-2 border-b border-border">
         <Button variant="ghost" size="xs" onClick={addRow} disabled={editsLocked}><Plus className="size-3" /> Row</Button>
         <Button variant="ghost" size="xs" onClick={addColumn} disabled={editsLocked}><Plus className="size-3" /> Column</Button>

@@ -87,6 +87,77 @@ const isTransfer = (command: string) => command.includes("curl ")
 const SIGNATURE = "X-Amz-Signature=0123abcd"
 const link = (id: string) => `https://store.example/files/${id}?${SIGNATURE}`
 
+for (const scenario of ["off", "complete", "bounded", "failed", "oversize"] as const) {
+  test(`PowerPoint review: ${scenario}`, async t => {
+    const kept = keptFiles()
+    const png = encode("123456789012345678901234")
+    const total = scenario === "bounded" ? 5 : 2
+    const paths = Array.from({ length: total }, (_, i) => `/tmp/page-${i + 1}.png`)
+    const pages: Uint8Array[] = []
+    kept.files.putPreview = async (_session, _id, rendered) => { pages.push(...rendered); return true }
+    kept.files.readPreviewPage = async (_session, _id, page) => pages[page - 1] ?? null
+    let manifest = "{}"
+    const { provider, written, commands } = scripted(kept.files, command => {
+      if (isListing(command)) return `Deck.PPTX\t4\t7.5\n---computer-exported---\n${manifest}`
+      if (command.includes("command -v soffice")) return "yes"
+      if (command.includes("timeout 120 soffice")) return scenario === "failed" ? "" : "/tmp/deck.pdf"
+      if (command.includes("pdftoppm")) return paths.join("\n")
+    })
+    const inspect = t.mock.fn(async (bytes: Uint8Array) => {
+      assert.deepEqual(bytes, encode("deck"))
+      return { slideCount: total, issues: [{ slide: 2, kind: "overflow", message: "Text may overflow." }] }
+    })
+    const computers = new Computers({ provider, idlePauseMs: 60_000, keepDays: 1 }, {
+      files: kept.files,
+      presentationReview: { enabled: id => id === SESSION && scenario !== "off", maxBytes: scenario === "oversize" ? 3 : 100, inspect },
+      readFile: async ({ bytes }, counts) => counts.images++ < 4 ? { text: "image", image: { mediaType: "image/png", data: Buffer.from(bytes).toString("base64") } } : { text: "omitted" },
+    })
+    t.after(() => computers.delete(SESSION))
+    const vm = await computers.vm(SESSION)
+    await provider.blocks?.files?.write(vm, "/workspace/out/Deck.PPTX", encode("deck"), { timeoutMs: 1_000 })
+    for (const path of paths) await provider.blocks?.files?.write(vm, path, png, { timeoutMs: 1_000 })
+    written.clear()
+    const result = await computers.bash(SESSION, "make", 10)
+    assert.equal(result.isError, false)
+    assert.equal(kept.rows.length, 1)
+    assert.ok(![...written.keys()].some(path => path.startsWith("/workspace/out/")))
+    if (scenario === "off" || scenario === "oversize") {
+      assert.equal(inspect.mock.callCount(), 0)
+      assert.equal(result.images, undefined)
+      if (scenario === "off") assert.equal(result.output, "[exit 0]\n[Added to their Files: Deck.PPTX]")
+      else assert.match(result.output, /Review incomplete: exceeds/)
+      return
+    }
+    assert.match(result.output, /Slide 2 \(overflow\): Text may overflow/)
+    assert.match(result.output, /review the new render before delivery/)
+    assert.equal(commands.filter(command => command.includes("timeout 120 soffice")).length, 1)
+    assert.ok(commands.some(command => command.includes("-env:UserInstallation=file:///tmp/computer-preview/")))
+    if (scenario === "complete") assert.doesNotMatch(result.output, /Review incomplete/)
+    else assert.match(result.output, /Review incomplete/)
+    assert.equal(result.images?.length ?? 0, scenario === "failed" ? 0 : Math.min(total, 4))
+    if (scenario === "bounded") {
+      assert.match(result.output, /slide:\/\/fl_1\/1\/5/)
+      assert.equal((await computers.look(SESSION, ["slide://fl_1/1/5"])).images?.length, 1)
+      assert.match((await computers.look(SESSION, ["slide://fl_1/2/5"])).output, /deck revised/)
+    }
+    manifest = written.get("/workspace/.jobs/.exported.json")!.text
+    assert.equal((await computers.bash(SESSION, "true", 10)).output, "[exit 0]")
+    assert.equal(inspect.mock.callCount(), 1)
+    if (scenario === "complete") {
+      manifest = manifest.replace("4:7.5", "4:7.4")
+      kept.files.replace = async (_session, id) => {
+        assert.equal(id, kept.rows[0].id)
+        kept.rows[0].updatedAt += 1
+        return kept.rows[0]
+      }
+      assert.equal((await computers.bash(SESSION, "correct", 10)).images?.length, 2)
+      assert.equal(inspect.mock.callCount(), 2)
+      assert.equal(kept.rows.length, 1)
+      assert.equal([...written.keys()].filter(path => path.endsWith("/deck.pptx")).length, 2)
+    }
+  })
+}
+
 test("a new process sees what is on the computer in one command and copies nothing again", async () => {
   const kept = keptFiles({ downloadUrl: async (_session, id) => link(id) })
   kept.sent("report.pdf", "pdf")

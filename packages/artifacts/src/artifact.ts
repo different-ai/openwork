@@ -74,6 +74,14 @@ export function artifactKind(file: Pick<ArtifactItem, "name" | "mediaType">): Ar
   return "other";
 }
 
+/** Only opted-in hosts can route an Office file to the visual reader. */
+export function visualOfficeKind(file: Pick<ArtifactItem, "name" | "mediaType">, enabled?: boolean) {
+  if (enabled !== true) return null;
+  const kind = artifactKind(file);
+  if (kind === "slides" || kind === "document" || kind === "sheet") return kind;
+  return kind === "other" && extensionOf(file.name) === "potx" ? "slides" : null;
+}
+
 const LABELS: Record<ArtifactKind, string> = {
   html: "Web page",
   app: "Artifact",
@@ -91,8 +99,8 @@ const LABELS: Record<ArtifactKind, string> = {
 };
 
 /** Human-readable type label shown beneath an artifact card's title. */
-export function artifactLabel(file: Pick<ArtifactItem, "name" | "mediaType">): string {
-  return LABELS[artifactKind(file)];
+export function artifactLabel(file: Pick<ArtifactItem, "name" | "mediaType">, officeVisualReview?: boolean): string {
+  return LABELS[visualOfficeKind(file, officeVisualReview) ?? artifactKind(file)];
 }
 
 /** Semantic CSS color variable for an artifact kind's icon and placeholder tint. */

@@ -25,6 +25,8 @@ export type ArtifactHostAdapter = {
   renderMarkdown?: (text: string) => ReactNode;
   menuPopupClassName?: string;
   workbotCompat?: boolean;
+  officeVisualReview?: boolean;
+  onOfficeVisualReview?: () => void;
 };
 
 const ArtifactHostContext = createContext<ArtifactHostAdapter | null>(null);
