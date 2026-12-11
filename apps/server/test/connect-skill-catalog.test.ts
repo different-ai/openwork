@@ -308,4 +308,33 @@ describe("incremental sync with Den", () => {
     expect((await readOpenWorkConnectSkillIndex(config, den.fetcher, { force: true })).skills.map(entry => entry.name)).toEqual(["crm-sync"]);
     expect(den.count("resources/read", "skill://index.json")).toBe(4);
   });
+
+  test("restores a stripped UTF-8 BOM when the stored digest includes it", async () => {
+    const script = "Write-Output 'caf\u00e9'\n";
+    const scriptBytes = Buffer.from(`\uFEFF${script}`, "utf8");
+    const bytesDigest = (bytes: Uint8Array) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+    const files = [{ path: "scripts/run.ps1", digest: bytesDigest(scriptBytes), size: scriptBytes.length }];
+    const served: Record<string, { text?: string; blob?: string }> = {
+      [crmUrl]: { text: crmBody },
+      "skill://crm-sync/scripts/run.ps1": { text: script },
+    };
+    const fetcher = async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      if (body.method === "initialize") return Response.json({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18" } });
+      if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+      const uri: string = body.params.uri;
+      if (uri === "skill://index.json") {
+        const text = JSON.stringify({ $schema: SCHEMA, delivery: "native", skills: [{ ...skill("crm-sync", crmUrl, crmBody), files }] });
+        return Response.json({ jsonrpc: "2.0", id: body.id, result: { contents: [{ uri, text }] } });
+      }
+      return Response.json({ jsonrpc: "2.0", id: body.id, result: { contents: served[uri] ? [{ uri, ...served[uri] }] : [] } });
+    };
+
+    expect((await readOpenWorkConnectSkillIndex(config, fetcher)).skills[0]?.files).toEqual(files);
+    const source = await readOpenWorkConnectSkillSource(config, crmUrl, fetcher);
+    expect(source).not.toBeNull();
+    expect(source?.files.map(file => [file.path, Buffer.from(file.bytes).toString("base64")])).toEqual([
+      ["scripts/run.ps1", scriptBytes.toString("base64")],
+    ]);
+  });
 });
