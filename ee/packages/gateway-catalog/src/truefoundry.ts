@@ -72,6 +72,6 @@ export function isFreshTrueFoundryPricing(value: unknown, now: number): boolean 
 }
 
 export function publicTrueFoundryModelConfig(config: JsonRecord): JsonRecord {
-  const { pricingTargets: _targets, pricingProvenance: _provenance, privatePricing: _private, pricingVerifiedAt: _verifiedAt, pricingDegraded: _degraded, pricingIdentities: _identities, pricingIdentity: _identity, ...publicConfig } = config
+  const { pricingTargets: _targets, pricingProvenance: _provenance, privatePricing: _private, pricingVerifiedAt: _verifiedAt, pricingDegraded: _degraded, pricingIdentities: _identities, pricingIdentity: _identity, pricingSource: _source, ...publicConfig } = config
   return publicConfig
 }

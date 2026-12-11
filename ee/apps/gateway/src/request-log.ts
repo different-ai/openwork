@@ -68,6 +68,7 @@ export type RequestLogFinishInput = {
   errorCode?: string | null
   upstreamRequestId?: string | null
   responseBytes?: number | null
+  reportedCostOnly?: boolean
   resolvedModel?: string | null
 }
 
@@ -297,7 +298,7 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
       const resolved = resolvedModel != null ? pricing.resolveUpstreamModel?.(resolvedModel) : undefined
       const verifiedResolvedModel = resolved?.kind === "target" ? resolved.id : null
       const resolvedModelUnverified = tracking && reported === null && pricing.kind === "virtual_route" && resolved?.kind === "unverified"
-      const cost = tracking ? reported ?? estimateCost(started, usage, upstreamModel, pricing, resolvedModel) : null
+      const cost = tracking ? reported ?? (input.reportedCostOnly ? null : estimateCost(started, usage, upstreamModel, pricing, resolvedModel)) : null
       if (resolvedModelUnverified) {
         console.warn("[gateway-usage] TrueFoundry resolved model could not be verified", {
           stage: "settlement", reason: "resolved_model_unverified", costSource: cost === null ? "unknown" : "selected_model_estimate",

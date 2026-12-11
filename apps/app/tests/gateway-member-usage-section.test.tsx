@@ -8,6 +8,8 @@ import type { GatewayMemberUsageResponse } from "@openwork/types/den/gateway-mem
 
 const ownedDom = !GlobalRegistrator.isRegistered && typeof document === "undefined";
 let createRoot: typeof import("react-dom/client")["createRoot"];
+let GatewayUsageSettingsView: typeof import("../src/react-app/domains/cloud/gateway-usage-panel")["GatewayUsageSettingsView"];
+let providerManaged = false;
 let GatewayMemberUsageSections: typeof import("../src/react-app/domains/cloud/gateway-member-usage-section")["GatewayMemberUsageSections"];
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -44,17 +46,21 @@ mock.module("../src/app/lib/gateway-usage-scope", () => ({
   readGatewayUsageScope: () => scope,
   subscribeGatewayUsageScope: () => () => {},
 }));
+const realDen = await import("../src/app/lib/den");
 class DenApiError extends Error {
   constructor(readonly status: number) { super(`HTTP ${status}`); }
 }
 mock.module("../src/app/lib/den", () => ({
+  ...realDen,
   DenApiError,
+  denOriginComparisonKey: (origin: string) => origin,
   createDenClient: () => ({
+    getGatewayUsageStatus: async () => ({ state: "unlimited", buckets: [], coverage: { complete: true, unpricedRequests: 0 } }),
     getGatewayMemberUsage: async (orgId: string) => {
       requests += 1;
       expect(orgId).toBe("org_test");
       if (missingRoute) throw new DenApiError(404);
-      return { ...usage, usage: { ...usage.usage, unpricedRequests: unpriced } };
+      return { ...usage, ...(providerManaged ? { providerManagedBudgets: [{ id: "ipr_fixture", name: "Fixture connection" }] } : {}), usage: { ...usage.usage, unpricedRequests: unpriced } };
     },
   }),
 }));
@@ -68,6 +74,7 @@ mock.module("../src/react-app/kernel/platform", () => ({
 beforeAll(async () => {
   if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
   createRoot = (await import("react-dom/client")).createRoot;
+  GatewayUsageSettingsView = (await import("../src/react-app/domains/cloud/gateway-usage-panel")).GatewayUsageSettingsView;
   GatewayMemberUsageSections = (await import("../src/react-app/domains/cloud/gateway-member-usage-section")).GatewayMemberUsageSections;
 });
 afterAll(async () => { if (ownedDom) await GlobalRegistrator.unregister(); });
@@ -75,6 +82,7 @@ beforeEach(() => {
   previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
   missingRoute = false;
+  providerManaged = false;
   unpriced = 0;
   requests = 0;
   opened.length = 0;
@@ -133,4 +141,17 @@ test("a spend total that leaves out unpriced requests says it is partial", async
   expect(metrics).toContain("Partial spend");
   expect(metrics).toContain("$4.25");
   expect(metrics).toContain("2 without a price yet");
+});
+
+
+test("Desktop Usage names provider-managed budgets instead of saying no limit", async () => {
+  providerManaged = true;
+  const client = new QueryClient();
+  await act(async () => root?.render(<QueryClientProvider client={client}><GatewayUsageSettingsView onOpenAccount={() => {}} /></QueryClientProvider>));
+  for (let attempt = 0; attempt < 20 && !host.querySelector('[data-testid="gateway-provider-managed-budgets"]'); attempt++) {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+  }
+  expect(host.querySelector('[data-testid="gateway-provider-managed-budgets"]')?.textContent).toContain("Hard budgets for Fixture connection are managed by the provider");
+  expect(host.textContent).not.toContain("No limit");
+  expect(requests).toBe(1);
 });

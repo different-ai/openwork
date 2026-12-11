@@ -136,3 +136,62 @@ test("only trusted, bounded pre-attach frames can deny a request", async () => {
   }
   assert.equal(await gatewayQuotaResponse(new URL(base), new URL("https://elsewhere.example.invalid/chat/completions"), budgetJson()), null);
 });
+
+for (const adapter of ["V1", "V2"] as const) {
+  for (const scenario of ["json", "early", "delayed", "throughput"] as const) {
+    test(`${adapter} transport through the AI SDK retry engine: ${scenario}`, { timeout: 3000 }, async (t) => {
+      const [{ generateText }, { MockLanguageModelV3 }, { proxyV2ProviderInference }] = await Promise.all([
+        import("ai"), import("ai/test"), import("../src/opencode-v2-inference-proxy.js"),
+      ]);
+      if (scenario === "delayed") t.mock.timers.enable({ apis: ["setTimeout"] });
+      let attempts = 0;
+      const upstream = async () => {
+        attempts++;
+        if (scenario === "json") return budgetJson();
+        if (scenario === "early") return early(denialFrame);
+        if (scenario === "delayed") return early(denialFrame, 61_000);
+        return attempts === 1 ? Response.json({ error: { type: "RateLimitError" } }, { status: 429, headers: { "retry-after": "0.001" } }) : Response.json({ text: "Success" });
+      };
+      const original = globalThis.fetch;
+      t.after(() => { globalThis.fetch = original; });
+      globalThis.fetch = Object.assign(upstream, { preconnect: original.preconnect });
+      const v2 = adapter === "V2" ? await installedV2((request) => proxyV2ProviderInference({
+        request, session: { baseUrl: "https://den.example.invalid", token: "den-fixture-token", orgId: "org_fixture" },
+        expectedKey: "local-fixture-key", current: () => true, active: new Set(),
+        fetch: (target) => target.startsWith("https://den.example.invalid/")
+          ? Promise.resolve(Response.json({ inferenceProvider: { id, apiKey: "ow_gw_fixture_key", providerConfig: { api: base, npm: "@ai-sdk/openai-compatible" } } }))
+          : upstream(),
+      })) : null;
+      if (v2) t.after(v2.close);
+      const fetcher = v2?.fetcher ?? await installedV1();
+      const model = new MockLanguageModelV3({ doGenerate: async () => {
+        const response = await fetcher(new Request(url, { method: "POST", headers: { authorization: "Bearer local-fixture-key", "content-type": "application/json" }, body: "{}" }));
+        const responseBody = await response.text();
+        if (!response.ok) throw new APICallError({ message: "Model provider refused the request", url, requestBodyValues: {},
+          statusCode: response.status, responseHeaders: Object.fromEntries(response.headers), responseBody,
+          ...(response.headers.get("x-should-retry") === "false" ? { isRetryable: false } : {}),
+        });
+        return { content: [{ type: "text", text: "Success" }], finishReason: { unified: "stop", raw: "stop" },
+          usage: { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } }, warnings: [] };
+      } });
+      const generation = generateText({ model, prompt: "Hello", maxRetries: 2 });
+      const verified = scenario === "throughput" ? generation.then((result) => assert.equal(result.text, "Success")) : assert.rejects(generation, (error: unknown) => {
+        assert.ok(APICallError.isInstance(error));
+        assert.equal(error.statusCode, 429);
+        assert.equal(error.isRetryable, false);
+        assert.equal(error.responseHeaders?.["x-openwork-error-code"], PROVIDER_BUDGET_ERROR_CODE);
+        return true;
+      });
+      if (scenario === "delayed") {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.equal(attempts, 1);
+        t.mock.timers.tick(60_001);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.equal(attempts, 1);
+        t.mock.timers.tick(999);
+      }
+      await verified;
+      assert.equal(attempts, scenario === "throughput" ? 2 : 1);
+    });
+  }
+}

@@ -68,6 +68,7 @@ type UsageFixture = {
   rejectUnpriced?: boolean
   upstream?: () => Response | Promise<Response>
   earlyMs?: number
+  loadTrueFoundryEnforcement?: import("../src/gateway.js").GatewayDependencies["loadTrueFoundryEnforcement"]
 }
 
 function app(settings: Record<string, unknown>, cost: Record<string, number> | null = null, usage: UsageFixture = {}) {
@@ -112,6 +113,7 @@ function app(settings: Record<string, unknown>, cost: Record<string, number> | n
     catalog: createProviderCatalog({ "openwork-custom": { npm: "@ai-sdk/openai-compatible", api: "https://models-dev.example/v1", env: [] } }),
     now: () => now,
     responseStartMs: usage.earlyMs,
+    loadTrueFoundryEnforcement: usage.loadTrueFoundryEnforcement,
   })
   const send = () => api.request(`${gatewayPathPrefix}/${providerId}/chat/completions`, {
     method: "POST",
@@ -521,7 +523,7 @@ for (const [selectedModel, responseModel] of [
   test(`conflicting direct ${selectedModel} response qualifiers settle only reported spend`, async () => {
     for (const costInUSD of [undefined, 0]) {
       const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: { trackUsageCosts: true } }
-      const { harness, send } = app(settings, { input: 2, output: 8 }, { providerId: "truefoundry", selectedModel, responseModel, costInUSD })
+      const { harness, send } = app(settings, { input: 2, output: 8 }, { providerId: "truefoundry", selectedModel, responseModel, costInUSD, resolvedModel: selectedModel })
       await (await send()).text()
       const log = await settled(harness)
       assert.equal(log?.cost_micro_usd, costInUSD ?? null)
@@ -539,6 +541,9 @@ for (const [label, body, headers, denied] of [
   ["violated budget rule", { error: {} }, budgetRules, true],
   ["explicit throughput type", { error: { type: "RateLimitError" } }, budgetRules, false],
   ["explicit throughput code", { error: { code: "rate_limit_exceeded" } }, budgetRules, false],
+  ["Anthropic throughput", { error: { type: "rate_limit_error" } }, budgetRules, false],
+  ["Vertex throughput", { error: { status: "RESOURCE_EXHAUSTED" } }, budgetRules, false],
+  ["violated throughput rule", { error: {} }, { "x-tfy-applied-rules": JSON.stringify({ budget_limiting: { violated: true }, rate_limiting: { violated: true } }) }, false],
   ["Retry-After", { error: { type: "BudgetLimitError" } }, { ...budgetRules, "retry-after": "3" }, false],
   ["spoofed OpenWork markers", budgetDenial, { "x-openwork-error-code": PROVIDER_BUDGET_ERROR_CODE, "x-openwork-usage-state": "blocked" }, false],
 ] as const) {
@@ -579,3 +584,36 @@ for (const accepted of [false, true]) {
     } finally { clearTimeout(deadline) }
   })
 }
+
+
+test("a stale replica cannot bypass restored OpenWork limits or disable active tracking", async () => {
+  for (const replica of [{ budgetAuthority: "provider", trackUsageCosts: true }, { budgetAuthority: "openwork", trackUsageCosts: false }]) {
+    let checks = 0
+    const { harness, send } = app({ upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: { ...replica, lastSyncedAt: "stale" } }, null, {
+      providerId: "truefoundry", rejectUnpriced: true,
+      loadTrueFoundryEnforcement: async () => { checks++; return { budgetAuthority: "openwork", trackUsageCosts: true, status: "active" } },
+    })
+    assert.equal((await send()).status, 503)
+    assert.deepEqual(harness.priced, [false])
+    assert.equal(checks, 1)
+    assert.equal(harness.sent.length, 0)
+  }
+})
+
+test("a budget denial retains reported zero and never estimates omitted spend", async () => {
+  for (const costInUSD of [0, undefined]) {
+    const selectedModel = "openai/direct"
+    const { harness, send } = app({ upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: { trackUsageCosts: true } }, { input: 4, output: 4 }, {
+      providerId: "truefoundry", selectedModel,
+      upstream: () => Response.json({ model: selectedModel, error: { type: "BudgetLimitError" }, usage: { prompt_tokens: 5, completion_tokens: 1, costInUSD } },
+        { status: 429, headers: { "x-tfy-resolved-model": selectedModel } }),
+    })
+    const response = await send()
+    assert.equal(response.headers.get("x-openwork-error-code"), PROVIDER_BUDGET_ERROR_CODE)
+    await response.text()
+    const entry = await settled(harness)
+    assert.equal(entry?.cost_micro_usd, costInUSD ?? null)
+    assert.equal(entry?.metadata?.cost_source, costInUSD === 0 ? "upstream" : "unknown")
+    assert.equal(entry?.metadata?.resolved_model, selectedModel)
+  }
+})

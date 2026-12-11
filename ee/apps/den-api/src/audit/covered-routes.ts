@@ -3,6 +3,7 @@ export type ProviderCoveredRoute = Readonly<{ method: "POST" | "PATCH" | "DELETE
 export const providerCoveredRoutes: readonly ProviderCoveredRoute[] = [
   { method: "POST", path: "/v1/inference-providers", step: "create" },
   { method: "PATCH", path: "/v1/inference-providers/:inferenceProviderId", step: "update" },
+  { method: "PATCH", path: "/v1/inference-providers/:inferenceProviderId/truefoundry/budget-authority", step: "update" },
   { method: "DELETE", path: "/v1/inference-providers/:inferenceProviderId", step: "delete" },
   { method: "POST", path: "/v1/inference-providers/:inferenceProviderId/enable-models", step: "models.enable" },
   { method: "POST", path: "/v1/inference-providers/:inferenceProviderId/model-groups", step: "group.create" },

@@ -62,8 +62,22 @@ test("delegated budgets have a status notice and OpenWork enforcement can be res
   try {
     assert.match(screen.container.textContent ?? "", /TrueFoundry manages hard budget enforcement/);
     await chooseAuthority("OpenWork limits");
+    assert.deepEqual(screen.changed, []);
+    await act(async () => byText(document, '[role="alertdialog"] button', "Use OpenWork limits").click());
     assert.deepEqual(screen.changed, ["openwork"]);
-    assert.equal(document.querySelector('[role="alertdialog"]'), null);
     assert.deepEqual(screen.trackingChanges, []);
+  } finally { await screen.dispose(); }
+});
+
+
+test("disabling cost tracking under active OpenWork limits requires acknowledgement", async () => {
+  const screen = await mountedBudget("openwork", true);
+  try {
+    const toggle = screen.container.querySelector<HTMLElement>('[data-testid="truefoundry-track-usage-costs"]');
+    assert.ok(toggle);
+    await act(async () => toggle.click());
+    assert.deepEqual(screen.trackingChanges, []);
+    await act(async () => byText(document, '[role="alertdialog"] button', "Turn off cost tracking").click());
+    assert.deepEqual(screen.trackingChanges, [false]);
   } finally { await screen.dispose(); }
 });

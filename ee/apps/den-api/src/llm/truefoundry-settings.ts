@@ -5,6 +5,7 @@ import { AuthUserTable, GatewayProviderCredentialTable, GatewayProviderTable, Ga
 import { TRUEFOUNDRY_ADMIN_CREDENTIAL_SUBJECT, TRUEFOUNDRY_DOC_URL, TRUEFOUNDRY_ENV, TRUEFOUNDRY_NPM, TRUEFOUNDRY_PROVIDER_ID, TRUEFOUNDRY_PROVIDER_NAME, isTrueFoundryProviderId } from "@openwork-ee/gateway-catalog"
 import type { GatewayTrueFoundryAttentionReason, GatewayTrueFoundryStatus } from "@openwork/types/den/gateway"
 import { servedTrueFoundryModel } from "./truefoundry-models.js"
+import type { GatewayTx } from "./gateway-matrix.js"
 import { db } from "../db.js"
 import type { ModelsDevProvider } from "./models-dev.js"
 
@@ -84,7 +85,7 @@ export function trueFoundryAttentionMemberIds(
 
 type Provider = typeof GatewayProviderTable.$inferSelect
 
-export async function readTrueFoundryHardLimitScopes(reader: typeof db | typeof db.$primary, organizationId: Provider["organization_id"], providerIds: Provider["id"][]) {
+export async function readTrueFoundryHardLimitScopes(reader: GatewayTx | typeof db | typeof db.$primary, organizationId: Provider["organization_id"], providerIds: Provider["id"][]) {
   const policy = GatewayUsagePolicyTable
   const rows = await reader.selectDistinct({ providerId: policy.inferenceProviderId }).from(policy)
     .innerJoin(GatewayUsageLimitTable, eq(GatewayUsageLimitTable.policyId, policy.id))

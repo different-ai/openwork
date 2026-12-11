@@ -352,10 +352,11 @@ function indexModelIntegrations(index: ModelIntegrationIndex, rows: readonly unk
     const providerHint = azureProvider ?? modelProvider ?? accountProvider
     if (!providerHint || (!modelProvider && providerHint === "virtual-model")) continue
     const foundationModel = azureProvider ? readString(manifest.foundation_model) : null
-    const modelId = foundationModel ?? readString(manifest.model_id)
+    const manifestModelId = readString(manifest.model_id)
+    const modelId = foundationModel ?? manifestModelId
     const integration: ModelIntegration = modelProvider === "virtual"
       ? { kind: "virtual", targets: readVirtualRouteTargets(manifest.routing_config) }
-      : { kind: "concrete", model: { modelId, account, providerHint, foundationModel, manifestCost: manifest.cost }, ids: [...ids.keys()] }
+      : { kind: "concrete", model: { modelId, account, providerHint, foundationModel, manifestModelId, manifestCost: manifest.cost }, ids: [...ids.keys()] }
     for (const [id, precedence] of ids) {
       const previous = index.get(id)
       if (previous && previous.precedence > precedence) continue
@@ -400,7 +401,12 @@ export async function planTrueFoundryCatalog(
     const knownVirtual = virtual || indexed?.virtual || (!indexed && cached && "pricingTargets" in cached.config)
     const azureAccount = isTrueFoundryAzure(splitTrueFoundryModelId(id).account)
     let config: JsonRecord
+    const previousConfig = cached?.config
+    const source = previousConfig?.pricingSource ?? (previousConfig?.privatePricing ? "provider_manifest" : null)
     const unjoinedDirectConfig = () => {
+      if (previousConfig && (source === "provider_manifest" || source === "private_unsupported")) {
+        return { ...withoutTrueFoundryPricing(previousConfig), pricingSource: source }
+      }
       if (catalogResult.status === "ok" && cached?.config.cost != null
         && (cached.config.pricingProvenance == null || cached.config.pricingProvenance === "legacy_corroborated")) {
         const match = matchLegacyTrueFoundryCost(id, catalog, cached.config.cost)
@@ -420,7 +426,7 @@ export async function planTrueFoundryCatalog(
         ? { ...(cached ? withoutTrueFoundryPricing(cached.config) : trueFoundryModelConfig(id, null)), pricingTargets: [] }
         : unjoinedDirectConfig()
     } else if (indexed && !integration) {
-      config = knownVirtual ? trueFoundryVirtualModelConfig(id, [], catalog) : trueFoundryModelConfig(id, null)
+      config = knownVirtual ? trueFoundryVirtualModelConfig(id, [], catalog) : { ...trueFoundryModelConfig(id, null), ...(source ? { pricingSource: source } : {}) }
     } else if (knownVirtual) {
       const targets: TrueFoundryServingTarget[] = []
       const serving = integration?.kind === "virtual" ? integration.targets : []
@@ -444,12 +450,12 @@ export async function planTrueFoundryCatalog(
           && isFreshTrueFoundryPricing(cached.config.pricingVerifiedAt, verifiedAt) && isPublicTrueFoundryPricing(integration.model.manifestCost)
           && isRecord(pricing) && typeof pricing.provider === "string" && typeof integration.model.modelId === "string"
           && pricing.nativeId === integration.model.modelId && pricing.hint === integration.model.providerHint && pricing.account === integration.model.account
-          && pricing.foundationModel === integration.model.foundationModel) {
+          && pricing.foundationModel === integration.model.foundationModel && pricing.manifestModelId === integration.model.manifestModelId) {
           return { ...cached, config: { ...cached.config, pricingDegraded: true } }
         }
         config = trueFoundryIntegratedModelConfig(id, catalog, integration.model)
         if (config.cost != null || config.privatePricing != null) config.pricingProvenance = "integration"
-        else if (!catalog.length && cached) config = withoutTrueFoundryPricing(cached.config)
+        else if (!catalog.length && cached) config = { ...config, ...withoutTrueFoundryPricing(cached.config) }
       } else config = unjoinedDirectConfig()
     }
     if (config.pricingProvenance === "integration") config.pricingVerifiedAt = verifiedAt

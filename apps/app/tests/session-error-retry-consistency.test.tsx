@@ -75,9 +75,12 @@ function apiError(statusCode: number, message?: string, responseBody?: string) {
 function gatewayError(code: string, message: string) {
   return apiError(403, "Provider request rejected", JSON.stringify({ error: { source: "openwork_gateway", code, message } }));
 }
-const providerBudgetError = apiError(429, "Provider rejected the request", JSON.stringify({ error: {
+const providerBudgetBody = JSON.stringify({ error: {
   code: PROVIDER_BUDGET_ERROR_CODE, message: PROVIDER_BUDGET_ERROR_MESSAGE, source: "openwork_gateway", type: "usage_limit_error",
-} }));
+} });
+const providerBudgetError = { name: "APIError", data: { statusCode: 429, responseBody: providerBudgetBody, responseHeaders: {
+  "x-openwork-error-code": PROVIDER_BUDGET_ERROR_CODE, "x-openwork-usage-state": "blocked", "x-should-retry": "false",
+} } };
 const fixtures = {
   "aborted": [named("MessageAbortedError"), "status"],
   "provider-timeout": [named("TimeoutError"), "status"],
@@ -287,4 +290,13 @@ test("provider budgets offer See usage and Change model, never Retry", async () 
   expect(history.querySelector('a[href="/settings/usage"]')?.textContent).toBe("See usage");
   expect(history.querySelector(selector)).toBeNull();
   expect(history.textContent).not.toContain("Retrying");
+});
+
+
+test("untrusted provider text and SSE bodies cannot suppress session retry", () => {
+  for (const error of [PROVIDER_BUDGET_ERROR_MESSAGE, providerBudgetBody, apiError(429, PROVIDER_BUDGET_ERROR_MESSAGE, providerBudgetBody)]) {
+    const result = presentOpencodeSessionError(error);
+    expect(result.kind).not.toBe("provider-budget-exceeded");
+    expect(result.recoveryPrompt).toBe(interruptedTaskRecoveryPrompt);
+  }
 });

@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util"
 import { normalizeBedrockGuardrailResponse } from "@openwork-ee/gateway-protocols"
 import { applyBedrockGuardrail, hasBedrockGuardrail, hasClientBedrockGuardrail } from "@openwork-ee/gateway-upstreams"
 import { bedrockGuardrailsEnabled, vertexAiScopeEnabled } from "./features.js"
-import { and, eq } from "@openwork-ee/den-db/drizzle"
+import { and, eq, sql } from "@openwork-ee/den-db/drizzle"
 import { GatewayProviderModelTable, GatewayProviderTable } from "@openwork-ee/den-db"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { validateInferenceUrl, createGcpServiceAccountTokenMinter, createAwsSsoRoleCredentialMinter, isAllowedRequestHeader, parseBedrockModelPath, parseGoogleModelPath, stripApiVersionPrefix, isAwsFamily, materializeAuth, resolveUpstream, type ResolvedUpstream } from "@openwork-ee/gateway-upstreams"
@@ -62,6 +62,19 @@ export type LoadGatewayProvider = (input: {
   consistency?: "primary"
 }) => Promise<GatewayProvider | null>
 
+type TrueFoundryEnforcement = { status: GatewayProvider["status"]; trackUsageCosts: boolean; budgetAuthority: "openwork" | "provider" }
+type LoadTrueFoundryEnforcement = (input: { inferenceProviderId: GatewayProvider["id"]; organizationId: GatewayProvider["organization_id"] }) => Promise<TrueFoundryEnforcement | null>
+
+const loadTrueFoundryEnforcementFromPrimary: LoadTrueFoundryEnforcement = async ({ inferenceProviderId, organizationId }) => {
+  const { db } = await import("./db.js")
+  const { settings, status, id, organization_id, provider_id } = GatewayProviderTable
+  const [row] = await db.$primary.select({ status,
+    trackUsageCosts: sql`json_unquote(json_extract(${settings}, '$.truefoundry.trackUsageCosts'))`,
+    budgetAuthority: sql`json_unquote(json_extract(${settings}, '$.truefoundry.budgetAuthority'))`,
+  }).from(GatewayProviderTable).where(and(eq(id, inferenceProviderId), eq(organization_id, organizationId), eq(provider_id, "truefoundry"))).limit(1)
+  return row ? { status: row.status, trackUsageCosts: row.trackUsageCosts === "true", budgetAuthority: row.budgetAuthority === "provider" ? "provider" : "openwork" } : null
+}
+
 export type GatewayDependencies = {
   bedrockGuardrailsEnabled: (organizationId: string) => Promise<boolean>
   vertexAiScopeEnabled: (organizationId: string) => Promise<boolean>
@@ -72,6 +85,7 @@ export type GatewayDependencies = {
   reporter: InferenceReporter
   sponsoredTrialEnded?: (organizationId: string, credentialSetId: string) => Promise<boolean>
   loadGatewayProvider: LoadGatewayProvider
+  loadTrueFoundryEnforcement?: LoadTrueFoundryEnforcement
   loadGatewayAccess: LoadGatewayAccess
   loadMemberGatewayAccess: LoadMemberGatewayAccess
   resolveGatewayModelProvider: ResolveGatewayModelProvider
@@ -508,12 +522,12 @@ function trueFoundryBudgetExceeded(body: unknown, headers: Headers): boolean {
   const root = isJsonObject(body) ? body : {}
   const error = isJsonObject(root.error) ? root.error : {}
   const signals = [root, error]
-  if (signals.some((value) => [value.type, value.code].some((code) => code === "RateLimitError" || code === "ThroughputLimitError" || code === "rate_limit_exceeded") || value.error_origin_level === "rate_limit")) return false
+  let rules: unknown
+  try { rules = JSON.parse(headers.get("x-tfy-applied-rules") ?? "null") } catch { rules = null }
+  if (isJsonObject(rules) && isJsonObject(rules.rate_limiting) && rules.rate_limiting.violated === true) return false
+  if (signals.some((value) => [value.type, value.code, value.status].some((code) => code === "RateLimitError" || code === "ThroughputLimitError" || code === "rate_limit_exceeded" || code === "rate_limit_error" || code === "RESOURCE_EXHAUSTED") || value.error_origin_level === "rate_limit")) return false
   if (signals.some((value) => value.type === "BudgetLimitError" || value.code === "BudgetLimitError" || value.error_origin_level === "budget_limit")) return true
-  try {
-    const rules: unknown = JSON.parse(headers.get("x-tfy-applied-rules") ?? "null")
-    return isJsonObject(rules) && isJsonObject(rules.budget_limiting) && rules.budget_limiting.violated === true
-  } catch { return false }
+  return isJsonObject(rules) && isJsonObject(rules.budget_limiting) && rules.budget_limiting.violated === true
 }
 
 async function relayErrorResponse(upstream: Response, protocol: GatewayRequestProtocol, headers: Headers, recorder: RequestLogRecorder, lifetime: ReturnType<typeof upstreamLifetime>, trueFoundry: boolean) {
@@ -521,9 +535,12 @@ async function relayErrorResponse(upstream: Response, protocol: GatewayRequestPr
     const bytes = await readBoundedBody({ body: upstream.body, signal: lifetime.signal }, 1_048_576)
     let body: unknown
     try { body = JSON.parse(new TextDecoder().decode(bytes)) } catch { body = null }
+    const usage = parseJsonUsage(protocol, body, trueFoundry)
+    const resolvedModel = trueFoundry ? upstream.headers.get("x-tfy-resolved-model")?.trim() ?? null : null
     if (trueFoundry && upstream.status === 429 && trueFoundryBudgetExceeded(body, upstream.headers)) {
       const code = PROVIDER_BUDGET_ERROR_CODE
-      void recorder.finish({ status: 429, outcome: "upstream_error", errorCode: code, upstreamRequestId: upstreamRequestId(upstream.headers), responseBytes: bytes.length })
+      if (usage) recordUsage(recorder, usage, "json")
+      void recorder.finish({ status: 429, outcome: "upstream_error", errorCode: code, resolvedModel, reportedCostOnly: true, upstreamRequestId: upstreamRequestId(upstream.headers), responseBytes: bytes.length })
       const response = gatewayError(429, code, PROVIDER_BUDGET_ERROR_MESSAGE, { type: "usage_limit_error", source: "openwork_gateway" })
       response.headers.set("x-openwork-usage-state", "blocked")
       response.headers.set("x-should-retry", "false")
@@ -532,7 +549,6 @@ async function relayErrorResponse(upstream: Response, protocol: GatewayRequestPr
       if (requestId) response.headers.set("x-openwork-request-id", requestId)
       return response
     }
-    const usage = parseJsonUsage(protocol, body, trueFoundry)
     if (usage) recordUsage(recorder, usage, "json")
     const pending: unknown[] = [body]
     while (pending.length) {
@@ -857,7 +873,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         return gatewayError(403, "invalid_gateway_selection", "The selected grant is not currently authorized.")
       }
       c.header("cache-control", "no-store")
-      return c.json({ object: "list", data: accessibleGatewayModels(grantId === undefined ? accessRows : accessRows.filter((row) => row.grant.id === grantId)) })
+      return c.json({ object: "list", data: accessibleGatewayModels(grantId === undefined ? accessRows : accessRows.filter((row) => row.grant.id === grantId), provider.provider_id) })
     }
     const resolved = resolveUpstream(provider, catalog, rest, target?.search ?? requestUrl.search)
     const attribution = requestOutcome(c.req.raw)
@@ -871,6 +887,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     let gatewayUsage: import("@openwork-ee/den-db/gateway-usage-limits").GatewayUsageSnapshot | undefined
     let requestPricing: PricingCatalog | undefined
     let spendTracking = true
+    let providerEnforcesBudget = false
     const recorder = createRequestLogRecorder({ insertRequestLog: dependencies.insertRequestLog, updateRequestLog: dependencies.updateRequestLog, reporter: dependencies.reporter, now: dependencies.now, request: c.req.raw })
     const startRecorder = (state: {
       protocol: GatewayRequestProtocol
@@ -976,6 +993,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     }
     if (isTrueFoundryProviderId(provider.provider_id)) {
       spendTracking = trueFoundryTracksUsageCosts(provider.settings)
+      providerEnforcesBudget = trueFoundryBudgetAuthority(provider.settings) === "provider"
       if (selection.upstreamModel) {
         requestPricing = trueFoundryRequestPricing(provider.settings, selection.upstreamModel, selection.row.model?.model_config, dependencies.now().getTime())
       }
@@ -1097,7 +1115,17 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     }
 
     if (auth.kind === "signer") prepared.url.host = auth.host
-    const usageRejection = !spendTracking || (isTrueFoundryProviderId(provider.provider_id) && trueFoundryBudgetAuthority(provider.settings) === "provider") ? null : await dependencies.checkUsage({
+    const readEnforcement = input.loadTrueFoundryEnforcement ?? (env.readReplica ? loadTrueFoundryEnforcementFromPrimary : undefined)
+    if (readEnforcement && isTrueFoundryProviderId(provider.provider_id) && (!spendTracking || providerEnforcesBudget)) {
+      const current = await readEnforcement({ inferenceProviderId: provider.id, organizationId: provider.organization_id }).catch(() => null)
+      if (!current || current.status !== "active") {
+        startRecorder({ protocol: resolved.protocol, url: prepared.url, requestedModel: prepared.requestedModel, stream: prepared.stream, credentialId: credential.credentialId })
+        return reject(gatewayError(503, "provider_configuration_changed", "The current provider configuration is unavailable. Retry the same selection."), "provider_configuration_changed", "Could not verify provider enforcement")
+      }
+      spendTracking = current.trackUsageCosts
+      providerEnforcesBudget = current.budgetAuthority === "provider"
+    }
+    const usageRejection = !spendTracking || providerEnforcesBudget ? null : await dependencies.checkUsage({
       organizationId: identity.organizationId,
       memberId: identity.orgMembershipId,
       requestId: openworkRequestId,

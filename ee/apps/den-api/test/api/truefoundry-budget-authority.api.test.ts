@@ -163,6 +163,23 @@ test("default hard limits, explicit budget delegation, and private settlement st
   assert.equal(overview.models.find((model) => model.upstreamModelId === direct)?.price, null)
   assert.equal(calls.length, beforeUsage, "member usage does not contact TrueFoundry")
   assert.equal((await admin("PATCH", policyPath, { budgetAuthority: "openwork" })).status, 200)
+  const costPath = `${path}/truefoundry`
+  const beforeCostToggle = calls.length
+  const refusedToggle = await admin("PATCH", costPath, { trackUsageCosts: false })
+  assert.equal(refusedToggle.status, 409, summary(refusedToggle))
+  const disabled = await admin("PATCH", costPath, { trackUsageCosts: false, acknowledgeOpenWorkBypass: true })
+  assert.equal(disabled.status, 200, summary(disabled))
+  assert.equal(field(disabled.body, "sync"), null)
+  assert.equal(field(disabled.body, "inferenceProvider", "truefoundry", "trackUsageCosts"), false)
+  const reenabled = await admin("PATCH", costPath, { trackUsageCosts: true })
+  assert.equal(reenabled.status, 200, summary(reenabled))
+  assert.equal(field(reenabled.body, "sync"), null)
+  assert.equal(calls.length, beforeCostToggle, "tracking-only changes do not contact the provider")
+  const createInput = { controlPlaneUrl: upstream.url, apiKey: adminKey, budgetAuthority: "provider", name: "Second fixture connection" }
+  const refusedCreation = await admin("POST", "/v1/inference-providers/truefoundry", createInput)
+  assert.equal(refusedCreation.status, 409, summary(refusedCreation))
+  const acknowledged = await admin("POST", "/v1/inference-providers/truefoundry", { ...createInput, acknowledgeOpenWorkBypass: true })
+  assert.equal(acknowledged.status, 201, summary(acknowledged))
   const completedBefore = completedLogs
   const blockedAgain = await request(direct)
   assert.equal(blockedAgain.status, 429)

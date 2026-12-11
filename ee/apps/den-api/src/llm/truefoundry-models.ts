@@ -157,7 +157,7 @@ export function withoutTrueFoundryPricing(config: JsonRecord): JsonRecord {
   return pricingTargets === undefined ? facts : { ...facts, pricingTargets: [] }
 }
 
-export type TrueFoundryConcreteModel = { modelId: string | null; account: string | null; providerHint: string | null; foundationModel?: string | null; manifestCost?: unknown }
+export type TrueFoundryConcreteModel = { modelId: string | null; account: string | null; providerHint: string | null; foundationModel?: string | null; manifestModelId?: string | null; manifestCost?: unknown }
 
 export function matchTrueFoundryConcreteModel(
   id: string,
@@ -216,7 +216,9 @@ export function isPublicTrueFoundryPricing(schedule: unknown): boolean {
 export function trueFoundryIntegratedModelConfig(id: string, providers: readonly ModelsDevProvider[], integration: TrueFoundryConcreteModel): JsonRecord {
   const { match, capabilities } = matchTrueFoundryConcreteModel(id, providers, integration)
   const config = integrationPricing(trueFoundryModelConfig(id, capabilities, match !== null), integration.manifestCost)
-  return { ...config, ...(match ? { pricingIdentity: { provider: match.provider.id, hint: integration.providerHint, nativeId: integration.modelId, account: integration.account, foundationModel: integration.foundationModel } } : {}), pricingIdentities: [...new Set([integration.modelId, match?.model.id].filter((value): value is string => Boolean(value)))] }
+  const pricingSource = isPublicTrueFoundryPricing(integration.manifestCost) ? {}
+    : { pricingSource: config.privatePricing ? "provider_manifest" : "private_unsupported" }
+  return { ...config, ...pricingSource, ...(match ? { pricingIdentity: { provider: match.provider.id, hint: integration.providerHint, nativeId: integration.modelId, account: integration.account, foundationModel: integration.foundationModel, manifestModelId: integration.manifestModelId } } : {}), pricingIdentities: [...new Set([integration.modelId, match?.model.id].filter((value): value is string => Boolean(value)))] }
 }
 
 export function hasTrueFoundryUpfrontPrice({ config }: { config: JsonRecord }): boolean {

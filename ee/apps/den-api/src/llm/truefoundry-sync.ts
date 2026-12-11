@@ -174,6 +174,14 @@ export async function updateTrueFoundryProvider(tx: GatewayTx, lockedProvider: G
   Object.assign(lockedProvider, provider)
 }
 
+export async function updateTrueFoundryCostTracking(tx: GatewayTx, provider: GatewayProvider, trackUsageCosts: boolean) {
+  const settings = requireTrueFoundrySettings(provider)
+  const catalog = selectTrueFoundryModels(trueFoundryUpstreamModels(settings), settings.selectedModelIds).map((model) => servedTrueFoundryModel(model, trackUsageCosts))
+  await writeGatewayModels(tx, provider, catalog)
+  await saveSettings(tx, provider, { ...settings, trackUsageCosts, catalog })
+  return provider
+}
+
 export async function updateTrueFoundryBudgetAuthority(tx: GatewayTx, lockedProvider: GatewayProvider, budgetAuthority: BudgetAuthority) {
   const settings = requireTrueFoundrySettings(lockedProvider)
   if (settings.budgetAuthority !== budgetAuthority) await saveSettings(tx, lockedProvider, { ...settings, budgetAuthority })

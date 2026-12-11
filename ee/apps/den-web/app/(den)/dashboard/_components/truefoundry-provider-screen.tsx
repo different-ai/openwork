@@ -234,8 +234,10 @@ export function TrueFoundryProviderScreen({ provider, reload, embedded = false }
   };
   const setMissingUsers = (createMissingUsers: boolean) => run("missing", "update-truefoundry-missing-users", async () =>
     `${createMissingUsers ? "OpenWork now adds missing people to TrueFoundry." : "OpenWork no longer adds missing people to TrueFoundry."} ${trueFoundrySyncSummary((await updateTrueFoundryProvider(provider.id, { createMissingUsers }, createAuditOperationContext())).sync)}`);
-  const setUsageCosts = (trackUsageCosts: boolean) => run("costs", "update-truefoundry-usage-costs", async () =>
-    `${trackUsageCosts ? "OpenWork now tracks known TrueFoundry request costs." : "OpenWork no longer tracks TrueFoundry usage costs."} ${trueFoundrySyncSummary((await updateTrueFoundryProvider(provider.id, { trackUsageCosts }, createAuditOperationContext())).sync)}`);
+  const setUsageCosts = (trackUsageCosts: boolean, acknowledged: boolean) => run("costs", "update-truefoundry-usage-costs", async () => {
+    await updateTrueFoundryProvider(provider.id, { trackUsageCosts, ...(acknowledged ? { acknowledgeOpenWorkBypass: true } : {}) }, createAuditOperationContext());
+    return trackUsageCosts ? "OpenWork now tracks known TrueFoundry request costs." : "OpenWork no longer tracks TrueFoundry usage costs.";
+  });
   const saveBudgetAuthority = (budgetAuthority: BudgetAuthority) => {
     return run("costs", "update-truefoundry-budget-authority", async () => {
       await updateTrueFoundryBudgetAuthority(provider.id, budgetAuthority, createAuditOperationContext());
@@ -330,7 +332,7 @@ export function TrueFoundryProviderScreen({ provider, reload, embedded = false }
             </div>
           </dl>
           <MissingUsersSetting checked={status.createMissingUsers} disabled={busy !== null} onChange={(checked) => void setMissingUsers(checked)} />
-          <TrueFoundryBudgetSettings status={status} disabled={busy !== null} onTrackCosts={(checked) => void setUsageCosts(checked)}
+          <TrueFoundryBudgetSettings status={status} disabled={busy !== null} onTrackCosts={(checked, acknowledged) => void setUsageCosts(checked, acknowledged)}
             onSetAuthority={(authority) => void saveBudgetAuthority(authority)} />
         </section>
       ) : <DenNotice tone="error" className="mt-5" message="This TrueFoundry provider has no sync state. Sync to repair it." />}

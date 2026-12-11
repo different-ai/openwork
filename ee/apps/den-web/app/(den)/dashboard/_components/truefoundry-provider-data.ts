@@ -72,9 +72,9 @@ const syncResultSchema: z.ZodType<GatewayTrueFoundrySyncResult> = z.object({
   notInTrueFoundry: z.number(), noModels: z.number(), tokenLimit: z.number(), errors: z.number(), removed: z.number(),
 });
 
-function readResult(payload: unknown) {
+function readResult(payload: unknown, { nullableSync = false } = {}) {
   const provider = readInferenceProviderFromPayload(payload);
-  const sync = z.object({ sync: syncResultSchema }).safeParse(payload);
+  const sync = z.object({ sync: nullableSync ? syncResultSchema.nullable() : syncResultSchema }).safeParse(payload);
   if (!provider || !sync.success) throw new Error("The server returned an unexpected TrueFoundry response.");
   return { provider, sync: sync.data.sync };
 }
@@ -95,12 +95,12 @@ export async function syncTrueFoundryProvider(providerId: string, auditContext?:
   return readResult(payload);
 }
 
-export async function updateTrueFoundryProvider(providerId: string, body: { apiKey?: string; createMissingUsers?: boolean; trackUsageCosts?: boolean; modelIds?: string[] | null }, auditContext?: AuditOperationContext) {
+export async function updateTrueFoundryProvider(providerId: string, body: { apiKey?: string; createMissingUsers?: boolean; trackUsageCosts?: boolean; acknowledgeOpenWorkBypass?: true; modelIds?: string[] | null }, auditContext?: AuditOperationContext) {
   const { response, payload } = await requestJson(`/v1/inference-providers/${encodeURIComponent(providerId)}/truefoundry`, {
     method: "PATCH", body: JSON.stringify(body.apiKey === undefined ? body : { ...body, apiKey: body.apiKey.trim() }), headers: auditOperationHeaders(auditContext),
   }, 120000);
   if (!response.ok) throw getRequestError(payload, response, `Could not update TrueFoundry (${response.status}).`);
-  return readResult(payload);
+  return readResult(payload, { nullableSync: true });
 }
 
 export async function updateTrueFoundryBudgetAuthority(providerId: string, budgetAuthority: BudgetAuthority, auditContext?: AuditOperationContext) {
@@ -122,7 +122,8 @@ export async function resetTrueFoundryMemberTokens(providerId: string, memberId:
   return parsed.data;
 }
 
-export function trueFoundrySyncSummary(sync: GatewayTrueFoundrySyncResult) {
+export function trueFoundrySyncSummary(sync: GatewayTrueFoundrySyncResult | null) {
+  if (!sync) return "";
   const parts = [`${sync.modelCount} ${sync.modelCount === 1 ? "model" : "models"}`, `keys for ${sync.people} ${sync.people === 1 ? "person" : "people"}`];
   if (sync.usersCreated) parts.push(`${sync.usersCreated} added to TrueFoundry`);
   const attention = sync.notInTrueFoundry + sync.noModels + sync.tokenLimit + sync.errors;

@@ -635,8 +635,8 @@ test("private manifest prices take precedence and never enter served model confi
 
 test("a public catalog outage only keeps recent pricing for an identical live Azure foundation join", async () => {
   const id = "azure/deployment"
-  const clientFor = (foundation_model: string) => fixture([{ id }], [
-    concrete("azure", "azure-openai", { name: "deployment", model_id: "deployment", foundation_model }),
+  const clientFor = (foundation_model: string, model_id = "deployment") => fixture([{ id }], [
+    concrete("azure", "azure-openai", { name: "deployment", model_id, foundation_model }),
   ]).client
   const stamp = 1000
   const healthy = await planCatalog(clientFor("gpt-4o"), "admin-test-key", async () => realProviders, [], () => stamp)
@@ -652,6 +652,8 @@ test("a public catalog outage only keeps recent pricing for an identical live Az
     const result = await planCatalog(clientFor(native), "admin-test-key", unavailable, healthy.catalog, () => at)
     assert.equal(result.catalog[0]?.config.cost, undefined)
   }
+  const renamed = await planCatalog(clientFor("gpt-4o", "new-deployment"), "admin-test-key", unavailable, healthy.catalog, () => stamp + 1)
+  assert.equal(renamed.catalog[0]?.config.cost, undefined)
   const empty = await planCatalog(clientFor("gpt-4o"), "admin-test-key", async () => [], healthy.catalog, () => stamp + 1)
   assert.equal(empty.catalog[0]?.config.cost, undefined)
   assert.equal(empty.discoveryWarning, null)
@@ -692,4 +694,31 @@ for (const status of [403, "timeout", 200] as const) {
     const rejected = await planTrueFoundryCatalog(client, "admin-test-key", async () => realProviders, mismatch)
     assert.equal(rejected.find((item) => item.id === id)?.config.cost, undefined)
   })
+}
+
+
+for (const metric of ["per_1000_tokens", "unsupported"]) {
+  test(`degraded discovery never replaces a formerly ${metric} schedule with public pricing`, async () => {
+    const id = "openai/model-a"
+    const good = fixture([{ id }], [concrete("openai", "openai", {
+      name: "model-a", model_id: "model-a", cost: { metric, value: { input: 0.004, output: 0.006 } },
+    })]);
+    const failed = fixture([{ id }], [], 403);
+    const load = async () => catalog;
+    const stamp = 1234;
+    const previous = await planTrueFoundryCatalog(good.client, "admin-test-key", load, [], () => stamp);
+    const expired = await planTrueFoundryCatalog(failed.client, "admin-test-key", load, previous, () => stamp + 86_400_000);
+    const stillExpired = await planTrueFoundryCatalog(failed.client, "admin-test-key", load, expired, () => stamp + 86_400_001);
+    for (const degraded of [expired, stillExpired]) {
+      const model = degraded[0];
+      assert.ok(model);
+      assert.equal(model.config.cost, undefined);
+      assert.equal(model.config.privatePricing, undefined);
+      assert.equal(model.config.pricingSource, metric === "unsupported" ? "private_unsupported" : "provider_manifest");
+      assert.equal(servedTrueFoundryModel(model, true).config.pricingSource, undefined);
+    }
+    const publicClient = fixture([{ id }], [concrete("openai", "openai", { name: "model-a", model_id: "model-a", cost: { metric: "public_cost" } })]);
+    const recovered = await planTrueFoundryCatalog(publicClient.client, "admin-test-key", load, stillExpired);
+    assert.deepEqual(recovered[0]?.config.cost, cost);
+  });
 }
