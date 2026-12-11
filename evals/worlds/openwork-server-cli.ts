@@ -99,7 +99,7 @@ export function bootServer(env: NodeJS.ProcessEnv, token: string, workspace: str
   ], { cwd: serverRoot, env, stdio: ["ignore", "pipe", "pipe"] });
   let seen = "";
   const listening = new Promise<string>((resolveBase, reject) => {
-    const timer = setTimeout(() => reject(new Error(`openwork-server did not report a port within 60s:\n${seen.slice(-2_000)}`)), 60_000);
+    const timer = setTimeout(() => reject(new Error(`openwork-server did not report a port within 120s:\n${seen.slice(-2_000)}`)), 120_000);
     const onChunk = (chunk: Buffer) => {
       const text = chunk.toString("utf8");
       seen += text;
@@ -175,10 +175,7 @@ export async function bootManagedOpenworkServer(options: {
   let child: ChildProcess | null = null;
 
   try {
-    // The server spawns the managed engine with a fixed 15 s start budget; a slow
-    // moment on a fresh profile (plugin runtime install, cold transpile) can
-    // exceed it once and exit the server. Boot at most twice; the first attempt's
-    // output stays in the diagnostics.
+    // Retry an early server exit once on a fresh profile. Keep both attempts' output.
     let base = "";
     for (let attempt = 1; ; attempt += 1) {
       const booted = bootServer(env, options.token, options.workspace, sink, options);
