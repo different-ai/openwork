@@ -2,11 +2,48 @@
 
 `workbotDifferently` defaults off on Cloud and self-hosted. Owner: reachjalil. The **Open computer** entry point stays the same. Workbot sends the selected template and requires exec, files and a browser endpoint. Differently chooses the pool and owns its lifecycle policy. The runner records the backend and sandbox for the conversation and can reopen it after a restart. Conversation Files continue to use the runner's existing storage.
 
-## Configure an installation
+## Set up an organization in Den
 
-Prepare a Linux Workbot desktop template in Differently, including the current OpenWork desktop guest and its browser bridge. Publish the template on each intended pool. Create a dedicated Differently project for the OpenWork pilot organization. Issue a project-scoped key with `sandboxes:read`, `sandboxes:write`, and `sandboxes:exec`. Use the deployment secret store for that key. A runner can serve one Differently pilot organization and can still serve other organizations with its existing provider.
+Den stores one Differently connection per organization: the HTTPS address, project ID, template, browser link mode (`native` or `gateway`), optional server version commit, and a project-scoped API key. Den encrypts the key at rest and never returns it to a browser. Members with **View OpenWork Models settings** or **Manage OpenWork Models** can read the Workbot settings. Organization admins need **Manage OpenWork Models** to save, test, or remove a connection.
 
-Set the following on the Node headless runner. Keep the current `HEADLESS_COMPUTER` settings if the deployment also serves legacy computers.
+The runner needs only its existing Den callback settings, `HEADLESS_DEN_API_URL` and `HEADLESS_DEN_CALLBACK_TOKEN`. Setting up or editing a connection in Den needs no `HEADLESS_DIFFERENTLY_*` settings and no runner deploy.
+
+1. In Differently, prepare a Linux Workbot desktop template with the current OpenWork desktop guest and browser bridge. Publish the template on the intended pools. Create a project and issue a project-scoped key.
+2. In Den Admin, turn on `workbotDifferently` with an organization override for one organization. Leave the deployment default off.
+3. In Den, open **Manage**, **Workbot**, then **General**. In **Where computers run**, enter the address, project ID, template, and key. The default browser link mode is `native`. Use `gateway` if the deployment provides Differently's expiring browser gateway.
+4. Select **Test connection**. It checks that the key is a project key for that project with `sandboxes:read`, `sandboxes:write`, and `sandboxes:exec`. It also checks that the template has an enabled, healthy pool offering `exec`, `files`, and `ports.expose`.
+5. Select **Save connection**, then open a fresh Workbot side chat and choose **Open computer**.
+
+Use an HTTPS address such as `https://differently.example`. The address cannot contain credentials, a query, or a fragment. Den refuses private and reserved network addresses unless the deployment already allows them for admin-entered connections through `DEN_ALLOW_PRIVATE_MCP_URLS`. Only in that mode does Den also accept HTTP for loopback addresses.
+
+## Den API
+
+These routes use the active organization and the same permissions as the settings page. For save or test, supply a key when there is no saved connection or when the address changes. If the address is unchanged and the key is omitted, Den keeps or tests with the saved key.
+
+| Method and route | What it does |
+| --- | --- |
+| `GET /v1/org/workbot-settings/differently` | Read the saved connection without the key, or see that none is saved. |
+| `PUT /v1/org/workbot-settings/differently` | Save or replace the connection. |
+| `POST /v1/org/workbot-settings/differently/test` | Test the supplied settings without saving them. |
+| `DELETE /v1/org/workbot-settings/differently` | Remove the saved connection. |
+
+## How the runner chooses a connection
+
+The environment pilot still takes priority for its own organization. For other organizations, the runner resolves the conversation's organization through Den and caches the connection lookup for 30 seconds per organization. If nothing is saved, new computers use the existing provider. Workbot keeps an existing conversation's computer on its bound provider.
+
+A changed key or template takes effect without a runner deploy. A changed address or project counts as a different connection. Conversations bound to the old connection cannot reach their computers until that address and project are restored.
+
+## Turn off the feature or remove a connection
+
+Turning off the flag hides **Where computers run** and all four Den API routes return `404`. Den keeps the saved connection. New Differently allocations are refused, but already opened computers on that connection can still be reopened and removed. Turning the flag back on restores the settings and allows new Differently allocations again.
+
+If an organization uses a Den connection, removing it makes new computers use the existing provider. Conversations bound to the removed connection cannot reach their computers until the same connection is saved again. Removing a saved connection does not change the environment pilot.
+
+## Single organization from the runner's environment
+
+The environment option still works unchanged for one organization. The same runner can use Den connections for other organizations. Portable workspace seeds remain an environment-only setting.
+
+Set the following on the Node headless runner. Use the deployment's secret store for the project key. Keep the current `HEADLESS_COMPUTER` settings if the deployment also serves legacy computers.
 
 | Environment variable | Value |
 | --- | --- |
@@ -28,11 +65,10 @@ Set the following on the Node headless runner. Keep the current `HEADLESS_COMPUT
 config:
   features:
     workbotDifferently: true
-    portableWorkbotWorkspaces: true
 headlessRunner:
   differently:
     url: https://differently.example
-    organizationId: org_01j00000000000000000000000
+    organizationId: org_example
     projectId: prj_replace_with_differently_project
     template: workbot-desktop
     portMode: gateway
@@ -43,20 +79,22 @@ headlessRunner:
     apiKeyKey: HEADLESS_DIFFERENTLY_API_KEY
 ```
 
-On a self-hosted installation with multiple organizations, the runner's configured organization and project still determine which conversations can use the connection. Use a new Workbot side chat for the first pilot computer. Workbot keeps an existing conversation's computer on its previously bound provider.
+The environment connection only applies to its configured organization, including on a shared runner. Use a fresh Workbot side chat for the first pilot computer.
 
 ## Verify the connection
 
-Run `pnpm --filter @openwork-ee/headless-runner check:differently` from an OpenWork checkout with the runner environment. It checks the project key, eligible template pools, published seed if configured, and current Den flag values without creating a computer. Enable both `workbotDifferently` and `portableWorkbotWorkspaces` for the Cloud test organization, or set both in the self-hosted pilot. With only the integration flag enabled Workbot uses the sandbox flow. A mismatched or unpinned endpoint continues using that flow. Use a fresh conversation to verify portable initialization.
+For Den settings, use **Test connection**. For the environment option, run `pnpm --filter @openwork-ee/headless-runner check:differently` from an OpenWork checkout with the runner environment. It checks the project key, eligible template pools, published seed if configured, and current Den policy without creating a computer.
 
-If there is no Differently deployment yet, the control plane setup happens in Differently. Azure and GCP operators can follow the [cloud environment guide](https://github.com/different-ai/differently/blob/pre-release/docs/guides/cloud-environments.md) and the [workspace storage guide](https://github.com/different-ai/differently/blob/pre-release/docs/guides/workspace-storage.md). For Daytona and Freestyle, connect those provider pools to a Differently control plane using its [provider setup guide](https://github.com/different-ai/differently/blob/pre-release/docs/guides/keys-and-providers.md). These are compute pool choices and do not require the control plane to run on the same provider. Select the resulting API URL, project key, template and seed in the runner configuration. Differently owns cloud sign-in, infrastructure, Helm export and provider credentials. The [local console installation wizard](https://github.com/different-ai/differently/pull/205) is available on the Differently prerelease for Azure and GCP. Use its deployed API URL and project key in OpenWork.
+Portable workspace open uses the organization's connection and Den's portable policy. The runner uses the standalone sandbox flow when the server version is unpinned or does not match. Use a fresh conversation to verify portable initialization.
+
+If there is no Differently deployment yet, the control plane setup happens in Differently. Azure and GCP operators can follow the [cloud environment guide](https://github.com/different-ai/differently/blob/pre-release/docs/guides/cloud-environments.md) and the [workspace storage guide](https://github.com/different-ai/differently/blob/pre-release/docs/guides/workspace-storage.md). For Daytona and Freestyle, connect those provider pools to a Differently control plane using its [provider setup guide](https://github.com/different-ai/differently/blob/pre-release/docs/guides/keys-and-providers.md). These are compute pool choices and do not require the control plane to run on the same provider. Use the resulting API URL, project key and template in Den, or with the seed in the runner environment. Differently owns cloud sign-in, infrastructure, Helm export and provider credentials. The [local console installation wizard](https://github.com/different-ai/differently/pull/205) is available on the Differently prerelease for Azure and GCP. Use its deployed API URL and project key in OpenWork.
 
 ## Verify and roll back
 
-1. With the flag off, open Workbot as the pilot and as a second organization. Verify the existing provider flow. Enable the pilot flag, open a fresh pilot side chat and choose **Open computer**.
+1. Verify the existing provider flow with the flag off and no existing Differently binding. Enable the flag for one configured organization, open a fresh Workbot side chat, and choose **Open computer**.
 2. Check actual Differently placement, open the browser, run a command, and save and download a small conversation File under the deployed egress policy. Use the Differently deployment's idle policy, then reopen and verify the original sandbox ID and usable browser link. Restart the runner and repeat.
-3. Interrupt the first create response. Retry and verify one live sandbox for the conversation. Verify a wrong project key, a missing template, and a pool missing a required capability. Ensure the second organization stays on its existing provider.
-4. Turn the flag off in Den. A new Differently allocation is refused, including when a bound computer has disappeared. Existing Differently computers can reopen, complete an already-admitted create, and be removed. Leave the connection configured until those computers are removed. Changing the configured URL, organization, or project prevents access to old bindings until the original connection is restored.
+3. Interrupt the first create response. Retry and verify one live sandbox for the conversation. Test a wrong project key, a missing template, and a pool missing a required capability. Check that a second organization without a connection still uses the existing provider.
+4. Turn the flag off in Den and verify that new Differently allocations are refused, including when a bound computer has disappeared. Verify that existing Differently computers can reopen, complete an already-admitted create, and be removed. Leave the connection configured until those computers are removed.
 
 ## Lifecycle coverage
 
