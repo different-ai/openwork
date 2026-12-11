@@ -60,3 +60,28 @@ export {
   type OfficeTextOptions,
 } from "./office-text.js";
 export type { OfficeOutline } from "./office-outline.js";
+export {
+  extractPptxDeck,
+  type PptxArrowHead,
+  type PptxBounds,
+  type PptxBullet,
+  type PptxChart,
+  type PptxChartSeries,
+  type PptxCrop,
+  type PptxCustomPath,
+  type PptxDeck,
+  type PptxElement,
+  type PptxFallbackBlock,
+  type PptxFill,
+  type PptxGradientStop,
+  type PptxMediaAsset,
+  type PptxParagraph,
+  type PptxShadow,
+  type PptxSlide,
+  type PptxStroke,
+  type PptxTableCell,
+  type PptxTableCellBorder,
+  type PptxTableRow,
+  type PptxTextBody,
+  type PptxTextRun,
+} from "./pptx-deck.js";
