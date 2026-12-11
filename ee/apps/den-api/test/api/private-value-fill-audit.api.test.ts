@@ -76,6 +76,22 @@ test("a fill records the authenticated member and metadata, not a private value"
   assert.equal(JSON.stringify(event).includes('"value":'), false)
 })
 
+test("an automatic use records who decided and the secret's name, never a value, argument or request path", async () => {
+  await enableFeature(true)
+  const decidedBy = { layer: "team", name: "Engineering" }
+  const report = { ...fillReport(), secret: "DEPLOY_TOKEN", automatic: true, decidedBy, approval: "chat",
+    site: "POST https://api.example.com/private-fixture-path", value: "fixture-private-contents", args: ["fixture-command-argument"], body: "fixture-request-body" }
+  const result = await den.as(member, orgId)("POST", PRIVATE_VALUE_FILLS_ROUTE, report)
+  assert.equal(result.status, 200, summary(result))
+  assert.deepEqual(result.body, { recorded: true })
+  const event = (await eventsWith("private_value.filled")).find((entry) => list(entry.resources).some((r) => r.id === report.id))
+  assert.deepEqual(field(event, "changes", "after"), {
+    site: "POST https://api.example.com", fields: [{ field: report.field, source: report.source, program: report.program }],
+    secretName: "DEPLOY_TOKEN", automatic: true, decidedBy, approval: "chat",
+  })
+  assert.doesNotMatch(await den.auditStorageText(), /private-fixture-path|fixture-private-contents|fixture-command-argument|fixture-request-body/)
+})
+
 test("declined and refused fills are denied with distinct categories and reason codes", async () => {
   await enableFeature(true)
   for (const [result, action, category, reasonCode] of [
