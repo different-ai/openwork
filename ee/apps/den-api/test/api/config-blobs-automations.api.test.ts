@@ -232,7 +232,10 @@ test("importing an Automation shared with everyone requires the applying member'
   const teamId = await den.createTeam(target.owner, target.orgId, "Config importers", [importer.memberId])
   const role = status(await dest("POST", "/v1/permissions/sets", {
     name: "Config without organization sharing", teamIds: [teamId],
-    permissions: [{ key: "sharing.manage_all", status: "allow" }, { key: "sharing.share_org_wide", status: "deny" }],
+    permissions: [
+      { key: "sharing.manage_all", status: "allow" }, { key: "sharing.share_org_wide", status: "deny" },
+      { key: "llm_providers.view", status: "allow" }, { key: "llm_providers.update", status: "allow" },
+    ],
   }), 201)
   const setId = text(field(role, "set", "id"), "Config importer role ID")
   const changeSharePermission = async (permission: "allow" | "deny") => status(await dest("PUT", `/v1/permissions/sets/${setId}/permissions`, {
@@ -254,7 +257,7 @@ test("importing an Automation shared with everyone requires the applying member'
 
   await changeSharePermission("allow")
   const allowed = await review(limited, blob)
-  assert.equal(field(allowed.plan, "summary", "create"), 1)
+  assert.equal(field(allowed.plan, "summary", "create"), 1, JSON.stringify(allowed.plan))
   assert.ok(JSON.stringify(allowed.plan).includes("Everyone in the destination organization can read this Automation's prompt."))
   status(await limited("POST", `${allowed.route}/apply`, { planHash: allowed.hash }), 200)
   await changeSharePermission("deny")
