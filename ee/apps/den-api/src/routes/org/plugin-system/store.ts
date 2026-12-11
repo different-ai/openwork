@@ -60,8 +60,11 @@ import { approvedGithubInstallationOwner, githubAccountInstallationId, GithubIns
 import {
   buildGithubRepoDiscovery,
   githubSkillFolderFiles,
+  githubSkillFolderProblem,
+  githubSkillFolderRepositoryPath,
   githubSkillFolderRevisionRef,
   type GithubSkillFolderFile,
+  type GithubSkillFolderProblem,
   type GithubDiscoveredPlugin,
   type GithubDiscoveryClassification,
   type GithubMarketplaceInfo,
@@ -208,6 +211,8 @@ type GithubDiscoveryImportPlan = {
   selector: string
   skillFilesByPath?: Record<string, GithubSkillFolderFile[]>
 }
+
+type GithubSkippedSkill = { path: string; file: string | null; problem: string }
 
 type GithubImportPlanInput = {
   fileShaByPath?: Record<string, string>
@@ -6686,6 +6691,7 @@ async function maybeAutoImportGithubConnectorInstance(input: {
       discoveredPluginCount: 0,
       materializedConfigObjectCount: 0,
       materializedConfigObjects: [],
+      skippedSkills: [],
       sourceRevisionRef: null,
     }
   }
@@ -6727,6 +6733,7 @@ async function maybeAutoImportGithubConnectorInstance(input: {
       title: object.title,
       versionId: object.latestVersion?.id ?? null,
     })),
+    skippedSkills: applied.skippedSkills,
     sourceRevisionRef: applied.sourceRevisionRef,
   }
 }
@@ -6768,7 +6775,7 @@ async function executeGithubConnectorSyncEventOnPrimary(input: { connectorSyncEv
   const completedAt = new Date()
   const eventStatus: ConnectorSyncEventRow["status"] = !autoImportSummary.autoImported
     ? "ignored"
-    : autoImportSummary.materializedConfigObjectCount > 0
+    : autoImportSummary.materializedConfigObjectCount > 0 && autoImportSummary.skippedSkills.length === 0
       ? "completed"
       : "partial"
   const summaryJson = {
@@ -6785,6 +6792,8 @@ async function executeGithubConnectorSyncEventOnPrimary(input: { connectorSyncEv
     createdPlugins: autoImportSummary.createdPlugins,
     materializedConfigObjectCount: autoImportSummary.materializedConfigObjectCount,
     materializedConfigObjects: autoImportSummary.materializedConfigObjects,
+    skippedCount: autoImportSummary.skippedSkills.length,
+    failures: autoImportSummary.skippedSkills,
     startedAt: startedAt.toISOString(),
     completedAt: completedAt.toISOString(),
     durationMs: completedAt.getTime() - startedAt.getTime(),
@@ -6804,7 +6813,7 @@ async function executeGithubConnectorSyncEventOnPrimary(input: { connectorSyncEv
 }
 
 async function getGithubDiscoveryFileTexts(input: {
-  branch: string
+  ref: string
   config: ReturnType<typeof githubConnectorAppConfig>
   installationId: number
   organizationId: string
@@ -6832,7 +6841,7 @@ async function getGithubDiscoveryFileTexts(input: {
         installationId: input.installationId,
         organizationId: input.organizationId,
         path,
-        ref: input.branch,
+        ref: input.ref,
         repositoryFullName: input.repositoryFullName,
       })
     } catch (error) {
@@ -6872,7 +6881,7 @@ async function computeGithubDiscoverySnapshot(input: {
   }
 
   const fileTextByPath = await getGithubDiscoveryFileTexts({
-    branch: input.branch,
+    ref: treeSnapshot.headSha || input.branch,
     config: githubConnectorAppConfig(),
     installationId: input.installationId,
     organizationId: input.organizationId,
@@ -7411,20 +7420,13 @@ async function materializeGithubImportedObject(input: {
 async function fetchGithubSkillFolderFiles(input: {
   files: GithubSkillFolderFile[]
   fetchBlob: (sha: string) => Promise<Uint8Array>
-}): Promise<SkillFileBody[]> {
-  const selection = selectSkillFilesBySize(input.files)
-  const byPath = new Map(input.files.map((file) => [file.path, file]))
-  const included = selection.included.flatMap((path) => {
-    const file = byPath.get(path)
-    return file ? [file] : []
-  })
-  const bytes = await mapPublicGithubConcurrently(included, (file) => input.fetchBlob(file.sha))
-  const checked = checkSkillFiles(included.map((file, index) => ({ path: file.path, bytes: bytes[index] })))
-  if ("problem" in checked) {
-    logger.warn("github skill folder files skipped", { problem: checked.problem.message })
-    return []
-  }
-  return checked.files
+}): Promise<{ files: SkillFileBody[] } | GithubSkillFolderProblem> {
+  const treeProblem = githubSkillFolderProblem(input.files)
+  if (treeProblem) return treeProblem
+  const bytes = await mapPublicGithubConcurrently(input.files, (file) => input.fetchBlob(file.sha))
+  const checked = checkSkillFiles(input.files.map((file, index) => ({ path: file.path, bytes: bytes[index] })))
+  if ("problem" in checked) return { file: githubSkillFolderRepositoryPath(input.files, checked.problem.path), problem: checked.problem.message }
+  return { files: checked.files }
 }
 
 async function materializeGithubImportPlans(input: {
@@ -7462,13 +7464,14 @@ async function materializeGithubImportPlans(input: {
     externalLocator: file.path,
     organizationId,
   })))
+  const ref = input.sourceRevisionRef || branch
   const fetchResults = await fetchGithubImportFilesWithRevisionGuard({
     fetchFile: (path) => getGithubRepositoryTextFile({
       config,
       installationId,
       organizationId,
       path,
-      ref: branch,
+      ref,
       repositoryFullName,
     }),
     files: plannedFiles.map((file, index) => ({
@@ -7480,6 +7483,7 @@ async function materializeGithubImportPlans(input: {
   })
 
   const materializedConfigObjects: ReturnType<typeof serializeConfigObject>[] = []
+  const skippedSkills: GithubSkippedSkill[] = []
   let firstFetchFailure: { error: unknown } | null = null
   for (const [index, file] of plannedFiles.entries()) {
     const result = fetchResults[index]
@@ -7499,8 +7503,9 @@ async function materializeGithubImportPlans(input: {
     }
     let skillFiles: SkillFileBody[] | null = null
     if (file.skillFiles) {
+      let folder: Awaited<ReturnType<typeof fetchGithubSkillFolderFiles>>
       try {
-        skillFiles = await fetchGithubSkillFolderFiles({
+        folder = await fetchGithubSkillFolderFiles({
           files: file.skillFiles,
           fetchBlob: (sha) => getGithubRepositoryBlobBytes({ config, installationId, organizationId, repositoryFullName, sha }),
         })
@@ -7508,6 +7513,12 @@ async function materializeGithubImportPlans(input: {
         firstFetchFailure = firstFetchFailure ?? { error }
         continue
       }
+      if (!("files" in folder)) {
+        logger.warn("github skill not synced", { path: file.path, file: folder.file, problem: folder.problem })
+        skippedSkills.push({ path: file.path, file: folder.file, problem: folder.problem })
+        continue
+      }
+      skillFiles = folder.files
     }
     materializedConfigObjects.push(await materializeGithubImportedObject({
       connectorInstance: input.connectorInstance,
@@ -7527,7 +7538,7 @@ async function materializeGithubImportPlans(input: {
     wrapGithubConnectorError(firstFetchFailure.error)
   }
 
-  return materializedConfigObjects
+  return { materializedConfigObjects, skippedSkills }
 }
 
 async function ensureDiscoveryPlugin(input: {
@@ -7839,7 +7850,7 @@ export async function applyGithubConnectorDiscovery(input: { autoImportNewPlugin
     }
   }
 
-  const materializedConfigObjects = await materializeGithubImportPlans({
+  const { materializedConfigObjects, skippedSkills } = await materializeGithubImportPlans({
     connectorInstance: discovery.connectorInstance,
     connectorSyncEventId: input.connectorSyncEventId,
     connectorTarget: discovery.connectorTarget,
@@ -7856,6 +7867,7 @@ export async function applyGithubConnectorDiscovery(input: { autoImportNewPlugin
     createdPlugins: plugins,
     createdMappings: mappings,
     materializedConfigObjects,
+    skippedSkills,
     sourceRevisionRef: discovery.cache.sourceRevisionRef,
   }
 }
