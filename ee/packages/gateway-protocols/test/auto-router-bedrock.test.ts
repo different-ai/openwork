@@ -93,6 +93,71 @@ test("toUpstream puts the alias in the path and picks converse-stream for stream
   assert.equal(plain.rest, "model/gwm_alias%2F1/converse")
 })
 
+test("aliases dotted names the same way in Converse declarations, choice and history", () => {
+  const name = "weather.lookup"
+  const body = {
+    tools: [{ type: "function", function: { name } }],
+    tool_choice: { type: "function", function: { name } },
+    messages: [
+      { role: "assistant", tool_calls: [{ id: "call_1", function: { name, arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "call_1", content: "clear" },
+    ],
+  }
+  const snapshot = structuredClone(body)
+  const { toolConfig, messages } = bedrockTranslator.toUpstream(request(body, { upstreamModel: "amazon.nova-pro-v1:0" })).body
+  assert.deepEqual({ toolConfig, messages }, {
+    toolConfig: {
+      tools: [{ toolSpec: { name: "weather_lookup", inputSchema: { json: { type: "object", properties: {} } } } }],
+      toolChoice: { tool: { name: "weather_lookup" } },
+    },
+    messages: [
+      { role: "assistant", content: [{ toolUse: { toolUseId: "call_1", name: "weather_lookup", input: {} } }] },
+      { role: "user", content: [{ toolResult: { toolUseId: "call_1", content: [{ text: "clear" }] } }] },
+    ],
+  })
+  assert.deepEqual(body, snapshot)
+})
+
+test("allocates deterministic, distinct Converse names without moving valid names", () => {
+  const names = ["a.b", "a_b", "a/b", "", "t_", "x".repeat(64), "x".repeat(65), "x".repeat(66), "line\n"]
+  const aliases = (order: string[]) => {
+    const tools = order.map((name) => ({ type: "function", function: { name } }))
+    const body = bedrockTranslator.toUpstream(request({ tools })).body
+    const config = body.toolConfig as { tools: { toolSpec: { name: string } }[] }
+    return new Map(order.map((name, index) => [name, config.tools[index]!.toolSpec.name]))
+  }
+  const forward = aliases(names)
+  assert.equal(forward.get("a_b"), "a_b")
+  assert.equal(forward.get("t_"), "t_")
+  assert.equal(forward.get("x".repeat(64)), "x".repeat(64))
+  assert.notEqual(forward.get("a.b"), "a_b")
+  for (const name of forward.values()) assert.match(name, /^[A-Za-z0-9_-]{1,64}(?![\s\S])/)
+  assert.equal(new Set(forward.values()).size, names.length)
+  assert.deepEqual(forward, aliases([...names].reverse()))
+})
+
+test("restores declared Converse aliases in JSON and streaming without aliasing unknown calls", async () => {
+  const translated = bedrockTranslator.toUpstream(request({
+    tools: [{ type: "function", function: { name: "weather.lookup" } }],
+    messages: [{ role: "assistant", tool_calls: [{ id: "old", function: { name: "old.tool" } }] }],
+  }, { upstreamModel: "amazon.nova-pro-v1:0" }))
+  const input = { ...translated, route, stream: true, remember: () => {} }
+  const calls = ["weather_lookup", "old_tool", "unknown"].map((name, index) => ({ toolUseId: `call_${index}`, name }))
+  const names = ["weather.lookup", "old_tool", "unknown"]
+  const expected = calls.map((call, index) => ({ id: call.toolUseId, type: "function", function: { name: names[index], arguments: "{}" } }))
+  const json = bedrockTranslator.jsonToChat({
+    stopReason: "tool_use", output: { message: { content: calls.map((toolUse) => ({ toolUse })) } },
+  }, input)
+  const stream = await readSse(bedrockTranslator.streamToChat(bytesStream([
+    ...calls.map((toolUse, index) => event("contentBlockStart", { contentBlockIndex: index, start: { toolUse } })),
+    event("messageStop", { stopReason: "tool_use" }),
+  ], 11), input))
+  assert.deepEqual({ json: json.choices, stream: deltas(stream.json).slice(1, 4) }, {
+    json: [{ index: 0, message: { role: "assistant", content: null, tool_calls: expected }, finish_reason: "tool_calls" }],
+    stream: expected.map((call, index) => ({ tool_calls: [{ ...call, index, function: { ...call.function, arguments: "" } }] })),
+  })
+})
+
 test("messages, tools, tool results and images translate to Converse", () => {
   const body = toConverseBody({
     max_tokens: 1000,

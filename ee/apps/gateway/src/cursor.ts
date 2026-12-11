@@ -177,6 +177,7 @@ export async function sendTranslatedChat(input: {
     protocol: translated.protocol,
   })
   return translateResponse(response, model.translator, {
+    toolNameOriginals: translated.toolNameOriginals,
     route: { provider: row.provider.provider_id, model: providerModel.model_id, thinking, reason: input.reason, name: model.name },
     stream: body.stream === true,
     remember: (toolCallIds, payload) => { void dependencies.reasoningStore.remember(identity.organizationId, toolCallIds, payload) },

@@ -329,6 +329,7 @@ export async function handleAutoRequest(input: {
   })
   return translateResponse(response, chosen.translator, {
     route,
+    toolNameOriginals: translated.toolNameOriginals,
     stream: body.stream === true,
     remember: (toolCallIds, payload) => { void dependencies.reasoningStore.remember(identity.organizationId, toolCallIds, payload) },
   })

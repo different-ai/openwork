@@ -25,6 +25,62 @@ const recorder = (respond: (body: Record<string, unknown>) => Response) => {
 const sse = (events: unknown[]) =>
   new Response(events.map((event) => `event: x\ndata: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } })
 
+for (const protocol of ["chat", "responses"] as const) {
+  for (const streaming of [false, true]) {
+    test(`${protocol} ${streaming ? "stream" : "JSON"} keeps tool names valid on wire and restores original names`, async () => {
+      const names = ["weather.lookup", "weather_lookup", "a".repeat(65)]
+      const tools = names.map((name) => ({ ...tool, name }))
+      const messages: Message[] = [
+        { role: "user", text: "Check the weather" },
+        { role: "assistant", text: "", toolCalls: [{ id: "old", name: names[0]!, input: {} }] },
+        { role: "tool", callId: "old", name: names[0]!, output: "clear", isError: false },
+      ]
+      const snapshot = structuredClone({ tools, messages })
+      const progress: string[] = []
+      const { calls, fetch } = recorder((body) => {
+        const [declared] = body.tools as { function?: { name: string }; name?: string }[]
+        const name = declared!.function?.name ?? declared!.name!
+        const fn = { name, arguments: "{}" }
+        if (protocol === "responses") {
+          const item = { type: "function_call", call_id: "new", ...fn }
+          const response = { status: "completed", output: [item] }
+          return streaming ? sse([
+            { type: "response.output_item.added", output_index: 0, item },
+            { type: "response.completed", response },
+          ]) : Response.json(response)
+        }
+        if (streaming) return sse([
+          { choices: [{ delta: { tool_calls: [{ index: 0, id: "new", function: { name: name.slice(0, 4) } }] } }] },
+          { choices: [{ delta: { tool_calls: [{ index: 0, function: { name: name.slice(4) } }] } }] },
+          { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: "{}" } }] }, finish_reason: "tool_calls" }] },
+        ])
+        return Response.json({ choices: [{ message: { content: null, tool_calls: [{ id: "new", function: fn }] } }] })
+      })
+      const client = (protocol === "chat" ? openAIModel : openAIResponsesModel)({ baseUrl: "https://gateway.test/v1", maxOutputTokens: 100, fetch })
+      const step = await client.complete(request({ tools, messages, ...(streaming ? { onText: () => {}, onTool: (name: string) => progress.push(name) } : {}) }))
+      const wire = calls[0]!.body
+      const wireNames = (wire.tools as { function?: { name: string }; name?: string }[]).map((entry) => entry.function?.name ?? entry.name!)
+      assert.equal(wireNames[1], "weather_lookup")
+      for (const name of wireNames) assert.match(name, /^[A-Za-z0-9_-]{1,64}(?![\s\S])/)
+      assert.equal(new Set(wireNames).size, names.length)
+      if (protocol === "chat") {
+        assert.deepEqual((wire.messages as unknown[]).slice(2), [
+          { role: "assistant", content: null, tool_calls: [{ id: "old", type: "function", function: { name: wireNames[0], arguments: "{}" } }] },
+          { role: "tool", tool_call_id: "old", content: "clear" },
+        ])
+      } else {
+        assert.deepEqual((wire.input as unknown[]).slice(1), [
+          { type: "function_call", call_id: "old", name: wireNames[0], arguments: "{}" },
+          { type: "function_call_output", call_id: "old", output: "clear" },
+        ])
+      }
+      assert.deepEqual(step.toolCalls, [{ id: "new", name: names[0], input: {} }])
+      assert.deepEqual(progress, streaming ? [names[0]] : [])
+      assert.deepEqual({ tools, messages }, snapshot)
+    })
+  }
+}
+
 test("transcript maps to Responses input: calls follow the assistant, outputs follow their call, media follows as user content", () => {
   const input = toResponsesInput([
     { role: "user", text: "hi" },

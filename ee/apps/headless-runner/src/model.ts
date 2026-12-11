@@ -1,3 +1,4 @@
+import { createToolNameAliases } from "@openwork-ee/gateway-protocols/tool-names"
 import { HEADLESS_SESSION_HEADER } from "@openwork/types/den/workbot-usage"
 import { z } from "zod"
 import { observedFetch, type ModelAttemptObserver } from "./trace/model-observer.js"
@@ -742,14 +743,28 @@ const openAIChunk = z
   })
   .loose()
 
+type ToolNameOriginals = ReadonlyMap<string, string>
+
+function readToolName(name: string, originals: ToolNameOriginals) {
+  return originals.get(name) ?? name
+}
+
 async function readOpenAIStream(
   response: Response,
   signal: AbortSignal,
   onText: (delta: string) => void,
+  originals: ToolNameOriginals,
   onTool: OnTool = () => undefined,
 ): Promise<ModelStep> {
   let text = ""
-  const calls = new Map<number, { id: string; name: string; args: string; progress: ReturnType<typeof toolProgress> }>()
+  const aliases = [...originals.keys()]
+  type StreamedCall = { id: string; name: string; args: string; announced: boolean; progress: ReturnType<typeof toolProgress> }
+  const calls = new Map<number, StreamedCall>()
+  const announce = (call: StreamedCall) => {
+    if (!call.name || call.announced) return
+    call.announced = true
+    onTool(readToolName(call.name, originals))
+  }
   const usage: Usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 }
   let finished = false
   let cutOff = false
@@ -765,15 +780,17 @@ async function readOpenAIStream(
         onText(choice.delta.content)
       }
       for (const part of choice?.delta?.tool_calls ?? []) {
-        const entry = calls.get(part.index) ?? { id: "", name: "", args: "", progress: toolProgress(onTool) }
+        const entry = calls.get(part.index) ?? { id: "", name: "", args: "", announced: false, progress: toolProgress(onTool) }
         if (part.id) entry.id = part.id
         if (part.function?.name) {
-          if (!entry.name) onTool(part.function.name)
           entry.name += part.function.name
+          const couldBeAliasFragment = aliases.some((alias) => alias.startsWith(entry.name))
+          if (!couldBeAliasFragment) announce(entry)
         }
         if (part.function?.arguments) {
+          announce(entry)
           entry.args += part.function.arguments
-          entry.progress(entry.name, entry.args)
+          entry.progress(readToolName(entry.name, originals), entry.args)
         }
         calls.set(part.index, entry)
       }
@@ -795,7 +812,10 @@ async function readOpenAIStream(
     text,
     toolCalls: [...calls.entries()]
       .sort(([left], [right]) => left - right)
-      .map(([, call]) => ({ id: call.id, name: call.name, ...parseArguments(call.args) })),
+      .map(([, call]) => {
+        announce(call)
+        return { id: call.id, name: readToolName(call.name, originals), ...parseArguments(call.args) }
+      }),
     usage,
   }, cutOff)
 }
@@ -804,6 +824,10 @@ export function openAIModel(options: { baseUrl: string; maxOutputTokens: number;
   return {
     async complete(request) {
       const sleep = options.sleep ?? defaultSleep
+      const messages = toOpenAIMessages(request.system, request.messages)
+      const functions = messages.flatMap((message) => message.role === "assistant" ? (message.tool_calls ?? []).map((call) => call.function) : [])
+      const names = createToolNameAliases(request.tools.map((tool) => tool.name), functions.map((fn) => fn.name))
+      for (const fn of functions) fn.name = names.toWire(fn.name)
       const call = (stream: boolean) => ({
         fetch: observedFetch(options.fetch ?? fetch, request.onAttempt),
         sleep,
@@ -814,12 +838,12 @@ export function openAIModel(options: { baseUrl: string; maxOutputTokens: number;
           model: request.model,
           max_completion_tokens: options.maxOutputTokens,
           ...(stream ? { stream: true, stream_options: { include_usage: true } } : {}),
-          messages: toOpenAIMessages(request.system, request.messages),
+          messages,
           ...(request.tools.length
             ? {
                 tools: request.tools.map((tool) => ({
                   type: "function",
-                  function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
+                  function: { name: names.toWire(tool.name), description: tool.description, parameters: tool.inputSchema },
                 })),
               }
             : {}),
@@ -827,7 +851,7 @@ export function openAIModel(options: { baseUrl: string; maxOutputTokens: number;
       })
       if (request.onText) {
         const onText = request.onText
-        return withStreamRetries(request, sleep, async () => readOpenAIStream(await openResponse(call(true)), request.signal, onText, request.onTool))
+        return withStreamRetries(request, sleep, async () => readOpenAIStream(await openResponse(call(true)), request.signal, onText, names.originals, request.onTool))
       }
       const json = await postJson(call(false))
       const parsed = openAIResponse.safeParse(json)
@@ -838,7 +862,7 @@ export function openAIModel(options: { baseUrl: string; maxOutputTokens: number;
         text: message.content ?? "",
         toolCalls: (message.tool_calls ?? []).map((call) => ({
           id: call.id,
-          name: call.function.name,
+          name: readToolName(call.function.name, names.originals),
           ...parseArguments(call.function.arguments),
         })),
         usage: {
@@ -913,12 +937,12 @@ const responsesResult = z
   })
   .loose()
 
-function responsesStep(result: z.infer<typeof responsesResult>): ModelStep {
+function responsesStep(result: z.infer<typeof responsesResult>, originals: ToolNameOriginals): ModelStep {
   let text = ""
   const toolCalls: ToolCall[] = []
   for (const item of result.output) {
     if (item.type === "message") for (const part of item.content ?? []) if (part.type === "output_text" && part.text) text += part.text
-    if (item.type === "function_call" && item.call_id && item.name) toolCalls.push({ id: item.call_id, name: item.name, ...parseArguments(item.arguments ?? "") })
+    if (item.type === "function_call" && item.call_id && item.name) toolCalls.push({ id: item.call_id, name: readToolName(item.name, originals), ...parseArguments(item.arguments ?? "") })
   }
   return cutOffStep({
     text,
@@ -960,6 +984,7 @@ async function readResponsesStream(
   response: Response,
   signal: AbortSignal,
   onText: (delta: string) => void,
+  originals: ToolNameOriginals,
   onTool: OnTool = () => undefined,
 ): Promise<ModelStep> {
   let final: z.infer<typeof responsesResult> | undefined
@@ -971,8 +996,9 @@ async function readResponsesStream(
       const { type } = event.data
       if (type === "response.output_text.delta" && event.data.delta) onText(event.data.delta)
       else if (type === "response.output_item.added" && event.data.item?.type === "function_call" && event.data.item.name) {
-        if (event.data.output_index !== undefined) calls.set(event.data.output_index, { name: event.data.item.name, args: "", progress: toolProgress(onTool) })
-        onTool(event.data.item.name)
+        const name = readToolName(event.data.item.name, originals)
+        if (event.data.output_index !== undefined) calls.set(event.data.output_index, { name, args: "", progress: toolProgress(onTool) })
+        onTool(name)
       } else if (type === "response.function_call_arguments.delta" && event.data.delta && event.data.output_index !== undefined) {
         const call = calls.get(event.data.output_index)
         if (!call) continue
@@ -995,13 +1021,17 @@ async function readResponsesStream(
     throw streamInterrupted()
   }
   if (!final) throw streamInterrupted()
-  return responsesStep(final)
+  return responsesStep(final, originals)
 }
 
 export function openAIResponsesModel(options: { baseUrl: string; maxOutputTokens: number; fetch?: Fetch; sleep?: Sleep; headers?: Record<string, string> }): ModelClient {
   return {
     async complete(request) {
       const sleep = options.sleep ?? defaultSleep
+      const input = toResponsesInput(request.messages)
+      const functions = input.filter((item) => "type" in item && item.type === "function_call")
+      const names = createToolNameAliases(request.tools.map((tool) => tool.name), functions.map((fn) => fn.name))
+      for (const fn of functions) fn.name = names.toWire(fn.name)
       const call = (stream: boolean) => ({
         fetch: observedFetch(options.fetch ?? fetch, request.onAttempt),
         sleep,
@@ -1011,24 +1041,24 @@ export function openAIResponsesModel(options: { baseUrl: string; maxOutputTokens
         body: {
           model: request.model,
           instructions: request.system,
-          input: toResponsesInput(request.messages),
+          input,
           max_output_tokens: options.maxOutputTokens,
           store: false,
           ...(stream ? { stream: true } : {}),
           ...(request.tools.length
             ? {
-                tools: request.tools.map((tool) => ({ type: "function", name: tool.name, description: tool.description, parameters: tool.inputSchema, strict: false })),
+                tools: request.tools.map((tool) => ({ type: "function", name: names.toWire(tool.name), description: tool.description, parameters: tool.inputSchema, strict: false })),
               }
             : {}),
         },
       })
       if (request.onText) {
         const onText = request.onText
-        return withStreamRetries(request, sleep, async () => readResponsesStream(await openResponse(call(true)), request.signal, onText, request.onTool))
+        return withStreamRetries(request, sleep, async () => readResponsesStream(await openResponse(call(true)), request.signal, onText, names.originals, request.onTool))
       }
       const parsed = responsesResult.safeParse(await postJson(call(false)))
       if (!parsed.success) throw new ModelError("model_bad_response", "Unexpected response from the AI gateway.", false)
-      return responsesStep(parsed.data)
+      return responsesStep(parsed.data, names.originals)
     },
   }
 }

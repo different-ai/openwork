@@ -21,6 +21,7 @@ RUN node -e "const fs = require('node:fs'); fs.appendFileSync('/app/pnpm-workspa
 # Only the runner's transitive workspace build/runtime dependencies belong in
 # this image. In particular, landing and unrelated desktop source are not inputs.
 COPY ee/apps/headless-runner/package.json /app/ee/apps/headless-runner/package.json
+COPY ee/packages/gateway-protocols/package.json /app/ee/packages/gateway-protocols/package.json
 COPY ee/packages/headless-computer/package.json /app/ee/packages/headless-computer/package.json
 COPY ee/packages/headless-protocol/package.json /app/ee/packages/headless-protocol/package.json
 COPY packages/codemode/package.json /app/packages/codemode/package.json
@@ -35,6 +36,7 @@ COPY packages/workbook/package.json /app/packages/workbook/package.json
 RUN pnpm install --frozen-lockfile --filter "@openwork-ee/headless-runner..."
 
 COPY ee/apps/headless-runner /app/ee/apps/headless-runner
+COPY ee/packages/gateway-protocols /app/ee/packages/gateway-protocols
 COPY ee/packages/headless-computer /app/ee/packages/headless-computer
 COPY ee/packages/headless-protocol /app/ee/packages/headless-protocol
 COPY packages/codemode /app/packages/codemode

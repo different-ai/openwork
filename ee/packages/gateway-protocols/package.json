@@ -117,6 +117,14 @@
       "development": "./src/reasoning.ts",
       "default": "./src/reasoning.ts"
     },
+    "./tool-names": {
+      "types": {
+        "openwork-build": "./dist/types/src/tool-names.d.ts",
+        "default": "./src/tool-names.ts"
+      },
+      "development": "./src/tool-names.ts",
+      "default": "./src/tool-names.ts"
+    },
     "./tool-schema": {
       "types": {
         "openwork-build": "./dist/types/src/tool-schema.d.ts",

@@ -19,10 +19,12 @@ export type TranslatedRequest = {
   protocol: GatewayRequestProtocol
   headers: Record<string, string>
   body: JsonObject
+  toolNameOriginals?: ReadonlyMap<string, string>
 }
 
 export type TranslateResponseInput = {
   route: AutoRouteInfo
+  toolNameOriginals?: ReadonlyMap<string, string>
   stream: boolean
   remember: (toolCallIds: string[], payload: ReasoningPayload) => void
 }

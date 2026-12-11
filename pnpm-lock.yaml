@@ -1157,6 +1157,9 @@ importers:
       '@modelcontextprotocol/client':
         specifier: ^2.3.1
         version: 2.3.1(patch_hash=276c86ab47f7056638d00fa9f29759a9d3a60ac21635ceebe41f513414797476)
+      '@openwork-ee/gateway-protocols':
+        specifier: workspace:*
+        version: link:../../packages/gateway-protocols
       '@openwork-ee/headless-computer':
         specifier: workspace:*
         version: link:../../packages/headless-computer

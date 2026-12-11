@@ -175,6 +175,7 @@ export async function handleClaudeCodeMessages(input: {
     protocol: translated.protocol,
   })
   const answer = await translateResponse(response, model.translator, {
+    toolNameOriginals: translated.toolNameOriginals,
     route: { provider: model.row.provider.provider_id, model: providerModel.model_id, thinking, reason: "claude-code", name: model.name },
     stream: chat.stream === true,
     remember: (toolCallIds, payload) => { void dependencies.reasoningStore.remember(identity.organizationId, toolCallIds, payload) },

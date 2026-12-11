@@ -5,6 +5,7 @@ import { contentText, isJsonObject, type AutoRouteInfo, type JsonObject } from "
 import type { ReasoningPayload, RememberReasoning } from "@openwork-ee/gateway-protocols/reasoning"
 import type { AutoTranslator } from "@openwork-ee/gateway-protocols/protocol"
 import { objectToolSchema } from "@openwork-ee/gateway-protocols/tool-schema"
+import { createToolNameAliases } from "@openwork-ee/gateway-protocols/tool-names"
 
 function parseDataUrl(url: string) {
   const match = /^data:([^;,]+);base64,(.*)$/s.exec(url)
@@ -104,7 +105,7 @@ function readMaxTokens(body: JsonObject) {
   return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : null
 }
 
-function toolSpecs(body: JsonObject): JsonObject[] {
+function toolSpecs(body: JsonObject) {
   if (!Array.isArray(body.tools)) return []
   return body.tools.filter(isJsonObject).flatMap((tool) => {
     const fn = isJsonObject(tool.function) ? tool.function : null
@@ -119,7 +120,7 @@ function toolSpecs(body: JsonObject): JsonObject[] {
   })
 }
 
-function toolChoiceOf(value: unknown): JsonObject {
+function toolChoiceOf(value: unknown) {
   if (value === "required") return { any: {} }
   if (isJsonObject(value) && isJsonObject(value.function) && typeof value.function.name === "string") return { tool: { name: value.function.name } }
   return { auto: {} }
@@ -147,14 +148,21 @@ export function flattenUnsignedConverseToolCalls(list: ConverseMessage[], calls:
   }))
 }
 
-export function toConverseBody(body: JsonObject, input: {
+type ConverseOptions = {
   upstreamModel: string
   thinkingLevel: AutoRouterThinkingLevel
   maxOutputTokens: number | null
   reasoning?: ReadonlyMap<string, ReasoningPayload>
   thinkingLevels?: readonly AutoRouterThinkingLevel[]
-}): JsonObject {
+}
+
+export function toConverseBody(body: JsonObject, input: ConverseOptions): JsonObject {
+  return translateConverse(body, input).body
+}
+
+function translateConverse(body: JsonObject, input: ConverseOptions) {
   const system: JsonObject[] = []
+  const historicalUses = new Set<JsonObject>()
   let list: ConverseMessage[] = []
   let unsignedCalls = new Map<string, string>()
   const nameDocument = createDocumentNamer()
@@ -184,7 +192,9 @@ export function toConverseBody(body: JsonObject, input: {
         if (text) content.push({ text })
         for (const call of calls) {
           const fn = isJsonObject(call.function) ? call.function : {}
-          content.push({ toolUse: { toolUseId: call.id, name: fn.name, input: parseArguments(fn.arguments) } })
+          const block = { toolUse: { toolUseId: call.id, name: fn.name, input: parseArguments(fn.arguments) } }
+          content.push(block)
+          historicalUses.add(block)
           historyUsesTools = true
         }
         pushMessage(list, "assistant", content)
@@ -206,10 +216,6 @@ export function toConverseBody(body: JsonObject, input: {
 
   const next: JsonObject = { messages: list }
   if (system.length) next.system = system
-
-  const tools = toolSpecs(body)
-  if (tools.length && body.tool_choice !== "none") next.toolConfig = { tools, toolChoice: toolChoiceOf(body.tool_choice) }
-  else if (tools.length && historyUsesTools) next.toolConfig = { tools }
 
   const claude = isClaude(input.upstreamModel)
   const effort = claude && claudeTakesEffort(input.upstreamModel.replace(/-\d{8}(?=-|$|:)/g, ""))
@@ -233,7 +239,25 @@ export function toConverseBody(body: JsonObject, input: {
   const stop = typeof body.stop === "string" ? [body.stop] : Array.isArray(body.stop) ? body.stop.filter((value) => typeof value === "string") : []
   if (stop.length) inference.stopSequences = stop
   if (Object.keys(inference).length) next.inferenceConfig = inference
-  return next
+  const structuredHistoricalUses = list.flatMap(({ content }) => content.flatMap((block) => {
+    const use = block.toolUse
+    return historicalUses.has(block) && isJsonObject(use) && typeof use.name === "string" ? [{ use, name: use.name }] : []
+  }))
+  const tools = body.tool_choice !== "none" || historyUsesTools ? toolSpecs(body) : []
+  const choice = tools.length && body.tool_choice !== "none" ? toolChoiceOf(body.tool_choice) : undefined
+  const names = createToolNameAliases(tools.map(({ toolSpec }) => toolSpec.name), [
+    ...structuredHistoricalUses.map(({ name }) => name),
+    ...(choice?.tool ? [choice.tool.name] : []),
+  ])
+  for (const { use, name } of structuredHistoricalUses) use.name = names.toWire(name)
+  for (const { toolSpec } of tools) toolSpec.name = names.toWire(toolSpec.name)
+  if (choice?.tool) choice.tool.name = names.toWire(choice.tool.name)
+  if (tools.length) next.toolConfig = { tools, ...(choice ? { toolChoice: choice } : {}) }
+  return { body: next, ...(names.originals.size ? { toolNameOriginals: names.originals } : {}) }
+}
+
+function originalToolName(name: unknown, originals?: ReadonlyMap<string, string>) {
+  return typeof name === "string" ? originals?.get(name) ?? name : name
 }
 
 function finishReason(stopReason: unknown) {
@@ -275,7 +299,7 @@ function isReplayable(block: JsonObject) {
 }
 
 /** A complete Converse response as a Chat Completion. */
-export function converseJsonToChat(body: unknown, route: AutoRouteInfo, remember?: RememberReasoning): JsonObject {
+export function converseJsonToChat(body: unknown, route: AutoRouteInfo, remember?: RememberReasoning, toolNameOriginals?: ReadonlyMap<string, string>): JsonObject {
   const response = isJsonObject(body) ? body : {}
   const output = isJsonObject(response.output) ? response.output : {}
   const message = isJsonObject(output.message) ? output.message : {}
@@ -286,7 +310,7 @@ export function converseJsonToChat(body: unknown, route: AutoRouteInfo, remember
     return typeof value === "string" ? [value] : []
   }).join("")
   const toolCalls = content.flatMap((block) => isJsonObject(block.toolUse) ? [block.toolUse] : []).map((use) => ({
-    id: use.toolUseId, type: "function", function: { name: use.name, arguments: JSON.stringify(use.input ?? {}) },
+    id: use.toolUseId, type: "function", function: { name: originalToolName(use.name, toolNameOriginals), arguments: JSON.stringify(use.input ?? {}) },
   }))
   const toolCallIds = toolCalls.flatMap((call) => typeof call.id === "string" ? [call.id] : [])
   const blocks = content.filter(isReplayable)
@@ -341,7 +365,7 @@ function concat(left: Uint8Array, right: Uint8Array) {
 type ReasoningBlock = { text: string; signature: string; redacted: string[] }
 
 /** A converse-stream AWS event stream as a Chat Completions SSE stream, ending with usage and [DONE]. */
-export function converseStreamToChat(body: ReadableStream<Uint8Array>, route: AutoRouteInfo, remember?: RememberReasoning): ReadableStream<Uint8Array> {
+export function converseStreamToChat(body: ReadableStream<Uint8Array>, route: AutoRouteInfo, remember?: RememberReasoning, toolNameOriginals?: ReadonlyMap<string, string>): ReadableStream<Uint8Array> {
   let buffer: Uint8Array = new Uint8Array(0)
   const id = `chatcmpl-${Date.now()}`
   const created = Math.floor(Date.now() / 1000)
@@ -404,7 +428,7 @@ export function converseStreamToChat(body: ReadableStream<Uint8Array>, route: Au
         const toolIndex = toolIndexByBlock.size
         toolIndexByBlock.set(index, toolIndex)
         if (typeof use.toolUseId === "string") toolCallIds.push(use.toolUseId)
-        return start() + chunk({ tool_calls: [{ index: toolIndex, id: use.toolUseId, type: "function", function: { name: use.name, arguments: "" } }] })
+        return start() + chunk({ tool_calls: [{ index: toolIndex, id: use.toolUseId, type: "function", function: { name: originalToolName(use.name, toolNameOriginals), arguments: "" } }] })
       }
       case "contentBlockDelta": {
         const delta = isJsonObject(payload.delta) ? payload.delta : {}
@@ -482,10 +506,10 @@ export const bedrockTranslator: AutoTranslator = {
       search: "",
       protocol: "bedrock_converse",
       headers: {},
-      body: toConverseBody(input.body, input),
+      ...translateConverse(input.body, input),
     }
   },
-  streamToChat: (body, input) => converseStreamToChat(body, input.route, input.remember),
-  jsonToChat: (body, input) => converseJsonToChat(body, input.route, input.remember),
+  streamToChat: (body, input) => converseStreamToChat(body, input.route, input.remember, input.toolNameOriginals),
+  jsonToChat: (body, input) => converseJsonToChat(body, input.route, input.remember, input.toolNameOriginals),
   errorToChat: (body, status) => converseErrorToChat(body, status),
 }

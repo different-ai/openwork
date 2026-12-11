@@ -44,6 +44,7 @@
     "@earendil-works/pi-schema": "1.8.0",
     "@hono/node-server": "2.1.6",
     "@modelcontextprotocol/client": "^2.3.1",
+    "@openwork-ee/gateway-protocols": "workspace:*",
     "@openwork-ee/headless-computer": "workspace:*",
     "@openwork-ee/headless-protocol": "workspace:*",
     "@openwork/types": "workspace:*",
