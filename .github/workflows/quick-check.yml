@@ -201,6 +201,8 @@ jobs:
             node scripts/check-prose-habits.mjs
           fi
       # Workspace folders match their package names (scripts/check-package-names.mjs).
+      - name: Test Den skill presentation
+        run: node --test ee/apps/den-web/synced-skill-presentation.test.mjs
       - name: Check workspace package names
         run: |
           node --test scripts/check-package-names.test.mjs

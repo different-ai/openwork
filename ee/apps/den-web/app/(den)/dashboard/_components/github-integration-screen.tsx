@@ -17,6 +17,7 @@ import {
   Settings,
   Sparkles,
   Trash2,
+  TriangleAlert,
 } from "lucide-react";
 import { StaticSeededGradient } from "@openwork/ui/react";
 import {
@@ -43,6 +44,8 @@ import {
   useSyncConnectorInstanceNow,
 } from "./integration-data";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
+import { ItemSection } from "./item-list";
+import { githubDiscoveryResult } from "./github-discovery-result";
 
 function parseInstallationId(value: string | null) {
   if (!value) return null;
@@ -1000,7 +1003,7 @@ function GithubDiscoveryPhase({ connectorInstanceId, onBack }: { connectorInstan
     <DashboardPageTemplate
       icon={Sparkles}
       title={repoName ?? "Discover repository"}
-      description="Pick which plugins OpenWork should import from this repository."
+      description={applyMutation.data?.skippedSkills.length ? null : "Pick which plugins OpenWork should import from this repository."}
     >
       <div className="mb-6 flex items-center justify-between gap-3">
         <button
@@ -1031,6 +1034,7 @@ function GithubDiscoveryPhase({ connectorInstanceId, onBack }: { connectorInstan
           createdPluginNames={applyMutation.data.createdPluginNames}
           createdMappingCount={applyMutation.data.createdMappingCount}
           materializedConfigObjectCount={applyMutation.data.materializedConfigObjectCount}
+          syncedItemCount={applyMutation.data.syncedItemCount}
           skippedSkills={applyMutation.data.skippedSkills}
           onDone={onBack}
         />
@@ -1239,32 +1243,44 @@ function DiscoveryAppliedState({
   createdPluginNames,
   createdMappingCount,
   materializedConfigObjectCount,
+  syncedItemCount,
   skippedSkills,
   onDone,
 }: {
   createdPluginNames: string[];
   createdMappingCount: number;
   materializedConfigObjectCount: number;
+  syncedItemCount: number;
   skippedSkills: GithubSkippedSkill[];
   onDone: () => void;
 }) {
+  const result = githubDiscoveryResult(skippedSkills.length, syncedItemCount);
+  const partial = result.kind === "partial";
   return (
-    <div className="overflow-hidden rounded-2xl border border-emerald-100 bg-white">
+    <div className={partial ? "overflow-hidden rounded-2xl border border-[var(--den-list-line)] bg-white" : "overflow-hidden rounded-2xl border border-emerald-100 bg-white"}>
       <div className="flex items-start gap-4 px-6 py-5">
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
-          <CheckCircle2 className="h-5 w-5" />
-        </div>
+        {partial ? (
+          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-[var(--ow-warning)]" strokeWidth={1.5} aria-hidden />
+        ) : (
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
+            <CheckCircle2 className="h-5 w-5" />
+          </div>
+        )}
         <div className="min-w-0 flex-1">
           <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-gray-950">
-            Discovery applied
+            {result.title}
           </h2>
           <p className="mt-1 text-[12.5px] leading-[1.6] text-gray-500">
-            OpenWork created <span className="font-semibold text-gray-900">{createdPluginNames.length}</span> plugin{createdPluginNames.length === 1 ? "" : "s"},{" "}
-            <span className="font-semibold text-gray-900">{createdMappingCount}</span> mapping{createdMappingCount === 1 ? "" : "s"}, and{" "}
-            <span className="font-semibold text-gray-900">{materializedConfigObjectCount}</span> imported config object{materializedConfigObjectCount === 1 ? "" : "s"}.
+            {partial ? result.successSummary : (
+              <>
+                OpenWork created <span className="font-semibold text-gray-900">{createdPluginNames.length}</span> plugin{createdPluginNames.length === 1 ? "" : "s"},{" "}
+                <span className="font-semibold text-gray-900">{createdMappingCount}</span> mapping{createdMappingCount === 1 ? "" : "s"}, and{" "}
+                <span className="font-semibold text-gray-900">{materializedConfigObjectCount}</span> imported config object{materializedConfigObjectCount === 1 ? "" : "s"}.
+              </>
+            )}
           </p>
 
-          {createdPluginNames.length > 0 ? (
+          {!partial && createdPluginNames.length > 0 ? (
             <div className="mt-3 flex flex-wrap gap-1.5">
               {createdPluginNames.map((name) => (
                 <span
@@ -1277,18 +1293,17 @@ function DiscoveryAppliedState({
             </div>
           ) : null}
 
-          {skippedSkills.length > 0 ? (
-            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-[12.5px] leading-[1.6] text-amber-900">
-              <p className="font-semibold">
-                {skippedSkills.length} skill{skippedSkills.length === 1 ? " was" : "s were"} not synced and kept the last synced version
-              </p>
-              <ul className="mt-1.5 space-y-1">
-                {skippedSkills.map((skill) => (
-                  <li key={skill.path}>
-                    <span className="font-mono text-[11.5px]">{skill.file ?? skill.path}</span>: {skill.problem}
-                  </li>
-                ))}
-              </ul>
+          {result.skippedHeading ? (
+            <div className="mt-4">
+              <ItemSection variant="rule" heading="h3" title={result.skippedHeading}>
+                <ul className="mt-2 space-y-1 text-[13px] leading-5 text-[var(--dls-text-secondary)]">
+                  {skippedSkills.map((skill) => (
+                    <li key={skill.path}>
+                      <code className="font-mono text-xs text-[var(--dls-text-primary)] [overflow-wrap:anywhere]">{skill.file ?? skill.path}</code>: {skill.problem}
+                    </li>
+                  ))}
+                </ul>
+              </ItemSection>
             </div>
           ) : null}
         </div>

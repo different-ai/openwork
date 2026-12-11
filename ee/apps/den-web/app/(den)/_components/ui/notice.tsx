@@ -31,11 +31,13 @@ export function DenNotice({
   icon,
   presentation = "panel",
   action,
+  live = true,
 }: {
   message: ReactNode;
   action?: ReactNode;
   presentation?: "panel" | "inline";
   tone?: DenNoticeTone;
+  live?: boolean;
   className?: string;
   icon?: LucideIcon | null;
 }) {
@@ -45,7 +47,7 @@ export function DenNotice({
 
   return (
     <div
-      role={resolvedTone === "error" ? "alert" : "status"}
+      role={live ? (resolvedTone === "error" ? "alert" : "status") : undefined}
       data-notice-tone={resolvedTone}
       className={[
         presentation === "inline"

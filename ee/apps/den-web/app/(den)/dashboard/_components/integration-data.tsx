@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getErrorMessage, getRequestError, requestJson } from "../../_lib/den-flow";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
+import { countDiscoveryItems } from "./github-discovery-result";
 
 export type IntegrationProvider = "github" | "bitbucket";
 
@@ -118,6 +119,7 @@ export type GithubDiscoveryApplyResult = {
   autoImportNewPlugins: boolean;
   createdMappingCount: number;
   materializedConfigObjectCount: number;
+  syncedItemCount: number;
   createdPluginNames: string[];
   skippedSkills: GithubSkippedSkill[];
 };
@@ -826,7 +828,7 @@ export function useApplyGithubDiscovery() {
           })
         : [];
       const createdMappingCount = item && Array.isArray(item.createdMappings) ? item.createdMappings.length : 0;
-      const materializedConfigObjectCount = item && Array.isArray(item.materializedConfigObjects) ? item.materializedConfigObjects.length : 0;
+      const materializedItems = item && Array.isArray(item.materializedConfigObjects) ? item.materializedConfigObjects : [];
       const skippedSkills = item && Array.isArray(item.skippedSkills)
         ? item.skippedSkills.flatMap((entry) => {
             if (!isRecord(entry)) return [];
@@ -839,7 +841,8 @@ export function useApplyGithubDiscovery() {
         result = {
         autoImportNewPlugins: item ? Boolean(item.autoImportNewPlugins) : input.autoImportNewPlugins,
         createdMappingCount,
-        materializedConfigObjectCount,
+        materializedConfigObjectCount: materializedItems.length,
+        syncedItemCount: countDiscoveryItems(materializedItems),
         createdPluginNames: createdPlugins,
         skippedSkills,
       };
