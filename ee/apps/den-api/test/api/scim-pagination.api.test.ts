@@ -2,8 +2,8 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { after, test } from "node:test"
-import { eq } from "@openwork-ee/den-db/drizzle"
-import { RateLimitTable, ScimGroupTable, ScimProviderTable, ScimUserTombstoneTable, SsoProviderTable } from "@openwork-ee/den-db/schema"
+import { and, eq, sql } from "@openwork-ee/den-db/drizzle"
+import { AuthAccountTable, MemberTable, RateLimitTable, ScimGroupTable, ScimProviderTable, ScimUserTombstoneTable, SsoProviderTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { bootDen, field, list, text } from "./harness.js"
 
@@ -31,12 +31,16 @@ async function directory(label: string) {
   assert.equal(saml.status, 201)
   await db.update(SsoProviderTable).set({ domainVerified: true }).where(eq(SsoProviderTable.organizationId, organizationId))
   await den.arrangeSsoConnectionEnabled(orgId)
-  const issued = await den.as(owner, orgId)("POST", "/v1/scim/token")
-  assert.equal(issued.status, 201)
-  const token = text(field(issued.body, "scimToken"), "SCIM token")
-  const request = (method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown, origin = "") => den.request(null, method, `${origin}/api/auth/scim/v2${path}`, {
+  async function rotate() {
+    const issued = await den.as(owner, orgId)("POST", "/v1/scim/token")
+    assert.equal(issued.status, 201)
+    return text(field(issued.body, "scimToken"), "SCIM token")
+  }
+  const token = await rotate()
+  const request = (method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown, origin = "", bearer: string | null = token) => den.request(null, method, `${origin}/api/auth/scim/v2${path}`, {
     headers: {
-      authorization: `Bearer ${token}`,
+      ...(bearer === null ? {} : { authorization: `Bearer ${bearer}` }),
+      "x-real-ip": "192.0.2.62",
       accept: "application/scim+json, application/json",
       "content-type": "application/scim+json",
       "user-agent": "Okta SCIM Client 1.0.0",
@@ -44,15 +48,16 @@ async function directory(label: string) {
     body,
   })
   const email = (index: number) => `directory-${index}@${domain}`
+  const post = (index: number, origin = "") => request("POST", "/Users", {
+    schemas: [USER_SCHEMA],
+    userName: email(index),
+    name: { formatted: `Directory ${index}` },
+    emails: [{ primary: true, value: email(index), type: "work" }],
+    externalId: `directory-${index}`,
+    active: true,
+  }, origin)
   async function create(index: number, origin = "") {
-    const result = await request("POST", "/Users", {
-      schemas: [USER_SCHEMA],
-      userName: email(index),
-      name: { formatted: `Directory ${index}` },
-      emails: [{ primary: true, value: email(index), type: "work" }],
-      externalId: `directory-${index}`,
-      active: true,
-    }, origin)
+    const result = await post(index, origin)
     assert.equal(result.status, 201, `create directory user ${index}`)
     return text(field(result.body, "id"), "SCIM user ID")
   }
@@ -61,8 +66,63 @@ async function directory(label: string) {
     assert.equal(result.status, 200)
     return result.body
   }
-  return { create, email, organizationId, page, request }
+  return { admin: den.as(owner, orgId), create, email, join: (person: Awaited<ReturnType<typeof den.signUp>>) => den.join(owner, orgId, person), organizationId, page, post, request, rotate, token }
 }
+
+async function directoryOrder(org: Awaited<ReturnType<typeof directory>>) {
+  const [provider] = await db.select().from(ScimProviderTable).where(eq(ScimProviderTable.organizationId, org.organizationId))
+  assert.ok(provider)
+  const rows = await db.select({ userId: AuthAccountTable.userId }).from(AuthAccountTable)
+    .where(eq(AuthAccountTable.providerId, provider.providerId)).orderBy(AuthAccountTable.id)
+  return rows.map((row) => row.userId)
+}
+
+test("SCIM keeps admin-removed members visible until an explicit reprovision", async () => {
+  const org = await directory("Removed")
+  const id = normalizeDenTypeId("user", await org.create(0))
+  const membership = () => db.select().from(MemberTable).where(and(eq(MemberTable.organizationId, org.organizationId), eq(MemberTable.userId, id)))
+  const [before] = await membership()
+  assert.ok(before)
+  assert.equal((await org.admin("DELETE", `/v1/members/${before.id}`)).status, 204)
+  assert.ok((await membership())[0]?.removedAt)
+
+  const single = await org.request("GET", `/Users/${id}`)
+  assert.equal(single.status, 200)
+  assert.equal(field(single.body, "active"), true)
+  for (const query of ["", lookup(`userName eq "${org.email(0)}"`)]) {
+    const page = await org.page(query)
+    assertPage(page, 1, 1, [id])
+    assert.deepEqual(list(field(page, "Resources"), "SCIM Resources"), [single.body])
+  }
+  assert.ok((await membership())[0]?.removedAt, "reads do not restore membership")
+  const created = await org.post(0)
+  assert.equal(created.status, 201)
+  assert.equal(field(created.body, "id"), id)
+  const [restored] = await membership()
+  assert.ok(restored)
+  assert.equal(restored.removedAt, null)
+  assert.notEqual(restored.id, before.id)
+})
+
+test("both Users list paths reject missing, malformed and rotated SCIM tokens", async () => {
+  const org = await directory("Rotation")
+  const valid = await org.rotate()
+  for (const path of ["/Users", "/Users/"]) {
+    for (const token of [null, "not%base64", org.token]) {
+      const response = await org.request("GET", path, undefined, "", token)
+      assert.equal(response.status, 401)
+      assert.deepEqual(field(response.body, "schemas"), ["urn:ietf:params:scim:api:messages:2.0:Error"])
+      assert.equal(field(response.body, "status"), "401")
+    }
+    assert.equal((await org.request("GET", path, undefined, "", valid)).status, 200)
+  }
+  if (scale) {
+    const invalid = await db.select({ count: RateLimitTable.count }).from(RateLimitTable).where(sql`${RateLimitTable.key} like 'scim:invalid:%'`)
+    assert.deepEqual(invalid, [{ count: 4 }])
+    const [quota] = await db.select().from(RateLimitTable).where(eq(RateLimitTable.key, `scim:organization:${org.organizationId}`))
+    assert.equal(quota?.count, 2)
+  }
+})
 
 function resourceIds(body: unknown) {
   return list(field(body, "Resources"), "SCIM Resources").map((resource) => text(field(resource, "id"), "SCIM resource ID"))
@@ -94,9 +154,12 @@ test("SCIM pages a 250-user directory while preserving filtering, organization s
   const org = await directory("Alpha")
   const beta = await directory("Beta")
   const betaUser = await beta.create(0)
+  const existing = await den.signUp("Existing Directory Member", org.email(253))
+  await org.join(existing)
   const created = await provision(org, 250)
-  const expected = [...created].sort()
-  assert.equal(new Set(expected).size, 250)
+  const expected = await directoryOrder(org)
+  assert.deepEqual([...expected].sort(), [...created].sort())
+  assert.ok(existing.userId < [...created].sort()[0], "existing global user predates the first page")
   for (const [query, start, size] of [
     ["", 1, 100], ["startIndex=1&count=100", 1, 100], ["startIndex=100&count=2", 100, 2],
     ["startIndex=101&count=100", 101, 100], ["startIndex=200&count=2", 200, 2],
@@ -130,11 +193,14 @@ test("SCIM pages a 250-user directory while preserving filtering, organization s
 
   const first = resourceIds(await org.page())
   const [secondDuringCreation, ...added] = await Promise.all([
-    org.page("startIndex=101"), org.create(250), org.create(251), org.create(252),
+    org.page("startIndex=101"), org.create(250), org.create(251), org.create(252), org.create(253),
   ])
   const last = await org.page("startIndex=201")
   const enumerated = [...first, ...resourceIds(secondDuringCreation), ...resourceIds(last)]
-  assert.deepEqual(enumerated, [...created, ...added].sort())
+  assert.equal(added[3], existing.userId)
+  assert.deepEqual(enumerated, await directoryOrder(org))
+  assert.deepEqual(enumerated.slice(0, 250), expected)
+  assert.deepEqual(enumerated.slice(250).sort(), [...added].sort())
 
   // The separate Den Groups route already pages Group resources; count does not
   // truncate a Group's embedded members array.
@@ -164,7 +230,7 @@ test("SCIM pages a 250-user directory while preserving filtering, organization s
   assert.equal(groupQuery.status, 200)
   assertPage(groupQuery.body, 1, 1, [groupId])
   const [groupResource] = list(field(groupQuery.body, "Resources"), "groups")
-  assert.deepEqual(list(field(groupResource, "members"), "group members").map((row) => field(row, "value")).sort(), grouped)
+  assert.deepEqual(list(field(groupResource, "members"), "group members").map((row) => field(row, "value")).sort(), [...grouped].sort())
   const groupedSingle = await org.request("GET", `/Users/${grouped[0]}`)
   assert.equal(groupedSingle.status, 200)
   assert.equal(list(field(groupedSingle.body, "groups"), "user groups").length, 1)
@@ -179,7 +245,7 @@ test("SCIM pages a 250-user directory while preserving filtering, organization s
   const [tombstone] = await db.select().from(ScimUserTombstoneTable).where(eq(ScimUserTombstoneTable.deprovisionedUserId, normalizeDenTypeId("user", lateUser)))
   assert.equal(tombstone?.organizationId, org.organizationId)
   assertPage(await org.page(lookup(byName)), 1, 0, [])
-  assertPage(await org.page("startIndex=201"), 201, 252, enumerated.filter((id) => id !== lateUser).slice(200))
+  assertPage(await org.page("startIndex=201"), 201, 253, enumerated.filter((id) => id !== lateUser).slice(200))
 })
 
 // Run on the combined rate-limit + pagination code with DEN_SCIM_PAGINATION_SCALE=1.
@@ -210,7 +276,8 @@ test("SCIM imports 1200 users exactly once across two HTTP processes", { skip: !
   assert.ok(beforeImport && beforeImport.count > 0 && beforeImport.count <= 1200)
   const listed: string[] = []
   const importStart = performance.now()
-  const expected = [...created].sort()
+  const expected = await directoryOrder(org)
+  assert.deepEqual([...expected].sort(), [...created].sort())
   for (let page = 0; page < 12; page++) {
     const index = page * 100 + 1
     const response = await org.page(`startIndex=${index}&count=100`, origins[page % origins.length])

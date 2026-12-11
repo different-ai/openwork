@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from "@openwork-ee/den-db/drizzle"
+import { and, eq, inArray, sql } from "@openwork-ee/den-db/drizzle"
 import { AuthAccountTable, AuthUserTable, MemberTable, ScimGroupMemberTable, ScimGroupTable, type ScimProviderTable } from "@openwork-ee/den-db/schema"
 import { db } from "./db.js"
 import { SCIM_LIST_RESPONSE_SCHEMA } from "./scim-groups.js"
@@ -50,17 +50,22 @@ export async function listOrganizationScimUsers(input: {
     .innerJoin(MemberTable, and(
       eq(MemberTable.userId, AuthUserTable.id),
       eq(MemberTable.organizationId, provider.organizationId),
-      isNull(MemberTable.removedAt),
     ))
     .where(and(
       eq(AuthAccountTable.providerId, provider.providerId),
-      filter?.field === "username" ? sql`lower(${AuthUserTable.email}) = ${filter.value.toLowerCase()}` : undefined,
+      filter?.field === "username" ? eq(AuthUserTable.email, filter.value.toLowerCase()) : undefined,
+      filter?.field === "externalid" ? and(
+        eq(AuthAccountTable.accountId, filter.value),
+        sql`cast(${AuthAccountTable.accountId} as binary) = cast(${filter.value} as binary)`,
+      ) : undefined,
     ))
-    .orderBy(AuthUserTable.id, AuthAccountTable.id)
-  const oneAccountPerUser = scopedRows.filter((row, index) => row.id !== scopedRows[index - 1]?.id)
-  const matched = filter?.field === "externalid"
-    ? oneAccountPerUser.filter((row) => row.externalId === filter.value)
-    : oneAccountPerUser
+    .orderBy(AuthAccountTable.id, AuthUserTable.id)
+  const seenUserIds = new Set<string>()
+  const matched = scopedRows.filter(({ id }) => {
+    if (seenUserIds.has(id)) return false
+    seenUserIds.add(id)
+    return true
+  })
   const page = matched.slice(startIndex - 1, startIndex - 1 + count)
   const groups = new Map<string, Array<{ value: string; $ref: string; display: string }>>()
   if (page.length) {
