@@ -61,11 +61,12 @@ export function settleStoppedSessionQuestions(
   sessionId: string,
   rejected: ReadonlySet<string>,
   pending: ReadonlySet<string>,
+  snapshotStartedAt: number,
 ) {
   const cached = getReactQueryClient().getQueryData<PendingQuestion[]>(questionKey(workspaceId, sessionId)) ?? [];
   const gone = new Set(rejected);
   for (const question of cached) {
-    if (!pending.has(question.id)) gone.add(question.id);
+    if (question.receivedAt < snapshotStartedAt && !pending.has(question.id)) gone.add(question.id);
   }
   for (const requestID of gone) settleQuestionState(workspaceId, sessionId, requestID);
 }

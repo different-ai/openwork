@@ -137,7 +137,7 @@ test("a terminal list does not prune an ask received while the snapshot is in fl
   expect(activity()?.waitingQuestionIds).toEqual(["que_new"]);
 });
 
-test("legacy reconnect re-lists pending questions without another idle event", async () => {
+test("legacy reconnect shares one list read across sessions without another idle event", async () => {
   let reads = 0;
   useFetch((path) => {
     if (path === questionListPath(v1)) {
@@ -146,12 +146,22 @@ test("legacy reconnect re-lists pending questions without another idle event", a
     }
     return Response.json({});
   });
+  const secondQuestion = { ...question, id: "que_second", sessionID: "ses_second" };
+  const secondKey = questionKey(workspaceId, secondQuestion.sessionID);
   const send = drive();
-  send({ type: "question.asked", properties: question });
-  await revalidateWorkspaceSessionSync(v1);
-  await flush();
-  expect(reads).toBe(1);
-  expect(pendingIds()).toEqual([]);
+  try {
+    send({ type: "question.asked", properties: question });
+    send({ type: "question.asked", properties: secondQuestion });
+    expect(pendingIds()).toEqual([question.id]);
+    expect(getReactQueryClient().getQueryData<PendingQuestion[]>(secondKey)?.map(item => item.id)).toEqual([secondQuestion.id]);
+    await revalidateWorkspaceSessionSync(v1);
+    await flush();
+    expect(reads).toBe(1);
+    expect(pendingIds()).toEqual([]);
+    expect(getReactQueryClient().getQueryData(secondKey)).toEqual([]);
+  } finally {
+    useSessionActivityStore.getState().removeSession(workspaceId, secondQuestion.sessionID);
+  }
 });
 
 test("recovery polling checks an idle session with a cached card but no waiting IDs", async () => {

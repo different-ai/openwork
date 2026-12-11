@@ -325,6 +325,7 @@ export default {
   "question_modal.collapsed_status": "กำลังรอคำตอบของคุณ",
   "question_modal.custom_answer_label": "หรือพิมพ์คำตอบเอง",
   "question_modal.custom_answer_placeholder": "พิมพ์คำตอบที่นี่...",
+  "question_modal.custom_answer_send": "ส่ง",
   "question_modal.expand": "แสดงคำถาม",
   "question_modal.something_else": "คำตอบอื่น…",
   "question_modal.question_counter": "คำถามที่ {current} จาก {total}",

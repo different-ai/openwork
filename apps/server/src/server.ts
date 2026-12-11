@@ -2221,6 +2221,12 @@ async function proxyEngineAggregateRead(input: {
     return jsonResponse(merged);
   }
 
+  const path = normalizeOpencodeProxyPath(input.proxyPath);
+  if ((path === "/question" || path === "/permission") && settled.some((entry) =>
+    entry.status === "rejected" || !entry.value.response.ok || !Array.isArray(entry.value.payload))) {
+    throw new ApiError(502, "opencode_unreachable", "Could not read pending requests from every OpenCode engine");
+  }
+
   for (const result of results) {
     input.pool.observePendingRequests(result.connection.generationId, result.payload);
   }

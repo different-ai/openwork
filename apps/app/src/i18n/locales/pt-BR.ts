@@ -324,6 +324,7 @@ export default {
   "question_modal.collapsed_status": "Aguardando sua resposta",
   "question_modal.custom_answer_label": "Ou digite uma resposta personalizada",
   "question_modal.custom_answer_placeholder": "Digite sua resposta aqui...",
+  "question_modal.custom_answer_send": "Enviar",
   "question_modal.expand": "Mostrar pergunta",
   "question_modal.something_else": "Outra coisa…",
   "question_modal.question_counter": "Pergunta {current} de {total}",

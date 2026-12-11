@@ -143,7 +143,12 @@ export function subscribeSessionInterruption(baseUrl: string, sessionID: string,
   return () => { turn.listeners.delete(listener); };
 }
 
-type StoppedQuestions = (sessionID: string, rejected: ReadonlySet<string>, pending: ReadonlySet<string>) => void;
+type StoppedQuestions = (
+  sessionID: string,
+  rejected: ReadonlySet<string>,
+  pending: ReadonlySet<string>,
+  snapshotStartedAt: number,
+) => void;
 
 export function interruptSessionTurn(
   baseUrl: string,
@@ -331,6 +336,7 @@ async function withdrawRequests(
       await Promise.all(ids.slice(index, index + 4).map(sessionID => Promise.allSettled([
         (async () => {
           const list = async () => unwrap(await client.listSessionQuestions({ sessionID }, options));
+          let snapshotStartedAt = Date.now();
           const questions = await list();
           const rejected = new Set<string>();
           for (const { id: requestID } of questions) {
@@ -340,9 +346,13 @@ async function withdrawRequests(
           }
           if (onStoppedQuestions) {
             options.signal.throwIfAborted();
-            const pending = questions.length ? await list() : questions;
+            let pending = questions;
+            if (questions.length) {
+              snapshotStartedAt = Date.now();
+              pending = await list();
+            }
             options.signal.throwIfAborted();
-            onStoppedQuestions(sessionID, rejected, new Set(pending.map(question => question.id)));
+            onStoppedQuestions(sessionID, rejected, new Set(pending.map(question => question.id)), snapshotStartedAt);
           }
         })(),
         (async () => {
@@ -360,6 +370,7 @@ async function withdrawRequests(
 
   try {
     const list = async () => unwrap(await client.question.list({ directory }, options));
+    let snapshotStartedAt = Date.now();
     const questions = (await list()).filter(question => sessions.has(question.sessionID));
     const rejected = new Map<string, Set<string>>();
     for (const question of questions) {
@@ -374,7 +385,11 @@ async function withdrawRequests(
     }
     if (onStoppedQuestions) {
       options.signal.throwIfAborted();
-      const pending = questions.length ? await list() : questions;
+      let pending = questions;
+      if (questions.length) {
+        snapshotStartedAt = Date.now();
+        pending = await list();
+      }
       options.signal.throwIfAborted();
       const pendingBySession = new Map<string, Set<string>>();
       for (const question of pending) {
@@ -384,7 +399,7 @@ async function withdrawRequests(
         pendingBySession.set(question.sessionID, ids);
       }
       for (const sessionID of sessions) {
-        onStoppedQuestions(sessionID, rejected.get(sessionID) ?? new Set(), pendingBySession.get(sessionID) ?? new Set());
+        onStoppedQuestions(sessionID, rejected.get(sessionID) ?? new Set(), pendingBySession.get(sessionID) ?? new Set(), snapshotStartedAt);
       }
     }
   } catch {

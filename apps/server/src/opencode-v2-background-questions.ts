@@ -49,7 +49,7 @@ export async function askWithoutWaiting(
   input: { directory: string; sessionId: string; questions: readonly Question[]; form?: z.infer<typeof askFormArgs> },
   call: AbortSignal,
   lifetime: AbortSignal,
-  openForMs = OPEN_FOR_MS,
+  expiry = AbortSignal.timeout(OPEN_FOR_MS),
 ): Promise<{ id: string; settled: Promise<void> }> {
   const location = `location[directory]=${encodeURIComponent(input.directory)}`;
   const authorization = `Basic ${Buffer.from(`${engine.username}:${engine.password}`).toString("base64")}`;
@@ -67,12 +67,12 @@ export async function askWithoutWaiting(
         method: "DELETE", headers: { authorization }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
       void response.body?.cancel().catch(() => {});
-      if (!response.ok && response.status !== 404) throw new Error(`Cancel returned ${response.status}`);
+      if (!response.ok && response.status !== 404 && response.status !== 409) throw new Error(`Cancel returned ${response.status}`);
     } catch (error) {
       console.warn("[background-questions] Could not cancel an undeliverable question:", error);
     }
   };
-  const open = AbortSignal.any([lifetime, watching.signal, AbortSignal.timeout(openForMs)]);
+  const open = AbortSignal.any([lifetime, watching.signal, expiry]);
   const abortConnecting = () => watching.abort();
   call.throwIfAborted();
   call.addEventListener("abort", abortConnecting, { once: true });
@@ -120,7 +120,7 @@ export async function askWithoutWaiting(
           needsCancel = false;
           if (settled.data.type === "form.replied") {
             const text = answerText(input.questions, settled.data.data.answer ?? {});
-            await deliverAnswer(new URL(`${session}/prompt?${location}`, engine.url), authorization, `msg_${token}`, text, open).catch(() => {
+            await deliverAnswer(new URL(`${session}/prompt?${location}`, engine.url), authorization, `msg_${token}`, text, lifetime).catch(() => {
               console.warn("[background-questions] Could not deliver the answer to the chat.");
             });
           }

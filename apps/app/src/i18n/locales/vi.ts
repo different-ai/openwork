@@ -325,6 +325,7 @@ export default {
   "question_modal.collapsed_status": "Đang chờ câu trả lời của bạn",
   "question_modal.custom_answer_label": "Hoặc nhập câu trả lời tùy chỉnh",
   "question_modal.custom_answer_placeholder": "Nhập câu trả lời của bạn...",
+  "question_modal.custom_answer_send": "Gửi",
   "question_modal.expand": "Hiện câu hỏi",
   "question_modal.something_else": "Câu trả lời khác…",
   "question_modal.question_counter": "Câu hỏi {current} / {total}",

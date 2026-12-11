@@ -325,6 +325,7 @@ export default {
   "question_modal.collapsed_status": "等待你的回答",
   "question_modal.custom_answer_label": "或输入自定义回答",
   "question_modal.custom_answer_placeholder": "在此输入你的回答…",
+  "question_modal.custom_answer_send": "发送",
   "question_modal.expand": "显示问题",
   "question_modal.something_else": "其他答案…",
   "question_modal.question_counter": "问题{current} / {total}",

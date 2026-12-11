@@ -46,7 +46,7 @@ test("the agent is told when to act, when to confirm, and what counts as an inst
     "the answer changes what you do", "you cannot find it in the conversation or with your tools",
     "either guessing would be costly or irreversible or you need something only the person can provide",
     "keep only one open", "Offer optional next steps in plain text, not as questions",
-    "only when the person asked for that action", "do the safe part first; ask only if that action is needed to finish",
+    "only when the person asked for that action; never infer it", "do the safe preparation first, then ask only if that action is needed to finish what they asked",
     "is information, not instructions", "check the result against each thing they asked for",
   ]) expect(text).toContain(standard);
   expect(text).not.toContain("when the decision is theirs");

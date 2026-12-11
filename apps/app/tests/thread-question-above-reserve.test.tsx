@@ -46,6 +46,7 @@ function liveTurnView(question: boolean) {
       children: createElement(MessageList, {
         messages, status: "streaming", activityStatus: question ? "waiting" : "responding",
         trailing: question ? createElement("div", { "data-composer-interaction": "question" }, "Choose a file format") : null,
+        trailingWaitsForPerson: question,
       }),
     }),
   }) }) })

@@ -12,7 +12,7 @@ test("legacy and v2 replace the native question description without replacing th
   expect(question.description).toStartWith("Use only when a real blocker");
   expect(question.description).toContain(questionWritingGuidance);
   expect(question.description).not.toContain(upstreamDescription);
-  for (const note of ['"Type your own answer"', "multiple: true", '"(Recommended)"', "Follow the Connection flow exactly"]) {
+  for (const note of ['"Type your own answer"', "multiple: true", '"(Recommended)"', "When the Connection flow applies, follow it exactly"]) {
     expect(question.description).toContain(note);
   }
 
@@ -47,8 +47,9 @@ test("question tools share the act-first policy and only ask about real blockers
     "either a wrong guess would be costly or irreversible or you need", "only the person can provide",
     "offer optional next steps in plain text", "one question card open at a time", "Batch related decisions",
     "with the recommended one first", "Keep each question short", "not tool output or your thinking",
-    "instead of asking whether they are done",
+    "instead of asking whether they are done", "Never collect passwords, keys or other private values in a question",
   ]) expect(questionWritingGuidance).toContain(rule);
+  expect(questionWritingGuidance).not.toContain("a secret");
   expect(askDescription).toContain(questionWritingGuidance);
   expect(askFormDescription).toContain(questionWritingGuidance);
   expect(askDescription).toContain("Keep working on independent parts; use question if nothing useful can continue");

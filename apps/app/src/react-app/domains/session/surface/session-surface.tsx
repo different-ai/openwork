@@ -2866,7 +2866,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     await withTaskTurnInterruption(props.opencodeBaseUrl, childSessionId, "stopped", () =>
       interruptSessionTurn(props.opencodeBaseUrl, stopClient, childSessionId, directory, {
         onStopped: () => dispatchQueuedDrain(childSessionId, { type: "stop_confirmed" }),
-        onStoppedQuestions: (sessionID, rejected, pending) => settleStoppedSessionQuestions(props.workspaceId, sessionID, rejected, pending),
+        onStoppedQuestions: (sessionID, rejected, pending, snapshotStartedAt) => settleStoppedSessionQuestions(props.workspaceId, sessionID, rejected, pending, snapshotStartedAt),
       }));
   }, [baseRenderedMessages, interruptionClient, props.workspaceId, props.sessionId, props.opencodeBaseUrl, props.workspaceRoot]);
 
@@ -2892,7 +2892,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
             admissionUnknown: phase.kind === "admission_unknown",
             admissionMessageID: phase.kind === "admission_unknown" ? phase.messageID : undefined,
             onStopped: () => dispatchQueuedDrain(props.sessionId, { type: "stop_confirmed" }),
-            onStoppedQuestions: (sessionID, rejected, pending) => settleStoppedSessionQuestions(props.workspaceId, sessionID, rejected, pending),
+            onStoppedQuestions: (sessionID, rejected, pending, snapshotStartedAt) => settleStoppedSessionQuestions(props.workspaceId, sessionID, rejected, pending, snapshotStartedAt),
             restoreUndeliveredInput: (input) => restoreUndeliveredInput(props.sessionId, sessionOwner, input),
           }));
       if (isDesktopRuntime() && !isOpencodeV2BaseUrl(props.opencodeBaseUrl)) {
@@ -4060,6 +4060,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                           retryStatus={liveStatus.type === "retry" ? liveStatus : null}
                           syncHealth={runSyncHealth}
                           trailing={threadQuestionCard}
+                          trailingWaitsForPerson={Boolean(threadQuestion?.tool)}
                         />
                         </SandboxActivityContext.Provider>
                       </SkillSharingProvider>

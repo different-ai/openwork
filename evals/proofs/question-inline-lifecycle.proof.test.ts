@@ -82,10 +82,10 @@ test("a person can answer an inline question, or stop and leave no question behi
       const stillPending = await cardCount();
       await user.click(SEND);
       await user.see({ text: "You answered · Video" }, { timeoutMs: WAIT_MS });
-      await user.see({ text: /^User has answered.*Video/ }, { timeoutMs: WAIT_MS });
+      await user.see({ text: world.ask.reply }, { timeoutMs: WAIT_MS });
       const count = await waitForNoCard();
       const rows = (await probe.dom(ANSWER)).elements.map(element => element.text).filter(text => text.startsWith("You answered · "));
-      evidence.recordAssertionEvidence("Choosing alone does not send; Send continues the work", `Open questions: ${stillPending} after choosing, ${count} after Send. Answer: ${rows.join(", ")}. The agent's reply includes Video.`, stillPending === 1 && count === 0 && rows.length === 1 && rows[0]?.includes("You answered · Video"));
+      evidence.recordAssertionEvidence("Choosing alone does not send; Send continues the work", `Open questions: ${stillPending} after choosing, ${count} after Send. Answer: ${rows.join(", ")}. The agent replied and carried on.`, stillPending === 1 && count === 0 && rows.length === 1 && rows[0]?.includes("You answered · Video"));
       await user.screenshot();
       expect(stillPending).toBe(1);
       expect(count).toBe(0);
@@ -142,10 +142,10 @@ test("a person can answer an inline question, or stop and leave no question behi
     await step("after: both choices stay in the transcript and the digest work continues", async () => {
       await user.click(SEND);
       await user.see({ text: /^You answered · .*Product.*Support/ }, { timeoutMs: WAIT_MS });
-      await user.see({ text: /^User has answered.*Product.*Support/ }, { timeoutMs: WAIT_MS });
+      await user.see({ text: world.multi.reply }, { timeoutMs: WAIT_MS });
       const count = await waitForNoCard();
       const rows = (await probe.dom(ANSWER)).elements.map(element => element.text).filter(text => text.startsWith("You answered · "));
-      evidence.recordAssertionEvidence("The transcript keeps both answers", `Open questions: ${count}. Answer: ${rows.join(", ")}. The agent's reply includes Product and Support.`, count === 0 && rows.length === 1 && /^You answered · .*Product.*Support/.test(rows[0] ?? ""));
+      evidence.recordAssertionEvidence("The transcript keeps both answers", `Open questions: ${count}. Answer: ${rows.join(", ")}. The agent replied and carried on.`, count === 0 && rows.length === 1 && /^You answered · .*Product.*Support/.test(rows[0] ?? ""));
       await user.screenshot();
       expect(count).toBe(0);
       expect(rows).toEqual([expect.stringMatching(/^You answered · .*Product.*Support/)]);

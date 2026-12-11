@@ -1208,7 +1208,11 @@ export function createEngineV2Preview(options: {
     const valuesBridge = privateValuesBridge;
     privateValuesBridge = undefined;
     try {
-      await Promise.all([bridge?.close(), sessionBridge?.close(), valuesBridge?.close(), active?.close()]);
+      try {
+        await bridge?.close();
+      } finally {
+        await Promise.all([sessionBridge?.close(), valuesBridge?.close(), active?.close()]);
+      }
     } catch (error) {
       lastError = errorMessage(error);
     }

@@ -1,6 +1,5 @@
 /** @jsxImportSource react */
-import { cloneElement, useEffect, useEffectEvent, useReducer, useRef, useState } from "react";
-import { flushSync } from "react-dom";
+import { useEffect, useEffectEvent, useReducer, useRef, useState } from "react";
 import type { QuestionInfo } from "@opencode-ai/sdk/v2/client";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, HelpCircle, X } from "lucide-react";
 
@@ -307,6 +306,7 @@ export function QuestionPanel(props: QuestionPanelProps) {
     }, 150);
   };
 
+  const focusCustomInput = useRef(false);
   if (!currentQuestion) return null;
 
   if (props.variant === "thread") {
@@ -315,9 +315,11 @@ export function QuestionPanel(props: QuestionPanelProps) {
     const described = options.some(({ description, label }) => description && description !== label);
     const controlClass = "inline-flex min-h-7 max-w-full items-center gap-1.5 border px-2.5 py-0.5 text-left text-sm text-foreground transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-60";
     const pillClass = `${controlClass} rounded-full`;
-    const rowClass = `${controlClass} rounded-md`;
+    const rowClass = `${controlClass} w-full justify-start rounded-md`;
     const selectedClass = "border-blue-9 bg-blue-9/10 font-medium";
     const optionRole = currentQuestion.multiple ? "checkbox" : "radio";
+    const selection = state.currentSelection.filter(Boolean);
+    const tabStop = otherSelected ? options.length : Math.max(0, options.findIndex(({ label }) => selection.includes(label)));
     const check = (selected: boolean) => selected && currentQuestion.multiple
       ? <Check aria-hidden="true" className="size-3 shrink-0" />
       : null;
@@ -334,16 +336,12 @@ export function QuestionPanel(props: QuestionPanelProps) {
         dispatch({ type: "setCustomInput", value: "" });
       }
     };
-    const pickOther = (button: HTMLButtonElement) => {
+    const pickOther = (focusInput: boolean) => {
       if (props.busy) return;
-      const section = button.closest("section[data-question-variant='thread']");
-      flushSync(() => {
-        if (!currentQuestion.multiple) dispatch({ type: "selectOption", option: "" });
-        dispatch({ type: "setCustomAnswerActive", value: true });
-      });
-      section?.querySelector("input")?.focus();
+      focusCustomInput.current = focusInput;
+      if (!currentQuestion.multiple) dispatch({ type: "selectOption", option: "" });
+      dispatch({ type: "setCustomAnswerActive", value: true });
     };
-    const selection = state.currentSelection.filter(Boolean);
     const threadCanProceed =
       (customAnswerEnabled && state.customInput.trim().length > 0) || selection.length > 0;
     const submitThread = () => {
@@ -365,6 +363,21 @@ export function QuestionPanel(props: QuestionPanelProps) {
             role={currentQuestion.multiple ? "group" : "radiogroup"}
             aria-labelledby={questionTextId}
             data-question-options=""
+            onKeyDown={currentQuestion.multiple ? undefined : (event) => {
+              if (props.busy || event.defaultPrevented) return;
+              const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1
+                : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
+              if (!step) return;
+              const radios = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="radio"]'));
+              const index = radios.findIndex((radio) => radio === event.target);
+              if (index === -1) return;
+              event.preventDefault();
+              const next = (index + step + radios.length) % radios.length;
+              radios[next]?.focus();
+              const option = options[next];
+              if (option) pick(option.label, next);
+              else pickOther(false);
+            }}
           >
             {options.map((option, idx) => {
               const selected = selection.includes(option.label);
@@ -375,14 +388,15 @@ export function QuestionPanel(props: QuestionPanelProps) {
                   type="button"
                   role={optionRole}
                   aria-checked={selected}
+                  tabIndex={currentQuestion.multiple ? undefined : idx === tabStop ? 0 : -1}
                   disabled={props.busy}
                   onClick={() => pick(option.label, idx)}
                   title={described ? [option.label, description].filter(Boolean).join(" — ") : undefined}
                   className={`${described ? rowClass : pillClass} ${selected ? selectedClass : described ? "border-transparent hover:bg-muted" : "border-dls-border hover:bg-muted"}`}
                 >
                   {check(selected)}
-                  <span className={described ? "truncate" : "wrap-anywhere"}>{option.label}</span>
-                  {description ? <span className="min-w-0 truncate text-muted-foreground">{description}</span> : null}
+                  <span className={`min-w-0 wrap-anywhere${description ? " max-w-[60%] shrink-0" : ""}`}>{option.label}</span>
+                  {description ? <span className="min-w-0 truncate text-muted-foreground" title={description}>{description}</span> : null}
                 </button>
               );
             })}
@@ -391,8 +405,9 @@ export function QuestionPanel(props: QuestionPanelProps) {
                 type="button"
                 role={optionRole}
                 aria-checked={otherSelected}
+                tabIndex={currentQuestion.multiple ? undefined : otherSelected ? 0 : -1}
                 disabled={props.busy}
-                onClick={(event) => pickOther(event.currentTarget)}
+                onClick={() => pickOther(true)}
                 className={`${pillClass} ${otherSelected ? selectedClass : "border-dls-border hover:bg-muted"}`}
               >
                 {check(otherSelected)}
@@ -404,6 +419,11 @@ export function QuestionPanel(props: QuestionPanelProps) {
         <div className="flex flex-wrap items-center gap-1.5" data-question-actions="">
           {customAnswerVisible ? (
             <Input
+              ref={(input) => {
+                if (!input || !focusCustomInput.current) return;
+                focusCustomInput.current = false;
+                input.focus();
+              }}
               type="text"
               aria-labelledby={questionTextId}
               value={state.customInput}
@@ -422,11 +442,16 @@ export function QuestionPanel(props: QuestionPanelProps) {
             {isLastQuestion ? t("question_modal.custom_answer_send") : t("common.next")}
           </Button>
           {props.onDismiss ? (
-            <Button variant="ghost" size="xs" className="text-muted-foreground" disabled={props.busy} title={t("question_modal.send_skips_hint")} onClick={dismiss}>
+            <Button variant="ghost" size="xs" className="text-muted-foreground" disabled={props.busy} title={t("question_modal.dismiss_hint")} onClick={dismiss}>
               {t("question_modal.skip")}
             </Button>
           ) : null}
-          {backButton ? cloneElement(backButton, { size: "xs" }) : null}
+          {canGoBack ? (
+            <Button variant="ghost" size="xs" disabled={props.busy} onClick={goBack} data-question-back="">
+              <ChevronLeft data-icon="inline-start" />
+              {t("common.back")}
+            </Button>
+          ) : null}
           {props.questions.length > 1 ? (
             <span className="text-xs text-muted-foreground">
               {t("question_modal.question_counter", undefined, {

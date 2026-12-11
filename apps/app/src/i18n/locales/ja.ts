@@ -325,6 +325,7 @@ export default {
   "question_modal.collapsed_status": "回答待ち",
   "question_modal.custom_answer_label": "またはカスタム回答を入力",
   "question_modal.custom_answer_placeholder": "ここに回答を入力…",
+  "question_modal.custom_answer_send": "送信",
   "question_modal.expand": "質問を表示",
   "question_modal.something_else": "その他…",
   "question_modal.question_counter": "質問{current}/{total}",

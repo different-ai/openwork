@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { askWithoutWaiting } from "../src/opencode-v2-background-questions.ts";
 import { createV2ContextBridge } from "../src/opencode-v2-context-bridge.ts";
 
@@ -18,6 +18,7 @@ function fakeEngine(options: { createGate?: Promise<void>; createFailures?: numb
   const deletions: string[] = [];
   const prompts: unknown[] = [];
   const creating = Promise.withResolvers<void>();
+  const prompting = Promise.withResolvers<void>();
   const streams = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const encoder = new TextEncoder();
   const formPath = `/api/session/${sessionId}/form`;
@@ -51,6 +52,7 @@ function fakeEngine(options: { createGate?: Promise<void>; createFailures?: numb
     }
     if (request.method === "POST" && url.pathname === `/api/session/${sessionId}/prompt`) {
       prompts.push(await request.json());
+      prompting.resolve();
       return new Response(null, { status: prompts.length <= (options.promptFailures ?? 0) ? 503 : 202 });
     }
     return new Response(null, { status: 404 });
@@ -58,7 +60,7 @@ function fakeEngine(options: { createGate?: Promise<void>; createFailures?: numb
   cleanups.push(() => server.stop(true));
   return {
     connection: { url: server.url.href, username: "test", password: "password" },
-    creates, deletions, prompts, creating: creating.promise,
+    creates, deletions, prompts, creating: creating.promise, prompting: prompting.promise,
     send(event: unknown) {
       for (const controller of streams) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
     },
@@ -69,10 +71,10 @@ function fakeEngine(options: { createGate?: Promise<void>; createFailures?: numb
   };
 }
 
-function ask(engine: ReturnType<typeof fakeEngine>, options: { lifetime?: AbortSignal; openForMs?: number } = {}) {
+function ask(engine: ReturnType<typeof fakeEngine>, options: { lifetime?: AbortSignal; expiry?: AbortSignal } = {}) {
   const lifetime = new AbortController();
   cleanups.push(() => lifetime.abort());
-  return askWithoutWaiting(engine.connection, { directory, sessionId, questions }, new AbortController().signal, options.lifetime ?? lifetime.signal, options.openForMs);
+  return askWithoutWaiting(engine.connection, { directory, sessionId, questions }, new AbortController().signal, options.lifetime ?? lifetime.signal, options.expiry);
 }
 
 const reply = (id: string) => ({ type: "form.replied", data: { id, answer: { q0: "CSV" } } });
@@ -142,25 +144,33 @@ describe("background questions", () => {
 
   test("expiry cancels the form once", async () => {
     const engine = fakeEngine();
-    const asked = await ask(engine, { openForMs: 100 });
+    const expiry = new AbortController();
+    const asked = await ask(engine, { expiry: expiry.signal });
+    expiry.abort();
     await asked.settled;
     expect(engine.deletions).toEqual([asked.id]);
     expect(engine.prompts).toEqual([]);
   });
 
-  test("session deletion cancels the form and tolerates an already missing form", async () => {
-    const engine = fakeEngine({ deleteStatus: 404 });
+  test.each([404, 409])("session deletion cancels the form and tolerates DELETE %i", async deleteStatus => {
+    const warnings = spyOn(console, "warn");
+    cleanups.push(() => warnings.mockRestore());
+    const engine = fakeEngine({ deleteStatus });
     const asked = await ask(engine);
     engine.send({ type: "session.deleted", data: { sessionID: sessionId } });
     await asked.settled;
     expect(engine.deletions).toEqual([asked.id]);
     expect(engine.prompts).toEqual([]);
+    expect(warnings).not.toHaveBeenCalled();
   });
 
-  test("retries two rejected deliveries and steers the reply on the third attempt", async () => {
+  test("retries a reply that was accepted before expiry but failed delivery twice", async () => {
     const engine = fakeEngine({ promptFailures: 2 });
-    const asked = await ask(engine);
+    const expiry = new AbortController();
+    const asked = await ask(engine, { expiry: expiry.signal });
     engine.send(reply(asked.id));
+    await engine.prompting;
+    expiry.abort();
     await asked.settled;
     expect(engine.prompts).toEqual(Array.from({ length: 3 }, () => answer(asked.id)));
     expect(engine.deletions).toEqual([]);
