@@ -129,6 +129,27 @@ const validValueFills = (fills) => {
       && validValueUnlock({ env: key.unlock, ask: key.ask }) && (key.kept === undefined || key.kept === true)
       && fields.some((fill) => reads(fill, key)));
 };
+/** Only the host's bounded, displayable decision may reach a consent card. @param {PrivateValueDecision} decision */
+function validValueDecision(decision) {
+  const fields = (row, keys) => row !== null && typeof row === "object" && [Object.prototype, null].includes(Object.getPrototypeOf(row))
+    && Object.keys(row).every((key) => keys.includes(key));
+  const text = (value) => uiText(value, 400);
+  const optionalText = (value) => value === undefined || text(value);
+  const list = (value, max, valid) => Array.isArray(value) && value.length <= max && Object.keys(value).length === value.length && [...value].every(valid);
+  const scopes = ["once", "chat", "always"];
+  if (!fields(decision, ["title", "state", "offers", "suggested", "lock", "notice", "trace", "changedBy"])) return false;
+  const { title, offers, notice, trace } = decision;
+  return fields(title, ["secrets", "action", "place", "field"]) && list(title.secrets, MAX_VALUE_FILLS, text) && title.secrets.length > 0
+    && ["run", "send", "fill"].includes(title.action) && text(title.place) && optionalText(title.field)
+    && text(decision.state) && text(decision.changedBy) && scopes.includes(decision.suggested) && optionalText(decision.lock)
+    && (notice === undefined || fields(notice, ["tone", "text"]) && ["neutral", "warning"].includes(notice.tone) && text(notice.text))
+    && list(offers, 3, (offer) => fields(offer, ["scope", "label", "covers", "available", "lockedReason"]) && scopes.includes(offer.scope)
+      && text(offer.label) && text(offer.covers) && typeof offer.available === "boolean" && optionalText(offer.lockedReason))
+    && new Set(offers.map((offer) => offer.scope)).size === offers.length && offers.some((offer) => offer.scope === "once" && offer.available)
+    && list(trace, 8, (step) => fields(step, ["layer", "name", "text", "effect", "locked", "decisive"]) && ["organization", "team", "member", "chat"].includes(step.layer)
+      && text(step.name) && text(step.text) && ["blocks", "asks", "bounds", "allows", "passes"].includes(step.effect)
+      && (step.locked === undefined || step.locked === true) && (step.decisive === undefined || step.decisive === true));
+}
 /**
  * Whether `seal` lists, as the card shows them, up to four values a request's answer keeps for the chat: a NAME in
  * capitals, the dotted path it is taken from, and the https origin it may later be sent to.
@@ -317,8 +338,9 @@ function deadline(ms) {
  * @typedef {{ isError?: boolean, content: Array<{ type: string, text?: string, data?: string, mimeType?: string }> }} ComputerResult
  * @typedef {{ sessionId?: string, rootSessionId?: string, agentName?: string }} ChatInput
  * @typedef {{ ok?: boolean, error?: { code: string, message: string }, mayHaveActed?: boolean, [key: string]: unknown }} ScriptResult
- * @typedef {{ id: string, reason: "setup" | "script" | "files" | "credential", computer: string, placement: "local" | "remote", detail?: string, appId?: string, purpose?: string, standing?: boolean, script?: { app: string, code: string }, files?: { app: string, names: string[], save?: boolean }, credential?: { site?: string, use?: ValueUse, app?: string, appId?: string, secret?: SecretApproval, fills?: ValueFillApproval[], paste?: false, keep?: false, everywhere?: true, remember?: true } }} ComputerRequest
- * @typedef {{ everyTime?: boolean, paste?: boolean, keep?: boolean, everywhere?: boolean, remember?: boolean }} ValueFillLimits
+ * @typedef {import("@openwork/types/desktop-ipc").PrivateValueDecision} PrivateValueDecision
+ * @typedef {{ id: string, reason: "setup" | "script" | "files" | "credential", computer: string, placement: "local" | "remote", detail?: string, appId?: string, purpose?: string, standing?: boolean, script?: { app: string, code: string }, files?: { app: string, names: string[], save?: boolean }, credential?: { site?: string, use?: ValueUse, app?: string, appId?: string, secret?: SecretApproval, fills?: ValueFillApproval[], paste?: false, keep?: false, everywhere?: true, remember?: true, decision?: PrivateValueDecision } }} ComputerRequest
+ * @typedef {{ everyTime?: boolean, paste?: boolean, keep?: boolean, everywhere?: boolean, remember?: boolean, decision?: PrivateValueDecision }} ValueFillLimits
  * @typedef {{ kind: "run", command: string[] } | { kind: "request", method: string, url: string, origin: string, digest?: string, seal?: Array<{ name: string, from: string, for: string }> }} ValueUse
  * @typedef {{ label: string, kind: "password" | "code" | "token", field: string }} SecretApproval
  * @typedef {{ field: string, command: string[], needs?: string, ask?: undefined, kept?: undefined, unlock?: undefined } | { field: string, ask: string, kept?: true, command?: undefined, needs?: undefined, unlock?: undefined } | { unlock: string, program: string, ask: string, kept?: true, field?: undefined, command?: undefined, needs?: undefined }} ValueFillApproval
@@ -663,6 +685,7 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
    * Fields of `site`, an exact https origin, are about to be filled with values the agent never sees. For each
    * field the card shows where its value comes from: a command OpenWork runs on this computer, typing what it
    * prints, or a name under which the person pastes the value into the card itself. One card lists them all.
+   * With `limits.decision`, the host supplies the offers and owns all grants. Otherwise the broker's legacy
    * "Always" covers exactly a card of commands alone: the same command into the same kind of field on the same
    * site, for this chat. Nothing pasted on a card is ever standing, and a standing "always" for typed credentials
    * never covers a command, nor a command anything else.
@@ -679,7 +702,8 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
    */
   async function approveValues(grant, asked, signal) {
     const { site: page, use, fills, limits = {} } = asked;
-    if (!validValueFills(fills)) return { answer: "too_many", values: [], keep: [] };
+    const { decision } = limits;
+    if (!validValueFills(fills) || decision !== undefined && !validValueDecision(decision)) return { answer: "too_many", values: [], keep: [] };
     /** @type {{ values: Array<string | null>, keep: boolean[], remember?: boolean[] }} */
     let given = { values: fills.map(() => null), keep: fills.map(() => false) };
     const none = given;
@@ -689,23 +713,24 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
     const sealing = use?.kind === "request" && use.seal !== undefined;
     const identity = use === undefined ? null : useIdentity(use);
     const keyOf = (fill) => JSON.stringify([site, fill.field, fill.ask === undefined ? fill.command : null, identity]);
-    if (use !== undefined) for (const fill of fills) if (!isUnlock(fill) && fill.ask !== undefined && fill.kept !== true) grant.valuesAlwaysFor?.delete(keyOf(fill));
+    if (!decision && use !== undefined) for (const fill of fills) if (!isUnlock(fill) && fill.ask !== undefined && fill.kept !== true) grant.valuesAlwaysFor?.delete(keyOf(fill));
     const commandsAlone = fills.every((fill) => fill.ask === undefined);
     const keptUse = use !== undefined && !commandsAlone && fills.every((fill) => fill.ask === undefined || isKeptValue(fill));
-    const standing = limits.everyTime === true || sealing ? null : commandsAlone || keptUse ? fills.map(keyOf) : null;
+    const standing = decision || limits.everyTime === true || sealing ? null : commandsAlone || keptUse ? fills.map(keyOf) : null;
     // Kept across chats only where the host says so, and never with a key or anything pasted: those are in memory alone.
     const everywhere = standing !== null && limits.everywhere === true && commandsAlone && fills.every((fill) => fill.needs === undefined);
-    const remember = limits.remember === true && fills.some((fill) => fill.ask === undefined && !isUnlock(fill));
+    const remember = !decision && limits.remember === true && fills.some((fill) => fill.ask === undefined && !isUnlock(fill));
     if (standing?.every((key) => grant.valuesAlwaysFor?.has(key))) return { answer: "always", ...none, asked: false };
     if (scriptRequests.has(chatKey(grant))) return { answer: "busy", ...none };
     const target = targetFor(grant);
     const answer = await approve(grant, { id: randomUUID(), reason: /** @type {const} */ ("credential"), computer: target.label, placement: target.placement,
       ...(standing ? {} : { standing: false }),
       credential: { ...(use === undefined ? { site } : { use: use.kind === "run" ? { kind: use.kind, command: [...use.command] } : { kind: use.kind, method: use.method, url: use.url, origin: use.origin, ...(use.digest ? { digest: use.digest } : {}), ...(use.seal ? { seal: use.seal.map((entry) => ({ name: entry.name, from: entry.from, for: entry.for })) } : {}) } }), fills: fills.map(shownValueFill), ...(limits.paste === false ? { paste: /** @type {const} */ (false) } : {}),
-        ...(limits.keep === false ? { keep: /** @type {const} */ (false) } : {}),
+        ...(limits.keep === false ? { keep: /** @type {const} */ (false) } : {}), ...(decision ? { decision: structuredClone(decision) } : {}),
         ...(everywhere ? { everywhere: /** @type {const} */ (true) } : {}), ...(remember ? { remember: /** @type {const} */ (true) } : {}) } }, signal, (pasted) => { given = pasted; },
       limits.everyTime === true ? "Your organization asks you to approve each fill. Choose Fill." : undefined);
     if (answer !== "allow" && answer !== "always" && answer !== "always_everywhere") return { answer, ...none };
+    if (decision) return { answer, ...given };
     const remembered = remember && given.remember?.some(Boolean) ? { remember: given.remember } : {};
     if (answer === "always_everywhere") return everywhere && given.values.every((value) => value === null) ? { answer, ...none, ...remembered } : { answer: "allow", ...given };
     if (answer === "always" && standing && given.values.every((value) => value === null)) {
@@ -1785,7 +1810,7 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
      * allow, or not now. Setup itself is answered by macOS permissions.
      * A card that lists fields to fill takes, with a yes, the values the person pasted into it: `values`, one
      * place per field and null where none was pasted, and `keep` for the ones to keep for this chat. A field that
-     * is only asked for needs its value, and nothing pasted is approved as "always".
+     * is only asked for needs its value. A host decision may offer a scoped approval alongside the paste.
      * @param {ChatInput & { answer?: "dismiss" | "allow" | "always" | "always_everywhere" | "remember", id?: string, values?: Array<string | null>, keep?: boolean[], remember?: boolean[] }} input
      */
     async answerRequest({ sessionId, answer, id, values, keep, remember } = {}) {
@@ -1795,7 +1820,8 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
         // A script runs only on the person's answer to the exact request they saw.
         if (typeof id !== "string" || id !== pending.request.id) throw new Error("This script request changed. Review the current one.");
         if (!["allow", "always", "always_everywhere", "dismiss", "remember"].includes(answer)) throw new Error("Choose allow, always allow or don't allow.");
-        if (answer === "always_everywhere" && !(pending.request.reason === "credential" && pending.request.credential?.everywhere === true)) {
+        const credential = pending.request.reason === "credential" ? pending.request.credential : undefined;
+        if (answer === "always_everywhere" && !credential?.decision && credential?.everywhere !== true) {
           throw new Error("Always in every chat is not available for this request. Choose Always for this chat.");
         }
         if (answer === "remember" && !(pending.request.reason === "files" && pending.request.files?.canRemember === true && canonicalBrowserSite(pending.request.files.site))) {
@@ -1804,12 +1830,17 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
         if (answer === "always" && pending.request.reason === "files" && pending.request.files?.site && pending.request.files.canRemember !== true) {
           throw new Error("This browser upload needs approval each time.");
         }
-        const fills = pending.request.reason === "credential" ? pending.request.credential?.fills : undefined;
+        const fills = credential?.fills;
         const yes = answer === "allow" || answer === "always" || answer === "always_everywhere";
         if (!(fills && yes) && (values !== undefined || keep !== undefined || remember !== undefined)) throw new Error("This request takes no pasted value.");
-        const given = fills && yes ? pastedValues(fills, values, keep, pending.request.credential, remember) : undefined;
-        if (given && answer !== "allow" && (pending.request.standing === false || given.values.some((value) => value !== null))) {
-          throw new Error(pending.alwaysRejection ?? "A pasted value is used once. Choose Fill.");
+        const given = fills && yes ? pastedValues(fills, values, keep, credential, remember) : undefined;
+        if (given && answer !== "allow") {
+          if (credential.decision) {
+            const scope = answer === "always" ? "chat" : "always";
+            if (!credential.decision.offers.some((offer) => offer.scope === scope && offer.available)) answer = "allow";
+          } else if (pending.request.standing === false || given.values.some((value) => value !== null)) {
+            throw new Error(pending.alwaysRejection ?? "A pasted value is used once. Choose Fill.");
+          }
         }
         pending.settle(answer, given);
         return view(grant);
@@ -1910,7 +1941,7 @@ export function createComputerControl({ adapters, runProgram, runScript, onTimin
       const grant = await grantFor(sessionId);
       const { answer, values, keep, remember, asked } = await approveValues(grant, { ...(use === undefined ? { site } : { use }), fills, limits }, signal);
       if (answer !== "allow" && answer !== "always" && answer !== "always_everywhere") return no;
-      // How long the yes holds: this once, this chat (in memory here), or always (the host keeps it, for exactly this).
+      // A one-time approval has no scope on the wire.
       const scope = answer === "always_everywhere" ? "always" : answer === "always" ? "chat" : "once";
       return { approved: true, values, keep, ...(scope === "once" ? {} : { scope }), ...(remember ? { remember } : {}), ...(asked === false ? { asked: false } : {}) };
     },

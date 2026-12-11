@@ -18,6 +18,7 @@ import { readFreeInferenceConfig } from "@openwork/types/den/inference"
 import { readWorkbotFreeGrantSecret } from "@openwork/free-auto/node"
 import { parseFeatureEnvironment } from "@openwork/features"
 import { partitionConfigSecretEnvAllowlist } from "./config-blobs/env-secrets.js"
+import { parseDeploymentSandboxLink } from "./sandbox-link/deployment.js"
 
 const EnvSchema = z.object({
   DATABASE_URL: z.string().min(1).optional(),
@@ -83,6 +84,7 @@ const EnvSchema = z.object({
   DEN_REQUIRE_EMAIL_VERIFICATION: z.string().optional(),
   DEN_PASSWORD_BREACH_SCREENING_ENABLED: z.string().optional(),
   DEN_API_KEY_RATE_LIMIT_MAX: z.string().optional(),
+  DEN_SCIM_RATE_LIMIT_MAX: z.string().optional(),
   RESEND_API_KEY: z.string().optional(),
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.string().optional(),
@@ -104,6 +106,12 @@ const EnvSchema = z.object({
   DEN_MAINTENANCE_TOKEN: z.string().optional(),
   DEN_HEADLESS_RUNNER_TOKEN: z.string().optional(),
   DEN_HEADLESS_RUNNER_CALLBACK_TOKEN: z.string().optional(),
+  DEN_SANDBOX_LINK_URL: z.string().optional(),
+  DEN_SANDBOX_LINK_PROJECT_ID: z.string().optional(),
+  DEN_SANDBOX_LINK_TEMPLATE: z.string().optional(),
+  DEN_SANDBOX_LINK_API_KEY: z.string().optional(),
+  DEN_SANDBOX_LINK_PORT_MODE: z.string().optional(),
+  DEN_SANDBOX_LINK_CONTRACT_COMMIT: z.string().optional(),
   DEN_AGENT_EVALUATION_API_KEY: z.string().optional(),
   DEN_GATEWAY_KEY: z.string().optional(),
   DEN_GATEWAY_ORIGIN: z.string().optional(),
@@ -411,6 +419,16 @@ export function parseApiKeyRateLimitMax(value: string | undefined): number {
   return parsed
 }
 
+export function parseScimRateLimitMax(value: string | undefined): number {
+  const trimmed = value?.trim()
+  if (!trimmed) return 1500
+  const parsed = Number(trimmed)
+  if (!/^\d+$/.test(trimmed) || parsed < 60 || parsed > 6000) {
+    throw new Error("DEN_SCIM_RATE_LIMIT_MAX must be a whole number from 60 to 6000")
+  }
+  return parsed
+}
+
 function normalizeOrigin(origin: string) {
   const value = origin.trim()
   if (value === "*") {
@@ -685,6 +703,7 @@ const passwordBreachScreeningEnabled = parsed.DEN_PASSWORD_BREACH_SCREENING_ENAB
   ? true
   : parsed.DEN_PASSWORD_BREACH_SCREENING_ENABLED.trim().toLowerCase() !== "false"
 const apiKeyRateLimitMax = parseApiKeyRateLimitMax(parsed.DEN_API_KEY_RATE_LIMIT_MAX)
+const scimRateLimitMax = parseScimRateLimitMax(parsed.DEN_SCIM_RATE_LIMIT_MAX)
 
 const daytonaSandboxPublic =
   (parsed.DAYTONA_SANDBOX_PUBLIC ?? "false").toLowerCase() === "true"
@@ -743,6 +762,7 @@ export const env = {
   devMode,
   botIdProtectionEnabled,
   allowPrivateMcpUrls,
+  sandboxLink: parseDeploymentSandboxLink(parsed, devMode),
   configBlobs: {
     secretEnvAllowlist: configSecretEnvAllowlist.allowed,
   },
@@ -773,6 +793,7 @@ export const env = {
   requireEmailVerification,
   passwordBreachScreeningEnabled,
   apiKeyRateLimitMax,
+  scimRateLimitMax,
   github: {
     clientId: optionalString(parsed.GITHUB_CLIENT_ID),
     clientSecret: optionalString(parsed.GITHUB_CLIENT_SECRET),

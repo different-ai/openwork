@@ -12,7 +12,7 @@ import { db } from "./db.js"
 import { env } from "./env.js"
 import { appLogger } from "./observability/logger.js"
 import { sessionRefreshDue } from "./session-security-settings.js"
-import { isSkillZipUploadTicket, SKILL_ZIP_UPLOAD_PATH, SKILL_ZIP_UPLOAD_TICKET_TTL_SECONDS, verifySkillZipUploadTicket } from "./skill-zip-upload-ticket.js"
+import { isSkillZipTicket, SKILL_ZIP_TICKET_TTL_SECONDS, verifySkillZipTicket } from "./skill-zip-ticket.js"
 
 type AuthSessionValue = {
   signInSessionId: CachedAuthSession["session"]["id"] | null
@@ -449,8 +449,8 @@ export async function getRequestSession(headers: Headers, context?: Context): Pr
   }
 
   const bearerToken = readBearerToken(headers)
-  if (bearerToken && isSkillZipUploadTicket(bearerToken)) {
-    return context ? getSessionFromSkillZipUploadTicket(bearerToken, context) : null
+  if (bearerToken && isSkillZipTicket(bearerToken)) {
+    return context ? getSessionFromSkillZipTicket(bearerToken, context) : null
   }
   if (!bearerToken || isMcpAccessToken(bearerToken)) {
     return null
@@ -459,12 +459,9 @@ export async function getRequestSession(headers: Headers, context?: Context): Pr
   return getSessionFromToken(bearerToken, sessionRequestContext(context))
 }
 
-async function getSessionFromSkillZipUploadTicket(token: string, context: Context): Promise<AuthSessionLike> {
-  if (context.req.method !== "POST" || context.req.path !== SKILL_ZIP_UPLOAD_PATH) {
-    return null
-  }
-  const ticket = verifySkillZipUploadTicket(token, { secret: env.betterAuthSecret })
-  if (!ticket) {
+async function getSessionFromSkillZipTicket(token: string, context: Context): Promise<AuthSessionLike> {
+  const ticket = verifySkillZipTicket(token, { secret: env.betterAuthSecret })
+  if (!ticket || context.req.method !== ticket.method || context.req.path !== ticket.path) {
     return null
   }
 
@@ -487,7 +484,7 @@ async function getSessionFromSkillZipUploadTicket(token: string, context: Contex
     ))
     .limit(1)
   const session = rows[0]
-  if (!session || !(await cache.skillZipUploadTickets.claim(ticket.nonce, SKILL_ZIP_UPLOAD_TICKET_TTL_SECONDS))) {
+  if (!session || !(await cache.skillZipTickets.claim(ticket.nonce, SKILL_ZIP_TICKET_TTL_SECONDS))) {
     return null
   }
   const user = await getUserById(session.userId)

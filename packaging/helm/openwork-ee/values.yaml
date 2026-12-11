@@ -48,6 +48,18 @@ config:
   # lowerCamelCase; `node scripts/features-sync.mjs --chart` writes them here.
   features: {}
   # END GENERATED features
+  sandboxLink:
+    # Default Differently server for organizations without their own sandbox link.
+    # Leave URL empty to omit all sandbox link settings from the Den API pod.
+    url: ""
+    projectId: ""
+    template: ""
+    portMode: native
+    # Optional 40-digit hexadecimal commit for the Differently contract.
+    contractCommit: ""
+    # Required when URL is set. Use a separate existing Secret in this release namespace.
+    apiKeySecret: ""
+    apiKeyKey: DEN_SANDBOX_LINK_API_KEY
   administratorRecovery:
     # Processed only with config.features.administratorRecovery on. Flag off is a
     # silent recovery no-op; normal database upgrades remain unchanged.
@@ -88,6 +100,13 @@ config:
     # Applies to keys created after the change; existing keys keep their limit.
     # Renders DEN_API_KEY_RATE_LIMIT_MAX.
     apiKeyRateLimitMax: ""
+    # Blank keeps 1500 authenticated SCIM requests per organization per minute.
+    # Microsoft's Entra App Gallery requires at least 25 requests/sec per tenant for listed apps.
+    # That is the sizing target for this per-minute default, not a general SCIM requirement.
+    # https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/app-gallery-user-provisioning-requirements
+    # https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/troubleshoot-user-provisioning-validation
+    # Use the same value on every Den API replica. Renders DEN_SCIM_RATE_LIMIT_MAX.
+    scimRateLimitMax: ""
   email:
     # Where replies to invitation emails and their "Report abuse" link go, such as
     # your IT help desk. Leave blank to send replies to the person who invited them.
@@ -438,6 +457,9 @@ migrations:
   # stays available with its log until the next upgrade.
   hookDeletePolicy: before-hook-creation,hook-succeeded
   writersStoppedFor0097: false
+  # Acknowledge an external write fence for the supplementary text repair only.
+  writersStoppedForUtf8mb4: false
+  decodeFoldedUtf8mb4: false
   backoffLimit: 2
   # Counts from Job creation and includes pulling the den-api image (~800 MB),
   # so it must cover a cold pull on the slowest node. Pass a matching Helm

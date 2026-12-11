@@ -89,3 +89,6 @@ evals/results/
 # API contracts are generated from source for builds and CI.
 /packages/docs/openapi.json
 /packages/sdk/src/gen/
+
+# Written and removed by .github/scripts/typecheck-shipped.mjs while it runs.
+.tsconfig.shipped.json

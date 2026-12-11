@@ -39,7 +39,7 @@ const commandFailed = ({ exitCode, detail }) => `The command failed${Number.isIn
  * @param {{
  *   secrets: ReturnType<typeof import("./browser-secrets.mjs").createBrowserSecrets>,
  *   enabled: () => boolean | Promise<boolean>,
- *   approveValues: (sessionId: string, request: { use: ReturnType<typeof useTarget>, fills: Array<{ field: string, command: string[], needs?: string } | { field: string, ask: string, kept?: true } | { unlock: string, program: string, ask: string, kept?: true }> }, signal: AbortSignal) => Promise<{ approved?: boolean, values?: Array<string | null>, keep?: boolean[], refused?: { code?: unknown, error?: unknown } } | null | undefined>,
+ *   approveValues: (sessionId: string, request: { use: ReturnType<typeof useTarget>, names: Array<string | null>, workspace?: string, fills: Array<{ field: string, command: string[], needs?: string } | { field: string, ask: string, kept?: true } | { unlock: string, program: string, ask: string, kept?: true }> }, signal: AbortSignal) => Promise<{ approved?: boolean, values?: Array<string | null>, keep?: boolean[], refused?: { code?: unknown, error?: unknown } } | null | undefined>,
  *   runValueCommand: (command: string[], signal: AbortSignal, unlock?: Record<string, string>) => Promise<import("./value-command.mjs").ValueCommandResult>,
  *   noteValueFill?: (sessionId: string, fill: { site: string, field: string, source: "command" | "paste" | "kept", program?: string, result: string }) => void,
  *   useWith?: { run: typeof runWithValues, request: typeof requestWithValues },
@@ -96,7 +96,7 @@ export function createPrivateValueUse({ secrets, enabled, approveValues, runValu
     });
     const keys = [...unlocks.values()];
     for (const key of keys) key.kept = secrets.kept({ sessionId, ...key.place }) !== null;
-    const answer = await approveValues(sessionId, { use: target, fills: [
+    const answer = await approveValues(sessionId, { use: target, names: [...listed.map((fill) => fill.keptAs ?? fill.value.name), ...keys.map(() => null)], workspace: cwd, fills: [
       ...listed.map((fill) => fill.ask === undefined ? { field: fill.field, command: [...fill.command], ...(fill.key ? { needs: fill.key.env } : {}) }
         : { field: fill.field, ask: fill.ask, ...(fill.keptAs === undefined ? {} : { kept: /** @type {const} */ (true) }) }),
       ...keys.map((key) => ({ unlock: key.env, program: key.program, ask: key.ask, ...(key.kept ? { kept: /** @type {const} */ (true) } : {}) })),
@@ -121,13 +121,13 @@ export function createPrivateValueUse({ secrets, enabled, approveValues, runValu
         if (!secrets.remember(pasted) || !validUnlockValue(pasted)) refuse("unlock_unusable");
         key.pasted = pasted;
         if (answer.keep?.[listed.length + index] === true) secrets.keep({ sessionId, ...key.place, value: pasted });
-      } else if (listed.some((fill) => fill.key === key) && !key.kept) {
+      } else if (listed.some((fill) => fill.key === key && typeof fill.pasted !== "string") && !key.kept) {
         refuse("credential_declined");
       }
     }
     /** @param {typeof listed[number]} fill @param {string} result */
     const note = (fill, result) => {
-      const source = fill.ask === undefined ? "command" : typeof fill.pasted === "string" ? "paste" : "kept";
+      const source = typeof fill.pasted === "string" ? "paste" : fill.ask === undefined ? "command" : "kept";
       try { noteValueFill?.(sessionId, { site: shown, field: fill.field, source, ...(source === "command" ? { program: String(fill.command[0]) } : {}), result }); }
       catch { /* A list of recent fills never decides what a use returns. */ }
     };
@@ -137,7 +137,10 @@ export function createPrivateValueUse({ secrets, enabled, approveValues, runValu
       /** @param {string} code @param {string} [message] @returns {never} */
       const stop = (code, message) => { for (const rest of listed.slice(index)) note(rest, code); refuse(code, message); };
       let value;
-      if (fill.ask !== undefined) {
+      // A value the person pasted in place of a command is used as it is: the command they declined never runs.
+      if (fill.ask === undefined && typeof fill.pasted === "string") {
+        value = fill.pasted;
+      } else if (fill.ask !== undefined) {
         value = fill.pasted ?? (fill.keptAs === undefined ? null : secrets.kept({ sessionId, site: where, label: fill.keptAs }));
         if (typeof value !== "string" || !secrets.remember(value) || (inHeader(fill) && /[\r\n]/.test(value))) stop("pasted_unusable");
       } else {

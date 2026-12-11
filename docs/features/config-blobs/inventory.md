@@ -14,7 +14,7 @@ The sidebar isn't fully stable, so keys **follow the sidebar but live in their o
 
 We pick the key once and never rename it. If the UI moves, the key stays and the registry records which screen it belongs to. Data shown on several screens (for example, team access to a provider) has **one** owning key; see "Where grants live" below.
 
-## Areas (as built: all 27)
+## Areas (as built: all 28)
 
 Source of truth: `ee/apps/den-api/src/config-blobs/registry.ts` (one adapter per key in `areas/*.ts`). Every area is on cloud and self-hosted unless noted. "Preflight" marks areas whose `preflight` skips or blocks writes that can't work before the apply (see change-requests.md › Preflight).
 
@@ -29,11 +29,13 @@ Source of truth: `ee/apps/den-api/src/config-blobs/registry.ts` (one adapter per
 | `ai-gateway.byok` | Bring your own keys | `llm_provider`, `llm_provider_model`, `llm_provider_access` | `credentials.apiKey`, `credentials.apiKeys.*` | replaced or deleted keys; members' own keys on delete or credential-mode change; inline credentials of a provider that moves | preflight: custom provider moving address with a kept key (block) |
 | `desktop-policies` | Desktop policies | `desktop_policy`, `desktop_policy_member` | – | – | the default policy matched by natural key |
 | `settings.general` | General | `organization` (allowlisted columns and metadata) | – | – | never the name or slug |
+| `settings.sandbox-link` | Where sandboxes run | `organization_sandbox_link` | `apiKey` | a deleted or replaced project key cannot be restored from the export | `sandboxLink`; one item per organization, never the deployment default; preflight blocks a new link or changed address without a new project key; a write makes the link managed by the configuration files; confirmed deletion returns control to admins |
 | `settings.web-origins` | Web origins | `organization_web_origin` | – | – | |
 | `settings.advanced.collections` | Collections | `marketplace`, `marketplace_access_grant` | – | a deleted collection loses its plugins and access; a restore recreates it | the importer's own manager access is never removed by an import (preflight: skip when that is the only change, warning otherwise) |
 | `members.agent-permissions` | Agent permissions (team Agents/Browser tabs) | `agent_permission_policy`, `agent_permission_setting` | – | – | a team's settings can't be imported without the team (`requiredRefs`) |
 | `members.default-models` | Default models (team Models tab) | `org_default_model` | – | – | provider by reference (BYOK or AI Gateway); neither the team nor the provider reference can be dropped (`requiredRefs`) |
 | `members.prompts` | Prompts | `org_prompt`, `org_prompt_access` | – | – | confidential content (D1) |
+| `members.automations` | Automations | `automation`, `automation_revision` (current only), `automation_share` | – | – | confidential; People, Teams and model providers by reference; create once, paused; preflight |
 | `ai-gateway.limits` | Limits | `gateway_usage_limit_policy`, `gateway_usage_limit_entry`, `gateway_usage_limit_assignment` | – | pending increase requests closed when effective limits change | people the import invites, or still pending, are assigned in the same run (an invited person holds a limit like anyone else, and it applies from the moment they join); a limit's `team` and `provider` can't be dropped (that would make it a limit on everyone or on every provider), an assignment goes with a dropped team or person (`requiredRefs`) |
 | `ai-gateway.smart-routers` | Smart routers | `auto_router`, `auto_router_access`, `auto_router_model`, `auto_router_task`, `auto_router_model_task` | – | a deleted router's model id is gone; re-created routers get a new one | a model goes with its dropped provider (`requiredRefs`); preflight: no model left (block), some models left out (warning) |
 | `ai-gateway.openwork-models` | OpenWork Models | – (organization metadata) | – | turning Auto off revokes members' OpenWork Models keys | cloud only; never the subscription, tier or upstream keys |
@@ -48,17 +50,18 @@ Source of truth: `ee/apps/den-api/src/config-blobs/registry.ts` (one adapter per
 | `settings.audit` | Audit logs (settings) | `audit_policy` | – | – | only `captureOn` |
 | `settings.features` | Feature flags (`/admin`) | `organization_feature` | – | turning a feature on: a restore never turns it off (deletes are refused); a platform admin does, in `/admin` | one item per feature that is on for the organization (`resolveFeature` without member overrides: on for everyone, operator lock or organization override); id = feature key, spec `{ enabled: true }`; import only turns features on, through `updateOrganizationFeatureOverrides` (`feature_change` records the applier); platform admins only (the `/v1/admin` check: allowlisted, verified email): for anyone else the plan skips each feature with the reason, nothing to decide; preflight also skips unknown or retired keys, features not on this deployment, killed, locked off, or already on |
 
-Run `pnpm --filter @openwork-ee/den-api config-blobs:coverage` for the live numbers: 149 org-scoped tables, 60 owned by an area, 96 excluded (`excluded.ts`).
+Run `pnpm --filter @openwork-ee/den-api config-blobs:coverage` for the live table counts.
 
 ### Excluded tables (`excluded.ts`), by reason
 
 | Reason | Count | What |
 |---|---|---|
-| `runtime` | 65 | usage, logs, rollups, buckets and events (gateway, inference, telemetry, audit), sync state of sources, SCIM groups and events (pushed by the IdP), member agent checks and deliveries, sessions, workers, workflow runs |
-| `secret` | 6 | tables holding only credentials: `gateway_provider_credentials` (carried as `$secret` placeholders of `ai-gateway.providers`), LiteLLM issued keys, OpenWork Models upstream keys, analytics settings, the Slack installation, diagnostic credentials |
-| `personal` | 12 | one member's: their Gateway and inference keys, the AI Gateway API keys they create, BYOK member credentials, connected accounts, their agent, automations, artifacts, dashboard apps, intro state |
+| `runtime` | 76 | usage, logs, rollups, buckets and events (gateway, inference, telemetry, audit), sync state of sources, SCIM groups and events (pushed by the IdP), member agent checks and deliveries, sessions, workers, workflow runs |
+| `secret` | 7 | tables holding only credentials: `gateway_provider_credentials` (carried as `$secret` placeholders of `ai-gateway.providers`), LiteLLM issued keys, OpenWork Models upstream keys, analytics settings, the Slack installation, diagnostic credentials |
+| `personal` | 12 | one member's: their Gateway and inference keys, the AI Gateway API keys they create, BYOK member credentials, connected accounts, their agent, artifacts, dashboard apps, intro state |
 | `billing` | 4 | subscriptions, purchases, grants, benefit settings |
-| `platform` | 5 | feature flag change history (`feature_change`; the overrides themselves are `settings.features`), sandbox organizations, managed deployments, account follow-ups |
+| `platform` | 6 | feature flag change history (`feature_change`; the overrides themselves are `settings.features`), sandbox organizations, managed deployments, account follow-ups |
+| `not_yet` | 1 | direct member role assignments (`permission_set_member`) |
 | `config_blobs_internal` | 4 | `config_change_request`, `config_apply_run`, `config_blob_alias`, `config_blob_export` |
 
 Also never exported: the organization's name and slug (target identity; `source` info only), API keys (secrets; recreate them), billing.
@@ -122,6 +125,7 @@ Every `encryptedColumn` in `ee/packages/den-db/src/columns.ts` (AES-256-GCM, one
 | `models_analytics_settings` | `langfuse_*` |
 | `slack_assistant_installation` | `signing_secret`, `bot_token` |
 | `organization_diagnostic_credential` | `bearer_token` |
+| `organization_sandbox_link` | `encrypted_api_key` |
 | per-member credentials and tokens | `connected_account`, `llm_provider_member_credential`, `gateway_keys`, `inference_keys` |
 
 **Encrypted content that isn't a secret**: skill and plugin payloads (`config_object_version`), prompts (`org_prompt.content`), automation instructions, artifact view sources. These are encrypted at rest because they're confidential, not because they are credentials. **Decision D1: this content is exported.** The export screen warns per area that the file contains confidential content. Only the *secrets* list above is never exported.

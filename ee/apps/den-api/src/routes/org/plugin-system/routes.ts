@@ -14,7 +14,7 @@ import { binaryResponse, emptyResponse, forbiddenSchema, invalidRequestSchema, j
 import { readSkillFileBytes } from "../../../skill-file-blobs.js"
 import { skillFilesFromPayload, type SkillFileBody } from "../../../skill-files.js"
 import { SKILL_ZIP_MAX_BYTES, SkillZipError, readSkillZip, writeSkillZip } from "../../../skill-zip.js"
-import { createSkillZipUploadTicket, SKILL_ZIP_UPLOAD_PATH, SKILL_ZIP_UPLOAD_TICKET_TTL_SECONDS } from "../../../skill-zip-upload-ticket.js"
+import { createSkillZipTicket, SKILL_ZIP_TICKET_TTL_SECONDS, SKILL_ZIP_UPLOAD_PATH, skillZipDownloadPath, type SkillZipTicket } from "../../../skill-zip-ticket.js"
 import { env } from "../../../env.js"
 import type { PermissionKey } from "@openwork/types/den/permissions"
 import type { OrgRouteVariables } from "../shared.js"
@@ -221,6 +221,11 @@ const externalKeyConflictSchema = z.object({
   message: z.string().optional(),
 }).meta({ ref: "PluginArchExternalKeyConflictError" })
 
+const sourceManagedConflictSchema = z.object({
+  error: z.literal("source_managed"),
+  message: z.string().optional(),
+}).meta({ ref: "PluginArchSourceManagedError" })
+
 const marketplaceConflictSchema = z.object({
   error: z.string(),
   message: z.string().optional(),
@@ -365,6 +370,32 @@ const skillZipUploadTicketResponseSchema = z.object({
   uploadUrl: z.string().url().nullable().describe("Where to send the archive: den-api's public POST /v1/plugins/skill-zip. Null when this deployment has no public API address; upload through the usual route then."),
   expiresAt: z.string().datetime({ offset: true }),
 }).meta({ ref: "SkillZipUploadTicketResponse" })
+
+const skillZipDownloadTicketResponseSchema = z.object({
+  ticket: z.string().describe("Send as `Authorization: Bearer <ticket>` to `downloadUrl`. Works once."),
+  downloadUrl: z.string().url().nullable().describe("Where to download the archive: den-api's public GET /v1/config-objects/{configObjectId}/skill-zip. Null when this deployment has no public API address; download through the usual route then."),
+  expiresAt: z.string().datetime({ offset: true }),
+}).meta({ ref: "SkillZipDownloadTicketResponse" })
+
+function issueSkillZipTicket(c: OrgContext, route: { method: SkillZipTicket["method"]; path: string }) {
+  const signInSessionId = c.get("signInSessionId")
+  const user = c.get("user")
+  if (!signInSessionId || !user || c.get("apiKey") || !c.get("session")?.token) {
+    throw new PluginArchAuthorizationError(403, "forbidden", `Tickets are for members signed in to the web app. Call ${route.method} ${route.path} directly.`, "browser_session_required")
+  }
+  const issued = createSkillZipTicket({
+    sessionId: signInSessionId,
+    userId: user.id,
+    organizationId: actorContext(c).organizationContext.organization.id,
+    method: route.method,
+    path: route.path,
+  }, { secret: env.betterAuthSecret })
+  return {
+    ticket: issued.ticket,
+    url: env.apiPublicUrl ? `${env.apiPublicUrl.replace(/\/+$/, "")}${route.path}` : null,
+    expiresAt: issued.expiresAt.toISOString(),
+  }
+}
 
 const skillZipBodyLimit = bodyLimit({
   maxSize: SKILL_ZIP_MAX_BYTES + 64 * 1024,
@@ -545,6 +576,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
         401: jsonResponse("The caller must be signed in to create config object versions.", unauthorizedSchema),
         403: jsonResponse("The caller lacks permission to edit this config object.", forbiddenSchema),
         404: jsonResponse("The config object could not be found.", notFoundSchema),
+        409: jsonResponse("The config object is synced from a connected source and is read-only (source_managed). Change it in the source repository.", sourceManagedConflictSchema),
       },
     }),
     async (c: OrgContext) => {
@@ -570,6 +602,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
         401: jsonResponse("The caller must be signed in to update skills.", unauthorizedSchema),
         403: jsonResponse("The caller lacks permission to edit this skill.", forbiddenSchema),
         404: jsonResponse("The skill could not be found.", notFoundSchema),
+        409: jsonResponse("The skill is synced from a connected source and is read-only (source_managed). Change it in the source repository.", sourceManagedConflictSchema),
         413: jsonResponse("The archive is larger than 40 MB.", invalidRequestSchema),
       },
     }),
@@ -590,6 +623,34 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
             value: { rawSourceText: upload.skillMarkdown, normalizedPayloadJson: { files: upload.files } },
           }),
         }, 201)
+      } catch (error) {
+        return routeErrorResponse(c, error)
+      }
+    })
+
+  withPluginArchOrgContext(app, "post", pluginArchRoutePaths.configObjectSkillZipDownloadTicket,
+    paramValidator(configObjectParamsSchema),
+    describeRoute({
+      "x-mcp": false,
+      "x-mcp-reason": "browser_session_only",
+      tags: ["Config Objects"],
+      summary: "Get a ticket to download a skill ZIP directly",
+      description: `Signs a ticket that stands in for the caller's sign-in session on GET /v1/config-objects/{configObjectId}/skill-zip for this skill only, so a browser can download a large archive straight from den-api instead of through the web app's proxy. Send it as \`Authorization: Bearer <ticket>\` to \`downloadUrl\`. It works once and expires after ${SKILL_ZIP_TICKET_TTL_SECONDS} seconds. Only a signed-in member who can view the skill gets one; API keys and agent tokens download directly instead.`,
+      responses: {
+        201: jsonResponse("Download ticket issued.", skillZipDownloadTicketResponseSchema),
+        400: jsonResponse("The config object is not a skill.", invalidRequestSchema),
+        401: jsonResponse("The caller must be signed in to download skills.", unauthorizedSchema),
+        403: jsonResponse("The caller cannot view this skill, or did not sign in with a browser session.", forbiddenSchema),
+        404: jsonResponse("The skill could not be found.", notFoundSchema),
+      },
+    }),
+    async (c: OrgContext) => {
+      try {
+        const params = validParam<z.infer<typeof configObjectParamsSchema>>(c)
+        const detail = await getConfigObjectDetail(actorContext(c), normalizeDenTypeId("configObject", params.configObjectId))
+        if (detail.objectType !== "skill") throw new PluginArchRouteFailure(400, "not_a_skill", "Only a skill can be downloaded as a ZIP archive.")
+        const issued = issueSkillZipTicket(c, { method: "GET", path: skillZipDownloadPath(detail.id) })
+        return c.json({ ticket: issued.ticket, downloadUrl: issued.url, expiresAt: issued.expiresAt }, 201)
       } catch (error) {
         return routeErrorResponse(c, error)
       }
@@ -985,7 +1046,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
       "x-mcp-reason": "browser_session_only",
       tags: ["Plugins"],
       summary: "Get a ticket to upload a skill ZIP directly",
-      description: `Signs a ticket that stands in for the caller's sign-in session on POST /v1/plugins/skill-zip only, so a browser can send a large archive straight to den-api instead of through the web app's proxy. Send it as \`Authorization: Bearer <ticket>\` to \`uploadUrl\`. It works once and expires after ${SKILL_ZIP_UPLOAD_TICKET_TTL_SECONDS} seconds. Only a signed-in member who may create plugins gets one; API keys and agent tokens upload directly instead.`,
+      description: `Signs a ticket that stands in for the caller's sign-in session on POST /v1/plugins/skill-zip only, so a browser can send a large archive straight to den-api instead of through the web app's proxy. Send it as \`Authorization: Bearer <ticket>\` to \`uploadUrl\`. It works once and expires after ${SKILL_ZIP_TICKET_TTL_SECONDS} seconds. Only a signed-in member who may create plugins gets one; API keys and agent tokens upload directly instead.`,
       responses: {
         201: jsonResponse("Upload ticket issued.", skillZipUploadTicketResponseSchema),
         401: jsonResponse("The caller must be signed in to import skills.", unauthorizedSchema),
@@ -997,21 +1058,8 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
         const context = actorContext(c)
         await requirePluginArchCapability(context, "plugin.create")
         await requirePluginArchCapability(context, "config_object.create")
-        const signInSessionId = c.get("signInSessionId")
-        const user = c.get("user")
-        if (!signInSessionId || !user || c.get("apiKey") || !c.get("session")?.token) {
-          throw new PluginArchAuthorizationError(403, "forbidden", "Upload tickets are for members signed in to the web app. Send the archive to POST /v1/plugins/skill-zip directly.", "browser_session_required")
-        }
-        const issued = createSkillZipUploadTicket({
-          sessionId: signInSessionId,
-          userId: user.id,
-          organizationId: context.organizationContext.organization.id,
-        }, { secret: env.betterAuthSecret })
-        return c.json({
-          ticket: issued.ticket,
-          uploadUrl: env.apiPublicUrl ? `${env.apiPublicUrl.replace(/\/+$/, "")}${SKILL_ZIP_UPLOAD_PATH}` : null,
-          expiresAt: issued.expiresAt.toISOString(),
-        }, 201)
+        const issued = issueSkillZipTicket(c, { method: "POST", path: SKILL_ZIP_UPLOAD_PATH })
+        return c.json({ ticket: issued.ticket, uploadUrl: issued.url, expiresAt: issued.expiresAt }, 201)
       } catch (error) {
         return routeErrorResponse(c, error)
       }

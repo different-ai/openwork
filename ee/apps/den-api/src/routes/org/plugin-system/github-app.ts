@@ -44,6 +44,7 @@ type GithubRepositorySummary = {
 export type GithubRepositoryTreeEntry = {
   id: string
   kind: "blob" | "tree"
+  mode?: string | null
   path: string
   sha: string | null
   size: number | null
@@ -725,6 +726,7 @@ export async function getGithubRepositoryTree(input: {
   const treeResponse = await requestGithubJson<{
     truncated?: boolean
     tree?: Array<{
+      mode?: string
       path?: string
       sha?: string
       size?: number
@@ -747,6 +749,7 @@ export async function getGithubRepositoryTree(input: {
         return [{
           id: path,
           kind,
+          ...(typeof entry.mode === "string" ? { mode: entry.mode } : {}),
           path,
           sha: typeof entry.sha === "string" ? entry.sha : null,
           size: typeof entry.size === "number" ? entry.size : null,

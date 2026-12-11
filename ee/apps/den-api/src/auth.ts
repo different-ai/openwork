@@ -154,6 +154,7 @@ import {
 } from "./device-authorization.js";
 import { WORKBOT_OAUTH_CLIENT_ID } from "./workbot/config.js";
 import { DEN_LIMITED_BETTER_AUTH_PATHS } from "./auth-rate-limits.js";
+import { hasScimRateLimitContext } from "./scim-rate-limit.js";
 import { MCP_SESSION_REVOKED_GRANT_DESCRIPTION } from "./oauth-token-rate-limit-observability.js";
 import { CLIENT_IP_IPV6_SUBNET, RESOLVED_CLIENT_IP_HEADER } from "./client-ip.js";
 import { ensureWorkbotOAuthClient } from "./workbot/oauth-client.js";
@@ -1581,6 +1582,8 @@ export const auth = betterAuth({
     customRules: {
       ...Object.fromEntries(DEN_LIMITED_BETTER_AUTH_PATHS.map((path) => [path, false] as const)),
       "/oauth2/token": false,
+      "/scim/v2/*": (_request, rule) => hasScimRateLimitContext() ? false : rule,
+      "/scim/v2/*/*": (_request, rule) => hasScimRateLimitContext() ? false : rule,
       "/get-session": {
         window: 60,
         max: 120,

@@ -141,6 +141,8 @@ import { useSessionFindStore } from "./find-store";
 import { getSessionActivityStatusLabel, useSessionActivityStore, type SessionActivityStatus } from "@/react-app/domains/session/status/session-activity-store";
 import { PermissionApprovalPanel } from "@/react-app/domains/session/chat/permission-approval-modal";
 import { ComputerRequestPanel } from "@/react-app/domains/session/computer/computer-request-panel";
+import { PrivateValueKeysPill } from "@/react-app/domains/session/computer/private-value-keys-pill";
+import { PrivateValueReceipts } from "@/react-app/domains/session/computer/private-value-receipts";
 import { clearPrivateInput, useComputerRequest, useComputerStore } from "@/react-app/domains/session/computer/computer-store";
 import { QuestionPanel } from "@/react-app/domains/session/modals/question-modal";
 import { AgentFormCard } from "@/react-app/domains/session/modals/agent-form-card";
@@ -2236,7 +2238,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     remoteTrackerOwner,
     subagentTrackerParentActive,
   );
-  const subagentTrackerShown = subagentTrackerToolCallIds.size > 0 || remoteTrackerTasks.length > 0;
+  const showLocalSubagentTracker = !archived && subagentTrackerToolCallIds.size > 0;
+  const subagentTrackerShown = showLocalSubagentTracker || remoteTrackerTasks.length > 0;
   const shellBook = useBackgroundShellStore((state) => state.booksByWorkspaceId[props.workspaceId]);
   const runningShells = shellBook?.running;
   const backgroundShells = useMemo(() => sessionBackgroundShells(runningShells, props.sessionId), [runningShells, props.sessionId]);
@@ -2869,6 +2872,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         onStoppedQuestions: (sessionID, rejected, pending, snapshotStartedAt) => settleStoppedSessionQuestions(props.workspaceId, sessionID, rejected, pending, snapshotStartedAt),
       }));
   }, [baseRenderedMessages, interruptionClient, props.workspaceId, props.sessionId, props.opencodeBaseUrl, props.workspaceRoot]);
+
+  const stopSubagent = useCallback((childId: string) => {
+    const job = runningJobs.find(job => job.kind === "subagent" && job.childSessionId === childId);
+    return job ? cancelJob(job.id) : handleStopSubagentSession(childId);
+  }, [runningJobs, cancelJob, handleStopSubagentSession]);
 
   const handleAbort = useCallback(async () => {
     if (pendingStopsRef.current.has(sessionOwner)) return;
@@ -4033,7 +4041,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       onEditUserMessage={handleEditUserMessage}
                       onOpenSubagentSession={openChild}
                       onOpenRemoteTask={props.onOpenRemoteTask ? openRemoteTask : undefined}
-                      onStopSubagentSession={archived ? undefined : handleStopSubagentSession}
+                      onStopSubagentSession={archived ? undefined : stopSubagent}
                       composerSubagentToolCallIds={subagentTrackerToolCallIds}
                       onResumeInterrupted={canRetryFailedTurn && retryOwner === "transcript" ? handleResumeInterrupted : undefined}
                       onRunCommand={!archived && archiveStateKnown && !archiveHeld ? handleRunCommand : undefined}
@@ -4054,6 +4062,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                           messageIdReplacements={pendingReconciliation.messageIdReplacements}
                           viewport={messageViewport}
                           messages={visibleMessages}
+                          runningJobs={archived ? NO_RUNNING_JOBS : runningJobs}
+                          hideBackgroundAgentsBanner={showLocalSubagentTracker}
                           sessionErrorHandled={hideGatewayError || hideDirectGatewayError || showDirectErrorAboveTranscript}
                           status={status}
                           activityStatus={effectiveActivityStatus}
@@ -4069,6 +4079,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                 </OpenTargetProvider>
               </DevProfiler>
               <extensions.TranscriptFooter sessionId={props.sessionId} />
+              <PrivateValueReceipts sessionId={props.sessionId} />
               </>
             )}
             </SessionHistoryBoundary>
@@ -4154,7 +4165,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         <SessionHeaderComputerPicker key={props.sessionId} target={computerTarget} />
         <ReactSessionComposer
           inlineSuggestions={true}
-          sandboxModeControl={<SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} />}
+          sandboxModeControl={<><SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} /><PrivateValueKeysPill sessionId={props.sessionId} /></>}
           runModeControl={<WorkspaceRunModeMenu client={props.client} workspaceId={props.workspaceId} busy={runModeBusy} />}
           computerMentions={computerTarget.visible && !computerTarget.lockedReason && !computerTarget.pending ? {
             computers: computerTarget.computers,
@@ -4261,12 +4272,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                     parentActive={subagentTrackerParentActive}
                     syncDegraded={runSyncHealth.degraded}
                     onOpenSubagentSession={openChild}
-                    onStopSubagentSession={childId => {
-                      const job = runningJobs.find(job => job.kind === "subagent" && job.childSessionId === childId);
-                      return job ? cancelJob(job.id) : handleStopSubagentSession(childId);
-                    }}
+                    onStopSubagentSession={stopSubagent}
                     jobs={runningJobs}
-                    includeLocal={subagentTrackerToolCallIds.size > 0}
+                    includeLocal={showLocalSubagentTracker}
                     parts={subagentTrackerParts}
                     remote={remoteTrackerTasks.length > 0 ? {
                       tasks: remoteTrackerTasks,

@@ -57,7 +57,7 @@ test("a program runs with a value from a command in its environment, after one c
   const { calls, asked, notes, use } = world();
   const result = await use({ values: [{ name: "GH_TOKEN", command: READ_TOKEN }], run: { command: ["gh", "api", "user"] }, cwd: "/work" });
   assert.equal(result.ok, true, JSON.stringify(result));
-  assert.deepEqual(asked[0].request, { use: { kind: "run", command: ["gh", "api", "user"] }, fills: [{ field: "$GH_TOKEN", command: READ_TOKEN }] });
+  assert.deepEqual(asked[0].request, { use: { kind: "run", command: ["gh", "api", "user"] }, names: ["GH_TOKEN"], workspace: "/work", fills: [{ field: "$GH_TOKEN", command: READ_TOKEN }] });
   assert.deepEqual(calls.map((call) => Array.isArray(call) ? call[0] : call), ["approve", "source", "run"]);
   assert.deepEqual(calls[2][2], [{ name: "GH_TOKEN", value: TOKEN }]);
   assert.equal(calls[2][3], "/work");
@@ -71,7 +71,7 @@ test("a request carries a pasted value at its header place, and the card names t
   const request = { method: "GET", url: "https://api.example.com/v1/me?x=1", headers: { Authorization: "Bearer {{TOKEN}}" } };
   const result = await use({ values: [{ name: "TOKEN", ask: "Example token" }], request });
   assert.equal(result.ok, true, JSON.stringify(result));
-  assert.deepEqual(asked[0].request, { use: { kind: "request", method: "GET", url: "https://api.example.com/v1/me", origin: "https://api.example.com", digest: requestDigest(request) }, fills: [{ field: "header Authorization", ask: "Example token" }] });
+  assert.deepEqual(asked[0].request, { use: { kind: "request", method: "GET", url: "https://api.example.com/v1/me", origin: "https://api.example.com", digest: requestDigest(request) }, names: ["TOKEN"], workspace: undefined, fills: [{ field: "header Authorization", ask: "Example token" }] });
   assert.deepEqual(calls[1][2], [{ name: "TOKEN", value: PASTED }]);
   assert.equal(notes[0].source, "paste");
   assert.equal(notes[0].site, "GET https://api.example.com/v1/me");
@@ -117,6 +117,7 @@ test("a command that needs a session key gets the one pasted on the card, and th
   const result = await keyed.use({ values: [{ name: "PASS", command: BW, unlock: { env: "BW_SESSION", ask: "Bitwarden session key" }, as: "file" }], run: { command: ["deploy"] } });
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.deepEqual(keyed.asked[0].request.fills, [{ field: "file in $PASS", command: BW, needs: "BW_SESSION" }, { unlock: "BW_SESSION", program: BW[0], ask: "Bitwarden session key" }]);
+  assert.deepEqual(keyed.asked[0].request.names, ["PASS", null]);
   assert.deepEqual(keyed.calls[2][2], [{ name: "PASS", as: "file", value: TOKEN }]);
   assert.equal(keyed.core.redactText(`k ${KEY} v ${TOKEN}`), "k [secret] v [secret]");
 });
@@ -195,4 +196,30 @@ test("a run that fails to start, or a request that gets no answer, says so and i
   const result = await lost.use({ values: [{ name: "A", command: READ_TOKEN }], request: { method: "POST", url: "https://e.example/x", body: "{{A}}" } });
   assert.equal(result.code, "request_failed");
   assert.ok(clean(result));
+});
+
+test("a value pasted in place of a command is the one used, and the command the person declined never runs, with or without its key", async () => {
+  const pasteAll = (requested) => ({ approved: true, values: requested.fills.map((fill) => fill.command ? PASTED : null), keep: requested.fills.map(() => false) });
+  const plain = world({ approve: pasteAll });
+  const result = await plain.use({ values: [{ name: "GH_TOKEN", command: READ_TOKEN }], run: { command: ["gh", "api", "user"] } });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(plain.calls.filter((call) => Array.isArray(call) && call[0] === "source"), []);
+  assert.deepEqual(plain.calls.find((call) => Array.isArray(call) && call[0] === "run")?.[2], [{ name: "GH_TOKEN", value: PASTED }]);
+  assert.deepEqual(plain.notes.map((note) => [note.source, note.result, note.program]), [["paste", "filled", undefined]]);
+  assert.ok(clean(result));
+
+  const locked = world({ approve: pasteAll });
+  const keyed = await locked.use({ values: [{ name: "SITE_PASSWORD", command: BW, unlock: { env: "BW_SESSION", ask: "Vault session key" } }], run: { command: ["deploy"] } });
+  assert.equal(keyed.ok, true, JSON.stringify(keyed));
+  assert.deepEqual(locked.calls.filter((call) => Array.isArray(call) && call[0] === "source"), []);
+});
+
+test("the card is told the name a kept value is actually found under, so an approval for one kept value never covers another", async () => {
+  const { core, asked, use } = world();
+  core.remember(PASTED);
+  core.keep({ sessionId: SESSION, site: "https://api.example.com", label: "ACCESS_TOKEN", value: PASTED });
+  const result = await use({ values: [{ name: "TOKEN", ask: "ACCESS_TOKEN" }], request: { method: "GET", url: "https://api.example.com/v1/me", headers: { Authorization: "Bearer {{TOKEN}}" } } });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(asked[0].request.names, ["ACCESS_TOKEN"]);
+  assert.equal(asked[0].request.fills[0].kept, true);
 });

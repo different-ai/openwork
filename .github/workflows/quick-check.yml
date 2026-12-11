@@ -243,6 +243,8 @@ jobs:
         with:
           engine: "false"
           evals: "false"
+      - name: Test the Den Web Config export proxy
+        run: pnpm --dir ee/apps/den-api exec tsx --conditions=development --test ../den-web/app/api/browser/v1/config-export-proxy.test.ts
       - name: Typecheck changed packages and their dependents
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -293,14 +295,26 @@ jobs:
         run: pnpm --filter @openwork-ee/den-db exec tsx --test 'test/migration-hygiene*.test.ts'
       - name: Test the mail transports (EMAIL_URL, SMTP, Amazon SES)
         run: pnpm --dir packages/email test
-      - name: Build the Den API's workspace dependencies
-        run: pnpm --filter @openwork-ee/den-api build:workspace-dependencies
+      - name: Build Den DB and package the Den API
+        run: pnpm --filter @openwork-ee/den-api build
+      - name: Test the shipped Den DB codec and Den API startup fence
+        run: |
+          node --test ee/packages/den-db/test/supplementary-text.packaged.test.mjs
+          pnpm --filter @openwork-ee/den-db exec node --import tsx --test test/supplementary-text.test.ts test/supplementary-text-repair.test.ts test/supplementary-text-acquisition.test.ts
+          pnpm --filter @openwork-ee/den-api exec node --import tsx --test test/server-supplementary-text.test.ts
       - name: Test Slack file uploads against a mocked Slack
         run: pnpm --filter @openwork-ee/den-api test:slack-uploads
       - name: Test Den remote session report classification
         run: pnpm --filter @openwork-ee/den-api test:remote-session-report
       - name: Wait for MySQL
         run: docker compose -p openwork-den-local -f packaging/docker/docker-compose.web-local.yml -f packaging/docker/docker-compose.ci-mysql.yml up -d --wait mysql
+      - name: Test the packaged Den API and legacy repair with restricted MySQL grants
+        env:
+          DEN_STARTUP_TEST_PACKAGED: "1"
+          OPENWORK_MIGRATION_TEST_RESTRICTED_ONLY: "1"
+        run: |
+          DEN_STARTUP_TEST_MYSQL_URL="$DATABASE_URL" pnpm --filter @openwork-ee/den-api exec node --import tsx --test test/server-entrypoint.mysql.test.ts
+          OPENWORK_MIGRATION_TEST_MYSQL_URL="${DATABASE_URL%/*}/exp_den_quick" pnpm --filter @openwork-ee/den-db exec node --import tsx --test test/resumable-migrate.mysql.test.ts
       - name: Run the security tests, audit route coverage and Spectral lint
         run: |
           set -euo pipefail
@@ -408,6 +422,8 @@ jobs:
           node --conditions=development --test
           apps/desktop/electron/private-values.test.mjs
           apps/desktop/electron/private-value-standing.test.mjs
+          apps/desktop/electron/private-value-layers.test.mjs
+          packages/types/test/private-value-layers.test.ts
           apps/desktop/electron/session-runner-computer-requests.test.mjs
           apps/desktop/electron/computer-local-diagnostics.test.mjs
 

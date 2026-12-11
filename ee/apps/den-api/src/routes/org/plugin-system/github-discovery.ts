@@ -5,12 +5,14 @@ import {
 } from "./agent-plugin-v1.js"
 import type { AgentPluginV1Version } from "./agent-plugin-v1.js"
 import { createHash } from "node:crypto"
+import { checkSkillFileSizes } from "../../../skill-files.js"
 
 type GithubDiscoveryTreeEntryKind = "blob" | "tree"
 
 export type GithubDiscoveryTreeEntry = {
   id: string
   kind: GithubDiscoveryTreeEntryKind
+  mode?: string | null
   path: string
   sha: string | null
   size: number | null
@@ -467,11 +469,12 @@ function agentPluginAssetWarnings(input: {
     )).length
   }, 0)
   return extraAssetCount > 0
-    ? [`${extraAssetCount} additional skill file${extraAssetCount === 1 ? " was" : "s were"} found. OpenWork imports them with the skill; files over the size limits are left out.`]
+    ? [`${extraAssetCount} additional skill file${extraAssetCount === 1 ? " was" : "s were"} found. OpenWork syncs them with the skill. A skill with a symbolic link or a file over the size limits keeps its last synced version until that file is fixed.`]
     : []
 }
 
 export type GithubSkillFolderFile = {
+  mode?: string | null
   path: string
   repositoryPath: string
   sha: string
@@ -487,9 +490,27 @@ export function githubSkillFolderFiles(input: { skillPath: string; treeEntries: 
     .flatMap((entry) => {
       const path = normalizePath(entry.path)
       if (entry.kind !== "blob" || !entry.sha || path === skillPath || !path.startsWith(prefix)) return []
-      return [{ path: path.slice(prefix.length), repositoryPath: path, sha: entry.sha, size: entry.size }]
+      return [{ ...(entry.mode ? { mode: entry.mode } : {}), path: path.slice(prefix.length), repositoryPath: path, sha: entry.sha, size: entry.size }]
     })
     .sort((a, b) => a.path.localeCompare(b.path))
+}
+
+export type GithubSkillFolderProblem = { file: string | null; problem: string }
+
+const GITHUB_SYMLINK_MODE = "120000"
+
+export function githubSkillFolderRepositoryPath(files: readonly GithubSkillFolderFile[], path: string | null): string | null {
+  if (path === null) return null
+  return files.find((file) => file.path === path)?.repositoryPath ?? path
+}
+
+export function githubSkillFolderProblem(files: readonly GithubSkillFolderFile[]): GithubSkillFolderProblem | null {
+  const link = files.find((file) => file.mode === GITHUB_SYMLINK_MODE)
+  if (link) {
+    return { file: link.repositoryPath, problem: "This is a symbolic link. OpenWork syncs files, not links: commit the file itself in its place." }
+  }
+  const sizeProblem = checkSkillFileSizes(files)
+  return sizeProblem ? { file: githubSkillFolderRepositoryPath(files, sizeProblem.path), problem: sizeProblem.message } : null
 }
 
 export function githubSkillFolderRevisionRef(input: { skillSha: string; files: readonly GithubSkillFolderFile[] }): string {

@@ -13,10 +13,10 @@ export const TRUEFOUNDRY_PRIORITY_PROVIDERS: readonly string[] = [
 const ACCOUNT_HINTS: ReadonlyArray<[RegExp, readonly string[]]> = [
   [/azure/, ["azure", "openai"]],
   [/openai|gpt/, ["openai"]],
+  [/bedrock|aws/, ["amazon-bedrock", "anthropic"]],
   [/anthropic|claude/, ["anthropic"]],
   [/vertex/, ["google-vertex", "google-vertex-anthropic", "google"]],
   [/google|gemini/, ["google", "google-vertex"]],
-  [/bedrock|aws/, ["amazon-bedrock", "anthropic"]],
   [/mistral/, ["mistral"]],
   [/xai|grok/, ["xai"]],
   [/deepseek/, ["deepseek"]],
@@ -44,16 +44,50 @@ function withoutDate(value: string) {
   return value.replace(/[-_@](?:\d{4}-\d{2}-\d{2}|\d{8})$/, "")
 }
 
+function hintedProviders(account: string | null, known: ReadonlySet<string>): string[] {
+  if (!account) return []
+  const name = account.toLowerCase()
+  return [...(known.has(name) ? [name] : []), ...ACCOUNT_HINTS.flatMap(([pattern, ids]) => pattern.test(name) ? ids : [])]
+}
+
+export function isTrueFoundryAzure(value: string | null): boolean {
+  return value !== null && /(?:^|[-_/])(?:azure|foundry)(?:$|[-_/])/i.test(value)
+}
+
+const EXACT_PROVIDER_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  "aws-bedrock": ["amazon-bedrock"],
+  bedrock: ["amazon-bedrock"],
+  "bedrock-mantle": ["amazon-bedrock-mantle"],
+  "aws-claude-platform": ["amazon-bedrock-mantle"],
+  "azure-openai": ["azure"],
+  "azure-foundry": ["microsoft-foundry", "azure", "azure-cognitive-services"],
+  "microsoft-foundry": ["microsoft-foundry", "azure", "azure-cognitive-services"],
+  vertex: ["google-vertex", "google-vertex-anthropic"],
+  "google-vertex": ["google-vertex", "google-vertex-anthropic"],
+  gemini: ["google"],
+  "mistral-ai": ["mistral"],
+  "perplexity-ai": ["perplexity"],
+  "together-ai": ["togetherai"],
+}
+
+function exactProviderHints(account: string | null, providerHint: string | null, known: ReadonlySet<string>): readonly string[] {
+  if (providerHint) {
+    const hint = providerHint.toLowerCase()
+    return Object.hasOwn(EXACT_PROVIDER_ALIASES, hint) ? EXACT_PROVIDER_ALIASES[hint] ?? [] : [hint]
+  }
+  if (!account) return []
+  const name = account.toLowerCase()
+  if (known.has(name)) return [name]
+  if (isTrueFoundryAzure(name)) return name.includes("foundry") ? EXACT_PROVIDER_ALIASES["microsoft-foundry"] ?? [] : ["azure"]
+  if (name.includes("vertex")) return EXACT_PROVIDER_ALIASES.vertex ?? []
+  if (/bedrock|aws/.test(name)) return ["amazon-bedrock"]
+  return ACCOUNT_HINTS.find(([pattern]) => pattern.test(name))?.[1].slice(0, 1) ?? []
+}
+
 export function trueFoundrySearchOrder(account: string | null, providers: readonly Pick<ModelsDevProvider, "id">[]): string[] {
   const known = new Set(providers.map((provider) => provider.id))
-  const hinted: string[] = []
-  if (account) {
-    const name = account.toLowerCase()
-    if (known.has(name)) hinted.push(name)
-    for (const [pattern, ids] of ACCOUNT_HINTS) if (pattern.test(name)) hinted.push(...ids)
-  }
-  const rest = providers.map((provider) => provider.id).sort()
-  return [...new Set([...hinted, ...TRUEFOUNDRY_PRIORITY_PROVIDERS, ...rest])].filter((id) => known.has(id))
+  const order = new Set([...hintedProviders(account, known), ...TRUEFOUNDRY_PRIORITY_PROVIDERS, ...[...known].sort()])
+  return [...order].filter((id) => known.has(id))
 }
 
 export function matchInProvider(name: string, models: readonly ModelsDevModel[]): ModelsDevModel | null {
@@ -84,43 +118,78 @@ export function matchTrueFoundryModel(id: string, providers: readonly ModelsDevP
   return null
 }
 
-export function trueFoundryModelConfig(id: string, match: { provider: ModelsDevProvider; model: ModelsDevModel } | null): JsonRecord {
+export function trueFoundryModelConfig(id: string, match: ReturnType<typeof matchTrueFoundryModel>, includeCost = true): JsonRecord {
   if (!match) return { id, name: id, tool_call: true, modalities: { input: ["text"], output: ["text"] } }
-  const facts = Object.fromEntries([...COPIED_FACTS, ...PRICE_FACTS].flatMap((key) => match.model.config[key] === undefined ? [] : [[key, match.model.config[key]]]))
+  const facts = Object.fromEntries([...COPIED_FACTS, ...(includeCost ? PRICE_FACTS : [])].flatMap((key) => match.model.config[key] === undefined ? [] : [[key, match.model.config[key]]]))
   return { tool_call: true, modalities: { input: ["text"], output: ["text"] }, ...facts, id, name: match.model.name }
 }
 
-export function trueFoundryVirtualModelConfig(id: string, targets: readonly string[], providers: readonly ModelsDevProvider[]): JsonRecord {
+export function matchTrueFoundryFirstPartyDirect(id: string, providers: readonly ModelsDevProvider[]): ReturnType<typeof matchTrueFoundryModel> {
+  const { account, model } = splitTrueFoundryModelId(id)
+  if (!account || !model) return null
+  const name = account.toLowerCase()
+  if (/(?:^|[-_])(?:azure|foundry|bedrock|vertex|aws|route|virtual|proxy|custom)/.test(name)) return null
+  const providerId = /^(openai|anthropic)(?:$|[-_])/.exec(name)?.[1]
+  const provider = providers.find((entry) => entry.id === providerId)
+  const exact = provider?.models.find((entry) => entry.id === model)
+  return provider && exact ? { provider, model: exact } : null
+}
+
+export function withoutTrueFoundryPricing(config: JsonRecord): JsonRecord {
+  const { cost: _cost, pricingProvenance: _provenance, pricingTargets, ...facts } = config
+  return pricingTargets === undefined ? facts : { ...facts, pricingTargets: [] }
+}
+
+export type TrueFoundryConcreteModel = { modelId: string | null; account: string | null; providerHint: string | null }
+
+export function matchTrueFoundryConcreteModel(
+  id: string,
+  providers: readonly ModelsDevProvider[],
+  integration?: TrueFoundryConcreteModel,
+) {
+  const { account, model } = splitTrueFoundryModelId(id)
+  const accountName = integration?.account ?? account
+  const azure = isTrueFoundryAzure(integration?.providerHint ?? accountName)
+  const nativeId = integration ? integration.modelId : azure ? null : model
+  const byId = new Map(providers.map((provider) => [provider.id, provider]))
+  const hints = exactProviderHints(accountName, integration?.providerHint ?? null, new Set(byId.keys()))
+  const order = hints.length ? hints : TRUEFOUNDRY_PRIORITY_PROVIDERS
+  const match = !nativeId || /^arn:/i.test(nativeId) ? null : order.flatMap((providerId) => {
+    const provider = byId.get(providerId)
+    const model = provider?.models.find((entry) => entry.id === nativeId)
+    return provider && model ? [{ provider, model }] : []
+  })[0] ?? null
+  const nativeCapabilities = !match && integration && nativeId && !/^arn:/i.test(nativeId) ? matchTrueFoundryModel(nativeId, providers) : null
+  const capabilities = match ?? nativeCapabilities ?? (integration && !azure ? matchTrueFoundryModel(id, providers) : null)
+  return { match, capabilities }
+}
+
+export type TrueFoundryServingTarget = { target: string; integration?: TrueFoundryConcreteModel; aliases?: readonly string[] }
+
+export function trueFoundryVirtualModelConfig(id: string, targets: readonly TrueFoundryServingTarget[], providers: readonly ModelsDevProvider[]): JsonRecord {
   const base = trueFoundryModelConfig(id, null)
-  const matches = [...new Set(targets)].map((target) => {
-    const { model } = splitTrueFoundryModelId(target)
-    const candidates = providers.flatMap((provider) =>
-      provider.models.filter((entry) => entry.id === model).map((entry) => ({ provider: provider.id, model: entry })),
-    )
-    return { target, candidates }
-  })
-  const configs = matches.flatMap(({ candidates }) => candidates.map(({ model }) => model.config))
-  const first = matches.every(({ candidates }) => candidates.length > 0) ? configs[0] : undefined
+  const matches = targets.map(({ target, integration, aliases }) => ({
+    target, aliases, ...matchTrueFoundryConcreteModel(target, providers, integration),
+  }))
+  const configs = matches.flatMap(({ capabilities }) => capabilities ? [capabilities.model.config] : [])
+  const first = configs.length === matches.length ? configs[0] : undefined
   const common = Object.fromEntries(COPIED_FACTS.flatMap((key) => {
     const value = first?.[key]
     return value !== undefined && configs.every((config) => isDeepStrictEqual(config[key], value)) ? [[key, value]] : []
   }))
-  const pricingTargets = matches.map(({ target, candidates }) => {
-    const cost = candidates[0]?.model.config.cost
-    const agreed = cost != null && candidates.every(({ model }) => isDeepStrictEqual(model.config.cost, cost))
-    return {
-      target,
-      sources: candidates.map(({ provider, model }) => ({ provider, model: model.id })),
-      cost: agreed ? cost : null,
-    }
-  })
+  const pricingTargets = matches.map(({ target, aliases, match }) => ({
+    target,
+    ...(aliases?.length ? { aliases } : {}),
+    sources: match ? [{ provider: match.provider.id, model: match.model.id }] : [],
+    cost: match?.model.config.cost ?? null,
+  }))
   const cost = pricingTargets[0]?.cost
   const uniform = cost != null && pricingTargets.every((entry) => isDeepStrictEqual(entry.cost, cost))
   return { ...base, ...common, ...(uniform ? { cost } : {}), pricingTargets, tool_call: !configs.some((config) => config.tool_call === false) }
 }
 
 export function servedTrueFoundryModel<T extends { config: JsonRecord }>(model: T, trackUsageCosts: boolean): T {
-  const { pricingTargets: _targets, ...served } = model.config
+  const { pricingTargets: _targets, pricingProvenance: _provenance, ...served } = model.config
   const config = trackUsageCosts ? served : Object.fromEntries(Object.entries(served).filter(([key]) => key !== "cost"))
   return { ...model, config }
 }
