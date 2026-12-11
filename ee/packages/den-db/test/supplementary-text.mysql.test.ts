@@ -5,7 +5,7 @@ import mysql, { type ResultSetHeader } from "mysql2/promise"
 import { eq } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/mysql2"
 import { mysqlTable, varchar } from "drizzle-orm/mysql-core"
-import { configureSupplementaryTextStorage, createDenDb } from "../src/client.ts"
+import { probeSupplementaryTextStorage, createDenDb } from "../src/client.ts"
 import { localConnectionConfig } from "../scripts/dev-migrate.ts"
 import { record } from "../scripts/migration-baseline.ts"
 import { ensureSupplementaryTextColumns, supplementaryTextColumnsWithoutUtf8mb4, type Executor } from "../src/schema-repairs.ts"
@@ -64,7 +64,13 @@ async function fixture(charset: "utf8mb3" | "utf8mb4", run: (fixture: { executor
       for (const table of ["plugin", "marketplace"]) {
         await executor.query(`CREATE TABLE \`${table}\` (\`id\` varchar(64) NOT NULL PRIMARY KEY, \`name\` varchar(255) NOT NULL, \`description\` text, ${timestamps})`)
       }
-      await run({ executor, db: drizzle(connection), configure: () => configureSupplementaryTextStorage(client) })
+      await executor.query("CREATE TABLE den_instance (singleton varchar(16) PRIMARY KEY, instance_id varchar(64) NOT NULL)")
+      await executor.query("INSERT INTO den_instance (singleton, instance_id) VALUES ('text-repair', 'clear')")
+      await run({ executor, db: drizzle(connection), configure: async () => {
+        const columns = await probeSupplementaryTextStorage(client)
+        setSupplementaryTextFolding(columns.length > 0)
+        return columns
+      } })
     } finally {
       setSupplementaryTextFolding(false)
       await client.end()
@@ -100,7 +106,8 @@ test("emoji are stored on a utf8mb3 database before and after the column repair"
   await db.insert(configObject).values({ id: "native", organizationId: "org", title: "native 🚀", description: emojiDescription, searchText: literal })
   const rows = await db.select().from(configObject).orderBy(configObject.id)
   assert.deepEqual(rows.map((row) => row.description), [emojiDescription, emojiDescription])
-  assert.deepEqual(rows.map((row) => row.searchText), [emojiDescription, literal])
+  assert.deepEqual(rows.map((row) => row.searchText), [emojiDescription, "🚀"])
+  assert.deepEqual(await executor.query("SELECT HEX(search_text) AS bytes FROM config_object WHERE id = 'native'"), [{ bytes: Buffer.from(literal).toString("hex").toUpperCase() }])
   assert.equal(rows[0]?.title, "launch 🚀")
   await assert.rejects(
     db.insert(configObject).values({ id: "too-long", organizationId: "org", title: "🚀".repeat(256) }),
@@ -109,7 +116,7 @@ test("emoji are stored on a utf8mb3 database before and after the column repair"
 
   assert.deepEqual(await ensureSupplementaryTextColumns(executor, {}, assert.fail), [])
   const [native] = await db.select().from(configObject).where(eq(configObject.id, "native"))
-  assert.equal(native?.searchText, literal)
+  assert.equal(native?.searchText, "🚀")
 }))
 
 test("resuming an empty legacy marker rewrites folded writes on legacy and already-native tables", mysqlTest, () => fixture("utf8mb3", async ({ executor, db, configure }) => {
@@ -129,7 +136,7 @@ test("resuming an empty legacy marker rewrites folded writes on legacy and alrea
   assert.equal((await db.select().from(plugin))[0]?.description, emojiDescription)
   assert.equal((await db.select().from(configObject))[0]?.description, emojiDescription)
   await db.insert(plugin).values({ id: "native", name: "Native", description: literal })
-  assert.equal((await db.select().from(plugin).where(eq(plugin.id, "native")))[0]?.description, literal)
+  assert.equal((await db.select().from(plugin).where(eq(plugin.id, "native")))[0]?.description, "🚀")
 }))
 
 test("an interrupted rewrite resumes after every column was converted", mysqlTest, () => fixture("utf8mb3", async ({ executor, db, configure }) => {
@@ -264,9 +271,10 @@ test("repair never reads or rewrites text on a database provisioned as native ut
   assert.deepEqual(await configure(), [])
   await db.insert(plugin).values({ id: "native", name: "Native", description: literal })
   const metadataOnly: Executor = { query(sql, args) {
-    assert.match(sql, /FROM (?:information_schema\.|`__openwork_supplementary_text_repair`)/)
+    assert.match(sql, /FROM (?:information_schema\.|den_instance|`__openwork_supplementary_text_repair`)/)
     return executor.query(sql, args)
   } }
   assert.deepEqual(await ensureSupplementaryTextColumns(metadataOnly, {}, assert.fail), [])
-  assert.equal((await db.select().from(plugin))[0]?.description, literal)
+  assert.deepEqual(await executor.query("SELECT description FROM plugin"), [{ description: literal }])
+  assert.equal((await db.select().from(plugin))[0]?.description, "🚀")
 }))

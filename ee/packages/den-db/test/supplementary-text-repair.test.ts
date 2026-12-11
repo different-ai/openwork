@@ -16,6 +16,10 @@ function metadataExecutor(charset: "utf8mb3" | "utf8mb4", options: { incomplete?
         .map((name) => ({ name, type: "text", nullable: "YES", charset }))
     }
     if (sql.includes("FROM information_schema.TABLES")) return args[0] === options.missingTable ? [] : [{ present: 1 }]
+    if (sql.startsWith("SELECT instance_id AS state FROM den_instance")) {
+      if (options.missingTable === "den_instance") throw Object.assign(new Error("Missing control table"), { errno: 1146 })
+      return [{ state: "clear" }]
+    }
     if (sql === "SHOW COLUMNS FROM `__openwork_supplementary_text_repair`") {
       if (options.marker) return options.marker
       throw Object.assign(new Error("No marker"), { errno: 1146 })
@@ -38,6 +42,12 @@ test("only pre-migration preflight tolerates an absent target table", async () =
   const expected = { code: "SUPPLEMENTARY_TEXT_METADATA_INCOMPLETE" }
   await assert.rejects(ensureSupplementaryTextColumns(executor), expected)
   await assert.rejects(supplementaryTextColumnsWithoutUtf8mb4(executor), expected)
+})
+
+test("only pre-migration preflight tolerates an absent repair control table", async () => {
+  const executor = metadataExecutor("utf8mb4", { missingTable: "den_instance" })
+  await preflightSupplementaryTextRepair(executor, {}, "preflight-and-import-legacy")
+  await assert.rejects(ensureSupplementaryTextColumns(executor), { errno: 1146 })
 })
 
 test("PlanetScale HTTP skips supplementary text repair but keeps other schema repairs", async () => {
@@ -72,6 +82,10 @@ test("both modes record intent in a plain CREATE TABLE without AS SELECT", async
     const creation: string[] = []
     await assert.rejects(ensureSupplementaryTextColumns({
       async query(sql, args) {
+        if (sql.startsWith("INSERT INTO den_instance")) {
+          assert.deepEqual(args, ["text-repair", decodeFoldedRows ? "decode" : "charset", decodeFoldedRows ? "decode" : "charset"])
+          return []
+        }
         if (sql.startsWith("CREATE TABLE")) {
           creation.push(sql)
           throw new Error("fixture stops after recording the CREATE statement")
@@ -95,14 +109,17 @@ test("a marker with unknown or conflicting schema fails closed before any mutati
   ]) await assert.rejects(ensureSupplementaryTextColumns(metadataExecutor("utf8mb3", { marker }), { writersStopped: true }), /unknown mode or schema/)
 })
 
-test("the direct runtime marker probe distinguishes an empty table, genuine absence, and access denial", async () => {
-  const probe = (errno?: number) => supplementaryTextRepairPending({ async query(sql) {
-    assert.equal(sql, "SELECT 1 FROM `__openwork_supplementary_text_repair` LIMIT 1")
+test("only an explicit clear control row allows runtime startup", async () => {
+  const probe = (rows: Record<string, unknown>[], errno?: number) => supplementaryTextRepairPending({ async query(sql, args) {
+    assert.equal(sql, "SELECT instance_id AS state FROM den_instance WHERE singleton = ?")
+    assert.deepEqual(args, ["text-repair"])
     if (errno !== undefined) throw Object.assign(new Error("fixture SQL error"), { errno })
-    return []
+    return rows
   } })
-  assert.equal(await probe(), true)
-  assert.equal(await probe(1146), false)
-  await assert.rejects(probe(1142), { errno: 1142 })
-  await assert.rejects(probe(1044), { errno: 1044 })
+  assert.equal(await probe([{ state: "clear" }]), false)
+  assert.equal(await probe([{ state: "charset" }]), true)
+  assert.equal(await probe([{ state: "decode" }]), true)
+  await assert.rejects(probe([]), { code: "SUPPLEMENTARY_TEXT_REPAIR_STATE_UNKNOWN" })
+  await assert.rejects(probe([{ state: "unrecognized" }]), { code: "SUPPLEMENTARY_TEXT_REPAIR_STATE_UNKNOWN" })
+  for (const errno of [1142, 1146, 1044]) await assert.rejects(probe([], errno), { errno })
 })

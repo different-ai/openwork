@@ -26,11 +26,14 @@ test("values pass through unchanged while folding is off", () => {
   assert.equal(supplementaryTextToDriver(text, { maxChars: 255 }), text)
 })
 
-test("native columns round-trip literal private-use pairs and supplementary characters", () => {
+test("native writes preserve bytes while reads recognize the reserved historical pair", () => {
   setSupplementaryTextFolding(false)
   const { title } = mysqlTable("example", { title: supplementaryTextColumn("title", { length: 255 }) })
   const literal = "\uE03D\uE680"
-  assert.equal(title.mapFromDriverValue(title.mapToDriverValue(literal)), literal)
+  assert.equal(title.mapToDriverValue(literal), literal)
+  // Untagged literal pairs and folded emoji have identical bytes.
+  assert.equal(title.mapFromDriverValue(literal), "🚀")
+  assert.equal(title.mapFromDriverValue("\uE03D"), "\uE03D")
   assert.equal(title.mapFromDriverValue(title.mapToDriverValue(text)), text)
 })
 

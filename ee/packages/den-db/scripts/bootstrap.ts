@@ -159,7 +159,7 @@ export async function bootstrapDenDb() {
     await withMigrationLock(executor, { advisoryLock: true, log }, async () => {
       const supplementaryTextOptions = supplementaryTextRepairOptionsFromEnv()
       await initializeDenDb(executor)
-      await preflightSupplementaryTextRepair(executor, supplementaryTextOptions)
+      await preflightSupplementaryTextRepair(executor, supplementaryTextOptions, "preflight-and-import-legacy")
       log("[den-db] running committed migrations")
       await migrateWith0097Compatibility(executor, migrationsFolder, {
         writersStoppedFor0097: process.env.DEN_DB_0097_WRITERS_STOPPED === "1",
