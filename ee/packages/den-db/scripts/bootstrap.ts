@@ -6,6 +6,7 @@ import { readMigrationFiles } from "drizzle-orm/migrator"
 import { parseMySqlConnectionConfig } from "../src/mysql-config.ts"
 import { ensureSchemaRepairs, preflightSupplementaryTextRepair } from "../src/schema-repairs.ts"
 import { supplementaryTextRepairOptionsFromEnv } from "./supplementary-text-options.ts"
+import { ensureFreshDatabaseUsesUtf8mb4 } from "./fresh-database-charset.ts"
 import { withMigrationLock } from "../src/resumable-migrate.ts"
 import { createExecutor, createMysqlExecutor, type Executor } from "./db-executor.ts"
 import { migrateWith0097Compatibility } from "./migration-0097-compat.ts"
@@ -118,26 +119,6 @@ async function baselineCommittedMigrations(executor: Executor) {
   }
 }
 
-async function readDatabaseCharacterDefaults(executor: Executor) {
-  const [defaults] = await executor.query("SELECT default_character_set_name AS charset, default_collation_name AS collation FROM information_schema.SCHEMATA WHERE schema_name = DATABASE()")
-  if (typeof defaults?.charset !== "string" || typeof defaults.collation !== "string") {
-    throw new Error("[den-db] could not read database character defaults; check access to the selected database before bootstrapping.")
-  }
-  return { charset: defaults.charset, collation: defaults.collation }
-}
-
-async function ensureFreshDatabaseUsesUtf8mb4(executor: Executor) {
-  const defaults = await readDatabaseCharacterDefaults(executor)
-  if (defaults.charset === "utf8mb4") return
-  const guidance = "[den-db] fresh bootstrap requires a utf8mb4 database default. Ask the database administrator to run ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci in the selected empty database, then retry. No application tables were created."
-  try {
-    await executor.query("ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
-  } catch {
-    throw new Error(guidance)
-  }
-  if ((await readDatabaseCharacterDefaults(executor)).charset !== "utf8mb4") throw new Error(guidance)
-}
-
 export async function initializeDenDb(executor: Executor) {
   const tables = await listTables(executor)
   const applicationTables = tables.filter((table) => table !== MIGRATIONS_TABLE)
@@ -169,7 +150,7 @@ export async function bootstrapDenDb() {
     await recoverAdministratorsFromEnv()
     return
   }
-  const executor = await createMysqlExecutor(mysqlConnectionConfigFromEnv())
+  const executor = await createMysqlExecutor({ ...mysqlConnectionConfigFromEnv(), multipleStatements: true })
   const log = console.log
   try {
     await withMigrationLock(executor, { advisoryLock: true, log }, async () => {

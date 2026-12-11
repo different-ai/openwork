@@ -33,6 +33,7 @@ async function planetscaleExecutor(host: string, username: string, password: str
   const { Client } = await import("@planetscale/database")
   const client = new Client({ host, username, password })
   return {
+    dialect: "planetscale",
     async query(statement, args = []) {
       const result = await client.execute(statement, args)
       return toRecordRows(result.rows)

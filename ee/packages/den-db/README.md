@@ -81,14 +81,27 @@ could be literal private-use text rather than folded data. This also applies to
 databases already converted on v0.18.79. Opt in to a rewrite only after verifying
 that the matching pairs should be decoded. With writers fenced, set
 `DEN_DB_UTF8MB4_DECODE_FOLDED=1` or `migrations.decodeFoldedUtf8mb4=true` in Helm.
-Without that opt-in or an interrupted rewrite marker, bootstrap does not scan or
-rewrite matching pairs.
+Without that opt-in or a marker for an interrupted folded rewrite, bootstrap
+leaves matching pairs unchanged.
 
-The marker records an in-progress folded rewrite. Bootstrap resumes it even
-when the decode flag is absent, but still requires the writer acknowledgement.
-If any update detects a conflict or the final scan finds a remaining pair, the
-Job fails and leaves the marker in place. Verify the fence before rerunning.
-Do not remove the marker manually. Reset both flags after the maintenance run.
+Both conversion modes record a marker before altering columns. It blocks Den
+startup until the Job finishes. A retry resumes the recorded mode, even if all
+seven columns are already `utf8mb4`, and still requires the writer
+acknowledgement. A charset-only retry preserves stored text unless you explicitly
+opt in to decoding. If any rewrite update detects a conflict or the final scan
+finds a remaining pair, the Job fails and leaves the marker in place. Verify the
+fence before rerunning. Do not remove the marker manually. Reset both flags after
+the maintenance run.
+
+Pre-migration checks inspect only target tables that already exist. After
+migrations run, all seven target columns must be present. The packaged bootstrap
+uses a dedicated connection that can replay early migration files containing
+more than one SQL statement; it does not change the application connection.
+
+The local migration runner also checks empty databases before writing migration
+state. For an empty database with a legacy default, stop writers and set
+`DEN_DB_UTF8MB4_WRITERS_STOPPED=1` before replay. The runner changes the empty
+database default to `utf8mb4` before creating tables.
 
 Den checks the repair marker and target column charsets before starting HTTP or
 workers. The runtime account needs access to the seven target columns and to

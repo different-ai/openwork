@@ -112,7 +112,7 @@ test("emoji are stored on a utf8mb3 database before and after the column repair"
   assert.equal(native?.searchText, literal)
 }))
 
-test("finishing a partial conversion rewrites folded writes on both legacy and already-native tables", mysqlTest, () => fixture("utf8mb3", async ({ executor, db, configure }) => {
+test("resuming an empty legacy marker rewrites folded writes on legacy and already-native tables", mysqlTest, () => fixture("utf8mb3", async ({ executor, db, configure }) => {
   await executor.query("ALTER TABLE plugin MODIFY name varchar(255) CHARACTER SET utf8mb4 NOT NULL, MODIFY description text CHARACTER SET utf8mb4 NULL")
   assert.ok((await configure()).includes("config_object.title"))
 
@@ -122,7 +122,8 @@ test("finishing a partial conversion rewrites folded writes on both legacy and a
   assert.notEqual(rawPlugin?.description, emojiDescription)
   assert.equal((await db.select().from(plugin))[0]?.description, emojiDescription)
 
-  assert.deepEqual(await ensureSupplementaryTextColumns(executor, decode, () => {}), [])
+  await executor.query("CREATE TABLE `__openwork_supplementary_text_repair` (id tinyint PRIMARY KEY) ENGINE=InnoDB")
+  assert.deepEqual(await ensureSupplementaryTextColumns(executor, fenced, () => {}), [])
   assert.deepEqual(await configure(), [])
   assert.equal((await db.select().from(plugin))[0]?.description, emojiDescription)
   assert.equal((await db.select().from(configObject))[0]?.description, emojiDescription)
@@ -212,6 +213,27 @@ test("conversion requires the requested writer acknowledgement and keeps the mar
   assert.deepEqual(await configure(), [])
 }))
 
+test("resuming interrupted charset-only conversion preserves literal private-use bytes", mysqlTest, () => fixture("utf8mb3", async ({ executor, configure }) => {
+  const marker = "SELECT id FROM `__openwork_supplementary_text_repair`"
+  const readLiteral = () => executor.query("SELECT HEX(description) AS bytes FROM plugin WHERE id = 'literal'")
+  await executor.query("INSERT INTO plugin (id, name, description) VALUES ('literal', 'Literal', ?)", [literal])
+  const before = await readLiteral()
+  assert.deepEqual(before, [{ bytes: Buffer.from(literal).toString("hex").toUpperCase() }])
+  const denyPluginAlter: Executor = { ...executor, async query(sql, args) {
+    if (sql.startsWith("ALTER TABLE ")) assert.deepEqual(await executor.query(marker), [{ id: 1 }])
+    if (sql.startsWith("ALTER TABLE `plugin`")) throw new Error("fixture denied ALTER")
+    return executor.query(sql, args)
+  } }
+  await assert.rejects(ensureSupplementaryTextColumns(denyPluginAlter, fenced, () => {}), /could not convert plugin/)
+  assert.deepEqual(await executor.query(marker), [{ id: 1 }])
+  assert.deepEqual((await supplementaryTextColumnsWithoutUtf8mb4(executor)).sort(), ["marketplace.description", "marketplace.name", "plugin.description", "plugin.name"])
+  await assert.rejects(configure, { code: "SUPPLEMENTARY_TEXT_REPAIR_INCOMPLETE" })
+  await ensureSupplementaryTextColumns(executor, fenced, () => {})
+  assert.deepEqual(await configure(), [])
+  await assert.rejects(executor.query(marker), { errno: 1146 })
+  assert.deepEqual(await readLiteral(), before)
+}))
+
 test("the runtime refuses incomplete supplementary text metadata", mysqlTest, () => fixture("utf8mb4", async ({ executor, configure }) => {
   await executor.query("ALTER TABLE plugin DROP COLUMN description")
   await assert.rejects(configure, { code: "SUPPLEMENTARY_TEXT_METADATA_INCOMPLETE" })
@@ -221,7 +243,7 @@ test("repair never reads or rewrites text on a database provisioned as native ut
   assert.deepEqual(await configure(), [])
   await db.insert(plugin).values({ id: "native", name: "Native", description: literal })
   const metadataOnly: Executor = { query(sql, args) {
-    assert.match(sql, /FROM information_schema\./)
+    assert.match(sql, /FROM (?:information_schema\.|`__openwork_supplementary_text_repair`)/)
     return executor.query(sql, args)
   } }
   assert.deepEqual(await ensureSupplementaryTextColumns(metadataOnly, {}, assert.fail), [])

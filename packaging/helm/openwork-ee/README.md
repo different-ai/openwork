@@ -1543,9 +1543,10 @@ only the upgraded workloads can write.
 Charset conversion preserves stored text by default. Use that default for
 upgrades from versions that never folded text, such as v0.18.76. If you have
 confirmed that matching pairs should be decoded, also set
-`--set migrations.decodeFoldedUtf8mb4=true`. If a rewrite was interrupted, the
-Job resumes it from the marker without the decode flag. It still requires
-writers to be stopped. If the Job reports `concurrent_writer_detected`, verify
+`--set migrations.decodeFoldedUtf8mb4=true`. Both conversion modes create a
+marker that blocks Den startup until the Job finishes. A retry resumes the
+recorded mode without the decode flag and still requires writers to be stopped.
+If the Job reports `concurrent_writer_detected`, verify
 the fence before rerunning. Do not remove the marker manually. Helm rollback
 does not undo database changes; use the verified backup if you need to restore
 pre-upgrade data. Reset both flags to `false` after maintenance, including when

@@ -1,6 +1,7 @@
 import { FOLDED_PAIR_PATTERN, unfoldSupplementaryCharacters } from "./supplementary-text"
 
 export type Executor = {
+  dialect?: "planetscale"
   query: (sql: string, args?: (string | number)[]) => Promise<Record<string, unknown>[]>
   executeUpdate?: (sql: string, args: (string | number)[]) => Promise<number>
 }
@@ -290,19 +291,24 @@ export async function supplementaryTextColumnsWithoutUtf8mb4(executor: Executor)
   return tables.flatMap(({ table, columns }) => columns.filter((column) => !column.native).map((column) => `${table}.${column.name}`))
 }
 
+function isMissingTableError(error: unknown) {
+  return typeof error === "object" && error !== null && "errno" in error && error.errno === 1146
+}
+
 export async function supplementaryTextRepairPending(executor: Executor) {
   try {
     await executor.query(`SELECT 1 FROM ${quoteIdentifier(SUPPLEMENTARY_TEXT_REPAIR_MARKER)} LIMIT 1`)
     return true
   } catch (error) {
-    if (typeof error === "object" && error !== null && "errno" in error && error.errno === 1146) return false
+    if (isMissingTableError(error)) return false
     throw error
   }
 }
 
-async function readSupplementaryTextSchema(executor: Executor) {
+async function readSupplementaryTextSchema(executor: Executor, allowMissingTables = false) {
   const tables = []
   for (const [table, names] of Object.entries(SUPPLEMENTARY_TEXT_COLUMNS)) {
+    if (allowMissingTables && !await tableExists(executor, table)) continue
     const columns = await readSupplementaryTextColumns(executor, table, names)
     if (columns.length !== names.length || names.some((name) => !columns.some((column) => column.name === name))) {
       throw Object.assign(new Error(`[den-db] could not verify supplementary text column metadata for ${table}; check that the schema is complete and the database account can read its metadata.`), {
@@ -378,11 +384,26 @@ async function findFoldedText(executor: Executor, table: string, columns: string
 
 export type SupplementaryTextRepairOptions = { writersStopped?: boolean; decodeFoldedRows?: boolean }
 
-async function planSupplementaryTextRepair(executor: Executor, options: SupplementaryTextRepairOptions) {
-  const before = await readSupplementaryTextSchema(executor)
-  const resume = await tableExists(executor, SUPPLEMENTARY_TEXT_REPAIR_MARKER)
-  const decode = resume || options.decodeFoldedRows === true
-  if (!decode && before.every(({ columns }) => columns.every(({ native }) => native))) return
+async function readSupplementaryTextRepairMode(executor: Executor) {
+  let rows: Record<string, unknown>[]
+  try {
+    rows = await executor.query(`SELECT id FROM ${quoteIdentifier(SUPPLEMENTARY_TEXT_REPAIR_MARKER)} LIMIT 2`)
+  } catch (error) {
+    if (isMissingTableError(error)) return
+    throw error
+  }
+  if (rows.length === 0) return "decode"
+  if (rows.length === 1 && rows[0].id === 1) return "charset"
+  if (rows.length === 1 && rows[0].id === 2) return "decode"
+  throw new Error("[den-db] supplementary text repair marker has an unknown mode; keep writers stopped and investigate before proceeding.")
+}
+
+async function planSupplementaryTextRepair(executor: Executor, options: SupplementaryTextRepairOptions, allowMissingTables = false) {
+  if (executor.dialect === "planetscale") return
+  const before = await readSupplementaryTextSchema(executor, allowMissingTables)
+  const recordedMode = await readSupplementaryTextRepairMode(executor)
+  const decode = recordedMode === "decode" || options.decodeFoldedRows === true
+  if (!recordedMode && !decode && before.every(({ columns }) => columns.every(({ native }) => native))) return
   if (options.writersStopped !== true) {
     throw new Error("[den-db] supplementary text repair requires stopped writers. Scale down and fence all writers first, then set DEN_DB_UTF8MB4_WRITERS_STOPPED=1 or, for Helm, --set migrations.writersStoppedForUtf8mb4=true.")
   }
@@ -390,24 +411,26 @@ async function planSupplementaryTextRepair(executor: Executor, options: Suppleme
   if (decode && !executeUpdate) {
     throw new Error("[den-db] folded text rewrite requires an executor with executeUpdate and an affected row count; no repair changes made.")
   }
-  return { before, resume, executeUpdate: decode ? executeUpdate : undefined }
+  return { before, recordedMode, executeUpdate: decode ? executeUpdate : undefined }
 }
 
 export async function preflightSupplementaryTextRepair(executor: Executor, options: SupplementaryTextRepairOptions) {
-  await planSupplementaryTextRepair(executor, options)
+  await planSupplementaryTextRepair(executor, options, true)
 }
 
 export async function ensureSupplementaryTextColumns(executor: Executor, options: SupplementaryTextRepairOptions = {}, log: (message: string) => void = console.log) {
   const repair = await planSupplementaryTextRepair(executor, options)
   if (!repair) return []
-  const { before, resume, executeUpdate } = repair
+  const { before, recordedMode, executeUpdate } = repair
   const marker = quoteIdentifier(SUPPLEMENTARY_TEXT_REPAIR_MARKER)
-  if (executeUpdate && !resume) {
-    try {
-      await runDdl(executor, `CREATE TABLE IF NOT EXISTS ${marker} (id tinyint PRIMARY KEY) ENGINE=InnoDB`)
-    } catch {
-      throw new Error("[den-db] could not record supplementary text repair state; no conversion attempted. Check DDL permissions and retry with writers stopped.")
+  try {
+    if (!recordedMode) {
+      await runDdl(executor, `CREATE TABLE ${marker} (id tinyint PRIMARY KEY) ENGINE=InnoDB AS SELECT ${executeUpdate ? 2 : 1} AS id`)
+    } else if (recordedMode === "charset" && executeUpdate) {
+      if (await executeUpdate(`UPDATE ${marker} SET id = 2 WHERE id = 1`, []) !== 1) throw new Error("Unexpected repair mode update count")
     }
+  } catch {
+    throw new Error("[den-db] could not record supplementary text repair state; no conversion attempted. Check permissions and retry with writers stopped.")
   }
 
   for (const { table, columns } of before) {
@@ -431,11 +454,12 @@ export async function ensureSupplementaryTextColumns(executor: Executor, options
     }
     return { table, columns: columns.map(({ name }) => name) }
   })
-  if (!executeUpdate) return []
-  for (const { table, columns } of targets) await rewriteFoldedSupplementaryText(executor, executeUpdate, table, columns)
-  const remaining: RewriteConflict[] = []
-  for (const { table, columns } of targets) remaining.push(...await findFoldedText(executor, table, columns))
-  if (remaining.length > 0) throw new ConcurrentSupplementaryWriterError(remaining)
+  if (executeUpdate) {
+    for (const { table, columns } of targets) await rewriteFoldedSupplementaryText(executor, executeUpdate, table, columns)
+    const remaining: RewriteConflict[] = []
+    for (const { table, columns } of targets) remaining.push(...await findFoldedText(executor, table, columns))
+    if (remaining.length > 0) throw new ConcurrentSupplementaryWriterError(remaining)
+  }
   await runDdl(executor, `DROP TABLE IF EXISTS ${marker}`)
   return []
 }

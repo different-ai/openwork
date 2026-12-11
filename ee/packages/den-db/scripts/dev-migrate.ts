@@ -5,6 +5,7 @@ import mysql, { type ResultSetHeader } from "mysql2/promise"
 import { parseMySqlConnectionConfig } from "../src/mysql-config.ts"
 import { ensureSchemaRepairs, preflightSupplementaryTextRepair, type Executor, type SupplementaryTextRepairOptions } from "../src/schema-repairs.ts"
 import { supplementaryTextRepairOptionsFromEnv } from "./supplementary-text-options.ts"
+import { ensureFreshDatabaseUsesUtf8mb4, readDatabaseCharacterDefaults } from "./fresh-database-charset.ts"
 import {
   MigrationSafetyError, foundationSql, historyPrefix, inspectSchema, journalTable,
   loadMigrationPlan, physicalSchemaShape, planAuthLookupIndexRepairs, preflightRepairs, recognizeBaseline, record, recordedSchemaLayout, recovery,
@@ -97,6 +98,10 @@ export async function migrateLocalDatabase(executor: Executor, plan: MigrationPl
       if (differences.length) throw new MigrationSafetyError(`Schema differs from its recorded migration (${differences.slice(0, 8).join(", ")}). ${recovery}`)
     }
     if (empty && applied) throw new MigrationSafetyError(`Migration receipts exist but the application schema is empty. ${recovery}`)
+    const needsFreshCharset = empty && (await readDatabaseCharacterDefaults(executor)).charset !== "utf8mb4"
+    if (empty && (needsFreshCharset || supplementaryTextOptions.decodeFoldedRows === true) && supplementaryTextOptions.writersStopped !== true) {
+      throw new MigrationSafetyError("An empty database with a legacy charset or a requested folded rewrite requires stopped writers. Fence writers and set DEN_DB_UTF8MB4_WRITERS_STOPPED=1 before retrying; no schema or migration state was written.")
+    }
     if (!empty) await preflightSupplementaryTextRepair(executor, supplementaryTextOptions)
     await preflightRepairs(executor, shape)
     const pending = plan.slice(applied)
@@ -110,6 +115,7 @@ export async function migrateLocalDatabase(executor: Executor, plan: MigrationPl
     if (lookupRepairs.length) console.log("[den-db] Schema will match 0096 only after the planned indexes; apply must reverify before recording any baseline receipts")
     console.log(`[den-db] ${empty ? "Empty database: replay from foundation" : baseline ? `Recognized schema: baseline through ${plan[applied - 1].tag} only` : `Verified ${applied} migration receipts`}; ${pending.length} migrations pending`)
     if (checkOnly) { console.log("[den-db] Read-only preflight complete; no schema, data or journal changes"); return }
+    if (needsFreshCharset) await ensureFreshDatabaseUsesUtf8mb4(executor)
 
     await executor.query(`CREATE TABLE IF NOT EXISTS \`${stateTable}\` (id int PRIMARY KEY, step varchar(255) NOT NULL) ENGINE=InnoDB`)
     await executor.query(`INSERT INTO \`${stateTable}\` (id, step) VALUES (1, 'initialize')`)
