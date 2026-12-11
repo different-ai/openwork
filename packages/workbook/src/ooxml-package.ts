@@ -128,8 +128,19 @@ function localSizeMatches(localFlags: number, localSize: number, centralSize: nu
   return (localFlags & ZIP_FLAG_DATA_DESCRIPTOR) !== 0 && localSize === 0;
 }
 
-export function listZipEntries(bytes: Uint8Array): ZipEntry[] {
-  if (bytes.byteLength > MAX_COMPRESSED_BYTES) throw new OfficeSizeLimitError("ZIP input exceeds compressed byte limit.");
+export type ZipLimits = {
+  maxCompressedBytes?: number;
+  maxEntries?: number;
+  maxEntryUncompressedBytes?: number;
+  maxTotalUncompressedBytes?: number;
+};
+
+export function listZipEntries(bytes: Uint8Array, limits: ZipLimits = {}): ZipEntry[] {
+  const maxCompressed = limits.maxCompressedBytes ?? MAX_COMPRESSED_BYTES;
+  const maxEntries = limits.maxEntries ?? MAX_ZIP_ENTRIES;
+  const maxEntryUncompressed = limits.maxEntryUncompressedBytes ?? MAX_ENTRY_UNCOMPRESSED_BYTES;
+  const maxTotalUncompressed = limits.maxTotalUncompressedBytes ?? MAX_TOTAL_UNCOMPRESSED_BYTES;
+  if (bytes.byteLength > maxCompressed) throw new OfficeSizeLimitError("ZIP input exceeds compressed byte limit.");
   const view = dataView(bytes);
   const eocd = findEndOfCentralDirectory(bytes);
   const disk = view.getUint16(eocd + 4, true);
@@ -141,7 +152,7 @@ export function listZipEntries(bytes: Uint8Array): ZipEntry[] {
   const centralEnd = centralOffset + centralSize;
   if (disk !== 0 || centralDisk !== 0 || countOnDisk !== count) throw new Error("Multi-disk ZIP archives are not supported.");
   if (count === 0xffff || centralSize === 0xffffffff || centralOffset === 0xffffffff) throw new Error("ZIP64 archives are not supported.");
-  if (count > MAX_ZIP_ENTRIES) throw new OfficeSizeLimitError(`ZIP entry count ${count} exceeds limit ${MAX_ZIP_ENTRIES}.`);
+  if (count > maxEntries) throw new OfficeSizeLimitError(`ZIP entry count ${count} exceeds limit ${maxEntries}.`);
   if (centralOffset + centralSize > bytes.byteLength) throw new Error("ZIP central directory is out of bounds.");
   if (centralEnd > eocd) throw new Error("ZIP central directory overlaps the end-of-central-directory record.");
 
@@ -163,11 +174,11 @@ export function listZipEntries(bytes: Uint8Array): ZipEntry[] {
     const name = utf8Text(bytes.subarray(cursor + 46, cursor + 46 + nameLength));
     rejectUnsafeZipFlags(flags, name);
     if (method !== ZIP_STORED && method !== ZIP_DEFLATE) throw new Error(`ZIP entry ${name} uses unsupported compression method ${method}.`);
-    if (uncompressedSize > MAX_ENTRY_UNCOMPRESSED_BYTES) throw new OfficeSizeLimitError(`ZIP entry ${name} exceeds per-entry uncompressed limit.`);
+    if (uncompressedSize > maxEntryUncompressed) throw new OfficeSizeLimitError(`ZIP entry ${name} exceeds per-entry uncompressed limit.`);
     if (uncompressedSize > 0 && compressedSize === 0) throw new Error(`ZIP entry ${name} has an invalid compression ratio.`);
     if (compressedSize > 0 && uncompressedSize / compressedSize > MAX_ZIP_COMPRESSION_RATIO) throw new OfficeSizeLimitError(`ZIP entry ${name} exceeds compression ratio limit.`);
     totalUncompressed += uncompressedSize;
-    if (totalUncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES) throw new OfficeSizeLimitError("ZIP archive exceeds total uncompressed limit.");
+    if (totalUncompressed > maxTotalUncompressed) throw new OfficeSizeLimitError("ZIP archive exceeds total uncompressed limit.");
     entries.push({ name, flags, method, compressedSize, uncompressedSize, localOffset });
     cursor += 46 + nameLength + extraLength + commentLength;
   }
@@ -419,14 +430,44 @@ export function normalizedZipPath(...segments: string[]): string {
   return parts.join("/");
 }
 
-export function relationshipTargets(xml: string | null, basePath: string): Map<string, string> {
-  const targets = new Map<string, string>();
-  if (!xml) return targets;
+export type RelationshipEntry = {
+  id: string;
+  target: string;
+  type: string;
+};
+
+export function relationshipEntries(xml: string | null, basePath: string): RelationshipEntry[] {
+  const results: RelationshipEntry[] = [];
+  if (!xml) return results;
   for (const attributes of xmlStartTagAttributes(xml, "Relationship")) {
     const id = attributes.Id;
     const target = attributes.Target;
     if (!id || !target || attributes.TargetMode === "External" || /^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
-    targets.set(id, target.startsWith("/") ? normalizedZipPath(target.slice(1)) : normalizedZipPath(basePath, target));
+    results.push({
+      id,
+      type: attributes.Type ?? "",
+      target: target.startsWith("/") ? normalizedZipPath(target.slice(1)) : normalizedZipPath(basePath, target),
+    });
+  }
+  return results;
+}
+
+export function relationshipTargets(xml: string | null, basePath: string): Map<string, string> {
+  const targets = new Map<string, string>();
+  for (const entry of relationshipEntries(xml, basePath)) targets.set(entry.id, entry.target);
+  return targets;
+}
+
+export function externalRelationshipTargets(xml: string | null): Map<string, string> {
+  const targets = new Map<string, string>();
+  if (!xml) return targets;
+  for (const attributes of xmlStartTagAttributes(xml, "Relationship")) {
+    const id = attributes.Id;
+    const target = attributes.Target?.trim();
+    if (!id || !target) continue;
+    if ((attributes.TargetMode === "External" || /^(?:https?|mailto):/i.test(target)) && /^(?:https?|mailto):/i.test(target)) {
+      targets.set(id, target);
+    }
   }
   return targets;
 }

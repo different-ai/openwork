@@ -5,6 +5,7 @@ import { localSandboxRuntime, type createLocalSandboxRuntime } from "./local-san
 import type { ServerConfig } from "./types.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 
+import { computerInteractions } from "./computers/interactions.js";
 import { createComputerService } from "./computers/service.js";
 import { computersSandboxConflict } from "./computers/tool-names.js";
 import { computerApprovalUnavailable } from "./computers/messages.js";
@@ -18,7 +19,10 @@ const requestSchema = z.object({
 export async function createSandboxToolsBridge(
   config: ServerConfig,
   runtime: ReturnType<typeof createLocalSandboxRuntime> = localSandboxRuntime(config),
-  computers = createComputerService(config, managedDesktopPolicy(config).computersDen),
+  computers = createComputerService(config, managedDesktopPolicy(config).computersDen, undefined, {
+    sandbox: { execute: runtime.executeComputerCall },
+    interactions: computerInteractions(config),
+  }),
 ) {
   const token = randomBytes(32).toString("base64url");
   const server = await serve({ hostname: "127.0.0.1", port: 0, fetch: async request => {

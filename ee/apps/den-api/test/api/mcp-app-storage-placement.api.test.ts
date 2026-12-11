@@ -125,16 +125,14 @@ async function serveDen(env: NodeJS.ProcessEnv) {
   } catch (error) { await stop(child); throw error }
 }
 
-test(`artifact host binding across rollout, restore, outages and restart (${real ? "real hosts" : "SQLite stand-ins"})`, { timeout: 240_000 }, async (t) => {
+test(`artifact host binding through celld retirement, restore, outages and restart (${real ? "real hosts" : "SQLite stand-ins"})`, { timeout: 240_000 }, async (t) => {
   const resources = new AsyncDisposableStack()
   t.after(() => resources.disposeAsync())
   const dir = await mkdtemp(join(tmpdir(), "artifact-placement-"))
   resources.defer(() => rm(dir, { recursive: true, force: true }))
   const hosts = { celld: await host(resources, dir, "celld"), workerd: await host(resources, dir, "workerd") }
   type Kind = keyof typeof hosts
-  const initialSince = "2026-01-15T04:00:00.100-08:00"
-  let since = initialSince
-  const settings = { TZ: "America/Los_Angeles", DEN_ARTIFACT_STORAGE_WORKERD_SINCE: initialSince, DEN_DEPLOYMENT: "cloud", DEN_ARTIFACT_STORAGE_BACKEND: "celld", DEN_ARTIFACT_STORAGE_CELL_URL: hosts.celld.url, DEN_ARTIFACT_STORAGE_CELL_TOKEN: hosts.celld.token,
+  const settings = { DEN_DEPLOYMENT: "cloud", DEN_ARTIFACT_STORAGE_BACKEND: "celld", DEN_ARTIFACT_STORAGE_CELL_URL: hosts.celld.url, DEN_ARTIFACT_STORAGE_CELL_TOKEN: hosts.celld.token,
     DEN_ARTIFACT_STORAGE_WORKERD_URL: hosts.workerd.url, DEN_ARTIFACT_STORAGE_WORKERD_TOKEN: hosts.workerd.token }
   const den = await bootDen({ env: settings })
   resources.defer(() => den.close())
@@ -142,18 +140,20 @@ test(`artifact host binding across rollout, restore, outages and restart (${real
   const { retryMcpAppStorageDeletes } = await import("../../src/mcp-app-storage/lifecycle.js")
   let server = await serveDen(process.env)
   resources.defer(() => stop(server))
-  async function restart(secondary = true) {
+  async function restart(drain = true) {
     await stop(server)
-    const env: NodeJS.ProcessEnv = { ...process.env, DEN_ARTIFACT_STORAGE_WORKERD_SINCE: since }
-    if (!secondary) { delete env.DEN_ARTIFACT_STORAGE_WORKERD_URL; delete env.DEN_ARTIFACT_STORAGE_WORKERD_TOKEN; delete env.DEN_ARTIFACT_STORAGE_WORKERD_SINCE }
+    const env: NodeJS.ProcessEnv = { ...process.env }
+    if (!drain) {
+      env.DEN_ARTIFACT_STORAGE_BACKEND = "workerd"
+      delete env.DEN_ARTIFACT_STORAGE_CELL_URL
+      delete env.DEN_ARTIFACT_STORAGE_CELL_TOKEN
+    }
     server = await serveDen(env)
   }
   const main = await den.createOrg(await den.signUp("Placement owner"), "Placement workspace")
   const other = await den.createOrg(await den.signUp("Other owner"), "Other workspace")
   const peer = await den.newMember(main.owner, main.orgId, "Placement peer")
   for (const org of [main, other]) assert.equal((await den.setFeature(org.orgId, "artifactStorage", true)).status, 200)
-  const enable = async (on: boolean) => assert.equal((await den.setFeature(main.orgId, "workerdCellHost", on)).status, 200)
-  const kill = async (killed: boolean) => assert.equal((await den.asPlatformAdmin("PUT", "/v1/admin/features/workerdCellHost", { killed })).status, 200)
   const primaryToken = await den.mintMcpToken(main.owner, main.orgId)
   const otherToken = await den.mintMcpToken(other.owner, other.orgId)
   const peerToken = await den.mintMcpToken(peer, main.orgId)
@@ -206,23 +206,13 @@ test(`artifact host binding across rollout, restore, outages and restart (${real
   const lifecycle = async (a: Artifact, action: "delete" | "restore") => assert.equal((await den.as(a.owner, a.organizationId)("POST", `/v1/config-objects/${a.appId}/${action}`)).status, 200)
   const error = (answer: { error: string }) => assert.equal(answer.error, "storage_failed")
 
-  await enable(true)
-  const before = await create(), sameSecond = await create(), nextSecond = await create(), legacy = await create()
-  const boundary = Math.floor(Date.now() / 1000) + 1
-  since = new Date((boundary - 8 * 3600) * 1000 + 100).toISOString().replace("Z", "-08:00")
   const { client } = await import("../../src/db.js")
   if (!("getConnection" in client)) throw new Error("local MySQL required")
-  for (const [a, epoch] of [[sameSecond, boundary + 0.999], [nextSecond, boundary + 1]] as const) {
-    await client.execute("UPDATE config_object SET created_at=FROM_UNIXTIME(?) WHERE id=?", [epoch, a.appId])
-  }
-  await restart()
-  await insert(before, "celld")
-  await insert(sameSecond, "celld")
-  await insert(nextSecond, "workerd")
-  await kill(true); await kill(false)
-  await insert(legacy, "celld")
-  await delay(Math.max(0, (boundary + 1) * 1000 - Date.now()))
+  const { claimMcpAppStorage } = await import("../../src/mcp-app-storage/registry.js")
   const secondary = await create(), primary = await create(other)
+  // Model a binding committed by a previous Den replica during a rolling deploy.
+  await claimMcpAppStorage(primary, "celld")
+  await client.execute("UPDATE config_object SET created_at='2020-01-01' WHERE id=?", [secondary.appId])
   assert.equal((await read(secondary)).total, 0)
   for (const args of [{ action: "update", id: "missing", values: { title: "no" } }, { action: "delete", id: "missing" }]) assert.equal((await tool(secondary, "write_app_data", args)).error, "row_not_found")
   assert.equal((await (await route(secondary)).json()).updatedAt, null)
@@ -230,27 +220,16 @@ test(`artifact host binding across rollout, restore, outages and restart (${real
   assert.equal(await readMcpAppStorageRecord(secondary), null)
   for (const kind of ["celld", "workerd"] as const) assert.deepEqual(calls(kind, secondary), [])
   assert.equal((await den.as(main.owner, main.orgId)("POST", `/v1/plugins/${secondary.plugin}/access`, { orgMembershipId: peer.memberId, role: "viewer" })).status, 201)
-  assert.equal((await den.asPlatformAdmin("PUT", `/v1/admin/organizations/${main.orgId}/members/${peer.memberId}/capabilities`, { capabilities: { workerdCellHost: false } })).status, 200)
   await insert(secondary, "workerd", "peer", peerToken)
   await insert(primary, "celld")
-  const betweenCutoffs = await create()
-  assert.equal(await readMcpAppStorageRecord(betweenCutoffs), null)
-  since = new Date().toISOString()
-  await restart()
-  await insert(betweenCutoffs, "celld")
-  await saved(secondary, "workerd", ["peer"], peerToken)
   await saved(primary, "celld", ["saved"])
-  await enable(false)
-  await saved(secondary, "workerd", ["peer"], peerToken)
   await insert(secondary, "workerd", "owner")
-  await enable(true); await kill(true)
   const killed = await create()
+  await claimMcpAppStorage(killed, "celld")
   await insert(killed, "celld")
-  await saved(secondary, "workerd", ["peer", "owner"])
   await restart()
   await saved(primary, "celld", ["saved"])
   await saved(secondary, "workerd", ["peer", "owner"], peerToken)
-  await kill(false)
   await hosts.workerd.disconnect()
   try { error(await read(secondary)) } finally { await hosts.workerd.listen() }
   for (const mode of ["5xx", "timeout"] as const) {
@@ -262,14 +241,14 @@ test(`artifact host binding across rollout, restore, outages and restart (${real
   hosts.workerd.fail("5xx")
   try { error(await write(retried, "failed")) } finally { hosts.workerd.fail(null) }
   await bound(retried, "workerd")
-  await enable(false)
   await insert(retried, "workerd", "retry")
-  await restart(false); await enable(true)
-  error(await read(secondary)); error(await write(secondary, "must not land"))
-  for (const suffix of ["", "/export?format=sqlite", "/export?format=csv&collection=items"]) assert.equal((await route(secondary, suffix)).status, 503)
-  await bound(secondary, "workerd")
-  const noHost = await create(); await insert(noHost, "celld")
-  await restart(); await saved(secondary, "workerd", ["peer", "owner"])
+  await restart(false)
+  await saved(secondary, "workerd", ["peer", "owner"])
+  error(await read(primary)); error(await write(primary, "must not land"))
+  for (const suffix of ["", "/export?format=sqlite", "/export?format=csv&collection=items"]) assert.equal((await route(primary, suffix)).status, 503)
+  await bound(primary, "celld")
+  const fresh = await create(); await insert(fresh, "workerd")
+  await restart()
 
   for (const [a, kind] of [[killed, "celld"], [secondary, "workerd"]] as const) {
     hosts[kind].fail("5xx")
@@ -279,7 +258,7 @@ test(`artifact host binding across rollout, restore, outages and restart (${real
     assert.equal(calls(kind, a).filter((c) => c.startsWith("DELETE ")).length, 2)
     const row = await readMcpAppStorageRecord(a)
     assert.deepEqual([row?.backend, row?.deletedAt, row?.rowCount, row?.sizeBytes], [kind, null, 0, 0])
-    await enable(kind === "celld"); await restart(); await lifecycle(a, "restore")
+    await restart(); await lifecycle(a, "restore")
     assert.equal((await read(a)).total, 0)
     assert.equal((await (await route(a)).json()).updatedAt, null)
     for (const format of ["sqlite", "csv&collection=items"]) assert.equal((await route(a, `/export?format=${format}`)).status, 404)
@@ -291,15 +270,11 @@ test(`artifact host binding across rollout, restore, outages and restart (${real
     await saved(a, kind, ["restored"])
   }
   for (let n = 0; n < 6; n++) {
-    await enable(n % 2 === 0)
     const a = await create()
-    const [one, , two] = await Promise.all([write(a, "first"), enable(n % 2 !== 0), write(a, "second")])
+    const [one, two] = await Promise.all([write(a, "first"), write(a, "second")])
     assert.equal(one.action, "insert"); assert.equal(two.action, "insert")
-    const row = await readMcpAppStorageRecord(a)
-    assert.ok(row?.backend === "celld" || row?.backend === "workerd")
-    await saved(a, row.backend, ["first", "second"])
+    await saved(a, "workerd", ["first", "second"])
   }
-  await enable(true)
   const orgDelete = await create(), deletingClaim = await create(); await insert(orgDelete, "workerd")
   hosts.workerd.fail("5xx")
   const gate = hosts.celld.pauseNextDelete()
@@ -328,8 +303,8 @@ test(`artifact host binding across rollout, restore, outages and restart (${real
     const drivers = migrationHosts({ url: hosts.celld.origin, token: hosts.celld.transferToken },
       { url: hosts.workerd.origin, token: hosts.workerd.transferToken })
     const queued = await create(other)
+    await claimMcpAppStorage(queued, "celld")
     await insert(queued, "celld", "waiting")
-    await den.setFeature(other.orgId, "workerdCellHost", true)
     const worker = spawn(process.execPath, ["--conditions=development", "--import", "tsx", "--input-type=module", "-e", `
       import { once } from 'node:events'
       import { advanceArtifactMigration } from './src/mcp-app-storage/migration.ts'
@@ -353,7 +328,6 @@ test(`artifact host binding across rollout, restore, outages and restart (${real
       assert.equal(await advanceArtifactMigration(drivers), false)
       assert.equal((await write(primary, "late")).error, "artifact_migrating")
       assert.equal((await read(primary)).total, 1)
-      await den.setFeature(other.orgId, "workerdCellHost", false)
     } finally {
       worker.kill("SIGKILL")
       await exited
@@ -363,12 +337,10 @@ test(`artifact host binding across rollout, restore, outages and restart (${real
     await client.execute("UPDATE mcp_app_storage SET migration_next_at=CURRENT_TIMESTAMP(3) WHERE config_object_id=? AND migration_state='copying'", [primary.appId])
     assert.equal(await advanceArtifactMigration(drivers), true)
     assert.equal(await advanceArtifactMigration(drivers), true)
-    assert.equal(await advanceArtifactMigration(drivers), false)
     assert.equal((await readMcpAppStorageRecord(primary))?.migrationState, "migrated")
     assert.equal((await write(primary, "new on workerd")).row.values.title, "new on workerd")
     assert.equal((await read(primary)).total, 2)
     assert.equal((await readMcpAppStorageRecord(queued))?.backend, "celld")
-    await den.setFeature(other.orgId, "workerdCellHost", true)
     assert.equal(await advanceArtifactMigration(drivers), true)
     assert.equal(await advanceArtifactMigration(drivers), true)
     assert.equal((await readMcpAppStorageRecord(queued))?.migrationState, "migrated")

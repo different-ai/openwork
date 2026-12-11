@@ -6,6 +6,7 @@ import { subscribeProviderCatalogChanges } from "@/app/lib/provider-events";
 import { selectActivityContext, useActivityStore } from "@/react-app/kernel/activity-store";
 import { ACTIVITY_REFRESH_EVENT, type ActivityScope } from "@/react-app/kernel/activity-types";
 import { useNotificationStore } from "@/react-app/kernel/notification-store";
+import { isWindowInView, subscribeWindowInView } from "@/react-app/infra/window-in-view";
 import {
   clearCloudInventoryCache,
   CLOUD_INVENTORY_CHANGED_EVENT,
@@ -89,8 +90,8 @@ export function useMemberActivitySync(enabled: boolean) {
     refresh("now");
     const unsubscribeSync = subscribeCloudProviderSyncTriggers({
       windowTarget: window,
-      documentTarget: document,
-      isDocumentVisible: () => document.visibilityState === "visible",
+      isInView: isWindowInView,
+      subscribeInView: subscribeWindowInView,
       sync: (reason) => refresh(reason === "sign_in" ? "now" : "check"),
     });
     const unsubscribeProviders = subscribeProviderCatalogChanges((scope) => refresh(scope.reason === "reconnect" ? "check" : "now"));

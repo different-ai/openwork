@@ -3,7 +3,8 @@ import type { Session } from "@opencode-ai/sdk/v2/client";
 import { create } from "zustand";
 import { snapshotComposerSessionState, type ComposerSessionState } from "../surface/composer-state-store";
 import type { NewSessionDestination } from "./new-session-destination";
-import { createDraftFirstSend } from "./draft-first-send";
+import { createDraftFirstSend, FirstSendComputerError, publishDraftFirstSend } from "./draft-first-send";
+import { usePendingComputerStore } from "../surface/composer/pending-computer-store";
 import { useWorkbenchStore, workbenchSideChatsOf } from "./workbench-store";
 import type { ResolvedWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
 import { composerAutoSendScopeKey, type ComposerAutoSendPayload } from "../surface/composer-auto-send";
@@ -13,6 +14,7 @@ export type PendingConversation = {
   scope: string | null;
   destination: NewSessionDestination;
   submitted: ComposerSessionState;
+  computerDraftKey: string;
   phase: "creating" | "creation-failed" | "sandbox-deferred" | "persisted";
   error: unknown;
   sandboxNote?: string;
@@ -80,35 +82,54 @@ function update(id: string, patch: Partial<PendingConversation>) {
   });
 }
 
-export function beginPendingConversation(input: Pick<PendingConversation, "scope" | "destination" | "submitted">) {
+export function beginPendingConversation(input: Pick<PendingConversation, "scope" | "destination" | "submitted">, draftKey?: string | null) {
   if (!input.scope) throw new Error("Wait for your account to finish loading before sending.");
   const id = crypto.randomUUID();
+  const computerDraftKey = `pending-conversation:${id}`;
   const conversation: PendingConversation = {
-    ...input, id, submitted: snapshotComposerSessionState(input.submitted),
+    ...input, id, submitted: snapshotComposerSessionState(input.submitted), computerDraftKey,
     phase: "creating", error: null, groupAssigned: !input.destination.groupId,
   };
+  if (draftKey) {
+    const choices = usePendingComputerStore.getState();
+    const choice = choices.choices[draftKey];
+    if (choice) {
+      choices.choose(computerDraftKey, choice);
+      choices.clear(draftKey);
+    }
+  }
   usePendingConversationStore.setState((state) => ({ conversations: { ...state.conversations, [id]: conversation } }));
   return conversation;
 }
 
-export function createPendingConversation<T extends { session: Session }>(id: string, create: () => Promise<T>, publish: (created: T) => void) {
+export function createPendingConversation<T extends { session: Session }>(
+  id: string,
+  create: () => Promise<T>,
+  publish: (created: T) => void,
+  applyComputer?: (created: T, draftKey: string) => Promise<void>,
+) {
   const once = createDraftFirstSend<T>();
   const run = () => {
     const current = usePendingConversationStore.getState().conversations[id];
     if (!current || current.phase === "persisted") return Promise.resolve();
     update(id, { phase: "creating", error: null, sandboxNote: undefined });
-    return once.run(id, create, async (created) => {
+    return once.run(id, create, (created) => publishDraftFirstSend(() => {
       update(id, { phase: "persisted", sessionId: created.session.id, session: created.session, error: null });
       publish(created);
       retries.delete(id);
-    }).catch((error: unknown) => {
+    }, applyComputer && (() => applyComputer(created, current.computerDraftKey)))).catch((error: unknown) => {
       if (usePendingConversationStore.getState().conversations[id]?.sessionId) {
         update(id, { error });
         return;
       }
-      const disposition = sandboxSendDisposition(error);
-      if (disposition.kind === "deferred") update(id, { phase: "sandbox-deferred", sandboxNote: disposition.note });
-      else update(id, { phase: "creation-failed", error });
+      if (!(error instanceof FirstSendComputerError)) {
+        const disposition = sandboxSendDisposition(error);
+        if (disposition.kind === "deferred") {
+          update(id, { phase: "sandbox-deferred", sandboxNote: disposition.note });
+          return;
+        }
+      }
+      update(id, { phase: "creation-failed", error });
     });
   };
   retries.set(id, run);
@@ -119,6 +140,7 @@ export function discardPendingSideChat(id: string) {
   const entry = usePendingConversationStore.getState().conversations[id];
   if (!entry?.destination.parent || entry.phase === "creating" || entry.phase === "persisted") return false;
   retries.delete(id);
+  usePendingComputerStore.getState().clear(entry.computerDraftKey);
   for (const attachment of entry.submitted.attachments) if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
   usePendingConversationStore.setState((state) => {
     const conversations = { ...state.conversations };

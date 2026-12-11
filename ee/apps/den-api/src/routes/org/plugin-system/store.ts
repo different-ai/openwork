@@ -48,6 +48,7 @@ import {
   getGithubAppSummary,
   getGithubConnectorAppConfig,
   getGithubRepositoryHeadSha,
+  getGithubRepositoryBlobBytes,
   getGithubRepositoryTextFile,
   getGithubRepositoryTree,
   getGithubInstallationSummary,
@@ -58,6 +59,12 @@ import {
 import { approvedGithubInstallationOwner, githubAccountInstallationId, GithubInstallationApprovalError, requireApprovedGithubInstallation } from "./github-installation-policy.js"
 import {
   buildGithubRepoDiscovery,
+  githubSkillFolderFiles,
+  githubSkillFolderProblem,
+  githubSkillFolderRepositoryPath,
+  githubSkillFolderRevisionRef,
+  type GithubSkillFolderFile,
+  type GithubSkillFolderProblem,
   type GithubDiscoveredPlugin,
   type GithubDiscoveryClassification,
   type GithubMarketplaceInfo,
@@ -83,7 +90,6 @@ import { latestConfigObjectVersions } from "../../../config-object-versions.js"
 import {
   checkSkillFileEntries,
   checkSkillFiles,
-  isSkillFileText,
   sameSkillFiles,
   selectSkillFilesBySize,
   skillFilesFromPayload,
@@ -203,6 +209,16 @@ type GithubDiscoveryImportPlan = {
   objectType: ConnectorMappingRow["objectType"]
   paths: string[]
   selector: string
+  skillFilesByPath?: Record<string, GithubSkillFolderFile[]>
+}
+
+type GithubSkippedSkill = { path: string; file: string | null; problem: string }
+
+type GithubImportPlanInput = {
+  fileShaByPath?: Record<string, string>
+  mapping: ReturnType<typeof serializeConnectorMapping>
+  paths: string[]
+  skillFilesByPath?: Record<string, GithubSkillFolderFile[]>
 }
 
 type GithubDiscoveryCacheEntry = {
@@ -627,6 +643,21 @@ async function getPublicGithubTextFile(input: { branch: string; discoveryPath: s
     throw new PluginArchRouteFailure(502, "github_request_failed", `GitHub file download failed with status ${response.status}.`)
   }
   return await response.text()
+}
+
+async function getPublicGithubFileBytes(input: { branch: string; discoveryPath: string; snapshot: PublicGithubTreeSnapshot }) {
+  const fullPath = input.snapshot.fullPathByDiscoveryPath.get(input.discoveryPath) ?? input.discoveryPath
+  const { owner, repo } = publicGithubRepoParts(input.snapshot.repositoryFullName)
+  const ref = input.snapshot.headSha || input.branch
+  const response = await fetch(
+    `${publicGithubRawBase()}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${ref.split("/").map(encodeURIComponent).join("/")}/${fullPath.split("/").map(encodeURIComponent).join("/")}`,
+    { headers: { "User-Agent": "openwork-den-api" } },
+  )
+  if (response.status === 404) return null
+  if (!response.ok) {
+    throw new PluginArchRouteFailure(502, "github_request_failed", `GitHub file download failed with status ${response.status}.`)
+  }
+  return new Uint8Array(await response.arrayBuffer())
 }
 
 async function getPublicGithubDiscoveryFileTexts(snapshot: PublicGithubTreeSnapshot) {
@@ -1808,6 +1839,19 @@ export async function getLatestConfigObjectVersion(input: { context: PluginArchA
   return serializeVersion(rows[0])
 }
 
+async function refuseSourceManagedEdit(row: ConfigObjectRow) {
+  if (row.sourceMode !== "connector" && row.connectorInstanceId === null) return
+  const [instance] = row.connectorInstanceId
+    ? await db.select({ name: ConnectorInstanceTable.name }).from(ConnectorInstanceTable).where(eq(ConnectorInstanceTable.id, row.connectorInstanceId)).limit(1)
+    : []
+  const source = instance?.name ? `"${instance.name}"` : "a connected source"
+  throw new PluginArchRouteFailure(
+    409,
+    "source_managed",
+    `"${row.title}" is synced from ${source} and is read-only here. Change it in the repository: the next sync brings the change to everyone.`,
+  )
+}
+
 export async function createConfigObjectVersion(input: {
   context: PluginArchActorContext
   configObjectId: ConfigObjectId
@@ -1825,6 +1869,7 @@ export async function createConfigObjectVersion(input: {
     if (latest) rejectAuthoredMcpAppWrite(latest)
   }
   await requirePluginArchResourceRole({ context: input.context, resourceId: row.id, resourceKind: "config_object", role: "editor" })
+  await refuseSourceManagedEdit(row)
 
   const now = new Date()
   const projection = deriveProjection({ objectType: row.objectType, value: input.value })
@@ -4695,9 +4740,14 @@ function buildGithubDiscoveryImportPlans(input: { discoveredPlugins: GithubDisco
     discoveryMappingsForPlugin(plugin).map((mapping) => {
       const entries = importableGithubPathsForMapping({ mapping, treeEntries: input.treeEntries })
       const fileShaByPath: Record<string, string> = {}
+      const skillFilesByPath: Record<string, GithubSkillFolderFile[]> = {}
       for (const entry of entries) {
+        const skillFiles = mapping.objectType === "skill" ? githubSkillFolderFiles({ skillPath: entry.path, treeEntries: input.treeEntries }) : null
+        if (skillFiles) {
+          skillFilesByPath[entry.path] = skillFiles
+        }
         if (entry.sha) {
-          fileShaByPath[entry.path] = entry.sha
+          fileShaByPath[entry.path] = skillFiles ? githubSkillFolderRevisionRef({ skillSha: entry.sha, files: skillFiles }) : entry.sha
         }
       }
       return {
@@ -4705,6 +4755,7 @@ function buildGithubDiscoveryImportPlans(input: { discoveredPlugins: GithubDisco
         objectType: mapping.objectType,
         paths: entries.map((entry) => entry.path),
         selector: mapping.selector,
+        ...(mapping.objectType === "skill" ? { skillFilesByPath } : {}),
       } satisfies GithubDiscoveryImportPlan
     }),
   ])) satisfies Record<string, GithubDiscoveryImportPlan[]>
@@ -5083,16 +5134,16 @@ async function getPublicGithubSkillFiles(input: { snapshot: PublicGithubTreeSnap
   const entries = githubSkillFolderEntries({ sourcePath: input.sourcePath, treeEntries: input.snapshot.treeEntries })
   const selection = selectSkillFilesBySize(entries)
   const discoveryPathByPath = new Map(entries.map((entry) => [entry.path, entry.discoveryPath]))
-  const texts = await mapPublicGithubConcurrently(selection.included, (path) => getPublicGithubTextFile({
+  const contents = await mapPublicGithubConcurrently(selection.included, (path) => getPublicGithubFileBytes({
     branch: input.snapshot.branch,
     discoveryPath: discoveryPathByPath.get(path) ?? path,
     snapshot: input.snapshot,
   }))
-  const files: Array<{ path: string; text: string }> = []
+  const files: SkillFileBody[] = []
   const leftOut = [...selection.leftOut]
   for (const [index, path] of selection.included.entries()) {
-    const text = texts[index]
-    if (typeof text === "string" && isSkillFileText(text)) files.push({ path, text })
+    const bytes = contents[index]
+    if (bytes) files.push({ path, bytes })
     else leftOut.push(path)
   }
   const checked = checkSkillFiles(files)
@@ -6654,6 +6705,7 @@ async function maybeAutoImportGithubConnectorInstance(input: {
       discoveredPluginCount: 0,
       materializedConfigObjectCount: 0,
       materializedConfigObjects: [],
+      skippedSkills: [],
       sourceRevisionRef: null,
     }
   }
@@ -6695,6 +6747,7 @@ async function maybeAutoImportGithubConnectorInstance(input: {
       title: object.title,
       versionId: object.latestVersion?.id ?? null,
     })),
+    skippedSkills: applied.skippedSkills,
     sourceRevisionRef: applied.sourceRevisionRef,
   }
 }
@@ -6736,7 +6789,7 @@ async function executeGithubConnectorSyncEventOnPrimary(input: { connectorSyncEv
   const completedAt = new Date()
   const eventStatus: ConnectorSyncEventRow["status"] = !autoImportSummary.autoImported
     ? "ignored"
-    : autoImportSummary.materializedConfigObjectCount > 0
+    : autoImportSummary.materializedConfigObjectCount > 0 && autoImportSummary.skippedSkills.length === 0
       ? "completed"
       : "partial"
   const summaryJson = {
@@ -6753,6 +6806,8 @@ async function executeGithubConnectorSyncEventOnPrimary(input: { connectorSyncEv
     createdPlugins: autoImportSummary.createdPlugins,
     materializedConfigObjectCount: autoImportSummary.materializedConfigObjectCount,
     materializedConfigObjects: autoImportSummary.materializedConfigObjects,
+    skippedCount: autoImportSummary.skippedSkills.length,
+    failures: autoImportSummary.skippedSkills,
     startedAt: startedAt.toISOString(),
     completedAt: completedAt.toISOString(),
     durationMs: completedAt.getTime() - startedAt.getTime(),
@@ -6772,7 +6827,7 @@ async function executeGithubConnectorSyncEventOnPrimary(input: { connectorSyncEv
 }
 
 async function getGithubDiscoveryFileTexts(input: {
-  branch: string
+  ref: string
   config: ReturnType<typeof githubConnectorAppConfig>
   installationId: number
   organizationId: string
@@ -6800,7 +6855,7 @@ async function getGithubDiscoveryFileTexts(input: {
         installationId: input.installationId,
         organizationId: input.organizationId,
         path,
-        ref: input.branch,
+        ref: input.ref,
         repositoryFullName: input.repositoryFullName,
       })
     } catch (error) {
@@ -6840,7 +6895,7 @@ async function computeGithubDiscoverySnapshot(input: {
   }
 
   const fileTextByPath = await getGithubDiscoveryFileTexts({
-    branch: input.branch,
+    ref: treeSnapshot.headSha || input.branch,
     config: githubConnectorAppConfig(),
     installationId: input.installationId,
     organizationId: input.organizationId,
@@ -6913,6 +6968,12 @@ async function persistGithubConnectorDiscoveryCache(input: {
   })
 }
 
+function githubDiscoveryCacheListsSkillFiles(cache: GithubDiscoveryCacheEntry) {
+  return Object.values(cache.importPlansByPluginKey).every((plans) => plans.every((plan) => (
+    plan.objectType !== "skill" || plan.paths.length === 0 || plan.skillFilesByPath !== undefined
+  )))
+}
+
 async function resolveGithubConnectorDiscovery(input: { connectorInstanceId: ConnectorInstanceId; context: PluginArchActorContext; forceRefresh?: boolean }) {
   const discoveryContext = await getGithubDiscoveryContext(input)
   const targetConfig = discoveryContext.connectorTarget.targetConfigJson && typeof discoveryContext.connectorTarget.targetConfigJson === "object"
@@ -6923,7 +6984,8 @@ async function resolveGithubConnectorDiscovery(input: { connectorInstanceId: Con
     && cached
     && cached.branch === discoveryContext.branch
     && cached.ref === discoveryContext.ref
-    && cached.repositoryFullName === discoveryContext.repositoryFullName) {
+    && cached.repositoryFullName === discoveryContext.repositoryFullName
+    && githubDiscoveryCacheListsSkillFiles(cached)) {
     const liveHeadSha = await getGithubRepositoryHeadSha({
       branch: discoveryContext.branch,
       config: githubConnectorAppConfig(),
@@ -7181,13 +7243,14 @@ async function materializeGithubImportedObject(input: {
   context: PluginArchActorContext
   externalLocator: string
   rawSourceText: string
+  skillFiles?: SkillFileBody[] | null
   sourceFileRevisionRef?: string | null
   sourceRevisionRef: string
 }) {
   const organizationId = input.context.organizationContext.organization.id
   const createdByOrgMembershipId = input.context.organizationContext.currentMember.id
   const now = new Date()
-  const { metadata, projection } = deriveGithubImportedObjectProjection({
+  const { metadata: derivedMetadata, projection } = deriveGithubImportedObjectProjection({
     objectType: input.connectorMapping.objectType,
     path: input.externalLocator,
     rawSourceText: input.rawSourceText,
@@ -7201,6 +7264,14 @@ async function materializeGithubImportedObject(input: {
     externalLocator: input.externalLocator,
     organizationId,
   })
+  const writesVersion = !existingBinding
+    || (existingBinding.lastSeenSourceRevisionRef !== bindingRevisionRef && existingBinding.lastSeenSourceRevisionRef !== input.sourceRevisionRef)
+  const storedSkillFiles = writesVersion && input.skillFiles && input.skillFiles.length > 0
+    ? storedSkillFileList(await storeSkillFileBodies(organizationId, input.skillFiles))
+    : []
+  const metadata = storedSkillFiles.length > 0
+    ? { ...derivedMetadata, normalizedPayloadJson: { ...(derivedMetadata.normalizedPayloadJson ?? {}), files: storedSkillFiles } }
+    : derivedMetadata
 
   if (!existingBinding) {
     const configObjectId = createDenTypeId("configObject")
@@ -7360,12 +7431,24 @@ async function materializeGithubImportedObject(input: {
   return getConfigObjectDetail(input.context, binding.configObjectId)
 }
 
+async function fetchGithubSkillFolderFiles(input: {
+  files: GithubSkillFolderFile[]
+  fetchBlob: (sha: string) => Promise<Uint8Array>
+}): Promise<{ files: SkillFileBody[] } | GithubSkillFolderProblem> {
+  const treeProblem = githubSkillFolderProblem(input.files)
+  if (treeProblem) return treeProblem
+  const bytes = await mapPublicGithubConcurrently(input.files, (file) => input.fetchBlob(file.sha))
+  const checked = checkSkillFiles(input.files.map((file, index) => ({ path: file.path, bytes: bytes[index] })))
+  if ("problem" in checked) return { file: githubSkillFolderRepositoryPath(input.files, checked.problem.path), problem: checked.problem.message }
+  return { files: checked.files }
+}
+
 async function materializeGithubImportPlans(input: {
   connectorInstance: ReturnType<typeof serializeConnectorInstance>
   connectorSyncEventId?: ConnectorSyncEventId
   connectorTarget: ReturnType<typeof serializeConnectorTarget>
   context: PluginArchActorContext
-  importPlans: Array<{ fileShaByPath?: Record<string, string>; mapping: ReturnType<typeof serializeConnectorMapping>; paths: string[] }>
+  importPlans: GithubImportPlanInput[]
   sourceRevisionRef: string
 }) {
   const config = githubConnectorAppConfig()
@@ -7387,6 +7470,7 @@ async function materializeGithubImportPlans(input: {
   const plannedFiles = input.importPlans.flatMap((plan) => plan.paths.map((path) => ({
     mapping: plan.mapping,
     path,
+    skillFiles: plan.mapping.objectType === "skill" ? plan.skillFilesByPath?.[path] ?? null : null,
     sourceFileRevisionRef: plan.fileShaByPath?.[path] ?? null,
   })))
   const existingBindings = await Promise.all(plannedFiles.map((file) => findActiveConnectorSourceBinding({
@@ -7394,13 +7478,14 @@ async function materializeGithubImportPlans(input: {
     externalLocator: file.path,
     organizationId,
   })))
+  const ref = input.sourceRevisionRef || branch
   const fetchResults = await fetchGithubImportFilesWithRevisionGuard({
     fetchFile: (path) => getGithubRepositoryTextFile({
       config,
       installationId,
       organizationId,
       path,
-      ref: branch,
+      ref,
       repositoryFullName,
     }),
     files: plannedFiles.map((file, index) => ({
@@ -7412,6 +7497,7 @@ async function materializeGithubImportPlans(input: {
   })
 
   const materializedConfigObjects: ReturnType<typeof serializeConfigObject>[] = []
+  const skippedSkills: GithubSkippedSkill[] = []
   let firstFetchFailure: { error: unknown } | null = null
   for (const [index, file] of plannedFiles.entries()) {
     const result = fetchResults[index]
@@ -7429,6 +7515,25 @@ async function materializeGithubImportPlans(input: {
     if (!result.rawSourceText) {
       continue
     }
+    let skillFiles: SkillFileBody[] | null = null
+    if (file.skillFiles) {
+      let folder: Awaited<ReturnType<typeof fetchGithubSkillFolderFiles>>
+      try {
+        folder = await fetchGithubSkillFolderFiles({
+          files: file.skillFiles,
+          fetchBlob: (sha) => getGithubRepositoryBlobBytes({ config, installationId, organizationId, repositoryFullName, sha }),
+        })
+      } catch (error) {
+        firstFetchFailure = firstFetchFailure ?? { error }
+        continue
+      }
+      if (!("files" in folder)) {
+        logger.warn("github skill not synced", { path: file.path, file: folder.file, problem: folder.problem })
+        skippedSkills.push({ path: file.path, file: folder.file, problem: folder.problem })
+        continue
+      }
+      skillFiles = folder.files
+    }
     materializedConfigObjects.push(await materializeGithubImportedObject({
       connectorInstance: input.connectorInstance,
       connectorMapping: file.mapping,
@@ -7437,6 +7542,7 @@ async function materializeGithubImportPlans(input: {
       context: input.context,
       externalLocator: file.path,
       rawSourceText: result.rawSourceText,
+      skillFiles,
       sourceFileRevisionRef: file.sourceFileRevisionRef,
       sourceRevisionRef: input.sourceRevisionRef,
     }))
@@ -7446,7 +7552,7 @@ async function materializeGithubImportPlans(input: {
     wrapGithubConnectorError(firstFetchFailure.error)
   }
 
-  return materializedConfigObjects
+  return { materializedConfigObjects, skippedSkills }
 }
 
 async function ensureDiscoveryPlugin(input: {
@@ -7724,7 +7830,7 @@ export async function applyGithubConnectorDiscovery(input: { autoImportNewPlugin
 
   const plugins = [] as Array<ReturnType<typeof serializePlugin>>
   const mappings = [] as Array<ReturnType<typeof serializeConnectorMapping>>
-  const importPlans = [] as Array<{ fileShaByPath?: Record<string, string>; mapping: ReturnType<typeof serializeConnectorMapping>; paths: string[] }>
+  const importPlans: GithubImportPlanInput[] = []
   for (const discoveredPlugin of selectedPlugins) {
     const plugin = await ensureDiscoveryPlugin({
       context: input.context,
@@ -7754,11 +7860,11 @@ export async function applyGithubConnectorDiscovery(input: { autoImportNewPlugin
         selector: plan.selector,
       })
       mappings.push(mapping)
-      importPlans.push({ fileShaByPath: plan.fileShaByPath, mapping, paths: plan.paths })
+      importPlans.push({ fileShaByPath: plan.fileShaByPath, mapping, paths: plan.paths, skillFilesByPath: plan.skillFilesByPath })
     }
   }
 
-  const materializedConfigObjects = await materializeGithubImportPlans({
+  const { materializedConfigObjects, skippedSkills } = await materializeGithubImportPlans({
     connectorInstance: discovery.connectorInstance,
     connectorSyncEventId: input.connectorSyncEventId,
     connectorTarget: discovery.connectorTarget,
@@ -7775,6 +7881,7 @@ export async function applyGithubConnectorDiscovery(input: { autoImportNewPlugin
     createdPlugins: plugins,
     createdMappings: mappings,
     materializedConfigObjects,
+    skippedSkills,
     sourceRevisionRef: discovery.cache.sourceRevisionRef,
   }
 }

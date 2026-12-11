@@ -117,7 +117,7 @@ function itemLines(item: PlanItem): string[] {
 function planText(plan: Plan): string {
   const areas = plan.areas.flatMap((area) => {
     const lines = area.items.flatMap(itemLines)
-    return lines.length ? [`${area.label || area.area} (${area.area})`, ...lines] : []
+    return lines.length ? [`${area.label || area.area} (${area.area})`, ...(area.reviewNote ? [`  ${area.reviewNote}`] : []), ...lines] : []
   })
   const issues = plan.issues.filter((issue) => issue.level !== "info").map((issue) => `${issue.level}: ${issue.message}`)
   const kept = plan.mode === "mirror" && plan.summary.untouched > 0

@@ -170,7 +170,8 @@ export interface HarnessAdapter {
 }
 export interface Transport {
   complete(commandId: string, body: Complete, signal: AbortSignal): Promise<void>
-  report(commandId: string, progress: Progress, signal: AbortSignal): Promise<void>
+  report(commandId: string, progress: Progress, signal: AbortSignal, receipt: Receipt): Promise<void>
+  refreshReport?(commandId: string, progress: Progress, signal: AbortSignal, receipt: Receipt): Promise<boolean>
   completeRequest(requestId: string, body: RequestComplete, signal: AbortSignal): Promise<void>
 }
 /** The store must atomically replace durable data. Partition it by account AND native harness. */
@@ -180,6 +181,7 @@ export interface Turn {
   baselineMessageCount: number | null
   seenActive: boolean
 }
+export type ReportRetirement = "command_not_found" | "command_session_retired"
 export interface CommandEntry {
   command: Command
   creation: CreationMode
@@ -195,6 +197,7 @@ export interface CommandEntry {
   completionAcknowledged: boolean
   progress: Progress | null
   reportedProgress: Progress | null
+  reportRetirement: ReportRetirement | null
 }
 export interface RequestEntry {
   request: Request

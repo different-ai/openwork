@@ -33,6 +33,7 @@ export const CHECKS = [
       "--test",
       "apps/desktop/electron/media-permissions.test.mjs",
       "apps/desktop/electron/floating-view-window.test.mjs",
+      "apps/desktop/electron/window-in-view.test.mjs",
       "apps/desktop/electron/context-menu.test.mjs",
       "apps/desktop/electron/client-certificates.test.mjs",
       "apps/desktop/electron/desktop-analytics.test.mjs",
@@ -46,14 +47,54 @@ export const CHECKS = [
     fix: "Fix the Electron main-process regression above (Open With discovery, icons, or fetch transport), or repair the failing macOS installer/manifest check.",
   },
   {
+    name: "desktop-session-runner",
+    command: ["pnpm", "--dir", "apps/desktop", "test:session-runner"],
+    fix: "Stop retired commands from reading native history or rewriting the journal; keep explicit transcript reads intact.",
+  },
+  {
+    name: "den-remote-session-report",
+    command: ["pnpm", "--filter", "@openwork-ee/den-api", "test:remote-session-report"],
+    fix: "Classify report replays, stale progress and retirement without exposing another runner's command state.",
+  },
+  {
     name: "desktop-fetch-renderer",
     command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/desktop-fetch-binary.test.ts", "tests/opencode-archive-transport.test.ts"],
     fix: "Preserve binary bodies, request headers, and cancellation across the Electron fetch bridge.",
   },
   {
+    name: "transcript-message-merge",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/message-merge.test.ts"],
+    fix: "Preserve transcript order and reference identity without unbounded merge scans.",
+  },
+  {
     name: "file-action-parity",
     command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/file-action-parity.test.ts", "tests/file-action-surfaces.test.tsx", "tests/chat-file-context.test.tsx", "tests/chat-file-native-resolution.test.ts", "tests/browser-bounds-sync.test.ts"],
     fix: "Restore file menu policy and runtime parity, or fix native browser occlusion for overlapping menus.",
+  },
+  {
+    name: "computer-picker-logic",
+    command: ["pnpm", "--dir", "packages/computers", "test"],
+    fix: "Restore computer ordering and the 3-day cutoff. Keep inactive computers selectable and distinguish computers with the same name.",
+  },
+  {
+    name: "computer-picker-renderer",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/computer-picker-model.test.ts", "tests/computer-picker.test.tsx", "tests/use-session-computer.test.tsx", "tests/composer-computer-mentions.test.ts", "tests/composer-mention-suggestions.test.ts", "tests/remote-follow-up-computer.test.tsx", "tests/openwork-server-session-computer.test.ts", "tests/new-task-computer-handoff.test.ts", "tests/session-header-origin.test.tsx", "tests/session-computer-header.test.tsx", "tests/computer-picker-reported-state.test.tsx", "tests/computer-access.test.tsx", "tests/computer-setup-dialog.test.tsx"],
+    fix: "Fix the picker rows, displayed states, chat targeting or @ menu selection.",
+  },
+  {
+    name: "email-transports",
+    command: ["pnpm", "--dir", "packages/email", "test"],
+    fix: "Keep EMAIL_URL parsing, STARTTLS enforcement and the Amazon SES send and readiness check working, and keep the legacy SMTP_* settings mapping to the same nodemailer options.",
+  },
+  {
+    name: "computer-picker-contract",
+    command: ["node", "--test", "packages/types/test/computer-picker.test.ts"],
+    fix: "Keep computer picker requests and responses valid on both the client and server.",
+  },
+  {
+    name: "desktop-window-in-view",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/window-in-view.test.tsx"],
+    fix: "Keep routine polling paused while the desktop window is minimized, hidden, covered or locked, and refresh once when it returns.",
   },
   {
     name: "desktop-update-policy-contract",
@@ -92,7 +133,7 @@ export const CHECKS = [
   },
   {
     name: "browser-secrets",
-    command: ["node", "--conditions=development", "--test", "packages/computer-use/browser-secrets.test.mjs", "packages/computer-use/site-login-seal.test.mjs", "packages/computer-use/browser-task-secrets.test.mjs", "packages/computer-use/browser-secrets.review.test.mjs", "packages/computer-use/computer-control-secret-approval.test.mjs", "packages/computer-use/value-command.test.mjs", "packages/computer-use/browser-task-values.test.mjs", "packages/computer-use/value-use.test.mjs", "packages/computer-use/private-value-use.test.mjs", "packages/computer-use/computer-control-value-approval.test.mjs", "apps/desktop/electron/session-runner-computer-requests.test.mjs", "apps/desktop/test/ui-control-private-redact.test.mjs", "apps/desktop/electron/private-values.test.mjs", "apps/desktop/electron/private-value-standing.test.mjs"],
+    command: ["node", "--conditions=development", "--test", "packages/computer-use/browser-secrets.test.mjs", "packages/computer-use/site-login-seal.test.mjs", "packages/computer-use/browser-task-secrets.test.mjs", "packages/computer-use/browser-secrets.review.test.mjs", "packages/computer-use/computer-control-secret-approval.test.mjs", "packages/computer-use/value-command.test.mjs", "packages/computer-use/browser-task-values.test.mjs", "packages/computer-use/value-use.test.mjs", "packages/computer-use/private-value-use.test.mjs", "packages/computer-use/computer-control-value-approval.test.mjs", "apps/desktop/electron/session-runner-computer-requests.test.mjs", "apps/desktop/test/ui-control-private-redact.test.mjs", "apps/desktop/electron/private-values.test.mjs", "apps/desktop/electron/private-value-standing.test.mjs", "apps/desktop/electron/private-value-layers.test.mjs", "packages/types/test/private-value-layers.test.ts"],
     fix: "Fix the secret isolation, approval or redaction regression above before enabling browser secret handles or private values.",
   },
   {
@@ -162,6 +203,12 @@ export const CHECKS = [
     command: ["pnpm", "--dir", "evals", "lint:specs"],
     requires: "evals/node_modules",
     fix: "Follow the rule named above; `write-a-spec` explains the spec layers.",
+  },
+  {
+    name: "isolated-release",
+    command: ["node", "--test", "scripts/release/isolated/identity.test.mjs", "scripts/release/isolated/desktop-ordering.test.mjs", "scripts/release/isolated/manifest.test.mjs", "scripts/release/isolated/triggers.test.mjs", "scripts/release/isolated/migrations.test.mjs", "scripts/release/isolated/selfhost.test.mjs", "scripts/release/isolated/store.test.mjs", "scripts/release/isolated/lane.test.mjs", "scripts/release/isolated/cli.test.mjs"],
+    needs: "helm",
+    fix: "Keep isolated releases invisible to stable: restore the version order, manifest, ref trigger, migration history or chart image tag rule the failing test names.",
   },
   {
     name: "repository-policy",

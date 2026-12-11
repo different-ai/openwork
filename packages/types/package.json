@@ -230,6 +230,14 @@
       "development": "./src/den/desktop-policies.ts",
       "default": "./src/den/desktop-policies.ts"
     },
+    "./computer-picker": {
+      "types": {
+        "openwork-build": "./dist/types/src/computer-picker.d.ts",
+        "default": "./src/computer-picker.ts"
+      },
+      "development": "./src/computer-picker.ts",
+      "default": "./src/computer-picker.ts"
+    },
     "./computer-sharing": {
       "types": {
         "openwork-build": "./dist/types/src/computer-sharing.d.ts",
@@ -476,6 +484,14 @@
       "development": "./src/den/default-model.ts",
       "default": "./src/den/default-model.ts"
     },
+    "./den/sandbox-link": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/sandbox-link.d.ts",
+        "default": "./src/den/sandbox-link.ts"
+      },
+      "development": "./src/den/sandbox-link.ts",
+      "default": "./src/den/sandbox-link.ts"
+    },
     "./den/workbot-team-settings": {
       "types": {
         "openwork-build": "./dist/types/src/den/workbot-team-settings.d.ts",
@@ -607,6 +623,15 @@
       "development": "./src/den/agent-permissions.ts",
       "bun": "./src/den/agent-permissions.ts",
       "default": "./dist/den/agent-permissions.js"
+    },
+    "./den/private-value-layers": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/private-value-layers.d.ts",
+        "default": "./src/den/private-value-layers.ts"
+      },
+      "development": "./src/den/private-value-layers.ts",
+      "bun": "./src/den/private-value-layers.ts",
+      "default": "./dist/den/private-value-layers.js"
     },
     "./den/service-health": {
       "types": {
@@ -779,6 +804,14 @@
       },
       "development": "./src/den/cloud-coding.ts",
       "default": "./src/den/cloud-coding.ts"
+    },
+    "./den/password-policy": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/password-policy.d.ts",
+        "default": "./src/den/password-policy.ts"
+      },
+      "development": "./src/den/password-policy.ts",
+      "default": "./src/den/password-policy.ts"
     }
   },
   "files": [

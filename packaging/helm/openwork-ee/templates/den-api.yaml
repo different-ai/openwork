@@ -134,6 +134,32 @@ spec:
             - name: DEN_ALLOW_PRIVATE_MCP_URLS
               value: "1"
             {{- end }}
+            {{- with .Values.config.sandboxLink }}
+            {{- if .url }}
+            {{- $secret := required "config.sandboxLink.apiKeySecret is required when config.sandboxLink.url is set" .apiKeySecret }}
+            {{- if eq $secret (include "openwork-ee.secretName" $) }}
+            {{- fail "config.sandboxLink.apiKeySecret must not be the shared Den Secret" }}
+            {{- end }}
+            - name: DEN_SANDBOX_LINK_URL
+              value: {{ .url | quote }}
+            - name: DEN_SANDBOX_LINK_PROJECT_ID
+              value: {{ required "config.sandboxLink.projectId is required when config.sandboxLink.url is set" .projectId | quote }}
+            - name: DEN_SANDBOX_LINK_TEMPLATE
+              value: {{ required "config.sandboxLink.template is required when config.sandboxLink.url is set" .template | quote }}
+            - name: DEN_SANDBOX_LINK_PORT_MODE
+              value: {{ .portMode | default "native" | quote }}
+            {{- with .contractCommit }}
+            - name: DEN_SANDBOX_LINK_CONTRACT_COMMIT
+              value: {{ . | quote }}
+            {{- end }}
+            - name: DEN_SANDBOX_LINK_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret | quote }}
+                  key: {{ .apiKeyKey | default "DEN_SANDBOX_LINK_API_KEY" | quote }}
+                  optional: false
+            {{- end }}
+            {{- end }}
             {{- with include "openwork-ee.companions.denEnv" . }}
             {{- . | nindent 12 }}
             {{- end }}
@@ -142,6 +168,9 @@ spec:
             {{- end }}
             {{- include "openwork-ee.observabilityEnv" (dict "root" . "serviceName" .Values.observability.serviceNames.denApi) | nindent 12 }}
             {{- range $key, $value := .Values.denApi.env }}
+            {{- if eq $key "DEN_SANDBOX_LINK_API_KEY" }}
+            {{- fail "Use config.sandboxLink.apiKeySecret instead of setting DEN_SANDBOX_LINK_API_KEY in denApi.env" }}
+            {{- end }}
             - name: {{ $key }}
               value: {{ $value | quote }}
             {{- end }}

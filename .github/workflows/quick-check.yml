@@ -129,6 +129,7 @@ jobs:
           node --test
           apps/desktop/electron/media-permissions.test.mjs
           apps/desktop/electron/floating-view-window.test.mjs
+          apps/desktop/electron/window-in-view.test.mjs
           apps/desktop/electron/context-menu.test.mjs
           apps/desktop/electron/client-certificates.test.mjs
           apps/desktop/electron/desktop-analytics.test.mjs
@@ -137,7 +138,10 @@ jobs:
           apps/desktop/electron/open-with-app-icons.test.mjs
           apps/desktop/electron/finite-http-fetch.test.mjs
       - name: Test Enterprise activation persistence
-        run: node --test apps/desktop/electron/enterprise-activation-ipc.test.mjs
+        run: >-
+          node --test
+          apps/desktop/electron/enterprise-activation-confirm.test.mjs
+          apps/desktop/electron/desktop-distribution.test.mjs
       - name: Check browser secret isolation, approval and redaction
         run: >-
           node --test
@@ -207,6 +211,20 @@ jobs:
         run: pnpm --filter @openwork/features test
       - name: Check the feature registry, Helm chart and guard rules
         run: pnpm features:check
+      # An isolated release must stay invisible to stable: its version order,
+      # manifest, ref triggers, migration history and chart image tag (Helm).
+      - name: Test the isolated release lane
+        run: >-
+          node --test
+          scripts/release/isolated/identity.test.mjs
+          scripts/release/isolated/desktop-ordering.test.mjs
+          scripts/release/isolated/manifest.test.mjs
+          scripts/release/isolated/triggers.test.mjs
+          scripts/release/isolated/migrations.test.mjs
+          scripts/release/isolated/selfhost.test.mjs
+          scripts/release/isolated/store.test.mjs
+          scripts/release/isolated/lane.test.mjs
+          scripts/release/isolated/cli.test.mjs
 
   # Shipped code (tests left out) of every changed package and every package
   # that depends on it, plus Electron main when the desktop is affected.
@@ -225,6 +243,8 @@ jobs:
         with:
           engine: "false"
           evals: "false"
+      - name: Test the Den Web Config export proxy
+        run: pnpm --dir ee/apps/den-api exec tsx --conditions=development --test ../den-web/app/api/browser/v1/config-export-proxy.test.ts
       - name: Typecheck changed packages and their dependents
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -273,10 +293,28 @@ jobs:
           DEN_DB_MIGRATION_BASE="$BASE_SHA" pnpm --filter @openwork-ee/den-db migrations:lint
       - name: Test Den DB migration hygiene tooling
         run: pnpm --filter @openwork-ee/den-db exec tsx --test 'test/migration-hygiene*.test.ts'
-      - name: Build the Den API's workspace dependencies
-        run: pnpm --filter @openwork-ee/den-api build:workspace-dependencies
+      - name: Test the mail transports (EMAIL_URL, SMTP, Amazon SES)
+        run: pnpm --dir packages/email test
+      - name: Build Den DB and package the Den API
+        run: pnpm --filter @openwork-ee/den-api build
+      - name: Test the shipped Den DB codec and Den API startup fence
+        run: |
+          node --test ee/packages/den-db/test/supplementary-text.packaged.test.mjs
+          pnpm --filter @openwork-ee/den-db exec node --import tsx --test test/supplementary-text.test.ts test/supplementary-text-repair.test.ts test/supplementary-text-acquisition.test.ts
+          pnpm --filter @openwork-ee/den-api exec node --import tsx --test test/server-supplementary-text.test.ts
+      - name: Test Slack file uploads against a mocked Slack
+        run: pnpm --filter @openwork-ee/den-api test:slack-uploads
+      - name: Test Den remote session report classification
+        run: pnpm --filter @openwork-ee/den-api test:remote-session-report
       - name: Wait for MySQL
         run: docker compose -p openwork-den-local -f packaging/docker/docker-compose.web-local.yml -f packaging/docker/docker-compose.ci-mysql.yml up -d --wait mysql
+      - name: Test the packaged Den API and legacy repair with restricted MySQL grants
+        env:
+          DEN_STARTUP_TEST_PACKAGED: "1"
+          OPENWORK_MIGRATION_TEST_RESTRICTED_ONLY: "1"
+        run: |
+          DEN_STARTUP_TEST_MYSQL_URL="$DATABASE_URL" pnpm --filter @openwork-ee/den-api exec node --import tsx --test test/server-entrypoint.mysql.test.ts
+          OPENWORK_MIGRATION_TEST_MYSQL_URL="${DATABASE_URL%/*}/exp_den_quick" pnpm --filter @openwork-ee/den-db exec node --import tsx --test test/resumable-migrate.mysql.test.ts
       - name: Run the security tests, audit route coverage and Spectral lint
         run: |
           set -euo pipefail
@@ -334,9 +372,13 @@ jobs:
           evals: "false"
       - name: Test Enterprise activation and organization sign-in
         run: |
-          node --test apps/desktop/electron/connect-link-branding.test.mjs
-          pnpm --dir apps/app exec bun test --isolate tests/den-signin-routing.test.ts tests/den-org-session.test.ts tests/enterprise-activation-prefill.test.ts tests/control-plane-display.test.ts
+          node --test apps/desktop/electron/connect-link-branding.test.mjs apps/desktop/electron/enterprise-activation-ipc.test.mjs apps/desktop/electron/enterprise-activation-regressions.test.mjs
+          pnpm --dir apps/app exec bun test --isolate tests/den-signin-routing.test.ts tests/den-org-session.test.ts tests/enterprise-activation-prefill.test.ts tests/control-plane-display.test.ts tests/activation-declined.test.ts tests/den-handoff-activation-origin.test.ts tests/enterprise-activation-validity.test.ts tests/enterprise-signin-activation-request.test.ts
           pnpm --dir apps/server exec bun --conditions=development test --isolate test/enterprise-split-origin-app-host.test.ts
+      - name: Test Slack file upload approval and file confinement
+        run: |
+          pnpm --filter openwork-server test:slack-uploads
+          pnpm --dir apps/app exec bun test --isolate tests/permission-approval-panel.test.tsx tests/engine-tool-sentences.test.ts
       - name: Bundle the server plugins the way packaged builds do
         run: |
           rm -rf packages/types/dist
@@ -349,12 +391,23 @@ jobs:
           pnpm --dir apps/app exec bun test tests/mcp-app-frame.test.ts -t 'MCP App resolution'
       - name: Typecheck Electron main against the IPC contract
         run: pnpm --filter @openwork/desktop typecheck:electron
+      - name: Test Electron remote session recovery and transcript reads
+        run: pnpm --dir apps/desktop test:session-runner
       - name: Test macOS installer notarization and updater metadata
         run: node --test apps/desktop/scripts/electron-notarize-dmg.test.mjs
       - name: Test the renderer's Electron fetch transport
         run: pnpm --dir apps/app exec bun test --isolate tests/desktop-fetch-binary.test.ts tests/opencode-archive-transport.test.ts
+      - name: Test transcript merge ordering and complexity
+        run: pnpm --dir apps/app exec bun test --isolate tests/message-merge.test.ts
       - name: Test shared file actions and browser-panel menu occlusion
         run: pnpm --dir apps/app exec bun test --isolate tests/file-action-parity.test.ts tests/file-action-surfaces.test.tsx tests/chat-file-context.test.tsx tests/chat-file-native-resolution.test.ts tests/browser-bounds-sync.test.ts
+      - name: Test computer picker logic, renderer and contract
+        run: |
+          pnpm --dir packages/computers test
+          pnpm --dir apps/app exec bun test --isolate tests/computer-picker-model.test.ts tests/computer-picker.test.tsx tests/use-session-computer.test.tsx tests/composer-computer-mentions.test.ts tests/composer-mention-suggestions.test.ts tests/remote-follow-up-computer.test.tsx tests/openwork-server-session-computer.test.ts tests/new-task-computer-handoff.test.ts tests/session-header-origin.test.tsx tests/session-computer-header.test.tsx tests/computer-picker-reported-state.test.tsx tests/computer-access.test.tsx tests/computer-setup-dialog.test.tsx
+          node --test packages/types/test/computer-picker.test.ts
+      - name: Test polling pauses while the desktop window is out of view
+        run: pnpm --dir apps/app exec bun test --isolate tests/window-in-view.test.tsx
       - name: Test the desktop update policy contract
         run: node --test packages/types/test/desktop-update-policy.test.ts
       # The native quit-hook contract needs the lockfile-installed electron-updater.
@@ -369,6 +422,8 @@ jobs:
           node --conditions=development --test
           apps/desktop/electron/private-values.test.mjs
           apps/desktop/electron/private-value-standing.test.mjs
+          apps/desktop/electron/private-value-layers.test.mjs
+          packages/types/test/private-value-layers.test.ts
           apps/desktop/electron/session-runner-computer-requests.test.mjs
           apps/desktop/electron/computer-local-diagnostics.test.mjs
 

@@ -1,8 +1,18 @@
-import { EmailSendError, emailSubjects, renderEmailHtml, sendEmail as sendSharedEmail, type EmailTemplate, type SendEmailInput } from "@openwork/email"
+import { EmailSendError, emailSubjects, renderEmailHtml, sendEmail as sendSharedEmail, type EmailSendConfig, type EmailTemplate, type SendEmailInput } from "@openwork/email"
 import { env } from "../../env.js"
 import { appLogger } from "../../observability/logger.js"
 
 export { EmailSendError as DenEmailSendError }
+
+export function emailConfig(): EmailSendConfig {
+  return {
+    devMode: env.devMode,
+    from: env.email.from,
+    url: env.email.url,
+    resendApiKey: env.resend.apiKey,
+    smtp: env.smtp,
+  }
+}
 
 export type DevEmailOutboxEntry = {
   template: EmailTemplate
@@ -65,6 +75,7 @@ export async function sendEmail<Template extends EmailTemplate>(
   logger.info("sending email", {
     template: input.template,
     has_from: Boolean(env.email.from),
+    has_url: Boolean(env.email.url),
     has_resend: Boolean(env.resend.apiKey),
     has_smtp: Boolean(env.smtp.host),
   })
@@ -83,12 +94,7 @@ export async function sendEmail<Template extends EmailTemplate>(
     await sendSharedEmail({
       ...input,
       subject,
-      config: {
-        devMode: env.devMode,
-        from: env.email.from,
-        resendApiKey: env.resend.apiKey,
-        smtp: env.smtp,
-      },
+      config: emailConfig(),
     })
     logger.info("email sent", { template: input.template })
   } catch (error) {

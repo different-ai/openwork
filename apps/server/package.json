@@ -18,6 +18,7 @@
     "publish:npm": "pnpm build && pnpm build:npm-bundle && pnpm build:web-ui && node scripts/build-opencode-plugin-deps.mjs && node scripts/publish-npm.mjs",
     "start": "bun dist/cli.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:slack-uploads": "node --conditions=development --import tsx --test --test-force-exit test/slack-upload-action.test.ts test/slack-upload-approval.test.ts test/slack-upload-http-guard.test.ts",
     "test:drive-upload-duration": "node --conditions=development --import tsx --test test/drive-upload-duration.test.ts",
     "test:drive-upload-session-native": "node --conditions=development --import tsx --test test/drive-upload-session-approval-native.test.ts",
     "test:provider-key-upgrade-native": "node --conditions=development --import tsx --test test/provider-key-upgrade-native.test.ts",

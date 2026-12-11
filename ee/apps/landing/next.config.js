@@ -1,4 +1,5 @@
 const { withBotId } = require("botid/next/config");
+const { denApiUrl } = require("./lib/den-features.ts");
 
 /** @type {import('next').NextConfig} */
 const mintlifyOrigin = "https://differentai.mintlify.dev";
@@ -47,6 +48,7 @@ const nextConfig = {
     ];
   },
   async rewrites() {
+    const apiOrigin = denApiUrl();
     return [
       {
         source: "/ow/static/:path*",
@@ -67,6 +69,14 @@ const nextConfig = {
       {
         source: "/docs/:match*",
         destination: `${mintlifyOrigin}/docs/:match*`,
+      },
+      {
+        source: "/.well-known/poppy.json",
+        destination: `${apiOrigin}/.well-known/poppy.json`,
+      },
+      {
+        source: "/.well-known/oauth-protected-resource",
+        destination: `${apiOrigin}/.well-known/poppy/oauth-protected-resource`,
       },
     ];
   },

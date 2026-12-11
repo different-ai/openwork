@@ -185,7 +185,8 @@ export function createTaskTurnTracker(input: {
       const turn = signal(scope, messageId);
       if (!turn || turn.accepted) return;
       finish(turn, "send_failed", turn.earlyFailure ?? {
-        error_kind: "generic", reason: "unknown", responsible: "unknown", http_status: null, error_code: null, gateway_request_id: null,
+        error_kind: "generic", reason: "unknown", reason_source: "none", responsible: "unknown", http_status: null, error_code: null,
+        provider_error_type: null, gateway_request_id: null,
       });
     },
     running(scope: string, model?: TaskTurnModel, messageId?: string) {

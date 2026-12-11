@@ -1,6 +1,7 @@
 import { markFeatureUsed } from "@/app/lib/den";
 import { clearSessionDraft, getSessionDraft } from "../sync/draft-store";
 import { composerSessionHasContent, useComposerStateStore } from "../surface/composer-state-store";
+import { usePendingComputerStore } from "../surface/composer/pending-computer-store";
 import { newSessionDraftOwnerKey } from "./new-session-destination";
 import { discardPendingSideChat, usePendingConversationStore } from "./pending-conversation-store";
 import { useWorkbenchStore, type OpenSideChatOptions, type WorkbenchSessionTab } from "./workbench-store";
@@ -40,6 +41,7 @@ export function closeSideChatPane(pane: WorkbenchSessionTab, options: {
       const composer = useComposerStateStore.getState();
       for (const attachment of composer.sessions[key]?.attachments ?? []) if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
       composer.clearSession(key);
+      usePendingComputerStore.getState().clear(key);
     }
     clearSessionDraft(options.draftScope, pane.workspaceId, pane.sessionId);
     workbench.closeTab(pane);

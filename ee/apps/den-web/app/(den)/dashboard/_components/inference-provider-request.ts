@@ -35,6 +35,7 @@ export type DenInferenceProviderCredential = {
   kind: InferenceProviderCredentialKind;
   status: string;
   expiresAt: string | null;
+  externalId?: string;
 };
 
 export type DenInferenceProvider = {
@@ -117,7 +118,7 @@ const liteLlmStatusSchema: z.ZodType<GatewayLiteLlmStatus> = z.object({
 const trueFoundryStatusSchema: z.ZodType<GatewayTrueFoundryStatus> = z.object({
   controlPlaneUrl: z.string().nullable(), gatewayBaseUrl: z.string().nullable(),
   createMissingUsers: z.boolean().catch(false), trackUsageCosts: z.boolean().catch(false), hasAdminKey: z.boolean(),
-  lastSyncedAt: z.string().nullable(), lastSyncError: z.string().nullable(),
+  lastSyncedAt: z.string().nullable(), lastSyncError: z.string().nullable(), discoveryWarning: z.string().nullable().optional(),
   modelCount: z.number(),
   availableModels: z.array(z.object({ id: z.string(), name: z.string() })).catch([]),
   selectedModelIds: z.array(z.string()).nullable().catch(null),
@@ -262,7 +263,7 @@ function asCredentialStatus(value: unknown): InferenceCredentialStatus {
 }
 
 function asCredentialKind(value: unknown): InferenceProviderCredentialKind | null {
-  return value === "api_key" || value === "api_key_map" || value === "aws_keys" || value === "gcp_service_account"
+  return value === "aws_assume_role" || value === "gcp_workload_identity" || value === "api_key" || value === "api_key_map" || value === "aws_keys" || value === "gcp_service_account"
     || value === "oauth_google" || value === "oauth_azure" || value === "aws_sso"
     ? value
     : null;
@@ -283,6 +284,7 @@ function asCredential(value: unknown): DenInferenceProviderCredential | null {
     kind,
     status,
     expiresAt: asString(value.expiresAt),
+    ...(typeof value.externalId === "string" ? { externalId: value.externalId } : {}),
   };
 }
 
@@ -396,6 +398,10 @@ export function getCredentialKindLabel(kind: InferenceProviderCredentialKind) {
       return "API key";
     case "api_key_map":
       return "API keys (per env)";
+    case "aws_assume_role":
+      return "Cross-account IAM role";
+    case "gcp_workload_identity":
+      return "Workload identity federation";
     case "gcp_service_account":
       return "Google service account";
     case "aws_keys":
@@ -483,6 +489,7 @@ export type InferenceProviderFormInput = {
   apiKey: string;
   apiKeyValues: Record<string, string>;
   serviceAccountJson: string;
+  federation?: { kind: "aws_assume_role" | "gcp_workload_identity"; target: string; externalId?: string };
   awsKeys?: AwsKeysInput;
   reuseCredentialFrom?: string | null;
   oauthClientId: string;
@@ -559,6 +566,11 @@ export function buildInferenceProviderRequestBody(input: InferenceProviderFormIn
     return body;
   }
 
+  if (input.federation) {
+    const { kind, target, externalId } = input.federation;
+    if (target.trim()) body.credential = { kind, secret: JSON.stringify(kind === "aws_assume_role" ? { roleArn: target.trim(), externalId } : { serviceAccountEmail: target.trim() }) };
+    return body;
+  }
   const serviceAccountJson = input.serviceAccountJson.trim();
   if (serviceAccountJson) {
     body.credential = { kind: "gcp_service_account", secret: serviceAccountJson };
@@ -681,6 +693,7 @@ export function validateInferenceProviderForm(input: {
   modelIds: string[];
   settings: Record<string, string>;
   serviceAccountJson: string;
+  federation?: { kind: "aws_assume_role" | "gcp_workload_identity"; target: string; externalId?: string };
   credentialMode: InferenceProviderCredentialMode;
   oauthClientId: string;
   oauthClientSecret: string;
@@ -741,10 +754,11 @@ export function validateInferenceProviderForm(input: {
 }
 
 export function getReusableAwsKeyProviders(
-  providers: Pick<DenInferenceProvider, "id" | "name" | "status" | "credentialMode" | "credentialStatus" | "providerConfig">[],
+  providers: Pick<DenInferenceProvider, "id" | "name" | "status" | "credentialMode" | "credentialStatus" | "providerConfig" | "credentials">[],
 ): Array<{ id: string; name: string }> {
   return providers
     .filter((provider) => provider.status === "active" && provider.credentialMode === "org" && provider.credentialStatus === "ready"
+      && provider.credentials?.filter(row => row.subject === "org" && row.status === "active" && (row.kind === "aws_keys" || row.kind === "api_key")).length === 1
       && isAmazonBedrockNpm(typeof provider.providerConfig.npm === "string" ? provider.providerConfig.npm : null))
     .map((provider) => ({ id: provider.id, name: provider.name }));
 }

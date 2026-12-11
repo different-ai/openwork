@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -22,8 +22,15 @@ test("the checks CI requires are the commands pnpm check runs", () => {
   for (const command of [
     "pnpm --dir apps/app exec bun test --isolate tests/desktop-fetch-binary.test.ts tests/opencode-archive-transport.test.ts",
     "pnpm --dir apps/app exec bun test --isolate tests/file-action-parity.test.ts tests/file-action-surfaces.test.tsx tests/chat-file-context.test.tsx tests/chat-file-native-resolution.test.ts tests/browser-bounds-sync.test.ts",
+    "pnpm --dir packages/computers test",
+    "pnpm --dir packages/email test",
+    "pnpm --dir apps/app exec bun test --isolate tests/computer-picker-model.test.ts tests/computer-picker.test.tsx tests/use-session-computer.test.tsx tests/composer-computer-mentions.test.ts tests/composer-mention-suggestions.test.ts tests/remote-follow-up-computer.test.tsx tests/openwork-server-session-computer.test.ts tests/new-task-computer-handoff.test.ts tests/session-header-origin.test.tsx tests/session-computer-header.test.tsx tests/computer-picker-reported-state.test.tsx tests/computer-access.test.tsx tests/computer-setup-dialog.test.tsx",
+    "node --test packages/types/test/computer-picker.test.ts",
+    "pnpm --dir apps/app exec bun test --isolate tests/window-in-view.test.tsx",
     "node --test packages/types/test/desktop-update-policy.test.ts",
     "pnpm --dir apps/desktop test:updater",
+    "pnpm --dir apps/desktop test:session-runner",
+    "pnpm --filter @openwork-ee/den-api test:remote-session-report",
     "pnpm --dir apps/server exec tsx --conditions=development --test test/desktop-update-mode-cache.test.ts",
     "pnpm --dir apps/app exec bun test --isolate tests/electron-updater-managed.test.tsx tests/electron-updater-check-now.test.ts tests/electron-updater-install-policy.test.ts",
     "node scripts/check-outbound-access.mjs",
@@ -73,6 +80,31 @@ test("desktop electron main-process regressions run both locally and in the requ
   for (const path of check.command.filter((part) => part.endsWith(".test.mjs"))) {
     assert.ok(workflow.includes(path), `quick-check.yml no longer runs ${path}`);
   }
+});
+
+test("every isolated release test runs both locally and in the required CI check", () => {
+  const workflow = readFileSync(resolve(root, ".github/workflows/quick-check.yml"), "utf8");
+  const staticJob = workflow.split("\n  quick-static:\n")[1].split(/\n  [\w-]+:\n/)[0];
+  const check = CHECKS.find(({ name }) => name === "isolated-release");
+  const directory = "scripts/release/isolated";
+  const suites = readdirSync(resolve(root, directory)).filter((file) => file.endsWith(".test.mjs")).map((file) => `${directory}/${file}`);
+  assert.ok(suites.length > 0);
+  for (const suite of suites) {
+    assert.ok(check.command.includes(suite), `pnpm check does not run ${suite}`);
+    assert.ok(staticJob.includes(suite), `quick-static does not run ${suite}`);
+  }
+  assert.ok(staticJob.indexOf("Set up Helm") < staticJob.indexOf(suites[0]), "the lane tests need Helm set up first");
+  const den = JSON.parse(readFileSync(resolve(root, "ee/apps/den-api/package.json"), "utf8"));
+  assert.ok(den.scripts["pretest:api:security"].includes("test/isolated-release-guards.test.ts"));
+  assert.match(workflow, /pnpm --filter @openwork-ee\/den-api test:api:security/);
+});
+
+test("the Den security suite includes the DB-backed remote session report regressions", () => {
+  const den = JSON.parse(readFileSync(resolve(root, "ee/apps/den-api/package.json"), "utf8"));
+  const tests = den.scripts["test:api:security"].split(" ");
+  assert.ok(tests.includes("test/api/remote-session-access.api.test.ts"));
+  assert.ok(tests.includes("test/api/remote-session-live-sync.api.test.ts"));
+  assert.match(den.scripts["test:remote-session-report"], /test\/remote-session-report-result\.test\.ts/);
 });
 
 test("a check whose tool is absent is skipped, not failed", () => {

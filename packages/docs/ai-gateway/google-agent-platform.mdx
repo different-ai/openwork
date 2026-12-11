@@ -17,9 +17,21 @@ This guide uses **Agent Platform** for the Google product and retains the provid
 | Authentication mode | What you set up |
 | --- | --- |
 | **Shared API key** | [A Google Cloud service account](#use-a-shared-service-account). OpenWork sends inference requests as that account. |
+| **Workload identity** (Preview) | A dedicated service account reached through Workload Identity Federation. Gateway exchanges a workload token for temporary access. |
 | **Each member signs in** | [A Google OAuth app](#set-up-per-member-google-sign-in). OpenWork sends inference requests as the signed-in Google user. |
 
+## Use workload identity federation
+
+Enable **Federated inference credentials** for the organization. In this mode Google sees the dedicated service account as the caller. OpenWork attributes usage to the signed-in member and adds the `openwork_member` billing label for supported pay-as-you-go Gemini and Claude calls. A Google billing label identifies the member supplied by Gateway. Choose per-member Google sign-in if Google must authenticate each employee directly.
+
+1. In the inference project, create a service account and grant the inference permissions needed by your models, including `aiplatform.endpoints.predict`.
+2. Ask the Gateway operator for its OIDC workload issuer, subject and audience. Configure a Google workload identity pool and OIDC provider for that issuer. Grant `roles/iam.workloadIdentityUser` on the service account to the specific trusted workload subject. Enable the Security Token Service and IAM Service Account Credentials APIs.
+3. The operator provisions the organization's external-account configuration and rotating workload token on Gateway as described in [self-host setup](/self-host/gateway#vertex-workload-identity). Hosted organizations arrange this with their Gateway operator.
+4. Select **Workload identity** for Vertex or Vertex (Anthropic), enter the service account email, project and location, choose a model, then test and save. Billing labels on partner models reach Cloud Billing for supported pay-as-you-go use. Provisioned Throughput has different reporting. [Google request labels](https://docs.cloud.google.com/gemini/platform/models/capabilities/add-labels-to-api-calls)
+
 ## Use a shared service account
+
+Gateway exchanges the service account key for a short-lived access token with the Google Cloud scope, or the Vertex AI scope when your organization [limits Google access](#limit-google-access-to-vertex-ai). The stored private key can still sign new token requests. Use workload identity to avoid sharing that private key.
 
 ### Prepare Google Cloud
 
@@ -184,7 +196,7 @@ https://www.googleapis.com/auth/cloud-platform
 
 Google may display the email scope as account-email access. OpenWork requests its equivalent short form, `email`, alongside `openid` and `cloud-platform`.
 
-Do not add Gmail, Drive, or Calendar scopes for this integration. Cloud-platform consent permits delegated Cloud API access; IAM still controls what the user can do in your project.
+Do not add Gmail, Drive, or Calendar scopes for this integration. Cloud-platform consent permits delegated Cloud API access; IAM still controls what the user can do in your project. To request the Vertex AI scope in its place, see [Limit Google access to Vertex AI](#limit-google-access-to-vertex-ai).
 
 ## 6. Create a Web OAuth client
 
@@ -277,6 +289,25 @@ This is a billable Google Cloud inference request. Confirm that a response arriv
 If you want both Gemini and Claude, repeat the provider, credential-set, and access-rule setup for the other provider. Connect and test each separately. You may reuse a Google OAuth client, but Google-side grant revocation can affect other connections sharing it; separate local credential rows do not guarantee independent Google grants.
 
 Before a team rollout, verify both Desktop and Web where used, reconnect after token revocation, and denial for a Google account without the required IAM access. Do not assume a successful test on one model/location establishes access to all others.
+
+## Limit Google access to Vertex AI
+
+Gateway requests Google's `cloud-platform` scope for the shared service account, workload identity and per-member sign-in. Google IAM still decides what the service account or member can do. Gemini token counting (`countTokens`) needs this scope.
+
+An organization can request only the Vertex AI scope, `https://www.googleapis.com/auth/aiplatform`, in its place. That scope covers Gemini generation and streaming, embeddings, and Claude prediction. The choice applies to every Vertex provider in the organization:
+
+- On OpenWork Cloud, ask OpenWork to turn on the Vertex AI scope for your organization.
+- On a self-hosted deployment, set `DEN_FEATURE_VERTEX_AI_SCOPE=true` on Den API and Gateway, or `config.features.vertexAiScope: "true"` in the Helm values. A platform admin can also turn it on for one organization in `/admin`.
+
+With the Vertex AI scope on:
+
+- Gateway refuses Gemini token-counting requests with `vertex_scope_unsupported`. Google accepts only `cloud-platform` for that call.
+- Shared service account and workload identity tokens use the Vertex AI scope within a minute.
+- For per-member sign-in, replace `cloud-platform` with `aiplatform` in the OAuth app's consent configuration first. Members who signed in earlier are asked to connect again, and the new consent names Vertex. To drop the earlier grant, the member removes the app's previous authorization in their Google Account before reconnecting. Revoking a shared Google grant can require reconnection for other providers using the same OAuth client.
+
+Turning it off restores the Google Cloud scope. Members who connected while it was on connect again.
+
+The Vertex AI scope is planned to become the default in a later release. Organizations that use Gemini token counting or per-member Google sign-in will be told before that change.
 
 ## Token refresh, reconnect, and disconnect
 

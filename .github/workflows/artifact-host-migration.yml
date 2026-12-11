@@ -9,7 +9,8 @@ on:
       - "ee/apps/den-api/src/mcp-app-storage/**"
       - "ee/apps/den-api/test/api/mcp-app-storage-placement.api.test.ts"
       - "ee/packages/den-db/src/schema/mcp-app-storage.ts"
-      - "packages/features/src/flags/workerd-cell-host.ts"
+      - "ee/apps/den-api/src/mcp/app-storage-tools.ts"
+      - "ee/apps/den-api/src/env.ts"
 permissions:
   contents: read
 jobs:
@@ -53,7 +54,7 @@ jobs:
           pnpm --filter @openwork-ee/den-api build:workspace-dependencies
           node --test ee/apps/artifact-storage-cell/scripts/migration.test.mjs
           pnpm --filter @openwork-ee/artifact-storage-cell test:cell-move
-      - name: Move existing artifacts through Den and resume a paused organization
+      - name: Verify workerd placement and recover a legacy migration through Den
         working-directory: ee/apps/den-api
         env:
           DEN_API_TEST_MYSQL_URL: mysql://root:fixture-only@127.0.0.1:3306

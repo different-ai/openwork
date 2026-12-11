@@ -1,4 +1,4 @@
-import type { Command, Inventory, Request, Transport } from "./types.ts"
+import type { Command, Inventory, Progress, Request, Transport } from "./types.ts"
 import { DEFAULT_OPERATION_TIMEOUT_MS, SessionRunnerError } from "./types.ts"
 import { array, integer, object, parseCommand, parseComplete, parseInventory, parseProgress, parseRequest, parseRequestComplete, text } from "./protocol.ts"
 import { bounded, throwIfAborted } from "./timeout.ts"
@@ -10,6 +10,7 @@ export interface RemoteSessionTransportOptions {
   timeoutMs?: number
 }
 export interface RemoteSessionTransport extends Transport {
+  report(commandId: string, progress: Progress, signal: AbortSignal): Promise<void>
   claimCommand(commandId: string, signal: AbortSignal): Promise<Command>
   claimRequest(requestId: string, signal: AbortSignal): Promise<Request>
   pendingRequests(signal: AbortSignal): Promise<Array<{ kind: "remote_session_request"; requestId: string }>>
@@ -17,7 +18,32 @@ export interface RemoteSessionTransport extends Transport {
 }
 export class RemoteSessionHttpError extends Error {
   readonly status: number
-  constructor(status: number) { super(`Remote-session HTTP request failed (${status}).`); this.name = "RemoteSessionHttpError"; this.status = status }
+  readonly responseBody?: unknown
+  constructor(status: number, responseBody?: unknown) {
+    super(`Remote-session HTTP request failed (${status}).`)
+    this.name = "RemoteSessionHttpError"
+    this.status = status
+    this.responseBody = responseBody
+  }
+}
+
+type ProgressReportRejection =
+  | { code: "command_not_found" | "command_session_retired" | "command_session_conflict" }
+  | { code: "command_session_stale"; lastObservedAt?: number }
+
+export function parseProgressReportRejection(error: unknown): ProgressReportRejection | null {
+  if (typeof error !== "object" || error === null || !("status" in error) || !("responseBody" in error)) return null
+  try {
+    const body = object(error.responseBody)
+    const code = body.error
+    if ("responseError" in error && error.responseError !== code) return null
+    if (error.status === 409 && code === "command_session_stale") {
+      return body.lastObservedAt === undefined ? { code } : { code, lastObservedAt: integer(body.lastObservedAt, 0, 8_640_000_000_000_000 - 1) }
+    }
+    if ((error.status === 404 && code === "command_not_found")
+      || (error.status === 409 && (code === "command_session_retired" || code === "command_session_conflict"))) return { code }
+  } catch { return null }
+  return null
 }
 const MAX_RESPONSE_BYTES = 512 * 1024
 function safeBase(value: string): URL {
@@ -67,7 +93,7 @@ export function createRemoteSessionTransport(options: RemoteSessionTransportOpti
     if (parsed === "." || parsed === "..") throw new SessionRunnerError("invalid_data", "A route ID cannot be a dot segment.")
     return encodeURIComponent(parsed)
   }
-  async function call(path: string, method: "GET" | "POST" | "PUT", body: unknown, signal: AbortSignal): Promise<unknown> {
+  async function call(path: string, method: "GET" | "POST" | "PUT", body: unknown, signal: AbortSignal, progressReport = false): Promise<unknown> {
     return bounded(signal, timeout, async s => {
       const token = options.token()
       if (!token || /[\r\n]/.test(token)) throw new SessionRunnerError("missing_token", "A current runner token is required.")
@@ -81,8 +107,15 @@ export function createRemoteSessionTransport(options: RemoteSessionTransportOpti
         throw new SessionRunnerError("redirect_refused", "Remote-session requests cannot follow redirects.")
       }
       if (!response.ok) {
-        await response.body?.cancel()
-        throw new RemoteSessionHttpError(response.status)
+        let rejection: unknown
+        if (progressReport && (response.status === 404 || response.status === 409)) {
+          try { rejection = await smallJson(response, s) }
+          catch { throwIfAborted(s) }
+        } else await response.body?.cancel()
+        const typed = parseProgressReportRejection({ status: response.status, responseBody: rejection })
+        throw new RemoteSessionHttpError(response.status, typed
+          ? { error: typed.code, ...(typed.code === "command_session_stale" && typed.lastObservedAt !== undefined ? { lastObservedAt: typed.lastObservedAt } : {}) }
+          : undefined)
       }
       return smallJson(response, s)
     })
@@ -97,7 +130,7 @@ export function createRemoteSessionTransport(options: RemoteSessionTransportOpti
         : c.sessionId !== null || c.workspaceId !== null)) throw new SessionRunnerError("invalid_response", "Command acknowledgement does not match the submitted result.")
     },
     async report(commandId, progress, signal) {
-      const response = object(await call(`v1/remote-session-commands/${id(commandId)}/session`, "POST", parseProgress(progress), signal))
+      const response = object(await call(`v1/remote-session-commands/${id(commandId)}/session`, "POST", parseProgress(progress), signal, true))
       if (response.ok !== true) throw new SessionRunnerError("invalid_response", "Progress acknowledgement is invalid.")
     },
     async completeRequest(requestId, body, signal) {

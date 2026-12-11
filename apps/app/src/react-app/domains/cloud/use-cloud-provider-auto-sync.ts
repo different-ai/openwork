@@ -2,6 +2,7 @@
 import { useEffect, useRef } from "react";
 
 import { denSettingsChangedEvent } from "../../../app/lib/den-session-events";
+import { isWindowInView, subscribeWindowInView } from "../../infra/window-in-view";
 import { useDenAuth } from "./den-auth-provider";
 import { createInventoryRevisionGate } from "./inventory-revision";
 
@@ -12,8 +13,8 @@ const MIN_RESUME_INTERVAL_MS = 15_000;
 
 export function subscribeCloudProviderSyncTriggers(input: {
   windowTarget: EventTarget;
-  documentTarget: EventTarget;
-  isDocumentVisible: () => boolean;
+  isInView: () => boolean;
+  subscribeInView: (listener: (inView: boolean) => void) => () => void;
   sync: (reason: CloudProviderSyncReason) => void;
   intervalMs?: number;
   minResumeIntervalMs?: number;
@@ -30,26 +31,24 @@ export function subscribeCloudProviderSyncTriggers(input: {
     lastResumeAt = now();
     input.sync("app_resume");
   };
-  const handleVisibilityChange = () => {
-    if (input.isDocumentVisible()) {
-      handleAppResume();
-    }
+  const handleInViewChange = (inView: boolean) => {
+    if (inView) handleAppResume();
   };
   const handleInterval = () => {
-    if (input.isDocumentVisible()) handleAppResume();
+    if (input.isInView()) handleAppResume();
   };
 
   input.windowTarget.addEventListener(denSettingsChangedEvent, handleDenSettingsChanged);
   input.windowTarget.addEventListener("focus", handleAppResume);
   input.windowTarget.addEventListener("online", handleAppResume);
-  input.documentTarget.addEventListener("visibilitychange", handleVisibilityChange);
+  const unsubscribeInView = input.subscribeInView(handleInViewChange);
   const interval = setInterval(handleInterval, input.intervalMs ?? CLOUD_PROVIDER_SYNC_INTERVAL_MS);
 
   return () => {
     input.windowTarget.removeEventListener(denSettingsChangedEvent, handleDenSettingsChanged);
     input.windowTarget.removeEventListener("focus", handleAppResume);
     input.windowTarget.removeEventListener("online", handleAppResume);
-    input.documentTarget.removeEventListener("visibilitychange", handleVisibilityChange);
+    unsubscribeInView();
     clearInterval(interval);
   };
 }
@@ -83,8 +82,8 @@ export function useCloudProviderAutoSync(sync: SyncFn) {
 
     const unsubscribe = subscribeCloudProviderSyncTriggers({
       windowTarget: window,
-      documentTarget: document,
-      isDocumentVisible: () => document.visibilityState === "visible",
+      isInView: isWindowInView,
+      subscribeInView: subscribeWindowInView,
       sync: (reason) => {
         void tick(reason);
       },

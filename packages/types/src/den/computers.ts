@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { REMOTE_DEVICE_AVAILABILITIES, REMOTE_DEVICE_PROVIDERS } from "@openwork/types/den/remote-devices"
+import { REMOTE_DEVICE_AVAILABILITIES, REMOTE_DEVICE_PLATFORMS, REMOTE_DEVICE_PROVIDERS } from "@openwork/types/den/remote-devices"
 
 export const COMPUTER_KINDS = ["cloud_sandbox", "registered_vm", "member_machine"] as const
 export type ComputerKind = (typeof COMPUTER_KINDS)[number]
@@ -198,6 +198,7 @@ export const computerAccessSettingSchema = z.discriminatedUnion("choice", [
 export type ComputerAccessSetting = z.infer<typeof computerAccessSettingSchema>
 
 export const listedComputerSchema = computerSchema.extend({
+  platform: z.enum(REMOTE_DEVICE_PLATFORMS).nullable().optional(),
   state: computerStateSchema,
   lastSeenAt: z.iso.datetime({ offset: true }).nullable(),
   access: z.object({ choice: ownerChoiceSchema, scope: z.literal("whole_vm").optional(), folders: z.array(z.string()) }).nullable(),

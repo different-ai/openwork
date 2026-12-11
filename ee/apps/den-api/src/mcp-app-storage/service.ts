@@ -51,8 +51,7 @@ export type McpAppStorageAccess = {
   storage: McpAppStorage
   actor: McpAppStorageActor
   backend: McpAppStorageBackend | null
-  workerd?: McpAppStorageBackend
-  workerdEligible?: (ref: StorageDatabaseRef) => Promise<boolean>
+  legacyCelld?: McpAppStorageBackend
   limits: { maxRows: number; maxBytes: number }
   registry: McpAppStorageRegistry
 }
@@ -178,24 +177,15 @@ type BoundAccess = McpAppStorageAccess & { backend: McpAppStorageBackend }
 async function run<Result>(access: McpAppStorageAccess, create: boolean, missing: () => Result, work: (bound: BoundAccess) => Promise<Result>): Promise<Result> {
   let known = await access.registry.read(access.ref)
   if (!known && create) {
-    let candidate = access.backend
-    if (access.workerd && access.workerdEligible) {
-      try {
-        if (await access.workerdEligible(access.ref)) candidate = access.workerd
-      } catch {
-        console.error("mcp_app_storage_eligibility_failed", { organizationId: access.ref.organizationId, appId: access.ref.appId })
-        throw unreachable()
-      }
-    }
-    if (!candidate) throw unreachable()
-    known = await access.registry.claim(access.ref, candidate.kind)
+    if (!access.backend) throw unreachable()
+    known = await access.registry.claim(access.ref, access.backend.kind)
   }
   if (!known || known.deletedAt) {
     if (!create) return missing()
     throw new McpAppStorageError("storage_failed", "This artifact's earlier saved data is still being removed. Try again in a few minutes.")
   }
   try {
-    const backend = resolveStorageBackend({ primary: access.backend, workerd: access.workerd }, access.ref, known.backend)
+    const backend = resolveStorageBackend({ primary: access.backend, legacyCelld: access.legacyCelld }, access.ref, known.backend)
     return await work({ ...access, backend })
   } catch (error) {
     if (error instanceof ArtifactMigrationInProgress) throw new McpAppStorageError("artifact_migrating", error.message)
