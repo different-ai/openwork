@@ -58,6 +58,7 @@ import { registerOrgSsoRoutes } from "./sso.js"
 import { registerOrgResourceRoutes } from "./resources.js"
 import { registerOrgTeamRoutes } from "./teams.js"
 import { registerOrgWebOriginRoutes } from "./web-origins.js"
+import { registerOrgWorkbotDifferentlyRoutes } from "./workbot-differently.js"
 import { registerOrgWorkbotReadinessRoutes } from "./workbot-readiness.js"
 import { registerOrgWorkbotSettingsRoutes } from "./workbot-settings.js"
 import { registerOrgWorkbotTeamSettingsRoutes } from "./workbot-team-settings.js"
@@ -148,6 +149,7 @@ export function registerOrgRoutes<T extends { Variables: OrgRouteVariables & Req
   registerOrgTeamRoutes(app)
   registerOrgWebOriginRoutes(app)
   registerOrgWorkbotSettingsRoutes(app)
+  registerOrgWorkbotDifferentlyRoutes(app)
   registerOrgWorkbotTeamSettingsRoutes(app)
   registerOrgAutomationSettingsRoutes(app)
   registerOrgRemoteSessionSettingsRoutes(app)

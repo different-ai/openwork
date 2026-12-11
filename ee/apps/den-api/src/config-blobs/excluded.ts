@@ -32,6 +32,7 @@ export const CONFIG_BLOB_EXCLUDED_TABLES: Record<string, ConfigExclusion> = {
   gateway_api_keys: { reason: "personal", note: "API keys members create for 3rd party tools; only a digest is stored" },
   gateway_request_logs: { reason: "runtime" },
   gateway_usage_rollups: { reason: "runtime" },
+  workbot_differently_connection: { reason: "secret", note: "Stores the credential for the organization's Workbot computers." },
   workbot_usage_day: { reason: "runtime" },
   remote_device: { reason: "runtime", note: "computers that registered themselves or were registered by a member; state, not configuration" },
   remote_device_event: { reason: "runtime" },
