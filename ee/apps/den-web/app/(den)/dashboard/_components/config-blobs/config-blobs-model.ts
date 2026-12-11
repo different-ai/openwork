@@ -583,6 +583,29 @@ export function formatRunCounts(counts: ConfigApplyReport["counts"]): string {
   return parts.length > 0 ? parts.join(", ") : "Nothing to apply";
 }
 
+export function summarizeApplyRun(run: Pick<ConfigApplyReport, "items" | "counts" | "automationReviewSkips">) {
+  const paused = run.items.filter((item) => item.area === "members.automations" && item.status === "applied" && item.op === "create").length;
+  const reviewSkips = run.automationReviewSkips ?? [];
+  const alreadyImported = reviewSkips.filter((skip) => skip.alreadyImported).reduce((total, skip) => total + skip.count, 0);
+  const reviewOmissions = reviewSkips.filter((skip) => !skip.alreadyImported);
+  const leftOut = reviewOmissions.reduce((total, skip) => total + skip.count, 0);
+  const automationSkips = run.items.filter((item) => item.area === "members.automations" && item.status === "skipped").length;
+  const omitted = leftOut + automationSkips;
+  const unchanged = run.counts.noop + alreadyImported;
+  const hasAutomationOutcome = paused + omitted + alreadyImported > 0;
+  const done = run.counts.applied - paused;
+  const summary = hasAutomationOutcome ? [
+    ...(done > 0 ? [`${done} done`] : []),
+    ...(paused > 0 ? [`${paused} imported paused`] : []),
+    ...(omitted > 0 ? [`${omitted} left out`] : []),
+    ...(unchanged > 0 ? [`${unchanged} unchanged`] : []),
+    ...(run.counts.failed > 0 ? [`${run.counts.failed} failed`] : []),
+    ...(run.counts.not_reached > 0 ? [`${run.counts.not_reached} not reached`] : []),
+    ...(run.counts.skipped > automationSkips ? [`${run.counts.skipped - automationSkips} not run`] : []),
+  ].join(", ") : formatRunCounts(run.counts);
+  return { paused, omitted, reviewOmissions, alreadyImported, summary };
+}
+
 export function runRequester(run: Pick<ConfigApplyReport, "requestedBy">): string {
   const by = run.requestedBy;
   if (!by) return "a member";

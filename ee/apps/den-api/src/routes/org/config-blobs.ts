@@ -103,7 +103,7 @@ const planSchema = z.object({
   planHash: z.string(),
   mode: z.enum(CONFIG_IMPORT_MODES),
   summary: planSummarySchema,
-  areas: z.array(z.object({ area: configAreaKeySchema, label: z.string(), items: z.array(z.record(z.string(), z.unknown())) })),
+  areas: z.array(z.object({ area: configAreaKeySchema, label: z.string(), items: z.array(z.record(z.string(), z.unknown())), reviewNote: z.string().optional() })),
   issues: z.array(z.object({ level: z.enum(["error", "warning", "info"]), message: z.string(), area: configAreaKeySchema.optional() })),
   refTargets: z.array(z.object({ area: configAreaKeySchema, items: z.array(z.object({ id: z.string(), name: z.string() })) })).optional(),
 }).meta({ ref: "ConfigPlan" })

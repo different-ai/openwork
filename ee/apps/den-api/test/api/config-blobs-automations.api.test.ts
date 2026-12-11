@@ -10,6 +10,7 @@ if (!("getConnection" in client)) throw new Error("An isolated MySQL test databa
 const mysql = client
 const { runConfigBlobWorkerOnce } = await import("../../src/config-blobs/worker.js")
 const area = "members.automations"
+const pausedNote = "Imported Desktop Automations arrive paused with no next run."
 const fixturePrompt = "Synthetic automation instructions."
 
 function status(call: Call, expected: number) {
@@ -95,7 +96,13 @@ test("Desktop Config migration skips missing audiences and imports once, paused,
   const first = await review(dest, blob)
   assert.match(JSON.stringify(first.plan), /A shared member.*Import again after they join/)
   assert.match(JSON.stringify(first.plan), /owner is not an active member/)
+  const automationPlan = list(field(first.plan, "areas")).find((section) => section.area === area)
+  assert.equal(automationPlan?.reviewNote, pausedNote)
+  const expiredItem = list(automationPlan?.items).find((item) => field(item, "blob", "name") === "Expired")
+  assert.deepEqual(expiredItem?.reasons, ["warning: Past date. Reschedule to run."])
   const firstReport = await apply(dest, first)
+  const closed = status(await dest("GET", `${first.route}/plan`), 200)
+  assert.equal(list(field(closed, "plan", "areas")).find((section) => section.area === area)?.reviewNote, undefined)
   const firstSkips = list(field(firstReport, "automationReviewSkips"))
   assert.equal(firstSkips.reduce((total, item) => total + Number(item.count), 0), 2)
   assert.match(JSON.stringify(firstSkips), /A shared member.*Import again after they join/)
@@ -137,6 +144,7 @@ test("Desktop Config migration skips missing audiences and imports once, paused,
   assert.deepEqual(status(await c("GET", `/v1/automations/${everyoneId}/sharing`), 200), { orgWide: true, memberIds: [], teamIds: [] })
   const replay = await review(dest, blob)
   assert.equal(field(replay.plan, "summary", "create"), 0)
+  assert.equal(list(field(replay.plan, "areas")).find((section) => section.area === area)?.reviewNote, undefined)
   const replayReport = await apply(dest, replay)
   assert.deepEqual(list(field(replayReport, "automationReviewSkips")).map((item) => [item.count, item.alreadyImported]), [[3, true]])
   assert.equal((await rows(b)).length, 2)
@@ -254,6 +262,7 @@ test("importing an Automation shared with everyone requires the applying member'
   const denied = await review(limited, blob)
   assert.equal(field(denied.plan, "summary", "create"), 0)
   assert.equal(field(denied.plan, "summary", "skip"), 1)
+  assert.equal(list(field(denied.plan, "areas")).find((section) => section.area === area)?.reviewNote, undefined)
   assert.ok(JSON.stringify(denied.plan).includes(skipMessage))
   await apply(limited, denied)
   assert.equal((await rows(asOwner)).length, 0)

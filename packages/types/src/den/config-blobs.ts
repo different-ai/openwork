@@ -369,7 +369,7 @@ export type ConfigPlan = {
   planHash: string;
   mode: ConfigImportMode;
   summary: ConfigPlanSummary;
-  areas: Array<{ area: ConfigAreaKey; label: string; items: ConfigPlanItem[] }>;
+  areas: Array<{ area: ConfigAreaKey; label: string; items: ConfigPlanItem[]; reviewNote?: string }>;
   issues: Array<{ level: "error" | "warning" | "info"; message: string; area?: ConfigAreaKey }>;
   refTargets?: ConfigPlanRefTargets[];
 };

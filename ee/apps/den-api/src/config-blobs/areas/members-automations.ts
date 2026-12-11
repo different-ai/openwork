@@ -304,7 +304,6 @@ export const membersAutomationsArea = defineConfigArea({
       }
     }
     return { warnings: [
-      "Imports paused with no next run.",
       ...(spec.orgWide ? [ORG_WIDE_REVIEW_WARNING] : []),
       ...(spec.schedule.kind === "once" && spec.schedule.at <= Date.now() ? ["Past date. Reschedule to run."] : []),
     ] }

@@ -11,11 +11,11 @@ import {
   formatApplyStep,
   formatDuration,
   formatRelativeTime,
-  formatRunCounts,
   runDurationMs,
   runFailure,
   runIrreversible,
   runRequester,
+  summarizeApplyRun,
 } from "./config-blobs-model";
 
 const ITEM_ICONS: Record<ConfigApplyReportItem["status"], { icon: LucideIcon; className: string }> = {
@@ -54,25 +54,7 @@ function ApplyRun({ run, areaLabel, canRestore, latest }: {
   const duration = formatDuration(runDurationMs(run));
   const failure = runFailure(run, areaLabel);
   const irreversible = runIrreversible(run, areaLabel);
-  const paused = run.items.filter((item) => item.area === "members.automations" && item.status === "applied" && item.op === "create").length;
-  const reviewSkips = run.automationReviewSkips ?? [];
-  const alreadyImported = reviewSkips.filter((skip) => skip.alreadyImported).reduce((total, skip) => total + skip.count, 0);
-  const reviewOmissions = reviewSkips.filter((skip) => !skip.alreadyImported);
-  const leftOut = reviewOmissions.reduce((total, skip) => total + skip.count, 0);
-  const automationSkips = run.items.filter((item) => item.area === "members.automations" && item.status === "skipped").length;
-  const omitted = leftOut + automationSkips;
-  const unchanged = run.counts.noop + alreadyImported;
-  const hasAutomationOutcome = paused + omitted + alreadyImported > 0;
-  const done = run.counts.applied - paused;
-  const summary = hasAutomationOutcome ? [
-    ...(done > 0 ? [`${done} done`] : []),
-    ...(paused > 0 ? [`${paused} imported paused`] : []),
-    ...(omitted > 0 ? [`${omitted} left out`] : []),
-    ...(unchanged > 0 ? [`${unchanged} unchanged`] : []),
-    ...(run.counts.failed > 0 ? [`${run.counts.failed} failed`] : []),
-    ...(run.counts.not_reached > 0 ? [`${run.counts.not_reached} not reached`] : []),
-    ...(run.counts.skipped > automationSkips ? [`${run.counts.skipped - automationSkips} not run`] : []),
-  ].join(", ") : formatRunCounts(run.counts);
+  const { paused, omitted, reviewOmissions, alreadyImported, summary } = summarizeApplyRun(run);
   const warnings = [...run.warnings, ...run.items.flatMap((item) => item.warnings.map((warning) => `${item.name}: ${warning}`))];
   return (
     <details className="group py-2" open={latest && (run.status !== "applied" || omitted > 0 || paused > 0)} data-testid="config-apply-run" data-status={run.status} data-attempt={run.attempt}>

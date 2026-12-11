@@ -10,6 +10,7 @@ import {
   CONFIG_BLOB_FORMAT_VERSION,
   CONFIG_BLOB_MAX_BYTES,
   CONFIG_BLOB_MAX_ITEMS_PER_AREA,
+  CONFIG_BLOCKING_FLAGS,
   CONFIG_CHANGE_REQUEST_OPEN_STATUSES,
   CONFIG_DECISIONS_FILE_FORMAT,
   EMPTY_CONFIG_DECISIONS,
@@ -504,12 +505,22 @@ function canReadPeople(caller: Pick<ConfigCaller, "can" | "tokenAreas">): boolea
   return canView(caller, PEOPLE_AREA_KEY)
 }
 
-function planFor(plan: ConfigPlan, caller: Pick<ConfigCaller, "can" | "tokenAreas">, people: PeopleRedactor | null): ConfigPlan {
+function planFor(plan: ConfigPlan, caller: Pick<ConfigCaller, "can" | "tokenAreas">, people: PeopleRedactor | null, reviewOpen = true): ConfigPlan {
   const shown = people ? people.plan(plan) : plan
-  if (!shown.refTargets) return shown
   const { refTargets, ...rest } = shown
-  const visible = refTargets.filter((entry) => canView(caller, entry.area))
-  return visible.length > 0 ? { ...rest, refTargets: visible } : rest
+  const areas = rest.areas.map((area) => {
+    if (area.area !== AUTOMATIONS_AREA) return area
+    const legacyPausedWarning = "warning: Imports paused with no next run."
+    const items = area.items.map((item) => item.reasons?.includes(legacyPausedWarning)
+      ? { ...item, reasons: item.reasons.filter((reason) => reason !== legacyPausedWarning) }
+      : item)
+    const willCreate = items.some((item) => item.op === "create" && !item.flags.some((flag) => CONFIG_BLOCKING_FLAGS.includes(flag)))
+    return reviewOpen && willCreate
+      ? { ...area, items, reviewNote: "Imported Desktop Automations arrive paused with no next run." }
+      : { ...area, items }
+  })
+  const visible = refTargets?.filter((entry) => canView(caller, entry.area))
+  return visible?.length ? { ...rest, areas, refTargets: visible } : { ...rest, areas }
 }
 
 async function peopleRedactorFor(organizationId: OrganizationId, caller: Pick<ConfigCaller, "can" | "tokenAreas">): Promise<PeopleRedactor | null> {
@@ -634,7 +645,7 @@ function runNotFound(): ConfigBlobError {
 export async function getChangeRequestPlan(organizationId: OrganizationId, id: string, caller: Pick<ConfigCaller, "can" | "tokenAreas">): Promise<{ plan: ConfigPlan | null; decisions: ConfigDecisions }> {
   const row = await loadVisible(organizationId, id, caller)
   const people = await peopleRedactorFor(organizationId, caller)
-  return { plan: row.plan ? planFor(row.plan, caller, people) : row.plan, decisions: row.decisions ?? EMPTY_CONFIG_DECISIONS }
+  return { plan: row.plan ? planFor(row.plan, caller, people, row.status === "needs_review" || row.status === "approved") : row.plan, decisions: row.decisions ?? EMPTY_CONFIG_DECISIONS }
 }
 
 export async function getBeforeSnapshot(organizationId: OrganizationId, id: string, caller: Pick<ConfigCaller, "can" | "tokenAreas">): Promise<unknown> {
@@ -1070,7 +1081,7 @@ async function replan(row: ConfigChangeRequestRow, caller: ConfigCaller, change:
   const updated = await updateChangeRequest(row.organizationId, row.id, [row.status], { ...change, ...patch })
   if (!updated) throw new ConfigBlobError(409, { error: "change_request_moved_on", message: "This change moved on while you were editing it. Reload and try again." })
   const people = await peopleRedactorFor(row.organizationId, caller)
-  return { changeRequest: await summaryFor(updated, caller), plan: updated.plan ? planFor(updated.plan, caller, people) : updated.plan }
+  return { changeRequest: await summaryFor(updated, caller), plan: updated.plan ? planFor(updated.plan, caller, people, updated.status === "needs_review" || updated.status === "approved") : updated.plan }
 }
 
 async function loadEditable(organizationId: OrganizationId, id: string, caller: ConfigCaller): Promise<ConfigChangeRequestRow> {

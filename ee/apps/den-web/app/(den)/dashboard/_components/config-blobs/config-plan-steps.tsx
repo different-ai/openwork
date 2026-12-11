@@ -511,6 +511,7 @@ function ReviewArea({ plan, area, decisions, editable, saving, onDecisions, conf
   return (
     <section className="flex flex-col gap-3" aria-label={area.label} data-testid="config-review-area" data-area={area.area}>
       <h3 className="text-[14px] font-semibold text-gray-950">{area.label}</h3>
+      {!closed && area.reviewNote ? <p className="text-[13px] text-gray-600">{area.reviewNote}</p> : null}
       {loud.length === 0 && deletable.length === 0 ? <p className="text-[13px] text-gray-500">No changes.</p> : null}
       {loud.map((group) => (
         <div key={group.op} className="flex flex-col">
