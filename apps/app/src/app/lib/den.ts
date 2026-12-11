@@ -393,7 +393,7 @@ export type DenOrgGatewayProvider = Pick<GatewayProviderSummary, "id" | "provide
 export type DenOrgUsableGatewayProvider = Pick<
   GatewayProviderSummary,
   "id" | "providerId" | "name" | "source" | "credentialStatus" | "updatedAt" | "models" | "authorizationRequests"
->;
+> & { gatewayBaseUrl?: string };
 
 export type DenOrgLlmProviderModel = {
   id: string;
@@ -2060,8 +2060,12 @@ function parseDenOrgUsableGatewayProvider(value: unknown): DenOrgUsableGatewayPr
         }];
       })
     : [];
+  const config = isRecord(value.providerConfig) ? value.providerConfig : null;
+  const configOptions = isRecord(config?.options) ? config.options : null;
+  const gatewayBaseUrl = typeof configOptions?.baseURL === "string" ? configOptions.baseURL : config?.api;
   return {
     id: value.id,
+    ...(typeof gatewayBaseUrl === "string" ? { gatewayBaseUrl } : {}),
     providerId: value.providerId,
     name: value.name,
     source: value.source,

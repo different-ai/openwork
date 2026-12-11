@@ -755,3 +755,27 @@ for (const metric of ["per_1000_tokens", "unsupported"]) {
     }
   })
 }
+
+
+test("a private target stays unpriced when a later degraded sync switches to its saved alias", async () => {
+  const target = "openai/deployment"
+  const alias = "openai/model-a"
+  const route = "routes/auto"
+  const inventory = [{ id: route, owned_by: "virtual" }]
+  const prices: ModelsDevProvider[] = [{ ...catalog[0], models: [{ id: "model-a", name: "Public fallback", config: { cost: { input: 5, output: 15 } } }] }]
+  const targetRow = concrete("openai", "openai", { name: "deployment", model_id: "model-a", cost: {
+    metric: "per_1000_tokens", value: { input: 0.101, output: 0.202 },
+  } })
+  const withAlias = { ...targetRow, manifest: { ...targetRow.manifest, alias: [alias] } }
+  const sync = (rows: unknown[], now: number, saved: Awaited<ReturnType<typeof planTrueFoundryCatalog>> = []) =>
+    planTrueFoundryCatalog(fixture(inventory, rows).client, "fixture-admin-key", async () => prices, saved, () => now)
+  const first = await sync([integration("auto", [{ target }]), withAlias], 1000)
+  assert.deepEqual(first[0]?.config.pricingTargets, [{ target, aliases: [alias], sources: [{ provider: "openai", model: "model-a" }],
+    privatePricing: { cost: { input: 101, output: 202 } }, pricingSource: "provider_manifest" }])
+  const second = await sync([integration("auto", [{ target }])], 86_401_000, first)
+  assert.deepEqual(second[0]?.config.pricingTargets, [{ target, aliases: [alias], sources: [], pricingSource: "provider_manifest", cost: null }])
+  const third = await sync([integration("auto", [{ target: alias }])], 86_401_001, second)
+  assert.deepEqual(third[0]?.config.pricingTargets, [{ target: alias, aliases: [target], sources: [], pricingSource: "provider_manifest", cost: null }])
+  assert.equal(third[0]?.config.cost, undefined)
+  assert.equal(third[0]?.config.pricingProvenance, undefined)
+})

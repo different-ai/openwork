@@ -1289,13 +1289,16 @@ export function mapV2SessionError(value: unknown): UnknownError | ApiError {
   const responseBody = readString(data, "responseBody") ?? readString(value, "responseBody")
     ?? readString(readRecord(data, "response"), "body") ?? readString(readRecord(value, "response"), "body");
   if (statusCode !== undefined) {
+    const url = readString(data, "url") ?? readString(value, "url") ?? readString(data, "requestUrl") ?? readString(value, "requestUrl")
+      ?? readString(readRecord(data, "response"), "url") ?? readString(readRecord(value, "response"), "url")
+      ?? readString(readRecord(data, "metadata"), "url");
     const rawHeaders = readRecord(data, "responseHeaders");
     const responseHeaders: Record<string, string> = {};
     for (const [key, header] of Object.entries(rawHeaders ?? {})) {
       if (typeof header === "string") responseHeaders[key] = header;
     }
     return { name: "APIError", data: {
-      message: errorMessage(data), statusCode, responseBody, responseHeaders,
+      message: errorMessage(data), statusCode, responseBody, responseHeaders, ...(url ? { metadata: { url } } : {}),
       isRetryable: isRecord(data) && data.isRetryable === true,
     } };
   }

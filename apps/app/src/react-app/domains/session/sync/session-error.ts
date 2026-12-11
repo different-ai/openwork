@@ -1,3 +1,4 @@
+import { isManagedGatewayTransport } from "@/app/lib/managed-gateway-registration";
 import { GATEWAY_QUOTA_ADAPTER, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
 import { gatewayModelCredentialSetId } from "@/app/lib/gateway-usable-model";
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX, type GatewayModelAuthorization } from "@/app/types";
@@ -544,8 +545,13 @@ function firstGatewayRequestId(records: unknown[]) {
   return null;
 }
 
-function hasProviderBudgetMarker(responseBody: string | null, providerId: string | null | undefined): boolean {
+function hasProviderBudgetMarker(error: unknown, responseBody: string | null, providerId: string | null | undefined): boolean {
   if (!providerId || !/^ipr_[0-7][0-9a-hjkmnp-tv-z]{25}$/.test(providerId) || !responseBody || responseBody.length > 16_384) return false;
+  const cause = recordValue(error, "cause");
+  const urls = [error, recordValue(error, "data"), cause, recordValue(cause, "data")].flatMap((record) =>
+    [record, recordValue(record, "metadata"), recordValue(record, "response"), recordValue(record, "request")].flatMap((entry) =>
+      [recordValue(entry, "url"), recordValue(entry, "requestUrl")].filter((value): value is string => typeof value === "string")));
+  if (!isManagedGatewayTransport(providerId, urls)) return false;
   try {
     const body = recordValue(JSON.parse(responseBody), "error");
     return recordValue(body, "code") === PROVIDER_BUDGET_ERROR_CODE && recordValue(body, "type") === "usage_limit_error"
@@ -670,7 +676,7 @@ export function presentOpencodeSessionError(
   const gatewaySelection = safeStringify(error)?.includes("gateway_selection_required") === true;
   const gatewayUsage = parseGatewayUsageError(error);
   const openworkModelsLimit = gatewayUsage ? null : parseOpenWorkModelsLimitError(error);
-  const providerBudget = fields.status === 429 && hasProviderBudgetMarker(fields.responseBody, failedModel?.providerID);
+  const providerBudget = fields.status === 429 && hasProviderBudgetMarker(error, fields.responseBody, failedModel?.providerID);
   const gatewayUsageLimit = openworkModelsLimit ? null : gatewayUsage ? { providerLimit: Boolean(gatewayUsage.details.provider) } : detectGatewayUsageLimitFromText(fields);
   const kind = gatewayProviderAuth?.kind ?? (gatewayAuth ? "gateway-auth-required" : gatewaySelection ? "gateway-selection-required" : openworkModelsLimit ? "generic" : providerBudget ? "provider-budget-exceeded" : gatewayUsageLimit ? "gateway-usage-limit" : sessionErrorKind(fields.name, fields.message, fields.code, fields.responseBody, fields.status));
   const fallbackTitle = normalizeSessionError(fields.message ?? defaultErrorMessage(fields.name, fallback));

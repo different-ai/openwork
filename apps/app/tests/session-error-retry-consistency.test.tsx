@@ -7,6 +7,8 @@ import type { Root } from "react-dom/client";
 import type { UIMessage } from "ai";
 import { GATEWAY_USAGE_LIMIT_MESSAGE, gatewayUsageLimitResponse, type GatewayUsageStatus } from "@openwork/types/den/gateway-usage-limits";
 import { GATEWAY_QUOTA_ADAPTER, OPENWORK_MODELS_ALLOWANCE_MESSAGE, PROVIDER_BUDGET_ERROR_CODE, PROVIDER_BUDGET_ERROR_MESSAGE } from "@openwork/types/den/inference";
+import { readGatewayUsageScope } from "../src/app/lib/gateway-usage-scope";
+import { rememberManagedGatewayProviders } from "../src/app/lib/managed-gateway-registration";
 import { gatewayUsageNoticeCoverage, gatewayUsageNoticeState } from "../src/react-app/domains/cloud/gateway-usage-state";
 import { routeSessionRetry } from "../src/react-app/domains/session/surface/session-retry-routing";
 import { interruptedTaskRecoveryPrompt, presentOpencodeSessionError, type OpencodeSessionErrorKind } from "../src/react-app/domains/session/sync/session-error";
@@ -76,6 +78,24 @@ function gatewayError(code: string, message: string) {
   return apiError(403, "Provider request rejected", JSON.stringify({ error: { source: "openwork_gateway", code, message } }));
 }
 const gatewayModel = { providerID: `ipr_${"0".repeat(26)}`, modelID: "gwm_fixture" };
+const trustedGatewayBase = `https://gateway.example.invalid/api/v1/providers/${gatewayModel.providerID}`;
+function classifyManagedBudget(error: unknown, registered = true) {
+  const tokenKey = "openwork.den.authToken";
+  const orgKey = "openwork.den.activeOrgId";
+  const token = localStorage.getItem(tokenKey);
+  const org = localStorage.getItem(orgKey);
+  localStorage.setItem(tokenKey, "fixture-token");
+  localStorage.setItem(orgKey, "org_fixture");
+  const scope = readGatewayUsageScope();
+  rememberManagedGatewayProviders(scope, registered ? [{ id: gatewayModel.providerID, source: "openwork_gateway", credentialStatus: "ready", gatewayBaseUrl: trustedGatewayBase }] : []);
+  try { return presentOpencodeSessionError(error, undefined, gatewayModel); }
+  finally {
+    rememberManagedGatewayProviders(scope, []);
+    if (token === null) localStorage.removeItem(tokenKey); else localStorage.setItem(tokenKey, token);
+    if (org === null) localStorage.removeItem(orgKey); else localStorage.setItem(orgKey, org);
+  }
+}
+
 const providerBudgetBody = JSON.stringify({ error: {
   code: PROVIDER_BUDGET_ERROR_CODE, message: PROVIDER_BUDGET_ERROR_MESSAGE, source: "openwork_gateway", type: "usage_limit_error", adapter: GATEWAY_QUOTA_ADAPTER, provider_id: gatewayModel.providerID,
 } });
@@ -118,7 +138,7 @@ const selector = '[data-testid="session-error-resume"]';
 for (const [kind, fixture] of Object.entries(fixtures)) {
   test(`${kind} keeps its retry policy, severity, and remediation`, async () => {
     const [error, role, action] = fixture;
-    const display = presentOpencodeSessionError(error, undefined, kind === "provider-budget-exceeded" ? gatewayModel : undefined);
+    const display = kind === "provider-budget-exceeded" ? classifyManagedBudget(error) : presentOpencodeSessionError(error);
     expect(display.kind).toBe(kind);
     const resendOnly = kind === "session-group-assignment" || kind === "provider-budget-exceeded";
     expect(display.recoveryPrompt).toBe(resendOnly ? null : interruptedTaskRecoveryPrompt);
@@ -276,7 +296,7 @@ test("raising a Gateway limit moves the only Retry from the notice back to the f
 
 
 test("provider budgets offer See usage and Change model, never Retry", async () => {
-  const presentation = presentOpencodeSessionError(providerBudgetError, undefined, gatewayModel);
+  const presentation = classifyManagedBudget(providerBudgetError);
   let changed = 0;
   const direct = await render(<SessionErrorCard error={{ message: "Provider request rejected", presentation }} developerMode={false}
     onDismiss={noop} onRetry={() => { throw new Error("Unexpected retry"); }} onOpenModelPicker={() => { changed++; }} />);
@@ -311,5 +331,20 @@ test("a direct provider cannot impersonate the quota adapter even with a marked 
   const native = { type: "rate-limit", status: 429, response: { body: providerBudgetBody } };
   const { mapV2SessionError } = await import("../src/app/lib/opencode-v2-adapter");
   const mapped = mapV2SessionError(native);
-  expect(presentOpencodeSessionError(mapped, undefined, gatewayModel).kind).toBe("provider-budget-exceeded");
+  expect(classifyManagedBudget(mapped).kind).toBe("provider-budget-exceeded");
+});
+
+
+test("a foreign-origin denial with a reserved-shaped provider ID and every marker keeps Retry", async () => {
+  const foreignUrl = "https://evil.example.com/v1/chat/completions";
+  const error = { ...providerBudgetError, data: { ...providerBudgetError.data, providerID: gatewayModel.providerID, url: foreignUrl } };
+  const result = classifyManagedBudget(error);
+  expect(result.kind).toBe("rate-limited");
+  expect(result.recoveryPrompt).toBe(interruptedTaskRecoveryPrompt);
+  const trustedUrl = `${trustedGatewayBase}/chat/completions`;
+  expect(classifyManagedBudget({ ...error, data: { ...error.data, url: trustedUrl } }).kind).toBe("provider-budget-exceeded");
+  expect(classifyManagedBudget(providerBudgetError, false).kind).toBe("rate-limited");
+  const { mapV2SessionError } = await import("../src/app/lib/opencode-v2-adapter");
+  const mapped = mapV2SessionError({ status: 429, response: { body: providerBudgetBody, url: foreignUrl } });
+  expect(classifyManagedBudget(mapped).recoveryPrompt).toBe(interruptedTaskRecoveryPrompt);
 });
