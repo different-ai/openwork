@@ -4059,7 +4059,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                           messageIdReplacements={pendingReconciliation.messageIdReplacements}
                           viewport={messageViewport}
                           messages={visibleMessages}
-                          runningJobs={runningJobs}
+                          runningJobs={archived ? NO_RUNNING_JOBS : runningJobs}
                           hideBackgroundAgentsBanner={showLocalSubagentTracker}
                           sessionErrorHandled={hideGatewayError || hideDirectGatewayError || showDirectErrorAboveTranscript}
                           status={status}

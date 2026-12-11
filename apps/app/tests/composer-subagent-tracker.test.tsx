@@ -360,11 +360,45 @@ test("a running child keeps the idle tracker visible before row reports and desp
       parentActive={false} syncDegraded={false} onStopSubagentSession={() => {}} />
   }
   await act(async () => root?.render(<Activity />))
-  expect(rowKindsReported).toEqual([""])
+  expect(rowKindsReported).toEqual(["1 working"])
   expect(visible()?.querySelector("[data-subagent-tracker-stop]")).not.toBeNull()
   expect(visible()?.querySelector("[data-subagent-tracker-stop-all]")).toBeNull()
   await act(async () => container.querySelector<HTMLButtonElement>("[data-testid='subagent-tracker-toggle']")?.click())
-  expect(visible()?.querySelector("[data-subagent-tracker-stop-all]")?.textContent).toBe("Stop all")
+  expect(visible()?.querySelector("[data-subagent-tracker-stop-all]")?.textContent).toBe("Stop")
+})
+
+test("Stop all reports successful stops, restores focus, and clears the marker on restart", async () => {
+  const stoppedId = "ses_batch_stopped"
+  const failedId = "ses_batch_failed"
+  const pending = Promise.withResolvers<void>()
+  for (const id of [stoppedId, failedId]) store.getState().setRunStatus(WORKSPACE, id, { type: "busy" })
+  const messages = turn([stoppedId, failedId].map((id) => ({
+    ...taskPart(`call_${id}`, "general", "Review notes", "done", id), state: "output-available", output: "Started in background",
+  })))
+  const container = await render(messages, { onStop: (id) => {
+    if (id === failedId) throw new Error("Stop failed")
+    return pending.promise
+  } })
+  const stop = container.querySelector<HTMLButtonElement>("[data-subagent-tracker-stop-all]")!
+  const toggle = container.querySelector<HTMLButtonElement>("[data-testid='subagent-tracker-toggle']")!
+  const status = (id: string) => container.querySelector(`[data-subagent-session-id='${id}'] [data-subagent-tracker-status]`)?.textContent
+  stop.focus()
+  expect(document.activeElement).toBe(stop)
+  await act(async () => stop.click())
+  expect(document.activeElement).toBe(stop)
+  expect(stop.getAttribute("aria-disabled")).toBe("true")
+  await act(async () => pending.resolve())
+  expect(status(stoppedId)).toBe("Working")
+  await act(async () => store.getState().setRunStatus(WORKSPACE, stoppedId, { type: "idle" }))
+  expect(status(stoppedId)).toBe("Stopped")
+  expect(container.querySelector("[data-subagent-tracker-stop-all]")).toBeNull()
+  expect(document.activeElement).toBe(toggle)
+  await act(async () => store.getState().setRunStatus(WORKSPACE, failedId, { type: "idle" }))
+  expect(status(failedId)).toBe("Done")
+  await act(async () => store.getState().setRunStatus(WORKSPACE, stoppedId, { type: "busy" }))
+  expect(status(stoppedId)).toBe("Working")
+  await act(async () => store.getState().setRunStatus(WORKSPACE, stoppedId, { type: "idle" }))
+  expect(status(stoppedId)).toBe("Done")
 })
 
 test("Stop all reaches every local child beyond the loaded page and stays disabled until the batch settles", async () => {
@@ -399,12 +433,12 @@ test("Stop all reaches every local child beyond the loaded page and stays disabl
   expect(button()?.textContent).toBe("Stop all")
   await act(async () => button()?.click())
   expect(stopped).toEqual(childIds)
-  expect(button()?.disabled).toBe(true)
+  expect(button()?.getAttribute("aria-disabled")).toBe("true")
   expect(button()?.textContent).toBe("Stopping…")
   await act(async () => button()?.click())
   expect(stopped).toEqual(childIds)
   await act(async () => pending.resolve())
-  expect(button()?.disabled).toBe(false)
+  expect(button()?.getAttribute("aria-disabled")).toBe("false")
   expect(button()?.textContent).toBe("Stop all")
   await act(async () => root?.render(<Activity syncDegraded />))
   expect(button()).toBeNull()
