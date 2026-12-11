@@ -1401,9 +1401,11 @@ config:
     scimRateLimitMax: 1200
 ```
 
-Use a whole number from 60 to 6000, or leave the value blank for 600. Every
-Den API replica must use the same value. This setting does not affect sign-in,
-organization API keys, or the fixed limit for invalid SCIM credentials.
+Use a whole number from 60 to 6000. A blank or null value uses the default of
+600. Every Den API replica must use the same value. Compare `scim_rate_limit_max`
+in each replica's `server listening` log to confirm. This setting does not
+affect sign-in, organization API keys, or the fixed limit for invalid SCIM
+credentials.
 
 Den API also protects External MCP connection URLs with an SSRF guard. On a
 hosted multi-tenant deployment, someone who can add an MCP connection could

@@ -112,7 +112,7 @@ By default, OpenWork allows 600 authenticated SCIM requests per organization in 
 all count toward the same limit. For example, [Okta looks up each user before
 creating them](https://developer.okta.com/docs/api/openapi/okta-scim/guides/scim-20/#determine-if-the-user-already-exists),
 so one new user typically takes two requests. If a sync receives `429 Too Many
-Requests`, wait the number of seconds in `Retry-After` before manually retrying.
+Requests`, wait the number of seconds in `Retry-After` before retrying.
 Microsoft Entra provisioning may continue at its previous rate after a `429`,
 and repeated failures can [quarantine the provisioning job](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/application-provisioning-quarantine-status).
 On self-hosted installations, operators can set `DEN_SCIM_RATE_LIMIT_MAX`
