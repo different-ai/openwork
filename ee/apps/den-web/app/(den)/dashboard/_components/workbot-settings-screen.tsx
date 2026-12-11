@@ -9,6 +9,7 @@ import {
   getMcpConnectionsRoute,
   getMembersTeamsRoute,
   getOrgAccessFlags,
+  orgFeatureEnabled,
   parseOrganizationMetadata,
   permissionLockReason,
 } from "../../_lib/den-org";
@@ -25,6 +26,7 @@ import { useSaveWorkbotProactive, useWorkbotProactive } from "./workbot-proactiv
 import { AgentCalendarPolicy, calendarStateLine } from "./workbot-proactive-sources";
 import { useWorkbotTeamSettings } from "./workbot-team-settings-data";
 import { workbotTeamsOverridingCount, workbotTeamsOverridingLabel } from "./workbot-team-settings-presentation";
+import { WorkbotDifferentlySection } from "./workbot-differently-section";
 import { WorkbotProactiveSection } from "./workbot-proactive-section";
 import { WorkbotProactiveHealthSection } from "./workbot-proactive-health";
 import { AGENT_HEALTH_ANCHOR } from "./workbot-agent-scope";
@@ -273,6 +275,9 @@ export function WorkbotSettingsScreen() {
                 See teams
               </Link>
             </p>
+          ) : null}
+          {parts.general && orgId && orgFeatureEnabled(orgContext, "workbotDifferently") ? (
+            <WorkbotDifferentlySection key={orgId} orgId={orgId} canManage={canManage} />
           ) : null}
           {proactive && orgId && parts.agents ? (
             <WorkbotProactiveSection orgId={orgId} canManage={canManage} connectorsHref={getMcpConnectionsRoute(orgSlug)} show={parts.agents} />
