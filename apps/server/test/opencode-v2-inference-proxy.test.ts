@@ -38,7 +38,7 @@ test("HTTP inference resolves raw Gateway auth server-side, translating native p
       const text = JSON.stringify({ error: { source: "openwork_gateway", code: "openwork_gateway_usage_limit_exceeded", type: "usage_limit_error", message: "You have reached your AI Gateway usage limit." }, denEcho: den.token, gatewayEcho: gatewayKey });
       for (let i = 0; i < text.length; i += 3) output.enqueue(new TextEncoder().encode(text.slice(i, i + 3)));
       output.close();
-    } }), { status: 429, headers: { "content-type": "application/json", "x-openwork-error-code": "openwork_gateway_usage_limit_exceeded", "x-openwork-usage-state": "blocked", "retry-after": "123", "x-should-retry": "false", "set-cookie": "inference_probe=present; HttpOnly; Secure; SameSite=Strict", location: gatewayKey, "x-raw-key": gatewayKey } });
+    } }), { status: 429, headers: { "content-type": "application/json", "x-request-id": "req-gateway-fixture", "x-openwork-error-code": "openwork_gateway_usage_limit_exceeded", "x-openwork-usage-state": "blocked", "retry-after": "123", "x-should-retry": "false", "set-cookie": "inference_probe=present; HttpOnly; Secure; SameSite=Strict", location: gatewayKey, "x-raw-key": gatewayKey } });
   } });
   try {
     const metadata = await (await fetch(bridge.url, { headers: { authorization: `Bearer ${bridge.token}` } })).json();
@@ -57,6 +57,7 @@ test("HTTP inference resolves raw Gateway auth server-side, translating native p
       assert.equal(response.headers.get("x-openwork-error-code"), "openwork_gateway_usage_limit_exceeded");
       assert.equal(response.headers.get("x-openwork-usage-state"), "blocked");
       assert.equal(response.headers.get("retry-after"), "123");
+      assert.equal(response.headers.get("x-request-id"), "req-gateway-fixture");
       assert.equal(response.headers.get("x-should-retry"), "false");
       for (const name of ["set-cookie", "location", "x-raw-key"]) assert.equal(response.headers.get(name), null);
       const body = await response.text();
