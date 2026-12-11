@@ -9,6 +9,11 @@ image:
   tag: ""
   pullPolicy: IfNotPresent
 
+# Omit imageLocks to keep tags. If present, pin every rendered image, including
+# jobs and tests, by its exact repository:tag after any component overrides.
+# imageLocks:
+#   ghcr.io/different-ai/openwork-den-api:1.2.3: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
 imagePullSecrets: []
 
 # Optional chart-managed companions. Independent opt-ins, both OFF by default.

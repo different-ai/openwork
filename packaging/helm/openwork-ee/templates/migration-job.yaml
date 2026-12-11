@@ -50,7 +50,7 @@ spec:
       {{- end }}
       containers:
         - name: migrate
-          image: "{{ .Values.denApi.image.repository }}:{{ include "openwork-ee.imageTag" (dict "root" . "componentTag" .Values.denApi.image.tag) }}"
+          image: {{ include "openwork-ee.image" (dict "root" . "image" .Values.denApi.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- if .Values.customCa.enabled }}
           volumeMounts:
