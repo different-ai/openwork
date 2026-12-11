@@ -20,7 +20,8 @@ import { denTypeIdSchema } from "../../openapi.js"
 import { appLogger } from "../../observability/logger.js"
 import type { AuthContextVariables } from "../../session.js"
 import { materializeCloudWorkerProviders } from "../../llm/cloud-provider-materialization.js"
-import { deprovisionWorker, provisionWorker } from "../../workers/provisioner.js"
+import { cloudComputerPlacement, logCloudComputerPlacement } from "../../sandbox-link/cloud-computers.js"
+import { deprovisionWorker, type provisionWorker } from "../../workers/provisioner.js"
 import { withProvisionDeadline } from "../../workers/provision-deadline.js"
 import { touchProvisioningWorker, withProvisioningHeartbeat } from "../../workers/provisioning-heartbeat.js"
 import {
@@ -226,7 +227,6 @@ async function runCloudProvisioning(input: {
   activityToken: string
   size?: ComputerSize | null
 }, options: ContinueCloudProvisioningOptions) {
-  const provision = options.provisionWorker ?? provisionWorker
   const store = options.store ?? databaseCloudProvisioningStore
   const materializeProviders = options.materializeProviders ?? materializeCloudWorkerProviders
   const deadlineMs = options.deadlineMs ?? env.cloudProvisionDeadlineMs
@@ -238,6 +238,8 @@ async function runCloudProvisioning(input: {
       options.getOpenWorkWebAccess ?? getOpenWorkWebRuntimeAccess,
     )
     const machine = cloudComputerSizeMachine(input.size)
+    const { provision, decision } = await cloudComputerPlacement(input.orgId, options.provisionWorker)
+    logCloudComputerPlacement(logger, input.workerId, decision)
     await withProvisioningHeartbeat({
       workerId: input.workerId,
       touch: store.touchProvisioningWorker,

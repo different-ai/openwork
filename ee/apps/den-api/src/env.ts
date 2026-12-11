@@ -18,6 +18,7 @@ import { readFreeInferenceConfig } from "@openwork/types/den/inference"
 import { readWorkbotFreeGrantSecret } from "@openwork/free-auto/node"
 import { parseFeatureEnvironment } from "@openwork/features"
 import { partitionConfigSecretEnvAllowlist } from "./config-blobs/env-secrets.js"
+import { parseDeploymentSandboxLink } from "./sandbox-link/deployment.js"
 
 const EnvSchema = z.object({
   DATABASE_URL: z.string().min(1).optional(),
@@ -104,6 +105,12 @@ const EnvSchema = z.object({
   DEN_MAINTENANCE_TOKEN: z.string().optional(),
   DEN_HEADLESS_RUNNER_TOKEN: z.string().optional(),
   DEN_HEADLESS_RUNNER_CALLBACK_TOKEN: z.string().optional(),
+  DEN_SANDBOX_LINK_URL: z.string().optional(),
+  DEN_SANDBOX_LINK_PROJECT_ID: z.string().optional(),
+  DEN_SANDBOX_LINK_TEMPLATE: z.string().optional(),
+  DEN_SANDBOX_LINK_API_KEY: z.string().optional(),
+  DEN_SANDBOX_LINK_PORT_MODE: z.string().optional(),
+  DEN_SANDBOX_LINK_CONTRACT_COMMIT: z.string().optional(),
   DEN_AGENT_EVALUATION_API_KEY: z.string().optional(),
   DEN_GATEWAY_KEY: z.string().optional(),
   DEN_GATEWAY_ORIGIN: z.string().optional(),
@@ -743,6 +750,7 @@ export const env = {
   devMode,
   botIdProtectionEnabled,
   allowPrivateMcpUrls,
+  sandboxLink: parseDeploymentSandboxLink(parsed, devMode),
   configBlobs: {
     secretEnvAllowlist: configSecretEnvAllowlist.allowed,
   },
