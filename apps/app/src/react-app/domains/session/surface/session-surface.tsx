@@ -141,6 +141,8 @@ import { useSessionFindStore } from "./find-store";
 import { getSessionActivityStatusLabel, useSessionActivityStore, type SessionActivityStatus } from "@/react-app/domains/session/status/session-activity-store";
 import { PermissionApprovalPanel } from "@/react-app/domains/session/chat/permission-approval-modal";
 import { ComputerRequestPanel } from "@/react-app/domains/session/computer/computer-request-panel";
+import { PrivateValueKeysPill } from "@/react-app/domains/session/computer/private-value-keys-pill";
+import { PrivateValueReceipts } from "@/react-app/domains/session/computer/private-value-receipts";
 import { clearPrivateInput, useComputerRequest, useComputerStore } from "@/react-app/domains/session/computer/computer-store";
 import { QuestionPanel } from "@/react-app/domains/session/modals/question-modal";
 import { AgentFormCard } from "@/react-app/domains/session/modals/agent-form-card";
@@ -4065,6 +4067,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                 </OpenTargetProvider>
               </DevProfiler>
               <extensions.TranscriptFooter sessionId={props.sessionId} />
+              <PrivateValueReceipts sessionId={props.sessionId} />
               </>
             )}
             </SessionHistoryBoundary>
@@ -4150,7 +4153,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         <SessionHeaderComputerPicker key={props.sessionId} target={computerTarget} />
         <ReactSessionComposer
           inlineSuggestions={true}
-          sandboxModeControl={<SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} />}
+          sandboxModeControl={<><SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} /><PrivateValueKeysPill sessionId={props.sessionId} /></>}
           runModeControl={<WorkspaceRunModeMenu client={props.client} workspaceId={props.workspaceId} busy={runModeBusy} />}
           computerMentions={computerTarget.visible && !computerTarget.lockedReason && !computerTarget.pending ? {
             computers: computerTarget.computers,

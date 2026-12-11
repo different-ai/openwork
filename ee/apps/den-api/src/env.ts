@@ -8,6 +8,7 @@ import { readReplicaCredentialsFromEnv } from "@openwork-ee/den-db"
 import { DEN_WORKER_POLL_INTERVAL_MS } from "./CONSTS.js"
 import { DEN_API_KEY_RATE_LIMIT_MAX_DEFAULT } from "./api-key-constants.js"
 import { normalizeConfiguredPublicApiBaseUrl } from "./request-url.js"
+import { poppyClientIdsSetting } from "./poppy/client-ids.js"
 import { poppyDomainSetting, poppyLogoUriSetting, poppyNameSetting } from "./poppy/organization.js"
 import { resolveDenServiceVersion } from "./service-version.js"
 import { denApiAppVersion } from "./version.js"
@@ -17,6 +18,7 @@ import { readFreeInferenceConfig } from "@openwork/types/den/inference"
 import { readWorkbotFreeGrantSecret } from "@openwork/free-auto/node"
 import { parseFeatureEnvironment } from "@openwork/features"
 import { partitionConfigSecretEnvAllowlist } from "./config-blobs/env-secrets.js"
+import { parseDeploymentSandboxLink } from "./sandbox-link/deployment.js"
 
 const EnvSchema = z.object({
   DATABASE_URL: z.string().min(1).optional(),
@@ -37,6 +39,7 @@ const EnvSchema = z.object({
   DEN_POPPY_ORGANIZATION_DOMAIN: poppyDomainSetting,
   DEN_POPPY_ORGANIZATION_NAME: poppyNameSetting,
   DEN_POPPY_ORGANIZATION_LOGO_URI: poppyLogoUriSetting,
+  DEN_POPPY_CLIENT_IDS: poppyClientIdsSetting,
   DEN_MCP_RESOURCE_URL: z.string().optional(),
   DEN_MCP_ADDITIONAL_RESOURCES: z.string().optional(),
   DEN_BETTER_AUTH_COOKIE_DOMAIN: z.string().optional(),
@@ -102,6 +105,12 @@ const EnvSchema = z.object({
   DEN_MAINTENANCE_TOKEN: z.string().optional(),
   DEN_HEADLESS_RUNNER_TOKEN: z.string().optional(),
   DEN_HEADLESS_RUNNER_CALLBACK_TOKEN: z.string().optional(),
+  DEN_SANDBOX_LINK_URL: z.string().optional(),
+  DEN_SANDBOX_LINK_PROJECT_ID: z.string().optional(),
+  DEN_SANDBOX_LINK_TEMPLATE: z.string().optional(),
+  DEN_SANDBOX_LINK_API_KEY: z.string().optional(),
+  DEN_SANDBOX_LINK_PORT_MODE: z.string().optional(),
+  DEN_SANDBOX_LINK_CONTRACT_COMMIT: z.string().optional(),
   DEN_AGENT_EVALUATION_API_KEY: z.string().optional(),
   DEN_GATEWAY_KEY: z.string().optional(),
   DEN_GATEWAY_ORIGIN: z.string().optional(),
@@ -741,6 +750,7 @@ export const env = {
   devMode,
   botIdProtectionEnabled,
   allowPrivateMcpUrls,
+  sandboxLink: parseDeploymentSandboxLink(parsed, devMode),
   configBlobs: {
     secretEnvAllowlist: configSecretEnvAllowlist.allowed,
   },
@@ -872,6 +882,7 @@ export const env = {
     domain: parsed.DEN_POPPY_ORGANIZATION_DOMAIN,
     name: parsed.DEN_POPPY_ORGANIZATION_NAME,
     logoUri: parsed.DEN_POPPY_ORGANIZATION_LOGO_URI,
+    clientIds: parsed.DEN_POPPY_CLIENT_IDS,
   },
   mcpClaimNamespace: normalizeOrigin(optionalString(parsed.DEN_MCP_CLAIM_NAMESPACE) ?? betterAuthUrl),
   bootstrapAdminEmails: splitCsv(parsed.DEN_BOOTSTRAP_ADMIN_EMAILS).map((email) => email.toLowerCase()),

@@ -16,8 +16,10 @@ export type PickerComputerKind = (typeof PICKER_COMPUTER_KINDS)[number]
 
 export const PICKER_UNAVAILABLE_CODES = [...COMPUTER_REFUSAL_CODES, "offline", "connecting", "unsupported"] as const
 export type PickerUnavailableCode = (typeof PICKER_UNAVAILABLE_CODES)[number]
-export const PICKER_LOCK_CODES = ["local_sandbox"] as const
+export const PICKER_LOCK_CODES = ["local_sandbox", "local_sandbox_required"] as const
 export type PickerLockCode = (typeof PICKER_LOCK_CODES)[number]
+export const PICKER_SANDBOX_MODES = ["tools", "only"] as const
+export type PickerSandboxMode = (typeof PICKER_SANDBOX_MODES)[number]
 
 const timestampSchema = z.iso.datetime({ offset: true })
 
@@ -35,6 +37,7 @@ export const pickerComputerSchema = z.object({
   selectable: z.boolean(),
   unavailableReason: z.string().nullable(),
   unavailableCode: z.enum(PICKER_UNAVAILABLE_CODES).nullable().optional().catch(null),
+  canAllowAccess: z.boolean().optional().catch(false),
 })
 export type PickerComputer = z.infer<typeof pickerComputerSchema>
 
@@ -44,6 +47,7 @@ export const sessionComputerStateSchema = z.object({
   selectedId: z.string().nullable(),
   lockedReason: z.string().nullable(),
   lockedCode: z.enum(PICKER_LOCK_CODES).nullable().optional().catch(null),
+  sandboxMode: z.enum(PICKER_SANDBOX_MODES).nullable().optional().catch(null),
 })
 export type SessionComputerState = z.infer<typeof sessionComputerStateSchema>
 

@@ -6,7 +6,7 @@ import type {
 } from "../src/index.ts"
 import {
   createSessionRunner, dismissRefusal, emptyJournal, parseAnswerInput, parseCommand, parseJournal, parseReadResult, parseRequest,
-  SessionRunnerError,
+  RemoteSessionHttpError, SessionRunnerError, serializeJournal,
 } from "../src/index.ts"
 
 const signal = () => new AbortController().signal
@@ -47,7 +47,7 @@ function fixture(options: { access?: SessionAccess; creation?: CreationMode; att
     complete: Array<{ id: string; body: Complete }>; request: RequestComplete[]; report: Array<{ id: string; progress: Progress }> } = {
     attach: [], create: 0, send: [], read: [], stop: 0, observe: [], answer: [], complete: [], request: [], report: [],
   }
-  const hooks: { attach?: (command: AttachCommand) => Promise<Receipt | void>; request?: () => Promise<void> } = {}
+  const hooks: { attach?: (command: AttachCommand) => Promise<Receipt | void>; request?: () => Promise<void>; report?: (id: string) => void } = {}
   const base: HarnessAdapter = {
     creation: options.creation,
     async create() { calls.create++; return { sessionId: "ses_remote", workspaceId: "workspace" } },
@@ -85,7 +85,7 @@ function fixture(options: { access?: SessionAccess; creation?: CreationMode; att
   }
   const transport: Transport = {
     async complete(id, body) { calls.complete.push({ id, body: structuredClone(body) }) },
-    async report(id, progress) { calls.report.push({ id, progress: structuredClone(progress) }) },
+    async report(id, progress) { calls.report.push({ id, progress: structuredClone(progress) }); hooks.report?.(id) },
     async completeRequest(_id, body) { await hooks.request?.(); calls.request.push(structuredClone(body)) },
   }
   const runner = () => createSessionRunner({ adapter, store, transport, now: () => state.clock, operationTimeoutMs: 100,
@@ -186,6 +186,27 @@ test("a failed creation that kept its receipt no longer holds the session: it ca
     [["remote_session_create", "failed", "ses_remote"], ["remote_session_attach", "delivered", "ses_remote"]])
   await f.runner().reconcile(signal())
   assert.deepEqual(f.calls.report.map(r => r.id), ["cmd_attach"])
+})
+
+test("a retired create no longer holds the native session and can be attached again", async () => {
+  const f = fixture({ access: "all" }); f.state.sessions.add("workspace\nses_remote")
+  const runner = f.runner()
+  await runner.accept(creation(), signal())
+  assert.doesNotMatch(serializeJournal(await runner.inspect()), /"reportRetirement"/)
+  f.hooks.report = id => { if (id === "cmd_create") throw new RemoteSessionHttpError(404, { error: "command_not_found", message: "Missing" }) }
+  await runner.reconcile(signal())
+  const retired = entryOf(await runner.inspect(), "cmd_create")
+  assert.equal(retired.reportRetirement, "command_not_found")
+  const cold = f.runner()
+  assert.deepEqual(await cold.accept(attachment({ sessionId: remote.sessionId }), signal()), {
+    status: "delivered", sessionId: remote.sessionId, workspaceId: remote.workspaceId,
+  })
+  const journal = await cold.inspect()
+  assert.deepEqual(parseJournal(JSON.parse(serializeJournal(journal))), journal)
+  assert.deepEqual(entryOf(journal, "cmd_create"), retired)
+  assert.equal(failed(await cold.execute(read("req_old", remote), signal())), "command_session_retired")
+  await cold.reconcile(signal())
+  assert.deepEqual(f.calls.report.map(report => report.id), ["cmd_create", "cmd_attach"])
 })
 
 test("a new attach to an attached session supersedes the old command, which then controls nothing", async () => {
@@ -498,7 +519,7 @@ test("commands of both kinds parse strictly", () => {
   assert.throws(() => parseCommand({ ...creation(), model: { providerId: "p", modelId: "m" } }), SessionRunnerError)
 })
 
-test("a journal written before session access parses exactly as before", () => {
+test("a journal written before session access still parses with the retirement marker defaulted", () => {
   const delivered = { status: "delivered", sessionId: "session1", workspaceId: "workspace" }
   const command = { commandId: "cmd_01-a", kind: "remote_session_create", title: "Offload test", prompt: "First turn", model: null, expiresAt: 10_000, workspaceId: "workspace" }
   const turn = { messageId: "msg_cmd01a", baselineMessageCount: 0, seenActive: false }
@@ -510,11 +531,11 @@ test("a journal written before session access parses exactly as before", () => {
     engine: null, expiresAt: 10_000, action: "read", input: { from: "end", cursor: null, limit: 10 } }
   const written = { version: 1, commands: [entry], requests: [{ request: reading, sendReplay: "idempotent", messageId: null, turn: null,
     completion: { status: "failed", error: { code: "expired", message: "The request expired before its next native effect." } }, completionAcknowledged: false }] }
-  assert.deepEqual(parseJournal(structuredClone(written)), written)
+  assert.deepEqual(parseJournal(structuredClone(written)), { ...written, commands: [{ ...entry, reportRetirement: null }] })
   // The oldest entries carry no creation capability and migrate to at-most-once with a derived session ID.
   const { creation: _creation, intendedSessionId: _intended, sendReplay: _replay, lastObservedAt: _observed, ...legacy } = entry
   const migrated = parseJournal({ version: 1, commands: [legacy], requests: [] }).commands[0]
-  assert.deepEqual(migrated, { ...entry, creation: "at_most_once", sendReplay: "at_most_once" })
+  assert.deepEqual(migrated, { ...entry, creation: "at_most_once", sendReplay: "at_most_once", reportRetirement: null })
 })
 
 test("a journal with an attach round-trips and its invariants fail closed", async () => {

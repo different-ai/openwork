@@ -1394,6 +1394,9 @@ const privateValues = createPrivateValues({
     if (!response.ok) throw new Error("Private value policy unavailable");
     return response.json();
   },
+  onChange: (sessionId) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("openwork:computer:private-values", { sessionId });
+  },
   onRecord: (record) => {
     void (async () => {
       const report = privateValueReport(record, randomUUID());
@@ -1434,8 +1437,6 @@ const privateValues = createPrivateValues({
   sources: createPrivateValueSourceStore({ file: path.join(app.getPath("userData"), "private-value-sources.json") }),
   // Each "Always" and each remembered command, per signed-in member, on this computer only. No value is in it.
   standing: createPrivateValueStandingStore({ directory: path.join(app.getPath("userData"), "private-value-standing") }),
-  // A command runs, and a value the person pastes into the card is typed, only after they confirmed exactly it,
-  // its field and this site in the chat.
   approveValues: (sessionId, request, signal) => computerControl.approveValues({ sessionId, site: request.site, use: request.use, fills: request.fills, limits: request.limits }, { signal }),
   grants: { list: () => computerControl.listValueGrants(), remove: (id) => computerControl.removeValueGrant(id) },
   secrets: browserSecrets,
@@ -1480,7 +1481,6 @@ browserPanel = createBrowserPanel({
   approveSecret: async (sessionId, request, signal) => isBrowserSecretKind(request.kind)
     && computerControl.approveCredential({ sessionId, site: request.site, secret: { label: request.label, kind: request.kind, field: request.field } }, { signal }),
   valuesEnabled: privateValues.enabled,
-  // The organization's rules and the person's own switches decide before the card; the card decides the rest.
   approveValues: (sessionId, request, signal) => privateValues.approve(sessionId, request, signal),
   noteValueFill: (sessionId, fill) => privateValues.note(sessionId, fill),
   // The approved command runs here, as the person, from their home folder: never in the agent's shell, so what
@@ -2517,6 +2517,28 @@ const desktopCommandHandlers = {
   "computerListPrivateValues": async (event) => {
       assertComputerSender(event);
       return privateValues.list();
+  },
+  "computerPrivateValueChat": async (event, sessionId) => {
+      assertComputerSender(event);
+      return privateValues.chat(String(sessionId));
+  },
+  "computerSetPrivateValueHandsOff": async (event, sessionId, on) => {
+      assertComputerSender(event);
+      return privateValues.setHandsOff(String(sessionId), on === true);
+  },
+  "computerPrivateValueReceiptAction": async (event, sessionId, receiptId, action) => {
+      assertComputerSender(event);
+      if (typeof action !== "string") return { ok: false };
+      return privateValues.receiptAction(String(sessionId), String(receiptId), action);
+  },
+  "computerStopPrivateValueKey": async (event, sessionId, keyId) => {
+      assertComputerSender(event);
+      return privateValues.stopKey(String(sessionId), String(keyId));
+  },
+  "computerSetPrivateValueAsk": async (event, dial) => {
+      assertComputerSender(event);
+      if (typeof dial !== "string") return { ok: false };
+      return privateValues.setAsk(dial);
   },
   "computerSetPrivateValueSwitch": async (event, name, enabled) => {
       assertComputerSender(event);

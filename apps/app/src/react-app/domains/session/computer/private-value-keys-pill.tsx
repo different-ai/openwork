@@ -1,0 +1,45 @@
+import { useId } from "react"
+import { KeyRound, Lock } from "lucide-react"
+import { desktopBridge } from "@/app/lib/desktop"
+import { Button } from "@/components/ui/button"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Switch } from "@/components/ui/switch"
+import { usePrivateValueAction, usePrivateValueChat } from "./private-value-chat"
+import { revealHidden } from "./private-value-why"
+
+export function PrivateValueKeysPill({ sessionId }: { sessionId: string }) {
+  const { data } = usePrivateValueChat(sessionId)
+  const update = usePrivateValueAction(sessionId, (change: { key: string } | { handsOff: boolean }) => "key" in change
+    ? desktopBridge.computerStopPrivateValueKey(sessionId, change.key) : desktopBridge.computerSetPrivateValueHandsOff(sessionId, change.handsOff))
+  const id = useId()
+  if (!data?.enabled || (!data.keys.length && !data.receipts.length && !data.handsOff.on)) return null
+  const on = data.handsOff.available && data.handsOff.on
+  return <Popover>
+    <PopoverTrigger data-testid="session-private-value-pill" render={<Button type="button" variant="ghost" size="xs" className="rounded-full bg-muted text-dls-secondary" />}>
+      <KeyRound aria-hidden="true" />{on ? "Hands-off" : data.keys.length === 0 ? "Keys" : `${data.keys.length} ${data.keys.length === 1 ? "key" : "keys"}`}
+    </PopoverTrigger>
+    <PopoverContent side="top" align="start" sideOffset={8} aria-label="Keys in this chat" data-testid="session-private-value-keys" className="w-84 gap-0 rounded-2xl px-3 py-0">
+      {data.keys.length > 0 && <ul className="divide-y divide-dls-border border-b border-dls-border">
+        {data.keys.map((key) => <li key={key.id} data-testid="session-private-value-key" className="flex items-center gap-2 py-2">
+          <div className="min-w-0 flex-1 text-xs leading-4.5 wrap-anywhere text-dls-secondary">
+            <code className="font-medium text-dls-text">{revealHidden(key.secret).parts}</code>
+            <p>{revealHidden(key.place).parts}</p>
+            <p>Allowed by {revealHidden(key.by === "You" ? "you" : key.by).parts}, used {key.uses} {key.uses === 1 ? "time" : "times"}.</p>
+          </div>
+          {key.stoppable && <Button type="button" variant="ghost" size="xs" data-testid="session-private-value-key-stop" disabled={update.isPending} onClick={() => update.mutate({ key: key.id })}>Stop</Button>}
+        </li>)}
+      </ul>}
+      <div className="space-y-1 py-3">
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor={id} className="text-sm font-medium">Don't ask in this chat</label>
+          <Switch id={id} size="sm" aria-describedby={`${id}-description`} data-testid="session-private-value-hands-off" checked={on} disabled={!data.handsOff.available || update.isPending} onCheckedChange={(handsOff) => update.mutate({ handsOff })} />
+        </div>
+        <div id={`${id}-description`} className="space-y-1 text-xs leading-4.5 text-dls-secondary">
+          <p>Programs run with these values without asking. A new website still asks.</p>
+          {!data.handsOff.available && data.handsOff.lockedReason && <p data-testid="session-private-value-hands-off-lock" className="flex items-start gap-1.5"><Lock className="mt-0.5 size-3 shrink-0" aria-hidden="true" />{revealHidden(data.handsOff.lockedReason).parts}</p>}
+        </div>
+        {update.isError && <p role="alert" className="text-xs text-red-11">That wasn't saved.</p>}
+      </div>
+    </PopoverContent>
+  </Popover>
+}

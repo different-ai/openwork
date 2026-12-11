@@ -26,8 +26,20 @@ const state = { status: "enabled", computers: [desktop], selectedId: desktop.id,
 
 const codedDesktop = { ...desktop, selectable: false, unavailableReason: "Studio Mac is offline.", unavailableCode: "offline" }
 const codedState = { ...state, computers: [codedDesktop], lockedReason: "OpenWork Sandbox is on.", lockedCode: "local_sandbox" }
+const vmNeedingAccess = {
+  ...desktop,
+  id: "lab-vm",
+  name: "Lab VM",
+  kind: "cloud_sandbox",
+  provider: "daytona",
+  platform: "linux",
+  selectable: false,
+  unavailableReason: "Lab VM needs approval for whole-computer access.",
+  unavailableCode: "computer_not_allowed",
+  canAllowAccess: true,
+}
 
-test("the picker accepts a session state from an older server without codes", () => {
+test("the picker accepts a session state from an older server without codes, sandbox mode, or access actions", () => {
   assert.deepEqual(sessionComputerStateSchema.parse(state), state)
 })
 
@@ -35,15 +47,32 @@ test("the picker round-trips unavailable and lock codes", () => {
   assert.deepEqual(sessionComputerStateSchema.parse(codedState), codedState)
 })
 
-test("the picker treats unknown codes as null and preserves their reasons and the rest of the state", () => {
+test("the picker round-trips sandbox modes, the required lock, and access actions", () => {
+  for (const sandboxMode of ["tools", "only", null]) {
+    const pickerState = {
+      ...codedState,
+      computers: [{ ...codedDesktop, canAllowAccess: false }, vmNeedingAccess],
+      lockedCode: sandboxMode === null ? null : "local_sandbox_required",
+      lockedReason: sandboxMode === null ? null : "Your organization requires OpenWork Sandbox.",
+      sandboxMode,
+    }
+    assert.deepEqual(sessionComputerStateSchema.parse(pickerState), pickerState)
+    const response = { ...pickerState, selected: false, message: "Selection is locked." }
+    assert.deepEqual(sessionComputerSelectResponseSchema.parse(response), response)
+  }
+})
+
+test("the picker treats unknown codes and sandbox modes as null and preserves the rest of the state", () => {
   assert.deepEqual(sessionComputerStateSchema.parse({
     ...codedState,
     computers: [{ ...codedDesktop, unavailableCode: "future_refusal" }],
     lockedCode: "future_lock",
+    sandboxMode: "future_mode",
   }), {
     ...codedState,
     computers: [{ ...codedDesktop, unavailableCode: null }],
     lockedCode: null,
+    sandboxMode: null,
   })
 })
 
@@ -55,12 +84,14 @@ test("the picker round-trips explicit null codes", () => {
 test("the picker treats wrong-type codes as null and preserves the rest of the state", () => {
   assert.deepEqual(sessionComputerStateSchema.parse({
     ...codedState,
-    computers: [{ ...codedDesktop, unavailableCode: 42 }],
+    computers: [{ ...codedDesktop, unavailableCode: 42, canAllowAccess: "true" }],
     lockedCode: ["local_sandbox"],
+    sandboxMode: 42,
   }), {
     ...codedState,
-    computers: [{ ...codedDesktop, unavailableCode: null }],
+    computers: [{ ...codedDesktop, unavailableCode: null, canAllowAccess: false }],
     lockedCode: null,
+    sandboxMode: null,
   })
 })
 

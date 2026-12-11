@@ -23,6 +23,7 @@ import { settingsBrandArea } from "./areas/settings-brand.js"
 import { settingsCollectionsArea } from "./areas/settings-collections.js"
 import { settingsFeaturesArea } from "./areas/settings-features.js"
 import { settingsGeneralArea } from "./areas/settings-general.js"
+import { settingsSandboxLinkArea } from "./areas/settings-sandbox-link.js"
 import { settingsWebOriginsArea } from "./areas/settings-web-origins.js"
 import { workbotProactiveArea } from "./areas/workbot-proactive.js"
 import { workbotSettingsArea } from "./areas/workbot-settings.js"
@@ -38,6 +39,7 @@ const AREAS_BY_KEY: Record<ConfigAreaKey, ConfigArea> = {
   "ai-gateway.byok": aiGatewayByokArea,
   "desktop-policies": desktopPoliciesArea,
   "settings.general": settingsGeneralArea,
+  "settings.sandbox-link": settingsSandboxLinkArea,
   "settings.web-origins": settingsWebOriginsArea,
   "settings.advanced.collections": settingsCollectionsArea,
   "members.agent-permissions": membersAgentPermissionsArea,

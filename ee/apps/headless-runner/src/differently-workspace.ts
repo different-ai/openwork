@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
 import type { DifferentlyComputerConfig } from "./config.js"
-import { DifferentlyComputerError } from "./workbot-computers.js"
+import { DifferentlyComputerError } from "./sandbox-links.js"
 
 const metadata = z.object({ openwork: z.object({ orgId: z.string().optional(), userId: z.string().optional(), conversationId: z.string() }) })
 const workspace = z.object({ id: z.string(), projectId: z.string(), operationId: z.string().optional() })

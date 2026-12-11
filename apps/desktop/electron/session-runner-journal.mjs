@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { constants } from "node:fs"
 import { chmod, mkdir, open, rename, unlink } from "node:fs/promises"
 import { join } from "node:path"
-import { emptyJournal, parseJournal } from "@openwork/remote-sessions"
+import { emptyJournal, parseJournal, serializeJournal } from "@openwork/remote-sessions"
 
 /** Account identity comes from Den's signed token claims, never a renderer-selected account or credential. */
 export function desktopSessionRunnerPartition(baseUrl, account) {
@@ -49,7 +49,7 @@ export function createDesktopSessionJournal(root, partition) {
       }
     },
     async save(journal) {
-      const serialized = JSON.stringify(parseJournal(journal))
+      const serialized = serializeJournal(journal)
       await prepare()
       const temporaryPath = join(directory, `.journal-${randomUUID()}.tmp`)
       let handle

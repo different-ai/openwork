@@ -18,6 +18,7 @@ import { DenInput } from "../../_components/ui/input";
 import { DenTextarea } from "../../_components/ui/textarea";
 import { DenNotice } from "../../_components/ui/notice";
 import { ComputerRulesSection } from "../_features/computers/computer-rules-section";
+import { SandboxLinkSection } from "../_features/computers/sandbox-link-section";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { EnterprisePlanNotice } from "./enterprise-plan-notice";
 import { OrgWebOriginsSection } from "./org-web-origins-section";
@@ -696,6 +697,7 @@ export function OrgSettingsScreen() {
       </form>
 
       {orgFeatureEnabled(orgContext, "computers") ? <ComputerRulesSection key={organizationId} orgId={organizationId} canEdit={canManageSettings} /> : null}
+      {orgFeatureEnabled(orgContext, "sandboxLink") ? <SandboxLinkSection key={organizationId} orgId={organizationId} canView={access.canViewComputers} canManage={canManageSettings} /> : null}
 
       {access.canViewModelsSettings ? (
         <div className="mt-6">

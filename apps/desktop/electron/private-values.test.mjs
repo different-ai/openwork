@@ -1,5 +1,5 @@
 // Who decides a private-value fill before the card: the organization's rules, then the person's own switches.
-// Nothing here can fill a field without the card, and no value is ever in what Settings lists.
+// Legacy restrictions are enforced before any layered decision. Settings never lists a value.
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -15,6 +15,8 @@ const LOCKED = { ...BW, needs: "BW_SESSION" };
 const KEY = { unlock: "BW_SESSION", program: "/opt/homebrew/bin/bw", ask: "Bitwarden session key" };
 const YES = { approved: true, values: [null], keep: [false] };
 const rule = (action, effect, resource = "*", source = "Everyone") => ({ action, resource, effect, source });
+const switchesOnCard = ({ decision, ...limits }) => limits;
+const onlyOnce = (card) => card.limits.decision.offers.filter((o) => o.available).map((o) => o.scope);
 
 test("reports only fill metadata, with a program basename and no session ID or private value", () => {
   const id = "fixture-fill-id";
@@ -54,7 +56,8 @@ test("with nothing set, the card is asked with nothing narrowed, and its answer 
   const { approve, state, values } = host();
   assert.equal(await values.enabled(), true);
   assert.deepEqual(await approve([BW]), YES);
-  assert.deepEqual(state.asked, [{ sessionId: "chat", site: SITE, fills: [BW], limits: { everyTime: false, paste: true, keep: true } }]);
+  assert.deepEqual(state.asked.map((card) => ({ ...card, limits: switchesOnCard(card.limits) })), [{ sessionId: "chat", site: SITE, fills: [BW], limits: { everyTime: false, paste: true, keep: true } }]);
+  assert.equal(state.asked[0].limits.decision.suggested, "chat");
   assert.deepEqual(state.records, []);
 });
 
@@ -66,7 +69,7 @@ test("anything but a confirmed yes with its rules is off: nothing is asked and n
     assert.deepEqual(await approve([BW]), { approved: false, values: [], keep: [] });
     assert.deepEqual(state.asked, []);
     assert.deepEqual(await values.list(), { enabled: false, switches: { commands: true, paste: true, keep: true }, organization: { fills: null, commands: null, runs: null, paste: null }, always: [], kept: [], remembered: [],
-      terminal: { kept: false, programs: [], commands: [] }, recent: [] });
+      terminal: { kept: false, programs: [], commands: [] }, recent: [], ask: { dial: "per_chat", max: "every_time" }, secrets: [], activity: [] });
   }
 });
 
@@ -115,14 +118,14 @@ test("a blocked website is refused before the card, in words that name who block
   assert.match(refused.refused?.error ?? "", /Everyone/);
   assert.match(refused.refused?.error ?? "", /Nothing was run or typed/);
   assert.deepEqual(state.asked, []);
-  assert.deepEqual(state.records.map((record) => [record.site, record.field, record.source, record.program, record.result]), [[SITE, "password", "command", "/opt/homebrew/bin/bw", "blocked"]]);
+  assert.deepEqual(state.records.map((record) => [record.site, record.field, record.source, record.program, record.result]), [[SITE, "password", "command", "bw", "blocked"]]);
   assert.equal((await approve([BW], "https://login.example.com")).approved, true);
 });
 
 test("the organization's Ask first asks every time: the card offers no Always", async () => {
   const { approve, state } = host({ rules: [rule("private_value_fill", "ask")] });
   await approve([BW]);
-  assert.equal(state.asked[0].limits.everyTime, true);
+  assert.deepEqual(onlyOnce(state.asked[0]), ["once"]);
 });
 
 test("a command rule covers the program by name or by path, and a blocked command wins over an allowed one", async () => {
@@ -156,7 +159,7 @@ test("pasting blocked by the organization refuses a pasted value and a pasted ke
   assert.deepEqual(state.kept, []);
   assert.deepEqual(state.asked, []);
   assert.equal((await approve([BW])).approved, true);
-  assert.deepEqual(state.asked[0].limits, { everyTime: false, paste: false, keep: true });
+  assert.deepEqual(switchesOnCard(state.asked[0].limits), { everyTime: false, paste: false, keep: true });
   assert.doesNotMatch((await host({ rules: [rule("private_value_paste", "deny"), rule("private_value_command", "deny", "op *")] }).approve([OP])).refused?.error ?? "", /with ask instead/);
 });
 
@@ -169,7 +172,8 @@ test("the person's own switches refuse the same way, after the organization's ru
   assert.equal((await both.approve([BW])).refused?.code, "value_command_blocked");
   const noKeep = host({ own: { keep: false } });
   await noKeep.approve([ASKED]);
-  assert.deepEqual(noKeep.state.asked[0].limits, { everyTime: false, paste: true, keep: false });
+  assert.deepEqual(switchesOnCard(noKeep.state.asked[0].limits), { everyTime: false, paste: true, keep: false });
+  assert.deepEqual(onlyOnce(noKeep.state.asked[0]), ["once"]);
 });
 
 test("a no on the card is a plain no, and a rule or switch that changed while the card was open still refuses", async () => {
@@ -246,15 +250,15 @@ test("the switches are kept in one file, and only an explicit off is off", async
   const folder = await mkdtemp(path.join(os.tmpdir(), "private-values-"));
   try {
     const file = path.join(folder, "private-values.json");
-    assert.deepEqual(await createPrivateValueSwitchStore({ file }).read(), { commands: true, paste: true, keep: true });
+    assert.deepEqual(await createPrivateValueSwitchStore({ file }).read(), { commands: true, paste: true, keep: true, ask: "per_chat" });
     const store = createPrivateValueSwitchStore({ file });
     await store.write({ commands: false, paste: true, keep: true });
-    assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { commands: false, paste: true, keep: true });
-    assert.deepEqual(await createPrivateValueSwitchStore({ file }).read(), { commands: false, paste: true, keep: true });
-    await writeFile(file, JSON.stringify({ commands: 0, paste: "false", keep: false, extra: true }));
-    assert.deepEqual(await createPrivateValueSwitchStore({ file }).read(), { commands: true, paste: true, keep: false });
+    assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { commands: false, paste: true, keep: true, ask: "per_chat" });
+    assert.deepEqual(await createPrivateValueSwitchStore({ file }).read(), { commands: false, paste: true, keep: true, ask: "per_chat" });
+    await writeFile(file, JSON.stringify({ commands: 0, paste: "false", keep: false, ask: "unknown", extra: true }));
+    assert.deepEqual(await createPrivateValueSwitchStore({ file }).read(), { commands: true, paste: true, keep: false, ask: "per_chat" });
     await writeFile(file, "{not json");
-    assert.deepEqual(await createPrivateValueSwitchStore({ file }).read(), { commands: true, paste: true, keep: true });
+    assert.deepEqual(await createPrivateValueSwitchStore({ file }).read(), { commands: true, paste: true, keep: true, ask: "per_chat" });
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
@@ -267,22 +271,23 @@ test("a value used outside a page is ruled by the request's site, or by the prog
 
   const allowed = host();
   assert.deepEqual(await use(allowed.values, run), YES);
-  assert.deepEqual(allowed.state.asked[0], { sessionId: "chat", use: run, fills: [sinkFill], limits: { everyTime: false, paste: true, keep: true } });
+  const card = allowed.state.asked[0];
+  assert.deepEqual({ ...card, limits: switchesOnCard(card.limits) }, { sessionId: "chat", use: run, fills: [sinkFill], limits: { everyTime: false, paste: true, keep: true } });
 
   const blockedRun = host({ rules: [rule("private_value_run", "deny", "gh *")] });
   const refused = await use(blockedRun.values, run);
   assert.equal(refused.refused?.code, "value_run_blocked");
   assert.deepEqual(blockedRun.state.asked, []);
-  assert.deepEqual(blockedRun.state.records.map((record) => [record.site, record.field, record.result]), [["run gh api user", "$GH_TOKEN", "blocked"]]);
+  assert.deepEqual(blockedRun.state.records.map((record) => [record.site, record.field, record.result]), [["run gh", "$GH_TOKEN", "blocked"]]);
 
   const askedRun = host({ rules: [rule("private_value_run", "ask", "gh *")] });
   await use(askedRun.values, run);
-  assert.equal(askedRun.state.asked[0].limits.everyTime, true);
+  assert.deepEqual(onlyOnce(askedRun.state.asked[0]), ["once"]);
 
   const request = { kind: "request", method: "GET", url: "https://api.example/v1/me", origin: "https://api.example" };
   const blockedSite = host({ rules: [rule("private_value_fill", "deny", "https://api.example")] });
   assert.equal((await use(blockedSite.values, request, [{ field: "header Authorization", ask: "Example token" }])).refused?.code, "values_blocked");
-  assert.deepEqual(blockedSite.state.records.map((record) => record.site), ["GET https://api.example/v1/me"]);
+  assert.deepEqual(blockedSite.state.records.map((record) => record.site), ["GET https://api.example"]);
   const otherSite = host({ rules: [rule("private_value_fill", "deny", "https://other.example")] });
   assert.deepEqual(await use(otherSite.values, request, [{ field: "header Authorization", ask: "Example token" }]), YES);
 });

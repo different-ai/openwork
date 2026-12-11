@@ -398,8 +398,13 @@ test("a waiting session exposes its full prompt on request and wakes its runner 
   assert.equal(delivered.status, 200, summary(delivered))
   const pending = { kind: "question", requestId: "que_plan", questions: [{ header: "Plan", question: "Which plan?", multiple: false, custom: true,
     options: [{ label: "Short", description: "Use the shorter plan." }] }] }
-  const report = await studio.call("POST", `${base}/session`, { status: "waiting", waitingFor: "question", engine: "v2", observedAt: Date.now(), pending })
+  const observedAt = Date.now()
+  const report = await studio.call("POST", `${base}/session`, { status: "waiting", waitingFor: "question", engine: "v2", observedAt, pending })
   assert.equal(report.status, 200, summary(report))
+  const replay = await studio.call("POST", `${base}/session`, { status: "running", observedAt })
+  assert.deepEqual([replay.status, replay.body], [200, { ok: true }])
+  const stale = await studio.call("POST", `${base}/session`, { status: "running", observedAt: observedAt - 1 })
+  assert.deepEqual([stale.status, stale.body], [409, { error: "command_session_stale", lastObservedAt: observedAt }])
 
   async function status(includePendingDetail?: boolean, version?: string) {
     const reply = await asOwner("POST", "/v1/remote-sessions/status", { threads: [{ commandId, version }], includePendingDetail })

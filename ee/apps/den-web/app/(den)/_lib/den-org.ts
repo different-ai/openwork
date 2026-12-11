@@ -694,6 +694,10 @@ export function getAnalyticsRoute(orgSlug?: string | null): string {
   return `${getOrgDashboardRoute(orgSlug)}/analytics`;
 }
 
+export function getConnectedAppsRoute(): string {
+  return `${getOrgDashboardRoute()}/connected-apps`;
+}
+
 export function getMyUsageRoute(orgSlug?: string | null): string {
   return `${getOrgDashboardRoute(orgSlug)}/my-usage`;
 }

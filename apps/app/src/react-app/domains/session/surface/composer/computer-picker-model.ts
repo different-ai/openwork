@@ -5,7 +5,7 @@ import {
   pickerComputerType,
   type PickerComputerType,
 } from "@openwork/computers/picker";
-import type { PickerComputer, PickerComputerKind } from "@openwork/types/computer-picker";
+import { pickerComputerSchema, type PickerComputer, type PickerComputerKind, type PickerUnavailableCode } from "@openwork/types/computer-picker";
 import fuzzysort from "fuzzysort";
 import { formatRelativeTime } from "@/app/utils";
 import { t } from "@/i18n";
@@ -16,13 +16,24 @@ export type ComputerPickerRow = {
   kind: PickerComputerKind;
   type: PickerComputerType;
   group: "recent" | "inactive";
+  section: "available" | "inactive" | "setup" | "hidden";
+  code: PickerUnavailableCode | null;
   description: string;
   differentiator: string | null;
+  differentiatorKey: string | null;
+  meta: string;
   selected: boolean;
   disabled: boolean;
+  status: string | null;
   reason: string | null;
-  action: "devices_settings" | null;
+  action: "allow_access" | "devices_settings" | null;
   online: boolean;
+};
+
+type ComputerPickerSections = {
+  available: ComputerPickerRow[];
+  inactive: ComputerPickerRow[];
+  setup: ComputerPickerRow[];
 };
 
 const typeLabels: Record<PickerComputerType, () => string> = {
@@ -48,7 +59,37 @@ function lastActiveLabel(timestamp: string): string {
   return t("composer.computer_picker_last_active", { time: formatRelativeTime(Date.parse(timestamp)) });
 }
 
-function unavailableHint({ kind, unavailableCode, unavailableReason }: PickerComputer, computer: string): string | null {
+function isUnsupported(code: PickerComputer["unavailableCode"]): boolean {
+  return code === "unsupported" || code === "not_available_yet" || code === "owner_app_only" || code === "not_owner";
+}
+
+function unavailableStatus({ kind, unavailableCode }: PickerComputer): string {
+  if (isUnsupported(unavailableCode)) return t("composer.computer_picker_status_unsupported");
+  switch (unavailableCode) {
+    case "computer_not_allowed":
+    case "source_not_allowed":
+      if (unavailableCode === "source_not_allowed" || kind === "cloud_sandbox") {
+        return t("composer.computer_picker_status_not_allowed");
+      }
+      if (kind === "desktop") return t("composer.computer_picker_status_sharing_off");
+      break;
+    case "nothing_shared":
+      return t("composer.computer_picker_status_no_folder");
+    case "organization_off":
+      return t("composer.computer_picker_status_admin_off");
+    case "sandbox_unavailable":
+      return t("composer.computer_picker_status_no_sandbox");
+    case "connecting":
+      return t("composer.computer_picker_status_connecting");
+    case "offline":
+      return t("composer.computer_picker_status_offline");
+  }
+  return t("composer.computer_picker_status_unavailable");
+}
+
+function unavailableHint({ kind, unavailableCode, unavailableReason, canAllowAccess }: PickerComputer, computer: string): string | null {
+  if (canAllowAccess) return t("composer.computer_picker_hint_vm_allow");
+  if (isUnsupported(unavailableCode)) return t("composer.computer_picker_hint_unsupported", { computer });
   switch (unavailableCode) {
     case "computer_not_allowed":
       if (kind === "cloud_sandbox") {
@@ -81,21 +122,27 @@ function unavailableHint({ kind, unavailableCode, unavailableReason }: PickerCom
   }
 }
 
-export function computerPickerRows({ computers, selectedId, now, lockedReason }: {
+function idSuffixLabel(suffix: string): string {
+  return t("composer.computer_picker_id_suffix", { suffix });
+}
+
+export function computerPickerRows({ computers, selectedId, now, lockedReason, lockedCode }: {
   computers: readonly PickerComputer[];
   selectedId: string | null;
   now: number;
   lockedReason?: string | null;
-}): { recent: ComputerPickerRow[]; inactive: ComputerPickerRow[]; selected: ComputerPickerRow | null } {
+  lockedCode?: "local_sandbox" | "local_sandbox_required" | "busy" | "unverified" | null;
+}): { recent: ComputerPickerRow[]; inactive: ComputerPickerRow[]; selected: ComputerPickerRow | null; sections: ComputerPickerSections } {
   const groups = groupPickerComputers(computers, now);
   const differentiators = pickerComputerDifferentiators(computers);
+  const lockBlocksPicking = lockedReason != null && lockedCode !== "local_sandbox";
 
   function toRow(computer: PickerComputer, group: ComputerPickerRow["group"]): ComputerPickerRow {
-    const { id, kind, host, online, lastActiveAt, selectable, unavailableCode } = computer;
+    const { id, kind, host, online, lastActiveAt, selectable, unavailableCode, canAllowAccess } = computer;
     const name = kind === "local_sandbox" ? typeLabels.local_sandbox() : computer.name;
     const type = pickerComputerType(computer);
     const selected = id === selectedId;
-    const status = online
+    const activityLabel = online
       ? t("composer.computer_picker_online")
       : kind === "cloud_sandbox" && selectable
         ? t("composer.computer_picker_starts_when_needed")
@@ -105,7 +152,20 @@ export function computerPickerRows({ computers, selectedId, now, lockedReason }:
     const entry = differentiators.get(id);
     const parts = entry ? [typeLabel(entry.type, entry.host)] : [];
     if (entry?.lastActiveAt != null) parts.push(lastActiveLabel(entry.lastActiveAt));
-    if (entry?.idSuffix != null) parts.push(t("composer.computer_picker_id_suffix", { suffix: entry.idSuffix }));
+    if (entry?.idSuffix != null) parts.push(idSuffixLabel(entry.idSuffix));
+    const differentiator = entry ? parts.join(" · ") : null;
+    const code = selectable ? null : pickerComputerSchema.shape.unavailableCode.parse(unavailableCode) ?? null;
+    const section = selected
+      ? "available"
+      : isUnsupported(code)
+        ? "hidden"
+        : group === "recent" && (selectable || code === "offline")
+          ? "available"
+          : selectable ? "inactive" : "setup";
+    const action = selectable
+      ? null
+      : canAllowAccess ? "allow_access"
+        : kind === "cloud_sandbox" && unavailableCode === "computer_not_allowed" ? "devices_settings" : null;
 
     return {
       id,
@@ -113,17 +173,23 @@ export function computerPickerRows({ computers, selectedId, now, lockedReason }:
       kind,
       type,
       group,
+      section,
+      code,
       description: entry
-        ? status
+        ? activityLabel
         : kind === "local_sandbox" && host !== null
-          ? `${t("composer.computer_picker_runs_on_host", { host })} · ${status}`
-          : `${typeLabel(type, host)} · ${status}`,
-      differentiator: entry ? parts.join(" · ") : null,
+          ? `${t("composer.computer_picker_runs_on_host", { host })} · ${activityLabel}`
+          : `${typeLabel(type, host)} · ${activityLabel}`,
+      differentiator,
+      differentiatorKey: parts.at(-1) ?? null,
+      meta: differentiator ?? (kind === "this_computer"
+        ? typeLabels.this_computer()
+        : kind === "local_sandbox" ? t("composer.computer_picker_meta_local_sandbox") : activityLabel),
       selected,
-      disabled: !selectable || (lockedReason != null && !selected),
+      disabled: !selectable || (lockBlocksPicking && !selected),
+      status: selectable ? null : unavailableStatus(computer),
       reason: selectable ? null : unavailableHint(computer, name),
-      action: !selectable && kind === "cloud_sandbox" && unavailableCode === "computer_not_allowed"
-        ? "devices_settings" : null,
+      action,
       online,
     };
   }
@@ -141,13 +207,19 @@ export function computerPickerRows({ computers, selectedId, now, lockedReason }:
   const rows = built.map((row) => {
     const peers = row.differentiator === null ? [] : lookAlikes.get(JSON.stringify([row.name.trim().toLowerCase(), row.differentiator])) ?? [];
     if (peers.length < 2) return row;
-    const suffix = t("composer.computer_picker_id_suffix", { suffix: pickerComputerIdSuffix(row.id, peers) });
-    return { ...row, differentiator: `${row.differentiator} · ${suffix}` };
+    const suffix = idSuffixLabel(pickerComputerIdSuffix(row.id, peers));
+    const differentiator = `${row.differentiator} · ${suffix}`;
+    return { ...row, differentiator, differentiatorKey: suffix, meta: differentiator };
   });
   const recent = rows.filter((row) => row.group === "recent");
   const inactive = rows.filter((row) => row.group === "inactive");
   const selected = recent.find((row) => row.selected) ?? inactive.find((row) => row.selected) ?? null;
-  return { recent, inactive, selected };
+  const sections: ComputerPickerSections = { available: [], inactive: [], setup: [] };
+  for (const row of rows) {
+    if (row.section !== "hidden") sections[row.section].push(row);
+    if (!row.selected && row.section === "available" && row.code === "offline") sections.setup.push(row);
+  }
+  return { recent, inactive, selected, sections };
 }
 
 export function filterComputerPickerRows(

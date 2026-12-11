@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { buildGithubRepoDiscovery, type GithubDiscoveryTreeEntry } from "../src/routes/org/plugin-system/github-discovery.js"
+import { buildGithubRepoDiscovery, githubSkillFolderFiles, githubSkillFolderProblem, githubSkillFolderRevisionRef, type GithubDiscoveryTreeEntry } from "../src/routes/org/plugin-system/github-discovery.js"
 
 function blob(path: string): GithubDiscoveryTreeEntry {
   return { id: path, kind: "blob", path, sha: null, size: 10 }
@@ -152,4 +152,56 @@ test("a manifest still wins over skill folders", () => {
     skillFoldersPluginName: "repo",
   })
   assert.equal(discovery.classification, "claude_single_plugin_repo")
+})
+
+test("a synced skill lists every file in its folder, images included, and its revision changes when any of them does", () => {
+  const blob = (path: string, sha: string, size = 10): GithubDiscoveryTreeEntry => ({ id: path, kind: "blob", path, sha, size })
+  const treeEntries: GithubDiscoveryTreeEntry[] = [
+    blob("plugins/brand/skills/brand-guidelines/SKILL.md", "a".repeat(40)),
+    blob("plugins/brand/skills/brand-guidelines/references/logo.png", "b".repeat(40), 2_048),
+    blob("plugins/brand/skills/brand-guidelines/references/voice.md", "c".repeat(40)),
+    { id: "plugins/brand/skills/brand-guidelines/references", kind: "tree", path: "plugins/brand/skills/brand-guidelines/references", sha: "d".repeat(40), size: null },
+    blob("plugins/brand/skills/brand-guidelines-extra/SKILL.md", "e".repeat(40)),
+    blob("plugins/brand/README.md", "f".repeat(40)),
+  ]
+
+  const files = githubSkillFolderFiles({ skillPath: "plugins/brand/skills/brand-guidelines/SKILL.md", treeEntries })
+  assert.deepEqual(files.map((file) => [file.path, file.repositoryPath, file.size]), [
+    ["references/logo.png", "plugins/brand/skills/brand-guidelines/references/logo.png", 2_048],
+    ["references/voice.md", "plugins/brand/skills/brand-guidelines/references/voice.md", 10],
+  ])
+  assert.deepEqual(githubSkillFolderFiles({ skillPath: "plugins/brand/README.md", treeEntries }), [])
+
+  const skillSha = "a".repeat(40)
+  const revision = githubSkillFolderRevisionRef({ skillSha, files })
+  assert.match(revision, /^skill-folder:[0-9a-f]{64}$/)
+  assert.equal(githubSkillFolderRevisionRef({ skillSha, files }), revision)
+  const changedImage = files.map((file) => file.path === "references/logo.png" ? { ...file, sha: "9".repeat(40) } : file)
+  assert.notEqual(githubSkillFolderRevisionRef({ skillSha, files: changedImage }), revision)
+  assert.equal(githubSkillFolderRevisionRef({ skillSha, files: [] }), skillSha)
+})
+
+test("a skill folder with a symbolic link or a file over the limits is refused, naming the file", () => {
+  const skillPath = "plugins/brand/skills/brand-guidelines/SKILL.md"
+  const folder = "plugins/brand/skills/brand-guidelines"
+  const blob = (path: string, size: number, mode = "100644"): GithubDiscoveryTreeEntry => ({ id: path, kind: "blob", mode, path, sha: "b".repeat(40), size })
+  const filesOf = (entries: GithubDiscoveryTreeEntry[]) => githubSkillFolderFiles({ skillPath, treeEntries: [blob(skillPath, 10), ...entries] })
+
+  assert.equal(githubSkillFolderProblem(filesOf([blob(`${folder}/references/logo.png`, 2_048)])), null)
+
+  const link = githubSkillFolderProblem(filesOf([blob(`${folder}/references/shared.md`, 20, "120000")]))
+  assert.equal(link?.file, `${folder}/references/shared.md`)
+  assert.match(link?.problem ?? "", /symbolic link/)
+
+  const large = githubSkillFolderProblem(filesOf([blob(`${folder}/references/video.mp4`, 11 * 1024 * 1024)]))
+  assert.equal(large?.file, `${folder}/references/video.mp4`)
+  assert.match(large?.problem ?? "", /at most 10 MiB; this one is 11 MB/)
+
+  const total = githubSkillFolderProblem(filesOf(Array.from({ length: 4 }, (_, index) => blob(`${folder}/assets/${index}.png`, 9 * 1024 * 1024))))
+  assert.equal(total?.file, `${folder}/assets/3.png`)
+  assert.match(total?.problem ?? "", /total at most 30 MiB/)
+
+  const many = githubSkillFolderProblem(filesOf(Array.from({ length: 501 }, (_, index) => blob(`${folder}/assets/${index}.txt`, 1))))
+  assert.equal(many?.file, null)
+  assert.match(many?.problem ?? "", /at most 500 supporting files; this one has 501/)
 })

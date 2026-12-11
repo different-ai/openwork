@@ -112,6 +112,7 @@ export type DenPlugin = {
   category: PluginCategory;
   installed: boolean;
   source: PluginSource;
+  sourceRepositoryUrl?: string | null;
   status?: "active" | "archived";
   marketplaces?: PluginMarketplaceRef[];
   skills: PluginSkill[];
@@ -739,6 +740,7 @@ function buildDenPlugin(pluginItem: Record<string, unknown>, contents: unknown):
     source: marketplaces[0]
       ? { type: "marketplace", marketplace: marketplaces[0].name }
       : { type: "github", repo: "Connected repository" },
+    sourceRepositoryUrl: asString(pluginItem.sourceRepositoryUrl),
     status: asString(pluginItem.status) === "archived" ? "archived" : "active",
     updatedAt: asString(pluginItem.updatedAt) ?? new Date().toISOString(),
     version: null,

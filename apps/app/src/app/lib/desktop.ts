@@ -122,6 +122,7 @@ declare global {
       };
       computer?: {
         onRequest?: (callback: (payload: { sessionId: string; request: ComputerRequest | null }) => void) => () => void;
+        onPrivateValues?: (callback: (payload: { sessionId: string }) => void) => () => void;
       };
       dictation?: {
         onEvent?: (callback: (payload: SpeechDictationEvent) => void) => () => void;

@@ -1,0 +1,115 @@
+---
+title: "OpenWork Library for Claude and ChatGPT"
+sidebarTitle: "OpenWork Library connector"
+description: "Connect Claude or ChatGPT to read your OpenWork skills and saved workflow results."
+---
+
+Use OpenWork Library in Claude or ChatGPT to look up your organization's skills and read saved workflow results. A skill is a reusable guide. A saved result is what a workflow produced on an earlier run. The connector can read that result without running the workflow again.
+
+You need an OpenWork Cloud account with active membership in an organization. OpenWork Library is being rolled out and may not be available to every organization yet.
+
+## Connect OpenWork Library
+
+<Tabs>
+<Tab title="Claude">
+<Steps>
+<Step title="Add OpenWork Library">
+In Claude, open **Customize > Connectors** and look for **OpenWork Library** in the directory. If it is listed, select **Connect to Claude** or **Add**. If you see **Request** instead, ask your Claude organization owner to add it. If it is not listed, follow [Claude's custom connector setup](https://claude.com/docs/connectors/custom/add-unlisted.md#add-a-connector-by-url) and paste the [connector URL](#endpoint). In a managed workspace, you may need an owner to add the custom connector.
+</Step>
+<Step title="Sign in to OpenWork">
+When prompted, sign in to OpenWork, choose the organization you want to use, and review and approve the requested access.
+</Step>
+<Step title="Use it in a conversation">
+Select **+** in the message box and turn on **OpenWork Library** under **Connectors** or **Plugins**.
+</Step>
+</Steps>
+</Tab>
+<Tab title="ChatGPT">
+<Steps>
+<Step title="Add OpenWork Library">
+Search for **OpenWork Library** in [ChatGPT Plugins](https://chatgpt.com/plugins). If it is listed, open the listing and select **Install plugin** if shown. If it is not listed and your workspace allows custom servers, select **+** and **Add custom MCP server**. Name it **OpenWork Library**, paste the [connector URL](#endpoint) under **Connection**, choose OAuth if prompted, and select **Create as a plugin**. If these options are unavailable in a managed workspace, ask its administrator.
+</Step>
+<Step title="Sign in to OpenWork">
+Select **Connect** when prompted. Sign in to OpenWork, choose the organization you want to use, and review and approve the requested access.
+</Step>
+<Step title="Use it in a conversation">
+Type **@** in the message box and select **OpenWork Library**.
+</Step>
+</Steps>
+</Tab>
+</Tabs>
+
+## What you can ask
+
+- "Which OpenWork organization am I connected to, and what skills can I see?"
+- "What does the Weekly Status skill say, and what supporting files does it list?"
+- "List my OpenWork workflows and summarize the latest saved result for Weekly Report. Don't run it again."
+
+Use the names of skills and workflows in your own organization.
+
+## Reference
+
+### Endpoint
+
+```text
+https://api.openworklabs.com/mcp/library
+```
+
+OpenWork Library uses Streamable HTTP. It is separate from the full [OpenWork MCP Gateway](/start-here/connect-openwork-mcp) for MCP clients.
+
+### Sign-in and permissions
+
+OpenWork uses OAuth 2.1 authorization code sign-in with PKCE. Each connection is authorized for one organization. To switch organizations, disconnect and reconnect, then choose the other organization.
+
+| Permission | What it allows |
+| --- | --- |
+| `library:read` | Read which OpenWork organization and member are connected, and retrieve skills, workflow details, and saved results that member can access. |
+| `offline_access` | Refresh the connection without asking you to sign in every time. It does not grant access to any tools on its own. |
+
+### Tools
+
+Every tool is read-only. The connector does not run skills or workflows, refresh results, change OpenWork data, or call your other connected services. You can ask in plain language. Claude or ChatGPT supplies the inputs below.
+
+| Tool | Inputs | Returns |
+| --- | --- | --- |
+| `get_workspace` | None. | The organization's name and ID and the signed-in member's display name and role. |
+| `list_skills` | Optional `query` to search and `limit` to cap the list. | Names, titles, and descriptions of skills you can read. The list includes organization-authored skills, not platform built-ins. |
+| `get_skill` | `name`, the skill's name. | The skill's Markdown text and the names and sizes of its supporting files. |
+| `get_skill_file` | `name`, the skill's name, and `file`, the relative path from its supporting file list. | The text of one supporting file. For binary files, it returns file details, not the contents. |
+| `list_workflows` | Optional `query` to search and `limit` to cap the list. | Names, titles, and descriptions of saved workflows you can see, and the last run time if you can see it. |
+| `get_workflow_result` | `name`, the workflow's name. | The most recent stored result you can read and when it was produced. It may be older than the workflow's last run. |
+
+The connector marks text it has shortened. Open the original in OpenWork to read the full text.
+
+### Data and admin controls
+
+When Claude or ChatGPT calls a tool, it sends OpenWork the tool name and any lookup inputs, such as a skill name or search term. OpenWork sends the result back to the assistant service you connected. The connector only returns data that the signed-in member can already see in the selected organization. Saved results may contain information from an earlier run that used connected services, even though this connector does not contact those services.
+
+OpenWork stores your sign-in grant and records sign-in events such as consent, token issuance, and revocation. It logs request details such as the request ID, route, and status to operate and troubleshoot the service. Reading a skill through this connector does not create a skill usage record.
+
+OpenWork administrators with the right permissions manage organization membership, team access, and access to shared content. See [Managing members and roles](/cloud/members-and-rbac). Claude and ChatGPT workspace administrators control whether people can add or use the connector in their workspace. Enabling it there does not grant access to more OpenWork data.
+
+### Disconnect
+
+| Client | What to do |
+| --- | --- |
+| Claude | Open **Customize > Connectors**, select **OpenWork Library** in your connectors, then select **Disconnect** on its page or in the three-dot menu. |
+| ChatGPT | Open **Settings > Plugins** and select **OpenWork Library**. Choose **Disconnect** under **Connected accounts**, **Connection**, or the plugin's more options menu. |
+
+Disconnect to stop using that connection. Disconnecting does not remove data already shared in a Claude or ChatGPT conversation. Manage existing conversations in that client separately.
+
+### Troubleshooting
+
+| What you see | What to do |
+| --- | --- |
+| OpenWork Library is missing or disabled | Check that you are in the intended Claude or ChatGPT workspace. If the listing is not available, use the custom setup above if your workspace allows it. |
+| Connector not found (`404`) | Check the connector URL. If it is correct, OpenWork Library may not be available to your organization yet. |
+| Sign-in required (`401`) or sign-in expired (`invalid_grant`) | Disconnect and reconnect. Sign in to the intended OpenWork account and choose the right organization. |
+| Access denied (`403`) | Reconnect to approve the Library permission. If access is still denied, ask your OpenWork administrator to check your membership and access. |
+| A skill, file, or workflow is unavailable | Check that you can see it in OpenWork and use the exact name or listed file path. Binary files cannot be opened through this connector. |
+| There is no saved workflow result | Check the workflow in OpenWork. The connector cannot create a result or rerun the workflow. |
+| Too many requests (`429`) | Wait before trying again. If the response gives a retry time, wait until then. |
+
+## Privacy, terms, and support
+
+Read the [OpenWork privacy policy](https://openworklabs.com/privacy) and [terms of service](https://openworklabs.com/terms). For help, email [team@openworklabs.com](mailto:team@openworklabs.com). Include the client, the error message, and the request ID if shown. Do not send passwords, tokens, or private workflow contents.

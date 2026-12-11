@@ -297,6 +297,8 @@ jobs:
         run: pnpm --filter @openwork-ee/den-api build:workspace-dependencies
       - name: Test Slack file uploads against a mocked Slack
         run: pnpm --filter @openwork-ee/den-api test:slack-uploads
+      - name: Test Den remote session report classification
+        run: pnpm --filter @openwork-ee/den-api test:remote-session-report
       - name: Wait for MySQL
         run: docker compose -p openwork-den-local -f packaging/docker/docker-compose.web-local.yml -f packaging/docker/docker-compose.ci-mysql.yml up -d --wait mysql
       - name: Run the security tests, audit route coverage and Spectral lint
@@ -375,16 +377,20 @@ jobs:
           pnpm --dir apps/app exec bun test tests/mcp-app-frame.test.ts -t 'MCP App resolution'
       - name: Typecheck Electron main against the IPC contract
         run: pnpm --filter @openwork/desktop typecheck:electron
+      - name: Test Electron remote session recovery and transcript reads
+        run: pnpm --dir apps/desktop test:session-runner
       - name: Test macOS installer notarization and updater metadata
         run: node --test apps/desktop/scripts/electron-notarize-dmg.test.mjs
       - name: Test the renderer's Electron fetch transport
         run: pnpm --dir apps/app exec bun test --isolate tests/desktop-fetch-binary.test.ts tests/opencode-archive-transport.test.ts
+      - name: Test transcript merge ordering and complexity
+        run: pnpm --dir apps/app exec bun test --isolate tests/message-merge.test.ts
       - name: Test shared file actions and browser-panel menu occlusion
         run: pnpm --dir apps/app exec bun test --isolate tests/file-action-parity.test.ts tests/file-action-surfaces.test.tsx tests/chat-file-context.test.tsx tests/chat-file-native-resolution.test.ts tests/browser-bounds-sync.test.ts
       - name: Test computer picker logic, renderer and contract
         run: |
           pnpm --dir packages/computers test
-          pnpm --dir apps/app exec bun test --isolate tests/computer-picker-model.test.ts tests/computer-picker.test.tsx tests/use-session-computer.test.tsx tests/composer-computer-mentions.test.ts tests/composer-mention-suggestions.test.ts tests/remote-follow-up-computer.test.tsx tests/openwork-server-session-computer.test.ts tests/new-task-computer-handoff.test.ts tests/session-header-origin.test.tsx tests/session-computer-header.test.tsx tests/computer-picker-reported-state.test.tsx
+          pnpm --dir apps/app exec bun test --isolate tests/computer-picker-model.test.ts tests/computer-picker.test.tsx tests/use-session-computer.test.tsx tests/composer-computer-mentions.test.ts tests/composer-mention-suggestions.test.ts tests/remote-follow-up-computer.test.tsx tests/openwork-server-session-computer.test.ts tests/new-task-computer-handoff.test.ts tests/session-header-origin.test.tsx tests/session-computer-header.test.tsx tests/computer-picker-reported-state.test.tsx tests/computer-access.test.tsx tests/computer-setup-dialog.test.tsx
           node --test packages/types/test/computer-picker.test.ts
       - name: Test polling pauses while the desktop window is out of view
         run: pnpm --dir apps/app exec bun test --isolate tests/window-in-view.test.tsx
@@ -402,6 +408,8 @@ jobs:
           node --conditions=development --test
           apps/desktop/electron/private-values.test.mjs
           apps/desktop/electron/private-value-standing.test.mjs
+          apps/desktop/electron/private-value-layers.test.mjs
+          packages/types/test/private-value-layers.test.ts
           apps/desktop/electron/session-runner-computer-requests.test.mjs
           apps/desktop/electron/computer-local-diagnostics.test.mjs
 
