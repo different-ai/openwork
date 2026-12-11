@@ -12,6 +12,7 @@ export type ConnectionsModalsState = {
 
 export type ConnectionsModalsProps = {
   client: Client | null;
+  chatEngineClient: Client | null;
   projectDir: string;
   reloadBlocked: boolean;
   activeSessions: Array<{ id: string; title: string }>;
@@ -28,6 +29,7 @@ export default function ConnectionsModals(props: ConnectionsModalsProps) {
     <McpAuthModal
       open={props.modalState.mcpAuthModalOpen}
       client={props.client}
+      chatEngineClient={props.chatEngineClient}
       entry={props.modalState.mcpAuthEntry}
       projectDir={props.projectDir}
       reloadRequired={props.modalState.mcpAuthNeedsReload}
