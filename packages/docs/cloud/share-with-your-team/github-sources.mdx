@@ -84,10 +84,11 @@ work.
 - **To change a skill, edit it in the repository.** Commit the change, or merge
   a pull request, and the next sync brings it to everyone who uses the plugin.
 - **OpenWork won't save edits to a synced skill.** **Edit** is disabled in the
-  admin skill menu. If you can view the active GitHub connection, **Open file**
-  opens the skill on the configured branch. **Open repository** opens the branch
-  when the file path is unavailable. Saving a new version through the API, a .zip upload or an agent gets a
-  `source_managed` error that names the source.
+  admin skill menu. When Den can identify the source and you can view its active
+  GitHub connection, **Open file** opens the skill on the configured branch.
+  **Open repository** opens the branch when the file path is unavailable.
+  Saving a new version through the API, a .zip upload or an agent gets a
+  `source_managed` error.
 - **Reading, using and downloading still work.** Members use the skill in chat
   as usual, and **Download .zip** gives you its files.
 
