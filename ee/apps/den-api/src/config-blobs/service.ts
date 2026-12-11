@@ -349,9 +349,14 @@ export async function exportBlob(org: ConfigOrganization, caller: ConfigCaller, 
   const included = areas === null ? exported.filter(({ area, items }) => area.key !== AUTOMATIONS_AREA || items.length > 0) : exported
   let blob = await assembleBlob(org, included, omitted)
   const automations = included.find(({ area }) => area.key === AUTOMATIONS_AREA)
-  if (areas === null && automations && (automations.items.length > CONFIG_BLOB_MAX_ITEMS_PER_AREA || Buffer.byteLength(JSON.stringify(blob, null, 2), "utf8") > CONFIG_BLOB_MAX_BYTES)) {
+  const automationExportBytes = automations ? Buffer.byteLength(JSON.stringify(blob, null, 2), "utf8") : 0
+  if (automations && (automations.items.length > CONFIG_BLOB_MAX_ITEMS_PER_AREA || automationExportBytes > CONFIG_BLOB_MAX_BYTES)) {
+    if (areas !== null) throw new ConfigBlobError(413, {
+      error: "export_too_large", bytes: automationExportBytes,
+      message: "This selection with Desktop Automations exceeds the Config file limit. Export fewer areas, or arrange a separate migration if Automations alone exceed the limit.",
+    })
     const previousAreas = included.filter(({ area }) => area.key !== AUTOMATIONS_AREA)
-    const reason = "Adding Desktop Automations would exceed the Config file limit. Export them separately and check that they are in the download."
+    const reason = "Adding Desktop Automations would exceed the Config file limit. They were left out. Try exporting them separately."
     const withNotice = await assembleBlob(org, previousAreas, [...omitted, { area: AUTOMATIONS_AREA, reason }])
     // Do not let the omission notice itself push a previously valid export over the limit.
     blob = Buffer.byteLength(JSON.stringify(withNotice, null, 2), "utf8") <= CONFIG_BLOB_MAX_BYTES
