@@ -1174,6 +1174,11 @@ export function registerUpdaterIpc({
     }
   }));
 
+  ipcMain.handle("openwork:updater:discardStaged", async (_event, version) => queueUpdaterOperation(async () => {
+    if (!stagedUpdate || stagedUpdate.version !== version) return;
+    await disarmManagedUpdater();
+  }));
+
   ipcMain.handle("openwork:updater:installAndRestart", async () => queueUpdaterOperation(async () => {
     const policy = await blockedUpdate();
     if (policy) return { ok: false, ...policy };
