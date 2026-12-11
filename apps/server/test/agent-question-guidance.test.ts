@@ -1,21 +1,56 @@
 import { expect, test } from "bun:test";
-import { askDescription, questionToolDefinition, questionWritingGuidance } from "../src/opencode-plugins/openwork-agent-questions";
+import { askDescription, askFormDescription, questionToolDefinition, questionWritingGuidance } from "../src/opencode-plugins/openwork-agent-questions";
 import { OpenWorkCapabilitiesKnowledge } from "../src/opencode-plugins/openwork-capabilities-knowledge";
+import nativeContext from "../src/opencode-plugins/openwork-context-v2";
 
-test("the engine's question tool and ask_without_waiting both ask for short questions", async () => {
+const upstreamDescription = "Use this tool to gather user preferences or requirements and get decisions on implementation choices.";
+
+test("legacy and v2 replace the native question description without replacing the tool", async () => {
   const hooks = await OpenWorkCapabilitiesKnowledge();
-  const question = { description: "Ask the user a question." };
+  const question = { description: upstreamDescription };
   await hooks["tool.definition"]({ toolID: "question" }, question);
-  expect(question.description).toBe(`Ask the user a question.\n\n${questionWritingGuidance}`);
-  expect(askDescription).toContain(questionWritingGuidance);
+  expect(question.description).toStartWith("Use only when a real blocker");
+  expect(question.description).toContain(questionWritingGuidance);
+  expect(question.description).not.toContain(upstreamDescription);
+  for (const note of ['"Type your own answer"', "multiple: true", '"(Recommended)"', "Follow the Connection flow exactly"]) {
+    expect(question.description).toContain(note);
+  }
+
+  const execute = () => {};
+  const nativeQuestion = { description: upstreamDescription, execute };
+  const stop = await nativeContext.setup({
+    options: { url: "http://127.0.0.1", token: "test" },
+    tool: {
+      async hook() { return { async dispose() {} }; },
+      async transform(callback) {
+        callback({ add: tool => expect(tool.name).not.toBe("question"), update(id, edit) {
+          expect(id).toBe("question");
+          edit(nativeQuestion);
+        } });
+        return { async dispose() {} };
+      },
+    },
+  });
+  await stop();
+  expect(nativeQuestion.description).toBe(question.description);
+  expect(nativeQuestion.execute).toBe(execute);
 
   const other = { description: "Read" };
   questionToolDefinition({ toolID: "read" }, other);
   expect(other.description).toBe("Read");
 });
 
-test("questions say what they refer to and are not used to ask whether a step is done", () => {
-  expect(questionWritingGuidance).toContain("not tool output or your thinking");
-  expect(questionWritingGuidance).toContain("instead of asking whether they are done");
-  expect(askDescription).not.toContain("tell you when they are done");
+test("question tools share the act-first policy and only ask about real blockers", () => {
+  for (const rule of [
+    "Default to acting", "reversible assumption", "keep going without asking about it",
+    "the answer changes what you do", "you cannot find it in the conversation or with your tools",
+    "either a wrong guess would be costly or irreversible or you need", "only the person can provide",
+    "offer optional next steps in plain text", "one question card open at a time", "Batch related decisions",
+    "with the recommended one first", "Keep each question short", "not tool output or your thinking",
+    "instead of asking whether they are done",
+  ]) expect(questionWritingGuidance).toContain(rule);
+  expect(askDescription).toContain(questionWritingGuidance);
+  expect(askFormDescription).toContain(questionWritingGuidance);
+  expect(askDescription).toContain("Keep working on independent parts; use question if nothing useful can continue");
+  expect(askDescription).not.toContain("never end your turn on a question");
 });

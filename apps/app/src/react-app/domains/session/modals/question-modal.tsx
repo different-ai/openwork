@@ -1,10 +1,12 @@
 /** @jsxImportSource react */
-import { useEffect, useEffectEvent, useReducer, useRef, useState } from "react";
+import { cloneElement, useEffect, useEffectEvent, useReducer, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type { QuestionInfo } from "@opencode-ai/sdk/v2/client";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, HelpCircle, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Input } from "@/components/ui/input";
 import { t } from "@/i18n";
 import {
   isQuestionCollapseChord,
@@ -309,16 +311,16 @@ export function QuestionPanel(props: QuestionPanelProps) {
 
   if (props.variant === "thread") {
     const otherSelected = customAnswerEnabled && state.customAnswerActive;
-    const radio = (on: boolean) => (
-      <span
-        aria-hidden="true"
-        className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors ${
-          on ? "border-blue-9 bg-blue-9" : "border-gray-7 bg-transparent"
-        }`}
-      >
-        {on ? (currentQuestion.multiple ? <Check size={10} className="text-white" strokeWidth={3} /> : <span className="size-1.5 rounded-full bg-white" />) : null}
-      </span>
-    );
+    const questionTextId = `question-text-${props.requestId ?? "thread"}-${state.currentIndex}`;
+    const described = options.some(({ description, label }) => description && description !== label);
+    const controlClass = "inline-flex min-h-7 max-w-full items-center gap-1.5 border px-2.5 py-0.5 text-left text-sm text-foreground transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-60";
+    const pillClass = `${controlClass} rounded-full`;
+    const rowClass = `${controlClass} rounded-md`;
+    const selectedClass = "border-blue-9 bg-blue-9/10 font-medium";
+    const optionRole = currentQuestion.multiple ? "checkbox" : "radio";
+    const check = (selected: boolean) => selected && currentQuestion.multiple
+      ? <Check aria-hidden="true" className="size-3 shrink-0" />
+      : null;
     const pick = (label: string, idx: number) => {
       if (props.busy) return;
       dispatch({ type: "setFocusedOptionIndex", value: idx });
@@ -332,10 +334,14 @@ export function QuestionPanel(props: QuestionPanelProps) {
         dispatch({ type: "setCustomInput", value: "" });
       }
     };
-    const pickOther = () => {
+    const pickOther = (button: HTMLButtonElement) => {
       if (props.busy) return;
-      if (!currentQuestion.multiple) dispatch({ type: "selectOption", option: "" });
-      dispatch({ type: "setCustomAnswerActive", value: true });
+      const section = button.closest("section[data-question-variant='thread']");
+      flushSync(() => {
+        if (!currentQuestion.multiple) dispatch({ type: "selectOption", option: "" });
+        dispatch({ type: "setCustomAnswerActive", value: true });
+      });
+      section?.querySelector("input")?.focus();
     };
     const selection = state.currentSelection.filter(Boolean);
     const threadCanProceed =
@@ -346,96 +352,89 @@ export function QuestionPanel(props: QuestionPanelProps) {
     };
     return (
       <section
-        className="my-4 overflow-hidden rounded-2xl border border-dls-border bg-dls-surface"
+        className="flex min-w-0 flex-col gap-1.5 py-1"
         data-question-variant="thread"
         aria-label={currentQuestion.header || t("common.question")}
       >
-        <div className="flex items-center gap-2 px-4 pt-3 text-xs font-medium text-amber-11">
-          <span className="size-1.5 rounded-full bg-amber-9" aria-hidden="true" />
-          {t("question_modal.needs_input")}
+        <div id={questionTextId} className="text-sm leading-relaxed text-foreground wrap-anywhere" data-question-text="">
+          {currentQuestion.question}
+        </div>
+        {textOnly ? null : (
+          <div
+            className={described ? "flex flex-col items-start" : "flex flex-wrap gap-1.5"}
+            role={currentQuestion.multiple ? "group" : "radiogroup"}
+            aria-labelledby={questionTextId}
+            data-question-options=""
+          >
+            {options.map((option, idx) => {
+              const selected = selection.includes(option.label);
+              const description = option.description !== option.label ? option.description : "";
+              return (
+                <button
+                  key={`${option.label}:${idx}`}
+                  type="button"
+                  role={optionRole}
+                  aria-checked={selected}
+                  disabled={props.busy}
+                  onClick={() => pick(option.label, idx)}
+                  title={described ? [option.label, description].filter(Boolean).join(" — ") : undefined}
+                  className={`${described ? rowClass : pillClass} ${selected ? selectedClass : described ? "border-transparent hover:bg-muted" : "border-dls-border hover:bg-muted"}`}
+                >
+                  {check(selected)}
+                  <span className={described ? "truncate" : "wrap-anywhere"}>{option.label}</span>
+                  {description ? <span className="min-w-0 truncate text-muted-foreground">{description}</span> : null}
+                </button>
+              );
+            })}
+            {customAnswerEnabled ? (
+              <button
+                type="button"
+                role={optionRole}
+                aria-checked={otherSelected}
+                disabled={props.busy}
+                onClick={(event) => pickOther(event.currentTarget)}
+                className={`${pillClass} ${otherSelected ? selectedClass : "border-dls-border hover:bg-muted"}`}
+              >
+                {check(otherSelected)}
+                <span className="wrap-anywhere">{t("question_modal.something_else")}</span>
+              </button>
+            ) : null}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-1.5" data-question-actions="">
+          {customAnswerVisible ? (
+            <Input
+              type="text"
+              aria-labelledby={questionTextId}
+              value={state.customInput}
+              disabled={props.busy}
+              onChange={(event) => dispatch({ type: "setCustomInput", value: event.currentTarget.value })}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+                event.stopPropagation();
+                submitThread();
+              }}
+              placeholder={t("question_modal.custom_answer_placeholder")}
+              className="h-7 w-64 max-w-full text-sm"
+            />
+          ) : null}
+          <Button size="xs" disabled={!threadCanProceed || props.busy} onClick={submitThread}>
+            {isLastQuestion ? t("question_modal.custom_answer_send") : t("common.next")}
+          </Button>
+          {props.onDismiss ? (
+            <Button variant="ghost" size="xs" className="text-muted-foreground" disabled={props.busy} title={t("question_modal.send_skips_hint")} onClick={dismiss}>
+              {t("question_modal.skip")}
+            </Button>
+          ) : null}
+          {backButton ? cloneElement(backButton, { size: "xs" }) : null}
           {props.questions.length > 1 ? (
-            <span className="font-normal text-gray-9">
+            <span className="text-xs text-muted-foreground">
               {t("question_modal.question_counter", undefined, {
                 current: state.currentIndex + 1,
                 total: props.questions.length,
               })}
             </span>
           ) : null}
-        </div>
-        <div className="max-h-[min(12rem,30vh)] overflow-y-auto wrap-anywhere px-4 pb-3 pt-1.5 text-sm leading-6 text-gray-12" data-question-text="">
-          {currentQuestion.question}
-        </div>
-        <div className="divide-y divide-dls-border border-t border-dls-border" role={currentQuestion.multiple ? "group" : "radiogroup"}>
-          {options.map((opt, idx) => {
-            const on = selection.includes(opt.label);
-            return (
-              <button
-                key={`${opt.label}:${idx}`}
-                type="button"
-                role={currentQuestion.multiple ? "checkbox" : "radio"}
-                aria-checked={on}
-                disabled={props.busy}
-                onClick={() => pick(opt.label, idx)}
-                className="flex w-full items-start gap-3 px-4 py-2.5 text-left text-sm transition-colors hover:bg-gray-2 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {radio(on)}
-                <span className="min-w-0">
-                  <span className="block text-gray-12">{opt.label}</span>
-                  {opt.description && opt.description !== opt.label ? (
-                    <span className="mt-0.5 block text-xs leading-5 text-gray-10">{opt.description}</span>
-                  ) : null}
-                </span>
-              </button>
-            );
-          })}
-          {customAnswerEnabled ? (
-            <div className="px-4 py-2.5">
-              <button
-                type="button"
-                role={currentQuestion.multiple ? "checkbox" : "radio"}
-                aria-checked={otherSelected}
-                disabled={props.busy}
-                onClick={pickOther}
-                className="flex w-full items-start gap-3 text-left text-sm text-gray-12 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {radio(otherSelected)}
-                <span>{t("question_modal.other")}</span>
-              </button>
-              {otherSelected ? (
-                <input
-                  type="text"
-                  autoFocus
-                  value={state.customInput}
-                  disabled={props.busy}
-                  onChange={(event) => dispatch({ type: "setCustomInput", value: event.currentTarget.value })}
-                  onKeyDown={(event) => {
-                    if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
-                    event.stopPropagation();
-                    submitThread();
-                  }}
-                  placeholder={t("question_modal.custom_answer_placeholder")}
-                  className="ml-7 mt-2 w-[calc(100%-1.75rem)] rounded-lg border border-dls-border bg-dls-surface px-3 py-2 text-sm text-dls-text placeholder:text-dls-secondary focus:border-dls-accent focus:outline-none focus:ring-2 focus:ring-[rgba(var(--dls-accent-rgb),0.2)]"
-                />
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-        <div className="flex items-center justify-between gap-3 border-t border-dls-border px-4 py-2.5">
-          <span className="text-xs text-gray-9">
-            {props.busy ? "Submitting..." : props.onDismiss ? t("question_modal.send_skips_hint") : null}
-          </span>
-          <div className="flex shrink-0 gap-2">
-            {backButton}
-            {props.onDismiss ? (
-              <Button variant="ghost" size="sm" disabled={props.busy} title={t("question_modal.dismiss_hint")} onClick={dismiss}>
-                {t("question_modal.skip")}
-              </Button>
-            ) : null}
-            <Button size="sm" disabled={!threadCanProceed || props.busy} onClick={submitThread}>
-              {isLastQuestion ? t("common.submit") : t("common.next")}
-              {!isLastQuestion ? <ChevronRight data-icon="inline-end" /> : null}
-            </Button>
-          </div>
         </div>
       </section>
     );

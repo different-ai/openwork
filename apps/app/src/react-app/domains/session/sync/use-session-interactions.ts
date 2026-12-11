@@ -9,7 +9,7 @@ import { t } from "@/i18n";
 import { useQueryCacheArrayState, useQueryCacheState } from "@/react-app/infra/query-cache-state";
 import { getReactQueryClient } from "@/react-app/infra/query-client";
 import { describeRouteError } from "@/react-app/shell/route-workspaces";
-import { dismissSessionQuestion } from "./session-question-dismissal";
+import { dismissSessionQuestion, replyToSessionQuestion } from "./session-question-dismissal";
 import { createSessionChildIdsSelector, useSessionActivityStore } from "../status/session-activity-store";
 import {
   permissionKey,
@@ -18,7 +18,6 @@ import {
   seedQuestionState,
   seedSessionStatus,
   seedSessionTodos,
-  settleQuestionState,
   settlePermissionState,
   statusKey,
   todoKey,
@@ -256,9 +255,11 @@ function createInteractionHydration(client: Client, workspaceId: string, session
   const refresh = () => refreshIds(children.keys());
   const interval = window.setInterval(() => {
     const records = useSessionActivityStore.getState().recordsByWorkspaceId[workspaceId] ?? {};
+    const cache = getReactQueryClient();
     const ids = [...children.keys()].filter(id => {
       const record = records[id];
-      return record?.runActive || record?.waitingPermissionIds.length || record?.waitingQuestionIds.length;
+      return record?.runActive || record?.waitingPermissionIds.length || record?.waitingQuestionIds.length
+        || cache.getQueryData<PendingQuestion[]>(questionKey(workspaceId, id))?.length;
     });
     if (ids.length) refreshIds(ids);
   }, 5_000);
@@ -458,17 +459,9 @@ export function useSessionInteractions(input: UseSessionInteractionsInput) {
       questionReplyBusyRef.current = true;
       setQuestionReplyBusy(true);
       try {
-        const directory = workspaceRoot || undefined;
-        if (answers === null) {
-          await dismissSessionQuestion({ client, workspaceId, sessionId: pendingQuestion.sessionID, directory }, requestID);
-        } else {
-          unwrap(
-            await (isOpencodeV2Client(client)
-              ? client.replySessionQuestion({ sessionID: pendingQuestion.sessionID, requestID, answers })
-              : client.question.reply({ requestID, answers, directory })),
-          );
-          settleQuestionState(workspaceId, pendingQuestion.sessionID, requestID);
-        }
+        const context = { client, workspaceId, sessionId: pendingQuestion.sessionID, directory: workspaceRoot || undefined };
+        if (answers === null) await dismissSessionQuestion(context, requestID);
+        else await replyToSessionQuestion(context, requestID, answers);
       } catch (error) {
         toast.error(t("app.error_request_failed"), {
           description: describeRouteError(error),

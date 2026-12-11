@@ -1563,6 +1563,7 @@ export default {
   "question_modal.dismiss": "Ignora",
   "question_modal.dismiss_hint": "Salta questa domanda senza rispondere",
   "question_modal.question_counter": "Domanda {current} di {total}",
+  "question_modal.something_else": "Qualcos’altro…",
   "restrictions.add_custom_providers_disabled_message": "L'amministratore della tua organizzazione ha disattivato l'aggiunta di provider personalizzati.",
   "restrictions.add_custom_providers_disabled_title": "L'aggiunta di provider personalizzati è disattivata",
   "session.allow_for_session": "Consenti per la sessione",

@@ -12,12 +12,13 @@ export const askArgs = z.object({
   }).strict()).min(1).max(4),
 }).strict();
 
-export const questionWritingGuidance = "Ask only for a decision you cannot make yourself. When the person just has to finish a step, such as approving a sign-in, tell them what to do in a message and wait for or check the result yourself instead of asking whether they are done. Keep a question short: a sentence or a short paragraph that someone can read at a glance. The person sees your chat messages and the question, not tool output or your thinking, so never point at something they cannot see, such as \"the link above\" or \"this plan\": write the link, code or plan in a chat message before you ask.";
+export const questionWritingGuidance = "Default to acting. Make a reasonable, reversible assumption, state it in your reply, and keep going without asking about it. Ask only if the answer changes what you do, you cannot find it in the conversation or with your tools, and either a wrong guess would be costly or irreversible or you need a secret, sign-in, permission, or essential preference only the person can provide. Never ask to confirm a plan, pick something you can choose, or decide whether to continue. Use a question tool for real blockers; offer optional next steps in plain text at the end, not as questions. Keep one question card open at a time. Batch related decisions; for choices, give 2–4 options with the recommended one first. Keep each question short. Put any link, code or plan you refer to in a chat message first: the person sees the chat and the question, not tool output or your thinking. If they just need to finish a step like approving sign-in, tell them what to do and check the result yourself instead of asking whether they are done.";
 
-export const askDescription = `Ask the person something without stopping. Takes the same questions as the question tool but returns at once: their answer arrives later as a message in this chat, and starts a new turn if yours has ended. Use it when other parts of the task do not depend on the answer, and keep working on those; use question when nothing useful can continue until they answer. Either way, never end your turn on a question written in the chat: ask with one of these tools instead. Do not ask again while a question is open. ${questionWritingGuidance}`;
+export const askDescription = `Use only when a real blocker affects part of the task. Keep working on independent parts; use question if nothing useful can continue. This tool returns at once; the answer arrives as a chat message and starts a new turn if yours has ended.\n\n${questionWritingGuidance}`;
 
 export function questionToolDefinition(input: { toolID: string }, output: { description: string }) {
-  if (input.toolID === "question") output.description += `\n\n${questionWritingGuidance}`;
+  if (input.toolID !== "question") return;
+  output.description = `Use only when a real blocker leaves nothing useful to do until the person answers. Follow the Connection flow exactly when it applies.\n\n${questionWritingGuidance}\n\nA "Type your own answer" option is added by default; do not add it yourself. Set multiple: true to allow multiple selections. Add "(Recommended)" to the recommended label unless following the exact Connection options.`;
 }
 
 export const ASK_FORM = "ask_form";
@@ -54,7 +55,7 @@ export const askFormArgs = z.object({
 
 export type AskFormField = z.infer<typeof formField>;
 
-export const askFormDescription = "Ask the person several things at once in one form shown in the chat: choices (as rows, cards with icons, or tiles), a scale, a date, or free text. Returns at once; their answers arrive later as one message in this chat. Ask only what you cannot work out yourself, and use ask_without_waiting for a single simple question.";
+export const askFormDescription = `Use a form only for related blockers that need several answers or structured input (choices, scale, date, or text) while independent work continues. It returns at once; answers arrive as one chat message. Use ask_without_waiting for a single simple blocker, or question if nothing useful can continue.\n\n${questionWritingGuidance}`;
 
 export function formQuestions(form: z.infer<typeof askFormArgs>) {
   return form.fields.map((field) => ({

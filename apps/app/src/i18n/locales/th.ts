@@ -326,6 +326,7 @@ export default {
   "question_modal.custom_answer_label": "หรือพิมพ์คำตอบเอง",
   "question_modal.custom_answer_placeholder": "พิมพ์คำตอบที่นี่...",
   "question_modal.expand": "แสดงคำถาม",
+  "question_modal.something_else": "คำตอบอื่น…",
   "question_modal.question_counter": "คำถามที่ {current} จาก {total}",
   "session.allow_for_session": "อนุญาตตลอดเซสชัน",
   "session.allow_once": "อนุญาตครั้งเดียว",

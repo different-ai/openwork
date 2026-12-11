@@ -171,7 +171,7 @@ import {
   workspaceSyncStreamKey,
 } from "@/react-app/domains/session/sync/session-sync";
 import { resolveForkBoundaryId } from "@/react-app/domains/session/sync/transcript-reconcile";
-import { submitAfterDismissingSessionQuestions } from "@/react-app/domains/session/sync/session-question-dismissal";
+import { settleStoppedSessionQuestions, submitAfterDismissingSessionQuestions } from "@/react-app/domains/session/sync/session-question-dismissal";
 import {
   claimComposerSessionDraftScope,
   composerDraftNeedsHydration,
@@ -2864,8 +2864,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       async id => unwrap(await stopClient.session.get({ sessionID: id, directory })));
     restoreStoppedQueue(childSessionId);
     await withTaskTurnInterruption(props.opencodeBaseUrl, childSessionId, "stopped", () =>
-      interruptSessionTurn(props.opencodeBaseUrl, stopClient, childSessionId, directory,
-        { onStopped: () => dispatchQueuedDrain(childSessionId, { type: "stop_confirmed" }) }));
+      interruptSessionTurn(props.opencodeBaseUrl, stopClient, childSessionId, directory, {
+        onStopped: () => dispatchQueuedDrain(childSessionId, { type: "stop_confirmed" }),
+        onStoppedQuestions: (sessionID, rejected, pending) => settleStoppedSessionQuestions(props.workspaceId, sessionID, rejected, pending),
+      }));
   }, [baseRenderedMessages, interruptionClient, props.workspaceId, props.sessionId, props.opencodeBaseUrl, props.workspaceRoot]);
 
   const handleAbort = useCallback(async () => {
@@ -2890,6 +2892,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
             admissionUnknown: phase.kind === "admission_unknown",
             admissionMessageID: phase.kind === "admission_unknown" ? phase.messageID : undefined,
             onStopped: () => dispatchQueuedDrain(props.sessionId, { type: "stop_confirmed" }),
+            onStoppedQuestions: (sessionID, rejected, pending) => settleStoppedSessionQuestions(props.workspaceId, sessionID, rejected, pending),
             restoreUndeliveredInput: (input) => restoreUndeliveredInput(props.sessionId, sessionOwner, input),
           }));
       if (isDesktopRuntime() && !isOpencodeV2BaseUrl(props.opencodeBaseUrl)) {
@@ -2905,7 +2908,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       pendingStopsRef.current.delete(sessionOwner);
       setPendingStopSessions([...pendingStopsRef.current]);
     }
-  }, [composerBusy, opencodeClient, openingHistory.refreshFullSnapshot, props.opencodeBaseUrl, props.openworkToken, props.sessionId, props.workspaceRoot, queryClient, sessionOwner, snapshotQueryKey, setError]);
+  }, [composerBusy, opencodeClient, openingHistory.refreshFullSnapshot, props.opencodeBaseUrl, props.openworkToken, props.sessionId, props.workspaceId, props.workspaceRoot, queryClient, sessionOwner, snapshotQueryKey, setError]);
 
   const checkUnknownAdmission = useCallback(async (notify = false) => {
     const phase = getQueuedDrainState(props.sessionId).phase;

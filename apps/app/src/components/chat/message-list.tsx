@@ -2076,8 +2076,7 @@ export function MessageList({ messages, messageIdReplacements, status, activityS
         {showReconnecting && <ReconnectingMessage lastConfirmedAt={syncHealth?.lastConfirmedAt ?? null} />}
         {retryStatus ? <RetryMessage status={retryStatus} /> : null}
         {error && !hasSessionErrorMessage && !sessionErrorHandled ? <ErrorMessage error={error} /> : null}
-        {trailing}
-        <LiveTurnReserve key={sessionId} active={runActive || status === "submitted"} />
+        {trailing || <LiveTurnReserve key={sessionId} active={runActive || status === "submitted"} />}
       </ProgressiveMessageList>
     </CurrentToolLifecycleProvider>
     </BuiltAppPreviewSync>

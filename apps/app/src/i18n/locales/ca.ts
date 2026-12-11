@@ -325,6 +325,7 @@ export default {
   "question_modal.custom_answer_label": "O escriviu una resposta personalitzada",
   "question_modal.custom_answer_placeholder": "Escriu la teva resposta aquí...",
   "question_modal.expand": "Mostra la pregunta",
+  "question_modal.something_else": "Una altra cosa…",
   "question_modal.question_counter": "Pregunta {current} de {total}",
   "session.allow_for_session": "Permet la sessió",
   "session.allow_once": "Permet una vegada",

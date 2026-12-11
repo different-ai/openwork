@@ -326,6 +326,7 @@ export default {
   "question_modal.custom_answer_label": "或输入自定义回答",
   "question_modal.custom_answer_placeholder": "在此输入你的回答…",
   "question_modal.expand": "显示问题",
+  "question_modal.something_else": "其他答案…",
   "question_modal.question_counter": "问题{current} / {total}",
   "session.allow_for_session": "在会话期间允许",
   "session.allow_once": "允许一次",

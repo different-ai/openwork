@@ -1733,7 +1733,7 @@ export default {
   "question_modal.expand": "Show question",
   "question_modal.question_counter": "Question {current} of {total}",
   "question_modal.skip": "Skip",
-  "question_modal.other": "Other",
+  "question_modal.something_else": "Something else…",
   "question_modal.needs_input": "Needs your input",
   "question_modal.send_skips_hint": "Sending a message skips this question",
   "restrictions.add_custom_providers_disabled_message": "Your organization administrator has disabled adding custom providers.",

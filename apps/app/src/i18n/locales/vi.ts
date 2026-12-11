@@ -326,6 +326,7 @@ export default {
   "question_modal.custom_answer_label": "Hoặc nhập câu trả lời tùy chỉnh",
   "question_modal.custom_answer_placeholder": "Nhập câu trả lời của bạn...",
   "question_modal.expand": "Hiện câu hỏi",
+  "question_modal.something_else": "Câu trả lời khác…",
   "question_modal.question_counter": "Câu hỏi {current} / {total}",
   "session.allow_for_session": "Cho phép trong phiên này",
   "session.allow_once": "Cho phép một lần",

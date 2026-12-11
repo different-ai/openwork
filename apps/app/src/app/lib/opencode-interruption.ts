@@ -143,6 +143,8 @@ export function subscribeSessionInterruption(baseUrl: string, sessionID: string,
   return () => { turn.listeners.delete(listener); };
 }
 
+type StoppedQuestions = (sessionID: string, rejected: ReadonlySet<string>, pending: ReadonlySet<string>) => void;
+
 export function interruptSessionTurn(
   baseUrl: string,
   client: Client,
@@ -153,6 +155,7 @@ export function interruptSessionTurn(
     admissionUnknown?: boolean;
     admissionMessageID?: string;
     onStopped?: () => void;
+    onStoppedQuestions?: StoppedQuestions;
     restoreUndeliveredInput?: (input: UndeliveredInput[]) => void;
   } = {},
 ): Promise<void> {
@@ -168,7 +171,7 @@ export function interruptSessionTurn(
     controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
   });
   const interruption = Promise.race([
-    stopForegroundTree(client, sessionID, directory, pending, controller.signal, options.admissionUnknown === true, options.admissionMessageID)
+    stopForegroundTree(client, sessionID, directory, pending, controller.signal, options.admissionUnknown === true, options.admissionMessageID, options.onStoppedQuestions)
       .then(() => options.restoreUndeliveredInput ? withdrawUndeliveredInput(client, sessionID, controller.signal) : []),
     deadline,
   ]).then((withdrawn) => {
@@ -209,6 +212,7 @@ async function stopForegroundTree(
   signal: AbortSignal,
   admissionUnknown: boolean,
   admissionMessageID?: string,
+  onStoppedQuestions?: StoppedQuestions,
 ) {
   const options = { signal };
   const childrenInMessages = (sessionID: string, messages: readonly { info: Message; parts: Part[] }[]) => {
@@ -310,20 +314,35 @@ async function stopForegroundTree(
     if ([...targets].every((id) => !statuses[id] || statuses[id].type === "idle")) break;
     await new Promise<void>((resolve) => setTimeout(resolve, 50));
   }
-  await withdrawRequests(client, targets, directory, options);
+  await withdrawRequests(client, targets, directory, options, onStoppedQuestions);
 }
 
-async function withdrawRequests(client: Client, sessions: ReadonlySet<string>, directory: string | undefined, options: { signal: AbortSignal }) {
+async function withdrawRequests(
+  client: Client,
+  sessions: ReadonlySet<string>,
+  directory: string | undefined,
+  options: { signal: AbortSignal },
+  onStoppedQuestions?: StoppedQuestions,
+) {
   if (isOpencodeV2Client(client)) {
     const ids = [...sessions];
     for (let index = 0; index < ids.length; index += 4) {
       if (options.signal.aborted) return;
       await Promise.all(ids.slice(index, index + 4).map(sessionID => Promise.allSettled([
         (async () => {
-          const questions = unwrap(await client.listSessionQuestions({ sessionID }, options));
+          const list = async () => unwrap(await client.listSessionQuestions({ sessionID }, options));
+          const questions = await list();
+          const rejected = new Set<string>();
           for (const { id: requestID } of questions) {
-            if (options.signal.aborted) return;
-            await client.rejectSessionQuestion({ sessionID, requestID }, options).catch(() => {});
+            options.signal.throwIfAborted();
+            const result = await client.rejectSessionQuestion({ sessionID, requestID }, options).catch(() => undefined);
+            if (result?.data === true) rejected.add(requestID);
+          }
+          if (onStoppedQuestions) {
+            options.signal.throwIfAborted();
+            const pending = questions.length ? await list() : questions;
+            options.signal.throwIfAborted();
+            onStoppedQuestions(sessionID, rejected, new Set(pending.map(question => question.id)));
           }
         })(),
         (async () => {
@@ -340,9 +359,33 @@ async function withdrawRequests(client: Client, sessions: ReadonlySet<string>, d
   }
 
   try {
-    const questions = unwrap(await client.question.list({ directory }, options));
+    const list = async () => unwrap(await client.question.list({ directory }, options));
+    const questions = (await list()).filter(question => sessions.has(question.sessionID));
+    const rejected = new Map<string, Set<string>>();
     for (const question of questions) {
-      if (sessions.has(question.sessionID)) unwrap(await client.question.reject({ requestID: question.id, directory }, options));
+      try {
+        if (!unwrap(await client.question.reject({ requestID: question.id, directory }, options))) continue;
+        const ids = rejected.get(question.sessionID) ?? new Set<string>();
+        ids.add(question.id);
+        rejected.set(question.sessionID, ids);
+      } catch {
+        break;
+      }
+    }
+    if (onStoppedQuestions) {
+      options.signal.throwIfAborted();
+      const pending = questions.length ? await list() : questions;
+      options.signal.throwIfAborted();
+      const pendingBySession = new Map<string, Set<string>>();
+      for (const question of pending) {
+        if (!sessions.has(question.sessionID)) continue;
+        const ids = pendingBySession.get(question.sessionID) ?? new Set<string>();
+        ids.add(question.id);
+        pendingBySession.set(question.sessionID, ids);
+      }
+      for (const sessionID of sessions) {
+        onStoppedQuestions(sessionID, rejected.get(sessionID) ?? new Set(), pendingBySession.get(sessionID) ?? new Set());
+      }
     }
   } catch {
   }

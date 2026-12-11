@@ -326,6 +326,7 @@ export default {
   "question_modal.custom_answer_label": "またはカスタム回答を入力",
   "question_modal.custom_answer_placeholder": "ここに回答を入力…",
   "question_modal.expand": "質問を表示",
+  "question_modal.something_else": "その他…",
   "question_modal.question_counter": "質問{current}/{total}",
   "session.allow_for_session": "セッション中許可",
   "session.allow_once": "一度だけ許可",
