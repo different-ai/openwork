@@ -66,7 +66,6 @@ export type ConfigApplyResult = {
   steps?: ConfigApplyStep[]
 }
 
-// A create-only item lost a prerequisite after Review. No writes were made.
 export class ConfigCreateSkipped extends Error {}
 
 export class ConfigApplyItemError extends Error {
@@ -108,7 +107,6 @@ export type ConfigArea = {
   managePermission: PermissionKey
   tables: string[]
   naturalKeys: ConfigNaturalKey[]
-  // Stable alternative lookup for references, not a rule for matching imported items.
   referenceKey?: (item: ConfigItem) => string | null
   assignedKeys?: boolean
   createOnly?: boolean

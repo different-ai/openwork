@@ -23,6 +23,7 @@ const MISSING_SHARE = "A shared member has not joined or no longer has the same 
 const MISSING_TEAM = "A shared team is missing. Import again after the matching team is available."
 const WIDER_TEAM = "The destination team includes additional people or its roster cannot be verified. This Automation was skipped; review the team before re-importing."
 const DESKTOP_DISABLED = "Desktop Automations are disabled here. Import again after they are enabled."
+const unsupportedCodeSchema = z.enum(["archived", "personal_agent", "saved_script", "event_trigger", "owner", "definition", "cloud", "provider"])
 const UNSUPPORTED = {
   archived: "Archived Automations are not imported.",
   personal_agent: "Personal-agent routines are not imported; their agent and permissions do not travel.",
@@ -32,7 +33,7 @@ const UNSUPPORTED = {
   definition: "The source Automation has an unsupported or incomplete definition.",
   cloud: "Cloud Automations do not migrate in this version.",
   provider: "Only BYOK and OpenWork models can be moved in this version. Desktop-local providers and AI Gateway model aliases do not migrate.",
-} as const
+} satisfies Record<z.infer<typeof unsupportedCodeSchema>, string>
 
 const definitionFields = {
   instructions: z.string().min(1).max(100_000),
@@ -52,7 +53,7 @@ const definitionSchema = z.object({
   teams: z.array(configRefSchema),
   teamRosters: z.record(z.string(), z.array(z.string().regex(/^[a-f0-9]{64}$/))).optional(),
 }).strict()
-const skippedSchema = z.object({ unsupported: z.enum(Object.keys(UNSUPPORTED) as [keyof typeof UNSUPPORTED, ...(keyof typeof UNSUPPORTED)[]]) }).strict()
+const skippedSchema = z.object({ unsupported: unsupportedCodeSchema }).strict()
 const specSchema = z.union([definitionSchema, skippedSchema])
 const resolvedRef = configRefSchema.extend({ id: z.string() })
 const resolvedSchema = definitionSchema.extend({
@@ -65,29 +66,27 @@ function referenceEmail(ref: string): string | null {
   return parsed?.area === "people" && z.email().safeParse(parsed.target).success ? parsed.target.trim().toLowerCase() : null
 }
 
-// Source instance alone isn't the source organization. Namespace this area's
-// aliases without changing how the rest of Config (including private skills) works.
 export function automationAliasNamespace(source: Pick<NonNullable<ConfigAreaContext["importSource"]>, "instanceId" | "organizationId">) {
   return `automation:${createHash("sha256").update(JSON.stringify([source.instanceId, source.organizationId])).digest("hex")}`
 }
 
-function aliasWhere(ctx: ConfigAreaContext) {
+function aliasWhere(ctx: ConfigAreaContext, source: NonNullable<ConfigAreaContext["importSource"]>) {
   return and(
     eq(ConfigBlobAliasTable.organizationId, normalizeDenTypeId("organization", ctx.organizationId)),
     eq(ConfigBlobAliasTable.area, AUTOMATIONS_AREA),
-    eq(ConfigBlobAliasTable.sourceInstanceId, automationAliasNamespace(ctx.importSource!)),
+    eq(ConfigBlobAliasTable.sourceInstanceId, automationAliasNamespace(source)),
   )
 }
 
 export async function importedAutomationIds(ctx: ConfigAreaContext): Promise<Set<string>> {
   if (!ctx.importSource) return new Set()
-  const rows = await ctx.db.$primary.select({ sourceId: ConfigBlobAliasTable.sourceId }).from(ConfigBlobAliasTable).where(aliasWhere(ctx))
+  const rows = await ctx.db.$primary.select({ sourceId: ConfigBlobAliasTable.sourceId }).from(ConfigBlobAliasTable).where(aliasWhere(ctx, ctx.importSource))
   return new Set(rows.map((row) => row.sourceId))
 }
 
-async function existingAlias(ctx: ConfigAreaContext, sourceId: string) {
+async function existingAlias(ctx: ConfigAreaContext, source: NonNullable<ConfigAreaContext["importSource"]>, sourceId: string) {
   const [row] = await ctx.db.$primary.select({ localId: ConfigBlobAliasTable.localId }).from(ConfigBlobAliasTable)
-    .where(and(aliasWhere(ctx), eq(ConfigBlobAliasTable.sourceId, sourceId))).limit(1)
+    .where(and(aliasWhere(ctx, source), eq(ConfigBlobAliasTable.sourceId, sourceId))).limit(1)
   return row?.localId
 }
 
@@ -255,7 +254,6 @@ export const membersAutomationsArea = defineConfigArea({
   checksOwnRefs: true,
   secretFields: [],
   containsConfidentialContent: true,
-  // Keep it in the revision/approval hash, but never show the instructions in Review.
   derivedFields: ["instructions", "teamRosters"],
   transactional: true,
   exportItems: (ctx) => readItems(ctx),
@@ -308,7 +306,7 @@ export const membersAutomationsArea = defineConfigArea({
     const changeRequestId = normalizeDenTypeId("configChangeRequest", source.changeRequestId)
     const organization_id = normalizeDenTypeId("organization", ctx.organizationId)
     try {
-      if (await existingAlias(ctx, sourceId)) throw new ConfigCreateSkipped(AUTOMATION_ALREADY_IMPORTED)
+      if (await existingAlias(ctx, source, sourceId)) throw new ConfigCreateSkipped(AUTOMATION_ALREADY_IMPORTED)
       return await ctx.db.transaction(async (tx) => {
         const owner = await activePerson(ctx, spec.owner.id, spec.owner.$ref, tx)
         if (!owner) throw new ConfigCreateSkipped(MISSING_OWNER)
@@ -344,7 +342,6 @@ export const membersAutomationsArea = defineConfigArea({
           ...[...teams].map((id) => ({ ...base, id: createDenTypeId("automationShare"), team_id: id })),
         ]
         if (shares.length) await tx.insert(AutomationShareTable).values(shares)
-        // A conflicting alias rolls back this transaction, including its newly generated Automation ID.
         await tx.insert(ConfigBlobAliasTable).values({ id: createDenTypeId("configBlobAlias"), organizationId: organization_id,
           area: AUTOMATIONS_AREA, sourceInstanceId: automationAliasNamespace(source), sourceId, localId: automation.id,
           createdByChangeRequestId: changeRequestId })
@@ -352,13 +349,12 @@ export const membersAutomationsArea = defineConfigArea({
       })
     } catch (error) {
       if (isDuplicateEntry(error)) {
-        const winner = await existingAlias(ctx, sourceId).catch(() => null)
+        const winner = await existingAlias(ctx, source, sourceId).catch(() => null)
         if (winner) throw new ConfigCreateSkipped(AUTOMATION_ALREADY_IMPORTED)
       }
       if (error instanceof ConfigApplyError || error instanceof ConfigCreateSkipped) throw error
       if (error instanceof Error && error.message === "automation_desktop_disabled") throw new ConfigCreateSkipped(DESKTOP_DISABLED)
       if (error instanceof Error && (error.message === "config_import_model_unavailable" || ["model_access_lost", "provider_unavailable", "owner_membership_lost"].includes(error.name))) throw new ConfigCreateSkipped(MISSING_MODEL)
-      // The item transaction rolled back. Never include SQL/codec errors or instructions in reports.
       throw new ConfigApplyError("automation_import_failed", "The Automation could not be saved. No changes were made for this item. Import again to retry.", 409)
     }
   },

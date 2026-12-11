@@ -350,7 +350,6 @@ export async function exportBlob(org: ConfigOrganization, caller: ConfigCaller, 
     throw new ConfigBlobError(403, { error: "nothing_to_export", message: "You can't export any of these areas.", omitted })
   }
   const exported = await exportAreas(areaContext(org.id, caller, org.features), keys)
-  // Keep whole exports from organizations without Automations readable by older servers.
   const included = areas === null ? exported.filter(({ area, items }) => area.key !== AUTOMATIONS_AREA || items.length > 0) : exported
   let blob = await assembleBlob(org, included, omitted)
   const automations = included.find(({ area }) => area.key === AUTOMATIONS_AREA)
@@ -364,7 +363,6 @@ export async function exportBlob(org: ConfigOrganization, caller: ConfigCaller, 
     const previousAreas = included.filter(({ area }) => area.key !== AUTOMATIONS_AREA)
     const reason = "Adding Desktop Automations would exceed the Config file limit. They were left out. Try exporting them separately."
     const withNotice = await assembleBlob(org, previousAreas, [...omitted, { area: AUTOMATIONS_AREA, reason }])
-    // Do not let the omission notice itself push a previously valid export over the limit.
     blob = Buffer.byteLength(JSON.stringify(withNotice, null, 2), "utf8") <= CONFIG_BLOB_MAX_BYTES
       ? withNotice : await assembleBlob(org, previousAreas, omitted)
   }
@@ -1612,7 +1610,6 @@ async function applyClaimedChangeRequestAsActor(claim: ClaimedChangeRequest, app
   const automationReviewSkips = new Map<string, NonNullable<ConfigApplyReport["automationReviewSkips"]>[number]>()
   for (const item of claim.plan?.areas.find((area) => area.area === AUTOMATIONS_AREA)?.items ?? []) {
     if (item.op !== "skip") continue
-    // The last reason is the preflight or explicit skip, not the matching diagnostics.
     const reason = storedError(item.reasons?.at(-1) ?? "Left out during Review.")
     const existing = automationReviewSkips.get(reason)
     if (existing) existing.count++
