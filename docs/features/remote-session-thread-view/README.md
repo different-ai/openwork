@@ -13,7 +13,9 @@ renderer: every step the other computer took shows as its own line (commands,
 file reads, edits, OpenWork and connector calls), a finished turn folds to
 "Worked for…", and a failed step stays open in red with what went wrong.
 The follow-up box has the composer's shape: one round send button that
-becomes Stop while the task runs, and the computer as a quiet pill.
+becomes Stop while the task runs. It shows the computer's name as plain text,
+not a picker. The task stays on that computer; start a new chat to use another
+one.
 
 Before, each reply showed its text and a count ("2 steps"):
 

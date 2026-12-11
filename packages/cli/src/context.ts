@@ -1,9 +1,10 @@
 import { api, ApiError, rawRequest } from "./api.ts"
 import { readStore, resolveSession, writeStore, type Profile, type Session } from "./config.ts"
 import { parseMyOrgs, parseUser, type MyOrgs, type OrgSummary, type User } from "./den.ts"
-import { deviceLogin } from "./device-login.ts"
+import { deviceLogin, type DeviceGrant } from "./device-login.ts"
 import { CliError, type Io } from "./io.ts"
 import { emit } from "./output.ts"
+import { SIGN_IN_AGAIN } from "./sign-in-state.ts"
 
 export type Flags = {
   json: boolean
@@ -83,6 +84,16 @@ export type Flags = {
   via?: string
   key?: string
   urgent?: boolean
+  start: boolean
+  poll?: string
+  wait?: string
+  createTeam: boolean
+  set?: string
+  clear: boolean
+  instructionsFile?: string
+  every?: string
+  once?: string
+  model?: string
 }
 
 export type Context = { io: Io; flags: Flags; json: boolean; args: string[] }
@@ -150,8 +161,8 @@ export async function openSession(context: Context): Promise<Session> {
 
 type SignIn = { accessToken: string; expiresAt: string | null; user: User; session: Session }
 
-async function signIn(context: Context, name: string, baseUrl: string): Promise<SignIn> {
-  const granted = await deviceLogin(context.io, baseUrl, context.json)
+async function signIn(context: Context, name: string, baseUrl: string, deviceGrant?: DeviceGrant): Promise<SignIn> {
+  const granted = deviceGrant ?? await deviceLogin(context.io, baseUrl, context.json)
   const session: Session = { baseUrl, auth: { kind: "token", value: granted.accessToken }, orgId: null, requestedOrg: null, source: "profile", profile: name }
   const user = parseUser(await api(context.io, session, "GET", "/v1/me"))
   return { ...granted, user, session }
@@ -169,8 +180,8 @@ export async function endSession(context: Context, baseUrl: string, accessToken:
     .then((response) => response.status === 200, () => false)
 }
 
-export async function signInToProfile(context: Context, name: string, baseUrl: string): Promise<Profile> {
-  const signedIn = await signIn(context, name, baseUrl)
+export async function signInToProfile(context: Context, name: string, baseUrl: string, deviceGrant?: DeviceGrant): Promise<Profile> {
+  const signedIn = await signIn(context, name, baseUrl, deviceGrant)
   const orgs = await myOrganizations(context, signedIn.session)
   const profile: Profile = {
     baseUrl,
@@ -209,10 +220,13 @@ export async function withRecentSignIn<T>(context: Context, session: Session, ru
     if (!(error instanceof ApiError) || !error.needsRecentSignIn) throw error
     const previous = session.source === "profile" && session.profile ? readStore(context.io).profiles[session.profile] : undefined
     if (!session.profile || !previous) {
-      throw new CliError("recent_sign_in_required", `This needs a recent sign-in, and ${session.source} cannot sign in again. Use \`openwork auth login\`, or an API key.`)
+      const fromEnvironment = session.source === "OPENWORK_API_TOKEN" || session.source === "OPENWORK_API_KEY"
+      throw new CliError("recent_sign_in_required", fromEnvironment
+        ? `This needs a recent sign-in, and ${session.source} cannot sign in again. Unset ${session.source}, then: ${SIGN_IN_AGAIN}`
+        : `This needs a recent sign-in, and ${session.source} cannot sign in again. Use \`openwork auth login\`, or an API key.`)
     }
     if (!context.io.interactive) {
-      throw new CliError("recent_sign_in_required", "This needs a recent sign-in. Run `openwork auth login --force`, then try again.")
+      throw new CliError("recent_sign_in_required", `This needs a recent sign-in. ${SIGN_IN_AGAIN} Then try the change again.`)
     }
     context.io.err("This needs a recent sign-in. Confirm it's you in the browser.")
     const profile = await signInAgainAsSamePerson(context, session.profile, previous)

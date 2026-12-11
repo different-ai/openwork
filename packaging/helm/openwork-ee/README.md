@@ -1054,8 +1054,72 @@ the chart ConfigMap.
 
 ## Transactional Email
 
-Den API can send transactional email through SMTP. Configure the SMTP values in
-the chart Secret:
+Den API sends sign-in codes, password resets, invitations and notifications.
+Two settings describe the mail service: `EMAIL_URL`, the transport, and
+`EMAIL_FROM`, the sender.
+
+```yaml
+secret:
+  values:
+    emailFrom: "OpenWork <no-reply@example.com>"
+    emailUrl: "smtp://openwork%40example.com:REPLACE_ME@smtp.example.com:587"
+```
+
+`EMAIL_URL` takes one of these forms. Percent-encode `@`, `:` and `/` in the
+user name and password (`%40`, `%3A`, `%2F`).
+
+| Form | What it does |
+|---|---|
+| `smtp://user:password@host[:port]` | SMTP submission, port 587 by default. The connection must upgrade with STARTTLS before the user name and password are sent; a server that does not offer it is refused. |
+| `smtps://user:password@host[:port]` | TLS from the first byte, port 465 by default. |
+| `smtp://host[:port]?tls=none` | A relay on a trusted network that takes no TLS. It cannot carry a user name or password. |
+| `ses://REGION[?configurationSet=NAME]` | Amazon SES through its API, with the AWS credentials of the pod: an IAM role through EKS Pod Identity or IRSA, the ECS task role, or `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the Secret. No mail password exists. The chart runs Den API as the namespace's `default` service account, so associate the role with that one. |
+
+Any provider that offers SMTP works with the first two forms, on any cloud:
+
+| Service | `emailUrl` |
+|---|---|
+| Azure Communication Services Email | `smtp://SMTP_USERNAME:CLIENT_SECRET@smtp.azurecomm.net:587`, with the SMTP username set up on the Communication Services resource and the client secret of its Microsoft Entra app. `EMAIL_FROM` must be an address on a domain connected to that resource. |
+| Google Workspace SMTP relay | `smtp://user%40example.com:APP_PASSWORD@smtp-relay.gmail.com:587`, or `smtp://smtp-relay.gmail.com:587` when the relay allows the cluster's outbound IP address. |
+| SendGrid | `smtp://apikey:API_KEY@smtp.sendgrid.net:587` |
+| Postmark, Mailgun, Resend | Their SMTP host, port 587 or 465, and the SMTP credentials they issue. |
+
+Google Cloud has no transactional mail service of its own and blocks outbound
+port 25, so on GKE use one of these over port 587 or 465.
+
+For `ses://`, verify the `EMAIL_FROM` domain (or address) in SES, move the
+account out of the SES sandbox, and give the role these permissions:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["ses:SendEmail", "ses:SendRawEmail"],
+      "Resource": "arn:aws:ses:REGION:ACCOUNT:identity/example.com"
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["ses:GetAccount", "ses:GetEmailIdentity"],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+The second statement lets the Services page check the account and the sender
+without sending anything. A configuration set named in the URL also needs its
+ARN in the first statement's `Resource`.
+
+When `emailUrl` is set, the `smtp*` values below are not read. The chart renders
+`EMAIL_URL` only when `emailUrl` is set, so existing installations render the
+same Secret as before.
+
+### SMTP settings
+
+The six SMTP settings still work, with the behavior they have always had:
+`smtpSecure: "false"` upgrades with STARTTLS only when the server offers it.
 
 ```yaml
 secret:
@@ -1077,10 +1141,11 @@ These values are exposed to Den API as:
 - `SMTP_PASS`
 - `SMTP_SECURE`
 
-If `secret.create=false`, add those keys to the existing Secret referenced by
-`secret.existingSecret`. SMTP delivery requires both `EMAIL_FROM` and
-`SMTP_HOST`; leave `smtpHost` blank only when SMTP-backed transactional email
-should be disabled.
+If `secret.create=false`, add those keys, or `EMAIL_URL` and `EMAIL_FROM`, to
+the existing Secret referenced by `secret.existingSecret`. SMTP delivery
+requires both `EMAIL_FROM` and `SMTP_HOST`; leave `smtpHost` and `emailUrl`
+blank only when transactional email should be disabled. An empty `SMTP_PORT` or
+`SMTP_SECURE` means the default (587, STARTTLS when offered).
 
 Invitation emails tell people to reply for help and include a "Report abuse"
 link. Set `config.email.supportAddress` (rendered as `EMAIL_SUPPORT_ADDRESS`)
@@ -1322,6 +1387,29 @@ config:
 The limit is saved on each key when it is created, so it applies to keys created
 after the change. Existing keys keep their limit until they are replaced.
 
+SCIM provisioning defaults to 1,500 authenticated requests per organization
+per 60-second window. The default averages 25 requests per second, a target
+based on what [Microsoft Entra requires for apps listed in its App Gallery](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/app-gallery-user-provisioning-requirements),
+not a general SCIM requirement. The limiter counts across the whole window
+rather than enforcing a per-second cap. All Den API replicas share the limit through the SQL database. Redis is
+not required. Requests over the limit receive HTTP `429` with a `Retry-After`
+delay in seconds.
+
+To change the SCIM limit, set `config.auth.scimRateLimitMax` (renders
+`DEN_SCIM_RATE_LIMIT_MAX`):
+
+```yaml
+config:
+  auth:
+    scimRateLimitMax: 2400
+```
+
+Use a whole number from 60 to 6000. A blank or null value uses the default of
+1,500. Every Den API replica must use the same value. Compare `scim_rate_limit_max`
+in each replica's `server listening` log to confirm. This setting does not
+affect sign-in, organization API keys, or the fixed limit for invalid SCIM
+credentials.
+
 Den API also protects External MCP connection URLs with an SSRF guard. On a
 hosted multi-tenant deployment, someone who can add an MCP connection could
 otherwise make Den fetch localhost, private-network services, or cloud metadata
@@ -1410,7 +1498,65 @@ migrations:
     - /app/ee/packages/den-db/dist/scripts/bootstrap.js
 ```
 
-The default hook executes the precompiled Den DB bootstrap runner already built into the Den API image. On a completely empty database it applies the build-time current-schema SQL snapshot, records the committed migrations as the baseline, then runs pending migrations with Drizzle ORM. On an existing schema without a Drizzle ledger, it records the baseline before migrating.
+The default hook runs the compiled bootstrap from the Den API image. On an
+empty database it applies the current schema and baselines the migration ledger.
+On an existing schema without a ledger it refuses to guess its migration history.
+
+### MySQL character set and legacy upgrades
+
+For a new Den database, use `utf8mb4`. Bootstrap keeps the database's existing
+`utf8mb4` collation, including MySQL 8.4's `utf8mb4_0900_ai_ci`. If an empty
+database has a legacy default, bootstrap changes it to `utf8mb4_unicode_ci`
+before creating tables. If the migration account cannot change the default,
+ask the DBA to do so before retrying. The snapshot and future migrations both
+inherit the database default. For example:
+
+```sql
+CREATE DATABASE openwork CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+```
+
+If you provision MySQL with the Bitnami chart, set these values on the **MySQL
+release**, not the OpenWork release:
+
+```yaml
+primary:
+  extraFlags: "--character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci"
+secondary:
+  extraFlags: "--character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci"
+```
+
+Server flags do not convert an existing database or change its saved defaults.
+
+For a legacy or partially converted Den database, schedule downtime and verify a
+restorable backup. Before `helm upgrade`, fence all writers: scale down the old
+Den API and other writer workloads in a separate step, stop import and external
+writers, and prevent controllers from bringing them back. Setting replicas to
+zero in the same upgrade is too late: the pre-upgrade Job runs before Helm
+updates the Deployment.
+
+Only after verifying the fence, run the upgrade with
+`--set migrations.writersStoppedForUtf8mb4=true`. This flag acknowledges the
+external fence; it does not stop any writers. Bootstrap checks the acknowledgement
+before pending migrations. Keep old writers fenced until the Job succeeds and
+only the upgraded workloads can write.
+
+Charset conversion preserves stored text by default. Use that default for
+upgrades from versions that never folded text, such as v0.18.76. If you have
+confirmed that matching pairs should be decoded, also set
+`--set migrations.decodeFoldedUtf8mb4=true`. Both conversion modes create a
+marker that blocks Den startup until the Job finishes. A retry resumes the
+recorded mode without the decode flag and still requires writers to be stopped.
+If the Job reports `concurrent_writer_detected`, verify
+the fence before rerunning. Do not remove the marker manually. Helm rollback
+does not undo database changes; use the verified backup if you need to restore
+pre-upgrade data. Reset both flags to `false` after maintenance, including when
+reusing release values.
+
+**Databases already converted on v0.18.79:** all seven target columns may report
+`utf8mb4` while still containing folded text. If that history is possible,
+check a restored copy before opting in to decoding: folded pairs can look
+identical to literal private-use characters. See the
+[Den DB supplementary text notes](../../../ee/packages/den-db/README.md#supplementary-text-on-self-hosted-mysql).
 
 ### First install on a cold cluster
 

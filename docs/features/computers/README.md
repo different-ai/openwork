@@ -125,6 +125,50 @@ Every door uses `packages/computers` (`decide`) and the same Den service.
 
 - **A desktop chat.** Name the computer in a prompt. The agent calls `runs_on`, which lists the person's other laptops and cloud computers by name with their state (a laptop that is offline says when it was last seen), then sends that chat's shell, read, write, edit, glob and grep there.
 - **Workbot.** `computers:list` shows computers and whether they take work from the chat. `computers:shell`, `computers:read`, `computers:write`, `computers:edit`, `computers:glob` and `computers:grep` send a call to a personal computer and return its result.
+- **The chat header.** Open the picker from the computer icon in the chat header (desktop, web or mobile). The main header's icon also shows whether OpenWork is connected. In side-by-side chats, each pane has its own picker. You can also type `@` and the computer's name in the message box and choose it from the suggestions. Both ways set the same per-chat choice as `runs_on`, using the computer's id. The chat then sends shell, read, write, edit, glob and grep there. Calls to another computer go through the same checks and approvals below.
+
+## Choosing a computer from the chat header
+
+![The computer picker open below the computer icon in the chat header](header-picker.png)
+
+**Run this chat on** is a short list of computers the chat can use: this computer, the local sandbox when available, and other desktops or cloud computers you've allowed. Each gets one line with a short label such as **This computer**, **On this computer**, **Online** or **Starts when needed**. An allowed computer that was recently active but is now offline stays visible in a muted row marked **Offline** and can't be picked. The local sandbox mounts the chat's project folder and has no network.
+
+Computers you can pick that haven't been active or used in the last three days, including ones never seen, are behind **Show N more**. They appear under **Not recently active** when you expand it. The current choice stays visible, and age alone does not stop you from choosing a computer. In each group, the computers used most recently from this computer come first; ties go to the one seen last, then to this computer, then by name. The `@` suggestions leave out the current choice and computers that can't take work.
+
+To tell same-name choices apart, the short label shows the kind, such as Mac or Daytona VM, and the host name for a local sandbox. If that's not enough, it shows the last active time when it tells them apart, or the end of the id when it doesn't.
+
+Computers that need setup aren't in the picker, except the one the chat is already set to, which always stays visible. Computers that can't run a chat from this app, such as Workbot's own computer and cloud computers that can't run work, aren't listed in the picker or the setup dialog.
+
+### Adding a computer
+
+![The Add a computer dialog with the sandbox notice and three computers that need a step](add-computer-dialog.png)
+
+**Add a computer…** at the bottom of the picker opens a dialog. It shows your other computers that need one more step, with their state and what to do next:
+
+- **Cloud computer.** If you own a registered Daytona or Freestyle computer that you haven't allowed, choose **Allow access**. OpenWork asks once: allowing access lets your signed-in OpenWork apps run commands and read, change or delete files anywhere on that computer. The **Working folder** starts at `/workspace` and doesn't limit which files the apps can reach. Confirming saves the same permission as **Settings > Devices > Allow my OpenWork apps to access this entire computer**, then switches the chat to that computer when nothing else blocks the switch (a busy chat or OpenWork Sandbox being on). You can turn access off again in **Settings > Devices**. If OpenWork can't offer **Allow access**, the row offers **Open settings** instead.
+- **Desktop.** The dialog names the setting you need to change on that computer. For example, if Studio Mac shows **Sharing off**, open **Settings > Devices** on Studio Mac and turn on **Let my other computers run code here (in the sandbox)**. Use **Copy steps** to take the instructions with you.
+- **Organization settings.** If the organization turned off running code from other computers, the row says **Ask your admin**. Use **Copy steps** to copy a message you can send to your admin.
+- **Sandbox.** If OpenWork Sandbox is blocking other computers, the dialog shows why. Use **Turn off Sandbox** or open **Sandbox settings**. If your organization requires the sandbox, only an admin can change that.
+
+Under **Add another computer**, choose **Open Settings > Devices** to register a cloud computer. To add a desktop, open OpenWork on it and sign in with the same account. Choose **Check again** after making a change on another computer. As soon as a computer is ready, it shows up in the picker without reloading the app.
+
+### Switching computers
+
+You can't change computers while the chat is busy. The OpenWork Sandbox setting is for the whole app, not one chat. With **Use OpenWork Sandbox** on, normal tools still run on this computer and sandbox tools are added, so **This computer** stays checked. With **Force OpenWork Sandbox** on, everything runs in the local sandbox, so **Local sandbox** is checked. In both cases a one-line notice says **OpenWork Sandbox is on**. **Sandbox settings** in the notice opens **Settings > Permissions** without changing anything.
+
+A chat can't run on another computer while the sandbox is on. Picking a different row asks first: **Turn off and switch** turns the sandbox off for all chats, then switches the chat. If a change to **Force OpenWork Sandbox** has to wait for current tasks to finish, pick the computer again after they finish. If your organization requires the sandbox, the notice says **Sandbox required by your organization** and nothing else can be picked. Only an admin can change that requirement.
+
+The follow-up box for a task on another computer shows the computer's name as plain text, not a picker. The task stays on that computer; start a new chat to use another one.
+
+If you choose a computer before sending the first message, OpenWork applies that choice to the new chat before sending. If the choice can't be applied, the message isn't sent.
+
+For sorting by last use, OpenWork stores only a time per computer id on this computer. It does not store message or tool contents for this purpose. Times older than 90 days are dropped. With `computers` off, the picker and the `@` computer suggestions don't appear, and OpenWork doesn't request the list. The desktop header's plain computer icon is still there, but it isn't a button.
+
+If the computers can't be checked, for example offline, a chat that was already pointed at another computer keeps showing it and the picker is locked until the list loads again. If `computers` is turned off, or the person signs out, a chat that was pointed at another computer or at the local sandbox goes back to running its tools on this computer, as it did before this picker existed for chats pointed with `runs_on`.
+
+OpenWork Web instances are not listed. The choice applies to file and shell tools. Connectors keep running where the chat is.
+
+**Settings > Devices** has two separate settings. Under **What other devices can do on this computer**, you choose whether they can start tasks here and whether they can also open sessions you started here. Under **Run code from my other computers**, a separate switch lets a chat on another of your computers run commands and use shared folders here. Turning one on doesn't turn on the other: a computer can accept remote tasks and still need setup before you can pick it.
 
 ## Checks before work runs
 
@@ -195,8 +239,10 @@ For work sent to a personal computer, Den keeps the call (the command, or the pa
 Every allowed sender gets the same folders.
 - Internet access or the host's installed programs inside the sandbox.
 - Windows, Intel Macs and Linux without KVM as targets.
-- A composer picker. Name the computer instead.
+- Choosing a computer from the chat header in agent chats or Workbot. Those chats run in the cloud and have no per-chat computer; name the computer instead.
 - Turning off the sandbox requirement for personal computers.
+- A per-chat sandbox switch. The sandbox setting applies to every chat on this computer.
+- Sending a request to another person, such as a computer owner or admin, from the picker. The setup dialog gives you steps or a message to copy instead.
 - Remote background commands, attachments, the file browser, skills and MCP read, write or search on another computer.
 - Folding old sign-ins of two computers that share a name and were used in the same period.
 

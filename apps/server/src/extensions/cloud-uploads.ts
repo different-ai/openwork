@@ -9,10 +9,21 @@ import { ApiError } from "../errors.js";
 import { externalFetch } from "../server-fetch.js";
 import type { ServerConfig } from "../types.js";
 
-import { OPENWORK_CLOUD_UPLOADS_EXTENSION_ID, OUTLOOK_ATTACHMENT_MAX_BYTES, OUTLOOK_DRAFT_PERMISSION } from "./cloud-upload-constants.js";
+import {
+  OPENWORK_CLOUD_UPLOADS_EXTENSION_ID,
+  OUTLOOK_ATTACHMENT_MAX_BYTES,
+  OUTLOOK_DRAFT_PERMISSION,
+  SLACK_UPLOAD_MAX_FILES,
+  SLACK_UPLOAD_PERMISSION,
+} from "./cloud-upload-constants.js";
 export { OPENWORK_CLOUD_UPLOADS_EXTENSION_ID } from "./cloud-upload-constants.js";
 const DIRECT_UPLOAD_MAX_BYTES = 4 * 1024 * 1024;
 const DIRECT_UPLOAD_TIMEOUT_MS = 2 * 60 * 1000;
+const SLACK_DIRECT_UPLOAD_ROUTE = "/v1/direct-uploads/slack/files";
+const SLACK_CHANNEL_ID = /^[CGD][A-Z0-9]{8,}$/;
+const SLACK_THREAD_TS = /^\d{1,12}\.\d{1,8}$/;
+const SLACK_CONNECTION_ID = /^emc_[A-Za-z0-9]+$/;
+const SLACK_COMMENT_MAX_LENGTH = 4_000;
 
 export type CloudUploadDependencies = {
   readCloudMcp?: typeof readConnectCloudMcp;
@@ -96,6 +107,30 @@ export const OPENWORK_CLOUD_UPLOAD_ACTIONS = [
         },
       },
       required: ["body", "paths"],
+      additionalProperties: false,
+    },
+  },
+  {
+    extensionId: OPENWORK_CLOUD_UPLOADS_EXTENSION_ID,
+    action: SLACK_UPLOAD_PERMISSION,
+    title: "Upload workspace files to Slack",
+    description: "Uploads one to ten workspace files (4 MiB in all) to a Slack channel or a thread in it as the member through OpenWork Cloud outside model context. channelId is a Slack conversation ID, not a #name. Set threadTs to reply in a thread. connectionId selects one Slack connection and never falls back to another. Never retry an unconfirmed upload automatically.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        channelId: { type: "string", pattern: SLACK_CHANNEL_ID.source, description: "Slack conversation ID, not a #name." },
+        threadTs: { type: "string", pattern: SLACK_THREAD_TS.source, description: "Parent Slack message timestamp for a thread reply." },
+        initialComment: { type: "string", minLength: 1, maxLength: SLACK_COMMENT_MAX_LENGTH, description: "Optional message shown with the files." },
+        connectionId: { type: "string", pattern: SLACK_CONNECTION_ID.source, description: "Optional selected Slack connection. Unavailable selections never fall back to another connection." },
+        paths: {
+          type: "array",
+          items: workspacePathProperty,
+          minItems: 1,
+          maxItems: SLACK_UPLOAD_MAX_FILES,
+          description: "One to ten authorized workspace file paths.",
+        },
+      },
+      required: ["channelId", "paths"],
       additionalProperties: false,
     },
   },
@@ -229,8 +264,10 @@ export async function cloudUploadEndpoint(config: ServerConfig, suffix: string, 
   return { url, authorization };
 }
 
-function assertGmailUploadActive(signal?: AbortSignal) {
-  if (signal?.aborted) throw new ApiError(499, "gmail_attachment_cancelled", "Gmail attachment upload cancelled before dispatch.");
+function assertDirectUploadActive(signal?: AbortSignal, slack = false) {
+  if (!signal?.aborted) return;
+  if (slack) throw new ApiError(499, "slack_upload_cancelled", "Slack upload cancelled before dispatch.");
+  throw new ApiError(499, "gmail_attachment_cancelled", "Gmail attachment upload cancelled before dispatch.");
 }
 
 async function appendWorkspaceFiles(
@@ -239,14 +276,19 @@ async function appendWorkspaceFiles(
   context: Record<string, unknown>,
   requestedPaths: string[],
   signal?: AbortSignal,
-  maxFileBytes = DIRECT_UPLOAD_MAX_BYTES,
+  { maxFileBytes = DIRECT_UPLOAD_MAX_BYTES, slack = false } = {},
 ) {
+  const seenPaths = slack ? new Set<string>() : undefined;
   let totalBytes = 0;
   for (const requested of requestedPaths) {
-    assertGmailUploadActive(signal);
+    assertDirectUploadActive(signal, slack);
     const path = await resolveAuthorizedFile(config, context, requested, maxFileBytes);
+    if (seenPaths?.has(path)) {
+      throw new ApiError(400, "invalid_payload", "List each workspace file only once for a Slack upload.");
+    }
+    seenPaths?.add(path);
     const bytes = await readFile(path);
-    assertGmailUploadActive(signal);
+    assertDirectUploadActive(signal, slack);
     totalBytes += bytes.byteLength;
     if (totalBytes > DIRECT_UPLOAD_MAX_BYTES) {
       throw new ApiError(413, "files_too_large", `Direct uploads support ${DIRECT_UPLOAD_MAX_BYTES} bytes per request.`);
@@ -256,6 +298,13 @@ async function appendWorkspaceFiles(
   }
 }
 
+function slackUploadUnconfirmed() {
+  return new ApiError(502, "slack_upload_unconfirmed", "OpenWork Cloud did not confirm the Slack upload. The files may already be in Slack; check before trying again.", {
+    outcome: "unknown",
+    retryable: false,
+  });
+}
+
 async function postDirectUpload(
   config: ServerConfig,
   suffix: string,
@@ -263,22 +312,36 @@ async function postDirectUpload(
   dependencies: CloudUploadDependencies,
   signal?: AbortSignal,
 ) {
-  assertGmailUploadActive(signal);
+  const slack = suffix === SLACK_DIRECT_UPLOAD_ROUTE;
+  assertDirectUploadActive(signal, slack);
   const endpoint = await cloudUploadEndpoint(config, suffix, dependencies);
-  assertGmailUploadActive(signal);
-  const response = await (dependencies.fetchImpl ?? externalFetch)(endpoint.url.toString(), {
-    method: "POST",
-    headers: { authorization: endpoint.authorization },
-    body: form,
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(DIRECT_UPLOAD_TIMEOUT_MS)]) : AbortSignal.timeout(DIRECT_UPLOAD_TIMEOUT_MS),
-  });
+  assertDirectUploadActive(signal, slack);
+  let response: Response;
+  try {
+    response = await (dependencies.fetchImpl ?? externalFetch)(endpoint.url.toString(), {
+      method: "POST",
+      ...(slack ? { redirect: "error" } : {}),
+      headers: { authorization: endpoint.authorization },
+      body: form,
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(DIRECT_UPLOAD_TIMEOUT_MS)]) : AbortSignal.timeout(DIRECT_UPLOAD_TIMEOUT_MS),
+    });
+  } catch (error) {
+    if (slack) throw slackUploadUnconfirmed();
+    throw error;
+  }
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    const message = isRecord(payload) && typeof payload.message === "string" ? payload.message : `HTTP ${response.status}`;
-    throw new ApiError(response.status || 502, "cloud_upload_failed", `OpenWork Cloud could not upload the file: ${message}`, {
-      upstreamCode: isRecord(payload) && typeof payload.error === "string" ? payload.error : undefined,
+    const upstreamCode = isRecord(payload) && typeof payload.error === "string" ? payload.error : undefined;
+    if (slack && response.status >= 500 && upstreamCode !== "slack_api_error") throw slackUploadUnconfirmed();
+    const message = isRecord(payload) && typeof payload.message === "string" ? payload.message : undefined;
+    const fallbackMessage = `OpenWork Cloud could not upload the file: ${message ?? `HTTP ${response.status}`}`;
+    throw new ApiError(response.status || 502, "cloud_upload_failed", (slack ? message : undefined) ?? fallbackMessage, {
+      upstreamCode,
+      ...(slack && isRecord(payload) && payload.outcome === "unknown" ? { outcome: "unknown" } : {}),
+      ...(slack && isRecord(payload) && payload.retryable === false ? { retryable: false } : {}),
     });
   }
+  if (slack && (!isRecord(payload) || payload.ok !== true)) throw slackUploadUnconfirmed();
   return payload;
 }
 
@@ -403,7 +466,7 @@ async function createOutlookDraftWithAttachments(
     throw new ApiError(400, "invalid_payload", "A new draft needs to and subject.");
   }
   const form = new FormData();
-  await appendWorkspaceFiles(form, config, context, paths, dependencies.signal, OUTLOOK_ATTACHMENT_MAX_BYTES);
+  await appendWorkspaceFiles(form, config, context, paths, dependencies.signal, { maxFileBytes: OUTLOOK_ATTACHMENT_MAX_BYTES });
   form.append("payload", JSON.stringify(replyToMessageId
     ? { replyToMessageId, comment: body, bodyContentType, connectionId: args.connectionId }
     : { to, cc, bcc, subject, body, bodyContentType, connectionId: args.connectionId }));
@@ -412,6 +475,52 @@ async function createOutlookDraftWithAttachments(
   } catch (error) {
     if (error instanceof ApiError && isRecord(error.details) && error.details.upstreamCode === "feature_disabled") {
       throw new ApiError(409, "outlook_attachments_unavailable", "Outlook attachments are not turned on for this organization, so no draft was created.");
+    }
+    throw error;
+  }
+}
+
+async function uploadSlackFiles(
+  config: ServerConfig,
+  args: Record<string, unknown>,
+  context: Record<string, unknown>,
+  dependencies: CloudUploadDependencies,
+) {
+  if (config.readOnly) throw new ApiError(403, "read_only", "Server is read-only");
+  if (dependencies.approvedInChat !== true) {
+    throw new ApiError(403, "file_send_approval_required", "Approve this upload in the chat first. Nothing was uploaded to Slack.");
+  }
+  const fields = ["channelId", "threadTs", "initialComment", "connectionId", "paths"];
+  if (Object.keys(args).some((key) => !fields.includes(key))) {
+    throw new ApiError(400, "invalid_payload", "A Slack upload only accepts channelId, threadTs, initialComment, connectionId, and paths.");
+  }
+  const { channelId, threadTs, connectionId } = args;
+  if (typeof channelId !== "string" || !SLACK_CHANNEL_ID.test(channelId)) {
+    throw new ApiError(400, "invalid_payload", "channelId must be a Slack conversation ID, not a #name.");
+  }
+  if (threadTs !== undefined && (typeof threadTs !== "string" || !SLACK_THREAD_TS.test(threadTs))) {
+    throw new ApiError(400, "invalid_payload", "threadTs must be a Slack message timestamp, such as 1700000000.000100.");
+  }
+  const initialComment = args.initialComment === undefined ? undefined : readString(args, "initialComment");
+  if (initialComment !== undefined && (!initialComment || initialComment.length > SLACK_COMMENT_MAX_LENGTH)) {
+    throw new ApiError(400, "invalid_payload", "initialComment must be non-empty text of at most 4000 characters.");
+  }
+  if (connectionId !== undefined && (typeof connectionId !== "string" || !SLACK_CONNECTION_ID.test(connectionId))) {
+    throw new ApiError(400, "invalid_payload", "connectionId must identify a Slack connection.");
+  }
+  const paths = readPaths(args.paths);
+  if (!Array.isArray(args.paths) || paths.length !== args.paths.length || paths.length < 1 || paths.length > SLACK_UPLOAD_MAX_FILES) {
+    throw new ApiError(400, "invalid_payload", "paths must contain between one and ten non-empty workspace file paths.");
+  }
+
+  const form = new FormData();
+  await appendWorkspaceFiles(form, config, context, paths, dependencies.signal, { slack: true });
+  form.append("payload", JSON.stringify({ channelId, threadTs, initialComment, connectionId }));
+  try {
+    return await postDirectUpload(config, SLACK_DIRECT_UPLOAD_ROUTE, form, dependencies, dependencies.signal);
+  } catch (error) {
+    if (error instanceof ApiError && isRecord(error.details) && error.details.upstreamCode === "feature_disabled") {
+      throw new ApiError(409, "slack_uploads_unavailable", "Slack file uploads are not turned on for this organization, so nothing was uploaded.");
     }
     throw error;
   }
@@ -429,5 +538,6 @@ export async function callOpenWorkCloudUploadAction(
     return createGmailDraftWithAttachments(config, args, context, dependencies);
   }
   if (action === OUTLOOK_DRAFT_PERMISSION) return createOutlookDraftWithAttachments(config, args, context, dependencies);
+  if (action === SLACK_UPLOAD_PERMISSION) return uploadSlackFiles(config, args, context, dependencies);
   return null;
 }

@@ -10,7 +10,11 @@ import { t } from "@/i18n";
 import { TaskRecovery } from "@/components/chat/task-recovery";
 import { presentOpencodeSessionError, type OpencodeSessionErrorPresentation } from "../sync/session-error";
 import type { ComposerSettingsSection } from "@/react-app/domains/settings/library";
+import { THIS_COMPUTER_ID } from "@openwork/types/computer-picker";
 import { ReactSessionComposer } from "@/react-app/domains/session/surface/composer/composer";
+import { SessionHeaderComputerPicker } from "@/react-app/domains/session/surface/composer/session-computer-header";
+import { usePendingComputerStore } from "@/react-app/domains/session/surface/composer/pending-computer-store";
+import { useSessionComputer } from "@/react-app/domains/session/surface/composer/use-session-computer";
 import { WorkspaceRunModeMenu } from "@/react-app/domains/session/surface/composer/workspace-run-mode-menu";
 import { WorkspaceSandboxModePill } from "@/react-app/domains/session/surface/composer/sandbox-mode-pill";
 import {
@@ -91,10 +95,12 @@ export type NewTaskComposerProps = {
   busy: boolean;
   context: NewTaskComposerContext | null;
   sandboxModeControl?: ReactNode;
+  computerScope?: Pick<NewTaskComposerContext, "client" | "workspaceId"> & { draftKey: string };
 };
 
 export type NewTaskComposerHandoff = {
   destination?: NewSessionDestination;
+  draftKey?: string | null;
   submitted: ComposerSessionState;
   getContinuation: () => ComposerSessionState;
   consume?: () => void;
@@ -166,6 +172,17 @@ export function NewTaskComposer(props: NewTaskComposerProps) {
   const pluginConnectPushRef = useRef(0);
   const workspaceClient = context?.client ?? null;
   const workspaceId = context?.workspaceId ?? null;
+  const draftKey = (props.computerScope?.draftKey ?? context?.draftOwnerKey) || null;
+  const computerWorkspaceId = (props.computerScope?.workspaceId ?? context?.destination?.workspaceId ?? workspaceId) || null;
+  const computerClient = draftKey && computerWorkspaceId ? props.computerScope?.client ?? workspaceClient : null;
+  const computerTarget = useSessionComputer({
+    client: computerClient,
+    workspaceId: computerClient ? computerWorkspaceId : null,
+    sessionId: null,
+    draftKey,
+    busy: props.busy || pendingSubmission !== null,
+  });
+  const hasChosenComputer = usePendingComputerStore((state) => Boolean(draftKey && state.choices[draftKey]));
   const groupsByWorkspace = useSessionManagementStore((state) => state.groupsByWorkspace);
 
   useEffect(() => {
@@ -406,9 +423,17 @@ export function NewTaskComposer(props: NewTaskComposerProps) {
     setPendingSubmission(submitted);
     setSubmissionError(null);
     setDestinationError(null);
+    if (draftKey && computerTarget.visible && (
+      computerTarget.selectedId === THIS_COMPUTER_ID
+      || computerTarget.lockedCode === "local_sandbox"
+      || computerTarget.lockedCode === "local_sandbox_required"
+    )) {
+      usePendingComputerStore.getState().clear(draftKey);
+    }
     try {
       const work = props.onRunTask(resolved, submitted.attachments, {
         destination: context?.destination,
+        draftKey,
         submitted,
         getContinuation: () => snapshotComposerSessionState(submissionHolder.state),
         consume: () => {
@@ -503,17 +528,24 @@ export function NewTaskComposer(props: NewTaskComposerProps) {
       restoreComposer(failedSubmission);
       setFailedSubmission(null);
     }}>Clear the current draft to restore the unsent message</button> : null}
+    <SessionHeaderComputerPicker key={draftKey} target={computerTarget} />
     <ReactSessionComposer
+      computerMentions={computerTarget.visible && !computerTarget.lockedReason ? {
+        computers: computerTarget.computers,
+        selectedId: computerTarget.selectedId,
+        onSelect: computerTarget.select,
+      } : undefined}
       inlineSuggestions={context?.inlineSuggestions}
       contextControl={context?.destination?.workspaceId && context.workspaceOptions ? <NewTaskDestinationMenu
         destination={context.destination}
         workspaces={context.workspaceOptions}
         groupsByWorkspace={Object.fromEntries(context.workspaceOptions.map((workspace) => [workspace.id, groupsByWorkspace[workspace.id]?.groups ?? []]))}
-        hasDraft={Boolean(props.draft || attachments.length)}
+        hasDraft={Boolean(props.draft || attachments.length || (computerTarget.visible && hasChosenComputer))}
         workspaceChangeBlocked={draftHasWorkspaceFiles({ draft: props.draft, attachments, mentions })}
         disabled={pendingSubmission !== null || failedSubmission !== null}
         onChange={changeDestination}
         onDiscard={() => {
+          if (draftKey) usePendingComputerStore.getState().clear(draftKey);
           attachments.forEach(revokeAttachmentPreview);
           restoreComposer(emptyNewTaskComposerState());
           setSubmissionError(null);

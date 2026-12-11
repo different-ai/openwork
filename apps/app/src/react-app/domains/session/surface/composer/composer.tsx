@@ -3,6 +3,7 @@ import { useSessionExtensions } from "@/react-app/kernel/session-extensions";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import type { Agent } from "@opencode-ai/sdk/v2/client";
+import type { PickerComputer } from "@openwork/types/computer-picker";
 import { Check, ChevronDown, FileText, RefreshCw, Terminal, Zap } from "lucide-react";
 import { ComposerFrame } from "./composer-frame";
 import { ComposerSendButton } from "./composer-send-button";
@@ -73,12 +74,17 @@ import { formatRelativeTime } from "@/app/utils";
 import { filterSessionReferenceCandidates } from "./session-reference-search";
 import { AgentFace } from "@/react-app/design-system/agent-face";
 import { resolveExtensionIconSrc } from "@/react-app/design-system/extension-icon-src";
+import { ComputerKindIcon } from "./computer-picker";
+import { computerPickerRows } from "./computer-picker-model";
 
 import {
+  computerMentionSuggestions,
   filterMentionItems,
   filterPersonalAgentCandidates,
+  inlineMentionAtCaret,
   inlineMentionSuggestions,
   isSingleWordMentionQuery,
+  type ComputerMentionSuggestion,
   type MentionItem,
   type MentionSuggestion,
   type MentionTrigger,
@@ -162,6 +168,11 @@ type ComposerProps = {
   flush?: boolean;
   topAccessory?: ReactNode;
   runModeControl?: ReactNode;
+  computerMentions?: {
+    computers: readonly PickerComputer[];
+    selectedId: string | null;
+    onSelect: (computerId: string) => void;
+  };
   sandboxModeControl?: ReactNode;
   contextControl?: ReactNode;
 };
@@ -443,6 +454,11 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const legacyMentionQuery = activeMentionQuery ?? "";
   const mentionIsLatest = inlineMention !== null && (!activeSlashTrigger || inlineMention.offset > activeSlashTrigger.offset);
   const mentionTrigger = inlineSuggestions && mentionIsLatest && inlineMention.offset !== mentionDismissedAt ? inlineMention : null;
+  const computers = props.computerMentions?.computers;
+  const selectedComputerId = props.computerMentions?.selectedId ?? null;
+  const legacyComputerMentionTrigger = !inlineSuggestions && computers?.length && inlineMention
+    && inlineMention.offset !== mentionDismissedAt && !isSingleWordMentionQuery(inlineMention.query)
+    ? inlineMention : null;
   const mentionQuery = inlineSuggestions ? mentionTrigger?.query ?? "" : legacyMentionQuery;
   const mentionSearchActive = inlineSuggestions ? mentionTrigger !== null && isSingleWordMentionQuery(mentionQuery) : mentionOpen;
   const handleInlineMentionChange = useCallback((next: MentionTrigger | null) => {
@@ -454,8 +470,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     if (next) setMenuIndex(0);
   }, []);
   const dismissMentionMenu = () => {
-    if (inlineSuggestions) setMentionDismissedAt(inlineMention?.offset ?? null);
-    else setMentionOpen(false);
+    if (inlineSuggestions || legacyComputerMentionTrigger) setMentionDismissedAt(inlineMention?.offset ?? null);
+    if (!inlineSuggestions) setMentionOpen(false);
   };
   const nonDefaultAgents = useMemo(() => agents.filter(isNonDefaultAgent), [agents]);
   const showAgentPicker = props.selectedAgent !== null;
@@ -808,17 +824,28 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     if (!slashQuery) return slashItems.slice(0, 8);
     return fuzzysort.go(slashQuery, slashItems, { keys: ["name", "description"], limit: 8 }).map((entry) => entry.obj);
   }, [inlineSuggestions, slashItems, legacySlashOpen, slashQuery, slashTrigger]);
+  const computerRows = useMemo(() => {
+    if (!computers?.length) return [];
+    const { recent, inactive } = computerPickerRows({ computers, selectedId: selectedComputerId, now: Date.now(), lockedReason: null });
+    return [...recent, ...inactive];
+  }, [computers, selectedComputerId]);
   const mentionFiltered = useMemo<MentionSuggestion[]>(() => {
-    if (inlineSuggestions && !mentionTrigger || !inlineSuggestions && !mentionOpen) return [];
-    if (inlineSuggestions && mentionTrigger) {
-      return inlineMentionSuggestions(mentionItems, sessionReferences?.candidates() ?? [], mentionTrigger.query, props.sessionId, personalAgentMentions, sessionAgents);
+    if (inlineSuggestions) {
+      if (!mentionTrigger) return [];
+      return inlineMentionSuggestions(
+        mentionItems, sessionReferences?.candidates() ?? [], mentionTrigger.query,
+        props.sessionId, personalAgentMentions, sessionAgents, computerRows,
+      );
     }
+    if (legacyComputerMentionTrigger) return computerMentionSuggestions(computerRows, legacyComputerMentionTrigger.query);
+    if (!mentionOpen) return [];
     return [
       ...filterPersonalAgentCandidates(personalAgentMentions, mentionQuery, 4)
         .map((agent): MentionSuggestion => ({ id: `personal-agent:${agent.id}`, kind: "personal-agent", agent })),
+      ...computerMentionSuggestions(computerRows, mentionQuery),
       ...filterMentionItems(mentionItems, mentionQuery),
     ];
-  }, [inlineSuggestions, mentionTrigger, mentionItems, sessionReferences, props.sessionId, personalAgentMentions, sessionAgents, mentionOpen, mentionQuery]);
+  }, [inlineSuggestions, mentionTrigger, mentionItems, sessionReferences, props.sessionId, personalAgentMentions, sessionAgents, mentionOpen, mentionQuery, computerRows, legacyComputerMentionTrigger]);
   const sessionFiltered = useMemo(() => {
     if (!sessionMenuOpen || !sessionReferences) return [];
     return filterSessionReferenceCandidates(sessionReferences.candidates(), sessionQuery, { excludeSessionId: props.sessionId });
@@ -849,7 +876,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const expandedAttachment = props.attachments.find((attachment) => attachment.id === expandedAttachmentId);
 
   const slashMenuOpen = inlineSuggestions ? slashFiltered.length > 0 : legacySlashOpen;
-  const mentionMenuOpen = inlineSuggestions ? mentionFiltered.length > 0 : mentionOpen;
+  const mentionMenuOpen = inlineSuggestions || legacyComputerMentionTrigger ? mentionFiltered.length > 0 : mentionOpen;
   const activeMenu = slashMenuOpen ? "slash" : mentionMenuOpen ? "mention" : sessionMenuOpen ? "session" : null;
   const activeItems: readonly unknown[] = activeMenu === "slash"
     ? slashFiltered
@@ -1161,11 +1188,37 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     return true;
   };
 
-  const applyMentionSuggestion = (item: MentionSuggestion) => item.kind === "task"
-    ? applySessionReferenceSelection(item.candidate)
-    : item.kind === "personal-agent"
-      ? applyPersonalAgentSelection(item.agent)
-      : applyMentionSelection(item);
+  const applyComputerSelection = (item: ComputerMentionSuggestion) => {
+    const editor = editorRef.current;
+    const target = props.computerMentions;
+    if (!editor || !target) return false;
+    const trigger = mentionTrigger ?? legacyComputerMentionTrigger;
+    let draft: string | null;
+    if (trigger && !isSingleWordMentionQuery(trigger.query)) {
+      const caret = editor.draftOffsetAtSelection();
+      if (caret === null) return false;
+      const match = inlineMentionAtCaret(props.draft, caret);
+      if (match?.offset !== trigger.offset || match.query !== trigger.query) return false;
+      draft = props.draft.slice(0, match.offset) + props.draft.slice(match.end);
+    } else {
+      draft = editor.insertMentionAtSelection("agent", "", inlineSuggestions);
+    }
+    if (draft === null) return false;
+    props.onDraftChange(draft);
+    setMentionOpen(false);
+    editor.focus();
+    target.onSelect(item.row.id);
+    return true;
+  };
+
+  const applyMentionSuggestion = (item: MentionSuggestion) => {
+    switch (item.kind) {
+      case "task": return applySessionReferenceSelection(item.candidate);
+      case "personal-agent": return applyPersonalAgentSelection(item.agent);
+      case "computer-target": return applyComputerSelection(item);
+      default: return applyMentionSelection(item);
+    }
+  };
 
   const acceptActiveItem = () => {
     if (!activeItems.length) return false;
@@ -1528,6 +1581,80 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     </button>
   );
 
+  const renderComputerOption = (item: ComputerMentionSuggestion, index: number) => {
+    const { row } = item;
+    return (
+      <button
+        key={item.id}
+        ref={(element) => {
+          menuItemRefs.current[index] = element;
+        }}
+        type="button"
+        role="option"
+        aria-selected={index === menuIndex}
+        tabIndex={-1}
+        title={t("composer.computer_picker_mention", { computer: row.name })}
+        data-composer-mention-kind="computer"
+        data-computer-id={row.id}
+        className={composerSuggestionRowClass(index === menuIndex)}
+        onMouseMove={() => setMenuIndex(index)}
+        onClick={() => applyMentionSuggestion(item)}
+      >
+        <ComputerKindIcon kind={row.kind} className="mt-0.5 shrink-0 text-gray-9" />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-baseline gap-2">
+            <span className={row.group === "inactive" ? "truncate text-xs font-semibold text-gray-10" : "truncate text-xs font-semibold"}>
+              {row.name}
+            </span>
+            {row.differentiator ? (
+              <span className="max-w-1/2 shrink-0 truncate text-xs text-gray-10" title={row.differentiator}>
+                {row.differentiator}
+              </span>
+            ) : null}
+          </span>
+          <span className="block truncate text-xs text-gray-10">{row.description}</span>
+        </span>
+      </button>
+    );
+  };
+
+  const renderMentionOption = (item: MentionSuggestion, index: number) => {
+    if (item.kind === "task") return renderTaskOption(item.candidate, index);
+    if (item.kind === "personal-agent") return renderPersonalAgentOption(item.agent, index);
+    if (item.kind === "computer-target") return renderComputerOption(item, index);
+    return (
+      <button
+        key={item.id}
+        ref={(element) => {
+          menuItemRefs.current[index] = element;
+        }}
+        type="button"
+        role="option"
+        aria-selected={index === menuIndex}
+        tabIndex={-1}
+        className={composerSuggestionRowClass(index === menuIndex)}
+        onMouseMove={() => setMenuIndex(index)}
+        onClick={() => {
+          applyMentionSuggestion(item);
+        }}
+      >
+        {item.kind === "agent" ? (
+          <Zap size={14} className="mt-0.5 shrink-0 text-gray-9" />
+        ) : (
+          <FileText size={14} className="mt-0.5 shrink-0 text-gray-9" />
+        )}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-xs font-semibold">@{item.label}</span>
+          <span className="block truncate text-xs text-gray-10">
+            {item.description ? item.description : item.kind === "agent"
+              ? t("composer.agent_label")
+              : t("composer.file_kind")}
+          </span>
+        </span>
+      </button>
+    );
+  };
+
   const renderMentionMenu = () => (
     <ComposerSuggestionMenu
       open={activeMenu === "mention" && mentionFiltered.length > 0}
@@ -1536,41 +1663,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       onDismiss={dismissMentionMenu}
     >
       <div role="listbox" aria-label={t("composer.mentions_label")} className="flex flex-col gap-0.5">
-        {mentionFiltered.map((item, index) => item.kind === "task"
-          ? renderTaskOption(item.candidate, index)
-          : item.kind === "personal-agent"
-            ? renderPersonalAgentOption(item.agent, index)
-            : (
-          <button
-            key={item.id}
-            ref={(element) => {
-              menuItemRefs.current[index] = element;
-            }}
-            type="button"
-            role="option"
-            aria-selected={index === menuIndex}
-            tabIndex={-1}
-            className={composerSuggestionRowClass(index === menuIndex)}
-            onMouseMove={() => setMenuIndex(index)}
-            onClick={() => {
-              applyMentionSuggestion(item);
-            }}
-          >
-            {item.kind === "agent" ? (
-              <Zap size={14} className="mt-0.5 shrink-0 text-gray-9" />
-            ) : (
-              <FileText size={14} className="mt-0.5 shrink-0 text-gray-9" />
-            )}
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-xs font-semibold">@{item.label}</span>
-              <span className="block truncate text-xs text-gray-10">
-                {item.description ? item.description : item.kind === "agent"
-                  ? t("composer.agent_label")
-                  : t("composer.file_kind")}
-              </span>
-            </span>
-          </button>
-        ))}
+        {mentionFiltered.map(renderMentionOption)}
       </div>
     </ComposerSuggestionMenu>
   );
@@ -1683,7 +1776,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               placeholder={followUpSuggestion ?? extensionPlaceholder ?? t("composer.placeholder")}
               placeholderShortcut={followUpSuggestion ? "Tab" : undefined}
               onChange={dictation.edit}
-              onInlineMentionChange={inlineSuggestions ? handleInlineMentionChange : undefined}
+              onInlineMentionChange={inlineSuggestions || computers?.length ? handleInlineMentionChange : undefined}
               onMentionQueryChange={inlineSuggestions ? undefined : setActiveMentionQuery}
               onSlashQueryChange={inlineSuggestions ? handleSlashTriggerChange : undefined}
               onSessionReferenceQueryChange={!inlineSuggestions && sessionReferencesEnabled ? handleSessionTriggerChange : undefined}

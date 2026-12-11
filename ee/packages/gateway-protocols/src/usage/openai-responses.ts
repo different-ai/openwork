@@ -1,15 +1,15 @@
-import { captureResponseIdentity, createSseUsageParser, emptyUsage, hasUsage, isRecord, readNumber } from "@openwork-ee/gateway-protocols/usage/shared"
-import type { ParsedUsage, UsageParser } from "@openwork-ee/gateway-protocols/usage/shared"
+import { captureResponseIdentity, createSseUsageParser, emptyUsage, hasUsage, isRecord, readNumber, readReportedCost } from "@openwork-ee/gateway-protocols/usage/shared"
+import type { ParsedUsage, UsageParser, UsageCostOptions } from "@openwork-ee/gateway-protocols/usage/shared"
 
 const terminalEventTypes = new Set(["response.completed", "response.incomplete"])
 
-function applyResponse(target: ParsedUsage, response: unknown, options: { usage: boolean }) {
+function applyResponse(target: ParsedUsage, response: unknown, options: UsageCostOptions & { usage: boolean }) {
   if (!isRecord(response)) return
   captureResponseIdentity(target, response)
   if (typeof response.model === "string") target.model = response.model
   if (!options.usage || !isRecord(response.usage)) return
   const usage = response.usage
-  target.costUsd = readNumber(usage.cost) ?? target.costUsd
+  target.costUsd = readReportedCost(usage, options) ?? target.costUsd
   const inputDetails = isRecord(usage.input_tokens_details) ? usage.input_tokens_details : null
   const outputDetails = isRecord(usage.output_tokens_details) ? usage.output_tokens_details : null
   target.inputTokens = readNumber(usage.input_tokens)
@@ -20,17 +20,17 @@ function applyResponse(target: ParsedUsage, response: unknown, options: { usage:
   target.found = hasUsage(target)
 }
 
-function applyEvent(target: ParsedUsage, event: unknown) {
+function applyEvent(target: ParsedUsage, event: unknown, options: UsageCostOptions) {
   if (!isRecord(event) || typeof event.type !== "string") return
-  applyResponse(target, event.response, { usage: terminalEventTypes.has(event.type) })
+  applyResponse(target, event.response, { ...options, usage: terminalEventTypes.has(event.type) })
 }
 
-export function parseOpenAiResponsesJsonUsage(body: unknown): ParsedUsage {
+export function parseOpenAiResponsesJsonUsage(body: unknown, options: UsageCostOptions = {}): ParsedUsage {
   const usage = emptyUsage()
-  applyResponse(usage, body, { usage: true })
+  applyResponse(usage, body, { ...options, usage: true })
   return usage
 }
 
-export function createOpenAiResponsesSseUsageParser(options: { maxBufferLength?: number } = {}): UsageParser {
-  return createSseUsageParser(applyEvent, options)
+export function createOpenAiResponsesSseUsageParser(options: UsageCostOptions & { maxBufferLength?: number } = {}): UsageParser {
+  return createSseUsageParser((target, event) => applyEvent(target, event, options), options)
 }

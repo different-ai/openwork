@@ -56,6 +56,7 @@ async function bootPackagedDesktop(name, binary, timeout) {
       ...process.env,
       OPENWORK_EVAL_ELECTRON_BINARY: binary,
       OPENWORK_EVAL_ENTERPRISE_ACTIVATION_SMOKE: flavor === "enterprise" ? "1" : "",
+      ...(flavor === "enterprise" ? { OPENWORK_ENTERPRISE_ACTIVATION_AUTO_CONFIRM: "1" } : {}),
       OPENWORK_EVAL_ELECTRON_RESOURCES_PREPARED: "1",
       OPENWORK_EVAL_ENGINE: "v1",
       OPENWORK_EVAL_SURFACES_DIR: join(output, "profiles", name),

@@ -925,13 +925,15 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
         joinRole: z.enum(["member", "admin", "super-admin"]).optional().describe("What people who join become; default super-admin"),
         withConnectors: z.boolean().optional().describe("Add the fictional workplace connectors (default true)"),
         modelIds: z.array(z.string()).min(1).max(SANDBOX_MAX_MODELS).optional().describe("AI Gateway models this sandbox gets, as ids from the sandbox provider's catalog; omitted uses the deployment's list (defaults.gatewayModels). Needs a sandbox model key on the deployment: den_sandbox_list returns defaults.modelChoice true."),
+        demoFeatures: z.boolean().optional().describe("Enable available demo features (default true)"),
+        starterData: z.boolean().optional().describe("Add sample teams, a spend limit and a sample agent when available (default true)"),
       }),
     },
-    async ({ name, days, memberLimit, creditUsd, allowedEmailDomains, joinRole, withConnectors, modelIds }) =>
+    async ({ name, days, memberLimit, creditUsd, allowedEmailDomains, joinRole, withConnectors, modelIds, demoFeatures, starterData }) =>
       writeScopeMissing("den_sandbox_create") ?? run(async () => {
         await sandboxesOn()
         const input = sandboxCreateInputSchema.safeParse({
-          name, days, memberLimit, allowedEmailDomains: allowedEmailDomains ?? [], joinRole,
+          name, days, memberLimit, allowedEmailDomains: allowedEmailDomains ?? [], joinRole, demoFeatures, starterData,
           connectorBaseUrl: withConnectors === false ? null : (await sandboxDefaults()).workplaceUrl,
           ...(creditUsd === undefined ? {} : { creditUsd }),
           ...(modelIds === undefined ? {} : { modelIds }),

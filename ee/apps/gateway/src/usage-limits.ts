@@ -10,6 +10,7 @@ import {
   gatewayUsageLimitResponse,
 } from "@openwork/types/den/gateway-usage-limits"
 import type { GatewayRequestProtocol } from "@openwork/types/den/gateway"
+import type { ProtocolFamily } from "@openwork-ee/gateway-upstreams"
 import { loadPricingCatalogFromFile, type PricingCatalog } from "./pricing.js"
 
 export type GatewayUsagePreflight = {
@@ -20,13 +21,28 @@ export type GatewayUsagePreflight = {
   upstreamPath: string
   deferred: boolean
   priced?: boolean
+  tokenCount?: boolean
   inferenceProviderId?: string
+}
+
+export function isFreeTokenCount(family: ProtocolFamily, upstreamPath: string): boolean {
+  switch (family) {
+    case "google":
+    case "google_vertex":
+      return upstreamPath.endsWith(":countTokens")
+    case "anthropic":
+    case "microsoft_foundry":
+      return upstreamPath.endsWith("/messages/count_tokens")
+    default:
+      return false
+  }
 }
 
 export function isGatewayUsageAccountable(
   input: GatewayUsagePreflight,
   pricing: PricingCatalog | null,
 ): boolean {
+  if (input.tokenCount) return true
   if (input.deferred || input.protocol === "passthrough" || input.modelId === null) return false
 
   const reportsCost =

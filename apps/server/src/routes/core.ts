@@ -392,8 +392,9 @@ export function registerCoreRoutes(options: RegisterCoreRoutesOptions): void {
     }
     const approvedDriveFile = takeApprovedDriveUpload(ctx.request);
     if (approvedDriveFile) ensureWritable(config);
+    const approvedInChat = takeFileSendApproved(ctx.request);
     const body = await readJsonBody(ctx.request);
-    return jsonResponse(await callExperimentalExtensionAction(config, env, body, await getConnectSnapshot(config, { ...connectSnapshotBaseOptions, ...connectSnapshotOptionsFromBody(body) }), ctx.request.signal, approvedDriveFile));
+    return jsonResponse(await callExperimentalExtensionAction(config, env, body, await getConnectSnapshot(config, { ...connectSnapshotBaseOptions, ...connectSnapshotOptionsFromBody(body) }), ctx.request.signal, approvedDriveFile, approvedInChat));
   });
 
   addRoute(routes, "POST", "/experimental/drive-files/call", "client", async (ctx) => {

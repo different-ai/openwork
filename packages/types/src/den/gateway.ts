@@ -191,6 +191,7 @@ export interface GatewayProviderCredentialSummary {
   kind: InferenceProviderCredentialKind;
   status: InferenceProviderCredentialStatus;
   expiresAt: string | null;
+  externalId?: string;
 }
 
 export interface GatewayProviderSummary {
@@ -281,6 +282,7 @@ export interface GatewayTrueFoundryStatus {
   hasAdminKey: boolean;
   lastSyncedAt: string | null;
   lastSyncError: string | null;
+  discoveryWarning?: string | null;
   modelCount: number;
   availableModels: Array<{ id: string; name: string }>;
   selectedModelIds: string[] | null;

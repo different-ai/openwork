@@ -6,8 +6,9 @@ import {
   type AgentPermissionSetting,
   type AgentPermissionSettings,
 } from "@openwork/types/den/agent-permissions"
+import type { PrivateValueRule } from "@openwork/types/den/private-value-layers"
 import type { AuditChangeEventInput } from "../request-capture.js"
-import { AUDIT_TEXT_WITHHELD, auditChangeEvent, organizationParent, relatedResource, targetResource, type AuditSnapshot } from "./snapshot.js"
+import { AUDIT_TEXT_WITHHELD, auditChangeEvent, auditText, organizationParent, relatedResource, targetResource, type AuditSnapshot } from "./snapshot.js"
 
 export type AgentPermissionAuditScope =
   | { kind: "everyone" }
@@ -16,6 +17,7 @@ export type AgentPermissionAuditScope =
 export type AgentPermissionAuditState = {
   policyId: string | null
   settings: AgentPermissionSettings
+  privateValueRules?: PrivateValueRule[]
 }
 
 function patternList(patterns: readonly string[] | undefined): string[] {
@@ -32,6 +34,13 @@ function serializePolicy(scope: AgentPermissionAuditScope, state: AgentPermissio
   const snapshot: AuditSnapshot = {
     scope: scope.kind,
     teamId: scope.kind === "team" ? scope.teamId : null,
+    ...(state.privateValueRules ? { privateValueRules: state.privateValueRules.map((rule) => ({
+      id: auditText(rule.id), dial: rule.dial,
+      secretPattern: rule.secret === "*" || rule.secret === "pasted" ? rule.secret : AUDIT_TEXT_WITHHELD,
+      place: rule.place.includes(":") ? `${rule.place.split(":", 1)[0]}:${AUDIT_TEXT_WITHHELD}` : rule.place,
+      ...(rule.locked !== undefined ? { locked: rule.locked } : {}),
+      ...(rule.note !== undefined ? { note: AUDIT_TEXT_WITHHELD } : {}),
+    })) } : {}),
   }
   for (const definition of agentPermissionDefinitions) snapshot[definition.key] = serializeSetting(definition, state.settings[definition.key])
   return snapshot
@@ -101,12 +110,14 @@ export function agentPermissionPolicyChangedEvent(
   after: AgentPermissionAuditState,
 ): AuditChangeEventInput | null {
   const removed = scope.kind === "team" && after.policyId === null
+  const markers = withheldPatternMarkers(before.settings, after.settings)
+  if (JSON.stringify(before.privateValueRules ?? []) !== JSON.stringify(after.privateValueRules ?? [])) markers.push("privateValueRules")
   return auditChangeEvent({
     action: removed ? "agent_permission_policy.removed" : "agent_permission_policy.updated",
     resources: resources(organizationId, scope, before.policyId ?? after.policyId),
     before: serializePolicy(scope, before),
     after: serializePolicy(scope, after),
-    markers: withheldPatternMarkers(before.settings, after.settings),
+    markers,
     annotations: { permissionChanges: permissionChanges(scope, before.settings, after.settings) },
   })
 }

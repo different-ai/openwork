@@ -108,8 +108,8 @@ export function GatewayMemberUsageSections() {
     <>
       <UsageSettingsSection title="Past 30 days" detail={`UTC, ${usage.from} to ${usage.to}`} testId="gateway-member-usage">
         <div className="grid grid-cols-2 divide-x divide-border sm:grid-cols-4" data-testid="gateway-member-usage-metrics">
-          <Figure label="Spend" value={metrics.spendMicroUsd === null ? "Unknown" : formatGatewaySpend(metrics.spendMicroUsd)}
-            detail={metrics.unpricedRequests ? `${metrics.unpricedRequests.toLocaleString()} without a price yet` : "Approximate"} />
+          <Figure label={metrics.spendCoverage === "partial" ? "Partial spend" : "Spend"} value={metrics.spendMicroUsd === null ? "Unknown" : formatGatewaySpend(metrics.spendMicroUsd)}
+            detail={metrics.unpricedRequests ? `${metrics.unpricedRequests.toLocaleString()} without a price yet` : metrics.spendCoverage === "complete" ? "Approximate" : "Some without a price yet"} />
           <Figure label="Requests" value={metrics.requests === null ? "—" : metrics.requests.toLocaleString()} />
           <Figure label="Tokens" value={metrics.tokens.toLocaleString()} />
           <Figure label="Top model" value={metrics.topModel?.label ?? "None yet"} />
@@ -124,7 +124,7 @@ export function GatewayMemberUsageSections() {
         {!totals.length ? <Row><span className="text-muted-foreground">No AI Gateway requests in the past 30 days.</span></Row> : null}
       </UsageSettingsSection>
       <UsageSettingsSection title="Models you can use" testId="gateway-member-usage-catalog"
-        detail={measured ? `What your past 30 days would have cost on each, at listed prices` : "Listed prices for the models shared with you"}>
+        detail={measured ? "Not your spend: what your past 30 days would have cost if all of it ran on each model, at listed prices" : "Listed prices for the models shared with you"}>
         {comparison.rows.map((row) => (
           <Row key={`${row.model.providerName}:${row.model.seriesId}`} testId="gateway-member-usage-catalog-row">
             <span className="flex min-w-0 flex-1 flex-col">
@@ -136,7 +136,7 @@ export function GatewayMemberUsageSections() {
             </span>
             <span className="shrink-0 text-right tabular-nums">
               {row.estimateMicroUsd === null ? <span className="text-xs text-muted-foreground">No listed price</span>
-                : measured ? <span className="text-foreground">{formatGatewaySpend(row.estimateMicroUsd)}</span> : null}
+                : measured ? <span className="flex flex-col"><span className="text-foreground">{formatGatewaySpend(row.estimateMicroUsd)}</span><span className="text-xs text-muted-foreground">if only this model</span></span> : null}
             </span>
           </Row>
         ))}

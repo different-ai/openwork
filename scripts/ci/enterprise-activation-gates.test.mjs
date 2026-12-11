@@ -32,15 +32,26 @@ test("Quick check executes the Enterprise activation, routing, split-origin and 
   const quick = workflow("quick-check");
   const staticJob = job(quick, "quick-static");
   const desktopJob = job(quick, "desktop-build");
-  requireCommand(staticJob, ["apps/desktop/electron/enterprise-activation-ipc.test.mjs"], ["node", "--test"]);
+  requireCommand(staticJob, [
+    "apps/desktop/electron/enterprise-activation-confirm.test.mjs",
+    "apps/desktop/electron/desktop-distribution.test.mjs",
+  ], ["node", "--test"]);
   requireCommand(staticJob, ["scripts/check-enterprise-docs-parity.mjs"], ["node"]);
   requireCommand(staticJob, ["scripts/ci/enterprise-activation-gates.test.mjs"], ["node", "--test"]);
-  requireCommand(desktopJob, ["apps/desktop/electron/connect-link-branding.test.mjs"], ["node", "--test"]);
+  requireCommand(desktopJob, [
+    "apps/desktop/electron/connect-link-branding.test.mjs",
+    "apps/desktop/electron/enterprise-activation-ipc.test.mjs",
+    "apps/desktop/electron/enterprise-activation-regressions.test.mjs",
+  ], ["node", "--test"]);
   requireCommand(desktopJob, [
     "tests/den-signin-routing.test.ts",
     "tests/den-org-session.test.ts",
     "tests/enterprise-activation-prefill.test.ts",
     "tests/control-plane-display.test.ts",
+    "tests/activation-declined.test.ts",
+    "tests/den-handoff-activation-origin.test.ts",
+    "tests/enterprise-activation-validity.test.ts",
+    "tests/enterprise-signin-activation-request.test.ts",
   ], ["apps/app", "bun", "test"]);
   requireCommand(desktopJob, ["test/enterprise-split-origin-app-host.test.ts"], ["apps/server", "bun", "test"]);
 });

@@ -1,8 +1,9 @@
+import { applyFederatedAttribution } from "./credentials/federated-attribution.js"
 import { requestOutcome } from "./request-outcome.js"
 import { isDeepStrictEqual } from "node:util"
 import { normalizeBedrockGuardrailResponse } from "@openwork-ee/gateway-protocols"
 import { applyBedrockGuardrail, hasBedrockGuardrail, hasClientBedrockGuardrail } from "@openwork-ee/gateway-upstreams"
-import { bedrockGuardrailsEnabled } from "./features.js"
+import { bedrockGuardrailsEnabled, vertexAiScopeEnabled } from "./features.js"
 import { and, eq } from "@openwork-ee/den-db/drizzle"
 import { GatewayProviderModelTable, GatewayProviderTable } from "@openwork-ee/den-db"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
@@ -35,7 +36,7 @@ import { gatewayLog } from "./log.js"
 import { respondBeforeUpstream } from "./early-response.js"
 import type { EarlyStreamProtocol } from "./early-response.js"
 import { createRequestLogRecorder, REQUEST_LOG_UNAVAILABLE_MESSAGE } from "./request-log.js"
-import { checkGatewayUsage, type CheckGatewayUsage } from "./usage-limits.js"
+import { checkGatewayUsage, isFreeTokenCount, type CheckGatewayUsage } from "./usage-limits.js"
 import type { InsertRequestLog, RequestLogRecorder, RequestLogRecorderDependencies } from "./request-log.js"
 import type { ParsedUsage, UsageParser, ReasoningStore } from "@openwork-ee/gateway-protocols"
 import { autoRouterIdFromModel } from "@openwork/types/den/auto-router"
@@ -62,6 +63,7 @@ export type LoadGatewayProvider = (input: {
 
 export type GatewayDependencies = {
   bedrockGuardrailsEnabled: (organizationId: string) => Promise<boolean>
+  vertexAiScopeEnabled: (organizationId: string) => Promise<boolean>
   checkUsage: CheckGatewayUsage
   fetch: typeof fetch
   insertRequestLog: InsertRequestLog
@@ -548,14 +550,14 @@ function upstreamOutcome(upstream: Response): GatewayRequestOutcome {
   return upstream.ok ? "ok" : "upstream_error"
 }
 
-function parseJsonUsage(protocol: GatewayRequestProtocol, body: unknown): ParsedUsage | null {
+function parseJsonUsage(protocol: GatewayRequestProtocol, body: unknown, trueFoundry = false): ParsedUsage | null {
   switch (protocol) {
     case "openai_chat":
-      return parseOpenAiChatJsonUsage(body)
+      return parseOpenAiChatJsonUsage(body, { trueFoundry })
     case "openai_responses":
-      return parseOpenAiResponsesJsonUsage(body)
+      return parseOpenAiResponsesJsonUsage(body, { trueFoundry })
     case "anthropic_messages":
-      return parseAnthropicMessagesJsonUsage(body)
+      return parseAnthropicMessagesJsonUsage(body, { trueFoundry })
     case "google_generate_content":
       return parseGoogleGenerateContentJsonUsage(body)
     case "bedrock_converse":
@@ -565,18 +567,18 @@ function parseJsonUsage(protocol: GatewayRequestProtocol, body: unknown): Parsed
   }
 }
 
-function createStreamUsageParser(protocol: GatewayRequestProtocol, contentType: string | null): UsageParser | null {
+function createStreamUsageParser(protocol: GatewayRequestProtocol, contentType: string | null, trueFoundry: boolean): UsageParser | null {
   if (protocol === "bedrock_converse" && isAwsEventStreamContentType(contentType)) {
     return createBedrockConverseEventStreamUsageParser()
   }
   if (isEventStreamContentType(contentType)) {
     switch (protocol) {
       case "openai_chat":
-        return createOpenAiChatSseUsageParser()
+        return createOpenAiChatSseUsageParser({ trueFoundry })
       case "openai_responses":
-        return createOpenAiResponsesSseUsageParser()
+        return createOpenAiResponsesSseUsageParser({ trueFoundry })
       case "anthropic_messages":
-        return createAnthropicMessagesSseUsageParser()
+        return createAnthropicMessagesSseUsageParser({ trueFoundry })
       case "google_generate_content":
         return createGoogleGenerateContentSseUsageParser()
       case "passthrough":
@@ -585,7 +587,7 @@ function createStreamUsageParser(protocol: GatewayRequestProtocol, contentType: 
     }
   }
   if (isJsonContentType(contentType) && parseJsonUsage(protocol, null)) {
-    return createJsonBodyUsageParser((body) => parseJsonUsage(protocol, body) ?? emptyUsage())
+    return createJsonBodyUsageParser((body) => parseJsonUsage(protocol, body, trueFoundry) ?? emptyUsage())
   }
   return null
 }
@@ -613,9 +615,9 @@ function relayStreamResponse(
   headers: Headers,
   recorder: RequestLogRecorder,
   lifetime: ReturnType<typeof upstreamLifetime>,
-  sseKeepaliveMs = env.relayKeepaliveMs,
-  leadingHeartbeatEmitted: boolean | (() => boolean) = false,
+  options: { trueFoundry: boolean; sseKeepaliveMs: number; leadingHeartbeatEmitted: () => boolean },
 ) {
+  const resolvedModel = options.trueFoundry ? upstream.headers.get("x-tfy-resolved-model")?.trim() ?? null : null
   if (!upstream.body) {
     lifetime.dispose()
     void recorder.finish({
@@ -623,12 +625,13 @@ function relayStreamResponse(
       outcome: upstreamOutcome(upstream),
       upstreamRequestId: upstreamRequestId(upstream.headers),
       responseBytes: 0,
+      resolvedModel,
     })
     return new Response(null, { status: upstream.status, statusText: upstream.statusText, headers })
   }
 
   const contentType = upstream.headers.get("content-type")
-  const parser = createStreamUsageParser(protocol, contentType)
+  const parser = createStreamUsageParser(protocol, contentType, options.trueFoundry)
   const decoder = new TextDecoder()
   let responseBytes = 0
   const finish = (outcome: GatewayRequestOutcome, errorCode?: string) => {
@@ -641,6 +644,7 @@ function relayStreamResponse(
       errorCode,
       upstreamRequestId: upstreamRequestId(upstream.headers),
       responseBytes,
+      resolvedModel,
     })
   }
   const plaintextEventStream = isEventStreamContentType(contentType)
@@ -662,7 +666,7 @@ function relayStreamResponse(
       })
       finish(outcome, lifetime.timedOut ? "upstream_timeout" : undefined)
     },
-  }, lifetime, plaintextEventStream ? { sseKeepaliveMs, leadingHeartbeatEmitted } : undefined)
+  }, lifetime, plaintextEventStream ? options : undefined)
   return new Response(body, { status: upstream.status, statusText: upstream.statusText, headers })
 }
 
@@ -757,6 +761,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
   const learnedOutputLimits = createLearnedOutputLimits()
   const dependencies: GatewayDependencies = {
     bedrockGuardrailsEnabled: input.bedrockGuardrailsEnabled ?? bedrockGuardrailsEnabled,
+    vertexAiScopeEnabled: input.vertexAiScopeEnabled ?? vertexAiScopeEnabled,
     checkUsage: input.checkUsage ?? checkGatewayUsage,
     fetch: input.fetch,
     insertRequestLog: input.insertRequestLog,
@@ -964,8 +969,25 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       prepared.url.pathname = prepared.url.pathname.replace(/^\/v1(?=\/)/, apiPath)
     }
 
+    let vertexAiScope = false
+    if (resolved.family === "google_vertex" || resolved.family === "google_vertex_anthropic") {
+      try { vertexAiScope = await dependencies.vertexAiScopeEnabled(identity.organizationId) } catch {
+        startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
+        return reject(gatewayError(503, "vertex_scope_unavailable", "Your organization's Google access scope could not be verified. Retry shortly or contact your administrator."), "vertex_scope_unavailable", "Vertex scope unavailable")
+      }
+    }
+    if (vertexAiScope && prepared.url.pathname.endsWith(":countTokens")) {
+      startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
+      return reject(
+        gatewayError(400, "vertex_scope_unsupported", "Your organization is limited to the Vertex AI scope, which Google does not accept for token counting. Ask your administrator to allow the Google Cloud scope.", { provider_id: provider.id }),
+        "vertex_scope_unsupported",
+        "Token counting needs the Google Cloud scope",
+      )
+    }
+
     const credential = await resolveUpstreamCredential({
       provider,
+      vertexAiScope,
       scope,
       selection,
       envNames: catalog?.env ?? [],
@@ -1062,7 +1084,10 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       upstreamOrigin: prepared.url.origin,
       upstreamPath: prepared.url.pathname,
       deferred: prepared.json?.background === true || prepared.json?.async === true || prepared.json?.deferred === true,
-      priced: requestPricing && selection.upstreamModel ? requestPricing.getModelPrice(provider.provider_id, selection.upstreamModel) !== null : undefined,
+      priced: requestPricing && selection.upstreamModel
+        ? requestPricing.getModelPrice(provider.provider_id, selection.upstreamModel) != null
+        : undefined,
+      tokenCount: isFreeTokenCount(resolved.family, prepared.url.pathname),
       inferenceProviderId: provider.id,
     })
     startRecorder({
@@ -1083,6 +1108,9 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     let guardrailApplied = false
     const authenticate = () => {
       const headers = buildUpstreamHeaders(request, resolved.family, catalog?.requestHeaders ?? [], openworkRequestId)
+      if (prepared.json && applyFederatedAttribution(credential.credentialKind, identity.orgMembershipId, resolved.family, prepared.url, headers, prepared.json)) {
+        prepared.body = JSON.stringify(prepared.json)
+      }
       const guarded = applyBedrockGuardrail({ enabled: guardrailsEnabled, settings: provider.settings, family: resolved.family, url: prepared.url, headers, body: prepared.body })
       if ("error" in guarded) return guarded
       prepared.body = guarded.body
@@ -1289,7 +1317,9 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       if (guardrailApplied && upstream.ok) upstream = await normalizeBedrockGuardrailResponse(upstream, prepared.url.pathname.split("/").at(-1) ?? "")
       const responseHeaders = relayHeaders(upstream, openworkRequestId)
       if (!upstream.ok) return relayErrorResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime)
-      return relayStreamResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime, relayKeepaliveMs, () => committedEarly)
+      return relayStreamResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime, {
+        trueFoundry: isTrueFoundryProviderId(provider.provider_id), sseKeepaliveMs: relayKeepaliveMs, leadingHeartbeatEmitted: () => committedEarly,
+      })
     }
     const pending = dispatch()
     const earlyProtocol = earlyStreamProtocol(resolved.protocol, prepared)

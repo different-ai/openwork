@@ -8,7 +8,7 @@ const installScript = `#!/usr/bin/env sh
 # private checksum-verified Node.js 24.22.1 build into the install dir.
 set -eu
 
-echo "Installing the OpenWork CLI (\`openwork\`)."
+echo "Installing the OpenWork CLI ('openwork')."
 
 ARCHIVE_URL="\${OPENWORK_CLI_TARBALL_URL:-https://openworklabs.com/openwork-cli.tar.gz}"
 BIN_DIR="\${OPENWORK_BIN_DIR:-$HOME/.local/bin}"
@@ -79,7 +79,8 @@ if [ -z "$NODE_BIN" ]; then
     echo "Downloaded runtime is not a supported Node.js 24.x release (24.22.1 or newer); aborting." >&2
     exit 1
   fi
-  echo "Using private Node.js $("$NODE_BIN" --version) at $NODE_BIN"
+  NODE_VERSION="$("$NODE_BIN" --version)" || true
+  echo "Using private Node.js $NODE_VERSION at $NODE_BIN"
 fi
 
 TMP_ARCHIVE="$(mktemp "\${TMPDIR:-/tmp}/openwork-cli.XXXXXX.tar.gz")"
@@ -112,14 +113,14 @@ printf '#!/usr/bin/env sh\\nexec '\''%s'\'' '\''%s'\'' "$@"\\n' "$ESCAPED_NODE" 
 chmod 0755 "$WRAPPER"
 
 echo
-echo "Installed \`openwork\` into $WRAPPER"
+echo "Installed 'openwork' into $WRAPPER"
 FOUND="$(command -v openwork 2>/dev/null || true)"
 if [ -z "$FOUND" ]; then
   echo "Add $BIN_DIR to your PATH:"
   echo "  export PATH=\\"$BIN_DIR:\\$PATH\\""
 elif [ "$FOUND" != "$WRAPPER" ]; then
   echo "Note: '$FOUND' appears earlier on your PATH than '$WRAPPER'."
-  echo "Put $BIN_DIR first on your PATH (or remove the older binary) so \`openwork\` runs this install:"
+  echo "Put $BIN_DIR first on your PATH (or remove the older binary) so 'openwork' runs this install:"
   echo "  export PATH=\\"$BIN_DIR:\\$PATH\\""
 fi
 echo

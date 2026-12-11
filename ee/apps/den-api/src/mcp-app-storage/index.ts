@@ -13,12 +13,12 @@ export function getMcpAppStorageBackend(): McpAppStorageBackend | null {
   return configured
 }
 
-let secondary: McpAppStorageBackend | undefined
+let legacyCelld: McpAppStorageBackend | undefined
 
 export function getMcpAppStorageHosts() {
-  const config = env.artifactStorage.workerd
-  if (config) secondary ??= createMcpAppStorageBackend(config)
-  return { primary: getMcpAppStorageBackend(), workerd: secondary }
+  const config = env.artifactStorage.legacyCelld
+  if (config) legacyCelld ??= createMcpAppStorageBackend(config)
+  return { primary: getMcpAppStorageBackend(), legacyCelld }
 }
 
 export function setMcpAppStorageBackendForTests(backend: McpAppStorageBackend | null | undefined): void {

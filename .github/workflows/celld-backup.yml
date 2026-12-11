@@ -1,7 +1,7 @@
 name: Back up the celld bucket
 
 # Copies the production celld bucket (the runner's cells under fleet/ and its kept files under sessions/, artifact
-# storage's cells under artifact-storage/) into a backup bucket
+# storage under workerd/artifact-storage/ and the retained artifact-storage/ source) into a backup bucket
 # in another region, one dated snapshot per run. celld's replication protects against losing a node, not against a
 # bug or a bad write deleting data: that would replicate. R2 has no object versioning, so this is the backup.
 #
@@ -62,7 +62,7 @@ jobs:
           set -euo pipefail
           stamp="$(date -u +%Y-%m-%dT%H%MZ)"
           target="s3://$BACKUP_BUCKET/snapshots/$stamp"
-          # ci/ holds throwaway deploy preflights; everything else (fleet/, sessions/, artifact-storage/) is kept.
+          # ci/ holds throwaway deploy preflights; everything else (fleet/, sessions/, artifact-storage/, workerd/artifact-storage/) is kept.
           # The fleet keeps running while this copies, so celld can delete an object between the listing and its copy
           # (old epochs it cleans up, leases of nodes that left): those fail with NoSuchKey and are skipped. Any other
           # copy failure fails the backup.

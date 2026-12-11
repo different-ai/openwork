@@ -99,7 +99,7 @@ test("review CSS and runner cross-workspace assets remain watched", () => {
 test("the artifact storage Worker deploys on its own and is in nothing an installation runs", () => {
   const worker = [
     "ee/apps/artifact-storage-cell/src/index.ts", "ee/apps/artifact-storage-cell/wrangler.jsonc",
-    "ee/apps/artifact-storage-cell/scripts/celld-deploy.sh", "ee/apps/artifact-storage-cell/package.json",
+    "ee/apps/artifact-storage-cell/scripts/workerd-deploy.sh", "ee/apps/artifact-storage-cell/package.json",
   ];
   for (const file of worker) {
     assert.equal(isBuildAffected("artifact-storage-cell", [file]), true, file);
@@ -108,7 +108,7 @@ test("the artifact storage Worker deploys on its own and is in nothing an instal
       assert.equal(isBuildAffected(target, [file]), false, `${target}: ${file}`);
     }
   }
-  assert.equal(isBuildAffected("artifact-storage-cell", [".github/workflows/celld-artifact-storage-deploy.yml"]), true);
+  assert.equal(isBuildAffected("artifact-storage-cell", [".github/workflows/workerd-artifact-deploy.yml"]), true);
   // Den calls the Worker over HTTP and shares no source with it: a Den change is not a Worker deploy.
   for (const file of ["ee/apps/den-api/src/mcp-app-storage/celld.ts", "ee/apps/den-api/src/routes/org/mcp-apps.ts", "packages/types/src/den/workers.ts", ".github/workflows/celld-runner-deploy.yml"]) {
     assert.equal(isBuildAffected("artifact-storage-cell", [file]), false, file);

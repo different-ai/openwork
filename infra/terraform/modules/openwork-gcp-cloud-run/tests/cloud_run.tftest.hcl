@@ -49,6 +49,10 @@ run "defaults_use_run_app_urls" {
     error_message = "The service names must match the run.app URLs the env points at."
   }
   assert {
+    condition     = google_cloud_run_v2_service.api.template[0].containers[0].startup_probe[0].http_get[0].path == "/ready"
+    error_message = "Cloud Run must wait for API readiness before routing traffic."
+  }
+  assert {
     condition     = google_cloud_run_v2_service.api.invoker_iam_disabled && google_cloud_run_v2_service.web.invoker_iam_disabled
     error_message = "Services must be publicly reachable by default (Den does its own sign-in)."
   }

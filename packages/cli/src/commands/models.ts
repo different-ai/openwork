@@ -21,6 +21,7 @@ import { emit, table } from "../output.ts"
 
 const PROVIDERS = "/v1/inference-providers"
 const MOST_CANDIDATES_NAMED = 8
+const MOST_AVAILABLE_NAMED = 12
 
 function providerPath(provider: ModelProvider, rest = ""): string {
   return `${PROVIDERS}/${encodeURIComponent(provider.id)}${rest}`
@@ -86,7 +87,16 @@ async function findModel(context: Context, session: Session, providers: ModelPro
   }
   const found = matches(candidates, wanted)
   if (found.length === 1 && found[0]) return found[0]
-  if (!found.length) throw new CliError("unknown_model", `No model matches "${wanted}" on ${providers.map((provider) => provider.name).join(", ")}.`)
+  if (!found.length) {
+    const available = candidates.map(({ provider, model }) => ({ provider: provider.name, id: model.id, name: model.name }))
+    if (!available.length) {
+      const scope = context.flags.provider && providers[0] ? providers[0].name : "this organization's active providers"
+      throw new CliError("unknown_model", `No models are available from ${scope}. Run \`openwork models list\` to check providers and grants.`, { available })
+    }
+    const named = available.slice(0, MOST_AVAILABLE_NAMED).map(({ id, provider }) => `${id} (${provider})`).join(", ")
+    const remaining = available.length - MOST_AVAILABLE_NAMED
+    throw new CliError("unknown_model", `No model matches "${wanted}". Available models: ${named}${remaining > 0 ? ` and ${remaining} more` : ""}. Use an id from the list or run \`openwork models list\` to check grants.`, { available })
+  }
   const named = found.slice(0, MOST_CANDIDATES_NAMED).map((candidate) => `${candidate.model.id} (${candidate.provider.name})`).join(", ")
   throw new CliError("ambiguous_model", `${found.length} models match "${wanted}": ${named}${found.length > MOST_CANDIDATES_NAMED ? ` and ${found.length - MOST_CANDIDATES_NAMED} more` : ""}. Type more of the id.`)
 }

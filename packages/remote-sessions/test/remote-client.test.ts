@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { createRemoteSessionTransport, RemoteSessionHttpError } from "../src/index.ts"
+import { createRemoteSessionTransport, parseProgressReportRejection, RemoteSessionHttpError } from "../src/index.ts"
 import type { Command, Inventory, Request } from "../src/index.ts"
 const signal = () => new AbortController().signal
 function json(value: unknown, status = 200): Response { return new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } }) }
@@ -77,6 +77,30 @@ test("missing token and dot-segment IDs never issue an HTTP request", async () =
   await assert.rejects(client.pendingRequests(signal()), /current runner token/)
   await assert.rejects(client.claimCommand("..", signal()), /dot segment/)
   assert.equal(calls, 0)
+})
+
+test("only reports decode allowlisted Den rejections; malformed and non-report bodies stay opaque", async () => {
+  for (const [status, response, expected] of [
+    [404, { error: "command_not_found" }, { code: "command_not_found" }],
+    [409, { error: "command_session_retired", message: "Retired", detail: { retryable: false } }, { code: "command_session_retired" }],
+    [409, { error: "command_session_stale", lastObservedAt: 300, message: "Newer progress exists" }, { code: "command_session_stale", lastObservedAt: 300 }],
+    [409, { error: "command_session_stale" }, { code: "command_session_stale" }],
+    [409, { error: "command_session_conflict" }, { code: "command_session_conflict" }],
+    [409, { error: "command_session_stale", lastObservedAt: -1 }, null],
+    [409, { error: "command_session_stale", lastObservedAt: Number.MAX_SAFE_INTEGER }, null],
+    [404, { error: "unknown" }, null],
+    [404, "bare proxy 404", null],
+  ] as const) {
+    const client = createRemoteSessionTransport({ baseUrl: "https://runner.example", token: () => "fixture",
+      fetch: async () => typeof response === "string" ? new Response(response, { status }) : json(response, status) })
+    await assert.rejects(client.report(command.commandId, { status: "running", observedAt: 123 }, signal()), error => {
+      assert.ok(error instanceof RemoteSessionHttpError)
+      assert.equal(error.status, status)
+      assert.deepEqual(parseProgressReportRejection(error), expected)
+      return true
+    })
+    await assert.rejects(client.pendingRequests(signal()), error => parseProgressReportRejection(error) === null)
+  }
 })
 
 test("server HTTP errors expose only status, never provider body or bearer secret", async () => {

@@ -120,11 +120,12 @@ test("A VM that has never reported starts when needed and the desktop is online"
   const { computers } = computerListResponseSchema.parse(call.body)
   assert.deepEqual(computers.find((computer) => computer.id === id), {
     id, kind: "registered_vm", provider: "daytona", label: "Build box", ownerMemberId: ada.memberId,
-    availability: "unknown", state: "starts_when_needed", lastSeenAt: null,
+    availability: "unknown", platform: "linux", state: "starts_when_needed", lastSeenAt: null,
     access: { choice: null, folders: [] }, reach: { outcome: "refuse", ...computerRefusal },
   })
   const desktop = computers.find((computer) => computer.id === desktopId)
   assert.ok(desktop?.lastSeenAt)
+  assert.equal(desktop.platform, "darwin")
   assert.deepEqual([desktop.kind, desktop.state, desktop.access], ["member_machine", "online", null])
   assert.deepEqual(desktop.reach, { outcome: "refuse", ...unavailableDesktop })
   assert.doesNotMatch(call.text, /"externalId"/)

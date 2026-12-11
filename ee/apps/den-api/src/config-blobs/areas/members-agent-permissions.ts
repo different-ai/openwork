@@ -151,7 +151,7 @@ async function writeScopeSettings(ctx: ConfigAreaContext, input: {
   try {
     return await ctx.db.transaction(async (tx) => {
       const [existing] = await tx
-        .select({ id: AgentPermissionPolicyTable.id })
+        .select({ id: AgentPermissionPolicyTable.id, privateValueRules: AgentPermissionPolicyTable.privateValueRules })
         .from(AgentPermissionPolicyTable)
         .where(and(eq(AgentPermissionPolicyTable.organizationId, organizationId), eq(AgentPermissionPolicyTable.scopeKey, scopeKey)))
         .limit(1)
@@ -227,7 +227,11 @@ async function writeScopeSettings(ctx: ConfigAreaContext, input: {
       }
       if (steps.length === 0) return { policyId, steps }
       const startedWith = existing?.id ?? null
-      if (policyId && Object.keys(afterSettings).length === 0) {
+      const keepsPrivateValueRules = existing?.privateValueRules !== null && existing?.privateValueRules !== undefined
+      if (policyId && Object.keys(afterSettings).length === 0 && keepsPrivateValueRules) {
+        await tx.delete(AgentPermissionSettingTable).where(eq(AgentPermissionSettingTable.policyId, policyId))
+        await tx.update(AgentPermissionPolicyTable).set({ updatedByOrgMemberId: memberId, updatedAt: now }).where(eq(AgentPermissionPolicyTable.id, policyId))
+      } else if (policyId && Object.keys(afterSettings).length === 0) {
         await tx.delete(AgentPermissionSettingTable).where(eq(AgentPermissionSettingTable.policyId, policyId))
         await tx.delete(AgentPermissionPolicyTable).where(eq(AgentPermissionPolicyTable.id, policyId))
         steps.push({ action: "delete", target: "policy", detail: `${label} has no agent permissions left` })

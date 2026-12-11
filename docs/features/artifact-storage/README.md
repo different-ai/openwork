@@ -74,17 +74,10 @@ lands during a removal is undone. Archiving an artifact keeps its data.
 
 Den uses one SQLite database per artifact behind a storage-backend interface.
 The `mcp_app_storage` registry records which artifacts have a database and
-pins each one to the backend that created it: after an install switches
-backend, existing artifacts report their data as unreachable rather than
-starting empty on the new one. Moving data between backends is a deliberate
-operator step, not something Den does.
-Choose the backend at install time, separately from the organization flag:
-
-- `DEN_ARTIFACT_STORAGE_BACKEND=celld` is for production and multi-instance Den.
-  Set `DEN_ARTIFACT_STORAGE_CELLD_URL` and `DEN_ARTIFACT_STORAGE_CELLD_TOKEN`.
-- `DEN_ARTIFACT_STORAGE_BACKEND=local` keeps the databases on the Den instance's
-  disk under `DEN_ARTIFACT_STORAGE_LOCAL_DIR`. It is available only with
-  `OPENWORK_DEV_MODE=1`. Use celld outside dev mode.
+pins each one to its host. Hosted first saves use workerd. Configure
+`DEN_ARTIFACT_STORAGE_BACKEND=workerd`, `DEN_ARTIFACT_STORAGE_WORKERD_URL`
+and `DEN_ARTIFACT_STORAGE_WORKERD_TOKEN` on Den. Development can use
+`DEN_ARTIFACT_STORAGE_BACKEND=local` with `OPENWORK_DEV_MODE=1`.
 
 Watch `artifact_storage_backend_unavailable` for an unavailable backend and
 `mcp_app_storage_failed` for storage operations that fail unexpectedly.
@@ -120,37 +113,12 @@ back on restores access to the same rows.
 4. Turn the flag off and reopen the artifact. Check that saved data is blocked
    and write controls are absent. Turn it back on and confirm the rows return.
 
-## The celld backend
+## Hosted storage
 
-`ee/apps/artifact-storage-cell` is the Worker a celld fleet runs: one cell
-(Durable Object) per artifact, named `<organizationId>/<appId>`, behind a
-bearer token. Den sends it SQL it wrote itself, after it has checked who is
-asking, so the fleet never sees a member. Its README covers the HTTP contract
-and deployment. A fleet runs one application, so this needs its own fleet or
-bucket prefix beside the headless runner's.
+The [artifact Worker](../../../ee/apps/artifact-storage-cell/README.md) stores one database per artifact. The [operations guide](../../../ee/apps/artifact-storage-cell/OPERATIONS.md) covers publishing to workerd, verifying both serving nodes, and retiring a previous celld artifact fleet.
 
-Run the contract and the row rules against a real celld node with
-`CELLD_BIN=/path/to/celld pnpm --filter @openwork-ee/artifact-storage-cell test:celld`.
+## Known limitation
 
-OpenWork Cloud runs it as a two-node fleet on its own bucket prefix, beside
-the runner's. The same checks watch both fleets: node memory and settings
-every 15 minutes, and a daily copy of the bucket that also confirms every
-database still has its ownership record. A `dev` push that changes the
-Worker's package redeploys it (`celld-artifact-storage-deploy.yml`): the new
-Worker is first served from a throwaway bucket prefix and checked, and the
-run ends only when every node has adopted it. A push that leaves the bundle
-unchanged writes nothing.
-
-## Not yet proven
-
-- celld (v0.6.3) is verified on one `celld dev` node with its local object
-  store (the backend contract, every row rule and cap including racing
-  writers, export, delete, rows surviving a restart) and on a two-node fleet
-  on a real S3-compatible bucket (the contract, token refusal, write and read
-  latency, a database filled to just under the cap, every node restarted at
-  once with no row lost). The cell package's README has the figures. Losing
-  one node abruptly while it owns busy databases, restoring from a backup,
-  sustained load and a Den export near the size cap have not been run.
 - A running desktop app learns its tool list when it connects. After the
   feature is turned on for an organization, an agent in an app that was
   already open has no `read_app_data` or `write_app_data`, and no `storage`

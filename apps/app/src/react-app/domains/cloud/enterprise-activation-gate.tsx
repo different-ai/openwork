@@ -10,6 +10,7 @@ import {
 import { exchangeHandoffAndSignIn } from "@/app/lib/den-handoff";
 import { denSessionUpdatedEvent, denSettingsChangedEvent } from "@/app/lib/den-session-events";
 import { markDesktopSignInInitiated } from "@/app/lib/den-sign-in-intent";
+import { isActivationDeclinedError } from "@/app/lib/den-handoff";
 import { enterpriseActivationRequired, resolvePrefilledEnterpriseServer } from "@/app/lib/enterprise-activation";
 import { readDesktopDistributionInfo } from "@/app/lib/desktop";
 import { parseManualAuthInput } from "@/app/lib/manual-auth-input";
@@ -18,13 +19,23 @@ import { DitherBackdrop } from "@/components/dither-backdrop";
 import { PageTitlebarRegion } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { t } from "@/i18n";
 import { resolveExtensionIconSrc } from "@/react-app/design-system/extension-icon-src";
-import { openBrowserAuthUrl, type BrowserAuthOpenStatus } from "./open-browser-auth";
+import { openBrowserAuthUrl } from "./open-browser-auth";
 
 function subscribeToBootstrap(onStoreChange: () => void) {
   if (typeof window === "undefined") return () => {};
   window.addEventListener(denSettingsChangedEvent, onStoreChange);
   return () => window.removeEventListener(denSettingsChangedEvent, onStoreChange);
+}
+
+const linkingCancelledMessage = "Linking was cancelled.";
+
+function activationErrorMessage(error: unknown, fallback: string): string {
+  if (isActivationDeclinedError(error)) {
+    return linkingCancelledMessage;
+  }
+  return error instanceof Error ? error.message : fallback;
 }
 
 type SessionErrorSnapshot = {
@@ -81,7 +92,7 @@ export function useEnterpriseActivationRequired() {
 function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig }) {
   const seededServer = resolvePrefilledEnterpriseServer(bootstrap);
   const [userInteracted, setUserInteracted] = useState(false);
-  const [serverInput, setServerInput] = useState(seededServer ?? "");
+  const [serverInput, setServerInput] = useState<string | null>(seededServer ?? "");
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingServerConfirmation | null>(
     seededServer ? { kind: "browser", baseUrl: seededServer } : null,
   );
@@ -91,7 +102,7 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [acknowledgedErrorSeq, setAcknowledgedErrorSeq] = useState(() => readSessionErrorSnapshot().seq);
-  const [browserHandoff, setBrowserHandoff] = useState<{ url: string; status: BrowserAuthOpenStatus } | null>(null);
+  const [browserHandoff, setBrowserHandoff] = useState<{ baseUrl: string; url: string } | null>(null);
   const [linkCopied, setLinkCopied] = useState(false);
 
   const sessionError = useSyncExternalStore(
@@ -99,12 +110,15 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
     readSessionErrorSnapshot,
     readSessionErrorSnapshot,
   );
-  const activeServerInput = userInteracted ? serverInput : (seededServer ?? "");
+  const externalAuthError = sessionError.seq > acknowledgedErrorSeq ? sessionError.message : null;
+  const activeAuthError = authError ?? externalAuthError;
+  const linkingCancelled = activeAuthError === linkingCancelledMessage;
+  const activeServerInput = userInteracted
+    ? (serverInput ?? (linkingCancelled ? browserHandoff?.baseUrl : null) ?? "")
+    : (seededServer ?? "");
   const activePendingConfirmation: PendingServerConfirmation | null = userInteracted
     ? pendingConfirmation
     : (seededServer ? { kind: "browser", baseUrl: seededServer } : null);
-  const externalAuthError = sessionError.seq > acknowledgedErrorSeq ? sessionError.message : null;
-  const activeAuthError = authError ?? externalAuthError;
 
   const submitServer = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -158,6 +172,7 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
       });
       if (!result.ok) {
         setStatusMessage(null);
+        if (result.error === linkingCancelledMessage) setServerInput(baseUrl);
         setAuthError(result.error);
         return;
       }
@@ -167,9 +182,9 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
       }
     } catch (error) {
       setStatusMessage(null);
-      setAuthError(
-        error instanceof Error ? error.message : "Unable to finish OpenWork Enterprise sign-in.",
-      );
+      const message = activationErrorMessage(error, "Unable to finish OpenWork Enterprise sign-in.");
+      if (message === linkingCancelledMessage) setServerInput(baseUrl);
+      setAuthError(message);
     } finally {
       setAuthBusy(false);
     }
@@ -193,13 +208,19 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
     setServerError(null);
     setAuthError(null);
     try {
-      await setDenBootstrapConfig({ baseUrl: pending.baseUrl, requireSignin: true });
+      await setDenBootstrapConfig({
+        baseUrl: pending.baseUrl,
+        requireSignin: true,
+        ...(typeof bootstrap.requireActivation === "boolean"
+          ? { requireActivation: bootstrap.requireActivation }
+          : {}),
+      });
       markDesktopSignInInitiated();
       const signInUrl = buildDenAuthUrl(pending.baseUrl, "sign-in");
       const status = await openBrowserAuthUrl(signInUrl);
-      setBrowserHandoff({ url: signInUrl, status });
+      setBrowserHandoff({ baseUrl: pending.baseUrl, url: signInUrl });
       setLinkCopied(false);
-      setServerInput("");
+      setServerInput(null);
       if (status === "failed") {
         setStatusMessage(null);
         setAuthError("We couldn't open your browser. Copy the sign-in link below into your browser, sign in, then paste the sign-in code from that page here.");
@@ -210,15 +231,20 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
         : "Finish signing in in your browser. If OpenWork doesn't open afterwards, copy the sign-in code from that page and paste it here.");
     } catch (error) {
       setStatusMessage(null);
-      setServerError(
-        error instanceof Error ? error.message : "Unable to save this OpenWork server.",
-      );
+      const message = activationErrorMessage(error, "Unable to save this OpenWork server.");
+      if (message === linkingCancelledMessage) {
+        setAuthError(message);
+      } else {
+        setServerError(message);
+      }
     } finally {
       setBrowserBusy(false);
     }
   };
 
-  const liveMessage = serverError ?? activeAuthError ?? (activePendingConfirmation ? null : statusMessage);
+  const liveMessage = serverError ?? (linkingCancelled
+    ? t("connect.linking_cancelled")
+    : activeAuthError ?? (activePendingConfirmation ? null : statusMessage));
 
   return (
     <div
@@ -362,7 +388,7 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
 
             <div className="min-h-5 text-xs leading-5" aria-live="polite" role="status">
               {liveMessage ? (
-                <span className={serverError || activeAuthError ? "text-destructive" : "text-muted-foreground"}>
+                <span className={serverError || (activeAuthError && !linkingCancelled) ? "text-destructive" : "text-muted-foreground"}>
                   {liveMessage}
                 </span>
               ) : null}

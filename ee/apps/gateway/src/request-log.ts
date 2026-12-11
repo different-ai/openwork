@@ -12,8 +12,7 @@ import type {
 import type { InferenceReporter } from "./inference-reporting.js"
 import type { InferenceContext } from "./middleware/inference-auth.js"
 import type { GatewayContext } from "./middleware/gateway-auth.js"
-import { estimateCostMicroUsd, loadPricingCatalogFromFile } from "./pricing.js"
-import type { PricingCatalog } from "./pricing.js"
+import { estimateCostMicroUsd, loadPricingCatalogFromFile, type PricingCatalog } from "./pricing.js"
 import { gatewayUsageWrites, UsageWriteAdmissionError } from "./usage-write-queue.js"
 
 export type GatewayRequestLogRow = typeof GatewayRequestLogTable.$inferInsert
@@ -69,6 +68,7 @@ export type RequestLogFinishInput = {
   errorCode?: string | null
   upstreamRequestId?: string | null
   responseBytes?: number | null
+  resolvedModel?: string | null
 }
 
 export type RequestLogRecorderDependencies = {
@@ -150,12 +150,13 @@ function hasUsageTokens(usage: RequestLogUsageInput) {
     .some((value) => typeof value === "number")
 }
 
-function estimateCost(started: RequestLogStartInput, usage: RequestLogUsageInput | null, upstreamModel: string | null, pricing: PricingCatalog) {
+function estimateCost(started: RequestLogStartInput, usage: RequestLogUsageInput | null, upstreamModel: string | null, pricing: PricingCatalog, resolvedModel: string | null | undefined) {
   if (!usage || !upstreamModel || !hasUsageTokens(usage)) return null
   return estimateCostMicroUsd({
     providerId: started.upstreamProviderId,
     modelId: upstreamModel,
     responseModel: usage.upstreamModel,
+    resolvedModel,
     protocol: started.protocol,
     inputTokens: usage.inputTokens ?? null,
     outputTokens: usage.outputTokens ?? null,
@@ -292,11 +293,20 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
         ?? (started.identity.kind === "models" && started.protocol !== "passthrough" ? started.requestedModel : null)
       const reported = costMicroUsd(usage?.costUsd)
       const tracking = started.spendTracking !== false
-      const cost = tracking ? reported ?? estimateCost(started, usage, upstreamModel, pricing) : null
+      const resolvedModel = input.resolvedModel
+      const resolved = resolvedModel != null ? pricing.resolveUpstreamModel?.(resolvedModel) : undefined
+      const verifiedResolvedModel = resolved?.kind === "target" ? resolved.id : null
+      const resolvedModelUnverified = tracking && reported === null && pricing.kind === "virtual_route" && resolved?.kind === "unverified"
+      const cost = tracking ? reported ?? estimateCost(started, usage, upstreamModel, pricing, resolvedModel) : null
+      if (resolvedModelUnverified) {
+        console.warn("[gateway-usage] TrueFoundry resolved model could not be verified", {
+          stage: "settlement", reason: "resolved_model_unverified", costSource: cost === null ? "unknown" : "selected_model_estimate",
+        })
+      }
       let costSource = "unknown"
       if (cost !== null) {
-        costSource = reported === null ? "catalog_estimate" : "upstream"
-        if (reported === null && started.pricing && responseModel && started.upstreamModel &&
+        costSource = reported !== null ? "upstream" : resolvedModelUnverified ? "selected_model_estimate" : "catalog_estimate"
+        if (reported === null && started.pricing && started.pricing.kind !== "virtual_route" && responseModel && started.upstreamModel &&
             started.pricing.getModelPrice(started.upstreamProviderId, started.upstreamModel)) {
           const selectedFamily = modelFamily(started.upstreamModel)
           const responseFamily = modelFamily(responseModel)
@@ -345,9 +355,11 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
         metadata: {
           ...pending.metadata,
           ...(started.pricing && responseModel ? { response_model: responseModel } : {}),
+          ...(verifiedResolvedModel ? { resolved_model: verifiedResolvedModel } : {}),
+          ...(resolvedModelUnverified ? { resolved_model_unverified: true } : {}),
           ...(!tracking ? { spend_tracking: "disabled" } : {}),
           cost_source: costSource,
-          cost_complete: outcome === "ok" && cost !== null && usage?.complete !== false &&
+          cost_complete: outcome === "ok" && !resolvedModelUnverified && cost !== null && usage?.complete !== false &&
             (reported !== null || typeof usage?.inputTokens === "number" && typeof usage?.outputTokens === "number"),
         },
       }

@@ -18,6 +18,7 @@ import { TRUEFOUNDRY_DOC_URL, TRUEFOUNDRY_PROVIDER_ID } from "./truefoundry-prov
 
 const TAGLINES: Record<string, string> = {
   openrouter: "One key, hundreds of models from every vendor",
+  concentrate: "One key for every major vendor, with spend limits per key",
   anthropic: "Claude models",
   openai: "GPT models",
   google: "Gemini models",

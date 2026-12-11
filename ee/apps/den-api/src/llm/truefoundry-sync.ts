@@ -8,7 +8,7 @@ import { GatewayWriteError, writeGatewayGrant, writeGatewayModels, type GatewayM
 import { liteLlmModelSetKey } from "./litellm.js"
 import { getModelsDevCatalogProviders, type ModelsDevProvider } from "./models-dev.js"
 import { ensureGroup, loadProviderForUpdate, memberEligible, SIGN_IN_GROUP_KEY, upsertKeyRow } from "./litellm-sync.js"
-import { TRUEFOUNDRY_TOKEN_NAME_PREFIX, TrueFoundryError, createTrueFoundryClient, isOpenWorkTrueFoundryToken, normalizeTrueFoundryEndpoints, planTrueFoundryCatalog as loadTrueFoundryCatalog, trueFoundryProviderTag, trueFoundryTokenName, type TrueFoundryClient, type TrueFoundryEndpoints, type TrueFoundryModel } from "./truefoundry.js"
+import { TRUEFOUNDRY_TOKEN_NAME_PREFIX, TrueFoundryError, createTrueFoundryClient, isOpenWorkTrueFoundryToken, normalizeTrueFoundryEndpoints, planTrueFoundryCatalog as loadTrueFoundryCatalog, trueFoundryProviderTag, trueFoundryTokenName, type TrueFoundryCatalogDiscovery, type TrueFoundryClient, type TrueFoundryEndpoints, type TrueFoundryModel } from "./truefoundry.js"
 import { servedTrueFoundryModel } from "./truefoundry-models.js"
 import { readTrueFoundrySettings, selectTrueFoundryModels, trueFoundryUpstreamModels, type TrueFoundrySettings } from "./truefoundry-settings.js"
 export { readTrueFoundrySettings, trueFoundryCatalogProvider, trueFoundryStatus, type TrueFoundrySettings } from "./truefoundry-settings.js"
@@ -48,7 +48,7 @@ export async function trueFoundryCall<T>(run: () => Promise<T>): Promise<T> {
 }
 
 export function emptyTrueFoundrySettings(controlPlaneUrl: string, credentialSetId: string, options: { createMissingUsers: boolean; trackUsageCosts: boolean }): TrueFoundrySettings {
-  return { version: 1, controlPlaneUrl, credentialSetId, createMissingUsers: options.createMissingUsers, trackUsageCosts: options.trackUsageCosts, catalog: [], upstream: [], selectedModelIds: null, groups: {}, lastSyncedAt: null, lastSyncError: null }
+  return { version: 1, controlPlaneUrl, credentialSetId, createMissingUsers: options.createMissingUsers, trackUsageCosts: options.trackUsageCosts, catalog: [], upstream: [], selectedModelIds: null, groups: {}, lastSyncedAt: null, lastSyncError: null, discoveryWarning: null }
 }
 
 async function activeSet(database: GatewayTx | typeof db | typeof db.$primary, provider: GatewayProvider, settings: TrueFoundrySettings): Promise<GatewaySet> {
@@ -82,18 +82,18 @@ function groupName(modelIds: string[]) {
   return modelIds.length === 1 ? `TrueFoundry · ${modelIds[0]}`.slice(0, 255) : `TrueFoundry · ${modelIds.length} models`
 }
 
-export async function planTrueFoundryCatalog(client: TrueFoundryClient, adminKey: string, loadCatalog: () => Promise<readonly ModelsDevProvider[]> = getModelsDevCatalogProviders, previous: readonly TrueFoundryModel[] = []): Promise<TrueFoundryModel[]> {
+export async function planTrueFoundryCatalog(client: TrueFoundryClient, adminKey: string, loadCatalog: () => Promise<readonly ModelsDevProvider[]> = getModelsDevCatalogProviders, previous: readonly TrueFoundryModel[] = []): Promise<TrueFoundryCatalogDiscovery> {
   return loadTrueFoundryCatalog(client, adminKey, loadCatalog, previous)
 }
 
-export type TrueFoundryCatalogPlan = { setId: GatewaySet["id"]; adminCredential: { id: Credential["id"]; secret: string }; catalog: TrueFoundryModel[] }
+export type TrueFoundryCatalogPlan = TrueFoundryCatalogDiscovery & { setId: GatewaySet["id"]; adminCredential: { id: Credential["id"]; secret: string } }
 
 export async function planTrueFoundrySync(provider: GatewayProvider, client: TrueFoundryClient = createTrueFoundryClient(trueFoundryEndpoints(provider))): Promise<TrueFoundryCatalogPlan> {
   const settings = requireTrueFoundrySettings(provider)
   const set = await activeSet(db.$primary, provider, settings)
   const { credential, key } = await adminKeyRow(db.$primary, set)
-  const catalog = await planTrueFoundryCatalog(client, key, getModelsDevCatalogProviders, trueFoundryUpstreamModels(settings))
-  return { setId: set.id, adminCredential: { id: credential.id, secret: credential.secret }, catalog }
+  const discovery = await planTrueFoundryCatalog(client, key, getModelsDevCatalogProviders, trueFoundryUpstreamModels(settings))
+  return { setId: set.id, adminCredential: { id: credential.id, secret: credential.secret }, ...discovery }
 }
 
 export async function applyTrueFoundryCatalog(tx: GatewayTx, lockedProvider: GatewayProvider, plan: TrueFoundryCatalogPlan) {
@@ -109,6 +109,7 @@ export async function applyTrueFoundryCatalog(tx: GatewayTx, lockedProvider: Gat
   await ensureGroup(tx, provider, settings, SIGN_IN_GROUP_KEY, TRUEFOUNDRY_ACCESS_GROUP_NAME, "Grant this group to the people and teams OpenWork should create TrueFoundry keys for. It holds no models; each person's TrueFoundry access decides their models.", [])
   settings.lastSyncedAt = new Date().toISOString()
   settings.lastSyncError = null
+  settings.discoveryWarning = plan.discoveryWarning
   await saveSettings(tx, provider, settings)
   Object.assign(lockedProvider, provider)
 }
@@ -128,7 +129,7 @@ export type TrueFoundryCreateInput = {
   creatorId: GatewayMemberId
 }
 
-export async function createTrueFoundryProvider(tx: GatewayTx, provider: GatewayProvider, input: TrueFoundryCreateInput, catalog: TrueFoundryModel[]) {
+export async function createTrueFoundryProvider(tx: GatewayTx, provider: GatewayProvider, input: TrueFoundryCreateInput, discovery: TrueFoundryCatalogDiscovery) {
   const settings = requireTrueFoundrySettings(provider)
   await tx.insert(GatewayProviderTable).values(provider)
   const set: GatewaySet = {
@@ -139,7 +140,7 @@ export async function createTrueFoundryProvider(tx: GatewayTx, provider: Gateway
   await tx.insert(GatewayCredentialSetTable).values(set)
   const credential = await upsertKeyRow(tx, provider, set, TRUEFOUNDRY_ADMIN_CREDENTIAL_SUBJECT, null, input.adminKey)
   await saveSettings(tx, provider, { ...settings, credentialSetId: set.id })
-  await applyTrueFoundryCatalog(tx, provider, { setId: set.id, adminCredential: { id: credential.id, secret: credential.secret }, catalog })
+  await applyTrueFoundryCatalog(tx, provider, { setId: set.id, adminCredential: { id: credential.id, secret: credential.secret }, ...discovery })
   const groupId = requireTrueFoundrySettings(provider).groups[SIGN_IN_GROUP_KEY]
   if (!groupId) throw new GatewayWriteError(409, "truefoundry_group_missing")
   for (const audience of input.audiences) await writeGatewayGrant(tx, provider, { modelGroupId: normalizeDenTypeId("gatewayModelGroup", groupId), credentialSetId: set.id, audience })

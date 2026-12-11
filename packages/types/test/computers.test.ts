@@ -186,6 +186,15 @@ test("listed computers include a known state, an ISO last-seen time or null, acc
   assert.equal(listedComputerSchema.safeParse({ ...listed, reach: null }).success, false)
 })
 
+test("listed computers accept known or null platforms and older payloads with no platform", () => {
+  assert.deepEqual(listedComputerSchema.parse(listed), listed)
+  for (const platform of ["darwin", "win32", "linux", null]) {
+    const computer = { ...listed, platform }
+    assert.deepEqual(listedComputerSchema.parse(computer), computer)
+  }
+  assert.equal(listedComputerSchema.safeParse({ ...listed, platform: "unknown" }).success, false)
+})
+
 test("authorize accepts a strict action body and returns the decision, computer and nullable connection", () => {
   const request = { action: { type: "read", path: "/workspace" } }
   assert.deepEqual(computerAuthorizeRequestSchema.parse(request), request)

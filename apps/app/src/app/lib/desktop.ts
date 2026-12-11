@@ -112,12 +112,17 @@ declare global {
         command: C,
         ...args: DesktopCommandArgs<C>
       ) => Promise<DesktopCommandResult<C>>;
+      windowInView?: {
+        get?: () => boolean;
+        onChange?: (callback: (inView: boolean) => void) => () => void;
+      };
       sessionPins?: {
         read: () => { ok: true; pins: string[] | null } | { ok: false; error: string };
         update: (change: { previous: string[]; next: string[] }) => { ok: true; pins: string[] } | { ok: false; error: string };
       };
       computer?: {
         onRequest?: (callback: (payload: { sessionId: string; request: ComputerRequest | null }) => void) => () => void;
+        onPrivateValues?: (callback: (payload: { sessionId: string }) => void) => () => void;
       };
       dictation?: {
         onEvent?: (callback: (payload: SpeechDictationEvent) => void) => () => void;

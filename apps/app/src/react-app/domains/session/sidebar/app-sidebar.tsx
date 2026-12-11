@@ -2387,6 +2387,8 @@ type SessionMenuItemProps = {
   feedRow?: { subtitle: string; virtualized?: boolean };
 };
 
+const SIDE_CHAT_DISCLOSURE_WIDTH = "w-9";
+
 function SideChatDisclosureButton({ sessionId, count, expanded, feed, onToggle }: {
   sessionId: string;
   count: number;
@@ -2396,14 +2398,17 @@ function SideChatDisclosureButton({ sessionId, count, expanded, feed, onToggle }
 }) {
   const chats = count === 1 ? t("session_management.one_side_chat") : t("session_management.side_chat_count", { count });
   const label = t(expanded ? "session_management.hide_sidebar_side_chats" : "session_management.show_sidebar_side_chats", { chats });
+  const feedTitleLinePlacement = "end-3 top-1.5 h-[18px]";
+  const workspacesPlacementBeforeMetadata = "end-[calc(var(--session-metadata-width)+0.625rem+0.5rem)] top-1/2 h-5 -translate-y-1/2 -translate-x-px rtl:translate-x-px";
   return (
     <Button
       type="button"
       variant="ghost"
       size="sm"
       className={cn(
-        "absolute z-10 h-5 w-9 gap-0.5 rounded-full border-0 px-0 text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground",
-        feed ? "end-3 top-1.5" : "end-[calc(var(--session-metadata-width)+0.625rem)] top-1/2 -translate-y-1/2",
+        "absolute z-10 gap-0.5 rounded-full border-0 px-0 text-muted-foreground transition-colors duration-150 ease-out hover:bg-sidebar-accent hover:text-sidebar-foreground motion-reduce:transition-none",
+        SIDE_CHAT_DISCLOSURE_WIDTH,
+        feed ? feedTitleLinePlacement : workspacesPlacementBeforeMetadata,
       )}
       aria-expanded={expanded}
       aria-label={label}
@@ -2414,8 +2419,8 @@ function SideChatDisclosureButton({ sessionId, count, expanded, feed, onToggle }
         onToggle();
       }}
     >
-      <ChevronRight aria-hidden="true" className={cn("size-3 transition-transform duration-150 motion-reduce:transition-none", expanded && "rotate-90")} />
       <span className="tabular-nums text-[11px] font-medium">{count}</span>
+      <ChevronRight aria-hidden="true" className={cn("size-3 transition-transform duration-150 ease-out motion-reduce:transition-none", expanded ? "rotate-90" : "rtl:rotate-180")} />
     </Button>
   );
 }
@@ -2648,9 +2653,10 @@ export function SessionMenuItem({
   const children = disclosure?.childrenOf(workspaceId, session.id) ?? [];
   const hasSideChats = children.length > 0;
   const sideChatsExpanded = hasSideChats && Boolean(disclosure?.isExpanded(workspaceId, session.id));
-  const disclosureStyle: React.CSSProperties & { "--session-metadata-width": string } = {
+  const disclosureStyle: (React.CSSProperties & { "--session-metadata-width": string }) | undefined = hasSideChats ? {
     "--session-metadata-width": ctx.sessionNumberShortcutOs === "macos" ? "2rem" : "2.75rem",
-  };
+  } : undefined;
+  const disclosureSpace = hasSideChats ? <span aria-hidden="true" className={cn(SIDE_CHAT_DISCLOSURE_WIDTH, "shrink-0")} /> : null;
   const waitingKind = isNeedsAttentionSessionStatus(sessionActivityStatus) ? ctx.sessionAttentionKindById?.[session.id] : undefined;
   const decisionLabel = !feedRow || !isNeedsAttentionSessionStatus(sessionActivityStatus) ? null
     : waitingKind === "permission" ? t("common.permission")
@@ -2705,7 +2711,7 @@ export function SessionMenuItem({
         isPinned={isPinned}
         isArchived={isArchived}
       >
-        <div className="relative min-w-0 flex-1">
+        <div className="relative min-w-0 flex-1" style={hasSideChats ? disclosureStyle : undefined}>
           <SidebarMenuSubButton
             render={<button type="button" />}
             isActive={isSelected}
@@ -2727,16 +2733,16 @@ export function SessionMenuItem({
               "w-full text-start",
               isMultiSelected && "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent",
               feedRow && "h-12 translate-x-0 items-start gap-2 rounded-md px-3 pe-3 py-1.5 rtl:translate-x-0",
-              hasSideChats && feedRow && "pe-14",
             )}
-            style={hasSideChats ? { ...(feedRow ? {} : rowButtonStyle), ...disclosureStyle } : feedRow ? undefined : rowButtonStyle}
+            style={feedRow ? undefined : rowButtonStyle}
           >
             {feedRow ? (
               <>
                 <span className="flex h-[18px] w-4 shrink-0 items-center justify-center">{leading}</span>
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="flex h-[18px] min-w-0 items-center leading-[18px]">
+                  <span className={cn("flex h-[18px] min-w-0 items-center leading-[18px]", hasSideChats && "gap-2")}>
                     <SessionTitle intent={titleIntent} title={displayTitle} tooltip={itemTitle} />
+                    {disclosureSpace}
                   </span>
                   <span className="flex h-4 min-w-0 items-center gap-2 text-[11px] leading-4 text-muted-foreground" data-session-feed-subtitle>
                     {decisionLabel ? (
@@ -2753,7 +2759,7 @@ export function SessionMenuItem({
               <>
                 {leading}
                 <SessionTitle intent={titleIntent} title={displayTitle} tooltip={itemTitle} />
-                {hasSideChats ? <span aria-hidden="true" className="w-9 shrink-0" /> : null}
+                {disclosureSpace}
                 <SessionNumberShortcutSlot digit={shortcutDigit} sharedWithMenu>
                   {relativeTime ? (
                     <span className={cn(SESSION_ROW_METADATA_CLASS, "col-start-1 row-start-1 transition-opacity duration-75 group-hover/menu-sub-item:opacity-0 group-focus-within/menu-sub-item:opacity-0 group-has-data-popup-open/menu-sub-item:opacity-0 pointer-coarse:opacity-0")}>

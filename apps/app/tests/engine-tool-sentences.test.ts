@@ -36,6 +36,44 @@ test("Drive upload activity names the upload and file, never the noun Drive as a
   expect(getCapabilityCallSentence(call("openwork_drive_upload", {})).failure).toBe("Couldn't upload a file to Google Drive");
 });
 
+test("Slack upload activity uses a basename for a single file", () => {
+  for (const path of ["chart-1.png", "/private/reports/chart-1.png", String.raw`C:\Reports\chart-1.png`]) {
+    expect(getCapabilityCallSentence(call("openwork_slack_upload", {
+      channelId: "C00000000",
+      threadTs: "1234567890.123456",
+      initialComment: "Charts for review",
+      connectionId: "emc_test",
+      paths: [path],
+    }))).toEqual({
+      service: "Slack",
+      present: "Uploading chart-1.png to Slack",
+      past: "Uploaded chart-1.png to Slack",
+      failure: "Couldn't upload chart-1.png to Slack",
+    })
+  }
+})
+
+test("Slack upload activity uses a file count for multiple files", () => {
+  const paths = ["chart-1.png", "chart-2.png", "chart-3.png", "chart-4.png"]
+  expect(getCapabilityCallSentence(call("openwork_slack_upload", { channelId: "C00000000", paths }))).toEqual({
+    service: "Slack",
+    present: "Uploading 4 files to Slack",
+    past: "Uploaded 4 files to Slack",
+    failure: "Couldn't upload 4 files to Slack",
+  })
+})
+
+test("Slack upload activity falls back to generic wording for missing or invalid input", () => {
+  for (const input of [undefined, null, "{", {}, { paths: "chart-1.png" }, { paths: [] }, { paths: [null] }, { paths: [" "] }]) {
+    expect(getCapabilityCallSentence(call("openwork_slack_upload", input))).toEqual({
+      service: "Slack",
+      present: "Uploading files to Slack",
+      past: "Uploaded files to Slack",
+      failure: "Couldn't upload files to Slack",
+    })
+  }
+})
+
 test("the native skill tool names the skill a person would recognize", () => {
   expect(skillDisplayName({ id: "openwork-cloud-debug-openwork-logs-ex2w5r7s" })).toBe("debug-openwork-logs")
   expect(skillDisplayName({ id: "openwork-cloud-create-skill" })).toBe("create-skill")
