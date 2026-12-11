@@ -355,6 +355,7 @@ export async function exportBlob(org: ConfigOrganization, caller: ConfigCaller, 
   let blob = await assembleBlob(org, included, omitted)
   const automations = included.find(({ area }) => area.key === AUTOMATIONS_AREA)
   const automationExportBytes = automations ? Buffer.byteLength(JSON.stringify(blob, null, 2), "utf8") : 0
+  let sizedDownload: ConfigBlob | undefined
   if (automations && (automations.items.length > CONFIG_BLOB_MAX_ITEMS_PER_AREA || automationExportBytes > CONFIG_BLOB_MAX_BYTES)) {
     if (areas !== null) {
       const automationBlob = included.length === 1 ? blob : await assembleBlob(org, [automations], [])
@@ -367,14 +368,22 @@ export async function exportBlob(org: ConfigOrganization, caller: ConfigCaller, 
           : "This selection exceeds the Config file limit. Export fewer areas, or export Automations on their own.",
       })
     }
-    onAutomationOmitted?.("size")
     const previousAreas = included.filter(({ area }) => area.key !== AUTOMATIONS_AREA)
     const reason = "Desktop Automations were left out because including them would exceed the file limit. Export Automations separately."
-    const withNotice = await assembleBlob(org, previousAreas, [...omitted, { area: AUTOMATIONS_AREA, reason }])
-    blob = Buffer.byteLength(JSON.stringify(withNotice, null, 2), "utf8") <= CONFIG_BLOB_MAX_BYTES
-      ? withNotice : await assembleBlob(org, previousAreas, omitted)
+    blob = await assembleBlob(org, previousAreas, [...omitted, { area: AUTOMATIONS_AREA, reason }])
+    const people = await peopleRedactorFor(org.id, caller)
+    sizedDownload = people ? people.blob(blob) : blob
+    const bytes = Buffer.byteLength(JSON.stringify(sizedDownload, null, 2), "utf8")
+    if (bytes > CONFIG_BLOB_MAX_BYTES) {
+      throw new ConfigBlobError(413, {
+        error: "export_too_large", bytes,
+        message: "This export exceeds the Config file limit. Export fewer areas at a time.",
+      })
+    }
+    onAutomationOmitted?.("size")
   }
   if (blob.baseHash) await recordExport({ organizationId: org.id, baseHash: blob.baseHash, areas: blob.scope, blob })
+  if (sizedDownload) return sizedDownload
   const people = await peopleRedactorFor(org.id, caller)
   return people ? people.blob(blob) : blob
 }

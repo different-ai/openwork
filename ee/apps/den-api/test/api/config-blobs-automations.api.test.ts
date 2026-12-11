@@ -1,11 +1,14 @@
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
+import { eq } from "@openwork-ee/den-db/drizzle"
+import { ConfigObjectVersionTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
+import { CONFIG_BLOB_MAX_BYTES } from "@openwork/types/den/config-blobs"
 import { bootDen, field, list, text, type Call } from "./harness.js"
 
 const den = await bootDen({ env: { DEN_AUTOMATIONS_ENABLED: "true" } })
 after(() => den.close())
-const { client } = await import("../../src/db.js")
+const { client, db } = await import("../../src/db.js")
 if (!("getConnection" in client)) throw new Error("An isolated MySQL test database is required")
 const mysql = client
 const { runConfigBlobWorkerOnce } = await import("../../src/config-blobs/worker.js")
@@ -230,6 +233,60 @@ test("an oversized Automation selection is never stored; a whole export retains 
       assert.deepEqual(field(response.body, "scope"), originalScope)
       assert.ok(list(field(response.body, "omitted")).some((item) => item.area === area))
     }
+  }
+})
+
+test("whole export refuses to drop the size omission note at the exact byte limit", async () => {
+  const source = await den.createOrg(await den.signUp("Boundary owner"), "Export boundary fixture")
+  const api = den.as(source.owner, source.orgId)
+  const path = "/v1/config-blobs/export"
+  const reason = "Desktop Automations were left out because including them would exceed the file limit. Export Automations separately."
+  const prettyBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value, null, 2), "utf8")
+  const withNotice = (value: object) => ({ ...value, omitted: [...list(field(value, "omitted")), { area, reason }] })
+  const modelProvider = await provider(source.orgId, source.owner.memberId, "boundary-provider")
+  for (const name of ["boundary-a", "boundary-b"]) {
+    status(await api("POST", "/v1/plugins", {
+      name, orgWide: true,
+      components: [{ type: "skill", input: { rawSourceText: `---\nname: ${name}\ndescription: Synthetic boundary skill.\n---\n\nRead the fixture.` } }],
+    }), 201)
+  }
+  const versions = await db.select({ id: ConfigObjectVersionTable.id, raw: ConfigObjectVersionTable.rawSourceText })
+    .from(ConfigObjectVersionTable).where(eq(ConfigObjectVersionTable.organizationId, source.orgId))
+  assert.equal(versions.length, 2)
+  const [first, second] = versions
+  assert.ok(first && second && typeof first.raw === "string" && typeof second.raw === "string")
+  const setPadding = (id: typeof first.id, raw: string, bytes: number) => db.update(ConfigObjectVersionTable)
+    .set({ rawSourceText: raw + "a".repeat(bytes) }).where(eq(ConfigObjectVersionTable.id, id))
+  const baseline = status(await api("GET", path), 200)
+  assert.ok(baseline && typeof baseline === "object")
+  assert.equal(list(field(baseline, "areas", "plugins", "skills", "items")).length, 2)
+  const noteBytes = prettyBytes(withNotice(baseline)) - prettyBytes(baseline)
+  const totalPadding = CONFIG_BLOB_MAX_BYTES - prettyBytes(withNotice(baseline))
+  const firstPadding = Math.floor(totalPadding / 2)
+  const secondPadding = totalPadding - firstPadding
+  await setPadding(first.id, first.raw, firstPadding)
+  await setPadding(second.id, second.raw, secondPadding)
+  const bare = status(await api("GET", path), 200)
+  assert.ok(bare && typeof bare === "object")
+  assert.equal(prettyBytes(bare), CONFIG_BLOB_MAX_BYTES - noteBytes)
+  assert.equal(prettyBytes(withNotice(bare)), CONFIG_BLOB_MAX_BYTES)
+  await create(api, "Boundary Automation", modelProvider)
+
+  const fits = await api("GET", path)
+  const blob = status(fits, 200)
+  assert.equal(prettyBytes(blob), CONFIG_BLOB_MAX_BYTES)
+  assert.deepEqual(list(field(blob, "omitted")).filter((entry) => entry.area === area), [{ area, reason }])
+  assert.equal(fits.headers.get("X-Config-Automations-Omitted"), "size")
+
+  for (const extra of [1, noteBytes + 1]) {
+    await setPadding(second.id, second.raw, secondPadding + extra)
+    const refused = await api("GET", path)
+    const error = status(refused, 413)
+    assert.equal(field(error, "error"), "export_too_large")
+    assert.equal(field(error, "bytes"), CONFIG_BLOB_MAX_BYTES + extra)
+    assert.equal(field(error, "message"), "This export exceeds the Config file limit. Export fewer areas at a time.")
+    assert.equal(refused.headers.get("Content-Disposition"), null)
+    assert.equal(refused.headers.get("X-Config-Automations-Omitted"), null)
   }
 })
 
