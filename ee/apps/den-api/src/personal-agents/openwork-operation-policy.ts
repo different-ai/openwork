@@ -46,6 +46,7 @@ const PERSONAL_AGENT_MUTATION_POLICY = new Map<string, MutationPolicy>([
   ["orgs", "allow"],
   ["personal-agents", "self"],
   ["plugins", "allow"],
+  ["record-permissions", { refusal: "An agent cannot change permissions. It can ask its owner with a change request." }],
   ["shared-automations", { refusal: AUTOMATION_REFUSAL }],
   ["teams", "allow"],
   ["workers", "allow"],
@@ -67,7 +68,6 @@ export function decidedBySecretGrant(operation: Pick<OpenWorkOperation, "path">)
 const AGENTS_PATH = "/v1/personal-agents"
 const AGENT_PATH = "/v1/personal-agents/{id}"
 const AGENT_SHARES_PATH = "/v1/personal-agents/{id}/shares"
-const AGENT_RECORD_PERMISSIONS_PATH = "/v1/personal-agents/{id}/record-permissions"
 const AGENT_DUPLICATE_PATH = "/v1/personal-agents/{id}/duplicate"
 const AGENT_STANDING_CHAT_PATH = "/v1/personal-agents/{id}/standing-chat"
 const OWNER_ONLY_FIELDS = ["toolPolicy", "monthlyBudgetMicros"]
@@ -99,7 +99,6 @@ export function personalAgentOperationAlwaysRefused(operation: OpenWorkOperation
   if (policy === "allow") return null
   if (!underPath(operation.path, [AGENT_PATH]) || underPath(operation.path, [AGENT_DUPLICATE_PATH])) return "An agent cannot make another agent."
   if (underPath(operation.path, [AGENT_SHARES_PATH])) return "An agent cannot change who it is shared with."
-  if (underPath(operation.path, [AGENT_RECORD_PERMISSIONS_PATH])) return "An agent cannot change its own permissions. It can ask its owner with a change request."
   return null
 }
 

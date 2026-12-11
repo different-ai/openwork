@@ -35,7 +35,6 @@ import { registerPersonalAgentAdminRoutes } from "./admin.js"
 import { registerPersonalAgentAudienceRoutes } from "./audience.js"
 import { registerPersonalAgentMemoryRoutes } from "./memory.js"
 import { registerPersonalAgentPermissionsRoutes } from "./permissions.js"
-import { registerPersonalAgentRecordPermissionRoutes } from "./record-permissions.js"
 import { registerPersonalAgentStandingChatRoutes } from "./standing-chat.js"
 import { personalAgentCaller, personalAgentForbidden, registerPersonalAgentSharingRoutes } from "./sharing.js"
 import { registerPersonalAgentSlackChannelRoutes } from "./slack-channels.js"
@@ -384,7 +383,6 @@ export function registerPersonalAgentRoutes<T extends { Variables: RouteVariable
   registerPersonalAgentMemoryRoutes(app, gate)
   registerPersonalAgentAudienceRoutes(app, gate)
   registerPersonalAgentPermissionsRoutes(app, gate)
-  registerPersonalAgentRecordPermissionRoutes(app, gate)
   registerPersonalAgentAdminRoutes(app, gate)
   registerPersonalAgentSlackChannelRoutes(app, gate)
 }

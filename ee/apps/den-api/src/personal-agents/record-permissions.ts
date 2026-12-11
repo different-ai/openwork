@@ -1,14 +1,8 @@
-import { and, asc, eq, gt, inArray, isNull, ne, or, type SQL } from "@openwork-ee/den-db/drizzle"
-import { AuthUserTable, AutomationTable, MemberTable, PersonalAgentTable, RecordPermissionTable, TeamTable } from "@openwork-ee/den-db/schema"
+import { and, asc, eq, gt, inArray, isNull, ne, or } from "@openwork-ee/den-db/drizzle"
+import { AutomationTable, PersonalAgentTable, RecordPermissionTable, type RecordPermissionRecordKind } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, isDenTypeId, normalizeDenTypeId, type DenTypeId, type DenTypeIdName } from "@openwork-ee/utils/typeid"
-import {
-  grantPersonalAgentRecordPermissionSchema,
-  type GrantPersonalAgentRecordPermission,
-  type PersonalAgentRecordPermission,
-  type RecordPermissionAccess,
-  type RecordPermissionRecordKind,
-  type RecordPermissionSubjectKind,
-} from "@openwork/types/den/personal-agents"
+import type { RecordPermissionAccess } from "@openwork/types/den/record-permissions"
+import { RecordPermissionError, type RecordKindEntry } from "../record-permissions/types.js"
 import type { PersonalAgentTransaction } from "./access.js"
 import type { OpenWorkOperation } from "./openwork-operation-policy.js"
 
@@ -70,15 +64,8 @@ export function recordPermissionTarget(
   return null
 }
 
-export class RecordPermissionError extends Error {
-  constructor(code: "personal_agent_not_found" | "personal_agent_forbidden" | "record_permission_subject_unsupported" | "record_permission_not_found" | "record_permission_invalid") {
-    super(code)
-  }
-}
-
 type PermissionRow = typeof RecordPermissionTable.$inferSelect
 type Agent = { organizationId: string; agentId: string }
-type Actor = Agent & { actorMemberId: string }
 type PermissionScope = { organizationId: DenTypeId<"organization">; agentId: DenTypeId<"personalAgent"> }
 type PermissionActor = PermissionScope & { actorMemberId: DenTypeId<"member"> }
 
@@ -120,9 +107,9 @@ function newPermission(actor: PermissionActor, input: Pick<PermissionRow, "recor
 
 export async function insertStarterRecordPermissions(tx: PersonalAgentTransaction, input: Agent & { createdByMemberId: string; now: Date }): Promise<void> {
   const scope = permissionScope(input)
-  if (!scope) throw new RecordPermissionError("personal_agent_not_found")
+  if (!scope) throw new RecordPermissionError("record_not_found")
   const actorMemberId = normalizedId("member", input.createdByMemberId)
-  if (!actorMemberId) throw new RecordPermissionError("personal_agent_forbidden")
+  if (!actorMemberId) throw new RecordPermissionError("record_permission_forbidden")
   const rows = STARTER_RECORD_PERMISSIONS.map(({ record, access, asksFirst }) => newPermission({ ...scope, actorMemberId }, {
     recordKind: record.kind, access, asksFirst, source: "starter", once: false, expiresAt: null,
   }, input.now))
@@ -212,136 +199,52 @@ export async function recordPermissionDecision(input: Agent & {
   }
 }
 
-async function withPermissionOwner<T>(input: Actor, apply: (tx: PersonalAgentTransaction, actor: PermissionActor) => Promise<T>): Promise<T> {
-  const { db } = await import("../db.js")
-  return db.transaction(async (tx) => {
-    const scope = permissionScope(input)
-    if (!scope) throw new RecordPermissionError("personal_agent_not_found")
+const GRANT_REFUSAL = "Only the owner can change what this agent may do to its own records."
+
+export const agentRecordKind: RecordKindEntry = {
+  kind: "agent",
+  whole: "agent",
+  parts: { brief: "agent_brief", routines: "agent_routines", memory: "agent_memory", history: "agent_history" },
+  readOnly: ["agent_history"],
+  auditResourceType: "personal_agent",
+  grantRefusal: GRANT_REFUSAL,
+  whoRefusal: "Not supported yet. For now a permission on an agent's records can only be given to that agent itself.",
+  readOnlyRefusal: "Not supported yet. An agent's history can only be read.",
+  async access(caller, recordId) {
+    const { personalAgentAccess } = await import("./access.js")
+    const agent = await personalAgentAccess(caller, recordId)
+    return agent ? { recordId: agent.agentId, canList: true, canGrant: agent.role === "owner" } : null
+  },
+  async lockForChange(tx, input) {
+    const scope = permissionScope({ organizationId: input.organizationId, agentId: input.recordId })
+    if (!scope) throw new RecordPermissionError("record_not_found")
     const [agent] = await tx.select({ state: PersonalAgentTable.state, ownerId: PersonalAgentTable.owner_member_id })
       .from(PersonalAgentTable).where(and(
         eq(PersonalAgentTable.organization_id, scope.organizationId), eq(PersonalAgentTable.id, scope.agentId),
       )).limit(1).for("update")
-    if (!agent || agent.state !== "active") throw new RecordPermissionError("personal_agent_not_found")
+    if (!agent || agent.state !== "active") throw new RecordPermissionError("record_not_found")
     const actorMemberId = normalizedId("member", input.actorMemberId)
-    if (!actorMemberId || agent.ownerId !== actorMemberId) throw new RecordPermissionError("personal_agent_forbidden")
-    return apply(tx, { ...scope, actorMemberId })
-  })
-}
-
-function subjectIds<T extends DenTypeIdName>(rows: PermissionRow[], kind: RecordPermissionSubjectKind, idKind: T): DenTypeId<T>[] {
-  return [...new Set(rows.flatMap((row) => {
-    const id = row.subjectKind === kind ? normalizedId(idKind, row.subjectId) : null
-    return id ? [id] : []
-  }))]
-}
-
-async function permissionViewMapper(organizationId: PermissionScope["organizationId"], rows: PermissionRow[]): Promise<(row: PermissionRow) => PersonalAgentRecordPermission> {
-  const [{ db }, { personalAgentPeople, personOrUnknown }] = await Promise.all([import("../db.js"), import("./access.js")])
-  const agentIds = subjectIds(rows, "agent", "personalAgent")
-  const memberIds = subjectIds(rows, "member", "member")
-  const teamIds = subjectIds(rows, "team", "team")
-  const [agents, members, teams, creators] = await Promise.all([
-    agentIds.length ? db.$primary.select({ id: PersonalAgentTable.id, name: PersonalAgentTable.name }).from(PersonalAgentTable)
-      .where(and(eq(PersonalAgentTable.organization_id, organizationId), inArray(PersonalAgentTable.id, agentIds))) : [],
-    memberIds.length ? db.$primary.select({ id: MemberTable.id, name: AuthUserTable.name }).from(MemberTable)
-      .innerJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
-      .where(and(eq(MemberTable.organizationId, organizationId), inArray(MemberTable.id, memberIds), isNull(MemberTable.removedAt))) : [],
-    teamIds.length ? db.$primary.select({ id: TeamTable.id, name: TeamTable.name }).from(TeamTable)
-      .where(and(eq(TeamTable.organizationId, organizationId), inArray(TeamTable.id, teamIds))) : [],
-    personalAgentPeople(organizationId, rows.flatMap((row) => row.createdByOrgMembershipId ? [row.createdByOrgMembershipId] : [])),
-  ])
-  const names = new Map<string, string>([...agents, ...members, ...teams].map(({ id, name }) => [id, name]))
-  return (row) => ({
-    id: row.id, agentId: row.recordId, recordKind: row.recordKind,
-    subject: { kind: row.subjectKind, id: row.subjectId, name: names.get(row.subjectId) ?? "Unknown" },
-    access: row.access, asksFirst: row.asksFirst, once: row.once, source: row.source,
-    expiresAt: row.expiresAt?.toISOString() ?? null,
-    createdBy: row.createdByOrgMembershipId ? personOrUnknown(creators, row.createdByOrgMembershipId) : null,
-    createdAt: row.createdAt.toISOString(),
-  })
-}
-
-async function activePermissionRows(scope: PermissionScope, now: Date, tx?: PersonalAgentTransaction): Promise<PermissionRow[]> {
-  const reader = tx ?? (await import("../db.js")).db.$primary
-  const rows = await reader.select().from(RecordPermissionTable).where(activePermission(scope, now))
-    .orderBy(asc(RecordPermissionTable.recordKind), asc(RecordPermissionTable.access), asc(RecordPermissionTable.createdAt), asc(RecordPermissionTable.id))
-  return rows.filter((row) => isActive(row, now))
-}
-
-export async function listRecordPermissions(input: Agent): Promise<PersonalAgentRecordPermission[]> {
-  const scope = permissionScope(input)
-  if (!scope) return []
-  const rows = await activePermissionRows(scope, new Date())
-  return rows.map(await permissionViewMapper(scope.organizationId, rows))
-}
-
-function removePermissions(tx: PersonalAgentTransaction, actor: PermissionActor, now: Date, filter?: SQL) {
-  return tx.update(RecordPermissionTable).set({ removedAt: now, removedByOrgMembershipId: actor.actorMemberId })
-    .where(and(activePermission(actor, now), filter))
-}
-
-const LATEST_EXPIRY = new Date("2038-01-01T00:00:00.000Z")
-
-function personPermission(actor: PermissionActor, grant: GrantPersonalAgentRecordPermission, now: Date): PermissionRow {
-  if (grant?.subject?.kind !== "agent" || normalizedId("personalAgent", grant.subject.id) !== actor.agentId) {
-    throw new RecordPermissionError("record_permission_subject_unsupported")
-  }
-  const parsed = grantPersonalAgentRecordPermissionSchema.safeParse(grant)
-  if (!parsed.success) throw new RecordPermissionError("record_permission_invalid")
-  const { recordKind, access, asksFirst = false, once = false } = parsed.data
-  const expiresAt = parsed.data.expiresAt === undefined ? null : new Date(parsed.data.expiresAt)
-  if ((expiresAt && (once || !(expiresAt > now) || expiresAt >= LATEST_EXPIRY)) || (asksFirst && once) || (access === "read" && (asksFirst || once))) {
-    throw new RecordPermissionError("record_permission_invalid")
-  }
-  return newPermission(actor, { recordKind, access, asksFirst, once, expiresAt, source: "person" }, now)
-}
-
-export async function grantRecordPermission(input: Actor & { grant: GrantPersonalAgentRecordPermission; now: Date }): Promise<PersonalAgentRecordPermission> {
-  const { recordPersonalAgentEvent } = await import("./events.js")
-  const row = await withPermissionOwner(input, async (tx, actor) => {
-    const row = personPermission(actor, input.grant, input.now)
-    await removePermissions(tx, actor, input.now, and(
-      eq(RecordPermissionTable.recordKind, row.recordKind), eq(RecordPermissionTable.access, row.access),
-      eq(RecordPermissionTable.subjectKind, row.subjectKind), eq(RecordPermissionTable.subjectId, actor.agentId),
-    ))
-    await tx.insert(RecordPermissionTable).values(row)
-    await recordPersonalAgentEvent({
-      ...actor, action: "permission.granted",
-      detail: { record: row.recordKind, access: row.access, who: "agent", asksFirst: row.asksFirst, once: row.once, until: row.expiresAt?.toISOString() ?? null },
-    }, tx)
-    return row
-  })
-  return (await permissionViewMapper(row.organizationId, [row]))(row)
-}
-
-export async function revokeRecordPermission(input: Actor & { permissionId: string; now: Date }): Promise<PersonalAgentRecordPermission> {
-  const { recordPersonalAgentEvent } = await import("./events.js")
-  const row = await withPermissionOwner(input, async (tx, actor) => {
-    const permissionId = normalizedId("recordPermission", input.permissionId)
-    if (!permissionId) throw new RecordPermissionError("record_permission_not_found")
-    const filter = eq(RecordPermissionTable.id, permissionId)
-    const [row] = await tx.select().from(RecordPermissionTable)
-      .where(and(activePermission(actor, input.now), filter)).limit(1).for("update")
-    if (!row || !isActive(row, input.now)) throw new RecordPermissionError("record_permission_not_found")
-    const update = await removePermissions(tx, actor, input.now, filter)
-    if (affectedRows(update) !== 1) throw new RecordPermissionError("record_permission_not_found")
-    await recordPersonalAgentEvent({
-      ...actor, action: "permission.revoked", detail: { record: row.recordKind, access: row.access, who: row.subjectKind },
-    }, tx)
-    return row
-  })
-  return (await permissionViewMapper(row.organizationId, [row]))(row)
-}
-
-export async function resetRecordPermissions(input: Actor & { now: Date }): Promise<PersonalAgentRecordPermission[]> {
-  const { recordPersonalAgentEvent } = await import("./events.js")
-  const { organizationId, rows } = await withPermissionOwner(input, async (tx, actor) => {
-    const update = await removePermissions(tx, actor, input.now)
-    await insertStarterRecordPermissions(tx, { ...actor, createdByMemberId: actor.actorMemberId, now: input.now })
-    await recordPersonalAgentEvent({
-      ...actor, action: "permission.reset", detail: { removed: affectedRows(update), starter: STARTER_RECORD_PERMISSIONS.length },
-    }, tx)
-    return { organizationId: actor.organizationId, rows: await activePermissionRows(actor, input.now, tx) }
-  })
-  return rows.map(await permissionViewMapper(organizationId, rows))
+    if (!actorMemberId || agent.ownerId !== actorMemberId) throw new RecordPermissionError("record_permission_forbidden", GRANT_REFUSAL)
+  },
+  enforces: ({ who, recordId }) => who.kind === "agent" && normalizedId("personalAgent", who.id) === recordId,
+  starter: {
+    who: (recordId) => ({ kind: "agent", id: recordId }),
+    rows: STARTER_RECORD_PERMISSIONS.map(({ record, access, asksFirst }) => ({ recordKind: record.kind, access, asksFirst })),
+  },
+  async names(organizationId, recordIds) {
+    const orgId = normalizedId("organization", organizationId)
+    const ids = recordIds.flatMap((id) => {
+      const agentId = normalizedId("personalAgent", id)
+      return agentId ? [agentId] : []
+    })
+    if (!orgId || ids.length === 0) return new Map()
+    const { db } = await import("../db.js")
+    const agents = await db.$primary.select({ id: PersonalAgentTable.id, name: PersonalAgentTable.name }).from(PersonalAgentTable)
+      .where(and(eq(PersonalAgentTable.organization_id, orgId), inArray(PersonalAgentTable.id, ids)))
+    return new Map(agents.map(({ id, name }) => [id, name]))
+  },
+  async recordEvent(tx, { organizationId, recordId, actorMemberId, action, detail }) {
+    const { recordPersonalAgentEvent } = await import("./events.js")
+    await recordPersonalAgentEvent({ organizationId, agentId: recordId, actorMemberId, action, detail }, tx)
+  },
 }

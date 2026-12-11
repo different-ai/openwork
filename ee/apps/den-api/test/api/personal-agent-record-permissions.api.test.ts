@@ -7,13 +7,12 @@ import { AUTOMATION_CLOUD_DEFAULT_MODEL, automationDetailSchema, automationRunRe
 import {
   personalAgentDetailSchema,
   personalAgentMemorySchema,
-  personalAgentRecordPermissionListSchema,
-  personalAgentRecordPermissionResponseSchema,
   personalAgentRequestListSchema,
   personalAgentRoutineListSchema,
   personalAgentRunResponseSchema,
   type UpdatePersonalAgentRoutine,
 } from "@openwork/types/den/personal-agents"
+import { recordPermissionListSchema, recordPermissionResponseSchema } from "@openwork/types/den/record-permissions"
 import { gatewayFixtureEnv, grantGatewayModels, stubPublicModelCatalog } from "./gateway-fixture.js"
 import { bootDen, field, startFakeHttpServer, summary, text, type McpToolResult } from "./harness.js"
 
@@ -96,8 +95,9 @@ async function createAgent(name: string, routineName: string) {
 
 const a = await createAgent("Agent A", "A's routine")
 const b = await createAgent("Agent B", "B's routine")
-const permissionsPath = `${a.path}/record-permissions`
-const routineGrant = { recordKind: "agent_routines", subject: { kind: "agent", id: a.id }, access: "write" } as const
+const permissionsPath = "/v1/record-permissions"
+const ownRecord = { kind: "agent", id: a.id } as const
+const routineGrant = { record: { ...ownRecord, part: "routines" }, who: ownRecord, access: "write" } as const
 await expectStatus(asDana("PATCH", a.path, { toolPolicy: openWorkOn }), 200)
 
 async function waitForRun(path: string, status: "running" | "succeeded") {
@@ -133,9 +133,15 @@ let run: Awaited<ReturnType<typeof startRun>> | undefined
 before(async () => { run = await startRun(a) })
 beforeEach(async () => { await denyPending() })
 
-function execute(name: string, path: Record<string, string>, body?: object) {
+function execute(name: string, path?: Record<string, string>, body?: object, query?: Record<string, string>) {
   assert.ok(run, "runner must have captured the agent's run token")
-  return den.callMcpTool(run.token, "execute_capability", { name, path, body })
+  return den.callMcpTool(run.token, "execute_capability", { name, path, body, query })
+}
+
+async function listRunPermissions(query: { record: string } | { for: string }) {
+  const listed = await execute("listRecordPermissions", undefined, undefined, query)
+  assertAllowed(listed)
+  return recordPermissionListSchema.parse(listed.body).permissions
 }
 
 const updateRoutine = (id: string, routineId: string, body: UpdatePersonalAgentRoutine) => execute(routineTool, { id, routineId }, body)
@@ -145,7 +151,7 @@ const readOwnRoutine = () => readAutomation(a.routine.id)
 const readAgent = async (path = a.path) => personalAgentDetailSchema.parse(await expectStatus(asDana("GET", path), 200))
 const readMemory = async () => personalAgentMemorySchema.parse(await expectStatus(asDana("GET", `${a.path}/memory`), 200))
 const readRoutines = async () => personalAgentRoutineListSchema.parse(await expectStatus(asDana("GET", `${a.path}/routines`), 200)).items
-const readPermissions = async (path = permissionsPath) => personalAgentRecordPermissionListSchema.parse(await expectStatus(asDana("GET", path), 200)).permissions
+const readPermissions = async (id = a.id) => recordPermissionListSchema.parse(await expectStatus(asDana("GET", `${permissionsPath}?record=agent:${id}`), 200)).permissions
 const pendingRequests = async (path = a.path) => personalAgentRequestListSchema.parse(await expectStatus(asDana("GET", `${path}/requests`), 200)).items
   .filter(({ status }) => status === "pending")
 const pendingIds = async (path = a.path) => (await pendingRequests(path)).map(({ id }) => id).sort()
@@ -158,11 +164,11 @@ async function denyPending() {
 }
 
 async function resetPermissions() {
-  await expectStatus(asDana("POST", `${permissionsPath}/reset`), 200)
+  await expectStatus(asDana("POST", `${permissionsPath}/reset`, { record: ownRecord }), 200)
 }
 
 async function grantRoutineWrite(options: { once?: boolean } = {}) {
-  const { permission } = personalAgentRecordPermissionResponseSchema.parse(await expectStatus(asDana("POST", permissionsPath, {
+  const { permission } = recordPermissionResponseSchema.parse(await expectStatus(asDana("POST", permissionsPath, {
     ...routineGrant, ...options,
   }), 200))
   assert.equal(permission.asksFirst, false)
@@ -214,15 +220,17 @@ test("a new agent gets nine starter permissions in record order", async () => {
   assert.equal(permissions.length, 9)
   for (const permission of permissions) {
     assert.equal(permission.source, "starter")
-    assert.equal(permission.agentId, a.id)
-    assert.deepEqual(permission.subject, { kind: "agent", id: a.id, name: "Agent A" })
+    assert.equal(permission.record.kind, "agent")
+    assert.equal(permission.record.id, a.id)
+    assert.equal(permission.record.name, "Agent A")
+    assert.deepEqual(permission.who, { kind: "agent", id: a.id, name: "Agent A" })
   }
-  assert.deepEqual(permissions.map(({ recordKind, access, asksFirst }) => [recordKind, access, asksFirst]), [
-    ["agent", "read", false], ["agent", "write", false],
-    ["agent_brief", "read", false], ["agent_brief", "write", true],
-    ["agent_routines", "read", false], ["agent_routines", "write", true],
-    ["agent_memory", "read", false], ["agent_memory", "write", false],
-    ["agent_history", "read", false],
+  assert.deepEqual(permissions.map(({ record, access, asksFirst }) => [record.part, access, asksFirst]), [
+    [null, "read", false], [null, "write", false],
+    ["brief", "read", false], ["brief", "write", true],
+    ["routines", "read", false], ["routines", "write", true],
+    ["memory", "read", false], ["memory", "write", false],
+    ["history", "read", false],
   ])
 })
 
@@ -251,8 +259,8 @@ test("a rename allowed by a record permission records its use", async () => {
     eq(PersonalAgentEventTable.action, "permission.used"),
   ))
   const previous = new Set((await uses()).map(({ id }) => id))
-  const permission = (await readPermissions()).find(({ recordKind, access, subject, asksFirst }) =>
-    recordKind === "agent" && access === "write" && subject.kind === "agent" && subject.id === a.id && !asksFirst,
+  const permission = (await readPermissions()).find(({ record, access, who, asksFirst }) =>
+    record.kind === "agent" && record.part === null && access === "write" && who.kind === "agent" && who.id === a.id && !asksFirst,
   )
   assert.ok(permission)
   const name = "Daily report agent"
@@ -410,7 +418,7 @@ test("an asks-first row is the same as no row", async () => {
   await assertAsks(agentTool, () => execute(agentTool, { id: a.id }, { brief: "Summarize the latest report." }))
   assert.equal((await readAgent()).revision.brief, agent.revision.brief)
 
-  const { permission } = personalAgentRecordPermissionResponseSchema.parse(await expectStatus(asDana("POST", permissionsPath, {
+  const { permission } = recordPermissionResponseSchema.parse(await expectStatus(asDana("POST", permissionsPath, {
     ...routineGrant, asksFirst: true,
   }), 200))
   assert.equal(permission.asksFirst, true)
@@ -464,24 +472,45 @@ test("a run can list its record permissions but cannot change them", async () =>
   const previous = await readPermissions()
   const pending = await pendingIds()
   for (const [name, path, body] of [
-    ["grantPersonalAgentRecordPermission", { id: a.id }, { ...routineGrant, asksFirst: true }],
+    ["grantRecordPermission", undefined, { ...routineGrant, asksFirst: true }],
+    ["revokeRecordPermission", { permissionId: permission.id }, undefined],
+    ["resetRecordPermissions", undefined, { record: ownRecord }],
+    ["grantPersonalAgentRecordPermission", { id: a.id }, { recordKind: "agent_routines", subject: ownRecord, access: "write", asksFirst: true }],
     ["revokePersonalAgentRecordPermission", { id: a.id, permissionId: permission.id }, undefined],
     ["resetPersonalAgentRecordPermissions", { id: a.id }, undefined],
   ] as const) {
     assertError(await execute(name, path, body), "unknown_capability")
     assert.deepEqual(await readPermissions(), previous)
   }
-  const listed = await execute("listPersonalAgentRecordPermissions", { id: a.id })
-  assertAllowed(listed)
-  assert.deepEqual(personalAgentRecordPermissionListSchema.parse(listed.body).permissions, previous)
+  const reference = `agent:${a.id}`
+  assert.deepEqual(await listRunPermissions({ record: reference }), previous)
+  const routinePermissions = previous.filter(({ record }) => record.part === "routines")
+  assert.equal(routinePermissions.length, 2)
+  assert.ok(routinePermissions.some(({ id }) => id === permission.id))
+  assert.deepEqual(await listRunPermissions({ record: `${reference}/routines` }), routinePermissions)
+  assert.deepEqual(await listRunPermissions({ for: reference }), previous)
   assert.deepEqual(await pendingIds(), pending)
+})
+
+test("a run can list another agent's permissions through the owner but cannot change that agent", async () => {
+  const previous = await readAgent(b.path)
+  const permissions = await readPermissions(b.id)
+  assert.equal(permissions.length, 9)
+  const pending = await pendingIds()
+  const otherPending = await pendingIds(b.path)
+  assert.deepEqual(await listRunPermissions({ record: `agent:${b.id}` }), permissions)
+  assertError(await execute(agentTool, { id: b.id }, { name: "Wrong agent" }), "policy_blocked", /only change itself/)
+  assert.deepEqual(await readAgent(b.path), previous)
+  assert.deepEqual(await readPermissions(b.id), permissions)
+  assert.deepEqual(await pendingIds(), pending)
+  assert.deepEqual(await pendingIds(b.path), otherPending)
 })
 
 test("a connector that was never turned on still prevents an allowed rename", async () => {
   const d = await createAgent("Agent D", "D's routine")
-  const permissions = await readPermissions(`${d.path}/record-permissions`)
+  const permissions = await readPermissions(d.id)
   assert.equal(permissions.length, 9)
-  assert.ok(permissions.some(({ recordKind, access, source, asksFirst }) => recordKind === "agent" && access === "write" && source === "starter" && !asksFirst))
+  assert.ok(permissions.some(({ record, access, source, asksFirst }) => record.kind === "agent" && record.part === null && access === "write" && source === "starter" && !asksFirst))
   const off = await startRun(d)
   const previous = await readAgent(d.path)
   assert.equal(previous.agent.name, "Agent D")

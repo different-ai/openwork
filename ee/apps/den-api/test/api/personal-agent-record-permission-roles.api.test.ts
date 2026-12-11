@@ -5,11 +5,10 @@ import { automationDetailSchema, automationRunReceiptSchema } from "@openwork/ty
 import {
   personalAgentDetailSchema,
   personalAgentPendingChangeSchema,
-  personalAgentRecordPermissionListSchema,
-  personalAgentRecordPermissionResponseSchema,
   personalAgentRequestListSchema,
   personalAgentRunResponseSchema,
 } from "@openwork/types/den/personal-agents"
+import { recordPermissionListSchema, recordPermissionResponseSchema } from "@openwork/types/den/record-permissions"
 import { gatewayFixtureEnv, grantGatewayModels, stubPublicModelCatalog } from "./gateway-fixture.js"
 import { bootDen, field, startFakeHttpServer, summary, text, type Call, type McpToolResult } from "./harness.js"
 
@@ -72,7 +71,8 @@ await grantGatewayModels(den, dana, orgId, [dana, priya, sam])
 const brief = "Check the routine."
 const { agent } = personalAgentDetailSchema.parse(await expectStatus(asDana("POST", "/v1/personal-agents", { name: "Morning Brief", brief }), 201))
 const agentPath = `/v1/personal-agents/${agent.id}`
-const permissionPath = `${agentPath}/record-permissions`
+const permissionPath = "/v1/record-permissions"
+const agentRecord = { kind: "agent", id: agent.id } as const
 const { automation: routine } = automationDetailSchema.parse(await expectStatus(asDana("POST", `${agentPath}/routines`, {
   name: "Morning check", instructions: brief, schedule: { kind: "daily", hour: 8, minute: 0, timezone: "UTC" },
 }), 201))
@@ -114,14 +114,17 @@ const renameAgent = (token: string, name: string) => execute(token, "updatePerso
 const renameRoutine = (token: string, name: string) => execute(token, "updatePersonalAgentRoutine", { id: agent.id, routineId: routine.id }, { name })
 const readAgent = async () => personalAgentDetailSchema.parse(await expectStatus(asDana("GET", agentPath), 200)).agent
 const readRoutine = async () => automationDetailSchema.parse(await expectStatus(asDana("GET", `/v1/automations/${routine.id}`), 200)).automation
-const listPermissions = async () => personalAgentRecordPermissionListSchema.parse(await expectStatus(asDana("GET", permissionPath), 200)).permissions
+const listPermissions = async (role: keyof typeof callers = "owner") => recordPermissionListSchema.parse(await expectStatus(
+  callers[role]("GET", `${permissionPath}?record=agent:${agent.id}`), 200, `List ${role} record permissions`,
+)).permissions
 const listRequests = async () => personalAgentRequestListSchema.parse(await expectStatus(asDana("GET", `${agentPath}/requests`), 200)).items
 const pendingTools = async () => (await listRequests()).filter(({ status, kind }) => status === "pending" && kind === "tool").map(({ id }) => id).sort()
-const routineGrant = { recordKind: "agent_routines", subject: { kind: "agent", id: agent.id }, access: "write" } as const
+const routineGrant = { record: { ...agentRecord, part: "routines" }, who: agentRecord, access: "write" } as const
 
 async function grantRoutineWrite() {
-  const { permission } = personalAgentRecordPermissionResponseSchema.parse(await expectStatus(asDana("POST", permissionPath, routineGrant), 200))
-  assert.equal(permission.recordKind, "agent_routines")
+  const { permission } = recordPermissionResponseSchema.parse(await expectStatus(asDana("POST", permissionPath, routineGrant), 200))
+  assert.equal(permission.record.kind, "agent")
+  assert.equal(permission.record.part, "routines")
   assert.equal(permission.access, "write")
   assert.equal(permission.asksFirst, false)
   assert.equal(permission.source, "person")
@@ -137,7 +140,7 @@ function assertForbidden(result: McpToolResult, message: string) {
 test("The owner's run renames the agent without asking", () => withRun("owner", async (token) => {
   const permissions = await listPermissions()
   assert.equal(permissions.length, 9)
-  const write = permissions.find(({ recordKind, access }) => recordKind === "agent" && access === "write")
+  const write = permissions.find(({ record, access }) => record.kind === "agent" && record.part === null && access === "write")
   assert.equal(write?.source, "starter")
   assert.equal(write?.asksFirst, false)
   const pending = await pendingTools()
@@ -202,12 +205,13 @@ test("A collaborator's run cannot rename the routine", async () => {
 
 test("No run can grant a record permission", async () => {
   const permissions = await listPermissions()
-  const briefWrite = permissions.find(({ recordKind, access }) => recordKind === "agent_brief" && access === "write")
+  const briefWrite = permissions.find(({ record, access }) => record.kind === "agent" && record.part === "brief" && access === "write")
   assert.equal(briefWrite?.asksFirst, true)
   for (const role of ["owner", "manager", "collaborator"] as const) {
     await withRun(role, async (token) => {
-      const result = await execute(token, "grantPersonalAgentRecordPermission", { id: agent.id }, {
-        recordKind: "agent_brief", subject: { kind: "agent", id: agent.id }, access: "write",
+      const result = await den.callMcpTool(token, "execute_capability", {
+        name: "grantRecordPermission",
+        body: { record: { ...agentRecord, part: "brief" }, who: agentRecord, access: "write" },
       })
       assert.equal(result.isError, true, `${role}: ${result.raw}`)
       assert.equal(field(result.body, "error"), "unknown_capability", `${role}: ${result.raw}`)
@@ -215,3 +219,23 @@ test("No run can grant a record permission", async () => {
     })
   }
 })
+
+for (const role of ["manager", "collaborator"] as const) {
+  test(`A ${role} can list but cannot grant, revoke, or reset record permissions over HTTP`, async () => {
+    const permissions = await listPermissions()
+    assert.deepEqual(await listPermissions(role), permissions)
+    const routineWrite = permissions.find(({ record, access }) => record.part === "routines" && access === "write")
+    assert.ok(routineWrite)
+    const as = callers[role]
+    for (const [method, path, body] of [
+      ["POST", permissionPath, { ...routineGrant, asksFirst: true }],
+      ["DELETE", `${permissionPath}/${routineWrite.id}`, undefined],
+      ["POST", `${permissionPath}/reset`, { record: agentRecord }],
+    ] as const) {
+      const step = `${role} ${method} ${path}`
+      const refusal = await expectStatus(as(method, path, body), 403, step)
+      assert.equal(field(refusal, "error"), "record_permission_forbidden", `${step}: ${JSON.stringify(refusal)}`)
+      assert.deepEqual(await listPermissions(), permissions, step)
+    }
+  })
+}

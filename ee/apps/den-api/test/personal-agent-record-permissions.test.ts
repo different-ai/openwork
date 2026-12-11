@@ -169,31 +169,37 @@ test("starter permissions are exactly nine self-only rows, with approval only fo
   ])
 })
 
-const permissionsPath = `${agentPath}/record-permissions`
+const permissionsPath = "/v1/record-permissions"
+const permissionsRefusal = "An agent cannot change permissions. It can ask its owner with a change request."
 
 test("personalAgentOperationAlwaysRefused prevents an agent from granting, revoking, or resetting record permissions", () => {
   const operations = [
-    { name: "grantPersonalAgentRecordPermission", method: "POST", path: permissionsPath },
-    { name: "revokePersonalAgentRecordPermission", method: "DELETE", path: `${permissionsPath}/{permissionId}` },
-    { name: "resetPersonalAgentRecordPermissions", method: "POST", path: `${permissionsPath}/reset` },
+    { name: "grantRecordPermission", method: "POST", path: permissionsPath },
+    { name: "revokeRecordPermission", method: "DELETE", path: `${permissionsPath}/{permissionId}` },
+    { name: "resetRecordPermissions", method: "POST", path: `${permissionsPath}/reset` },
   ]
   for (const operation of operations) {
-    assert.equal(personalAgentOperationAlwaysRefused({ ...operation, operation: {} }),
-      "An agent cannot change its own permissions. It can ask its owner with a change request.", operation.name)
+    assert.equal(personalAgentOperationAlwaysRefused({ ...operation, operation: {} }), permissionsRefusal, operation.name)
   }
 })
 
 test("personalAgentOperationAlwaysRefused refuses record permission writes whatever the path depth", () => {
-  for (const path of [permissionsPath, `${permissionsPath}/{permissionId}/anything`]) {
+  for (const path of [permissionsPath, `${permissionsPath}/{permissionId}`, `${permissionsPath}/{permissionId}/anything`]) {
     for (const method of ["PUT", "PATCH"]) {
-      assert.equal(personalAgentOperationAlwaysRefused({ name: "updatePersonalAgentRecordPermission", method, path, operation: {} }),
-        "An agent cannot change its own permissions. It can ask its owner with a change request.", `${method} ${path}`)
+      assert.equal(personalAgentOperationAlwaysRefused({ name: "updateRecordPermission", method, path, operation: {} }),
+        permissionsRefusal, `${method} ${path}`)
     }
   }
 })
 
 test("personalAgentOperationAlwaysRefused does not refuse listing record permissions", () => {
   assert.equal(personalAgentOperationAlwaysRefused({
-    name: "listPersonalAgentRecordPermissions", method: "GET", path: permissionsPath, operation: {},
+    name: "listRecordPermissions", method: "GET", path: permissionsPath, operation: {},
+  }), null)
+})
+
+test("personalAgentOperationAlwaysRefused no longer special-cases the removed nested permissions path", () => {
+  assert.equal(personalAgentOperationAlwaysRefused({
+    name: "grantPersonalAgentRecordPermission", method: "POST", path: `${agentPath}/record-permissions`, operation: {},
   }), null)
 })
