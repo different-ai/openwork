@@ -3,11 +3,13 @@ import { Button } from "@/components/ui/button";
 import type { MenuAction } from "@/components/ui/action-menu-model";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { SessionHeaderComputerSlot } from "../surface/composer/session-computer-header";
 import { SessionTitleMenu } from "./session-title-menu";
 import { WorkbenchPaneStatus } from "./workbench-pane-status";
 
 export function WorkbenchPaneHeader(props: {
   pane: "primary" | "secondary";
+  computerSlot?: string;
   session: { sessionId: string; title?: string };
   workspaceTitle: string;
   showWorkspace: boolean;
@@ -43,6 +45,7 @@ export function WorkbenchPaneHeader(props: {
         <span className={cn("min-w-0 truncate", props.parentSideChats && (props.focused ? "font-medium text-foreground" : "font-normal text-muted-foreground"))} title={title}>{title}</span>
         {props.showWorkspace ? <span className="shrink-0 max-w-[35%] truncate text-muted-foreground">{props.workspaceTitle}</span> : null}
       </button>}
+      {props.computerSlot ? <SessionHeaderComputerSlot slot={props.computerSlot} /> : null}
       {props.pane === "secondary" ? <div className="flex shrink-0 items-center gap-0.5">
         {props.onArchive ? <Button variant="ghost" size="icon-xs" aria-label={t("session_management.archive_session")} title={t("session_management.archive_session")} onClick={props.onArchive}>
           <Archive className={props.parentSideChats ? "size-3.5" : undefined} strokeWidth={props.parentSideChats ? 1.5 : undefined} />

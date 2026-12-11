@@ -1,5 +1,5 @@
 import { z } from "zod"
-import type { GatewayUsageResponse } from "./gateway-usage"
+import { gatewaySpendCoverage, type GatewaySpendCoverage, type GatewayUsageResponse } from "@openwork/types/den/gateway-usage"
 import type { GatewayUsageBucket, GatewayUsageStatus } from "./gateway-usage-limits"
 
 /**
@@ -189,6 +189,7 @@ export function gatewayMemberSeriesTotals(usage: GatewayUsageResponse["usage"]):
 
 export type GatewayMemberUsageMetrics = {
   spendMicroUsd: number | null
+  spendCoverage: GatewaySpendCoverage
   unpricedRequests: number | null
   requests: number | null
   tokens: number
@@ -198,9 +199,10 @@ export type GatewayMemberUsageMetrics = {
 /** The key figures at the top of My Usage. */
 export function gatewayMemberUsageMetrics(usage: GatewayUsageResponse["usage"]): GatewayMemberUsageMetrics {
   const totals = gatewayMemberSeriesTotals(usage)
-  const unknownSpend = usage.totalCostMicroUsd === 0 && usage.unpricedRequests !== 0 && (usage.requestCount ?? usage.totalTokens) > 0
+  const spendCoverage = gatewaySpendCoverage(usage)
   return {
-    spendMicroUsd: unknownSpend ? null : usage.totalCostMicroUsd,
+    spendMicroUsd: spendCoverage === "unknown" ? null : usage.totalCostMicroUsd,
+    spendCoverage,
     unpricedRequests: usage.unpricedRequests,
     requests: usage.requestCount ?? null,
     tokens: usage.totalTokens,

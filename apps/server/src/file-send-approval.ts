@@ -22,6 +22,7 @@ export type FileSendRequest = {
   paths: readonly string[];
   fileIdentity?: string;
   account?: string;
+  everyTime?: boolean;
 };
 
 export type FileSendAsk = (prompt: {
@@ -107,7 +108,7 @@ export function createFileSendApprovals(options: {
       const inWorkspace = request.paths.length > 0
         && (await Promise.all(request.paths.map(path => inside(request.directory, path)))).every(Boolean);
       const account = request.account ?? "default";
-      const remember: FileSendRemember[] = decision.rule ? []
+      const remember: FileSendRemember[] = decision.rule || request.everyTime ? []
         : inWorkspace ? request.account ? ["session", "always"] : ["session"]
         : request.fileIdentity && request.account ? ["session"] : [];
       const sessionKey = createHash("sha256").update(JSON.stringify([

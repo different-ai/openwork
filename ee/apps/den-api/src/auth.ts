@@ -25,22 +25,26 @@ import { getInitialActiveOrganizationIdForUser } from "./active-organization.js"
 import { db } from "./db.js";
 import { resolveOrganizationMemberAuthority } from "./organization-team-roles.js";
 import { env } from "./env.js";
+import { isPersonalAgentClient, personalAgentSignInScopes } from "./poppy/sign-in-policy.js";
 import { appLogger } from "./observability/logger.js";
 import {
   deleteMcpOAuthGrantFamilyForSession,
   getMcpSessionLiveness,
 } from "./mcp/session-liveness.js";
 import { contributeMcpGrantClaim } from "./mcp/grant-claims.js";
+import { issuedSignInId, tombstoneRevokedSignIn } from "./mcp/sign-in-liveness.js";
 import {
   assertLiveMcpRefreshGrant,
   McpRefreshGrantRevokedError,
   type McpRefreshGrantRow,
 } from "./mcp/refresh-grant-liveness.js";
-import { deriveDenMcpAgentResource, deriveDenMcpResource, mcpEndpointResource } from "./mcp/resource.js";
+import { deriveDenMcpPublicEndpointResource, deriveDenMcpResource, mcpEndpointResource } from "./mcp/resource.js";
 import { getDenAuthIssuer, getDenJwtOptions } from "./mcp/jwt-policy.js";
 import {
   addRequestedMcpClientScopes,
   DEN_MCP_DEFAULT_CLIENT_SCOPES,
+  DEN_MCP_LIBRARY_SCOPE,
+  DEN_MCP_REGISTRATION_SCOPES,
   DEN_MCP_SCOPES,
 } from "./mcp/scopes.js";
 import {
@@ -74,7 +78,8 @@ import { SCIM_EMAIL_CHANGE_REFUSAL, scimEmailChangeAllowed } from "./scim-email-
 import { createScimExistingUserLinkCheck } from "./scim-existing-user-linking.js";
 import { isUserKnownToScimOrganization, releaseStaleScimAccountForCreate } from "./scim-reprovisioning.js";
 import { fetchCimdMetadataResource, isCimdClientIdUrlAllowed } from "./mcp/cimd-policy.js";
-import { withLoopbackRedirectRelaxation } from "./mcp/cimd-loopback-redirects.js";
+import { createProfiledCimdDiscovery } from "./poppy/client-discovery.js";
+import { assertPoppyClientAuthentication } from "./poppy/client-authentication.js";
 import { syncDenSignupContact } from "./loops.js";
 import { sendEmail } from "./utils/email/send-email.js";
 import { organizationInviteEmailProps } from "./invitation-email.js";
@@ -129,7 +134,6 @@ import { authorizeInitialAdminBootstrapSignup, readInitialAdminBootstrapGrantFro
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid";
 import * as schema from "@openwork-ee/den-db/schema";
 import { apiKey } from "@better-auth/api-key";
-import { createCimdClientDiscovery } from "@better-auth/cimd";
 import { extendOAuthProvider, oauthProvider } from "@better-auth/oauth-provider";
 import { scim } from "@better-auth/scim";
 import { sso } from "@better-auth/sso";
@@ -150,6 +154,7 @@ import {
 } from "./device-authorization.js";
 import { WORKBOT_OAUTH_CLIENT_ID } from "./workbot/config.js";
 import { DEN_LIMITED_BETTER_AUTH_PATHS } from "./auth-rate-limits.js";
+import { hasScimRateLimitContext } from "./scim-rate-limit.js";
 import { MCP_SESSION_REVOKED_GRANT_DESCRIPTION } from "./oauth-token-rate-limit-observability.js";
 import { CLIENT_IP_IPV6_SUBNET, RESOLVED_CLIENT_IP_HEADER } from "./client-ip.js";
 import { ensureWorkbotOAuthClient } from "./workbot/oauth-client.js";
@@ -207,10 +212,9 @@ function mcpEndpointResourceAliases(resource: string) {
 }
 
 export const DEN_MCP_RESOURCE = env.mcpResourceUrl ?? deriveDenMcpResource(env.betterAuthUrl, env.webAppHosts);
-export const DEN_MCP_OAUTH_RESOURCE = deriveDenMcpAgentResource({
-  apiPublicUrl: env.apiPublicUrl,
-  mcpResource: DEN_MCP_RESOURCE,
-});
+const DEN_MCP_PUBLIC_BASE = { apiPublicUrl: env.apiPublicUrl, mcpResource: DEN_MCP_RESOURCE };
+export const DEN_MCP_OAUTH_RESOURCE = deriveDenMcpPublicEndpointResource({ ...DEN_MCP_PUBLIC_BASE, endpoint: "agent" });
+export const DEN_MCP_LIBRARY_RESOURCE = deriveDenMcpPublicEndpointResource({ ...DEN_MCP_PUBLIC_BASE, endpoint: "library" });
 export const DEN_MCP_FIRST_PARTY_CLIENT_ID = "openwork-desktop";
 const DEN_API_PUBLIC_MCP_RESOURCES = apiPublicMcpResource(env.apiPublicUrl);
 const DEN_MCP_BASE_RESOURCES = [
@@ -236,13 +240,14 @@ export const DEN_MCP_TOKEN_USE_CLAIM = `${env.mcpClaimNamespace}/token_use`;
 export const DEN_MCP_ORG_ID_CLAIM = `${env.mcpClaimNamespace}/org_id`;
 export const DEN_MCP_RESOURCE_CLAIM = `${env.mcpClaimNamespace}/resource`;
 export const DEN_MCP_GRANT_ID_CLAIM = `${env.mcpClaimNamespace}/grant_id`;
+export const DEN_MCP_SIGN_IN_ID_CLAIM = `${env.mcpClaimNamespace}/sign_in_id`;
 export const DEN_MCP_OPAQUE_ACCESS_TOKEN_PREFIX = "ow_mcp_at_";
 const DEN_MCP_REFRESH_TOKEN_PREFIX = "ow_mcp_rt_";
 export { DEN_MCP_SCOPES } from "./mcp/scopes.js";
 
 export function normalizeMcpOAuthResource(resource: string): string | null {
   const normalized = resource.replace(/\/+$/, "");
-  if (normalized === DEN_MCP_OAUTH_RESOURCE) {
+  if (normalized === DEN_MCP_OAUTH_RESOURCE || normalized === DEN_MCP_LIBRARY_RESOURCE) {
     return DEN_MCP_OAUTH_RESOURCE;
   }
   return DEN_MCP_FIRST_PARTY_RESOURCES.includes(normalized) ? DEN_MCP_OAUTH_RESOURCE : null;
@@ -308,7 +313,7 @@ function buildInvitationLink(invitationId: string) {
 }
 
 function hasMcpScope(scopes: readonly string[]) {
-  return scopes.some((scope) => scope.startsWith("mcp:"));
+  return scopes.some((scope) => scope.startsWith("mcp:") || scope === DEN_MCP_LIBRARY_SCOPE);
 }
 
 async function revokeOrganizationMemberCredentials(input: {
@@ -1114,6 +1119,7 @@ export const auth = betterAuth({
   },
   hooks: {
     before: createAuthMiddleware(async (ctx) => {
+      await assertPoppyClientAuthentication(ctx);
       if (ctx.path === "/device/token" && readStringProperty(ctx.body, "client_id") === DEN_DESKTOP_DEVICE_CLIENT_ID) {
         beginDesktopDeviceClaim();
       }
@@ -1144,11 +1150,16 @@ export const auth = betterAuth({
       }
 
       if (ctx.path === "/oauth2/authorize") {
-        const clientId = maybeString(ctx.query?.client_id);
+        const formScopes = ctx.method === "POST" ? readStringProperty(ctx.body, "scope")?.split(/\s+/) : undefined;
+        const libraryForm = formScopes?.includes(DEN_MCP_LIBRARY_SCOPE) === true;
+        const clientId = libraryForm ? readStringProperty(ctx.body, "client_id") : maybeString(ctx.query?.client_id);
         if (clientId === WORKBOT_OAUTH_CLIENT_ID) {
           await ensureWorkbotOAuthClient(ctx.context.adapter);
         }
-        const requestedScopes = maybeString(ctx.query?.scope)?.split(/\s+/).filter(Boolean) ?? [];
+        const queryScopes = maybeString(ctx.query?.scope)?.split(/\s+/).filter(Boolean) ?? [];
+        const requestedScopes = libraryForm ? [DEN_MCP_LIBRARY_SCOPE] : ctx.method === "POST"
+          ? queryScopes.filter((scope) => scope !== DEN_MCP_LIBRARY_SCOPE)
+          : queryScopes;
 
         if (clientId) {
           const client = await ctx.context.adapter.findOne<{ scopes?: unknown }>({
@@ -1354,6 +1365,9 @@ export const auth = betterAuth({
       });
     }),
     after: createAuthMiddleware(async (ctx) => {
+      if (ctx.path === "/oauth2/revoke" && env.poppy.clientIds.length && ctx.context.returned == null) {
+        await tombstoneRevokedSignIn({ body: ctx.body, hash: hashOAuthProviderToken, strip: stripMcpRefreshTokenPrefix });
+      }
       if (env.auditCaptureEnabled && ctx.request && BETTER_AUTH_AUDIT_AFTER_PATHS.has(ctx.path)) {
         try {
           await auditBetterAuthAfter({
@@ -1568,6 +1582,8 @@ export const auth = betterAuth({
     customRules: {
       ...Object.fromEntries(DEN_LIMITED_BETTER_AUTH_PATHS.map((path) => [path, false] as const)),
       "/oauth2/token": false,
+      "/scim/v2/*": (_request, rule) => hasScimRateLimitContext() ? false : rule,
+      "/scim/v2/*/*": (_request, rule) => hasScimRateLimitContext() ? false : rule,
       "/get-session": {
         window: 60,
         max: 120,
@@ -1774,6 +1790,9 @@ export const auth = betterAuth({
       },
     }),
     oauthProvider({
+      persistentRefreshGrant: isPersonalAgentClient,
+      signInScopes: personalAgentSignInScopes,
+      dpop: { bearerOnlyResource: (client, resources) => isPersonalAgentClient(client) && resources?.length === 1 && resources[0] === DEN_MCP_OAUTH_RESOURCE },
       loginPage: env.betterAuthUrl,
       consentPage: `${env.betterAuthUrl}/mcp/select-organization`,
       scopes: [...DEN_MCP_SCOPES],
@@ -1790,7 +1809,7 @@ export const auth = betterAuth({
       refreshTokenReuseInterval: 30,
       storeTokens: { hash: hashOAuthProviderToken },
       clientRegistrationDefaultScopes: [...DEN_MCP_DEFAULT_CLIENT_SCOPES],
-      clientRegistrationAllowedScopes: [...DEN_MCP_SCOPES],
+      clientRegistrationAllowedScopes: [...DEN_MCP_REGISTRATION_SCOPES],
       advertisedMetadata: {
         scopes_supported: [...DEN_MCP_SCOPES],
         claims_supported: [
@@ -1798,6 +1817,7 @@ export const auth = betterAuth({
           DEN_MCP_ORG_ID_CLAIM,
           DEN_MCP_RESOURCE_CLAIM,
           DEN_MCP_GRANT_ID_CLAIM,
+          ...(env.poppy.clientIds.length ? [DEN_MCP_SIGN_IN_ID_CLAIM] : []),
         ],
       },
       extensions: [{
@@ -1817,6 +1837,8 @@ export const auth = betterAuth({
                 ],
               }),
             });
+            const lineage = await issuedSignInId({ body: ctx.body, clientId: client.clientId, userId: user?.id, grantType, hash: hashOAuthProviderToken, strip: stripMcpRefreshTokenPrefix });
+            if (lineage) claims[DEN_MCP_SIGN_IN_ID_CLAIM] = lineage;
             const resource = resources?.[0];
             noteOAuthTokenIssuance({
               clientId: client.clientId,
@@ -1886,7 +1908,7 @@ export const auth = betterAuth({
       id: "cimd",
       init(ctx) {
         extendOAuthProvider(ctx, {
-          clientDiscovery: withLoopbackRedirectRelaxation(createCimdClientDiscovery({
+          clientDiscovery: createProfiledCimdDiscovery({
             originBoundFields: ["post_logout_redirect_uris", "client_uri"],
             fetchClientMetadataResource: fetchCimdMetadataResource,
             isMetadataDocumentUrlAllowed: (url) => isCimdClientIdUrlAllowed(url),
@@ -1896,7 +1918,7 @@ export const auth = betterAuth({
                 clientName: client.name ?? null,
               });
             },
-          })),
+          }),
         });
       },
     },

@@ -10,6 +10,7 @@ type ComputerStore = {
   requests: Record<string, ComputerRequest>
   continued: Record<string, number>
   privateInputCleared: Record<string, number>
+  privateValueRevision: Record<string, number>
   setRequest: (sessionId: string, request: ComputerRequest | null) => void
   markContinued: (sessionId: string) => void
   clearPrivateInput: (sessionId: string) => void
@@ -19,6 +20,7 @@ export const useComputerStore = create<ComputerStore>((set) => ({
   requests: {},
   continued: {},
   privateInputCleared: {},
+  privateValueRevision: {},
   setRequest: (sessionId, request) => set((state) => {
     const requests = { ...state.requests }
     if (request) requests[sessionId] = request
@@ -44,9 +46,14 @@ export function ComputerBridge() {
   }, [])
   useBrowserSecretsEnabled()
 
-  useEffect(() => window.__OPENWORK_ELECTRON__?.computer?.onRequest?.(({ sessionId, request }) => {
-    useComputerStore.getState().setRequest(sessionId, request)
-  }), [])
+  useEffect(() => {
+    const computer = window.__OPENWORK_ELECTRON__?.computer
+    const stopRequests = computer?.onRequest?.(({ sessionId, request }) => useComputerStore.getState().setRequest(sessionId, request))
+    const stopPrivateValues = computer?.onPrivateValues?.(({ sessionId }) => useComputerStore.setState(({ privateValueRevision }) => ({
+      privateValueRevision: { ...privateValueRevision, [sessionId]: (privateValueRevision[sessionId] ?? 0) + 1 },
+    })))
+    return () => { stopRequests?.(); stopPrivateValues?.() }
+  }, [])
   return null
 }
 

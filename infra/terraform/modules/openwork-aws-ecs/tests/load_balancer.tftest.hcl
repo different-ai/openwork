@@ -77,6 +77,10 @@ run "creates_load_balancer_by_default" {
     error_message = "The module should create both listeners and route den-web through the HTTPS default action."
   }
   assert {
+    condition     = aws_lb_target_group.api.health_check[0].path == "/ready" && aws_lb_target_group.api.health_check[0].matcher == "200"
+    error_message = "The API target group must require a successful readiness check."
+  }
+  assert {
     condition     = aws_lb_listener_rule.api_host.listener_arn == aws_lb_listener.https[0].arn
     error_message = "The den-api rule must attach to the created HTTPS listener."
   }

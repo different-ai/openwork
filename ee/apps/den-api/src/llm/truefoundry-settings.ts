@@ -19,6 +19,7 @@ const settingsSchema = z.object({
   groups: z.record(z.string(), z.string()),
   lastSyncedAt: z.string().nullable(),
   lastSyncError: z.string().nullable(),
+  discoveryWarning: z.string().nullable().default(null),
 })
 export type TrueFoundrySettings = z.infer<typeof settingsSchema>
 
@@ -107,6 +108,7 @@ export async function trueFoundryStatus(
     hasAdminKey,
     lastSyncedAt: settings.lastSyncedAt,
     lastSyncError: settings.lastSyncError,
+    discoveryWarning: settings.discoveryWarning,
     modelCount: settings.catalog.length,
     availableModels: trueFoundryUpstreamModels(settings).map((model) => ({ id: model.id, name: model.name })),
     selectedModelIds: settings.selectedModelIds,

@@ -14,6 +14,7 @@ function fixture(options: { permissionReply?: boolean; workWait?: boolean; rando
   const users = new Map<string, unknown>([["member-one", "usr_one"], ["member-two", "usr_two"]])
   let meStatus = 200
   let completionStatus = 200
+  let reportRetired = false
   let blockedMe: (() => Promise<Response>) | null = null
   let blockedWork: (() => Promise<Response>) | null = null
   let work: unknown[] = [{ kind: "remote_session_create", commandId: "cmd_example" }]
@@ -47,7 +48,9 @@ function fixture(options: { permissionReply?: boolean; workWait?: boolean; rando
       if (!isRecord(body)) throw new Error("Invalid completion")
       return Response.json({ command: { id: command.commandId, status: body.status, sessionId: body.sessionId ?? null, workspaceId: body.workspaceId ?? null } })
     }
-    if (path.endsWith("/session")) return Response.json({ ok: true })
+    if (path.endsWith("/session")) return reportRetired
+      ? Response.json({ error: "command_session_retired" }, { status: 409 })
+      : Response.json({ ok: true })
     const requestMatch = /^\/v1\/remote-session-requests\/([^/]+)\/(claim|complete)$/.exec(path)
     if (requestMatch) {
       if (requestMatch[2] === "claim") return Response.json({ assignment: requests.get(requestMatch[1]!) })
@@ -74,6 +77,7 @@ function fixture(options: { permissionReply?: boolean; workWait?: boolean; rando
     },
     set meStatus(value: number) { meStatus = value },
     set completionStatus(value: number) { completionStatus = value },
+    set reportRetired(value: boolean) { reportRetired = value },
     set blockedMe(value: (() => Promise<Response>) | null) { blockedMe = value },
     get now() { return now }, set now(value: number) { now = value },
     set offline(value: boolean) { offline = value }, set status(value: number) { status = value },
@@ -184,6 +188,19 @@ test("a local permission appears during a held call, then its answer runs once a
   assert.equal(f.host.calls.filter(call => call.method === "permission.reply").length, 1)
   assert.equal(f.journals()[0]?.requests[0]?.completion?.status, "done")
   await f.controller.close()
+})
+
+test("a retired command stops the native permission watch even with previously acknowledged active progress", async (t) => {
+  const f = fixture({ permissionReply: true })
+  t.after(() => f.controller.close())
+  f.controller.start()
+  await until(() => f.watchTimers.size === 1)
+  assert.equal(f.journals()[0]?.commands[0]?.reportedProgress?.status, "running")
+  f.reportRetired = true
+  f.host.pendingPermissions = true
+  f.tickWatch(500)
+  await until(() => f.journals()[0]?.commands[0]?.reportRetirement === "command_session_retired" && f.watchTimers.size === 0)
+  assert.equal(f.journals()[0]?.commands[0]?.reportedProgress?.status, "running")
 })
 
 test("permission checks between legacy polls do not stack when a check stalls, and recover if it fails", async () => {

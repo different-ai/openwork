@@ -35,6 +35,7 @@ import {
   getCloudCodingRoute,
   getConfigRoute,
   getComputersRoute,
+  getConnectedAppsRoute,
   getDesktopPoliciesRoute,
   getDiagnosticsRoute,
   getDeploymentsRoute,
@@ -227,7 +228,8 @@ export function buildPersonalPagesSection({
   runtimeConfigLoaded,
   workbotEntry = { kind: "open" },
   myBot = false,
-}: Pick<BuildDashboardNavSectionsInput, "orgSlug" | "capabilities" | "runtimeConfigLoaded" | "workbotEntry"> & { myBot?: boolean }): DashboardNavSection {
+  connectedApps = false,
+}: Pick<BuildDashboardNavSectionsInput, "orgSlug" | "capabilities" | "runtimeConfigLoaded" | "workbotEntry"> & { myBot?: boolean; connectedApps?: boolean }): DashboardNavSection {
   if (!orgSlug) return { label: PERSONAL_PAGES_LABEL, items: [] };
   return {
     label: PERSONAL_PAGES_LABEL,
@@ -238,6 +240,7 @@ export function buildPersonalPagesSection({
       { href: getLibraryRoute(orgSlug), label: "My Library", icon: LibraryBig },
       ...(capabilities.workflows ? [{ href: getAutomationsRoute(orgSlug), label: "My Automations", icon: CalendarClock }] : []),
       { href: getMyComputersRoute(orgSlug), label: "My Computers", icon: MonitorSmartphone },
+      ...(connectedApps ? [{ href: getConnectedAppsRoute(), label: "Connected apps", icon: Plug }] : []),
       { href: getMyUsageRoute(orgSlug), label: "My Usage", icon: Gauge },
       ...(runtimeConfigLoaded && capabilities.openworkWeb ? [{ href: getWebRoute(orgSlug), label: "OpenWork Web", icon: Globe }] : []),
     ],

@@ -139,6 +139,7 @@ import { RunApprovalSlot, useAutomationApprovals } from "@/react-app/domains/too
 import { automationProviderCatalog } from "@/react-app/domains/automations/automation-model-options";
 import { remoteThreadAttentionBySession, setRemoteSessionLiveSync, useRemoteThreadAttentionKey, useRemoteThreadWorkingSessionIds } from "@/react-app/domains/session/remote-threads/remote-thread-store";
 import { CreatedSkillSharingProvider } from "./created-skill-sharing-provider";
+import { ComputerAccessBridge } from "./computer-access-bridge";
 import { RemoteSessionHeader, RemoteSessionSurface } from "@/react-app/domains/session/remote-threads/remote-session-surface";
 import { isRemoteSessionRouteId, remoteSessionRouteId } from "@/lib/remote-session-route";
 import { AppsPage } from "@/react-app/domains/apps/apps-page";
@@ -151,6 +152,8 @@ import {
   type NewTaskComposerContext,
   type NewTaskComposerHandoff,
 } from "@/react-app/domains/session/chat/new-task-composer";
+import { usePendingComputerStore } from "@/react-app/domains/session/surface/composer/pending-computer-store";
+import { applyPendingSessionComputer } from "@/react-app/domains/session/surface/composer/use-session-computer";
 import { isDesktopProviderBlocked } from "@/app/cloud/desktop-app-restrictions";
 import { useCheckDesktopRestriction, useOrgRestrictions } from "@/react-app/domains/cloud/desktop-config-provider";
 import { newChatDefaultModel, orgDefaultModelForEngine } from "@/react-app/domains/models/org-default-model";
@@ -447,6 +450,10 @@ function personalAgentsOrganizationIdNow(snapshot: { scope: AgentScope; token: s
 }
 
 const NO_ORG_FEATURES: Record<string, boolean> = {};
+
+function applyCreatedConversationComputer({ session, endpoint }: Awaited<ReturnType<typeof createRouteSessionOnEngine>>, draftKey: string) {
+  return applyPendingSessionComputer({ client: endpoint.client, workspaceId: endpoint.workspaceId, sessionId: session.id, draftKey });
+}
 
 export function SessionRoute() {
   const agentsDen = useAutomationsDenContext();
@@ -2572,11 +2579,14 @@ export function SessionRoute() {
       draftOwnerKey: newSessionDraftOwnerKey(sessionDraftScope, { workspaceId: selectedWorkspaceId, groupId: new URLSearchParams(location.search).get("draftGroup") || undefined }),
       workspaceOptions: workspaces.map((workspace) => ({ id: workspace.id, label: workspace.displayNameResolved })),
       onChangeDestination: (source, destination, state) => {
+        const sourceKey = newSessionDraftOwnerKey(sessionDraftScope, source);
         const targetKey = newSessionDraftOwnerKey(sessionDraftScope, destination);
         if (!targetKey) throw new Error("Workspace is unavailable. Try again.");
+        const computers = usePendingComputerStore.getState();
+        const computer = computers.choices[sourceKey];
         const existing = useComposerStateStore.getState().sessions[targetKey];
-        const occupied = existing?.draft || existing?.attachments.length || getSessionDraft(sessionDraftScope, destination.workspaceId, newSessionDraftSlot(destination))?.text;
-        if (occupied && (state.draft || state.attachments.length)) {
+        const occupied = existing?.draft || existing?.attachments.length || getSessionDraft(sessionDraftScope, destination.workspaceId, newSessionDraftSlot(destination))?.text || computers.choices[targetKey];
+        if (occupied && (state.draft || state.attachments.length || computer)) {
           throw new Error("Destination already has a draft. Open or discard it first.");
         }
         if (!occupied) {
@@ -2585,7 +2595,11 @@ export function SessionRoute() {
           useComposerStateStore.setState((current) => ({ sessions: { ...current.sessions, [targetKey]: state } }));
         }
         clearSessionDraft(sessionDraftScope, source.workspaceId, newSessionDraftSlot(source));
-        useComposerStateStore.getState().clearSession(newSessionDraftOwnerKey(sessionDraftScope, source));
+        useComposerStateStore.getState().clearSession(sourceKey);
+        if (computer) {
+          computers.choose(targetKey, computer);
+          computers.clear(sourceKey);
+        }
         if (destination.parent) {
           const workbench = useWorkbenchStore.getState();
           const tab = { workspaceId: destination.workspaceId, sessionId: newSessionDraftSlot(destination), title: "Draft", draftDestination: destination };
@@ -4089,7 +4103,7 @@ export function SessionRoute() {
     }, (created) => {
       const current = usePendingConversationStore.getState().conversations[pending.id];
       if (current) publishCreatedConversation(current, created, newTaskAgent, prepared?.title);
-    });
+    }, applyCreatedConversationComputer);
   }, [endpointForWorkspace, handleCreateWorkspace, handleOpenCreateWorkspace, navigate, newTaskAgent, newTaskModel, publishCreatedConversation, sessionDraftScope, sessionProviderAuthStore, workspacesRef]);
 
   const createWorkspaceControlAction = useMemo<OpenworkControlAction>(() => ({
@@ -4182,6 +4196,7 @@ export function SessionRoute() {
     <PersonalAgentsProvider value={agentsRuntime}>
     <ConnectionCardResolverProvider value={cloudCodingSlots.resolveCard}>
     <SessionExtensionsProvider value={sessionExtensions}>
+    <ComputerAccessBridge>
     <SessionPage
       sandboxTrialNotice={<SandboxTrialNotice />}
       ref={composerImpressionRef}
@@ -4440,7 +4455,7 @@ export function SessionRoute() {
           const pending = beginPendingConversation({
             scope: sessionDraftScope, destination,
             submitted: handoff?.submitted ?? { draft: prompt, attachments: attachments ?? [], mentions: {}, pasteParts: [], revertMessageId: null },
-          });
+          }, handoff?.draftKey);
           handoff?.consume?.();
           if (destination.parent) {
             const workbench = useWorkbenchStore.getState();
@@ -4466,7 +4481,7 @@ export function SessionRoute() {
           }, (created) => {
             const current = usePendingConversationStore.getState().conversations[pending.id];
             if (current) publishCreatedConversation(current, created, agent, workspace?.displayNameResolved);
-          });
+          }, applyCreatedConversationComputer);
         },
         onOpenRenameWorkspace: handleOpenRenameWorkspace,
         onRevealWorkspace: (id) => void handleRevealWorkspace(id),
@@ -4543,6 +4558,7 @@ export function SessionRoute() {
       extensionsActive={extensionsMainOpen}
       onAccessibleTargetsChange={setPaletteAccessibleTargets}
     />
+    </ComputerAccessBridge>
     </SessionExtensionsProvider>
     </ConnectionCardResolverProvider>
     </PersonalAgentsProvider>

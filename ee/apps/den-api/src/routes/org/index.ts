@@ -50,6 +50,7 @@ import { registerOrgMemberRoutes } from "./members.js"
 import { registerOrgPermissionRoutes } from "./permissions.js"
 import { registerMcpConnectionRoutes } from "./mcp-connections.js"
 import { registerMicrosoft365Routes } from "./microsoft-365.js"
+import { registerSlackUploadRoutes } from "./slack-uploads.js"
 import { registerOAuthProviderRoutes } from "./oauth-providers.js"
 import { registerPluginArchRoutes } from "./plugin-system/routes.js"
 import { registerOrgScimRoutes } from "./scim.js"
@@ -57,6 +58,7 @@ import { registerOrgSsoRoutes } from "./sso.js"
 import { registerOrgResourceRoutes } from "./resources.js"
 import { registerOrgTeamRoutes } from "./teams.js"
 import { registerOrgWebOriginRoutes } from "./web-origins.js"
+import { registerOrgSandboxLinkRoutes } from "./sandbox-link.js"
 import { registerOrgWorkbotReadinessRoutes } from "./workbot-readiness.js"
 import { registerOrgWorkbotSettingsRoutes } from "./workbot-settings.js"
 import { registerOrgWorkbotTeamSettingsRoutes } from "./workbot-team-settings.js"
@@ -140,12 +142,14 @@ export function registerOrgRoutes<T extends { Variables: OrgRouteVariables & Req
   registerOAuthProviderRoutes(app)
   registerGoogleWorkspaceRoutes(app)
   registerMicrosoft365Routes(app)
+  registerSlackUploadRoutes(app)
   registerMcpConnectionRoutes(app)
   registerPluginArchRoutes(app)
   registerOrgResourceRoutes(app)
   registerOrgTeamRoutes(app)
   registerOrgWebOriginRoutes(app)
   registerOrgWorkbotSettingsRoutes(app)
+  registerOrgSandboxLinkRoutes(app)
   registerOrgWorkbotTeamSettingsRoutes(app)
   registerOrgAutomationSettingsRoutes(app)
   registerOrgRemoteSessionSettingsRoutes(app)

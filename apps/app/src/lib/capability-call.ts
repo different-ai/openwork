@@ -324,6 +324,21 @@ export function getCapabilityCallSentence(
       failure: `Couldn't upload ${file} to Google Drive`,
     }
   }
+  if (toolName === "openwork_slack_upload") {
+    const input = parseRecord(part.input)
+    const names = Array.isArray(input?.paths)
+      ? input.paths.map((path: unknown) => typeof path === "string" ? path.split(/[\\/]/).at(-1)?.trim() : null)
+      : []
+    const files = names.length > 0 && names.every(Boolean)
+      ? names.length === 1 ? names[0] : `${names.length} files`
+      : "files"
+    return {
+      service: "Slack",
+      present: `Uploading ${files} to Slack`,
+      past: `Uploaded ${files} to Slack`,
+      failure: `Couldn't upload ${files} to Slack`,
+    }
+  }
   if (getConnectionStatusProbeId(part) || toolName === CONNECT_STATUS_TOOL) {
     const service = options?.connectionName?.trim() || null
     const target = service ? `${service} connection` : "connection"

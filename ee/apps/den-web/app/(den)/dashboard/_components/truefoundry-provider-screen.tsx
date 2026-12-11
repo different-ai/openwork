@@ -300,6 +300,7 @@ export function TrueFoundryProviderScreen({ provider, reload, embedded = false }
       </div>
       {error ? <DenNotice tone="error" message={error} className="mt-4" /> : null}
       {!error && status?.lastSyncError ? <DenNotice tone="error" message={`Last sync failed: ${status.lastSyncError} Fix the key or address, then sync again.`} className="mt-4" /> : null}
+      {status?.discoveryWarning ? <DenNotice tone="warning" message={status.discoveryWarning} className="mt-4" /> : null}
       {notice ? <DenNotice tone="info" message={notice} className="mt-4" /> : null}
 
       {status ? (

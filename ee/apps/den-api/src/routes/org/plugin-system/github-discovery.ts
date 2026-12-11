@@ -4,12 +4,15 @@ import {
   validateAgentPluginV1Manifest,
 } from "./agent-plugin-v1.js"
 import type { AgentPluginV1Version } from "./agent-plugin-v1.js"
+import { createHash } from "node:crypto"
+import { checkSkillFileSizes } from "../../../skill-files.js"
 
 type GithubDiscoveryTreeEntryKind = "blob" | "tree"
 
 export type GithubDiscoveryTreeEntry = {
   id: string
   kind: GithubDiscoveryTreeEntryKind
+  mode?: string | null
   path: string
   sha: string | null
   size: number | null
@@ -466,8 +469,56 @@ function agentPluginAssetWarnings(input: {
     )).length
   }, 0)
   return extraAssetCount > 0
-    ? [`${extraAssetCount} additional skill file${extraAssetCount === 1 ? " was" : "s were"} found. OpenWork imports text files beside SKILL.md; binary or very large files are left out.`]
+    ? [`${extraAssetCount} additional skill file${extraAssetCount === 1 ? " was" : "s were"} found. OpenWork syncs them with the skill. A skill with a symbolic link or a file over the size limits keeps its last synced version until that file is fixed.`]
     : []
+}
+
+export type GithubSkillFolderFile = {
+  mode?: string | null
+  path: string
+  repositoryPath: string
+  sha: string
+  size: number | null
+}
+
+export function githubSkillFolderFiles(input: { skillPath: string; treeEntries: GithubDiscoveryTreeEntry[] }): GithubSkillFolderFile[] {
+  const skillPath = normalizePath(input.skillPath)
+  const directory = skillPath === "SKILL.md" ? "" : skillPath.endsWith("/SKILL.md") ? skillPath.slice(0, -"/SKILL.md".length) : null
+  if (directory === null) return []
+  const prefix = directory ? `${directory}/` : ""
+  return input.treeEntries
+    .flatMap((entry) => {
+      const path = normalizePath(entry.path)
+      if (entry.kind !== "blob" || !entry.sha || path === skillPath || !path.startsWith(prefix)) return []
+      return [{ ...(entry.mode ? { mode: entry.mode } : {}), path: path.slice(prefix.length), repositoryPath: path, sha: entry.sha, size: entry.size }]
+    })
+    .sort((a, b) => a.path.localeCompare(b.path))
+}
+
+export type GithubSkillFolderProblem = { file: string | null; problem: string }
+
+const GITHUB_SYMLINK_MODE = "120000"
+
+export function githubSkillFolderRepositoryPath(files: readonly GithubSkillFolderFile[], path: string | null): string | null {
+  if (path === null) return null
+  return files.find((file) => file.path === path)?.repositoryPath ?? path
+}
+
+export function githubSkillFolderProblem(files: readonly GithubSkillFolderFile[]): GithubSkillFolderProblem | null {
+  const link = files.find((file) => file.mode === GITHUB_SYMLINK_MODE)
+  if (link) {
+    return { file: link.repositoryPath, problem: "This is a symbolic link. OpenWork syncs files, not links: commit the file itself in its place." }
+  }
+  const sizeProblem = checkSkillFileSizes(files)
+  return sizeProblem ? { file: githubSkillFolderRepositoryPath(files, sizeProblem.path), problem: sizeProblem.message } : null
+}
+
+export function githubSkillFolderRevisionRef(input: { skillSha: string; files: readonly GithubSkillFolderFile[] }): string {
+  if (input.files.length === 0) return input.skillSha
+  const digest = createHash("sha256")
+    .update(JSON.stringify([input.skillSha, ...input.files.map((file) => [file.path, file.sha])]))
+    .digest("hex")
+  return `skill-folder:${digest}`
 }
 
 function inferredRootsFromKnownFolders(entries: GithubDiscoveryTreeEntry[]) {

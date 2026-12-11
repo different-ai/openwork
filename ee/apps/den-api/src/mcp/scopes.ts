@@ -1,5 +1,6 @@
 export const DEN_MCP_READ_SCOPE = "mcp:read"
 export const DEN_MCP_WRITE_SCOPE = "mcp:write"
+export const DEN_MCP_LIBRARY_SCOPE = "library:read"
 export const DEN_MCP_OFFLINE_SCOPE = "offline_access"
 export const DEN_MCP_APP_HOST_SCOPE = "mcp:app-host"
 
@@ -12,7 +13,16 @@ export const DEN_MCP_SCOPES = [
   DEN_MCP_OFFLINE_SCOPE,
   DEN_MCP_READ_SCOPE,
   DEN_MCP_WRITE_SCOPE,
+  DEN_MCP_LIBRARY_SCOPE,
 ]
+
+export const DEN_MCP_REGISTRATION_SCOPES = DEN_MCP_SCOPES.filter((scope) => scope !== DEN_MCP_LIBRARY_SCOPE)
+
+const libraryOAuthScopes = new Set([DEN_MCP_LIBRARY_SCOPE, DEN_MCP_OFFLINE_SCOPE, "openid", "profile", "email"])
+
+export function hasUnsupportedLibraryOAuthScope(scopes: readonly string[]): boolean {
+  return scopes.some((scope) => !libraryOAuthScopes.has(scope))
+}
 
 export const DEN_MCP_REQUESTED_SCOPES = [
   DEN_MCP_READ_SCOPE,
@@ -44,7 +54,7 @@ export function addRequestedMcpClientScopes(clientScopes: readonly string[], req
   }
 
   const nextScopes = [...clientScopes]
-  for (const scope of [DEN_MCP_WRITE_SCOPE, DEN_MCP_OFFLINE_SCOPE]) {
+  for (const scope of [DEN_MCP_WRITE_SCOPE, DEN_MCP_OFFLINE_SCOPE, DEN_MCP_LIBRARY_SCOPE]) {
     if (requestedScopes.includes(scope) && !nextScopes.includes(scope)) {
       nextScopes.push(scope)
     }

@@ -95,7 +95,7 @@ test("email settings are classified by what they select, and tuning defaults sel
     [{ SMTP_PORT: "587", SMTP_SECURE: "false", OPENWORK_DEV_MODE: "1" }, "not_configured", "not_configured", [], []],
     [{ SMTP_USER: "relay-user" }, "misconfigured", "missing_configuration", ["SMTP_HOST"], []],
     [{ SMTP_PASS: "relay-password", SMTP_PORT: "587" }, "misconfigured", "missing_configuration", ["SMTP_HOST"], []],
-    [sender, "misconfigured", "missing_configuration", ["SMTP_HOST", "RESEND_API_KEY"], []],
+    [sender, "misconfigured", "missing_configuration", ["EMAIL_URL", "SMTP_HOST", "RESEND_API_KEY"], []],
     [{ SMTP_HOST: "smtp.example.test" }, "misconfigured", "missing_configuration", ["EMAIL_FROM"], ["email_smtp"]],
     [{ ...relay, SMTP_USER: "relay-user" }, "misconfigured", "missing_configuration", ["SMTP_PASS"], ["email_smtp"]],
     [{ ...relay, SMTP_PASS: "relay-password" }, "misconfigured", "missing_configuration", ["SMTP_USER"], ["email_smtp"]],
@@ -107,6 +107,16 @@ test("email settings are classified by what they select, and tuning defaults sel
     [{ RESEND_API_KEY: "re_synthetic" }, "misconfigured", "missing_configuration", ["EMAIL_FROM"], ["email_resend"]],
     [{ RESEND_API_KEY: "re_synthetic", ...sender }, "unknown", "not_checked", [], ["email_resend"]],
     [{ RESEND_API_KEY: "re_synthetic", ...relay }, "unknown", "not_checked", [], ["email_smtp"]],
+    [{ ...relay, SMTP_PORT: "", SMTP_SECURE: "" }, "unknown", "not_checked", [], ["email_smtp"]],
+    [{ ...relay, SMTP_PORT: " ", SMTP_SECURE: " " }, "unknown", "not_checked", [], ["email_smtp"]],
+    [{ EMAIL_URL: "ses://us-east-1", ...sender }, "unknown", "not_checked", [], ["email_ses"]],
+    [{ EMAIL_URL: "ses://us-east-1" }, "misconfigured", "missing_configuration", ["EMAIL_FROM"], ["email_ses"]],
+    [{ EMAIL_URL: "smtps://relay-user:relay-password@smtp.example.test", ...sender }, "unknown", "not_checked", [], ["email_smtp"]],
+    [{ EMAIL_URL: "smtp://relay.example.test:25?tls=none", ...sender }, "unknown", "not_checked", [], ["email_smtp"]],
+    [{ EMAIL_URL: "smtp://relay-user@smtp.example.test", ...sender }, "misconfigured", "invalid_configuration", [], []],
+    [{ EMAIL_URL: "ses://AKIASYNTHETIC:secret@us-east-1", ...sender }, "misconfigured", "invalid_configuration", [], []],
+    [{ EMAIL_URL: "ses://us-east-1", ...relay, RESEND_API_KEY: "re_synthetic" }, "unknown", "not_checked", [], ["email_ses"]],
+    [{ EMAIL_URL: " ", ...relay }, "unknown", "not_checked", [], ["email_smtp"]],
   ]
   for (const [settings, state, reason, missing, notes] of cases) {
     const result = emailReadiness(settings)

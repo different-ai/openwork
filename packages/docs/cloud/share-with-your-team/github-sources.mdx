@@ -75,6 +75,26 @@ Plugins** and set **Who can use it**, or give people access through a
 [Collection](/cloud/share-with-your-team/collections). See
 [Choose who can use it](/cloud/share-with-your-team/plugins#choose-who-can-use-it).
 
+## Change a synced plugin
+
+A plugin from a connected repository is a read-only copy of that repository.
+The repository is the one place to change it, the same way Claude Code plugins
+work.
+
+- **To change a skill, edit it in the repository.** Commit the change, or merge
+  a pull request, and the next sync brings it to everyone who uses the plugin.
+- **OpenWork won't save edits to a synced skill.** Its page shows **Synced from
+  GitHub, read-only**, with an **Open repository** link instead of **Edit**.
+  Saving a new version through the API, a .zip upload or an agent gets a
+  `source_managed` error that names the source.
+- **Reading, using and downloading still work.** Members use the skill in chat
+  as usual, and **Download .zip** gives you its files.
+
+If you need a version of your own, download the skill's .zip and upload it as a
+new skill. Treat this as a workaround: the copy is separate, and it stops
+getting updates from the repository. Changing the repository keeps everyone on
+one version.
+
 ## Keep in sync
 
 When a connected repository changes, OpenWork updates its plugins on its own.

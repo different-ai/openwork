@@ -88,6 +88,8 @@ A Bedrock guardrail intervention can arrive with **HTTP 200**; status alone is n
 
 ## Enforce the reference in AWS IAM
 
+With [cross-account access](/ai-gateway/amazon-bedrock#cross-account-role), attach the inference and guardrail permissions to the customer-owned role Gateway assumes. Members use that role's guardrail policy for Runtime calls.
+
 OpenWork configuration attaches a reference; IAM can independently deny invocations that omit it or use another version. Apply this to the principal behind a shared credential, or to the permission set/role used by **each member**. A deny attached to an unrelated admin role has no effect on Gateway's calls.
 
 This example follows [AWS's guardrail enforcement policy](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-permissions-id.html): it allows model invocation only with guardrail version `1`, explicitly denies invocation without that exact reference, and allows applying the guardrail. AWS authorizes Converse with `bedrock:InvokeModel`, and ConverseStream with `bedrock:InvokeModelWithResponseStream`; there are no separate IAM actions named `bedrock:Converse` or `bedrock:ConverseStream`.

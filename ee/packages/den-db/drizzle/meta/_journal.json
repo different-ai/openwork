@@ -1765,6 +1765,27 @@
       "when": 1796688350387,
       "tag": "0252_workerd_artifact_migration",
       "breakpoints": true
+    },
+    {
+      "idx": 253,
+      "version": "5",
+      "when": 1796771062894,
+      "tag": "0253_gateway_federation",
+      "breakpoints": true
+    },
+    {
+      "idx": 254,
+      "version": "5",
+      "when": 1796952522338,
+      "tag": "0254_organization_sandbox_link",
+      "breakpoints": true
+    },
+    {
+      "idx": 255,
+      "version": "5",
+      "when": 1796952522339,
+      "tag": "0255_private_value_rules",
+      "breakpoints": true
     }
   ]
 }

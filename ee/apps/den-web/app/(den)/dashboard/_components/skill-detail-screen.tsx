@@ -13,6 +13,7 @@ import { usePlugin } from "./plugin-data";
 import { pluginChatDeepLink, skillTitle } from "./plugin-page-screen";
 import { SkillInstructions } from "./skill-instructions";
 import { downloadSkillZip } from "./skill-zip-actions";
+import { SyncedSkillNotice } from "./synced-skill-notice";
 
 export function SkillDetailScreen({ pluginId, skillId, mode = "admin" }: { pluginId: string; skillId: string; mode?: "admin" | "member" }) {
   const router = useRouter();
@@ -66,7 +67,7 @@ export function SkillDetailScreen({ pluginId, skillId, mode = "admin" }: { plugi
         actions={mode === "member" ? chat : (
           <>
             <ItemMenu size="md" label={`More for ${title}`} entries={[
-              { label: "Edit", href: getEditPluginSkillRoute(orgSlug, pluginId, skill.id) },
+              ...(skill.syncedSource ? [] : [{ label: "Edit", href: getEditPluginSkillRoute(orgSlug, pluginId, skill.id) }]),
               {
                 label: "Download .zip",
                 testId: "skill-download-zip",
@@ -85,6 +86,9 @@ export function SkillDetailScreen({ pluginId, skillId, mode = "admin" }: { plugi
         )}
       />
       {downloadError ? <p role="alert" className="text-[13px] text-red-700">{downloadError}</p> : null}
+      {mode === "admin" && skill.syncedSource ? (
+        <SyncedSkillNotice path={skill.syncedSource.path} repositoryUrl={plugin.data?.sourceRepositoryUrl} />
+      ) : null}
       <InstructionsSection>
         <SkillInstructions markdown={skill.body} title={title} />
       </InstructionsSection>

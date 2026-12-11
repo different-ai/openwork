@@ -75,6 +75,8 @@ import type {
 } from "@/react-app/domains/connections/cloud-mcp-submit-readiness";
 import { ReactSessionComposer } from "./composer/composer";
 import { sessionComposerDiagnosticReasons } from "./composer/composer-diagnostics";
+import { SessionHeaderComputerPicker } from "./composer/session-computer-header";
+import { useSessionComputer } from "./composer/use-session-computer";
 import { WorkspaceRunModeMenu } from "./composer/workspace-run-mode-menu";
 import { useSessionModelSelection } from "./session-model-store";
 import { useRestoreSessionModel } from "./use-restore-session-model";
@@ -139,6 +141,8 @@ import { useSessionFindStore } from "./find-store";
 import { getSessionActivityStatusLabel, useSessionActivityStore, type SessionActivityStatus } from "@/react-app/domains/session/status/session-activity-store";
 import { PermissionApprovalPanel } from "@/react-app/domains/session/chat/permission-approval-modal";
 import { ComputerRequestPanel } from "@/react-app/domains/session/computer/computer-request-panel";
+import { PrivateValueKeysPill } from "@/react-app/domains/session/computer/private-value-keys-pill";
+import { PrivateValueReceipts } from "@/react-app/domains/session/computer/private-value-receipts";
 import { clearPrivateInput, useComputerRequest, useComputerStore } from "@/react-app/domains/session/computer/computer-store";
 import { QuestionPanel } from "@/react-app/domains/session/modals/question-modal";
 import { AgentFormCard } from "@/react-app/domains/session/modals/agent-form-card";
@@ -2199,6 +2203,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     return "ready";
   }, [admissionOutcome, admissionOutcomeUnresolved, autoSending, evalThreadStatus, liveStatus, queuedDrainState.phase.kind, sending]);
   const composerBusy = chatStreaming || status === "submitted";
+  const runModeBusy = composerBusy || preparingCloudTools || Boolean(props.activePermission || props.activeQuestion);
+  const computerTarget = useSessionComputer({
+    client: props.client,
+    workspaceId: props.workspaceId,
+    sessionId: props.sessionId ?? null,
+    busy: runModeBusy,
+  });
   const subagentTrackerParentActive = status === "streaming" || status === "retrying" || status === "submitted";
   const jobsQueryKey = [...sessionJobsKey(props.workspaceId, props.sessionId), runtimeOwner, sessionHistoryCredential(props.openworkToken)];
   const jobsQuery = useQuery({
@@ -2227,7 +2238,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     remoteTrackerOwner,
     subagentTrackerParentActive,
   );
-  const subagentTrackerShown = subagentTrackerToolCallIds.size > 0 || remoteTrackerTasks.length > 0;
+  const showLocalSubagentTracker = !archived && subagentTrackerToolCallIds.size > 0;
+  const subagentTrackerShown = showLocalSubagentTracker || remoteTrackerTasks.length > 0;
   const shellBook = useBackgroundShellStore((state) => state.booksByWorkspaceId[props.workspaceId]);
   const runningShells = shellBook?.running;
   const backgroundShells = useMemo(() => sessionBackgroundShells(runningShells, props.sessionId), [runningShells, props.sessionId]);
@@ -2858,6 +2870,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       interruptSessionTurn(props.opencodeBaseUrl, stopClient, childSessionId, directory,
         { onStopped: () => dispatchQueuedDrain(childSessionId, { type: "stop_confirmed" }) }));
   }, [baseRenderedMessages, interruptionClient, props.workspaceId, props.sessionId, props.opencodeBaseUrl, props.workspaceRoot]);
+
+  const stopSubagent = useCallback((childId: string) => {
+    const job = runningJobs.find(job => job.kind === "subagent" && job.childSessionId === childId);
+    return job ? cancelJob(job.id) : handleStopSubagentSession(childId);
+  }, [runningJobs, cancelJob, handleStopSubagentSession]);
 
   const handleAbort = useCallback(async () => {
     if (pendingStopsRef.current.has(sessionOwner)) return;
@@ -4021,7 +4038,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       onEditUserMessage={handleEditUserMessage}
                       onOpenSubagentSession={openChild}
                       onOpenRemoteTask={props.onOpenRemoteTask ? openRemoteTask : undefined}
-                      onStopSubagentSession={archived ? undefined : handleStopSubagentSession}
+                      onStopSubagentSession={archived ? undefined : stopSubagent}
                       composerSubagentToolCallIds={subagentTrackerToolCallIds}
                       onResumeInterrupted={canRetryFailedTurn && retryOwner === "transcript" ? handleResumeInterrupted : undefined}
                       onRunCommand={!archived && archiveStateKnown && !archiveHeld ? handleRunCommand : undefined}
@@ -4042,6 +4059,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                           messageIdReplacements={pendingReconciliation.messageIdReplacements}
                           viewport={messageViewport}
                           messages={visibleMessages}
+                          runningJobs={archived ? NO_RUNNING_JOBS : runningJobs}
+                          hideBackgroundAgentsBanner={showLocalSubagentTracker}
                           sessionErrorHandled={hideGatewayError || hideDirectGatewayError || showDirectErrorAboveTranscript}
                           status={status}
                           activityStatus={effectiveActivityStatus}
@@ -4056,6 +4075,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                 </OpenTargetProvider>
               </DevProfiler>
               <extensions.TranscriptFooter sessionId={props.sessionId} />
+              <PrivateValueReceipts sessionId={props.sessionId} />
               </>
             )}
             </SessionHistoryBoundary>
@@ -4138,10 +4158,16 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         <RemoteAccessAsk />
         <SignInHandoffNotice workspaceId={props.workspaceId} sessionId={props.sessionId} hasDraft={Boolean(persistableComposerDraftText(draft).trim())} />
         {sandboxSendNotice?.owner === sessionOwner ? <p role="status" data-testid="sandbox-send-note" className="mx-3 mb-2 text-xs text-muted-foreground">{sandboxSendNotice.message}</p> : null}
+        <SessionHeaderComputerPicker key={props.sessionId} target={computerTarget} />
         <ReactSessionComposer
           inlineSuggestions={true}
-          sandboxModeControl={<SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} />}
-          runModeControl={<WorkspaceRunModeMenu client={props.client} workspaceId={props.workspaceId} busy={composerBusy || preparingCloudTools || Boolean(props.activePermission || props.activeQuestion)} />}
+          sandboxModeControl={<><SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} /><PrivateValueKeysPill sessionId={props.sessionId} /></>}
+          runModeControl={<WorkspaceRunModeMenu client={props.client} workspaceId={props.workspaceId} busy={runModeBusy} />}
+          computerMentions={computerTarget.visible && !computerTarget.lockedReason && !computerTarget.pending ? {
+            computers: computerTarget.computers,
+            selectedId: computerTarget.selectedId,
+            onSelect: computerTarget.select,
+          } : undefined}
           draft={autoSendPayload ? draft : autoSending ? "" : draft}
           mentions={mentions}
           onDraftChange={handleComposerDraftChange}
@@ -4156,7 +4182,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         steering={steering}
         followUpDefault={local.prefs.followUpDefault}
         answeringQuestion={answeringThreadQuestion}
-        submissionPreparing={preparingCloudTools || sending || autoSending}
+        submissionPreparing={preparingCloudTools || sending || autoSending || computerTarget.pending}
         queuedCount={queuedItems.length}
         disabled={!archiveStateKnown || archiveHeld || model.transitionState !== "idle" || sessionModelPending || sessionModelUnavailable || queuedDrainState.phase.kind === "admission_unknown"}
         disabledReasons={sessionComposerDiagnosticReasons({
@@ -4242,12 +4268,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                     parentActive={subagentTrackerParentActive}
                     syncDegraded={runSyncHealth.degraded}
                     onOpenSubagentSession={openChild}
-                    onStopSubagentSession={childId => {
-                      const job = runningJobs.find(job => job.kind === "subagent" && job.childSessionId === childId);
-                      return job ? cancelJob(job.id) : handleStopSubagentSession(childId);
-                    }}
+                    onStopSubagentSession={stopSubagent}
                     jobs={runningJobs}
-                    includeLocal={subagentTrackerToolCallIds.size > 0}
+                    includeLocal={showLocalSubagentTracker}
                     parts={subagentTrackerParts}
                     remote={remoteTrackerTasks.length > 0 ? {
                       tasks: remoteTrackerTasks,

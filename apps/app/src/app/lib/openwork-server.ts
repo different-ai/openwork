@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { claudeCodeSignInSchema, parseClaudeAgentIntegrationList } from "./claude-agent";
 import type { McpStatusMap } from "../types";
+import {
+  sessionComputerSelectResponseSchema,
+  sessionComputerStateSchema,
+  type SessionComputerSelectResponse,
+  type SessionComputerState,
+} from "@openwork/types/computer-picker";
 import { computerSharingStateSchema, type ComputerSharingSettings } from "@openwork/types/computer-sharing";
 import type { ConnectionActionIntent } from "@openwork/types/connection-action-app";
 import type { Message, Part, Session, Todo } from "@opencode-ai/sdk/v2/client";
@@ -1899,6 +1905,18 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
       requestJson<WorkspaceRunModeUpdate>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/permissions/mode`, {
         token, hostToken, method: "PUT", body: { mode }, timeoutMs: 60_000,
       }),
+    getSessionComputers: async (workspaceId: string, sessionId?: string | null): Promise<SessionComputerState> => {
+      const query = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
+      return sessionComputerStateSchema.parse(await requestJson<unknown>(
+        baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/computers${query}`,
+        { token, hostToken, redirect: "error", timeoutMs: timeouts.status },
+      ));
+    },
+    setSessionComputer: async (workspaceId: string, sessionId: string, computerId: string): Promise<SessionComputerSelectResponse> =>
+      sessionComputerSelectResponseSchema.parse(await requestJson<unknown>(
+        baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/session/${encodeURIComponent(sessionId)}/computer`,
+        { token, hostToken, method: "PUT", body: { computerId }, redirect: "error", timeoutMs: timeouts.config },
+      )),
     getEffectivePermissions: (workspaceId: string) =>
       requestJson<OpenworkEffectivePermissionsResponse>(
         baseUrl,

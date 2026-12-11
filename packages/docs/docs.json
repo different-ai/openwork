@@ -273,6 +273,7 @@
               "model-context-protocol/opencode",
               "model-context-protocol/claude-code",
               "model-context-protocol/codex",
+              "model-context-protocol/claude-and-chatgpt-connector",
               "model-context-protocol/claude-desktop",
               "model-context-protocol/chatgpt",
               "model-context-protocol/cursor",
@@ -379,6 +380,12 @@
             ]
           },
           {
+            "group": "Command reference",
+            "pages": [
+              "cloud/cli/notify"
+            ]
+          },
+          {
             "group": "Alpha commands",
             "pages": [
               "cloud/cli/computers",
@@ -430,6 +437,7 @@
               "self-host/gateway",
               "self-host/gateway-upgrade",
               "self-host/workbot-kubernetes",
+              "self-host/sandbox-link",
               "self-host/scale-kubernetes",
               "self-host/declarative-configuration",
               "self-host/export-import-configuration",

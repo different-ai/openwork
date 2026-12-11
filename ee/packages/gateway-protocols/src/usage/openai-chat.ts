@@ -1,10 +1,10 @@
-import { captureResponseIdentity, createSseUsageParser, emptyUsage, hasUsage, isRecord, readNumber } from "@openwork-ee/gateway-protocols/usage/shared"
-import type { ParsedUsage, UsageParser } from "@openwork-ee/gateway-protocols/usage/shared"
+import { captureResponseIdentity, createSseUsageParser, emptyUsage, hasUsage, isRecord, readNumber, readReportedCost } from "@openwork-ee/gateway-protocols/usage/shared"
+import type { ParsedUsage, UsageParser, UsageCostOptions } from "@openwork-ee/gateway-protocols/usage/shared"
 
 export type OpenAiChatUsage = ParsedUsage
 export type OpenAiChatSseUsageParser = UsageParser
 
-function applyEvent(target: ParsedUsage, event: unknown) {
+function applyEvent(target: ParsedUsage, event: unknown, options: UsageCostOptions) {
   if (!isRecord(event)) return
   captureResponseIdentity(target, event)
   if (typeof event.model === "string") target.model = event.model
@@ -18,16 +18,16 @@ function applyEvent(target: ParsedUsage, event: unknown) {
   target.cacheReadTokens = promptDetails ? readNumber(promptDetails.cached_tokens) : null
   target.cacheWriteTokens = (promptDetails ? readNumber(promptDetails.cache_write_tokens) : null) ?? readNumber(usage.cache_creation_input_tokens)
   target.reasoningTokens = completionDetails ? readNumber(completionDetails.reasoning_tokens) : null
-  target.costUsd = readNumber(usage.cost)
+  target.costUsd = readReportedCost(usage, options) ?? target.costUsd
   target.found = hasUsage(target)
 }
 
-export function parseOpenAiChatJsonUsage(body: unknown): OpenAiChatUsage {
+export function parseOpenAiChatJsonUsage(body: unknown, options: UsageCostOptions = {}): OpenAiChatUsage {
   const usage = emptyUsage()
-  applyEvent(usage, body)
+  applyEvent(usage, body, options)
   return usage
 }
 
-export function createOpenAiChatSseUsageParser(options: { maxBufferLength?: number } = {}): OpenAiChatSseUsageParser {
-  return createSseUsageParser(applyEvent, options)
+export function createOpenAiChatSseUsageParser(options: UsageCostOptions & { maxBufferLength?: number } = {}): OpenAiChatSseUsageParser {
+  return createSseUsageParser((target, event) => applyEvent(target, event, options), options)
 }

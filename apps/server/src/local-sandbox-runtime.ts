@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { sandboxName, sandboxErrorCode, shellQuote, type SandboxCreateProgress, type SandboxHandle, type SandboxProvider } from "@openwork/sandbox";
 import type { MicrosandboxMount } from "@openwork/sandbox-microsandbox";
+import type { ComputerToolCall } from "@openwork/types/den/computers";
 import type { ServerConfig } from "./types.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { runtimeDbPath } from "./runtime-db.js";
@@ -369,6 +370,56 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
     }
   });
 
+  async function executeTool(directory: string, name: string, input: unknown, call?: SandboxToolCall, computerTools = false) {
+    directory = resolve(directory);
+    const project = workspace(directory);
+    if (!computerTools) {
+      const tool = SANDBOX_TOOL_NAMES.find(tool => tool === name);
+      if (!tool) throw new Error("Unknown sandbox tool.");
+      sandboxToolSchemas[tool].parse(input);
+    }
+    if (closed) throw disabled();
+    const pending = schedule(directory, project.id, "tool");
+    let dispatched = false;
+    let expired = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const budget = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => { expired = true; reject(sandboxPreparationTimeout()); }, timeoutMs);
+    });
+    const command = serial(directory, async () => {
+      let entry = await pending;
+      if (expired) throw sandboxPreparationTimeout();
+      if (consumed.has(pending)) entry = await prepareNow(directory, project.id, "tool");
+      consumed.add(pending);
+      const epoch = mountEpoch(directory);
+      while (entry && (entry.generation !== epoch.generation || entry.fingerprint !== epoch.fingerprint)) {
+        if (expired) throw sandboxPreparationTimeout();
+        entry = await prepareNow(directory, project.id, "tool");
+      }
+      if (closed || !entry) throw disabled();
+      if (expired) throw sandboxPreparationTimeout();
+      if (call?.signal?.aborted) throw new Error("The sandbox command was canceled. Nothing ran.");
+      clearTimeout(timer);
+      dispatched = true;
+      const host = createSandboxToolHost({ provider: entry.provider, acquire: async () => entry.handle, cwd: directory, computerTools });
+      const start = performance.now();
+      const result = await host.execute(name, input, call);
+      deps.onTiming?.("command", { dispatch: Math.round(performance.now() - start) });
+      return folderNotices.delete(directory) ? { ...result, metadata: { ...result.metadata, sandboxRestarted: true, notice: "The sandbox restarted to pick up your folder changes. Files in your folders were kept; temporary files inside the sandbox were cleared." } } : result;
+    });
+    try { return await Promise.race([command, budget]); }
+    catch (error) {
+      if (dispatched && sandboxErrorCode(error)) {
+        const outcome = call?.signal.aborted
+          ? "OpenWork stopped waiting for the sandbox, but the operation may have partly run or already finished."
+          : "OpenWork doesn't know how the sandbox operation ended. It may have finished.";
+        throw new Error(`${outcome} Check the file or folder in the sandbox before running it again.`, { cause: error });
+      }
+      if (!dispatched && error instanceof Error && !/Nothing ran/.test(error.message)) throw new Error(`${error.message} Nothing ran.`, { cause: error });
+      throw error;
+    } finally { clearTimeout(timer); }
+  }
+
   return {
     async status(directory: string): Promise<{ mode: "off" | "tools" | "only" }> {
       const [permission, local] = await Promise.all([access(), settings()]);
@@ -412,52 +463,11 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
       if (!project || closed) return;
       await schedule(directory, project.id, reason).catch(() => undefined);
     },
-    async execute(directory: string, name: string, input: unknown, call?: SandboxToolCall) {
-      directory = resolve(directory);
-      const project = workspace(directory);
-      const tool = SANDBOX_TOOL_NAMES.find(tool => tool === name);
-      if (!tool) throw new Error("Unknown sandbox tool.");
-      sandboxToolSchemas[tool].parse(input);
-      if (closed) throw disabled();
-      const pending = schedule(directory, project.id, "tool");
-      let dispatched = false;
-      let expired = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const budget = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => { expired = true; reject(sandboxPreparationTimeout()); }, timeoutMs);
-      });
-      const command = serial(directory, async () => {
-        let entry = await pending;
-        if (expired) throw sandboxPreparationTimeout();
-        if (consumed.has(pending)) entry = await prepareNow(directory, project.id, "tool");
-        consumed.add(pending);
-        const epoch = mountEpoch(directory);
-        while (entry && (entry.generation !== epoch.generation || entry.fingerprint !== epoch.fingerprint)) {
-          if (expired) throw sandboxPreparationTimeout();
-          entry = await prepareNow(directory, project.id, "tool");
-        }
-        if (closed || !entry) throw disabled();
-        if (expired) throw sandboxPreparationTimeout();
-        if (call?.signal?.aborted) throw new Error("The sandbox command was canceled. Nothing ran.");
-        clearTimeout(timer);
-        dispatched = true;
-        const host = createSandboxToolHost({ provider: entry.provider, acquire: async () => entry.handle, cwd: directory });
-        const start = performance.now();
-        const result = await host.execute(name, input, call);
-        deps.onTiming?.("command", { dispatch: Math.round(performance.now() - start) });
-        return folderNotices.delete(directory) ? { ...result, metadata: { ...result.metadata, sandboxRestarted: true, notice: "The sandbox restarted to pick up your folder changes. Files in your folders were kept; temporary files inside the sandbox were cleared." } } : result;
-      });
-      try { return await Promise.race([command, budget]); }
-      catch (error) {
-        if (dispatched && sandboxErrorCode(error)) {
-          const outcome = call?.signal.aborted
-            ? "OpenWork stopped waiting for the sandbox, but the operation may have partly run or already finished."
-            : "OpenWork doesn't know how the sandbox operation ended. It may have finished.";
-          throw new Error(`${outcome} Check the file or folder in the sandbox before running it again.`, { cause: error });
-        }
-        if (!dispatched && error instanceof Error && !/Nothing ran/.test(error.message)) throw new Error(`${error.message} Nothing ran.`, { cause: error });
-        throw error;
-      } finally { clearTimeout(timer); }
+    execute(directory: string, name: string, input: unknown, call?: SandboxToolCall) {
+      return executeTool(directory, name, input, call);
+    },
+    executeComputerCall(directory: string, call: ComputerToolCall, options: SandboxToolCall) {
+      return executeTool(directory, call.tool, call.input, options, true);
     },
     async close() {
       closed = true;

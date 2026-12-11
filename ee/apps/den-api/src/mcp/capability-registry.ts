@@ -93,6 +93,9 @@ import {
   isSlackSendAsBotCapabilityName,
   searchSlackSendAsBotCapability,
 } from "./slack-send-as-bot.js"
+import { getInstallation, isSlackAssistantConnection, isSlackConnection } from "../slack-assistant/repository.js"
+import { resolveSlackUploadAccess } from "../slack-uploads/access.js"
+import { isSlackUploadFilesCapabilityName, searchSlackUploadFilesCapability, slackUploadFilesPreflight } from "./slack-upload-files.js"
 import { headlessRunTokenId } from "./headless-run-token.js"
 import {
   compareCapabilityMatches,
@@ -108,7 +111,7 @@ import { capabilityCallInput } from "./capability-tool.js"
 import { computerSource } from "./computer-capabilities.js"
 import { harnessFeedbackSource, type HarnessFeedbackAction } from "./harness-feedback-capabilities.js"
 
-export const CAPABILITY_SOURCE_KINDS = ["catalog", "native", "externalMcp", "marketplace", "builtinSkill", "remoteSession", "computers", "slackSendAsBot", "cloudCoding", "harnessFeedback", "admin"] as const
+export const CAPABILITY_SOURCE_KINDS = ["catalog", "native", "externalMcp", "marketplace", "builtinSkill", "remoteSession", "computers", "slackSendAsBot", "slackUploadFiles", "cloudCoding", "harnessFeedback", "admin"] as const
 export type CapabilitySourceKind = (typeof CAPABILITY_SOURCE_KINDS)[number]
 
 const SCRIPT_SOURCE_KINDS: readonly CapabilitySourceKind[] = CAPABILITY_SOURCE_KINDS.filter((kind) => kind !== "admin")
@@ -122,6 +125,7 @@ export type ParsedCapability =
   | { kind: "remoteSession"; name: string; action: RemoteSessionAction }
   | { kind: "computers"; name: string }
   | { kind: "slackSendAsBot"; name: string }
+  | { kind: "slackUploadFiles"; name: string }
   | { kind: "cloudCoding"; name: string; action: "start" | "status" | "repositories" | "finish" }
   | { kind: "harnessFeedback"; name: string; action: HarnessFeedbackAction }
   | { kind: "admin"; name: string; toolName: string }
@@ -159,6 +163,8 @@ export type CapabilityRegistryContext = {
   artifactStorageEnabled?: boolean
   toolPermissionsEnabled?: boolean
   slackRichMessagesEnabled?: boolean
+  slackFileUploadsEnabled?: boolean
+  hasSlackUploadConnection: () => Promise<boolean>
   conversationMentionsEnabled?: boolean
   agentCloudCodingEnabled?: boolean
   agentSlackDmEnabled?: boolean
@@ -184,7 +190,7 @@ export type CapabilityRegistryContextInput = {
   cloudCodingCaller?: CloudCodingTaskOrigin | null
   redirectUriBase: string
   generatedArtifactViewsEnabled: boolean
-  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "personalAgents" | "artifactStorage" | "slackRichMessages" | "conversationMentions" | "cloudCoding" | "agentSlackDm" | "orgSecrets">>
+  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "personalAgents" | "artifactStorage" | "slackRichMessages" | "slackFileUploads" | "conversationMentions" | "cloudCoding" | "agentSlackDm" | "orgSecrets">>
   organizationToolPermissions?: boolean
   audit?: McpAuditPrincipal | null
   usageSource: CapabilityUsageSource
@@ -236,6 +242,20 @@ export function createCapabilityRegistryContext(input: CapabilityRegistryContext
     artifactStorageEnabled: input.organizationFeatures.artifactStorage === true,
     toolPermissionsEnabled: input.organizationToolPermissions,
     slackRichMessagesEnabled: input.organizationFeatures.slackRichMessages === true,
+    slackFileUploadsEnabled: input.organizationFeatures.slackFileUploads === true,
+    hasSlackUploadConnection: async () => {
+      if (!input.member) return false
+      const { codemodeExternalMcpConnections } = await resolveNamespaceContext()
+      for (const connection of codemodeExternalMcpConnections) {
+        if (connection.authType !== "oauth" || connection.credentialMode !== "per_member") continue
+        if (!isSlackConnection(connection) && !isSlackAssistantConnection(connection, await getInstallation(connection.id))) continue
+        const access = await resolveSlackUploadAccess({
+          organizationId: input.organizationId, orgMembershipId: input.member.orgMembershipId, connectionId: connection.id,
+        })
+        if (access.ok) return true
+      }
+      return false
+    },
     conversationMentionsEnabled: input.organizationFeatures.conversationMentions === true,
     agentCloudCodingEnabled: Boolean(input.organizationFeatures.personalAgents && input.organizationFeatures.cloudCoding),
     agentSlackDmEnabled: Boolean(input.organizationFeatures.personalAgents && input.organizationFeatures.agentSlackDm),
@@ -554,7 +574,7 @@ async function openWorkOperationFilter(ctx: CapabilityRegistryContext): Promise<
 
 const catalogSource: CapabilitySource = {
   kind: "catalog",
-  parseName: (name) => name.includes(":") || isSlackSendAsBotCapabilityName(name) ? null : { kind: "catalog", name },
+  parseName: (name) => name.includes(":") || isSlackSendAsBotCapabilityName(name) || isSlackUploadFilesCapabilityName(name) ? null : { kind: "catalog", name },
   search: async (ctx, query, limit) => {
     if (!ctx.sourceFilter.api) return []
     const visible = await openWorkOperationFilter(ctx)
@@ -945,6 +965,22 @@ const slackSendAsBotSource: CapabilitySource = {
   },
 }
 
+const slackUploadFilesSource: CapabilitySource = {
+  kind: "slackUploadFiles",
+  parseName: (name) => isSlackUploadFilesCapabilityName(name) ? { kind: "slackUploadFiles", name } : null,
+  search: async (ctx, query) => {
+    if (!(ctx.sourceFilter.api || ctx.sourceFilter.mcp) || ctx.limitedAgentRun || ctx.agentExecution
+      || !ctx.member || !ctx.principal.scopes.has(DEN_MCP_WRITE_SCOPE)) return []
+    const matches = searchSlackUploadFilesCapability(query, { enabled: ctx.slackFileUploadsEnabled === true })
+    return matches.length > 0 && await ctx.hasSlackUploadConnection() ? matches : []
+  },
+  enumerate: () => Promise.resolve([]),
+  execute: async (_ctx, parsed, input) => {
+    if (!parsedForKind(parsed, "slackUploadFiles")) return unknownCapabilityResult(input.name)
+    return { content: textContent(JSON.stringify(slackUploadFilesPreflight)), structuredContent: slackUploadFilesPreflight }
+  },
+}
+
 const adminSource: CapabilitySource = {
   kind: "admin",
   parseName: (name) => {
@@ -995,6 +1031,7 @@ export const CAPABILITY_SOURCES: Record<CapabilitySourceKind, CapabilitySource> 
   remoteSession: remoteSessionSource,
   computers: computerSource,
   slackSendAsBot: slackSendAsBotSource,
+  slackUploadFiles: slackUploadFilesSource,
   cloudCoding: cloudCodingSource,
   harnessFeedback: harnessFeedbackSource,
   admin: adminSource,

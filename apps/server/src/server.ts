@@ -127,6 +127,7 @@ import { readAppliedSandboxSettings, readSandboxSettings, sandboxSettingsUpdateS
 import { closeLocalSandboxRuntime, localSandboxRuntime } from "./local-sandbox-runtime.js";
 import { closeComputerSharing, computerSharing } from "./computers/sharing.js";
 import { registerComputerSharingRoutes } from "./routes/computer-sharing.js";
+import { registerSessionComputerRoutes } from "./routes/session-computer.js";
 import { registerSandboxStatusRoutes } from "./routes/sandbox-status.js";
 import { runtimeDbPath } from "./runtime-db.js";
 import { registerFileRoutes } from "./routes/files.js";
@@ -2888,6 +2889,7 @@ function createRoutes(
 
   registerSandboxStatusRoutes({ routes, config, requireClientScope, resolveWorkspaceWithoutBootstrap });
   registerComputerSharingRoutes(routes, config);
+  registerSessionComputerRoutes(routes, config, undefined, { engineV2Preview, resolveWorkspaceWithoutBootstrap, ensureWritable, requireClientScope });
 
   registerClaudeImportRoutes({
     routes,

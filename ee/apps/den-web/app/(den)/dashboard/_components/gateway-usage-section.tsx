@@ -1,7 +1,7 @@
 "use client";
 
 import { Popover } from "@base-ui/react/popover";
-import type { GatewayUsageGroupBy } from "@openwork/types/den/gateway-usage";
+import { gatewaySpendCoverage, type GatewayUsageGroupBy, type GatewayUsageResponse } from "@openwork/types/den/gateway-usage";
 import { Filter, Search } from "lucide-react";
 import { useId, useState } from "react";
 import { DenBadge } from "../../_components/ui/badge";
@@ -15,10 +15,14 @@ import { useSeriesColors } from "../_features/analytics/use-series-colors";
 import { useGatewayUsage } from "./gateway-usage-data";
 import { GatewayUsageCoverageNotice } from "./gateway-usage-coverage-notice";
 
+export function initialUsageMetric(usage: Pick<GatewayUsageResponse["usage"], "totalCostMicroUsd">): "tokens" | "cost" {
+  return usage.totalCostMicroUsd > 0 ? "cost" : "tokens";
+}
+
 export function GatewayUsageSection({ orgId }: { orgId: string }) {
   const id = useId();
   const [groupBy, setGroupBy] = useState<GatewayUsageGroupBy>("model");
-  const [metric, setMetric] = useState<"tokens" | "cost">("tokens");
+  const [chosenMetric, setMetric] = useState<"tokens" | "cost" | null>(null);
   const [filterIds, setFilterIds] = useState<string[]>([]);
   const [search, setSearch] = useState("");
   const [filterOpen, setFilterOpen] = useState(false);
@@ -30,10 +34,11 @@ export function GatewayUsageSection({ orgId }: { orgId: string }) {
   const selectedLabel = filterIds.length === 1 ? (groupBy === "model" ? "provider" : groupBy === "team" ? "team" : "person") : filterKind;
   const options = query.data?.filterOptions;
   const matches = options?.filter((option) => option.label.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
-  const isCost = metric === "cost";
-  const missing = usage ? (isCost ? usage.unpricedRequests : usage.unreportedRequests) : undefined;
-  const hasMissing = missing === null || (typeof missing === "number" && missing > 0);
-  const unknownCost = isCost && usage?.totalCostMicroUsd === 0 && hasMissing;
+  if (chosenMetric === null && usage) setMetric(initialUsageMetric(usage));
+  const isCost = (chosenMetric ?? "tokens") === "cost";
+  const coverage = usage ? gatewaySpendCoverage(usage) : null;
+  const unknownCost = isCost && coverage === "unknown";
+  const partialCost = isCost && coverage === "partial";
   const valueLabel = isCost
     ? (groupBy === "team" ? "Team cost · USD" : "Cost · USD")
     : (groupBy === "team" ? "Team-attributed tokens" : "Reported tokens");
@@ -61,9 +66,10 @@ export function GatewayUsageSection({ orgId }: { orgId: string }) {
         <div className="flex flex-wrap items-end justify-between gap-5">
           <div className="min-w-0">
             <p className="text-[12px] text-[color:var(--dls-text-secondary)]">{valueLabel}</p>
-            {usage ? <p className="mt-1 break-words text-3xl font-semibold tracking-tight text-[color:var(--dls-text-primary)] tabular-nums">{noTeams ? "—" : isCost ? (unknownCost ? "Unknown" : formatUsageCost(usage.totalCostMicroUsd)) : usage.totalTokens.toLocaleString()}</p>
+            {usage ? <p className="mt-1 break-words text-3xl font-semibold tracking-tight text-[color:var(--dls-text-primary)] tabular-nums">{noTeams ? "—" : isCost ? (unknownCost ? "Unknown" : formatUsageCost(usage.totalCostMicroUsd)) : usage.totalTokens.toLocaleString()}{partialCost && !noTeams ? <DenBadge className="ml-2 align-middle">Partial</DenBadge> : null}</p>
               : <p role="status" className="mt-2 text-[13px] text-[color:var(--dls-text-secondary)]">{loading ? "Loading usage..." : "Usage unavailable"}</p>}
             <p className="mt-2 text-[12px] text-[color:var(--dls-text-secondary)]">All Gateway providers, including OpenWork Models.</p>
+            {partialCost && !noTeams ? <p data-testid="gateway-usage-partial-cost" className="mt-1 text-[12px] text-[color:var(--dls-text-secondary)]">{usage?.unpricedRequests ? `Leaves out ${usage.unpricedRequests.toLocaleString()} ${usage.unpricedRequests === 1 ? "request" : "requests"} without a price.` : "Leaves out requests without a price."}</p> : null}
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-2">

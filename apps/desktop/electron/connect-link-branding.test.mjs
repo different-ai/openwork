@@ -42,3 +42,19 @@ test("only the Connect handoff can set the enterprise activation API URL", async
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("a Connect link keeps the stored activation requirement", async () => {
+  const writes = [];
+  await persistConnectLinkBranding({
+    iss: "https://den.example.com", aud: "openwork-desktop-connect", iat: 1, exp: 2, jti: "jti-12345678", v: 1,
+    org: { name: "Acme" }, brand: { appName: "Acme Workspace", logoUrl: null, iconUrl: null },
+    den: { baseUrl: "https://den.example.com" }, requireSignin: true,
+  }, {
+    persistBootstrap: async (config, activation) => { writes.push({ config, activation }); return config; },
+    applyBrandIconUrl: async () => {},
+    activatedAt: null,
+    requireActivation: true,
+  });
+  assert.equal(writes[0].config.requireActivation, true);
+  assert.equal(writes[0].config.brandAppName, "Acme Workspace");
+});

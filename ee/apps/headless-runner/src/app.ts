@@ -24,7 +24,7 @@ import { LargeBodyUnavailableError, SegmentError, SessionStorage } from "./stora
 import { TRACE_SCHEMA_VERSION } from "./trace/events.js"
 import type { TraceJournal } from "./trace/journal.js"
 import { summarizeTrace } from "./trace/summary.js"
-import { DifferentlyComputerError } from "./workbot-computers.js"
+import { DifferentlyComputerError } from "./sandbox-links.js"
 import { CellsStore } from "./cells-store.js"
 import { ACTIVE, DESKTOP_VIEWS, SESSION_ID, desktopViewSchema, executionSchema, repeatLimitsSchema, turnCredentialsSchema, turnStatusSchema, type DesktopView, type SessionComputer } from "./types.js"
 

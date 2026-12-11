@@ -40,6 +40,7 @@ import { getInvitationOrigin } from "./routes/org/shared.js"
 import { addSandboxMicrosoft365, SANDBOX_MICROSOFT_APP_KEYS, SANDBOX_MICROSOFT_EXTERNAL_KEY, SandboxMicrosoftUnavailableError } from "./sandbox-microsoft-365.js"
 import { getExternalMcpConnectionByExternalKey } from "./capability-sources/external-mcp-connections.js"
 import { addSandboxSlack, SANDBOX_SLACK_EXTERNAL_KEY, SandboxSlackUnavailableError } from "./sandbox-slack.js"
+import { enableSandboxDemoFeatures, seedSandboxStarterData } from "./sandbox-starter.js"
 
 type UserId = DenTypeId<"user">
 type SandboxRow = typeof SandboxOrganizationTable.$inferSelect
@@ -281,6 +282,16 @@ export async function createSandbox(actor: UserId, input: SandboxCreateInput, op
   await addSandboxModels({ id, organizationId, ownerMemberId: owner.id, name: input.name, creditUsd: input.creditUsd, modelIds: input.modelIds }).catch((error: unknown) => {
     appLogger.error("sandbox gateway provider failed", { organization_id: organizationId, error: error instanceof Error ? error.message : "unknown" })
   })
+  if (input.demoFeatures !== false) {
+    await enableSandboxDemoFeatures({ organizationId, actorUserId: actor }).catch((error: unknown) => {
+      appLogger.error("sandbox demo features failed", { organization_id: organizationId, error: error instanceof Error ? error.message : "unknown" })
+    })
+  }
+  if (input.starterData !== false) {
+    await seedSandboxStarterData({ organizationId, ownerMemberId: owner.id }).catch((error: unknown) => {
+      appLogger.error("sandbox starter data failed", { organization_id: organizationId, error: error instanceof Error ? error.message : "unknown" })
+    })
+  }
   let microsoft = false
   if (connectors.length > 0 && input.connectorBaseUrl && options.callbackBaseUrl && env.features.deployment === "cloud") {
     microsoft = await addSandboxMicrosoft365({ organizationId, ownerMemberId: owner.id, workplaceUrl: input.connectorBaseUrl, callbackBaseUrl: options.callbackBaseUrl })

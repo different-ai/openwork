@@ -129,7 +129,7 @@ async function createDatabase(): Promise<{ url: string; drop: () => Promise<void
         for (const row of values) if (isRecord(row)) records.push(row)
         return records
       },
-    })
+    }, { writersStopped: true })
   } finally {
     await target.end()
   }
@@ -620,6 +620,8 @@ export async function bootDen(options: { env?: Record<string, string>; productio
       if (server) await new Promise<void>((resolve, reject) => {
         server.close((error) => error ? reject(error) : resolve())
       })
+      const { auth } = await import("../../src/auth.js")
+      await auth.$context
       const { client, readClient } = await import("../../src/db.js")
       if (readClient && "getConnection" in readClient) await readClient.end().catch(() => undefined)
       if ("getConnection" in client) await client.end().catch(() => undefined)

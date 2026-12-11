@@ -1,0 +1,1 @@
+ALTER TABLE `agent_permission_policy` ADD `private_value_rules` json;

@@ -154,7 +154,7 @@ export type CreatedConnector = Connector & { signInLink: string | null; nextStep
 export type ConnectorPreset = { id: string; name: string; description: string; url: string; authType: string; needsOAuthApp: boolean }
 export type ConnectorTool = { name: string; description: string; readOnly: boolean }
 export type ConnectorToolPolicy = { allDisabled: boolean; disabledTools: string[] }
-export type ConnectorTools = { tools: ConnectorTool[]; policy: ConnectorToolPolicy }
+export type ConnectorTools = { tools: ConnectorTool[]; policy: ConnectorToolPolicy; source?: "live" | "catalog" }
 
 function parseAccess(value: unknown): Access | null {
   const access = field(value, "access")
@@ -195,17 +195,38 @@ export function parseConnectorPresets(body: unknown): ConnectorPreset[] {
   }))
 }
 
-/** A tool is read-only only when its server says so. An unmarked tool counts as one that can change something. */
+/** A tool is read-only only when its server says so and does not also mark it destructive. An unmarked tool counts as one that can change something. */
 export function parseConnectorTools(body: unknown): ConnectorTools {
   const policy = field(body, "policy")
+  const source = field(body, "source")
   return {
     tools: items(body, "tools").map((tool) => ({
       name: requiredText(tool, "name"),
       description: text(tool, "description"),
-      readOnly: field(field(tool, "annotations"), "readOnlyHint") === true,
+      readOnly: field(field(tool, "annotations"), "readOnlyHint") === true && field(field(tool, "annotations"), "destructiveHint") !== true,
     })),
     policy: { allDisabled: field(policy, "allDisabled") === true, disabledTools: strings(policy, "disabledTools") },
+    ...(source === "live" || source === "catalog" ? { source } : {}),
   }
+}
+
+export type StoredToolRule = { subjectKind: string; subjectId: string | null; subjectName: string; toolName: string; rule: string }
+
+export function parseToolPermissionRules(body: unknown): StoredToolRule[] {
+  return items(body, "rules").map((entry) => {
+    const subject = field(entry, "subject")
+    return {
+      subjectKind: text(subject, "kind"),
+      subjectId: optionalText(subject, "id"),
+      subjectName: text(subject, "name"),
+      toolName: text(entry, "toolName"),
+      rule: text(entry, "rule"),
+    }
+  })
+}
+
+export function parseWrittenToolRules(body: unknown): string {
+  return text(body, "writtenRules")
 }
 
 export type SpendLimit = { timeframe: string; microUsd: number }
