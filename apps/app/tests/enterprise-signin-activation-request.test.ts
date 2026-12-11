@@ -109,11 +109,13 @@ test("pasted Enterprise sign-in code requests activation for the saved server, e
 
 test.each([
   ["recorded API origin", "https://backend.example.com", "https://backend.example.com/api/den", serverA],
+  ["recorded sibling API", "https://api-console.example.test", "https://api-console.example.test", "https://console.example.test", "https://console.example.test"],
+  ["unbound sibling API", "https://api-console.example.test", undefined, "https://api-console.example.test", "https://console.example.test"],
   ["matching API subdomain", "https://api.server-a.example.com", undefined, serverA],
   ["different port", "https://api.server-a.example.com:8443", undefined, "https://api.server-a.example.com:8443"],
   ["different scheme", "http://api.server-a.example.com", undefined, "http://api.server-a.example.com"],
-] as const)("forced sign-in selects the right web URL for %s", async (_, baseUrl, denApiBaseUrl, expected) => {
-  const enterpriseActivation = { ...oldActivation, denApiBaseUrl };
+] as const)("forced sign-in selects the right web URL for %s", async (_, baseUrl, denApiBaseUrl, expected, denBaseUrl = serverA) => {
+  const enterpriseActivation = { ...oldActivation, denBaseUrl, denApiBaseUrl };
   const exchange = setup("enterprise", {
     baseUrl, apiBaseUrl: baseUrl, source: "file", requireSignin: true, enterpriseActivation,
   });

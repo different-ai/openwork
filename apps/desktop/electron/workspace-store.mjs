@@ -488,8 +488,8 @@ export function createWorkspaceStore({
     return result;
   }
 
-  // Only the verified Connect handoff supplies the second argument; settings
-  // writes can neither create nor replace the activation record.
+  // Only trusted main-process activation flows supply the second argument.
+  // Ordinary settings writes can neither create nor replace the activation record.
   async function setDesktopBootstrapConfig(config, activation = readDesktopBootstrapConfigSync().enterpriseActivation) {
     const normalized = normalizeDesktopBootstrapConfig({ ...config, enterpriseActivation: activation });
     const outputPath = desktopBootstrapPath();

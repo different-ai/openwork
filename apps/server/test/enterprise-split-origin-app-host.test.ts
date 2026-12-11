@@ -106,6 +106,33 @@ describe("Enterprise trust follows the configured base URL", () => {
 });
 
 describe("self-hosted Enterprise with separate web and API origins", () => {
+  test.each(["https://console.example.test", "https://api-console.example.test"])(
+    "reads the catalog on an explicitly bound sibling API with configured base %s",
+    async (baseUrl) => {
+      const webOrigin = "https://console.example.test";
+      const apiOrigin = "https://api-console.example.test";
+      const enterpriseActivation = { ...activation, denBaseUrl: webOrigin };
+      const url = `${apiOrigin}/mcp/agent`;
+      const config = { type: "remote", url };
+      writeBootstrap({ baseUrl: webOrigin, apiBaseUrl: apiOrigin, enterpriseActivation });
+      const rejected = await readOpenWorkConnectMcpServerIndexWithDiagnostics(config, "Bearer token", async () => {
+        throw new Error("Unbound API must not receive catalog traffic");
+      });
+      expect(rejected.diagnostic).toBe("untrusted_origin");
+
+      writeBootstrap({ baseUrl, apiBaseUrl: OTHER, enterpriseActivation: { ...enterpriseActivation, denApiBaseUrl: apiOrigin } });
+      expect(await readActivatedEnterpriseDenOrigins()).toEqual({ webOrigin, apiOrigin });
+      const respond = catalogDen([server(apiOrigin)]);
+      const result = await readOpenWorkConnectMcpServerIndexWithDiagnostics(config, "Bearer token", async (target, init) => {
+        expect(target).toBe(url);
+        expect(init?.redirect).toBe("error");
+        return respond(target, init);
+      });
+      expect(result.diagnostic).toBe("ready");
+      expect(result.index?.servers[0]?.url).toBe(server(apiOrigin).url);
+    },
+  );
+
   test("reads the API origin recorded for the activated Den", async () => {
     activatedSplitOrigin();
     expect(await readActivatedEnterpriseDenOrigins()).toEqual({ webOrigin: WEB, apiOrigin: API });

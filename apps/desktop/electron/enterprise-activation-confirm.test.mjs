@@ -81,16 +81,19 @@ test("a minimized window is restored and brought forward before the dialog", asy
   assert.deepEqual(callsAtDialog, ["restore", "show", "focus"]);
 });
 
-test("a separate API server is named in the dialog", async () => {
-  let detail = "";
+test("a sibling API requires interactive confirmation that names both hosts", async () => {
+  const webOrigin = "https://console.example.test";
+  const apiOrigin = "https://api-console.example.test";
   const confirm = createEnterpriseActivationConfirm({
     getWindow: () => fakeWindow(),
-    env: {},
+    env: { OPENWORK_ENTERPRISE_ACTIVATION_AUTO_CONFIRM: "1" },
     showMessageBox: async (_window, options) => {
-      detail = options.detail;
+      assert.ok(options.message.includes(webOrigin));
+      assert.ok(options.detail.includes(apiOrigin));
+      assert.match(options.detail, /your IT team gave you both addresses/i);
+      assert.equal(options.defaultId, 1);
       return { response: 1 };
     },
   });
-  assert.equal(await confirm({ origin, apiOrigin: "https://api.den.example.com" }), false);
-  assert.match(detail, /https:\/\/api\.den\.example\.com/);
+  assert.equal(await confirm({ origin: webOrigin, apiOrigin, requireInteractive: true }), false);
 });

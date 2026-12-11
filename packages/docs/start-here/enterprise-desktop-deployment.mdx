@@ -24,7 +24,9 @@ The enterprise distribution differs from the public build in ways that are baked
 
 After linking to a new Den server, checks that use the desktop activation record use the new Den web origin and, if configured, its API origin. Built-in and explicitly configured trust rules are unchanged.
 
-For test automation only, launch the app with `OPENWORK_ENTERPRISE_ACTIVATION_AUTO_CONFIRM=1` to skip the system confirmation dialog.
+If Den advertises a separate API hostname such as `https://api-console.example.test` for `https://console.example.test`, the confirmation dialog shows both addresses. Verify both with your IT team before linking. Desktop does not silently add this sibling API to an existing activation.
+
+For test automation only, launch the app with `OPENWORK_ENTERPRISE_ACTIVATION_AUTO_CONFIRM=1` to skip the system confirmation dialog. Linking a sibling API still requires interactive confirmation.
 
 A packaged public build can never be turned into an enterprise build with environment variables or configuration files; the distribution flavor is read only from immutable package metadata.
 

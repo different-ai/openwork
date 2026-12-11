@@ -6,9 +6,9 @@
  * }} dependencies
  */
 export function createEnterpriseActivationConfirm({ showMessageBox, getWindow, env }) {
-  /** @param {{ origin: string, apiOrigin?: string | null, previousOrigin?: string | null }} activation */
-  return async ({ origin, apiOrigin, previousOrigin }) => {
-    if (env.OPENWORK_ENTERPRISE_ACTIVATION_AUTO_CONFIRM === "1") return true;
+  /** @param {{ origin: string, apiOrigin?: string | null, previousOrigin?: string | null, requireInteractive?: boolean }} activation */
+  return async ({ origin, apiOrigin, previousOrigin, requireInteractive }) => {
+    if (!requireInteractive && env.OPENWORK_ENTERPRISE_ACTIVATION_AUTO_CONFIRM === "1") return true;
     const window = getWindow();
     if (!window) return false;
     if (window.isMinimized()) window.restore();
@@ -16,7 +16,7 @@ export function createEnterpriseActivationConfirm({ showMessageBox, getWindow, e
     window.focus();
 
     const warning = apiOrigin
-      ? `Its API server ${apiOrigin} will also be trusted. Continue only if your IT team gave you these addresses.`
+      ? `OpenWork will also trust this API server: ${apiOrigin}.\n\nContinue only if your IT team gave you both addresses.`
       : "Continue only if your IT team gave you this address.";
     const { response } = await showMessageBox(window, {
       type: "question",

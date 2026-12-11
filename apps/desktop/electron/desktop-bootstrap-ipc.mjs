@@ -4,7 +4,7 @@ const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 function parseActivationUrl(value, isDevMode) {
   if (typeof value !== "string") return null;
   const raw = value.trim();
-  if (!/^https?:\/\//i.test(raw) || /[\s\\?#]/.test(raw)) return null;
+  if (!/^https?:\/\/[^/]/i.test(raw) || /[\s\\?#]/.test(raw)) return null;
   // URL strips empty userinfo, so also check the raw authority.
   if (raw.split("/")[2]?.includes("@")) return null;
   try {
@@ -35,6 +35,30 @@ async function readRuntimeConfig(reader, signal) {
   return JSON.parse(text + decoder.decode());
 }
 
+function isDeterministicApiOrigin(api, web) {
+  return api.hostname === `api.${web.hostname}` && api.protocol === web.protocol && api.port === web.port;
+}
+
+function isSiblingApiOrigin(api, web) {
+  const labels = web.hostname.split(".");
+  return web.protocol === "https:" && api.protocol === web.protocol && api.port === web.port
+    && labels.length >= 3 && labels.every((label) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label))
+    && api.hostname === `api-${web.hostname}`;
+}
+
+function sameServerApiSetting(previous, requested, previousOrigin, web, isDevMode) {
+  // The saved base and any existing activation must agree on the server.
+  // In particular, an earlier settings write can already have moved baseUrl.
+  if (parseActivationUrl(previous.baseUrl, isDevMode)?.origin !== web.origin
+    || (previous.enterpriseActivation && previousOrigin !== web.origin)) return null;
+
+  if (parseActivationUrl(previous.apiBaseUrl, isDevMode)) return previous.apiBaseUrl.trim();
+  const api = parseActivationUrl(requested?.apiBaseUrl, isDevMode);
+  return api && (api.origin === web.origin || isDeterministicApiOrigin(api, web) || isSiblingApiOrigin(api, web))
+    ? requested.apiBaseUrl.trim()
+    : null;
+}
+
 async function resolveSplitApiOrigin(web, fetcher, isDevMode, timeoutMs) {
   const controller = new AbortController();
   const { signal } = controller;
@@ -54,20 +78,17 @@ async function resolveSplitApiOrigin(web, fetcher, isDevMode, timeoutMs) {
       method: "GET",
       headers: { Accept: "application/json" },
       redirect: "error",
+      credentials: "omit",
       signal,
     });
-    if (signal.aborted || !response.ok || !response.body) {
+    if (signal.aborted || response.redirected || !response.ok || !response.body) {
       void response.body?.cancel().catch(() => {});
       return null;
     }
     reader = response.body.getReader();
     const config = await readRuntimeConfig(reader, signal);
     const api = parseActivationUrl(config?.denApiUrl, isDevMode);
-    if (!api || api.origin === web.origin) return null;
-    // Preserve the scheme and port; only the deterministic API subdomain is eligible.
-    return api.hostname === `api.${web.hostname}` && api.protocol === web.protocol && api.port === web.port
-      ? api.origin
-      : null;
+    return api && api.origin !== web.origin ? api : null;
   };
   try {
     // Do not rely on the transport or the stream to reject when aborted.
@@ -126,7 +147,11 @@ export function createDesktopBootstrapSetter({
       if (web && (bind || backfill)) {
         const activatedAt = bind ? now().toISOString() : null;
         if (backfill) lastBackfillAttempt.set(web.origin, now().getTime());
-        const denApiBaseUrl = await resolveSplitApiOrigin(web, fetcher, isDevMode, runtimeConfigTimeoutMs);
+        const api = await resolveSplitApiOrigin(web, fetcher, isDevMode, runtimeConfigTimeoutMs);
+        // Silent backfill keeps the original api.<web> rule. An api-<web>
+        // sibling is a separate host and needs explicit approval of the pair.
+        const siblingApiOrigin = bind && api && isSiblingApiOrigin(api, web) ? api.origin : null;
+        const denApiBaseUrl = api && isDeterministicApiOrigin(api, web) ? api.origin : siblingApiOrigin;
         if (backfill && denApiBaseUrl) lastBackfillAttempt.delete(web.origin);
         const current = store.readDesktopBootstrapConfigSync();
         if (changedSinceRead(current)) return current;
@@ -135,13 +160,16 @@ export function createDesktopBootstrapSetter({
           const confirmed = await confirmActivation({
             origin: web.origin,
             previousOrigin: activationRequired ? null : previousOrigin,
+            ...(siblingApiOrigin ? { apiOrigin: siblingApiOrigin, requireInteractive: true } : {}),
           });
           if (!confirmed) {
             throw Object.assign(new Error("Activation was cancelled."), { code: "activation_declined" });
           }
           const latest = store.readDesktopBootstrapConfigSync();
           if (changedSinceRead(latest)) return latest;
-          const next = await store.setDesktopBootstrapConfig({ ...guarded, apiBaseUrl: denApiBaseUrl }, {
+          // A routing setting is not an activation binding. Never carry it across a server switch.
+          const apiBaseUrl = denApiBaseUrl ?? sameServerApiSetting(previous, guarded, previousOrigin, web, isDevMode);
+          const next = await store.setDesktopBootstrapConfig({ ...guarded, apiBaseUrl }, {
             activatedAt,
             denBaseUrl: web.origin,
             ...(denApiBaseUrl ? { denApiBaseUrl } : {}),

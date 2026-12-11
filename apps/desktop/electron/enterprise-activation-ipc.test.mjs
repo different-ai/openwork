@@ -11,6 +11,8 @@ const WEB = "https://openwork.example.com";
 const API = "https://api.openwork.example.com";
 const OTHER = "https://other.example.net";
 const OTHER_API = "https://api.other.example.net";
+const SPLIT_WEB = "https://console.example.test";
+const SPLIT_API = "https://api-console.example.test";
 const NOW = "2026-12-08T12:00:00.000Z";
 const EXISTING = { activatedAt: "2026-12-01T12:00:00.000Z", denBaseUrl: `${WEB}/` };
 const LOCKED_DISTRIBUTION = { flavor: "cloud", requireActivation: true };
@@ -81,6 +83,7 @@ test("same-origin activation uses the canonical origin and main-process timestam
   assert.deepEqual(init.headers, { Accept: "application/json" });
   assert.equal(init.method, "GET");
   assert.equal(init.redirect, "error");
+  assert.equal(init.credentials, "omit");
   assert.ok(init.signal instanceof AbortSignal);
 });
 
@@ -270,6 +273,108 @@ async function setupWorkspaceStore(t) {
   });
   return createWorkspaceStore({ app: { getPath: () => dir }, defaultRequireSignin: true });
 }
+
+test("a confirmed activation persists the advertised sibling API, not the renderer's API", async (t) => {
+  const store = await setupWorkspaceStore(t);
+  const { set, confirmations, requests } = setup({
+    store,
+    runtime: () => Response.json({ denApiUrl: `${SPLIT_API}/api/den` }),
+  });
+  const next = await set(request(SPLIT_WEB, SPLIT_WEB));
+  const activation = { activatedAt: NOW, denBaseUrl: SPLIT_WEB, denApiBaseUrl: SPLIT_API };
+  assert.deepEqual(next.enterpriseActivation, activation);
+  assert.equal(next.apiBaseUrl, SPLIT_API);
+  assert.deepEqual(store.readDesktopBootstrapConfigSync().enterpriseActivation, activation);
+  assert.deepEqual(store.readDesktopBootstrapConfigSync().apiBaseUrl, SPLIT_API);
+  assert.deepEqual(confirmations, [{ origin: SPLIT_WEB, apiOrigin: SPLIT_API, previousOrigin: null, requireInteractive: true }]);
+  assert.deepEqual(requests.map(({ url }) => url), [`${SPLIT_WEB}/api/runtime-config`]);
+});
+
+test("declining a sibling API confirmation leaves the bootstrap untouched", async (t) => {
+  const store = await setupWorkspaceStore(t);
+  const previous = store.readDesktopBootstrapConfigSync();
+  const { set, confirmations } = setup({
+    store,
+    runtime: () => Response.json({ denApiUrl: SPLIT_API }),
+    confirmActivation: async () => false,
+  });
+  await assert.rejects(set(request(SPLIT_WEB, SPLIT_WEB)), { code: "activation_declined" });
+  assert.deepEqual(confirmations, [{ origin: SPLIT_WEB, apiOrigin: SPLIT_API, previousOrigin: null, requireInteractive: true }]);
+  assert.deepEqual(store.readDesktopBootstrapConfigSync(), previous);
+});
+
+test("runtime config timeout preserves the provisioned API for the same server without trusting it", async (t) => {
+  const store = await setupWorkspaceStore(t);
+  const apiBaseUrl = `${SPLIT_API}/api/den`;
+  await store.setDesktopBootstrapConfig({ baseUrl: SPLIT_WEB, apiBaseUrl, requireSignin: true });
+  const { set } = setup({ store, runtimeConfigTimeoutMs: 20, runtime: () => new Promise(() => {}) });
+  await set(request(SPLIT_WEB, SPLIT_WEB));
+  const persisted = store.readDesktopBootstrapConfigSync();
+  assert.equal(persisted.apiBaseUrl, apiBaseUrl);
+  assert.deepEqual(persisted.enterpriseActivation, { activatedAt: NOW, denBaseUrl: SPLIT_WEB });
+});
+
+test("a requested API for the same configured server remains a routing setting only", async () => {
+  const { set } = setup({ previous: { baseUrl: SPLIT_WEB } });
+  const next = await set({ ...request(SPLIT_WEB, SPLIT_WEB), apiBaseUrl: SPLIT_API });
+  assert.equal(next.apiBaseUrl, SPLIT_API);
+  assert.deepEqual(next.enterpriseActivation, { activatedAt: NOW, denBaseUrl: SPLIT_WEB });
+});
+
+test("an unrelated API requested by the renderer is not a routing fallback", async () => {
+  const { set } = setup({ previous: { baseUrl: SPLIT_WEB } });
+  const next = await set(request(SPLIT_WEB, SPLIT_WEB));
+  assert.equal(next.apiBaseUrl, null);
+  assert.deepEqual(next.enterpriseActivation, { activatedAt: NOW, denBaseUrl: SPLIT_WEB });
+});
+
+test("a server switch with no verified API clears the old routing setting even if carried in the request", async (t) => {
+  const store = await setupWorkspaceStore(t);
+  await store.setDesktopBootstrapConfig({ baseUrl: WEB, apiBaseUrl: API }, { ...EXISTING, denApiBaseUrl: API });
+  const { set } = setup({ store, runtime: () => Response.json({ denApiUrl: OTHER }) });
+  const next = await set({ ...request(OTHER, OTHER), apiBaseUrl: API });
+  assert.equal(next.apiBaseUrl, undefined);
+  assert.deepEqual(next.enterpriseActivation, { activatedAt: NOW, denBaseUrl: OTHER });
+  assert.equal(store.readDesktopBootstrapConfigSync().apiBaseUrl, undefined);
+});
+
+test("a staged base URL change cannot preserve routing from a different activated server", async () => {
+  const { set } = setup({
+    previous: { baseUrl: SPLIT_WEB, apiBaseUrl: API, enterpriseActivation: { ...EXISTING, denApiBaseUrl: API } },
+    runtime: () => new Response(null, { status: 503 }),
+  });
+  const next = await set({ ...request(SPLIT_WEB, SPLIT_WEB), apiBaseUrl: API });
+  assert.equal(next.apiBaseUrl, null);
+  assert.deepEqual(next.enterpriseActivation, { activatedAt: NOW, denBaseUrl: SPLIT_WEB });
+});
+
+for (const [label, web, api] of [
+  ["different server on the same parent domain", SPLIT_WEB, "https://other.example.test"],
+  ["lookalike sibling", SPLIT_WEB, `${SPLIT_API}.invalid`],
+  ["different port", SPLIT_WEB, `${SPLIT_API}:8443`],
+  ["HTTP downgrade", SPLIT_WEB, "http://api-console.example.test"],
+  ["single-label parent", "https://console.test", "https://api-console.test"],
+]) {
+  test(`a runtime-config API with ${label} does not bind`, async () => {
+    const { set, confirmations } = setup({ runtime: () => Response.json({ denApiUrl: api }) });
+    const next = await set(request(web, web));
+    assert.deepEqual(next.enterpriseActivation, { activatedAt: NOW, denBaseUrl: web });
+    assert.deepEqual(confirmations, [{ origin: web, previousOrigin: null }]);
+    assert.equal(next.apiBaseUrl, null);
+  });
+}
+
+test("an existing web-only activation cannot silently backfill a sibling API", async () => {
+  const enterpriseActivation = { ...EXISTING, denBaseUrl: SPLIT_WEB };
+  const { set, requests, confirmations } = setup({
+    previous: { baseUrl: SPLIT_WEB, enterpriseActivation },
+    runtime: () => Response.json({ denApiUrl: SPLIT_API }),
+  });
+  const next = await set(request(SPLIT_WEB, SPLIT_WEB));
+  assert.deepEqual(next.enterpriseActivation, enterpriseActivation);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(confirmations, []);
+});
 
 test("a store change during runtime-config survives and runExclusive waits behind the setter", async (t) => {
   const store = await setupWorkspaceStore(t);
