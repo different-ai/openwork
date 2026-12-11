@@ -1,7 +1,7 @@
-import { setTimeout as holdFrame } from "node:timers/promises";
-import { browserScript, captureBrowserFilm, evaluateOnSurface, setViewport } from "@openwork/cdp";
+import { setViewport } from "@openwork/cdp";
 import type { AppWeb, Seed } from "@openwork/env";
 import { configureProvider } from "./chat.ts";
+import { startQuestionFilm } from "./question-film.ts";
 
 const captions = {
   direct: "A · Normal task — the agent just does it, no question (scripted model)",
@@ -12,21 +12,8 @@ const captions = {
 };
 
 async function startFilm(app: AppWeb) {
-  const directory = process.env.QUESTION_UX_FILM;
-  if (!directory) return undefined;
-  const film = await captureBrowserFilm(app, directory);
-  return {
-    caption: (beat: keyof typeof captions) => evaluateOnSurface(app, browserScript((text) => {
-      const pill = document.getElementById("demo-caption") ?? document.createElement("div");
-      pill.id = "demo-caption";
-      pill.setAttribute("aria-hidden", "true");
-      pill.textContent = text;
-      pill.style.cssText = "position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;pointer-events:none;background:#202124;color:#fff;padding:8px 16px;border-radius:999px;font:600 14px/20px system-ui;white-space:nowrap;box-shadow:0 2px 8px #0003";
-      if (!pill.isConnected) document.body.append(pill);
-    }, [captions[beat]])),
-    hold: () => holdFrame(2_500),
-    stop: film.stop,
-  };
+  const film = await startQuestionFilm(app);
+  return film && { caption: (beat: keyof typeof captions) => film.caption(captions[beat]), hold: () => film.hold(), stop: film.stop };
 }
 
 export async function questionInlineLifecycle(seed: Seed) {

@@ -93,6 +93,11 @@ deleting still need the person to have asked for that action.
 | ![Before: multiple choice, 362 px](./before-multi-choice.png) | ![After: multiple choice](./after-multi-choice.png) |
 | ![Before: a stopped question reads as a failure](./before-stopped.png) | ![After: a stopped question reads as not answered](./after-stopped.png) |
 
+In a longer thread the question arrives after the agent's text, as the next
+lines of the same reply:
+
+![A question after a streamed reply, four turns into a thread](./after-mid-thread.png)
+
 - The question is the last lines of the conversation, in the agent's text
   column. No box, header or footer, and no blank space under it.
 - Short options are pills on one wrapping row. Options with a description are
@@ -134,7 +139,17 @@ a density and correctness change to an existing surface, plus bug fixes.
   cases: a normal task with no question, a single choice question, answering,
   Stop then reload, and a multiple choice question. It asserts one card, inside
   the conversation, at most 130 px tall with no gap under it. On `dev` the same
-  proof fails at 283 px. The recorded video is this proof with captions.
+  proof fails at 283 px. The first video is this proof with captions.
+- **Real conversations, replayed:** `evals/proofs/question-real-threads.proof.test.ts`
+  replays six threads taken from real OpenWork sessions on the build machine
+  (see the next section). The model is scripted, the words are the real ones.
+  It asserts, for every question: the reply text is on screen before any
+  question exists, the question then sits after that text, all of it is in
+  view, each option is one line (28 px) and the whole question is at most
+  240 px (measured 149 to 198 px with two to four options that carry
+  descriptions), and nothing is left open once it is answered, skipped,
+  stopped or replaced by a message. The second video is this proof with
+  captions.
 - **Unit and regression tests:** `question-panel`, `thread-question-above-reserve`,
   `session-question-reconcile`, `session-stop-clears-questions`,
   `session-question-dismissal`, `opencode-interruption-v2`,
@@ -142,10 +157,86 @@ a density and correctness change to an existing surface, plus bug fixes.
   `legacy-question-list-complete`, `agent-question-guidance` in
   `apps/server/test`.
 
+## Replays of real conversations
+
+The first video used invented prompts in threads of one turn. The second one
+replays real exchanges, found by reading the local session history of the
+build machine: 300 calls to the question tool in 171 sessions between February
+and August 2026, 244 of them distinct. Six threads were picked to cover the
+ways a question really ends. The person's messages, the agent's text before
+the question, the question, its options and the reply after it are the real
+ones. Tool calls and long listings are left out, and names, folders and
+project names are replaced (`evals/fixtures/question-real-threads.ts`).
+
+| # | Real thread | What it shows |
+| --- | --- | --- |
+| 1 to 4 | Disk space check, seven turns | Three plain turns with no question. On turn four the reply streams, then a multiple choice question appears under it. Two picks, Send, one "You answered" line, the cleanup result, and another turn after it. |
+| 5, 6 | Finder would not launch | A long reply, then one choice with a description on each line. Answered, the thread finishes, and a reload shows no question. |
+| 7 | Search dialog redesign | One ask that carries two questions, answered one at a time ("Question 1 of 2"). |
+| 8, 9 | Node version, turns 28 and 29 of a long thread | A pick on one turn. On the next turn the person typed their own answer ("Something else…"). |
+| 10, 11 | File formats | The person replied in the message box instead of picking: the question becomes "Not answered" and the message goes. The next question was dismissed: Skip, one quiet line, and the thread carries on. |
+| 12, 13 | Install script, turn 51 | The run was stopped while the question waited: no question left, also after a reload. The person then said "continue" and the agent went ahead with its recommended option. |
+
+Two things the replays made visible:
+
+- **The test harness was moving the conversation.** Looking for a piece of text
+  with the harness scrolls that text to the middle of the screen, which pushed
+  the question under the message box and brought up "Jump to latest". A person
+  never does that, so the proof now reads the page without touching it. With
+  that fixed, the app keeps the end of the reply and the question in view on
+  its own.
+- **A skipped or stopped question ends the turn.** The agent says nothing more
+  until the person writes again, which is what the real sessions show too.
+
+## What 244 real asks look like
+
+Counted from the same history, before this change:
+
+| | |
+| --- | --- |
+| Asks with one question / two / three or four | 169 / 40 / 35 |
+| Questions in total | 356, nearly all with a description on each option |
+| Options per question | two: 114, three: 185, four or more: 53 |
+| Multiple choice asks | 11 |
+| First option marked "Recommended" | 271 of 356 questions |
+| Answered with the first option | 191 of 330 answered questions |
+| Answered with typed text instead of an option | 77 of 330 |
+| Dismissed / stopped while waiting | 16 / 2 asks |
+| Asked on the first turn / on turn three or later | 87 / 122 asks |
+
+So the usual real question has three options with descriptions, a recommended
+first option that is taken more than half the time, and often comes late in a
+thread after a stretch of text. That is the shape the second video shows. The
+first video's pills without descriptions are the rare case.
+
+**Would the new wording still ask them?** Two independent passes of a fast
+reviewer model (GPT-6.2 Sol) read each of the 244 asks with the person's
+message and the agent's text around it, and judged it against the new rule.
+
+| Verdict | Both passes agree | 
+| --- | --- |
+| Still a question: costly or irreversible, or only the person can provide it | 58 (24%) |
+| Should not be a question: the agent can decide, a plan or "shall I proceed" check, or an optional next step | 162 (66%) |
+| The two passes disagree | 24 (10%) |
+
+The most common reason by far is a choice the agent could have made itself
+(about 100 asks), then optional next steps (about 33), "shall I proceed" checks
+(about 20) and plan approvals (about 18). Of the eight questions replayed in
+the video, the reviewers kept two: the disk cleanup and the Desktop cleanup,
+both of which delete or move the person's files. The other six are questions
+the new wording is meant to stop.
+
+This is a reading of old transcripts by a model, on shortened context, from
+one person's sessions, many of them in a repository whose own instructions
+asked for plan approval. It says where the rule draws the line. It is not a
+measurement of how a live model behaves under the new wording.
+
 What is **not** proven:
 
-- **How much less the agent asks with a live model.** The video uses a scripted
-  model, so case A shows the screen, not a model's judgment. A role-play sample
+- **How much less the agent asks with a live model.** Both videos use a scripted
+  model, so they show the screen, not a model's judgment. The review of 244
+  real asks above suggests about two thirds of them fall outside the new rule,
+  but it judges old transcripts and does not run the new wording. A role-play sample
   of 16 tasks gave the same result with the old and the new wording: 5 asks,
   all on real blockers. That shows the new wording still asks where it should.
   It does not measure a drop. A live sample is the open follow-up.
@@ -163,6 +254,11 @@ What is **not** proven:
   the answer starts a new turn. It now always has a live listener and is
   cancelled when it cannot be delivered.
 - **Follow-up:** measure ask frequency on live conversations.
+- **Follow-up:** when the person has scrolled up while a reply streams, a
+  question can arrive below the fold. "Jump to latest", the "Waiting for you"
+  line and the dot in the sidebar point to it, and the view is not moved for
+  them. Bringing a nearby question into view was tried and left out of this
+  change: it touches scrolling on small screens and deserves its own proof.
 - **Follow-up:** the reserved sign-in question asks for `custom: false`, which
   the v2 engine may not carry through. Worth a check; it predates this work.
 - **Follow-up:** the `ask_form` prototype card and the remote task answer card

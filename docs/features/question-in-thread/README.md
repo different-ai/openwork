@@ -35,7 +35,7 @@ The app checks the engine's list of pending questions when a run ends, when
 the connection comes back, after Stop, and after an answer that the engine
 refused, so a missed event cannot leave a question behind.
 
-[How this was designed and what changed](./compact-inline-design.md).
+[How this was designed, what changed, and how real conversations were replayed to check it](./compact-inline-design.md).
 
 ## Forms from the agent (prototype)
 
