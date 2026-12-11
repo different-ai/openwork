@@ -617,6 +617,7 @@ function relayStreamResponse(
   lifetime: ReturnType<typeof upstreamLifetime>,
   options: { trueFoundry: boolean; sseKeepaliveMs: number; leadingHeartbeatEmitted: () => boolean },
 ) {
+  const resolvedModel = options.trueFoundry ? upstream.headers.get("x-tfy-resolved-model")?.trim() ?? null : null
   if (!upstream.body) {
     lifetime.dispose()
     void recorder.finish({
@@ -624,13 +625,13 @@ function relayStreamResponse(
       outcome: upstreamOutcome(upstream),
       upstreamRequestId: upstreamRequestId(upstream.headers),
       responseBytes: 0,
+      resolvedModel,
     })
     return new Response(null, { status: upstream.status, statusText: upstream.statusText, headers })
   }
 
   const contentType = upstream.headers.get("content-type")
   const parser = createStreamUsageParser(protocol, contentType, options.trueFoundry)
-  const resolvedModel = options.trueFoundry ? upstream.headers.get("x-tfy-resolved-model")?.trim() : null
   const decoder = new TextDecoder()
   let responseBytes = 0
   const finish = (outcome: GatewayRequestOutcome, errorCode?: string) => {

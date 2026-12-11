@@ -15,7 +15,7 @@ export type ModelPrice = {
 
 export type PricingCatalog = {
   kind?: "virtual_route"
-  getModelPrice(providerId: string, modelId: string, responseModel?: string | null): ModelPrice | null
+  getModelPrice(providerId: string, modelId: string, responseModel?: string | null, resolvedModel?: string | null): ModelPrice | null
   resolveUpstreamModel?(model: string): string | null
 }
 
@@ -23,6 +23,7 @@ export type CostEstimateInput = {
   providerId: string
   modelId: string
   responseModel?: string | null
+  resolvedModel?: string | null
   protocol?: GatewayRequestProtocol
   inputTokens: number | null
   outputTokens: number | null
@@ -108,7 +109,7 @@ export function trueFoundryRequestPricing(settings: unknown, modelId: string, co
   const upstream = isRecord(settings) && isRecord(settings.truefoundry) ? settings.truefoundry.upstream : null
   const model: unknown = Array.isArray(upstream) ? upstream.find((entry: unknown) => isRecord(entry) && entry.id === modelId) : null
   if (!isRecord(model) || !isRecord(model.config) || !("pricingTargets" in model.config)) {
-    const fixed = fixedModelPricing("truefoundry", modelId, readModelPrice(config))
+    const fixed = fixedModelPricing("truefoundry", modelId, readModelPrice(isRecord(model) && isRecord(model.config) ? model.config : config))
     return { ...fixed, resolveUpstreamModel: (id) => id === modelId ? id : null }
   }
   const entries: unknown[] = Array.isArray(model.config.pricingTargets) ? model.config.pricingTargets : []
@@ -128,13 +129,16 @@ export function trueFoundryRequestPricing(settings: unknown, modelId: string, co
   const alias = splitTrueFoundryModelId(modelId).model
   const isSelected = (provider: string, selected: string) => provider === "truefoundry" && selected === modelId
   const exactTargets = (id: string) => targets.filter(({ ids }) => ids.includes(id))
+  const resolvedTarget = (id: string) => {
+    const exact = exactTargets(id)
+    return id !== modelId && exact.length === 1 ? exact[0] : undefined
+  }
   return {
     kind: "virtual_route",
-    resolveUpstreamModel(id) {
-      return id !== modelId && exactTargets(id).length === 1 ? id : null
-    },
-    getModelPrice(provider, selected, response) {
+    resolveUpstreamModel: (id) => resolvedTarget(id) ? id : null,
+    getModelPrice(provider, selected, response, resolvedModel) {
       if (!isSelected(provider, selected)) return null
+      if (resolvedModel != null) return resolvedTarget(resolvedModel)?.price ?? null
       if (uniform) return uniform
       if (!response || response === selected) return null
       const exact = exactTargets(response)
@@ -163,7 +167,7 @@ function tokens(value: number | null) {
 }
 
 export function estimateCostMicroUsd(input: CostEstimateInput, catalog: PricingCatalog = loadPricingCatalogFromFile()): number | null {
-  const basePrice = catalog.getModelPrice(input.providerId, input.modelId, input.responseModel)
+  const basePrice = catalog.getModelPrice(input.providerId, input.modelId, input.responseModel, input.resolvedModel)
   if (!basePrice) return null
   if (input.inputTokens === null || input.outputTokens === null
     || Object.values(input).some((value) => typeof value === "number" && (!Number.isFinite(value) || value < 0))) return null

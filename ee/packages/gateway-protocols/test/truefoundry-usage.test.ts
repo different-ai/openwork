@@ -13,7 +13,7 @@ const options = { trueFoundry: true }
 const protocols = [
   ["Chat", parseOpenAiChatJsonUsage, createOpenAiChatSseUsageParser, (usage: unknown) => ({ usage })],
   ["Responses", parseOpenAiResponsesJsonUsage, createOpenAiResponsesSseUsageParser, (usage: unknown) => ({ type: "response.completed", response: { usage } })],
-  ["Messages", parseAnthropicMessagesJsonUsage, createAnthropicMessagesSseUsageParser, (usage: unknown) => ({ type: "message_delta", usage })],
+  ["Messages (protocol layer)", parseAnthropicMessagesJsonUsage, createAnthropicMessagesSseUsageParser, (usage: unknown) => ({ type: "message_delta", usage })],
 ] as const
 
 for (const [protocol, parseJson, createSse, event] of protocols) {

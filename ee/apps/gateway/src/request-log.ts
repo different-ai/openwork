@@ -150,12 +150,13 @@ function hasUsageTokens(usage: RequestLogUsageInput) {
     .some((value) => typeof value === "number")
 }
 
-function estimateCost(started: RequestLogStartInput, usage: RequestLogUsageInput | null, upstreamModel: string | null, pricing: PricingCatalog, responseModel: string | null | undefined) {
+function estimateCost(started: RequestLogStartInput, usage: RequestLogUsageInput | null, upstreamModel: string | null, pricing: PricingCatalog, resolvedModel: string | null | undefined) {
   if (!usage || !upstreamModel || !hasUsageTokens(usage)) return null
   return estimateCostMicroUsd({
     providerId: started.upstreamProviderId,
     modelId: upstreamModel,
-    responseModel,
+    responseModel: usage.upstreamModel,
+    resolvedModel,
     protocol: started.protocol,
     inputTokens: usage.inputTokens ?? null,
     outputTokens: usage.outputTokens ?? null,
@@ -292,9 +293,12 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
         ?? (started.identity.kind === "models" && started.protocol !== "passthrough" ? started.requestedModel : null)
       const reported = costMicroUsd(usage?.costUsd)
       const tracking = started.spendTracking !== false
-      const verifiedResolvedModel = input.resolvedModel ? started.pricing?.resolveUpstreamModel?.(input.resolvedModel) : null
-      const attributedModel = input.resolvedModel ? verifiedResolvedModel : responseModel
-      const cost = tracking ? reported ?? estimateCost(started, usage, upstreamModel, pricing, attributedModel) : null
+      const resolvedModel = input.resolvedModel
+      const verifiedResolvedModel = resolvedModel != null ? pricing.resolveUpstreamModel?.(resolvedModel) : null
+      if (tracking && reported === null && resolvedModel != null && !verifiedResolvedModel && pricing.kind === "virtual_route") {
+        console.warn("[gateway-usage] TrueFoundry route price unavailable", { stage: "settlement", reason: "resolved_model_unverified" })
+      }
+      const cost = tracking ? reported ?? estimateCost(started, usage, upstreamModel, pricing, resolvedModel) : null
       let costSource = "unknown"
       if (cost !== null) {
         costSource = reported === null ? "catalog_estimate" : "upstream"

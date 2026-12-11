@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto"
+import { splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
 import { createInferenceEgressFetch, validateInferenceUrl } from "@openwork-ee/gateway-upstreams"
 import type { ModelsDevProvider } from "./models-dev.js"
-import { matchTrueFoundryConcreteModel, matchTrueFoundryModel, trueFoundryModelConfig, trueFoundryVirtualModelConfig, type TrueFoundryConcreteModel, type TrueFoundryServingTarget } from "./truefoundry-models.js"
+import { isTrueFoundryAzure, matchTrueFoundryConcreteModel, matchTrueFoundryModel, trueFoundryModelConfig, trueFoundryVirtualModelConfig, type TrueFoundryConcreteModel, type TrueFoundryServingTarget } from "./truefoundry-models.js"
 
 type JsonRecord = Record<string, unknown>
 export type TrueFoundryFetch = typeof fetch
@@ -28,7 +29,7 @@ export type TrueFoundryErrorCode =
   | "no_models"
 
 export class TrueFoundryError extends Error {
-  constructor(readonly code: TrueFoundryErrorCode, message: string, readonly status: number | null = null) {
+  constructor(readonly code: TrueFoundryErrorCode, message: string, readonly status: number | null = null, readonly timedOut = false) {
     super(message)
     this.name = "TrueFoundryError"
   }
@@ -108,16 +109,18 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
   async function request(path: string, key: string, options: Options = {}): Promise<{ status: number; body: unknown }> {
     const base = options.base === "gateway" ? endpoints.gatewayBaseUrl : endpoints.controlPlaneUrl
     let response: Response
+    const signal = options.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     try {
       response = await fetchImpl(`${base}${path}`, {
         method: options.method ?? "GET",
         headers: { authorization: `Bearer ${key}`, accept: "application/json", ...(options.body ? { "content-type": "application/json" } : {}) },
         ...(options.body ? { body: JSON.stringify(options.body) } : {}),
         redirect: "error",
-        signal: options.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal,
       })
-    } catch {
-      throw new TrueFoundryError("unreachable", "OpenWork could not reach TrueFoundry. Check the address and that it accepts connections from OpenWork.")
+    } catch (error) {
+      const timedOut = signal.aborted || (error instanceof DOMException && error.name === "TimeoutError")
+      throw new TrueFoundryError("unreachable", "OpenWork could not reach TrueFoundry. Check the address and that it accepts connections from OpenWork.", null, timedOut)
     }
     let body: unknown = null
     const text = await response.text().catch(() => "")
@@ -153,37 +156,37 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
     return (await listChatModels(key)).map(({ id }) => id)
   }
 
-  async function listModelIntegrations(adminKey: string): Promise<ModelIntegrationIndex> {
+  async function listModelIntegrations(adminKey: string): Promise<ModelIntegrationDiscovery> {
     const path = "/api/svc/v1/provider-integrations?type=model&limit=1000"
     const index: ModelIntegrationIndex = new Map()
     const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     let offset = 0
     let total: number | undefined
     do {
-      const { status, body } = await request(offset ? `${path}&offset=${offset}` : path, adminKey, { signal })
-      if (status < 200 || status >= 300 || !isRecord(body) || !Array.isArray(body.data)) {
-        console.warn("[truefoundry] Model integration discovery unavailable", { status })
-        return new Map()
+      const pagePath = offset ? `${path}&offset=${offset}` : path
+      let response: Awaited<ReturnType<typeof request>>
+      try { response = await request(pagePath, adminKey, { signal }) } catch (error) {
+        return { status: "unavailable", reason: error instanceof TrueFoundryError && error.timedOut ? "timeout" : "request_failed" }
       }
+      if (signal.aborted) return { status: "unavailable", reason: "timeout" }
+      const { status, body } = response
+      if (status < 200 || status >= 300) return { status: "unavailable", reason: "http_error", httpStatus: status }
+      if (!isRecord(body) || !Array.isArray(body.data)) return { status: "unavailable", reason: "invalid_response", httpStatus: status }
       if (offset === 0 && body.pagination == null) {
         indexModelIntegrations(index, body.data)
-        return index
+        return { status: "ok", index }
       }
       const page = body.pagination
       if (!isRecord(page) || typeof page.total !== "number" || !Number.isSafeInteger(page.total)
         || (page.offset != null && page.offset !== offset) || (total !== undefined && total !== page.total)) {
-        console.warn("[truefoundry] Model integration discovery unavailable", { reason: "invalid_pagination" })
-        return new Map()
+        return { status: "unavailable", reason: "invalid_pagination" }
       }
       total = page.total
       offset += body.data.length
-      if (offset > total || (!body.data.length && offset < total)) {
-        console.warn("[truefoundry] Model integration discovery unavailable", { reason: "incomplete_pagination" })
-        return new Map()
-      }
+      if (offset > total || (!body.data.length && offset < total)) return { status: "unavailable", reason: "incomplete_pagination" }
       indexModelIntegrations(index, body.data)
     } while (offset < total)
-    return index
+    return { status: "ok", index }
   }
 
   async function requireAdmin(adminKey: string): Promise<void> {
@@ -317,7 +320,16 @@ type ModelIntegration =
   | { kind: "virtual"; targets: readonly string[] }
   | { kind: "concrete"; model: TrueFoundryConcreteModel; ids: readonly string[] }
 const integrationIdPrecedence = { alias: 0, accountName: 1, slug: 2 }
-type ModelIntegrationIndex = Map<string, { precedence: number; integration: ModelIntegration | null }>
+type ModelIntegrationIndex = Map<string, { precedence: number; integration: ModelIntegration | null; virtual: boolean }>
+
+type ModelIntegrationDiscovery =
+  | { status: "ok"; index: ModelIntegrationIndex }
+  | { status: "unavailable"; reason: "timeout" | "request_failed" | "http_error" | "invalid_response" | "invalid_pagination" | "incomplete_pagination"; httpStatus?: number }
+
+function providerType(value: unknown, namespace: string): string | null {
+  const type = readString(value)
+  return type?.startsWith(namespace) ? readString(type.slice(namespace.length)) : null
+}
 
 function indexModelIntegrations(index: ModelIntegrationIndex, rows: readonly unknown[]): void {
   for (const row of rows) {
@@ -325,25 +337,27 @@ function indexModelIntegrations(index: ModelIntegrationIndex, rows: readonly unk
     const manifest = row.manifest
     const accountManifest = isRecord(row.providerAccount) && isRecord(row.providerAccount.manifest) ? row.providerAccount.manifest : null
     const account = readString(accountManifest?.name)
-    const accountType = readString(accountManifest?.type)
+    const accountProvider = providerType(accountManifest?.type, "provider-account/")
+    const modelProvider = providerType(manifest.type, "integration/model/")
     const name = readString(manifest.name)
     const slug = readString(manifest.slug)
     const aliases = Array.isArray(manifest.alias) ? manifest.alias.flatMap((alias) => readString(alias) ?? []) : []
     const ids = new Map<string, number>(aliases.map((alias) => [alias, integrationIdPrecedence.alias]))
     if (account && name) ids.set(`${account}/${name}`, integrationIdPrecedence.accountName)
     if (slug) ids.set(slug, integrationIdPrecedence.slug)
-    const modelId = readString(manifest.model_id)
-    const providerHint = accountType?.startsWith("provider-account/") ? accountType.slice("provider-account/".length) : null
-    const integration: ModelIntegration | null = manifest.type === "integration/model/virtual"
+    const azureProvider = [modelProvider, accountProvider].find(isTrueFoundryAzure)
+    const providerHint = azureProvider ?? modelProvider ?? accountProvider
+    if (!providerHint || (!modelProvider && providerHint === "virtual-model")) continue
+    const modelId = readString(azureProvider ? manifest.foundation_model : manifest.model_id)
+    const integration: ModelIntegration = modelProvider === "virtual"
       ? { kind: "virtual", targets: readVirtualRouteTargets(manifest.routing_config) }
-      : modelId ? { kind: "concrete", model: { modelId, account, providerHint }, ids: [...ids.keys()] } : null
-    if (!integration) continue
+      : { kind: "concrete", model: { modelId, account, providerHint }, ids: [...ids.keys()] }
     for (const [id, precedence] of ids) {
       const previous = index.get(id)
       if (previous && previous.precedence > precedence) continue
       const duplicate = previous?.precedence === precedence
-      if (duplicate && previous.integration) console.warn("[truefoundry] Model integration discovery skipped", { reason: "duplicate_id" })
-      index.set(id, { precedence, integration: duplicate ? null : integration })
+      if (duplicate && previous.integration) console.warn("[truefoundry] Model integration discovery skipped", { reason: "duplicate_integration_id" })
+      index.set(id, { precedence, integration: duplicate ? null : integration, virtual: integration.kind === "virtual" || (duplicate && previous.virtual) })
     }
   }
 }
@@ -357,13 +371,14 @@ export async function planTrueFoundryCatalog(
   await client.requireAdmin(adminKey)
   const inventory = await client.listChatModels(adminKey)
   if (!inventory.length) throw new TrueFoundryError("no_models", "TrueFoundry lists no chat models for this key. Give the virtual account access to your models in TrueFoundry, then try again.")
-  const [catalog, index] = await Promise.all([
+  const [catalog, discovery] = await Promise.all([
     loadCatalog().catch((): readonly ModelsDevProvider[] => []),
-    client.listModelIntegrations(adminKey).catch((): ModelIntegrationIndex => {
-      console.warn("[truefoundry] Model integration discovery unavailable", { reason: "request_failed" })
-      return new Map()
-    }),
+    client.listModelIntegrations(adminKey).catch((): ModelIntegrationDiscovery => ({ status: "unavailable", reason: "request_failed" })),
   ])
+  if (discovery.status === "unavailable") console.warn("[truefoundry] Model integration discovery unavailable", {
+    reason: "discovery_unavailable", detail: discovery.reason, httpStatus: discovery.httpStatus,
+  })
+  const index: ModelIntegrationIndex = discovery.status === "ok" ? discovery.index : new Map()
   const virtualIds = new Set(inventory.filter(({ virtual }) => virtual).map(({ id }) => id))
   const cachedById = new Map(previous.map((model) => [model.id, model]))
   let nestedRoutes = 0
@@ -373,9 +388,16 @@ export async function planTrueFoundryCatalog(
     const indexed = index.get(id)
     const integration = indexed?.integration
     const cached = cachedById.get(id)
-    const knownVirtual = virtual || integration?.kind === "virtual" || (!indexed && cached && "pricingTargets" in cached.config)
+    const knownVirtual = virtual || indexed?.virtual || (!indexed && cached && "pricingTargets" in cached.config)
+    const azureAccount = isTrueFoundryAzure(splitTrueFoundryModelId(id).account)
     let config: JsonRecord
-    if (knownVirtual || (indexed && !integration)) {
+    if (discovery.status === "unavailable") {
+      if (cached && (!virtual || "pricingTargets" in cached.config)) return cached
+      config = knownVirtual ? trueFoundryVirtualModelConfig(id, [], catalog)
+        : trueFoundryModelConfig(id, azureAccount ? null : matchTrueFoundryModel(id, catalog), false)
+    } else if (indexed && !integration) {
+      config = knownVirtual ? trueFoundryVirtualModelConfig(id, [], catalog) : trueFoundryModelConfig(id, null)
+    } else if (knownVirtual) {
       const targets: TrueFoundryServingTarget[] = []
       const serving = integration?.kind === "virtual" ? integration.targets : []
       if (!serving.length) unresolvedRoutes++
@@ -390,11 +412,14 @@ export async function planTrueFoundryCatalog(
       }
       config = trueFoundryVirtualModelConfig(id, targets, catalog)
     } else {
-      if (!catalog.length && cached && !("pricingTargets" in cached.config)) return cached
-      const match = integration?.kind === "concrete"
-        ? matchTrueFoundryConcreteModel(id, catalog, integration.model)
-        : matchTrueFoundryModel(id, catalog)
-      config = trueFoundryModelConfig(id, match)
+      const concrete = integration?.kind === "concrete" ? integration.model : undefined
+      if (!catalog.length && cached && !("pricingTargets" in cached.config)) {
+        if (!concrete && !azureAccount) return cached
+        const { cost: _cost, ...config } = cached.config
+        return { ...cached, config }
+      }
+      const { match, capabilities } = matchTrueFoundryConcreteModel(id, catalog, concrete)
+      config = trueFoundryModelConfig(id, capabilities ?? (!concrete && !azureAccount ? matchTrueFoundryModel(id, catalog) : null), match !== null)
     }
     return { id, name: typeof config.name === "string" ? config.name : id, config }
   })
