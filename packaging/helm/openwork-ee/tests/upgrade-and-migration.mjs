@@ -1,4 +1,4 @@
-// Offline Helm coalescing and bootstrap configuration checks. No database imports,
+// Offline Helm coalescing and bootstrap configuration checks. No database driver,
 // bootstrap entrypoint, network calls, or Kubernetes client are executed.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { parseMySqlConnectionConfig } from "../../../../ee/packages/den-db/src/mysql-config.ts";
 
 const chart = fileURLToPath(new URL("../", import.meta.url));
 const root = path.resolve(chart, "../../..");
@@ -65,20 +66,14 @@ function reusedChart(name, args, canonical = false) {
   return destination;
 }
 
-// Evaluate ONLY the two pure connection configuration functions from the actual
-// backend sources. Keep their bodies intact; strip their three TS annotations.
+// Isolate the environment reader from the bootstrap entrypoint. Use the complete
+// connection parser so the chart exercises the same TLS options as Den.
 const bootstrap = readFileSync(path.join(root, "ee/packages/den-db/scripts/bootstrap.ts"), "utf8");
 const configFunction = bootstrap.match(/^function mysqlConnectionConfigFromEnv\(\): ReturnType<typeof parseMySqlConnectionConfig> \{[\s\S]*?^\}/m)?.[0];
 assert.ok(configFunction, "Bootstrap configuration signature changed; update this isolated contract test");
-const mysqlSource = readFileSync(path.join(root, "ee/packages/den-db/src/mysql-config.ts"), "utf8");
-assert.ok(mysqlSource.includes("function readSslSettings(parsed: URL)"));
-assert.ok(mysqlSource.includes("export function parseMySqlConnectionConfig(databaseUrl: string): ParsedMySqlConfig"));
-const parser = mysqlSource.slice(mysqlSource.indexOf("function readSslSettings"))
-  .replace("(parsed: URL)", "(parsed)")
-  .replace("export function parseMySqlConnectionConfig(databaseUrl: string): ParsedMySqlConfig", "function parseMySqlConnectionConfig(databaseUrl)");
 function bootstrapConfig(env) {
-  return vm.runInNewContext(`${parser}\n${configFunction.replace(": ReturnType<typeof parseMySqlConnectionConfig>", "")}\nmysqlConnectionConfigFromEnv()`, {
-    URL,
+  return vm.runInNewContext(`${configFunction.replace(": ReturnType<typeof parseMySqlConnectionConfig>", "")}\nmysqlConnectionConfigFromEnv()`, {
+    parseMySqlConnectionConfig,
     process: { env },
   }, { timeout: 1000 });
 }
@@ -160,6 +155,7 @@ try {
       assert.equal(config.host, "mysql.example.internal");
       assert.equal(config.port, 3307);
       assert.equal(config.ssl.rejectUnauthorized, true);
+      assert.equal(config.ssl.verifyIdentity, true);
       assert.ok(!Object.hasOwn(env, "DATABASE_HOST"));
     });
     test(`migration-existing-secret-url-${mode}`, () => {
