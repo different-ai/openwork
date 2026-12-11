@@ -7,7 +7,7 @@ import { mysqlTable, varchar } from "drizzle-orm/mysql-core"
 import { localConnectionConfig } from "../scripts/dev-migrate.ts"
 import { record } from "../scripts/migration-baseline.ts"
 import { ensureSupplementaryTextColumns, supplementaryTextColumnsWithoutUtf8mb4, type Executor } from "../src/schema-repairs.ts"
-import { setSupplementaryTextFolding, supplementaryTextColumn } from "../src/supplementary-text.ts"
+import { foldSupplementaryCharacters, setSupplementaryTextFolding, supplementaryTextColumn } from "../src/supplementary-text.ts"
 
 const databaseUrl = process.env.OPENWORK_MIGRATION_TEST_MYSQL_URL
 
@@ -64,11 +64,15 @@ test("emoji are stored on a utf8mb3 database before and after the column repair"
     assert.equal(idColumn?.charset, "utf8mb3")
 
     setSupplementaryTextFolding(false)
-    await db.insert(configObject).values({ id: "native", organizationId: "org", title: "native 🚀", description: emojiDescription, searchText: emojiDescription })
-    const [native] = await executor.query("SELECT description FROM config_object WHERE id = 'native'")
+    const literal = "\uE03D\uE680"
+    await db.insert(configObject).values({ id: "native", organizationId: "org", title: "native 🚀", description: emojiDescription, searchText: literal })
+    const [native] = await db.select().from(configObject).where(eq(configObject.id, "native"))
     assert.equal(native?.description, emojiDescription)
-    const rows = await db.select().from(configObject)
-    assert.deepEqual(rows.map((row) => row.description), [emojiDescription, emojiDescription])
+    assert.equal(native?.searchText, literal)
+    // Conversion preserves bytes, not provenance. A native reader must not guess
+    // whether an untagged private-use pair was deliberately written by an older codec.
+    const [converted] = await db.select().from(configObject).where(eq(configObject.id, "folded"))
+    assert.equal(converted?.description, foldSupplementaryCharacters(emojiDescription))
 
     const secondRun: string[] = []
     assert.deepEqual(await ensureSupplementaryTextColumns(executor, (message) => secondRun.push(message)), [])

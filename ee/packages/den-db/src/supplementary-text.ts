@@ -6,6 +6,7 @@ const HALF_MASK = 0x3ff
 const SUPPLEMENTARY_BASE = 0x10000
 const FOLDED_PAIR = /[-][-]/g
 const FOLDED_HALF = /[-]/
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 
 let foldingEnabled = false
 
@@ -45,31 +46,23 @@ export function unfoldSupplementaryCharacters(value: string) {
   })
 }
 
-function endsWithHighHalf(value: string) {
-  const last = value.charCodeAt(value.length - 1)
-  return last >= HIGH_HALF_BASE && last < LOW_HALF_BASE
-}
-
-function trimToLimit(value: string, limit: { maxChars?: number; maxBytes?: number }) {
-  let trimmed = limit.maxChars !== undefined && value.length > limit.maxChars ? value.slice(0, limit.maxChars) : value
-  if (limit.maxBytes !== undefined && Buffer.byteLength(trimmed, "utf8") > limit.maxBytes) {
-    let bytes = 0
-    let end = 0
-    for (const character of trimmed) {
-      const characterBytes = Buffer.byteLength(character, "utf8")
-      if (bytes + characterBytes > limit.maxBytes) break
-      bytes += characterBytes
-      end += character.length
-    }
-    trimmed = trimmed.slice(0, end)
-  }
-  return trimmed !== value && endsWithHighHalf(trimmed) ? trimmed.slice(0, -1) : trimmed
-}
-
-/** Prepares a value for a column that may not store characters above U+FFFF, staying within the column's size. */
 export function supplementaryTextToDriver(value: string, limit: { maxChars?: number; maxBytes?: number }) {
-  if (!foldingEnabled) return value
-  return trimToLimit(foldSupplementaryCharacters(value), limit)
+  const maxChars = limit.maxChars ?? Infinity
+  const maxBytes = limit.maxBytes ?? Infinity
+  const stored = foldingEnabled ? foldSupplementaryCharacters(value) : value
+  if (stored.length <= maxChars && (limit.maxBytes === undefined || Buffer.byteLength(stored, "utf8") <= maxBytes)) return stored
+
+  let chars = 0
+  let bytes = 0
+  let end = 0
+  for (const { segment } of graphemes.segment(value)) {
+    const encoded = foldingEnabled ? foldSupplementaryCharacters(segment) : segment
+    if (limit.maxChars !== undefined) chars += foldingEnabled ? encoded.length : [...encoded].length
+    if (limit.maxBytes !== undefined) bytes += Buffer.byteLength(encoded, "utf8")
+    if (chars > maxChars || bytes > maxBytes) break
+    end += encoded.length
+  }
+  return stored.slice(0, end)
 }
 
 /**
@@ -85,6 +78,6 @@ export const supplementaryTextColumn = (columnName: string, options: { length?: 
       return supplementaryTextToDriver(value, options.length === undefined ? { maxBytes: 65_535 } : { maxChars: options.length })
     },
     fromDriver(value) {
-      return unfoldSupplementaryCharacters(value)
+      return foldingEnabled ? unfoldSupplementaryCharacters(value) : value
     },
   })(columnName)

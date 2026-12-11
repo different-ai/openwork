@@ -42,6 +42,26 @@ Hosted `db:migrate` applies journaled SQL, runs schema repairs, then reconciles
 default permission sets. The workflow also runs reconciliation separately so
 permission catalog changes take effect even when there is no pending migration.
 
+### Supplementary text on self-hosted MySQL
+
+Use a `utf8mb4` database default for new installs. Fresh-schema SQL still
+inherits that default; bootstrap checks and repairs the seven plugin,
+marketplace, and config-object text columns without converting ID columns.
+Declaring the charset in the Drizzle column type also generates unconditional
+`ALTER TABLE ... MODIFY COLUMN` migrations for existing installs. Changing the
+DDL contract requires a separately planned migration; no such migration is
+required by the runtime codec.
+
+Den checks the target column charsets before starting HTTP or workers. If the
+check fails or times out, verify connectivity and column metadata access before
+restarting. When fallback folding is active, Den continues to decode existing
+folded rows. The old encoding does not distinguish folded characters from
+literal private-use text. After conversion to native mode, Den preserves both
+as stored rather than guessing. Before switching out of fallback mode, identify
+affected content from a trusted original source or verified row provenance and
+plan a targeted restore or republish after conversion. Do not bulk-decode
+private-use pairs in a native database.
+
 ### Resuming an interrupted Helm or Cloud migration
 
 Use a **single migration writer per database**. The Cloud workflow serializes
