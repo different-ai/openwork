@@ -108,10 +108,11 @@ bearer token shown once after you create or rotate it. Failed syncs are retried
 and listed on the same tab until they are resolved.
 
 By default, OpenWork allows 1,500 authenticated SCIM requests per organization
-in a 60-second window, shared across API replicas. This is 25 requests per
-second on average, up from 10, in line with the [Microsoft Entra provisioning requirement](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/app-gallery-user-provisioning-requirements).
-Microsoft's [provisioning validation troubleshooting](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/troubleshoot-user-provisioning-validation)
-recommends the same minimum when provisioning receives HTTP `429`. OpenWork
+in a 60-second window, shared across API replicas. The default averages 25
+requests per second, a target based on what [Microsoft Entra requires for apps
+listed in its App Gallery](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/app-gallery-user-provisioning-requirements),
+not a general SCIM requirement. Microsoft's [provisioning validation troubleshooting](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/troubleshoot-user-provisioning-validation)
+recommends the same target when provisioning receives HTTP `429`. OpenWork
 counts requests across the whole window, not against a per-second cap.
 Lookups, writes, and group sync all count toward the same limit. For example, [Okta looks up each user before
 creating them](https://developer.okta.com/docs/api/openapi/okta-scim/guides/scim-20/#determine-if-the-user-already-exists),
