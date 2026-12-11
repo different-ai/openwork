@@ -23,7 +23,7 @@ async function run() {
   await once(server, "listening");
   const url = `http://127.0.0.1:${server.address().port}/`;
   const host = new BrowserWindow({ show: false, webPreferences: { preload: path.join(import.meta.dirname, "browser-generated-download-host.cjs") } });
-  const panel = createBrowserPanel({ getWindow: () => host });
+  const panel = createBrowserPanel({ getWindow: () => host, checkPolicy: async () => {} });
   panel.registerIpc(ipcMain);
   const loaded = new Promise((resolve) => {
     app.on("web-contents-created", (_event, contents) => {
@@ -32,7 +32,7 @@ async function run() {
   });
   // Deliver the same createTab request as the desktop toolbar.
   await host.loadURL("about:blank");
-  await host.webContents.executeJavaScript(`window.createTestTab(${JSON.stringify(url)})`);
+  await host.webContents.executeJavaScript(`window.createTestTab(${JSON.stringify(url)}, "download-test")`);
   const page = await loaded;
   const destination = path.join(profile, "export.bin");
   const download = new Promise((resolve) => {
@@ -44,7 +44,12 @@ async function run() {
   await page.executeJavaScript("document.querySelector('button').click()", true);
   assert.equal(await download, "completed");
   assert.equal(readFileSync(destination, "utf8"), "export bytes");
-  console.log("Generated export saved with the original bytes");
+  const tabs = await panel.browserTask({ sessionId: "download-test", operation: "tabs", args: {} });
+  assert.equal(tabs.ok, true, JSON.stringify(tabs));
+  assert.ok(tabs.tabs.some(tab => tab.downloads?.some(file => file.state === "completed" && file.path === destination)), "tabs reports the saved download path");
+  const other = await panel.browserTask({ sessionId: "other-conversation", operation: "tabs", args: {} });
+  assert.deepEqual(other.tabs, [], "download paths stay in their owning conversation");
+  console.log("Generated export saved with the original bytes; tabs reports completed download path");
   server.close();
 }
 

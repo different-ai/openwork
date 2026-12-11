@@ -29,7 +29,7 @@ const ASK = "Example password";
  * and the browser, in order. `approve` is the person: true is a plain yes with nothing pasted, false a no, and
  * anything else is given to the host as it is, such as `pasting([...])`.
  */
-function world({ flag = true, withStore = true, withRunner = true, withApproval = true, url, text, approve = async () => true, approveCredential,
+function world({ downloads = () => [], flag = true, withStore = true, withRunner = true, withApproval = true, url, text, approve = async () => true, approveCredential,
   answers = { [READ_PASSWORD.join(" ")]: { ok: true, value: PASSWORD }, [READ_CODE.join(" ")]: { ok: true, value: CODE } } } = {}) {
   const calls = [];
   const core = createBrowserSecrets();
@@ -64,6 +64,7 @@ function world({ flag = true, withStore = true, withRunner = true, withApproval 
   };
   const tab = { tabId: TAB, webMcpRevision: 1, webMcpToolCount: 0, view: { webContents: contents } };
   const host = createBrowserTaskHost({
+    downloads,
     getTab: (id) => id === TAB ? tab : null, tabsFor: (sessionId) => sessionId === SESSION ? [tab] : [], ownerOf: (id) => id === TAB ? SESSION : null,
     activeFor: () => TAB, isVisible: () => true, openTab: async () => { throw new Error("This test opens no tab."); }, navigate: async () => {},
     allowed: async () => true, enabled: () => true, changed: () => {},
@@ -800,6 +801,19 @@ test("a note that throws changes nothing about the fill", async () => {
   assert.deepEqual([receipt.ok, typed()], [true, [PASSWORD]]);
 });
 
+
+test("observations and tab lists report host downloads without inventing failed paths", async () => {
+  const { observe, request } = world({ downloads: () => [
+    { filename: "report.pdf", state: "completed", path: "/downloads/report.pdf" },
+    { filename: "bundle.zip", state: "interrupted", path: "/downloads/not-saved.zip" },
+  ] });
+  const expected = [
+    { filename: "report.pdf", state: "completed", path: "/downloads/report.pdf" },
+    { filename: "bundle.zip", state: "interrupted" },
+  ];
+  assert.deepEqual((await observe()).downloads, expected);
+  assert.deepEqual((await request("tabs", {})).tabs[0].downloads, expected);
+});
 
 test("interactive observations retain viewport dimensions for narrow panels", async () => {
   const w = world();
