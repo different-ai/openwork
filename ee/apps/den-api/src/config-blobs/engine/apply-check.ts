@@ -48,7 +48,7 @@ export async function checkWrittenItems(execution: ExecutionPlan, areas: readonl
   }
   for (const op of execution.ops) {
     if (writes(op) && op.targetId) want(op.area, op.targetId)
-    for (const ref of op.refs) {
+    for (const ref of areaByKey.get(op.area)?.checksOwnRefs ? [] : op.refs) {
       if (ref.resolution.kind !== "target") continue
       const key = refTargetArea(ref.ref)
       if (key && areaByKey.has(key)) want(key, ref.resolution.id)
@@ -82,7 +82,7 @@ export async function checkWrittenItems(execution: ExecutionPlan, areas: readonl
         before.set(op.area, list)
       }
     }
-    for (const ref of op.refs) {
+    for (const ref of area.checksOwnRefs ? [] : op.refs) {
       if (ref.resolution.kind !== "target") continue
       const key = refTargetArea(ref.ref)
       if (!key || !wanted.get(key)?.has(ref.resolution.id)) continue

@@ -362,6 +362,7 @@ export class DenAutomationRepository implements AutomationRepository {
   async create(input: Parameters<AutomationRepository["create"]>[0] & {
     agent?: { agentId: string }
     tx?: AutomationTransaction
+    pausedConfigImport?: true
   }): Promise<AutomationListItem> {
     const definition = normalizedDefinition(input.definition)
     const now = new Date(input.now)
@@ -370,7 +371,7 @@ export class DenAutomationRepository implements AutomationRepository {
     const maximumRuntimeMs = AUTOMATION_DEFAULT_MAXIMUM_RUNTIME_MS
     const organizationId = normalizeOrganizationId(input.organizationId)
     const ownerMemberId = normalizeMemberId(input.ownerMemberId)
-    const nextDueAt = nextDueForSubmittedSchedule(definition.schedule, input.now)
+    const nextDueAt = input.pausedConfigImport ? null : nextDueForSubmittedSchedule(definition.schedule, input.now)
     const write = async (tx: AutomationTransaction) => {
       let agent: { id: AgentRow["id"]; revisionId: AgentRow["current_revision_id"] } | null = null
       if (input.agent) {

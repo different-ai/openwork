@@ -75,6 +75,7 @@ export const CONFIG_AREA_KEYS = [
   "members.agent-permissions",
   "members.default-models",
   "members.prompts",
+  "members.automations",
   "ai-gateway.limits",
   "ai-gateway.smart-routers",
   "ai-gateway.openwork-models",
@@ -106,6 +107,7 @@ export const configItemKeySchema = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,127}
  */
 export const configRefSchema = z.object({
   $ref: z.string().min(3).max(300),
+  fallbackKeys: z.array(z.string().min(1).max(280)).max(2).optional(),
   name: z.string().max(300).optional(),
 }).strict();
 export type ConfigRef = z.infer<typeof configRefSchema>;
@@ -367,7 +369,7 @@ export type ConfigPlan = {
   planHash: string;
   mode: ConfigImportMode;
   summary: ConfigPlanSummary;
-  areas: Array<{ area: ConfigAreaKey; label: string; items: ConfigPlanItem[] }>;
+  areas: Array<{ area: ConfigAreaKey; label: string; items: ConfigPlanItem[]; reviewNote?: string }>;
   issues: Array<{ level: "error" | "warning" | "info"; message: string; area?: ConfigAreaKey }>;
   refTargets?: ConfigPlanRefTargets[];
 };
@@ -532,6 +534,7 @@ export type ConfigApplyReport = {
   items: ConfigApplyReportItem[];
   warnings: string[];
   afterRevs?: Record<string, string>;
+  automationReviewSkips?: Array<{ reason: string; count: number; alreadyImported: boolean }>;
 };
 
 /** Organization settings for config change requests (GET/PATCH `/v1/config-blobs/settings`). */

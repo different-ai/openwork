@@ -43,12 +43,34 @@ import { startRemoteSessionTailSweepLoop } from "./remote-sessions/tails.js"
 
 configureRemoteSessionSignalRedis(env.databaseRedisUrl)
 
-void configureSupplementaryTextStorage(client).then((columns) => {
-  if (columns.length === 0) return
-  appLogger.warn("database columns cannot store emoji; keeping emoji by folding them", { component: "server", columns, hint: "Run the den-db bootstrap to convert these columns to utf8mb4." })
-}, (error: unknown) => {
-  appLogger.warn("could not check database character sets", { component: "server", error })
-})
+const SUPPLEMENTARY_TEXT_PROBE_TIMEOUT_MS = 15_000
+
+async function initializeSupplementaryTextStorage() {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let timedOut = false
+  try {
+    const columns = await Promise.race([
+      configureSupplementaryTextStorage(client),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true
+          reject(new Error("database character set check timed out"))
+        }, SUPPLEMENTARY_TEXT_PROBE_TIMEOUT_MS)
+      }),
+    ])
+    if (columns.length > 0) {
+      appLogger.warn("database columns cannot store emoji; keeping emoji by folding them", { component: "server", columns, hint: "Run the den-db bootstrap to convert these columns to utf8mb4." })
+    }
+  } catch {
+    const reason = timedOut ? "timeout" : "query_failed"
+    appLogger.error("could not check database character sets; refusing to start", { component: "server", reason })
+    throw new Error(`Could not check database character sets (${reason}). Check the connection and column metadata access, and finish any interrupted database migration before restarting Den.`)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+await initializeSupplementaryTextStorage()
 
 const stopSlackAssistantWorker = startSlackAssistantWorker()
 const stopSlackDesktopHandoffWorker = startSlackDesktopHandoffWorker()
@@ -107,7 +129,13 @@ appLogger.info("redis cache configured", {
 const bindHost = process.env.DEN_BIND_HOST?.trim()
 const server = serveDenHttp({ fetch: trackEventStreams(app.fetch), port: env.port, ...(bindHost ? { hostname: bindHost } : {}) }, (info) => {
   markServerListening()
-  appLogger.info("server listening", { component: "server", port: info.port, keep_alive_timeout_ms: DEN_HTTP_KEEP_ALIVE_TIMEOUT_MS })
+  appLogger.info("server listening", {
+    component: "server",
+    port: info.port,
+    keep_alive_timeout_ms: DEN_HTTP_KEEP_ALIVE_TIMEOUT_MS,
+    scim_rate_limit_enabled: !env.devMode,
+    scim_rate_limit_max: env.scimRateLimitMax,
+  })
 })
 
 if (!(server instanceof Server)) throw new Error("den-api expects an HTTP/1.1 server")

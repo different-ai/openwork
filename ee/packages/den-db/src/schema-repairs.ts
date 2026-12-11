@@ -1,3 +1,5 @@
+import { FOLDED_PAIR_PATTERN, unfoldSupplementaryCharacters } from "./supplementary-text"
+
 export type Executor = {
   query: (sql: string, args?: (string | number)[]) => Promise<Record<string, unknown>[]>
 }
@@ -264,7 +266,10 @@ export const SUPPLEMENTARY_TEXT_COLUMNS: Record<string, string[]> = {
   marketplace: ["name", "description"],
 }
 
-async function columnsWithoutUtf8mb4(executor: Executor, table: string, columns: string[]) {
+const SUPPLEMENTARY_TEXT_REPAIR_MARKER = "__openwork_supplementary_text_repair"
+const SUPPLEMENTARY_TEXT_REPAIR_BATCH = 200
+
+async function readSupplementaryTextColumns(executor: Executor, table: string, columns: string[]) {
   const rows = await executor.query(
     `SELECT column_name AS name, column_type AS type, is_nullable AS nullable, character_set_name AS charset
      FROM information_schema.COLUMNS
@@ -274,18 +279,62 @@ async function columnsWithoutUtf8mb4(executor: Executor, table: string, columns:
   return rows.flatMap((row) => {
     const { name, type, nullable, charset } = row
     if (typeof name !== "string" || typeof type !== "string" || typeof charset !== "string") return []
-    if (charset.toLowerCase() === "utf8mb4") return []
-    return [{ name, type, nullable: nullable === "NO" ? "NOT NULL" : "NULL" }]
+    return [{ name, type, nullable: nullable === "NO" ? "NOT NULL" : "NULL", native: charset.toLowerCase() === "utf8mb4" }]
   })
 }
 
 /** Lists the emoji-holding columns, as `table.column`, whose character set cannot store characters above U+FFFF. */
 export async function supplementaryTextColumnsWithoutUtf8mb4(executor: Executor) {
-  const missing: string[] = []
-  for (const [table, columns] of Object.entries(SUPPLEMENTARY_TEXT_COLUMNS)) {
-    missing.push(...(await columnsWithoutUtf8mb4(executor, table, columns)).map((column) => `${table}.${column.name}`))
+  const tables = await readSupplementaryTextSchema(executor)
+  return tables.flatMap(({ table, columns }) => columns.filter((column) => !column.native).map((column) => `${table}.${column.name}`))
+}
+
+export function supplementaryTextRepairPending(executor: Executor) {
+  return tableExists(executor, SUPPLEMENTARY_TEXT_REPAIR_MARKER)
+}
+
+async function readSupplementaryTextSchema(executor: Executor) {
+  const tables = []
+  for (const [table, names] of Object.entries(SUPPLEMENTARY_TEXT_COLUMNS)) {
+    tables.push({ table, columns: await readSupplementaryTextColumns(executor, table, names) })
   }
-  return missing
+  return tables
+}
+
+async function rewriteFoldedSupplementaryText(executor: Executor, table: string, columns: string[]) {
+  if (columns.length === 0) return
+  const identifiers = columns.map(quoteIdentifier)
+  const projection = identifiers.join(", ")
+  const matches = identifiers.map((name) => `${name} COLLATE utf8mb4_bin REGEXP ?`).join(" OR ")
+  const patterns = columns.map(() => FOLDED_PAIR_PATTERN)
+  let afterId: string | undefined
+  try {
+    const preserveTimestamp = await columnExists(executor, table, "updated_at") ? "updated_at = updated_at, " : ""
+    for (;;) {
+      const rows = await executor.query(
+        `SELECT id, ${projection} FROM ${quoteIdentifier(table)} WHERE ${afterId === undefined ? "" : "id > ? AND "}(${matches}) ORDER BY id LIMIT ${SUPPLEMENTARY_TEXT_REPAIR_BATCH}`,
+        afterId === undefined ? patterns : [afterId, ...patterns],
+      )
+      for (const row of rows) {
+        if (typeof row.id !== "string") throw new Error("Unexpected supplementary text repair row id")
+        afterId = row.id
+        const changes = columns.flatMap((name) => {
+          const before = row[name]
+          if (typeof before !== "string") return []
+          const after = unfoldSupplementaryCharacters(before)
+          return before === after ? [] : [{ column: quoteIdentifier(name), before, after }]
+        })
+        if (changes.length === 0) continue
+        await executor.query(
+          `UPDATE ${quoteIdentifier(table)} SET ${preserveTimestamp}${changes.map(({ column }) => `${column} = ?`).join(", ")} WHERE id = ? AND ${changes.map(({ column }) => `CAST(${column} AS BINARY) = CAST(? AS BINARY)`).join(" AND ")}`,
+          [...changes.map(({ after }) => after), row.id, ...changes.map(({ before }) => before)],
+        )
+      }
+      if (rows.length < SUPPLEMENTARY_TEXT_REPAIR_BATCH) return
+    }
+  } catch {
+    throw new Error(`[den-db] supplementary text rewrite failed for ${table}; keep writers stopped and rerun the migration job.`)
+  }
 }
 
 /**
@@ -295,20 +344,39 @@ export async function supplementaryTextColumnsWithoutUtf8mb4(executor: Executor)
  * Returns the columns that still cannot store emoji after the repair.
  */
 export async function ensureSupplementaryTextColumns(executor: Executor, log: (message: string) => void = console.log) {
-  const remaining: string[] = []
-  for (const [table, columns] of Object.entries(SUPPLEMENTARY_TEXT_COLUMNS)) {
-    if (!(await tableExists(executor, table))) continue
-    const pending = await columnsWithoutUtf8mb4(executor, table, columns)
-    if (pending.length === 0) continue
-    const modifications = pending.map((column) => `MODIFY COLUMN ${quoteIdentifier(column.name)} ${column.type} CHARACTER SET utf8mb4 ${column.nullable}`)
+  const before = await readSupplementaryTextSchema(executor)
+  const pending = before.flatMap(({ table, columns }) => columns.filter((column) => !column.native).map((column) => `${table}.${column.name}`))
+  const resume = await supplementaryTextRepairPending(executor)
+  if (pending.length === 0 && !resume) return []
+
+  const marker = quoteIdentifier(SUPPLEMENTARY_TEXT_REPAIR_MARKER)
+  if (!resume) {
+    try {
+      await runDdl(executor, `CREATE TABLE IF NOT EXISTS ${marker} (id tinyint PRIMARY KEY) ENGINE=InnoDB`)
+    } catch {
+      log("[den-db] could not record supplementary text repair state; no conversion attempted and folding remains available.")
+      return pending
+    }
+  }
+
+  for (const { table, columns } of before) {
+    const legacy = columns.filter((column) => !column.native)
+    if (legacy.length === 0) continue
+    const modifications = legacy.map((column) => `MODIFY COLUMN ${quoteIdentifier(column.name)} ${column.type} CHARACTER SET utf8mb4 ${column.nullable}`)
     try {
       await runDdl(executor, `ALTER TABLE ${quoteIdentifier(table)} ${modifications.join(", ")}`)
-      log(`[den-db] ${table} ${pending.map((column) => column.name).join(", ")} converted to utf8mb4`)
+      log(`[den-db] ${table} ${legacy.map((column) => column.name).join(", ")} converted to utf8mb4`)
     } catch (error) {
-      remaining.push(...pending.map((column) => `${table}.${column.name}`))
       log(`[den-db] could not convert ${table} to utf8mb4; Den keeps emoji there by folding them: ${messageFromUnknown(error)}`)
     }
   }
+
+  const remaining: string[] = []
+  for (const { table, columns } of await readSupplementaryTextSchema(executor)) {
+    remaining.push(...columns.filter((column) => !column.native).map((column) => `${table}.${column.name}`))
+    await rewriteFoldedSupplementaryText(executor, table, columns.filter((column) => column.native).map((column) => column.name))
+  }
+  await runDdl(executor, `DROP TABLE IF EXISTS ${marker}`)
   return remaining
 }
 

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import type { GatewayRequestProtocol } from "@openwork/types/den/gateway"
 import { isTrueFoundryProviderId, splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
 import { withBedrockMantleProvider, withMicrosoftFoundryProvider } from "@openwork-ee/gateway-catalog"
@@ -13,7 +14,9 @@ export type ModelPrice = {
 }
 
 export type PricingCatalog = {
+  kind?: "virtual_route"
   getModelPrice(providerId: string, modelId: string, responseModel?: string | null): ModelPrice | null
+  getRouteUpperBoundPrice?(providerId: string, modelId: string): ModelPrice | null
 }
 
 export type CostEstimateInput = {
@@ -91,21 +94,73 @@ export function fixedModelPricing(providerId: string, modelId: string, price: Mo
   }
 }
 
+function maximumRates(prices: readonly ModelPrice[]): ModelPrice {
+  const max = (rate: (price: ModelPrice) => number) => prices.reduce((highest, price) => Math.max(highest, rate(price)), 0)
+  return {
+    input: max((price) => price.input),
+    output: max((price) => price.output),
+    cacheRead: max((price) => price.cacheRead ?? price.input),
+    cacheWrite: max((price) => price.cacheWrite ?? price.input),
+    reasoning: max((price) => price.reasoning ?? price.output),
+  }
+}
+
+function priceAtContext(price: ModelPrice, applies: (threshold: number) => boolean): ModelPrice {
+  let effective = price
+  for (const tier of price.contextTiers ?? []) if (applies(tier.above)) effective = tier.price
+  return effective
+}
+
+function upperBoundPrice(prices: readonly ModelPrice[]): ModelPrice {
+  const thresholds = [...new Set(prices.flatMap((price) => price.contextTiers?.map(({ above }) => above) ?? []))].sort((a, b) => a - b)
+  return {
+    ...maximumRates(prices),
+    contextTiers: thresholds.map((above) => ({
+      above,
+      price: maximumRates(prices.map((price) => priceAtContext(price, (threshold) => threshold <= above))),
+    })),
+  }
+}
+
+function trueFoundryCollisionKey(model: string): string {
+  return model.replace(/^(?:(?:af|apac|ca|eu|global|me|sa|us|ai21|amazon|anthropic|cohere|deepseek|google|meta|minimax|mistral|nvidia|openai|qwen|stability|twelvelabs|writer)\.)+/i, "")
+}
+
 export function trueFoundryRequestPricing(settings: unknown, modelId: string, config: unknown): PricingCatalog {
-  const price = readModelPrice(config)
-  const fixed = fixedModelPricing("truefoundry", modelId, price)
-  if (price) return fixed
   const upstream = isRecord(settings) && isRecord(settings.truefoundry) ? settings.truefoundry.upstream : null
   const model: unknown = Array.isArray(upstream) ? upstream.find((entry: unknown) => isRecord(entry) && entry.id === modelId) : null
-  if (!isRecord(model) || !isRecord(model.config) || !Array.isArray(model.config.pricingTargets)) return fixed
-  const targets: unknown[] = model.config.pricingTargets
-
+  if (!isRecord(model) || !isRecord(model.config) || !("pricingTargets" in model.config)) {
+    return fixedModelPricing("truefoundry", modelId, readModelPrice(config))
+  }
+  const entries: unknown[] = Array.isArray(model.config.pricingTargets) ? model.config.pricingTargets : []
+  const targets = entries.flatMap((entry) => {
+    if (!isRecord(entry) || typeof entry.target !== "string" || !entry.target) return []
+    const { model } = splitTrueFoundryModelId(entry.target)
+    return [{ id: entry.target, model, price: readModelPrice(entry) }]
+  })
+  const prices = targets.flatMap(({ price }) => price ? [price] : [])
+  const firstPrice = prices[0]
+  const allPriced = firstPrice !== undefined && prices.length === entries.length
+  const uniform = allPriced && prices.every((price) => isDeepStrictEqual(price, firstPrice)) ? firstPrice : null
+  const upperBound = allPriced && !uniform ? upperBoundPrice(prices) : null
+  const alias = splitTrueFoundryModelId(modelId).model
+  const isSelected = (provider: string, selected: string) => provider === "truefoundry" && selected === modelId
   return {
+    kind: "virtual_route",
     getModelPrice(provider, selected, response) {
-      if (provider !== "truefoundry" || selected !== modelId || !response || response === selected) return null
-      const matches = targets.filter((entry: unknown) => isRecord(entry) && typeof entry.target === "string" &&
-        (entry.target === response || splitTrueFoundryModelId(entry.target).model === response))
-      return matches.length === 1 ? readModelPrice(matches[0]) : null
+      if (!isSelected(provider, selected)) return null
+      if (uniform) return uniform
+      if (!response) return null
+      const exact = targets.filter(({ id }) => id === response)
+      if (exact.length) return exact.length === 1 ? exact[0]?.price ?? null : null
+      if (response === selected || response === alias) return null
+      const underlying = trueFoundryCollisionKey(response)
+      const shortMatches = targets.filter(({ model }) => model === response || model.includes(underlying))
+      const [target] = shortMatches
+      return shortMatches.length === 1 && target?.model === response ? target.price : null
+    },
+    getRouteUpperBoundPrice(provider, selected) {
+      return isSelected(provider, selected) ? upperBound : null
     },
   }
 }
@@ -125,8 +180,8 @@ function tokens(value: number | null) {
 }
 
 export function estimateCostMicroUsd(input: CostEstimateInput, catalog: PricingCatalog = loadPricingCatalogFromFile()): number | null {
-  let price = catalog.getModelPrice(input.providerId, input.modelId, input.responseModel)
-  if (!price) return null
+  const basePrice = catalog.getModelPrice(input.providerId, input.modelId, input.responseModel)
+  if (!basePrice) return null
   if (input.inputTokens === null || input.outputTokens === null
     || Object.values(input).some((value) => typeof value === "number" && (!Number.isFinite(value) || value < 0))) return null
   const disjointCache = input.protocol === "anthropic_messages" || input.protocol === "bedrock_converse"
@@ -135,7 +190,7 @@ export function estimateCostMicroUsd(input: CostEstimateInput, catalog: PricingC
   const contextTokens = input.inputTokens + (disjointCache ? cache : 0)
   const uncachedInput = input.inputTokens - (disjointCache ? 0 : cache)
   if (uncachedInput < 0) return null
-  for (const tier of price.contextTiers ?? []) if (contextTokens > tier.above) price = tier.price
+  const price = priceAtContext(basePrice, (threshold) => contextTokens > threshold)
   const separateReasoning = input.protocol === "google_generate_content"
   const microUsd =
     uncachedInput * price.input +

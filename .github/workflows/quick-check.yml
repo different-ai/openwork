@@ -245,6 +245,8 @@ jobs:
         with:
           engine: "false"
           evals: "false"
+      - name: Test the Den Web Config export proxy
+        run: pnpm --dir ee/apps/den-api exec tsx --conditions=development --test ../den-web/app/api/browser/v1/config-export-proxy.test.ts
       - name: Typecheck changed packages and their dependents
         env:
           EVENT_NAME: ${{ github.event_name }}
