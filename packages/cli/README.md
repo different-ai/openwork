@@ -220,6 +220,7 @@ stops, so a change never reaches more people than you asked for.
   month. It is each person's own allowance, not a shared pot. `limits usage`
   shows what you, or a member you name, have spent. Limits need the
   organization's model gateway.
+- **`sandbox-link`** shows where the organization runs its sandboxes. Use it to save, test, or remove the organization's own link. Run `openwork help sandbox-link` for options.
 - **`computers list`** shows members' desktops and the cloud computers OpenWork
   runs for them. `computers disconnect` signs a desktop out; `computers remove`
   takes a disconnected one off the list.

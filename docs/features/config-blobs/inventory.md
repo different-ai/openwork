@@ -14,7 +14,7 @@ The sidebar isn't fully stable, so keys **follow the sidebar but live in their o
 
 We pick the key once and never rename it. If the UI moves, the key stays and the registry records which screen it belongs to. Data shown on several screens (for example, team access to a provider) has **one** owning key; see "Where grants live" below.
 
-## Areas (as built: all 27)
+## Areas (as built: all 28)
 
 Source of truth: `ee/apps/den-api/src/config-blobs/registry.ts` (one adapter per key in `areas/*.ts`). Every area is on cloud and self-hosted unless noted. "Preflight" marks areas whose `preflight` skips or blocks writes that can't work before the apply (see change-requests.md › Preflight).
 
@@ -29,6 +29,7 @@ Source of truth: `ee/apps/den-api/src/config-blobs/registry.ts` (one adapter per
 | `ai-gateway.byok` | Bring your own keys | `llm_provider`, `llm_provider_model`, `llm_provider_access` | `credentials.apiKey`, `credentials.apiKeys.*` | replaced or deleted keys; members' own keys on delete or credential-mode change; inline credentials of a provider that moves | preflight: custom provider moving address with a kept key (block) |
 | `desktop-policies` | Desktop policies | `desktop_policy`, `desktop_policy_member` | – | – | the default policy matched by natural key |
 | `settings.general` | General | `organization` (allowlisted columns and metadata) | – | – | never the name or slug |
+| `settings.sandbox-link` | Where sandboxes run | `organization_sandbox_link` | `apiKey` | a deleted or replaced project key cannot be restored from the export | `sandboxLink`; one item per organization, never the deployment default; preflight blocks a new link or changed address without a new project key; a write makes the link managed by the configuration files; confirmed deletion returns control to admins |
 | `settings.web-origins` | Web origins | `organization_web_origin` | – | – | |
 | `settings.advanced.collections` | Collections | `marketplace`, `marketplace_access_grant` | – | a deleted collection loses its plugins and access; a restore recreates it | the importer's own manager access is never removed by an import (preflight: skip when that is the only change, warning otherwise) |
 | `members.agent-permissions` | Agent permissions (team Agents/Browser tabs) | `agent_permission_policy`, `agent_permission_setting` | – | – | a team's settings can't be imported without the team (`requiredRefs`) |
@@ -48,7 +49,7 @@ Source of truth: `ee/apps/den-api/src/config-blobs/registry.ts` (one adapter per
 | `settings.audit` | Audit logs (settings) | `audit_policy` | – | – | only `captureOn` |
 | `settings.features` | Feature flags (`/admin`) | `organization_feature` | – | turning a feature on: a restore never turns it off (deletes are refused); a platform admin does, in `/admin` | one item per feature that is on for the organization (`resolveFeature` without member overrides: on for everyone, operator lock or organization override); id = feature key, spec `{ enabled: true }`; import only turns features on, through `updateOrganizationFeatureOverrides` (`feature_change` records the applier); platform admins only (the `/v1/admin` check: allowlisted, verified email): for anyone else the plan skips each feature with the reason, nothing to decide; preflight also skips unknown or retired keys, features not on this deployment, killed, locked off, or already on |
 
-Run `pnpm --filter @openwork-ee/den-api config-blobs:coverage` for the live numbers: 149 org-scoped tables, 60 owned by an area, 96 excluded (`excluded.ts`).
+Run `pnpm --filter @openwork-ee/den-api config-blobs:coverage` for the live table counts.
 
 ### Excluded tables (`excluded.ts`), by reason
 
@@ -122,6 +123,7 @@ Every `encryptedColumn` in `ee/packages/den-db/src/columns.ts` (AES-256-GCM, one
 | `models_analytics_settings` | `langfuse_*` |
 | `slack_assistant_installation` | `signing_secret`, `bot_token` |
 | `organization_diagnostic_credential` | `bearer_token` |
+| `organization_sandbox_link` | `encrypted_api_key` |
 | per-member credentials and tokens | `connected_account`, `llm_provider_member_credential`, `gateway_keys`, `inference_keys` |
 
 **Encrypted content that isn't a secret**: skill and plugin payloads (`config_object_version`), prompts (`org_prompt.content`), automation instructions, artifact view sources. These are encrypted at rest because they're confidential, not because they are credentials. **Decision D1: this content is exported.** The export screen warns per area that the file contains confidential content. Only the *secrets* list above is never exported.

@@ -484,6 +484,14 @@
       "development": "./src/den/default-model.ts",
       "default": "./src/den/default-model.ts"
     },
+    "./den/sandbox-link": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/sandbox-link.d.ts",
+        "default": "./src/den/sandbox-link.ts"
+      },
+      "development": "./src/den/sandbox-link.ts",
+      "default": "./src/den/sandbox-link.ts"
+    },
     "./den/workbot-team-settings": {
       "types": {
         "openwork-build": "./dist/types/src/den/workbot-team-settings.d.ts",
