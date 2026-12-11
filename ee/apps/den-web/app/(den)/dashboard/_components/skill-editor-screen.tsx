@@ -9,7 +9,6 @@ import { DenInput } from "../../_components/ui/input";
 import { DenTextarea } from "../../_components/ui/textarea";
 import { getPluginRoute, getPluginSkillRoute } from "../../_lib/den-org";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
-import { usePlugin } from "./plugin-data";
 import { useCreateSkill, useSkill, useUpdateSkill } from "./skill-data";
 import { SyncedSkillNotice } from "./synced-skill-notice";
 import { ItemHeader, ItemPage } from "./item-header";
@@ -24,7 +23,6 @@ export function SkillEditorScreen({ pluginId, skillId }: { pluginId: string; ski
   const skillQuery = useSkill(pluginId, skillId ?? "");
   const createSkill = useCreateSkill(pluginId);
   const updateSkill = useUpdateSkill(pluginId);
-  const plugin = usePlugin(pluginId);
   const [loadedSkillId, setLoadedSkillId] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -93,7 +91,7 @@ export function SkillEditorScreen({ pluginId, skillId }: { pluginId: string; ski
           back={{ href: getPluginSkillRoute(orgSlug, pluginId, skillId), label: "Back to skill" }}
           title={skillTitle(skill.name)}
         />
-        <SyncedSkillNotice path={skill.syncedSource.path} repositoryUrl={plugin.data?.sourceRepositoryUrl} />
+        <SyncedSkillNotice path={skill.syncedSource.path} />
       </ItemPage>
     );
   }

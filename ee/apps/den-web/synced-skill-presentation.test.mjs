@@ -1,16 +1,51 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { githubDiscoveryResult } from "./app/(den)/dashboard/_components/github-discovery-result.ts";
+import { countDiscoveryItems, githubDiscoveryResult } from "./app/(den)/dashboard/_components/github-discovery-result.ts";
 import { itemMenuEntryState } from "./app/(den)/dashboard/_components/item-menu-entry.ts";
 import { isSourceManagedSkill, skillShortcutLabel } from "./app/(den)/dashboard/_components/skill-preview-model.ts";
 
 test("clean discovery keeps its success title and has no skipped section", () => {
-  assert.deepEqual(githubDiscoveryResult(0), { kind: "clean", title: "Discovery applied", skippedHeading: null });
+  assert.deepEqual(githubDiscoveryResult(0, 10), { kind: "clean", title: "Discovery applied", skippedHeading: null, successSummary: null });
 });
 
-test("partial discovery uses the skipped count (not a retention claim)", () => {
-  assert.deepEqual(githubDiscoveryResult(1), { kind: "partial", title: "Sync finished with 1 skill skipped", skippedHeading: "Skipped skills" });
-  assert.deepEqual(githubDiscoveryResult(2), { kind: "partial", title: "Sync finished with 2 skills skipped", skippedHeading: "Skipped skills" });
+test("partial discovery separates the skipped count from the successful side", () => {
+  assert.deepEqual(githubDiscoveryResult(1, 0), { kind: "partial", title: "Discovery applied with 1 skill skipped", skippedHeading: "Skipped skills", successSummary: "No items synced" });
+  assert.deepEqual(githubDiscoveryResult(1, 1), { kind: "partial", title: "Discovery applied with 1 skill skipped", skippedHeading: "Skipped skills", successSummary: "1 item synced or already up to date" });
+  assert.deepEqual(githubDiscoveryResult(2, 10), { kind: "partial", title: "Discovery applied with 2 skills skipped", skippedHeading: "Skipped skills", successSummary: "10 items synced or already up to date" });
+});
+
+test("the successful count deduplicates items and includes an unchanged existing version", () => {
+  const existing = { id: "existing", latestVersion: { sourceRevisionRef: "previous-revision" } };
+  assert.equal(countDiscoveryItems([existing, { ...existing }, { id: "new" }, null, {}]), 2);
+  assert.equal(githubDiscoveryResult(1, countDiscoveryItems([existing])).successSummary, "1 item synced or already up to date");
+});
+
+function componentSource(filename) {
+  return readFileSync(new URL(`./app/(den)/dashboard/_components/${filename}.tsx`, import.meta.url), "utf8");
+}
+
+test("the applied screen renders a warning, not a success icon, for partial results", () => {
+  const screen = componentSource("github-integration-screen").split("function DiscoveryAppliedState(")[1];
+  const icons = /\{partial\s*\?\s*\(([\s\S]*?)\)\s*:\s*\(([\s\S]*?)\)\}/.exec(screen);
+  assert.ok(icons);
+  assert.match(icons[1], /<TriangleAlert\b/);
+  assert.doesNotMatch(icons[1], /<CheckCircle2\b/);
+  assert.match(icons[2], /<CheckCircle2\b/);
+  assert.match(screen, /<ItemSection\b[^>]*heading="h3"/);
+  assert.match(screen, /partial\s*\?\s*result\.successSummary/);
+});
+
+test("both routes are safe if a synced skill is attached to a plugin from another repo", () => {
+  for (const name of ["skill-detail-screen", "skill-editor-screen"]) {
+    const source = componentSource(name);
+    assert.match(source, /<SyncedSkillNotice path=\{[^}]+\} \/>/);
+    assert.doesNotMatch(source, /sourceRepositoryUrl/);
+  }
+  const notice = componentSource("synced-skill-notice");
+  assert.match(notice, /Synced from a connected repository/);
+  assert.match(notice, /live=\{false\}/);
+  assert.doesNotMatch(notice, /repositoryUrl|Open repository|href=/);
 });
 
 test("a disabled reason disables an item and wins over its link or an explicit false", () => {

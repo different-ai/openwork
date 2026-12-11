@@ -1034,6 +1034,7 @@ function GithubDiscoveryPhase({ connectorInstanceId, onBack }: { connectorInstan
           createdPluginNames={applyMutation.data.createdPluginNames}
           createdMappingCount={applyMutation.data.createdMappingCount}
           materializedConfigObjectCount={applyMutation.data.materializedConfigObjectCount}
+          syncedItemCount={applyMutation.data.syncedItemCount}
           skippedSkills={applyMutation.data.skippedSkills}
           onDone={onBack}
         />
@@ -1242,16 +1243,18 @@ function DiscoveryAppliedState({
   createdPluginNames,
   createdMappingCount,
   materializedConfigObjectCount,
+  syncedItemCount,
   skippedSkills,
   onDone,
 }: {
   createdPluginNames: string[];
   createdMappingCount: number;
   materializedConfigObjectCount: number;
+  syncedItemCount: number;
   skippedSkills: GithubSkippedSkill[];
   onDone: () => void;
 }) {
-  const result = githubDiscoveryResult(skippedSkills.length);
+  const result = githubDiscoveryResult(skippedSkills.length, syncedItemCount);
   const partial = result.kind === "partial";
   return (
     <div className={partial ? "overflow-hidden rounded-2xl border border-[var(--den-list-line)] bg-white" : "overflow-hidden rounded-2xl border border-emerald-100 bg-white"}>
@@ -1267,13 +1270,17 @@ function DiscoveryAppliedState({
           <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-gray-950">
             {result.title}
           </h2>
-          <p hidden={partial} className="mt-1 text-[12.5px] leading-[1.6] text-gray-500">
-            OpenWork created <span className="font-semibold text-gray-900">{createdPluginNames.length}</span> plugin{createdPluginNames.length === 1 ? "" : "s"},{" "}
-            <span className="font-semibold text-gray-900">{createdMappingCount}</span> mapping{createdMappingCount === 1 ? "" : "s"}, and{" "}
-            <span className="font-semibold text-gray-900">{materializedConfigObjectCount}</span> imported config object{materializedConfigObjectCount === 1 ? "" : "s"}.
+          <p className="mt-1 text-[12.5px] leading-[1.6] text-gray-500">
+            {partial ? result.successSummary : (
+              <>
+                OpenWork created <span className="font-semibold text-gray-900">{createdPluginNames.length}</span> plugin{createdPluginNames.length === 1 ? "" : "s"},{" "}
+                <span className="font-semibold text-gray-900">{createdMappingCount}</span> mapping{createdMappingCount === 1 ? "" : "s"}, and{" "}
+                <span className="font-semibold text-gray-900">{materializedConfigObjectCount}</span> imported config object{materializedConfigObjectCount === 1 ? "" : "s"}.
+              </>
+            )}
           </p>
 
-          {createdPluginNames.length > 0 ? (
+          {!partial && createdPluginNames.length > 0 ? (
             <div className="mt-3 flex flex-wrap gap-1.5">
               {createdPluginNames.map((name) => (
                 <span
