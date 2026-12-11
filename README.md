@@ -125,8 +125,12 @@ pnpm dev   # launches the Electron desktop app with hot reload
 ```
 
 Coding agents and tests should not open that window on your screen: they use
-the app in headless Chrome instead (see [Headless web](#headless-web-no-electron)
-and `AGENTS.md`).
+the app in headless Chrome instead (see [Headless web](#headless-web-no-electron)).
+
+The repository's coding-agent guidance and skills are in **OpenWork Repository
+Skills** in the OpenWork Cloud Library. For a public checkout without access to
+that library, start with [CONTRIBUTING.md](./CONTRIBUTING.md),
+[DESIGN.md](./DESIGN.md), and [the testing guide](./docs/testing.md).
 
 ### Repository layout
 
@@ -138,7 +142,6 @@ and `AGENTS.md`).
 | `evals/` | executable test specs built on `@openwork/testkit` — see [`evals/README.md`](./evals/README.md) |
 | `worlds/` | declarative dev/test environment definitions for `pnpm world` |
 | `docs/` | operator, feature, and release docs |
-| `.opencode/skills/` | repository agent skills (verification, testing, feature flags, PRs) |
 
 ### Testing
 
@@ -150,7 +153,7 @@ pnpm evals:pr specs/<name>.test.ts           # app-less PR-lane spec
 pnpm evals:e2e <name> --local                # app-driving E2E journey, run locally
 ```
 
-Runtime-observable changes need test evidence on the PR. `AGENTS.md` and [`evals/README.md`](./evals/README.md) describe the verification contract and vocabulary.
+Runtime-observable changes need test evidence on the PR. See [the testing guide](./docs/testing.md) and [`evals/README.md`](./evals/README.md).
 
 ### Sending a pull request
 

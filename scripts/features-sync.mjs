@@ -21,7 +21,7 @@
 //                         validates every key.
 //
 // CI generates the Den API contract/SDK from the same feature keys.
-// Read .opencode/skills/add-a-feature/SKILL.md before adding a feature.
+// Read the Cloud add-a-feature skill before adding a feature.
 
 import { execFileSync } from "node:child_process"
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
@@ -231,7 +231,7 @@ function featureDocsProblems(key, docs) {
   if (docs === undefined) {
     return FEATURES_WITHOUT_DOCS.has(key)
       ? []
-      : [`Feature "${key}" needs docs: an internal doc such as docs/features/${key}/README.md that explains it, with a screenshot next to it if it is visual (see .opencode/skills/add-a-feature).`]
+      : [`Feature "${key}" needs docs: an internal doc such as docs/features/${key}/README.md that explains it, with a screenshot next to it if it is visual (see the Cloud add-a-feature skill).`]
   }
   if (FEATURES_WITHOUT_DOCS.has(key)) {
     return [`Feature "${key}" has docs now: remove it from FEATURES_WITHOUT_DOCS in scripts/features-sync.mjs.`]
@@ -319,7 +319,7 @@ if (check) {
     problems.push(...featureDocsProblems(key, definition.docs))
     const ageMonths = (now.getUTCFullYear() - Number(since[1])) * 12 + (now.getUTCMonth() + 1 - Number(since[2]))
     if (!definition.permanent && ageMonths > 6) {
-      problems.push(`Feature "${key}" has been a rollout since ${definition.since}. Finish it and delete the flag and its checks, or mark it permanent: true if the switch is part of the product (see .opencode/skills/add-a-feature).`)
+      problems.push(`Feature "${key}" has been a rollout since ${definition.since}. Finish it and delete the flag and its checks, or mark it permanent: true if the switch is part of the product (see the Cloud add-a-feature skill).`)
     }
   }
 
@@ -405,7 +405,7 @@ if (check) {
       if (relative.startsWith("ee/apps/den-api/src")) {
         for (const match of text.matchAll(/\bDEN_[A-Z0-9_]+_ENABLED\b/g)) {
           if (!allowedEnableFlags.has(match[0])) {
-            problems.push(`${relative}: new switch ${match[0]}. Declare a feature in packages/features/src/flags instead (see .opencode/skills/add-a-feature).`)
+            problems.push(`${relative}: new switch ${match[0]}. Declare a feature in packages/features/src/flags instead (see the Cloud add-a-feature skill).`)
           }
         }
       }

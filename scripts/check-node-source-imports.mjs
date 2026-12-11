@@ -342,7 +342,7 @@ export function formatProblems(results) {
     "",
     ...lines,
     "",
-    "Development, tests and typecheck resolve these imports for you; production Node does not. See \"Modules Node loads from source\" in AGENTS.md.",
+    "Development, tests and typecheck resolve these imports for you; production Node does not. See \"Imports Node loads from source\" in docs/testing.md.",
   ].join("\n")
 }
 
