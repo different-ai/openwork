@@ -258,7 +258,7 @@ test("importing an Automation shared with everyone requires the applying member'
   await changeSharePermission("allow")
   const allowed = await review(limited, blob)
   assert.equal(field(allowed.plan, "summary", "create"), 1, JSON.stringify(allowed.plan))
-  assert.ok(JSON.stringify(allowed.plan).includes("Everyone in the destination organization can read this Automation's prompt."))
+  assert.ok(JSON.stringify(allowed.plan).includes("Everyone in the destination can read this prompt unless you skip this Automation."))
   status(await limited("POST", `${allowed.route}/apply`, { planHash: allowed.hash }), 200)
   await changeSharePermission("deny")
   const applied = await settle(limited, allowed.route)

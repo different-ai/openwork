@@ -422,8 +422,13 @@ export function ReviewStep({ plan, decisions, editable, saving, onDecisions, con
 }) {
   const changed = plan.areas.filter((area) => area.items.some((item) => isDeletable(item, plan.mode) || !["unchanged", "untouched"].includes(item.op)));
   const quiet = plan.areas.filter((area) => !changed.includes(area));
+  const changesTeamAccess = changed.some((area) => area.items.some((item) =>
+    (area.area === "members.teams" && item.op === "delete") ||
+    (area.area === "members.people" && item.op === "update" && item.fields.some((field) => field.path === "teams" || field.path.startsWith("teams["))),
+  ));
   return (
     <div className="flex flex-col gap-8" data-testid="config-step-review">
+      {changesTeamAccess && !closed ? <p className="text-[13px] text-gray-600">Review the team access changes before approving.</p> : null}
       {changed.length === 0 ? <StepEmpty>Nothing in this file differs from what is here.</StepEmpty> : null}
       {changed.map((area) => (
         <ReviewArea
@@ -620,12 +625,13 @@ function ReviewItem({ item, overridden, onOverride, skipped, onSkip, renamedTo, 
   const destructive = item.flags.includes("destructive");
   const blocked = item.flags.includes("blocked");
   const collision = item.flags.includes("collision.unique") || renamedTo !== null;
-  const skippable = !closed && (skipped || blocked || drift || collision || item.flags.includes("ref_unresolved"));
+  const sharesWithEveryone = item.area === "members.automations" && item.op === "create" && item.fields.some((field) => field.path === "orgWide" && field.to === true);
+  const skippable = !closed && (skipped || blocked || drift || collision || sharesWithEveryone || item.flags.includes("ref_unresolved"));
   const tier = item.op === "create" ? null : matchTierLabel(item.matchedBy);
   const renamed = item.op === "rename" && item.target && item.blob && item.target.name !== item.blob.name;
   const irreversible = item.op === "skip" ? [] : item.irreversible ?? [];
   return (
-    <details className="group py-2" open={drift || destructive || blocked || collision || irreversible.length > 0} data-testid="config-review-item" data-op={item.op}>
+    <details className="group py-2" open={drift || destructive || blocked || collision || sharesWithEveryone || irreversible.length > 0} data-testid="config-review-item" data-op={item.op}>
       <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 text-[13px]">
         <ChevronRight className="size-3.5 shrink-0 text-gray-400 transition-transform duration-150 ease-out group-open:rotate-90" strokeWidth={1.5} aria-hidden="true" />
         <span className="min-w-0 truncate font-medium text-gray-900">

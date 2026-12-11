@@ -23,7 +23,23 @@ function areaBlockedReason(area: ConfigAreaDescriptor): string | null {
   return null;
 }
 
-export function ConfigExportSection() {
+export type ConfigExportOmission = {
+  orgId: string;
+  fileName: string;
+  reason: "size" | "permission" | "token-scope";
+  position: "top" | "bottom";
+};
+
+const OMISSION_COPY = {
+  size: "Including them would exceed the file limit.",
+  permission: "Your account does not have permission to export them.",
+  "token-scope": "This Config token does not include that area.",
+};
+
+export function ConfigExportSection({ omission, onOmission }: {
+  omission: ConfigExportOmission | null;
+  onOmission: (result: ConfigExportOmission | null) => void;
+}) {
   const { orgId, activeOrg } = useOrgDashboard();
   const areasQuery = useConfigAreas(orgId);
   const download = useConfigDownload(orgId);
@@ -34,11 +50,10 @@ export function ConfigExportSection() {
   const [selected, setSelected] = useState<Set<ConfigAreaKey>>(new Set());
   const [preparing, setPreparing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [omission, setOmission] = useState<{ orgId: string; message: string } | null>(null);
   const descriptionId = useId();
 
   const selectedAreas = exportable.filter((area) => selected.has(area.key));
-  const confidential = selectedAreas.filter((area) => area.containsConfidentialContent);
+  const canExportAutomations = exportable.some((area) => area.key === "members.automations");
   const nothingToExport = !areasQuery.isPending && exportable.length === 0;
   const disabledReason = nothingToExport
     ? "You can't export any area. Ask an organization owner or admin."
@@ -55,19 +70,15 @@ export function ConfigExportSection() {
     });
   }
 
-  async function prepareDownload() {
+  async function prepareDownload(position: ConfigExportOmission["position"]) {
     if (!orgId || disabledReason) return;
     setPreparing(true);
     setError(null);
-    setOmission(null);
     try {
       const path = configBlobPaths.export(wholeOrganization ? null : exportAreasParam(areas, selected));
-      await download(path, configExportFileName(activeOrg?.slug), EXPORT_FAILED, (reason) => {
-        const message = reason === "size" ? "Downloaded without Desktop Automations: including them would exceed the file limit. Try exporting them separately."
-          : reason === "permission" ? "Downloaded without Desktop Automations: your account does not have permission to export them."
-          : reason === "token-scope" ? "Downloaded without Desktop Automations: this Config token does not include that area."
-          : null;
-        if (message) setOmission({ orgId, message });
+      await download(path, configExportFileName(activeOrg?.slug), EXPORT_FAILED, ({ fileName, omission: reason }) => {
+        onOmission(reason === "size" || reason === "permission" || reason === "token-scope"
+          ? { orgId, fileName, reason, position } : null);
       });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : EXPORT_FAILED);
@@ -76,19 +87,36 @@ export function ConfigExportSection() {
     }
   }
 
-  const prepareButton = (position: "top" | "bottom") => (
-    <div className="flex flex-wrap items-center justify-end gap-3">
-      {disabledReason && !areasQuery.isPending ? <p className="text-[12px] text-gray-500" data-testid={`config-export-disabled-reason-${position}`}>{disabledReason}</p> : null}
-      <DenButton
-        icon={Download}
-        size="sm"
-        loading={preparing}
-        disabled={Boolean(disabledReason) || areasQuery.isPending}
-        onClick={() => void prepareDownload()}
-        data-testid={position === "top" ? "config-export-download" : "config-export-download-bottom"}
-      >
-        {preparing ? "Preparing download…" : "Prepare download"}
-      </DenButton>
+  const prepareButton = (position: ConfigExportOmission["position"]) => (
+    <div className="flex min-w-0 flex-col gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-3">
+        {disabledReason && !areasQuery.isPending ? <p className="text-[12px] text-gray-500" data-testid={`config-export-disabled-reason-${position}`}>{disabledReason}</p> : null}
+        <DenButton
+          icon={Download}
+          size="sm"
+          loading={preparing}
+          disabled={Boolean(disabledReason) || areasQuery.isPending}
+          onClick={() => void prepareDownload(position)}
+          data-testid={position === "top" ? "config-export-download" : "config-export-download-bottom"}
+        >
+          {preparing ? "Preparing download…" : "Prepare download"}
+        </DenButton>
+      </div>
+      {omission && (wholeOrganization ? position === "top" : position === omission.position) ? (
+        <div role="status" data-testid="config-export-omission" className="flex min-w-0 flex-wrap items-center justify-between gap-3 border-y border-gray-200 py-3 text-[13px] text-gray-700">
+          <div className="min-w-0">
+            <p className="break-all font-medium text-gray-950">{omission.fileName}</p>
+            <p>Downloaded without Desktop Automations. {OMISSION_COPY[omission.reason]}</p>
+          </div>
+          {omission.reason === "size" && canExportAutomations ? (
+            <DenButton variant="secondary" size="sm" disabled={preparing} onClick={() => {
+              setWholeOrganization(false);
+              setSelected(new Set(["members.automations"]));
+              setError(null);
+            }}>Select Automations only</DenButton>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 
@@ -98,7 +126,7 @@ export function ConfigExportSection() {
         <div className="min-w-0">
           <p className="text-[13px] font-medium text-gray-900">Whole organization</p>
           <p id={descriptionId} className="mt-0.5 max-w-[620px] text-[12px] leading-5 text-gray-500">
-            Exports the organization configuration you can access, including shared and private skills and plugins. This is not a full backup.
+            Includes accessible settings, skills, plugins, and Desktop Automations. Not a full backup.
           </p>
         </div>
         <DenSwitch
@@ -109,7 +137,6 @@ export function ConfigExportSection() {
           onChange={(next) => {
             setWholeOrganization(next);
             setError(null);
-            setOmission(null);
           }}
           testId="config-export-whole"
         />
@@ -118,7 +145,7 @@ export function ConfigExportSection() {
       <DenNotice
         tone="neutral"
         presentation="inline"
-        message="This export can include private server-stored skills and plugins, and member Desktop Automations. Downloaded prompts and skill content are in plain text. Keep the file confidential. Check the download includes Automations: permissions, token scope, or file size can leave them out. Credentials, billing, and activity history are excluded."
+        message="Keep the download confidential because skill content and Automation prompts are in plain text."
         action={<DenButton href={`${getLibraryRoute(activeOrg?.slug)}/private-skills`} variant="secondary" size="sm">Move my private skills</DenButton>}
       />
 
@@ -181,18 +208,11 @@ export function ConfigExportSection() {
             </div>
           )}
 
-          {confidential.length > 0 ? (
-            <DenNotice
-              tone="warning"
-              message={`Includes ${confidential.map((area) => area.label).join(", ")}, which can hold confidential content. Share the file only with people who should see it.`}
-            />
-          ) : null}
           <p className="text-[12px] text-gray-500">Never exported: credentials and API keys, billing, usage and activity history.</p>
           {prepareButton("bottom")}
         </section>
       )}
 
-      {omission && omission.orgId === orgId ? <DenNotice tone="neutral" message={omission.message} /> : null}
       {error ? <DenNotice tone="error" message={error} /> : null}
     </section>
   );

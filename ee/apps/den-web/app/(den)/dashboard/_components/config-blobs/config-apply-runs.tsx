@@ -37,18 +37,18 @@ export function ConfigApplyRuns({ runs, areaLabel, canRestore }: {
       <h2 id="config-apply-runs-title" className="text-[14px] font-semibold text-gray-950">Apply runs</h2>
       <div className="flex flex-col divide-y divide-gray-100 border-y border-gray-100">
         {runs.map((run, index) => (
-          <ApplyRun key={run.runId} run={run} areaLabel={areaLabel} canRestore={canRestore} defaultOpen={index === 0 && run.status !== "applied"} />
+          <ApplyRun key={run.runId} run={run} areaLabel={areaLabel} canRestore={canRestore} latest={index === 0} />
         ))}
       </div>
     </section>
   );
 }
 
-function ApplyRun({ run, areaLabel, canRestore, defaultOpen }: {
+function ApplyRun({ run, areaLabel, canRestore, latest }: {
   run: ConfigApplyReport;
   areaLabel: (area: ConfigAreaKey) => string;
   canRestore: boolean;
-  defaultOpen: boolean;
+  latest: boolean;
 }) {
   const status = CONFIG_RUN_STATUS_PRESENTATION[run.status];
   const duration = formatDuration(runDurationMs(run));
@@ -59,22 +59,33 @@ function ApplyRun({ run, areaLabel, canRestore, defaultOpen }: {
   const alreadyImported = reviewSkips.filter((skip) => skip.alreadyImported).reduce((total, skip) => total + skip.count, 0);
   const reviewOmissions = reviewSkips.filter((skip) => !skip.alreadyImported);
   const leftOut = reviewOmissions.reduce((total, skip) => total + skip.count, 0);
+  const automationSkips = run.items.filter((item) => item.area === "members.automations" && item.status === "skipped").length;
+  const omitted = leftOut + automationSkips;
+  const unchanged = run.counts.noop + alreadyImported;
+  const hasAutomationOutcome = paused + omitted + alreadyImported > 0;
+  const summary = hasAutomationOutcome ? [
+    `${run.counts.applied} done`,
+    ...(paused > 0 ? [`${paused} paused`] : []),
+    ...(omitted > 0 ? [`${omitted} left out`] : []),
+    ...(unchanged > 0 ? [`${unchanged} unchanged`] : []),
+    ...(run.counts.failed > 0 ? [`${run.counts.failed} failed`] : []),
+    ...(run.counts.not_reached > 0 ? [`${run.counts.not_reached} not reached`] : []),
+    ...(run.counts.skipped > automationSkips ? [`${run.counts.skipped - automationSkips} not run`] : []),
+  ].join(", ") : formatRunCounts(run.counts);
   const warnings = [...run.warnings, ...run.items.flatMap((item) => item.warnings.map((warning) => `${item.name}: ${warning}`))];
   return (
-    <details className="group py-2" open={defaultOpen} data-testid="config-apply-run" data-status={run.status} data-attempt={run.attempt}>
+    <details className="group py-2" open={latest && (run.status !== "applied" || omitted > 0 || paused > 0)} data-testid="config-apply-run" data-status={run.status} data-attempt={run.attempt}>
       <summary className="flex min-h-9 cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
         <ChevronRight className="size-3.5 shrink-0 text-gray-400 transition-transform duration-150 ease-out group-open:rotate-90" strokeWidth={1.5} aria-hidden="true" />
         <span className="font-medium text-gray-900">Attempt {run.attempt}</span>
         <DenChip tone={status.tone} spinning={run.status === "running"}>{status.label}</DenChip>
-        <span className="text-gray-500">{formatRunCounts(run.counts)}</span>
-        {paused > 0 ? <span className="text-gray-500">{paused} Desktop {paused === 1 ? "Automation imported" : "Automations imported"} paused. Owners manage and turn them on in OpenWork Desktop.</span> : null}
-        {leftOut > 0 ? <span className="text-gray-500">{leftOut} {leftOut === 1 ? "Automation" : "Automations"} left out in Review; see reasons below.</span> : null}
-        {alreadyImported > 0 ? <span className="text-gray-500">{alreadyImported} {alreadyImported === 1 ? "Automation" : "Automations"} already imported.</span> : null}
-        <span className="ml-auto text-gray-500">
+        <span className="whitespace-nowrap text-gray-500">{summary}</span>
+        <span className="ml-auto hidden whitespace-nowrap text-gray-500 sm:inline">
           {formatRelativeTime(run.startedAt)}{duration ? `, took ${duration}` : ""}
         </span>
       </summary>
       <div className="flex flex-col gap-3 pb-1 pl-5 pt-2">
+        {paused > 0 ? <p className="text-[12px] text-gray-600">Imported paused. Owners turn them on in OpenWork Desktop.</p> : null}
         <p className="text-[12px] text-gray-500" data-testid="config-apply-run-who">
           Requested by {runRequester(run)}. Ran as {run.runsAs?.name ?? "the last approver"}.
         </p>

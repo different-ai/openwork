@@ -14,7 +14,8 @@ test("Config export notices and download headers survive the browser proxy", asy
 
   const noticeHeader = "X-Config-Automations-Omitted";
   const path = "/v1/config-blobs/export";
-  const blob = { scope: ["settings.general"] };
+  const fullExport = { scope: ["settings.general", "members.automations"] };
+  const partialExport = { scope: ["settings.general"] };
   const zipFixture = new Uint8Array([0x50, 0x4b, 0x05, 0x06]);
   let reason: string | null = null;
   let zip = false;
@@ -32,7 +33,7 @@ test("Config export notices and download headers survive the browser proxy", asy
       "x-internal-debug": "not public",
     });
     if (reason) headers.set(noticeHeader, reason);
-    return new Response(zip ? zipFixture : JSON.stringify(blob), { headers });
+    return new Response(zip ? zipFixture : JSON.stringify(reason ? partialExport : fullExport), { headers });
   });
 
   const download = (query = "") => GET(new NextRequest(`http://localhost:3005/api/browser${path}${query}`));
@@ -44,7 +45,7 @@ test("Config export notices and download headers survive the browser proxy", asy
     assert.equal(response.headers.get("content-disposition"), 'attachment; filename="openwork-config.json"');
     assert.equal(response.headers.get("access-control-expose-headers"), `Content-Disposition, ${noticeHeader}`);
     assert.equal(response.headers.get("x-internal-debug"), null);
-    assert.deepEqual(await response.json(), blob);
+    assert.deepEqual(await response.json(), reason ? partialExport : fullExport);
   }
 
   zip = true;
