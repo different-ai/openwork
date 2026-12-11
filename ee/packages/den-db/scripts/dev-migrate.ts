@@ -3,7 +3,8 @@ import { createHash } from "node:crypto"
 import { fileURLToPath } from "node:url"
 import mysql, { type ResultSetHeader } from "mysql2/promise"
 import { parseMySqlConnectionConfig } from "../src/mysql-config.ts"
-import { ensureSchemaRepairs, type Executor } from "../src/schema-repairs.ts"
+import { ensureSchemaRepairs, preflightSupplementaryTextRepair, type Executor, type SupplementaryTextRepairOptions } from "../src/schema-repairs.ts"
+import { supplementaryTextRepairOptionsFromEnv } from "./supplementary-text-options.ts"
 import {
   MigrationSafetyError, foundationSql, historyPrefix, inspectSchema, journalTable,
   loadMigrationPlan, physicalSchemaShape, planAuthLookupIndexRepairs, preflightRepairs, recognizeBaseline, record, recordedSchemaLayout, recovery,
@@ -55,7 +56,7 @@ export async function preflightMatrix(executor: Executor, plan: MigrationPlan, c
   }
 }
 
-export async function migrateLocalDatabase(executor: Executor, plan: MigrationPlan, checkOnly = false) {
+export async function migrateLocalDatabase(executor: Executor, plan: MigrationPlan, checkOnly = false, supplementaryTextOptions: SupplementaryTextRepairOptions = {}) {
   const server = (await executor.query("SELECT VERSION() AS version, @@SESSION.sql_mode AS mode, DATABASE() AS db"))[0]
   const version = String(server?.version).match(/^(\d+)\.(\d+)\.(\d+)/)
   if (!version || /mariadb|tidb/i.test(String(server?.version)) || Number(version[1]) < 8
@@ -96,6 +97,7 @@ export async function migrateLocalDatabase(executor: Executor, plan: MigrationPl
       if (differences.length) throw new MigrationSafetyError(`Schema differs from its recorded migration (${differences.slice(0, 8).join(", ")}). ${recovery}`)
     }
     if (empty && applied) throw new MigrationSafetyError(`Migration receipts exist but the application schema is empty. ${recovery}`)
+    if (!empty) await preflightSupplementaryTextRepair(executor, supplementaryTextOptions)
     await preflightRepairs(executor, shape)
     const pending = plan.slice(applied)
     matrixPreflightQueries(plan)
@@ -137,7 +139,7 @@ export async function migrateLocalDatabase(executor: Executor, plan: MigrationPl
       await executor.query(`INSERT INTO \`${journalTable}\` (hash, created_at) VALUES (?, ?)`, [entry.hash, entry.folderMillis])
     }
     await executor.query(`UPDATE \`${stateTable}\` SET step='schema-repairs' WHERE id=1`)
-    await ensureSchemaRepairs(executor)
+    await ensureSchemaRepairs(executor, supplementaryTextOptions)
     const finalShape = (await inspectSchema(executor)).shape
     const differences = schemaDifferences(physicalSchemaShape(plan, plan.length, physicalLayout), finalShape)
     if (differences.length) throw new MigrationSafetyError(`Replay schema differs from the final snapshot (${differences.slice(0, 8).join(", ")}). ${recovery}`)
@@ -170,7 +172,7 @@ async function main() {
     }, executeUpdate: async (sql, args) => {
       const [result] = await connection.execute<ResultSetHeader>(sql, args)
       return result.affectedRows
-    } }, plan, args.includes("--check"))
+    } }, plan, args.includes("--check"), supplementaryTextRepairOptionsFromEnv())
   } finally { await connection.end() }
 }
 

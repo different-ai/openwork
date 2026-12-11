@@ -1504,9 +1504,12 @@ On an existing schema without a ledger it refuses to guess its migration history
 
 ### MySQL character set and legacy upgrades
 
-For a new Den database, use `utf8mb4` with `utf8mb4_unicode_ci`. The packaged
-snapshot sets these defaults on each application table, but future migrations can
-inherit the database defaults. Create the database with:
+For a new Den database, use `utf8mb4`. Bootstrap keeps the database's existing
+`utf8mb4` collation, including MySQL 8.4's `utf8mb4_0900_ai_ci`. If an empty
+database has a legacy default, bootstrap changes it to `utf8mb4_unicode_ci`
+before creating tables. If the migration account cannot change the default,
+ask the DBA to do so before retrying. The snapshot and future migrations both
+inherit the database default. For example:
 
 ```sql
 CREATE DATABASE openwork CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -1533,20 +1536,25 @@ updates the Deployment.
 
 Only after verifying the fence, run the upgrade with
 `--set migrations.writersStoppedForUtf8mb4=true`. This flag acknowledges the
-external fence; it does not stop any writers. Keep old writers fenced until the
-Job succeeds and only the upgraded workloads can write. If it fails, inspect
-the Job logs and fix the issue before rerunning it with the fence in place. Do not
-remove the repair marker manually. A Helm rollback does not undo database
-changes; use the verified backup if you need to restore the pre-upgrade data.
-Return the flag to `false` for later upgrades, including when reusing release
-values. Fresh installs and all-native databases without a repair marker do not
-require the flag.
+external fence; it does not stop any writers. Bootstrap checks the acknowledgement
+before pending migrations. Keep old writers fenced until the Job succeeds and
+only the upgraded workloads can write.
+
+Charset conversion preserves stored text by default. Use that default for
+upgrades from versions that never folded text, such as v0.18.76. If you have
+confirmed that matching pairs should be decoded, also set
+`--set migrations.decodeFoldedUtf8mb4=true`. If a rewrite was interrupted, the
+Job resumes it from the marker without the decode flag. It still requires
+writers to be stopped. If the Job reports `concurrent_writer_detected`, verify
+the fence before rerunning. Do not remove the marker manually. Helm rollback
+does not undo database changes; use the verified backup if you need to restore
+pre-upgrade data. Reset both flags to `false` after maintenance, including when
+reusing release values.
 
 **Databases already converted on v0.18.79:** all seven target columns may report
-`utf8mb4` while still containing folded text. The Job does not automatically
-scan or rewrite this case, because the legacy encoding can look identical to
-literal private-use characters. If folded writes may have occurred, verify a
-restored copy and plan any recovery before upgrading. See the
+`utf8mb4` while still containing folded text. If that history is possible,
+check a restored copy before opting in to decoding: folded pairs can look
+identical to literal private-use characters. See the
 [Den DB supplementary text notes](../../../ee/packages/den-db/README.md#supplementary-text-on-self-hosted-mysql).
 
 ### First install on a cold cluster

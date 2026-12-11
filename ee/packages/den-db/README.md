@@ -44,9 +44,12 @@ permission catalog changes take effect even when there is no pending migration.
 
 ### Supplementary text on self-hosted MySQL
 
-The packaged snapshot creates all application tables with `utf8mb4` and
-`utf8mb4_unicode_ci`. Provision the database with the same defaults so future
-tables and migration statements that inherit the database defaults match:
+On an empty database, packaged bootstrap preserves an existing `utf8mb4`
+collation, including MySQL 8.4's `utf8mb4_0900_ai_ci`. When the database has a
+legacy default, bootstrap changes the empty database to `utf8mb4_unicode_ci`
+before creating any tables. The snapshot and later migrations inherit the same
+default. If bootstrap cannot change it, ask the DBA to set the default on the
+empty database before retrying. For example:
 
 ```sql
 CREATE DATABASE openwork CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -66,30 +69,33 @@ Job runs before the new release changes replica counts. Set
 `DEN_DB_UTF8MB4_WRITERS_STOPPED=1` for standalone bootstrap, only after verifying
 the fence. Reset the acknowledgement after the upgrade.
 
-Bootstrap marks the repair before converting the seven plugin, marketplace,
-and config-object text columns. It does not change existing table defaults or
-convert ID columns or other tables. A repaired text column can still differ from
-its legacy table default; this is not a database-wide collation migration.
-Bootstrap rewrites folded text in primary-key batches and
-checks for leftovers after all tables, retrying the rewrite once if it finds
-raced rows or remaining pairs. That check does not replace the fence. If the job
-fails, keep writers stopped and review its logs. Rerun it with the acknowledgement
-after fixing the issue; it resumes even if every target now reports `utf8mb4`.
-Do not remove the repair marker manually.
+By default, bootstrap converts the seven plugin, marketplace, and config-object
+text columns without changing their contents. Use this mode when upgrading from
+a release that never folded text, such as v0.18.76. It does not change existing
+table defaults, ID columns, or other tables. A repaired column can still differ
+from its legacy table default.
 
-**Already converted on v0.18.79:** if the database accepted folded writes before
-all seven columns were converted, folded pairs can remain even though every
-column now reports `utf8mb4`. Bootstrap does not scan or rewrite all-native
-columns unless a repair marker exists. Check a restored copy before upgrading
-if this history is possible. The old encoding did not tag pairs, so a match is
-not proof that a value was folded. Compare candidates against known-good content
-and plan recovery before cutover; do not blindly decode every pair. Native-mode
-Den preserves literal private-use text and lets MySQL enforce column sizes.
+If a release folded text before or during conversion, check a restored copy
+against known-good content first. The old encoding did not tag pairs, so a match
+could be literal private-use text rather than folded data. This also applies to
+databases already converted on v0.18.79. Opt in to a rewrite only after verifying
+that the matching pairs should be decoded. With writers fenced, set
+`DEN_DB_UTF8MB4_DECODE_FOLDED=1` or `migrations.decodeFoldedUtf8mb4=true` in Helm.
+Without that opt-in or an interrupted rewrite marker, bootstrap does not scan or
+rewrite matching pairs.
+
+The marker records an in-progress folded rewrite. Bootstrap resumes it even
+when the decode flag is absent, but still requires the writer acknowledgement.
+If any update detects a conflict or the final scan finds a remaining pair, the
+Job fails and leaves the marker in place. Verify the fence before rerunning.
+Do not remove the marker manually. Reset both flags after the maintenance run.
 
 Den checks the repair marker and target column charsets before starting HTTP or
-workers. If you use a separate runtime account, verify that MySQL exposes the
-seven target columns and the repair marker to that account during rehearsal.
-It retries transient connection errors within a 15-second budget. For
+workers. The runtime account needs access to the seven target columns and to
+query `__openwork_supplementary_text_repair` if it exists. Table-scoped grants
+that deny the marker query will block startup even when the marker is absent.
+Verify access with the runtime account during rehearsal. Den retries transient
+connection errors within a 15-second budget. For
 `db_unreachable` or `timeout`, check MySQL connectivity and availability; for
 `query_failed`, check the reported code and metadata access; for
 `repair_incomplete`, finish the migration with writers stopped before restarting.

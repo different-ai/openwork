@@ -4,7 +4,8 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { readMigrationFiles } from "drizzle-orm/migrator"
 import { parseMySqlConnectionConfig } from "../src/mysql-config.ts"
-import { ensureSchemaRepairs } from "../src/schema-repairs.ts"
+import { ensureSchemaRepairs, preflightSupplementaryTextRepair } from "../src/schema-repairs.ts"
+import { supplementaryTextRepairOptionsFromEnv } from "./supplementary-text-options.ts"
 import { withMigrationLock } from "../src/resumable-migrate.ts"
 import { createExecutor, createMysqlExecutor, type Executor } from "./db-executor.ts"
 import { migrateWith0097Compatibility } from "./migration-0097-compat.ts"
@@ -117,6 +118,26 @@ async function baselineCommittedMigrations(executor: Executor) {
   }
 }
 
+async function readDatabaseCharacterDefaults(executor: Executor) {
+  const [defaults] = await executor.query("SELECT default_character_set_name AS charset, default_collation_name AS collation FROM information_schema.SCHEMATA WHERE schema_name = DATABASE()")
+  if (typeof defaults?.charset !== "string" || typeof defaults.collation !== "string") {
+    throw new Error("[den-db] could not read database character defaults; check access to the selected database before bootstrapping.")
+  }
+  return { charset: defaults.charset, collation: defaults.collation }
+}
+
+async function ensureFreshDatabaseUsesUtf8mb4(executor: Executor) {
+  const defaults = await readDatabaseCharacterDefaults(executor)
+  if (defaults.charset === "utf8mb4") return
+  const guidance = "[den-db] fresh bootstrap requires a utf8mb4 database default. Ask the database administrator to run ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci in the selected empty database, then retry. No application tables were created."
+  try {
+    await executor.query("ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
+  } catch {
+    throw new Error(guidance)
+  }
+  if ((await readDatabaseCharacterDefaults(executor)).charset !== "utf8mb4") throw new Error(guidance)
+}
+
 export async function initializeDenDb(executor: Executor) {
   const tables = await listTables(executor)
   const applicationTables = tables.filter((table) => table !== MIGRATIONS_TABLE)
@@ -124,6 +145,7 @@ export async function initializeDenDb(executor: Executor) {
     if (tables.includes(MIGRATIONS_TABLE) && (await executor.query(`SELECT 1 FROM \`${MIGRATIONS_TABLE}\` LIMIT 1`)).length) {
       rejectMatrix("migration receipts exist but application tables are missing")
     }
+    await ensureFreshDatabaseUsesUtf8mb4(executor)
     console.log("[den-db] empty database detected; applying current schema snapshot")
     await applyCurrentSchema(executor)
     await baselineCommittedMigrations(executor)
@@ -151,15 +173,15 @@ export async function bootstrapDenDb() {
   const log = console.log
   try {
     await withMigrationLock(executor, { advisoryLock: true, log }, async () => {
+      const supplementaryTextOptions = supplementaryTextRepairOptionsFromEnv()
       await initializeDenDb(executor)
+      await preflightSupplementaryTextRepair(executor, supplementaryTextOptions)
       log("[den-db] running committed migrations")
       await migrateWith0097Compatibility(executor, migrationsFolder, {
         writersStoppedFor0097: process.env.DEN_DB_0097_WRITERS_STOPPED === "1",
       })
       log("[den-db] ensuring schema repairs")
-      await ensureSchemaRepairs(executor, {
-        writersStoppedForUtf8mb4: process.env.DEN_DB_UTF8MB4_WRITERS_STOPPED === "1",
-      })
+      await ensureSchemaRepairs(executor, supplementaryTextOptions)
     })
   } finally {
     await executor.close()

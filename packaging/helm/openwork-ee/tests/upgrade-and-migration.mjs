@@ -201,6 +201,17 @@ try {
     assert.equal(output.split(`- name: ${key}`).length, 2);
     render(chart, [...created, "--set-string", `${value}=true`], "writersStoppedForUtf8mb4 must be a boolean");
   });
+  test("folded text decoding is a separate, fenced opt-in scoped to the migration Job", () => {
+    const key = "DEN_DB_UTF8MB4_DECODE_FOLDED";
+    const flag = "migrations.decodeFoldedUtf8mb4";
+    const fenced = "migrations.writersStoppedForUtf8mb4=true";
+    assert.ok(!render(chart, [...created, "--set", fenced]).includes(key));
+    render(chart, [...created, "--set", `${flag}=true`], "requires migrations.writersStoppedForUtf8mb4=true");
+    render(chart, [...created, "--set", fenced, "--set-string", `${flag}=true`], "decodeFoldedUtf8mb4 must be a boolean");
+    const output = render(chart, ["--set", fenced, "--set", `${flag}=true`]);
+    assert.equal(migrationEnv(output)[key], "1");
+    assert.equal(output.split(`- name: ${key}`).length, 2);
+  });
   test("legacy-local-tcp-url-still-supported", () => {
     const output = render(chart, [...created, "--set-string", "secret.values.databaseUrl=mysql://fixture:fixture@127.0.0.1/local_db"]);
     assert.equal(bootstrapConfig(migrationEnv(output)).database, "local_db");

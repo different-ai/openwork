@@ -459,6 +459,7 @@ migrations:
   writersStoppedFor0097: false
   # Acknowledge an external write fence for the supplementary text repair only.
   writersStoppedForUtf8mb4: false
+  decodeFoldedUtf8mb4: false
   backoffLimit: 2
   # Counts from Job creation and includes pulling the den-api image (~800 MB),
   # so it must cover a cold pull on the slowest node. Pass a matching Helm

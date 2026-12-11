@@ -7,6 +7,12 @@
 {{- if and (hasKey .Values.migrations "writersStoppedForUtf8mb4") (not (kindIs "bool" .Values.migrations.writersStoppedForUtf8mb4)) }}
 {{- fail "migrations.writersStoppedForUtf8mb4 must be a boolean acknowledgement of externally stopped writers" }}
 {{- end }}
+{{- if and (hasKey .Values.migrations "decodeFoldedUtf8mb4") (not (kindIs "bool" .Values.migrations.decodeFoldedUtf8mb4)) }}
+{{- fail "migrations.decodeFoldedUtf8mb4 must be a boolean opt-in to decoding legacy folded text" }}
+{{- end }}
+{{- if and .Values.migrations.decodeFoldedUtf8mb4 (not .Values.migrations.writersStoppedForUtf8mb4) }}
+{{- fail "migrations.decodeFoldedUtf8mb4 requires migrations.writersStoppedForUtf8mb4=true after all writers are stopped" }}
+{{- end }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -81,6 +87,10 @@ spec:
             {{- end }}
             {{- if .Values.migrations.writersStoppedForUtf8mb4 }}
             - name: DEN_DB_UTF8MB4_WRITERS_STOPPED
+              value: "1"
+            {{- end }}
+            {{- if .Values.migrations.decodeFoldedUtf8mb4 }}
+            - name: DEN_DB_UTF8MB4_DECODE_FOLDED
               value: "1"
             {{- end }}
             - name: DB_MODE
