@@ -1,7 +1,7 @@
 /** @jsxImportSource react */
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
-import { act } from "react"
+import { act, useLayoutEffect } from "react"
 import type { Root } from "react-dom/client"
 import type { UIMessage } from "ai"
 import type { RemoteSessionThreadStatus } from "@openwork/types/automations"
@@ -230,7 +230,7 @@ test("finished, failed and stopped agents keep distinct words; several quiet age
   const words = [...container.querySelectorAll("[data-subagent-tracker-status]")].map((node) => node.textContent)
   expect(words).toEqual(["Done", "Failed", "Stopped", "Done"])
   expect(container.querySelector("[data-subagent-tracker]")?.getAttribute("data-subagent-tracker-expanded")).toBe("false")
-  await act(async () => { container.querySelector<HTMLButtonElement>("[data-subagent-tracker] > button")?.click() })
+  await act(async () => { container.querySelector<HTMLButtonElement>("[data-testid='subagent-tracker-toggle']")?.click() })
   expect(container.querySelector("[data-subagent-tracker]")?.getAttribute("data-subagent-tracker-expanded")).toBe("true")
 })
 
@@ -265,6 +265,20 @@ test("a follow-up keeps an earlier turn's helper listed while it still works, on
   await act(async () => root?.unmount())
   root = null
   expect((await renderListed(messages, false)).listed()).toBe("")
+})
+
+test("an earlier helper known only to the engine status cache is still covered by the tracker", async () => {
+  const { statusKey } = await import("../src/react-app/domains/session/sync/session-sync")
+  const { getReactQueryClient } = await import("../src/react-app/infra/query-client")
+  const queryClient = getReactQueryClient()
+  const key = statusKey(WORKSPACE, "ses_status_only")
+  queryClient.setQueryData(key, { type: "busy" })
+  try {
+    const view = await renderListed(turn([], [taskPart("status_only", "general", "Review notes", "done", "ses_status_only")]), true)
+    expect(view.listed()).toBe("status_only")
+  } finally {
+    await act(async () => queryClient.removeQueries({ queryKey: key }))
+  }
 })
 
 test("an earlier helper that finishes mid-turn stays listed until the next turn", async () => {
@@ -329,4 +343,73 @@ test("an open chat shows its engine jobs alongside remote agents even with parti
   await act(async () => root?.render(<ComposerActivity running={false} />))
   expect(container.querySelectorAll("[data-subagent-session-id], [data-background-task]")).toHaveLength(0)
   expect(container.querySelector("[data-subagent-tracker-summary]")?.textContent).toBe("1 working")
+})
+
+test("a running child keeps the idle tracker visible before row reports and despite a terminal tool result", async () => {
+  const childSessionId = "ses_running_past_error"
+  const messages = turn([taskPart("previous_error", "general", "Review notes", "error", childSessionId)])
+  const jobs = [{ id: "job_error", kind: "subagent", childSessionId, agent: "general", label: "Review notes", startedAt: 1 }] as const
+  const container = document.createElement("div")
+  document.body.append(container)
+  root = createRoot(container)
+  const visible = () => container.querySelector("[data-subagent-tracker]:not([hidden])")
+  const rowKindsReported: (string | null | undefined)[] = []
+  function Activity() {
+    useLayoutEffect(() => { rowKindsReported.push(visible()?.querySelector("[data-subagent-tracker-summary]")?.textContent) }, [])
+    return <tracker.ComposerSubagentTracker messages={messages} jobs={jobs} workspaceId={WORKSPACE}
+      parentActive={false} syncDegraded={false} onStopSubagentSession={() => {}} />
+  }
+  await act(async () => root?.render(<Activity />))
+  expect(rowKindsReported).toEqual([""])
+  expect(visible()?.querySelector("[data-subagent-tracker-stop]")).not.toBeNull()
+  expect(visible()?.querySelector("[data-subagent-tracker-stop-all]")).toBeNull()
+  await act(async () => container.querySelector<HTMLButtonElement>("[data-testid='subagent-tracker-toggle']")?.click())
+  expect(visible()?.querySelector("[data-subagent-tracker-stop-all]")?.textContent).toBe("Stop all")
+})
+
+test("Stop all reaches every local child beyond the loaded page and stays disabled until the batch settles", async () => {
+  const childIds = ["ses_page_one", "ses_page_two", "ses_recovered_one", "ses_recovered_two", "ses_recovered_three"]
+  const jobs = childIds.map((childSessionId) => ({
+    id: `job_${childSessionId}`, kind: "subagent" as const, childSessionId, agent: "general", label: "Review notes", startedAt: 1,
+  }))
+  const messages = turn(childIds.slice(0, 2).map((id) => taskPart(`call_${id}`, "general", "Review notes", "done", id)))
+  const stopped: string[] = []
+  const pending = Promise.withResolvers<void>()
+  const onStop = (id: string) => {
+    stopped.push(id)
+    if (id === childIds[0]) throw new Error("Already stopped")
+    return id === childIds.at(-1) ? pending.promise : undefined
+  }
+  const remote = remoteEntry("remote_stop_all", "running")
+  remoteStore.setState({ threads: { [remote.start.key]: remote } })
+  function Activity({ syncDegraded = false, includeLocal = true }: { syncDegraded?: boolean; includeLocal?: boolean }) {
+    const parts = tracker.useComposerSubagentParts(messages, WORKSPACE, { enabled: includeLocal, keepEarlier: true, jobs })
+    return <tracker.ComposerSubagentTracker messages={messages} parts={parts} jobs={jobs} workspaceId={WORKSPACE}
+      parentActive={false} syncDegraded={syncDegraded} onStopSubagentSession={onStop} includeLocal={includeLocal}
+      remote={{ owner, tasks: [{ start: remote.start, startedAt: remote.activeSince }] }} />
+  }
+  const container = document.createElement("div")
+  document.body.append(container)
+  root = createRoot(container)
+  await act(async () => root?.render(<Activity />))
+  const toggle = container.querySelector("[data-testid='subagent-tracker-toggle']")
+  const button = () => container.querySelector<HTMLButtonElement>("[data-subagent-tracker]:not([hidden]) [data-subagent-tracker-stop-all]")
+  expect(toggle?.getAttribute("aria-expanded")).toBe("false")
+  expect(toggle?.nextElementSibling).toBe(button()!)
+  expect(button()?.textContent).toBe("Stop all")
+  await act(async () => button()?.click())
+  expect(stopped).toEqual(childIds)
+  expect(button()?.disabled).toBe(true)
+  expect(button()?.textContent).toBe("Stopping…")
+  await act(async () => button()?.click())
+  expect(stopped).toEqual(childIds)
+  await act(async () => pending.resolve())
+  expect(button()?.disabled).toBe(false)
+  expect(button()?.textContent).toBe("Stop all")
+  await act(async () => root?.render(<Activity syncDegraded />))
+  expect(button()).toBeNull()
+  await act(async () => root?.render(<Activity includeLocal={false} />))
+  expect(button()).toBeNull()
+  expect(container.querySelectorAll("[data-subagent-session-id]")).toHaveLength(0)
+  expect(container.querySelectorAll("[data-subagent-tracker-remote]")).toHaveLength(1)
 })

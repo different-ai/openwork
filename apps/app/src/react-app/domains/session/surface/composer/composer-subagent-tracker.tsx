@@ -7,6 +7,7 @@ import { ChevronRight } from "lucide-react"
 import {
   agentName,
   useElapsedSeconds,
+  useRunningSubagentIds,
   useSubagentRunState,
 } from "@/components/chat/subagent-run-line"
 import { isTaskToolPart, taskChildSessionId, type TaskToolPart } from "@/lib/build-in-tools"
@@ -100,11 +101,14 @@ export function useComposerSubagentParts(
     () => options.enabled && options.keepEarlier ? earlierTurnSubagentParts(messages) : [],
     [options.enabled, options.keepEarlier, messages],
   )
-  const jobs = options.jobs ?? NO_RUNNING_JOBS
+  const jobs = options.enabled ? options.jobs ?? NO_RUNNING_JOBS : NO_RUNNING_JOBS
   const turnKey = currentTurnKey(messages)
-  const candidates = earlier
+  const candidates = useMemo(() => earlier
     .map((part) => ({ part, childSessionId: taskChildSessionId(part) }))
-    .filter((entry): entry is { part: TaskToolPart; childSessionId: string } => Boolean(entry.childSessionId))
+    .filter((entry): entry is { part: TaskToolPart; childSessionId: string } => Boolean(entry.childSessionId)), [earlier])
+  const earlierChildIds = useMemo(() => candidates.map((entry) => entry.childSessionId), [candidates])
+  const runningEarlierChildIds = useRunningSubagentIds(workspaceId, earlierChildIds)
+  const runningEarlier = useMemo(() => new Set(runningEarlierChildIds), [runningEarlierChildIds])
   const activeSignature = useSessionActivityStore((state) => {
     const statuses = state.statusesByWorkspaceId[workspaceId]
     return candidates
@@ -113,7 +117,10 @@ export function useComposerSubagentParts(
       .join("\n")
   })
   const kept = useRef<{ turnKey: string; ids: Set<string> }>({ turnKey, ids: new Set() })
-  const active = activeSignature ? activeSignature.split("\n") : []
+  const active = [
+    ...(activeSignature ? activeSignature.split("\n") : []),
+    ...candidates.filter((entry) => runningEarlier.has(entry.childSessionId)).map((entry) => entry.part.toolCallId),
+  ]
   if (kept.current.turnKey !== turnKey) kept.current = { turnKey, ids: new Set(active) }
   else for (const id of active) kept.current.ids.add(id)
   const keptSignature = [...kept.current.ids].sort().join("\n")
@@ -337,6 +344,12 @@ export function ComposerSubagentTracker(props: ComposerSubagentTrackerProps) {
     () => !includeLocal ? [] : providedParts ?? currentTurnSubagentParts(props.messages),
     [includeLocal, providedParts, props.messages],
   )
+  const childIds = useMemo(() => new Set(parts.map(taskChildSessionId).filter((id): id is string => Boolean(id))), [parts])
+  const childSessionIds = useMemo(() => [...childIds], [childIds])
+  const runningIds = useRunningSubagentIds(props.workspaceId, childSessionIds, includeLocal ? props.jobs : undefined)
+    .filter((id) => childIds.has(id))
+  const [stoppingAll, setStoppingAll] = useState(false)
+  const stopSubagent = props.onStopSubagentSession
   const remote = props.remote
   const remoteTasks = remote?.tasks ?? NO_REMOTE_TASKS
   const ids = [...parts.map((part) => part.toolCallId), ...remoteTasks.map((task) => task.start.key)]
@@ -357,8 +370,10 @@ export function ComposerSubagentTracker(props: ComposerSubagentTrackerProps) {
   const summary = subagentTrackerSummary(current)
 
   if (ids.length === 0) return null
-  const finished = !props.parentActive && settled && remoteTasks.length === 0
-  const unresolved = !props.parentActive && current.length < ids.length
+  const hasLiveLocalControls = runningIds.length > 0 || stoppingAll
+  const finished = !props.parentActive && !hasLiveLocalControls && settled && remoteTasks.length === 0
+  const unresolved = !props.parentActive && !hasLiveLocalControls && current.length < ids.length
+  const showStopAll = !props.syncDegraded && stopSubagent && (stoppingAll || runningIds.length >= (expanded ? 2 : 1))
 
   return (
     <div
@@ -369,27 +384,44 @@ export function ComposerSubagentTracker(props: ComposerSubagentTrackerProps) {
       data-subagent-tracker-parts={partIds}
       className="overflow-hidden bg-transparent"
     >
-      <button
-        type="button"
-        data-testid="subagent-tracker-toggle"
-        aria-expanded={expanded}
-        className="group/toggle flex w-full cursor-pointer items-center gap-1.5 px-4 pt-3 pb-1.5 text-start text-xs"
-        onClick={() => setManualExpanded(!expanded)}
-      >
-        <span className="shrink-0 font-medium text-gray-12">{t("session.subagent_tracker_label")}</span>
-        <span data-subagent-tracker-summary className="min-w-0 truncate text-gray-9 transition-colors group-hover/toggle:text-gray-11">
-          {summary.map((entry, index) => (
-            <span key={entry.kind} className={cn(entry.kind === "attention" && "font-medium text-amber-11")}>
-              {index > 0 ? ", " : ""}{entry.text}
-            </span>
-          ))}
-        </span>
-        <ChevronRight
-          aria-hidden="true"
-          size={14}
-          className={cn("shrink-0 text-gray-9 transition-transform duration-150 ease-out group-hover/toggle:text-gray-11 motion-reduce:transition-none", expanded && "rotate-90")}
-        />
-      </button>
+      <div className="flex items-center">
+        <button
+          type="button"
+          data-testid="subagent-tracker-toggle"
+          aria-expanded={expanded}
+          className="group/toggle flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 px-4 pt-3 pb-1.5 text-start text-xs"
+          onClick={() => setManualExpanded(!expanded)}
+        >
+          <span className="shrink-0 font-medium text-gray-12">{t("session.subagent_tracker_label")}</span>
+          <span data-subagent-tracker-summary className="min-w-0 truncate text-gray-9 transition-colors group-hover/toggle:text-gray-11">
+            {summary.map((entry, index) => (
+              <span key={entry.kind} className={cn(entry.kind === "attention" && "font-medium text-amber-11")}>
+                {index > 0 ? ", " : ""}{entry.text}
+              </span>
+            ))}
+          </span>
+          <ChevronRight
+            aria-hidden="true"
+            size={14}
+            className={cn("shrink-0 text-gray-9 transition-transform duration-150 ease-out group-hover/toggle:text-gray-11 motion-reduce:transition-none", expanded && "rotate-90")}
+          />
+        </button>
+        {showStopAll ? (
+          <button
+            type="button"
+            data-subagent-tracker-stop-all
+            disabled={stoppingAll}
+            className="mr-4 mt-1.5 shrink-0 cursor-pointer text-xs text-muted-foreground/70 underline-offset-2 transition-colors hover:text-foreground hover:underline disabled:cursor-default disabled:opacity-50"
+            onClick={() => {
+              setStoppingAll(true)
+              void Promise.allSettled(runningIds.map((id) => Promise.resolve().then(() => stopSubagent(id))))
+                .finally(() => setStoppingAll(false))
+            }}
+          >
+            {stoppingAll ? "Stopping…" : "Stop all"}
+          </button>
+        ) : null}
+      </div>
       <div hidden={!expanded} className="max-h-44 overflow-y-auto pt-0.5 pb-2">
         {parts.map((part) => (
           <SubagentTrackerRow
