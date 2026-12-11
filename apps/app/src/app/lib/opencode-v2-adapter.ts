@@ -1,4 +1,4 @@
-import { inferenceErrorTransportMetadata } from "./inference-error-transport";
+import { inferenceErrorTransportMetadata } from "@openwork/types/den/inference";
 import { readAgentForm, type AgentForm } from "@openwork/types/agent-form";
 import type {
   Agent,

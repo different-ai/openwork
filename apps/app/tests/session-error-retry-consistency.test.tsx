@@ -8,7 +8,7 @@ import type { UIMessage } from "ai";
 import { GATEWAY_USAGE_LIMIT_MESSAGE, gatewayUsageLimitResponse, type GatewayUsageStatus } from "@openwork/types/den/gateway-usage-limits";
 import { GATEWAY_QUOTA_ADAPTER, OPENWORK_MODELS_ALLOWANCE_MESSAGE, PROVIDER_BUDGET_ERROR_CODE, PROVIDER_BUDGET_ERROR_MESSAGE } from "@openwork/types/den/inference";
 import { readGatewayUsageScope } from "../src/app/lib/gateway-usage-scope";
-import { rememberManagedGatewayProviders } from "../src/app/lib/managed-gateway-registration";
+import { rememberManagedGatewayProviders } from "../src/react-app/domains/connections/provider-auth/managed-gateway-registration";
 import { gatewayUsageNoticeCoverage, gatewayUsageNoticeState } from "../src/react-app/domains/cloud/gateway-usage-state";
 import { routeSessionRetry } from "../src/react-app/domains/session/surface/session-retry-routing";
 import { interruptedTaskRecoveryPrompt, presentOpencodeSessionError, type OpencodeSessionErrorKind } from "../src/react-app/domains/session/sync/session-error";

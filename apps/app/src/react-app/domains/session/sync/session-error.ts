@@ -1,5 +1,4 @@
-import { inferenceErrorTransport } from "@/app/lib/inference-error-transport";
-import { isManagedGatewayTransport } from "@/app/lib/managed-gateway-registration";
+import { isManagedGatewayTransport } from "./inference-error-transport";
 import { GATEWAY_QUOTA_ADAPTER, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
 import { gatewayModelCredentialSetId } from "@/app/lib/gateway-usable-model";
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX, type GatewayModelAuthorization } from "@/app/types";
@@ -548,7 +547,7 @@ function firstGatewayRequestId(records: unknown[]) {
 
 function hasProviderBudgetMarker(error: unknown, responseBody: string | null, providerId: string | null | undefined): boolean {
   if (!providerId || !/^ipr_[0-7][0-9a-hjkmnp-tv-z]{25}$/.test(providerId) || !responseBody || responseBody.length > 16_384) return false;
-  if (!isManagedGatewayTransport(providerId, inferenceErrorTransport(error))) return false;
+  if (!isManagedGatewayTransport(providerId, error)) return false;
   try {
     const body = recordValue(JSON.parse(responseBody), "error");
     return recordValue(body, "code") === PROVIDER_BUDGET_ERROR_CODE && recordValue(body, "type") === "usage_limit_error"

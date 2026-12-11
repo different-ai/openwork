@@ -1,4 +1,4 @@
-import { rememberManagedGatewayProviders } from "@/app/lib/managed-gateway-registration";
+import { rememberManagedGatewayProviders } from "./managed-gateway-registration";
 import { useSyncExternalStore } from "react";
 import { integrationMethods, legacyProviderMethods, type ProviderAnswers, type ProviderField } from "./provider-methods";
 import { featureAnalytics } from "@/app/lib/analytics";
