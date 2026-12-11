@@ -20,7 +20,7 @@ Set the following on the Node headless runner. Keep the current `HEADLESS_COMPUT
 | `HEADLESS_DIFFERENTLY_PORT_MODE` | `native` for the published contract or `gateway` when the deployment provides Differently's expiring browser gateway |
 | `HEADLESS_DEN_API_URL`, `HEADLESS_DEN_CALLBACK_TOKEN`, `HEADLESS_GRANT_KEY` | Existing runner-to-Den callback and self-resume configuration |
 
-**Cloud:** Configure the environment on the pilot runner, then turn on `workbotDifferently` for the selected organization in Den Admin. Set the organization override and leave the deployment default off. Deploy the matching Den API, runner and Workbot builds.
+**Cloud:** Configure the environment on the pilot runner (on the celld fleet, the `celld-production` variables and secret listed in [OWNER-CELLS.md](../../../ee/apps/headless-runner/OWNER-CELLS.md), then run the runner deploy), then turn on `workbotDifferently` for the selected organization in Den Admin. Set the organization override and leave the deployment default off. Deploy the matching Den API, runner and Workbot builds.
 
 **Self-hosted Helm:** With the runner and Workbot companions already enabled, add the following values. Create the referenced Kubernetes Secret with the project key via the installation's usual secret management.
 

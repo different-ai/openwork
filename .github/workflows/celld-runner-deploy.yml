@@ -268,6 +268,15 @@ jobs:
           HEADLESS_DEN_API_URL: ${{ vars.HEADLESS_DEN_API_URL }}
           HEADLESS_DEN_CALLBACK_TOKEN: ${{ secrets.HEADLESS_DEN_CALLBACK_TOKEN }}
           HEADLESS_GRANT_KEY: ${{ secrets.HEADLESS_GRANT_KEY }}
+          # Differently computers for one pilot organization (docs/features/workbot-differently): four plain variables
+          # and the project key as a secret, so the pilot can be pointed elsewhere without rewriting CELLD_RUNNER_VARS.
+          HEADLESS_DIFFERENTLY_URL: ${{ vars.HEADLESS_DIFFERENTLY_URL }}
+          HEADLESS_DIFFERENTLY_ORGANIZATION_ID: ${{ vars.HEADLESS_DIFFERENTLY_ORGANIZATION_ID }}
+          HEADLESS_DIFFERENTLY_PROJECT_ID: ${{ vars.HEADLESS_DIFFERENTLY_PROJECT_ID }}
+          HEADLESS_DIFFERENTLY_TEMPLATE: ${{ vars.HEADLESS_DIFFERENTLY_TEMPLATE }}
+          HEADLESS_DIFFERENTLY_PORT_MODE: ${{ vars.HEADLESS_DIFFERENTLY_PORT_MODE }}
+          HEADLESS_DIFFERENTLY_CONTRACT_COMMIT: ${{ vars.HEADLESS_DIFFERENTLY_CONTRACT_COMMIT }}
+          HEADLESS_DIFFERENTLY_API_KEY: ${{ secrets.HEADLESS_DIFFERENTLY_API_KEY }}
           # Session storage (sealing and large outputs, OWNER-CELLS.md): plain variables, not secrets, so they can be
           # turned on or off without rewriting CELLD_RUNNER_VARS. Unset keeps whatever CELLD_RUNNER_VARS says (default off).
           HEADLESS_SEGMENTS: ${{ vars.HEADLESS_SEGMENTS }}
@@ -302,6 +311,28 @@ jobs:
           elif [ -n "${HEADLESS_DEN_API_URL:-}${HEADLESS_DEN_CALLBACK_TOKEN:-}${HEADLESS_GRANT_KEY:-}" ]; then
             echo "::warning title=Self-resume not configured::set all of HEADLESS_DEN_API_URL (variable), HEADLESS_DEN_CALLBACK_TOKEN and HEADLESS_GRANT_KEY (secrets) on celld-production, or none"
           fi
+          # Differently pilot: the runner refuses a partial set, so merge all five or none. It also needs the Den
+          # callback settings merged above. The two optional settings ride along only with the full set.
+          if [ -n "${HEADLESS_DIFFERENTLY_URL:-}" ] && [ -n "${HEADLESS_DIFFERENTLY_API_KEY:-}" ] && [ -n "${HEADLESS_DIFFERENTLY_ORGANIZATION_ID:-}" ] \
+            && [ -n "${HEADLESS_DIFFERENTLY_PROJECT_ID:-}" ] && [ -n "${HEADLESS_DIFFERENTLY_TEMPLATE:-}" ]; then
+            if [ "$(jq -r '(.HEADLESS_DEN_API_URL and .HEADLESS_DEN_CALLBACK_TOKEN) // false' "$RUNNER_TEMP/vars.json")" != "true" ]; then
+              echo "::error title=Differently needs the Den callback::set HEADLESS_DEN_API_URL and HEADLESS_DEN_CALLBACK_TOKEN on celld-production before the HEADLESS_DIFFERENTLY settings"; exit 1
+            fi
+            if [ -n "${HEADLESS_DIFFERENTLY_PORT_MODE:-}" ] && [ "$HEADLESS_DIFFERENTLY_PORT_MODE" != "native" ] && [ "$HEADLESS_DIFFERENTLY_PORT_MODE" != "gateway" ]; then
+              echo "::error::HEADLESS_DIFFERENTLY_PORT_MODE must be native or gateway"; exit 1
+            fi
+            jq --arg url "$HEADLESS_DIFFERENTLY_URL" --arg key "$HEADLESS_DIFFERENTLY_API_KEY" --arg org "$HEADLESS_DIFFERENTLY_ORGANIZATION_ID" \
+              --arg project "$HEADLESS_DIFFERENTLY_PROJECT_ID" --arg template "$HEADLESS_DIFFERENTLY_TEMPLATE" \
+              --arg mode "${HEADLESS_DIFFERENTLY_PORT_MODE:-}" --arg commit "${HEADLESS_DIFFERENTLY_CONTRACT_COMMIT:-}" '
+              . + { HEADLESS_DIFFERENTLY_URL: $url, HEADLESS_DIFFERENTLY_API_KEY: $key, HEADLESS_DIFFERENTLY_ORGANIZATION_ID: $org,
+                    HEADLESS_DIFFERENTLY_PROJECT_ID: $project, HEADLESS_DIFFERENTLY_TEMPLATE: $template }
+                + (if $mode != "" then { HEADLESS_DIFFERENTLY_PORT_MODE: $mode } else {} end)
+                + (if $commit != "" then { HEADLESS_DIFFERENTLY_CONTRACT_COMMIT: $commit } else {} end)
+            ' "$RUNNER_TEMP/vars.json" > "$RUNNER_TEMP/vars.merged.json"
+            mv "$RUNNER_TEMP/vars.merged.json" "$RUNNER_TEMP/vars.json"
+          elif [ -n "${HEADLESS_DIFFERENTLY_URL:-}${HEADLESS_DIFFERENTLY_API_KEY:-}${HEADLESS_DIFFERENTLY_ORGANIZATION_ID:-}${HEADLESS_DIFFERENTLY_PROJECT_ID:-}${HEADLESS_DIFFERENTLY_TEMPLATE:-}" ]; then
+            echo "::warning title=Differently pilot not configured::set all of HEADLESS_DIFFERENTLY_URL, HEADLESS_DIFFERENTLY_ORGANIZATION_ID, HEADLESS_DIFFERENTLY_PROJECT_ID, HEADLESS_DIFFERENTLY_TEMPLATE (variables) and HEADLESS_DIFFERENTLY_API_KEY (secret) on celld-production, or none"
+          fi
           # Storage settings are not secret. Checked here so a typo fails before anything is bundled.
           if [ -n "${HEADLESS_SEGMENTS:-}" ] && [ "$HEADLESS_SEGMENTS" != "on" ] && [ "$HEADLESS_SEGMENTS" != "off" ]; then
             echo "::error::HEADLESS_SEGMENTS must be on or off"; exit 1
@@ -323,7 +354,7 @@ jobs:
           echo "Runner settings in the bundle: $(jq -r 'keys | join(", ")' "$RUNNER_TEMP/vars.json")"
           jq -r '
             def state(k): if (.[k] // "") == "" or .[k] == "off" then "disabled" else "enabled" end;
-            "computer: \(state("HEADLESS_COMPUTER")); saved files: \(state("HEADLESS_FILES")); error reporting: \(state("HEADLESS_SENTRY_DSN")); self-resume: \(if (.HEADLESS_DEN_API_URL and .HEADLESS_DEN_CALLBACK_TOKEN and .HEADLESS_GRANT_KEY) then "enabled" else "disabled" end); sealing: \(state("HEADLESS_SEGMENTS"))"
+            "computer: \(state("HEADLESS_COMPUTER")); saved files: \(state("HEADLESS_FILES")); error reporting: \(state("HEADLESS_SENTRY_DSN")); self-resume: \(if (.HEADLESS_DEN_API_URL and .HEADLESS_DEN_CALLBACK_TOKEN and .HEADLESS_GRANT_KEY) then "enabled" else "disabled" end); sealing: \(state("HEADLESS_SEGMENTS")); Differently pilot: \(state("HEADLESS_DIFFERENTLY_URL"))"
           ' "$RUNNER_TEMP/vars.json"
           cd ee/apps/headless-runner
           pnpm exec tsx scripts/celld-bundle.ts "$RUNNER_TEMP/celld" "$RUNNER_TEMP/vars.json"
