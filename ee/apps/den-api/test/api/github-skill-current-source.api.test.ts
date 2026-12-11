@@ -10,7 +10,10 @@ import { bootDen, field, summary, text } from "./harness.js"
 
 const orgId = createDenTypeId("organization")
 const installationId = 98765001
-const den = await bootDen({ env: { GITHUB_CONNECTOR_INSTALLATION_BINDINGS: JSON.stringify([{ installationId, organizationId: orgId }]) } })
+const den = await bootDen({ env: {
+  GITHUB_CONNECTOR_INSTALLATION_BINDINGS: JSON.stringify([{ installationId, organizationId: orgId }]),
+  GITHUB_CONNECTOR_API_BASE: "",
+} })
 after(() => den.close())
 
 const rawSourceText = "---\nname: writing-check\ndescription: Check the draft.\n---\n\nCheck the draft."
@@ -69,6 +72,14 @@ test("the skill read returns the current source only to viewers of both an activ
   }
   const assertOwnerSource = async () => assert.deepEqual(await readAs(owner), expected)
   await assertOwnerSource()
+  try {
+    process.env.GITHUB_CONNECTOR_API_BASE = "https://github.enterprise.example.test/api/v3"
+    assert.equal(await readAs(owner), undefined, "the same repository name on another GitHub host is not a public GitHub source")
+    process.env.GITHUB_CONNECTOR_API_BASE = "https://api.github.com/"
+    await assertOwnerSource()
+  } finally {
+    process.env.GITHUB_CONNECTOR_API_BASE = ""
+  }
   const connectorGrant = { id: grantId, organizationId: orgId, connectorInstanceId: instanceId, orgMembershipId: viewerId, role: "viewer" as const, createdByOrgMembershipId: ownerId }
   await db.insert(ConnectorInstanceAccessGrantTable).values(connectorGrant)
   assert.ok((await member("GET", detail)).status >= 400, "connector viewer alone cannot read the skill")
@@ -82,6 +93,21 @@ test("the skill read returns the current source only to viewers of both an activ
   assert.equal(skillOnly.text.includes(repo), false)
   await db.insert(ConnectorInstanceAccessGrantTable).values(connectorGrant)
   assert.deepEqual(await readAs(member), expected)
+  await db.update(ConnectorInstanceAccessGrantTable).set({ removedAt: new Date() }).where(eq(ConnectorInstanceAccessGrantTable.id, grantId))
+  assert.equal(await readAs(member), undefined, "a removed viewer grant does not disclose the source")
+
+  const teamId = normalizeDenTypeId("team", await den.createTeam(ownerSession, orgId, "Connector viewers", [viewerId]))
+  const teamGrant = { ...connectorGrant, id: createDenTypeId("connectorInstanceAccessGrant"), orgMembershipId: null, teamId }
+  await db.insert(ConnectorInstanceAccessGrantTable).values(teamGrant)
+  assert.deepEqual(await readAs(member), expected, "a team viewer grant authorizes the source")
+  await db.update(ConnectorInstanceAccessGrantTable).set({ removedAt: new Date() }).where(eq(ConnectorInstanceAccessGrantTable.id, teamGrant.id))
+  assert.equal(await readAs(member), undefined)
+
+  const orgGrant = { ...connectorGrant, id: createDenTypeId("connectorInstanceAccessGrant"), orgMembershipId: null, orgWide: true }
+  await db.insert(ConnectorInstanceAccessGrantTable).values(orgGrant)
+  assert.deepEqual(await readAs(member), expected, "an organization-wide viewer grant authorizes the source")
+  await db.update(ConnectorInstanceAccessGrantTable).set({ removedAt: new Date() }).where(eq(ConnectorInstanceAccessGrantTable.id, orgGrant.id))
+  assert.equal(await readAs(member), undefined)
 
   await db.update(ConnectorInstanceTable).set({ status: "disabled" }).where(eq(ConnectorInstanceTable.id, instanceId))
   assert.equal(await readAs(owner), undefined)

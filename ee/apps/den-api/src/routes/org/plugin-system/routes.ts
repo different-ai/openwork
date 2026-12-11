@@ -546,7 +546,7 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
       "x-mcp": true,
       tags: ["Config Objects"],
       summary: "Get config object",
-      description: "Returns one config object detail when the caller can view it.",
+      description: "Returns one config object detail when the caller can view it. The current source of a GitHub-synced skill is included only when the caller can also view its active, approved public GitHub connection.",
       responses: {
         200: jsonResponse("Config object returned successfully.", configObjectDetailResponseSchema),
         400: jsonResponse("The config object path parameters were invalid.", invalidRequestSchema),

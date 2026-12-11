@@ -53,6 +53,7 @@ import {
   getGithubRepositoryTree,
   getGithubInstallationSummary,
   listGithubInstallationRepositories,
+  usesPublicGithubConnectorApi,
   validateGithubInstallationTarget,
   verifyGithubInstallStateToken,
 } from "./github-app.js"
@@ -1694,7 +1695,7 @@ export async function readConfigObjectDetail(context: PluginArchActorContext, co
 }
 
 async function resolveCurrentSkillSource(context: PluginArchActorContext, row: ConfigObjectRow) {
-  if (row.objectType !== "skill" || !row.connectorInstanceId) return undefined
+  if (row.objectType !== "skill" || !row.connectorInstanceId || !usesPublicGithubConnectorApi()) return undefined
   const instance = await getConnectorInstanceRow(row.organizationId, row.connectorInstanceId)
   if (!instance || instance.connectorType !== "github" || instance.status !== "active") return undefined
   const role = await resolvePluginArchResourceRole({ context, resourceId: instance.id, resourceKind: "connector_instance" })

@@ -985,7 +985,7 @@ const configObjectCurrentSourceSchema = z.object({
 export const configObjectDetailResponseSchema = pluginArchDetailResponseSchema(
   "PluginArchConfigObjectDetailResponse",
   configObjectSchema.extend({
-    currentSource: configObjectCurrentSourceSchema.optional().describe("Current GitHub source of a synced skill. Returned only to viewers of both the skill and its active, approved connection. This is not version provenance."),
+    currentSource: configObjectCurrentSourceSchema.optional().describe("Current source of a skill synced from public GitHub. Returned only to viewers of both the skill and its active, approved public GitHub connection. This is not version provenance."),
   }).meta({ ref: "PluginArchConfigObjectDetail" }),
 )
 export const configObjectMutationResponseSchema = pluginArchMutationResponseSchema("PluginArchConfigObjectMutationResponse", configObjectSchema)
