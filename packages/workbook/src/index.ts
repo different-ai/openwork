@@ -85,3 +85,23 @@ export {
   type PptxTextBody,
   type PptxTextRun,
 } from "./pptx-deck.js";
+export {
+  extractDocxDocument,
+  type DocxBlock,
+  type DocxBorder,
+  type DocxBorderStyle,
+  type DocxBorders,
+  type DocxDocument,
+  type DocxFootnote,
+  type DocxHeadingLevel,
+  type DocxImage,
+  type DocxListMarker,
+  type DocxMediaAsset,
+  type DocxPage,
+  type DocxParagraph,
+  type DocxRun,
+  type DocxTable,
+  type DocxTableCell,
+  type DocxTableRow,
+  type DocxTextRun,
+} from "./docx-document.js";

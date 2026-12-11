@@ -457,3 +457,17 @@ export function relationshipTargets(xml: string | null, basePath: string): Map<s
   for (const entry of relationshipEntries(xml, basePath)) targets.set(entry.id, entry.target);
   return targets;
 }
+
+export function externalRelationshipTargets(xml: string | null): Map<string, string> {
+  const targets = new Map<string, string>();
+  if (!xml) return targets;
+  for (const attributes of xmlStartTagAttributes(xml, "Relationship")) {
+    const id = attributes.Id;
+    const target = attributes.Target?.trim();
+    if (!id || !target) continue;
+    if ((attributes.TargetMode === "External" || /^(?:https?|mailto):/i.test(target)) && /^(?:https?|mailto):/i.test(target)) {
+      targets.set(id, target);
+    }
+  }
+  return targets;
+}
