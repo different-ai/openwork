@@ -6,7 +6,7 @@ description: "Download an organization's configuration as one JSON file, review 
 A **config blob** is one JSON file holding all or part of an organization's
 configuration: teams, roles and people, connectors, AI Gateway providers and
 limits, plugins and skills, desktop policies, Workbot, settings and the feature flags
-that are on (27 areas, listed
+that are on (28 areas, listed
 below). You can export it, keep it in version control, edit it, and
 import it again into the same organization or into another OpenWork (for example
 from OpenWork Cloud to a self-hosted Den).
@@ -96,6 +96,7 @@ the file.
 | `workbot.proactive` | Manage › Workbot › Members' agents | `inference.view` | `inference.manage` |
 | `workbot.team-settings` | Members › Teams › Workbot (when Workbot settings per team are on) | `inference.view` | `inference.manage` |
 | `settings.general` | Settings › General | `organization.update` | `organization.update` |
+| `settings.sandbox-link` | Settings › [Where sandboxes run](/self-host/sandbox-link) (when the `sandboxLink` feature is on) | `computers.view` | `organization.update` |
 | `settings.web-origins` | Settings › Web origins | `web_origins.view` | `web_origins.manage` |
 | `settings.auth-security` | Settings › Auth & Security | `sso.view` | `sso.manage` |
 | `settings.advanced.collections` | Settings › Advanced › Collections | `marketplaces.manage` | `marketplaces.manage` |
@@ -108,6 +109,14 @@ plan shows the area's current settings next to the file's, so someone who may
 change an area but not view it can't import it.
 
 Some areas carry only part of what their screen shows:
+
+- **Sandbox link** exports only the organization's own link, never the deployment
+  default. Creating a link or changing its address requires a project key from an
+  [environment variable or the write-only inputs step](#secrets). Use `"keep": true`
+  to retain the saved key when changing other settings. An unchanged export does
+  not take control away from admins. After a config write, the link is read-only
+  in Settings. To return control to admins, remove the item in mirror mode and
+  confirm the deletion.
 
 - **People** are invited, never added directly: someone who is a member on the
   source gets a pending invitation (silent unless you choose to send emails). An

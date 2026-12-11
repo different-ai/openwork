@@ -102,7 +102,7 @@ export class Computers {
   constructor(private readonly options: ComputerOptions, deps: { files?: ComputerFiles; readFile: FileReader }) {
     this.provider = watchedProvider(timedProvider(options.provider, key => this.timings.get(key)), this.seen, (sessionId, box, error) => this.afterWrongGuess(sessionId, box, error))
     this.blocks = computerBlocks(this.provider)
-    this.snapshot = this.provider.currentImage()?.id ?? "configured image"
+    this.snapshot = this.provider.currentImage()?.id ?? COMPUTER_DEFAULTS.image
     this.files = deps.files
     this.readFile = deps.readFile
     this.desktop = options.desktop ? new Desktop(this.provider) : undefined
@@ -1229,6 +1229,14 @@ export const COMPUTER_TOOLS: ToolSpec[] = [
 ]
 
 export const COMPUTER_PROMPT = `- You have a Linux computer for this conversation (the bash and look tools). Use it whenever a task needs real programs: video, audio, images, spreadsheets, charts, PDFs, data, code. Files the person sends are in ${FILES_DIR}; put files you make for them in ${OUT_DIR} and they appear in their Files. Look at your results before describing them. Don't mention paths, commands or the computer unless it helps them.`
+
+export const COMPUTER_DEFAULTS = {
+  prompt: COMPUTER_PROMPT,
+  tools: COMPUTER_TOOLS,
+  toolNames: COMPUTER_TOOL_NAMES,
+  image: "configured image",
+  desktopTools: [DESKTOP_TOOL],
+}
 
 const bashInput = z.object({
   command: z.string().min(1),

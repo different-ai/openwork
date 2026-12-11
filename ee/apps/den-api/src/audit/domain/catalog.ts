@@ -38,6 +38,10 @@ export const domainChangeEmitters: Readonly<Record<string, string>> = {
   "private_value.always_granted": "audit/domain/private-values.ts", "private_value.always_revoked": "audit/domain/private-values.ts",
   "private_value.command_remembered": "audit/domain/private-values.ts", "private_value.command_forgotten": "audit/domain/private-values.ts",
   "private_value.terminal_source_removed": "audit/domain/private-values.ts",
+  "private_value.hands_off_enabled": "audit/domain/private-values.ts", "private_value.hands_off_disabled": "audit/domain/private-values.ts",
+  "private_value.ask_setting_changed": "audit/domain/private-values.ts", "private_value.ask_anyway_set": "audit/domain/private-values.ts",
+  "private_value.ask_anyway_cleared": "audit/domain/private-values.ts", "private_value.access_requested": "audit/domain/private-values.ts",
+  "private_value.access_request_withdrawn": "audit/domain/private-values.ts",
   "permission_set.created": "audit/domain/permissions.ts", "permission_set.permissions_changed": "audit/domain/permissions.ts", "permission_set.archived": "audit/domain/permissions.ts",
   "permission_set.renamed": "audit/domain/permissions.ts", "permission_set.teams_changed": "audit/domain/permissions.ts",
   "permission_set.members_changed": "audit/domain/permissions.ts",
@@ -61,6 +65,9 @@ export const domainEventCategories: Readonly<Record<string, "security" | "access
   "private_value.filled": "access", "private_value.fill_declined": "access", "private_value.fill_refused": "security",
   "private_value.always_granted": "access", "private_value.always_revoked": "access",
   "private_value.command_remembered": "access", "private_value.command_forgotten": "access", "private_value.terminal_source_removed": "security",
+  "private_value.hands_off_enabled": "access", "private_value.hands_off_disabled": "access", "private_value.ask_setting_changed": "access",
+  "private_value.ask_anyway_set": "access", "private_value.ask_anyway_cleared": "access",
+  "private_value.access_requested": "security", "private_value.access_request_withdrawn": "access",
 }
 
 export const domainChangeEventTypes: readonly string[] = Object.keys(domainChangeEmitters).sort()

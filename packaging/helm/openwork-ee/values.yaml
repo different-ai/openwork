@@ -48,6 +48,18 @@ config:
   # lowerCamelCase; `node scripts/features-sync.mjs --chart` writes them here.
   features: {}
   # END GENERATED features
+  sandboxLink:
+    # Default Differently server for organizations without their own sandbox link.
+    # Leave URL empty to omit all sandbox link settings from the Den API pod.
+    url: ""
+    projectId: ""
+    template: ""
+    portMode: native
+    # Optional 40-digit hexadecimal commit for the Differently contract.
+    contractCommit: ""
+    # Required when URL is set. Use a separate existing Secret in this release namespace.
+    apiKeySecret: ""
+    apiKeyKey: DEN_SANDBOX_LINK_API_KEY
   administratorRecovery:
     # Processed only with config.features.administratorRecovery on. Flag off is a
     # silent recovery no-op; normal database upgrades remain unchanged.

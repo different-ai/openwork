@@ -131,6 +131,7 @@ import { deleteComputerTeamGrants } from "../../computer-team-grant-cleanup.js"
 import { deleteOrganizationOrgSecrets } from "../../secrets/cleanup.js"
 import { deleteOrganizationListeners } from "../../listeners/repository.js"
 import { deleteOrganizationDefaultModels } from "../../default-model.js"
+import { deleteOrganizationSandboxLink } from "../../sandbox-link/store.js"
 import { deleteOrganizationWorkbotTeamSettings } from "../../workbot/team-settings.js"
 import { deleteOrganizationFeatureIntroStates } from "../../feature-intros.js"
 import { deleteOrganizationRemoteDevices } from "../../remote-devices.js"
@@ -679,6 +680,7 @@ export function registerDeleteOrganizationRoutes<T extends { Variables: OrgRoute
         await deleteOrganizationListeners(tx, organizationId)
         await deleteOrganizationDefaultModels(tx, organizationId)
         await deleteOrganizationWorkbotTeamSettings(tx, organizationId)
+        await deleteOrganizationSandboxLink(tx, organizationId)
         await deleteOrganizationPrompts(tx, organizationId)
         await deleteOrganizationAutoRouters(tx, organizationId)
         await tx.delete(DesktopPolicyTable).where(eq(DesktopPolicyTable.organizationId, organizationId))
