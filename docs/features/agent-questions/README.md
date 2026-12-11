@@ -8,9 +8,12 @@
 
 ## What people get
 
-On the desktop with OpenCode v2, agents stop ending a turn with requests like
-"allow this, then let me know". They ask in the chat instead and continue on
-their own once you answer.
+Agents go ahead with reasonable, reversible assumptions and tell you what they
+assumed. They ask only when the answer changes the work, they cannot find it
+on their own, and either guessing would be costly or irreversible or they need
+something only you can provide. Related decisions go in one card; optional
+next steps are plain text, not a question card. If you just need to finish a
+step, the agent tells you what to do and checks the result itself.
 
 - When nothing useful can continue until you answer, the agent uses the
   engine's own question tool, which waits for your answer, as before.
@@ -29,8 +32,9 @@ their own once you answer.
   plugin (`openwork-context-v2.ts`) checks it before each prompt, like
   `computerUse`, and offers `ask_without_waiting` only while it is on. Any
   other host, such as a cloud worker, leaves it off.
-- All model-facing guidance is that tool's description
-  (`openwork-agent-questions.ts`), so a chat without the feature never reads it.
+- The shared agent prompt (`openwork-agent-prompt.ts`) sets the default to
+  acting. The native and background question tools use the same blocker and
+  writing guidance (`openwork-agent-questions.ts`).
 - The server's context bridge creates a v2 form through the engine's standard
   Form API, with the question tool's `metadata.kind: "question"` and no tool
   link, so the app shows it like any question and keeps it open after the tool

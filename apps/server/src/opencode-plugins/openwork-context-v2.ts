@@ -6,7 +6,7 @@ import { registerMcpServerSkills } from "./openwork-mcp-server-skills-v2.js";
 import { registerMcpEventTool } from "./openwork-mcp-server-events-v2.js";
 import { server as browserTools } from "./openwork-chrome-devtools.js";
 import { server as computerTools } from "./openwork-computer-use.js";
-import { ASK_FORM, ASK_WITHOUT_WAITING, askArgs, askDescription, askFormArgs, askFormDescription } from "./openwork-agent-questions.js";
+import { ASK_FORM, ASK_WITHOUT_WAITING, askArgs, askDescription, askFormArgs, askFormDescription, questionToolDefinition } from "./openwork-agent-questions.js";
 import { DRIVE_FILE_TOOLS } from "./drive-file-tools.js";
 import { addProviderSafeTool } from "./provider-safe-tool-schema.js";
 import { singleActionAsList } from "./browser-tool-args.js";
@@ -37,7 +37,7 @@ type Context = Omit<CloudSkillContext, "session"> & {
   location?: { directory?: string };
   options: { url: string; token: string; browser?: { url: string; token: string } };
   tool: {
-    transform(callback: (editor: { add(tool: Tool): void }) => void): Promise<{ dispose(): Promise<void> }>;
+    transform(callback: (editor: { add(tool: Tool): void; update?(id: string, edit: (tool: { description: string }) => void): void }) => void): Promise<{ dispose(): Promise<void> }>;
     reload?(): Promise<void>;
   };
 };
@@ -88,6 +88,7 @@ export default {
     const browserDefinitions = browser ? (await browserTools()).tool : undefined;
     const computerDefinitions = browser ? (await computerTools()).tool : undefined;
     const registration = await context.tool.transform(editor => {
+      editor.update?.("question", tool => questionToolDefinition({ toolID: "question" }, tool));
       for (const name of ["openwork_context", "openwork_query", "openwork_execute"]) {
         addProviderSafeTool(editor, {
           name,

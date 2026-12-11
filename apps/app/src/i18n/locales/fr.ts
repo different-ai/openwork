@@ -325,6 +325,7 @@ export default {
   "question_modal.custom_answer_label": "Ou saisissez une réponse personnalisée",
   "question_modal.custom_answer_placeholder": "Tapez votre réponse ici...",
   "question_modal.expand": "Afficher la question",
+  "question_modal.something_else": "Autre chose…",
   "question_modal.question_counter": "Question {current} sur {total}",
   "session.allow_for_session": "Autoriser pour la session",
   "session.allow_once": "Autoriser une fois",

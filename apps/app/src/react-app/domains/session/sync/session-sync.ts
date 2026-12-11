@@ -1316,6 +1316,7 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
         entry.liveSessionIds.add(sessionId);
         scheduleActiveSessionStatusReconciliation(entry);
         void reconcileSessionPermissions(entry, sessionId);
+        void reconcileSessionQuestions(entry, sessionId);
       }
     }
     return;
@@ -1426,6 +1427,7 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
       notifyDesktopEvent({ type: "task.failed", sessionId, errorText });
       useSessionActivityStore.getState().setError(workspaceId, sessionId, errorText);
       stopTrackingLiveSession(entry, sessionId);
+      void reconcileSessionQuestions(entry, sessionId);
       if (isTrackedSession(entry, sessionId)) {
         flushSessionDeltas(entry, workspaceId, sessionId);
         void refreshSessionTodos(workspaceId, sessionId);
@@ -1528,6 +1530,10 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     const question = event.properties as QuestionRequest;
     if (!question?.id || !question.sessionID) return;
     if (queryClient.getQueryData<string[]>(settledQuestionsKey(workspaceId, question.sessionID))?.includes(question.id)) return;
+    if (question.tool && isOrphanedInteraction(question.tool, terminalTranscriptCallIds(workspaceId, question.sessionID))) {
+      settleQuestionState(workspaceId, question.sessionID, question.id);
+      return;
+    }
     notifyDesktopEvent({
       type: "question.asked",
       sessionId: question.sessionID,
@@ -1939,6 +1945,10 @@ function applySessionRunStatus(
       }
     }
     if (shouldConvergeTerminal) void reconcileSessionPermissions(entry, sessionId);
+    if (shouldConvergeTerminal || (options.source === "stream"
+      && getReactQueryClient().getQueryData<PendingQuestion[]>(questionKey(workspaceId, sessionId))?.length)) {
+      void reconcileSessionQuestions(entry, sessionId);
+    }
     if (tracked && shouldConvergeTerminal) void refreshSessionTodos(workspaceId, sessionId);
     if (tracked && shouldConvergeTerminal) {
       flushSessionDeltas(entry, workspaceId, sessionId);
@@ -2038,8 +2048,11 @@ async function reconcileSessionMessages(entry: SyncEntry, sessionId: string, mes
   return read.finished;
 }
 
-async function reconcileSessionQuestions(entry: SyncEntry, sessionId: string) {
-  if (!isOpencodeV2BaseUrl(entry.input.baseUrl)) return;
+async function listLegacyQuestions(entry: SyncEntry, signal: AbortSignal) {
+  return unwrap(await createSyncClient(entry.input.baseUrl, entry.openworkToken).question.list(undefined, { signal }));
+}
+
+async function reconcileSessionQuestions(entry: SyncEntry, sessionId: string, readLegacy?: () => Promise<QuestionRequest[]>) {
   entry.questionReconciles.get(sessionId)?.abort();
   const controller = new AbortController();
   entry.questionReconciles.set(sessionId, controller);
@@ -2047,8 +2060,11 @@ async function reconcileSessionQuestions(entry: SyncEntry, sessionId: string) {
   const snapshotStartedAt = Date.now();
   const snapshotRevision = getReactQueryClient().getQueryState(questionKey(workspaceId, sessionId))?.dataUpdateCount ?? 0;
   try {
-    const questions = unwrap(await createClientV2(entry.input.baseUrl, undefined, { token: entry.openworkToken })
-      .listSessionQuestions({ sessionID: sessionId }, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]) }));
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+    const questions = isOpencodeV2BaseUrl(entry.input.baseUrl)
+      ? unwrap(await createClientV2(entry.input.baseUrl, undefined, { token: entry.openworkToken })
+        .listSessionQuestions({ sessionID: sessionId }, { signal }))
+      : await (readLegacy?.() ?? listLegacyQuestions(entry, signal));
     if (controller.signal.aborted || syncs.get(syncKey(entry.input)) !== entry) return;
     seedQuestionState(workspaceId, sessionId, questions, { snapshotStartedAt, snapshotRevision });
   } catch {
@@ -2099,9 +2115,11 @@ async function reconcileSessionRunStatuses(
     void refreshWorkspaceRunningJobs(input);
     const records = useSessionActivityStore.getState().recordsByWorkspaceId[input.workspaceId] ?? {};
     const candidates = workspaceRecordsOwned ? Object.keys(records) : [];
+    let legacyQuestions: Promise<QuestionRequest[]> | undefined;
+    const readLegacy = () => legacyQuestions ??= listLegacyQuestions(entry, AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
     for (const sessionId of new Set([...candidates, ...entry.trackedSessionRefs.keys(), ...entry.retainedSessionTimers.keys()])) {
       void reconcileSessionPermissions(entry, sessionId);
-      void reconcileSessionQuestions(entry, sessionId);
+      void reconcileSessionQuestions(entry, sessionId, readLegacy);
       void refreshSessionTodos(input.workspaceId, sessionId);
     }
   }

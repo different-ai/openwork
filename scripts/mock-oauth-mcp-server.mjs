@@ -86,6 +86,8 @@ const drafts = [];
 let agentWorkloads = [];
 let privateSentinels = [];
 let agentRequiredHeader = null;
+// What the mock answers to a request that offers no tools: a title, a summary or a suggested follow-up.
+let agentUtilityReply = "Active session workload";
 const agentReplyGates = new Map();
 const AGENT_REPLY_GATE_TIMEOUT_MS = 60_000;
 let agentRepliesHeld = false;
@@ -267,8 +269,10 @@ function validateAgentWorkloads(value) {
         throw new Error(`agent workload ${promptMarker} allowUnadvertisedTool must be a boolean`);
       }
       if (step.holdUntilReleased !== undefined && typeof step.holdUntilReleased !== "boolean") throw new Error("holdUntilReleased must be a boolean");
+      // Text the agent writes before this tool call, in the same reply, streamed like finalReply.
+      if (step.say !== undefined && (typeof step.say !== "string" || !step.say)) throw new Error(`agent workload ${promptMarker} tool ${step.tool} say must be non-empty text`);
       return { holdUntilReleased: step.holdUntilReleased === true, tool: step.tool.trim(), arguments: structuredClone(step.arguments), argumentsFrom: step.argumentsFrom,
-        allowUnadvertisedTool: step.allowUnadvertisedTool === true };
+        allowUnadvertisedTool: step.allowUnadvertisedTool === true, say: step.say ?? null };
     });
     if (workload.matchAll !== undefined && typeof workload.matchAll !== "boolean")
       throw new Error(`agent workload ${promptMarker} matchAll must be a boolean`);
@@ -693,7 +697,7 @@ async function handleAgentCompletion(req, res, entry) {
     entry.agentCompletion = { ...baseRequest, kind: "utility", promptMarker: matchedMarkers[0] ?? null, toolName: null, arguments: {} };
     agentStream(res, model, [
       agentChunk(model, { role: "assistant" }),
-      agentChunk(model, { content: "Active session workload" }),
+      agentChunk(model, { content: agentUtilityReply }),
       agentChunk(model, {}, "stop"),
     ]);
     return;
@@ -787,6 +791,7 @@ async function handleAgentCompletion(req, res, entry) {
   };
   agentStream(res, model, [
     agentChunk(model, { role: "assistant" }),
+    ...(step.say ? finalReplyChunks({ ...workload, finalReplyChunks: null, finalReply: step.say }).map(content => agentChunk(model, { content })) : []),
     agentChunk(model, {
       tool_calls: [{
         index: 0,
@@ -1523,7 +1528,12 @@ const server = http.createServer(async (req, res) => {
         json(res, 400, { error: "requiredHeader needs a name and value" });
         return;
       }
+      if (body?.utilityReply !== undefined && (typeof body.utilityReply !== "string" || !body.utilityReply)) {
+        json(res, 400, { error: "utilityReply must be non-empty text" });
+        return;
+      }
       agentWorkloads = validateAgentWorkloads(body?.workloads);
+      agentUtilityReply = body?.utilityReply ?? "Active session workload";
       for (const state of agentReplyGates.values()) {
         state.aborted = true;
         releaseAgentReplyWaiters(state, false);

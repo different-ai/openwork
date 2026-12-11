@@ -217,7 +217,7 @@ export async function createV2ContextBridge(
       if (!response.ok) throw new Error("The chat did not accept the event.");
     },
   }) : undefined;
-  let openQuestions = 0;
+  const openQuestions = new Map<string, Promise<void>>();
   const rememberedDriveUploads = new Set<string>();
   const driveApprovalRevisions = new Map<string, number>();
   const driveApprovalEpoch = randomBytes(16).toString("hex");
@@ -306,11 +306,21 @@ export async function createV2ContextBridge(
         const args = form ? { questions: formQuestions(form) } : askArgs.parse(call.input);
         const current = engine?.();
         if (!call.sessionId || !call.caller || !current) throw new Error("OpenWork cannot ask the person from here, so nothing was asked.");
-        if (openQuestions >= MAX_OPEN_QUESTIONS) throw new Error("Too many questions are waiting for answers, so nothing was asked. Wait for the person to answer one first.");
-        const asked = await askWithoutWaiting(current, { directory: call.caller.directory, sessionId: call.sessionId, questions: args.questions, ...(form ? { form } : {}) }, request.signal, questions.signal);
-        openQuestions += 1;
-        void asked.settled.finally(() => { openQuestions -= 1; });
-        return Response.json({ ok: true, id: asked.id, message: "Asked. Their answer arrives as a message in this chat; keep working on what does not depend on it." });
+        questions.signal.throwIfAborted();
+        const key = JSON.stringify([call.caller.directory, call.sessionId]);
+        if (openQuestions.has(key)) return Response.json({ ok: false, message: "A question is already waiting for the person in this chat, so this one was not asked. Carry on with the work that does not depend on it, using your best assumption where you safely can." });
+        if (openQuestions.size >= MAX_OPEN_QUESTIONS) throw new Error("Too many questions are waiting for answers, so nothing was asked. Wait for the person to answer one first.");
+        const reservation = Promise.withResolvers<void>();
+        openQuestions.set(key, reservation.promise);
+        const release = () => { openQuestions.delete(key); reservation.resolve(); };
+        try {
+          const asked = await askWithoutWaiting(current, { directory: call.caller.directory, sessionId: call.sessionId, questions: args.questions, ...(form ? { form } : {}) }, request.signal, questions.signal);
+          void asked.settled.then(release, release);
+          return Response.json({ ok: true, id: asked.id, message: "Asked. Their answer arrives as a message in this chat; keep working on what does not depend on it." });
+        } catch (error) {
+          release();
+          throw error;
+        }
       }
       if (call.name === "openwork_drive_upload") {
         const args = driveUploadSchema.parse(call.input);
@@ -535,5 +545,5 @@ export async function createV2ContextBridge(
   }) : undefined;
   return { url: `http://127.0.0.1:${server.port}/read`, token, browser: { url: browser.url, token: browser.token },
     ...(sandbox ? { sandbox: { url: sandbox.url, token: sandbox.token } } : {}),
-    close: async () => { questions.abort(); eventWatches?.close(); await sandbox?.close(); await browser.close(); await server.stop(); await plugin.dispose(); } };
+    close: async () => { questions.abort(); eventWatches?.close(); await Promise.all(openQuestions.values()); await sandbox?.close(); await browser.close(); await server.stop(); await plugin.dispose(); } };
 }

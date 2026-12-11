@@ -13,15 +13,62 @@ type SessionQuestions = {
   directory?: string;
 };
 
-export async function dismissSessionQuestion(
-  { client, workspaceId, sessionId, directory }: SessionQuestions,
+async function listSessionQuestions({ client, sessionId, directory }: SessionQuestions, options?: { signal: AbortSignal }) {
+  const result = isOpencodeV2Client(client)
+    ? await client.listSessionQuestions({ sessionID: sessionId }, options)
+    : await client.question.list({ directory }, options);
+  return unwrap(result).filter(question => question.sessionID === sessionId);
+}
+
+async function settleAfterQuestionAction(
+  context: SessionQuestions,
+  requestID: string,
+  action: () => Promise<boolean>,
+  options?: { signal: AbortSignal },
+  assertCurrent?: () => void,
+) {
+  try {
+    if (!await action()) throw new Error("The question could not be updated.");
+  } catch (error) {
+    assertCurrent?.();
+    const questions = await listSessionQuestions(context, options).catch(() => undefined);
+    if (!questions || questions.some(question => question.id === requestID)) throw error;
+  }
+  settleQuestionState(context.workspaceId, context.sessionId, requestID);
+}
+
+export function dismissSessionQuestion(
+  context: SessionQuestions,
   requestID: string,
   options?: { signal: AbortSignal },
+  assertCurrent?: () => void,
 ) {
-  unwrap(await (isOpencodeV2Client(client)
+  const { client, sessionId, directory } = context;
+  return settleAfterQuestionAction(context, requestID, async () => unwrap(await (isOpencodeV2Client(client)
     ? client.rejectSessionQuestion({ sessionID: sessionId, requestID }, options)
-    : client.question.reject({ requestID, directory }, options)));
-  settleQuestionState(workspaceId, sessionId, requestID);
+    : client.question.reject({ requestID, directory }, options))), options, assertCurrent);
+}
+
+export function replyToSessionQuestion(context: SessionQuestions, requestID: string, answers: string[][]) {
+  const { client, sessionId, directory } = context;
+  return settleAfterQuestionAction(context, requestID, async () => unwrap(await (isOpencodeV2Client(client)
+    ? client.replySessionQuestion({ sessionID: sessionId, requestID, answers })
+    : client.question.reply({ requestID, directory, answers }))));
+}
+
+export function settleStoppedSessionQuestions(
+  workspaceId: string,
+  sessionId: string,
+  rejected: ReadonlySet<string>,
+  pending: ReadonlySet<string>,
+  snapshotStartedAt: number,
+) {
+  const cached = getReactQueryClient().getQueryData<PendingQuestion[]>(questionKey(workspaceId, sessionId)) ?? [];
+  const gone = new Set(rejected);
+  for (const question of cached) {
+    if (question.receivedAt < snapshotStartedAt && !pending.has(question.id)) gone.add(question.id);
+  }
+  for (const requestID of gone) settleQuestionState(workspaceId, sessionId, requestID);
 }
 
 export async function submitAfterDismissingSessionQuestions<T>(
@@ -30,18 +77,12 @@ export async function submitAfterDismissingSessionQuestions<T>(
   submit: () => Promise<T>,
   submitWithoutQuestion: () => Promise<T> = submit,
 ): Promise<T> {
-  const { client, workspaceId, sessionId, directory } = context;
+  const { workspaceId, sessionId } = context;
   clearPrivateInput(sessionId);
   const options = { signal: AbortSignal.timeout(10_000) };
-  const list = async () => {
-    assertCurrent();
-    const result = isOpencodeV2Client(client)
-      ? await client.listSessionQuestions({ sessionID: sessionId }, options)
-      : await client.question.list({ directory }, options);
-    return unwrap(result).filter(question => question.sessionID === sessionId);
-  };
   const cached = getReactQueryClient().getQueryData<PendingQuestion[]>(questionKey(workspaceId, sessionId)) ?? [];
-  const questions = await list();
+  assertCurrent();
+  const questions = await listSessionQuestions(context, options);
   const listed = new Set(questions.map(question => question.id));
   for (const question of cached) {
     if (!listed.has(question.id) && !isReservedConnectionQuestion(question)) settleQuestionState(workspaceId, sessionId, question.id);
@@ -49,12 +90,7 @@ export async function submitAfterDismissingSessionQuestions<T>(
   for (const question of questions) {
     if (isReservedConnectionQuestion(question)) continue;
     assertCurrent();
-    try {
-      await dismissSessionQuestion(context, question.id, options);
-    } catch (error) {
-      if ((await list()).some(current => current.id === question.id)) throw error;
-      settleQuestionState(workspaceId, sessionId, question.id);
-    }
+    await dismissSessionQuestion(context, question.id, options, assertCurrent);
   }
   assertCurrent();
   return questions.length > 0 || cached.length > 0 ? submit() : submitWithoutQuestion();
