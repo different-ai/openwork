@@ -38,9 +38,11 @@ async function review(api: Api, blob: unknown) {
   return { route, plan, hash: text(field(plan, "planHash"), "plan hash") }
 }
 
-async function apply(api: Api, pending: Awaited<ReturnType<typeof review>>) {
+async function apply(api: Api, pending: Awaited<ReturnType<typeof review>>, expected = "applied") {
   status(await api("POST", `${pending.route}/apply`, { planHash: pending.hash }), 200)
-  assert.equal(field(await settle(api, pending.route), "changeRequest", "status"), "applied")
+  const result = await settle(api, pending.route)
+  assert.equal(field(result, "changeRequest", "status"), expected)
+  return field(result, "report")
 }
 
 async function provider(orgId: string, memberId: string, key: string) {
@@ -93,7 +95,10 @@ test("Desktop Config migration skips missing audiences and imports once, paused,
   const first = await review(dest, blob)
   assert.match(JSON.stringify(first.plan), /A shared member.*Import again after they join/)
   assert.match(JSON.stringify(first.plan), /owner is not an active member/)
-  await apply(dest, first)
+  const firstReport = await apply(dest, first)
+  const firstSkips = list(field(firstReport, "automationReviewSkips"))
+  assert.equal(firstSkips.reduce((total, item) => total + Number(item.count), 0), 2)
+  assert.match(JSON.stringify(firstSkips), /A shared member.*Import again after they join/)
   const [initial] = await rows(b)
   const imported = text(field(initial, "automation", "id"), "imported Automation")
   assert.equal(field(initial, "automation", "ownerMemberId"), destOwner.memberId)
@@ -107,6 +112,20 @@ test("Desktop Config migration skips missing audiences and imports once, paused,
   const edited = status(await b("GET", `/v1/automations/${imported}`), 200)
   assert.equal(field(edited, "automation", "state"), "active")
   const destRecipient = await den.join(target.owner, target.orgId, recipient)
+  // A separately provisioned team is not ready when its roster includes a new
+  // person, or when its entire original roster has yet to sync.
+  const added = createDenTypeId("teamMember")
+  await mysql.execute("INSERT INTO team_member (id, team_id, org_membership_id) VALUES (?,?,?)", [added, destTeam, destRecipient.memberId])
+  const wider = await review(dest, blob)
+  assert.match(JSON.stringify(wider.plan), /destination team includes additional people/)
+  await apply(dest, wider)
+  assert.equal((await rows(b)).length, 1)
+  await mysql.execute("DELETE FROM team_member WHERE team_id = ?", [destTeam])
+  const empty = await review(dest, blob)
+  assert.match(JSON.stringify(empty.plan), /its roster cannot be verified/)
+  await apply(dest, empty)
+  assert.equal((await rows(b)).length, 1)
+  await mysql.execute("INSERT INTO team_member (id, team_id, org_membership_id) VALUES (?,?,?)", [createDenTypeId("teamMember"), destTeam, destOwner.memberId])
   const destEveryone = await den.join(target.owner, target.orgId, source.owner)
   await apply(dest, await review(dest, blob))
   assert.deepEqual(status(await b("GET", `/v1/automations/${imported}`), 200), edited)
@@ -118,11 +137,12 @@ test("Desktop Config migration skips missing audiences and imports once, paused,
   assert.deepEqual(status(await c("GET", `/v1/automations/${everyoneId}/sharing`), 200), { orgWide: true, memberIds: [], teamIds: [] })
   const replay = await review(dest, blob)
   assert.equal(field(replay.plan, "summary", "create"), 0)
-  await apply(dest, replay)
+  const replayReport = await apply(dest, replay)
+  assert.deepEqual(list(field(replayReport, "automationReviewSkips")).map((item) => [item.count, item.alreadyImported]), [[3, true]])
   assert.equal((await rows(b)).length, 2)
 })
 
-test("an alias write failure rolls back the whole item and leaves the request applied with a skip", async () => {
+test("an unexpected alias write failure rolls back the whole item and reports a failed run", async () => {
   const source = await den.createOrg(await den.signUp("Rollback source"), "Rollback source")
   const target = await den.createOrg(await den.signUp("Rollback target"), "Rollback target")
   const creator = await den.newMember(source.owner, source.orgId, "Rollback creator")
@@ -143,9 +163,50 @@ test("an alias write failure rolls back the whole item and leaves the request ap
   const before = await counts()
   await mysql.query("CREATE TRIGGER reject_test_automation_alias BEFORE INSERT ON config_blob_alias FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='synthetic alias failure'")
   try {
-    await apply(dest, pending)
+    const report = await apply(dest, pending, "failed")
+    assert.equal(field(report, "counts", "failed"), 1)
+    assert.equal(field(report, "counts", "skipped"), 0)
+    assert.equal(field(report, "failure", "failure", "code"), "automation_import_failed")
     assert.deepEqual(await counts(), before)
   } finally { await mysql.query("DROP TRIGGER reject_test_automation_alias") }
   await apply(dest, await review(dest, blob))
   assert.equal((await rows(den.as(targetCreator, target.orgId))).length, 1)
+})
+
+test("an oversized Automation selection is never stored; a whole export retains its other areas", async () => {
+  const source = await den.createOrg(await den.signUp("Export limit owner"), "Export size fixture")
+  const api = den.as(source.owner, source.orgId)
+  const baseline = status(await api("GET", "/v1/config-blobs/export"), 200)
+  const originalScope = field(baseline, "scope")
+  assert.ok(Array.isArray(originalScope) && originalScope.length > 0 && !originalScope.includes(area))
+  const modelProvider = await provider(source.orgId, source.owner.memberId, "export-limit-provider")
+  const original = text(field(status(await api("POST", "/v1/automations", {
+    name: "Large fixture template", instructions: "abcdefghij".repeat(9_900),
+    model: { providerId: modelProvider, modelId: "fixture-model" },
+    schedule: { kind: "daily", timezone: "UTC", hour: 10, minute: 30 },
+  }), 201), "automation", "id"), "Automation ID")
+  // Clone the encrypted fixture columns in MySQL without building a giant request.
+  for (let i = 0; i < 54; i++) {
+    const id = createDenTypeId("automation"), revision = createDenTypeId("automationRevision")
+    await mysql.execute("INSERT INTO automation (id, organization_id, owner_member_id, name, state, current_revision_id) VALUES (?,?,?,?, 'inactive', ?)", [id, source.orgId, source.owner.memberId, `Large fixture ${i}`, revision])
+    await mysql.execute(`INSERT INTO automation_revision (id, automation_id, version, instructions, schedule_kind, schedule_config, timezone, provider_id, model_id, action, execution_target, maximum_runtime_ms, digest)
+      SELECT ?,?,1,instructions,schedule_kind,schedule_config,timezone,provider_id,model_id,action,execution_target,maximum_runtime_ms,digest FROM automation_revision WHERE automation_id=?`, [revision, id, original])
+  }
+  const records = async () => {
+    const [exportRows] = await mysql.execute("SELECT id FROM config_blob_export WHERE organization_id = ? ORDER BY id", [source.orgId])
+    return list(exportRows)
+  }
+  const before = await records()
+  const tooLarge = status(await api("GET", `/v1/config-blobs/export?areas=${area}`), 413)
+  assert.equal(field(tooLarge, "error"), "export_too_large")
+  assert.deepEqual(await records(), before)
+  for (const format of ["auto", "zip"]) {
+    const response = await api("GET", `/v1/config-blobs/export?format=${format}`)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get("X-Config-Automations-Omitted"), "size")
+    if (format === "auto") {
+      assert.deepEqual(field(response.body, "scope"), originalScope)
+      assert.ok(list(field(response.body, "omitted")).some((item) => item.area === area))
+    }
+  }
 })

@@ -16,7 +16,7 @@ import { ConfigCreateSkipped, defineConfigArea, type ConfigAreaContext, type Con
 import { ConfigApplyError } from "./route-support.js"
 
 export const AUTOMATIONS_AREA = "members.automations"
-const ALREADY_IMPORTED = "This source Automation was already imported. The destination copy is left as it is."
+export const AUTOMATION_ALREADY_IMPORTED = "This source Automation was already imported. The destination copy is left as it is."
 const MISSING_OWNER = "The owner is not an active member with the same email. Import again after they join."
 const MISSING_MODEL = "The provider or model is not available to this owner. Import again once the provider and model access are available."
 const MISSING_SHARE = "A shared member has not joined or no longer has the same email. Import again after they join."
@@ -113,7 +113,7 @@ async function readTeamRosters(ctx: ConfigAreaContext, ids: TeamId[], tx?: Trans
   return result
 }
 
-async function safeTeamShare(ctx: ConfigAreaContext, id: string, ref: string, rosters?: Record<string, string[]>, tx?: Transaction) {
+async function safeTeamShare(ctx: ConfigAreaContext, id: string, ref: string, rosters?: Record<string, string[]>, tx?: Transaction, newlyCreated = false) {
   const parsed = parseConfigRef(ref)
   const source = rosters?.[digest(ref)]
   if (parsed?.area !== "members.teams" || !source) return null
@@ -124,6 +124,7 @@ async function safeTeamShare(ctx: ConfigAreaContext, id: string, ref: string, ro
   if (!team) return null
   const allowed = new Set(source)
   const destination = (await readTeamRosters(ctx, [team.id], tx)).get(team.id) ?? []
+  if (!newlyCreated && destination.length === 0 && source.length > 0) return null
   return destination.every((person) => allowed.has(person)) ? team.id : null
 }
 
@@ -299,8 +300,6 @@ export const membersAutomationsArea = defineConfigArea({
     const source = ctx.importSource
     const sourceId = op.item.sourceId
     if (!source?.changeRequestId || !sourceId || !validAutomationId(sourceId)) throw new ConfigApplyError("automation_source_required", "The original export source and Automation ID are required.", 400)
-    const prior = await existingAlias(ctx, sourceId)
-    if (prior) throw new ConfigCreateSkipped(ALREADY_IMPORTED)
     const parsed = resolvedSchema.safeParse(op.item.spec)
     if (!parsed.success) throw new ConfigApplyError("invalid_automation_spec", "Invalid Automation definition or reference.", 400)
     const spec = parsed.data
@@ -309,6 +308,7 @@ export const membersAutomationsArea = defineConfigArea({
     const changeRequestId = normalizeDenTypeId("configChangeRequest", source.changeRequestId)
     const organization_id = normalizeDenTypeId("organization", ctx.organizationId)
     try {
+      if (await existingAlias(ctx, sourceId)) throw new ConfigCreateSkipped(AUTOMATION_ALREADY_IMPORTED)
       return await ctx.db.transaction(async (tx) => {
         const owner = await activePerson(ctx, spec.owner.id, spec.owner.$ref, tx)
         if (!owner) throw new ConfigCreateSkipped(MISSING_OWNER)
@@ -327,8 +327,9 @@ export const membersAutomationsArea = defineConfigArea({
           if (!member) throw new ConfigCreateSkipped(MISSING_SHARE)
           if (member.id !== owner.id) members.add(member.id)
         }
-        for (const ref of spec.teams) {
-          const team = await safeTeamShare(ctx, ref.id, ref.$ref, spec.teamRosters, tx)
+        for (const [index, ref] of spec.teams.entries()) {
+          const newlyCreated = op.newlyCreatedRefPaths?.includes(`teams[${index}]`) ?? false
+          const team = await safeTeamShare(ctx, ref.id, ref.$ref, spec.teamRosters, tx, newlyCreated)
           if (!team) throw new ConfigCreateSkipped("The shared team changed after Review. Review its audience before retrying.")
           teams.add(team)
         }
@@ -351,14 +352,14 @@ export const membersAutomationsArea = defineConfigArea({
       })
     } catch (error) {
       if (isDuplicateEntry(error)) {
-        const winner = await existingAlias(ctx, sourceId)
-        if (winner) throw new ConfigCreateSkipped(ALREADY_IMPORTED)
+        const winner = await existingAlias(ctx, sourceId).catch(() => null)
+        if (winner) throw new ConfigCreateSkipped(AUTOMATION_ALREADY_IMPORTED)
       }
       if (error instanceof ConfigApplyError || error instanceof ConfigCreateSkipped) throw error
       if (error instanceof Error && error.message === "automation_desktop_disabled") throw new ConfigCreateSkipped(DESKTOP_DISABLED)
       if (error instanceof Error && (error.message === "config_import_model_unavailable" || ["model_access_lost", "provider_unavailable", "owner_membership_lost"].includes(error.name))) throw new ConfigCreateSkipped(MISSING_MODEL)
       // The item transaction rolled back. Never include SQL/codec errors or instructions in reports.
-      throw new ConfigCreateSkipped("The Automation could not be saved. No changes were made for this item. Import again to retry.")
+      throw new ConfigApplyError("automation_import_failed", "The Automation could not be saved. No changes were made for this item. Import again to retry.", 409)
     }
   },
 })

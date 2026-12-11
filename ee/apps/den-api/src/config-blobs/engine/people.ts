@@ -227,6 +227,7 @@ export function createPeopleRedactor(people: ReadonlyMap<string, string>): Peopl
           : null,
         items: report.items.map((item) => reportItem(view, item)),
         warnings: report.warnings.map(view.text),
+        ...(report.automationReviewSkips ? { automationReviewSkips: report.automationReviewSkips.map((entry) => ({ ...entry, reason: view.text(entry.reason) })) } : {}),
         requestedBy: report.requestedBy ? { ...report.requestedBy, name: null } : null,
         runsAs: report.runsAs ? { ...report.runsAs, name: null } : null,
       }

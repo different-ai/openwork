@@ -142,6 +142,7 @@ const reportSchema = z.object({
   })),
   warnings: z.array(z.string()),
   afterRevs: z.record(z.string(), z.string()).optional(),
+  automationReviewSkips: z.array(z.object({ reason: z.string(), count: z.number().int(), alreadyImported: z.boolean() })).optional(),
 }).meta({ ref: "ConfigApplyReport" })
 
 const blobSchema = z.object({
@@ -375,7 +376,9 @@ export function registerOrgConfigBlobRoutes<T extends { Variables: OrgRouteVaria
         const { org, caller } = await configCaller(c, getConfigTokenAreas(c))
         const query = c.req.valid("query")
         const payload = await exportConfigDownload(org, caller, parseAreaList(query.areas), query.format ?? "auto")
-        return downloadAttachment(payload, `openwork-config-${org.slug}-${today()}`)
+        const response = downloadAttachment(payload, `openwork-config-${org.slug}-${today()}`)
+        if (payload.automationOmission) response.headers.set("X-Config-Automations-Omitted", payload.automationOmission)
+        return response
       } catch (error) {
         return refusal(error)
       }

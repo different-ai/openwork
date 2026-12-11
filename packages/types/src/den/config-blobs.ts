@@ -533,6 +533,7 @@ export type ConfigApplyReport = {
   items: ConfigApplyReportItem[];
   warnings: string[];
   afterRevs?: Record<string, string>;
+  automationReviewSkips?: Array<{ reason: string; count: number; alreadyImported: boolean }>;
 };
 
 /** Organization settings for config change requests (GET/PATCH `/v1/config-blobs/settings`). */

@@ -34,6 +34,7 @@ export function ConfigExportSection() {
   const [selected, setSelected] = useState<Set<ConfigAreaKey>>(new Set());
   const [preparing, setPreparing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [omission, setOmission] = useState<{ orgId: string; message: string } | null>(null);
   const descriptionId = useId();
 
   const selectedAreas = exportable.filter((area) => selected.has(area.key));
@@ -58,9 +59,16 @@ export function ConfigExportSection() {
     if (!orgId || disabledReason) return;
     setPreparing(true);
     setError(null);
+    setOmission(null);
     try {
       const path = configBlobPaths.export(wholeOrganization ? null : exportAreasParam(areas, selected));
-      await download(path, configExportFileName(activeOrg?.slug), EXPORT_FAILED);
+      await download(path, configExportFileName(activeOrg?.slug), EXPORT_FAILED, (reason) => {
+        const message = reason === "size" ? "Downloaded without Desktop Automations: including them would exceed the file limit. Try exporting them separately."
+          : reason === "permission" ? "Downloaded without Desktop Automations: your account does not have permission to export them."
+          : reason === "token-scope" ? "Downloaded without Desktop Automations: this Config token does not include that area."
+          : null;
+        if (message) setOmission({ orgId, message });
+      });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : EXPORT_FAILED);
     } finally {
@@ -101,6 +109,7 @@ export function ConfigExportSection() {
           onChange={(next) => {
             setWholeOrganization(next);
             setError(null);
+    setOmission(null);
           }}
           testId="config-export-whole"
         />
@@ -183,6 +192,7 @@ export function ConfigExportSection() {
         </section>
       )}
 
+      {omission && omission.orgId === orgId ? <DenNotice tone="neutral" message={omission.message} /> : null}
       {error ? <DenNotice tone="error" message={error} /> : null}
     </section>
   );

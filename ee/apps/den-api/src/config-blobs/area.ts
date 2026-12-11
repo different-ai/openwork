@@ -48,6 +48,7 @@ export type ConfigApplyOp =
       kind: "create"
       item: ResolvedConfigItem
       preferredId?: string
+      newlyCreatedRefPaths?: string[]
     }
   | {
       kind: "update"

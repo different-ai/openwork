@@ -65,7 +65,7 @@ import { resolvePermissionsForMember } from "../permissions/resolve.js"
 import { configActorForMembership } from "./actor.js"
 import { APPROVAL_EXPIRED_ERROR, applyingApproval, approvalExpired, approvalsSatisfied, createClaimedChangeRequestApplier, currentApprovals } from "./apply-claim.js"
 import type { ConfigActor, ConfigArea, ConfigAreaContext, ConfigItem } from "./area.js"
-import { AUTOMATIONS_AREA, importedAutomationIds } from "./areas/members-automations.js"
+import { AUTOMATION_ALREADY_IMPORTED, AUTOMATIONS_AREA, importedAutomationIds } from "./areas/members-automations.js"
 import { ConfigApplyError } from "./areas/route-support.js"
 import { computeLegacySkillTargetRevs } from "./areas/plugins-skills.js"
 import { ConfigArchiveError, serializeConfigBlobForDownload, type ConfigDownloadPayload } from "./archive.js"
@@ -327,7 +327,9 @@ async function assembleBlob(org: Pick<ConfigOrganization, "id" | "slug" | "name"
   return blob
 }
 
-export async function exportBlob(org: ConfigOrganization, caller: ConfigCaller, areas: readonly ConfigAreaKey[] | null): Promise<ConfigBlob> {
+type AutomationOmission = "size" | "permission" | "token-scope"
+
+export async function exportBlob(org: ConfigOrganization, caller: ConfigCaller, areas: readonly ConfigAreaKey[] | null, onAutomationOmitted?: (reason: AutomationOmission) => void): Promise<ConfigBlob> {
   const deployment = configDeployment()
   const requested = areas ?? CONFIG_AREAS.map((area) => area.key)
   const omitted: Array<{ area: ConfigAreaKey; reason: string }> = []
@@ -337,7 +339,10 @@ export async function exportBlob(org: ConfigOrganization, caller: ConfigCaller, 
     const unsupported = area ? unsupportedReason(area, deployment, org.features)?.replace(/ here$/, ` in ${org.name}`) ?? null : "not available on this server"
     if (!area || unsupported) omitted.push({ area: key, reason: unsupported ?? "not available on this server" })
     else if (!tokenAllows(caller.tokenAreas, key) || !caller.can(area.viewPermission)) {
-      if (areas === null && key === AUTOMATIONS_AREA) continue
+      if (key === AUTOMATIONS_AREA) {
+        onAutomationOmitted?.(tokenAllows(caller.tokenAreas, key) ? "permission" : "token-scope")
+        if (areas === null) continue
+      }
       omitted.push({ area: key, reason: !tokenAllows(caller.tokenAreas, key) ? "outside this config token's areas" : `needs the ${area.viewPermission} permission` })
     } else keys.push(key)
   }
@@ -355,6 +360,7 @@ export async function exportBlob(org: ConfigOrganization, caller: ConfigCaller, 
       error: "export_too_large", bytes: automationExportBytes,
       message: "This selection with Desktop Automations exceeds the Config file limit. Export fewer areas, or arrange a separate migration if Automations alone exceed the limit.",
     })
+    onAutomationOmitted?.("size")
     const previousAreas = included.filter(({ area }) => area.key !== AUTOMATIONS_AREA)
     const reason = "Adding Desktop Automations would exceed the Config file limit. They were left out. Try exporting them separately."
     const withNotice = await assembleBlob(org, previousAreas, [...omitted, { area: AUTOMATIONS_AREA, reason }])
@@ -383,9 +389,10 @@ export async function exportConfigDownload(
   caller: ConfigCaller,
   areas: readonly ConfigAreaKey[] | null,
   format: "auto" | "zip" = "auto",
-): Promise<ConfigDownloadPayload> {
-  const blob = await exportBlob(org, caller, areas)
-  return serializeForDownload(org.id, blob, format)
+): Promise<ConfigDownloadPayload & { automationOmission?: AutomationOmission }> {
+  let automationOmission: AutomationOmission | undefined
+  const blob = await exportBlob(org, caller, areas, (reason) => { automationOmission = reason })
+  return { ...await serializeForDownload(org.id, blob, format), ...(automationOmission ? { automationOmission } : {}) }
 }
 
 export async function downloadBeforeSnapshot(
@@ -987,7 +994,7 @@ async function planChangeRequest(row: PlanSource, overrides: { decisions?: Confi
   if (areas[AUTOMATIONS_AREA]) {
     const imported = await importedAutomationIds(ctx)
     planInput.preflight = new Map(areas[AUTOMATIONS_AREA].items.flatMap((item) => item.id && imported.has(item.id)
-      ? [[preflightKey(AUTOMATIONS_AREA, item.id), { skip: "This source Automation was already imported. The destination copy is left as it is." }]] as const : []))
+      ? [[preflightKey(AUTOMATIONS_AREA, item.id), { skip: AUTOMATION_ALREADY_IMPORTED }]] as const : []))
   }
   let result = buildPlan(planInput)
   if (result.fatalErrors.length === 0) {
@@ -1602,6 +1609,15 @@ async function applyClaimedChangeRequestAsActor(claim: ClaimedChangeRequest, app
   const names = await loadMemberNames(organizationId, [requestedBy.memberId, actor.memberId])
   const startedAt = new Date()
   const requestedByApiKeyName = requestedBy.apiKeyId ? await apiKeyName(requestedBy.apiKeyId) : null
+  const automationReviewSkips = new Map<string, NonNullable<ConfigApplyReport["automationReviewSkips"]>[number]>()
+  for (const item of claim.plan?.areas.find((area) => area.area === AUTOMATIONS_AREA)?.items ?? []) {
+    if (item.op !== "skip") continue
+    // The last reason is the preflight or explicit skip, not the matching diagnostics.
+    const reason = storedError(item.reasons?.at(-1) ?? "Left out during Review.")
+    const existing = automationReviewSkips.get(reason)
+    if (existing) existing.count++
+    else automationReviewSkips.set(reason, { reason, count: 1, alreadyImported: reason === AUTOMATION_ALREADY_IMPORTED })
+  }
   const baseReport: ConfigApplyReport = {
     runId: "",
     attempt: 0,
@@ -1614,6 +1630,7 @@ async function applyClaimedChangeRequestAsActor(claim: ClaimedChangeRequest, app
     failure: null,
     items: pendingReportItems(execution),
     warnings: [],
+    ...(automationReviewSkips.size ? { automationReviewSkips: [...automationReviewSkips.values()] } : {}),
   }
   const runRow = await createApplyRun({
     organizationId,

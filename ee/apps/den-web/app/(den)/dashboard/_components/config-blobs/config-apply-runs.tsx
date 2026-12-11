@@ -55,6 +55,9 @@ function ApplyRun({ run, areaLabel, canRestore, defaultOpen }: {
   const failure = runFailure(run, areaLabel);
   const irreversible = runIrreversible(run, areaLabel);
   const paused = run.items.filter((item) => item.area === "members.automations" && item.status === "applied" && item.op === "create").length;
+  const reviewSkips = run.automationReviewSkips ?? [];
+  const alreadyImported = reviewSkips.reduce((total, skip) => total + (skip.alreadyImported ? skip.count : 0), 0);
+  const leftOut = reviewSkips.reduce((total, skip) => total + (skip.alreadyImported ? 0 : skip.count), 0);
   const warnings = [...run.warnings, ...run.items.flatMap((item) => item.warnings.map((warning) => `${item.name}: ${warning}`))];
   return (
     <details className="group py-2" open={defaultOpen} data-testid="config-apply-run" data-status={run.status} data-attempt={run.attempt}>
@@ -64,6 +67,8 @@ function ApplyRun({ run, areaLabel, canRestore, defaultOpen }: {
         <DenChip tone={status.tone} spinning={run.status === "running"}>{status.label}</DenChip>
         <span className="text-gray-500">{formatRunCounts(run.counts)}</span>
         {paused > 0 ? <span className="text-gray-500">{paused} Desktop {paused === 1 ? "Automation imported" : "Automations imported"} paused. Owners manage and turn them on in OpenWork Desktop.</span> : null}
+        {leftOut > 0 ? <span className="text-gray-500">{leftOut} {leftOut === 1 ? "Automation" : "Automations"} left out in Review; see reasons below.</span> : null}
+        {alreadyImported > 0 ? <span className="text-gray-500">{alreadyImported} {alreadyImported === 1 ? "Automation" : "Automations"} already imported.</span> : null}
         <span className="ml-auto text-gray-500">
           {formatRelativeTime(run.startedAt)}{duration ? `, took ${duration}` : ""}
         </span>
@@ -80,6 +85,12 @@ function ApplyRun({ run, areaLabel, canRestore, defaultOpen }: {
           <div className="text-[12px] text-gray-700" data-testid="config-apply-run-irreversible">
             <p className="font-medium text-gray-900">{RESTORE_ACTION_LABEL} can't undo:</p>
             <ul className="list-disc pl-4">{irreversible.map((line) => <li key={line}>{line}</li>)}</ul>
+          </div>
+        ) : null}
+        {reviewSkips.length > 0 ? (
+          <div className="text-[12px] text-gray-600" data-testid="config-automation-review-skips">
+            <p className="font-medium text-gray-900">Desktop Automations left out in Review</p>
+            <ul className="list-disc pl-4">{reviewSkips.map(({ reason, count }) => <li key={reason}>{count}: {reason}</li>)}</ul>
           </div>
         ) : null}
         {warnings.length > 0 ? (

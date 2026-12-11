@@ -171,8 +171,9 @@ async function toApplyOp(
     if (!op.targetId || !op.previous) throw new Error("update without a target")
     return { kind: "update", targetId: op.targetId, item, previous: op.previous, changes: op.changes, secretPaths: op.secretPaths }
   }
-  if (op.preferredId && opts.isIdFree && await opts.isIdFree(op.preferredId, op.area)) return { kind: "create", item, preferredId: op.preferredId }
-  return { kind: "create", item }
+  const newlyCreatedRefPaths = op.refs.flatMap((ref) => ref.resolution.kind === "planned" ? [ref.path] : [])
+  const preferredId = op.preferredId && opts.isIdFree && await opts.isIdFree(op.preferredId, op.area) ? op.preferredId : undefined
+  return { kind: "create", item, ...(preferredId ? { preferredId } : {}), ...(newlyCreatedRefPaths.length ? { newlyCreatedRefPaths } : {}) }
 }
 
 export function resolveSpec(
