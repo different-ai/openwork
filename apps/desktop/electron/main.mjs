@@ -1991,6 +1991,9 @@ async function bootRuntimeForSelectedWorkspace() {
       workspacePaths,
     });
   } catch (error) {
+    // A slow engine is not evidence that the selected workspace is broken.
+    // Don't spend another startup budget or silently switch the user's folder.
+    if (error?.code === "ENGINE_START_TIMEOUT") throw error;
     const fallback = list.workspaces.find((entry) => {
       const candidatePath = String(entry?.path ?? "").trim();
       return candidatePath && candidatePath !== workspaceRoot;
