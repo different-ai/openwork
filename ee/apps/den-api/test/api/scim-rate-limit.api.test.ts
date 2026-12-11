@@ -1,0 +1,171 @@
+import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import { after, test } from "node:test"
+import { and, eq, sql } from "@openwork-ee/den-db/drizzle"
+import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
+import { AuthAccountTable, AuthUserTable, ExternalIdentityTable, MemberTable, RateLimitTable, SsoProviderTable } from "@openwork-ee/den-db/schema"
+import { bootDen, field, list, text } from "./harness.js"
+
+const den = await bootDen({ http: true, env: { OPENWORK_DEV_MODE: "0", NODE_ENV: "production" } })
+after(() => den.close())
+const { db } = await import("../../src/db.js")
+const { SCIM_ORGANIZATION_RATE_LIMIT, SCIM_RATE_LIMIT_WINDOW_MS } = await import("../../src/scim-rate-limit.js")
+
+const USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User"
+const ERROR_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:Error"
+const USERS = "/api/auth/scim/v2/Users"
+const IP = "192.0.2.41"
+
+async function scimOrg(label: string) {
+  const { orgId, owner } = await den.createOrg(await den.signUp(`${label} Owner`), `${label} Directory`)
+  const domain = `${label.toLowerCase()}-${den.stamp}.test`
+  const saml = await den.as(owner, orgId)("POST", "/v1/sso/saml", {
+    issuer: `http://127.0.0.1/saml/${label}-${den.stamp}`,
+    domain,
+    entryPoint: `https://login.example.test/${label}/saml2`,
+    cert: "fixture-signing-certificate",
+    audience: "http://127.0.0.1:8790",
+  })
+  assert.equal(saml.status, 201, "configure fixture SAML")
+  await db.update(SsoProviderTable).set({ domainVerified: true }).where(eq(SsoProviderTable.organizationId, normalizeDenTypeId("organization", orgId)))
+  await den.arrangeSsoConnectionEnabled(orgId)
+  const issued = await den.as(owner, orgId)("POST", "/v1/scim/token")
+  assert.equal(issued.status, 201, "issue fixture SCIM token")
+  return { orgId: normalizeDenTypeId("organization", orgId), domain, bearer: text(field(issued.body, "scimToken"), "SCIM token") }
+}
+
+function scim(origin: string, method: "GET" | "POST", path: string, bearer?: string, body?: unknown) {
+  return den.request(null, method, `${origin}${path}`, {
+    headers: {
+      "x-real-ip": IP,
+      "user-agent": "Okta SCIM Client 1.0.0",
+      accept: "application/scim+json, application/json",
+      "content-type": "application/scim+json",
+      ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
+    },
+    body,
+  })
+}
+
+function assertThrottled(call: Awaited<ReturnType<typeof scim>>) {
+  assert.equal(call.status, 429)
+  assert.deepEqual(field(call.body, "schemas"), [ERROR_SCHEMA])
+  assert.equal(field(call.body, "status"), "429")
+  assert.equal(call.headers.get("content-type"), "application/scim+json")
+  assert.equal(call.headers.get("cache-control"), "no-store")
+  const retryAfter = call.headers.get("retry-after") ?? ""
+  assert.match(retryAfter, /^[1-9]\d*$/)
+  assert.ok(Number(retryAfter) <= 60)
+}
+
+test("SCIM admits an Okta-shaped burst across two API processes, with isolated quotas and intact sign-in limits", { timeout: 90_000 }, async (t) => {
+  // The harness has already set the disposable MySQL URL and cleared Redis.
+  // A second OS process serves the same app and has no in-memory state in common.
+  const replica = spawn(process.execPath, ["--conditions=development", "--import", "tsx", "--input-type=module", "-e", `
+    import { serve } from "@hono/node-server"
+    import app from "./src/app.ts"
+    serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 }, ({ port }) => process.send?.(port))
+  `], { cwd: new URL("../../", import.meta.url), stdio: ["ignore", "ignore", "ignore", "ipc"] })
+  const exited = once(replica, "close")
+  t.after(async () => {
+    replica.kill()
+    await exited
+  })
+  const [port] = await Promise.race([
+    once(replica, "message"),
+    exited.then(([code]) => { throw new Error(`Second Den API process exited (${code})`) }),
+  ])
+  assert.ok(typeof port === "number" && port > 0)
+  const origins = ["", `http://127.0.0.1:${port}`]
+  const alpha = await scimOrg("Alpha")
+  const beta = await scimOrg("Beta")
+  const before = Date.now()
+  const createdIds: string[] = []
+  const cohortSize = 120
+  const usersPerBatch = 4
+  for (let start = 0; start < cohortSize; start += usersPerBatch) {
+    const ids = await Promise.all(Array.from({ length: usersPerBatch }, async (_, offset) => {
+      const index = start + offset
+      const email = `directory-${index}@${alpha.domain}`
+      const query = new URLSearchParams({ filter: `userName eq "${email}"`, startIndex: "1", count: "100" })
+      const lookup = await scim(origins[index % 2]!, "GET", `${USERS}?${query}`, alpha.bearer)
+      assert.equal(lookup.status, 200, `lookup ${index}`)
+      assert.equal(field(lookup.body, "totalResults"), 0)
+      const created = await scim(origins[(index + 1) % 2]!, "POST", USERS, alpha.bearer, {
+        schemas: [USER_SCHEMA],
+        userName: email,
+        name: { givenName: `Directory ${index}`, familyName: "Test" },
+        displayName: `Directory ${index} Test`,
+        emails: [{ primary: true, value: email, type: "work" }],
+        externalId: `directory-${index}`,
+        active: true,
+      })
+      assert.equal(created.status, 201, `creation ${index}`)
+      return text(field(created.body, "id"), "provisioned user ID")
+    }))
+    createdIds.push(...ids)
+  }
+  const durationMs = Date.now() - before
+  assert.ok(durationMs < SCIM_RATE_LIMIT_WINDOW_MS, "240 requests must land within one rate-limit window")
+  t.diagnostic(`120 lookups (200) + 120 creations (201) across two HTTP processes in ${durationMs} ms; zero 429`)
+
+  const users = await db.select({ id: AuthUserTable.id }).from(AuthUserTable)
+    .where(sql`${AuthUserTable.email} like ${`directory-%@${alpha.domain}`}`)
+  const members = await db.select({ id: MemberTable.userId, removed: MemberTable.removedAt }).from(MemberTable)
+    .where(eq(MemberTable.organizationId, alpha.orgId)).then((rows) => rows.filter((row) => row.id !== null && createdIds.includes(row.id) && !row.removed))
+  const identities = await db.select({ id: ExternalIdentityTable.userId, externalId: ExternalIdentityTable.externalId }).from(ExternalIdentityTable)
+    .where(and(eq(ExternalIdentityTable.organizationId, alpha.orgId), eq(ExternalIdentityTable.active, true)))
+  const accounts = await db.select({ id: AuthAccountTable.userId }).from(AuthAccountTable)
+    .innerJoin(AuthUserTable, eq(AuthAccountTable.userId, AuthUserTable.id))
+    .where(sql`${AuthUserTable.email} like ${`directory-%@${alpha.domain}`}`)
+  const expected = [...new Set(createdIds)].sort()
+  assert.equal(expected.length, cohortSize)
+  for (const projection of [users, members, identities, accounts]) {
+    assert.deepEqual(projection.map((row) => row.id).sort(), expected)
+  }
+  assert.equal(new Set(identities.map((row) => row.externalId)).size, cohortSize)
+  t.diagnostic("MySQL: 120 distinct and matching users, SCIM accounts, active memberships, and external identities")
+
+  const key = `scim:organization:${alpha.orgId}`
+  const [quota] = await db.select().from(RateLimitTable).where(eq(RateLimitTable.key, key))
+  assert.equal(quota?.count, 240, "both processes consumed the same MySQL quota")
+  // Put the existing row near the cap without needing hundreds of extra reads.
+  await db.update(RateLimitTable).set({ count: SCIM_ORGANIZATION_RATE_LIMIT - 1, lastRequest: Date.now() - 15_000 })
+    .where(eq(RateLimitTable.key, key))
+  const capped = await Promise.all(origins.map((origin) => scim(origin, "GET", `${USERS}/${expected[0]}`, alpha.bearer)))
+  assert.deepEqual(capped.map((call) => call.status).sort(), [200, 429])
+  const throttled = capped.find((call) => call.status === 429)!
+  assertThrottled(throttled)
+  const retry = Number(throttled.headers.get("retry-after"))
+  assert.ok(retry >= 42 && retry <= 45, "Retry-After counts down to the window end, not a fresh minute")
+
+  const groups = "/api/auth/scim/v2/Groups"
+  assertThrottled(await scim(origins[1]!, "GET", groups, alpha.bearer))
+  const unrelated = await scim(origins[1]!, "GET", USERS, beta.bearer)
+  assert.equal(unrelated.status, 200, "another organization on the same IP is not throttled")
+  assert.equal(list(field(unrelated.body, "Resources")).length, 0)
+
+  const discovery = "/api/auth/scim/v2/ServiceProviderConfig"
+  assert.equal((await scim(origins[0]!, "GET", discovery)).status, 200, "public discovery remains available")
+  for (let index = 1; index < 21; index += 1) {
+    const call = await scim(origins[index % 2]!, "GET", index % 2 ? USERS : groups, index % 2 ? "invalid" : undefined)
+    if (index === 20) assertThrottled(call)
+    else assert.equal(call.status, 401)
+  }
+  assertThrottled(await scim(origins[0]!, "GET", discovery))
+  assert.equal((await scim(origins[1]!, "GET", USERS, beta.bearer)).status, 200, "invalid traffic does not consume a valid organization's quota")
+
+  await db.update(RateLimitTable).set({ lastRequest: Date.now() - SCIM_RATE_LIMIT_WINDOW_MS }).where(eq(RateLimitTable.key, key))
+  assert.equal((await scim(origins[1]!, "GET", `${USERS}/${expected[0]}`, alpha.bearer)).status, 200, "requests recover at the window boundary")
+
+  for (let index = 0; index < 6; index += 1) {
+    const signIn = await den.request(null, "POST", `${origins[index % 2]}/api/auth/sign-in/email`, {
+      headers: { "x-real-ip": IP },
+      body: { email: `not-a-user@${alpha.domain}`, password: "Unsuccessful-fixture-password!" },
+    })
+    assert.equal(signIn.status, index < 5 ? 401 : 429, `sign-in attempt ${index + 1}`)
+    if (index === 5) assert.match(signIn.headers.get("retry-after") ?? "", /^[1-9]\d*$/)
+  }
+  t.diagnostic("one slot claimed once across processes; standard countdown, tenant/IP separation, reset and strict sign-in verified")
+})
