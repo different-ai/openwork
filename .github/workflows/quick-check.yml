@@ -297,6 +297,11 @@ jobs:
         run: pnpm --dir packages/email test
       - name: Build the Den API's workspace dependencies
         run: pnpm --filter @openwork-ee/den-api build:workspace-dependencies
+      - name: Test the shipped Den DB codec and Den API startup fence
+        run: |
+          node --test ee/packages/den-db/test/supplementary-text.packaged.test.mjs
+          pnpm --filter @openwork-ee/den-db exec node --import tsx --test test/supplementary-text.test.ts test/supplementary-text-repair.test.ts
+          pnpm --filter @openwork-ee/den-api exec node --import tsx --test test/server-supplementary-text.test.ts
       - name: Test Slack file uploads against a mocked Slack
         run: pnpm --filter @openwork-ee/den-api test:slack-uploads
       - name: Test Den remote session report classification

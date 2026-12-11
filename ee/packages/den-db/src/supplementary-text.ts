@@ -9,18 +9,33 @@ const FOLDED_PAIR = new RegExp(FOLDED_PAIR_PATTERN, "g")
 const FOLDED_HALF = /[-]/
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 
-let foldingEnabled = false
+const stateKey = Symbol.for("@openwork-ee/den-db/supplementary-text-state")
+type CodecState = { foldingEnabled: boolean }
+
+function isCodecState(value: unknown): value is CodecState {
+  return typeof value === "object" && value !== null && "foldingEnabled" in value && typeof value.foldingEnabled === "boolean"
+}
+
+function processWideCodecState() {
+  const existing: unknown = Reflect.get(globalThis, stateKey)
+  if (isCodecState(existing)) return existing
+  const initial = { foldingEnabled: false }
+  Object.defineProperty(globalThis, stateKey, { value: initial })
+  return initial
+}
+
+const state = processWideCodecState()
 
 /**
  * Turns folding on when the database cannot store characters above U+FFFF
  * (for example a utf8mb3 column), so emoji are kept instead of failing the write.
  */
 export function setSupplementaryTextFolding(enabled: boolean) {
-  foldingEnabled = enabled
+  state.foldingEnabled = enabled
 }
 
 export function supplementaryTextFoldingEnabled() {
-  return foldingEnabled
+  return state.foldingEnabled
 }
 
 /** Rewrites each character above U+FFFF as two private-use characters that a utf8mb3 column can store. */
@@ -48,7 +63,7 @@ export function unfoldSupplementaryCharacters(value: string) {
 }
 
 export function supplementaryTextToDriver(value: string, limit: { maxChars?: number; maxBytes?: number }) {
-  if (!foldingEnabled) return value
+  if (!state.foldingEnabled) return value
   const maxChars = limit.maxChars ?? Infinity
   const maxBytes = limit.maxBytes ?? Infinity
   const stored = foldSupplementaryCharacters(value)
@@ -69,7 +84,9 @@ export function supplementaryTextToDriver(value: string, limit: { maxChars?: num
 
 /**
  * A text or varchar column that keeps emoji and other characters above U+FFFF
- * even on a database whose column character set cannot store them.
+ * even on a database whose column character set cannot store them. Reads always
+ * decode historical pairs, including after a charset-only upgrade. Untagged
+ * literal pairs in the reserved range are indistinguishable from folded text.
  */
 export const supplementaryTextColumn = (columnName: string, options: { length?: number } = {}) =>
   customType<{ data: string; driverData: string }>({
@@ -80,6 +97,6 @@ export const supplementaryTextColumn = (columnName: string, options: { length?: 
       return supplementaryTextToDriver(value, options.length === undefined ? { maxBytes: 65_535 } : { maxChars: options.length })
     },
     fromDriver(value) {
-      return foldingEnabled ? unfoldSupplementaryCharacters(value) : value
+      return unfoldSupplementaryCharacters(value)
     },
   })(columnName)

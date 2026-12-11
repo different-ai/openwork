@@ -84,14 +84,20 @@ that the matching pairs should be decoded. With writers fenced, set
 Without that opt-in or a marker for an interrupted folded rewrite, bootstrap
 leaves matching pairs unchanged.
 
-Both conversion modes record a marker before altering columns. It blocks Den
-startup until the Job finishes. A retry resumes the recorded mode, even if all
-seven columns are already `utf8mb4`, and still requires the writer
-acknowledgement. A charset-only retry preserves stored text unless you explicitly
-opt in to decoding. If any rewrite update detects a conflict or the final scan
-finds a remaining pair, the Job fails and leaves the marker in place. Verify the
-fence before rerunning. Do not remove the marker manually. Reset both flags after
-the maintenance run.
+Both conversion modes record a durable pending state before altering columns.
+Bootstrap also recognizes legacy markers and records their pending state before
+refusing an upgrade without the writer acknowledgement. A retry resumes the
+recorded mode, even if all seven columns are already `utf8mb4`, and still
+requires the acknowledgement. A charset-only retry preserves stored bytes unless
+you explicitly opt in to decoding. If a rewrite detects a conflict or the final
+scan finds a remaining pair, the Job fails and the fence remains in place. Verify
+the fence before rerunning. Do not edit the control row or remove the marker
+manually. Reset both flags after the maintenance run.
+
+Den decodes historical folded pairs on reads, even after charset-only conversion.
+This restores the original read behavior: two literal private-use characters
+matching the reserved pair pattern also display as the corresponding Unicode
+character. It does not modify the stored bytes.
 
 Pre-migration checks inspect only target tables that already exist. After
 migrations run, all seven target columns must be present. The packaged bootstrap
@@ -103,15 +109,21 @@ state. For an empty database with a legacy default, stop writers and set
 `DEN_DB_UTF8MB4_WRITERS_STOPPED=1` before replay. The runner changes the empty
 database default to `utf8mb4` before creating tables.
 
-Den checks the repair marker and target column charsets before starting HTTP or
-workers. The runtime account needs access to the seven target columns and to
-query `__openwork_supplementary_text_repair` if it exists. Table-scoped grants
-that deny the marker query will block startup even when the marker is absent.
-Verify access with the runtime account during rehearsal. Den retries transient
-connection errors within a 15-second budget. For
-`db_unreachable` or `timeout`, check MySQL connectivity and availability; for
-`query_failed`, check the reported code and metadata access; for
-`repair_incomplete`, finish the migration with writers stopped before restarting.
+Before deploying the new TCP API, run the matching bootstrap even on an already
+native database. It verifies the seven target columns and legacy marker state
+under the migration account and initializes the reserved `text-repair` row in
+`den_instance`. Do not run an older migration binary against this database after
+that handoff. The runtime user needs `SELECT` on `den_instance` and access to the
+seven target columns. It does not need any privilege on the temporary marker.
+
+Den serves `/health` as soon as it listens. It returns 503 on `/ready` and other
+API requests and does not start workers until the check passes. It retries
+transient failures for up to 15 seconds. For `transient_db_error` or `timeout`,
+check MySQL connectivity and restart Den after the database recovers. For
+`query_failed` or `metadata_incomplete`, check the reported code and metadata
+access. For `repair_incomplete` or `repair_state_unknown`, run the matching
+bootstrap with the migration account before restarting. If a repair is pending,
+keep writers fenced until it completes.
 
 ### Resuming an interrupted Helm or Cloud migration
 

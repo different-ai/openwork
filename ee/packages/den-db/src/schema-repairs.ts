@@ -295,14 +295,32 @@ function isMissingTableError(error: unknown) {
   return typeof error === "object" && error !== null && "errno" in error && error.errno === 1146
 }
 
+const REPAIR_CONTROL_KEY = "text-repair"
+type RepairControlState = "clear" | "charset" | "decode"
+
+async function readRepairControl(executor: Executor) {
+  const rows = await executor.query("SELECT instance_id AS state FROM den_instance WHERE singleton = ?", [REPAIR_CONTROL_KEY])
+  if (rows.length === 0) return
+  const state = rows[0]?.state
+  if (rows.length === 1 && (state === "clear" || state === "charset" || state === "decode")) return state
+  throw Object.assign(new Error("Invalid supplementary text repair control state; rerun the database migration job."), {
+    code: "SUPPLEMENTARY_TEXT_REPAIR_STATE_UNKNOWN",
+  })
+}
+
+async function writeRepairControl(executor: Executor, state: RepairControlState) {
+  await executor.query("INSERT INTO den_instance (singleton, instance_id) VALUES (?, ?) ON DUPLICATE KEY UPDATE instance_id = ?", [REPAIR_CONTROL_KEY, state, state])
+}
+
+/** For table-scoped runtime accounts. Only the migration job can attest that no hidden legacy marker remains. */
 export async function supplementaryTextRepairPending(executor: Executor) {
-  try {
-    await executor.query(`SELECT 1 FROM ${quoteIdentifier(SUPPLEMENTARY_TEXT_REPAIR_MARKER)} LIMIT 1`)
-    return true
-  } catch (error) {
-    if (isMissingTableError(error)) return false
-    throw error
+  const state = await readRepairControl(executor)
+  if (state === undefined) {
+    throw Object.assign(new Error("Missing supplementary text repair control state; run the database migration job before starting Den."), {
+      code: "SUPPLEMENTARY_TEXT_REPAIR_STATE_UNKNOWN",
+    })
   }
+  return state !== "clear"
 }
 
 async function readSupplementaryTextSchema(executor: Executor, allowMissingTables = false) {
@@ -408,12 +426,30 @@ async function readSupplementaryTextRepairMode(executor: Executor) {
   throw new Error("[den-db] supplementary text repair marker has an unknown mode or schema; keep writers stopped and investigate before proceeding.")
 }
 
-async function planSupplementaryTextRepair(executor: Executor, options: SupplementaryTextRepairOptions, allowMissingTables = false) {
+type RepairPhase = "apply" | "preflight" | "preflight-and-import-legacy"
+
+async function planSupplementaryTextRepair(executor: Executor, options: SupplementaryTextRepairOptions, phase: RepairPhase) {
   if (executor.dialect === "planetscale") return
-  const before = await readSupplementaryTextSchema(executor, allowMissingTables)
-  const recordedMode = await readSupplementaryTextRepairMode(executor)
+  const before = await readSupplementaryTextSchema(executor, phase !== "apply")
+  const legacyMode = await readSupplementaryTextRepairMode(executor)
+  let control: RepairControlState | undefined
+  let hasControlRelation = true
+  try {
+    control = await readRepairControl(executor)
+  } catch (error) {
+    if (!isMissingTableError(error)) throw error
+    hasControlRelation = false
+  }
+  const recordedMode = control === "decode" || legacyMode === "decode" ? "decode"
+    : control === "charset" || legacyMode === "charset" ? "charset" : undefined
+  if (phase === "preflight-and-import-legacy" && hasControlRelation && recordedMode && control !== recordedMode) {
+    await writeRepairControl(executor, recordedMode)
+  }
   const decode = recordedMode === "decode" || options.decodeFoldedRows === true
-  if (!recordedMode && !decode && before.every(({ columns }) => columns.every(({ native }) => native))) return
+  if (!recordedMode && !decode && before.every(({ columns }) => columns.every(({ native }) => native))) {
+    if (phase === "apply" && hasControlRelation && control !== "clear") await writeRepairControl(executor, "clear")
+    return
+  }
   if (options.writersStopped !== true) {
     throw new Error("[den-db] supplementary text repair requires stopped writers. Scale down and fence all writers first, then set DEN_DB_UTF8MB4_WRITERS_STOPPED=1 or, for Helm, --set migrations.writersStoppedForUtf8mb4=true.")
   }
@@ -421,23 +457,25 @@ async function planSupplementaryTextRepair(executor: Executor, options: Suppleme
   if (decode && !executeUpdate) {
     throw new Error("[den-db] folded text rewrite requires an executor with executeUpdate and an affected row count; no repair changes made.")
   }
-  return { before, recordedMode, executeUpdate: decode ? executeUpdate : undefined }
+  return { before, legacyMode, hasControlRelation, executeUpdate: decode ? executeUpdate : undefined }
 }
 
-export async function preflightSupplementaryTextRepair(executor: Executor, options: SupplementaryTextRepairOptions) {
-  await planSupplementaryTextRepair(executor, options, true)
+/** Bootstrap may import a legacy marker while holding the migration lock, before enforcing the writer acknowledgement. */
+export async function preflightSupplementaryTextRepair(executor: Executor, options: SupplementaryTextRepairOptions, phase: Exclude<RepairPhase, "apply"> = "preflight") {
+  await planSupplementaryTextRepair(executor, options, phase)
 }
 
 export async function ensureSupplementaryTextColumns(executor: Executor, options: SupplementaryTextRepairOptions = {}, log: (message: string) => void = console.log) {
-  const repair = await planSupplementaryTextRepair(executor, options)
+  const repair = await planSupplementaryTextRepair(executor, options, "apply")
   if (!repair) return []
-  const { before, recordedMode, executeUpdate } = repair
+  const { before, legacyMode, hasControlRelation, executeUpdate } = repair
   const marker = quoteIdentifier(SUPPLEMENTARY_TEXT_REPAIR_MARKER)
   try {
-    if (!recordedMode) {
+    if (hasControlRelation) await writeRepairControl(executor, executeUpdate ? "decode" : "charset")
+    if (!legacyMode) {
       const mode = executeUpdate ? "mode_decode" : "mode_charset_only"
       await runDdl(executor, `CREATE TABLE ${marker} (id tinyint PRIMARY KEY, ${mode} tinyint NOT NULL DEFAULT 1) ENGINE=InnoDB`)
-    } else if (recordedMode === "charset" && executeUpdate) {
+    } else if (legacyMode === "charset" && executeUpdate) {
       await runDdl(executor, `ALTER TABLE ${marker} RENAME COLUMN mode_charset_only TO mode_decode`)
     }
   } catch {
@@ -472,6 +510,7 @@ export async function ensureSupplementaryTextColumns(executor: Executor, options
     if (remaining.length > 0) throw new ConcurrentSupplementaryWriterError(remaining)
   }
   await runDdl(executor, `DROP TABLE IF EXISTS ${marker}`)
+  if (hasControlRelation) await writeRepairControl(executor, "clear")
   return []
 }
 

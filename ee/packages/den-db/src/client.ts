@@ -7,7 +7,6 @@ import type { FieldPacket, QueryOptions, QueryResult, RowDataPacket } from "mysq
 import mysql from "mysql2/promise"
 import { parseMySqlConnectionConfig } from "./mysql-config"
 import { supplementaryTextColumnsWithoutUtf8mb4, supplementaryTextRepairPending, type Executor } from "./schema-repairs"
-import { setSupplementaryTextFolding } from "./supplementary-text"
 import * as schema from "./schema"
 import type { Logger } from "drizzle-orm/logger"
 
@@ -220,6 +219,7 @@ export function readReplicaCredentialsFromEnv(source: { DATABASE_READ_USERNAME?:
 
 const TRANSIENT_DB_ERROR_CODES = new Set([
   "ECONNRESET",
+  "ECONNABORTED",
   "EPIPE",
   "ETIMEDOUT",
   "PROTOCOL_CONNECTION_LOST",
@@ -445,12 +445,8 @@ export function createDenDb(input: {
   return { client, readClient, db: route(primary, replica) }
 }
 
-/**
- * Checks once whether the emoji-holding columns can store characters above
- * U+FFFF and turns folding on when they cannot, so writes keep emoji instead
- * of failing. PlanetScale databases are utf8mb4 and need no check.
- */
-export async function configureSupplementaryTextStorage(client: ReturnType<typeof createDenDb>["client"]) {
+/** Read-only startup probe. The caller applies the result only after accepting the probe. */
+export async function probeSupplementaryTextStorage(client: ReturnType<typeof createDenDb>["client"]) {
   if (client instanceof Client) return []
   const executor: Executor = {
     query: async (sql, args) => {
@@ -463,7 +459,5 @@ export async function configureSupplementaryTextStorage(client: ReturnType<typeo
       code: "SUPPLEMENTARY_TEXT_REPAIR_INCOMPLETE",
     })
   }
-  const missing = await supplementaryTextColumnsWithoutUtf8mb4(executor)
-  setSupplementaryTextFolding(missing.length > 0)
-  return missing
+  return supplementaryTextColumnsWithoutUtf8mb4(executor)
 }
