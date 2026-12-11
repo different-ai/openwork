@@ -171,12 +171,6 @@ export const INFERENCE_MODEL_ALIASES = {
     enabled: true,
     usageFactor: 1,
   },
-  "openai/gpt-6.3-astra": {
-    upstreamModel: "openai/gpt-6.3-astra",
-    displayName: "OpenWork: GPT-6.3 Astra",
-    enabled: true,
-    usageFactor: 1,
-  },
 } as const;
 
 export type InferenceModelAlias = keyof typeof INFERENCE_MODEL_ALIASES;
