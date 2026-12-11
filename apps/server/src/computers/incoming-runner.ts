@@ -13,6 +13,7 @@ import type { RunnerCredential } from "./runner-credential.js";
 
 export const RUNNER_FEATURE_RECHECK_MS = 300_000;
 export const RUNNER_CAPABILITY_RECHECK_MS = 30_000;
+export const RUNNER_ACCESS_CAPABILITY_RECHECK_MS = 30 * 60_000;
 export const runnerBackoff = (attempt: number) => Math.round(Math.min(30_000, 1000 * 2 ** Math.min(attempt, 5)) * (0.5 + Math.random() * 0.5));
 
 function failed(code: string, message: string): ComputerCommandCompleteRequest {

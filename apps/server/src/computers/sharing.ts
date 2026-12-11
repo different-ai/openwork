@@ -5,7 +5,7 @@ import { managedDesktopPolicy } from "../managed-desktop-policy.js";
 import { checkSandboxPlatform, sandboxFailure } from "../sandbox-preparation.js";
 import { externalFetch } from "../server-fetch.js";
 import type { ServerConfig } from "../types.js";
-import { createIncomingRunner, runnerBackoff, RUNNER_FEATURE_RECHECK_MS } from "./incoming-runner.js";
+import { createIncomingRunner, runnerBackoff, RUNNER_ACCESS_CAPABILITY_RECHECK_MS, RUNNER_FEATURE_RECHECK_MS } from "./incoming-runner.js";
 import { createIncomingSandbox } from "./incoming-sandbox.js";
 import { getRunnerCredential, setRunnerCredential, type RunnerCredential } from "./runner-credential.js";
 import { createRunnerDen, RunnerDenError } from "./runner-den.js";
@@ -16,6 +16,7 @@ export function createComputerSharing(config: ServerConfig, {
   signedIn = () => managedDesktopPolicy(config).hasDenSession(),
   allowed = async () => (await managedDesktopPolicy(config).localSandboxAccess()).enabled,
   cachedAllowed = () => managedDesktopPolicy(config).cachedLocalSandboxAllowed(),
+  pause = (ms: number, signal: AbortSignal): Promise<void> => delay(ms, undefined, { signal, ref: false }),
 } = {}) {
   let credential: RunnerCredential | null = null;
   let authority = new AbortController();
@@ -81,9 +82,11 @@ export function createComputerSharing(config: ServerConfig, {
         if (!isCurrent()) return;
         if (error instanceof RunnerDenError && error.credentialRejected) { rejected(current); return; }
         if (error instanceof RunnerDenError && error.featureOff) { featureOff(current); wait = RUNNER_FEATURE_RECHECK_MS; }
-        sync = error instanceof RunnerDenError && error.capabilityRequired ? "pending" : "failed";
+        const capabilityRequired = error instanceof RunnerDenError && error.capabilityRequired;
+        if (capabilityRequired) wait = RUNNER_ACCESS_CAPABILITY_RECHECK_MS;
+        sync = capabilityRequired ? "pending" : "failed";
       }
-      void delay(wait, undefined, { signal: backoff.signal, ref: false }).then(() => enqueue(attempt + 1)).catch(() => undefined);
+      void pause(wait, backoff.signal).then(() => enqueue(attempt + 1)).catch(() => undefined);
     }
     function enqueue(attempt: number) { reporting = reporting.then(() => report(attempt)).catch(() => undefined); }
     enqueue(0);
