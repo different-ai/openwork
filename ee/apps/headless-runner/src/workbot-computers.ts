@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto"
 import { z } from "zod"
+import { workbotDifferentlyRunnerPolicySchema } from "@openwork/types/den/workbot-differently"
 import type { Computers } from "@openwork-ee/headless-computer"
-import type { DifferentlyComputerConfig } from "./config.js"
+import type { DenCallbackConfig, DifferentlyComputerConfig } from "./config.js"
+import type { DifferentlyConnections } from "./differently-connections.js"
 import type { Store } from "./store.js"
 import type { SessionComputer } from "./types.js"
 
@@ -14,24 +16,32 @@ export class DifferentlyComputerError extends Error {
 const connectionError = () => new DifferentlyComputerError("differently_connection", "Ask your OpenWork admin to verify the Differently project key, template and pool capabilities.")
 
 const requiredCapabilities = ["exec", "files", "ports.expose"]
-const flagResponse = z.object({ enabled: z.boolean(), portable: z.boolean().default(false) })
+export const differentlyFlagsSchema = workbotDifferentlyRunnerPolicySchema.pick({ enabled: true, portable: true }).extend({ portable: z.boolean().default(false) })
 const callerResponse = z.object({ projectId: z.string(), operator: z.boolean().optional(), scopes: z.array(z.string()) })
 
-export function differentlyPolicy(config: DifferentlyComputerConfig, send: typeof fetch = fetch) {
-  const backend = "differently:" + createHash("sha256").update(JSON.stringify([config.organizationId, config.url, config.projectId])).digest("hex")
-  async function readPolicy() {
-    const url = new URL(`/v1/headless/workbot-differently/${encodeURIComponent(config.organizationId)}`, config.denApiUrl)
-    const response = await send(url, {
-      headers: { Authorization: `Bearer ${config.callbackToken}` },
-      redirect: "error", signal: AbortSignal.timeout(3000),
-    })
-    if (!response.ok) return null
-    const parsed = flagResponse.safeParse(await response.json())
+export async function fetchDifferentlyPolicy(config: DenCallbackConfig, organizationId: string, send: typeof fetch) {
+  const url = new URL(`/v1/headless/workbot-differently/${encodeURIComponent(organizationId)}`, config.denApiUrl)
+  const response = await send(url, {
+    headers: { Authorization: `Bearer ${config.callbackToken}` },
+    redirect: "error", signal: AbortSignal.timeout(3000),
+  })
+  if (!response.ok) return null
+  const body: unknown = await response.json()
+  return body
+}
+
+export function differentlyPolicy(
+  config: DifferentlyComputerConfig,
+  send: typeof fetch = fetch,
+  readRollout = async () => {
+    const parsed = differentlyFlagsSchema.safeParse(await fetchDifferentlyPolicy(config, config.organizationId, send))
     return parsed.success ? parsed.data : null
-  }
-  const enabled = async () => (await readPolicy())?.enabled === true
+  },
+) {
+  const backend = "differently:" + createHash("sha256").update(JSON.stringify([config.organizationId, config.url, config.projectId])).digest("hex")
+  const enabled = async () => (await readRollout())?.enabled === true
   const portable = async () => {
-    const policy = await readPolicy()
+    const policy = await readRollout()
     return policy?.enabled === true && policy.portable
   }
   async function allowCreate() {
@@ -54,61 +64,77 @@ export function differentlyPolicy(config: DifferentlyComputerConfig, send: typeo
   return { backend, enabled, portable, allowCreate, verifyProject, requiredCapabilities }
 }
 
-type WorkbotComputer = Pick<Computers,
-  "prompt" | "tools" | "toolNames" | "image" | "desktopTools" | "has" | "known" | "prewarm" | "release" | "delete"
-  | "pauseIdle" | "run" | "pickUp" | "previewSavedFile" | "desktopRun" | "desktopViewer" | "desktopAction" | "browserDemonstration"
+type ComputerDefaults = Required<Pick<SessionComputer, "prompt" | "tools" | "toolNames" | "image" | "desktopTools">>
+export type WorkbotComputer = ComputerDefaults & Pick<Computers,
+  "has" | "known" | "prewarm" | "release" | "delete" | "pauseIdle" | "run" | "pickUp" | "previewSavedFile"
+  | "desktopRun" | "desktopViewer" | "desktopAction" | "browserDemonstration"
 >
+export type DifferentlyTarget = { computer: WorkbotComputer; backend: string; verifyProject(): Promise<void>; verifyTemplate(): Promise<void> }
+
+export function rememberDifferentlyProject(check: () => Promise<void>) {
+  let pending: Promise<void> | undefined
+  return () => {
+    pending ??= check().catch(() => {
+      pending = undefined
+      throw connectionError()
+    })
+    return pending
+  }
+}
 
 export function routeWorkbotComputers(input: {
   store: Pick<Store, "getSession" | "workbotComputerBinding" | "bindWorkbotComputer">
   legacy?: WorkbotComputer
-  pilot?: { computer: WorkbotComputer; backend: string; organizationId: string; enabled(): Promise<boolean>; verifyProject(): Promise<void>; verifyTemplate(): Promise<void> }
+  pilot?: DifferentlyTarget & { organizationId: string; enabled(): Promise<boolean> }
+  connections?: DifferentlyConnections
+  defaults?: ComputerDefaults
 }): SessionComputer & { pauseIdle(sessionId: string): Promise<void> } {
-  const { store, legacy, pilot } = input
-  const defaults = legacy ?? pilot?.computer
+  const { store, legacy, connections } = input
+  const configured = input.pilot
+  const pilot = configured && { ...configured, verifyProject: rememberDifferentlyProject(() => configured.verifyProject()) }
+  const defaults = legacy ?? pilot?.computer ?? input.defaults
   if (!defaults) throw new Error("No Workbot computer provider configured")
   const selections = new Map<string, Promise<WorkbotComputer | undefined>>()
-  let projectCheck: Promise<void> | undefined
-  const verifyProject = () => {
-    if (!pilot) throw connectionError()
-    projectCheck ??= pilot.verifyProject().catch(() => {
-      projectCheck = undefined
-      throw connectionError()
-    })
-    return projectCheck
+  function matchingPilot(organizationId: string | undefined, binding?: string) {
+    return pilot && (pilot.organizationId === organizationId || (organizationId === undefined && binding === pilot.backend)) ? pilot : undefined
   }
-  const chosen = (binding: string | null) => binding === pilot?.backend ? pilot?.computer : binding === "legacy" ? legacy : undefined
   async function existing(id: string) {
     const binding = store.workbotComputerBinding(id)
-    if (!binding) return legacy
-    const backend = chosen(binding)
-    if (binding !== "legacy") {
-      if (!backend) throw connectionError()
-      await verifyProject()
-    }
-    return backend
+    if (!binding || binding === "legacy") return legacy
+    const organizationId = store.getSession(id)?.differentlyOrganizationId
+    const target = matchingPilot(organizationId, binding) ?? (organizationId ? (await connections?.resolve(organizationId, { bound: true }))?.target : undefined)
+    if (!target || target.backend !== binding) throw connectionError()
+    await target.verifyProject()
+    return target.computer
   }
   async function choose(id: string) {
     const session = store.getSession(id)
     if (!session) return undefined
     if (store.workbotComputerBinding(id)) return existing(id)
-    if (!pilot || session.profile === "agent_chat" || !session.owner?.startsWith("wb:")
-      || session.differentlyOrganizationId !== pilot.organizationId || !await pilot.enabled().catch(() => false)) {
-      if (legacy && pilot && session.differentlyOrganizationId === pilot.organizationId) store.bindWorkbotComputer(id, "legacy")
+    const organizationId = session.differentlyOrganizationId
+    const configuredPilot = matchingPilot(organizationId)
+    if (session.profile === "agent_chat" || !session.owner?.startsWith("wb:")) {
+      if (legacy && configuredPilot) store.bindWorkbotComputer(id, "legacy")
       return legacy
     }
-    if (legacy && await legacy.has(id)) {
-      store.bindWorkbotComputer(id, "legacy")
-      return existing(id)
+    const resolved = configuredPilot || !organizationId ? undefined : await connections?.resolve(organizationId)
+    const target = configuredPilot ?? resolved?.target
+    if (!target) return legacy
+    const enabled = configuredPilot ? await configuredPilot.enabled().catch(() => false) : resolved?.enabled
+    if (!enabled || (legacy && await legacy.has(id))) {
+      if (legacy) {
+        store.bindWorkbotComputer(id, "legacy")
+        return existing(id)
+      }
+      return undefined
     }
     try {
-      await verifyProject()
-      await pilot.verifyTemplate()
+      await target.verifyProject()
+      await target.verifyTemplate()
     } catch {
       throw connectionError()
     }
-    store.bindWorkbotComputer(id, pilot.backend)
-    return existing(id)
+    return store.bindWorkbotComputer(id, target.backend) === target.backend ? target.computer : existing(id)
   }
   function select(id: string) {
     const pending = selections.get(id)
@@ -124,15 +150,24 @@ export function routeWorkbotComputers(input: {
   }
   function current(id: string) {
     const binding = store.workbotComputerBinding(id)
-    return binding ? chosen(binding) : legacy
+    if (!binding || binding === "legacy") return legacy
+    const organizationId = store.getSession(id)?.differentlyOrganizationId
+    const target = matchingPilot(organizationId, binding) ?? (organizationId ? connections?.lastKnown(organizationId)?.target : undefined)
+    return target?.backend === binding ? target.computer : undefined
   }
   return {
     prompt: defaults.prompt, tools: defaults.tools, toolNames: defaults.toolNames, image: defaults.image,
     desktopTools: pilot?.computer.desktopTools ?? defaults.desktopTools,
     available: id => {
       const binding = store.workbotComputerBinding(id)
-      if (binding) return Boolean(chosen(binding))
-      return Boolean(legacy || (pilot && store.getSession(id)?.differentlyOrganizationId === pilot.organizationId))
+      if (binding === "legacy") return Boolean(legacy)
+      if (!binding && legacy) return true
+      const organizationId = store.getSession(id)?.differentlyOrganizationId
+      const configuredPilot = matchingPilot(organizationId, binding ?? undefined)
+      if (configuredPilot) return !binding || binding === configuredPilot.backend
+      if (!organizationId || !connections || (binding && !binding.startsWith("differently:"))) return false
+      const known = connections.lastKnown(organizationId)
+      return known === undefined || (known !== null && (!binding || binding === known.target.backend))
     },
     known: id => current(id)?.known(id) ?? false,
     prewarm: id => { void select(id).then(computer => computer?.prewarm(id)).catch(() => undefined) },
