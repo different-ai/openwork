@@ -54,9 +54,21 @@ With the **Federated inference credentials** preview enabled, choose **Cross-acc
 
 4. For Runtime, grant `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on the approved models and inference profiles, including any required destination-region models. For Mantle, grant the inference permission on the intended Mantle project. To require a guardrail for Runtime, grant `bedrock:ApplyGuardrail` on the guardrail and enforce the ID and version in IAM. See [Bedrock guardrails](/cloud/security-controls/bedrock-guardrails#enforce-the-reference-in-aws-iam).
 5. Enter the role ARN and inference region, select your models and audience, then test and save. Gateway checks that missing and incorrect external IDs are denied before using a 15-minute role session. A connection test sends a billable prompt.
-6. To verify attribution, send one request from each of two OpenWork members. Compare their IDs in the STS role session names, CloudTrail source identities, and enabled Bedrock invocation logs. Gateway also adds `openwork_member` to Converse request metadata. For per-member AWS spend, activate the `OpenWorkMember` IAM principal cost-allocation tag in the payer account and compare the two values after billing data arrives. [AWS principal attribution](https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-iam-principal-tracking.html)
+6. To verify attribution, send one request from each of two OpenWork members. Compare their IDs in the STS role session names, CloudTrail source identities, and enabled Bedrock invocation logs. Gateway adds `openwork_member` to `requestMetadata` for Converse and ConverseStream and to the `X-Amzn-Bedrock-Request-Metadata` JSON header for InvokeModel and InvokeModelWithResponseStream. It does not change model-specific InvokeModel bodies. Mantle uses STS attribution only. For per-member AWS spend, activate the `OpenWorkMember` IAM principal cost-allocation tag in the payer account and compare the two values after billing data arrives. [AWS principal attribution](https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-iam-principal-tracking.html)
 
 With **Each member signs in**, Gateway instead holds a renewable IAM Identity Center account-access session. AWS can use this session to obtain credentials for account roles assigned to that person. Gateway selects the configured account and permission set when it requests role credentials.
+
+### Optional email attribution for cross-account roles
+
+By default, Gateway sends a membership ID, not the member's email. To make AWS role sessions easier to identify, a Gateway operator can set `GATEWAY_BEDROCK_EMAIL_ROLES` to a semicolon-separated list of exact `organizationId=roleArn` pairs and restart Gateway. For example:
+
+```text
+GATEWAY_BEDROCK_EMAIL_ROLES=org_01arzg3ndektsv4rrffq69g5fa=arn:aws:iam::123456789012:role/inference
+```
+
+Enable this only if you may share verified member addresses with the target AWS account. Addresses appear in STS session names (including role checks), CloudTrail and, when enabled, Bedrock invocation logs as `openwork_email`. Review IAM conditions that restrict session names first. The CloudTrail source identity, `OpenWorkMember` tag and `openwork_member` remain membership IDs. Gateway reserves both metadata keys and keeps the first custom Converse entries that fit AWS's 16-pair limit.
+
+Missing, unverified or unavailable addresses and addresses that cannot fit an STS session name (64 characters or unsupported characters) use ID-only attribution without truncation. Remove the pair and restart Gateway to stop sending addresses; this does not erase existing AWS logs.
 
 ## Set up AWS
 

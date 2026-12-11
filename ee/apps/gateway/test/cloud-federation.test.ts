@@ -1,3 +1,4 @@
+import { bedrockEmail } from "../src/credentials/bedrock-email.js"
 import { applyFederatedAttribution } from "../src/credentials/federated-attribution.js"
 import assert from "node:assert/strict"
 import test from "node:test"
@@ -30,6 +31,73 @@ const externalId = "owx_0123456789abcdefghijklmnopqrstuv"
 const target = { kind: "aws_assume_role" as const, roleArn, externalId }
 const awsKeys = { accessKeyId: "example", sessionToken: "session", secretAccessKey: "secret" }
 const credentials = { AccessKeyId: "example", SessionToken: "session", SecretAccessKey: "secret", Expiration: new Date(900_000) }
+
+test("email requires an exact organization and role opt-in and an STS-compatible address", async () => {
+  const pair = `${organizationId}=${roleArn}`
+  let reads = 0
+  const lookup = async () => { reads++; return "member+team@example.test" }
+  for (const pairs of ["", "*", `other=${roleArn}`, `${pair}-other`, `${pair},other`]) {
+    assert.equal(await bedrockEmail(identity, roleArn, pairs, lookup), undefined)
+  }
+  assert.equal(reads, 0)
+  assert.equal(await bedrockEmail(identity, roleArn, `other; ${pair}`, lookup), "member+team@example.test")
+  const limit = "a".repeat(51) + "@example.test"
+  assert.equal(await bedrockEmail(identity, roleArn, pair, async () => limit), limit)
+  for (const address of [undefined, `a${limit}`, "no-address", "a/b@example.test", "é@example.test"]) {
+    assert.equal(await bedrockEmail(identity, roleArn, pair, async () => address), undefined)
+  }
+  assert.equal(await bedrockEmail(identity, roleArn, pair, async () => { throw new Error("unavailable") }), undefined)
+})
+
+test("changing or removing email cannot reuse an attributed AWS session", async () => {
+  let address: string | undefined = "one@example.test"
+  const names: Array<string | undefined> = []
+  const mint = createFederationMinter({ now: () => 0, enabled: async () => true,
+    vertex: async () => { throw new Error("unexpected") },
+    bedrock: (role, id, member, _, email) => bedrockLease(role, id, member, async input => {
+      if (input.ExternalId !== externalId) throw Object.assign(new Error("Denied"), { name: "AccessDenied" })
+      names.push(input.RoleSessionName)
+      assert.equal(input.SourceIdentity, orgMembershipId)
+      assert.deepEqual(input.Tags, [{ Key: "OpenWorkMember", Value: orgMembershipId }])
+      return { Credentials: credentials, $metadata: {} }
+    }, email),
+  }, async () => address)
+  for (address of ["one@example.test", "one@example.test", "two@example.test", undefined]) {
+    const lease = await mint(target, identity)
+    assert.ok(lease.kind === "aws_keys")
+    assert.equal(lease.attributionEmail, address)
+  }
+  assert.deepEqual(names, ["one@example.test", "two@example.test", orgMembershipId])
+})
+
+test("Bedrock reserves attribution in bounded Converse metadata and InvokeModel headers only", () => {
+  const email = "one@example.test"
+  const url = (operation: string) => new URL(`https://example.test/model/example/${operation}`)
+  const expected = { openwork_member: orgMembershipId, openwork_email: email }
+  const header = "X-Amzn-Bedrock-Request-Metadata"
+  for (const operation of ["converse", "converse-stream"]) {
+    const custom = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`key${i}`, "value"]))
+    const body = { requestMetadata: { ...custom, openwork_email: "spoof", openwork_member: "spoof" } }
+    assert.ok(applyFederatedAttribution("aws_assume_role", orgMembershipId, "bedrock", url(operation), new Headers(), body, email))
+    assert.deepEqual(body.requestMetadata, { ...Object.fromEntries(Object.entries(custom).slice(0, 14)), ...expected })
+    applyFederatedAttribution("aws_assume_role", orgMembershipId, "bedrock", url(operation), new Headers(), body)
+    assert.ok(!Object.hasOwn(body.requestMetadata, "openwork_email"))
+  }
+  for (const operation of ["invoke", "invoke-with-response-stream"]) {
+    const headers = new Headers({ [header]: "spoof" })
+    const body = { prompt: "hello" }
+    assert.equal(applyFederatedAttribution("aws_assume_role", orgMembershipId, "bedrock", url(operation), headers, body, email), false)
+    assert.deepEqual(JSON.parse(headers.get(header)!), expected)
+    assert.deepEqual(body, { prompt: "hello" })
+    applyFederatedAttribution("aws_assume_role", orgMembershipId, "bedrock", url(operation), headers, null)
+    assert.deepEqual(JSON.parse(headers.get(header)!), { openwork_member: orgMembershipId })
+  }
+  const headers = new Headers()
+  applyFederatedAttribution("aws_keys", orgMembershipId, "bedrock", url("invoke"), headers, {}, email)
+  applyFederatedAttribution("aws_assume_role", orgMembershipId, "bedrock_mantle", url("invoke"), headers, {}, email)
+  applyFederatedAttribution("aws_assume_role", orgMembershipId, "bedrock", url("count-tokens"), headers, {}, email)
+  assert.equal(headers.has(header), false)
+})
 
 test("Bedrock assumes the role with the provider's external ID and binds the member", async () => {
   const calls: Array<string | undefined> = []
