@@ -21,7 +21,7 @@ export function normalizeSpecValue(layout: ArrayLayout, value: unknown, schemaPa
     return normalizeSpecValue(top.layout, top.value, schemaPath)
   }
   if (isConfigSecret(value)) return { $secret: schemaPath }
-  if (isConfigRef(value)) return { $ref: value.$ref }
+  if (isConfigRef(value)) return { $ref: value.$ref, ...(value.fallbackKeys ? { fallbackKeys: value.fallbackKeys } : {}) }
   if (Array.isArray(value)) {
     const childPath = elementSchemaPath(schemaPath)
     const elements = value.map((element) => normalizeSpecValue(layout, element, childPath))

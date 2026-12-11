@@ -90,6 +90,7 @@ export type AutomationCreateOptions = {
   initialState?: "inactive"
   agent?: { agentId: string }
   tx?: PersonalAgentTransaction
+  pausedConfigImport?: true
 }
 
 function requireAgentRoutineRunsAsCloudAgent(
@@ -410,11 +411,19 @@ export class AutomationService {
         "action" in definition ? definition.action : undefined,
       )
     }
+    if (options.pausedConfigImport) {
+      if (options.initialState !== "inactive" || !options.tx || options.agent || "action" in definition) {
+        throw new Error("invalid_paused_config_import")
+      }
+      const { ok } = await resolveAutomationModelAccess({ ...scope, ...definition.model, executionTarget: "desktop" })
+      if (!ok) throw new Error("config_import_model_unavailable")
+    }
     const created = await automationRepository.create({
       ...scope,
       definition,
       initialState: options.initialState,
       tx: options.tx,
+      pausedConfigImport: options.pausedConfigImport,
       ...(options.agent ? { agent: options.agent } : {}),
       now: Date.now(),
     })
