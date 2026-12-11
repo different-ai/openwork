@@ -268,12 +268,6 @@ jobs:
           HEADLESS_DEN_API_URL: ${{ vars.HEADLESS_DEN_API_URL }}
           HEADLESS_DEN_CALLBACK_TOKEN: ${{ secrets.HEADLESS_DEN_CALLBACK_TOKEN }}
           HEADLESS_GRANT_KEY: ${{ secrets.HEADLESS_GRANT_KEY }}
-          # Session storage (sealing and large outputs, OWNER-CELLS.md): plain variables, not secrets, so they can be
-          # turned on or off without rewriting CELLD_RUNNER_VARS. Unset keeps whatever CELLD_RUNNER_VARS says (default off).
-          HEADLESS_SEGMENTS: ${{ vars.HEADLESS_SEGMENTS }}
-          HEADLESS_HOT_LIMIT_BYTES: ${{ vars.HEADLESS_HOT_LIMIT_BYTES }}
-          HEADLESS_SEGMENT_TARGET_BYTES: ${{ vars.HEADLESS_SEGMENT_TARGET_BYTES }}
-          HEADLESS_LARGE_BODY_BYTES: ${{ vars.HEADLESS_LARGE_BODY_BYTES }}
           # Differently computers for one pilot organization (docs/features/workbot-differently): four plain variables
           # and the project key as a secret, so the pilot can be pointed elsewhere without rewriting CELLD_RUNNER_VARS.
           HEADLESS_DIFFERENTLY_URL: ${{ vars.HEADLESS_DIFFERENTLY_URL }}
@@ -283,6 +277,12 @@ jobs:
           HEADLESS_DIFFERENTLY_PORT_MODE: ${{ vars.HEADLESS_DIFFERENTLY_PORT_MODE }}
           HEADLESS_DIFFERENTLY_CONTRACT_COMMIT: ${{ vars.HEADLESS_DIFFERENTLY_CONTRACT_COMMIT }}
           HEADLESS_DIFFERENTLY_API_KEY: ${{ secrets.HEADLESS_DIFFERENTLY_API_KEY }}
+          # Session storage (sealing and large outputs, OWNER-CELLS.md): plain variables, not secrets, so they can be
+          # turned on or off without rewriting CELLD_RUNNER_VARS. Unset keeps whatever CELLD_RUNNER_VARS says (default off).
+          HEADLESS_SEGMENTS: ${{ vars.HEADLESS_SEGMENTS }}
+          HEADLESS_HOT_LIMIT_BYTES: ${{ vars.HEADLESS_HOT_LIMIT_BYTES }}
+          HEADLESS_SEGMENT_TARGET_BYTES: ${{ vars.HEADLESS_SEGMENT_TARGET_BYTES }}
+          HEADLESS_LARGE_BODY_BYTES: ${{ vars.HEADLESS_LARGE_BODY_BYTES }}
         run: |
           set -euo pipefail
           umask 077
