@@ -243,7 +243,11 @@ What is **not** proven:
   but it judges old transcripts and does not run the new wording. A role-play sample
   of 16 tasks gave the same result with the old and the new wording: 5 asks,
   all on real blockers. That shows the new wording still asks where it should.
-  It does not measure a drop. A live sample is the open follow-up.
+  It does not measure a drop. The live check described under "Asked without
+  explaining" is built and has not been run.
+- **Whether a live model now explains before it asks.** The wording asks for
+  it and the tests pin the wording. No model has been run against it. The
+  explained reply in the third video is written by hand.
 - **Stuck questions end to end.** With the v2 engine and a healthy connection
   the old app also cleared the card on Stop. The stuck cases need a missed
   event or the legacy engine, which the local harness could not reproduce, so
@@ -300,6 +304,29 @@ now asks. Case 12 is written for the demo, not produced by a model.
 
 ![The same request under the current wording: the explanation, the assumption, and no question](./explained-first.png)
 
+### Live model check: built, not run
+
+`evals/scripts/question-ask-replay.ts` puts a real model back at the moment a
+past session asked a question: the real conversation up to that step, the
+system prompt and question tool text of a chosen version, and the tools that
+session had. It records whether the model asks, keeps working or just
+replies, how much it writes before a question, and how many of its options
+that text names. It compares three versions: `dev`, this change before
+"explain before you ask", and this change now.
+
+It has only run against a stand-in endpoint (22 real moments, 132 calls, no
+failures) and in unit tests. The run against a real model needs the team's
+model gateway key, and the approval to use it was declined during this work,
+so there are no live numbers. With a key:
+
+```
+AI_GATEWAY_API_KEY=… pnpm --dir evals question:ask-replay --moments <moments.json> --refs origin/dev,cc67a472ae,worktree --runs 2
+```
+
+The moments file holds real conversations and stays on the machine that
+mined them. One call per moment is a single step, not a whole turn, so it
+measures the decision to ask and what comes before it, not the end result.
+
 ## Decisions and follow-ups
 
 - **Send stays explicit.** Picking an option does not send, as decided when the
@@ -308,7 +335,8 @@ now asks. Case 12 is written for the demo, not produced by a model.
 - **A background question can still outlive its turn.** That is its purpose:
   the answer starts a new turn. It now always has a live listener and is
   cancelled when it cannot be delivered.
-- **Follow-up:** measure ask frequency on live conversations.
+- **Follow-up:** run `question:ask-replay` with a model key to measure, on live
+  model calls, how often each wording asks and whether it explains first.
 - **Follow-up:** when the person has scrolled up while a reply streams, a
   question can arrive below the fold. "Jump to latest", the "Waiting for you"
   line and the dot in the sidebar point to it, and the view is not moved for
