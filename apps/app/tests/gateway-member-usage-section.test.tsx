@@ -64,10 +64,14 @@ mock.module("../src/app/lib/den", () => ({
     },
   }),
 }));
+const realAuth = await import("../src/react-app/domains/cloud/den-auth-provider");
 mock.module("../src/react-app/domains/cloud/den-auth-provider", () => ({
+  ...realAuth,
   useDenAuth: () => ({ isSignedIn: true, verifiedIdentity: { organizationId: "org_test", principalId: "member_test" } }),
 }));
+const realPlatform = await import("../src/react-app/kernel/platform");
 mock.module("../src/react-app/kernel/platform", () => ({
+  ...realPlatform,
   usePlatform: () => ({ openLink: (url: string) => { opened.push(url); } }),
 }));
 

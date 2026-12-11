@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { isFreshTrueFoundryPricing, splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
 import { createInferenceEgressFetch, validateInferenceUrl } from "@openwork-ee/gateway-upstreams"
 import type { ModelsDevProvider } from "./models-dev.js"
-import { hasTrueFoundryUpfrontPrice, isTrueFoundryAzure, isPublicTrueFoundryPricing, matchLegacyTrueFoundryCost, trueFoundryIntegratedModelConfig, matchTrueFoundryFirstPartyDirect, matchTrueFoundryModel, trueFoundryModelConfig, trueFoundryVirtualModelConfig, withoutTrueFoundryPricing, type TrueFoundryConcreteModel, type TrueFoundryServingTarget } from "./truefoundry-models.js"
+import { hasTrueFoundryUpfrontPrice, isTrueFoundryAzure, isPublicTrueFoundryPricing, matchLegacyTrueFoundryCost, trueFoundryIntegratedModelConfig, trueFoundryPrivateSource, trueFoundryPrivateTargetHistory, type TrueFoundryPrivateSource, matchTrueFoundryFirstPartyDirect, matchTrueFoundryModel, trueFoundryModelConfig, trueFoundryVirtualModelConfig, withoutTrueFoundryPricing, type TrueFoundryConcreteModel, type TrueFoundryServingTarget } from "./truefoundry-models.js"
 
 type JsonRecord = Record<string, unknown>
 export type TrueFoundryFetch = typeof fetch
@@ -390,6 +390,14 @@ export async function planTrueFoundryCatalog(
   const index: ModelIntegrationIndex = discovery.status === "ok" ? discovery.index : new Map()
   const virtualIds = new Set(inventory.filter(({ virtual }) => virtual).map(({ id }) => id))
   const cachedById = new Map(previous.map((model) => [model.id, model]))
+  const privateSources = new Map<string, TrueFoundryPrivateSource>()
+  for (const { id, config } of previous) {
+    const source = trueFoundryPrivateSource(config)
+    if (source) privateSources.set(id, source)
+    for (const target of trueFoundryPrivateTargetHistory(config)) {
+      for (const targetId of [target.target, ...target.aliases]) privateSources.set(targetId, target.pricingSource)
+    }
+  }
   let nestedRoutes = 0
   let ambiguousRoutes = 0
   let unresolvedRoutes = 0
@@ -402,10 +410,10 @@ export async function planTrueFoundryCatalog(
     const azureAccount = isTrueFoundryAzure(splitTrueFoundryModelId(id).account)
     let config: JsonRecord
     const previousConfig = cached?.config
-    const source = previousConfig?.pricingSource ?? (previousConfig?.privatePricing ? "provider_manifest" : null)
+    const source = privateSources.get(id)
     const unjoinedDirectConfig = () => {
-      if (previousConfig && (source === "provider_manifest" || source === "private_unsupported")) {
-        return { ...withoutTrueFoundryPricing(previousConfig), pricingSource: source }
+      if (source) {
+        return { ...(previousConfig ? withoutTrueFoundryPricing(previousConfig) : trueFoundryModelConfig(id, null)), pricingSource: source }
       }
       if (catalogResult.status === "ok" && cached?.config.cost != null
         && (cached.config.pricingProvenance == null || cached.config.pricingProvenance === "legacy_corroborated")) {
@@ -417,16 +425,15 @@ export async function planTrueFoundryCatalog(
       if (cached) return withoutTrueFoundryPricing(cached.config)
       return trueFoundryModelConfig(id, azureAccount ? null : matchTrueFoundryModel(id, catalog), false)
     }
+    const unpricedVirtual = () => ({ ...(cached ? withoutTrueFoundryPricing(cached.config) : trueFoundryModelConfig(id, null)), pricingTargets: [] })
     if (discovery.status === "unavailable") {
       const verified = cached?.config.pricingProvenance === "integration"
       if (cached && verified && isFreshTrueFoundryPricing(cached.config.pricingVerifiedAt, verifiedAt) && (!virtual || "pricingTargets" in cached.config)) {
         return { ...cached, config: { ...cached.config, pricingDegraded: true } }
       }
-      config = knownVirtual
-        ? { ...(cached ? withoutTrueFoundryPricing(cached.config) : trueFoundryModelConfig(id, null)), pricingTargets: [] }
-        : unjoinedDirectConfig()
+      config = knownVirtual ? unpricedVirtual() : unjoinedDirectConfig()
     } else if (indexed && !integration) {
-      config = knownVirtual ? trueFoundryVirtualModelConfig(id, [], catalog) : { ...trueFoundryModelConfig(id, null), ...(source ? { pricingSource: source } : {}) }
+      config = knownVirtual ? unpricedVirtual() : { ...trueFoundryModelConfig(id, null), ...(source ? { pricingSource: source } : {}) }
     } else if (knownVirtual) {
       const targets: TrueFoundryServingTarget[] = []
       const serving = integration?.kind === "virtual" ? integration.targets : []
@@ -438,9 +445,14 @@ export async function planTrueFoundryCatalog(
         if (concrete?.kind === "concrete") {
           const aliases = concrete.ids.filter((alias) => alias !== target && index.get(alias)?.integration === concrete && !virtualIds.has(alias))
           targets.push({ target, integration: concrete.model, aliases })
-        } else targets.push({ target })
+        } else targets.push({ target, priorPrivateSource: privateSources.get(target) })
       }
       config = trueFoundryVirtualModelConfig(id, targets, catalog)
+      if (cached) {
+        const found = new Set(targets.map(({ target }) => target))
+        const privateTargetHistory = trueFoundryPrivateTargetHistory(cached.config).filter(({ target }) => !found.has(target) && index.get(target)?.integration?.kind !== "concrete")
+        if (privateTargetHistory.length) config.privateTargetHistory = privateTargetHistory
+      }
       if (integration?.kind === "virtual" && Array.isArray(config.pricingTargets)
         && config.pricingTargets.some((target: unknown) => isRecord(target) && (target.cost != null || target.privatePricing != null))) config.pricingProvenance = "integration"
     } else {

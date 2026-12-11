@@ -175,6 +175,13 @@ test("default hard limits, explicit budget delegation, and private settlement st
   assert.equal(reenabled.status, 200, summary(reenabled))
   assert.equal(field(reenabled.body, "sync"), null)
   assert.equal(calls.length, beforeCostToggle, "tracking-only changes do not contact the provider")
+  const defaultInput = { controlPlaneUrl: upstream.url, apiKey: adminKey, name: "Default fixture connection" }
+  const refusedDefault = await admin("POST", "/v1/inference-providers/truefoundry", defaultInput)
+  assert.equal(refusedDefault.status, 409, summary(refusedDefault))
+  assert.equal(field(refusedDefault.body, "error"), "openwork_limit_bypass_requires_acknowledgement")
+  const acceptedDefault = await admin("POST", "/v1/inference-providers/truefoundry", { ...defaultInput, acknowledgeOpenWorkBypass: true })
+  assert.equal(acceptedDefault.status, 201, summary(acceptedDefault))
+  assert.equal(field(acceptedDefault.body, "inferenceProvider", "truefoundry", "trackUsageCosts"), false)
   const createInput = { controlPlaneUrl: upstream.url, apiKey: adminKey, budgetAuthority: "provider", name: "Second fixture connection" }
   const refusedCreation = await admin("POST", "/v1/inference-providers/truefoundry", createInput)
   assert.equal(refusedCreation.status, 409, summary(refusedCreation))

@@ -45,7 +45,7 @@ export const OpenWorkGatewayQuota = async () => ({
         requestBodyValues: undefined,
         statusCode: 429,
         responseHeaders: Object.fromEntries(gatewayQuotaHeaders(response.headers, quota)),
-        responseBody: JSON.stringify(gatewayQuotaBody(quota)),
+        responseBody: JSON.stringify(gatewayQuotaBody(quota, id)),
         isRetryable: false,
       }));
     }

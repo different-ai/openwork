@@ -151,10 +151,32 @@ export function matchTrueFoundryFirstPartyDirect(id: string, providers: readonly
   return provider && exact ? { provider, model: exact } : null
 }
 
+export type TrueFoundryPrivateSource = "provider_manifest" | "private_unsupported"
+
+export function trueFoundryPrivateSource(config: JsonRecord | undefined): TrueFoundryPrivateSource | undefined {
+  const source = config?.pricingSource
+  return source === "provider_manifest" || source === "private_unsupported" ? source : config?.privatePricing ? "provider_manifest" : undefined
+}
+
+export function trueFoundryPrivateTargetHistory(config: JsonRecord) {
+  const entries: unknown[] = [
+    ...(Array.isArray(config.privateTargetHistory) ? config.privateTargetHistory : []),
+    ...(Array.isArray(config.pricingTargets) ? config.pricingTargets : []),
+  ]
+  return [...new Map(entries.flatMap((entry) => {
+    if (!isRecord(entry) || typeof entry.target !== "string") return []
+    const pricingSource = trueFoundryPrivateSource(entry)
+    if (!pricingSource) return []
+    const aliases = Array.isArray(entry.aliases) ? entry.aliases.filter((alias): alias is string => typeof alias === "string") : []
+    return [[entry.target, { target: entry.target, aliases, pricingSource }] as const]
+  })).values()]
+}
+
 export function withoutTrueFoundryPricing(config: JsonRecord): JsonRecord {
   const { cost: _cost, ...facts } = publicTrueFoundryModelConfig(config)
-  const { pricingTargets } = config
-  return pricingTargets === undefined ? facts : { ...facts, pricingTargets: [] }
+  if (!("pricingTargets" in config)) return facts
+  const privateTargetHistory = trueFoundryPrivateTargetHistory(config)
+  return { ...facts, pricingTargets: [], ...(privateTargetHistory.length ? { privateTargetHistory } : {}) }
 }
 
 export type TrueFoundryConcreteModel = { modelId: string | null; account: string | null; providerHint: string | null; foundationModel?: string | null; manifestModelId?: string | null; manifestCost?: unknown }
@@ -229,12 +251,12 @@ export function hasTrueFoundryUpfrontPrice({ config }: { config: JsonRecord }): 
   return costs[0] != null && costs.every((cost) => isDeepStrictEqual(cost, costs[0]))
 }
 
-export type TrueFoundryServingTarget = { target: string; integration?: TrueFoundryConcreteModel; aliases?: readonly string[] }
+export type TrueFoundryServingTarget = { target: string; integration?: TrueFoundryConcreteModel; aliases?: readonly string[]; priorPrivateSource?: TrueFoundryPrivateSource }
 
 export function trueFoundryVirtualModelConfig(id: string, targets: readonly TrueFoundryServingTarget[], providers: readonly ModelsDevProvider[]): JsonRecord {
   const base = trueFoundryModelConfig(id, null)
-  const matches = targets.map(({ target, integration, aliases }) => ({
-    target, aliases, integration, ...matchTrueFoundryConcreteModel(target, providers, integration),
+  const matches = targets.map(({ target, integration, aliases, priorPrivateSource }) => ({
+    target, aliases, integration, priorPrivateSource, ...matchTrueFoundryConcreteModel(target, providers, integration),
   }))
   const configs = matches.flatMap(({ capabilities }) => capabilities ? [capabilities.model.config] : [])
   const first = configs.length === matches.length ? configs[0] : undefined
@@ -242,12 +264,19 @@ export function trueFoundryVirtualModelConfig(id: string, targets: readonly True
     const value = first?.[key]
     return value !== undefined && configs.every((config) => isDeepStrictEqual(config[key], value)) ? [[key, value]] : []
   }))
-  const pricingTargets = matches.map(({ target, aliases, integration, match }): JsonRecord => ({
-    target,
-    ...(aliases?.length ? { aliases } : {}),
-    sources: match ? [{ provider: match.provider.id, model: match.model.id }] : [],
-    ...integrationPricing({ cost: match?.model.config.cost ?? null }, integration?.manifestCost),
-  }))
+  const pricingTargets = matches.map(({ target, aliases, integration, match, priorPrivateSource }): JsonRecord => {
+    const pricing: JsonRecord = priorPrivateSource ? { pricingSource: priorPrivateSource, cost: null }
+      : integrationPricing({ cost: match?.model.config.cost ?? null }, integration?.manifestCost)
+    const source = integration && !isPublicTrueFoundryPricing(integration.manifestCost)
+      ? { pricingSource: pricing.privatePricing ? "provider_manifest" : "private_unsupported" } : {}
+    return {
+      target,
+      ...(aliases?.length ? { aliases } : {}),
+      sources: match && !priorPrivateSource ? [{ provider: match.provider.id, model: match.model.id }] : [],
+      ...pricing,
+      ...source,
+    }
+  })
   const cost = pricingTargets[0]?.cost
   const uniform = cost != null && pricingTargets.every((entry) => isDeepStrictEqual(entry.cost, cost))
   return { ...base, ...common, ...(uniform ? { cost } : {}), pricingTargets, tool_call: !configs.some((config) => config.tool_call === false) }

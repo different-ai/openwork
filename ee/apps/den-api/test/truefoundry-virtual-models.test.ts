@@ -621,8 +621,8 @@ test("private manifest prices take precedence and never enter served model confi
   assert.equal(byId.get("openai/tiered")?.cost, undefined)
   assert.equal(byId.get("openai/tiered")?.privatePricing, undefined)
   assert.deepEqual(byId.get("routes/private")?.pricingTargets, [
-    { target: "openai/private", sources: [{ provider: "openai", model: "model-a" }], privatePricing },
-    { target: "azure/deployment", sources: [], privatePricing },
+    { target: "openai/private", sources: [{ provider: "openai", model: "model-a" }], privatePricing, pricingSource: "provider_manifest" },
+    { target: "azure/deployment", sources: [], privatePricing, pricingSource: "provider_manifest" },
   ])
   for (const model of discovered) {
     for (const tracking of [true, false]) {
@@ -721,4 +721,37 @@ for (const metric of ["per_1000_tokens", "unsupported"]) {
     const recovered = await planTrueFoundryCatalog(publicClient.client, "admin-test-key", load, stillExpired);
     assert.deepEqual(recovered[0]?.config.cost, cost);
   });
+}
+
+
+for (const metric of ["per_1000_tokens", "unsupported"]) {
+  test(`missing route targets retain ${metric} history across repeated degraded syncs`, async () => {
+    const id = "openai/model-a"
+    const route = "routes/auto"
+    const inventory = [{ id }, { id: route, owned_by: "virtual" }]
+    const serving = integration("auto", [{ target: id }])
+    const concreteModel = concrete("openai", "openai", { name: "model-a", model_id: "model-a", cost: { metric, value: { input: 0.3, output: 0.4 } } })
+    const sync = (rows: unknown[], at: number, previous: Awaited<ReturnType<typeof planTrueFoundryCatalog>> = [], status = 200) =>
+      planTrueFoundryCatalog(fixture(inventory, rows, status).client, "admin-test-key", async () => catalog, previous, () => at)
+    const stamp = 1234
+    const healthy = await sync([serving, concreteModel], stamp)
+    for (const startingPoint of [healthy, healthy.filter((model) => model.id === route), healthy.filter((model) => model.id === id)]) {
+      const expired = await sync([], stamp + 86_400_000, startingPoint, 403)
+      const partial = await sync([serving], stamp + 86_400_001, expired)
+      const repeat = await sync([serving], stamp + 86_400_002, partial)
+      for (const result of [partial, repeat]) {
+        const direct = result.find((model) => model.id === id)
+        const routed = result.find((model) => model.id === route)
+        assert.ok(direct && routed)
+        assert.equal(direct.config.cost, undefined)
+        assert.equal(routed.config.cost, undefined)
+        assert.equal(routed.config.pricingProvenance, undefined)
+        assert.deepEqual(routed.config.pricingTargets, [{ target: id, sources: [], cost: null, pricingSource: metric === "unsupported" ? "private_unsupported" : "provider_manifest" }])
+        assert.doesNotMatch(JSON.stringify(servedTrueFoundryModel(routed, true)), /pricingSource|privateTargetHistory/)
+      }
+      const publicModel = concrete("openai", "openai", { name: "model-a", model_id: "model-a", cost: { metric: "public_cost" } })
+      const recovered = await sync([serving, publicModel], stamp + 86_400_003, repeat)
+      assert.deepEqual(recovered.map(({ config }) => config.cost), [cost, cost])
+    }
+  })
 }

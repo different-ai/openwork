@@ -1483,7 +1483,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
     } catch (error) { return respond(c, error) }
   })
 
-  app.post("/v1/inference-providers/truefoundry", route("Create TrueFoundry gateway provider", "Connects the organization's TrueFoundry AI Gateway with one TrueFoundry admin key (a virtual account token with the tenant admin role) and syncs its chat models. The given audiences are granted the empty \"Gets a TrueFoundry key\" group. For each allowed person, OpenWork finds their TrueFoundry user by OpenWork email (or, with createMissingUsers, adds them), creates one personal access token owned by that user, stores it as the person's own credential and grants the shared group matching the models that token can reach. TrueFoundry budgets and logs those tokens; OpenWork records known costs with trackUsageCosts enabled, and applies local spending limits only when budgetAuthority is openwork and cost tracking is enabled. Provider budgets require acknowledgeOpenWorkBypass when active OpenWork limits exist. Keys are write-only. Requires the Manage Gateway providers permission and Gateway management; session callers must recently reauthenticate.", z.object({ inferenceProvider: detailsSchema, sync: trueFoundrySyncResultSchema }), 201, true), orgMemberRoute(), managementWrite, jsonValidator(trueFoundryCreateSchema), async (c) => {
+  app.post("/v1/inference-providers/truefoundry", route("Create TrueFoundry gateway provider", "Connects the organization's TrueFoundry AI Gateway with one TrueFoundry admin key (a virtual account token with the tenant admin role) and syncs its chat models. The given audiences are granted the empty \"Gets a TrueFoundry key\" group. For each allowed person, OpenWork finds their TrueFoundry user by OpenWork email (or, with createMissingUsers, adds them), creates one personal access token owned by that user, stores it as the person's own credential and grants the shared group matching the models that token can reach. TrueFoundry budgets and logs those tokens; OpenWork records known costs with trackUsageCosts enabled, and applies local spending limits only when budgetAuthority is openwork and cost tracking is enabled. If provider budgets are selected or cost tracking is off, acknowledgeOpenWorkBypass is required when active organization hard limits exist. Keys are write-only. Requires the Manage Gateway providers permission and Gateway management; session callers must recently reauthenticate.", z.object({ inferenceProvider: detailsSchema, sync: trueFoundrySyncResultSchema }), 201, true), orgMemberRoute(), managementWrite, jsonValidator(trueFoundryCreateSchema), async (c) => {
     try {
       const actor = c.get("organizationContext")
       const input = c.req.valid("json")
@@ -1494,14 +1494,13 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
       const discovery = await trueFoundryCall(() => planTrueFoundryCatalog(client, input.apiKey))
       const now = new Date()
       const provider: GatewayProvider = { id: createDenTypeId("inferenceProvider"), organization_id: actor.organization.id, created_by_org_membership_id: actor.currentMember.id, provider_id: TRUEFOUNDRY_PROVIDER_ID, name: input.name, model_ids: [], pinned_model_ids: [], provider_config: buildProviderConfigSnapshot(trueFoundryCatalogProvider({ settings: {} })), settings: { upstreamBaseUrl: endpoints.gatewayBaseUrl, truefoundry: emptyTrueFoundrySettings(endpoints.controlPlaneUrl, "pending", { createMissingUsers: input.createMissingUsers, trackUsageCosts: input.trackUsageCosts, budgetAuthority: input.budgetAuthority }) }, credential_mode: "member", oauth_client_id: null, oauth_client_secret: null, status: "active", created_at: now, updated_at: now }
+      const needsAcknowledgement = (input.budgetAuthority === "provider" || !input.trackUsageCosts) && !input.acknowledgeOpenWorkBypass
       await db.transaction(async (tx) => {
-        if (input.budgetAuthority === "provider" && !input.acknowledgeOpenWorkBypass) await lockUsageOrganization(tx, actor.organization.id)
+        if (needsAcknowledgement) await lockUsageOrganization(tx, actor.organization.id)
         const member = await liveMember(tx, actor, true)
         await requireLiveManage(tx, actor)
-        if (input.budgetAuthority === "provider" && !input.acknowledgeOpenWorkBypass) {
-          if ((await readTrueFoundryHardLimitScopes(tx, actor.organization.id, [provider.id])).size) {
-            throw new GatewayWriteError(409, "openwork_limit_bypass_requires_acknowledgement", "Confirm that OpenWork spending limits will not stop requests on this connection.")
-          }
+        if (needsAcknowledgement && (await readTrueFoundryHardLimitScopes(tx, actor.organization.id, [provider.id])).has(null)) {
+          throw new GatewayWriteError(409, "openwork_limit_bypass_requires_acknowledgement", "Confirm that OpenWork spending limits will not stop requests on this connection.")
         }
         await createTrueFoundryProvider(tx, provider, { adminKey: input.apiKey, audiences: liteLlmAudiences(input), creatorId: member.id }, discovery)
       })

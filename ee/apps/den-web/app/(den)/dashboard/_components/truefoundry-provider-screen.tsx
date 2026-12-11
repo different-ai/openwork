@@ -118,14 +118,16 @@ export function TrueFoundrySetupScreen({ embedded = false }: { embedded?: boolea
   const [apiKey, setApiKey] = useState("");
   const [createMissingUsers, setCreateMissingUsers] = useState(false);
   const [trackUsageCosts, setTrackUsageCosts] = useState(false);
+  const [acknowledgeOpenWorkBypass, setAcknowledgeOpenWorkBypass] = useState(false);
   const [access, setAccess] = useState<AccessValue>({ allMembers: true, memberIds: [], teamIds: [] });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function connect() {
-    const input = { name: "TrueFoundry", controlPlaneUrl, apiKey, createMissingUsers, trackUsageCosts, access };
+    const input = { name: "TrueFoundry", controlPlaneUrl, apiKey, createMissingUsers, trackUsageCosts, acknowledgeOpenWorkBypass, access };
     const invalid = trueFoundryCreateError(input);
     if (invalid) return setError(invalid);
+    if (!trackUsageCosts && !acknowledgeOpenWorkBypass) return setError("Confirm that OpenWork spending limits will not block this connection, or turn on cost tracking.");
     setError(null);
     setSaving(true);
     try {
@@ -164,7 +166,11 @@ export function TrueFoundrySetupScreen({ embedded = false }: { embedded?: boolea
         <p className="mt-1.5 text-[12px] leading-5 text-gray-500">A virtual account token with the tenant admin role, from TrueFoundry › Access › Virtual Accounts. OpenWork checks it before saving and never shows it again.</p>
         <p className="mt-2 text-[12px] text-gray-500" data-testid="truefoundry-spend-tracking">Spend tracking: {trueFoundrySpendLabel(trackUsageCosts)}</p>
         <MissingUsersSetting checked={createMissingUsers} disabled={saving} onChange={setCreateMissingUsers} />
-        <UsageCostsSetting checked={trackUsageCosts} disabled={saving} onChange={setTrackUsageCosts} />
+        <UsageCostsSetting checked={trackUsageCosts} disabled={saving} onChange={(checked) => { setTrackUsageCosts(checked); setAcknowledgeOpenWorkBypass(false); }} />
+        {!trackUsageCosts ? <label className="mt-3 flex items-start gap-2 text-[13px] text-gray-700">
+          <input type="checkbox" checked={acknowledgeOpenWorkBypass} disabled={saving} onChange={(event) => setAcknowledgeOpenWorkBypass(event.currentTarget.checked)} />
+          I understand that OpenWork spending limits will not block requests on this connection while cost tracking is off.
+        </label> : null}
       </section>
 
       <AccessList idPrefix="truefoundry" title={ACCESS_TITLE} value={access} busy={saving}

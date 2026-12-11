@@ -1,3 +1,4 @@
+import { PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
 import { gatewayBase, gatewayQuotaBody, gatewayQuotaHeaders, gatewayQuotaResponse, record } from "../gateway-quota.js";
 
 type HttpResponse = {
@@ -25,11 +26,11 @@ async function preventQuotaRetry(event: HttpResponse, base: URL): Promise<void> 
   if (!quota) return;
   const response = event.response;
   const headers = gatewayQuotaHeaders(response.headers, quota);
-  if (response.status === 200) {
+  if (response.status === 200 || quota.code === PROVIDER_BUDGET_ERROR_CODE) {
     void response.body?.cancel().catch(() => undefined);
     headers.delete("content-length");
     headers.set("content-type", "application/json");
-    event.response = new Response(JSON.stringify(gatewayQuotaBody(quota)), { status: 429, headers });
+    event.response = new Response(JSON.stringify(gatewayQuotaBody(quota, event.model.providerID)), { status: 429, headers });
   } else {
     event.response = new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   }

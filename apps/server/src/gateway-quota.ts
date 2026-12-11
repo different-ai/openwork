@@ -1,4 +1,4 @@
-import { PROVIDER_BUDGET_ERROR_CODE, PROVIDER_BUDGET_ERROR_MESSAGE, GATEWAY_EARLY_BUDGET_HEADER, GATEWAY_EARLY_UPSTREAM_READY } from "@openwork/types/den/inference";
+import { GATEWAY_QUOTA_ADAPTER, PROVIDER_BUDGET_ERROR_CODE, PROVIDER_BUDGET_ERROR_MESSAGE, GATEWAY_EARLY_BUDGET_HEADER, GATEWAY_EARLY_UPSTREAM_READY } from "@openwork/types/den/inference";
 import {
   GATEWAY_USAGE_LIMIT_ERROR_CODE,
   hasGatewayUsageLimitHttpMarker,
@@ -157,8 +157,10 @@ export async function gatewayQuotaResponse(base: URL, url: URL, response: Respon
   return quota?.code === (providerBudget ? PROVIDER_BUDGET_ERROR_CODE : GATEWAY_USAGE_LIMIT_ERROR_CODE) ? quota : null;
 }
 
-export function gatewayQuotaBody(quota: GatewayQuota) {
-  return { error: { code: quota.code, message: quota.message, type: "usage_limit_error", source: "openwork_gateway" } };
+export function gatewayQuotaBody(quota: GatewayQuota, providerId: string) {
+  return { error: { code: quota.code, message: quota.message, type: "usage_limit_error", source: "openwork_gateway",
+    ...(quota.code === PROVIDER_BUDGET_ERROR_CODE ? { adapter: GATEWAY_QUOTA_ADAPTER, provider_id: providerId } : {}),
+  } };
 }
 
 export function gatewayQuotaHeaders(headers: Headers, quota: GatewayQuota): Headers {

@@ -26,6 +26,7 @@ export type TrueFoundryCreateInput = {
   apiKey: string;
   createMissingUsers: boolean;
   trackUsageCosts: boolean;
+  acknowledgeOpenWorkBypass?: boolean;
   access: { allMembers: boolean; memberIds: string[]; teamIds: string[] };
 };
 
@@ -36,6 +37,7 @@ export function buildTrueFoundryCreateBody(input: TrueFoundryCreateInput) {
     apiKey: input.apiKey.trim(),
     createMissingUsers: input.createMissingUsers,
     trackUsageCosts: input.trackUsageCosts,
+    ...(!input.trackUsageCosts && input.acknowledgeOpenWorkBypass ? { acknowledgeOpenWorkBypass: true } : {}),
     ...(input.access.allMembers ? { allMembers: true } : {}),
     ...(input.access.memberIds.length ? { memberIds: [...new Set(input.access.memberIds)] } : {}),
     ...(input.access.teamIds.length ? { teamIds: [...new Set(input.access.teamIds)] } : {}),

@@ -3,6 +3,7 @@ import { z } from "zod";
 export const BUDGET_AUTHORITIES = ["openwork", "provider"] as const;
 export type BudgetAuthority = (typeof BUDGET_AUTHORITIES)[number];
 
+export const GATEWAY_QUOTA_ADAPTER = "openwork_gateway_quota";
 export const PROVIDER_BUDGET_ERROR_CODE = "provider_budget_exceeded";
 export const PROVIDER_BUDGET_ERROR_MESSAGE = "Your organization's model provider spending budget has been reached. Check your usage or switch to another model.";
 export const GATEWAY_EARLY_BUDGET_HEADER = "x-openwork-early-budget";

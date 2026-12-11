@@ -521,13 +521,15 @@ for (const [selectedModel, responseModel] of [
   ["bedrock/eu.anthropic.claude-example", "us.anthropic.claude-example-20260101-v1:0"],
 ]) {
   test(`conflicting direct ${selectedModel} response qualifiers settle only reported spend`, async () => {
-    for (const costInUSD of [undefined, 0]) {
-      const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: { trackUsageCosts: true } }
-      const { harness, send } = app(settings, { input: 2, output: 8 }, { providerId: "truefoundry", selectedModel, responseModel, costInUSD, resolvedModel: selectedModel })
-      await (await send()).text()
-      const log = await settled(harness)
-      assert.equal(log?.cost_micro_usd, costInUSD ?? null)
-      assert.equal(log?.metadata?.cost_source, costInUSD === 0 ? "upstream" : "unknown")
+    for (const [body, header] of [[responseModel, selectedModel], [responseModel, responseModel], [selectedModel, responseModel]]) {
+      for (const costInUSD of [undefined, 0]) {
+        const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: { trackUsageCosts: true } }
+        const { harness, send } = app(settings, { input: 2, output: 8 }, { providerId: "truefoundry", selectedModel, responseModel: body, costInUSD, resolvedModel: header })
+        await (await send()).text()
+        const log = await settled(harness)
+        assert.equal(log?.cost_micro_usd, costInUSD ?? null)
+        assert.equal(log?.metadata?.cost_source, costInUSD === 0 ? "upstream" : "unknown")
+      }
     }
   })
 }

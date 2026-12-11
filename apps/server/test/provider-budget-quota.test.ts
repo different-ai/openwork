@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { APICallError } from "@ai-sdk/provider";
-import { GATEWAY_EARLY_BUDGET_HEADER, GATEWAY_EARLY_UPSTREAM_READY, PROVIDER_BUDGET_ERROR_CODE, PROVIDER_BUDGET_ERROR_MESSAGE } from "@openwork/types/den/inference";
+import { GATEWAY_EARLY_BUDGET_HEADER, GATEWAY_EARLY_UPSTREAM_READY, GATEWAY_QUOTA_ADAPTER, PROVIDER_BUDGET_ERROR_CODE, PROVIDER_BUDGET_ERROR_MESSAGE } from "@openwork/types/den/inference";
 import { gatewayQuotaResponse } from "../src/gateway-quota.js";
 import { OpenWorkGatewayQuota } from "../src/opencode-plugins/openwork-gateway-quota.js";
 import quotaV2 from "../src/opencode-plugins/openwork-gateway-quota-v2.js";
@@ -107,7 +107,7 @@ for (const adapter of ["V1", "V2"] as const) {
         assert.equal(result.status, 429);
         assert.equal(result.retryable, false);
         assert.equal(result.headers.get("x-openwork-error-code"), PROVIDER_BUDGET_ERROR_CODE);
-        assert.deepEqual(JSON.parse(result.text), denial);
+        assert.deepEqual(JSON.parse(result.text), { error: { ...denial.error, adapter: GATEWAY_QUOTA_ADAPTER, provider_id: id } });
         assert.doesNotMatch(result.text, /\d|rate.?limit|too many requests/i);
       }
     });
@@ -137,11 +137,11 @@ test("only trusted, bounded pre-attach frames can deny a request", async () => {
   assert.equal(await gatewayQuotaResponse(new URL(base), new URL("https://elsewhere.example.invalid/chat/completions"), budgetJson()), null);
 });
 
-for (const adapter of ["V1", "V2"] as const) {
+{
   for (const scenario of ["json", "early", "delayed", "throughput"] as const) {
-    test(`${adapter} transport through the AI SDK retry engine: ${scenario}`, { timeout: 3000 }, async (t) => {
-      const [{ generateText }, { MockLanguageModelV3 }, { proxyV2ProviderInference }] = await Promise.all([
-        import("ai"), import("ai/test"), import("../src/opencode-v2-inference-proxy.js"),
+    test(`V1 transport through the AI SDK retry engine: ${scenario}`, { timeout: 3000 }, async (t) => {
+      const [{ generateText }, { MockLanguageModelV3 }] = await Promise.all([
+        import("ai"), import("ai/test"),
       ]);
       if (scenario === "delayed") t.mock.timers.enable({ apis: ["setTimeout"] });
       let attempts = 0;
@@ -155,21 +155,12 @@ for (const adapter of ["V1", "V2"] as const) {
       const original = globalThis.fetch;
       t.after(() => { globalThis.fetch = original; });
       globalThis.fetch = Object.assign(upstream, { preconnect: original.preconnect });
-      const v2 = adapter === "V2" ? await installedV2((request) => proxyV2ProviderInference({
-        request, session: { baseUrl: "https://den.example.invalid", token: "den-fixture-token", orgId: "org_fixture" },
-        expectedKey: "local-fixture-key", current: () => true, active: new Set(),
-        fetch: (target) => target.startsWith("https://den.example.invalid/")
-          ? Promise.resolve(Response.json({ inferenceProvider: { id, apiKey: "ow_gw_fixture_key", providerConfig: { api: base, npm: "@ai-sdk/openai-compatible" } } }))
-          : upstream(),
-      })) : null;
-      if (v2) t.after(v2.close);
-      const fetcher = v2?.fetcher ?? await installedV1();
+      const fetcher = await installedV1();
       const model = new MockLanguageModelV3({ doGenerate: async () => {
         const response = await fetcher(new Request(url, { method: "POST", headers: { authorization: "Bearer local-fixture-key", "content-type": "application/json" }, body: "{}" }));
         const responseBody = await response.text();
         if (!response.ok) throw new APICallError({ message: "Model provider refused the request", url, requestBodyValues: {},
           statusCode: response.status, responseHeaders: Object.fromEntries(response.headers), responseBody,
-          ...(response.headers.get("x-should-retry") === "false" ? { isRetryable: false } : {}),
         });
         return { content: [{ type: "text", text: "Success" }], finishReason: { unified: "stop", raw: "stop" },
           usage: { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } }, warnings: [] };

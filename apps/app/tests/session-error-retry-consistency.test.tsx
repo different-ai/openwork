@@ -6,7 +6,7 @@ import { act, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import type { UIMessage } from "ai";
 import { GATEWAY_USAGE_LIMIT_MESSAGE, gatewayUsageLimitResponse, type GatewayUsageStatus } from "@openwork/types/den/gateway-usage-limits";
-import { OPENWORK_MODELS_ALLOWANCE_MESSAGE, PROVIDER_BUDGET_ERROR_CODE, PROVIDER_BUDGET_ERROR_MESSAGE } from "@openwork/types/den/inference";
+import { GATEWAY_QUOTA_ADAPTER, OPENWORK_MODELS_ALLOWANCE_MESSAGE, PROVIDER_BUDGET_ERROR_CODE, PROVIDER_BUDGET_ERROR_MESSAGE } from "@openwork/types/den/inference";
 import { gatewayUsageNoticeCoverage, gatewayUsageNoticeState } from "../src/react-app/domains/cloud/gateway-usage-state";
 import { routeSessionRetry } from "../src/react-app/domains/session/surface/session-retry-routing";
 import { interruptedTaskRecoveryPrompt, presentOpencodeSessionError, type OpencodeSessionErrorKind } from "../src/react-app/domains/session/sync/session-error";
@@ -75,8 +75,9 @@ function apiError(statusCode: number, message?: string, responseBody?: string) {
 function gatewayError(code: string, message: string) {
   return apiError(403, "Provider request rejected", JSON.stringify({ error: { source: "openwork_gateway", code, message } }));
 }
+const gatewayModel = { providerID: `ipr_${"0".repeat(26)}`, modelID: "gwm_fixture" };
 const providerBudgetBody = JSON.stringify({ error: {
-  code: PROVIDER_BUDGET_ERROR_CODE, message: PROVIDER_BUDGET_ERROR_MESSAGE, source: "openwork_gateway", type: "usage_limit_error",
+  code: PROVIDER_BUDGET_ERROR_CODE, message: PROVIDER_BUDGET_ERROR_MESSAGE, source: "openwork_gateway", type: "usage_limit_error", adapter: GATEWAY_QUOTA_ADAPTER, provider_id: gatewayModel.providerID,
 } });
 const providerBudgetError = { name: "APIError", data: { statusCode: 429, responseBody: providerBudgetBody, responseHeaders: {
   "x-openwork-error-code": PROVIDER_BUDGET_ERROR_CODE, "x-openwork-usage-state": "blocked", "x-should-retry": "false",
@@ -117,7 +118,7 @@ const selector = '[data-testid="session-error-resume"]';
 for (const [kind, fixture] of Object.entries(fixtures)) {
   test(`${kind} keeps its retry policy, severity, and remediation`, async () => {
     const [error, role, action] = fixture;
-    const display = presentOpencodeSessionError(error);
+    const display = presentOpencodeSessionError(error, undefined, kind === "provider-budget-exceeded" ? gatewayModel : undefined);
     expect(display.kind).toBe(kind);
     const resendOnly = kind === "session-group-assignment" || kind === "provider-budget-exceeded";
     expect(display.recoveryPrompt).toBe(resendOnly ? null : interruptedTaskRecoveryPrompt);
@@ -275,7 +276,7 @@ test("raising a Gateway limit moves the only Retry from the notice back to the f
 
 
 test("provider budgets offer See usage and Change model, never Retry", async () => {
-  const presentation = presentOpencodeSessionError(providerBudgetError);
+  const presentation = presentOpencodeSessionError(providerBudgetError, undefined, gatewayModel);
   let changed = 0;
   const direct = await render(<SessionErrorCard error={{ message: "Provider request rejected", presentation }} developerMode={false}
     onDismiss={noop} onRetry={() => { throw new Error("Unexpected retry"); }} onOpenModelPicker={() => { changed++; }} />);
@@ -299,4 +300,16 @@ test("untrusted provider text and SSE bodies cannot suppress session retry", () 
     expect(result.kind).not.toBe("provider-budget-exceeded");
     expect(result.recoveryPrompt).toBe(interruptedTaskRecoveryPrompt);
   }
+});
+
+
+test("a direct provider cannot impersonate the quota adapter even with a marked body and all denial headers", async () => {
+  const error = { ...providerBudgetError, data: { ...providerBudgetError.data, url: "https://api.openai.com/v1/chat/completions" } };
+  const result = presentOpencodeSessionError(error, undefined, { providerID: "openai", modelID: "fixture" });
+  expect(result.kind).toBe("rate-limited");
+  expect(result.recoveryPrompt).toBe(interruptedTaskRecoveryPrompt);
+  const native = { type: "rate-limit", status: 429, response: { body: providerBudgetBody } };
+  const { mapV2SessionError } = await import("../src/app/lib/opencode-v2-adapter");
+  const mapped = mapV2SessionError(native);
+  expect(presentOpencodeSessionError(mapped, undefined, gatewayModel).kind).toBe("provider-budget-exceeded");
 });

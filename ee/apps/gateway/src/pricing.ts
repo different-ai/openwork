@@ -137,8 +137,9 @@ export function trueFoundryRequestPricing(settings: unknown, modelId: string, co
     return {
       getModelPrice(provider, selected, response, resolved) {
         if (provider !== "truefoundry" || !ids.includes(selected)) return null
-        if ((!resolved || resolved === modelId || resolved === splitTrueFoundryModelId(modelId).model) && response) {
-          const actual = directQualifiers(response)
+        for (const value of [response, resolved]) {
+          if (!value) continue
+          const actual = directQualifiers(value)
           const matches = identities.filter(({ family }) => family === actual.family)
           if (matches.some(({ date, region }) => (date && actual.date && date !== actual.date) || (region && actual.region && region !== actual.region))) return null
           if (price?.source === "provider_manifest" && !matches.length) return null
