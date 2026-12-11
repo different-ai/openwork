@@ -763,13 +763,19 @@ secret:
     databaseUrl: "mysql://openwork:REPLACE_DB_PASSWORD@mysql.example.internal:3306/openwork_den?sslmode=verify-full"
 ```
 
-`sslmode=require`, `sslmode=verify-ca`, `sslmode=verify-full`, and
-`sslaccept=strict` all enable strict certificate verification in Den's MySQL
-client: the chain must be trusted and the certificate must carry the database
-hostname in its SAN (`verify-ca` behaves like `verify-full`). A private-CA
-database therefore needs `customCa` with every one of these modes. Only
-`sslaccept=accept` keeps TLS enabled without verifying the certificate chain, so
-use it only for smoke tests or while preparing the CA bundle.
+What Den's MySQL client checks depends on the mode:
+
+| Mode | The chain must be trusted | The certificate must name the URL's host |
+|---|---|---|
+| `sslmode=verify-full`, `ssl-mode=VERIFY_IDENTITY` | yes | yes |
+| `sslmode=verify-ca`, `ssl-mode=VERIFY_CA`, `sslmode=require`, `sslaccept=strict` | yes | no |
+| `sslaccept=accept` | no | no |
+
+Use `verify-full` with the hostname the certificate carries, not an IP
+address: for an IP the client checks the name `localhost`. A private-CA
+database needs `customCa` with every verifying mode. `sslaccept=accept` keeps
+TLS enabled without verifying the certificate chain, so use it only for smoke
+tests or while preparing the CA bundle.
 
 The custom CA is release-wide for Node.js processes in this chart. Treat it as a
 global trust decision for outbound TLS from those workloads, and include only CA

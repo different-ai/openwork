@@ -294,8 +294,8 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
           DEN_DB_MIGRATION_BASE="$BASE_SHA" pnpm --filter @openwork-ee/den-db migrations:lint
-      - name: Test Den DB migration hygiene tooling
-        run: pnpm --filter @openwork-ee/den-db exec tsx --test 'test/migration-hygiene*.test.ts'
+      - name: Test Den DB migration hygiene tooling and database TLS settings
+        run: pnpm --filter @openwork-ee/den-db exec tsx --test 'test/migration-hygiene*.test.ts' test/mysql-config.test.ts
       - name: Test the mail transports (EMAIL_URL, SMTP, Amazon SES)
         run: pnpm --dir packages/email test
       - name: Build Den DB and package the Den API

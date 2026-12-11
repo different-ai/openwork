@@ -29,3 +29,21 @@ test("keeps TCP database URLs unchanged", () => {
     ssl: undefined,
   })
 })
+
+const ssl = (query: string) => parseMySqlConnectionConfig(`mysql://openwork:secret@db.example.test:3306/openwork_den?${query}`).ssl
+
+test("verify-full checks the certificate's chain and that it names the host", () => {
+  for (const query of ["sslmode=verify-full", "ssl-mode=VERIFY_IDENTITY", "ssl-mode=verify-identity"]) {
+    assert.deepEqual(ssl(query), { rejectUnauthorized: true, verifyIdentity: true }, query)
+  }
+})
+
+test("verify-ca, require and sslaccept=strict check the chain only", () => {
+  for (const query of ["sslmode=verify-ca", "ssl-mode=VERIFY_CA", "sslmode=require", "sslaccept=strict"]) {
+    assert.deepEqual(ssl(query), { rejectUnauthorized: true }, query)
+  }
+})
+
+test("sslaccept=accept encrypts without checking the certificate", () => {
+  assert.deepEqual(ssl("sslaccept=accept"), { rejectUnauthorized: false })
+})
