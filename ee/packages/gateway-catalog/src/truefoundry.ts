@@ -1,3 +1,5 @@
+import type { BudgetAuthority } from "@openwork/types/den/inference"
+
 /**
  * TrueFoundry is a customer-run AI gateway, not a models.dev provider. Den and
  * the gateway both see one synthetic `truefoundry` catalog provider with no
@@ -57,4 +59,19 @@ export function withTrueFoundryProvider(raw: unknown): JsonRecord {
   const catalog = isRecord(raw) ? raw : {}
   if (isRecord(catalog[TRUEFOUNDRY_PROVIDER_ID])) return catalog
   return { ...catalog, [TRUEFOUNDRY_PROVIDER_ID]: trueFoundryCatalogEntry() }
+}
+
+export function trueFoundryBudgetAuthority(settings: unknown): BudgetAuthority {
+  return isRecord(settings) && isRecord(settings.truefoundry) && settings.truefoundry.budgetAuthority === "provider" ? "provider" : "openwork"
+}
+
+export const TRUEFOUNDRY_PRICING_CACHE_TTL_MS = 24 * 60 * 60 * 1000
+
+export function isFreshTrueFoundryPricing(value: unknown, now: number): boolean {
+  return typeof value === "number" && value <= now && now - value < TRUEFOUNDRY_PRICING_CACHE_TTL_MS
+}
+
+export function publicTrueFoundryModelConfig(config: JsonRecord): JsonRecord {
+  const { pricingTargets: _targets, pricingProvenance: _provenance, privatePricing: _private, pricingVerifiedAt: _verifiedAt, pricingDegraded: _degraded, pricingIdentities: _identities, pricingAliases: _aliases, pricingIdentity: _identity, pricingSource: _source, privateTargetHistory: _targetHistory, ...publicConfig } = config
+  return publicConfig
 }

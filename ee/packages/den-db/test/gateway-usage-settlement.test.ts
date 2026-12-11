@@ -70,3 +70,10 @@ test("recovery finalizes a historical canonical upper-bound cost with its origin
     } },
   ])
 })
+
+test("private provider rates retain provenance in the settlement receipt", () => {
+  assert.deepEqual(settlementCostFact({
+    outcome: "ok", cost_micro_usd: 1480, completed_at,
+    metadata: { cost_source: "provider_manifest", cost_complete: true },
+  }), { costMicroUsd: 1480, unpricedRequests: 0, complete: true, finalized: true, source: "provider_manifest" })
+})

@@ -1,3 +1,4 @@
+import { rememberManagedGatewayProviders } from "./managed-gateway-registration";
 import { useSyncExternalStore } from "react";
 import { integrationMethods, legacyProviderMethods, type ProviderAnswers, type ProviderField } from "./provider-methods";
 import { featureAnalytics } from "@/app/lib/analytics";
@@ -1412,20 +1413,27 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     return request;
   };
 
-  const refreshLiveGatewayProviders = async (isCurrent: () => boolean) => {
+  const refreshLiveGatewayProviders = async (isCurrent: () => boolean, publishLive = true) => {
+    const scope = readGatewayUsageScope();
     const settings = readDenSettings();
     const token = settings.authToken?.trim() ?? "";
     const orgId = settings.activeOrgId?.trim() ?? "";
     if (!token || !orgId) {
-      if (isCurrent()) mutateState((current) => ({ ...current, liveGatewayProviders: [], liveGatewaySyncedAt: null }));
+      if (publishLive && isCurrent()) mutateState((current) => ({ ...current, liveGatewayProviders: [], liveGatewaySyncedAt: null }));
       return;
     }
     try {
       const providers = await createDenClient({ baseUrl: settings.baseUrl, token }).listOrgUsableGatewayProviders(orgId);
-      if (isCurrent()) mutateState((current) => ({ ...current, liveGatewayProviders: providers, liveGatewaySyncedAt: Date.now() }));
+      if (isCurrent()) {
+        rememberManagedGatewayProviders(scope, providers);
+        if (publishLive) mutateState((current) => ({ ...current, liveGatewayProviders: providers, liveGatewaySyncedAt: Date.now() }));
+      }
     } catch (error) {
       console.warn("[cloud-provider-sync] Could not read AI Gateway providers for Settings.", error);
-      if (isCurrent() && state.liveGatewayProviders === null) setStateField("liveGatewayProviders", []);
+      if (isCurrent()) {
+        rememberManagedGatewayProviders(scope, []);
+        if (publishLive && state.liveGatewayProviders === null) setStateField("liveGatewayProviders", []);
+      }
     }
   };
 
@@ -2941,7 +2949,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
           if (syncOptions?.throwOnError) throw new Error(message);
           return;
         }
-        await refreshProvidersAfterCloudSync({ force: true }, isCurrent);
+        await Promise.all([refreshProvidersAfterCloudSync({ force: true }, isCurrent), refreshLiveGatewayProviders(isCurrent, false)]);
         if (!isCurrent()) return;
         return { outcome: "handled_server_side" };
       } catch (error) {
@@ -2958,6 +2966,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       async () => {
         try {
           await performCloudProviderSync(reason);
+          if (isCurrent()) await refreshLiveGatewayProviders(isCurrent, false);
         } finally {
           if (isCurrent()) void refreshGatewayUsageAfterCloudSync(usageScope);
         }

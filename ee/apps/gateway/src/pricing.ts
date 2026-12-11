@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util"
 import type { GatewayRequestProtocol } from "@openwork/types/den/gateway"
-import { isTrueFoundryProviderId, splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
+import { isFreshTrueFoundryPricing, isTrueFoundryProviderId, splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
 import { withBedrockMantleProvider, withMicrosoftFoundryProvider } from "@openwork-ee/gateway-catalog"
 import { readProviderCatalog } from "./models/catalog.js"
 
@@ -10,6 +10,7 @@ export type ModelPrice = {
   cacheRead: number | null
   cacheWrite: number | null
   reasoning: number | null
+  source?: "provider_manifest"
   contextTiers?: { above: number; price: ModelPrice }[]
 }
 
@@ -104,19 +105,52 @@ function priceAtContext(price: ModelPrice, applies: (threshold: number) => boole
 }
 
 function trueFoundryCollisionKey(model: string): string {
-  return model.replace(/^(?:(?:af|apac|ca|eu|global|me|sa|us|ai21|amazon|anthropic|cohere|deepseek|google|meta|minimax|mistral|nvidia|openai|qwen|stability|twelvelabs|writer)\.)+/i, "")
+  return model.replace(/^(?:(?:af|apac|au|ca|eu|global|jp|me|sa|us|ai21|amazon|anthropic|cohere|deepseek|google|meta|minimax|mistral|nvidia|openai|qwen|stability|twelvelabs|writer)\.)+/i, "")
 }
 
-export function trueFoundryRequestPricing(settings: unknown, modelId: string, config: unknown): PricingCatalog {
+const trueFoundrySnapshot = /(?:[-_@](\d{4}-\d{2}-\d{2}|\d{8})(?:-v\d+(?::\d+)?)?|-v\d+:\d+)$/i
+
+function directQualifiers(id: string) {
+  const { model } = splitTrueFoundryModelId(id)
+  return {
+    family: trueFoundryCollisionKey(model).replace(trueFoundrySnapshot, ""),
+    date: trueFoundrySnapshot.exec(model)?.[1]?.replaceAll("-", ""),
+    region: /^(af|apac|au|ca|eu|global|jp|me|sa|us)\./i.exec(model)?.[1]?.toLowerCase(),
+  }
+}
+
+function trueFoundryPrice(config: unknown): ModelPrice | null {
+  if (!isRecord(config) || !Object.hasOwn(config, "privatePricing")) return readModelPrice(config)
+  const price = readModelPrice(config.privatePricing)
+  return price ? { ...price, source: "provider_manifest" } : null
+}
+
+export function trueFoundryRequestPricing(settings: unknown, modelId: string, config: unknown, now = Date.now()): PricingCatalog {
   const upstream = isRecord(settings) && isRecord(settings.truefoundry) ? settings.truefoundry.upstream : null
   const model: unknown = Array.isArray(upstream) ? upstream.find((entry: unknown) => isRecord(entry) && entry.id === modelId) : null
-  if (!isRecord(model) || !isRecord(model.config) || !("pricingTargets" in model.config)) {
-    const fixed = fixedModelPricing("truefoundry", modelId, readModelPrice(isRecord(model) && isRecord(model.config) ? model.config : config))
-    return { ...fixed, resolveUpstreamModel: (id) => id === modelId
-      ? { kind: "target", id, price: fixed.getModelPrice("truefoundry", id) }
-      : { kind: "unverified" } }
+  const saved = isRecord(model) && isRecord(model.config) ? model.config : null
+  if (saved?.pricingDegraded === true && !isFreshTrueFoundryPricing(saved.pricingVerifiedAt, now)) return { getModelPrice: () => null }
+  if (!saved || !("pricingTargets" in saved)) {
+    const price = saved ? trueFoundryPrice(saved) : readModelPrice(config)
+    const ids = [modelId, splitTrueFoundryModelId(modelId).model, ...(Array.isArray(saved?.pricingIdentities) ? saved.pricingIdentities.filter((entry): entry is string => typeof entry === "string") : [])]
+    const identities = ids.map(directQualifiers)
+    return {
+      getModelPrice(provider, selected, response, resolved) {
+        if (provider !== "truefoundry" || !ids.includes(selected)) return null
+        for (const value of [response, resolved]) {
+          if (!value) continue
+          const actual = directQualifiers(value)
+          const matches = identities.filter(({ family }) => family === actual.family)
+          if (matches.some(({ date, region }) => (date && actual.date && date !== actual.date) || (region && actual.region && region !== actual.region))) return null
+          if (price?.source === "provider_manifest" && !matches.length) return null
+        }
+        if (price?.source === "provider_manifest" && resolved && !ids.includes(resolved)) return null
+        return price
+      },
+      resolveUpstreamModel: (id) => id === modelId ? { kind: "target", id, price } : { kind: "unverified" },
+    }
   }
-  const entries: unknown[] = Array.isArray(model.config.pricingTargets) ? model.config.pricingTargets : []
+  const entries: unknown[] = Array.isArray(saved.pricingTargets) ? saved.pricingTargets : []
   const targets = entries.flatMap((entry) => {
     if (!isRecord(entry) || typeof entry.target !== "string" || !entry.target) return []
     const ids = [entry.target, ...(Array.isArray(entry.aliases) ? entry.aliases.filter((id): id is string => typeof id === "string") : [])]
@@ -124,12 +158,15 @@ export function trueFoundryRequestPricing(settings: unknown, modelId: string, co
     if (Array.isArray(entry.sources)) {
       for (const source of entry.sources) if (isRecord(source) && typeof source.model === "string") models.push(source.model)
     }
-    return [{ ids, models, price: readModelPrice(entry) }]
+    return [{ ids, models, price: trueFoundryPrice(entry) }]
   })
   const prices = targets.flatMap(({ price }) => price ? [price] : [])
   const firstPrice = prices[0]
   const allPriced = firstPrice !== undefined && prices.length === entries.length
-  const uniform = allPriced && prices.every((price) => isDeepStrictEqual(price, firstPrice)) ? firstPrice : null
+  const rate = (price: ModelPrice) => { const { source: _source, ...rates } = price; return rates }
+  const uniform = allPriced && prices.every((price) => isDeepStrictEqual(rate(price), rate(firstPrice)))
+    ? prices.find(({ source }) => source === "provider_manifest") ?? firstPrice
+    : null
   const alias = splitTrueFoundryModelId(modelId).model
   const isSelected = (provider: string, selected: string) => provider === "truefoundry" && selected === modelId
   const exactTargets = (id: string) => targets.filter(({ ids }) => ids.includes(id))

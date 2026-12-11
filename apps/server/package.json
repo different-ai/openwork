@@ -84,6 +84,7 @@
     "@openwork/workbook": "workspace:*",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^22.10.2",
+    "ai": "^6.0.146",
     "bun-types": "^1.3.6",
     "effect": "4.0.0-rc.112",
     "fast-png": "8.0.0",

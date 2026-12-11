@@ -415,7 +415,7 @@ test("a failed management lookup warns without reclassifying a known virtual ali
 })
 
 
-function concrete(account: string, accountType: string, manifest: { name: string; type?: string; model_id?: string; foundation_model?: string }) {
+function concrete(account: string, accountType: string, manifest: { name: string; type?: string; model_id?: string; foundation_model?: string; cost?: unknown }) {
   return { providerAccount: { manifest: { name: account, type: `provider-account/${accountType}` } }, manifest }
 }
 
@@ -561,7 +561,12 @@ test("an unavailable model integration lookup preserves verified cached pricing 
   const previous = await planTrueFoundryCatalog(client, "admin-test-key", async () => realProviders)
   assert.deepEqual(previous.map((model) => model.config.pricingProvenance), ["integration", "integration"])
   const failed = fixture([{ id: directId }, { id: virtualId }], [], 403)
-  assert.deepEqual(await planTrueFoundryCatalog(failed.client, "admin-test-key", async () => [], previous), previous)
+  const now = Date.now()
+  const within = await planTrueFoundryCatalog(failed.client, "admin-test-key", async () => [], previous, () => now)
+  assert.deepEqual(within, previous.map((model) => ({ ...model, config: { ...model.config, pricingDegraded: true } })))
+  const expired = await planTrueFoundryCatalog(failed.client, "admin-test-key", async () => [], previous, () => now + 86_400_000)
+  assert.deepEqual(expired.map(({ config }) => config.cost), [undefined, undefined])
+  assert.deepEqual(expired[1]?.config.pricingTargets, [])
 })
 
 test("degraded discovery prices only exact OpenAI and Anthropic first-party IDs", async () => {
@@ -594,3 +599,183 @@ for (const [label, rows] of [
     assert.equal(available.discoveryWarning, "2 models were not found in TrueFoundry's integration list. 1 model has no verified upfront price.")
   })
 }
+
+test("private manifest prices take precedence and never enter served model configs", async () => {
+  const privateSchedule = { metric: "per_1000_tokens", value: { input: 0, output: 0.012, cache_read: 0.004, cache_write: 0.015 } }
+  const rows = [
+    concrete("azure", "azure-openai", { name: "deployment", model_id: "unlisted-deployment", cost: privateSchedule }),
+    concrete("openai", "openai", { name: "private", model_id: "model-a", cost: privateSchedule }),
+    concrete("openai", "openai", { name: "public", model_id: "model-a", cost: { metric: "public_cost" } }),
+    concrete("openai", "openai", { name: "tiered", model_id: "model-a", cost: { ...privateSchedule, value: { ...privateSchedule.value, input_tiers: [{ input: 0.01 }] } } }),
+    integration("private", [{ target: "openai/private" }, { target: "azure/deployment" }]),
+  ]
+  const { client } = fixture(["azure/deployment", "openai/private", "openai/public", "openai/tiered", "routes/private"].map((id) => ({ id })), rows)
+  const { catalog: discovered } = await planCatalog(client, "admin-test-key", async () => catalog, [], () => 1000)
+  const byId = new Map(discovered.map(({ id, config }) => [id, config]))
+  const privatePricing = { cost: { input: 0, output: 12, cache_read: 4, cache_write: 15 } }
+  assert.deepEqual(byId.get("azure/deployment")?.privatePricing, privatePricing)
+  assert.deepEqual(byId.get("openai/private")?.privatePricing, privatePricing)
+  assert.equal(byId.get("openai/private")?.pricingVerifiedAt, 1000)
+  assert.equal(byId.get("openai/private")?.cost, undefined)
+  assert.deepEqual(byId.get("openai/public")?.cost, cost)
+  assert.equal(byId.get("openai/tiered")?.cost, undefined)
+  assert.equal(byId.get("openai/tiered")?.privatePricing, undefined)
+  assert.deepEqual(byId.get("routes/private")?.pricingTargets, [
+    { target: "openai/private", sources: [{ provider: "openai", model: "model-a" }], privatePricing, pricingSource: "provider_manifest" },
+    { target: "azure/deployment", sources: [], privatePricing, pricingSource: "provider_manifest" },
+  ])
+  for (const model of discovered) {
+    for (const tracking of [true, false]) {
+      const served = servedTrueFoundryModel(model, tracking).config
+      assert.doesNotMatch(JSON.stringify(served), /privatePricing|pricingIdentity|pricingIdentities|pricingVerifiedAt|pricingTargets|pricingProvenance/)
+      if (model.id !== "openai/public" || !tracking) assert.equal(served.cost, undefined)
+    }
+  }
+})
+
+test("a public catalog outage only keeps recent pricing for an identical live Azure foundation join", async () => {
+  const id = "azure/deployment"
+  const clientFor = (foundation_model: string, model_id = "deployment") => fixture([{ id }], [
+    concrete("azure", "azure-openai", { name: "deployment", model_id, foundation_model }),
+  ]).client
+  const stamp = 1000
+  const healthy = await planCatalog(clientFor("gpt-4o"), "admin-test-key", async () => realProviders, [], () => stamp)
+  const unavailable = async () => { throw new DOMException("Catalog timed out", "TimeoutError") }
+  const same = await planCatalog(clientFor("gpt-4o"), "admin-test-key", unavailable, healthy.catalog, () => stamp + 86_399_999)
+  assert.deepEqual(same.catalog[0]?.config.cost, healthy.catalog[0]?.config.cost)
+  assert.ok(same.catalog[0]?.config.cost)
+  assert.equal(same.catalog[0]?.config.pricingProvenance, "integration")
+  assert.equal(same.catalog[0]?.config.pricingVerifiedAt, stamp)
+  assert.equal(same.catalog[0]?.config.pricingDegraded, true)
+  assert.match(same.discoveryWarning ?? "", /Public model pricing could not be refreshed/)
+  for (const [native, at] of [["gpt-4o-mini", stamp + 1], ["gpt-4o", stamp + 86_400_000]] as const) {
+    const result = await planCatalog(clientFor(native), "admin-test-key", unavailable, healthy.catalog, () => at)
+    assert.equal(result.catalog[0]?.config.cost, undefined)
+  }
+  const renamed = await planCatalog(clientFor("gpt-4o", "new-deployment"), "admin-test-key", unavailable, healthy.catalog, () => stamp + 1)
+  assert.equal(renamed.catalog[0]?.config.cost, undefined)
+  const empty = await planCatalog(clientFor("gpt-4o"), "admin-test-key", async () => [], healthy.catalog, () => stamp + 1)
+  assert.equal(empty.catalog[0]?.config.cost, undefined)
+  assert.equal(empty.discoveryWarning, null)
+})
+
+test("harmless route metadata preserves pricing while unverified joined routes warn", async () => {
+  const route = (name: string, overrides: Record<string, unknown>) => {
+    const row = integration(name, [{ target: "openai/model-a" }])
+    return { ...row, manifest: { ...row.manifest, routing_config: { ...row.manifest.routing_config, ...overrides } } }
+  }
+  const { client } = fixture(["metadata", "override", "unknown"].map((name) => virtualRow(`routes/${name}`)), [
+    route("metadata", { description: "Demo route", metadata: { category: "example" }, tags: ["demo"] }),
+    route("override", { default_target: "openai/model-b" }),
+    route("unknown", { type: "custom-strategy" }),
+  ])
+  const result = await planCatalog(client, "admin-test-key", async () => catalog)
+  assert.deepEqual(result.catalog.find(({ id }) => id === "routes/metadata")?.config.cost, cost)
+  assert.equal(result.catalog.filter(({ config }) => config.cost == null).length, 2)
+  assert.match(result.discoveryWarning ?? "", /2 joined virtual routes have no verified upfront price/)
+})
+
+for (const status of [403, "timeout", 200] as const) {
+  test(`legacy exact regional pricing requires independent catalog corroboration (${status})`, async () => {
+    const id = "aws-bedrock/eu.anthropic.claude-sonnet-5-5"
+    const key = id.slice(id.indexOf("/") + 1)
+    const regional = realCatalog["amazon-bedrock"]?.models[key]?.cost
+    assert.ok(regional)
+    const opaque = "routes/gpt-5.4"
+    const azure = "azure/gpt-4o"
+    const { client } = fixture([id, opaque, azure].map((id) => ({ id })), [], status)
+    const previous = [id, opaque, azure].map((id) => ({ id, name: id, config: { cost: regional, limit } }))
+    const result = await planTrueFoundryCatalog(client, "admin-test-key", async () => realProviders, previous)
+    assert.deepEqual(result.find((item) => item.id === id)?.config.cost, regional)
+    assert.equal(result.find((item) => item.id === id)?.config.pricingProvenance, "legacy_corroborated")
+    assert.equal(result.find((item) => item.id === opaque)?.config.cost, undefined)
+    assert.equal(result.find((item) => item.id === azure)?.config.cost, undefined)
+    const mismatch = previous.map((model) => ({ ...model, config: { ...model.config, cost: { input: 123, output: 456 } } }))
+    const rejected = await planTrueFoundryCatalog(client, "admin-test-key", async () => realProviders, mismatch)
+    assert.equal(rejected.find((item) => item.id === id)?.config.cost, undefined)
+  })
+}
+
+
+for (const metric of ["per_1000_tokens", "unsupported"]) {
+  test(`degraded discovery never replaces a formerly ${metric} schedule with public pricing`, async () => {
+    const id = "openai/model-a"
+    const good = fixture([{ id }], [concrete("openai", "openai", {
+      name: "model-a", model_id: "model-a", cost: { metric, value: { input: 0.004, output: 0.006 } },
+    })]);
+    const failed = fixture([{ id }], [], 403);
+    const load = async () => catalog;
+    const stamp = 1234;
+    const previous = await planTrueFoundryCatalog(good.client, "admin-test-key", load, [], () => stamp);
+    const expired = await planTrueFoundryCatalog(failed.client, "admin-test-key", load, previous, () => stamp + 86_400_000);
+    const stillExpired = await planTrueFoundryCatalog(failed.client, "admin-test-key", load, expired, () => stamp + 86_400_001);
+    for (const degraded of [expired, stillExpired]) {
+      const model = degraded[0];
+      assert.ok(model);
+      assert.equal(model.config.cost, undefined);
+      assert.equal(model.config.privatePricing, undefined);
+      assert.equal(model.config.pricingSource, metric === "unsupported" ? "private_unsupported" : "provider_manifest");
+      assert.equal(servedTrueFoundryModel(model, true).config.pricingSource, undefined);
+    }
+    const publicClient = fixture([{ id }], [concrete("openai", "openai", { name: "model-a", model_id: "model-a", cost: { metric: "public_cost" } })]);
+    const recovered = await planTrueFoundryCatalog(publicClient.client, "admin-test-key", load, stillExpired);
+    assert.deepEqual(recovered[0]?.config.cost, cost);
+  });
+}
+
+
+for (const metric of ["per_1000_tokens", "unsupported"]) {
+  test(`missing route targets retain ${metric} history across repeated degraded syncs`, async () => {
+    const id = "openai/model-a"
+    const route = "routes/auto"
+    const inventory = [{ id }, { id: route, owned_by: "virtual" }]
+    const serving = integration("auto", [{ target: id }])
+    const concreteModel = concrete("openai", "openai", { name: "model-a", model_id: "model-a", cost: { metric, value: { input: 0.3, output: 0.4 } } })
+    const sync = (rows: unknown[], at: number, previous: Awaited<ReturnType<typeof planTrueFoundryCatalog>> = [], status = 200) =>
+      planTrueFoundryCatalog(fixture(inventory, rows, status).client, "admin-test-key", async () => catalog, previous, () => at)
+    const stamp = 1234
+    const healthy = await sync([serving, concreteModel], stamp)
+    for (const startingPoint of [healthy, healthy.filter((model) => model.id === route), healthy.filter((model) => model.id === id)]) {
+      const expired = await sync([], stamp + 86_400_000, startingPoint, 403)
+      const partial = await sync([serving], stamp + 86_400_001, expired)
+      const repeat = await sync([serving], stamp + 86_400_002, partial)
+      for (const result of [partial, repeat]) {
+        const direct = result.find((model) => model.id === id)
+        const routed = result.find((model) => model.id === route)
+        assert.ok(direct && routed)
+        assert.equal(direct.config.cost, undefined)
+        assert.equal(routed.config.cost, undefined)
+        assert.equal(routed.config.pricingProvenance, undefined)
+        assert.deepEqual(routed.config.pricingTargets, [{ target: id, sources: [], cost: null, pricingSource: metric === "unsupported" ? "private_unsupported" : "provider_manifest" }])
+        assert.doesNotMatch(JSON.stringify(servedTrueFoundryModel(routed, true)), /pricingSource|privateTargetHistory/)
+      }
+      const publicModel = concrete("openai", "openai", { name: "model-a", model_id: "model-a", cost: { metric: "public_cost" } })
+      const recovered = await sync([serving, publicModel], stamp + 86_400_003, repeat)
+      assert.deepEqual(recovered.map(({ config }) => config.cost), [cost, cost])
+    }
+  })
+}
+
+
+test("a private target stays unpriced when a later degraded sync switches to its saved alias", async () => {
+  const target = "openai/deployment"
+  const alias = "openai/model-a"
+  const route = "routes/auto"
+  const inventory = [{ id: route, owned_by: "virtual" }]
+  const prices: ModelsDevProvider[] = [{ ...catalog[0], models: [{ id: "model-a", name: "Public fallback", config: { cost: { input: 5, output: 15 } } }] }]
+  const targetRow = concrete("openai", "openai", { name: "deployment", model_id: "model-a", cost: {
+    metric: "per_1000_tokens", value: { input: 0.101, output: 0.202 },
+  } })
+  const withAlias = { ...targetRow, manifest: { ...targetRow.manifest, alias: [alias] } }
+  const sync = (rows: unknown[], now: number, saved: Awaited<ReturnType<typeof planTrueFoundryCatalog>> = []) =>
+    planTrueFoundryCatalog(fixture(inventory, rows).client, "fixture-admin-key", async () => prices, saved, () => now)
+  const first = await sync([integration("auto", [{ target }]), withAlias], 1000)
+  assert.deepEqual(first[0]?.config.pricingTargets, [{ target, aliases: [alias], sources: [{ provider: "openai", model: "model-a" }],
+    privatePricing: { cost: { input: 101, output: 202 } }, pricingSource: "provider_manifest" }])
+  const second = await sync([integration("auto", [{ target }])], 86_401_000, first)
+  assert.deepEqual(second[0]?.config.pricingTargets, [{ target, aliases: [alias], sources: [], pricingSource: "provider_manifest", cost: null }])
+  const third = await sync([integration("auto", [{ target: alias }])], 86_401_001, second)
+  assert.deepEqual(third[0]?.config.pricingTargets, [{ target: alias, aliases: [target], sources: [], pricingSource: "provider_manifest", cost: null }])
+  assert.equal(third[0]?.config.cost, undefined)
+  assert.equal(third[0]?.config.pricingProvenance, undefined)
+})

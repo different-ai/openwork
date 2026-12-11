@@ -48,7 +48,15 @@ People do nothing. Their OpenWork apps hold one AI Gateway key, never a TrueFoun
 | Personal access token owned by the user | That person's key, created and stored by OpenWork |
 | Teams, budgets and rate limits | Enforced by TrueFoundry |
 
-Embedding, image and audio models are skipped. TrueFoundry's model list doesn't include context limits or reasoning options. For direct models, OpenWork looks up the model ID (such as `openai/gpt-5.5`) in its model catalog to get its name, capabilities, reasoning efforts and context limits. It searches the providers the first part of the ID points at first (`openai`, `azure-prod`, `my-claude`), then the major model vendors and OpenRouter, then every other provider. A model it can't match keeps its ID as its name and works without known limits. By default prices aren't used: TrueFoundry tracks spend. Turn on **Track usage costs in OpenWork** on the provider to price each person's requests at the model's public price, where it has one, so they count towards their OpenWork usage limits and usage tracking.
+Embedding, image and audio models are skipped. OpenWork uses TrueFoundry's integration records and its public model catalog to find known capabilities and prices. A model without a verified price remains selectable, but OpenWork hard limits can block it if they cannot account for the request.
+
+### Cost tracking and budget enforcement
+
+- **Track usage costs in OpenWork** records costs reported by TrueFoundry, or estimates them from verified pricing when an upstream cost is unavailable. OpenWork does not show private rate schedules to members. Requests without a usable cost are recorded as unpriced, not as zero spend.
+- **OpenWork limits** is the default. With cost tracking on, OpenWork checks its own spending limits before dispatch. If a hard limit applies and a route can select models at different prices, OpenWork blocks the request rather than guessing the cost.
+- **Provider budgets (TrueFoundry)** lets TrueFoundry handle enforcement for the connection. OpenWork provider and organization limits no longer block these requests, but cost tracking continues if it is on. This setting does not create or verify a TrueFoundry budget. A TrueFoundry budget denial is not retried.
+
+If discovery is unavailable, OpenWork can reuse certain verified prices for up to one day after verification. Check the provider's sync warning before relying on a price that could not be refreshed.
 
 For virtual models identified by TrueFoundry, OpenWork keeps the exact alias in the picker and in requests. When the alias's routing configuration is available, OpenWork uses only model capabilities and limits it can match across every target. If it can't read or match the targets, the alias is still selectable, with no inferred limits or reasoning options. OpenWork doesn't infer a virtual model's price from its routing configuration.
 
@@ -140,4 +148,4 @@ If TrueFoundry can't be read, OpenWork keeps the last synced models and shows th
 - TrueFoundry must be reachable from OpenWork over HTTPS on a public host. For a private or self-hosted tenant, the operator must allow its origin with `GATEWAY_EGRESS_ALLOWED_ORIGINS` on both Den and the gateway.
 - The gateway address defaults to `<your TrueFoundry address>/api/llm`. If your gateway runs on another host, set `gatewayUrl` when creating the provider through the API.
 - To change the addresses, add a new TrueFoundry provider.
-- API: `POST /v1/inference-providers/truefoundry`, `POST /v1/inference-providers/{id}/truefoundry/sync`, `PATCH /v1/inference-providers/{id}/truefoundry` to replace the admin key, turn **Create missing users** or **Track usage costs in OpenWork** on or off, or pick models, and `POST /v1/inference-providers/{id}/truefoundry/members/{memberId}/reset-tokens` to reset a person at the token limit.
+- API: `POST /v1/inference-providers/truefoundry`, `POST /v1/inference-providers/{id}/truefoundry/sync`, `PATCH /v1/inference-providers/{id}/truefoundry` to replace the admin key, turn **Create missing users** or **Track usage costs in OpenWork** on or off, or pick models, `PATCH /v1/inference-providers/{id}/truefoundry/budget-authority` to change enforcement without syncing members, and `POST /v1/inference-providers/{id}/truefoundry/members/{memberId}/reset-tokens` to reset a person at the token limit.

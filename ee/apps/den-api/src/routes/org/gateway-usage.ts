@@ -1,3 +1,4 @@
+import { isTrueFoundryProviderId, trueFoundryBudgetAuthority } from "@openwork-ee/gateway-catalog/truefoundry"
 import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, GatewayProviderModelTable, GatewayProviderTable, GatewayRequestLogTable, GatewayUsageRollupTable, MemberTable, OrganizationTable, TeamMemberTable, TeamTable } from "@openwork-ee/den-db/schema"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
@@ -580,15 +581,19 @@ async function readMemberTokenMix(organizationId: typeof GatewayProviderTable.$i
   return [...mixes.values()].filter((mix) => mix.measuredRequests > 0).sort((a, b) => a.seriesId.localeCompare(b.seriesId, "en"))
 }
 
-async function readMemberModels(organizationId: typeof GatewayProviderTable.$inferSelect.organization_id, memberId: GatewayMemberId, baseUrl: string): Promise<GatewayMemberModel[]> {
+async function readMemberModelAccess(organizationId: typeof GatewayProviderTable.$inferSelect.organization_id, memberId: GatewayMemberId, baseUrl: string) {
+  const models: GatewayMemberModel[] = []
+  const providerManagedBudgets: NonNullable<GatewayMemberUsageResponse["providerManagedBudgets"]> = []
   const providers = (await db.select().from(GatewayProviderTable).where(eq(GatewayProviderTable.organization_id, organizationId)).orderBy(asc(GatewayProviderTable.name)))
     .filter((provider) => provider.status === "active")
-  if (!providers.length) return []
+  if (!providers.length) return { models, providerManagedBudgets }
   const reads = await readGatewaySummaries({ identities: false, manage: false, memberId, organizationId, providers })
-  const models: GatewayMemberModel[] = []
   for (const provider of providers) {
     if (!effectiveGatewaySummaryGrants(provider, memberId, reads).length) continue
     const summary = await gatewaySummary(provider, memberId, baseUrl, false, {}, reads)
+    if (isTrueFoundryProviderId(provider.provider_id) && trueFoundryBudgetAuthority(provider.settings) === "provider") {
+      providerManagedBudgets.push({ id: provider.id, name: provider.name })
+    }
     for (const model of summary.models) {
       models.push({
         id: model.id, name: model.name || model.upstreamModelId, providerName: provider.name, providerId: provider.provider_id,
@@ -597,19 +602,19 @@ async function readMemberModels(organizationId: typeof GatewayProviderTable.$inf
       })
     }
   }
-  return models
+  return { models, providerManagedBudgets }
 }
 
 export async function readMemberGatewayUsage(input: { organizationId: typeof GatewayProviderTable.$inferSelect.organization_id; memberId: GatewayMemberId; days: number; baseUrl: string }, now = new Date()): Promise<GatewayMemberUsageResponse> {
   const toMs = Math.floor(now.getTime() / DAY_MS) * DAY_MS
   const fromSeconds = (toMs - (input.days - 1) * DAY_MS) / 1000
   const endSeconds = (toMs + DAY_MS) / 1000
-  const [{ usage }, tokenMix, models] = await Promise.all([
+  const [{ usage }, tokenMix, { models, providerManagedBudgets }] = await Promise.all([
     readGatewayUsage(input.organizationId, { groupBy: "model", days: input.days, filterIds: [], memberId: input.memberId }, now),
     readMemberTokenMix(input.organizationId, input.memberId, fromSeconds, endSeconds),
-    readMemberModels(input.organizationId, input.memberId, input.baseUrl),
+    readMemberModelAccess(input.organizationId, input.memberId, input.baseUrl),
   ])
-  return { usage: { ...usage, filterOptions: [] }, tokenMix, models }
+  return { usage: { ...usage, filterOptions: [] }, tokenMix, models, ...(providerManagedBudgets.length ? { providerManagedBudgets } : {}) }
 }
 
 export function registerOrgGatewayUsageRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
