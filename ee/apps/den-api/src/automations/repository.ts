@@ -521,7 +521,11 @@ export class DenAutomationRepository implements AutomationRepository {
       await tx.update(AutomationTable).set({
         name: input.changes.name ?? automation.name,
         current_revision_id: newRevisionId,
-        ...(suspendedForOwner ? {} : { next_due_at: date(nextDueAt), state: "active", needs_attention_reason: null }),
+        ...(suspendedForOwner ? {} : {
+          next_due_at: automation.state === "inactive" ? null : date(nextDueAt),
+          state: automation.state === "inactive" ? "inactive" : "active",
+          needs_attention_reason: null,
+        }),
         updated_at: new Date(input.now),
       }).where(eq(AutomationTable.id, automation.id))
     }
