@@ -1287,7 +1287,7 @@ function DiscoveryAppliedState({
                 <ul className="mt-2 space-y-1 text-[13px] leading-5 text-[var(--dls-text-secondary)]">
                   {skippedSkills.map((skill) => (
                     <li key={skill.path}>
-                      <code className="break-words font-mono text-[var(--dls-text-primary)]">{skill.file ?? skill.path}</code>: {skill.problem}
+                      <code className="font-mono text-xs text-[var(--dls-text-primary)] [overflow-wrap:anywhere]">{skill.file ?? skill.path}</code>: {skill.problem}
                     </li>
                   ))}
                 </ul>

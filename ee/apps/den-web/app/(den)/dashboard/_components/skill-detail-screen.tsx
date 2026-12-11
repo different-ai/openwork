@@ -68,7 +68,7 @@ export function SkillDetailScreen({ pluginId, skillId, mode = "admin" }: { plugi
           <>
             <ItemMenu size="md" label={`More for ${title}`} entries={[
               skill.syncedSource
-                ? { label: "Edit", disabledReason: "Edit in the repository" }
+                ? { label: "Edit", disabledReason: "Change it in the repository" }
                 : { label: "Edit", href: getEditPluginSkillRoute(orgSlug, pluginId, skill.id) },
               {
                 label: "Download .zip",

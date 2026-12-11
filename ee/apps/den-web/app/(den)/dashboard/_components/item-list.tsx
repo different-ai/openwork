@@ -228,7 +228,7 @@ export function ItemMenu({ label, entries, size = "sm", testId }: { label: strin
       <Menu.Portal>
         <Menu.Positioner side="bottom" align="end" sideOffset={6} className="z-50">
           <Menu.Popup className="min-w-[160px] rounded-xl border border-gray-200 bg-white p-1 text-[13px] shadow-[0_8px_24px_rgba(15,23,42,0.08)] outline-none">
-            {entries.map((entry, index) => entry.href ? (
+            {entries.map((entry, index) => entry.href && !entry.disabledReason ? (
               <Menu.Item
                 key={entry.label}
                 disabled={entry.disabled}
@@ -250,9 +250,9 @@ export function ItemMenu({ label, entries, size = "sm", testId }: { label: strin
               >
                 {entry.disabledReason ? (
                   <>
-                    <span className="inline-flex items-center gap-1.5">
-                      <Lock className="size-4" strokeWidth={1.5} aria-hidden="true" />
+                    <span className="flex w-full items-center justify-between gap-3">
                       {entry.label}
+                      <Lock className="size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
                     </span>
                     <span id={`${reasonId}-${index}`} className="text-xs">{entry.disabledReason}</span>
                   </>

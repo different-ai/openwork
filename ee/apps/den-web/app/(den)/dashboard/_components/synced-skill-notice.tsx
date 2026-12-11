@@ -28,7 +28,7 @@ export function SyncedSkillNotice({ path, repositoryUrl }: { path: string | null
         message={(
           <>
             Read only. Synced from <span className="break-words font-medium">{repositoryName ?? "a connected repository"}</span>
-            {path ? <> at <code className="break-words font-mono">{path}</code></> : null}
+            {path ? <> at <code className="font-mono text-xs [overflow-wrap:anywhere]">{path}</code></> : null}
           </>
         )}
         action={repository ? (
