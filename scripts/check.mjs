@@ -38,6 +38,7 @@ export const CHECKS = [
       "apps/desktop/electron/client-certificates.test.mjs",
       "apps/desktop/electron/desktop-analytics.test.mjs",
       "apps/desktop/electron/computer-diagnostics.test.mjs",
+      "apps/desktop/electron/computer-local.test.mjs",
       "apps/desktop/electron/open-with-discovery.test.mjs",
       "apps/desktop/electron/open-with-app-icons.test.mjs",
       "apps/desktop/electron/finite-http-fetch.test.mjs",
