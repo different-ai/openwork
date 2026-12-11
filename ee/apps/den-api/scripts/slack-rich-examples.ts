@@ -201,6 +201,82 @@ const approvalAnswer = [
   "```",
 ].join("\n")
 
+const usersAnswer = [
+  "Weekly active users reached **1,402** last week, up 32% in eight weeks. The one dip was the week of Nov 9, when imports were down for two days.",
+  "",
+  "```slack",
+  json([
+    {
+      type: "chart",
+      kind: "line",
+      title: "Weekly active users",
+      categories: ["Oct 5", "Oct 12", "Oct 19", "Oct 26", "Nov 2", "Nov 9", "Nov 16", "Nov 23"],
+      series: [{ name: "Users", values: [1062, 1098, 1120, 1180, 1240, 1228, 1315, 1402] }],
+      xLabel: "Week starting",
+      yLabel: "Active users",
+    },
+    { type: "context", text: "From the product database, read just now" },
+  ]),
+  "```",
+].join("\n")
+
+const pipelineChart = {
+  target: "me",
+  text: "Pipeline by stage: $264k open, up $20k on last week. Negotiation is the only stage that shrank.",
+  components: [
+    {
+      type: "chart",
+      kind: "bar",
+      title: "Pipeline by stage",
+      categories: ["Qualified", "Proposal", "Negotiation", "Won this month"],
+      series: [
+        { name: "Last week", values: [88, 71, 61, 24] },
+        { name: "This week", values: [96, 82, 54.5, 31.5] },
+      ],
+      xLabel: "Stage",
+      yLabel: "Value ($k)",
+    },
+    { type: "context", text: "Weekly pipeline report, ran Mon Nov 23 at 9:00 AM" },
+    { type: "buttons", buttons: [{ text: "Open the pipeline", url: "https://crm.example.com/pipeline" }] },
+  ],
+}
+
+const spendChart = {
+  target: "me",
+  text: "AI spend so far in November is $1,040. Atlas Large is most of it.",
+  components: [
+    {
+      type: "chart",
+      kind: "pie",
+      title: "Spend by model",
+      segments: [
+        { label: "Atlas Large", value: 620 },
+        { label: "Atlas Fast", value: 255 },
+        { label: "Embeddings", value: 125 },
+        { label: "Other", value: 40 },
+      ],
+    },
+    { type: "context", text: "From the billing export, Nov 1 to Nov 27, in dollars" },
+  ],
+}
+
+const HALF_YEAR = ["Jun 1", "Jun 8", "Jun 15", "Jun 22", "Jun 29", "Jul 6", "Jul 13", "Jul 20", "Jul 27", "Aug 3", "Aug 10", "Aug 17", "Aug 24", "Aug 31", "Sep 7", "Sep 14", "Sep 21", "Sep 28", "Oct 5", "Oct 12", "Oct 19", "Oct 26", "Nov 2", "Nov 9", "Nov 16", "Nov 23"]
+const longChart = {
+  target: "me",
+  text: "Signups by week since June: 468 last week, the highest so far.",
+  components: [
+    {
+      type: "chart",
+      kind: "line",
+      title: "Signups by week",
+      categories: HALF_YEAR,
+      series: [{ name: "Signups", values: [251, 263, 258, 270, 284, 279, 291, 305, 298, 312, 320, 317, 331, 344, 339, 352, 360, 371, 366, 380, 395, 389, 404, 398, 412, 468] }],
+      xLabel: "Week starting",
+    },
+    { type: "context", text: "From the product database" },
+  ],
+}
+
 const briefText = [
   "Before your 10 AM with Northwind: <https://mail.google.com/mail/u/0/#inbox/18c2f|Dana's follow-up> from Thursday still has no reply, and it asks for the security questionnaire by *Dec 4*. I'd answer with a date before the call.",
   "A decision due today: Lee asked in <https://acme.slack.com/archives/C0123ABCD/p1764230400000100|#launch> whether the pricing page ships Monday or waits for legal. Nobody has answered since yesterday afternoon, and the build freezes at *5 PM*.",
@@ -359,6 +435,52 @@ const EXAMPLES: Example[] = [
     run: (place) => sendAsBot(place, automationBlocked, true),
   },
   {
+    slug: "chart-weekly-active-users",
+    flag: "on",
+    title: "Weekly active users as a line chart",
+    surface: "The Slack assistant's answer to a mention or DM",
+    through: "`advanceSlackRun` posting the turn's last message. The sentence is Markdown; the fenced `slack` block holds the chart and the source line. The notification text carries every week's number.",
+    inputLabel: "The assistant's last message",
+    input: usersAnswer,
+    inputLanguage: "markdown",
+    run: async (place) => {
+      await assistantAnswer(place, "How are weekly active users trending?", usersAnswer)
+    },
+  },
+  {
+    slug: "chart-pipeline-by-stage",
+    flag: "on",
+    title: "Pipeline by stage as a bar chart",
+    surface: "An Automation run sending with `slack_send_as_bot`",
+    through: "`executeSlackSendAsBot` and the DM sender. Two series compare this week with last week across four stages.",
+    inputLabel: "Tool call",
+    input: json(pipelineChart),
+    inputLanguage: "json",
+    run: (place) => sendAsBot(place, pipelineChart, true),
+  },
+  {
+    slug: "chart-spend-by-model",
+    flag: "on",
+    title: "Spend by model as a pie chart",
+    surface: "A chat or Automation sending with `slack_send_as_bot`",
+    through: "`executeSlackSendAsBot` and the DM sender. The model names are made up.",
+    inputLabel: "Tool call",
+    input: json(spendChart),
+    inputLanguage: "json",
+    run: (place) => sendAsBot(place, spendChart, true),
+  },
+  {
+    slug: "chart-too-many-points",
+    flag: "on",
+    title: "A chart with more points than Slack draws, sent as a table",
+    surface: "A chat or Automation sending with `slack_send_as_bot`",
+    through: "`executeSlackSendAsBot`. Twenty-six weeks is past Slack's twenty points for a chart, so OpenWork sends the title and the same numbers as a table instead of a block Slack would refuse.",
+    inputLabel: "Tool call",
+    input: json(longChart),
+    inputLanguage: "json",
+    run: (place) => sendAsBot(place, longChart, true),
+  },
+  {
     slug: "desktop-handoff",
     flag: "on",
     title: "A finished desktop task with a table",
@@ -497,20 +619,26 @@ async function capture(place: Place, slug: string) {
 }
 
 await mkdir(OUT, { recursive: true })
+const only = process.argv.find((argument) => argument.startsWith("--only="))?.slice("--only=".length)
 const sections: string[] = []
 try {
   for (const example of EXAMPLES) {
-    const place = await newPlace()
-    await example.run(place)
-    await capture(place, example.slug)
+    const drawn = !only || example.slug.includes(only)
+    const place = drawn ? await newPlace() : null
+    if (place) {
+      await example.run(place)
+      await capture(place, example.slug)
+    }
     const pictures = [`![${example.title}, flag ${example.flag}, drawn by the sample renderer](./${example.slug}.png)`]
     if (example.after) {
-      await example.after.run(place)
-      await capture(place, example.after.slug)
+      if (place) {
+        await example.after.run(place)
+        await capture(place, example.after.slug)
+      }
       pictures.push("", example.after.caption, "", `![${example.title}, answered, drawn by the sample renderer](./${example.after.slug}.png)`)
     }
     sections.push([`## ${example.title} (flag ${example.flag})`, "", `**Where:** ${example.surface}`, "", `**Made with:** ${example.through}`, "", `**${example.inputLabel}:**`, "", `\`\`\`\`${example.inputLanguage}`, example.input, "````", "", ...pictures].join("\n"))
-    process.stdout.write(`rendered ${example.slug}\n`)
+    process.stdout.write(`${drawn ? "rendered" : "kept"} ${example.slug}\n`)
   }
 } finally {
   await browser.close()
@@ -523,13 +651,16 @@ const intro = [
   "Every picture here is drawn by the **sample renderer**, not by Slack. It is the sample Slack that ships with sandbox",
   "organizations (`evals/packages/open-workplace`, \"Open Slack\"): it checks each block against the limits Slack documents",
   "and draws it from the Block Kit reference. None of these messages was sent to a real Slack workspace, so spacing, type",
-  "and anything Slack decides for itself (wrapping, truncation, notifications) are not shown.",
+  "and anything Slack decides for itself (wrapping, truncation, notifications) are not shown. That goes most of all for",
+  "charts: the sample renderer draws a `data_visualization` block its own way, so Slack's colors, axes, legends and",
+  "hover values will differ from the pictures here.",
   "",
   "Each picture is the message OpenWork's own code produced for the input above it. \"Flag on\" and \"flag off\" are the",
   "same branch with `slackRichMessages` on or off for the member; they are not a comparison with another branch.",
   "",
   "Regenerate with `pnpm --filter @openwork-ee/den-api slack:examples`. This file and its pictures are written by",
-  "`ee/apps/den-api/scripts/slack-rich-examples.ts`, so an input here is always the one that made its picture.",
+  "`ee/apps/den-api/scripts/slack-rich-examples.ts`, so an input here is always the one that made its picture. Add",
+  "`--only=chart` to redraw only the pictures whose file name contains that word.",
 ].join("\n")
 await writeFile(join(OUT, "examples.md"), `${intro}\n\n${sections.join("\n\n")}\n`)
 process.exit(0)

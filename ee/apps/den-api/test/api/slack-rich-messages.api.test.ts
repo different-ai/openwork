@@ -3,6 +3,7 @@
  * (evals/packages/open-workplace/src/workshop.mjs), which checks blocks against Slack's documented limits.
  *
  *   agent ─ MCP execute_capability slack_send_as_bot ─▶ Den ─ chat.postMessage (blocks) ─▶ sample Slack page
+ *   a chart ─ data_visualization block, or a table when it is past Slack's limits ─▶ drawn on the member's page
  *   member presses a choice ─ signed interaction ─▶ Den ─▶ queued as their next request, buttons replaced
  */
 import assert from "node:assert/strict"
@@ -138,6 +139,28 @@ test("with the feature on the same call arrives as a header, a real table, a con
   assert.equal(field(raw.body, "error"), "invalid_capability_arguments", raw.raw)
   const twice = await send(REPORT)
   assert.equal(field(twice.body, "error"), "duplicate_message", twice.raw)
+})
+
+test("a chart arrives drawn, and one past Slack's limits arrives as a table with every number", async () => {
+  const rileyAgent = await den.mintMcpToken(riley, orgId)
+  const send = (body: Record<string, unknown>) => den.callMcpTool(rileyAgent, "execute_capability", { name: "slack_send_as_bot", body })
+  const weeks = ["Nov 2", "Nov 9", "Nov 16", "Nov 23"]
+  const chart = { type: "chart", kind: "line", title: "Weekly active users", categories: weeks, series: [{ name: "Users", values: [1180, 1240, 1315, 1402] }], yLabel: "Active users" }
+  const sent = await send({ target: "me", text: "Active users are up 19% in four weeks.", components: [chart] })
+  assert.equal(field(sent.body, "sent"), true, sent.raw)
+  const drawn = await rileyBrowser.slackPage()
+  assert.match(drawn, /<figure class="bk-chart" data-chart="line"><figcaption>Weekly active users<\/figcaption><svg /)
+  assert.equal((drawn.match(/<figure class="bk-chart"/g) ?? []).length, 1)
+
+  const days = Array.from({ length: 24 }, (_, index) => `Day ${index + 1}`)
+  const long = await send({ target: "me", text: "Signups by day.", components: [{ type: "chart", kind: "bar", title: "Signups by day", categories: days, series: [{ name: "Signups", values: days.map((_, index) => 40 + index) }] }] })
+  assert.equal(field(long.body, "sent"), true, long.raw)
+  const tabled = await rileyBrowser.slackPage()
+  assert.equal((tabled.match(/<figure class="bk-chart"/g) ?? []).length, 1, "twenty-four points is past Slack's twenty: no second chart")
+  assert.match(tabled, /<td[^>]*>Day 24<\/td><td[^>]*>63<\/td>/)
+
+  const lopsided = await send({ target: "me", text: "x", components: [{ ...chart, series: [{ name: "Users", values: [1, 2] }] }] })
+  assert.equal(field(lopsided.body, "error"), "invalid_capability_arguments", lopsided.raw)
 })
 
 async function installed() {
