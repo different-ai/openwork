@@ -19,15 +19,18 @@ import * as members from "./commands/members.ts"
 import * as models from "./commands/models.ts"
 import * as org from "./commands/org.ts"
 import * as teams from "./commands/teams.ts"
+import * as workbotComputers from "./commands/workbot-computers.ts"
 import type { Context, Flags } from "./context.ts"
 import { AUDIENCE_USAGE } from "./directory.ts"
 import { CliError, processIo, type Io } from "./io.ts"
 
 export const VERSION = "0.1.0"
 
-type Command = { usage: string; summary: string; run(context: Context): Promise<void | number> }
+type CommandFlags = Flags & workbotComputers.ConnectionFlags
+type Command = { usage: string; summary: string; run(context: Context & { flags: CommandFlags }): Promise<void | number> }
 
 const NOTIFY_OPTIONS = "[--title <text>] [--link <https-url>] [--urgent] [--via auto|desktop,slack,email] [--key <name>]"
+const WORKBOT_COMPUTER_OPTIONS = "[--port-mode native|gateway] [--server-version <40-hex-characters>] [--prompt-key | --file <path>]"
 
 const COMMANDS: Record<string, Record<string, Command>> = {
   auth: {
@@ -126,6 +129,12 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     stop: { usage: "computers stop <id-or-name-or-owner> [--force]", summary: "Stop a running cloud computer; it starts again when it is needed", run: computers.stop },
     disconnect: { usage: "computers disconnect <id> [--force]", summary: "Disconnect a member's desktop and sign it out", run: computers.disconnect },
     remove: { usage: "computers remove <id> [--force]", summary: "Take a disconnected computer off the list", run: computers.remove },
+  },
+  "workbot-computers": {
+    show: { usage: "workbot-computers show", summary: "Show the organization's Workbot computers connection without showing the key", run: workbotComputers.show },
+    set: { usage: `workbot-computers set --url <https-url> --project <project> --template <name> ${WORKBOT_COMPUTER_OPTIONS}`, summary: "Save the Workbot computers connection. Type the key with --prompt-key, read it with --file, or pipe it in", run: workbotComputers.set },
+    test: { usage: `workbot-computers test [--url <https-url>] [--project <project>] [--template <name>] ${WORKBOT_COMPUTER_OPTIONS}`, summary: "Test the saved Workbot computers connection or try new settings without saving them", run: workbotComputers.test },
+    remove: { usage: "workbot-computers remove [--force]", summary: "Remove the Workbot computers connection and its saved key", run: workbotComputers.remove },
   },
   "api-keys": {
     list: { usage: "api-keys list", summary: "List the organization's API keys", run: apiKeys.list },
@@ -254,7 +263,7 @@ const TEXT_OPTIONS = [
   "teams", "file", "brief", "brief-file", "connectors", "budget", "per", "instructions", "at", "on", "timezone", "provider",
   "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask", "storage", "input", "workflow", "run", "filter",
   "header", "prefix", "rule", "api", "login", "program", "env", "username", "data", "link", "via", "key",
-  "poll", "wait", "set", "instructions-file", "every", "once", "model",
+  "poll", "wait", "set", "instructions-file", "every", "once", "model", "project", "template", "port-mode", "server-version",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -286,6 +295,7 @@ function parse(argv: string[]) {
         urgent: { type: "boolean" },
         start: { type: "boolean" },
         "create-team": { type: "boolean" },
+        "prompt-key": { type: "boolean" },
         clear: { type: "boolean" },
         ...Object.fromEntries(TEXT_OPTIONS.map((option) => [option, { type: "string" } as const])),
       },
@@ -333,7 +343,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
     const args = nested ? rest.slice(1) : rest
     if (!command) throw new CliError("usage", `Unknown command "${resource} ${verb}". Try: ${Object.keys(verbs).join(", ")}.`)
     refuseOptionsTheCommandDoesNotTake(command, Object.keys(values))
-    const flags: Flags = {
+    const flags: CommandFlags = {
       json,
       force: values.force === true,
       dryRun: values["dry-run"] === true,
@@ -421,6 +431,11 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       every: textOption(values, "every"),
       once: textOption(values, "once"),
       model: textOption(values, "model"),
+      project: textOption(values, "project"),
+      template: textOption(values, "template"),
+      portMode: textOption(values, "port-mode"),
+      serverVersion: textOption(values, "server-version"),
+      promptKey: values["prompt-key"] === true,
     }
     const exitCode = await command.run({ io, flags, json, args })
     return typeof exitCode === "number" ? exitCode : 0
