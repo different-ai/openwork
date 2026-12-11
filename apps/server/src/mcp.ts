@@ -3,6 +3,7 @@ import { resolveGlobalOpencodeConfigPath } from "@openwork/paths";
 import type { McpItem, ServerConfig } from "./types.js";
 import { sanitizeDiagnosticString } from "./diagnostic-sanitizer.js";
 import { readJsoncFile } from "./jsonc.js";
+import { captureServerException } from "./telemetry.js";
 import { opencodeConfigPath } from "./workspace-files.js";
 import { validateMcpConfig, validateMcpName, validateUserMcpName } from "./validators.js";
 import {
@@ -312,9 +313,31 @@ export async function diagnoseMcpToolDenies(
   name: string,
   toolIds?: string[],
 ): Promise<McpToolDeny[]> {
-  const { data: config } = await readJsoncFile(opencodeConfigPath(workspaceRoot), {} as Record<string, unknown>, { allowInvalid: true });
-  const { data: globalConfig } = await readJsoncFile(resolveGlobalOpenCodeConfigPath(), {} as Record<string, unknown>, { allowInvalid: true });
+  const config = await readDiagnosticConfigLayer(opencodeConfigPath(workspaceRoot), "config.project");
+  const globalConfig = await readDiagnosticConfigLayer(resolveGlobalOpenCodeConfigPath(), "config.global");
   return diagnoseMcpToolDeniesFromConfigs({ projectConfig: config, globalConfig, name, toolIds });
+}
+
+function isAbortError(error: unknown): boolean {
+  return isRecord(error) && (error.name === "AbortError" || error.code === "ABORT_ERR");
+}
+
+async function readDiagnosticConfigLayer(
+  path: string,
+  layer: McpToolDenySource,
+): Promise<Record<string, unknown>> {
+  try {
+    const { data } = await readJsoncFile<Record<string, unknown>>(path, {}, { allowInvalid: true });
+    return data;
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    const code = isRecord(error) && typeof error.code === "string" ? error.code : "unknown";
+    captureServerException(error, {
+      level: "warning",
+      tags: { operation: "mcp.diagnose_tool_denies", config_layer: layer, error_code: code },
+    });
+    return {};
+  }
 }
 
 function hasInvalidMcpConfig(config: Record<string, unknown>): boolean {
