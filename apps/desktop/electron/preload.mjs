@@ -194,6 +194,11 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
       ipcRenderer.on("openwork:computer:request", handler);
       return () => ipcRenderer.removeListener("openwork:computer:request", handler);
     },
+    onPrivateValues(callback) {
+      const handler = (_event, payload) => callback(payload);
+      ipcRenderer.on("openwork:computer:private-values", handler);
+      return () => ipcRenderer.removeListener("openwork:computer:private-values", handler);
+    },
   },
   dictation: {
     onEvent(callback) {

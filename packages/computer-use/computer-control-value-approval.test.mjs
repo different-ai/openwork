@@ -37,6 +37,73 @@ function broker() {
   return { control, shown, ask };
 }
 
+const decision = (chat = true, always = true) => ({
+  title: { secrets: ["DEPLOY_TOKEN"], action: "fill", place: "app.example", field: "password" },
+  state: "First use in this chat.",
+  offers: [
+    { scope: "once", label: "Allow once", covers: "This use", available: true },
+    { scope: "chat", label: "Allow for this chat", covers: "This site in this chat", available: chat },
+    { scope: "always", label: "Always allow on app.example", covers: "This site across chats", available: always },
+  ],
+  suggested: chat ? "chat" : "once", trace: [{ layer: "chat", name: "This chat", text: "First use in this chat.", effect: "asks", decisive: true }],
+  changedBy: "You can change this in Settings.",
+});
+
+test("a card with a host decision ignores an earlier exact grant without deleting it", async () => {
+  const { control, ask } = broker();
+  const input = { sessionId: "chat", use: { kind: "run", command: ["deploy"] }, fills: [{ field: "$DEPLOY_TOKEN", ask: "Deploy token", kept: true }] };
+  const first = await ask(input);
+  await control.answerRequest({ sessionId: "chat", answer: "always", id: first.request.id });
+  assert.deepEqual(await first.answer, forChat());
+  const before = control.listValueGrants();
+  const limits = { decision: { ...decision(), title: { secrets: ["DEPLOY_TOKEN"], action: "run", place: "deploy" } } };
+  for (const fills of [input.fills, [{ field: "$DEPLOY_TOKEN", ask: "Deploy token" }]]) {
+    const card = await ask({ ...input, fills, limits });
+    assert.equal(card.raised, true);
+    await control.answerRequest({ sessionId: "chat", answer: "dismiss", id: card.request.id });
+    assert.deepEqual(await card.answer, NO);
+  }
+  assert.deepEqual(control.listValueGrants(), before);
+});
+
+test("a decision supplies the card's offers and only the host remembers a scoped answer", async () => {
+  const { control, ask } = broker();
+  for (const [choice, available, scope] of [["always", true, "chat"], ["always", false, null], ["always_everywhere", true, "always"], ["always_everywhere", false, null]]) {
+    const offered = decision(choice === "always" ? available : true, available);
+    const limits = { decision: offered, paste: false, keep: false, everywhere: true, remember: true };
+    const card = await ask({ sessionId: "chat", site: SITE, fills: [PASSWORD], limits });
+    assert.equal(card.request.standing, false);
+    assert.deepEqual(card.request.credential, { decision: offered, site: SITE, fills: [PASSWORD], paste: false, keep: false });
+    await control.answerRequest({ sessionId: "chat", answer: choice, id: card.request.id });
+    assert.deepEqual(await card.answer, { ...yes(), ...(scope ? { scope } : {}) });
+    assert.deepEqual(control.listValueGrants(), []);
+  }
+});
+
+test("a scoped answer to a host decision returns what the person pasted and chose to keep", async () => {
+  const { control, ask, shown } = broker();
+  const card = await ask({ sessionId: "chat", site: SITE, fills: [ASKED], limits: { decision: decision(true, false) } });
+  await assert.rejects(control.answerRequest({ sessionId: "chat", answer: "always", id: card.request.id }), /Paste the value first/);
+  await control.answerRequest({ sessionId: "chat", answer: "always", id: card.request.id, values: ["pasted-example"], keep: [true] });
+  assert.deepEqual(await card.answer, { ...yes(["pasted-example"], [true]), scope: "chat" });
+  assert.equal(JSON.stringify(shown).includes("pasted-example"), false);
+  assert.deepEqual(control.listValueGrants(), []);
+});
+
+test("a malformed decision is refused without showing any card", async () => {
+  const { control, shown } = broker();
+  const good = decision();
+  for (const bad of [null, {}, { ...good, state: "x".repeat(401) }, { ...good, suggested: "sometimes" },
+    { ...good, title: { ...good.title, action: "copy" } }, { ...good, title: { ...good.title, secrets: Array(7).fill("key") } },
+    { ...good, offers: [...good.offers, good.offers[0]] }, { ...good, offers: [{ ...good.offers[0], available: "yes" }] },
+    { ...good, notice: { tone: "ok", text: "Allowed" } }, { ...good, trace: Array(9).fill(good.trace[0]) },
+    { ...good, trace: [{ ...good.trace[0], layer: "site" }] }, { ...good, trace: [{ ...good.trace[0], effect: "changes" }] },
+    { ...good, trace: [{ ...good.trace[0], secret: "not a decision field" }] }]) {
+    assert.deepEqual(await control.approveValues({ sessionId: "chat", site: SITE, fills: [PASSWORD], limits: { decision: bad } }), NO);
+  }
+  assert.deepEqual(shown, []);
+});
+
 test("the card lists every command with its field and the exact site, and may be made standing", async () => {
   const { control, ask } = broker();
   const { answer, request } = await ask({ sessionId: "chat", site: SITE, fills: [PASSWORD, CODE] });
