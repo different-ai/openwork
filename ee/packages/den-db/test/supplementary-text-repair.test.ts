@@ -16,7 +16,10 @@ function metadataExecutor(charset: "utf8mb3" | "utf8mb4", options: { incomplete?
         .map((name) => ({ name, type: "text", nullable: "YES", charset }))
     }
     if (sql.includes("FROM information_schema.TABLES")) return args[0] === options.missingTable ? [] : [{ present: 1 }]
-    if (sql.startsWith("SELECT instance_id AS state FROM den_instance")) return [{ state: "clear" }]
+    if (sql.startsWith("SELECT instance_id AS state FROM den_instance")) {
+      if (options.missingTable === "den_instance") throw Object.assign(new Error("Missing control table"), { errno: 1146 })
+      return [{ state: "clear" }]
+    }
     if (sql === "SHOW COLUMNS FROM `__openwork_supplementary_text_repair`") {
       if (options.marker) return options.marker
       throw Object.assign(new Error("No marker"), { errno: 1146 })
@@ -39,6 +42,12 @@ test("only pre-migration preflight tolerates an absent target table", async () =
   const expected = { code: "SUPPLEMENTARY_TEXT_METADATA_INCOMPLETE" }
   await assert.rejects(ensureSupplementaryTextColumns(executor), expected)
   await assert.rejects(supplementaryTextColumnsWithoutUtf8mb4(executor), expected)
+})
+
+test("only pre-migration preflight tolerates an absent repair control table", async () => {
+  const executor = metadataExecutor("utf8mb4", { missingTable: "den_instance" })
+  await preflightSupplementaryTextRepair(executor, {}, "preflight-and-import-legacy")
+  await assert.rejects(ensureSupplementaryTextColumns(executor), { errno: 1146 })
 })
 
 test("PlanetScale HTTP skips supplementary text repair but keeps other schema repairs", async () => {

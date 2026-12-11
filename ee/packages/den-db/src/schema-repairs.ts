@@ -437,7 +437,7 @@ async function planSupplementaryTextRepair(executor: Executor, options: Suppleme
   try {
     control = await readRepairControl(executor)
   } catch (error) {
-    if (!isMissingTableError(error)) throw error
+    if (phase === "apply" || !isMissingTableError(error)) throw error
     hasControlRelation = false
   }
   const recordedMode = control === "decode" || legacyMode === "decode" ? "decode"
@@ -447,7 +447,7 @@ async function planSupplementaryTextRepair(executor: Executor, options: Suppleme
   }
   const decode = recordedMode === "decode" || options.decodeFoldedRows === true
   if (!recordedMode && !decode && before.every(({ columns }) => columns.every(({ native }) => native))) {
-    if (phase === "apply" && hasControlRelation && control !== "clear") await writeRepairControl(executor, "clear")
+    if (phase === "apply" && control !== "clear") await writeRepairControl(executor, "clear")
     return
   }
   if (options.writersStopped !== true) {
@@ -457,7 +457,7 @@ async function planSupplementaryTextRepair(executor: Executor, options: Suppleme
   if (decode && !executeUpdate) {
     throw new Error("[den-db] folded text rewrite requires an executor with executeUpdate and an affected row count; no repair changes made.")
   }
-  return { before, legacyMode, hasControlRelation, executeUpdate: decode ? executeUpdate : undefined }
+  return { before, legacyMode, executeUpdate: decode ? executeUpdate : undefined }
 }
 
 /** Bootstrap may import a legacy marker while holding the migration lock, before enforcing the writer acknowledgement. */
@@ -468,10 +468,10 @@ export async function preflightSupplementaryTextRepair(executor: Executor, optio
 export async function ensureSupplementaryTextColumns(executor: Executor, options: SupplementaryTextRepairOptions = {}, log: (message: string) => void = console.log) {
   const repair = await planSupplementaryTextRepair(executor, options, "apply")
   if (!repair) return []
-  const { before, legacyMode, hasControlRelation, executeUpdate } = repair
+  const { before, legacyMode, executeUpdate } = repair
   const marker = quoteIdentifier(SUPPLEMENTARY_TEXT_REPAIR_MARKER)
   try {
-    if (hasControlRelation) await writeRepairControl(executor, executeUpdate ? "decode" : "charset")
+    await writeRepairControl(executor, executeUpdate ? "decode" : "charset")
     if (!legacyMode) {
       const mode = executeUpdate ? "mode_decode" : "mode_charset_only"
       await runDdl(executor, `CREATE TABLE ${marker} (id tinyint PRIMARY KEY, ${mode} tinyint NOT NULL DEFAULT 1) ENGINE=InnoDB`)
@@ -510,7 +510,7 @@ export async function ensureSupplementaryTextColumns(executor: Executor, options
     if (remaining.length > 0) throw new ConcurrentSupplementaryWriterError(remaining)
   }
   await runDdl(executor, `DROP TABLE IF EXISTS ${marker}`)
-  if (hasControlRelation) await writeRepairControl(executor, "clear")
+  await writeRepairControl(executor, "clear")
   return []
 }
 

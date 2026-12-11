@@ -120,12 +120,16 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
     assert.match(String(server[0]?.version), /^8\.(?:0|4)\./)
     assert.equal(server[0]?.tz, "+00:00")
     t.diagnostic(`native MySQL ${server[0]?.version}; lower_case_table_names=${server[0]?.case_mode}; time_zone=${server[0]?.tz}`)
+    const [[peer]] = await admin.query<mysql.RowDataPacket[]>("SELECT SUBSTRING_INDEX(USER(), '@', -1) AS host")
+    const accountHost: unknown = peer?.host
+    assert.equal(typeof accountHost, "string")
 
     await t.test("packaged .75 upgrade preserves data, records canonical receipts, then no-ops", async () => database(async (db, env) => {
       await seed(db)
       await db.query("INSERT INTO dashboard (id, organization_id, name, elements_json, created_by_org_membership_id) VALUES ('preserve', 'fixture', 'original', JSON_ARRAY(), 'fixture')")
       assert.equal(skipped(await helm(env), 235).length, 0)
       await receipts(db)
+      assert.deepEqual(await db.query("SELECT instance_id AS state FROM den_instance WHERE singleton = 'text-repair'"), [{ state: "clear" }])
       assert.doesNotMatch(await helm(env), /"action":"(?:executed|skipped-verified|receipt-committed)"/)
       assert.equal((await db.query("SELECT name FROM dashboard WHERE id='preserve'"))[0]?.name, "original")
       await receipts(db)
@@ -291,18 +295,16 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
     await t.test("fresh legacy database with restricted ALTER privileges fails before creating any tables", () => database(async (db, env) => {
       const url = new URL(env.DATABASE_URL!)
       const user = `exp_utf8_contract_${process.pid}`
-      const [[peer]] = await admin.query<mysql.RowDataPacket[]>("SELECT SUBSTRING_INDEX(USER(), '@', -1) AS host")
-      assert.equal(typeof peer?.host, "string")
       const password = "fixture-restricted-migration"
-      await admin.query("CREATE USER ?@? IDENTIFIED BY ?", [user, peer.host, password])
+      await admin.query("CREATE USER ?@? IDENTIFIED BY ?", [user, accountHost, password])
       try {
-        await admin.query(`GRANT CREATE, SELECT ON \`${url.pathname.slice(1)}\`.* TO ?@?`, [user, peer.host])
+        await admin.query(`GRANT CREATE, SELECT ON \`${url.pathname.slice(1)}\`.* TO ?@?`, [user, accountHost])
         url.username = user
         url.password = password
         await rejectHelm({ ...env, DATABASE_URL: url.href }, /Ask the database administrator to run ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci/)
         assert.deepEqual(await db.query("SHOW TABLES"), [])
       } finally {
-        await admin.query("DROP USER ?@?", [user, peer.host])
+        await admin.query("DROP USER ?@?", [user, accountHost])
       }
     }, "CHARACTER SET utf8mb3"))
 
@@ -327,10 +329,10 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
       const schema = url.pathname.slice(1)
       const migrator = `${schema}_m`
       const runtime = `${schema}_r`
-      await admin.query(`CREATE USER '${migrator}'@'%' IDENTIFIED BY 'fixture-migration'`)
+      await admin.query("CREATE USER ?@? IDENTIFIED BY ?", [migrator, accountHost, "fixture-migration"])
       try {
-        await admin.query(`CREATE USER '${runtime}'@'%' IDENTIFIED BY 'fixture-runtime'`)
-        await admin.query(`GRANT ALL ON \`${schema}\`.* TO '${migrator}'@'%'`)
+        await admin.query("CREATE USER ?@? IDENTIFIED BY ?", [runtime, accountHost, "fixture-runtime"])
+        await admin.query(`GRANT ALL ON \`${schema}\`.* TO ?@?`, [migrator, accountHost])
         url.username = migrator
         url.password = "fixture-migration"
         const migrationEnv = { ...env, DATABASE_URL: url.href }
@@ -338,7 +340,7 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
         try {
           await helm(migrationEnv)
           for (const table of ["config_object", "plugin", "marketplace", "den_instance"]) {
-            await admin.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON \`${schema}\`.\`${table}\` TO '${runtime}'@'%'`)
+            await admin.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON \`${schema}\`.\`${table}\` TO ?@?`, [runtime, accountHost])
           }
           url.username = runtime
           url.password = "fixture-runtime"
@@ -349,9 +351,9 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
           try {
             await assert.rejects(client.query(`SELECT 1 FROM ${marker} LIMIT 1`), { errno: 1142 })
             assert.deepEqual(await probe(), [])
-            await admin.query(`REVOKE SELECT ON \`${schema}\`.den_instance FROM '${runtime}'@'%'`)
+            await admin.query(`REVOKE SELECT ON \`${schema}\`.den_instance FROM ?@?`, [runtime, accountHost])
             await assert.rejects(probe, { errno: 1142, code: "ER_TABLEACCESS_DENIED_ERROR" })
-            await admin.query(`GRANT SELECT ON \`${schema}\`.den_instance TO '${runtime}'@'%'`)
+            await admin.query(`GRANT SELECT ON \`${schema}\`.den_instance TO ?@?`, [runtime, accountHost])
 
             // Model an upgraded legacy column and verify the packaged schema's
             // actual driver mapping, not a helper or a test-defined column.
@@ -407,7 +409,7 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
           await migrationConnection.end()
         }
       } finally {
-        await admin.query(`DROP USER IF EXISTS '${runtime}'@'%', '${migrator}'@'%'`)
+        await admin.query("DROP USER IF EXISTS ?@?, ?@?", [runtime, accountHost, migrator, accountHost])
       }
     }))
 
@@ -426,7 +428,7 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
       await receipts(db)
     }, "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"))
 
-    await t.test("packaged 0010-to-0097 upgrade preflights without marketplace and verifies the complete columns after migration", () => database(async (db, env, disconnect) => {
+    await t.test("packaged upgrade tolerates missing tables in preflight but rejects a target predating the repair control table", () => database(async (db, env, disconnect) => {
       await seed(db, 10)
       await receipts(db, 10)
       assert.deepEqual(await db.query("SHOW TABLES LIKE 'marketplace'"), [])
@@ -444,8 +446,13 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
         for (const { tag } of entries) copyFileSync(path.join(folder, `${tag}.sql`), path.join(drizzle, `${tag}.sql`))
         for (const name of ["0096_snapshot.json", "0097_snapshot.json"]) copyFileSync(path.join(folder, "meta", name), path.join(meta, name))
         writeFileSync(path.join(meta, "_journal.json"), JSON.stringify({ ...journal, entries }))
-        const { stdout } = await run(process.execPath, [script], { cwd: packageDir, env: { ...env, DEN_DB_0097_WRITERS_STOPPED: "1" }, timeout: 60_000 })
-        assert.match(stdout, /ensuring schema repairs/)
+        await assert.rejects(run(process.execPath, [script], { cwd: packageDir, env: { ...env, DEN_DB_0097_WRITERS_STOPPED: "1" }, timeout: 60_000 }), (error: unknown) => {
+          assert.ok(record(error))
+          assert.equal(error.code, 1)
+          assert.match(String(error.stdout), /ensuring schema repairs/)
+          assert.match(String(error.stderr), /den_instance.*doesn.t exist/)
+          return true
+        })
         await receipts(db, 97)
         assert.equal((await db.query("SHOW TABLES LIKE 'marketplace'")).length, 1)
         assert.deepEqual(await supplementaryTextColumnsWithoutUtf8mb4(db), [])

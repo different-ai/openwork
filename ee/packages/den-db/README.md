@@ -117,9 +117,10 @@ that handoff. The runtime user needs `SELECT` on `den_instance` and access to th
 seven target columns. It does not need any privilege on the temporary marker.
 
 Den serves `/health` as soon as it listens. It returns 503 on `/ready` and other
-API requests and does not start workers until the check passes. It retries
-transient failures for up to 15 seconds. For `transient_db_error` or `timeout`,
-check MySQL connectivity and restart Den after the database recovers. For
+API requests and does not start workers until the check passes. Each attempt has
+a 15-second timeout. Den logs a warning after 15 seconds of startup delay and
+keeps retrying transient errors and timeouts with a backoff capped at five
+seconds. It becomes ready when MySQL recovers, without a restart. For
 `query_failed` or `metadata_incomplete`, check the reported code and metadata
 access. For `repair_incomplete` or `repair_state_unknown`, run the matching
 bootstrap with the migration account before restarting. If a repair is pending,

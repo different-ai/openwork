@@ -445,19 +445,35 @@ export function createDenDb(input: {
   return { client, readClient, db: route(primary, replica) }
 }
 
-/** Read-only startup probe. The caller applies the result only after accepting the probe. */
-export async function probeSupplementaryTextStorage(client: ReturnType<typeof createDenDb>["client"]) {
+/** Read-only startup probe. Cancellation destroys only this attempt's TCP connection. */
+export async function probeSupplementaryTextStorage(client: ReturnType<typeof createDenDb>["client"], signal?: AbortSignal) {
   if (client instanceof Client) return []
-  const executor: Executor = {
-    query: async (sql, args) => {
-      const [rows] = await client.query<RowDataPacket[]>(sql, args)
-      return rows
-    },
+  signal?.throwIfAborted()
+  const connection = await client.getConnection()
+  let destroyed = false
+  const cancel = () => {
+    if (destroyed) return
+    destroyed = true
+    connection.destroy()
   }
-  if (await supplementaryTextRepairPending(executor)) {
-    throw Object.assign(new Error("A supplementary text repair is unfinished; rerun the database migration job before starting Den."), {
-      code: "SUPPLEMENTARY_TEXT_REPAIR_INCOMPLETE",
-    })
+  signal?.addEventListener("abort", cancel, { once: true })
+  try {
+    const executor: Executor = {
+      query: async (sql, args) => {
+        signal?.throwIfAborted()
+        const [rows] = await connection.query<RowDataPacket[]>(sql, args)
+        return rows
+      },
+    }
+    if (await supplementaryTextRepairPending(executor)) {
+      throw Object.assign(new Error("A supplementary text repair is unfinished; rerun the database migration job before starting Den."), {
+        code: "SUPPLEMENTARY_TEXT_REPAIR_INCOMPLETE",
+      })
+    }
+    return await supplementaryTextColumnsWithoutUtf8mb4(executor)
+  } finally {
+    signal?.removeEventListener("abort", cancel)
+    if (!signal?.aborted) connection.release()
+    else cancel()
   }
-  return supplementaryTextColumnsWithoutUtf8mb4(executor)
 }

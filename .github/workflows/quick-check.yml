@@ -308,6 +308,8 @@ jobs:
         run: pnpm --filter @openwork-ee/den-api test:remote-session-report
       - name: Wait for MySQL
         run: docker compose -p openwork-den-local -f packaging/docker/docker-compose.web-local.yml -f packaging/docker/docker-compose.ci-mysql.yml up -d --wait mysql
+      - name: Test the real Den API entrypoint with a blocked MySQL probe
+        run: DEN_STARTUP_TEST_MYSQL_URL="$DATABASE_URL" pnpm --filter @openwork-ee/den-api exec node --import tsx --test test/server-entrypoint.mysql.test.ts
       - name: Run the security tests, audit route coverage and Spectral lint
         run: |
           set -euo pipefail

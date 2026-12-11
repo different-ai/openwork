@@ -98,7 +98,7 @@ function startBackgroundWork() {
 }
 
 const startup = createSupplementaryTextStartup({
-  probe: () => probeSupplementaryTextStorage(client),
+  probe: (signal) => probeSupplementaryTextStorage(client, signal),
   fetch: trackEventStreams(app.fetch),
   startBackgroundWork,
   logger: appLogger,

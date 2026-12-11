@@ -182,7 +182,7 @@ resource "google_cloud_run_v2_service" "api" {
 
       startup_probe {
         http_get {
-          path = "/health"
+          path = "/ready"
         }
         period_seconds    = 5
         timeout_seconds   = 3
