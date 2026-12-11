@@ -273,12 +273,14 @@ export async function runProviderTest(input: TestRequest, dependencies: Provider
   const family = classifyProtocolFamily(catalog)
   if (!catalog || !family) return failed("unsupported_provider", "AI Gateway can't test this provider.", model)
   if (!custom && input.customModel) return failed("invalid_request", "Model settings can only be sent for a custom provider.", model)
+  let attributionEmail: string | undefined
   let credential = readCredential(input, catalog)
   if ("error" in credential) return failed("invalid_credential", credential.error, model)
   if (credential.kind === "aws_assume_role" || credential.kind === "gcp_workload_identity") {
     if (!identity || input.settings.upstreamBaseUrl) return failed("invalid_settings", "Federation requires a member and a native cloud endpoint.", model)
     const lease = await mintFederatedCredential(credential, identity, vertexOAuthScope(vertexAiScope))
     if (lease.kind === "error") return failed("provider_authentication_failed", lease.message, model)
+    if (lease.kind === "aws_keys") attributionEmail = lease.attributionEmail
     credential = lease
   }
   let auth: { kind: "header"; name: string; value: string } | { kind: "aws"; credentials: AwsCredentials; region: string }
@@ -317,7 +319,7 @@ export async function runProviderTest(input: TestRequest, dependencies: Provider
     try {
       const url = validateInferenceUrl(call.url)
       const headers = new Headers({ "content-type": "application/json", accept: "application/json", ...call.headers })
-      if (identity) applyFederatedAttribution(input.credential.kind, identity.orgMembershipId, family, url, headers, body)
+      if (identity) applyFederatedAttribution(input.credential.kind, identity.orgMembershipId, family, url, headers, body, attributionEmail)
       upstream = { url, headers, body: JSON.stringify(body) }
     } catch {
       return custom ? failed("address_not_allowed", CUSTOM_ADDRESS_REFUSED, model) : failed("invalid_settings", "These settings don't make a valid provider address.", model)
