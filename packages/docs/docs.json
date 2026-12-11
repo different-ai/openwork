@@ -536,6 +536,26 @@
     {
       "source": "/cli",
       "destination": "/cloud/cli"
+    },
+    {
+      "source": "/get-started",
+      "destination": "/start-here/get-started"
+    },
+    {
+      "source": "/how-to-connect-a-custom-provider",
+      "destination": "/start-here/connect-your-stack/add-a-custom-llm"
+    },
+    {
+      "source": "/how-to-connect-mcps",
+      "destination": "/start-here/connect-your-stack/add-an-mcp-server"
+    },
+    {
+      "source": "/how-to-get-an-anthropic-api-key",
+      "destination": "/start-here/connect-your-stack/add-anthropic-api-key"
+    },
+    {
+      "source": "/enable-advanced-search-with-exa",
+      "destination": "/start-here/connect-your-stack/enable-exa-search"
     }
   ],
   "errors": {
