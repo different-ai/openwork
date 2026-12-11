@@ -2118,6 +2118,69 @@ for (const platform of ["win32", "linux"]) {
   });
 }
 
+describe("staged org version policy at native handoff", () => {
+  for (const platform of ["darwin", "win32", "linux"]) {
+    for (const [label, versions, installs] of [
+      ["revoked (a higher stable version is not an exact match)", ["0.19.0"], false],
+      ["allowed", ["0.18.0"], true],
+      ["no cap", null, true],
+    ]) {
+      it(`${platform}: ${label}`, async t => {
+        const { tempDir, handlers, updater, controls, shipItCacheDir, appEvents, calls } =
+          await registerFakeUpdaterIpc({ platform, version: "0.18.0" });
+        t.after(() => rm(tempDir, { recursive: true, force: true }));
+        const policy = handlers.get("openwork:updater:setOrgVersionPolicy");
+        const check = handlers.get("openwork:updater:check");
+        if (versions !== null) policy(null, { allowedDesktopVersions: ["0.18.0"], allowAlphaUpdates: true });
+        assert.equal((await check(null, "stable")).available, true);
+        assert.equal((await handlers.get("openwork:updater:download")()).ok, true);
+        assert.equal(updater.autoInstallOnAppQuit, true);
+
+        const nativeRequest = path.join(shipItCacheDir, "ShipItState.plist");
+        if (platform === "darwin") {
+          await mkdir(shipItCacheDir, { recursive: true });
+          await writeFile(nativeRequest, "staged");
+        }
+        if (versions !== null) policy(null, { allowedDesktopVersions: versions, allowAlphaUpdates: true });
+        if (!installs) {
+          assert.equal(updater.autoInstallOnAppQuit, false);
+          const status = await check(null, "stable", undefined, { preserveStaged: true });
+          assert.equal(status.available, true, "the allowlist does not block checks");
+          assert.equal(status.stagedVersion, null);
+          assert.equal((await handlers.get("openwork:updater:installAndRestart")()).ok, false);
+          assert.equal(calls.includes("quitAndInstall"), false);
+        }
+        await controls.prepareForQuit();
+        appEvents.emit("quit", {}, 0);
+        assert.equal(updater.autoInstallOnAppQuit, installs);
+        if (platform === "darwin") assert.equal(existsSync(nativeRequest), installs);
+      });
+    }
+  }
+
+  it("uses the alpha one-patch rule and never re-arms after quit starts", async t => {
+    // Channel normalization uses process.platform, not the updater's platform option.
+    const hostPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    t.after(() => Object.defineProperty(process, "platform", { value: hostPlatform }));
+    const { tempDir, handlers, controls, updater } = await registerFakeUpdaterIpc({ platform: "darwin", version: "0.18.1-alpha.1" });
+    t.after(() => rm(tempDir, { recursive: true, force: true }));
+    const policy = handlers.get("openwork:updater:setOrgVersionPolicy");
+    policy(null, { allowedDesktopVersions: ["0.18.0"], allowAlphaUpdates: true });
+    const check = await handlers.get("openwork:updater:check")(null, "alpha");
+    assert.equal(check.channel, "alpha");
+    assert.equal(check.available, true);
+    assert.equal((await handlers.get("openwork:updater:download")()).ok, true);
+    assert.equal(updater.autoInstallOnAppQuit, true);
+    const quitting = controls.prepareForQuit();
+    policy(null, { allowedDesktopVersions: ["0.18.0"], allowAlphaUpdates: false });
+    assert.equal(updater.autoInstallOnAppQuit, false);
+    policy(null, { allowedDesktopVersions: null, allowAlphaUpdates: true });
+    await quitting;
+    assert.equal(updater.autoInstallOnAppQuit, false);
+  });
+});
+
 describe("macOS managed update policy", () => {
   it("never loads electron-updater, writes ShipIt defaults, or touches Squirrel when managed, even before activation and offline", async () => {
     const {
@@ -2188,7 +2251,8 @@ describe("macOS managed update policy", () => {
     }
   });
 
-  it("refuses recovery installer actions when updates are managed", async () => {
+  it("refuses recovery installer actions when updates are managed or the cached version is revoked", async () => {
+    let managed = true;
     const userData = await mkdtemp(path.join(os.tmpdir(), "openwork-managed-recovery-"));
     const handlers = new Map();
     const opened = [];
@@ -2235,8 +2299,8 @@ describe("macOS managed update policy", () => {
           },
         }),
         readManagedUpdatePolicy: async () => ({
-          managed: true,
-          mode: "managed",
+          managed,
+          mode: managed ? "managed" : "in_app",
           source: "/Library/Managed Preferences/com.differentai.openwork.plist",
         }),
       });
@@ -2258,8 +2322,18 @@ describe("macOS managed update policy", () => {
         policySource: "device",
         reason: "Updates are managed by your IT team",
       });
+      managed = false;
+      handlers.get("openwork:updater:setOrgVersionPolicy")(null, { allowedDesktopVersions: ["2.0.0"], allowAlphaUpdates: true });
+      const denied = await handlers.get("openwork:recovery:use")(null, "1.9.0");
+      assert.equal(denied.ok, false);
+      assert.match(denied.reason, /no longer allowed/);
       assert.deepEqual(opened, []);
       assert.deepEqual(quitCalls, []);
+
+      handlers.get("openwork:updater:setOrgVersionPolicy")(null, { allowedDesktopVersions: ["1.9.0"], allowAlphaUpdates: true });
+      const allowed = await handlers.get("openwork:recovery:use")(null, "1.9.0");
+      assert.equal(allowed.action, "installer");
+      assert.equal(opened.length, 1);
     } finally {
       await rm(userData, { recursive: true, force: true });
     }

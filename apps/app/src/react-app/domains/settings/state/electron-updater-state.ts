@@ -255,10 +255,17 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
   );
 
   useEffect(() => {
+    const allowAlphaUpdates = isAlphaChannelAllowedByDesktopConfig(desktopConfig);
+    if (allowedVersionsKnown) {
+      void electronUpdaterBridge()?.setOrgVersionPolicy?.({
+        allowedDesktopVersions: desktopConfig?.allowedDesktopVersions ?? null,
+        allowAlphaUpdates,
+      }).catch(() => undefined);
+    }
     if (policyReleaseChannel !== releaseChannel) {
       onReleaseChannelChange(policyReleaseChannel);
     }
-    if (isAlphaChannelAllowedByDesktopConfig(desktopConfig)) return;
+    if (allowAlphaUpdates) return;
     if (
       availableReleaseChannelRef.current === "alpha" ||
       downloadedReleaseChannelRef.current === "alpha"
@@ -268,6 +275,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       setUpdateStatus(null);
     }
   }, [
+    allowedVersionsKnown,
     desktopConfig,
     onReleaseChannelChange,
     policyReleaseChannel,
