@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto"
+import { createRequire } from "node:module"
 import { ConfigObjectVersionTable } from "@openwork-ee/den-db/schema"
 import Redis from "ioredis"
-import ts from "typescript"
+import type { Expression, Node } from "typescript"
 import { z } from "zod"
 import type { artifactRuntime } from "./artifact-runtime.js"
 import { artifactDigest } from "./workflow-artifacts.js"
@@ -127,31 +128,39 @@ const secretPatterns = [
 
 const credentialName = /(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|password|passwd|private[_-]?key|credentials?|secret|token|passphrase|authorization)$/i
 
-function credentialTarget(node: ts.Node): boolean {
-  if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) return credentialName.test(node.text)
-  if (ts.isPropertyAccessExpression(node)) return credentialTarget(node.name)
-  if (ts.isElementAccessExpression(node)) return credentialTarget(node.argumentExpression)
-  if (ts.isComputedPropertyName(node) || ts.isParenthesizedExpression(node)) return credentialTarget(node.expression)
-  return false
-}
+const require = createRequire(import.meta.url)
 
-function credentialLiteral(node: ts.Expression): string | undefined {
-  if (ts.isParenthesizedExpression(node)) return credentialLiteral(node.expression)
-  if (ts.isStringLiteralLike(node)) return node.text
-  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    const left = credentialLiteral(node.left)
-    const right = credentialLiteral(node.right)
-    if (left !== undefined && right !== undefined) return left + right
+function containsCredentialAssignment(code: string): boolean {
+  const ts: typeof import("typescript") = require("typescript")
+
+  function credentialTarget(node: Node): boolean {
+    if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) return credentialName.test(node.text)
+    if (ts.isPropertyAccessExpression(node)) return credentialTarget(node.name)
+    if (ts.isElementAccessExpression(node)) return credentialTarget(node.argumentExpression)
+    if (ts.isComputedPropertyName(node) || ts.isParenthesizedExpression(node)) return credentialTarget(node.expression)
+    return false
   }
-  return undefined
-}
 
-function containsCredentialAssignment(node: ts.Node): boolean {
-  if ((ts.isVariableDeclaration(node) || ts.isBindingElement(node) || ts.isPropertyAssignment(node))
-    && node.initializer && credentialTarget(node.name) && credentialLiteral(node.initializer)) return true
-  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
-    && credentialTarget(node.left) && credentialLiteral(node.right)) return true
-  return ts.forEachChild(node, containsCredentialAssignment) ?? false
+  function credentialLiteral(node: Expression): string | undefined {
+    if (ts.isParenthesizedExpression(node)) return credentialLiteral(node.expression)
+    if (ts.isStringLiteralLike(node)) return node.text
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const left = credentialLiteral(node.left)
+      const right = credentialLiteral(node.right)
+      if (left !== undefined && right !== undefined) return left + right
+    }
+    return undefined
+  }
+
+  function visit(node: Node): boolean {
+    if ((ts.isVariableDeclaration(node) || ts.isBindingElement(node) || ts.isPropertyAssignment(node))
+      && node.initializer && credentialTarget(node.name) && credentialLiteral(node.initializer)) return true
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && credentialTarget(node.left) && credentialLiteral(node.right)) return true
+    return ts.forEachChild(node, visit) ?? false
+  }
+
+  return visit(ts.createSourceFile("workflow.js", code, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS))
 }
 
 export function assertWorkflowSourceSafe(code: string): void {
@@ -161,7 +170,7 @@ export function assertWorkflowSourceSafe(code: string): void {
       return value <= 0x10ffff ? String.fromCodePoint(value) : match
     })
   if (secretPatterns.some((pattern) => pattern.test(code) || pattern.test(decoded))
-    || containsCredentialAssignment(ts.createSourceFile("workflow.js", code, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS))) {
+    || containsCredentialAssignment(code)) {
     throw new Error("workflow_source_contains_secret")
   }
 }
