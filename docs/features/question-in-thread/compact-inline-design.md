@@ -101,7 +101,9 @@ lines of the same reply:
 - The question is the last lines of the conversation, in the agent's text
   column. No box, header or footer, and no blank space under it.
 - Short options are pills on one wrapping row. Options with a description are
-  one line each, label then description, like the reference.
+  a row each, label then description. A row is one line when it fits and wraps
+  when it does not; the description is never cut off (see "Asked without
+  explaining" below).
 - "Something else…" opens a one line text field.
 - Picking only selects. Send sends. Skip declines. Typing a message in the
   message box skips the question and sends the message.
@@ -123,7 +125,8 @@ includes a background question that is meant to outlive the turn.
 | --- | --- |
 | Policy | New wording for the system prompt, `ask_without_waiting`, `ask_form` and the native `question` tool on both engines. The engine's inviting description is replaced, not appended to. |
 | Policy in code | One open background question per conversation. A second ask is not created and the agent is told to carry on. The global cap now counts asks that are still being created. |
-| Card | The in-conversation question is flat and compact: 283 px to 93 px for three options. |
+| Card | The in-conversation question is flat and compact: 283 px to 93 px for three short options. Options with descriptions show them in full, 183 to 266 px in the replayed real asks. |
+| Explain first | The wording tells the agent to say what it found and what each choice means in its reply before it asks, and to keep the explanation out of option descriptions. |
 | Layout | A waiting question replaces the reserved blank space under the running turn. |
 | Lifecycle, app | Re-read on run end, failure and reconnect for both engines. The recovery check keeps running while a card is shown. Stop reports which questions are gone. Answer and Skip on a question that is already gone clear the card without an error. A late question for a finished tool call is not shown. |
 | Lifecycle, server | A background question is cancelled on the engine when its listener ends (a day, a lost stream, shutdown, a deleted conversation). An answer is delivered with a bounded retry. The legacy question and permission lists fail instead of returning part of the list. |
@@ -145,12 +148,12 @@ a density and correctness change to an existing surface, plus bug fixes.
   (see the next section). The model is scripted, the words are the real ones.
   It asserts, for every question: the reply text is on screen before any
   question exists, the question then sits after that text, all of it is in
-  view, each option is one line (28 px) and the whole question is at most
-  240 px (measured 149 to 198 px with two to four options that carry
-  descriptions), and nothing is left open once it is answered, skipped,
-  stopped or replaced by a message. The second video is this proof with
-  captions.
-- **Unit and regression tests:** `question-panel`, `thread-question-above-reserve`,
+  view, no option text is cut off, the whole question is at most 320 px
+  (measured 183 to 266 px with two or three options whose descriptions run
+  to two lines), and nothing is left open once it is answered, skipped,
+  stopped or replaced by a message. The second and third videos are this
+  proof with captions.
+- **Unit and regression tests:** `question-panel`, `question-preceding-text`, `thread-question-above-reserve`,
   `session-question-reconcile`, `session-stop-clears-questions`,
   `session-question-dismissal`, `opencode-interruption-v2`,
   `unanswered-question-row` in `apps/app/tests`, and `background-questions`,
@@ -174,8 +177,9 @@ project names are replaced (`evals/fixtures/question-real-threads.ts`).
 | 5, 6 | Finder would not launch | A long reply, then one choice with a description on each line. Answered, the thread finishes, and a reload shows no question. |
 | 7 | Search dialog redesign | One ask that carries two questions, answered one at a time ("Question 1 of 2"). |
 | 8, 9 | Node version, turns 28 and 29 of a long thread | A pick on one turn. On the next turn the person typed their own answer ("Something else…"). |
-| 10, 11 | File formats | The person replied in the message box instead of picking: the question becomes "Not answered" and the message goes. The next question was dismissed: Skip, one quiet line, and the thread carries on. |
-| 12, 13 | Install script, turn 51 | The run was stopped while the question waited: no question left, also after a reload. The person then said "continue" and the agent went ahead with its recommended option. |
+| 10, 11 | File formats | A real question about a "core fix" the agent had never described. The person replied in the message box instead of picking: the question becomes "Not answered" and the message goes. The agent asked again, still with nothing explained; it was dismissed: Skip, one quiet line. Only when asked a third time did the explanation arrive. |
+| 12 | File formats, current wording | Not a replay: the same request answered as the wording now asks. The agent explains what it found and what it will change, says what it assumes, and keeps going with no question. |
+| 13, 14 | Install script, turn 51 | The run was stopped while the question waited: no question left, also after a reload. The person then said "continue" and the agent went ahead with its recommended option. |
 
 Two things the replays made visible:
 
@@ -244,6 +248,57 @@ What is **not** proven:
   the old app also cleared the card on Stop. The stuck cases need a missed
   event or the legacy engine, which the local harness could not reproduce, so
   they are covered by the regression tests above rather than by the video.
+
+## Asked without explaining
+
+In the second video, cases 10 and 11 show a question whose choices ("Core fix",
+"Yes, implement core fix") the agent had never described. It reads like being
+asked about something you were never told. Three explanations were checked.
+
+| Hypothesis | Verdict | Evidence |
+| --- | --- | --- |
+| The replay cut the explanation out | No | The original session (July 24, 2026) has the same words before each question as the replay: one lead-in sentence written before the tool calls (147 and 127 characters). The replay left out only tool calls, which carried file listings, not an explanation. The person's real reply to the first question was "tell me more so i understand the decision", and they dismissed the second. |
+| The app hid text the agent wrote before the question | No, with one related fault | The step that asked holds no text at all: 55 seconds of thinking, then the question call, and nothing else (30 seconds for the second question). There was nothing to hide. `question-preceding-text.test.tsx` now checks three real step shapes, while the question waits and after the turn is over. The related fault was in this change: the compact card cut each option description to one line, and the description is often the only place the agent explained a choice. |
+| The wording pushes the agent to ask, and to put its reasoning in the options | Yes | No version of the wording asked for an explanation before a question. The agent reasoned in its thinking and in tool results, which the person never sees, then went straight to the question tool. |
+
+How often this happens, from the same local history (300 question calls,
+February to August 2026):
+
+| | |
+| --- | --- |
+| No text between the last tool call and the question | 79 (26%) |
+| No text at all in the turn before the question | 27 (9%) |
+| None of the options is named in any text of that turn | 76 of 299 (25%) |
+| Every option is named in the text of that turn | 73 of 299 (24%) |
+| Option descriptions, median length | 114 characters (1,269 options); 73% are longer than 80 |
+
+"Named" is a word match between an option's label and the agent's text, so it
+is a rough count. The 19 question calls from the week before this change
+(December 7 to 11, under the November wording "keep a question short") are
+worse: 17 came with no text between the last tool call and the question, 15
+of them with no text in the whole turn. That wording made questions shorter
+without moving the context anywhere else.
+
+What the wording said at each point:
+
+| When | Wording | Effect |
+| --- | --- | --- |
+| July 2026 | Only the engine's description: four reasons to ask, nothing about explaining. | Reasoning stays in thinking; the question carries the explanation in option descriptions. |
+| November 2026 | "Keep a question short… write the link, code or plan in a chat message before you ask." | Covers a link or a plan the question points at, not what the choices mean. |
+| This change, first version | "Default to acting… Keep each question short." | Fewer questions, and each one shorter still. |
+| Now | "Explain before you ask… In the same reply, before the question, say in a few plain lines what you found, what each choice means and which you recommend… Never ask about something you have not shown them… the explanation belongs in the reply, not in option descriptions." Also one line in the system prompt. | The explanation is asked for where the person can read it. |
+
+What changed in the card: a described option wraps instead of being cut.
+In the first replayed ask 3 of 3 descriptions were cut off before; in all nine
+replayed asks none is now, at 183 to 266 px.
+
+Cases 10 and 11 stay in the third video as what really happened, with captions
+that say so, and case 12 shows the same request answered the way the wording
+now asks. Case 12 is written for the demo, not produced by a model.
+
+![The real question from July: nothing above it says what a "core fix" is](./real-ask-unexplained.png)
+
+![The same request under the current wording: the explanation, the assumption, and no question](./explained-first.png)
 
 ## Decisions and follow-ups
 

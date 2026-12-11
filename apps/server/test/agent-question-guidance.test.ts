@@ -46,7 +46,10 @@ test("question tools share the act-first policy and only ask about real blockers
     "the answer changes what you do", "you cannot find it in the conversation or with your tools",
     "either a wrong guess would be costly or irreversible or you need", "only the person can provide",
     "offer optional next steps in plain text", "one question card open at a time", "Batch related decisions",
-    "with the recommended one first", "Keep each question short", "not tool output or your thinking",
+    "with the recommended one first", "not tool output or your thinking",
+    "Explain before you ask", "In the same reply, before the question", "what you found, what each choice means and which you recommend",
+    "Never ask about something you have not shown them", "never name an option, term or plan your reply has not explained",
+    "Keep the question and each option short", "the explanation belongs in the reply, not in option descriptions",
     "instead of asking whether they are done", "Never collect passwords, keys or other private values in a question",
   ]) expect(questionWritingGuidance).toContain(rule);
   expect(questionWritingGuidance).not.toContain("a secret");

@@ -1,4 +1,4 @@
-import { setViewport } from "@openwork/cdp";
+import { browserScript, evaluateOnSurface, setViewport } from "@openwork/cdp";
 import type { Seed } from "@openwork/env";
 import { realQuestionThreads, type ReplayThread } from "../fixtures/question-real-threads.ts";
 import { configureProvider } from "./chat.ts";
@@ -56,7 +56,17 @@ export async function questionRealThreads(seed: Seed) {
     search: await session(threads.search),
     node: await session(threads.node),
     formats: await session(threads.formats),
+    formatsExplained: await session(threads.formatsExplained),
     installer: await session(threads.installer),
+    // How many pieces of the open question's options the layout cuts off instead of showing in full.
+    cutOffOptionText: () => evaluateOnSurface(app, browserScript(() => {
+      const options = '[data-thread-scroll] section[data-question-variant="thread"] [data-question-options] button';
+      return [...document.querySelectorAll(`${options}, ${options} *`)].filter((node) => {
+        const style = getComputedStyle(node);
+        return style.textOverflow === "ellipsis" || style.webkitLineClamp !== "none"
+          || (style.overflowX !== "visible" && node.scrollWidth > node.clientWidth + 1);
+      }).length;
+    }, [])),
     startFilm: () => startQuestionFilm(app),
   };
 }

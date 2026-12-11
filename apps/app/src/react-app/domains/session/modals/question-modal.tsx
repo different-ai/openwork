@@ -313,15 +313,15 @@ export function QuestionPanel(props: QuestionPanelProps) {
     const otherSelected = customAnswerEnabled && state.customAnswerActive;
     const questionTextId = `question-text-${props.requestId ?? "thread"}-${state.currentIndex}`;
     const described = options.some(({ description, label }) => description && description !== label);
-    const controlClass = "inline-flex min-h-7 max-w-full items-center gap-1.5 border px-2.5 py-0.5 text-left text-sm text-foreground transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-60";
-    const pillClass = `${controlClass} rounded-full`;
-    const rowClass = `${controlClass} w-full justify-start rounded-md`;
+    const controlClass = "inline-flex min-h-7 max-w-full gap-1.5 border px-2.5 text-left text-sm text-foreground transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-60";
+    const pillClass = `${controlClass} items-center rounded-full py-0.5`;
+    const wrappingRowClass = `${controlClass} w-full items-start justify-start rounded-md py-[3px]`;
     const selectedClass = "border-blue-9 bg-blue-9/10 font-medium";
     const optionRole = currentQuestion.multiple ? "checkbox" : "radio";
     const selection = state.currentSelection.filter(Boolean);
     const tabStop = otherSelected ? options.length : Math.max(0, options.findIndex(({ label }) => selection.includes(label)));
     const check = (selected: boolean) => selected && currentQuestion.multiple
-      ? <Check aria-hidden="true" className="size-3 shrink-0" />
+      ? <Check aria-hidden="true" className={`size-3 shrink-0${described ? " mt-1" : ""}`} />
       : null;
     const pick = (label: string, idx: number) => {
       if (props.busy) return;
@@ -391,12 +391,13 @@ export function QuestionPanel(props: QuestionPanelProps) {
                   tabIndex={currentQuestion.multiple ? undefined : idx === tabStop ? 0 : -1}
                   disabled={props.busy}
                   onClick={() => pick(option.label, idx)}
-                  title={described ? [option.label, description].filter(Boolean).join(" — ") : undefined}
-                  className={`${described ? rowClass : pillClass} ${selected ? selectedClass : described ? "border-transparent hover:bg-muted" : "border-dls-border hover:bg-muted"}`}
+                  className={`${described ? wrappingRowClass : pillClass} ${selected ? selectedClass : described ? "border-transparent hover:bg-muted" : "border-dls-border hover:bg-muted"}`}
                 >
                   {check(selected)}
-                  <span className={`min-w-0 wrap-anywhere${description ? " max-w-[60%] shrink-0" : ""}`}>{option.label}</span>
-                  {description ? <span className="min-w-0 truncate text-muted-foreground" title={description}>{description}</span> : null}
+                  <span className="min-w-0 wrap-anywhere">
+                    <span data-option-label="">{option.label}</span>
+                    {description ? <>{" "}<span className="ms-1 text-muted-foreground" data-option-description="">{description}</span></> : null}
+                  </span>
                 </button>
               );
             })}

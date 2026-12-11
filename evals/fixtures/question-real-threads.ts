@@ -4,6 +4,13 @@
 // and its options, and the reply that followed are the real ones. They are
 // shortened (tool calls and long listings are left out), and names, home
 // folders, drive names and internal project names are replaced.
+//
+// The replay shows everything the person could read at the time. Tool calls
+// carried no explanation, and the agent's thinking was never shown. So where a
+// real question arrives with almost nothing above it (`formats`), that is how
+// it happened: the agent had explained the choices only to itself.
+// `formatsExplained` is the one thread that is not a replay: it is the same
+// request answered the way the current wording asks for.
 
 export type ReplayQuestion = {
   header: string;
@@ -265,7 +272,7 @@ const node: ReplayThread = {
 
 const formats: ReplayThread = {
   title: "File formats across models",
-  source: "\"File format support across models\": the first question got a typed reply, the second was dismissed",
+  source: "\"File format support across models\", July 2026: both questions name a \"core fix\" the agent had not described. The first got a typed reply asking for an explanation, the second was dismissed",
   turns: [
     {
       user: "is there a timeline for xml, json and csv files support? 'media type: text/xml' functionality not supported. Its odd that some models do and dont support different formats",
@@ -312,6 +319,27 @@ const formats: ReplayThread = {
   ],
 };
 
+const formatsExplained: ReplayThread = {
+  title: "File formats, current wording",
+  source: "Written for this demo, not a replay: the request behind \"File format support across models\", answered as the current wording asks. The three changes are the agent's own explanation from that session, which there came only after the person had asked for it twice",
+  turns: [
+    {
+      user: "xml, json and csv attachments fail with 'media type: text/xml' functionality not supported, can we support them on every model?",
+      reply: [
+        "They fail because each provider accepts only a few attachment types: images and PDF work everywhere, while `text/xml`, json and csv are rejected by some. There is no list of what each model accepts, so I will stop sending types a provider may refuse. Three small changes, no conversion layer:",
+        "",
+        "**1. Accept any file in the composer.** Every attachment is already copied into the workspace inbox, so the model can always reach it with tools.",
+        "",
+        "**2. Send text-like files (xml, json, csv, yaml, html, code) as plain text.** `@file` mentions already work this way, so it works with every model.",
+        "",
+        "**3. Send binaries by workspace path only**, so the model picks the right tool.",
+        "",
+        "I am assuming the smallest change that fixes xml, json and csv is what you want, so I am starting on it now. Showing pasted file paths as attachment chips would be a separate, larger change; tell me if you want it in this pass.",
+      ].join("\n"),
+    },
+  ],
+};
+
 const installer: ReplayThread = {
   title: "Self-contained install script",
   source: "\"Agent setup automation\": seventy-nine turns, the run was stopped on turn fifty-one while a question waited",
@@ -349,4 +377,4 @@ const installer: ReplayThread = {
   ],
 };
 
-export const realQuestionThreads = { disk, finder, search, node, formats, installer };
+export const realQuestionThreads = { disk, finder, search, node, formats, formatsExplained, installer };

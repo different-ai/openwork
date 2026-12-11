@@ -12,8 +12,13 @@ message box while the question waits.
 ![A single choice question at the end of the conversation](./after-single-choice.png)
 
 - The question is plain text. Short options are a row of pills. Options that
-  come with a description are one line each: the label, then the description
-  in a quieter tone.
+  come with a description are a row each: the label, then the description in a
+  quieter tone. A row is one line when the description fits and wraps when it
+  does not, so a description is never cut off.
+- The agent is told to explain before it asks: what it found, what each choice
+  means and which it recommends go in its reply, above the question. The
+  person sees the reply and the question, not the agent's thinking or tool
+  output.
 - **Something else…** opens a one line text field for a typed answer.
 - Picking an option only selects it. **Send** sends the answer, and so does
   Enter in the text field. Multiple choice shows a check on each picked pill.

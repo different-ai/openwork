@@ -420,20 +420,23 @@ describe("a question in the conversation", () => {
     });
   });
 
-  test("distinct descriptions use compact rows with the full text available", async () => {
-    await render(<QuestionPanel variant="thread" questions={twoQuestions.slice(0, 1)} busy={false} onReply={() => {}} />, ({ container }) => {
+  test("distinct descriptions use rows that wrap, so no description is cut off", async () => {
+    const long = "Accept any file, send text-like formats as plain text, and add a server-side fallback for binaries, with tests.";
+    const questions = [{ ...twoQuestions[0], options: [{ label: "dev", description: "Default" }, { label: "main", description: long }] }];
+    await render(<QuestionPanel variant="thread" questions={questions} busy={false} onReply={() => {}} />, ({ container }) => {
       expect(container.querySelector("[data-question-options]")?.classList.contains("flex-col")).toBe(true);
       const row = button(container, "main");
       expect(row.classList.contains("rounded-full")).toBe(false);
       expect(row.classList.contains("w-full")).toBe(true);
-      expect(row.classList.contains("justify-start")).toBe(true);
-      const label = row.querySelector("span");
-      expect(label?.textContent).toBe("main");
-      expect(label?.classList.contains("wrap-anywhere")).toBe(true);
-      expect(label?.classList.contains("truncate")).toBe(false);
-      const description = row.querySelector(".truncate.text-muted-foreground");
-      expect(description?.textContent).toBe("Stable");
-      expect(description?.getAttribute("title")).toBe("Stable");
+      expect(row.classList.contains("items-start")).toBe(true);
+      expect(row.querySelector("[data-option-label]")?.textContent).toBe("main");
+      const description = row.querySelector("[data-option-description]");
+      expect(description?.textContent).toBe(long);
+      expect(row.textContent).toBe(`main ${long}`);
+      for (const node of [row, ...row.querySelectorAll("*")]) {
+        expect(node.className).not.toMatch(/truncate|line-clamp|overflow-hidden|whitespace-nowrap|max-w-\[/);
+        expect(node.getAttribute("title")).toBeNull();
+      }
     });
   });
 

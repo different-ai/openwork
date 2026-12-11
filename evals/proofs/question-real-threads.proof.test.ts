@@ -22,9 +22,11 @@ const SKIP = { role: "button", text: /^Skip$/ } as const;
 const STOP = { role: "button", label: "Stop" } as const;
 const WAIT_MS = 60_000;
 const CUSTOM_CHOICE = "Something else…";
-// The boxed card this replaced was 283 px tall with three options and 362 px with five.
-const OPTION_ROW_MAX_PX = 34;
-const CARD_MAX_PX = 240;
+// The boxed card this replaced was 283 px tall with three short options and 362 px with five.
+// An option is one 28 px line when its description fits and wraps when it does not; nothing is cut off.
+const OPTION_LINE_PX = 28;
+const OPTION_MAX_LINES = 4;
+const CARD_MAX_PX = 320;
 const STREAM_WATCH_MIN_CHARS = 200;
 
 const captions = {
@@ -32,15 +34,16 @@ const captions = {
   streams: "2 · Turn 4 · the reply streams in first, then the question appears right under it",
   several: "3 · Pick several, Send · it folds to one line and the work continues",
   goesOn: "4 · The thread carries on after the answer · nothing is left waiting",
-  described: "5 · Another real session · a long reply, then one choice, one line per option",
+  described: "5 · Another real session · a long reply, then one choice · every description shown in full",
   finished: "6 · Answered, finished, reloaded · no question comes back",
   two: "7 · One ask, two questions · 1 of 2, then 2 of 2",
   late: "8 · A question late in a long thread · one pick, Send",
   typed: "9 · Next turn, next question · “Something else…” takes a typed answer",
-  message: "10 · Reply in the message box instead · the question steps aside, the message goes",
-  skip: "11 · Skip · one quiet “Not answered” line, and the thread carries on",
-  stop: "12 · Stop while it waits · no question left behind, even after reload",
-  resume: "13 · “continue” · the agent goes ahead on its recommended option",
+  message: "10 · Real, July: it asks about a “core fix” it never described · the person types back instead",
+  skip: "11 · It asks again, still nothing explained · Skip · only then does the explanation come",
+  explained: "12 · Same request, current wording (written for this demo): it explains, says what it assumes, keeps going",
+  stop: "13 · Stop while it waits · no question left behind, even after reload",
+  resume: "14 · “continue” · the agent goes ahead on its recommended option",
 };
 
 const exact = (text: string) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
@@ -71,6 +74,9 @@ test("real conversations replay with the question inline, and no question outliv
 
   const open = async ({ sessionId }: Thread) => {
     const session = { testId: `sidebar-session-${sessionId}` };
+    // The sidebar lists the six most recent sessions; the oldest of the seven sits behind "Show 1 more".
+    await probe.eventually(() => probe.dom('[data-testid^="sidebar-session-"]'), { within: WAIT_MS, label: "the sidebar lists the sessions", until: list => list.elements.length > 0 });
+    if ((await probe.dom(`[data-testid="${session.testId}"]`)).elements.length === 0) await user.click({ text: /^Show \d+ more$/ });
     await user.see(session, { timeoutMs: WAIT_MS });
     await user.click(session);
     await user.see("composer", { editable: true, timeoutMs: WAIT_MS });
@@ -117,28 +123,29 @@ test("real conversations replay with the question inline, and no question outliv
     await user.see("composer", { editable: true });
     const inView = await probe.eventually(wholeQuestionInView, { within: 10_000, label: "the whole question scrolls into view", until: Boolean });
     const role = first.multiple ? "checkbox" : "radio";
-    const [count, sections, options, page] = await Promise.all([
-      cardCount(), probe.dom(THREAD_CARD), probe.dom(`${THREAD_CARD} button[role="${role}"]`), probe.text(),
+    const [count, sections, options, page, cutOff] = await Promise.all([
+      cardCount(), probe.dom(THREAD_CARD), probe.dom(`${THREAD_CARD} button[role="${role}"]`), probe.text(), world.cutOffOptionText(),
     ]);
     const height = sections.elements[0]?.rect.height ?? Infinity;
     const offered = options.elements.filter(option => option.text !== CUSTOM_CHOICE);
-    const tallest = Math.max(...offered.map(option => option.rect.height));
+    const lines = offered.map(option => Math.round(option.rect.height / OPTION_LINE_PX));
     const textAt = page.indexOf(shown(turn.say, "last"));
     const questionAt = page.indexOf(first.question);
-    const labels = first.options.map(option => option.label);
-    const ok = inView && whileStreaming === 0 && count === 1 && sections.elements.length === 1 && height <= CARD_MAX_PX && tallest <= OPTION_ROW_MAX_PX
-      && textAt >= 0 && questionAt > textAt && offered.length === labels.length && offered.every((option, index) => option.text.startsWith(labels[index]!));
-    evidence.recordAssertionEvidence(title, `Open questions while the reply was still streaming: ${whileStreaming}; once it finished: ${count}. The question sits after the reply text, in the conversation, and all of it is in view. Height ${height}px (the old box was 283px or more), tallest option ${tallest}px. Options: ${labels.join(" | ")}.`, ok);
+    const whole = first.options.map(option => `${option.label} ${option.description}`);
+    const ok = inView && whileStreaming === 0 && count === 1 && sections.elements.length === 1 && height <= CARD_MAX_PX && Math.max(...lines) <= OPTION_MAX_LINES
+      && cutOff === 0 && textAt >= 0 && questionAt > textAt && offered.length === whole.length && offered.every((option, index) => option.text === whole[index]);
+    evidence.recordAssertionEvidence(title, `Open questions while the reply was still streaming: ${whileStreaming}; once it finished: ${count}. The agent wrote ${turn.say.length} characters before asking; the question sits after that text, in the conversation, and all of it is in view. Height ${height}px. Every option shows its whole description: ${cutOff} cut off, lines per option ${lines.join(", ")} (descriptions of ${first.options.map(option => option.description.length).join(", ")} characters). Options: ${first.options.map(option => option.label).join(" | ")}.`, ok);
     await user.screenshot();
     expect(inView).toBe(true);
     expect(whileStreaming).toBe(0);
     expect(count).toBe(1);
     expect(sections.elements).toHaveLength(1);
     expect(height).toBeLessThanOrEqual(CARD_MAX_PX);
-    expect(tallest).toBeLessThanOrEqual(OPTION_ROW_MAX_PX);
+    expect(Math.max(...lines)).toBeLessThanOrEqual(OPTION_MAX_LINES);
+    expect(cutOff).toBe(0);
     expect(textAt).toBeGreaterThanOrEqual(0);
     expect(questionAt).toBeGreaterThan(textAt);
-    expect(offered.map(option => option.text)).toEqual(labels.map(label => expect.stringMatching(starts(label))));
+    expect(offered.map(option => option.text)).toEqual(whole);
     return role;
   };
 
@@ -275,12 +282,12 @@ test("real conversations replay with the question inline, and no question outliv
       await film?.hold();
     });
 
-    await step("when: the person replies in the message box instead of picking an option", async () => {
+    await step("when: a real question names a fix the agent never described, and the person types back instead of picking", async () => {
       await film?.caption(captions.message);
       await open(world.formats);
       const [first, second] = world.formats.turns;
-      await askTurn(asked(first), "The question waits under the reply");
-      await film?.hold();
+      await askTurn(asked(first), "A real question with nothing explained above it");
+      await film?.hold(3_500);
       await send(second!.user);
       await row("Not answered · ", exact(first!.ask![0]!.question));
       await askTurn(asked(second), "The message went out and the first question stepped aside", false);
@@ -290,9 +297,10 @@ test("real conversations replay with the question inline, and no question outliv
       await film?.hold();
     });
 
-    await step("when: the person skips the next question and then asks something else", async () => {
+    await step("when: the person skips the next question and has to ask what is being suggested", async () => {
       await film?.caption(captions.skip);
       const [, second, third] = world.formats.turns;
+      await film?.hold(2_000);
       await user.click(SKIP);
       const count = await noCard();
       await row("Not answered · ", exact(second!.ask![0]!.question));
@@ -306,7 +314,19 @@ test("real conversations replay with the question inline, and no question outliv
       expect(count).toBe(0);
       expect(after).toBe(0);
       expect(unanswered).toHaveLength(2);
-      await film?.hold();
+      await film?.hold(3_500);
+    });
+
+    await step("then: the same request under the current wording gets the explanation first and no question", async () => {
+      await film?.caption(captions.explained);
+      await open(world.formatsExplained);
+      const turn = replied(world.formatsExplained.turns[0]);
+      const count = await plainTurn(turn);
+      const before = asked(world.formats.turns[0]);
+      evidence.recordAssertionEvidence("Explained first, no question", `In July the agent wrote ${before.say.length} characters and then asked “${before.ask[0]!.question}”. Here the reply is ${turn.reply.length} characters that say what it found, what it will change and what it assumes. Open questions: ${count}. This reply was written for the demo; how a live model behaves is measured separately.`, count === 0);
+      await user.screenshot();
+      expect(count).toBe(0);
+      await film?.hold(5_000);
     });
 
     await step("when: the person stops the run while a question waits, then reloads", async () => {
