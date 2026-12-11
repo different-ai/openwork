@@ -64,6 +64,7 @@ import { resolvePermissionsForMember } from "../permissions/resolve.js"
 import { configActorForMembership } from "./actor.js"
 import { APPROVAL_EXPIRED_ERROR, applyingApproval, approvalExpired, approvalsSatisfied, createClaimedChangeRequestApplier, currentApprovals } from "./apply-claim.js"
 import type { ConfigActor, ConfigArea, ConfigAreaContext, ConfigItem } from "./area.js"
+import { AUTOMATIONS_AREA, importedAutomationIds } from "./areas/members-automations.js"
 import { ConfigApplyError } from "./areas/route-support.js"
 import { computeLegacySkillTargetRevs } from "./areas/plugins-skills.js"
 import { ConfigArchiveError, serializeConfigBlobForDownload, type ConfigDownloadPayload } from "./archive.js"
@@ -80,6 +81,7 @@ import {
   findSecrets,
   parseStoredExecution,
   pendingReportItems,
+  preflightKey,
   readItemsFor,
   runPreflight,
   summarizeReport,
@@ -333,15 +335,18 @@ export async function exportBlob(org: ConfigOrganization, caller: ConfigCaller, 
     const area = registeredArea(key)
     const unsupported = area ? unsupportedReason(area, deployment, org.features)?.replace(/ here$/, ` in ${org.name}`) ?? null : "not available on this server"
     if (!area || unsupported) omitted.push({ area: key, reason: unsupported ?? "not available on this server" })
-    else if (!tokenAllows(caller.tokenAreas, key)) omitted.push({ area: key, reason: "outside this config token's areas" })
-    else if (!caller.can(area.viewPermission)) omitted.push({ area: key, reason: `needs the ${area.viewPermission} permission` })
-    else keys.push(key)
+    else if (!tokenAllows(caller.tokenAreas, key) || !caller.can(area.viewPermission)) {
+      if (areas === null && key === AUTOMATIONS_AREA) continue
+      omitted.push({ area: key, reason: !tokenAllows(caller.tokenAreas, key) ? "outside this config token's areas" : `needs the ${area.viewPermission} permission` })
+    } else keys.push(key)
   }
   if (keys.length === 0) {
     throw new ConfigBlobError(403, { error: "nothing_to_export", message: "You can't export any of these areas.", omitted })
   }
   const exported = await exportAreas(areaContext(org.id, caller, org.features), keys)
-  const blob = await assembleBlob(org, exported, omitted)
+  // Keep whole exports from organizations without Automations readable by older servers.
+  const included = areas === null ? exported.filter(({ area, items }) => area.key !== AUTOMATIONS_AREA || items.length > 0) : exported
+  const blob = await assembleBlob(org, included, omitted)
   if (blob.baseHash) await recordExport({ organizationId: org.id, baseHash: blob.baseHash, areas: blob.scope, blob })
   const people = await peopleRedactorFor(org.id, caller)
   return people ? people.blob(blob) : blob
@@ -908,6 +913,7 @@ async function planChangeRequest(row: PlanSource, overrides: { decisions?: Confi
   const features = await getOrganizationFeatures(row.organizationId)
   const ctx = areaContext(row.organizationId, actor, features)
   const deployment = configDeployment()
+  if (blob.source) ctx.importSource = { instanceId: blob.source.instanceId, organizationId: blob.source.organization.id }
   const scope = CONFIG_AREA_KEYS.filter((key) => blob.scope.includes(key))
   const needed = neededAreas(scope, areas)
   const targetItems = new Map<ConfigAreaKey, ConfigItem[]>()
@@ -963,10 +969,15 @@ async function planChangeRequest(row: PlanSource, overrides: { decisions?: Confi
     }
     planInput.restore = { created }
   }
+  if (areas[AUTOMATIONS_AREA]) {
+    const imported = await importedAutomationIds(ctx)
+    planInput.preflight = new Map(areas[AUTOMATIONS_AREA].items.flatMap((item) => item.id && imported.has(item.id)
+      ? [[preflightKey(AUTOMATIONS_AREA, item.id), { skip: "This source Automation was already imported. The destination copy is left as it is." }]] as const : []))
+  }
   let result = buildPlan(planInput)
   if (result.fatalErrors.length === 0) {
     const verdicts = await runPreflight(result.execution, CONFIG_AREAS, ctx)
-    if (verdicts.size > 0) result = buildPlan({ ...planInput, preflight: verdicts })
+    if (verdicts.size > 0) result = buildPlan({ ...planInput, preflight: new Map([...planInput.preflight ?? [], ...verdicts]) })
   }
   if (grouped) addAliasProvenance(result.plan, grouped.provenance)
   const refTargets = planRefTargets(result.plan, { scope, targetItems, members: directory.names, visibleAreas: access.visibleAreas })
@@ -1521,6 +1532,9 @@ async function applyClaimedChangeRequestAsActor(claim: ClaimedChangeRequest, app
   if (missing.length > 0) return refusal(`Nothing was applied: ${missing.join("; ")}.`)
 
   const ctx = areaContext(organizationId, { ...actor, apiKeyId: approval.apiKeyId ?? null }, chosen.features)
+  if (claim.sourceInstanceId && claim.sourceOrgId) {
+    ctx.importSource = { instanceId: claim.sourceInstanceId, organizationId: claim.sourceOrgId, changeRequestId: claim.id }
+  }
   const org = await db.$primary.select({ id: OrganizationTable.id, slug: OrganizationTable.slug, name: OrganizationTable.name }).from(OrganizationTable).where(eq(OrganizationTable.id, organizationId)).limit(1)
   const target = org[0]
   if (!target) return refusal("The organization no longer exists.")

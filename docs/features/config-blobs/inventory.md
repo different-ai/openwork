@@ -34,6 +34,7 @@ Source of truth: `ee/apps/den-api/src/config-blobs/registry.ts` (one adapter per
 | `members.agent-permissions` | Agent permissions (team Agents/Browser tabs) | `agent_permission_policy`, `agent_permission_setting` | – | – | a team's settings can't be imported without the team (`requiredRefs`) |
 | `members.default-models` | Default models (team Models tab) | `org_default_model` | – | – | provider by reference (BYOK or AI Gateway); neither the team nor the provider reference can be dropped (`requiredRefs`) |
 | `members.prompts` | Prompts | `org_prompt`, `org_prompt_access` | – | – | confidential content (D1) |
+| `members.automations` | Automations | `automation`, `automation_revision` (current only), `automation_share` | – | – | confidential; People, Teams and model providers by reference; create once, paused; preflight |
 | `ai-gateway.limits` | Limits | `gateway_usage_limit_policy`, `gateway_usage_limit_entry`, `gateway_usage_limit_assignment` | – | pending increase requests closed when effective limits change | people the import invites, or still pending, are assigned in the same run (an invited person holds a limit like anyone else, and it applies from the moment they join); a limit's `team` and `provider` can't be dropped (that would make it a limit on everyone or on every provider), an assignment goes with a dropped team or person (`requiredRefs`) |
 | `ai-gateway.smart-routers` | Smart routers | `auto_router`, `auto_router_access`, `auto_router_model`, `auto_router_task`, `auto_router_model_task` | – | a deleted router's model id is gone; re-created routers get a new one | a model goes with its dropped provider (`requiredRefs`); preflight: no model left (block), some models left out (warning) |
 | `ai-gateway.openwork-models` | OpenWork Models | – (organization metadata) | – | turning Auto off revokes members' OpenWork Models keys | cloud only; never the subscription, tier or upstream keys |
@@ -56,7 +57,7 @@ Run `pnpm --filter @openwork-ee/den-api config-blobs:coverage` for the live numb
 |---|---|---|
 | `runtime` | 65 | usage, logs, rollups, buckets and events (gateway, inference, telemetry, audit), sync state of sources, SCIM groups and events (pushed by the IdP), member agent checks and deliveries, sessions, workers, workflow runs |
 | `secret` | 6 | tables holding only credentials: `gateway_provider_credentials` (carried as `$secret` placeholders of `ai-gateway.providers`), LiteLLM issued keys, OpenWork Models upstream keys, analytics settings, the Slack installation, diagnostic credentials |
-| `personal` | 12 | one member's: their Gateway and inference keys, the AI Gateway API keys they create, BYOK member credentials, connected accounts, their agent, automations, artifacts, dashboard apps, intro state |
+| `personal` | 12 | one member's: their Gateway and inference keys, the AI Gateway API keys they create, BYOK member credentials, connected accounts, their agent, artifacts, dashboard apps, intro state |
 | `billing` | 4 | subscriptions, purchases, grants, benefit settings |
 | `platform` | 5 | feature flag change history (`feature_change`; the overrides themselves are `settings.features`), sandbox organizations, managed deployments, account follow-ups |
 | `config_blobs_internal` | 4 | `config_change_request`, `config_apply_run`, `config_blob_alias`, `config_blob_export` |

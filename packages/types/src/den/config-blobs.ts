@@ -74,6 +74,7 @@ export const CONFIG_AREA_KEYS = [
   "members.agent-permissions",
   "members.default-models",
   "members.prompts",
+  "members.automations",
   "ai-gateway.limits",
   "ai-gateway.smart-routers",
   "ai-gateway.openwork-models",

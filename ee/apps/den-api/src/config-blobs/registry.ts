@@ -9,6 +9,7 @@ import { connectorsMcpArea } from "./areas/connectors-mcp.js"
 import { connectorsOAuthClientsArea } from "./areas/connectors-oauth-clients.js"
 import { desktopPoliciesArea } from "./areas/desktop-policies.js"
 import { membersAgentPermissionsArea } from "./areas/members-agent-permissions.js"
+import { membersAutomationsArea } from "./areas/members-automations.js"
 import { membersDefaultModelsArea } from "./areas/members-default-models.js"
 import { membersPeopleArea } from "./areas/members-people.js"
 import { membersPromptsArea } from "./areas/members-prompts.js"
@@ -43,6 +44,7 @@ const AREAS_BY_KEY: Record<ConfigAreaKey, ConfigArea> = {
   "members.agent-permissions": membersAgentPermissionsArea,
   "members.default-models": membersDefaultModelsArea,
   "members.prompts": membersPromptsArea,
+  "members.automations": membersAutomationsArea,
   "ai-gateway.limits": aiGatewayLimitsArea,
   "ai-gateway.smart-routers": aiGatewaySmartRoutersArea,
   "ai-gateway.openwork-models": aiGatewayOpenWorkModelsArea,

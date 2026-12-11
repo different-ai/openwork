@@ -74,7 +74,7 @@ export type RefResolverInput = {
   blobMatches: ReadonlyMap<ConfigAreaKey, readonly ItemMatch[]>
   skipped?: ReadonlySet<string>
   targetItems: ReadonlyMap<ConfigAreaKey, readonly ConfigItem[]>
-  areas: ReadonlyMap<ConfigAreaKey, Pick<ConfigArea, "naturalKeys" | "requiredRefs">>
+  areas: ReadonlyMap<ConfigAreaKey, Pick<ConfigArea, "naturalKeys" | "requiredRefs" | "referenceKey">>
   aliases?: ReadonlyMap<ConfigAreaKey, ReadonlyMap<string, string>>
   people?: ReadonlyMap<string, string>
   decisions?: ConfigDecisions["refs"]
@@ -144,6 +144,27 @@ export function createRefResolver(input: RefResolverInput): (itemArea: ConfigAre
     return byValue
   }
   const blobIndexes = new Map<ConfigAreaKey, Map<string, ItemMatch>>()
+  const stableRefs = new Map<ConfigAreaKey, { blob: Map<string, ItemMatch[]>; target: Map<string, ConfigItem[]> }>()
+  const stableIndex = (area: ConfigAreaKey) => {
+    const cached = stableRefs.get(area)
+    if (cached) return cached
+    const index = { blob: new Map<string, ItemMatch[]>(), target: new Map<string, ConfigItem[]>() }
+    const keyOf = input.areas.get(area)?.referenceKey
+    if (keyOf) {
+      const add = <T,>(map: Map<string, T[]>, key: string | null, item: T) => {
+        if (!key) return
+        const entries = map.get(key)
+        if (entries) entries.push(item)
+        else map.set(key, [item])
+      }
+      for (const item of input.targetItems.get(area) ?? []) add(index.target, keyOf(item), item)
+      for (const match of input.blobMatches.get(area) ?? []) {
+        add(index.blob, keyOf({ id: match.blob.id ?? match.ref, key: match.blob.key, name: match.blob.name, spec: match.blob.spec }), match)
+      }
+    }
+    stableRefs.set(area, index)
+    return index
+  }
   const blobIndex = (area: ConfigAreaKey): Map<string, ItemMatch> => {
     const cached = blobIndexes.get(area)
     if (cached) return cached
@@ -204,6 +225,14 @@ export function createRefResolver(input: RefResolverInput): (itemArea: ConfigAre
       const match = blobPerson(email)
       if (match) return fromBlobMatch(PEOPLE_AREA, match)
       return { kind: "unresolved", reason: `${handle} is not a member of this organization: invite them or drop them` }
+    }
+    if (handle.startsWith("provider-key:")) {
+      const stable = stableIndex(area)
+      const planned = input.scope.has(area) ? stable.blob.get(handle) ?? [] : []
+      const target = stable.target.get(handle) ?? []
+      if (planned.length > 1 || target.length > 1) return { kind: "unresolved", reason: "More than one provider has this stable key. Choose a provider explicitly." }
+      if (planned[0]) return fromBlobMatch(area, planned[0])
+      if (target[0]) return { kind: "target", id: target[0].id, via: "target" }
     }
     if (input.scope.has(area)) {
       const match = blobIndex(area).get(handle)

@@ -313,7 +313,8 @@ export function buildPlan(input: BuildPlanInput): BuildPlanResult {
         targetRev: itemRev(state.area, target),
       }
       const draft: Draft = { item }
-      if (input.mode === "merge") item.reasons = [notInBlob]
+      if (state.area.createOnly) item.reasons = ["this area only creates new items"]
+      else if (input.mode === "merge") item.reasons = [notInBlob]
       else if (!deleteTicks.has(`${state.area.key}\u0000${target.id}`)) item.reasons = [`${notInBlob} — tick to delete`]
       else {
         const protection = state.area.protectedFromDelete
@@ -432,6 +433,13 @@ export function buildPlan(input: BuildPlanInput): BuildPlanResult {
         item.flags = []
         const automatic = adminSkipped.has(key) ? undefined : preflight.get(key)?.skip
         item.reasons = [...reasons, automatic ?? "excluded from this import"]
+        continue
+      }
+
+      if (area.createOnly && match.target) {
+        item.op = "unchanged"
+        item.flags = []
+        item.reasons = ["existing item left as it is"]
         continue
       }
 
