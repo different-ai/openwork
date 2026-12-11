@@ -1839,6 +1839,19 @@ export async function getLatestConfigObjectVersion(input: { context: PluginArchA
   return serializeVersion(rows[0])
 }
 
+async function refuseSourceManagedEdit(row: ConfigObjectRow) {
+  if (row.sourceMode !== "connector" && row.connectorInstanceId === null) return
+  const [instance] = row.connectorInstanceId
+    ? await db.select({ name: ConnectorInstanceTable.name }).from(ConnectorInstanceTable).where(eq(ConnectorInstanceTable.id, row.connectorInstanceId)).limit(1)
+    : []
+  const source = instance?.name ? `"${instance.name}"` : "a connected source"
+  throw new PluginArchRouteFailure(
+    409,
+    "source_managed",
+    `"${row.title}" is synced from ${source} and is read-only here. Change it in the repository: the next sync brings the change to everyone.`,
+  )
+}
+
 export async function createConfigObjectVersion(input: {
   context: PluginArchActorContext
   configObjectId: ConfigObjectId
@@ -1856,6 +1869,7 @@ export async function createConfigObjectVersion(input: {
     if (latest) rejectAuthoredMcpAppWrite(latest)
   }
   await requirePluginArchResourceRole({ context: input.context, resourceId: row.id, resourceKind: "config_object", role: "editor" })
+  await refuseSourceManagedEdit(row)
 
   const now = new Date()
   const projection = deriveProjection({ objectType: row.objectType, value: input.value })
