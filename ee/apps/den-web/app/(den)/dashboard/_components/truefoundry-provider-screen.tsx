@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useRef, useState } from "react";
+import type { BudgetAuthority } from "@openwork/types/den/inference";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Check, RefreshCw, User } from "lucide-react";
 import { createAuditOperationContext } from "@openwork/types/den/audit";
@@ -21,10 +22,11 @@ import type { DenInferenceProviderDetails } from "./inference-provider-request";
 import type { GatewayTrueFoundryStatus } from "@openwork/types/den/gateway";
 import { AccessList, addAudience, removeAudience, type AccessValue, type Audience } from "./litellm-provider-screen";
 import { liteLlmSyncedLabel } from "./litellm-provider-data";
+import { UsageCostsSetting, TrueFoundryBudgetSettings } from "./truefoundry-budget-settings";
 import { GatewayModelScopePicker } from "./gateway-model-scope-picker";
 import {
-  CREATE_MISSING_USERS_DESCRIPTION, CREATE_MISSING_USERS_LABEL, TRACK_USAGE_COSTS_DESCRIPTION, TRACK_USAGE_COSTS_LABEL, TRUEFOUNDRY_DOC_URL, TRUEFOUNDRY_TOO_MANY_TOKENS_DOCS_URL, createTrueFoundryProvider, syncTrueFoundryProvider, trueFoundryAccessGroupId,
-  resetTrueFoundryMemberTokens, trueFoundryAttentionLabel, trueFoundryCreateError, trueFoundryModelAccount, trueFoundryModelPickChanged, trueFoundryPickedModels, trueFoundrySpendLabel, trueFoundryStatusSummary, trueFoundrySyncSummary, updateTrueFoundryProvider,
+  CREATE_MISSING_USERS_DESCRIPTION, CREATE_MISSING_USERS_LABEL, TRUEFOUNDRY_DOC_URL, TRUEFOUNDRY_TOO_MANY_TOKENS_DOCS_URL, createTrueFoundryProvider, syncTrueFoundryProvider, trueFoundryAccessGroupId,
+  resetTrueFoundryMemberTokens, trueFoundryAttentionLabel, trueFoundryCreateError, trueFoundryModelAccount, trueFoundryModelPickChanged, trueFoundryPickedModels, trueFoundrySpendLabel, trueFoundryStatusSummary, trueFoundrySyncSummary, updateTrueFoundryBudgetAuthority, updateTrueFoundryProvider,
 } from "./truefoundry-provider-data";
 
 const CARD = "rounded-[12px] border border-gray-100 bg-white p-4";
@@ -76,18 +78,6 @@ function MissingUsersSetting({ checked, disabled, onChange }: { checked: boolean
         <span className="mt-0.5 block text-[12px] leading-5 text-gray-500">{CREATE_MISSING_USERS_DESCRIPTION}</span>
       </span>
       <DenSwitch checked={checked} disabled={disabled} aria-label={CREATE_MISSING_USERS_LABEL} testId="truefoundry-create-missing-users" onChange={onChange} />
-    </div>
-  );
-}
-
-function UsageCostsSetting({ checked, disabled, onChange }: { checked: boolean; disabled: boolean; onChange: (checked: boolean) => void }) {
-  return (
-    <div className="mt-3 flex items-start gap-3 border-t border-gray-100 pt-3">
-      <span className="min-w-0 flex-1">
-        <span className="block text-[13px] font-medium text-gray-900" id="truefoundry-track-usage-costs-label">{TRACK_USAGE_COSTS_LABEL}</span>
-        <span className="mt-0.5 block text-[12px] leading-5 text-gray-500">{TRACK_USAGE_COSTS_DESCRIPTION}</span>
-      </span>
-      <DenSwitch checked={checked} disabled={disabled} aria-label={TRACK_USAGE_COSTS_LABEL} testId="truefoundry-track-usage-costs" onChange={onChange} />
     </div>
   );
 }
@@ -245,7 +235,13 @@ export function TrueFoundryProviderScreen({ provider, reload, embedded = false }
   const setMissingUsers = (createMissingUsers: boolean) => run("missing", "update-truefoundry-missing-users", async () =>
     `${createMissingUsers ? "OpenWork now adds missing people to TrueFoundry." : "OpenWork no longer adds missing people to TrueFoundry."} ${trueFoundrySyncSummary((await updateTrueFoundryProvider(provider.id, { createMissingUsers }, createAuditOperationContext())).sync)}`);
   const setUsageCosts = (trackUsageCosts: boolean) => run("costs", "update-truefoundry-usage-costs", async () =>
-    `${trackUsageCosts ? "OpenWork now tracks usage costs for TrueFoundry models with public pricing." : "OpenWork no longer tracks TrueFoundry usage costs."} ${trueFoundrySyncSummary((await updateTrueFoundryProvider(provider.id, { trackUsageCosts }, createAuditOperationContext())).sync)}`);
+    `${trackUsageCosts ? "OpenWork now tracks known TrueFoundry request costs." : "OpenWork no longer tracks TrueFoundry usage costs."} ${trueFoundrySyncSummary((await updateTrueFoundryProvider(provider.id, { trackUsageCosts }, createAuditOperationContext())).sync)}`);
+  const saveBudgetAuthority = (budgetAuthority: BudgetAuthority) => {
+    return run("costs", "update-truefoundry-budget-authority", async () => {
+      await updateTrueFoundryBudgetAuthority(provider.id, budgetAuthority, createAuditOperationContext());
+      return budgetAuthority === "provider" ? "TrueFoundry now manages budget enforcement for this connection." : "This connection now uses OpenWork limits when cost tracking is on.";
+    });
+  };
   const resetTokens = (entry: AttentionEntry) => run("reset", "reset-truefoundry-tokens", async () => {
     const result = await resetTrueFoundryMemberTokens(provider.id, entry.memberId, createAuditOperationContext());
     setResetting(null);
@@ -334,7 +330,8 @@ export function TrueFoundryProviderScreen({ provider, reload, embedded = false }
             </div>
           </dl>
           <MissingUsersSetting checked={status.createMissingUsers} disabled={busy !== null} onChange={(checked) => void setMissingUsers(checked)} />
-          <UsageCostsSetting checked={status.trackUsageCosts} disabled={busy !== null} onChange={(checked) => void setUsageCosts(checked)} />
+          <TrueFoundryBudgetSettings status={status} disabled={busy !== null} onTrackCosts={(checked) => void setUsageCosts(checked)}
+            onSetAuthority={(authority) => void saveBudgetAuthority(authority)} />
         </section>
       ) : <DenNotice tone="error" className="mt-5" message="This TrueFoundry provider has no sync state. Sync to repair it." />}
 

@@ -6,7 +6,7 @@ import { act, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import type { UIMessage } from "ai";
 import { GATEWAY_USAGE_LIMIT_MESSAGE, gatewayUsageLimitResponse, type GatewayUsageStatus } from "@openwork/types/den/gateway-usage-limits";
-import { OPENWORK_MODELS_ALLOWANCE_MESSAGE } from "@openwork/types/den/inference";
+import { OPENWORK_MODELS_ALLOWANCE_MESSAGE, PROVIDER_BUDGET_ERROR_CODE, PROVIDER_BUDGET_ERROR_MESSAGE } from "@openwork/types/den/inference";
 import { gatewayUsageNoticeCoverage, gatewayUsageNoticeState } from "../src/react-app/domains/cloud/gateway-usage-state";
 import { routeSessionRetry } from "../src/react-app/domains/session/surface/session-retry-routing";
 import { interruptedTaskRecoveryPrompt, presentOpencodeSessionError, type OpencodeSessionErrorKind } from "../src/react-app/domains/session/sync/session-error";
@@ -75,6 +75,9 @@ function apiError(statusCode: number, message?: string, responseBody?: string) {
 function gatewayError(code: string, message: string) {
   return apiError(403, "Provider request rejected", JSON.stringify({ error: { source: "openwork_gateway", code, message } }));
 }
+const providerBudgetError = apiError(429, "Provider rejected the request", JSON.stringify({ error: {
+  code: PROVIDER_BUDGET_ERROR_CODE, message: PROVIDER_BUDGET_ERROR_MESSAGE, source: "openwork_gateway", type: "usage_limit_error",
+} }));
 const fixtures = {
   "aborted": [named("MessageAbortedError"), "status"],
   "provider-timeout": [named("TimeoutError"), "status"],
@@ -84,6 +87,7 @@ const fixtures = {
   "provider-credentials": [apiError(401, "api_key_expired"), "alert", "Connect"],
   "rate-limited": [apiError(429), "alert", "Change model"],
   "gateway-usage-limit": [GATEWAY_USAGE_LIMIT_MESSAGE, "alert", "Change model"],
+  "provider-budget-exceeded": [providerBudgetError, "alert", "Change model"],
   "conversation-too-long": [named("ContextOverflowError"), "alert", "Change model"],
   "output-invalid": [named("StructuredOutputError"), "alert"],
   "output-limit": [named("MessageOutputLengthError"), "alert"],
@@ -112,7 +116,7 @@ for (const [kind, fixture] of Object.entries(fixtures)) {
     const [error, role, action] = fixture;
     const display = presentOpencodeSessionError(error);
     expect(display.kind).toBe(kind);
-    const resendOnly = kind === "session-group-assignment";
+    const resendOnly = kind === "session-group-assignment" || kind === "provider-budget-exceeded";
     expect(display.recoveryPrompt).toBe(resendOnly ? null : interruptedTaskRecoveryPrompt);
     const resumed: string[] = [];
     const container = await render(transcript([createSessionErrorUIMessage("turn", display)], { onResume: (prompt) => resumed.push(prompt) }));
@@ -125,7 +129,7 @@ for (const [kind, fixture] of Object.entries(fixtures)) {
     if (action) {
       const transient = ["rate-limited", "provider-unavailable", "provider-unreachable"].includes(kind);
       const actions = [...container.querySelectorAll("button")].map((button) => button.textContent).filter((text) => text === action || text === "Retry");
-      expect(actions).toEqual(transient ? ["Retry", action] : [action, "Retry"]);
+      expect(actions).toEqual(resendOnly ? [action] : transient ? ["Retry", action] : [action, "Retry"]);
     }
     expect(retries).toHaveLength(resendOnly ? 0 : 1);
     await act(async () => retries[0]?.click());
@@ -264,4 +268,23 @@ test("raising a Gateway limit moves the only Retry from the notice back to the f
   await render(view(blocked, { gatewaySelected: false }));
   expect(container.querySelector('[data-testid="gateway-usage-notice"]')).toBeNull();
   expect(container.querySelectorAll(selector)).toHaveLength(1);
+});
+
+
+test("provider budgets offer See usage and Change model, never Retry", async () => {
+  const presentation = presentOpencodeSessionError(providerBudgetError);
+  let changed = 0;
+  const direct = await render(<SessionErrorCard error={{ message: "Provider request rejected", presentation }} developerMode={false}
+    onDismiss={noop} onRetry={() => { throw new Error("Unexpected retry"); }} onOpenModelPicker={() => { changed++; }} />);
+  const actions = [...direct.querySelectorAll("a,button")];
+  const usage = actions.find((node) => node.textContent === "See usage");
+  expect(usage?.getAttribute("href")).toBe("/settings/usage");
+  const model = actions.find((node): node is HTMLButtonElement => node instanceof HTMLButtonElement && node.textContent === "Change model");
+  await act(async () => model?.click());
+  expect(changed).toBe(1);
+  expect(direct.querySelector(selector)).toBeNull();
+  const history = await render(transcript([createSessionErrorUIMessage("provider-budget", presentation)]));
+  expect(history.querySelector('a[href="/settings/usage"]')?.textContent).toBe("See usage");
+  expect(history.querySelector(selector)).toBeNull();
+  expect(history.textContent).not.toContain("Retrying");
 });

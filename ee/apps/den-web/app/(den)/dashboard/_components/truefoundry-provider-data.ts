@@ -1,3 +1,4 @@
+import type { BudgetAuthority } from "@openwork/types/den/inference";
 import type { GatewayTrueFoundryAttentionReason, GatewayTrueFoundryStatus, GatewayTrueFoundrySyncResult } from "@openwork/types/den/gateway";
 import { auditOperationHeaders, type AuditOperationContext } from "@openwork/types/den/audit";
 import { z } from "zod";
@@ -13,10 +14,10 @@ export const CREATE_MISSING_USERS_LABEL = "Create missing users in TrueFoundry";
 export const CREATE_MISSING_USERS_DESCRIPTION = "If a user exists in OpenWork but not in TrueFoundry, create a new user in TrueFoundry and generate a new API key for them. Only default models will be available to the user until you configure their teams and access in TrueFoundry.";
 
 export const TRACK_USAGE_COSTS_LABEL = "Track usage costs in OpenWork";
-export const TRACK_USAGE_COSTS_DESCRIPTION = "Where possible, track the cost of user's usages inside OpenWork contributing to users configured limits and usage tracking. This will use the models default public pricing";
+export const TRACK_USAGE_COSTS_DESCRIPTION = "Record costs reported by TrueFoundry or estimated from verified pricing.";
 
 export function trueFoundrySpendLabel(trackUsageCosts: boolean) {
-  return trackUsageCosts ? "Tracked in OpenWork at public pricing, where a model has it" : "Not tracked, TrueFoundry budgets each person";
+  return trackUsageCosts ? "OpenWork records known request costs" : "OpenWork does not record request costs";
 }
 
 export type TrueFoundryCreateInput = {
@@ -100,6 +101,15 @@ export async function updateTrueFoundryProvider(providerId: string, body: { apiK
   }, 120000);
   if (!response.ok) throw getRequestError(payload, response, `Could not update TrueFoundry (${response.status}).`);
   return readResult(payload);
+}
+
+export async function updateTrueFoundryBudgetAuthority(providerId: string, budgetAuthority: BudgetAuthority, auditContext?: AuditOperationContext) {
+  const { response, payload } = await requestJson(`/v1/inference-providers/${encodeURIComponent(providerId)}/truefoundry/budget-authority`, {
+    method: "PATCH",
+    body: JSON.stringify(budgetAuthority === "provider" ? { budgetAuthority, acknowledgeOpenWorkBypass: true } : { budgetAuthority }),
+    headers: auditOperationHeaders(auditContext),
+  }, 15000);
+  if (!response.ok) throw getRequestError(payload, response, `Could not change budget enforcement (${response.status}).`);
 }
 
 export async function resetTrueFoundryMemberTokens(providerId: string, memberId: string, auditContext?: AuditOperationContext) {

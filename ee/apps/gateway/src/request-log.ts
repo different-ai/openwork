@@ -306,7 +306,8 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
       let costSource = "unknown"
       if (cost !== null) {
         costSource = reported !== null ? "upstream" : resolvedModelUnverified ? "selected_model_estimate" : "catalog_estimate"
-        if (reported === null && started.pricing && started.pricing.kind !== "virtual_route" && responseModel && started.upstreamModel &&
+        if (reported === null && !resolvedModelUnverified && upstreamModel && pricing.getModelPrice(started.upstreamProviderId, upstreamModel, responseModel, resolvedModel)?.source === "provider_manifest") costSource = "provider_manifest"
+        if (costSource === "catalog_estimate" && started.pricing && started.pricing.kind !== "virtual_route" && responseModel && started.upstreamModel &&
             started.pricing.getModelPrice(started.upstreamProviderId, started.upstreamModel)) {
           const selectedFamily = modelFamily(started.upstreamModel)
           const responseFamily = modelFamily(responseModel)

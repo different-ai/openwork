@@ -1,3 +1,4 @@
+import type { BudgetAuthority } from "@openwork/types/den/inference"
 import { and, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, GatewayCredentialSetTable, GatewayModelGroupModelTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderTable, GatewayTrueFoundryUserTable, MemberTable, TeamMemberTable, TeamTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, isDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
@@ -47,8 +48,8 @@ export async function trueFoundryCall<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-export function emptyTrueFoundrySettings(controlPlaneUrl: string, credentialSetId: string, options: { createMissingUsers: boolean; trackUsageCosts: boolean }): TrueFoundrySettings {
-  return { version: 1, controlPlaneUrl, credentialSetId, createMissingUsers: options.createMissingUsers, trackUsageCosts: options.trackUsageCosts, catalog: [], upstream: [], selectedModelIds: null, groups: {}, lastSyncedAt: null, lastSyncError: null, discoveryWarning: null }
+export function emptyTrueFoundrySettings(controlPlaneUrl: string, credentialSetId: string, options: { createMissingUsers: boolean; trackUsageCosts: boolean; budgetAuthority?: BudgetAuthority }): TrueFoundrySettings {
+  return { version: 1, controlPlaneUrl, credentialSetId, createMissingUsers: options.createMissingUsers, trackUsageCosts: options.trackUsageCosts, budgetAuthority: options.budgetAuthority ?? "openwork", catalog: [], upstream: [], selectedModelIds: null, groups: {}, lastSyncedAt: null, lastSyncError: null, discoveryWarning: null }
 }
 
 async function activeSet(database: GatewayTx | typeof db | typeof db.$primary, provider: GatewayProvider, settings: TrueFoundrySettings): Promise<GatewaySet> {
@@ -171,6 +172,12 @@ export async function updateTrueFoundryProvider(tx: GatewayTx, lockedProvider: G
   if (input.modelIds !== undefined) next.selectedModelIds = checkTrueFoundryModelPick(settings, input.modelIds)
   if (input.createMissingUsers !== undefined || input.trackUsageCosts !== undefined || input.modelIds !== undefined) await saveSettings(tx, provider, next)
   Object.assign(lockedProvider, provider)
+}
+
+export async function updateTrueFoundryBudgetAuthority(tx: GatewayTx, lockedProvider: GatewayProvider, budgetAuthority: BudgetAuthority) {
+  const settings = requireTrueFoundrySettings(lockedProvider)
+  if (settings.budgetAuthority !== budgetAuthority) await saveSettings(tx, lockedProvider, { ...settings, budgetAuthority })
+  return lockedProvider
 }
 
 type IssueContext = {

@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from "node:crypto"
-import { splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
+import { isFreshTrueFoundryPricing, splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
 import { createInferenceEgressFetch, validateInferenceUrl } from "@openwork-ee/gateway-upstreams"
 import type { ModelsDevProvider } from "./models-dev.js"
-import { isTrueFoundryAzure, matchTrueFoundryConcreteModel, matchTrueFoundryFirstPartyDirect, matchTrueFoundryModel, trueFoundryModelConfig, trueFoundryVirtualModelConfig, withoutTrueFoundryPricing, type TrueFoundryConcreteModel, type TrueFoundryServingTarget } from "./truefoundry-models.js"
+import { hasTrueFoundryUpfrontPrice, isTrueFoundryAzure, isPublicTrueFoundryPricing, matchLegacyTrueFoundryCost, trueFoundryIntegratedModelConfig, matchTrueFoundryFirstPartyDirect, matchTrueFoundryModel, trueFoundryModelConfig, trueFoundryVirtualModelConfig, withoutTrueFoundryPricing, type TrueFoundryConcreteModel, type TrueFoundryServingTarget } from "./truefoundry-models.js"
 
 type JsonRecord = Record<string, unknown>
 export type TrueFoundryFetch = typeof fetch
@@ -280,6 +280,8 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
 
 export type TrueFoundryClient = ReturnType<typeof createTrueFoundryClient>
 
+const ROUTING_METADATA = new Set(["description", "name", "metadata", "tags"])
+const ROUTING_TARGET_KEYS = new Set(["target", "weight", "tier", "priority", "fallback_candidate", "retry_config", "override_params", "headers_override"])
 const CLASSIFIER_TYPES = new Set(["heuristic", "llm-classifier", "decision-classifier", "custom"])
 
 function readVirtualRouteTargets(route: unknown): string[] {
@@ -301,14 +303,15 @@ function readVirtualRouteTargets(route: unknown): string[] {
     default:
       return []
   }
-  if (Object.keys(route).some((key) => key !== "type" && key !== "load_balance_targets" && key !== optional)) return []
+  if (Object.keys(route).some((key) => key !== "type" && key !== "load_balance_targets" && key !== optional && !ROUTING_METADATA.has(key))) return []
   const targets = new Set<string>()
   for (const entry of route.load_balance_targets) {
-    if (!isRecord(entry)) return []
+    if (!isRecord(entry) || Object.keys(entry).some((key) => !ROUTING_TARGET_KEYS.has(key) && !ROUTING_METADATA.has(key))) return []
     for (const key of ["override_params", "headers_override"]) {
       const value = entry[key]
       if (value != null && (!isRecord(value) || Object.keys(value).length > 0)) return []
     }
+    if (entry.retry_config != null && (!isRecord(entry.retry_config) || Object.keys(entry.retry_config).some((key) => key !== "attempts"))) return []
     const target = readString(entry.target)
     if (!target) return []
     targets.add(target)
@@ -345,13 +348,14 @@ function indexModelIntegrations(index: ModelIntegrationIndex, rows: readonly unk
     const ids = new Map<string, number>(aliases.map((alias) => [alias, integrationIdPrecedence.alias]))
     if (account && name) ids.set(`${account}/${name}`, integrationIdPrecedence.accountName)
     if (slug) ids.set(slug, integrationIdPrecedence.slug)
-    const azureProvider = [modelProvider, accountProvider].find(isTrueFoundryAzure)
+    const azureProvider = [modelProvider, accountProvider].find(isTrueFoundryAzure) ?? (isTrueFoundryAzure(account) ? "azure" : null)
     const providerHint = azureProvider ?? modelProvider ?? accountProvider
     if (!providerHint || (!modelProvider && providerHint === "virtual-model")) continue
-    const modelId = (azureProvider ? readString(manifest.foundation_model) : null) ?? readString(manifest.model_id)
+    const foundationModel = azureProvider ? readString(manifest.foundation_model) : null
+    const modelId = foundationModel ?? readString(manifest.model_id)
     const integration: ModelIntegration = modelProvider === "virtual"
       ? { kind: "virtual", targets: readVirtualRouteTargets(manifest.routing_config) }
-      : { kind: "concrete", model: { modelId, account, providerHint }, ids: [...ids.keys()] }
+      : { kind: "concrete", model: { modelId, account, providerHint, foundationModel, manifestCost: manifest.cost }, ids: [...ids.keys()] }
     for (const [id, precedence] of ids) {
       const previous = index.get(id)
       if (previous && previous.precedence > precedence) continue
@@ -369,14 +373,16 @@ export async function planTrueFoundryCatalog(
   adminKey: string,
   loadCatalog: () => Promise<readonly ModelsDevProvider[]>,
   previous: readonly TrueFoundryModel[] = [],
+  now = Date.now,
 ): Promise<TrueFoundryCatalogDiscovery> {
   await client.requireAdmin(adminKey)
   const inventory = await client.listChatModels(adminKey)
   if (!inventory.length) throw new TrueFoundryError("no_models", "TrueFoundry lists no chat models for this key. Give the virtual account access to your models in TrueFoundry, then try again.")
-  const [catalog, discovery] = await Promise.all([
-    loadCatalog().catch((): readonly ModelsDevProvider[] => []),
+  const [catalogResult, discovery] = await Promise.all([
+    Promise.resolve().then(loadCatalog).then((providers) => ({ status: "ok" as const, providers }), () => ({ status: "unavailable" as const })),
     client.listModelIntegrations(adminKey).catch((): ModelIntegrationDiscovery => ({ status: "unavailable", reason: "request_failed" })),
   ])
+  const catalog = catalogResult.status === "ok" ? catalogResult.providers : []
   if (discovery.status === "unavailable") console.warn("[truefoundry] Model integration discovery unavailable", {
     reason: "discovery_unavailable", detail: discovery.reason, httpStatus: discovery.httpStatus,
   })
@@ -386,6 +392,7 @@ export async function planTrueFoundryCatalog(
   let nestedRoutes = 0
   let ambiguousRoutes = 0
   let unresolvedRoutes = 0
+  const verifiedAt = now()
   const models = inventory.slice(0, 500).map(({ id, virtual }) => {
     const indexed = index.get(id)
     const integration = indexed?.integration
@@ -394,6 +401,11 @@ export async function planTrueFoundryCatalog(
     const azureAccount = isTrueFoundryAzure(splitTrueFoundryModelId(id).account)
     let config: JsonRecord
     const unjoinedDirectConfig = () => {
+      if (catalogResult.status === "ok" && cached?.config.cost != null
+        && (cached.config.pricingProvenance == null || cached.config.pricingProvenance === "legacy_corroborated")) {
+        const match = matchLegacyTrueFoundryCost(id, catalog, cached.config.cost)
+        if (match) return { ...trueFoundryModelConfig(id, match), pricingProvenance: "legacy_corroborated" }
+      }
       const direct = matchTrueFoundryFirstPartyDirect(id, catalog)
       if (direct) return trueFoundryModelConfig(id, direct)
       if (cached) return withoutTrueFoundryPricing(cached.config)
@@ -401,7 +413,9 @@ export async function planTrueFoundryCatalog(
     }
     if (discovery.status === "unavailable") {
       const verified = cached?.config.pricingProvenance === "integration"
-      if (cached && verified && (!virtual || "pricingTargets" in cached.config)) return cached
+      if (cached && verified && isFreshTrueFoundryPricing(cached.config.pricingVerifiedAt, verifiedAt) && (!virtual || "pricingTargets" in cached.config)) {
+        return { ...cached, config: { ...cached.config, pricingDegraded: true } }
+      }
       config = knownVirtual
         ? { ...(cached ? withoutTrueFoundryPricing(cached.config) : trueFoundryModelConfig(id, null)), pricingTargets: [] }
         : unjoinedDirectConfig()
@@ -422,31 +436,43 @@ export async function planTrueFoundryCatalog(
       }
       config = trueFoundryVirtualModelConfig(id, targets, catalog)
       if (integration?.kind === "virtual" && Array.isArray(config.pricingTargets)
-        && config.pricingTargets.some((target: unknown) => isRecord(target) && target.cost != null)) config.pricingProvenance = "integration"
+        && config.pricingTargets.some((target: unknown) => isRecord(target) && (target.cost != null || target.privatePricing != null))) config.pricingProvenance = "integration"
     } else {
-      if (!catalog.length && cached) return { ...cached, config: withoutTrueFoundryPricing(cached.config) }
       if (integration?.kind === "concrete") {
-        const { match, capabilities } = matchTrueFoundryConcreteModel(id, catalog, integration.model)
-        config = trueFoundryModelConfig(id, capabilities, match !== null)
-        if (config.cost != null) config.pricingProvenance = "integration"
+        const pricing = cached?.config.pricingIdentity
+        if (catalogResult.status === "unavailable" && cached?.config.pricingProvenance === "integration" && cached.config.cost != null
+          && isFreshTrueFoundryPricing(cached.config.pricingVerifiedAt, verifiedAt) && isPublicTrueFoundryPricing(integration.model.manifestCost)
+          && isRecord(pricing) && typeof pricing.provider === "string" && typeof integration.model.modelId === "string"
+          && pricing.nativeId === integration.model.modelId && pricing.hint === integration.model.providerHint && pricing.account === integration.model.account
+          && pricing.foundationModel === integration.model.foundationModel) {
+          return { ...cached, config: { ...cached.config, pricingDegraded: true } }
+        }
+        config = trueFoundryIntegratedModelConfig(id, catalog, integration.model)
+        if (config.cost != null || config.privatePricing != null) config.pricingProvenance = "integration"
+        else if (!catalog.length && cached) config = withoutTrueFoundryPricing(cached.config)
       } else config = unjoinedDirectConfig()
     }
+    if (config.pricingProvenance === "integration") config.pricingVerifiedAt = verifiedAt
     return { id, name: typeof config.name === "string" ? config.name : id, config }
   })
   if (nestedRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "virtual_target", count: nestedRoutes })
   if (ambiguousRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "ambiguous_target", count: ambiguousRoutes })
   if (unresolvedRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "missing_or_unsupported_targets", count: unresolvedRoutes })
+  const warnings: string[] = []
+  if (catalogResult.status === "unavailable") {
+    warnings.push("Public model pricing could not be refreshed. Previously verified rates may be used for up to one day after verification.")
+  }
   if (discovery.status === "unavailable") {
     const detail = discovery.httpStatus !== undefined ? `HTTP ${discovery.httpStatus}` : discovery.reason === "timeout" ? "request timed out" : null
-    const unpriced = models.filter(({ config }) => config.cost == null).length
-    const discoveryWarning = `TrueFoundry model integration discovery unavailable${detail ? ` (${detail})` : ""}. ${unpriced} ${unpriced === 1 ? "model has" : "models have"} no verified upfront price.`
-    return { catalog: models, discoveryWarning }
+    const unpriced = models.filter((model) => !hasTrueFoundryUpfrontPrice(model)).length
+    warnings.push(`TrueFoundry model integration discovery unavailable${detail ? ` (${detail})` : ""}. ${unpriced} ${unpriced === 1 ? "model has" : "models have"} no verified upfront price.`)
+  } else {
+    const unjoined = models.filter(({ id }) => !index.has(id))
+    const unpriced = unjoined.filter((model) => !hasTrueFoundryUpfrontPrice(model)).length
+    const incomplete = unpriced ? ` ${unpriced} ${unpriced === 1 ? "model has" : "models have"} no verified upfront price.` : ""
+    if (unjoined.length) warnings.push(`${unjoined.length} ${unjoined.length === 1 ? "model was" : "models were"} not found in TrueFoundry's integration list.${incomplete}`)
+    const unpricedRoutes = models.filter((model) => index.get(model.id)?.virtual && !hasTrueFoundryUpfrontPrice(model)).length
+    if (unpricedRoutes) warnings.push(`${unpricedRoutes} ${unpricedRoutes === 1 ? "joined virtual route has" : "joined virtual routes have"} no verified upfront price. Check for unsupported routing settings, missing targets or different target prices.`)
   }
-  const unjoined = models.filter(({ id }) => !index.has(id))
-  const unpriced = unjoined.filter(({ config }) => config.cost == null).length
-  const incomplete = unpriced ? ` ${unpriced} ${unpriced === 1 ? "model has" : "models have"} no verified upfront price.` : ""
-  const discoveryWarning = unjoined.length
-    ? `${unjoined.length} ${unjoined.length === 1 ? "model was" : "models were"} not found in TrueFoundry's integration list.${incomplete}`
-    : null
-  return { catalog: models, discoveryWarning }
+  return { catalog: models, discoveryWarning: warnings.join(" ") || null }
 }

@@ -62,7 +62,7 @@ test("a cold-start discovery 403 prices an exact first-party model and persists 
     } }) }),
   } as unknown as GatewayTx
   await applyTrueFoundryCatalog(tx, provider, { setId, adminCredential, ...plan })
-  const status = await trueFoundryStatus({ ...provider, settings: persisted }, false, { hasAdminKey: true, userRows: [] })
+  const status = await trueFoundryStatus({ ...provider, settings: persisted }, false, { hasAdminKey: true, userRows: [], activeOpenWorkLimits: { provider: false, organization: false } })
   assert.ok(status?.lastSyncedAt)
   assert.equal(status.lastSyncError, null)
   assert.equal(status.discoveryWarning, "TrueFoundry model integration discovery unavailable (HTTP 403). 1 model has no verified upfront price.")

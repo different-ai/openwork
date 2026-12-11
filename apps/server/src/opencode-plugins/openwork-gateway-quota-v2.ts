@@ -1,4 +1,4 @@
-import { gatewayBase, isGatewayQuotaResponse, record } from "../gateway-quota.js";
+import { gatewayBase, gatewayQuotaBody, gatewayQuotaHeaders, gatewayQuotaResponse, record } from "../gateway-quota.js";
 
 type HttpResponse = {
   model: { providerID: string };
@@ -21,11 +21,18 @@ type Context = {
 };
 
 async function preventQuotaRetry(event: HttpResponse, base: URL): Promise<void> {
-  if (!await isGatewayQuotaResponse(base, new URL(event.request.url), event.response)) return;
+  const quota = await gatewayQuotaResponse(base, new URL(event.request.url), event.response, event.request.signal);
+  if (!quota) return;
   const response = event.response;
-  const headers = new Headers(response.headers);
-  headers.set("x-should-retry", "false");
-  event.response = new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  const headers = gatewayQuotaHeaders(response.headers, quota);
+  if (response.status === 200) {
+    void response.body?.cancel().catch(() => undefined);
+    headers.delete("content-length");
+    headers.set("content-type", "application/json");
+    event.response = new Response(JSON.stringify(gatewayQuotaBody(quota)), { status: 429, headers });
+  } else {
+    event.response = new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  }
 }
 
 export default {

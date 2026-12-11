@@ -5,6 +5,7 @@ import { BuiltAppPreviewSync } from "@/react-app/domains/apps/built-app-chat-pre
 import { builtAppSummary } from "@/react-app/domains/apps/built-mcp-app-model"
 import { AppBuilderStep } from "./app-builder-step"
 import * as React from "react"
+import { Link } from "react-router"
 import {
   Check,
   Copy,
@@ -75,7 +76,7 @@ import {
   DescriptiveButtonIcon,
   DescriptiveButtonTitle,
 } from "@/components/descriptive-button"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -1334,7 +1335,10 @@ function ErrorMessage({ error, presentation, messageId }: {
       technicalDetails={display.technicalDetails}
       onRetry={onRetry}
       retryTestId="session-error-resume"
-      beforeRetry={remediationFirst ? remedy : null}
+      beforeRetry={remediationFirst ? <>
+        {!readOnly && display.kind === "provider-budget-exceeded" ? <Link to="/settings/usage" className={buttonVariants({ variant: "ghost", size: "xs" })}>See usage</Link> : null}
+        {remedy}
+      </> : null}
       actions={remediationFirst ? null : remedy} />
   )
 }
