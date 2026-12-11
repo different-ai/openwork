@@ -48,6 +48,7 @@ export type ComposerStateStore = {
     serverMessageId?: string;
     preparedText?: string;
     settled: boolean;
+    heldForDelivery?: boolean;
     autoAccessWall?: AutoAccessWall;
   }[]>;
   settleAutoAccessWall: (owner: string, messageId: string, wall: AutoAccessWall) => void;
