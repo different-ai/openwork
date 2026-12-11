@@ -1,7 +1,7 @@
 ---
 title: "GitHub Sources"
 description: "Connect GitHub, add the repositories that hold your team's plugins, and keep OpenWork plugins in step with them."
-keywords: ["GitHub", "sources", "sync sources", "connect GitHub", "add a repository", "sync", "Claude-compatible plugins", "marketplace.json", "plugin.json", "auto-import"]
+keywords: ["GitHub", "sources", "sync sources", "connect GitHub", "add a repository", "sync", "Claude-compatible plugins", "marketplace.json", "plugin.json", "auto-import", "read-only skill", "edit synced skill", "skill files", "skill not synced", "symbolic link"]
 ---
 
 If your team already keeps plugins in GitHub, connect the repository once and
@@ -90,10 +90,14 @@ work.
 - **Reading, using and downloading still work.** Members use the skill in chat
   as usual, and **Download .zip** gives you its files.
 
-If you need a version of your own, download the skill's .zip and upload it as a
-new skill. Treat this as a workaround: the copy is separate, and it stops
+If you need a version of your own, download the skill's .zip and
+[upload it as a new skill](/cloud/share-with-your-team/plugins#upload-or-download-a-skill-as-a-zip). Treat this as a workaround: the copy is separate, and it stops
 getting updates from the repository. Changing the repository keeps everyone on
 one version.
+
+Removing a synced skill from its plugin in OpenWork doesn't stop it syncing: a
+later sync can add it back. To remove it for good, delete it from the
+repository.
 
 ## Keep in sync
 
@@ -107,6 +111,23 @@ To manage a repository, click it under the account on **Sources**:
 - **Auto-import new plugins**: when new plugins appear on future pushes,
   OpenWork discovers and imports them automatically.
 - **Imported plugins**: what OpenWork has brought in from this repository.
+
+## What syncs with a skill
+
+A synced skill brings its whole folder: `SKILL.md` and every file beside it,
+such as references, scripts, templates and images. A change to any of those
+files updates the skill.
+
+A skill updates whole or not at all. It keeps its last synced version, and a new
+skill isn't added, when a file in its folder:
+
+- is a symbolic link (commit the file itself instead),
+- is over 10 MB,
+- pushes the folder over 30 MB or 500 files.
+
+After **Create plugins and mappings**, OpenWork lists any skill it didn't sync,
+with the file and the reason. Fix the file in the repository, and the next sync
+brings the skill up to date. Every file in one sync comes from the same commit.
 
 ## Remove a repository or account
 
