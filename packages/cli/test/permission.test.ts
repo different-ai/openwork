@@ -4,20 +4,30 @@ import { harness, type Call, type Route } from "./harness.ts"
 
 const AGENTS = "/v1/personal-agents"
 const AGENT = { id: "pga_morningbrief", name: "Morning Brief", state: "active" }
-const PATH = `${AGENTS}/${AGENT.id}/record-permissions`
+const PATH = "/v1/record-permissions"
+const RECORD_QUERY = `?record=agent%3A${AGENT.id}`
+const ROUTINES_QUERY = `${RECORD_QUERY}%2Froutines`
+const HISTORY_QUERY = `${RECORD_QUERY}%2Fhistory`
+const WHO_QUERY = `?for=agent%3A${AGENT.id}`
 const RESET = `${PATH}/reset`
 const WHO = 'agent:"Morning Brief"'
 const ROUTINES = `${WHO}/routines`
-const SUBJECT = { kind: "agent", id: AGENT.id }
+const AGENT_REF = { kind: "agent", id: AGENT.id }
+const RESET_REQUEST = { method: "POST", path: RESET, body: { record: AGENT_REF } }
 const DANA = { memberId: "member_dana", name: "Dana" }
 const UNTIL = "2027-01-31T23:59:59.999Z"
-const READ = { recordKind: "agent_routines", subject: SUBJECT, access: "read" }
+const READ = { record: { ...AGENT_REF, part: "routines" }, who: AGENT_REF, access: "read" }
 const WRITE = { ...READ, access: "write" }
+
+function rowRecord(part: string | null) {
+  return { ...AGENT_REF, part, name: AGENT.name }
+}
+
 const READ_ROW = {
   id: "rcp_routines_read",
-  agentId: AGENT.id,
   ...READ,
-  subject: { ...SUBJECT, name: AGENT.name },
+  record: rowRecord("routines"),
+  who: { ...AGENT_REF, name: AGENT.name },
   asksFirst: false,
   once: false,
   expiresAt: null,
@@ -26,11 +36,11 @@ const READ_ROW = {
   createdAt: "2026-12-01T09:00:00.000Z",
 }
 const WRITE_ROW = { ...READ_ROW, id: "rcp_routines_write", access: "write", source: "person", once: true }
-const BRIEF_ROW = { ...WRITE_ROW, id: "rcp_brief_write", recordKind: "agent_brief", asksFirst: true, once: false, expiresAt: UNTIL }
+const BRIEF_ROW = { ...WRITE_ROW, id: "rcp_brief_write", record: rowRecord("brief"), asksFirst: true, once: false, expiresAt: UNTIL }
 const OTHER_SUBJECT_ROW = {
   ...WRITE_ROW,
   id: "rcp_other_subject",
-  subject: { kind: "agent", id: "pga_eveningbrief", name: "Evening Brief" },
+  who: { kind: "agent", id: "pga_eveningbrief", name: "Evening Brief" },
   once: false,
 }
 const ROWS = [BRIEF_ROW, READ_ROW, WRITE_ROW, OTHER_SUBJECT_ROW]
@@ -43,7 +53,15 @@ function setUp(options: { interactive?: boolean; route?: Route } = {}) {
     const reply = options.route?.(call)
     if (reply) return reply
     if (call.method === "GET" && call.path === AGENTS) return { body: { items: [{ agent: AGENT, role: "owner", owner: DANA }] } }
-    if (call.method === "GET" && call.path === PATH) return { body: { permissions: ROWS } }
+    if (call.method === "GET" && call.path === PATH) {
+      const query = new URLSearchParams(call.query)
+      const record = query.get("record")
+      const who = query.get("for")
+      const agentRef = `agent:${AGENT.id}`
+      if (record === agentRef) return { body: { permissions: ROWS } }
+      if (record?.startsWith(`${agentRef}/`)) return { body: { permissions: ROWS.filter((row) => record === `${agentRef}/${row.record.part}`) } }
+      if (who === agentRef) return { body: { permissions: ROWS.filter((row) => row.who.id === AGENT.id) } }
+    }
     if (call.method === "POST" && call.path === RESET) return { body: { permissions: STARTER_ROWS } }
     if (call.method === "DELETE") {
       const row = ROWS.find(({ id }) => call.path === `${PATH}/${id}`)
@@ -62,6 +80,10 @@ function setUp(options: { interactive?: boolean; route?: Route } = {}) {
 
 function request({ method, path, body }: Call) {
   return { method, path, ...(body === undefined ? {} : { body }) }
+}
+
+function listRequest(call: Call) {
+  return { ...request(call), query: call.query }
 }
 
 function post(body: unknown) {
@@ -177,29 +199,33 @@ for (const who of ["dana@example.test", "team:Design"]) {
   })
 }
 
-for (const [record, recordKind, label] of [
-  ["agent:Morning Brief/brief", "agent_brief", "change its brief"],
-  [`${WHO}/brief`, "agent_brief", "change its brief"],
-  [ROUTINES, "agent_routines", "change its routines"],
-  [`agent:${AGENT.id}/memory`, "agent_memory", "add a note to its memory"],
-  [WHO, "agent", "change its name"],
+for (const [record, part, label] of [
+  ["agent:Morning Brief/brief", "brief", "change its brief"],
+  [`${WHO}/brief`, "brief", "change its brief"],
+  [ROUTINES, "routines", "change its routines"],
+  [`agent:${AGENT.id}/memory`, "memory", "add a note to its memory"],
+  [WHO, null, "change its name"],
 ] as const) {
-  test(`permission grant resolves ${record} to ${recordKind}`, async () => {
-    const cli = setUp({ interactive: true, route: grantReplies({ ...WRITE_ROW, recordKind, once: false }) })
+  test(`permission grant resolves ${record} to ${part === null ? "agent" : `agent_${part}`}`, async () => {
+    const cli = setUp({ interactive: true, route: grantReplies({ ...WRITE_ROW, record: rowRecord(part), once: false }) })
     assert.equal(await cli.run("permission", "grant", record, WHO, "--write"), 0)
-    assert.deepEqual(cli.writes(), [post({ ...WRITE, recordKind })])
+    assert.deepEqual(cli.writes(), [post({ ...WRITE, record: part === null ? AGENT_REF : { ...AGENT_REF, part } })])
     assert.equal(cli.out.at(-1), `Morning Brief can now ${label} without asking first. A Block or Ask tool rule still wins.`)
   })
 }
 
-for (const [row, message] of [
-  [{ ...READ_ROW, recordKind: "agent_history" }, "Recorded: Morning Brief may read its history. Reads are not limited by these rows yet."],
-  [{ ...WRITE_ROW, recordKind: "agent_history", once: false }, "Recorded: write on its history for Morning Brief. These rows do not change what it can do to its history."],
-] as const) {
-  test(`permission grant reports that a history ${row.access} row changes nothing`, async () => {
-    const cli = setUp({ interactive: true, route: grantReplies(row) })
-    assert.equal(await cli.run("permission", "grant", `${WHO}/history`, WHO, `--${row.access}`), 0)
-    assert.equal(cli.out.at(-1), message)
+test("permission grant reports that a history read row changes nothing", async () => {
+  const cli = setUp({ interactive: true, route: grantReplies({ ...READ_ROW, record: rowRecord("history") }) })
+  assert.equal(await cli.run("permission", "grant", `${WHO}/history`, WHO, "--read"), 0)
+  assert.equal(cli.out.at(-1), "Recorded: Morning Brief may read its history. Reads are not limited by these rows yet.")
+})
+
+for (const flags of [["--write"], ["--read", "--write"]]) {
+  test(`permission grant rejects ${flags.join(" ")} on history before making a request`, async () => {
+    const cli = setUp()
+    assert.equal(await cli.run("permission", "grant", `${WHO}/history`, WHO, ...flags), 1)
+    assert.deepEqual(cli.lastError(), { error: "usage", message: "An agent's history can only be read. Use --read." })
+    assert.deepEqual(cli.calls, [])
   })
 }
 
@@ -216,7 +242,7 @@ test("permission grant dry-run prints one request or ordered requests without se
 test("permission revoke --write deletes only the matching active write row", async () => {
   const cli = setUp({ interactive: true })
   assert.equal(await cli.run(...REVOKE_ARGS, "--write"), 0)
-  assert.deepEqual(cli.sent("GET", PATH).map(request), [{ method: "GET", path: PATH }])
+  assert.deepEqual(cli.sent("GET", PATH).map(listRequest), [{ method: "GET", path: PATH, query: ROUTINES_QUERY }])
   assert.deepEqual(cli.writes(), [remove(WRITE_ROW.id)])
   assert.equal(cli.out.at(-1), "By default, Morning Brief asks first again before it can change its routines.")
 })
@@ -238,7 +264,7 @@ test("permission revoke says the ask-first row was removed, since it does not ch
 test("permission revoke without an access flag deletes both matching rows", async () => {
   const cli = setUp()
   assert.equal(await cli.run(...REVOKE_ARGS), 0)
-  assert.deepEqual(cli.sent("GET", PATH).map(request), [{ method: "GET", path: PATH }])
+  assert.deepEqual(cli.sent("GET", PATH).map(listRequest), [{ method: "GET", path: PATH, query: ROUTINES_QUERY }])
   assert.deepEqual(cli.writes(), [remove(READ_ROW.id), remove(WRITE_ROW.id)])
   assert.deepEqual(cli.lastJson(), { permissions: [READ_ROW, WRITE_ROW] })
 })
@@ -247,7 +273,7 @@ test("permission revoke reports unknown_permission and sends no DELETE when no r
   const cli = setUp()
   assert.equal(await cli.run("permission", "revoke", `${WHO}/history`, WHO, "--write"), 1)
   assert.deepEqual(cli.lastError(), { error: "unknown_permission", message: "Morning Brief has no matching permission on that record." })
-  assert.deepEqual(cli.sent("GET", PATH).map(request), [{ method: "GET", path: PATH }])
+  assert.deepEqual(cli.sent("GET", PATH).map(listRequest), [{ method: "GET", path: PATH, query: HISTORY_QUERY }])
   assert.deepEqual(cli.writes(), [])
 })
 
@@ -255,28 +281,42 @@ test("permission revoke dry-run shows the matching deletes without sending them"
   const cli = setUp()
   assert.equal(await cli.run(...REVOKE_ARGS, "--dry-run"), 0)
   assert.deepEqual(cli.lastJson(), { dryRun: true, requests: [remove(READ_ROW.id), remove(WRITE_ROW.id)] })
-  assert.deepEqual(cli.sent("GET", PATH).map(request), [{ method: "GET", path: PATH }])
+  assert.deepEqual(cli.sent("GET", PATH).map(listRequest), [{ method: "GET", path: PATH, query: ROUTINES_QUERY }])
   assert.deepEqual(cli.writes(), [])
 })
 
-for (const [label, flags, permissions] of [
-  ["all rows on the agent", ["--on", WHO], ROWS],
-  ["only rows on routines", ["--on", ROUTINES], [READ_ROW, WRITE_ROW, OTHER_SUBJECT_ROW]],
-  ["only rows with the agent as subject", ["--for", WHO], [BRIEF_ROW, READ_ROW, WRITE_ROW]],
+for (const [label, flags, query, permissions] of [
+  ["all rows on the agent", ["--on", WHO], RECORD_QUERY, ROWS],
+  ["only rows on routines", ["--on", ROUTINES], ROUTINES_QUERY, [READ_ROW, WRITE_ROW, OTHER_SUBJECT_ROW]],
+  ["only rows with the agent as subject", ["--for", WHO], WHO_QUERY, [BRIEF_ROW, READ_ROW, WRITE_ROW]],
 ] as const) {
   test(`permission list --json prints ${label}`, async () => {
     const cli = setUp({ interactive: true })
     assert.equal(await cli.run("permission", "list", ...flags, "--json"), 0)
-    assert.deepEqual(cli.sent("GET", PATH).map(request), [{ method: "GET", path: PATH }])
+    assert.deepEqual(cli.sent("GET", PATH).map(listRequest), [{ method: "GET", path: PATH, query }])
     assert.deepEqual(cli.lastJson(), { permissions })
     assert.deepEqual(cli.writes(), [])
   })
 }
 
+test("permission list --on sends an encoded reference for the requested part", async () => {
+  const cli = setUp()
+  assert.equal(await cli.run("permission", "list", "--on", ROUTINES), 0)
+  assert.deepEqual(cli.sent("GET", PATH).map(({ query }) => query), [ROUTINES_QUERY])
+  assert.equal(new URLSearchParams(cli.sent("GET", PATH)[0]?.query).get("record"), `agent:${AGENT.id}/routines`)
+})
+
+test("permission list --for sends the agent as a who reference", async () => {
+  const cli = setUp()
+  assert.equal(await cli.run("permission", "list", "--for", WHO), 0)
+  assert.deepEqual(cli.sent("GET", PATH).map(({ query }) => query), [WHO_QUERY])
+  assert.equal(new URLSearchParams(cli.sent("GET", PATH)[0]?.query).get("for"), `agent:${AGENT.id}`)
+})
+
 test("permission list shows typed records, approval, limits and sources in the table", async () => {
   const cli = setUp({ interactive: true })
   assert.equal(await cli.run("permission", "list", "--on", WHO), 0)
-  assert.deepEqual(cli.sent("GET", PATH).map(request), [{ method: "GET", path: PATH }])
+  assert.deepEqual(cli.sent("GET", PATH).map(listRequest), [{ method: "GET", path: PATH, query: RECORD_QUERY }])
   assert.deepEqual(cli.out.at(-1)?.split("\n").map((line) => line.split(/ {2,}/)), [
     ["Record", "Who", "Access", "Asks first", "Limit", "From"],
     [`${WHO}/brief`, WHO, "write", "yes", "until 2027-01-31", "person (Dana)"],
@@ -299,17 +339,24 @@ for (const [label, flags] of [
   })
 }
 
-test("permission reset --force posts a bodyless reset and prints the returned starter permissions", async () => {
+test("permission reset --force sends the whole agent record in the body and prints the starter permissions", async () => {
   const cli = setUp()
   assert.equal(await cli.run("permission", "reset", AGENT.name, "--force"), 0)
-  assert.deepEqual(cli.writes(), [{ method: "POST", path: RESET }])
+  assert.deepEqual(cli.writes(), [RESET_REQUEST])
   assert.deepEqual(cli.lastJson(), { permissions: STARTER_ROWS })
+})
+
+test("permission reset sends the whole agent record in the body", async () => {
+  const cli = setUp({ interactive: true })
+  assert.equal(await cli.run("permission", "reset", AGENT.name, "--force"), 0)
+  assert.deepEqual(cli.sent("POST", RESET).map(({ body }) => body), [{ record: { kind: "agent", id: AGENT.id } }])
+  assert.equal(cli.out.at(-1), "Morning Brief is back to its starter permissions.")
 })
 
 test("permission reset dry-run prints the reset request without sending it", async () => {
   const cli = setUp()
   assert.equal(await cli.run("permission", "reset", AGENT.name, "--dry-run"), 0)
-  assert.deepEqual(cli.lastJson(), { dryRun: true, request: { method: "POST", path: RESET } })
+  assert.deepEqual(cli.lastJson(), { dryRun: true, request: RESET_REQUEST })
   assert.deepEqual(cli.sent("POST", RESET), [])
   assert.deepEqual(cli.writes(), [])
 })

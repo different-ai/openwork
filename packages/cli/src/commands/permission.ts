@@ -6,6 +6,7 @@ import { field, items, optionalText, requiredText, text } from "../json.ts"
 import { emit, table } from "../output.ts"
 import { mineOrAnyAgent, myAgent } from "./agents.ts"
 
+const PATH = "/v1/record-permissions"
 const SUBRECORDS = ["brief", "routines", "memory", "history"] as const
 const UNSUPPORTED_WHO = 'For now a permission on an agent\'s records can only be given to that agent itself, for example agent:"Morning Brief".'
 const END_OF_DAY = "T23:59:59.999Z"
@@ -13,9 +14,9 @@ const LATEST_EXPIRY = Date.parse("2038-01-01T00:00:00.000Z")
 const FULL_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/
 
 type Subrecord = typeof SUBRECORDS[number]
-type RecordKind = "agent" | `agent_${Subrecord}`
+type AgentReference = { kind: "agent"; id: string }
 type Access = "read" | "write"
-type Grant = { recordKind: RecordKind; subject: { kind: "agent"; id: string }; access: Access; asksFirst?: boolean; once?: boolean; expiresAt?: string }
+type Grant = { record: AgentReference & { part?: Subrecord }; who: AgentReference; access: Access; asksFirst?: boolean; once?: boolean; expiresAt?: string }
 type PermissionRequest = { method: "POST"; path: string; body: Grant } | { method: "DELETE"; path: string; body?: never }
 
 function agentName(value: string): string | null {
@@ -27,13 +28,13 @@ function agentName(value: string): string | null {
   return name.trim() ? name : null
 }
 
-function recordTarget(value: string): { wanted: string; kind: RecordKind } {
+function recordTarget(value: string): { wanted: string; part?: Subrecord } {
   if (value.startsWith("agent:")) {
     const ref = value.slice("agent:".length)
     const slash = ref.lastIndexOf("/")
     const subrecord = slash < 0 ? undefined : SUBRECORDS.find((part) => part === ref.slice(slash + 1))
     const wanted = agentName(subrecord ? ref.slice(0, slash) : ref)
-    if (wanted) return { wanted, kind: subrecord ? `agent_${subrecord}` : "agent" }
+    if (wanted) return { wanted, part: subrecord }
   }
   throw new CliError("usage", 'Name the record with agent:<name-or-id>, for example agent:"Morning Brief"/brief.')
 }
@@ -60,41 +61,37 @@ function expiryFrom(value: string): string {
   return new Date(when).toISOString()
 }
 
-function permissionPath(agentId: string): string {
-  return `/v1/personal-agents/${encodeURIComponent(agentId)}/record-permissions`
-}
-
-function recordLabel(kind: string): string {
-  return kind === "agent" ? "name" : kind.slice("agent_".length)
+function recordPath(agentId: string, part?: Subrecord): string {
+  return `${PATH}?record=${encodeURIComponent(`agent:${agentId}${part === undefined ? "" : `/${part}`}`)}`
 }
 
 function expiryLabel(expiresAt: string): string {
   return expiresAt.endsWith(END_OF_DAY) ? expiresAt.slice(0, 10) : expiresAt
 }
 
-function changeAction(kind: RecordKind): string {
-  return kind === "agent_memory" ? "add a note to its memory" : `change its ${recordLabel(kind)}`
+function changeAction(part: string): string {
+  return part === "memory" ? "add a note to its memory" : `change its ${part}`
 }
 
 function grantMessage(name: string, grant: Grant): string {
-  const kind = grant.recordKind
-  if (grant.access === "read") return `Recorded: ${name} may read its ${recordLabel(kind)}. Reads are not limited by these rows yet.`
-  if (kind === "agent_history") return `Recorded: write on its history for ${name}. These rows do not change what it can do to its history.`
-  const action = changeAction(kind)
+  const part = grant.record.part ?? "name"
+  if (grant.access === "read") return `Recorded: ${name} may read its ${part}. Reads are not limited by these rows yet.`
+  const action = changeAction(part)
   if (grant.asksFirst) return `By default, ${name} asks first before it can ${action}.`
   if (grant.once) return `${name} can ${action} once without asking first.`
   if (grant.expiresAt) return `${name} can ${action} without asking first until ${expiryLabel(grant.expiresAt)}.`
   return `${name} can now ${action} without asking first. A Block or Ask tool rule still wins.`
 }
 
-function revokeMessage(subject: { id: string; name: string }, agent: { id: string; name: string }, kind: RecordKind, row: unknown): string {
+function revokeMessage(subject: { id: string; name: string }, agent: { id: string; name: string }, row: unknown): string {
+  const part = optionalText(field(row, "record"), "part") ?? "name"
   const access = text(row, "access")
   const ownRecord = subject.id === agent.id
-  if (ownRecord && access === "write" && kind !== "agent_history" && field(row, "asksFirst") !== true) {
-    return `By default, ${subject.name} asks first again before it can ${changeAction(kind)}.`
+  if (ownRecord && access === "write" && field(row, "asksFirst") !== true) {
+    return `By default, ${subject.name} asks first again before it can ${changeAction(part)}.`
   }
   const owner = ownRecord ? "its" : `${agent.name}'s`
-  return `Removed: ${access} on ${owner} ${recordLabel(kind)} for ${subject.name}.`
+  return `Removed: ${access} on ${owner} ${part} for ${subject.name}.`
 }
 
 async function writeRows(context: Context, session: Session, requests: PermissionRequest[], messages: string[]): Promise<void> {
@@ -122,6 +119,7 @@ export async function grant(context: Context): Promise<void> {
   const grantee = agentSubject(who)
   const { read, write, askFirst, permissionOnce, until } = context.flags
   if (!read && !write) throw new CliError("usage", "Choose --read, --write, or both.")
+  if (target.part === "history" && write) throw new CliError("usage", "An agent's history can only be read. Use --read.")
   if (permissionOnce && until !== undefined) throw new CliError("usage", "Choose --once or --until, not both.")
   if (askFirst && permissionOnce) throw new CliError("usage", "Choose --ask-first or --once, not both.")
   if (!write && (askFirst || permissionOnce || until !== undefined)) {
@@ -132,8 +130,10 @@ export async function grant(context: Context): Promise<void> {
   const agent = await myAgent(context, session, target.wanted)
   const subject = grantee === target.wanted || grantee === agent.id ? agent : await mineOrAnyAgent(context, session, grantee)
   if (subject.id !== agent.id) throw new CliError("unsupported_who", UNSUPPORTED_WHO)
-  const path = permissionPath(agent.id)
-  const base = { recordKind: target.kind, subject: { kind: "agent", id: subject.id } } as const
+  const base = {
+    record: { kind: "agent", id: agent.id, ...(target.part === undefined ? {} : { part: target.part }) },
+    who: { kind: "agent", id: subject.id },
+  } as const
   const grants: Grant[] = []
   if (read) grants.push({ ...base, access: "read" })
   if (write) grants.push({
@@ -143,7 +143,7 @@ export async function grant(context: Context): Promise<void> {
     ...(permissionOnce ? { once: true } : {}),
     ...(expiresAt === undefined ? {} : { expiresAt }),
   })
-  await writeRows(context, session, grants.map((body) => ({ method: "POST", path, body })), grants.map((body) => grantMessage(agent.name, body)))
+  await writeRows(context, session, grants.map((body) => ({ method: "POST", path: PATH, body })), grants.map((body) => grantMessage(agent.name, body)))
 }
 
 export async function revoke(context: Context): Promise<void> {
@@ -156,15 +156,14 @@ export async function revoke(context: Context): Promise<void> {
   const session = await openSession(context)
   const agent = await myAgent(context, session, target.wanted)
   const subject = grantee === target.wanted || grantee === agent.id ? agent : await mineOrAnyAgent(context, session, grantee)
-  const path = permissionPath(agent.id)
-  const rows = items(await api(context.io, session, "GET", path), "permissions").filter((row) => {
-    const who = field(row, "subject")
-    return text(row, "recordKind") === target.kind && text(who, "kind") === "agent" && text(who, "id") === subject.id
+  const rows = items(await api(context.io, session, "GET", recordPath(agent.id, target.part)), "permissions").filter((row) => {
+    const who = field(row, "who")
+    return field(field(row, "record"), "part") === (target.part ?? null) && text(who, "kind") === "agent" && text(who, "id") === subject.id
       && (access === undefined || text(row, "access") === access)
   })
   if (!rows.length) throw new CliError("unknown_permission", `${subject.name} has no matching permission on that record.`)
-  await writeRows(context, session, rows.map((row) => ({ method: "DELETE", path: `${path}/${encodeURIComponent(requiredText(row, "id"))}` })),
-    rows.map((row) => revokeMessage(subject, agent, target.kind, row)))
+  await writeRows(context, session, rows.map((row) => ({ method: "DELETE", path: `${PATH}/${encodeURIComponent(requiredText(row, "id"))}` })),
+    rows.map((row) => revokeMessage(subject, agent, row)))
 }
 
 export async function list(context: Context): Promise<void> {
@@ -175,20 +174,19 @@ export async function list(context: Context): Promise<void> {
   const wanted = target ? target.wanted : agentSubject(who ?? "")
   const session = await openSession(context)
   const agent = await mineOrAnyAgent(context, session, wanted)
-  const rows = items(await api(context.io, session, "GET", permissionPath(agent.id)), "permissions").filter((row) => {
-    if (target) return target.kind === "agent" || text(row, "recordKind") === target.kind
-    const subject = field(row, "subject")
-    return text(subject, "kind") === "agent" && text(subject, "id") === agent.id
-  })
-  emit(context.io, context.json, { permissions: rows }, rows.length ? table(["Record", "Who", "Access", "Asks first", "Limit", "From"], rows.map((row) => {
-    const kind = text(row, "recordKind")
-    const subject = field(row, "subject")
+  const path = target ? recordPath(agent.id, target.part) : `${PATH}?for=${encodeURIComponent(`agent:${agent.id}`)}`
+  const answer = await api(context.io, session, "GET", path)
+  const rows = items(answer, "permissions")
+  emit(context.io, context.json, answer, rows.length ? table(["Record", "Who", "Access", "Asks first", "Limit", "From"], rows.map((row) => {
+    const record = field(row, "record")
+    const part = optionalText(record, "part")
+    const grantee = field(row, "who")
     const source = text(row, "source")
     const creator = optionalText(field(row, "createdBy"), "name")
     const expiresAt = optionalText(row, "expiresAt")
     return [
-      `agent:${JSON.stringify(agent.name)}${kind === "agent" ? "" : `/${recordLabel(kind)}`}`,
-      `${text(subject, "kind")}:${JSON.stringify(text(subject, "name"))}`,
+      `${text(record, "kind")}:${JSON.stringify(text(record, "name"))}${part === null ? "" : `/${part}`}`,
+      `${text(grantee, "kind")}:${JSON.stringify(text(grantee, "name"))}`,
       text(row, "access"),
       field(row, "asksFirst") === true ? "yes" : "no",
       field(row, "once") === true ? "once" : expiresAt ? `until ${expiryLabel(expiresAt)}` : " ",
@@ -202,9 +200,10 @@ export async function reset(context: Context): Promise<void> {
   if (!wanted) throw new CliError("usage", "Give the agent's id or name.")
   const session = await openSession(context)
   const agent = await myAgent(context, session, wanted)
-  const path = `${permissionPath(agent.id)}/reset`
-  if (dryRun(context, "POST", path)) return
+  const path = `${PATH}/reset`
+  const body = { record: { kind: "agent", id: agent.id } }
+  if (dryRun(context, "POST", path, body)) return
   await confirmDestructive(context, `Replace ${agent.name}'s record permissions with its starter permissions?`)
-  const answer = await withRecentSignIn(context, session, (current) => api(context.io, current, "POST", path))
+  const answer = await withRecentSignIn(context, session, (current) => api(context.io, current, "POST", path, body))
   emit(context.io, context.json, answer, `${agent.name} is back to its starter permissions.`)
 }

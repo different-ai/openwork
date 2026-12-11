@@ -369,13 +369,13 @@ openwork permission reset "Morning Brief" --dry-run
 openwork permission reset "Morning Brief"
 ```
 
-- **`permission grant`** sets a `--read` or `--write` row, or both. On a write
-  row, `--ask-first` leaves the default unchanged. Use `--once` to skip asking
-  one time. It is spent when the row lets a run's call through without asking,
-  even if the change is then refused for another reason. Do not combine `--once`
-  with `--ask-first` or `--until`. Use `--until` with a future date (end of day
-  UTC) or an ISO date and time with a time zone. The end time must be before
-  2038 in UTC.
+- **`permission grant`** sets a `--read` or `--write` row, or both. For `/history`,
+  only `--read` is allowed. On a write row, `--ask-first` leaves the default
+  unchanged. Use `--once` to skip asking one time. It is spent when the row lets
+  a run's call through without asking, even if the change is then refused for
+  another reason. Do not combine `--once` with `--ask-first` or `--until`. Use
+  `--until` with a future date (end of day UTC) or an ISO date and time with a
+  time zone. The end time must be before 2038 in UTC.
 - **`permission revoke`** removes the matching row for `--read` or `--write`.
   Leave both flags out to remove both. If nothing matches, the CLI says so.
 - **`permission list`** shows active rows. Use `--on` with a record, or leave
