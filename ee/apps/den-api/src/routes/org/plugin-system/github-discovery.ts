@@ -486,10 +486,17 @@ export function githubSkillFolderFiles(input: { skillPath: string; treeEntries: 
   const directory = skillPath === "SKILL.md" ? "" : skillPath.endsWith("/SKILL.md") ? skillPath.slice(0, -"/SKILL.md".length) : null
   if (directory === null) return []
   const prefix = directory ? `${directory}/` : ""
+  const nestedSkillFolders = input.treeEntries.flatMap((entry) => {
+    const path = normalizePath(entry.path)
+    return entry.kind === "blob" && path !== skillPath && path.startsWith(prefix) && path.endsWith("/SKILL.md")
+      ? [path.slice(0, -"SKILL.md".length)]
+      : []
+  })
   return input.treeEntries
     .flatMap((entry) => {
       const path = normalizePath(entry.path)
       if (entry.kind !== "blob" || !entry.sha || path === skillPath || !path.startsWith(prefix)) return []
+      if (nestedSkillFolders.some((folder) => path.startsWith(folder))) return []
       return [{ ...(entry.mode ? { mode: entry.mode } : {}), path: path.slice(prefix.length), repositoryPath: path, sha: entry.sha, size: entry.size }]
     })
     .sort((a, b) => a.path.localeCompare(b.path))

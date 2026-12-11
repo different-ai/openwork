@@ -88,6 +88,25 @@ To manage a repository, click it under the account on **Sources**:
   OpenWork discovers and imports them automatically.
 - **Imported plugins**: what OpenWork has brought in from this repository.
 
+## What a sync brings and when it holds back
+
+Each sync reads the whole repository at one commit, so a push that lands during
+a sync can't mix two versions.
+
+A skill comes over with every file in its folder, such as `references/`,
+`scripts/` and images. A folder inside it that has its own `SKILL.md` is a
+separate skill and isn't counted twice. A skill's files must stay within:
+
+- 10 MB per file
+- 30 MB for all of a skill's files together
+- 500 files
+
+A skill updates whole or not at all. If its folder has a file over these limits,
+or a symbolic link, OpenWork keeps the skill's last synced version instead of
+publishing it without that file. The sync then shows as partial and names the
+file and the limit. Replace the link with the file itself, or make the file
+smaller, then push. The next sync picks the skill up.
+
 ## Remove a repository or account
 
 - **Remove this repository** (on the repository's page) deletes everything
