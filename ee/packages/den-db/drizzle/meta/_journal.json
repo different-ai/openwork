@@ -1772,6 +1772,13 @@
       "when": 1796771062894,
       "tag": "0253_gateway_federation",
       "breakpoints": true
+    },
+    {
+      "idx": 254,
+      "version": "5",
+      "when": 1796950981206,
+      "tag": "0254_private_value_rules",
+      "breakpoints": true
     }
   ]
 }
