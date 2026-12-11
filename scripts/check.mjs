@@ -22,6 +22,11 @@ export const CHECKS = [
     fix: "Fix the type errors above. Do not silence them with `any`, `as` or @ts-ignore.",
   },
   {
+    name: "den-skill-presentation",
+    command: ["node", "--test", "ee/apps/den-web/synced-skill-presentation.test.mjs"],
+    fix: "Keep discovery outcomes, disabled menu entries and skill shortcuts truthful.",
+  },
+  {
     name: "desktop-packaging-order",
     command: ["node", "--test", "apps/desktop/scripts/electron-build.test.mjs", "apps/desktop/scripts/electron-notarize-dmg.test.mjs"],
     fix: "Build runtime dependencies before staging them and refresh macOS updater metadata after DMG stapling.",

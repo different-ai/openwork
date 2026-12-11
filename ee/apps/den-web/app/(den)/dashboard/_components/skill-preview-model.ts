@@ -1,5 +1,13 @@
 export const SKILL_STEPS_PREVIEW_LINES = 8;
 
+export function isSourceManagedSkill(sourceMode: unknown, connectorInstanceId: unknown): boolean {
+  return sourceMode === "connector" || (typeof connectorInstanceId === "string" && connectorInstanceId.trim().length > 0);
+}
+
+export function skillShortcutLabel(synced?: boolean): string {
+  return synced ? "View skill" : "Edit skill";
+}
+
 export function skillTitle(name: string): string {
   if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)) return name;
   const words = name.replace(/-/g, " ");

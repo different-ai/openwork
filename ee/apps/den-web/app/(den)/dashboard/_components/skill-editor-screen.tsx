@@ -12,6 +12,8 @@ import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { usePlugin } from "./plugin-data";
 import { useCreateSkill, useSkill, useUpdateSkill } from "./skill-data";
 import { SyncedSkillNotice } from "./synced-skill-notice";
+import { ItemHeader, ItemPage } from "./item-header";
+import { skillTitle } from "./skill-preview-model";
 
 const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -82,19 +84,17 @@ export function SkillEditorScreen({ pluginId, skillId }: { pluginId: string; ski
     );
   }
 
-  const syncedSource = isEditing ? skillQuery.data?.syncedSource : null;
-  if (syncedSource && skillId) {
+  const skill = skillQuery.data;
+  if (skillId && skill?.syncedSource) {
     return (
-      <div className="mx-auto flex max-w-[820px] flex-col gap-6 px-6 py-8 md:px-8">
-        <Link
-          href={getPluginSkillRoute(orgSlug, pluginId, skillId)}
-          className="inline-flex items-center gap-1.5 text-[13px] text-gray-500 transition hover:text-gray-900"
-        >
-          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-          Back to skill
-        </Link>
-        <SyncedSkillNotice path={syncedSource.path} repositoryUrl={plugin.data?.sourceRepositoryUrl} />
-      </div>
+      <ItemPage>
+        <ItemHeader
+          compact
+          back={{ href: getPluginSkillRoute(orgSlug, pluginId, skillId), label: "Back to skill" }}
+          title={skillTitle(skill.name)}
+        />
+        <SyncedSkillNotice path={skill.syncedSource.path} repositoryUrl={plugin.data?.sourceRepositoryUrl} />
+      </ItemPage>
     );
   }
 

@@ -17,6 +17,7 @@ import {
   Settings,
   Sparkles,
   Trash2,
+  TriangleAlert,
 } from "lucide-react";
 import { StaticSeededGradient } from "@openwork/ui/react";
 import {
@@ -44,6 +45,7 @@ import {
 } from "./integration-data";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { ItemSection } from "./item-list";
+import { githubDiscoveryResult } from "./github-discovery-result";
 
 function parseInstallationId(value: string | null) {
   if (!value) return null;
@@ -1001,7 +1003,7 @@ function GithubDiscoveryPhase({ connectorInstanceId, onBack }: { connectorInstan
     <DashboardPageTemplate
       icon={Sparkles}
       title={repoName ?? "Discover repository"}
-      description="Pick which plugins OpenWork should import from this repository."
+      description={applyMutation.data?.skippedSkills.length ? null : "Pick which plugins OpenWork should import from this repository."}
     >
       <div className="mb-6 flex items-center justify-between gap-3">
         <button
@@ -1249,17 +1251,23 @@ function DiscoveryAppliedState({
   skippedSkills: GithubSkippedSkill[];
   onDone: () => void;
 }) {
+  const result = githubDiscoveryResult(skippedSkills.length);
+  const partial = result.kind === "partial";
   return (
-    <div className="overflow-hidden rounded-2xl border border-emerald-100 bg-white">
+    <div className={partial ? "overflow-hidden rounded-2xl border border-[var(--den-list-line)] bg-white" : "overflow-hidden rounded-2xl border border-emerald-100 bg-white"}>
       <div className="flex items-start gap-4 px-6 py-5">
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
-          <CheckCircle2 className="h-5 w-5" />
-        </div>
+        {partial ? (
+          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-[var(--ow-warning)]" strokeWidth={1.5} aria-hidden />
+        ) : (
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
+            <CheckCircle2 className="h-5 w-5" />
+          </div>
+        )}
         <div className="min-w-0 flex-1">
           <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-gray-950">
-            Discovery applied
+            {result.title}
           </h2>
-          <p className="mt-1 text-[12.5px] leading-[1.6] text-gray-500">
+          <p hidden={partial} className="mt-1 text-[12.5px] leading-[1.6] text-gray-500">
             OpenWork created <span className="font-semibold text-gray-900">{createdPluginNames.length}</span> plugin{createdPluginNames.length === 1 ? "" : "s"},{" "}
             <span className="font-semibold text-gray-900">{createdMappingCount}</span> mapping{createdMappingCount === 1 ? "" : "s"}, and{" "}
             <span className="font-semibold text-gray-900">{materializedConfigObjectCount}</span> imported config object{materializedConfigObjectCount === 1 ? "" : "s"}.
@@ -1278,12 +1286,9 @@ function DiscoveryAppliedState({
             </div>
           ) : null}
 
-          {skippedSkills.length > 0 ? (
+          {result.skippedHeading ? (
             <div className="mt-4">
-              <ItemSection
-                variant="rule"
-                title={`${skippedSkills.length} skill${skippedSkills.length === 1 ? " was" : "s were"} not synced and kept the last synced version`}
-              >
+              <ItemSection variant="rule" heading="h3" title={result.skippedHeading}>
                 <ul className="mt-2 space-y-1 text-[13px] leading-5 text-[var(--dls-text-secondary)]">
                   {skippedSkills.map((skill) => (
                     <li key={skill.path}>

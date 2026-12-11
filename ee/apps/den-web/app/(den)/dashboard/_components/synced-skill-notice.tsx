@@ -24,10 +24,11 @@ export function SyncedSkillNotice({ path, repositoryUrl }: { path: string | null
         tone="neutral"
         presentation="inline"
         icon={Lock}
-        className="min-h-10 px-0! [&>svg]:stroke-[1.5]"
+        live={false}
+        className="min-h-10 px-0! [&>svg]:self-start [&>svg]:stroke-[1.5]"
         message={(
           <>
-            Read only. Synced from <span className="break-words font-medium">{repositoryName ?? "a connected repository"}</span>
+            Read only in OpenWork. Synced from <span className="break-words font-medium">{repositoryName ?? "a connected repository"}</span>
             {path ? <> at <code className="font-mono text-xs [overflow-wrap:anywhere]">{path}</code></> : null}
           </>
         )}

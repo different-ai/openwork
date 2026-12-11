@@ -5,6 +5,7 @@ import { composeSkillMarkdown, parseSkillMarkdown } from "@openwork-ee/utils";
 import { getErrorMessage, getRequestError, requestJson } from "../../_lib/den-flow";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { pluginQueryKeys } from "./plugin-data";
+import { isSourceManagedSkill } from "./skill-preview-model";
 
 export type DenSkill = {
   id: string;
@@ -69,7 +70,7 @@ export function parseSkillPayload(entry: unknown): DenSkill | null {
     body: parsed.body.trim(),
     rawSourceText,
     updatedAt,
-    syncedSource: entry.sourceMode === "connector" || stringValue(entry.connectorInstanceId)
+    syncedSource: isSourceManagedSkill(entry.sourceMode, entry.connectorInstanceId)
       ? { path: stringValue(entry.currentRelativePath) ?? null }
       : null,
   };

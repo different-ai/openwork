@@ -8,6 +8,7 @@ import { type ComponentProps, type ReactNode, useId, useRef, useState } from "re
 import { type ButtonSize, type ButtonVariant, buttonVariants, DenButton } from "../../_components/ui/button";
 import { DenNotice } from "../../_components/ui/notice";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
+import { itemMenuEntryState } from "./item-menu-entry";
 
 export function LinkButton({ variant = "secondary", size = "md", className = "", ...rest }: ComponentProps<typeof Link> & {
   variant?: ButtonVariant;
@@ -16,18 +17,19 @@ export function LinkButton({ variant = "secondary", size = "md", className = "",
   return <Link {...rest} className={buttonVariants({ variant, size, className: `gap-2 ${className}` })} />;
 }
 
-export function ItemSection({ title, meta, children, testId, variant = "default" }: {
+export function ItemSection({ title, meta, children, testId, variant = "default", heading: Heading = "h2" }: {
   title: string;
   meta?: ReactNode;
   children: ReactNode;
   testId?: string;
   variant?: "default" | "rule";
+  heading?: "h2" | "h3";
 }) {
   if (variant === "rule") {
     return (
       <section className="flex flex-col" data-testid={testId}>
         <div className="flex items-center justify-between gap-4 border-b border-[var(--den-list-line)] pb-1.5">
-          <h2 className="text-[13px] font-medium leading-5 text-[var(--dls-text-primary)]">{title}</h2>
+          <Heading className="text-[13px] font-medium leading-5 text-[var(--dls-text-primary)]">{title}</Heading>
           {meta ? <p className="text-[12px] leading-4 text-[var(--dls-text-secondary)]">{meta}</p> : null}
         </div>
         {children}
@@ -37,7 +39,7 @@ export function ItemSection({ title, meta, children, testId, variant = "default"
   return (
     <section className="flex flex-col gap-2.5" data-testid={testId}>
       <div className="flex items-center justify-between gap-4">
-        <h2 className="text-[13px] font-medium leading-5 text-[var(--dls-text-primary)]">{title}</h2>
+        <Heading className="text-[13px] font-medium leading-5 text-[var(--dls-text-primary)]">{title}</Heading>
         {meta ? <p className="text-[12px] leading-4 text-[var(--dls-text-secondary)]">{meta}</p> : null}
       </div>
       {children}
@@ -228,37 +230,40 @@ export function ItemMenu({ label, entries, size = "sm", testId }: { label: strin
       <Menu.Portal>
         <Menu.Positioner side="bottom" align="end" sideOffset={6} className="z-50">
           <Menu.Popup className="min-w-[160px] rounded-xl border border-gray-200 bg-white p-1 text-[13px] shadow-[0_8px_24px_rgba(15,23,42,0.08)] outline-none">
-            {entries.map((entry, index) => entry.href && !entry.disabledReason ? (
-              <Menu.Item
-                key={entry.label}
-                disabled={entry.disabled}
-                data-testid={entry.testId}
-                render={<Link href={entry.href} />}
-                className="flex cursor-pointer items-center rounded-lg px-3 py-2 text-gray-700 outline-none data-[highlighted]:bg-gray-50 data-[highlighted]:text-gray-900"
-              >
-                {entry.label}
-              </Menu.Item>
-            ) : (
-              <Menu.Item
-                key={entry.label}
-                disabled={entry.disabled || Boolean(entry.disabledReason)}
-                aria-label={entry.disabledReason ? entry.label : undefined}
-                aria-describedby={entry.disabledReason ? `${reasonId}-${index}` : undefined}
-                data-testid={entry.testId}
-                onClick={() => (entry.confirm ? setConfirming(entry) : void entry.onSelect?.())}
-                className={`flex cursor-pointer rounded-lg px-3 py-2 outline-none data-[disabled]:cursor-not-allowed data-[highlighted]:bg-gray-50 ${entry.disabledReason ? "flex-col items-start text-gray-600" : `items-center data-[disabled]:opacity-50 ${entry.destructive ? "text-red-600" : "text-gray-700 data-[highlighted]:text-gray-900"}`}`}
-              >
-                {entry.disabledReason ? (
-                  <>
-                    <span className="flex w-full items-center justify-between gap-3">
-                      {entry.label}
-                      <Lock className="size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-                    </span>
-                    <span id={`${reasonId}-${index}`} className="text-xs">{entry.disabledReason}</span>
-                  </>
-                ) : entry.label}
-              </Menu.Item>
-            ))}
+            {entries.map((entry, index) => {
+              const { href, disabled } = itemMenuEntryState(entry);
+              return href ? (
+                <Menu.Item
+                  key={entry.label}
+                  disabled={disabled}
+                  data-testid={entry.testId}
+                  render={<Link href={href} />}
+                  className="flex cursor-pointer items-center rounded-lg px-3 py-2 text-gray-700 outline-none data-[highlighted]:bg-gray-50 data-[highlighted]:text-gray-900"
+                >
+                  {entry.label}
+                </Menu.Item>
+              ) : (
+                <Menu.Item
+                  key={entry.label}
+                  disabled={disabled}
+                  aria-label={entry.disabledReason ? entry.label : undefined}
+                  aria-describedby={entry.disabledReason ? `${reasonId}-${index}` : undefined}
+                  data-testid={entry.testId}
+                  onClick={disabled ? undefined : () => (entry.confirm ? setConfirming(entry) : void entry.onSelect?.())}
+                  className={`flex rounded-lg px-3 py-2 ${entry.disabledReason ? "cursor-not-allowed flex-col items-start text-[var(--dls-text-secondary)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--dls-text-secondary)]" : `cursor-pointer items-center outline-none data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-gray-50 ${entry.destructive ? "text-red-600" : "text-gray-700 data-[highlighted]:text-gray-900"}`}`}
+                >
+                  {entry.disabledReason ? (
+                    <>
+                      <span className="flex w-full items-center justify-between gap-3 opacity-60">
+                        {entry.label}
+                        <Lock className="size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                      </span>
+                      <span id={`${reasonId}-${index}`} className="text-xs">{entry.disabledReason}</span>
+                    </>
+                  ) : entry.label}
+                </Menu.Item>
+              );
+            })}
           </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>
