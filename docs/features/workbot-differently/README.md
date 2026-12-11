@@ -6,7 +6,7 @@
 
 Den stores one Differently connection per organization: the HTTPS address, project ID, template, browser link mode (`native` or `gateway`), optional server version commit, and a project-scoped API key. Den encrypts the key at rest and never returns it to a browser. Members with **View OpenWork Models settings** or **Manage OpenWork Models** can read the Workbot settings. Organization admins need **Manage OpenWork Models** to save, test, or remove a connection.
 
-The runner needs only its existing Den callback settings, `HEADLESS_DEN_API_URL` and `HEADLESS_DEN_CALLBACK_TOKEN`. Setting up or editing a connection in Den needs no `HEADLESS_DIFFERENTLY_*` settings and no runner deploy.
+The runner needs only its existing Den callback settings: `HEADLESS_DEN_API_URL`, `HEADLESS_DEN_CALLBACK_TOKEN` and `HEADLESS_GRANT_KEY`, set together as before. Setting up or editing a connection in Den needs no `HEADLESS_DIFFERENTLY_*` settings and no runner deploy.
 
 1. In Differently, prepare a Linux Workbot desktop template with the current OpenWork desktop guest and browser bridge. Publish the template on the intended pools. Create a project and issue a project-scoped key.
 2. In Den Admin, turn on `workbotDifferently` with an organization override for one organization. Leave the deployment default off.
