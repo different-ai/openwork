@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
+import { randomBytes } from "node:crypto"
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -16,16 +17,18 @@ import { runResumableMigrations } from "../src/resumable-migrate.ts"
 import { supplementaryTextColumnsWithoutUtf8mb4, type Executor } from "../src/schema-repairs.ts"
 
 const fixtureUrl = process.env.OPENWORK_MIGRATION_TEST_MYSQL_URL
+const restrictedOnly = process.env.OPENWORK_MIGRATION_TEST_RESTRICTED_ONLY === "1"
+const restrictedCase = "packaged repair and runtime honor separate MySQL account grants"
 const packageDir = fileURLToPath(new URL("../", import.meta.url))
 const bootstrap = fileURLToPath(new URL("../dist/scripts/bootstrap.js", import.meta.url))
 const run = promisify(execFile)
 const original0235 = { hash: "b8143a47aa2b65fd21c1a49059b2c3fbd7fb9a5315b53883c7a15e7c29a17461", created_at: 1796107266480 }
 
-test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !fixtureUrl, timeout: 480_000 }, async (t) => {
-  assert.ok(fixtureUrl)
+test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !fixtureUrl && !restrictedOnly, timeout: 480_000 }, async (t) => {
+  assert.ok(fixtureUrl, "Restricted MySQL conformance requires OPENWORK_MIGRATION_TEST_MYSQL_URL")
   const config = localConnectionConfig(fixtureUrl)
   assert.match(config.database, /^exp_/)
-  assert.notEqual(config.port, 3306, "fault-injection fixture requires a dedicated non-default port")
+  if (!restrictedOnly) assert.notEqual(config.port, 3306, "full fault-injection fixture requires a dedicated non-default port")
   assert.equal(config.socketPath, undefined, "fault-injection fixture requires an explicit loopback port")
   const folder = fileURLToPath(new URL("../drizzle", import.meta.url))
   const { journal, migrations } = loadUpgradePlan(folder)
@@ -40,13 +43,12 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
   assert.deepEqual(expected[234], original0235, "must exercise the original five-packet .76 migration")
   assert.equal(plan[234].sql.length, 5)
   const admin = await mysql.createConnection({ ...config, database: undefined })
-  let sequence = 0
 
   async function database(body: (db: Executor, env: NodeJS.ProcessEnv, disconnect: () => Promise<void>) => Promise<void>, defaults = "") {
-    const name = `exp_resumable_${process.pid}_${sequence++}`
-    await admin.query(`CREATE DATABASE \`${name}\` ${defaults}`)
+    const name = `exp_resumable_${randomBytes(6).toString("hex")}`
     const connect = () => mysql.createConnection({ ...config, database: name, multipleStatements: true })
-    let conn: mysql.Connection | undefined = await connect()
+    let conn: mysql.Connection | undefined
+    let createdDb = false
     async function disconnect() {
       await conn?.end()
       conn = undefined
@@ -64,9 +66,15 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
         if (!conn) await connection.end()
       }
     } }
-    try { await body(db, env, disconnect) } finally {
-      await disconnect()
-      await admin.query(`DROP DATABASE \`${name}\``)
+    try {
+      await admin.query(`CREATE DATABASE \`${name}\` ${defaults}`)
+      createdDb = true
+      conn = await connect()
+      await body(db, env, disconnect)
+    } finally {
+      try { await disconnect() } finally {
+        if (createdDb) await admin.query(`DROP DATABASE \`${name}\``)
+      }
     }
   }
 
@@ -117,12 +125,16 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
 
   try {
     const [server] = await admin.query<mysql.RowDataPacket[]>("SELECT VERSION() AS version, @@session.time_zone AS tz, @@lower_case_table_names AS case_mode")
-    assert.match(String(server[0]?.version), /^8\.(?:0|4)\./)
-    assert.equal(server[0]?.tz, "+00:00")
+    assert.match(String(server[0]?.version), restrictedOnly ? /^8\.4\./ : /^8\.(?:0|4)\./)
+    if (!restrictedOnly) assert.equal(server[0]?.tz, "+00:00")
     t.diagnostic(`native MySQL ${server[0]?.version}; lower_case_table_names=${server[0]?.case_mode}; time_zone=${server[0]?.tz}`)
     const [[peer]] = await admin.query<mysql.RowDataPacket[]>("SELECT SUBSTRING_INDEX(USER(), '@', -1) AS host")
     const accountHost: unknown = peer?.host
     assert.equal(typeof accountHost, "string")
+    if (restrictedOnly) {
+      await t.test(restrictedCase, () => database(restrictedAccounts))
+      return
+    }
 
     await t.test("packaged .75 upgrade preserves data, records canonical receipts, then no-ops", async () => database(async (db, env) => {
       await seed(db)
@@ -294,7 +306,7 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
 
     await t.test("fresh legacy database with restricted ALTER privileges fails before creating any tables", () => database(async (db, env) => {
       const url = new URL(env.DATABASE_URL!)
-      const user = `exp_utf8_contract_${process.pid}`
+      const user = `exp_utf8_${randomBytes(6).toString("hex")}`
       const password = "fixture-restricted-migration"
       await admin.query("CREATE USER ?@? IDENTIFIED BY ?", [user, accountHost, password])
       try {
@@ -322,16 +334,19 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
       assert.deepEqual(await readLiteral(), [{ bytes, charset: "utf8mb4" }])
     }, "CHARACTER SET utf8mb3"))
 
-    await t.test("packaged repair and runtime honor separate MySQL account grants", () => database(async (db, env) => {
+    async function restrictedAccounts(db: Executor, env: NodeJS.ProcessEnv) {
       const root = await import("../dist/index.js")
       const { PluginTable } = await import("../dist/schema.js")
       const url = new URL(env.DATABASE_URL!)
       const schema = url.pathname.slice(1)
       const migrator = `${schema}_m`
       const runtime = `${schema}_r`
-      await admin.query("CREATE USER ?@? IDENTIFIED BY ?", [migrator, accountHost, "fixture-migration"])
+      const createdUsers: string[] = []
       try {
+        await admin.query("CREATE USER ?@? IDENTIFIED BY ?", [migrator, accountHost, "fixture-migration"])
+        createdUsers.push(migrator)
         await admin.query("CREATE USER ?@? IDENTIFIED BY ?", [runtime, accountHost, "fixture-runtime"])
+        createdUsers.push(runtime)
         await admin.query(`GRANT ALL ON \`${schema}\`.* TO ?@?`, [migrator, accountHost])
         url.username = migrator
         url.password = "fixture-migration"
@@ -409,9 +424,10 @@ test("resumable Helm and Cloud migrations on disposable native MySQL", { skip: !
           await migrationConnection.end()
         }
       } finally {
-        await admin.query("DROP USER IF EXISTS ?@?, ?@?", [runtime, accountHost, migrator, accountHost])
+        for (const user of createdUsers) await admin.query("DROP USER IF EXISTS ?@?", [user, accountHost])
       }
-    }))
+    }
+    await t.test(restrictedCase, () => database(restrictedAccounts))
 
     await t.test("packaged bootstrap refuses to convert without an explicit writer acknowledgement", async () => database(async (db, env) => {
       await helm(env)

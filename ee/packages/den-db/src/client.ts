@@ -445,11 +445,62 @@ export function createDenDb(input: {
   return { client, readClient, db: route(primary, replica) }
 }
 
-/** Read-only startup probe. Cancellation destroys only this attempt's TCP connection. */
-export async function probeSupplementaryTextStorage(client: ReturnType<typeof createDenDb>["client"], signal?: AbortSignal) {
+type ProbePool = Pick<mysql.Pool, "getConnection">
+type ProbeAcquisitionResult = { connection?: mysql.PoolConnection } | { error: unknown }
+type ProbeWaiter = (result: ProbeAcquisitionResult) => void
+const pendingProbeAcquisitions = new WeakMap<ProbePool, Set<ProbeWaiter>>()
+
+function pendingProbeAcquisition(pool: ProbePool) {
+  const existing = pendingProbeAcquisitions.get(pool)
+  if (existing) return existing
+  const waiters = new Set<ProbeWaiter>()
+  pendingProbeAcquisitions.set(pool, waiters)
+  void Promise.resolve().then(() => pool.getConnection()).then((connection) => {
+    pendingProbeAcquisitions.delete(pool)
+    const [claimant, ...remaining] = waiters
+    if (claimant) claimant({ connection })
+    else connection.release()
+    for (const waiter of remaining) waiter({})
+  }, (error: unknown) => {
+    pendingProbeAcquisitions.delete(pool)
+    for (const waiter of waiters) waiter({ error })
+  })
+  return waiters
+}
+
+async function acquireProbeConnection(pool: ProbePool, signal?: AbortSignal) {
+  for (;;) {
+    signal?.throwIfAborted()
+    const pending = pendingProbeAcquisition(pool)
+    const connection = await new Promise<mysql.PoolConnection | undefined>((resolve, reject) => {
+      function detach() {
+        pending.delete(settle)
+        signal?.removeEventListener("abort", abort)
+      }
+      function abort() {
+        detach()
+        reject(signal?.reason)
+      }
+      function settle(result: ProbeAcquisitionResult) {
+        detach()
+        if ("error" in result) reject(result.error)
+        else resolve(result.connection)
+      }
+      pending.add(settle)
+      signal?.addEventListener("abort", abort, { once: true })
+    })
+    if (connection) return connection
+  }
+}
+
+/** Read-only startup probe. Timed-out attempts share a queued acquisition and cancel only a leased connection. */
+export async function probeSupplementaryTextStorage(client: Client | ProbePool, signal?: AbortSignal) {
   if (client instanceof Client) return []
-  signal?.throwIfAborted()
-  const connection = await client.getConnection()
+  const connection = await acquireProbeConnection(client, signal)
+  if (signal?.aborted) {
+    connection.release()
+    signal.throwIfAborted()
+  }
   let destroyed = false
   const cancel = () => {
     if (destroyed) return

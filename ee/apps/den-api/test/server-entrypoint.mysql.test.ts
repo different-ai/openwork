@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { execFile, spawn } from "node:child_process"
+import { randomBytes } from "node:crypto"
 import { once } from "node:events"
 import { fileURLToPath } from "node:url"
 import test from "node:test"
@@ -24,18 +25,29 @@ async function eventually<T>(check: () => T | Promise<T>, diagnostics: () => str
 }
 
 test(`the ${packaged ? "packaged" : "source"} Den API entrypoint serves health but fences real routes until MySQL clears startup`, {
-  skip: !fixtureUrl,
+  skip: !fixtureUrl && !packaged,
   timeout: 100_000,
 }, async () => {
-  assert.ok(fixtureUrl)
+  assert.ok(fixtureUrl, "Packaged startup conformance requires DEN_STARTUP_TEST_MYSQL_URL")
   const url = new URL(fixtureUrl)
   assert.equal(url.protocol, "mysql:")
   assert.ok(["127.0.0.1", "localhost"].includes(url.hostname) && !url.search)
-  const schema = `exp_den_startup_${process.pid}`
+  const schema = `exp_den_startup_${randomBytes(6).toString("hex")}`
+  const runtimeUser = `${schema}_r`
+  const runtimePassword = randomBytes(18).toString("hex")
   const { client } = createDenDb({ databaseUrl: url.href, mode: "mysql" })
   assert.ok("getConnection" in client)
+  let createdDb = false
+  const createdUsers: Array<[user: string, host: string]> = []
   try {
+    const [peerRows] = await client.query("SELECT SUBSTRING_INDEX(USER(), '@', -1) AS host, VERSION() AS version")
+    assert.ok(Array.isArray(peerRows))
+    const [peer] = peerRows
+    assert.ok(peer && "host" in peer && typeof peer.host === "string")
+    if (packaged) assert.ok("version" in peer && /^8\.4\./.test(String(peer.version)), "MySQL 8.4 required")
+    const accountHost = peer.host
     await client.query(`CREATE DATABASE \`${schema}\` CHARACTER SET utf8mb4`)
+    createdDb = true
     url.pathname = `/${schema}`
     const env = {
       PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: "production",
@@ -45,6 +57,24 @@ test(`the ${packaged ? "packaged" : "source"} Den API entrypoint serves health b
       BETTER_AUTH_URL: "http://127.0.0.1:8790",
     }
     await run(process.execPath, [bootstrap], { env, timeout: 30_000 })
+    await client.query("CREATE USER ?@? IDENTIFIED BY ?", [runtimeUser, accountHost, runtimePassword])
+    createdUsers.push([runtimeUser, accountHost])
+    const [tables] = await client.query("SELECT table_name AS name FROM information_schema.TABLES WHERE table_schema = ? AND LEFT(table_name, 2) <> '__'", [schema])
+    assert.ok(Array.isArray(tables) && tables.length > 0)
+    for (const table of tables) {
+      assert.ok("name" in table && typeof table.name === "string" && /^[a-zA-Z0-9_]+$/.test(table.name))
+      await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON \`${schema}\`.\`${table.name}\` TO ?@?`, [runtimeUser, accountHost])
+    }
+    url.username = runtimeUser
+    url.password = runtimePassword
+    env.DATABASE_URL = url.href
+    const { client: runtimeClient } = createDenDb({ databaseUrl: url.href, mode: "mysql" })
+    assert.ok("end" in runtimeClient)
+    try {
+      await assert.rejects(runtimeClient.query("SELECT 1 FROM __openwork_supplementary_text_repair"), { errno: 1142 })
+    } finally {
+      await runtimeClient.end()
+    }
     const lock = await client.getConnection()
     try {
       await lock.query(`LOCK TABLES \`${schema}\`.den_instance WRITE`)
@@ -90,6 +120,14 @@ test(`the ${packaged ? "packaged" : "source"} Den API entrypoint serves health b
       lock.destroy()
     }
   } finally {
-    try { await client.query(`DROP DATABASE IF EXISTS \`${schema}\``) } finally { await client.end() }
+    try {
+      for (const user of createdUsers) await client.query("DROP USER IF EXISTS ?@?", user)
+    } finally {
+      try {
+        if (createdDb) await client.query(`DROP DATABASE IF EXISTS \`${schema}\``)
+      } finally {
+        await client.end()
+      }
+    }
   }
 })
