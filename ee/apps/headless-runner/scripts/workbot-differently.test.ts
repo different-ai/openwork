@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { differentlyPolicy, routeWorkbotComputers } from "../src/workbot-computers.js"
+import { differentlyPolicy } from "../src/sandbox-links.js"
+import { routeSessionComputers } from "../src/session-computers.js"
 import { loadConfig } from "../src/config.js"
 import { Store } from "../src/store.js"
 import { nodeSqlite } from "../src/node-sqlite.js"
@@ -37,9 +38,9 @@ test("Den rollout is checked on each new create and the Differently key must bel
   let projectId = config.projectId
   const policy = differentlyPolicy(config, async (url, init) => {
     if (String(url).startsWith(config.denApiUrl)) {
-      assert.equal(String(url), "https://den.test/v1/headless/workbot-differently/org_example")
+      assert.equal(String(url), "https://den.test/v1/headless/sandbox-link/org_example?use=workbot_computer")
       assert.equal(new Headers(init?.headers).get("Authorization"), `Bearer ${config.callbackToken}`)
-      return Response.json({ enabled })
+      return Response.json({ use: "workbot_computer", backend: "builtin", enabled, portable: false, source: "none", reason: "not_configured" })
     }
     assert.equal(String(url), "https://differently.test/v1/me")
     assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-key")
@@ -92,13 +93,13 @@ test("the pilot binds once before use, stays isolated and reopens and deletes it
     enabled: async () => enabled, verifyProject: async () => {},
     verifyTemplate: async () => { verifications++ },
   }
-  const open = (routed: ReturnType<typeof routeWorkbotComputers>, id: string) => routed.desktopViewer?.(id, {
+  const open = (routed: ReturnType<typeof routeSessionComputers>, id: string) => routed.desktopViewer?.(id, {
     view: "computer", control: false, origin: "https://workbot.test",
   })
   for (const id of ["hs_wb_pilot", "hs_wb_existing", "hs_wb_other", "hs_wb_disabled"]) {
     store.putSession(id, { desktop: true, computer: true, owner: "wb:example", differentlyOrganizationId: id === "hs_wb_other" ? "org_other" : "org_example" })
   }
-  const routed = routeWorkbotComputers({ store, pilot, legacy })
+  const routed = routeSessionComputers({ store, pilot, legacy })
   const concurrent = await Promise.all([open(routed, "hs_wb_pilot"), open(routed, "hs_wb_pilot")])
   assert.deepEqual(concurrent.map(value => value?.state === "connected" && value.url), ["wss://differently.test", "wss://differently.test"])
   assert.equal(verifications, 1)
@@ -108,12 +109,12 @@ test("the pilot binds once before use, stays isolated and reopens and deletes it
   enabled = false
   store.close()
   store = new Store(nodeSqlite(path))
-  const restarted = routeWorkbotComputers({ store, pilot, legacy })
+  const restarted = routeSessionComputers({ store, pilot, legacy })
   assert.equal((await restarted.run("hs_wb_disabled", "bash", {})).output, "legacy")
   assert.equal((await restarted.run("hs_wb_pilot", "bash", {})).output, "differently")
   await restarted.delete("hs_wb_pilot")
   assert.equal(differently.counts().deleted, 1)
   // Misconfiguration cannot hand the same conversation back to the legacy provider.
-  const changed = routeWorkbotComputers({ store, pilot: { ...pilot, backend: "differently:other-project" }, legacy })
+  const changed = routeSessionComputers({ store, pilot: { ...pilot, backend: "differently:other-project" }, legacy })
   await assert.rejects(changed.run("hs_wb_pilot", "bash", {}), { code: "differently_connection" })
 })

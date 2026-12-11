@@ -10,6 +10,7 @@ import {
   type RunnerRepeatLimits,
 } from "../headless-runner/client.js"
 import { isModelAccessRefusal } from "../headless-runner/model-access-refusal.js"
+import { sandboxSessionFields, type SandboxLinkResolver } from "../sandbox-link/runner-session.js"
 
 export { headlessRunnerConfig, stepLabel }
 export type HeadlessDeps = HeadlessRunnerDeps
@@ -137,6 +138,7 @@ const unknownSession: RunnerFailure = { ok: false, error: "unknown_session", ret
 
 export type SlackRunnerOptions = {
   stepTurns?: () => Promise<boolean>
+  resolveSandboxLink?: SandboxLinkResolver
 }
 
 export function slackRunnerForActor(actor: HeadlessRunnerActor, suppliedDeps: HeadlessDeps | null = slackHeadlessDeps()): SlackRunner {
@@ -243,7 +245,10 @@ export function createSlackRunner(
         return { ok: true, sessionId }
       }
       const sessionSettings = input.settings ? (({ mcpScopes: _scopes, ...rest }) => rest)(input.settings) : undefined
-      const created = await client.createSession({ title: input.title, repeats: SLACK_REPEAT_LIMITS, ...sessionSettings })
+      const sandboxSettings = sessionSettings?.computer
+        ? await sandboxSessionFields(actor.organizationId, actor.userId, options.resolveSandboxLink)
+        : {}
+      const created = await client.createSession({ title: input.title, repeats: SLACK_REPEAT_LIMITS, ...sessionSettings, ...sandboxSettings })
       if (!created.ok) return retryable(`headless_create_${created.status}`)
       return { ok: true, sessionId: created.value.id }
     },

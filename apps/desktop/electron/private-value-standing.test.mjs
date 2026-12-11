@@ -21,6 +21,10 @@ const ASKED = { field: "text", ask: "Account number" };
 const DENY_TERMINAL = { action: "private_value_terminal", resource: "*", effect: "deny", source: "Everyone" };
 const rule = (action, effect, resource = "*", source = "Everyone") => ({ action, resource, effect, source });
 
+const empty = { commands: [], grants: [], places: [], askAnyway: [] };
+const offers = (card) => card.limits.decision.offers.filter((o) => o.available).map((o) => o.scope);
+const seedExact = (standing, target, field, command, site) => standing.grant(MEMBER, [{ key: JSON.stringify([target, field, command]), site, field, command }]);
+
 async function world({ rules = [DENY_TERMINAL], scope = MEMBER, enabled = true, answer = { approved: true, values: [null], keep: [false] }, folder } = {}) {
   const dir = folder ?? await mkdtemp(path.join(os.tmpdir(), "pv-standing-"));
   const state = { policy: /** @type {unknown} */ ({ enabled, rules, scope }), switches: { commands: true, paste: true, keep: true }, asked: [], records: [], events: [],
@@ -40,7 +44,7 @@ async function world({ rules = [DENY_TERMINAL], scope = MEMBER, enabled = true, 
     policyMs: 0,
   });
   const approve = (fills, site = SITE, sessionId = "chat") => values.approve(sessionId, { site, fills }, new AbortController().signal);
-  const use = (target, fills, sessionId = "chat") => values.approve(sessionId, { use: target, fills }, new AbortController().signal);
+  const use = (target, fills, sessionId = "chat") => values.approve(sessionId, { use: target, fills, workspace: HOME }, new AbortController().signal);
   return { dir, values, state, standing, sources, approve, use, done: () => rm(dir, { recursive: true, force: true }) };
 }
 
@@ -144,24 +148,25 @@ test("Settings lists what is kept out of the terminal, and only a general-purpos
   await done();
 });
 
-test("once and this chat keep nothing on disk; always is kept for exactly that source and use, and raises no card until it is removed", async () => {
+test("once and this chat keep nothing on disk; a legacy Always still covers exactly its source and use until removed", async () => {
   const once = await world();
   assert.equal((await once.approve([OP])).approved, true);
-  assert.deepEqual(once.state.asked[0].limits, { everyTime: false, paste: true, keep: true, everywhere: true, remember: true });
+  assert.deepEqual(offers(once.state.asked[0]), ["once", "chat", "always"]);
   once.state.answer = { approved: true, values: [null], keep: [false], scope: "chat" };
   await once.approve([OP]);
-  assert.deepEqual(await once.standing.read(MEMBER), { commands: [], grants: [] });
-  assert.equal(once.state.asked.length, 2, "this chat's Always is the broker's to hold, in memory: this host keeps none of it");
+  assert.deepEqual(await once.standing.read(MEMBER), empty);
+  assert.equal(once.state.asked.length, 2, "the host keeps this chat's grant in memory only");
   assert.deepEqual(once.state.events, []);
   await once.done();
 
   const { values, state, approve, use, standing, dir, done } = await world({ answer: { approved: true, values: [null], keep: [false], scope: "always" } });
-  assert.equal((await approve([OP])).approved, true);
-  assert.deepEqual(state.events, [{ at: 0, kind: "always_granted", target: SITE, field: "password", program: "op" }]);
+  await seedExact(standing, ["site", SITE], "password", OP.command, SITE);
+  assert.equal((await approve([OP])).scope, "always");
+  assert.deepEqual(state.events, []);
   const [grant] = (await standing.read(MEMBER)).grants;
   assert.deepEqual([grant.site, grant.field, grant.command, grant.at], [SITE, "password", OP.command, 1_000]);
   assert.deepEqual(await approve([OP], SITE, "another chat"), { approved: true, values: [null], keep: [false], scope: "always" });
-  assert.equal(state.asked.length, 1, "the same source into the same field on the same site, in any chat, is not asked again");
+  assert.equal(state.asked.length, 0, "the same source into the same field on the same site, in any chat, is not asked again");
 
   // Anything else about it is a new approval.
   state.answer = { approved: false, values: [], keep: [] };
@@ -180,7 +185,7 @@ test("once and this chat keep nothing on disk; always is kept for exactly that s
   ];
   for (const [index, ask] of changed.entries()) {
     assert.equal((await ask()).approved, false, `change ${index}`);
-    assert.equal(state.asked.length, 2 + index, `change ${index} raised a card`);
+    assert.equal(state.asked.length, 1 + index, `change ${index} raised a card`);
   }
 
   // Kept across a restart, and for this member alone.
@@ -192,7 +197,7 @@ test("once and this chat keep nothing on disk; always is kept for exactly that s
   assert.equal(someoneElse.state.asked.length, 1, "another member on this computer inherits nothing");
   const signedOut = await world({ folder: dir, scope: null, answer: { approved: false, values: [], keep: [] } });
   await signedOut.approve([OP]);
-  assert.deepEqual(signedOut.state.asked[0].limits, { everyTime: false, paste: true, keep: true }, "with no verified member nothing is kept and nothing is offered to keep");
+  assert.deepEqual(offers(signedOut.state.asked[0]), ["once", "chat"], "with no verified member no standing approval is offered");
 
   // Listed with no value, and gone once removed.
   const listed = (await values.list()).always;
@@ -206,18 +211,17 @@ test("once and this chat keep nothing on disk; always is kept for exactly that s
   await done();
 });
 
-test("an Always for a program or a request covers that exact command or that exact request", async () => {
-  const { state, use, done } = await world({ answer: { approved: true, values: [null], keep: [false], scope: "always" } });
+test("a legacy Always for a program or a request covers that exact command or that exact request", async () => {
+  const { state, use, standing, done } = await world({ answer: { approved: true, values: [null], keep: [false], scope: "always" } });
   const token = { field: "$DEPLOY_TOKEN", command: OP.command };
   const run = { kind: "run", command: ["node", "deploy.mjs", "--env", "staging"] };
   const request = { kind: "request", method: "POST", url: "https://api.example/v1/deploy", origin: "https://api.example", digest: "a".repeat(64) };
   const header = { field: "header Authorization", command: OP.command };
-  await use(run, [token]);
-  await use(request, [header]);
-  assert.equal(state.asked.length, 2);
+  await seedExact(standing, ["run", run.command], token.field, OP.command, `run ${run.command.join(" ")}`);
+  await seedExact(standing, ["request", request.method, request.url, request.digest], header.field, OP.command, `${request.method} ${request.url}`);
   assert.equal((await use(run, [token])).scope, "always");
   assert.equal((await use(request, [header])).scope, "always");
-  assert.equal(state.asked.length, 2);
+  assert.equal(state.asked.length, 0);
   state.answer = { approved: false, values: [], keep: [] };
   const others = [
     [{ kind: "run", command: ["node", "deploy.mjs", "--env", "production"] }, [token]],
@@ -231,14 +235,13 @@ test("an Always for a program or a request covers that exact command or that exa
   ];
   for (const [index, [target, fills]] of others.entries()) {
     await use(target, fills);
-    assert.equal(state.asked.length, 3 + index, `use ${index} raised a card`);
+    assert.equal(state.asked.length, 1 + index, `use ${index} raised a card`);
   }
-  // A request whose whole shape is not known, or one that keeps a value from its answer, is never standing.
+  // The old exact approval does not cover a request with an unknown shape.
   const { digest, ...shapeless } = request;
-  await use(shapeless, [header]);
-  assert.equal(state.asked.at(-1).limits.everywhere, undefined);
+  assert.equal((await use(shapeless, [header])).approved, false);
   await use({ ...request, seal: [{ name: "API_TOKEN", from: "access_token", for: "https://api.example" }] }, [{ field: "request body", command: OP.command }]);
-  assert.equal(state.asked.at(-1).limits.everywhere, undefined);
+  assert.deepEqual(offers(state.asked.at(-1)), ["once"]);
   await done();
 });
 
@@ -254,24 +257,24 @@ test("an Always never outranks the organization or the person's own switch, and 
     state.policy = { enabled: true, rules, scope: MEMBER };
     const refused = await approve([OP]);
     assert.deepEqual([refused.approved, refused.refused?.code], [false, code], name);
-    assert.equal((await values.list()).always[0].blocked, true, name);
+    assert.equal((await values.list()).secrets[0].uses[0].blocked, true, name);
   }
   assert.equal(state.asked.length, 1);
 
   state.policy = { enabled: true, rules: [DENY_TERMINAL, rule("private_value_fill", "ask")], scope: MEMBER };
   await approve([OP]);
   assert.equal(state.asked.length, 2, "an organization that asks every time gets its card, whatever was kept");
-  assert.deepEqual(state.asked[1].limits, { everyTime: true, paste: true, keep: true, remember: true });
+  assert.deepEqual(offers(state.asked[1]), ["once"]);
   assert.equal((await values.list()).organization.fills, "ask");
 
   state.policy = { enabled: false, rules: [], scope: MEMBER };
   assert.deepEqual(await approve([OP]), { approved: false, values: [], keep: [] }, "with the feature off nothing is used, kept or not");
-  assert.equal((await standing.read(MEMBER)).grants.length, 1, "and what was kept is not thrown away by a flag");
+  assert.equal((await standing.read(MEMBER)).places.length, 1, "and what was kept is not thrown away by a flag");
 
   state.policy = { enabled: true, rules: [DENY_TERMINAL], scope: MEMBER };
   assert.equal((await approve([OP])).scope, "always");
   assert.deepEqual(await values.setSwitch("commands", false), { ok: true });
-  assert.deepEqual(await standing.read(MEMBER), { commands: [], grants: [] });
+  assert.deepEqual(await standing.read(MEMBER), empty);
   assert.equal(state.events.at(-1).kind, "always_revoked");
   assert.equal((await approve([OP])).refused?.code, "value_commands_off");
   await values.setSwitch("commands", true);
@@ -280,7 +283,7 @@ test("an Always never outranks the organization or the person's own switch, and 
   for (const fills of [[ASKED], [{ ...BW, needs: "BW_SESSION" }, { unlock: "BW_SESSION", program: BW.command[0], ask: "Bitwarden session key" }]]) {
     state.answer = { approved: true, values: fills.map(() => "made-up-pasted-value"), keep: fills.map(() => false), scope: "always" };
     assert.equal((await approve(fills)).approved, true);
-    assert.equal(state.asked.at(-1).limits.everywhere, undefined);
+    assert.deepEqual(offers(state.asked.at(-1)), ["once", "chat"]);
   }
   assert.deepEqual((await standing.read(MEMBER)).grants, []);
   await done();
@@ -290,8 +293,8 @@ test("a sign-in that changes while the card is open keeps nothing for either mem
   const { state, approve, standing, done } = await world({ answer: { approved: true, values: [null], keep: [false], scope: "always", remember: [true] } });
   state.onAsk = () => { state.policy = { enabled: true, rules: [DENY_TERMINAL], scope: OTHER_MEMBER }; };
   assert.equal((await approve([OP])).approved, true, "the card's yes still covers this one use");
-  assert.deepEqual(await standing.read(MEMBER), { commands: [], grants: [] });
-  assert.deepEqual(await standing.read(OTHER_MEMBER), { commands: [], grants: [] });
+  assert.deepEqual(await standing.read(MEMBER), empty);
+  assert.deepEqual(await standing.read(OTHER_MEMBER), empty);
   assert.deepEqual(state.events, []);
   await done();
 });
@@ -299,9 +302,10 @@ test("a sign-in that changes while the card is open keeps nothing for either mem
 test("a remembered command is a named source across chats and grants nothing: its card is still shown", async () => {
   const { values, state, approve, standing, dir, done } = await world({ answer: { approved: true, values: [null, null], keep: [false, false], remember: [true, false] } });
   await approve([OP, BW]);
-  const [entry] = (await standing.read(MEMBER)).commands;
+  assert.deepEqual((await standing.read(MEMBER)).commands, [], "the layered card never adds remembered commands");
+  const entry = await standing.remember(MEMBER, { command: OP.command, label: `password · ${SITE}` });
   assert.deepEqual([entry.command, entry.label, entry.at], [OP.command, `password · ${SITE}`, 1_000]);
-  assert.deepEqual(state.events, [{ at: 0, kind: "command_remembered", program: "op" }]);
+  assert.deepEqual(state.events, []);
   assert.deepEqual(await values.remembered(), [{ label: `password · ${SITE}`, command: OP.command }]);
 
   const later = await world({ folder: dir, answer: { approved: false, values: [], keep: [] } });
@@ -319,7 +323,7 @@ test("a remembered command is a named source across chats and grants nothing: it
   assert.deepEqual(await values.remove("remembered", "not-an-entry"), { ok: false });
   assert.deepEqual(await values.remove("remembered", entry.id), { ok: true });
   assert.deepEqual(state.events.at(-1), { at: 0, kind: "command_forgotten", program: "op" });
-  assert.deepEqual(await standing.read(MEMBER), { commands: [], grants: [] });
+  assert.deepEqual(await standing.read(MEMBER), empty);
   assert.deepEqual(await (await world({ folder: dir, scope: null })).values.remembered(), []);
   await done();
 });
@@ -334,7 +338,7 @@ test("nothing kept on disk holds a value, and a file that was changed by hand is
   assert.deepEqual(files, [`${privateValueAccountKey(MEMBER)}.json`]);
   const written = await readFile(path.join(dir, "standing", files[0]), "utf8");
   assert.doesNotMatch(written + await readFile(path.join(dir, "sources.json"), "utf8"), new RegExp(pasted));
-  assert.deepEqual(Object.keys(JSON.parse(written)).sort(), ["commands", "grants", "version"]);
+  assert.deepEqual(Object.keys(JSON.parse(written)).sort(), ["askAnyway", "commands", "grants", "places", "version"]);
 
   for (const broken of ["{not json", JSON.stringify({ version: 2, commands: [], grants: [] }), JSON.stringify({ version: 1, commands: [], grants: [{ id: "x", key: "k", site: SITE, field: "password", command: OP.command, at: 0 }] }),
     JSON.stringify({ version: 1, commands: [], grants: [{ id: "00000000-0000-4000-8000-000000000000", key: "k", site: SITE, field: "password", command: "op read", at: 0 }] })]) {
@@ -345,7 +349,7 @@ test("nothing kept on disk holds a value, and a file that was changed by hand is
     const before = state.asked.length;
     assert.equal((await approve([OP])).approved, false);
     assert.equal(state.asked.length, before + 1, "the card is asked");
-    assert.deepEqual(state.asked.at(-1).limits, { everyTime: false, paste: true, keep: true }, "and offers to keep nothing while the store cannot be read");
+    assert.deepEqual(offers(state.asked.at(-1)), ["once", "chat"], "and offers nothing standing while the store cannot be read");
   }
   for (const scope of [null, {}, { ...MEMBER, memberId: "" }, { ...MEMBER, baseUrl: "https://user:secret@den.example" }, { ...MEMBER, baseUrl: "file:///den" }]) assert.equal(privateValueAccountKey(scope), null);
   await done();
@@ -356,8 +360,8 @@ test("the audit log is told how long each yes held and which program or site, ne
   await approve([OP]);
   values.note("chat", { site: SITE, field: "password", source: "command", program: "op", result: "filled" });
   values.note("chat", { site: SITE, field: "password", source: "command", program: "op", result: "value_mismatch" });
-  assert.deepEqual(state.records.map((record) => [record.result, record.approval]), [["filled", "always"], ["value_mismatch", undefined]]);
-  assert.deepEqual(privateValueReport(state.records[0], "report-id-1"), { id: "report-id-1", at: "1970-01-01T00:00:00.000Z", site: SITE, field: "password", source: "command", program: "op", result: "filled", approval: "always" });
+  assert.deepEqual(state.records.map((record) => [record.result, record.approval]), [["filled", "always"], ["value_mismatch", "always"]]);
+  assert.deepEqual(privateValueReport(state.records[0], "report-id-1"), { id: "report-id-1", at: "1970-01-01T00:00:00.000Z", site: SITE, field: "password", source: "command", program: "op", result: "filled", approval: "always", secret: "the value from op", decidedBy: { layer: "member", name: "You" }, automatic: false });
 
   const run = { kind: "run", command: ["/usr/local/bin/node", "deploy.mjs", "--token-file", "/Users/example/private/path", "--note", "two words"] };
   state.answer = { approved: true, values: [null], keep: [false] };

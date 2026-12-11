@@ -1,5 +1,5 @@
 /** @jsxImportSource react */
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { act } from "react"
 import type { Root } from "react-dom/client"
@@ -9,13 +9,20 @@ import type { ComputerRequest } from "@openwork/types/desktop-ipc"
 let createRoot: typeof import("react-dom/client")["createRoot"]
 let ComputerRequestPanel: typeof import("../src/react-app/domains/session/computer/computer-request-panel")["ComputerRequestPanel"]
 const ownedDom = !GlobalRegistrator.isRegistered && typeof document === "undefined"
+let restoreBrowserLayout: (() => void) | undefined
 beforeAll(async () => {
   if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" })
+  const layout = await import(Bun.resolveSync("@base-ui/utils/useIsoLayoutEffect", Bun.resolveSync("@base-ui/react/popover", import.meta.dir)))
+  const browserLayout = (await import("react")).useLayoutEffect
+  if (layout.useIsoLayoutEffect !== browserLayout) {
+    const hook = spyOn(layout, "useIsoLayoutEffect").mockImplementation(browserLayout)
+    restoreBrowserLayout = () => hook.mockRestore()
+  }
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true)
   createRoot = (await import("react-dom/client")).createRoot
   ComputerRequestPanel = (await import("../src/react-app/domains/session/computer/computer-request-panel")).ComputerRequestPanel
 })
-afterAll(async () => { if (ownedDom) await GlobalRegistrator.unregister() })
+afterAll(async () => { restoreBrowserLayout?.(); if (ownedDom) await GlobalRegistrator.unregister() })
 let root: Root | null = null
 afterEach(async () => {
   if (root) await act(async () => root?.unmount())
@@ -550,4 +557,147 @@ test("with keeping turned off, a pasted value is never offered to be kept for th
   const open = await render(values([ASKED]))
   await paste(pasteFields(open)[0], "hunter2-pasted")
   expect(open.querySelector('[data-testid="session-computer-credential-keep"]')).not.toBeNull()
+})
+
+type Decision = NonNullable<NonNullable<ComputerRequest["credential"]>["decision"]>
+const baseDecision: Decision = {
+  title: { action: "run", place: "deploy.sh", secrets: ["DEPLOY_TOKEN"] }, state: "From op, into deploy.sh on This Mac.", suggested: "chat",
+  offers: [
+    { scope: "once", label: "Allow once", covers: "This use only.", available: true },
+    { scope: "chat", label: "Allow for this chat", covers: "Programs in this chat.", available: true },
+    { scope: "always", label: "Always allow in this workspace", covers: "Programs in this workspace.", available: true },
+  ],
+  trace: [{ layer: "organization", name: "Everyone at Acme", text: "Members decide.", effect: "passes" }, { layer: "chat", name: "This chat", text: "First use in this chat.", effect: "asks", decisive: true }], changedBy: "You can change this in Settings → Permissions.",
+}
+function card(overrides: Partial<Decision> = {}, fills: NonNullable<ComputerRequest["credential"]>["fills"] = [{ field: "$DEPLOY_TOKEN", command: ["op", "read", "op://Engineering/Deploy/token"] }]): ComputerRequest {
+  return { id: "decision-1", computer: "This Mac", placement: "local", reason: "credential", credential: { fills, use: { kind: "run", command: ["deploy.sh", "--stage", "example"] }, decision: { ...baseDecision, ...overrides } } }
+}
+const keypress = async (el: Element | null | undefined, key: string) => act(async () => { el?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })) })
+for (const [scope, wire, id] of [["once", "allow", "allow"], ["chat", "always", "always"], ["always", "always_everywhere", "always-everywhere"]] as const) {
+  test(`the suggested ${scope} action and More choices are fused in one primary, and the primary answers ${wire}`, async () => {
+    const container = await render(card({ suggested: scope }))
+    const shell = button(container, "primary")
+    const primary = button(container, id)
+    const more = button(container, "more")
+    expect([...shell?.querySelectorAll("button") ?? []]).toEqual([primary, more])
+    expect(primary?.dataset.primary).toBe("true")
+    expect(primary?.className).toContain("rounded-r-none")
+    expect(more?.className).toContain("rounded-l-none")
+    expect(more?.getAttribute("aria-label")).toBe("More choices")
+    expect(more?.getAttribute("aria-haspopup")).toBe("menu")
+    const { answers, press } = answersFrom(container)
+    try {
+      await press(id)
+      await press(scope === "once" ? "always" : "allow")
+      expect(answers).toEqual([wire, scope === "once" ? "always" : "allow"].map((answer) => ({ id: "decision-1", sessionId: "chat_1", answer })))
+    } finally { Reflect.deleteProperty(window, "__OPENWORK_ELECTRON__") }
+  })
+}
+
+test("a capped card's menu lists one compact row per choice and names the shared limit once", async () => {
+  const lock = "Everyone at Acme limits approvals to one chat."
+  const container = await render(card({ suggested: "always", lock, offers: baseDecision.offers.map((o) => o.scope === "always" ? { ...o, available: false, lockedReason: lock } : o) }))
+  expect(button(container, "always")?.dataset.primary).toBe("true")
+  const { answers } = answersFrom(container)
+  try {
+    await keypress(button(container, "more"), "ArrowDown")
+    const menu = document.querySelector('[data-testid="session-computer-credential-menu"]')
+    const items = [...menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []]
+    expect(items.map((item) => item.textContent)).toEqual(baseDecision.offers.map((o) => o.label))
+    expect(items.map((item) => item.title)).toEqual(["This use only.", "Programs in this chat.", lock])
+    expect(items[1]?.querySelector('[aria-label="Suggested"]')).not.toBeNull()
+    expect(items[2]?.querySelector('[aria-label="Locked"]')).not.toBeNull()
+    expect(items[2]?.getAttribute("aria-disabled")).toBe("true")
+    expect(menu?.textContent?.split(lock)).toHaveLength(2)
+    await act(async () => items[2]?.click())
+    await keypress(menu, "Escape")
+    expect(answers).toEqual([])
+  } finally { Reflect.deleteProperty(window, "__OPENWORK_ELECTRON__") }
+})
+
+test("choosing the longer offer in the menu answers without changing the suggested scope", async () => {
+  const container = await render(card())
+  const { answers } = answersFrom(container)
+  try {
+    await keypress(button(container, "more"), "ArrowDown")
+    const longer = document.querySelector<HTMLElement>('[role="menuitem"][data-testid="session-computer-credential-always-everywhere"]')
+    expect(longer).not.toBeNull()
+    await act(async () => longer?.click())
+    expect(answers).toEqual([{ id: "decision-1", sessionId: "chat_1", answer: "always_everywhere" }])
+    expect(button(container, "always")?.dataset.primary).toBe("true")
+  } finally { Reflect.deleteProperty(window, "__OPENWORK_ELECTRON__") }
+})
+
+test("only once has a plain primary and a neutral lock; hidden characters are revealed and warned about", async () => {
+  const lock = "Finance asks you every time."
+  const container = await render(card({ lock, title: { ...baseDecision.title, place: "deploy\u200B.sh" }, notice: { tone: "warning", text: "Requests with hidden characters can only be allowed once." }, offers: baseDecision.offers.map((o) => ({ ...o, available: o.scope === "once" })) }))
+  expect(button(container, "allow")?.dataset.primary).toBe("true")
+  expect([button(container, "always"), button(container, "always-everywhere"), button(container, "more"), button(container, "menu")]).toEqual([null, null, null, null])
+  expect(button(container, "lock")?.textContent).toBe(lock)
+  expect(button(container, "hidden")?.className).toContain("text-amber-11")
+  expect(button(container, "title")?.querySelector("mark")?.textContent).toBe("<U+200B>")
+})
+
+test("Technical details hides the command and source until opened; Why reports the deciding layer", async () => {
+  const container = await render(card())
+  expect(button(container, "title")?.textContent).toBe("Use DEPLOY_TOKEN to run deploy.sh?")
+  expect(button(container, "unseen")?.textContent).toBe("The model never sees this value.")
+  expect(container.textContent).not.toContain("--stage")
+  expect(container.textContent).not.toContain("op://Engineering")
+  await act(async () => button(container, "details")?.click())
+  expect(container.textContent).toContain("deploy.sh --stage example")
+  expect(container.textContent).toContain("op read op://Engineering/Deploy/token")
+  expect(container.textContent).toContain("As $DEPLOY_TOKEN")
+  await act(async () => button(container, "why")?.click())
+  const stack = document.querySelector('[aria-label="Why am I asked?"][data-slot="popover-content"]')
+  expect([...stack?.querySelectorAll("li") ?? []].map((row) => row.textContent)).toEqual(["Everyone at AcmeMembers decide.", "This chatDeciding ruleFirst use in this chat."])
+  expect(stack?.querySelector('[data-decisive="true"]')?.textContent).toContain("First use in this chat.")
+  expect(stack?.lastChild?.textContent).toBe(baseDecision.changedBy)
+})
+
+test("Enter chooses the suggested action and Escape dismisses, without stealing a button or field's Enter", async () => {
+  const container = await render(card())
+  const panel = container.querySelector('[data-testid="session-computer-request"]')
+  const { answers, press } = answersFrom(container)
+  try {
+    await keypress(panel, "Enter")
+    await keypress(panel, "Escape")
+    await keypress(button(container, "details"), "Enter")
+    await press("switch")
+    await paste(pasteFields(container)[0], "test-only")
+    await keypress(pasteFields(container)[0], "Enter")
+    expect(answers).toEqual(["always", "dismiss"].map((answer) => ({ sessionId: "chat_1", id: "decision-1", answer })))
+  } finally { Reflect.deleteProperty(window, "__OPENWORK_ELECTRON__") }
+})
+
+test("every required paste (including an unlock key) gates all choices, and the answer controls keeping", async () => {
+  const container = await render(card({}, [LOCKED, ASKED, KEY]))
+  const { answers, press } = answersFrom(container)
+  try {
+    expect(container.querySelector('[role="checkbox"]')).toBeNull()
+    for (const scope of ["always", "allow"]) {
+      const [value, key] = pasteFields(container)
+      expect(["allow", "always", "more"].map((id) => button(container, id)?.disabled)).toEqual([true, true, true])
+      await paste(value, "test-only-value")
+      expect(button(container, "always")?.disabled).toBe(true)
+      await paste(key, "test-only-key")
+      expect(button(container, "always")?.disabled).toBe(false)
+      await press(scope)
+      expect(value?.value).toBe("")
+      expect(key?.value).toBe("")
+    }
+    expect(answers).toEqual(["always", "allow"].map((answer) => ({ id: "decision-1", sessionId: "chat_1", answer, values: [null, "test-only-value", "test-only-key"], keep: [false, answer === "always", answer === "always"] })))
+  } finally { Reflect.deleteProperty(window, "__OPENWORK_ELECTRON__") }
+})
+
+test("pasting in place of the command leaves only Allow once, so no later run of that command is allowed by this answer", async () => {
+  const container = await render(card())
+  expect(button(container, "more")).not.toBeNull()
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="session-computer-credential-switch"]')?.click())
+  expect(button(container, "more")).toBeNull()
+  expect(button(container, "always")).toBeNull()
+  expect(button(container, "allow")?.dataset.primary).toBe("true")
+  expect(button(container, "allow")?.textContent).toContain("Allow once")
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="session-computer-credential-switch"]')?.click())
+  expect(button(container, "always")?.dataset.primary).toBe("true")
 })

@@ -113,6 +113,8 @@ workbot:
 
 Run the same render and upgrade commands. Check `kubectl --namespace "$NAMESPACE" get deployments,pods,ingress` for a ready `-workbot` Deployment and the Ingress for your Workbot hostname. In **Services**, check that Workbot is **Ready**. A ready pod alone does not prove Den API can reach the Workbot HTTPS endpoint.
 
+To run Workbot computers on your Differently server, see [Run sandboxes on your own server](/self-host/sandbox-link).
+
 ## Select the model and verify a member reply
 
 1. As an organization admin, open **Manage › Workbot** in your OpenWork dashboard. Under **Default model**, choose the Gateway model you granted to members and click **Save model**. Use **Check availability** to refresh the list if needed. **Test model** is a quick admin check and may use paid inference; it does not verify member access.

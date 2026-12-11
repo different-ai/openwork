@@ -18,8 +18,13 @@ const OTHER_RULES = [
   { action: "shell", resource: "rm *", effect: "deny", source: "Everyone" },
   { action: "webfetch", resource: "*.example.com", effect: "allow", source: "Everyone" },
 ];
-const said: (string | null)[] = [];
-const den: { features: { privateValues: boolean }; rules: unknown; status: number; member: unknown } = { features: { privateValues: true }, rules: [...OTHER_RULES, ...VALUE_RULES], status: 200, member: undefined };
+const LAYERS = {
+  version: 1, organization: "Acme",
+  everyone: [{ id: "all-programs", secret: "*", place: "programs", dial: "member_chat", locked: true }],
+  teams: [{ name: "Engineering", rules: [{ id: "deploy", secret: "DEPLOY_TOKEN", place: "site:example.com", dial: "ask_every_time" }] }],
+};
+const said: { privateValues: string | null; layers: string | null }[] = [];
+const den: { features: { privateValues: boolean }; rules: unknown; status: number; member?: unknown; layers?: unknown } = { features: { privateValues: true }, rules: [...OTHER_RULES, ...VALUE_RULES], status: 200 };
 const cleanup: (() => unknown)[] = [];
 let temp = "";
 let base = "";
@@ -32,8 +37,8 @@ beforeAll(async () => {
     const path = new URL(request.url).pathname;
     if (path === "/v1/org") return Response.json({ features: den.features });
     if (path !== "/v1/me/desktop-config") return new Response(null, { status: 404 });
-    said.push(request.headers.get(AGENT_PRIVATE_VALUES_CAPABILITY_HEADER));
-    return den.status === 200 ? Response.json({ agentPermissions: { rules: den.rules }, ...(den.member ? { browserUploadPermissions: den.member } : {}) }) : new Response(null, { status: den.status });
+    said.push({ privateValues: request.headers.get(AGENT_PRIVATE_VALUES_CAPABILITY_HEADER), layers: request.headers.get("X-OpenWork-Private-Value-Layers") });
+    return den.status === 200 ? Response.json({ agentPermissions: { rules: den.rules }, browserUploadPermissions: den.member, privateValueLayers: den.layers }) : new Response(null, { status: den.status });
   } });
   cleanup.push(() => organization.stop());
   denUrl = `http://127.0.0.1:${organization.port}`;
@@ -60,24 +65,41 @@ async function read(headers: Record<string, string> = { authorization: `Bearer $
 
 test("signed out, private values are off and the organization is never asked", async () => {
   expect((await read({})).status).toBe(401);
-  expect(await read()).toEqual({ status: 200, json: { enabled: false, scope: null, rules: [] } });
+  expect(await read()).toEqual({ status: 200, json: { enabled: false, scope: null, rules: [], layers: null } });
   expect(said).toEqual([]);
 });
 
-test("with the rollout on, the answer is the organization's private-value rules alone, read as a desktop that understands them", async () => {
+test("advertises both capabilities and returns null layers with an older Den's private-value rules", async () => {
   await managedDesktopPolicy(config).setSession({ baseUrl: denUrl, orgId: "org_fixture", token: "fixture-den-token" });
   said.length = 0;
-  expect(await read()).toEqual({ status: 200, json: { enabled: true, scope: null, rules: VALUE_RULES } });
-  expect(said.at(-1)).toBe("1");
+  expect(await read()).toEqual({ status: 200, json: { enabled: true, scope: null, rules: VALUE_RULES, layers: null } });
+  expect(said.at(-1)).toEqual({ privateValues: "1", layers: "1" });
   den.rules = OTHER_RULES;
-  expect(await read()).toEqual({ status: 200, json: { enabled: true, scope: null, rules: [] } });
+  expect(await read()).toEqual({ status: 200, json: { enabled: true, scope: null, rules: [], layers: null } });
+});
+
+test("passes the signed-in member's layered policy through and disables use if the next policy is malformed", async () => {
+  const member = { enabled: true, organizationId: "org_fixture", memberId: "member_fixture" };
+  Object.assign(den, { member, rules: VALUE_RULES, layers: LAYERS });
+  try {
+    await managedDesktopPolicy(config).setSession({ baseUrl: denUrl, orgId: member.organizationId, token: "fixture-den-token" });
+    const scope = { baseUrl: denUrl, organizationId: member.organizationId, memberId: member.memberId };
+    expect(await read()).toEqual({ status: 200, json: { enabled: true, scope, rules: VALUE_RULES, layers: LAYERS } });
+    for (const malformed of [null, { ...LAYERS, version: 2 }, { ...LAYERS, everyone: [...LAYERS.everyone, { id: "partial" }] }, { ...LAYERS, unexpected: true }]) {
+      den.layers = malformed;
+      expect(await read()).toEqual({ status: 200, json: { enabled: false, scope: null, rules: [], layers: null } });
+    }
+    const empty = { ...LAYERS, everyone: [], teams: [] };
+    den.layers = empty;
+    expect(await read()).toEqual({ status: 200, json: { enabled: true, scope, rules: VALUE_RULES, layers: empty } });
+  } finally { delete den.layers; delete den.member; }
 });
 
 test("with the rollout off, nothing is on and no rule is returned", async () => {
   den.rules = [...OTHER_RULES, ...VALUE_RULES];
   den.features.privateValues = false;
   try {
-    expect(await read()).toEqual({ status: 200, json: { enabled: false, scope: null, rules: [] } });
+    expect(await read()).toEqual({ status: 200, json: { enabled: false, scope: null, rules: [], layers: null } });
   } finally { den.features.privateValues = true; }
 });
 
@@ -89,17 +111,17 @@ test("rules that could not be read or understood are never an answer of on with 
     expect(JSON.stringify(answer.json)).not.toContain('"enabled":true');
   }
   Object.assign(den, { status: 200, rules: VALUE_RULES });
-  expect(await read()).toEqual({ status: 200, json: { enabled: true, scope: null, rules: VALUE_RULES } });
+  expect(await read()).toEqual({ status: 200, json: { enabled: true, scope: null, rules: VALUE_RULES, layers: null } });
 });
 
 test("the member a kept choice belongs to is named only as the organization verified it for this sign-in", async () => {
   try {
     den.member = { enabled: true, organizationId: "org_fixture", memberId: "member_fixture" };
-    expect(await read()).toEqual({ status: 200, json: { enabled: true, scope: { baseUrl: denUrl, organizationId: "org_fixture", memberId: "member_fixture" }, rules: VALUE_RULES } });
+    expect(await read()).toEqual({ status: 200, json: { enabled: true, scope: { baseUrl: denUrl, organizationId: "org_fixture", memberId: "member_fixture" }, rules: VALUE_RULES, layers: null } });
     den.member = { enabled: true, organizationId: "org_other", memberId: "member_fixture" };
-    expect(await read()).toEqual({ status: 200, json: { enabled: true, scope: null, rules: VALUE_RULES } });
+    expect(await read()).toEqual({ status: 200, json: { enabled: true, scope: null, rules: VALUE_RULES, layers: null } });
     den.features.privateValues = false;
     den.member = { enabled: true, organizationId: "org_fixture", memberId: "member_fixture" };
-    expect(await read()).toEqual({ status: 200, json: { enabled: false, scope: null, rules: [] } });
+    expect(await read()).toEqual({ status: 200, json: { enabled: false, scope: null, rules: [], layers: null } });
   } finally { den.member = undefined; den.features.privateValues = true; }
 });

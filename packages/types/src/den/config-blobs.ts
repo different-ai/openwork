@@ -69,6 +69,7 @@ export const CONFIG_AREA_KEYS = [
   "ai-gateway.byok",
   "desktop-policies",
   "settings.general",
+  "settings.sandbox-link",
   "settings.web-origins",
   "settings.advanced.collections",
   "members.agent-permissions",
