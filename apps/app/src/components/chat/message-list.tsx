@@ -124,6 +124,7 @@ import { dedupeRenderedTurnErrors, joinRecoveredReplies } from "@/react-app/doma
 import { builtMcpAppId, hasPreservedMcpAppResult, isNativeConnectionAppLaunch, McpAppFrame } from "@/components/chat/mcp-app-frame"
 import { ReasoningBlock } from "@/components/chat/reasoning-block"
 import { SubagentRunLine, useRunningSubagentIds } from "@/components/chat/subagent-run-line"
+import type { RunningJob } from "@/app/lib/background-shell-tasks"
 import { RemoteThreadRunLine } from "@/components/chat/remote-thread-run-line"
 import { isRemoteThreadStatusCheck, remoteThreadFromToolPart, type RemoteThreadStart } from "@/lib/remote-session-thread"
 import { useReviveRemoteThread } from "@/react-app/domains/session/remote-threads/remote-thread-store"
@@ -1890,6 +1891,8 @@ export interface RunSyncHealth {
 interface MessageListProps {
   messages: UIMessage[]
   messageIdReplacements?: ReadonlyMap<string, string>
+  runningJobs?: readonly RunningJob[]
+  hideBackgroundAgentsBanner?: boolean
   status: ThreadStatus
   activityStatus: SessionActivityStatus
   retryStatus?: RetryStatus | null
@@ -1909,7 +1912,7 @@ export function shouldShowRunReconnecting(status: ThreadStatus, syncDegraded: bo
   return status === "submitted" || status === "streaming" || status === "retrying"
 }
 
-export function MessageList({ messages, messageIdReplacements, status, activityStatus, retryStatus, syncHealth, viewport, sessionErrorHandled = false, trailing, fallbackRunStartedAt = null }: MessageListProps) {
+export function MessageList({ messages, messageIdReplacements, status, activityStatus, retryStatus, syncHealth, viewport, sessionErrorHandled = false, trailing, fallbackRunStartedAt = null, runningJobs, hideBackgroundAgentsBanner = false }: MessageListProps) {
   const { workspaceId, sessionId, onStopSubagentSession, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName } = useMessageList()
   const workingModel = React.useMemo<WorkingModel | null>(() => {
     const lastUser = messages.findLastIndex((message) => message.role === "user")
@@ -1925,7 +1928,7 @@ export function MessageList({ messages, messageIdReplacements, status, activityS
   const newestAppCallIds = React.useMemo(() => newestBuiltAppCallIds(messages), [messages])
   const delegatedIds = React.useMemo(() => [...new Set(messages.flatMap(message => message.parts)
     .filter(isToolUIPart).filter(isTaskToolPart).map(taskChildSessionId).filter((id): id is string => Boolean(id)))], [messages])
-  const runningHelperIds = useRunningSubagentIds(workspaceId, delegatedIds)
+  const runningHelperIds = useRunningSubagentIds(workspaceId, delegatedIds, runningJobs)
   const backgroundCount = runningHelperIds.length
   const foregroundHelperIds = React.useMemo(() => [...new Set(messages.flatMap(message => message.parts)
     .filter(isToolUIPart).filter(isTaskToolPart).filter(part => part.input?.background !== true)
@@ -2055,7 +2058,7 @@ export function MessageList({ messages, messageIdReplacements, status, activityS
         )
         }}
       >
-        {!runActive && backgroundCount > 0 && <div data-background-agents className="mx-auto flex w-full max-w-3xl items-center gap-3 px-2 py-2 text-sm text-muted-foreground md:px-10">
+        {!hideBackgroundAgentsBanner && !runActive && backgroundCount > 0 && <div data-background-agents className="mx-auto flex w-full max-w-3xl items-center gap-3 px-2 py-2 text-sm text-muted-foreground md:px-10">
           <span>{syncDegraded ? "Background activity — reconnecting…" : `${backgroundCount} ${backgroundCount === 1 ? "agent" : "agents"} running`}</span>
           {onStopSubagentSession && !syncDegraded ? (
             <button
@@ -2064,7 +2067,7 @@ export function MessageList({ messages, messageIdReplacements, status, activityS
               className="cursor-pointer text-xs text-muted-foreground/70 underline-offset-2 transition-colors hover:text-foreground hover:underline disabled:cursor-default disabled:opacity-50"
               onClick={() => {
                 setStoppingBackground(true)
-                void Promise.allSettled(runningHelperIds.map((id) => onStopSubagentSession(id)))
+                void Promise.allSettled(runningHelperIds.map((id) => Promise.resolve().then(() => onStopSubagentSession(id))))
                   .finally(() => setStoppingBackground(false))
               }}
             >

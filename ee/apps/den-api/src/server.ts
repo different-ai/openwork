@@ -107,7 +107,13 @@ appLogger.info("redis cache configured", {
 const bindHost = process.env.DEN_BIND_HOST?.trim()
 const server = serveDenHttp({ fetch: trackEventStreams(app.fetch), port: env.port, ...(bindHost ? { hostname: bindHost } : {}) }, (info) => {
   markServerListening()
-  appLogger.info("server listening", { component: "server", port: info.port, keep_alive_timeout_ms: DEN_HTTP_KEEP_ALIVE_TIMEOUT_MS })
+  appLogger.info("server listening", {
+    component: "server",
+    port: info.port,
+    keep_alive_timeout_ms: DEN_HTTP_KEEP_ALIVE_TIMEOUT_MS,
+    scim_rate_limit_enabled: !env.devMode,
+    scim_rate_limit_max: env.scimRateLimitMax,
+  })
 })
 
 if (!(server instanceof Server)) throw new Error("den-api expects an HTTP/1.1 server")
