@@ -287,7 +287,7 @@ test("requests integration metadata even without virtual owner markers", async (
   const { client, calls } = fixture([{ id: "openai/model-a" }], [])
   const [model] = await planTrueFoundryCatalog(client, "admin-test-key", loadCatalog)
   assert.deepEqual(model?.config.limit, limit)
-  assert.equal(model?.config.cost, undefined)
+  assert.deepEqual(model?.config.cost, cost)
   assert.equal(calls.length, 3)
 })
 
@@ -572,3 +572,25 @@ test("degraded discovery prices only exact OpenAI and Anthropic first-party IDs"
   assert.ok(catalog.every(({ config }) => config.pricingProvenance === undefined))
   assert.equal(discoveryWarning, "TrueFoundry model integration discovery unavailable (HTTP 403). 7 models have no verified upfront price.")
 })
+
+
+for (const [label, rows] of [
+  ["an empty integration list", []],
+  ["integration rows without provider accounts", [
+    { manifest: { name: "gpt-4o", type: "integration/model/openai", model_id: "gpt-4o" } },
+    { manifest: { name: "gpt-5.4", type: "integration/model/virtual", routing_config: { type: "latency-based-routing", load_balance_targets: [{ target: "openai-main/gpt-4o" }] } } },
+  ]],
+] as const) {
+  test(`healthy discovery with ${label} prices exact first-party IDs and warns about unjoined models`, async () => {
+    const models = [{ id: "openai-main/gpt-4o" }, { id: "routes/gpt-5.4", owned_by: "routes" }]
+    const healthy = fixture(models, [...rows])
+    const denied = fixture(models, [], 403)
+    const [available, unavailable] = await Promise.all([healthy, denied].map(({ client }) => planCatalog(client, "admin-test-key", async () => realProviders)))
+    assert.deepEqual(available.catalog.map(({ id }) => id), models.map(({ id }) => id))
+    assert.equal(available.catalog[1]?.config.cost, undefined)
+    assert.deepEqual(available.catalog[0]?.config.cost, realCatalog.openai?.models["gpt-4o"]?.cost)
+    assert.ok(available.catalog[0]?.config.cost)
+    assert.deepEqual(available.catalog, unavailable.catalog)
+    assert.equal(available.discoveryWarning, "2 models were not found in TrueFoundry's integration list. 1 model has no verified upfront price.")
+  })
+}

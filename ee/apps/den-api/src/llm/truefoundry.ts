@@ -393,16 +393,18 @@ export async function planTrueFoundryCatalog(
     const knownVirtual = virtual || indexed?.virtual || (!indexed && cached && "pricingTargets" in cached.config)
     const azureAccount = isTrueFoundryAzure(splitTrueFoundryModelId(id).account)
     let config: JsonRecord
-    const displayCapabilities = () => azureAccount ? null : matchTrueFoundryModel(id, catalog)
+    const unjoinedDirectConfig = () => {
+      const direct = matchTrueFoundryFirstPartyDirect(id, catalog)
+      if (direct) return trueFoundryModelConfig(id, direct)
+      if (cached) return withoutTrueFoundryPricing(cached.config)
+      return trueFoundryModelConfig(id, azureAccount ? null : matchTrueFoundryModel(id, catalog), false)
+    }
     if (discovery.status === "unavailable") {
       const verified = cached?.config.pricingProvenance === "integration"
       if (cached && verified && (!virtual || "pricingTargets" in cached.config)) return cached
-      if (knownVirtual) config = { ...(cached ? withoutTrueFoundryPricing(cached.config) : trueFoundryModelConfig(id, null)), pricingTargets: [] }
-      else {
-        const direct = matchTrueFoundryFirstPartyDirect(id, catalog)
-        config = direct ? trueFoundryModelConfig(id, direct) : cached ? withoutTrueFoundryPricing(cached.config)
-          : trueFoundryModelConfig(id, displayCapabilities(), false)
-      }
+      config = knownVirtual
+        ? { ...(cached ? withoutTrueFoundryPricing(cached.config) : trueFoundryModelConfig(id, null)), pricingTargets: [] }
+        : unjoinedDirectConfig()
     } else if (indexed && !integration) {
       config = knownVirtual ? trueFoundryVirtualModelConfig(id, [], catalog) : trueFoundryModelConfig(id, null)
     } else if (knownVirtual) {
@@ -427,17 +429,24 @@ export async function planTrueFoundryCatalog(
         const { match, capabilities } = matchTrueFoundryConcreteModel(id, catalog, integration.model)
         config = trueFoundryModelConfig(id, capabilities, match !== null)
         if (config.cost != null) config.pricingProvenance = "integration"
-      } else config = trueFoundryModelConfig(id, displayCapabilities(), false)
+      } else config = unjoinedDirectConfig()
     }
     return { id, name: typeof config.name === "string" ? config.name : id, config }
   })
   if (nestedRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "virtual_target", count: nestedRoutes })
   if (ambiguousRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "ambiguous_target", count: ambiguousRoutes })
   if (unresolvedRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "missing_or_unsupported_targets", count: unresolvedRoutes })
-  const unpriced = models.filter(({ config }) => config.cost == null).length
-  const detail = discovery.status === "ok" ? null : discovery.httpStatus !== undefined ? `HTTP ${discovery.httpStatus}`
-    : discovery.reason === "timeout" ? "request timed out" : null
-  const discoveryWarning = discovery.status === "ok" ? null
-    : `TrueFoundry model integration discovery unavailable${detail ? ` (${detail})` : ""}. ${unpriced} ${unpriced === 1 ? "model has" : "models have"} no verified upfront price.`
+  if (discovery.status === "unavailable") {
+    const detail = discovery.httpStatus !== undefined ? `HTTP ${discovery.httpStatus}` : discovery.reason === "timeout" ? "request timed out" : null
+    const unpriced = models.filter(({ config }) => config.cost == null).length
+    const discoveryWarning = `TrueFoundry model integration discovery unavailable${detail ? ` (${detail})` : ""}. ${unpriced} ${unpriced === 1 ? "model has" : "models have"} no verified upfront price.`
+    return { catalog: models, discoveryWarning }
+  }
+  const unjoined = models.filter(({ id }) => !index.has(id))
+  const unpriced = unjoined.filter(({ config }) => config.cost == null).length
+  const incomplete = unpriced ? ` ${unpriced} ${unpriced === 1 ? "model has" : "models have"} no verified upfront price.` : ""
+  const discoveryWarning = unjoined.length
+    ? `${unjoined.length} ${unjoined.length === 1 ? "model was" : "models were"} not found in TrueFoundry's integration list.${incomplete}`
+    : null
   return { catalog: models, discoveryWarning }
 }
