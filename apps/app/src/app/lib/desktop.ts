@@ -219,6 +219,7 @@ declare global {
           reason?: string;
         }>;
         download?: () => Promise<{ ok: boolean; managed?: boolean; pending?: boolean; policySource?: UpdaterEnvironment["policySource"]; reason?: string; unsupportedOs?: boolean }>;
+        discardStaged?: (version: string) => Promise<void>;
         installAndRestart?: () => Promise<{ ok: boolean; managed?: boolean; pending?: boolean; policySource?: UpdaterEnvironment["policySource"]; reason?: string; unsupportedOs?: boolean }>;
       };
       recovery?: {

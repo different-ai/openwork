@@ -279,6 +279,9 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
     download() {
       return ipcRenderer.invoke("openwork:updater:download");
     },
+    discardStaged(version) {
+      return ipcRenderer.invoke("openwork:updater:discardStaged", version);
+    },
     installAndRestart() {
       return ipcRenderer.invoke("openwork:updater:installAndRestart");
     },

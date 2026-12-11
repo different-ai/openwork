@@ -20,6 +20,7 @@ describe("install re-validates the organization's desktop version policy", () =>
   let updater: Updater;
   let statuses: SettingsUpdateStatus[];
   let installs: number;
+  let discarded: string[];
   let refreshes: number;
   let refreshResult: () => Promise<DenDesktopConfig>;
   let downloadedConfig: DenDesktopConfig;
@@ -56,6 +57,7 @@ describe("install re-validates the organization's desktop version policy", () =>
     process.env.DEV = "true";
     window.__openworkReadDesktopVersionMetadataEval = () => metadata;
     installs = 0;
+    discarded = [];
     refreshes = 0;
     statuses = [];
     downloadedConfig = { allowedDesktopVersions: [downloadedVersion] };
@@ -72,6 +74,7 @@ describe("install re-validates the organization's desktop version policy", () =>
           ...(options?.preserveStaged ? { stagedVersion: downloadedVersion } : {}),
         }),
         download: async () => ({ ok: true }),
+        discardStaged: async (version: string) => { discarded.push(version); },
         installAndRestart: async () => {
           installs += 1;
           return { ok: true };
@@ -112,6 +115,7 @@ describe("install re-validates the organization's desktop version policy", () =>
 
     expect(refreshes).toBe(installRefreshes);
     expect(installs).toBe(0);
+    expect(discarded).toEqual([downloadedVersion]);
     expect(updater.updateStatus).toMatchObject({
       state: "blocked",
       version: downloadedVersion,
@@ -139,14 +143,14 @@ describe("install re-validates the organization's desktop version policy", () =>
     expect(updater.updateStatus).toMatchObject({ state: "ready", version: downloadedVersion });
   });
 
-  test("blocks on the last known policy when the refresh fails after a revocation", async () => {
+  test("disarms a revoked download on policy refresh before anyone requests restart", async () => {
     await act(async () => {
       root.render(createElement(Harness, { desktopConfig: { allowedDesktopVersions: [installedVersion] } }));
     });
+    expect(refreshes).toBe(0);
+    expect(discarded).toEqual([downloadedVersion]);
     refreshResult = async () => { throw new Error("offline"); };
-
     await act(async () => { await updater.installUpdateAndRestart(); });
-
     expect(installs).toBe(0);
     expect(updater.updateStatus).toMatchObject({ state: "blocked", version: downloadedVersion });
   });
