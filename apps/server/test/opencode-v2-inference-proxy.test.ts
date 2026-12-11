@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { createChatStreamNormalizer } from "../src/chat-stream-content.js";
 import { createV2ProviderSessionBridge } from "../src/opencode-v2-provider-session.js";
-import { createProviderSecretRedactor, proxyV2ProviderInference } from "../src/opencode-v2-inference-proxy.js";
+import { createProviderSecretRedactor, PROVIDER_CONNECT_CACHE_MS, proxyV2ProviderInference } from "../src/opencode-v2-inference-proxy.js";
 
 const den = { baseUrl: "https://den.example.invalid", token: "host-only-den-inference-secret", orgId: "org_inference" };
 const gatewayKey = "ow_gw_host_only_reusable_gateway_key";
@@ -65,8 +65,73 @@ test("HTTP inference resolves raw Gateway auth server-side, translating native p
       assert.equal(JSON.parse(body).error.message, "You have reached your AI Gateway usage limit.");
     }
     assert.equal(inferences, protocols.length);
-    assert.equal(connects, protocols.length, "no raw Gateway credential/provider-state cache between requests");
+    assert.equal(connects, 1, "one provider lookup serves the requests that follow it within the cache window");
   } finally { await bridge.close(); }
+});
+
+test("a provider lookup is reused briefly, and dropped on expiry, an inventory change, a Gateway auth failure or a new identity", async () => {
+  let session = den;
+  let connects = 0;
+  let gatewayStatus = 200;
+  let events: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const usedKeys: (string | null)[] = [];
+  const bridge = await createV2ProviderSessionBridge(() => session, { fetch: async (url, init) => {
+    if (url.endsWith("/inventory/events")) return new Response(new ReadableStream<Uint8Array>({ start(output) { events = output; output.enqueue(new TextEncoder().encode(": ready\n\n")); } }), { headers: { "content-type": "text/event-stream" } });
+    if (url.startsWith(den.baseUrl)) {
+      connects++;
+      const rotated = `${gatewayKey}_${connects}`;
+      return Response.json({ inferenceProvider: { id: providerId, apiKey: rotated, providerConfig: { options: { baseURL: gatewayBase } } } });
+    }
+    usedKeys.push(new Headers(init?.headers).get("authorization"));
+    return Response.json({ text: "approved" }, { status: gatewayStatus });
+  } });
+  const read = async () => (await (await fetch(bridge.url, { headers: { authorization: `Bearer ${bridge.token}` } })).json());
+  const post = async (metadata: { inferenceOrigin: string; inferenceKey: string }) => {
+    const response = await fetch(`${metadata.inferenceOrigin}/api/v1/providers/${providerId}/chat/completions`, { method: "POST", headers: { authorization: `Bearer ${metadata.inferenceKey}` }, body: "{}" });
+    await response.text();
+    return response.status;
+  };
+  mock.timers.enable({ apis: ["Date"] });
+  try {
+    const metadata = await read();
+    assert.equal(await post(metadata), 200);
+    assert.equal(await post(metadata), 200);
+    assert.equal(connects, 1, "the second request reuses the lookup");
+
+    mock.timers.tick(PROVIDER_CONNECT_CACHE_MS - 1);
+    assert.equal(await post(metadata), 200);
+    assert.equal(connects, 1);
+    mock.timers.tick(1);
+    assert.equal(await post(metadata), 200);
+    assert.equal(connects, 2, "an expired lookup is asked again");
+    assert.ok(PROVIDER_CONNECT_CACHE_MS <= 60_000, "a revoked or rotated credential is reused for at most a minute");
+
+    bridge.invalidateInventory();
+    assert.equal(await post(metadata), 200);
+    assert.equal(connects, 3, "a local inventory refresh drops the lookup");
+
+    const stream = await fetch(new URL(bridge.url).origin + "/v1/inference-providers/inventory/events", { headers: { authorization: `Bearer ${bridge.token}`, "x-openwork-provider-identity": metadata.identity } });
+    const reader = stream.body?.getReader();
+    assert.match(new TextDecoder().decode((await reader?.read())?.value), /heartbeat/);
+    events?.enqueue(new TextEncoder().encode("event: inventory.changed\ndata: {}\n\n"));
+    assert.match(new TextDecoder().decode((await reader?.read())?.value), /inventory\.changed/);
+    assert.equal(await post(metadata), 200);
+    assert.equal(connects, 4, "an inventory change from Den drops the lookup");
+    await reader?.cancel();
+
+    gatewayStatus = 401;
+    assert.equal(await post(metadata), 401);
+    assert.equal(connects, 4);
+    gatewayStatus = 200;
+    assert.equal(await post(metadata), 200);
+    assert.equal(connects, 5, "a Gateway auth failure drops the lookup");
+    assert.deepEqual(usedKeys.slice(-2), [`Bearer ${gatewayKey}_4`, `Bearer ${gatewayKey}_5`]);
+
+    session = { ...den, token: "new-account-den-token", orgId: "org_new" };
+    assert.equal(await post(metadata), 401, "the previous identity's key no longer works");
+    assert.equal(await post(await read()), 200);
+    assert.equal(connects, 6, "a new identity never reuses the previous identity's lookup");
+  } finally { mock.timers.reset(); await bridge.close(); }
 });
 
 test("Anthropic beta messages and Azure deployment Responses forward only their supported shapes", async () => {
@@ -90,12 +155,14 @@ test("Anthropic beta messages and Azure deployment Responses forward only their 
     const azurePath = "deployments/fixture-v2.1_test/responses?api-version=2025-04-01-preview";
     for (const variant of ["@ai-sdk/anthropic", "@ai-sdk/google-vertex/anthropic"]) {
       npm = variant;
+      bridge.invalidateInventory();
       const response = await post(betaPath);
       assert.equal(response.status, 200, variant);
       assert.deepEqual(await response.json(), { output: "approved" });
     }
     assert.equal((await post(azurePath)).status, 404);
     npm = "@ai-sdk/azure";
+    bridge.invalidateInventory();
     const response = await post(azurePath);
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { output: "approved" });

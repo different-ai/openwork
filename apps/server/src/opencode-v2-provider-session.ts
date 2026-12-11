@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { proxyV2ProviderInference } from "./opencode-v2-inference-proxy.js";
+import { proxyV2ProviderInference, type ProviderConnectCache } from "./opencode-v2-inference-proxy.js";
 import { serve } from "./serve-node.js";
 import { externalFetch } from "./server-fetch.js";
 import type { CloudProviderDenSession } from "./cloud-provider-sync.js";
@@ -33,6 +33,8 @@ export async function createV2ProviderSessionBridge(current: () => CloudProvider
   const fetcher = options.fetch ?? externalFetch;
   const active = new Set<AbortController>();
   const inventoryListeners = new Set<() => void>();
+  let connects: { identity: string; cache: ProviderConnectCache } = { identity: "", cache: new Map() };
+  const forgetConnects = (identity = connects.identity) => { connects = { identity, cache: new Map() }; };
   const server = await serve({ hostname: "127.0.0.1", port: 0, fetch: async request => {
     const url = new URL(request.url);
     const session = current();
@@ -41,9 +43,12 @@ export async function createV2ProviderSessionBridge(current: () => CloudProvider
       const next = current();
       return next !== null && providerSessionIdentity(next) === identity;
     };
-    if (url.pathname.startsWith("/api/v1/providers/")) return proxyV2ProviderInference({
-      request, session, expectedKey: inferenceKey(identity), current: sameIdentity, fetch: fetcher, active,
-    });
+    if (url.pathname.startsWith("/api/v1/providers/")) {
+      if (connects.identity !== identity) forgetConnects(identity);
+      return proxyV2ProviderInference({
+        request, session, expectedKey: inferenceKey(identity), current: sameIdentity, fetch: fetcher, active, connectCache: connects.cache,
+      });
+    }
     const supplied = Buffer.from(request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "");
     const expected = Buffer.from(token);
     if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return json(null, 401);
@@ -114,7 +119,10 @@ export async function createV2ProviderSessionBridge(current: () => CloudProvider
                     const line = buffer.slice(0, match.index);
                     buffer = buffer.slice(match.index + match[0].length);
                     if (!line) {
-                      if (event === "inventory.changed" && data) output.enqueue(encoder.encode("event: inventory.changed\ndata: {}\n\n"));
+                      if (event === "inventory.changed" && data) {
+                        forgetConnects();
+                        output.enqueue(encoder.encode("event: inventory.changed\ndata: {}\n\n"));
+                      }
                       event = ""; data = false;
                     } else if (line.startsWith(":")) output.enqueue(encoder.encode(": heartbeat\n\n"));
                     else if (line.startsWith("event:")) event = line.slice(6).trim();
@@ -170,9 +178,11 @@ export async function createV2ProviderSessionBridge(current: () => CloudProvider
   return {
     url: `http://127.0.0.1:${server.port}/session`, token,
     invalidateInventory: () => {
+      forgetConnects();
       for (const invalidate of inventoryListeners) invalidate();
     },
     close: async () => {
+      forgetConnects();
       for (const controller of active) controller.abort();
       await server.stop();
     },
