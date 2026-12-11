@@ -173,15 +173,17 @@ function verifyPackagedSandboxDependencies(appAsarPath, packagedFiles, context) 
 }
 
 function verifyPackagedSandboxImage(appAsarPath, arch) {
-  const lock = JSON.parse(asar.extractFile(appAsarPath, asarLookupPath("server/dist/packaged-sandbox-image.json")));
+  const locks = JSON.parse(asar.extractFile(appAsarPath, asarLookupPath("server/dist/packaged-sandbox-image.json")));
   const imageRoot = path.join(path.dirname(appAsarPath), "sandbox-image");
-  const metadata = JSON.parse(fs.readFileSync(path.join(imageRoot, "manifest.json"), "utf8"));
-  const digest = lock.manifests[arch];
-  if (!digest || metadata.arch !== arch || metadata.manifestDigest !== digest || metadata.reference !== `${lock.repository}@${digest}`) {
-    throw new Error("Packaged sandbox guest image does not match the server's pinned platform image.");
+  for (const lock of [locks.alpine, locks.developer]) {
+    const metadata = JSON.parse(fs.readFileSync(path.join(imageRoot, lock.metadata), "utf8"));
+    const digest = lock.manifests[arch];
+    if (!digest || metadata.arch !== arch || metadata.manifestDigest !== digest || metadata.reference !== `${lock.repository}@${digest}`) {
+      throw new Error("Packaged sandbox guest image does not match the server's pinned platform image.");
+    }
+    const archive = fs.readFileSync(path.join(imageRoot, lock.archive));
+    if (`sha256:${createHash("sha256").update(archive).digest("hex")}` !== metadata.archiveSha256) throw new Error("Packaged sandbox guest image archive integrity mismatch.");
   }
-  const archive = fs.readFileSync(path.join(imageRoot, "alpine.oci.tar"));
-  if (`sha256:${createHash("sha256").update(archive).digest("hex")}` !== metadata.archiveSha256) throw new Error("Packaged sandbox guest image archive integrity mismatch.");
 }
 
 // The packaging filters leave out dependency files that only a debugger or a

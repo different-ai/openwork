@@ -16,12 +16,12 @@ import { checkSandboxPlatform, sandboxFailure, sandboxPreparationDurations, sand
 const OPERATION_TIMEOUT = { timeoutMs: 120_000 };
 type Entry = { provider: SandboxProvider; handle: SandboxHandle; fingerprint: string; scope: string; generation: number; invalidated?: boolean };
 export type LocalSandboxRuntimeDeps = {
-  access?: () => Promise<{ enabled: boolean; scope: string; hostDenied?: boolean; hostPolicyVerified?: boolean; useRequired?: boolean }>;
+  access?: () => Promise<{ enabled: boolean; localSandboxToolchain?: boolean; scope: string; hostDenied?: boolean; hostPolicyVerified?: boolean; useRequired?: boolean }>;
   settings?: () => Promise<SandboxSettings>;
   prepareTimeoutMs?: number;
   onTiming?: (reason: string, operations: Readonly<Record<string, number>>) => void;
   externalDirectories?: () => Promise<Record<string, unknown>>;
-  provider?: (mounts: readonly MicrosandboxMount[]) => Promise<SandboxProvider>;
+  provider?: (mounts: readonly MicrosandboxMount[], developerTools: boolean) => Promise<SandboxProvider>;
 };
 
 export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandboxRuntimeDeps = {}) {
@@ -101,8 +101,9 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
     const mode: SandboxStatusResponse["mode"] = closed ? "off"
       : local.forceSandbox || permission.hostDenied || permission.hostPolicyVerified === false ? "force"
       : permission.enabled && (local.useSandbox || permission.useRequired) ? "use" : "off";
-    const scope = createHash("sha256").update(`${installScope}\n${permission.scope}`).digest("hex");
-    return { mode, scope, enabled: permission.enabled };
+    const developerTools = permission.localSandboxToolchain === true;
+    const scope = createHash("sha256").update(`${installScope}\n${permission.scope}${developerTools ? "\nlocal-sandbox-toolchain" : ""}`).digest("hex");
+    return { mode, scope, enabled: permission.enabled, developerTools };
   }
   const disabled = () => new Error("Sandbox tools are disabled or OpenWork couldn't verify that they are available. Nothing ran on this computer.");
 
@@ -217,11 +218,12 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
       if (!entry) {
         begin("download");
         let provider: SandboxProvider;
-        if (deps.provider) provider = await bounded("provider", deps.provider(mounts));
+        if (deps.provider) provider = await bounded("provider", deps.provider(mounts, authority.developerTools));
         else {
           const sdk = await bounded("sdk", loadSandboxImageSdk());
           const resources = packagedSandboxResources();
-          const pin = sandboxImagePin();
+          const profile = authority.developerTools ? "developer" : "alpine";
+          const pin = sandboxImagePin(process.arch, profile);
           if (!resources) {
             const cached = await bounded("imageLookup", sdk.Image.get(pin.reference).then(image => image.manifestDigest === pin.manifestDigest, () => false));
             estimate(cached);
@@ -237,7 +239,7 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
               download.completedBytes = size;
               begin("start");
             }
-          }));
+          }, profile));
           const adapter = "@openwork/sandbox-microsandbox";
           const load: () => Promise<typeof import("@openwork/sandbox-microsandbox")> = () => import(adapter);
           const { createMicrosandboxProvider } = await bounded("adapter", load());

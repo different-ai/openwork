@@ -1,9 +1,24 @@
 {
-  "repository": "docker.io/library/alpine",
-  "tag": "3.22",
-  "indexDigest": "sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f",
-  "manifests": {
-    "arm64": "sha256:e233f2058b0628266762f745a2c17e623b418e0090f47d223909d1f9a7d4367e",
-    "x64": "sha256:9db2934886712d877c932e07249c75a59e6ca27adfbccc05261987a17bef2d63"
+  "alpine": {
+    "repository": "docker.io/library/alpine",
+    "tag": "3.22",
+    "indexDigest": "sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f",
+    "archive": "alpine.oci.tar",
+    "metadata": "manifest.json",
+    "manifests": {
+      "arm64": "sha256:e233f2058b0628266762f745a2c17e623b418e0090f47d223909d1f9a7d4367e",
+      "x64": "sha256:9db2934886712d877c932e07249c75a59e6ca27adfbccc05261987a17bef2d63"
+    }
+  },
+  "developer": {
+    "repository": "docker.io/library/buildpack-deps",
+    "tag": "bookworm-scm",
+    "indexDigest": "sha256:c1074fbc2283024832adb97a9dab3f7717bbbb49e606cd00ccbfcdcb4ca92c8d",
+    "archive": "developer.oci.tar",
+    "metadata": "developer-manifest.json",
+    "manifests": {
+      "arm64": "sha256:d9fa089b548818a571c07903daffdda163d38b0c835915967a381285b9a993cb",
+      "x64": "sha256:7f1df9258f51f0379175ec1c069f66b5b93b4b86c8a2e796a084cfc689262160"
+    }
   }
 }

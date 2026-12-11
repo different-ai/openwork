@@ -13,6 +13,8 @@ export function sandboxHostRequest(method: string, path: string, engine: boolean
     return false;
   }
   if (/^\/(?:cloud-computer|files)(?:\/|$)/.test(decoded)) return true;
+  if (/^\/experimental\/(?:connect\/skills|mcp-skills)(?:\/|$)/.test(decoded)) return true;
+  if (/^\/workspace\/[^/]+\/skills(?:\/|$)/.test(decoded)) return true;
   if (/^\/mcp\/managed(?:\/|$)/.test(decoded)) return true;
   if (/^\/experimental\/(?:extensions|drive-files)\/call\/?$/.test(decoded)) return true;
   if (/^\/workspace\/[^/]+\/(?:files?|inbox|artifacts|operations?|export|mcp-apps|mcp|claude-import|opencode-import|diagnostics)(?:\/|$)/.test(decoded)) return true;
@@ -20,9 +22,10 @@ export function sandboxHostRequest(method: string, path: string, engine: boolean
   return false;
 }
 
-export function sandboxPromptHasHostFiles(value: unknown): boolean {
+export function sandboxPromptNeedsHost(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
-  if (Array.isArray(value)) return value.some(sandboxPromptHasHostFiles);
+  if (Array.isArray(value)) return value.some(sandboxPromptNeedsHost);
   return Object.entries(value).some(([key, entry]) =>
-    (key === "type" && entry === "file") || (key === "url" && typeof entry === "string" && /^file:/i.test(entry)) || sandboxPromptHasHostFiles(entry));
+    (key === "type" && entry === "file") || (key === "url" && typeof entry === "string" && /^file:/i.test(entry)) ||
+    (key === "skills" && Array.isArray(entry) && entry.length > 0) || sandboxPromptNeedsHost(entry));
 }

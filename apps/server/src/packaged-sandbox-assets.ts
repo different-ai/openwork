@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -28,29 +29,35 @@ export async function loadSandboxImageSdk(): Promise<SandboxImageSdk> {
   return sdk;
 }
 
-export function sandboxImagePin(arch: string = process.arch) {
-  const manifestDigest = arch === "arm64" ? imageLock.manifests.arm64 : arch === "x64" ? imageLock.manifests.x64 : undefined;
+export type SandboxImageProfile = keyof typeof imageLock;
+
+export function sandboxImagePin(arch: string = process.arch, profile: SandboxImageProfile = "alpine") {
+  const lock = imageLock[profile];
+  const manifestDigest = arch === "arm64" || arch === "x64" ? lock.manifests[arch] : undefined;
   if (!manifestDigest) throw new Error(`No pinned sandbox guest image for ${arch}.`);
-  return { manifestDigest, reference: `${imageLock.repository}@${manifestDigest}` };
+  return { manifestDigest, reference: `${lock.repository}@${manifestDigest}` };
 }
 
 const imports = new Map<string, Promise<void>>();
 
-export async function prepareSandboxGuestImage(sdk: SandboxImageSdk, resourcesPath = packagedSandboxResources(), arch: string = process.arch, progress?: (bytes: number, cached?: boolean) => void): Promise<string> {
-  const pin = sandboxImagePin(arch);
+export async function prepareSandboxGuestImage(sdk: SandboxImageSdk, resourcesPath = packagedSandboxResources(), arch: string = process.arch, progress?: (bytes: number, cached?: boolean) => void, profile: SandboxImageProfile = "alpine"): Promise<string> {
+  const pin = sandboxImagePin(arch, profile);
+  const lock = imageLock[profile];
   if (!resourcesPath) return pin.reference;
   const directory = join(resourcesPath, "sandbox-image");
-  const archive = join(directory, "alpine.oci.tar");
+  const archive = join(directory, lock.archive);
   const { size } = await stat(archive);
   progress?.(size);
-  const metadata: unknown = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
+  const metadata: unknown = JSON.parse(await readFile(join(directory, lock.metadata), "utf8"));
   if (!metadata || typeof metadata !== "object" || !("arch" in metadata) || metadata.arch !== arch
     || !("reference" in metadata) || metadata.reference !== pin.reference
     || !("manifestDigest" in metadata) || metadata.manifestDigest !== pin.manifestDigest
     || !("archiveSha256" in metadata) || typeof metadata.archiveSha256 !== "string") {
     throw new Error("The packaged sandbox guest image manifest does not match its pinned platform image.");
   }
-  const archiveSha256 = `sha256:${createHash("sha256").update(await readFile(archive)).digest("hex")}`;
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(archive)) hash.update(chunk);
+  const archiveSha256 = `sha256:${hash.digest("hex")}`;
   if (archiveSha256 !== metadata.archiveSha256) throw new Error("The packaged sandbox guest image archive failed integrity verification.");
   sdk.setDefaultBackend("local");
   try {
