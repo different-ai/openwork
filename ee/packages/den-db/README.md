@@ -42,6 +42,36 @@ Hosted `db:migrate` applies journaled SQL, runs schema repairs, then reconciles
 default permission sets. The workflow also runs reconciliation separately so
 permission catalog changes take effect even when there is no pending migration.
 
+### Supplementary text on self-hosted MySQL
+
+Use a `utf8mb4` database default for new installs. Fresh-schema SQL still
+inherits that default; bootstrap checks and repairs the seven plugin,
+marketplace, and config-object text columns without converting ID columns.
+Declaring the charset in the Drizzle column type also generates unconditional
+`ALTER TABLE ... MODIFY COLUMN` migrations for existing installs. Changing the
+DDL contract requires a separately planned migration; no such migration is
+required by the runtime codec.
+
+Stop Den writers and take a backup before running bootstrap against a legacy
+or partially converted database. Bootstrap converts the eligible columns, then
+rewrites folded text in primary-key batches, including columns already converted
+while fallback was active. Bootstrap marks the repair as in progress before the
+first conversion. If interrupted, rerun the migration job before restarting Den; it
+resumes automatically, even if every column already reports `utf8mb4`.
+
+Bootstrap does not scan or rewrite text if every target is already `utf8mb4`
+and no repair is pending. The old codec did not tag its encoded pairs, so during
+a legacy conversion a matching literal private-use pair cannot be distinguished
+from folded text. If you use
+private-use pairs on a legacy database, validate that content in a backup or
+staging copy before conversion. After the repair completes and Den is in native
+mode, literal private-use text passes through unchanged and MySQL enforces
+column size limits.
+
+Den checks the target column charsets and for an unfinished repair before
+starting HTTP or workers. If the 15-second check fails, verify connectivity and
+metadata access, then complete any interrupted migration before restarting.
+
 ### Resuming an interrupted Helm or Cloud migration
 
 Use a **single migration writer per database**. The Cloud workflow serializes
