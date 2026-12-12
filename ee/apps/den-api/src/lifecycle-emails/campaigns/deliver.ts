@@ -20,8 +20,7 @@ export type LifecycleDelivery = {
   subjectKey: string
   topic: LifecycleEmailTopic
   recipient: string
-  organizationId: string
-  feature?: FeatureKey
+  gate?: { organizationId: string; feature: FeatureKey }
   now: Date
   userCreatedAt?: Date
   allowDuringOnboarding?: boolean
@@ -32,7 +31,7 @@ export type LifecycleDelivery = {
 export async function deliverLifecycleEmail(delivery: LifecycleDelivery): Promise<LifecycleDeliveryOutcome> {
   const recipient = normalizeEmailAddress(delivery.recipient)
   if (!recipient) return "skipped_unsubscribed"
-  if (delivery.feature && !(await organizationFeatureEnabled(delivery.organizationId, delivery.feature))) return "skipped_feature_off"
+  if (delivery.gate && !(await organizationFeatureEnabled(delivery.gate.organizationId, delivery.gate.feature))) return "skipped_feature_off"
   if (await isLifecycleUnsubscribed(recipient, delivery.topic)) return "skipped_unsubscribed"
   if (await lifecycleEmailRecorded(delivery.kind, delivery.subjectKey)) return "skipped_already_sent"
   if (

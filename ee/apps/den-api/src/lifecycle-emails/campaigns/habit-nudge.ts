@@ -11,6 +11,7 @@ import {
   TelemetrySessionDimensionTable as Dimension,
 } from "@openwork-ee/den-db/schema"
 import { db } from "../../db.js"
+import { env } from "../../env.js"
 import { ORGANIZATION_OWNER_ROLE } from "../../organization-role-hierarchy.js"
 import { sendEmail } from "../../utils/email/send-email.js"
 import { emailDeliveryConfigured } from "../ledger.js"
@@ -25,16 +26,14 @@ const DAY_MS = 24 * 60 * 60 * 1000
 const DOCS_URL = "https://openworklabs.com/docs/cloud/share-with-your-team/shared-mcp-connections#add-a-connector"
 const kind = LIFECYCLE_EMAIL_KINDS.habitNudge
 const topic = "onboarding" as const
-const feature = "usageAlertEmails" as const
 
 let afterCandidate: { ownerId: typeof MemberTable.$inferSelect.id; connectorId: typeof Connection.$inferSelect.id } | undefined
 
 export const habitNudgeCampaign: LifecycleCampaign = {
   kind,
   topic,
-  feature,
   async run({ now, budget }) {
-    if (budget <= 0 || !emailDeliveryConfigured()) return 0
+    if (budget <= 0 || env.features.deployment !== "cloud" || !emailDeliveryConfigured()) return 0
     const since = new Date(now.getTime() - HABIT_NUDGE_LOOKBACK_DAYS * DAY_MS)
     const onboardingCutoff = new Date(now.getTime() - ONBOARDING_WINDOW_MS)
     const memberCount = countDistinct(MemberTable.userId)
@@ -100,7 +99,6 @@ export const habitNudgeCampaign: LifecycleCampaign = {
       userId: AuthUserTable.id,
       userCreatedAt: AuthUserTable.createdAt,
       email: AuthUserTable.email,
-      organizationId: duplicates.organizationId,
       organizationName: OrganizationTable.name,
       connectorId: duplicates.connectorId,
       memberCount: duplicates.memberCount,
@@ -144,8 +142,6 @@ export const habitNudgeCampaign: LifecycleCampaign = {
       const outcome = await deliverLifecycleEmail({
         kind,
         topic,
-        feature,
-        organizationId: row.organizationId,
         subjectKey: `${HABIT_NUDGE_TRIGGER}:${row.userId}`,
         recipient: row.email,
         userCreatedAt: row.userCreatedAt,

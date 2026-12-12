@@ -345,12 +345,12 @@ configureCloudWorkflowExecutor(async ({ organizationId, ownerMemberId, automatio
   )).limit(1)
   const userId = members[0]?.userId
   if (!userId) return { ok: false, message: "The Automation owner is no longer active.", retryable: false }
-  const { features: organizationFeatures, organizationToolPermissions } = await cachedOrganizationFeatureContext(normalizedOrganizationId, userId)
+  const { features: organizationFeatures } = await cachedOrganizationFeatureContext(normalizedOrganizationId, userId)
   const member = await resolveMcpMemberIdentity({ userId, organizationId })
   if (!member) return { ok: false, message: "The Automation owner is no longer active.", retryable: false }
   const catalog = await getCatalog(app as unknown as Hono, undefined)
   const scopes = new Set<string>(DEN_MCP_REQUESTED_SCOPES)
-  if (organizationToolPermissions) scopes.add(automationRunScope(automationRunId))
+  if (env.features.deployment === "cloud") scopes.add(automationRunScope(automationRunId))
   const principal = { userId, organizationId, scopes, payload: {} }
   const capabilityContext = createCapabilityRegistryContext({
     app: app as unknown as Hono,
@@ -362,7 +362,6 @@ configureCloudWorkflowExecutor(async ({ organizationId, ownerMemberId, automatio
     redirectUriBase: env.apiPublicUrl ?? "http://127.0.0.1",
     generatedArtifactViewsEnabled: env.generatedArtifactViewsEnabled,
     organizationFeatures,
-    organizationToolPermissions,
     usageSource: "automation",
   })
   const result = await executeMarketplaceCapability({

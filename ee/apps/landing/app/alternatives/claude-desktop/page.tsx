@@ -5,7 +5,6 @@ import {
   CLAUDE_DESKTOP_ALTERNATIVE_URL,
   claudeDesktopAlternativeFaq
 } from "../../../lib/claude-desktop-alternative";
-import { downloadLinkEmailEnabled } from "../../../lib/download-link-email";
 import { getGithubData } from "../../../lib/github";
 import { baseOpenGraph, withSocialMetadata } from "../../../lib/seo";
 
@@ -75,14 +74,14 @@ const breadcrumbSchema = {
 };
 
 export default async function ClaudeDesktopAlternative() {
-  const [github, emailDownloadLink] = await Promise.all([getGithubData(), downloadLinkEmailEnabled()]);
+  const github = await getGithubData();
 
   return (
     <>
       <StructuredData data={softwareApplicationSchema} />
       <StructuredData data={faqSchema} />
       <StructuredData data={breadcrumbSchema} />
-      <ClaudeDesktopAlternativePage stars={github.stars} emailDownloadLink={emailDownloadLink} />
+      <ClaudeDesktopAlternativePage stars={github.stars} />
     </>
   );
 }

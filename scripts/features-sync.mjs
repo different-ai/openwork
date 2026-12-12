@@ -344,6 +344,12 @@ if (check) {
       const stderr = error && typeof error === "object" && "stderr" in error ? String(error.stderr) : String(error)
       problems.push(`helm template failed with every feature key set: ${stderr.trim()}`)
     }
+    const retiredArgs = RETIRED_FEATURE_KEYS.flatMap((key) => ["--set-string", `config.features.${key}=false`])
+    try {
+      execFileSync("helm", ["template", "features-check", published, "--show-only", "templates/configmap.yaml", ...retiredArgs], { stdio: "ignore" })
+    } catch {
+      problems.push("The published chart must accept stale config.features keys from retired rollouts during upgrades.")
+    }
     try {
       execFileSync("helm", ["template", "features-check", published, "--set-string", "config.features.notAFeature=true"], { stdio: "ignore" })
       problems.push("The published chart must reject a config.features key that is not a feature.")

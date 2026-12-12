@@ -790,6 +790,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
         canManageDeploymentServices: await canManageDeploymentServices({ user: c.get("user"), session: c.get("session"), apiKey: c.get("apiKey") }),
         deploymentCapabilities: {
           ...deploymentCapabilities(),
+          deployment: env.features.deployment,
           ...(serviceReadiness ? { serviceReadiness } : {}),
         },
         plan: parseOrganizationPlan(currentOrganization.metadata),

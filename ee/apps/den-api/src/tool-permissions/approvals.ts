@@ -3,7 +3,7 @@ import { MemberTable, PersonalAgentShareTable, PersonalAgentTable, TeamMemberTab
 import { createDenTypeId, isDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import type { ToolApproval, ToolApprovalDecision } from "@openwork/types/den/tool-permissions"
 import { db } from "../db.js"
-import { cachedOrganizationFeatureEnabled, organizationFeatureEnabled } from "../features.js"
+import { env } from "../env.js"
 import { loadApplicableToolPermissionRules, type ToolPermissionRuleScope } from "./evaluate.js"
 import { grantAgentSkillByCapability, SKILLS_CONNECTION_ID, syncAgentMemberConnectionGrants } from "../personal-agents/agent-member.js"
 import { OPENWORK_CONNECTION_ID } from "../personal-agents/connector-access.js"
@@ -149,10 +149,7 @@ export async function listAgentToolApprovals(organizationId: string, agentId: st
 
 export async function toolApprovalRules(row: Pick<ToolApprovalRow, "organization_id" | "requested_by_member_id" | "connection_id" | "tool_name">, scope: ToolPermissionRuleScope, tx?: ToolPermissionTransaction) {
   const organizationId = row.organization_id
-  const teamAndMember = tx
-    ? await organizationFeatureEnabled(organizationId, "toolPermissions", { database: tx, lock: "share" })
-    : await cachedOrganizationFeatureEnabled(organizationId, "toolPermissions")
-  const memberId = teamAndMember ? row.requested_by_member_id : undefined
+  const memberId = env.features.deployment === "cloud" ? row.requested_by_member_id : undefined
   const query = memberId && (tx ?? db.$primary).select({ id: TeamTable.id }).from(TeamTable)
     .innerJoin(TeamMemberTable, eq(TeamMemberTable.teamId, TeamTable.id))
     .where(and(eq(TeamTable.organizationId, organizationId), eq(TeamMemberTable.orgMembershipId, memberId)))

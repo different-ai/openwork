@@ -9,7 +9,6 @@ import { z } from "zod"
 import { mcpAuditPrincipal } from "../../audit/mcp-service-audit.js"
 import { DEN_MCP_LIBRARY_RESOURCE } from "../../auth.js"
 import { env } from "../../env.js"
-import { deploymentFeatureEnabled } from "../../features.js"
 import { publicRoute, tokenRoute } from "../../middleware/index.js"
 import { jsonResponse, notFoundSchema } from "../../openapi.js"
 import { getOrganizationContextForUser } from "../../orgs.js"
@@ -47,10 +46,9 @@ const metadataRoute = describeRoute({
 })
 
 export function registerLibraryMcpRoutes<T extends { Variables: RequestIdVariables & Record<string, unknown> }>(app: Hono<T>) {
-  const metadata: Handler<T> = async (c) => {
-    const enabled = await deploymentFeatureEnabled("mcpLibrary")
+  const metadata: Handler<T> = (c) => {
     c.header("Cache-Control", "no-store")
-    if (!enabled) return c.notFound()
+    if (env.features.deployment !== "cloud") return c.notFound()
     const document: z.infer<typeof metadataSchema> = {
       resource: DEN_MCP_LIBRARY_RESOURCE,
       authorization_servers: [getDenAuthIssuer(env.betterAuthUrl)],
@@ -70,7 +68,7 @@ export function registerLibraryMcpRoutes<T extends { Variables: RequestIdVariabl
   }, { legacy: "stateless", maxRequestBodySize })
 
   app.all(path, tokenRoute, async (c) => {
-    if (!await deploymentFeatureEnabled("mcpLibrary")) {
+    if (env.features.deployment !== "cloud") {
       c.header("Cache-Control", "no-store")
       return c.notFound()
     }

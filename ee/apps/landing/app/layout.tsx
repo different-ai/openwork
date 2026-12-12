@@ -9,9 +9,8 @@ import { getGithubData } from "../lib/github";
 import { DownloadProvider } from "../components/download-link";
 import { LandingAnalytics } from "../components/landing-analytics";
 import { AdConsentProvider } from "../components/ad-consent";
-import { AD_CONSENT_FEATURE, posthogPersistenceExpression } from "../lib/ad-consent";
+import { posthogPersistenceExpression } from "../lib/ad-consent";
 import { posthogInitScript } from "../lib/posthog-snippet";
-import { landingFeatureEnabled } from "../lib/den-features";
 import { baseOpenGraph, baseTwitter } from "../lib/seo";
 
 const posthogEnabled = process.env.VERCEL_ENV === "production";
@@ -66,7 +65,7 @@ export default async function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const [github, adConsent] = await Promise.all([getGithubData(), landingFeatureEnabled(AD_CONSENT_FEATURE)]);
+  const github = await getGithubData();
   return (
     <html lang="en" className={`${inter.variable} ${jetbrains.variable}`}>
       <head>
@@ -77,7 +76,7 @@ export default async function RootLayout({
             id="posthog-init"
             strategy="beforeInteractive"
             dangerouslySetInnerHTML={{
-            __html: posthogInitScript(POSTHOG_PROJECT_KEY, adConsent ? posthogPersistenceExpression() : undefined)
+              __html: posthogInitScript(POSTHOG_PROJECT_KEY, posthogPersistenceExpression())
             }}
           />
         ) : null}
@@ -85,7 +84,7 @@ export default async function RootLayout({
       <body className="overflow-x-hidden antialiased">
         <WebMcpProvider />
         <LandingAnalytics />
-        <AdConsentProvider enabled={adConsent}>
+        <AdConsentProvider>
           <DownloadProvider installers={github.installers}><>{children}</></DownloadProvider>
         </AdConsentProvider>
       </body>

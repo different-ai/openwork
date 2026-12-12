@@ -71,12 +71,7 @@ function stopStoringAnalytics(removeStored: boolean) {
   }
 }
 
-export function AdConsentProvider({ enabled, children }: { enabled: boolean; children: ReactNode }) {
-  if (!enabled) return <>{children}</>;
-  return <AdConsent>{children}</AdConsent>;
-}
-
-function AdConsent({ children }: { children: ReactNode }) {
+export function AdConsentProvider({ children }: { children: ReactNode }) {
   const [choice, setChoice] = useState<AdConsentChoice | null>(null);
   const [region, setRegion] = useState<Region>("pending");
   const [reopened, setReopened] = useState(false);

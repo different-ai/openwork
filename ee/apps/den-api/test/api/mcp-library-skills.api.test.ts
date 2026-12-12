@@ -3,7 +3,7 @@ import { after, before, test } from "node:test"
 import { count } from "@openwork-ee/den-db/drizzle"
 import { AuditOperationTable, CapabilityUsageEventTable } from "@openwork-ee/den-db/schema"
 import { bootDen, field, list, summary, text, type Session } from "./harness.js"
-import { libraryClient, libraryFlag, libraryResource, libraryScope } from "./mcp-library-helpers.js"
+import { libraryClient, libraryResource, libraryScope } from "./mcp-library-helpers.js"
 
 const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud" } })
 after(() => den.close())
@@ -76,7 +76,6 @@ async function usageRows() {
 }
 
 before(async () => {
-  assert.equal((await den.asPlatformAdmin("PUT", libraryFlag, { enabled: true })).status, 200)
   const workspace = await den.createOrg(await den.signUp("Workspace owner"), "Reference workspace")
   const reader = await den.newMember(workspace.owner, workspace.orgId, "Library reader")
   const other = await den.createOrg(await den.signUp("Other workspace owner"), "Other reference workspace")

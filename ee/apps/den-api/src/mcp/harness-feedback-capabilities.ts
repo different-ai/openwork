@@ -355,7 +355,6 @@ export const harnessFeedbackSource: CapabilitySource = {
         tool: definitions[parsed.action].tool,
         actingMemberId: ctx.member.orgMembershipId,
         teamIds: ctx.member.teamIds,
-        toolPermissionsEnabled: ctx.toolPermissionsEnabled,
       })
       if (refusal) return output(refusal, true)
     } else if (ctx.limitedAgentRun) {

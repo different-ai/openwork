@@ -8,7 +8,6 @@ const test = spec.world(artifactStorageWorld, {
 });
 
 const WITHIN = 90_000;
-const UNAVAILABLE = "Saved data is unavailable. An OpenWork admin can turn it back on.";
 
 test("a member's equipment request is saved in the artifact and a teammate sees and adds to the same list", async ({ world, user, probe, step, evidence }) => {
   const sam = user.on(world.owner);
@@ -22,21 +21,7 @@ test("a member's equipment request is saved in the artifact and a teammate sees 
     await person.click({ role: "button", label: `Open ${world.title}` });
   };
 
-  await step("before: with saved data off, the artifact says its saved data is unavailable and has no way to add anything", async () => {
-    await open(sam);
-    await sam.see({ role: "status", label: UNAVAILABLE, mcpApp: inside }, { timeoutMs: WITHIN });
-    await sam.notSee({ role: "button", label: "Add request", mcpApp: inside });
-    const tools = await world.artifactTools();
-    expect(tools).toEqual(["open_app"]);
-    expect(await world.advertisesFastOpen()).toBe(false);
-    evidence.recordAssertionEvidence("With saved data off the artifact offers only to open",
-      `The artifact reads "${UNAVAILABLE}"; its MCP server lists ${tools.join(", ")}`, tools.length === 1);
-    await sam.screenshot();
-  });
-
-  await step("the owner adds a request once saved data is on", async () => {
-    await world.setSavedData(true);
-    await sam.reload();
+  await step("the owner adds a request without any rollout setup", async () => {
     await open(sam);
     await sam.see({ role: "status", label: /^0\s*requests · updated/u, mcpApp: inside }, { timeoutMs: WITHIN });
     await sam.type({ role: "textbox", label: "Item", mcpApp: inside }, "Standing desk");
@@ -67,8 +52,7 @@ test("a member's equipment request is saved in the artifact and a teammate sees 
     await sam.screenshot();
   });
 
-  await step("with faster opens on, the teammate opens the same artifact, sees the owner's request, and adds their own", async () => {
-    await world.setFastOpen(true);
+  await step("the teammate opens the same artifact, sees the owner's request, and adds their own", async () => {
     expect(await world.advertisesFastOpen()).toBe(true);
     await open(riley);
     await riley.see({ role: "button", label: "Delete Standing desk", mcpApp: inside }, { timeoutMs: WITHIN });

@@ -7,6 +7,7 @@ import { Effect } from "effect"
 import { z } from "zod"
 import { connectionActionAppSchemaVersion } from "@openwork/types/connection-action-app"
 import { organizationFeatureEnabled, type FeatureMap } from "../features.js"
+import { artifactStorageSupported } from "../mcp-app-storage/index.js"
 import { markFeaturesUsed } from "../feature-usage.js"
 import { AuditUnavailableError, auditUnavailableToolResult, runMcpServiceAction, serviceAuditResourceId, serviceErrorStatus, toolResultStatus, type McpAuditPrincipal } from "../audit/mcp-service-audit.js"
 import type { AuditServiceActionName } from "../audit/service-actions.js"
@@ -160,8 +161,6 @@ export type CapabilityRegistryContext = {
   redirectUriBase: string
   generatedArtifactViewsEnabled: boolean
   managedDeploymentsEnabled: boolean
-  artifactStorageEnabled?: boolean
-  toolPermissionsEnabled?: boolean
   slackRichMessagesEnabled?: boolean
   slackFileUploadsEnabled?: boolean
   hasSlackUploadConnection: () => Promise<boolean>
@@ -190,8 +189,7 @@ export type CapabilityRegistryContextInput = {
   cloudCodingCaller?: CloudCodingTaskOrigin | null
   redirectUriBase: string
   generatedArtifactViewsEnabled: boolean
-  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "personalAgents" | "artifactStorage" | "slackRichMessages" | "slackFileUploads" | "conversationMentions" | "cloudCoding" | "agentSlackDm" | "orgSecrets">>
-  organizationToolPermissions?: boolean
+  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "personalAgents" | "slackRichMessages" | "slackFileUploads" | "conversationMentions" | "cloudCoding" | "agentSlackDm" | "orgSecrets">>
   audit?: McpAuditPrincipal | null
   usageSource: CapabilityUsageSource
   sourceKinds?: readonly CapabilitySourceKind[]
@@ -239,8 +237,6 @@ export function createCapabilityRegistryContext(input: CapabilityRegistryContext
     redirectUriBase: input.redirectUriBase,
     generatedArtifactViewsEnabled: input.generatedArtifactViewsEnabled,
     managedDeploymentsEnabled: input.organizationFeatures.managedDeployments === true,
-    artifactStorageEnabled: input.organizationFeatures.artifactStorage === true,
-    toolPermissionsEnabled: input.organizationToolPermissions,
     slackRichMessagesEnabled: input.organizationFeatures.slackRichMessages === true,
     slackFileUploadsEnabled: input.organizationFeatures.slackFileUploads === true,
     hasSlackUploadConnection: async () => {
@@ -723,7 +719,6 @@ const externalMcpSource: CapabilitySource = {
       scopes: ctx.principal.scopes,
       connectionId: parsed.connectionId,
       toolName: parsed.toolName,
-      toolPermissionsEnabled: ctx.toolPermissionsEnabled,
       args: normalizeToolBody(input.body),
       schemaDigest: input.schemaDigest,
       ...(input.requireSchemaMatch ? { requireSchemaMatch: true } : {}),
@@ -820,11 +815,11 @@ const builtinSkillSource: CapabilitySource = {
     description: skill.description,
     readOnly: true,
     authority: "den",
-    run: async () => (await executeBuiltinSkillCapability(skill.capability, ctx.organizationId, { storage: ctx.artifactStorageEnabled === true }))?.content ?? "",
+    run: async () => (await executeBuiltinSkillCapability(skill.capability, ctx.organizationId, { storage: artifactStorageSupported }))?.content ?? "",
   }))),
   execute: async (ctx, parsed, input) => {
     if (!parsedForKind(parsed, "builtinSkill")) return unknownCapabilityResult(input.name)
-    const result = await executeBuiltinSkillCapability(parsed.name, ctx.organizationId, { storage: ctx.artifactStorageEnabled === true })
+    const result = await executeBuiltinSkillCapability(parsed.name, ctx.organizationId, { storage: artifactStorageSupported })
     return result
       ? { content: textContent(JSON.stringify(result, null, 2)) }
       : unknownCapabilityResult(input.name)
@@ -882,7 +877,6 @@ const remoteSessionSource: CapabilitySource = {
         tool,
         actingMemberId: ctx.member.orgMembershipId,
         teamIds: ctx.member.teamIds,
-        toolPermissionsEnabled: ctx.toolPermissionsEnabled,
       })
       if (refusal) return capabilityErrorResult(refusal)
     } else if (ctx.limitedAgentRun) {
@@ -943,7 +937,6 @@ const slackSendAsBotSource: CapabilitySource = {
         tool: SLACK_DM_AGENT_TOOL,
         actingMemberId: ctx.member.orgMembershipId,
         teamIds: ctx.member.teamIds,
-        toolPermissionsEnabled: ctx.toolPermissionsEnabled,
       })
       if (refusal) return capabilityErrorResult(refusal)
     }

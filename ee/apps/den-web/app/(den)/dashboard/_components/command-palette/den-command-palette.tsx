@@ -29,7 +29,7 @@ import {
   flattenNavigationForSearch,
 } from "../../_lib/dashboard-navigation";
 import { paletteFilter } from "../../_lib/palette-filter";
-import { useConnectedAppsFeature } from "../../_features/connected-apps/use-connected-apps-feature";
+import { useConnectedAppsAvailability } from "../../_features/connected-apps/use-connected-apps-availability";
 import { useOrgDashboard } from "../../_providers/org-dashboard-provider";
 import { useAutomations } from "../automation-data";
 import { usePluginSummaries } from "../plugin-data";
@@ -122,7 +122,7 @@ export function DenCommandPalette({ open, onOpenChange, interceptNavigation }: D
   const router = useRouter();
   const { runtimeConfig, runtimeConfigLoaded } = useDenFlow();
   const { activeOrg, orgContext } = useOrgDashboard();
-  const connectedApps = useConnectedAppsFeature().data === true;
+  const connectedApps = useConnectedAppsAvailability().data === true;
   const [query, setQuery] = useState("");
   const [recentIds, setRecentIds] = useState<string[]>([]);
   const access = useMemo(() => getOrgAccessFlags(

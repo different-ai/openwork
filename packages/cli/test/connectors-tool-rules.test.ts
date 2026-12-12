@@ -36,7 +36,7 @@ function setUp(routes?: Route, interactive = false) {
       const override = routes?.(call)
       if (override) return override
       if (call.method === "GET" && call.path === "/v1/org") {
-        return { body: { organization: { id: "organization_1", name: "Example Org" }, teams: [{ id: "team_1", name: "Reviewers" }] } }
+        return { body: { organization: { id: "organization_1", name: "Example Org" }, deploymentCapabilities: { deployment: "cloud" }, teams: [{ id: "team_1", name: "Reviewers" }] } }
       }
       if (call.method === "GET" && call.path === "/v1/mcp-connections") return { body: { connections: [CONNECTION] } }
       if (call.method === "GET" && call.path === TOOL_PATH) return { body: { tools: TOOLS, policy: POLICY } }
@@ -158,6 +158,27 @@ test("feature_disabled on tool permissions tells the caller to ask a platform ad
     assert.equal(await cli.run("connectors", ...args), 1)
     assert.equal(cli.lastError().error, "feature_disabled")
     assert.match(cli.lastError().message, /Tool rules are not turned on for this organization.*platform admin/)
+  }
+})
+
+test("shared tool rules require a positive Cloud deployment, not just a reachable endpoint", async () => {
+  for (const deploymentCapabilities of [{ deployment: "self_hosted" }, { version: 1 }, undefined]) {
+    const cli = setUp((call) => call.path === "/v1/org" ? { body: { deploymentCapabilities } } : undefined)
+    for (const args of [["tools", "Notes", "--everyone"], ["read-only", "Notes", "--teams", "Reviewers"], ["read-write", "Notes", "--teams", "Reviewers"], ["written-rules"], ["written-rules", "--clear"]]) {
+      assert.equal(await cli.run("connectors", ...args), 1)
+      assert.equal(cli.lastError().error, "tool_rules_unavailable")
+    }
+    assert.equal(cli.calls.some((call) => call.path.startsWith(PERMISSIONS)), false)
+    assert.equal(await cli.run("connectors", "tools", "Notes"), 0)
+  }
+})
+
+test("an unavailable tool-rule endpoint reports Cloud availability without masking authorization errors", async () => {
+  for (const [status, code] of [[404, "not_found"], [403, "forbidden"]] as const) {
+    const cli = setUp((call) => call.path === PERMISSIONS ? { status, body: { error: code } } : undefined)
+    assert.equal(await cli.run("connectors", "written-rules"), 1)
+    assert.equal(cli.lastError().error, code)
+    assert.equal(cli.lastError().message.includes("OpenWork Cloud"), status === 404)
   }
 })
 

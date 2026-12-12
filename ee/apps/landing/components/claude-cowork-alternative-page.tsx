@@ -32,10 +32,9 @@ import { SiteNav } from "./site-nav";
 
 type Props = {
   stars: string;
-  emailDownloadLink: boolean;
 };
 
-export function ClaudeCoworkAlternativePage({ stars, emailDownloadLink }: Props) {
+export function ClaudeCoworkAlternativePage({ stars }: Props) {
   const download = <DownloadLink className="lp-pill-primary">Download OpenWork free</DownloadLink>;
 
   return (
@@ -53,9 +52,7 @@ export function ClaudeCoworkAlternativePage({ stars, emailDownloadLink }: Props)
             </>
           }
         >
-          {emailDownloadLink ? (
-            <DownloadLinkEmailForm align="center" fallback={download} />
-          ) : download}
+          <DownloadLinkEmailForm align="center" fallback={download} />
         </CompareHero>
 
         <CompareSection id="alternatives-heading" heading={comparisonHeading}>

@@ -480,7 +480,7 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
     "den_set_member_capability",
     {
       description:
-        "Admin write tool: turn one feature on or off for one active organization member, without changing the organization or other members. enabled=null clears the member override to inherit the organization state, including for unavailable features. Deployment restrictions, kill switches and operator locks still win. bedrockGuardrails and toolPermissions are organization policies: use den_set_org_capability for non-null settings. Returns the effective state, member override and inherited organization state.",
+        "Admin write tool: turn one feature on or off for one active organization member, without changing the organization or other members. enabled=null clears the member override to inherit the organization state, including for unavailable features. Deployment restrictions, kill switches and operator locks still win. bedrockGuardrails is an organization policy: use den_set_org_capability for non-null settings. Returns the effective state, member override and inherited organization state.",
       inputSchema: z.object({
         organizationId: z.string().refine((value) => isDenTypeId("organization", value), "Invalid organization id").describe("Organization id, e.g. org_..."),
         memberId: z.string().refine((value) => isDenTypeId("member", value), "Invalid member id").describe("Active organization membership id, e.g. om_... (not a user id)"),
@@ -494,7 +494,7 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
         if (enabled !== null && !featureAvailableOn(capability, env.features.deployment)) {
           throw new Error(`${capability} is not part of this deployment.`)
         }
-        const organizationOnly = capability === "bedrockGuardrails" || capability === "toolPermissions"
+        const organizationOnly = capability === "bedrockGuardrails"
         if (enabled !== null && organizationOnly) {
           throw new Error(`${capability} is an organization policy. Use den_set_org_capability.`)
         }

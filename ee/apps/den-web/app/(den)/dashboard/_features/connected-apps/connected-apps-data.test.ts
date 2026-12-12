@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fetchDeploymentFeatureEnabled } from "../../../_lib/deployment-features";
 import { buildPersonalPagesSection } from "../../_lib/dashboard-navigation";
-import { connectedAppName, disconnectApp, loadConnectedApps, type ConnectedApp } from "./connected-apps-data";
+import { connectedAppName, disconnectApp, loadConnectedApps, loadConnectedAppsAvailability, type ConnectedApp } from "./connected-apps-data";
 
 const app: ConnectedApp = {
   id: "connection/1", name: "Example Agent", clientId: "https://agent.example/app.json",
@@ -82,18 +81,24 @@ test("disconnect sends the encoded row id and only treats 204 as success", async
   await assert.rejects(disconnectApp(app.id), { message: "Couldn’t disconnect this app. Try again." });
 });
 
-test("the personal navigation entry follows the deployment flag, defaulting to hidden", async (t) => {
-  for (const enabled of [undefined, false, true]) {
+test("the personal navigation entry is available on cloud only, without a rollout flag", async (t) => {
+  for (const { status, body, visible } of [
+    { status: 200, body: { version: 1, deployment: "cloud", features: {} }, visible: true },
+    { status: 200, body: { version: 1, deployment: "self_hosted", features: {} }, visible: false },
+    { status: 200, body: { version: 1, features: {} }, visible: false },
+    { status: 503, body: {}, visible: false },
+  ]) {
     const fetch = t.mock.method(globalThis, "fetch", (url: string) => {
       assert.equal(url, "/v1/features");
-      return Response.json({ features: { poppyDiscovery: enabled } });
+      return Response.json(body, { status });
     });
-    const connectedApps = await fetchDeploymentFeatureEnabled("poppyDiscovery");
+    const connectedApps = await loadConnectedAppsAvailability();
+    assert.equal(fetch.mock.callCount(), 1);
     const section = buildPersonalPagesSection({ orgSlug: "example", runtimeConfigLoaded: true, connectedApps,
       capabilities: { auditLogs: false, cloud: true, installLinks: false, mcpConnections: true, openworkWeb: false, workflows: false },
     });
     assert.equal(section.label, "Yours");
-    assert.equal(section.items.find((item) => item.label === "Connected apps")?.href, enabled ? "/dashboard/connected-apps" : undefined);
+    assert.equal(section.items.find((item) => item.label === "Connected apps")?.href, visible ? "/dashboard/connected-apps" : undefined);
     fetch.mock.restore();
   }
 });

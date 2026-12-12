@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 // Drives the cookie consent banner, the LinkedIn Insight Tag and PostHog storage in an already running headless Chrome,
-// against a landing dev server started with VERCEL_ENV=production (so PostHog loads) and a DEN_API_URL that answers
-// GET /v1/features with landingAdConsent on (or off with --flag-off).
+// against a landing dev server started with VERCEL_ENV=production (so PostHog loads).
 // PostHog writes to /ow are answered here and never reach PostHog; only its script and remote config are fetched.
-// node scripts/check-ad-consent-browser.mjs --base-url http://127.0.0.1:3077 --cdp http://127.0.0.1:9388 --screenshots /absolute/output/path [--flag-off]
+// node scripts/check-ad-consent-browser.mjs --base-url http://127.0.0.1:3077 --cdp http://127.0.0.1:9388 --screenshots /absolute/output/path
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -15,7 +14,6 @@ for (const key of ["--base-url", "--cdp", "--screenshots"]) assert.ok(args.inclu
 const base = option("--base-url");
 const cdp = option("--cdp");
 const output = option("--screenshots");
-const mode = args.includes("--flag-off") ? "off" : "on";
 await mkdir(output, { recursive: true });
 
 const PHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
@@ -161,7 +159,6 @@ const scrollToBottom = async () => { await evaluate("window.scrollTo(0, document
 const posthogCookies = () => evaluate(`document.cookie.split(";").map(c => c.trim()).filter(c => c.startsWith("ph_") || c.startsWith("__ph"))`);
 const posthogStorageKeys = () => evaluate(`[localStorage, sessionStorage].flatMap(s => Object.keys(s)).filter(k => k.startsWith("ph_") || k.startsWith("__ph") || k.includes("posthog"))`);
 const cookieDistinctId = () => evaluate(`(() => { const c = document.cookie.split(";").map(c => c.trim()).find(c => /^ph_.+_posthog=/.test(c)); return c ? JSON.parse(decodeURIComponent(c.slice(c.indexOf("=") + 1))).distinct_id : null; })()`);
-const posthogConfigured = () => evaluate("document.documentElement.outerHTML.includes('persistence:')");
 const initPersistence = () => evaluate("window.__posthogStub?._i?.[0]?.[1]?.persistence ?? null");
 const liveDistinctId = () => evaluate("window.posthog?.get_distinct_id?.() ?? null");
 const regionCookieSet = async () => /(?:^|;\s*)openwork_consent_region=default(?:;|$)/.test(await cookie());
@@ -182,28 +179,6 @@ function oneVisitor(label, cookieId) {
   return [...ids][0];
 }
 
-if (mode === "off") {
-  await device("desktop");
-  await country(null);
-  await reset();
-  await navigate("/");
-  assert.equal(await banner(), false, "flag off: no banner");
-  assert.equal(await tag(), false, "flag off: no tag");
-  assert.equal(insightRequested(), false, "flag off: no insight request");
-  assert.equal(await footerLink(), false, "flag off: no footer link");
-  assert.equal(requests.some(url => url.includes("/api/ad-consent")), false, "flag off: no consent request");
-  assert.equal(await posthogConfigured(), false, "flag off: PostHog script sets no persistence");
-  assert.equal(await initPersistence(), null, "flag off: PostHog init has no persistence option");
-  assert.equal(await regionCookieSet(), false, "flag off: no region cookie");
-  await waitForPageview("flag off");
-  await waitFor(async () => (await posthogCookies()).length > 0, "flag off: PostHog cookie as today");
-  oneVisitor("flag off", await cookieDistinctId());
-  await scrollToBottom();
-  await shot("flag-off-footer-1440");
-  console.log("flag off: ok");
-  process.exit(0);
-}
-
 await device("phone");
 await country(null);
 await reset();
@@ -217,7 +192,6 @@ await device("desktop");
 await country("DE");
 await reset();
 await navigate("/");
-assert.equal(await posthogConfigured(), true, "flag on: PostHog script picks its persistence");
 assert.equal(await banner(), true, "DE: banner");
 assert.equal(await tag(), false, "DE: no tag before accept");
 assert.equal(insightRequested(), false, "DE: no insight request before accept");
@@ -316,5 +290,5 @@ assert.equal(await banner(), true, "GB phone: banner");
 await assertNothingStored("GB phone");
 await scrollToBottom();
 await shot("footer-390");
-console.log("flag on: ok");
+console.log("cookie consent: ok");
 process.exit(0);

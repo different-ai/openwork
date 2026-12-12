@@ -584,8 +584,8 @@ export async function loadOrgGraph(fetcher: Fetch, session: DenSession, signal?:
 
   const [computerList, modelList, limitList, connectorList, agentList, routineList, permissionSetList] = await Promise.all([computers, models, limits, connectors, agents, routines, permissionSets])
 
-  const toolRules = admin && record(org, "features").toolPermissions === true && connectorList.length > 0
-    ? await get("/v1/org/tool-permissions").catch(() => null)
+  const toolRules = admin && record(org, "deploymentCapabilities").deployment === "cloud" && connectorList.length > 0
+    ? await attempt("tool rules", null, () => get("/v1/org/tool-permissions"))
     : null
   const enrichedConnectors = await (async () => {
     const memberOverridesByConn = new Map<string, Map<string, { allDisabled: boolean; blocked: Set<string> }>>()

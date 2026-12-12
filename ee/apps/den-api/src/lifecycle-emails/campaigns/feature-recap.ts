@@ -51,7 +51,6 @@ export function createFeatureRecapCampaign(recaps: readonly FeatureRecapDefiniti
   return {
     kind,
     topic,
-    feature,
     async run({ now, budget }) {
       if (budget <= 0 || !recaps.length || !emailDeliveryConfigured()) return 0
 
@@ -111,9 +110,9 @@ export function createFeatureRecapCampaign(recaps: readonly FeatureRecapDefiniti
           const stats = statsByOrg.get(row.organizationId)
           if (!stats) continue
           const outcome = await deliverLifecycleEmail({
-            kind, topic, feature, now,
+            kind, topic, now,
             subjectKey: `${subjectPrefix}${row.userId}`,
-            organizationId: row.organizationId,
+            gate: { organizationId: row.organizationId, feature },
             recipient: row.email,
             userCreatedAt: row.userCreatedAt,
             async send({ unsubscribeLink, headers }) {
