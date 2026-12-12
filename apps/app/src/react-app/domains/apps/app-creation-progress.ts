@@ -169,13 +169,14 @@ export function appCreationRuns(messages: UIMessage[], live = false): AppCreatio
     return title && previousTitle && title !== previousTitle ? undefined : latest;
   };
   const start = (part: DynamicToolUIPart) => {
-    const id = leadIn[0]?.toolCallId ?? stepId(part);
+    const id = stepId(leadIn[0] ?? part);
     const run: AppCreationRun = { id, startedAt: starts.get(id) ?? starts.get(part.toolCallId), builds: [] };
     join(run);
     runs.push(run);
     return run;
   };
-  const runsInner = (part: DynamicToolUIPart) => [...parts.keys()].some(id => id.startsWith(`${part.toolCallId}:app:`));
+  const runsInner = (part: DynamicToolUIPart) => [...parts.values()].some(inner => inner.toolCallId.startsWith(`${part.toolCallId}:app:`)
+    && !(isToolPartInFlight(part) && isAppLeadInPart(inner)));
   for (const part of parts.values()) {
     const scriptKind = appScriptKind(part);
     if (scriptKind && !runsInner(part)) {
@@ -223,7 +224,7 @@ export function appCreationRuns(messages: UIMessage[], live = false): AppCreatio
   for (const run of runs) {
     const calls = [...(run.discoveries ?? []), ...(run.preparation ? [run.preparation] : []), ...(run.attempts ?? []), ...run.builds];
     run.executions = [...parts.values()].filter(part => part.callProviderMetadata?.openwork?.codeMode && calls.some(call => call.toolCallId.startsWith(`${part.toolCallId}:app:`)));
-    if (run.script) run.executions.push(run.script.part);
+    if (run.script && !run.executions.includes(run.script.part)) run.executions.push(run.script.part);
   }
   return runs;
 }

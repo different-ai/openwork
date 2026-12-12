@@ -1328,7 +1328,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     () => openTargets.map((target) => `${target.kind}:${target.value}:${target.confidence}`).join("|"),
     [openTargets],
   );
-  const sessionFileEvidence = useMemo(() => deriveSessionFileEvidence(renderedMessages), [renderedMessages]);
+  const nextEvidence = useMemo(() => deriveSessionFileEvidence(renderedMessages), [renderedMessages]);
+  const [previousEvidence, setPreviousEvidence] = useState(nextEvidence);
+  const sessionFileEvidence = sameOpenTargets(previousEvidence, nextEvidence) ? previousEvidence : nextEvidence;
+  if (sessionFileEvidence !== previousEvidence) setPreviousEvidence(sessionFileEvidence);
   const handleOpenTarget = useCallback((target: OpenTarget, options?: OpenTargetOptions) => {
     props.onOpenTarget?.(target, { ...options, sessionTargets: sessionFileEvidence }, props.sessionId);
   }, [props.onOpenTarget, props.sessionId, sessionFileEvidence]);

@@ -118,7 +118,7 @@ function MarkdownBlockInner({
   const videoCleanups = useRef(new Map<HTMLVideoElement, () => void>());
   const localImageUrls = useRef(new Map<string, Promise<string | null>>());
   const codeCopyResetTimers = useRef(new Map<HTMLButtonElement, number>());
-  const codeWrapStates = useRef(new Map<number, boolean>());
+  const codeWrapStates = useMemo(() => new Map<number, boolean>(), [text]);
   const { openTargets, sessionFileEvidence, onOpenTarget, client, workspaceId, workspaceRoot, sessionId, unifiedFileActionsEnabled, fileActionController } = useOpenTargets();
   const targetAt = useCallback((value: string, node: Element, decode = true) => {
     const literal = openTargetFromLocalPath(value, { decode });
@@ -215,14 +215,10 @@ function MarkdownBlockInner({
     for (const [index, codeBlock] of root.querySelectorAll("[data-openwork-code-block]").entries()) {
       const button = codeBlock.querySelector("[data-openwork-code-wrap]");
       if (button instanceof HTMLButtonElement) {
-        setCodeWrapButtonState(button, codeWrapStates.current.get(index) ?? false);
+        setCodeWrapButtonState(button, codeWrapStates.get(index) ?? false);
       }
     }
-  }, []);
-
-  useEffect(() => {
-    codeWrapStates.current.clear();
-  }, [text]);
+  }, [codeWrapStates]);
 
   useEffect(() => {
     const timers = codeCopyResetTimers.current;
@@ -246,33 +242,38 @@ function MarkdownBlockInner({
   const documentController = unifiedFileActionsEnabled ? fileActionController : undefined;
   const canOpenDocument = Boolean(documentController || onOpenTarget);
   const [documentCards, setDocumentCards] = useState<DocumentCard[]>([]);
-  const documentReads = useMemo(() => new Map<string, Promise<DocumentCardContents | null>>(), [client, workspaceId, sessionId, documentSource?.source]);
+  const documentText = documentSource?.source;
+  const documentHtml = documentSource?.html;
+  const documentReads = useMemo(() => new Map<string, Promise<DocumentCardContents | null>>(), [client, workspaceId, sessionId, documentText]);
+  const documentFiles = useRef({ openTargets, sessionFileEvidence });
+  const watchDocumentLinks = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    documentFiles.current = { openTargets, sessionFileEvidence };
+    watchDocumentLinks.current?.();
+  }, [openTargets, sessionFileEvidence]);
   const attachDocumentCards = useCallback((node: HTMLDivElement) => {
-    if (!documentSource || !client || !workspaceId || !canOpenDocument) return;
+    if (documentText === undefined || documentHtml === undefined || !client || !workspaceId || !canOpenDocument) return;
     setDocumentCards((current) => current.length ? [] : current);
-    const allowed = workspaceDocumentLinks(documentSource.source);
+    const allowed = workspaceDocumentLinks(documentText);
     if (allowed.size === 0 || allowed.size > MAX_DOCUMENT_LINKS) return;
-    const links = [...node.querySelectorAll<HTMLAnchorElement>("a[data-openwork-link-href]")].filter((link) => (
+    const unrecorded = new Set([...node.querySelectorAll<HTMLAnchorElement>("a[data-openwork-link-href]")].filter((link) => (
       allowed.has(occurrenceHref(link)) && !link.querySelector("code, img") && !link.closest("pre, code")
-    )).slice(0, MAX_DOCUMENT_LINKS);
+    )).slice(0, MAX_DOCUMENT_LINKS));
     let cancelled = false;
     const replacements = new Map<HTMLElement, HTMLElement>();
-    const stopObserving = enhanceNearViewport(links, (link) => {
+    const observers: (() => void)[] = [];
+    const showCard = (link: HTMLElement) => {
       const chip = link.parentElement;
       const href = occurrenceHref(link);
       const path = allowed.get(href);
       if (!path || !chip?.querySelector(":scope > button[data-openwork-link-chevron]")) return;
-      const absolutePath = workspaceRoot ? `${workspaceRoot.replace(/\/$/, "")}/${path}` : undefined;
-      const fromSession = sessionFileEvidence?.some((file) => file.kind === "file" && file.fileScope !== "conversation"
-        && (file.value === path || file.value === absolutePath));
-      if (!fromSession && !isDocumentOutputPath(path)) return;
       let pending = documentReads.get(path);
       if (!pending) {
         const reference = openTargetFromLocalPath(path);
         if (!reference) return;
         pending = (async () => {
           const matchesPath = (file: OpenTarget) => file.kind === "file" && file.value === path && file.fileScope === "workspace";
-          const known = openTargets.find(matchesPath);
+          const known = documentFiles.current.openTargets.find(matchesPath);
           const result = known ?? (await client.resolveArtifacts(workspaceId, [{ ...reference, fileScope: "workspace" }], { search: false })).items.find(matchesPath);
           if (!result?.exists || result.preview !== "markdown") return null;
           const target: OpenTarget = { ...result, name: reference.name, verification: "verified-present" };
@@ -290,13 +291,29 @@ function MarkdownBlockInner({
         replacements.set(slot, chip);
         setDocumentCards((current) => [...current, { ...contents, slot, href }]);
       });
-    });
+    };
+    const watchRecorded = () => {
+      const evidence = documentFiles.current.sessionFileEvidence;
+      const recorded = [...unrecorded].filter((link) => {
+        const path = allowed.get(occurrenceHref(link));
+        if (!path) return false;
+        const absolutePath = workspaceRoot ? `${workspaceRoot.replace(/\/$/, "")}/${path}` : undefined;
+        return isDocumentOutputPath(path) || Boolean(evidence?.some((file) => file.kind === "file" && file.fileScope !== "conversation"
+          && (file.value === path || file.value === absolutePath)));
+      });
+      if (!recorded.length) return;
+      for (const link of recorded) unrecorded.delete(link);
+      observers.push(enhanceNearViewport(recorded, showCard));
+    };
+    watchDocumentLinks.current = watchRecorded;
+    watchRecorded();
     return () => {
       cancelled = true;
-      stopObserving();
+      if (watchDocumentLinks.current === watchRecorded) watchDocumentLinks.current = null;
+      for (const stopObserving of observers) stopObserving();
       for (const [slot, chip] of replacements) slot.replaceWith(chip);
     };
-  }, [canOpenDocument, client, documentReads, documentSource, openTargets, sessionFileEvidence, workspaceId, workspaceRoot]);
+  }, [canOpenDocument, client, documentReads, documentText, documentHtml, workspaceId, workspaceRoot]);
   const attachCards = documentSource ? attachDocumentCards : undefined;
   const setRootRef = useCallback((node: HTMLDivElement | null) => {
     rootRef.current = node;
@@ -309,10 +326,8 @@ function MarkdownBlockInner({
       if (rootRef.current === node) rootRef.current = null;
     };
   }, [renderedSource, onRenderedMarkdown, attachCards]);
-  const stableInnerHtml = useMemo(
-    () => ({ __html: rendered.kind === "document" ? rendered.html : "" }),
-    [rendered],
-  );
+  const html = rendered.kind === "document" ? rendered.html : "";
+  const stableInnerHtml = useMemo(() => ({ __html: html }), [html]);
   const isEmpty = rendered.kind === "document"
     ? !rendered.html
     : rendered.blocks.every((block) => !block.__html);
@@ -356,7 +371,7 @@ function MarkdownBlockInner({
       syncCodeWrapStates();
       syncCodeRunButtons(root, runCommand !== null);
     });
-  }, [highlightQuery, rendered, runCommand]);
+  }, [highlightQuery, rendered, runCommand, syncCodeWrapStates]);
 
   useEffect(() => {
     const root = rootRef.current;
@@ -569,8 +584,8 @@ function MarkdownBlockInner({
         const codeBlocks = Array.from(root.querySelectorAll("[data-openwork-code-block]"));
         const index = codeBlock ? codeBlocks.indexOf(codeBlock) : -1;
         if (index >= 0) {
-          const wrapped = !(codeWrapStates.current.get(index) ?? false);
-          codeWrapStates.current.set(index, wrapped);
+          const wrapped = !(codeWrapStates.get(index) ?? false);
+          codeWrapStates.set(index, wrapped);
           setCodeWrapButtonState(wrapButton, wrapped);
         }
         return;
@@ -685,7 +700,7 @@ function MarkdownBlockInner({
       root.removeEventListener("contextmenu", handleContextMenu);
       root.removeEventListener("keydown", handleKeyDown);
     };
-  }, [fileActionController, handleCopy, onOpenTarget, openLinkMenu, targetAt, rendered, references, resolveReference, sessionReferences, runCommand, tableExpand, unifiedFileActionsEnabled]);
+  }, [codeWrapStates, fileActionController, handleCopy, onOpenTarget, openLinkMenu, targetAt, rendered, references, resolveReference, sessionReferences, runCommand, tableExpand, unifiedFileActionsEnabled]);
 
   if (isEmpty) {
     return null;

@@ -157,6 +157,11 @@ export function hasPreservedMcpAppResult(part: DynamicToolUIPart): boolean {
   return preservedResult(part) !== null
 }
 
+export function inlineMcpAppLaunch(part: DynamicToolUIPart) {
+  const result = preservedResult(part)
+  return result?.isError ? null : gatewayMcpAppLaunch(result?._meta)
+}
+
 export function builtMcpAppId(part: DynamicToolUIPart): string | null {
   const launch = gatewayMcpAppLaunch(preservedResult(part)?._meta)
   const app = launch ? parseMcpAppResourceUri(launch.resourceUri) : null
