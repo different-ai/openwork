@@ -1,5 +1,10 @@
 export const enterpriseFaq = [
   {
+    question: "What data leaves our network when we self-host OpenWork?",
+    answer:
+      "Self-hosting the control plane does not determine where inference runs. For example, if an employee asks a hosted model to summarize a contract, the prompt and any contract text included in the request go to that provider. An internal model endpoint can keep that inference step inside your network. A connector that posts the summary to a cloud service still sends it there. Before rollout, map the model endpoint, tools, worker location, sign-in, logs, diagnostics and updates separately. Gateway rules cover only requests routed through the gateway."
+  },
+  {
     question: "How does OpenWork help manage shadow AI?",
     answer:
       "OpenWork gives employees an approved path for AI work, with company sign-in, permissions, centrally selected providers, and visibility into routed model usage. It governs traffic configured to use the gateway; it does not automatically discover or block personal accounts and unsanctioned tools outside that path. Pair it with your approved-tool policy and endpoint or network controls where needed."

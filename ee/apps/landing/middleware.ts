@@ -17,6 +17,7 @@ export const config = {
     "/download",
     "/glm-5.2",
     "/alternatives/claude-cowork",
+    "/alternatives/self-hosted-chatgpt",
     "/alternatives/claude-desktop",
     "/alternatives/claude-cowork-3p",
     "/alternatives/open-source-claude",

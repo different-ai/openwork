@@ -5,6 +5,19 @@ description: "Connect your own LiteLLM proxy to OpenWork AI Gateway with one org
 
 Connect a LiteLLM proxy you already run to OpenWork AI Gateway. With LiteLLM keys, OpenWork reads the proxy's models and creates model groups for them. With Microsoft sign-in, you supply the model list. Both route requests through the gateway to LiteLLM.
 
+## How do you give employees an agent on top of LiteLLM?
+
+Keep model access and budgets in LiteLLM. Connect the proxy to OpenWork, then give employees a desktop workspace where they can use those models with files and approved tools. The following pilot uses **OpenWork creates keys** so employees do not need to paste credentials.
+
+### Pilot with one Research team
+
+1. In LiteLLM, give the Research team an approved model and a team budget. Add two pilot members with the same email addresses they use in OpenWork.
+2. [Connect the proxy](#set-it-up), choose **OpenWork creates keys** and **One per LiteLLM team**, then grant access to the pilot members. Each person gets a separate key for each team they belong to, not a shared team credential.
+3. Have each member choose the Research model in OpenWork and run this task on a sample file: “Turn these release notes into a three-row table of changes, dates and supporting quotes. Save it as changes.csv.”
+4. Check the CSV against the source. In LiteLLM, confirm the requests are attributed to the two people and the Research team. In OpenWork, check token counts. Use LiteLLM for the spend figures.
+
+If a member shows **No key yet**, check the email match and synced models, then choose **Check again**. A member without a LiteLLM team can receive a user-scoped key instead, so verify team membership before widening access. See [key behavior](#keys-openwork-creates) and [LiteLLM virtual keys](https://docs.litellm.ai/docs/proxy/virtual_keys).
+
 ## Pick how keys work
 
 OpenWork can use your LiteLLM proxy in three ways with LiteLLM keys:

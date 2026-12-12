@@ -313,6 +313,7 @@ export default async function DesktopPage() {
           <LpFact title="Roll it out with your MDM">
             Deploy the signed enterprise build with the tools you already use. It requires sign-in and has its own update channel.{" "}
             <FactLink href="/enterprise">Enterprise</FactLink>
+            <FactLink href="/alternatives/self-hosted-chatgpt">Self-hosted ChatGPT alternatives</FactLink>
           </LpFact>
         </div>
       </section>
