@@ -1,4 +1,7 @@
 {{- include "openwork-ee.gateway.validate" . }}
+{{- if hasKey .Values "installationProfile" }}
+{{- $_ := include "openwork-ee.installationReport" . }}
+{{- end }}
 {{- $gateway := include "openwork-ee.gateway" . | fromYaml }}
 apiVersion: v1
 kind: ConfigMap

@@ -1,5 +1,7 @@
 # OpenWork EE Helm Chart
 
+For a new self-hosted installation, [choose Standard or Minimal and check the configuration](profiles.md). Standard includes AI Gateway. Leave `installationProfile` unset on existing deployments to preserve the current behavior.
+
 Initial Helm chart for the OpenWork EE Den stack:
 
 - `den-api` control plane on port `8788`

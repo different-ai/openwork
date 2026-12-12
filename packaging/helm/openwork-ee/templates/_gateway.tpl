@@ -13,14 +13,20 @@
 
 {{/* --reuse-values can replace new chart defaults with old computed values. */}}
 {{- define "openwork-ee.gatewayOverrides" -}}
+{{- $gateway := dict -}}
 {{- if hasKey .Values "gateway" -}}
-{{- if not (kindIs "map" .Values.gateway) -}}
-{{- fail "gateway must be a sparse values map" -}}
+  {{- if not (kindIs "map" .Values.gateway) -}}{{- fail "gateway must be a sparse values map" -}}{{- end -}}
+  {{- $gateway = deepCopy .Values.gateway -}}
 {{- end -}}
-{{- toYaml .Values.gateway -}}
-{{- else -}}
-{}
+{{- if hasKey .Values "installationProfile" -}}
+  {{- $profile := .Values.installationProfile -}}
+  {{- if not (has $profile (list "standard" "minimal")) -}}{{- fail "installationProfile must be standard or minimal" -}}{{- end -}}
+  {{- $standard := eq $profile "standard" -}}
+  {{- if .Values.inference.enabled -}}{{- fail "Do not combine installationProfile with legacy inference.enabled. Keep the existing values until you explicitly migrate." -}}{{- end -}}
+  {{- if and (hasKey $gateway "enabled") (or (not (kindIs "bool" $gateway.enabled)) (ne $gateway.enabled $standard)) -}}{{- fail "gateway.enabled conflicts with installationProfile" -}}{{- end -}}
+  {{- $_ := set $gateway "enabled" $standard -}}
 {{- end -}}
+{{- toYaml $gateway -}}
 {{- end -}}
 
 {{- define "openwork-ee.gateway" -}}
@@ -40,7 +46,9 @@ false
 {{- end -}}
 
 {{- define "openwork-ee.gatewayProxyUrl" -}}
-{{- if hasKey .Values.config.internal "gatewayProxyBaseUrl" -}}
+{{- if eq (.Values.installationProfile | default "") "standard" -}}
+{{- include "openwork-ee.inferenceInternalUrl" . -}}
+{{- else if hasKey .Values.config.internal "gatewayProxyBaseUrl" -}}
 {{- .Values.config.internal.gatewayProxyBaseUrl -}}
 {{- else -}}
 {{- .Values.config.internal.inferenceProxyBaseUrl -}}
@@ -101,6 +109,23 @@ false
 {{- $gateway := include "openwork-ee.gateway" . | fromYaml -}}
 {{- $enabled := eq (include "openwork-ee.gatewayEnabled" .) "true" -}}
 {{- if not (kindIs "bool" $gateway.enabled) -}}{{- fail "inference.enabled must be a YAML boolean true or false" -}}{{- end -}}
+{{- if hasKey .Values "installationProfile" -}}
+  {{- if or .Values.secret.create (not .Values.secret.existingSecret) -}}{{- fail "installationProfile requires secret.create=false and a pre-provisioned secret.existingSecret" -}}{{- end -}}
+  {{- if not .Values.config.tenancy.ownerEmails -}}{{- fail "installationProfile requires config.tenancy.ownerEmails" -}}{{- end -}}
+  {{- include "openwork-ee.gatewayOrigin.validate" (dict "value" .Values.config.public.webOrigin "name" "config.public.webOrigin" "public" true) -}}
+  {{- if or (hasKey .Values.config.internal "gatewayProxyBaseUrl") .Values.config.internal.inferenceProxyBaseUrl -}}{{- fail "installationProfile derives the internal service URL. Omit the profile for custom proxy URLs." -}}{{- end -}}
+  {{- if and (not $enabled) .Values.config.public.gatewayPublicBaseUrl -}}{{- fail "minimal does not configure a Gateway public URL" -}}{{- end -}}
+  {{- $api := include "openwork-ee.companions.apiOrigin" . -}}
+  {{- include "openwork-ee.gatewayOrigin.validate" (dict "value" $api "name" "config.public.apiOrigin" "public" true) -}}
+  {{- if $enabled -}}
+    {{- $public := .Values.config.public.gatewayPublicBaseUrl -}}
+    {{- include "openwork-ee.gatewayOrigin.validate" (dict "value" $public "name" "config.public.gatewayPublicBaseUrl" "public" true) -}}
+    {{- $host := regexReplaceAll `:[0-9]+$` (lower (urlParse $public).host) "" -}}
+    {{- range $origin := list .Values.config.public.webOrigin $api -}}
+      {{- if eq $host (regexReplaceAll `:[0-9]+$` (lower (urlParse $origin).host) "") -}}{{- fail "standard requires a separate Gateway origin" -}}{{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
 {{- range $name := list "env" "service" "image" "probes" "resources" "podLabels" "podAnnotations" "retention" -}}
 {{- if not (kindIs "map" (get $gateway $name)) -}}{{- fail (printf "gateway.%s (or inference.%s) must be a map" $name $name) -}}{{- end -}}
 {{- end -}}
