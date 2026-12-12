@@ -2,7 +2,7 @@ import { and, eq, isNull } from "@openwork-ee/den-db/drizzle"
 import { MemberTable } from "@openwork-ee/den-db/schema"
 import { readFeatureRollouts, readLatestFeatureChanges, readMemberFeatureOverrides, readOrganizationFeatureOverrides, type FeatureOverrideChanges } from "@openwork-ee/den-db/organization-features"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
-import { FEATURE_KEYS, featureAvailableOn, mapFeatures, resolveFeature } from "@openwork/features"
+import { FEATURE_KEYS, featureConfigurableOn, mapFeatures, resolveFeature } from "@openwork/features"
 import type { Hono } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
@@ -71,7 +71,7 @@ export function registerAdminMemberFeatureRoutes<T extends { Variables: AuthCont
     for (const key of FEATURE_KEYS) {
       const value = body.capabilities[key]
       if (value === undefined) continue
-      if (value !== null && !featureAvailableOn(key, env.features.deployment)) return c.json({ error: "invalid_request", message: `${key} is not part of this deployment.` }, 400)
+      if (value !== null && !featureConfigurableOn(key, env.features.deployment)) return c.json({ error: "invalid_request", message: `The ${key} rollout is not part of this deployment.` }, 400)
       changes[key] = value
     }
     const user = c.get("user")

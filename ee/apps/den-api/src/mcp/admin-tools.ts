@@ -11,7 +11,7 @@ import { updateFeatureRollout, updateMemberFeatureOverrides, updateOrganizationF
 import { isDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { SANDBOX_MAX_CREDIT_USD, SANDBOX_MAX_DAYS, SANDBOX_MAX_MEMBERS, SANDBOX_MAX_MODELS, sandboxCreateInputSchema } from "@openwork/types/den/sandbox-organizations"
 import { closeSandbox, createSandbox, extendSandbox, listSandboxes, sandboxDefaults, setSandboxCredit } from "../sandbox-organizations.js"
-import { FEATURE_KEYS, featureAvailableOn, featureDefinition, featureDocsUrl, featureKeySchema, featureRollout, resolveFeature } from "@openwork/features"
+import { rolloutCatalogKeys, featureConfigurableOn, featureDefinition, featureDocsUrl, featureKeySchema, featureRollout, resolveFeature } from "@openwork/features"
 import { runPlatformAdminPlatformAction, runPlatformAdminServiceAction, type PlatformAdminAuditActor } from "../audit/mcp-service-audit.js"
 import { readWorkbotAdoptionReport, workbotAdoptionInputSchema } from "../workbot/adoption-report.js"
 import {
@@ -454,8 +454,8 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
         if (!organization) {
           throw new Error(`No organization found for ${organizationId}`)
         }
-        if (!featureAvailableOn(capability, env.features.deployment)) {
-          throw new Error(`${capability} is not part of this deployment.`)
+        if (!featureConfigurableOn(capability, env.features.deployment)) {
+          throw new Error(`${capability} rollout is not part of this deployment.`)
         }
         const overrides = await runPlatformAdminServiceAction("organization.capability.set", requireAdmin(), organization, () => updateOrganizationFeatureOverrides({
           organizationId,
@@ -491,8 +491,8 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
     async ({ organizationId, memberId, capability, enabled }) =>
       writeScopeMissing("den_set_member_capability") ?? run(async () => {
         const actor = requireAdmin()
-        if (enabled !== null && !featureAvailableOn(capability, env.features.deployment)) {
-          throw new Error(`${capability} is not part of this deployment.`)
+        if (enabled !== null && !featureConfigurableOn(capability, env.features.deployment)) {
+          throw new Error(`${capability} rollout is not part of this deployment.`)
         }
         const organizationOnly = capability === "bedrockGuardrails"
         if (enabled !== null && organizationOnly) {
@@ -537,7 +537,7 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
     "den_list_features",
     {
       description:
-        "Admin read tool: every feature in the registry with its author, internal docs link, the deployments it exists on and this deployment's state (on or off for everyone, kill switch, operator lock).",
+        "Admin read tool: every remaining rollout in the registry with its author, internal docs link, the deployments it exists on and this deployment's state (on or off for everyone, kill switch, operator lock).",
       inputSchema: z.object({}),
     },
     async () =>
@@ -545,7 +545,7 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
         const rollouts = await readFeatureRollouts(db)
         return {
           deployment: env.features.deployment,
-          features: FEATURE_KEYS.map((key) => {
+          features: rolloutCatalogKeys(env.features.deployment).map((key) => {
             const definition = featureDefinition(key)
             return {
               key,
@@ -555,7 +555,7 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
               author: definition.author,
               docsUrl: featureDocsUrl(key),
               deployments: definition.deployments,
-              available: featureAvailableOn(key, env.features.deployment),
+              available: featureConfigurableOn(key, env.features.deployment),
               ...featureRollout(key, rollouts),
               lock: env.features.locks[key] ?? null,
             }
@@ -578,7 +578,7 @@ export function registerAdminMcpTools(server: McpServer, admin: AdminToolCaller 
     async ({ feature, enabled, killed }) =>
       writeScopeMissing("den_set_feature_rollout") ?? run(async () => {
         if (enabled === undefined && killed === undefined) throw new Error("Set enabled, killed, or both.")
-        if (!featureAvailableOn(feature, env.features.deployment)) throw new Error(`${feature} is not part of this deployment.`)
+        if (!featureConfigurableOn(feature, env.features.deployment)) throw new Error(`${feature} rollout is not part of this deployment.`)
         const rollouts = await runPlatformAdminPlatformAction("feature.rollout.set", requireAdmin(), { type: "feature", id: feature }, () =>
           updateFeatureRollout({ key: feature, enabled, killed, defaultEnabled: featureDefinition(feature).default, updatedByUserId: requireAdmin().userId }))
         return { ok: true, feature, ...featureRollout(feature, rollouts) }

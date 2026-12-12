@@ -57,6 +57,22 @@ test("cloud-only graduated features stay on for old clients but cannot be config
   }
 })
 
+test("Cloud UI graduations stay on without deployment, organization or member controls", async () => {
+  const catalog = await den.request(adminToken, "GET", "/v1/admin/features")
+  const items = field(catalog.body, "features")
+  assert.ok(Array.isArray(items), summary(catalog))
+  const publicState = await den.request(null, "GET", "/v1/features")
+  const memberState = await den.request(target.token, "GET", "/v1/org", { orgId: org.orgId })
+  for (const key of ["automationSimpleReview", "workbotSettingsPage"]) {
+    assert.equal(items.some((item) => field(item, "key") === key), false)
+    assert.equal(field(publicState.body, "features", key), true)
+    assert.equal(field(memberState.body, "features", key), true)
+    assert.equal((await den.request(adminToken, "PUT", `/v1/admin/features/${key}`, { body: { killed: true } })).status, 400)
+    assert.equal((await den.setFeature(org.orgId, key, false)).status, 400)
+    assert.equal((await den.request(adminToken, "PUT", path(), { body: { capabilities: { [key]: false } } })).status, 400)
+  }
+})
+
 test("the public feature read that desktops poll writes no audit row, while other public reads still do", async () => {
   const audited = async () => {
     const rows = await db.$primary.select({ route: PlatformAuditEventTable.route }).from(PlatformAuditEventTable)

@@ -20,6 +20,17 @@ async function status(pending: ReturnType<typeof admin>, expected: number) {
   return result.body
 }
 
+test("self-hosted keeps the original review and Workbot defaults and opt-ins", async () => {
+  for (const key of ["automationSimpleReview", "workbotSettingsPage"]) {
+    const enabled = async () => field(await status(admin("GET", "/v1/org"), 200), "features", key)
+    assert.equal(await enabled(), false, key)
+    await status(den.setFeature(orgId, key, true), 200)
+    assert.equal(await enabled(), true, key)
+    await status(den.setFeature(orgId, key, false), 200)
+    assert.equal(await enabled(), false, key)
+  }
+})
+
 test("self-hosted cannot enable Cloud-only Agents or tool permissions", async () => {
   const org = await status(admin("GET", "/v1/org"), 200)
   assert.equal(field(org, "features", "personalAgents"), false)
