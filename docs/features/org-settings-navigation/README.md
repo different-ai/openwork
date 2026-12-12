@@ -14,7 +14,7 @@ With the Computers inventory enabled, people who can open both pages find remote
 
 ![Computer settings link on the inventory](./inventory.png)
 
-Search for “remote access” or “sandboxes” to open the corresponding controls. Existing General bookmarks for `#computers` and `#sandboxes` forward to the new location. A stalled computer rule read offers a retry after 15 seconds; saving is unchanged.
+Search for "remote access" or "sandboxes" to open the corresponding controls. Existing General bookmarks for `#computers` and `#sandboxes` forward to the new location. A stalled computer rule read offers a retry after 15 seconds; saving is unchanged.
 
 ![Remote access and sandbox settings on the Computer settings page](./sandboxes.png)
 
