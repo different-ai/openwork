@@ -6,6 +6,8 @@
   },
   "type": "module",
   "scripts": {
+    "test:env": "node --conditions=development --import tsx --test test/env-prod-parity.test.ts",
+    "env:parity:write": "node --conditions=development --import tsx scripts/write-env-parity-snapshots.ts",
     "audit:pilot": "tsx --conditions=development scripts/audit-pilot.ts",
     "audit:coverage": "tsx --conditions=development scripts/check-audit-route-coverage.ts",
     "config-blobs:coverage": "tsx --conditions=development scripts/check-config-blob-coverage.ts",
