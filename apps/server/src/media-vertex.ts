@@ -1,4 +1,5 @@
-import { open } from "node:fs/promises";
+import { open, stat, unlink } from "node:fs/promises";
+import { audioDuration, decodeAudioWindow, videoDuration, writeMediaExcerpt } from "./media-decoder.js";
 
 type Body = Record<string, unknown>;
 type AnalyzeVertexRecordingInput = {
@@ -123,7 +124,38 @@ function extractAnswer(result: unknown) {
   return answer;
 }
 
-export async function analyzeVertexRecording(input: AnalyzeVertexRecordingInput): Promise<string> {
+export async function analyzeVertexSource(input: AnalyzeVertexRecordingInput, formats: readonly string[]): Promise<string> {
+  const { path, signal, mime, question } = input;
+  if ((await stat(path)).size <= 23 * 1024 * 1024) return analyzeVertexRecording(input);
+  const audio = mime.startsWith("audio/");
+  const target = audio ? "audio/wav" : "video/mp4";
+  if (!formats.includes(target)) throw new Error(ERROR);
+  const duration = audio ? await audioDuration(path, signal) : await videoDuration(path, signal);
+  const count = Math.ceil(duration / (audio ? 420 : 120));
+  if (count < 1 || count > 8) throw new Error(ERROR);
+  const findings: string[] = [];
+  for (let index = 0; index < count; index++) {
+    signal.throwIfAborted();
+    const start = duration * index / count;
+    const end = duration * (index + 1) / count;
+    const range = `${start.toFixed(2)}-${end.toFixed(2)} seconds`;
+    const excerpt = { ...input, mime: target, question: `Excerpt ${range}. Report timestamps relative to this excerpt. ${question}` };
+    let result: string;
+    if (audio) {
+      const wav = await decodeAudioWindow(path, start, end - start, signal);
+      result = await analyzeVertexRecording(excerpt, wav.slice(wav.indexOf(",") + 1));
+    } else {
+      const destination = `${path}.${index}.mp4`;
+      await writeMediaExcerpt({ path, destination, kind: "video", start, end, signal });
+      try { result = await analyzeVertexRecording({ ...excerpt, path: destination }); }
+      finally { await unlink(destination); }
+    }
+    findings.push(`Excerpt ${range}, timestamps relative to excerpt start: ${result}`);
+  }
+  return findings.join("\n");
+}
+
+export async function analyzeVertexRecording(input: AnalyzeVertexRecordingInput, encodedAudio?: string): Promise<string> {
   const { path, mime, question, signal, send } = input;
   try {
     signal.throwIfAborted();
@@ -136,7 +168,8 @@ export async function analyzeVertexRecording(input: AnalyzeVertexRecordingInput)
     };
     const remainingBytes = BYTE_LIMIT - 1 - Buffer.byteLength(JSON.stringify(body));
     if (remainingBytes < 4) throw new Error(ERROR);
-    inlineData.data = await encodeRecording(path, Math.floor(remainingBytes / 4) * 3, signal);
+    inlineData.data = encodedAudio ?? await encodeRecording(path, Math.floor(remainingBytes / 4) * 3, signal);
+    if (!inlineData.data || inlineData.data.length > remainingBytes) throw new Error(ERROR);
     const response = await requestVertex(send, body, signal);
     const result = await readResponse(response, signal);
     signal.throwIfAborted();

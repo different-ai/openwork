@@ -156,6 +156,11 @@ function videoTrack(video: Record<string, unknown> | undefined) {
   return { index: video.index, width: video.width, height: video.height };
 }
 
+export async function videoDuration(path: string, signal: AbortSignal) {
+  const media = await probe(path, AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]));
+  return videoMetadata(media).output.duration_seconds;
+}
+
 function videoMetadata(media: Awaited<ReturnType<typeof probe>>) {
   const video = media.video;
   const { index, width, height } = videoTrack(video);

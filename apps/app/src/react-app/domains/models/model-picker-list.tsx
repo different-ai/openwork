@@ -257,7 +257,7 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
                   {meta ? <span className="block truncate text-xs text-muted-foreground" title={meta}>{meta}</span> : null}
                 </span>
                 {mediaLabel ? <Tooltip>
-                  <TooltipTrigger render={<span />} data-model-input-capabilities className="inline-flex shrink-0 items-center gap-1 text-muted-foreground">
+                  <TooltipTrigger render={<span />} data-model-input-capabilities className="inline-flex shrink-0 items-center gap-1 text-muted-foreground opacity-0 transition-opacity duration-150 group-hover/model:opacity-70 group-focus-visible/model:opacity-70 motion-reduce:transition-none">
                     {audio ? <Headphones aria-hidden="true" className="size-4" strokeWidth={1.5} /> : null}
                     {video ? <Video aria-hidden="true" className="size-4" strokeWidth={1.5} /> : null}
                   </TooltipTrigger>

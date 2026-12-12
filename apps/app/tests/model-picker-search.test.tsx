@@ -85,6 +85,9 @@ test("only supported Gateway models show accessible media hints while the flag i
   expect(host.textContent).not.toContain("Accepts audio and video");
   const trigger = row(astra)?.querySelector<HTMLElement>("[data-model-input-capabilities]");
   expect(trigger?.tabIndex).toBe(-1);
+  expect(trigger?.classList.contains("opacity-0")).toBe(true);
+  expect(trigger?.classList.contains("group-hover/model:opacity-70")).toBe(true);
+  expect(trigger?.classList.contains("group-focus-visible/model:opacity-70")).toBe(true);
   await act(async () => { trigger?.dispatchEvent(new MouseEvent("mouseenter")); });
   expect(document.querySelector('[data-slot="tooltip-content"]')?.textContent).toBe("Accepts audio and video");
   await render("", catalog(false));

@@ -9,7 +9,7 @@ import type { CloudProviderDenSession } from "./cloud-provider-sync.js";
 import { ApiError } from "./errors.js";
 import { gatewayBase } from "./gateway-quota.js";
 import { analyzeRecording } from "./media-responses.js";
-import { analyzeVertexRecording } from "./media-vertex.js";
+import { analyzeVertexSource } from "./media-vertex.js";
 import { writeMediaExcerpt } from "./media-decoder.js";
 import { providerProxyBaseAllowed, type ProviderProxyFetch } from "./opencode-v2-inference-proxy.js";
 
@@ -41,7 +41,7 @@ function routes(provider: z.infer<typeof providerSchema>, mime: string) {
     if (!modelIdSchema.safeParse(model.id).success || !model.upstreamModelId) return [];
     const caps = resolveMediaCapabilities({ npm: provider.providerConfig.npm, upstreamModelId: model.upstreamModelId, modalities: model.config?.modalities, modelType: model.config?.type });
     if (!caps.protocol || ![...caps.audio, ...caps.video].includes(mime)) return [];
-    return [{ providerId: provider.id, model: model.id, upstream: model.upstreamModelId, protocol: caps.protocol }];
+    return [{ providerId: provider.id, model: model.id, upstream: model.upstreamModelId, protocol: caps.protocol, formats: [...caps.audio, ...caps.video] }];
   });
 }
 
@@ -131,13 +131,13 @@ export async function analyzeWorkspaceMedia(input: MediaRequest) {
     }
     const signal = AbortSignal.any([input.signal, AbortSignal.timeout(180_000)]);
     const vertex = route.protocol === "vertex";
-    const limit = vertex && !window ? 23 : mime.startsWith("audio/") ? 512 : 1024;
+    const limit = mime.startsWith("audio/") ? 512 : 1024;
     temp = await mkdtemp(join(tmpdir(), "openwork-recording-"));
     const local = join(temp, `recording${extension}`);
     await snapshot(input.workspace, path, local, limit * 1024 * 1024, signal);
     const file = window ? join(temp, window.kind === "audio" ? "excerpt.mp3" : "excerpt.mp4") : local;
     if (window) await writeMediaExcerpt({ ...window, path: local, destination: file, signal });
-    const analyze = vertex ? analyzeVertexRecording : analyzeRecording;
+    const analyze = vertex ? (request: Parameters<typeof analyzeVertexSource>[0]) => analyzeVertexSource(request, route.formats) : analyzeRecording;
     const suffix = vertex ? `models/${model}:generateContent` : "responses";
     const analysis = await analyze({ path: file, mime, question, model, signal, send: async body => {
       check();
