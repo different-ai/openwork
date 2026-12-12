@@ -255,11 +255,14 @@ prints it, or `ask` for the person to paste it), and exactly one place they
 go:
 
 - **`run`**: a program and its arguments, started directly with no shell, in
-  the chat's workspace folder. Each value is in an environment variable of
-  that name. With `as: "file"`, the value is written to a private temporary
-  file (readable only by you) that is deleted when the program ends, and the
-  variable holds its path. Names that change how programs start, such as
-  `PATH`, `HOME`, `NODE_OPTIONS`, `LD_*` and `DYLD_*`, are refused.
+  the chat's workspace folder. `run.command` allows up to 16 parts, including
+  the program name, and 16,384 characters total when joined with spaces. This
+  does not change the limits for commands that print a private value. Each
+  value is in an environment variable of that name. With `as: "file"`, it is
+  written to a private temporary file (readable only by you) that is deleted
+  when the program ends, and the variable holds its path. Names such as `PATH`,
+  `HOME`, `NODE_OPTIONS`, `LD_*` and `DYLD_*` that change how programs start are
+  refused.
 - **`request`**: one https request (`GET`, `POST`, `PUT`, `PATCH` or
   `DELETE`). Each value goes where `{{NAME}}` is written in a header or the
   body. Every value named must be placed, none may go in the URL, and

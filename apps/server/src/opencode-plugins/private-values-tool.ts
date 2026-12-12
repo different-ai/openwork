@@ -15,9 +15,19 @@ const usedValue = z.object({
   as: z.enum(["env", "file"]).optional().describe("For run only: env (default) puts the value in the variable; file writes it to a private temporary file, deleted afterwards, and puts that file's path in the variable."),
 }).strict();
 
+const MAX_RUN_COMMAND_PARTS = 16;
+const MAX_RUN_COMMAND_LENGTH = 16_384;
+const RUN_COMMAND_GUIDANCE = "For longer or multiline scripts, save only the code to a workspace file and pass its path. Keep private values out of the file.";
+const runCommand = z.array(z.string().max(MAX_RUN_COMMAND_LENGTH, RUN_COMMAND_GUIDANCE)).min(1)
+  .max(MAX_RUN_COMMAND_PARTS, `run.command allows at most ${MAX_RUN_COMMAND_PARTS} parts, including the program. Use fewer arguments.`)
+  .refine((command) => command.join(" ").length <= MAX_RUN_COMMAND_LENGTH, {
+    message: `run.command allows at most ${MAX_RUN_COMMAND_LENGTH} characters including spaces between parts. ${RUN_COMMAND_GUIDANCE}`,
+  })
+  .describe(`The program, by name or absolute path, and its arguments, started directly with no shell. Values are never written into the arguments. Use at most ${MAX_RUN_COMMAND_PARTS} parts, including the program, and ${MAX_RUN_COMMAND_LENGTH} characters total, including spaces between parts. ${RUN_COMMAND_GUIDANCE}`);
+
 export const usePrivateValuesArgs = {
   values: z.array(usedValue).min(1).max(6),
-  run: z.object({ command: z.array(z.string().max(512)).min(1).max(16).describe("The program, by name or absolute path, and its arguments, started directly with no shell. Values are never written into the arguments.") }).optional(),
+  run: z.object({ command: runCommand }).optional(),
   request: z.object({
     method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]), url: z.string().url().max(2000).describe("An https URL, without any value in it."),
     headers: z.record(z.string(), z.string().max(2000)).optional(), body: z.string().max(16384).optional(),

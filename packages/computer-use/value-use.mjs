@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { validValueAsk, validValueCommand, validValueUnlock } from "./value-command.mjs";
+import { validRunCommand, validValueAsk, validValueCommand, validValueUnlock } from "./value-command.mjs";
 
 export const MAX_USE_VALUES = 6;
 const MAX_OUTPUT_BYTES = 32_768;
@@ -93,7 +93,7 @@ export function validValueUse(use) {
     if (value.unlock !== undefined && !validValueUnlock(value.unlock)) return false;
   }
   if (run !== undefined) {
-    if (!isObject(run) || !Object.keys(run).every((key) => key === "command") || !validValueCommand(run.command)) return false;
+    if (!isObject(run) || !Object.keys(run).every((key) => key === "command") || !validRunCommand(run.command)) return false;
     return true;
   }
   if (!isObject(request) || !Object.keys(request).every((key) => ["method", "url", "headers", "body", "seal"].includes(key))) return false;
@@ -188,7 +188,7 @@ function cut(chunks, limit) {
  * @returns {Promise<{ ok: true, exitCode: number | null, output: string, errors: string, truncated: boolean } | { ok: false, code: "command_not_found" | "command_timeout" | "canceled" | "command_failed" }>}
  */
 export async function runWithValues(run, values, { env = process.env, cwd, timeoutMs = 120_000, signal } = {}) {
-  if (!validValueCommand(run.command)) return { ok: false, code: "command_failed" };
+  if (!validRunCommand(run.command)) return { ok: false, code: "command_failed" };
   if (signal?.aborted) return { ok: false, code: "canceled" };
   const secrets = values.map((entry) => entry.value);
   /** @type {string | null} */

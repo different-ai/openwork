@@ -10,6 +10,7 @@ import { createUiControlServer } from "../../desktop/electron/ui-control-server.
 import { UNCHECKED } from "../src/opencode-plugins/private-values-filter.js";
 import * as legacy from "../src/opencode-plugins/openwork-private-values.js";
 import privateValuesV2, { type PrivateValuesContext } from "../src/opencode-plugins/openwork-private-values-v2.js";
+import { usePrivateValuesArgs } from "../src/opencode-plugins/private-values-tool.js";
 import { createV2PrivateValuesBridge } from "../src/opencode-v2-private-values-bridge.js";
 
 const PASSWORD = "made-up-vault-password-91";
@@ -138,6 +139,21 @@ test("the newer engine's bridge passes the terminal question to the app and noth
   assert.equal(answered.status, 200);
   assert.deepEqual(await answered.json(), { ok: true, blocked: true, source: "Everyone" });
   assert.deepEqual(asked, [{ check: true }]);
+});
+
+test("the private-values run schema allows long arguments within a 16384-character command", () => {
+  const program = "synthetic-program";
+  const maxArgLength = 16384 - program.length - 1;
+  const run = (length: number) => ({ command: [program, "x".repeat(length)] });
+  assert.deepEqual(usePrivateValuesArgs.run.parse(run(513)), run(513));
+  assert.deepEqual(usePrivateValuesArgs.run.parse(run(maxArgLength)), run(maxArgLength));
+  assert.equal(usePrivateValuesArgs.run.safeParse(run(maxArgLength + 1)).success, false);
+});
+
+test("the private-values source command still limits arguments to 512 characters", () => {
+  const source = (length: number) => [{ name: "EXAMPLE", command: ["synthetic-source", "x".repeat(length)] }];
+  assert.deepEqual(usePrivateValuesArgs.values.parse(source(512)), source(512));
+  assert.equal(usePrivateValuesArgs.values.safeParse(source(513)).success, false);
 });
 
 test("both engines offer use_private_values only while the app says the feature is on, and it runs a program with no browser in the app", async () => {
