@@ -7,34 +7,34 @@ const test = spec.world(orgSettingsNavigationWorld, {
   resources: { surfaces: ["web"], services: ["den"] },
 });
 
-test("an owner jumps to sandbox settings without losing an organization draft", async ({ world, user, probe, step, evidence }) => {
+test("an owner manages remote access and sandbox hosting from Computers instead of General", async ({ world, user, probe, step, evidence }) => {
   const owner = user.on(world.owner);
   const page = probe.on(world.owner);
-  await step("General lists the available settings above the first field", async () => {
-    await owner.see({ role: "link", label: "Sandboxes" }, { timeoutMs: 90_000 });
-    const links = (await page.dom('nav[aria-label="On this page"] a')).elements.map((link) => link.text.trim());
-    const ok = links.includes("Computers") && links.includes("Sandboxes") && links.includes("Owner controls");
+  const wait = { timeoutMs: 90_000 };
+  await step("General only loads organization settings", async () => {
+    await owner.see({ role: "link", label: "Email domains" }, wait);
+    const count = (await page.dom('#computers, #sandboxes, nav[aria-label="On this page"] a[href="#computers"], nav[aria-label="On this page"] a[href="#sandboxes"]')).elements.length;
     await owner.screenshot();
-    evidence.recordAssertionEvidence("The owner can jump to computer rules, sandboxes and owner controls", links.join(", "), ok);
-    expect(ok).toBe(true);
+    evidence.recordAssertionEvidence("No computer controls or dead links remain in General", `${count} computer sections or links`, count === 0);
+    expect(count).toBe(0);
   });
-  await step("editing the organization name keeps one set of computer rules", async () => {
-    await owner.type({ role: "textbox", label: "Name" }, " Draft");
-    await owner.see({ testId: "org-settings-save-bar" });
-    const count = (await page.dom('#computers')).elements.length;
+  await step("the owner finds Computer settings on the inventory page", async () => {
+    await owner.click({ role: "link", label: "Computers" });
+    await owner.see({ role: "link", label: "Computer settings" }, wait);
+    const count = (await page.dom('a[href="/dashboard/computers?tab=settings"]')).elements.length;
     await owner.screenshot();
-    evidence.recordAssertionEvidence("Computers appears once while editing", `${count} sections`, count === 1);
+    evidence.recordAssertionEvidence("The inventory has one link to its settings", `${count} links`, count === 1);
     expect(count).toBe(1);
   });
-  await step("after: Sandboxes takes the owner to the connection settings with the draft still available", async () => {
-    await owner.click({ role: "link", label: "Sandboxes" });
-    await owner.see({ testId: "sandbox-link-section" });
-    const url = await page.url();
-    const ok = url.endsWith("#sandboxes") && (await page.dom('#sandboxes:target [data-testid="sandbox-link-section"]')).elements.length === 1;
+  await step("after: one loaded remote access control and one sandbox section", async () => {
+    await owner.click({ role: "link", label: "Computer settings" });
+    await owner.see({ role: "button", label: "What other devices can do on computers" }, wait);
+    await owner.see({ testId: "sandbox-link-section" }, wait);
+    const count = (await page.dom('#computers')).elements.length;
+    const sandboxes = (await page.dom('#sandboxes')).elements.length;
     await owner.screenshot();
-    evidence.recordAssertionEvidence("The selected section contains the sandbox connection", `Destination: ${url.split("#").pop()}`, ok);
+    const ok = count === 1 && sandboxes === 1;
+    evidence.recordAssertionEvidence("Both settings are present exactly once", `${count} computer rules section, ${sandboxes} sandbox section`, ok);
     expect(ok).toBe(true);
-    await owner.click({ role: "button", label: "Discard" });
-    await owner.notSee({ testId: "org-settings-save-bar" });
   });
 });

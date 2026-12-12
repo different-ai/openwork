@@ -774,6 +774,11 @@ export function getLlmProvidersRoute(orgSlug?: string | null): string {
   return getCustomLlmProvidersRoute(orgSlug);
 }
 
+export function computerSettingsRoute(context: DenOrgContext | null | undefined, access: DenOrgAccessFlags) {
+  if (!context || !access.canViewComputers || !access.canViewSettings || !orgFeatureEnabled(context, "computers") || !orgFeatureEnabled(context, "orgSettingsNavigation")) return undefined;
+  return `${getComputersRoute(context.organization.slug)}?tab=settings`;
+}
+
 export function getComputersRoute(orgSlug?: string | null): string {
   return `${getOrgDashboardRoute(orgSlug)}/computers`;
 }
