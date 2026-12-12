@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { Lock, Pencil } from "lucide-react";
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   AGENT_BRIEF_DAILY_CAP_MAX,
   AGENT_BRIEF_MAX,
@@ -23,6 +23,7 @@ import { DenTextarea } from "../../_components/ui/textarea";
 import { HelpTip } from "./help-tip";
 import { BriefPreview, CHECK_GATE_ROW, everyLabel, hourLabel, SEND_CHECK_ROW, ThresholdSelect } from "./workbot-agent-brief-panel";
 import { AGENTS_SWITCH_LABEL, type AgentPolicyScope } from "./workbot-agent-scope";
+import { useWorkbotDraft } from "./workbot-draft-guard";
 
 export const AGENT_SETTING_HELP = {
   membersStart: "On: members get messages and can turn their agent off. Off: each member turns their agent on.",
@@ -50,13 +51,40 @@ function Row({ label, labelId, help, note, children, testId }: { label: string; 
   );
 }
 
-function InstructionsRow({ brief, locked, onSave }: { brief: AgentBriefView; locked: boolean; onSave: (text: string) => void }) {
+function InstructionsRow({ brief, locked, onSave, onSaveDraft }: {
+  brief: AgentBriefView;
+  locked: boolean;
+  onSave: (text: string) => void;
+  onSaveDraft?: (text: string) => Promise<void>;
+}) {
   const id = useId();
-  const [draft, setDraft] = useState<string | null>(null);
-  useEffect(() => setDraft(null), [brief.text]);
+  const guarded = onSaveDraft !== undefined;
+  const [draft, setDraft] = useState<{ text: string; initialText: string } | null>(null);
+  const pendingDraft = useRef<Promise<boolean> | null>(null);
+  useEffect(() => {
+    if (!guarded) setDraft(null);
+  }, [brief.text, guarded]);
   const editing = draft !== null;
-  const isDefault = (draft ?? brief.text).trim() === brief.defaultText.trim();
-  const changed = editing && draft.trim() !== brief.text.trim();
+  const isDefault = (draft?.text ?? brief.text).trim() === brief.defaultText.trim();
+  const changed = editing && draft.text.trim() !== (guarded ? draft.initialText : brief.text).trim();
+  const discard = () => setDraft(null);
+  const updateDraft = (text: string) => setDraft((current) => current ? { ...current, text } : current);
+
+  function saveDraft(): Promise<boolean> {
+    if (pendingDraft.current) return pendingDraft.current;
+    const text = draft?.text.trim();
+    if (!onSaveDraft || !text || locked) return Promise.resolve(false);
+    const save = onSaveDraft(text).then(() => {
+      discard();
+      return true;
+    }, () => false).finally(() => {
+      pendingDraft.current = null;
+    });
+    pendingDraft.current = save;
+    return save;
+  }
+
+  useWorkbotDraft(guarded && changed, saveDraft, discard);
   return (
     <div className="grid gap-2 px-6 py-4" data-testid="workbot-agent-brief-text" data-editing={editing}>
       <div className="flex min-h-[28px] items-center justify-between gap-3">
@@ -65,18 +93,19 @@ function InstructionsRow({ brief, locked, onSave }: { brief: AgentBriefView; loc
           {isDefault ? <span className="text-[12px] text-gray-500">Default</span> : null}
         </span>
         {editing ? null : (
-          <DenButton variant="secondary" size="xs" icon={Pencil} disabled={locked} onClick={() => setDraft(brief.text)} data-testid="workbot-agent-brief-edit">Edit</DenButton>
+          <DenButton variant="secondary" size="xs" icon={Pencil} disabled={locked} onClick={() => setDraft({ text: brief.text, initialText: brief.text })} data-testid="workbot-agent-brief-edit">Edit</DenButton>
         )}
       </div>
       {editing ? (
         <>
-          <DenTextarea id={id} autoFocus rows={Math.min(14, Math.max(6, draft.split("\n").length + 1))} maxLength={AGENT_BRIEF_MAX} value={draft} disabled={locked}
-            className="text-[13px] leading-5" onChange={(event) => setDraft(event.target.value)} />
+          <DenTextarea id={id} autoFocus rows={Math.min(14, Math.max(6, draft.text.split("\n").length + 1))} maxLength={AGENT_BRIEF_MAX} value={draft.text} disabled={locked}
+            className="text-[13px] leading-5" onChange={(event) => updateDraft(event.target.value)} />
           <div className="flex flex-wrap items-center justify-between gap-2">
-            {isDefault ? <span /> : <DenButton variant="ghost" size="xs" disabled={locked} onClick={() => setDraft(brief.defaultText)}>Reset to default</DenButton>}
+            {isDefault ? <span /> : <DenButton variant="ghost" size="xs" disabled={locked} onClick={() => updateDraft(brief.defaultText)}>Reset to default</DenButton>}
             <span className="flex gap-2">
-              <DenButton variant="secondary" size="sm" onClick={() => setDraft(null)}>Cancel</DenButton>
-              <DenButton size="sm" disabled={locked || !changed || !draft.trim()} onClick={() => onSave(draft.trim())}>Save instructions</DenButton>
+              <DenButton variant="secondary" size="sm" disabled={guarded && locked} onClick={discard}>{guarded ? "Discard" : "Cancel"}</DenButton>
+              <DenButton size="sm" disabled={locked || !changed || !draft.text.trim()}
+                onClick={() => { if (guarded) void saveDraft(); else onSave(draft.text.trim()); }}>Save instructions</DenButton>
             </span>
           </div>
         </>
@@ -97,16 +126,17 @@ function Group({ title, children }: { title?: string; children: ReactNode }) {
   );
 }
 
-export function WorkbotAgentSettingsGroups({ view, canManage, saving, onChange, connectorsHref, scope = { kind: "everyone" } }: {
+export function WorkbotAgentSettingsGroups({ view, canManage, saving, onChange, onSaveInstructions, connectorsHref, switchLabel = AGENTS_SWITCH_LABEL, scope = { kind: "everyone" } }: {
   view: WorkbotProactiveView;
   canManage: boolean;
   saving: boolean;
   onChange: (change: WorkbotProactiveSettingsInput) => void;
+  onSaveInstructions?: (text: string) => Promise<void>;
+  switchLabel?: string;
   connectorsHref: string;
   scope?: AgentPolicyScope;
 }) {
   const ids = { every: useId(), hours: useId(), days: useId(), cap: useId(), extra: useId(), holdAt: useId(), skipAt: useId() };
-  const switchLabel = AGENTS_SWITCH_LABEL;
   const { settings, brief, slackReady, runnerReady } = view;
   const locked = !canManage || saving;
   const switchNote = !runnerReady
@@ -226,7 +256,7 @@ export function WorkbotAgentSettingsGroups({ view, canManage, saving, onChange, 
       </Group>
 
       <Group>
-        <InstructionsRow brief={brief} locked={locked} onSave={(text) => onChange({ brief: { text } })} />
+        <InstructionsRow brief={brief} locked={locked} onSave={(text) => onChange({ brief: { text } })} onSaveDraft={onSaveInstructions} />
         <div className="grid gap-3 px-6 py-4" data-testid="workbot-proactive-preview-row">
           <span className="flex items-center gap-1.5">
             <span className="text-[13px] font-medium text-gray-900">Example message</span>
