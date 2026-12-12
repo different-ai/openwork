@@ -15,7 +15,7 @@ test("desktop does not need a runner; cloud does not require Workbot", () => {
   const [, local, hosted] = controlRows({ ...base, workbot: false, facts: { ...base.facts, desktopEnabled: false, runnerConfigured: true } });
   assert.equal(local.setup, "Desktop off");
   assert.equal(hosted.setup, "Runner configured");
-  assert.equal(hosted.health, "Not verified");
+  assert.equal(hosted.health, "No check yet");
 });
 
 test("runtime shutdown blocks both placements without changing policy", () => {
@@ -41,7 +41,8 @@ test("stale checks never count as healthy or as a grant", () => {
     { id: "gateway", configured: true, state: "ready", reason: "health_verified", dependencies: [], checkedAt, lastSuccessAt: checkedAt, stale: true },
   ] };
   const inputs = { ...base, gateway: true, services };
-  assert.equal(controlRows(inputs)[0].health, "Not verified");
+  assert.equal(controlRows(inputs)[0].health, "Out of date");
+  assert.equal(controlRows({ ...inputs, services: { ...services, checking: true } })[0].health, "Checking");
   services.services[0].stale = false;
   assert.equal(controlRows(inputs)[0].health, "Ready");
   assert.equal(controlRows(inputs)[0].policy, "Not checked");
@@ -49,6 +50,10 @@ test("stale checks never count as healthy or as a grant", () => {
 
 test("unknown computer sizes are distinct from no configured sizes", () => {
   const inputs = { ...base, computerSetup: true };
-  assert.equal(controlRows(inputs)[4].setup, "Not verified");
-  assert.equal(controlRows({ ...inputs, facts: { ...base.facts, computerSizesConfigured: false } })[4].setup, "No sizes");
+  assert.equal(controlRows(inputs)[4].policy, "Sizes unknown");
+  const computers = controlRows({ ...inputs, inventory: { total: 3, online: 2 }, facts: { ...base.facts, computerSizesConfigured: false } })[4];
+  assert.equal(computers.policy, "No size presets");
+  assert.equal(computers.setup, "3 registered");
+  assert.equal(computers.health, "2 online");
+  assert.notEqual(computers.impact, "Deployment change needed");
 });
