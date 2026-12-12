@@ -14,7 +14,7 @@ const approvalsPath = "/v1/cloud-coding/approvals";
 const pendingPath = `${approvalsPath}?status=pending`;
 const approvalList = z.object({ approvals: z.array(z.object({ branch: z.string(), headSha: z.string().nullable() })) });
 const openWorkCredit = "Co-authored by OpenWork";
-const openWorkTrailer = "Co-authored-by: OpenWork Contributor <openwork-contributor@users.noreply.github.com>";
+const openWorkTrailer = "Co-authored-by: OpenWork <278543003+openwork-cloud[bot]@users.noreply.github.com>";
 const button = (label: string) => ({ role: "button", label }) as const;
 
 test("a person asks from Web chat and opens a pull request that credits OpenWork without a separate approval", async ({ world, user, probe, step, evidence }) => {

@@ -192,7 +192,7 @@ test("interactive task gets immediate approval, then pushes an attributed commit
   assert.equal(commit.signed, true)
   assert.match(commit.author ?? "", /^Maya Chen <1\+maya-chen@users\.noreply\.github\.com> \d+ \+0000$/)
   assert.match(commit.committer ?? "", /^GitHub <noreply@github\.com> \d+ \+0000$/)
-  assert.equal(commit.message, "Update storefront\n\nAdd the new page.\n\nCo-authored-by: OpenWork Contributor <openwork-contributor@users.noreply.github.com>\n")
+  assert.equal(commit.message, "Update storefront\n\nAdd the new page.\n\nCo-authored-by: OpenWork <278543003+openwork-cloud[bot]@users.noreply.github.com>\n")
   assert.deepEqual(Object.fromEntries(commit.files.map(row => [row.path, row.contents.toString()])), { "LICENSE": "license\n", "README.md": "Updated\n", "scripts/run.sh": "#!/bin/sh\necho run\n", "src/keep.ts": "keep\n", "src/new.ts": "new\n" })
   const pr = cloudCodingOpenedPullRequestSchema.parse(status(await open(task, approval.id), 200))
   assert.deepEqual(cloudCodingOpenedPullRequestSchema.parse(status(await open(task, approval.id), 200)), pr)
