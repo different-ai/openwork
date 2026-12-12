@@ -6,7 +6,7 @@ import type { UIMessage } from "ai"
 import { MemoryRouter } from "react-router"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 
-GlobalRegistrator.register({ url: "https://web.example/" })
+GlobalRegistrator.register({ url: "https://web.example/", settings: { enableIframePageLoading: true } })
 const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT")
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true)
 afterAll(() => {
@@ -180,6 +180,50 @@ test("computer replay stays separate while browser activity and agents fold, inc
     await act(async () => container.querySelector<HTMLButtonElement>('[data-activity-family="agent calls"] button')?.click())
     expect(container.textContent).toContain("Review module 17")
     await act(async () => trigger?.click())
+  }
+})
+
+for (const compact of [true, false]) test(`inline app stays connected and above the activity disclosure through completion, compact=${compact}`, async () => {
+  const frames = await import("../src/components/chat/mcp-app-frame")
+  const stub = spyOn(frames, "McpAppFrame").mockImplementation(({ part }) => createElement("iframe", { title: part.toolCallId }))
+  const container = await renderLiveTurn()
+  const detached: string[] = []
+  const observer = new MutationObserver(records => {
+    for (const record of records) for (const node of record.removedNodes) {
+      if (node instanceof HTMLElement && (node.matches("iframe") || node.querySelector("iframe"))) detached.push(node.tagName)
+    }
+  })
+  try {
+    const app: UIMessage["parts"][number] = {
+      type: "dynamic-tool", toolCallId: "shortlist", toolName: "show_shortlist", state: "output-available", input: {}, output: "Ready",
+      callProviderMetadata: { openwork: { mcpResult: { content: [{ type: "text", text: "Choose a project" }] } } },
+    }
+    const render = async (status: "streaming" | "ready", count: number) => {
+      const tools = Array.from({ length: count }, (_, i) => ({ type: "dynamic-tool" as const, toolName: "bash", toolCallId: `job${i}`, state: "output-available" as const, input: {}, output: "done" }))
+      const turn: UIMessage = { ...messages[1]!, parts: [...tools.slice(0, 2), app, ...tools.slice(2), { type: "text", text: answer }] }
+      await act(async () => mounted?.root.render(liveTurnView(status, [messages[0]!, turn], undefined, compact ? [] : undefined)))
+    }
+    await render("streaming", 3)
+    const frame = container.querySelector('iframe[title="shortlist"]')
+    expect(frame).not.toBeNull()
+    observer.observe(container, { childList: true, subtree: true })
+    await render("streaming", 121)
+    await render("ready", 121)
+    const toggle = container.querySelector<HTMLButtonElement>('[data-testid="completed-work-rail"]')
+    expect(toggle).not.toBeNull()
+    if (!frame || !toggle) throw new Error("Missing app or disclosure")
+    expect(frame.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    for (const expanded of [true, false]) {
+      await act(async () => toggle?.click())
+      expect(toggle?.getAttribute("aria-expanded")).toBe(String(expanded))
+      expect(container.querySelectorAll("iframe")).toHaveLength(1)
+      expect(container.querySelector("iframe")).toBe(frame)
+      expect(frame?.closest('[hidden], [inert], [data-slot="collapsible-content"]')).toBeNull()
+    }
+    expect(detached).toEqual([])
+  } finally {
+    observer.disconnect()
+    stub.mockRestore()
   }
 })
 

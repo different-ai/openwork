@@ -1891,6 +1891,7 @@ function MessageGroup({
           />
         )}
       >
+      {mcpAppParts.map(appFrame)}
       {!isLiveGroup && resolvedReplyModel && !collapseSteps && replySummaryLabel ? <div data-testid="completed-work-rail" data-completed-work-rail="open" className="mx-auto flex w-full max-w-3xl select-none px-2 md:px-10">
         <div className="flex min-h-6 items-center gap-2 text-xs text-muted-foreground">
           <span>{replyWorkedLabel ?? replySummaryLabel}</span>
@@ -1922,7 +1923,6 @@ function MessageGroup({
         </Message>
       ))}
       {creationRuns.map(run => <Message key={`creation-${run.id}`} className="mx-auto flex w-full max-w-3xl flex-col px-2 md:px-10"><AppBuilderStep run={run} startedAt={getMessageCreated(items[0]!.message)} completedAt={getMessageCompleted(lastItem.message)} activity={run === creationRuns.at(-1) ? panelActivity : null} active={creationLive && (run === creationRuns.at(-1) || Boolean(run.preparation && isToolPartInFlight(run.preparation)) || run.builds.some(isToolPartInFlight))} /></Message>)}
-      {mcpAppParts.map(appFrame)}
       {pinnedRemoteThreads.map(({ start, part }) => (
         <Message key={`remote-thread-${start.key}`} className="mx-auto flex w-full max-w-3xl flex-col px-2 md:px-10">
           <RemoteThreadRunLine start={start} part={part} />

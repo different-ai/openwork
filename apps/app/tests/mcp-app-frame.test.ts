@@ -22,7 +22,18 @@ import { markCloudCredentialRefreshed } from "../src/react-app/domains/connectio
 
 // happy-dom 21 loads no iframe page by default, so frames would have no window to talk to.
 GlobalRegistrator.register({ url: "https://web.example/", settings: { enableIframePageLoading: true } })
-afterAll(() => GlobalRegistrator.unregister())
+const originalObserver = globalThis.IntersectionObserver
+class VisibleFrameObserver {
+  constructor(private readonly report: (entries: Pick<IntersectionObserverEntry, "target" | "isIntersecting">[]) => void) {}
+  observe(target: Element) { this.report([{ target, isIntersecting: true }]) }
+  unobserve() {}
+  disconnect() {}
+}
+Reflect.set(globalThis, "IntersectionObserver", VisibleFrameObserver)
+afterAll(() => {
+  Reflect.set(globalThis, "IntersectionObserver", originalObserver)
+  return GlobalRegistrator.unregister()
+})
 const { MessageListProvider } = await import("../src/components/chat/message-list-provider")
 const { WorkspaceProvider } = await import("../src/react-app/shell/workspace-provider")
 const { useUiStateStore } = await import("../src/react-app/shell/ui-state-store")
