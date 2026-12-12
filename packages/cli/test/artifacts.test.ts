@@ -114,7 +114,7 @@ test("artifacts deploy refuses --storage, a missing name or file, and passes on 
   for (const kind of ["sqlite", "collections"]) {
     assert.equal(await cli.run("artifacts", "deploy", path, "--name", "Leave planner", "--storage", kind), 1)
     assert.equal(cli.lastError().error, "not_supported")
-    assert.match(cli.lastError().message, /no SQLite or other database .* typed collections, .* artifactStorage feature/)
+    assert.match(cli.lastError().message, /no SQLite or other database .* typed collections, .* OpenWork Cloud/)
   }
   assert.equal(await cli.run("artifacts", "deploy", path), 1)
   assert.equal(cli.lastError().error, "usage")

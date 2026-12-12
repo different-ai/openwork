@@ -1,13 +1,10 @@
-/**
- * OpenWork Library is hidden when off and gives a signed-in assistant only
- * the workspace and read-only tools tied to its OAuth grant.
- */
+/** OpenWork Cloud gives a signed-in assistant only the workspace and read-only tools tied to its OAuth grant. */
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import { eq } from "@openwork-ee/den-db/drizzle"
-import { OAuthAccessTokenTable, OAuthClientTable, OAuthConsentTable, OAuthRefreshTokenTable } from "@openwork-ee/den-db/schema"
+import { OAuthClientTable } from "@openwork-ee/den-db/schema"
 import { bootDen, field, list, strings, text, type Call } from "./harness.js"
-import { agentPath, agentResource, apiBase, initialize, issuer, libraryClient, libraryFlag, libraryPath, libraryResource, libraryScope } from "./mcp-library-helpers.js"
+import { agentPath, agentResource, apiBase, initialize, issuer, libraryClient, libraryPath, libraryResource, libraryScope } from "./mcp-library-helpers.js"
 
 const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud" } })
 after(() => den.close())
@@ -19,7 +16,6 @@ const agentMetadataPath = `/.well-known/oauth-protected-resource${agentPath}`
 const libraryMetadataPaths = [metadataPath, `${path}/.well-known/oauth-protected-resource`]
 const libraryChallenge = `Bearer resource_metadata="${apiBase}${metadataPath}", scope="library:read"`
 const agentChallenge = `Bearer resource_metadata="${apiBase}${agentMetadataPath}", scope="mcp:read mcp:write offline_access"`
-const flag = libraryFlag
 const { db } = await import("../../src/db.js")
 const { normalizeMcpOAuthRequest } = await import("../../src/routes/auth/index.js")
 const { rpc, result, authorize, register, beginAuthorization, consentLocation, approve, approvedCode, exchange, refresh, accessToken } = libraryClient(den, { grant: DEN_MCP_GRANT_ID_CLAIM, org: DEN_MCP_ORG_ID_CLAIM, resource: DEN_MCP_RESOURCE_CLAIM, tokenUse: DEN_MCP_TOKEN_USE_CLAIM })
@@ -44,26 +40,12 @@ let first: Awaited<ReturnType<typeof den.createOrg>>
 let other: Awaited<ReturnType<typeof den.createOrg>>
 let reader: Awaited<ReturnType<typeof den.newMember>>
 let libraryToken: string
-let renewableLibraryGrant: { clientId: string; refreshToken: string }
 
 before(async () => {
   first = await den.createOrg(await den.signUp("Workspace owner"), firstWorkspace)
   reader = await den.newMember(first.owner, first.orgId, "Library reader")
   other = await den.createOrg(await den.signUp("Other owner"), otherWorkspace)
 })
-
-async function expectHidden(token: string | null) {
-  const responses = await Promise.all([
-    rpc(token, "initialize", initialize),
-    den.request(token, "GET", path),
-    ...libraryMetadataPaths.map((metadata) => den.request(token, "GET", metadata)),
-  ])
-  for (const response of responses) {
-    assert.equal(response.status, 404)
-    assert.deepEqual(response.body, { error: "not_found" })
-    assert.equal(response.headers.get("www-authenticate"), null)
-  }
-}
 
 async function expectWorkspace(token: string, expected: { orgId: string; organization: string; displayName: string; role: string }, headers = {}) {
   const response = result(await rpc(token, "tools/call", { name: "get_workspace", arguments: {} }, headers))
@@ -76,38 +58,12 @@ async function expectWorkspace(token: string, expected: { orgId: string; organiz
   assert.deepEqual(field(response, "content"), [{ type: "text", text: JSON.stringify(facts) }])
 }
 
-test("the Library is hidden by default", async () => {
-  await expectHidden(null)
-})
-
-async function expectLegacyRegistration() {
+test("new clients register with exactly the legacy scopes", async () => {
   for (const requested of [undefined, "mcp:read", "library:read", libraryScope, "mcp:read library:read"]) {
     const client = await register(requested)
     assert.equal(client.scope, legacyScopes.join(" "))
     assert.deepEqual(await storedScopes(client.id), legacyScopes)
   }
-}
-
-test("new clients register with exactly the legacy scopes while the rollout is off", async () => {
-  await expectLegacyRegistration()
-})
-
-test("a disabled Library refuses a request for its scope without storing consent or tokens", async () => {
-  const client = await register(libraryScope)
-  for (const method of ["GET", "POST"] as const) {
-    for (const target of [libraryResource, agentResource]) {
-      const attempt = await beginAuthorization(reader, first.orgId, client.id, target, libraryScope, method)
-      expectInvalidScope(attempt.call)
-    }
-    expectInvalidScope((await beginAuthorization(reader, first.orgId, client.id, libraryResource, undefined, method)).call)
-  }
-  assert.deepEqual(await storedScopes(client.id), legacyScopes)
-  const [consents, accessTokens, refreshTokens] = await Promise.all([
-    db.$primary.select({ id: OAuthConsentTable.id }).from(OAuthConsentTable).where(eq(OAuthConsentTable.clientId, client.id)),
-    db.$primary.select({ id: OAuthAccessTokenTable.id }).from(OAuthAccessTokenTable).where(eq(OAuthAccessTokenTable.clientId, client.id)),
-    db.$primary.select({ id: OAuthRefreshTokenTable.id }).from(OAuthRefreshTokenTable).where(eq(OAuthRefreshTokenTable.clientId, client.id)),
-  ])
-  assert.deepEqual([consents.length, accessTokens.length, refreshTokens.length], [0, 0, 0])
 })
 
 test("Agent leaves omitted scopes untouched for clients never widened for Library", async () => {
@@ -130,8 +86,7 @@ test("Agent leaves omitted scopes untouched for clients never widened for Librar
   }
 })
 
-test("an enabled Library publishes its OAuth details but a browser cookie does not authorize tools", async () => {
-  assert.equal((await den.asPlatformAdmin("PUT", flag, { enabled: true })).status, 200)
+test("Cloud publishes Library OAuth details but a browser cookie does not authorize tools", async () => {
   for (const path of libraryMetadataPaths) {
     const metadata = await den.request(null, "GET", path)
     assert.equal(metadata.status, 200)
@@ -148,10 +103,6 @@ test("an enabled Library publishes its OAuth details but a browser cookie does n
     assert.equal(response.headers.get("www-authenticate"), libraryChallenge)
     assert.equal(field(response.body, "error"), "missing_mcp_token")
   }
-})
-
-test("new clients register with exactly the legacy scopes while the rollout is on", async () => {
-  await expectLegacyRegistration()
 })
 
 test("a new client receives Library access only after asking for the scope and getting consent", async () => {
@@ -222,7 +173,6 @@ test("a Library grant refreshes with or without a resource parameter", async () 
     assert.equal((await den.request(token, "GET", path)).status, 405)
     refreshToken = text(field(rotated.body, "refresh_token"), "rotated refresh token")
   }
-  renewableLibraryGrant = { clientId: client.id, refreshToken }
 })
 
 test("an OAuth client sees the fixed read-only tools and reads its connected workspace", async () => {
@@ -313,16 +263,4 @@ test("a member of another workspace sees only the organization pinned to their t
   const override = result(await rpc(token, "tools/call", { name: "get_workspace", arguments: { organizationId: first.orgId } }))
   assert.equal(field(override, "isError"), true)
   assert.equal(field(override, "structuredContent"), undefined)
-})
-
-test("turning off the Library hides it even with a refreshed token, which still cannot open Agent", async () => {
-  assert.equal((await den.asPlatformAdmin("PUT", flag, { killed: true })).status, 200)
-  await expectHidden(null)
-  await expectHidden(libraryToken)
-  const { clientId, refreshToken } = renewableLibraryGrant
-  const renewed = accessToken(await refresh(clientId, refreshToken), first.orgId, libraryScope)
-  await expectHidden(renewed)
-  const agent = await rpc(renewed, "initialize", initialize, {}, agentPath)
-  assert.equal(agent.status, 403)
-  assert.equal(field(agent.body, "oauthError"), "insufficient_scope")
 })

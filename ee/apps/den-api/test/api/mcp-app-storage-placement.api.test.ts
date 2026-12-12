@@ -153,7 +153,6 @@ test(`artifact host binding through celld retirement, restore, outages and resta
   const main = await den.createOrg(await den.signUp("Placement owner"), "Placement workspace")
   const other = await den.createOrg(await den.signUp("Other owner"), "Other workspace")
   const peer = await den.newMember(main.owner, main.orgId, "Placement peer")
-  for (const org of [main, other]) assert.equal((await den.setFeature(org.orgId, "artifactStorage", true)).status, 200)
   const primaryToken = await den.mintMcpToken(main.owner, main.orgId)
   const otherToken = await den.mintMcpToken(other.owner, other.orgId)
   const peerToken = await den.mintMcpToken(peer, main.orgId)

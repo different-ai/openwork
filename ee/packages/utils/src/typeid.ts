@@ -171,6 +171,7 @@ export const idTypesMapNameToPrefix = {
   personalAgentAudience: "pgu",
   personalAgentSharedLogin: "pgl",
   personalAgentSlackChannel: "pgk",
+  recordPermission: "rcp",
   managedOpencodeConfig: "moc",
   managedOpencodeConfigAssignment: "moa",
   managedOpencodeConfigDelivery: "mod",

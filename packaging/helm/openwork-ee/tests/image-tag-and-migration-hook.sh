@@ -89,6 +89,10 @@ for example in "$chart_dir"/examples/values.*.yaml; do
   example_rendered="$tmp_dir/$(basename "$example").rendered.yaml"
   helm template openwork-ee "$chart_dir" -f "$example" > "$example_rendered"
   example_tag="$(sed -n -E 's/^  tag: *"?([^"]+)"?$/\1/p' "$example" | head -n 1)"
+  if [[ "$example" == */values.standard.yaml || "$example" == */values.minimal.yaml ]]; then
+    [[ -z "$example_tag" ]] || { echo 'Installation profiles must inherit the release tag' >&2; exit 1; }
+    example_tag="$chart_app_version"
+  fi
   if [[ -z "$example_tag" ]]; then
     printf 'Expected %s to set image.tag\n' "$example" >&2
     exit 1

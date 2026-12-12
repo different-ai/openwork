@@ -16,13 +16,12 @@ const ITEM = "Standing desk";
 
 test("an owner shares a live artifact by link and only a teammate with access opens it", async ({ world, user, probe, step, evidence }) => {
   const owner = user.on(world.app);
-  const before = user.on(world.web);
   const inApp = { resourceUri: world.resourceUri };
   const inBrowser = { frameTitle: "Artifact" };
   const shareLink = { role: "heading", label: LINK_HEADING } satisfies Parameters<typeof owner.see>[0];
   const authHeading = { role: "heading", label: SIGN_IN } satisfies Parameters<typeof owner.see>[0];
   let copiedLink = "";
-  let teammateSurface: Awaited<ReturnType<typeof world.freshBrowser>>;
+  const teammateSurface = world.web;
 
   async function openArtifact() {
     await owner.see({ role: "button", label: "Artifacts" }, { timeoutMs: WITHIN });
@@ -66,28 +65,8 @@ test("an owner shares a live artifact by link and only a teammate with access op
     return { text, refused: text.includes(NO_ACCESS) && frames.elements.length === 0 };
   }
 
-  await step("before: the owner has no organization link in Share", async () => {
-    await openArtifact();
-    await openShare();
-    await owner.notSee(shareLink);
-    await owner.notSee({ role: "button", label: "Copy link" });
-    const text = await probe.on(world.app).text();
-    await owner.screenshot();
-    evidence.recordAssertionEvidence("No organization link", "The organization tab offers neither an organization link nor a Copy link button.", !text.includes(LINK_HEADING));
-  });
-
-  await step("before: a signed-in teammate cannot open the artifact at its browser address", async () => {
-    await before.navigate(world.artifactUrl);
-    await signIn(before, world.teammate);
-    await probe.eventually(() => world.currentUrl(world.web), { within: WITHIN, until: (url) => url === world.memberUrl });
-    await before.navigate(world.memberUrl);
-    const refusal = await seeRefusal(before, world.web);
-    await before.screenshot();
-    evidence.recordAssertionEvidence("Even a teammate with access is refused when the feature is off", refusal.text, refusal.refused);
-  });
-
   await step("the owner saves an equipment request in the artifact", async () => {
-    await owner.press("Escape");
+    await openArtifact();
     await owner.see({ role: "status", label: /^0\s*requests · updated/u, mcpApp: inApp }, { timeoutMs: WITHIN });
     await owner.type({ role: "textbox", label: "Item", mcpApp: inApp }, ITEM);
     await owner.click({ role: "button", label: "Add request", mcpApp: inApp });
@@ -99,10 +78,7 @@ test("an owner shares a live artifact by link and only a teammate with access op
     evidence.recordAssertionEvidence("The owner added a row to a previously empty artifact", `The open artifact now shows one request: ${ITEM}.`, frames.elements.length === 1);
   });
 
-  await step("after: the owner copies an organization link from Share", async () => {
-    await world.setFeatures(true);
-    await owner.reload();
-    await openArtifact();
+  await step("the owner copies an organization link from Share", async () => {
     await openShare();
     await owner.see(shareLink, { timeoutMs: WITHIN });
     await owner.see({ text: world.artifactUrl }, { text: world.artifactUrl });
@@ -123,7 +99,6 @@ test("an owner shares a live artifact by link and only a teammate with access op
   });
 
   await step("a signed-out teammate opens the link and is asked to sign in there", async () => {
-    teammateSurface = await world.freshBrowser();
     const teammate = user.on(teammateSurface);
     await teammate.navigate(copiedLink);
     await teammate.see(authHeading, { timeoutMs: WITHIN });
@@ -135,7 +110,7 @@ test("an owner shares a live artifact by link and only a teammate with access op
     evidence.recordAssertionEvidence("Den web keeps the signed-out visitor on the artifact link", `The browser has no session cookie and shows “${SIGN_IN}”.`, currentUrl === copiedLink && cookie === null);
   });
 
-  await step("after: the teammate signs in and sees the owner's saved request in the browser artifact", async () => {
+  await step("the teammate signs in and sees the owner's saved request in the browser artifact", async () => {
     const teammate = user.on(teammateSurface);
     await signIn(teammate, world.teammate);
     await probe.eventually(() => world.currentUrl(teammateSurface), { within: WITHIN, until: (url) => url === world.memberUrl });
@@ -170,14 +145,5 @@ test("an owner shares a live artifact by link and only a teammate with access op
     expect(href).toBe(copiedLink);
     await screenshotAtBothWidths(anonymous);
     evidence.recordAssertionEvidence("The sign-in link leads back to the same artifact", `${API_SIGN_IN} Sign in → ${href}`, href === copiedLink);
-  });
-
-  await step("turning the feature back off closes the artifact on the teammate's next load", async () => {
-    await world.setFeatures(false);
-    const teammate = user.on(teammateSurface);
-    await teammate.reload();
-    const refusal = await seeRefusal(teammate, teammateSurface);
-    await teammate.screenshot();
-    evidence.recordAssertionEvidence("Turning off the feature disables the existing link", refusal.text, refusal.refused);
   });
 });

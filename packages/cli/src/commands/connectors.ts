@@ -130,11 +130,20 @@ function hasNamedAudience(context: Context): boolean {
   return splitList(context.flags.teams).length > 0 || splitList(context.flags.members).length > 0
 }
 
-async function resolveToolRuleSubjects(context: Context, session: Session): Promise<ToolRuleSubject[]> {
-  if (!hasNamedAudience(context)) {
-    return context.flags.everyone ? [{ kind: "organization", id: null, label: "everyone" }] : []
+async function requireCloudToolPermissions(context: Context, session: Session): Promise<unknown> {
+  const org = await api(context.io, session, "GET", "/v1/org")
+  if (field(field(org, "deploymentCapabilities"), "deployment") !== "cloud") {
+    throw new CliError("tool_rules_unavailable", "Tool rules require a server that identifies itself as OpenWork Cloud.")
   }
-  const details = parseOrgDetails(await api(context.io, session, "GET", "/v1/org"))
+  return org
+}
+
+async function resolveToolRuleSubjects(context: Context, session: Session): Promise<ToolRuleSubject[]> {
+  const named = hasNamedAudience(context)
+  if (!named && !context.flags.everyone) return []
+  const org = await requireCloudToolPermissions(context, session)
+  if (!named) return [{ kind: "organization", id: null, label: "everyone" }]
+  const details = parseOrgDetails(org)
   const { teams, members } = audienceFromFlags(context, details)
   return [
     ...teams.map((team): ToolRuleSubject => ({ kind: "team", id: team.id, label: `team ${team.name}` })),
@@ -144,8 +153,13 @@ async function resolveToolRuleSubjects(context: Context, session: Session): Prom
 
 function toolPermissionsApi(context: Context, session: Session, method: "GET" | "PUT", path: string, body?: unknown): Promise<unknown> {
   return api(context.io, session, method, path, body).catch((error: unknown) => {
-    if (error instanceof ApiError && error.status === 404 && error.code === "feature_disabled" && field(error.details, "feature") === "toolPermissions") {
-      throw new CliError("feature_disabled", "Tool rules are not turned on for this organization. A platform admin can turn them on.")
+    if (error instanceof ApiError && error.status === 404) {
+      if (error.code === "feature_disabled" && field(error.details, "feature") === "toolPermissions") {
+        throw new CliError("feature_disabled", "Tool rules are not turned on for this organization. A platform admin can turn them on.")
+      }
+      if (error.code === "not_found") {
+        throw new CliError("not_found", "Tool rules are not available on this server. They are available on OpenWork Cloud.")
+      }
     }
     throw error
   })
@@ -353,6 +367,7 @@ export async function writtenRules(context: Context): Promise<void> {
   }
   const session = await openSession(context)
   if (rules === undefined) {
+    await requireCloudToolPermissions(context, session)
     const writtenRules = parseWrittenToolRules(await toolPermissionsApi(context, session, "GET", TOOL_PERMISSIONS))
     emit(context.io, context.json, { writtenRules }, writtenRules || "No written tool rules. Use `openwork connectors written-rules --set <text>` to add them.")
     return
@@ -360,6 +375,7 @@ export async function writtenRules(context: Context): Promise<void> {
   const path = `${TOOL_PERMISSIONS}/written-rules`
   const body = { rules }
   if (dryRun(context, "PUT", path, body)) return
+  await requireCloudToolPermissions(context, session)
   const writtenRules = parseWrittenToolRules(await withRecentSignIn(context, session, (current) => toolPermissionsApi(context, current, "PUT", path, body)))
   emit(context.io, context.json, { writtenRules }, writtenRules ? "Updated the organization's written tool rules." : "Cleared the organization's written tool rules.")
 }

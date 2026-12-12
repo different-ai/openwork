@@ -1,3 +1,6 @@
+# New installs: standard includes AI Gateway; minimal omits it. Both start
+# without hosted execution. Omit this key to preserve existing chart behavior.
+# installationProfile: standard
 nameOverride: ""
 fullnameOverride: ""
 

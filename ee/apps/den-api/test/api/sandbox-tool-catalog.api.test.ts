@@ -308,7 +308,6 @@ test("a catalog tool cannot be executed before sign-in, even with the opt-in que
 
 test("an admin can list the catalog and save and read an organization block rule before sign-in", async () => {
   const { primary, admin, id } = fixture
-  expectStatus(await den.setFeature(primary.orgId, "toolPermissions", true), 200)
   const before = traffic()
   const catalog = expectCatalog(await listWithFallback(admin, id), "jira")
   const toolName = text(list(catalog.tools)[0]?.name, "catalog tool name")

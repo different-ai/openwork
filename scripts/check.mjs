@@ -22,6 +22,11 @@ export const CHECKS = [
     fix: "Fix the type errors above. Do not silence them with `any`, `as` or @ts-ignore.",
   },
   {
+    name: "den-skill-presentation",
+    command: ["node", "--test", "ee/apps/den-web/synced-skill-presentation.test.mjs"],
+    fix: "Keep discovery outcomes, disabled menu entries and skill shortcuts truthful.",
+  },
+  {
     name: "desktop-packaging-order",
     command: ["node", "--test", "apps/desktop/scripts/electron-build.test.mjs", "apps/desktop/scripts/electron-notarize-dmg.test.mjs"],
     fix: "Build runtime dependencies before staging them and refresh macOS updater metadata after DMG stapling.",
@@ -50,6 +55,11 @@ export const CHECKS = [
     name: "desktop-session-runner",
     command: ["pnpm", "--dir", "apps/desktop", "test:session-runner"],
     fix: "Stop retired commands from reading native history or rewriting the journal; keep explicit transcript reads intact.",
+  },
+  {
+    name: "den-env-parity",
+    command: ["pnpm", "--filter", "@openwork-ee/den-api", "test:env"],
+    fix: "Review changed installation settings. Only regenerate fixtures with env:parity:write for intentional changes.",
   },
   {
     name: "den-remote-session-report",

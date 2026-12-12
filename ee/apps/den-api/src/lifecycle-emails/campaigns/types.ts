@@ -1,10 +1,8 @@
-import type { FeatureKey } from "@openwork/features"
 import type { LifecycleEmailTopic } from "../policy.js"
 
 export type LifecycleCampaign = {
   kind: string
   topic: LifecycleEmailTopic
-  feature: FeatureKey
   run: (context: LifecycleCampaignContext) => Promise<number>
 }
 

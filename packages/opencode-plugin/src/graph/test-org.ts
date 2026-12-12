@@ -10,6 +10,7 @@ export function orgBody(input: { readonly enabled?: boolean; readonly permission
   return {
     organization: { id: "org_acme", name: "Acme Corp" },
     features: input.enabled === false ? {} : { orgGraph: true },
+    deploymentCapabilities: { deployment: "cloud" },
     currentMember: { id: "m_dana", role: input.role ?? "admin", isOwner: false, permissions: input.permissions ?? ALL_PERMISSIONS },
     teams: [
       { id: "t_eng", name: "Engineering", memberIds: ["m_dana", "m_sam"] },

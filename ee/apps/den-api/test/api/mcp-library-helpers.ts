@@ -11,7 +11,6 @@ export const libraryPath = "/mcp/library"
 export const agentPath = "/mcp/agent"
 export const libraryResource = `${apiBase}${libraryPath}`
 export const agentResource = `${apiBase}${agentPath}`
-export const libraryFlag = "/v1/admin/features/mcpLibrary"
 export const libraryScope = "library:read offline_access"
 export const initialize = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "Test assistant", version: "1" } }
 const redirectUri = "http://127.0.0.1:9/callback"

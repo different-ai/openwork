@@ -42,7 +42,7 @@ Existing routes the other commands use, unchanged:
 The body is strict. A request that carries `tools`, `storage`, `public`, `site`, `publicName` or `pluginId` is refused with 400 and nothing is stored.
 
 - **Tools.** Binding a connector tool to an artifact is decided in chat, where the person sees and approves it. The routes refuse any tool.
-- **Storage.** The storage that exists is typed collections behind the `artifactStorage` feature, declared when an artifact is built in chat. There is no SQLite and no other database. `openwork artifacts deploy --storage <kind>` answers `not_supported` and says this.
+- **Storage.** The storage that exists is typed collections, declared when an artifact is built in chat in OpenWork Cloud. There is no SQLite and no other database. `openwork artifacts deploy --storage <kind>` answers `not_supported` and says this.
 - **A public link.** Use the existing public sharing setting.
 - **A server.** An artifact is a React view in a sandboxed frame. It cannot listen on a port, run timers on a server, or fetch from the network. Neither the CLI nor these routes look for such code in the file. The compiler and the frame's content policy decide.
 

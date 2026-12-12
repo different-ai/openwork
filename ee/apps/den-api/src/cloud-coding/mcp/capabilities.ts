@@ -40,13 +40,13 @@ const finishArgs = z.strictObject({ taskId: statusArgs.shape.taskId })
 const definitions = {
   start: {
     args: startArgs,
-    summary: "Prepare this chat's computer for a code change: fix a bug or add code in a GitHub repository, run tests, then ask the person to approve pushing a new branch and opening a pull request. Requires write access.",
+    summary: "Prepare this chat's computer for a code change in a GitHub repository. Only when the person asks to publish, run tests and use request-push to open a pull request in their name with OpenWork credited. Interactive tasks publish without a separate approval; agent tasks still require push approval. Requires write access.",
     result: "Returns ok, taskId, repository, baseBranch, status ready, workFolder, setupCommand, instructions and expiresInMinutes. Run the setup command in this chat. A GitHub connection error tells the person how to connect.",
     aliases: "code coding bug fix repository repo GitHub pull request PR branch commit change code open a PR",
   },
   status: {
     args: statusArgs,
-    summary: "Check the person's own Cloud coding task for progress, the push approval, or the GitHub pull request link.",
+    summary: "Check the person's own Cloud coding task for progress, push approval status if applicable, or the GitHub pull request link.",
     result: "Returns taskId, repository, baseBranch, status, approval (id, status, branch, headSha or null before push, fileCount, tests, approvalUrl) or null, pullRequest (number, url, state) or null, and a note about what to tell the person.",
     aliases: "progress check follow status",
   },
@@ -175,12 +175,6 @@ async function startTask(ctx: CapabilityRegistryContext, scope: Scope, caller: C
   const origin = caller.surface === "web" ? { ...caller, conversationId: args.originSessionId ?? null } : caller
   const existing = args.taskId === undefined ? null : await findTask(scope, args.taskId)
   if (args.taskId !== undefined && (!existing || existing.surface !== origin.surface || existing.conversationId !== origin.conversationId)) return taskClosed()
-  const repository = await findCloudCodingRepository({ organizationId: scope.organizationId, fullName: args.repository })
-  if (!repository) return repositoryUnavailable(scope.organizationId)
-  if (existing && (existing.githubRepositoryId !== repository.githubRepositoryId || (args.baseBranch && args.baseBranch !== existing.baseBranch))) return taskClosed()
-  const live = await readInstalledRepository({ organizationId: scope.organizationId, githubRepositoryId: repository.githubRepositoryId })
-  if (!live || live.archived) return repositoryUnavailable(scope.organizationId, repository.githubRepositoryId)
-
   const execution = personalAgentExecution(ctx.principal.scopes)
   const agentContext = execution
     ? await personalAgentExecutionContext(
@@ -191,8 +185,18 @@ async function startTask(ctx: CapabilityRegistryContext, scope: Scope, caller: C
     )
     : null
 
+  if (execution && !agentContext) return taskClosed()
+  const agentId = agentContext?.agentId ?? null
+  if (existing && existing.agentId !== agentId) return taskClosed()
+
+  const repository = await findCloudCodingRepository({ organizationId: scope.organizationId, fullName: args.repository })
+  if (!repository) return repositoryUnavailable(scope.organizationId)
+  if (existing && (existing.githubRepositoryId !== repository.githubRepositoryId || (args.baseBranch && args.baseBranch !== existing.baseBranch))) return taskClosed()
+  const live = await readInstalledRepository({ organizationId: scope.organizationId, githubRepositoryId: repository.githubRepositoryId })
+  if (!live || live.archived) return repositoryUnavailable(scope.organizationId, repository.githubRepositoryId)
+
   const prepared = existing ? { task: existing, setupCode: await renewCloudCodingSetupCode({ ...scope, taskId: existing.id, origin }) } : await createCloudCodingTask({
-    ...scope, origin, agentId: agentContext?.agentId ?? null, repository: { ...repository, fullName: live.fullName }, baseBranch: args.baseBranch ?? live.defaultBranch,
+    ...scope, origin, agentId, repository: { ...repository, fullName: live.fullName }, baseBranch: args.baseBranch ?? live.defaultBranch,
     title: args.title ?? args.task.trim().replace(/\s+/g, " ").slice(0, 120).trimEnd(),
   })
   const { task, setupCode } = prepared
@@ -292,7 +296,6 @@ export const cloudCodingSource: CapabilitySource = {
         tool: cloudCodingAgentTool(action),
         actingMemberId: ctx.member.orgMembershipId,
         teamIds: ctx.member.teamIds,
-        toolPermissionsEnabled: ctx.toolPermissionsEnabled,
       })
       if (refusal) return output(refusal, true)
     } else if (writeActions.has(action) && ctx.limitedAgentRun) return failure("policy_blocked", LIMITED_AGENT_RUN_MESSAGE)

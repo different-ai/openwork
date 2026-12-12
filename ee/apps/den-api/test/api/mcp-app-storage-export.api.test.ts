@@ -31,10 +31,6 @@ const main = await den.createOrg(await den.signUp("Storage owner"), "Storage exp
 const other = await den.createOrg(await den.signUp("Other owner"), "Other storage organization")
 const member = await den.newMember(main.owner, main.orgId, "Storage member")
 const admin = await den.newMember(main.owner, main.orgId, "Storage administrator", "admin")
-for (const { orgId } of [main, other]) {
-  const change = await den.setFeature(orgId, "artifactStorage", true)
-  assert.equal(change.status, 200, summary(change))
-}
 
 const timestamp = "2026-01-01T00:00:00.000Z"
 const tricky = { notes: 'café, "salut"\nline', formula: "=SUM(1)", empty: null, z_old: true, a_old: "retained" }
@@ -163,7 +159,7 @@ test("storage denies members and other organizations and reports no saved data",
   assert.equal(field(emptySummary.body, "updatedAt"), null)
 })
 
-test("archive retains storage; deletion removes it even with the feature off", async () => {
+test("archive retains storage; deletion removes it", async () => {
   const ref = await seed(main)
   const request = den.as(main.owner, main.orgId)
   const archive = await request("POST", `/v1/config-objects/${ref.appId}/archive`)
@@ -171,15 +167,6 @@ test("archive retains storage; deletion removes it even with the feature off", a
   assert.ok(existsSync(ref.file))
   assert.ok(await readMcpAppStorageRecord(ref))
   assert.equal((await request("GET", exportPath(ref))).status, 200)
-  const disabled = await den.setFeature(main.orgId, "artifactStorage", false)
-  assert.equal(disabled.status, 200, summary(disabled))
-  for (const caller of [member, admin]) {
-    for (const path of [ref.path, exportPath(ref), exportPath(ref, "format=csv&collection=items")]) {
-      const gated = await den.as(caller, main.orgId)("GET", path)
-      assert.equal(gated.status, 404, summary(gated))
-      assert.equal(field(gated.body, "error"), "feature_disabled")
-    }
-  }
   const deleted = await request("POST", `/v1/config-objects/${ref.appId}/delete`)
   assert.equal(deleted.status, 200, summary(deleted))
   assert.equal(existsSync(ref.file), false)
@@ -188,8 +175,6 @@ test("archive retains storage; deletion removes it even with the feature off", a
 
 test("unavailable storage returns 503; a backend deletion failure keeps its registry row and does not block deletion", async () => {
   const ref = await seed(main)
-  const enabled = await den.setFeature(main.orgId, "artifactStorage", true)
-  assert.equal(enabled.status, 200, summary(enabled))
   const request = den.as(main.owner, main.orgId)
   const unsaved = await seed(main, false)
   const plain = await seed(main, false, false)
@@ -247,12 +232,10 @@ test("unavailable storage returns 503; a backend deletion failure keeps its regi
   }
 })
 
-test("organization deletion removes every registered database only for that organization, independent of the flag", async () => {
+test("organization deletion removes every registered database only for that organization", async () => {
   const first = await seed(main)
   const second = await seed(main)
   const kept = await seed(other)
-  const disabled = await den.setFeature(main.orgId, "artifactStorage", false)
-  assert.equal(disabled.status, 200, summary(disabled))
   const result = await den.as(main.owner, main.orgId)("DELETE", "/v1/org")
   assert.equal(result.status, 200, summary(result))
   for (const ref of [first, second]) {

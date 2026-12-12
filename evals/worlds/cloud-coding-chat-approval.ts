@@ -12,7 +12,8 @@ import { denForAppWeb, signedInAppWeb } from "./signed-in-app-web.ts";
 
 export const checkoutRepository = "acme/storefront";
 export const checkoutTitle = "Fix one-cent rounding in checkout total";
-const checkoutRequest = "Fix the one-cent rounding bug in the checkout total.";
+export const checkoutDescription = "Round the checkout total to the nearest cent instead of always rounding down.";
+const checkoutRequest = "Fix the one-cent rounding bug in the checkout total and open a pull request.";
 const cloudCodingPath = "/v1/cloud-coding";
 const cloudTaskPrefix = "/tmp/openwork-cloud-coding/";
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -135,11 +136,13 @@ export async function cloudCodingChatApprovalWorld(seed: Seed, { place }: { plac
   const originSessionId = chat.sessionId;
   const frameSchema = z.object({ result: z.object({ structuredContent: z.record(z.string(), z.unknown()) }) });
 
-  async function executeStart(headers: Record<string, string> = {}) {
+  async function executeStart(headers: Record<string, string> = {}, conversation = true) {
     const reply = await fetch(`${den.ref.apiUrl}/mcp/agent`, { method: "POST", headers: {
       authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream", ...headers,
     }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
-      name: "execute_capability", arguments: { name: "cloud-coding:start", arguments: { repository: checkoutRepository, task: checkoutRequest, originSessionId } },
+      name: "execute_capability", arguments: { name: "cloud-coding:start", arguments: {
+        repository: checkoutRepository, task: checkoutRequest, ...(conversation ? { originSessionId } : {}),
+      } },
     } }), signal: AbortSignal.timeout(35_000) });
     const raw = await reply.text();
     const frame = raw.split("\n").find(line => line.startsWith("data:"))?.slice(5) ?? raw;
@@ -162,14 +165,15 @@ export async function cloudCodingChatApprovalWorld(seed: Seed, { place }: { plac
     repository: z.literal(checkoutRepository), baseBranch: z.literal("main"), workFolder: z.string(),
     setupCommand: z.string(), instructions: z.string(), expiresInMinutes: z.literal(60) });
 
-  async function startTask() {
+  async function startTask({ conversation = true } = {}) {
     const sessionsBefore = runtime.sessions.length;
     const computersBefore = runtime.sandboxes.length;
-    const result = await executeStart(proofHeaders);
+    const result = await executeStart(proofHeaders, conversation);
     const parsed = readyReceipt.safeParse(result);
     if (!parsed.success) throw new Error(`Cloud coding did not return a ready task: ${typeof result.error === "string" ? result.error : "invalid receipt"}.`);
     const { taskId, status, workFolder, setupCommand } = parsed.data;
-    const root = `${cloudTaskPrefix}${sha(originSessionId).slice(0, 16)}/${taskId}`;
+    const key = conversation ? sha(originSessionId).slice(0, 16) : "shared";
+    const root = `${cloudTaskPrefix}${key}/${taskId}`;
     const helperUrl = `${den.ref.apiUrl}${cloudCodingPath}/gateway/helper.mjs`;
     // Validate without logging the one-time code, then execute the returned command verbatim apart from the root mapping.
     const code = /--code "(occ_setup_[\w-]+)"/.exec(setupCommand)?.[1];
@@ -196,9 +200,9 @@ export async function cloudCodingChatApprovalWorld(seed: Seed, { place }: { plac
         const tests = await run("npm", ["test"], checkout, home);
         if (tests.code !== 0 || !/^ℹ pass 1$|^# pass 1$/m.test(tests.output)) throw new Error(`The checkout test did not pass: ${tests.output}`);
         const bodyFile = join(taskFolder, "pull-request.md");
-        await writeFile(bodyFile, "Round the checkout total to the nearest cent instead of always rounding down.\n");
+        await writeFile(bodyFile, `${checkoutDescription}\n`);
         const request = await run(process.execPath, [helper, "request-push", "--root", taskFolder, "--branch", branch, "--title", checkoutTitle,
-          "--body-file", bodyFile, "--tests", "passed", "--test-command", "npm test", "--test-summary", "1 passed", "--wait-seconds", "1"], checkout, home);
+          "--body-file", bodyFile, "--tests", "passed", "--test-command", "npm test", "--test-summary", "1 passed", "--wait-seconds", conversation ? "0" : "1"], checkout, home);
         return { ...request, folderExists: () => folderExists(taskFolder), wait: () => run(process.execPath, [helper, "wait", "--root", taskFolder], scratch, home) };
       },
     };

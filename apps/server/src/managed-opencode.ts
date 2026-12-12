@@ -134,6 +134,10 @@ type ManagedOpencodeServerOptions = {
   stateDir?: string;
 };
 
+export function engineStartupBudgetMs(lastOutputMs: number): number {
+  return Math.min(90_000, Math.max(60_000, lastOutputMs + 15_000));
+}
+
 export class ManagedOpencodeExitError extends Error {
   readonly exitCode: number | null;
   readonly addressInUse: boolean;
@@ -237,8 +241,13 @@ async function startManagedOpencodeServer(
       let stdout = "";
       let stderr = "";
       let addressInUse = false;
+      const startedAt = performance.now();
+      let budgetMs = options.timeoutMs ?? engineStartupBudgetMs(0);
       const output = () => `stdout:\n${stdout}\nstderr:\n${stderr}`;
       const collect = (tail: string, text: string) => {
+        if (options.timeoutMs === undefined && text.trim()) {
+          budgetMs = engineStartupBudgetMs(Math.floor(performance.now() - startedAt));
+        }
         addressInUse ||= /\bEADDRINUSE\b[\s\S]/.test((tail.length > 16 ? "_" : "") + tail.slice(-16) + text);
         return appendEngineOutputTail(tail, text);
       };
@@ -266,7 +275,18 @@ async function startManagedOpencodeServer(
         if (!match?.[1]) return fail(new Error(`Failed to parse OpenCode server URL from: ${line}\n${output()}`));
         done(match[1]);
       });
-      const timeout = setTimeout(() => fail(new Error(`Timeout waiting for OpenCode server after ${options.timeoutMs ?? 15000}ms\n${output()}`)), options.timeoutMs ?? 15000);
+      const checkDeadline = () => {
+        if (settled) return;
+        const remaining = startedAt + budgetMs - performance.now();
+        if (remaining > 0 && processLifecycle.isAlive()) {
+          timeout = setTimeout(checkDeadline, Math.ceil(remaining));
+          return;
+        }
+        fail(Object.assign(new Error(`Timeout waiting for OpenCode server after ${budgetMs}ms\n${output()}`), {
+          code: "ENGINE_START_TIMEOUT",
+        }));
+      };
+      let timeout = setTimeout(checkDeadline, budgetMs);
       const onClose = (code: number | null) => {
         if (!settled) fail(new ManagedOpencodeExitError(code, output(),
           addressInUse || /\bEADDRINUSE$/.test(stdout) || /\bEADDRINUSE$/.test(stderr)));

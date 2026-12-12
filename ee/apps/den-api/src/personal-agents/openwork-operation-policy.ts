@@ -46,6 +46,7 @@ const PERSONAL_AGENT_MUTATION_POLICY = new Map<string, MutationPolicy>([
   ["orgs", "allow"],
   ["personal-agents", "self"],
   ["plugins", "allow"],
+  ["record-permissions", { refusal: "An agent cannot change permissions. It can ask its owner with a change request." }],
   ["shared-automations", { refusal: AUTOMATION_REFUSAL }],
   ["teams", "allow"],
   ["workers", "allow"],

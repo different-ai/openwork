@@ -5,7 +5,7 @@ import { useState } from "react";
 import { KindTile } from "./item-logo";
 import { LinkButton } from "./item-list";
 import type { PluginSkill } from "./plugin-data";
-import { previewSkillSteps, skillTitle } from "./skill-preview-model";
+import { previewSkillSteps, skillShortcutLabel, skillTitle } from "./skill-preview-model";
 
 export { skillTitle } from "./skill-preview-model";
 
@@ -31,7 +31,7 @@ export function SkillSteps({ skill, editHref }: { skill: PluginSkill; editHref?:
               <ChevronDown className={`size-3.5 transition-transform duration-150 ease-out motion-reduce:transition-none ${expanded ? "rotate-180" : ""}`} strokeWidth={1.5} aria-hidden />
             </button>
           ) : null}
-          {editHref ? <LinkButton size="xs" href={editHref}>Edit skill</LinkButton> : null}
+          {editHref ? <LinkButton size="xs" href={editHref}>{skillShortcutLabel(skill.synced)}</LinkButton> : null}
         </div>
       ) : null}
     </div>

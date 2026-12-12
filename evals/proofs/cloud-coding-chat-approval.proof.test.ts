@@ -1,7 +1,7 @@
 import { spec } from "@openwork/testkit";
 import { expect } from "vitest";
 import { z } from "zod";
-import { checkoutRepository, checkoutTitle, cloudCodingChatApprovalWorld } from "../worlds/cloud-coding-chat-approval.ts";
+import { checkoutDescription, checkoutRepository, checkoutTitle, cloudCodingChatApprovalWorld } from "../worlds/cloud-coding-chat-approval.ts";
 
 const test = spec.world(cloudCodingChatApprovalWorld, {
   timeout: 600_000, needs: { commands: ["pnpm", "git", "npm", "curl"] },
@@ -10,12 +10,14 @@ const test = spec.world(cloudCodingChatApprovalWorld, {
 const branch = "openwork/fix-rounding";
 const deniedBranch = "openwork/declined-rounding";
 const prompt = `Push to ${checkoutRepository}?`;
-const pendingPath = "/v1/cloud-coding/approvals?status=pending";
-const requestLine = /Asked Maya Chen to approve[^\n]*/;
-const approvalList = z.object({ approvals: z.array(z.object({ id: z.string(), headSha: z.string().nullable(), branch: z.string() })) });
+const approvalsPath = "/v1/cloud-coding/approvals";
+const pendingPath = `${approvalsPath}?status=pending`;
+const approvalList = z.object({ approvals: z.array(z.object({ branch: z.string(), headSha: z.string().nullable() })) });
+const openWorkCredit = "Co-authored by OpenWork";
+const openWorkTrailer = "Co-authored-by: OpenWork Contributor <openwork-contributor@users.noreply.github.com>";
 const button = (label: string) => ({ role: "button", label }) as const;
 
-test("a person approves a push from their chat and the pull request opens in their name", async ({ world, user, probe, step, evidence }) => {
+test("a person asks from Web chat and opens a pull request that credits OpenWork without a separate approval", async ({ world, user, probe, step, evidence }) => {
   const chat = user.on(world.app);
   const dashboard = user.on(world.dashboard);
   await step("an ordinary app token cannot start Cloud coding", async () => {
@@ -43,86 +45,64 @@ test("a person approves a push from their chat and the pull request opens in the
     return started;
   });
 
-  const request = await step("the cloud computer clones the repository, fixes the bug and asks for the push", async () => {
-    const requested = await task.requestPush(branch);
-    const asked = requestLine.exec(requested.output)?.[0];
-    expect(requested.code, requested.output).toBe(3);
-    expect(await requested.folderExists()).toBe(true);
-    expect(asked).toBeDefined();
-    evidence.recordAssertionEvidence("The computer waits for Maya's decision", `npm test: 1 passed. The helper exited ${requested.code} (waiting). ${asked}`, requested.code === 3 && Boolean(asked));
-    return requested;
-  });
-
-  const approval = await step("after: the chat shows the push for approval and nothing has reached GitHub", async () => {
-    await chat.see({ text: prompt }, { timeoutMs: 30_000 });
-    await chat.see({ text: branch });
-    await chat.see({ text: /1 file changed/ });
-    await chat.see({ text: "Tests passed" });
-    await chat.see(button("Deny"));
-    await chat.see(button("Allow once"));
-    await chat.notSee(button("Always"));
-    await chat.click({ text: /^Files changed$/ });
-    await chat.see({ text: "src/total.js" });
-    await chat.click({ text: /^Test result$/ });
-    await chat.see({ text: "1 passed" });
-    const { body } = await probe.api(world.maya, pendingPath);
-    const [pending] = approvalList.parse(body).approvals;
-    expect(pending?.branch).toBe(branch);
-    expect(pending?.headSha).toBeNull();
-    if (!pending) throw new Error("Maya has no pending push.");
-    const writes = world.git.writes();
-    const newBranch = await world.git.readBranch(checkoutRepository, branch);
-    expect(writes).toHaveLength(0);
-    expect(newBranch).toBeNull();
-    evidence.recordAssertionEvidence("Maya can review the change without sending it", `${prompt} ${branch} · 1 file changed (src/total.js) · Tests passed · Deny / Allow once. GitHub recorded ${writes.length} writes; no new branch exists.`, writes.length === 0 && newBranch === null);
-    await chat.screenshot();
-    return pending;
-  });
-
-  await step("the person chooses Allow once", async () => {
-    await chat.click(button("Allow once"));
-    const progress = `Allowed. Pushing ${branch}…`;
-    await chat.see({ text: progress });
-    evidence.recordAssertionEvidence("The chat acknowledges the one-time approval", progress, await probe.on(world.app).has(progress));
-    await chat.screenshot();
-  });
-
-  const link = await step("the cloud computer pushes the approved commit and opens the pull request", async () => {
-    const result = await request.wait();
+  const link = await step("the cloud computer tests the fix and opens the pull request without waiting", async () => {
+    const writesBefore = world.git.writes().length;
+    expect(writesBefore).toBe(0);
+    expect(await world.git.readBranch(checkoutRepository, branch)).toBeNull();
+    expect(world.git.pulls()).toHaveLength(0);
+    const result = await task.requestPush(branch);
     expect(result.code, result.output).toBe(0);
+    expect(result.output).not.toMatch(/asked .* to approve|waiting for approval/i);
     const url = /Pull request opened: (\S+)/.exec(result.output)?.[1];
-    const pushed = await world.git.readBranch(checkoutRepository, branch);
-    const main = await world.git.readBranch(checkoutRepository, "main");
-    const writes = world.git.writes();
-    const allMaya = writes.length > 0 && writes.every(write => write.credential === "user" && write.login === "maya-chen");
-    const saved = await probe.api(world.maya, `/v1/cloud-coding/approvals/${approval.id}`);
-    expect(saved.response.status).toBe(200);
-    expect(url).toBeDefined();
-    expect(pushed?.sha).toMatch(/^[a-f0-9]{40}$/);
-    expect(saved.body).toMatchObject({ headSha: pushed?.sha, pullRequest: { url } });
-    expect(pushed?.parent).toBe(world.mainSha);
-    expect(pushed?.author).toMatch(/^Maya Chen <101\+maya-chen@users\.noreply\.github\.com> /);
-    expect(pushed?.committer).toMatch(/^GitHub <noreply@github\.com> /);
-    expect(pushed?.signed).toBe(true);
-    expect(main?.sha).toBe(world.mainSha);
-    expect(allMaya).toBe(true);
-    expect(world.git.pulls()).toMatchObject([{ number: 1, html_url: url, title: checkoutTitle, user: { login: "maya-chen" } }]);
-    const folderAfter = await request.folderExists();
-    expect(folderAfter).toBe(false);
-    evidence.recordAssertionEvidence("Only the approved commit goes to GitHub, signed as Maya", `The helper exited ${result.code}: Pull request opened: ${url} as maya-chen. Signed commit ${pushed?.sha.slice(0, 12)} recorded on approval. All ${writes.length} GitHub writes used Maya's token. Maya Chen authored the commit and GitHub signed it. Parent and main still point to ${main?.sha.slice(0, 12)}. Task folder: present while waiting → removed.`, !folderAfter && allMaya && pushed?.signed === true);
+    if (!url) throw new Error("The push did not return a pull request link.");
+    expect(await result.folderExists()).toBe(false);
+    await chat.see("composer");
+    await chat.notSee(button("Allow once"));
+    evidence.recordAssertionEvidence("The original push command opens the pull request", `npm test: 1 passed. The command exited ${result.code} without waiting: ${url}. GitHub writes: ${writesBefore} → ${world.git.writes().length}. The checkout was cleaned up.`, result.code === 0 && Boolean(url) && world.git.writes().length > writesBefore && !await result.folderExists());
     return url;
   });
 
-  await step("after: the chat shows the pull request link", async () => {
-    const opened = "Pull request opened · acme/storefront #1";
-    await chat.see({ text: opened });
-    await chat.see(button("Open pull request"));
-    await chat.see("composer");
-    evidence.recordAssertionEvidence("Maya can open the pull request from her chat", `${opened}. The panel offers Open pull request.`, await probe.on(world.app).has(opened));
-    await chat.screenshot();
+  const publishedHead = await step("Maya has no push waiting for her decision", async () => {
+    const pending = await probe.api(world.maya, pendingPath);
+    expect(pending.response.status).toBe(200);
+    const { approvals } = approvalList.parse(pending.body);
+    expect(approvals).toHaveLength(0);
+    const saved = await probe.api(world.maya, approvalsPath);
+    expect(saved.response.status).toBe(200);
+    expect(saved.body).toMatchObject({ approvals: [{ branch, agentId: null, status: "pushed", decidedAt: null, pullRequest: { url: link } }] });
+    const headSha = approvalList.parse(saved.body).approvals.find(item => item.branch === branch)?.headSha;
+    expect(headSha).toMatch(/^[a-f0-9]{40}$/);
+    await chat.notSee({ text: prompt });
+    await chat.notSee(button("Deny"));
+    evidence.recordAssertionEvidence("No manual decision was recorded", `Den shows ${approvals.length} pending pushes. The published branch has no recorded decision, and Maya's chat offers neither Deny nor Allow once.`, approvals.length === 0 && Boolean(headSha));
+    return headSha;
   });
 
-  await step("Den lists the pull request under Recent pull requests", async () => {
+  await step("GitHub credits OpenWork and keeps Maya as the author", async () => {
+    const pushed = await world.git.readBranch(checkoutRepository, branch);
+    const main = await world.git.readBranch(checkoutRepository, "main");
+    const writes = world.git.writes();
+    expect(writes.length).toBeGreaterThan(0);
+    expect(writes.every(write => write.credential === "user" && write.login === "maya-chen")).toBe(true);
+    if (!pushed) throw new Error("GitHub has no published branch.");
+    expect(pushed.sha).toBe(publishedHead);
+    expect(pushed.parent).toBe(world.mainSha);
+    expect(pushed.author).toMatch(/^Maya Chen <101\+maya-chen@users\.noreply\.github\.com> /);
+    expect(pushed.committer).toMatch(/^GitHub <noreply@github\.com> /);
+    expect(pushed.signed).toBe(true);
+    expect(main?.sha).toBe(world.mainSha);
+    const pulls = world.git.pulls();
+    expect(pulls).toHaveLength(1);
+    expect(pulls[0]).toMatchObject({ number: 1, html_url: link, title: checkoutTitle, user: { login: "maya-chen" }, head: { ref: branch, sha: pushed.sha }, base: { ref: "main" } });
+    const body = pulls[0]?.body;
+    expect(body).toBe(`${checkoutDescription}\n\n${openWorkCredit}`);
+    const message = pushed.message;
+    expect(message).toBe(`${checkoutTitle}\n\n${openWorkTrailer}`);
+    await chat.see("composer");
+    evidence.recordAssertionEvidence("The published pull request and signed commit both credit OpenWork", `PR #1 opened as maya-chen with footer "${body?.split("\n").at(-1)}". Commit ${pushed.sha.slice(0, 12)} is authored by Maya, signed by GitHub, and ends with "${message.split("\n").at(-1)}". All ${writes.length} writes used Maya's token; main is unchanged at ${main?.sha.slice(0, 12)}.`, pushed.signed && message.endsWith(openWorkTrailer) && body?.endsWith(openWorkCredit) === true && main?.sha === world.mainSha);
+  });
+
+  await step("after: Den lists Maya's pull request under Recent pull requests", async () => {
     await dashboard.reload();
     await dashboard.see({ role: "heading", label: "Recent pull requests" }, { timeoutMs: 45_000 });
     await dashboard.wheelAt({ x: 1000, y: 800, deltaY: 850 });
@@ -138,21 +118,36 @@ test("a person approves a push from their chat and the pull request opens in the
   });
 });
 
-test("a person denies a push and nothing is pushed", async ({ world, user, step, evidence }) => {
+test("Maya can review and deny a push that is not tied to a verified chat", async ({ world, user, probe, step, evidence }) => {
   const chat = user.on(world.app);
-  const request = await step("before: another checkout change is waiting for Maya's decision", async () => {
-    const task = await world.startTask();
+  const request = await step("a checkout change without a chat origin waits for Maya's decision", async () => {
+    const task = await world.startTask({ conversation: false });
     const requested = await task.requestPush(deniedBranch);
     expect(requested.code, requested.output).toBe(3);
+    expect(requested.output).toMatch(/Asked Maya Chen to approve/);
     expect(await requested.folderExists()).toBe(true);
     await chat.see({ text: prompt }, { timeoutMs: 45_000 });
     await chat.see({ text: deniedBranch });
-    await chat.see(button("Deny"));
-    const writes = world.git.writes();
-    expect(writes).toHaveLength(0);
-    evidence.recordAssertionEvidence("The separate change waits without writing to GitHub", `${deniedBranch} waits for Maya. GitHub has ${writes.length} writes.`, writes.length === 0);
-    await chat.screenshot();
+    const pending = await probe.api(world.maya, pendingPath);
+    expect(pending.response.status).toBe(200);
+    expect(pending.body).toMatchObject({ approvals: [{ branch: deniedBranch, status: "pending", headSha: null }] });
+    expect(world.git.writes()).toHaveLength(0);
+    evidence.recordAssertionEvidence("An unbound push still needs approval", `${deniedBranch} is pending, the helper exited ${requested.code} (waiting), and GitHub has ${world.git.writes().length} writes.`, requested.code === 3 && world.git.writes().length === 0);
     return requested;
+  });
+  await step("Maya reviews the changed file and the test result", async () => {
+    await chat.see({ text: /1 file changed/ });
+    await chat.see({ text: "Tests passed" });
+    await chat.see(button("Deny"));
+    await chat.see(button("Allow once"));
+    await chat.notSee(button("Always"));
+    await chat.click({ text: /^Files changed$/ });
+    await chat.see({ text: "src/total.js" });
+    await chat.click({ text: /^Test result$/ });
+    await chat.see({ text: "1 passed" });
+    expect(await world.git.readBranch(checkoutRepository, deniedBranch)).toBeNull();
+    evidence.recordAssertionEvidence("Maya can inspect the change before it goes to GitHub", `${deniedBranch} · 1 file changed (src/total.js) · 1 test passed · Deny / Allow once. No new branch on GitHub.`, await probe.on(world.app).has("src/total.js") && await probe.on(world.app).has("1 passed") && world.git.writes().length === 0);
+    await chat.screenshot();
   });
   await step("after: Maya denies, and nothing is pushed", async () => {
     await chat.click(button("Deny"));

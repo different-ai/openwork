@@ -75,7 +75,7 @@ test("unconfigured and disconnected manager states show the approved setup flow"
   disabled(unavailable, "Connect GitHub");
   const html = main({ overview: disconnected });
   assert.deepEqual(buttons(html), ["Connect GitHub"]);
-  for (const text of ["Let people fix code and open pull requests from Workbot, Slack and OpenWork Web, as themselves.", "Not connected", "How it works", "You connect GitHub and choose which repositories OpenWork can use.", "The first time someone asks for a code change, they link their own GitHub account from the chat.", "OpenWork does the work on the cloud computer that chat already has, then waits for that person to approve the push.", "The pull request opens in their name."]) assert.ok(html.includes(text), text);
+  for (const text of ["Let people fix code and open pull requests from Workbot, Slack and OpenWork Web, as themselves.", "Not connected", "How it works", "You connect GitHub and choose which repositories OpenWork can use.", "The first time someone asks for a code change, they link their own GitHub account from the chat.", "When you ask in chat, OpenWork opens the pull request without a separate push approval.", "The pull request opens in your name, credits OpenWork, and is reviewed on GitHub.", "Pushes from agent runs still require approval."]) assert.ok(html.includes(text), text);
   assert.match(main({ overview: disconnected, finishConnecting: true }), /Already installed on GitHub\? Finish connecting/);
 });
 
@@ -158,7 +158,7 @@ test("connected manager sees the sections in approved order, people and linked p
     assert.ok(index > previous, title);
     previous = index;
   }
-  for (const text of ["Cloud coding", "Who can use it", "Chosen on GitHub", "Ask before every push", "Push to new branches only", "Pull requests open as", "The person who asked", "Maya Chen (you)", "maya-chen", "Not linked yet", "acme/storefront #482 · Open", "acme/billing-api #1290 · Merged", "acme/storefront #479 · Closed", "Opened by"]) assert.ok(html.includes(text), text);
+  for (const text of ["Cloud coding", "Who can use it", "Chosen on GitHub", "Approve agent pushes", "Pushes from agent runs require approval. Requests you make in chat don’t need a separate push approval.", "Push to new branches only", "Pull requests open as", "Pull requests you ask for in chat credit OpenWork and are reviewed on GitHub.", "The person who asked", "Maya Chen (you)", "maya-chen", "Not linked yet", "acme/storefront #482 · Open", "acme/billing-api #1290 · Merged", "acme/storefront #479 · Closed", "Opened by"]) assert.ok(html.includes(text), text);
   assert.match(html, /simpleicons[^" ]*github|\/github\.svg|cdn\.jsdelivr\.net[^" ]*github/);
   assert.match(html, /href="https:\/\/github.com\/acme\/storefront\/pull\/482"[^>]*target="_blank"/);
   assert.match(html, /<time/);

@@ -5,7 +5,14 @@ import { PlatformAuditEventTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { bootDen, field, summary, text } from "./harness.js"
 
-const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud" } })
+const retiredCloudFeatures = [
+  "artifactStorage", "landingAdConsent", "landingDownloadLinkEmail", "mcpLibrary",
+  "onboardingEmails", "poppyDiscovery", "toolPermissions", "usageAlertEmails",
+]
+const oldLocks = Object.fromEntries(retiredCloudFeatures.map((key) => [
+  `DEN_FEATURE_${key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toUpperCase()}`, "false",
+]))
+const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud", ...oldLocks } })
 after(() => den.close())
 const { db } = await import("../../src/db.js")
 const org = await den.createOrg(await den.signUp("Feature Owner"), "Member feature workspace")
@@ -32,6 +39,21 @@ test("published clients still receive fixed values for graduated features", asyn
     assert.equal(field(signedOut.body, "features", key), true, key)
     assert.equal(field(signedIn.body, "features", key), true, key)
     assert.equal(field(admin.body, "featureStates", key), undefined, key)
+  }
+})
+
+test("cloud-only graduated features stay on for old clients but cannot be configured", async () => {
+  const signedOut = await den.request(null, "GET", "/v1/features")
+  const signedIn = await den.request(target.token, "GET", "/v1/org", { orgId: org.orgId })
+  const admin = await den.request(adminToken, "GET", path())
+  for (const result of [signedOut, signedIn, admin]) assert.equal(result.status, 200, summary(result))
+  for (const key of retiredCloudFeatures) {
+    assert.equal(field(signedOut.body, "features", key), true, key)
+    assert.equal(field(signedIn.body, "features", key), true, key)
+    assert.equal(field(admin.body, "featureStates", key), undefined, key)
+    const update = await den.request(adminToken, "PUT", `/v1/admin/features/${key}`, { body: { killed: true } })
+    assert.equal(update.status, 400, summary(update))
+    assert.equal(field(update.body, "message"), "Unknown feature.", key)
   }
 })
 

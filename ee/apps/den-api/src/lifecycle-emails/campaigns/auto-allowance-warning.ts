@@ -1,10 +1,8 @@
 import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, notExists, sql } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, InferenceFreeUsageBucketTable as Bucket, InferenceFreeUsageTable as Usage, LifecycleEmailTable, MemberTable } from "@openwork-ee/den-db/schema"
-import { featureAvailableOn } from "@openwork/features"
 import { freeInferenceWindow, INFERENCE_USAGE_CONVERSION_FACTOR } from "@openwork/types/den/inference"
 import { db } from "../../db.js"
 import { env } from "../../env.js"
-import { organizationFeatureEnabled } from "../../features.js"
 import { getMemberInferenceAccess } from "../../inference.js"
 import { withPrimaryReads } from "../../read-routing.js"
 import { sendEmail } from "../../utils/email/send-email.js"
@@ -15,7 +13,6 @@ import type { LifecycleCampaign } from "./types.js"
 
 const kind = LIFECYCLE_EMAIL_KINDS.autoAllowanceWarning
 const topic = "usage_alerts" as const
-const feature = "usageAlertEmails" as const
 const MIN_PERCENT = 80
 
 export function autoAllowanceWarningSubjectKey(userId: string, periodStart: Date): string {
@@ -33,10 +30,9 @@ let cursor: { periodStart: number; memberId: typeof MemberTable.$inferSelect.id 
 export const autoAllowanceWarningCampaign: LifecycleCampaign = {
   kind,
   topic,
-  feature,
   async run({ now, budget }) {
     const config = env.inferenceFree
-    if (budget <= 0 || !config.enabled || !config.weeklyLimitAmount || !emailDeliveryConfigured() || !featureAvailableOn(feature, env.features.deployment)) return 0
+    if (budget <= 0 || env.features.deployment !== "cloud" || !config.enabled || !config.weeklyLimitAmount || !emailDeliveryConfigured()) return 0
 
     const window = freeInferenceWindow(now)
     const periodStart = window.start.getTime()
@@ -82,7 +78,7 @@ export const autoAllowanceWarningCampaign: LifecycleCampaign = {
     let sent = 0
     const sentUsers = new Set<string>()
     for (const row of rows) {
-      if (sentUsers.has(row.userId) || !(await organizationFeatureEnabled(row.organizationId, feature))) continue
+      if (sentUsers.has(row.userId)) continue
       const access = await withPrimaryReads(() => getMemberInferenceAccess(row))
       if (access.kind !== "free" || access.usedUsd === null || access.weeklyLimitUsd === null || access.resetsAt !== window.end.toISOString()) continue
       const used = Math.round(access.usedUsd * INFERENCE_USAGE_CONVERSION_FACTOR)
@@ -91,10 +87,9 @@ export const autoAllowanceWarningCampaign: LifecycleCampaign = {
       if (percent === null) continue
 
       const outcome = await deliverLifecycleEmail({
-        kind, topic, feature, now,
+        kind, topic, now,
         subjectKey: autoAllowanceWarningSubjectKey(row.userId, window.start),
         recipient: row.email,
-        organizationId: row.organizationId,
         userCreatedAt: row.userCreatedAt,
         allowDuringOnboarding: true,
         bypassFrequencyCap: true,

@@ -1,3 +1,11 @@
+{{ if hasKey .Values "installationProfile" -}}
+{{- $report := include "openwork-ee.installationReport" . | fromJson -}}
+Installation profile: {{ $report.profile }}
+Chart configuration only. Runtime health, external Secrets and member access are not verified.
+{{ range $name, $state := $report.capabilities }}  {{ $name }}: {{ $state }}
+{{ end }}OPENWORK_PROFILE_JSON={{ $report | toJson }}
+
+{{ end -}}
 OpenWork EE has been rendered with:
 
   DEN_BASE_URL={{ .Values.config.public.webOrigin }}

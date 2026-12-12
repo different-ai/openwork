@@ -292,6 +292,7 @@ test("limits usage shows that a member was stopped at their limit", async () => 
 test("connectors tools, read-only and read-write manage per-member and per-team tool subsets", async () => {
   const storedRules: { subject: { kind: string; id: string; name: string }; connectionId: string; toolName: string; rule: string }[] = []
   const route: Route = (call) => {
+    if (call.path === "/v1/org") return { body: { ...ORGANIZATION, deploymentCapabilities: { deployment: "cloud" } } }
     const base = connectors()(call)
     if (base) return base
     if (call.path === "/v1/org/tool-permissions" && call.method === "GET") return { body: { rules: storedRules, writtenRules: "" } }

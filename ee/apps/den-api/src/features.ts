@@ -64,7 +64,6 @@ async function getOrganizationFeatureContext(organizationId: string, userId?: st
   const organizationFeatures = resolveFeatures(organization)
   return {
     features: { ...resolveFeatures({ ...organization, memberOverrides }), bedrockGuardrails: organizationFeatures.bedrockGuardrails },
-    organizationToolPermissions: organizationFeatures.toolPermissions,
   }
 }
 
@@ -85,14 +84,13 @@ const organizationPolicyFeatures = createFeatureCache<string, Awaited<ReturnType
   ttlMs: 5000,
 })
 
-export async function cachedOrganizationFeatureEnabled(organizationId: string, key: "toolPermissions" | "personalAgents", options?: { userId?: string }): Promise<boolean> {
+export async function cachedOrganizationFeatureEnabled(organizationId: string, key: "personalAgents", options?: { userId?: string }): Promise<boolean> {
   if (!featureAvailableOn(key, env.features.deployment)) return false
-  const userId = key === "personalAgents" ? options?.userId : undefined
-  const context = await organizationPolicyFeatures.get(`${organizationId}:${userId ?? ""}`)
+  const context = await organizationPolicyFeatures.get(`${organizationId}:${options?.userId ?? ""}`)
   return context?.features[key] ?? false
 }
 
-const unavailableOrganizationFeatures = { features: mapFeatures(() => false), organizationToolPermissions: false }
+const unavailableOrganizationFeatures = { features: mapFeatures(() => false) }
 
 export async function cachedOrganizationFeatureContext(organizationId: string, userId: string) {
   return await organizationPolicyFeatures.get(`${organizationId}:${userId}`) ?? unavailableOrganizationFeatures
@@ -162,8 +160,7 @@ export function requireFeature(key: FeatureKey, message?: string): MiddlewareHan
   return async (c, next) => {
     const payload = c.get("organizationContext")
     if (!payload) return c.json({ error: "organization_not_found" }, 404)
-    const enabled = key === "toolPermissions" ? await cachedOrganizationFeatureEnabled(payload.organization.id, key) : payload.features[key]
-    if (!enabled) return c.json({ error: "feature_disabled", feature: key, ...(message ? { message } : {}) }, 404)
+    if (!payload.features[key]) return c.json({ error: "feature_disabled", feature: key, ...(message ? { message } : {}) }, 404)
     markFeaturesUsed({ organizationId: payload.organization.id, memberId: payload.currentMember.id, keys: [key] })
     await next()
   }

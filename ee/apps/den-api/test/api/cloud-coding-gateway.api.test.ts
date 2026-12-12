@@ -10,6 +10,7 @@ import { and, eq } from "@openwork-ee/den-db/drizzle"
 import { CloudCodingPushApprovalTable as Approvals, CloudCodingGithubLinkTable as Links, AuditEventTable, AuditOperationTable, AuditEventResourceTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { CLOUD_CODING_MAX_CHANGED_FILES, CLOUD_CODING_MAX_FILE_BYTES, cloudCodingGatewaySetupSchema, cloudCodingGatewayTaskSchema, cloudCodingOpenedPullRequestSchema, cloudCodingOverviewSchema, cloudCodingPushApprovalListSchema, cloudCodingPushApprovalSchema, cloudCodingPushResultSchema, cloudCodingReadTokenSchema } from "@openwork/types/den/cloud-coding"
+import { personalAgentDetailSchema } from "@openwork/types/den/personal-agents"
 import { z } from "zod"
 import { startFakeGithubGit } from "./cloud-coding-fake-github-git.js"
 import { bootDen, field, summary, type Call, type Method } from "./harness.js"
@@ -70,6 +71,9 @@ await connect(asLeo, 3, 52)
 const repository = await findCloudCodingRepository({ organizationId, fullName })
 assert.ok(repository)
 const storefront = repository
+status(await den.setFeature(org.orgId, "personalAgents", true), 200)
+const { agent } = personalAgentDetailSchema.parse(status(await own("POST", "/v1/personal-agents", { name: "Storefront maintainer", brief: "Maintain the storefront." }), 201))
+const agentId = normalizeDenTypeId("personalAgent", agent.id)
 
 const visibleBodies: unknown[] = []
 const taskTokens: string[] = []
@@ -82,9 +86,9 @@ function save(result: Call, containsToken = false) {
   } else visibleBodies.push(result.body)
   return result
 }
-async function newTask(member = org.owner, orgId = organizationId, repo = storefront) {
-  const task = await createCloudCodingTask({ organizationId: orgId, memberId: normalizeDenTypeId("member", member.memberId), repository: repo, baseBranch: "main", title: "Update storefront",
-    origin: { surface: "web", conversationId: null, runTokenId: null, runnerMessageId: null, workerId: null } })
+async function newTask(member = org.owner, orgId = organizationId, repo = storefront, linkedAgentId?: typeof agentId) {
+  const task = await createCloudCodingTask({ organizationId: orgId, memberId: normalizeDenTypeId("member", member.memberId), agentId: linkedAgentId, repository: repo, baseBranch: "main", title: "Update storefront",
+    origin: { surface: "web", conversationId: "storefront-conversation", runTokenId: null, runnerMessageId: null, workerId: "storefront-worker" } })
   setupCodes.push(task.setupCode)
   const setup = save(await den.request(null, "POST", `${gateway}/setup`, { body: { code: task.setupCode } }), true)
   const { token } = cloudCodingGatewaySetupSchema.parse(status(setup, 200))
@@ -92,6 +96,7 @@ async function newTask(member = org.owner, orgId = organizationId, repo = storef
   const call = async (method: Method, path: string, body?: unknown) => save(await den.request(token, method, `${gateway}${path}`, { body }), path === "/read-token")
   return { ...task, token, call }
 }
+const newAgentTask = () => newTask(org.owner, organizationId, storefront, agentId)
 const file = (path: string, contents: string) => ({ path, mode: "100644", contentBase64: Buffer.from(contents).toString("base64") })
 const changedFiles = [file("README.md", "Updated\n"), file("src/new.ts", "new\n"), { path: "src/remove.ts", deleted: true }]
 const tests = { status: "passed", command: "pnpm test", summary: "All checks passed" }
@@ -106,11 +111,11 @@ const refWrites = () => github.writes.filter(row => row.path.endsWith("/git/refs
 async function requested(task: Task, changeSet: unknown) {
   return envelope.parse(status(await ask(task, changeSet), 201)).approval
 }
-async function approved(branch: string, task?: Task) {
-  const current = task ?? await newTask()
+async function approved(branch: string) {
+  const current = await newTask()
   const changeSet = change(branch)
   const approval = await requested(current, changeSet)
-  assert.equal(cloudCodingPushApprovalSchema.parse(status(await decision(approval.id), 200)).status, "approved")
+  assert.equal(approval.status, "approved")
   return { current, approval, changeSet }
 }
 
@@ -128,8 +133,10 @@ const restoreErr = intercept(process.stderr)
 after(() => { restoreOut(); restoreErr() })
 
 test("disconnecting an approval poll leaves the approval pending", async () => {
-  const task = await newTask()
+  const task = await newAgentTask()
   const approval = await requested(task, change("disconnect-during-poll"))
+  assert.equal(approval.agentId, agent.id)
+  assert.equal(approval.status, "pending")
   const path = `/push-approvals/${approval.id}`
   const response = await den.app.request(`${gateway}${path}?waitMs=25000`, {
     headers: { authorization: `Bearer ${task.token}` },
@@ -141,7 +148,7 @@ test("disconnecting an approval poll leaves the approval pending", async () => {
   assert.equal(envelope.parse(status(await task.call("GET", path), 200)).approval.status, "pending")
 })
 
-test("setup, read-only clone, signed-in decision, exact Git commit and one pull request", async () => {
+test("interactive task gets immediate approval, then pushes an attributed commit and opens one pull request", async () => {
   const task = await newTask()
   const repeated = save(await den.request(null, "POST", `${gateway}/setup`, { body: { code: task.setupCode } }))
   refuses(repeated, 401, "task_closed")
@@ -165,18 +172,16 @@ test("setup, read-only clone, signed-in decision, exact Git commit and one pull 
   } finally { await rm(cloneDir, { recursive: true, force: true }) }
   const changeSet = change("openwork/update-storefront")
   const approval = await requested(task, changeSet)
-  assert.equal(approval.status, "pending")
+  assert.equal(approval.agentId, null)
+  assert.equal(approval.status, "approved")
+  assert.equal(approval.decidedAt, null)
+  assert.equal((await requested(task, changeSet)).id, approval.id)
   assert.equal(approval.headSha, null)
   assert.equal(approval.branch, changeSet.branch)
   assert.equal(approval.baseBranch, "main")
   assert.equal(approval.fileCount, 3)
   assert.deepEqual(approval.files, [{ path: "README.md", change: "modified" }, { path: "src/new.ts", change: "added" }, { path: "src/remove.ts", change: "deleted" }])
   assert.deepEqual(approval.tests, tests)
-  assert.deepEqual(github.writes, [])
-  const waiting = task.call("GET", `/push-approvals/${approval.id}?waitMs=4000`)
-  await sleep(150)
-  assert.equal(cloudCodingPushApprovalSchema.parse(status(await decision(approval.id), 200)).status, "approved")
-  assert.equal(envelope.parse(status(await waiting, 200)).approval.status, "approved")
   assert.deepEqual(github.writes, [])
   const pushed = cloudCodingPushResultSchema.parse(status(await push(task, approval.id, changeSet), 200))
   assert.equal(pushed.approval.headSha, pushed.headSha)
@@ -187,7 +192,7 @@ test("setup, read-only clone, signed-in decision, exact Git commit and one pull 
   assert.equal(commit.signed, true)
   assert.match(commit.author ?? "", /^Maya Chen <1\+maya-chen@users\.noreply\.github\.com> \d+ \+0000$/)
   assert.match(commit.committer ?? "", /^GitHub <noreply@github\.com> \d+ \+0000$/)
-  assert.equal(commit.message, "Update storefront\n\nAdd the new page.\n")
+  assert.equal(commit.message, "Update storefront\n\nAdd the new page.\n\nCo-authored-by: OpenWork Contributor <openwork-contributor@users.noreply.github.com>\n")
   assert.deepEqual(Object.fromEntries(commit.files.map(row => [row.path, row.contents.toString()])), { "LICENSE": "license\n", "README.md": "Updated\n", "scripts/run.sh": "#!/bin/sh\necho run\n", "src/keep.ts": "keep\n", "src/new.ts": "new\n" })
   const pr = cloudCodingOpenedPullRequestSchema.parse(status(await open(task, approval.id), 200))
   assert.deepEqual(cloudCodingOpenedPullRequestSchema.parse(status(await open(task, approval.id), 200)), pr)
@@ -195,7 +200,10 @@ test("setup, read-only clone, signed-in decision, exact Git commit and one pull 
   refuses(await task.call("POST", "/read-token"), 401, "task_closed")
   assert.deepEqual(github.writes.filter(row => row.path.endsWith("/pulls")), [{ kind: "user", path: `/repos/${fullName}/pulls` }])
   assert.ok(github.writes.some(row => row.kind === "user" && row.path === "/graphql"))
-  assert.equal(github.pulls.get(fullName)?.[0]?.user.login, "maya-chen")
+  const githubPr = github.pulls.get(fullName)?.find(pull => pull.number === pr.number)
+  assert.ok(githubPr)
+  assert.equal(githubPr.user.login, "maya-chen")
+  assert.equal(githubPr.body, "Add the new page.\n\nCo-authored by OpenWork")
   const overview = cloudCodingOverviewSchema.parse(status(save(await own("GET", root)), 200))
   const item = overview.pullRequests.find(item => item.number === pr.number)
   assert.deepEqual(item?.openedBy, { name: "Maya Chen", memberId: org.owner.memberId })
@@ -203,6 +211,25 @@ test("setup, read-only clone, signed-in decision, exact Git commit and one pull 
   const detail = cloudCodingPushApprovalSchema.parse(status(save(await own("GET", `${approvals}/${approval.id}`)), 200))
   assert.equal(detail.headSha, pushed.headSha)
   assert.deepEqual(detail.pullRequest, { number: pr.number, url: pr.url, state: "open" })
+})
+
+test("an agent task waits for a signed-in decision before writing to GitHub", async () => {
+  const task = await newAgentTask()
+  const changeSet = change("openwork/agent-approved")
+  const before = github.writes.length
+  const approval = await requested(task, changeSet)
+  assert.equal(approval.agentId, agent.id)
+  assert.equal(approval.status, "pending")
+  refuses(await push(task, approval.id, changeSet), 409, "approval_pending")
+  assert.equal(github.writes.length, before)
+
+  const waiting = task.call("GET", `/push-approvals/${approval.id}?waitMs=4000`)
+  await sleep(150)
+  const decided = cloudCodingPushApprovalSchema.parse(status(await decision(approval.id), 200))
+  assert.equal(decided.status, "pushed")
+  assert.ok(decided.pullRequest)
+  assert.equal(envelope.parse(status(await waiting, 200)).approval.status, "pushed")
+  assert.equal((await github.readBranch(fullName, changeSet.branch))?.sha, decided.headSha)
 })
 
 const refusalInputs = [
@@ -240,9 +267,10 @@ test("refuses an existing branch when asked or after approval", async () => {
 
 for (const state of ["pending", "denied", "expired", "superseded"] as const) {
   test(`refuses a ${state} approval`, async () => {
-    const current = await newTask()
+    const current = await newAgentTask()
     const changeSet = change(`openwork/${state}`)
     const approval = await requested(current, changeSet)
+    assert.equal(approval.status, "pending")
     if (state === "denied") status(await decision(approval.id, "deny"), 200)
     if (state === "expired") await db.update(Approvals).set({ expiresAt: new Date(Date.now() - 5000) }).where(eq(Approvals.id, normalizeDenTypeId("cloudCodingPushApproval", approval.id)))
     if (state === "superseded") await requested(current, change(`openwork/replaces-${state}`))
@@ -322,6 +350,7 @@ for (const restriction of ["repository removed", "repository archived", "feature
           error = "account_not_linked"
           break
       }
+      if (restriction === "feature disabled") refuses(await ask(current, changeSet), 403, error)
       refuses(await push(current, approval.id, changeSet), 403, error)
       assert.equal(refWrites(), before)
     } finally { await reset() }
@@ -344,7 +373,7 @@ test("github without write access or with unexpected blob or tree SHA refuses sa
   const execChange = { ...change("openwork/exec-bad-blob"), files: [{ path: "scripts/new.sh", mode: "100755" as const, contentBase64: Buffer.from("#!/bin/sh\necho hi\n").toString("base64") }] }
   const execTask = await newTask()
   const execApproval = await requested(execTask, execChange)
-  status(await decision(execApproval.id), 200)
+  assert.equal(execApproval.status, "approved")
   const beforeExec = refWrites()
   github.faults.wrongNextBlobSha = true
   refuses(await push(execTask, execApproval.id, execChange), 422, "commit_mismatch")
@@ -356,7 +385,7 @@ test("editing an existing executable signs via GraphQL; adding a new executable 
   const editTask = await newTask()
   const editChange = { ...change("openwork/edit-exec"), files: [{ path: "scripts/run.sh", mode: "100755" as const, contentBase64: Buffer.from("#!/bin/sh\necho updated\n").toString("base64") }] }
   const editApproval = await requested(editTask, editChange)
-  status(await decision(editApproval.id), 200)
+  assert.equal(editApproval.status, "approved")
   const editPushed = cloudCodingPushResultSchema.parse(status(await push(editTask, editApproval.id, editChange), 200))
   const editBranch = await github.readBranch(fullName, editChange.branch)
   assert.equal(editBranch?.sha, editPushed.headSha)
@@ -366,7 +395,7 @@ test("editing an existing executable signs via GraphQL; adding a new executable 
   const addTask = await newTask()
   const addChange = { ...change("openwork/add-exec"), files: [{ path: "scripts/deploy.sh", mode: "100755" as const, contentBase64: Buffer.from("#!/bin/sh\necho deploy\n").toString("base64") }] }
   const addApproval = await requested(addTask, addChange)
-  status(await decision(addApproval.id), 200)
+  assert.equal(addApproval.status, "approved")
   const addPushed = cloudCodingPushResultSchema.parse(status(await push(addTask, addApproval.id, addChange), 200))
   const addBranch = await github.readBranch(fullName, addChange.branch)
   assert.equal(addBranch?.sha, addPushed.headSha)
@@ -374,7 +403,7 @@ test("editing an existing executable signs via GraphQL; adding a new executable 
 })
 
 test("approval isolation, only a session can decide, retries deduplicate and newer requests supersede", async () => {
-  const current = await newTask()
+  const current = await newAgentTask()
   const anotherTask = await newTask()
   const samTask = await newTask(sam)
   const otherId = normalizeDenTypeId("organization", other.orgId)
@@ -400,7 +429,7 @@ test("approval isolation, only a session can decide, retries deduplicate and new
   const replacement = await requested(current, change("openwork/replacement"))
   assert.notEqual(replacement.id, approval.id)
   assert.equal(cloudCodingPushApprovalSchema.parse(status(save(await own("GET", `${approvals}/${approval.id}`)), 200)).status, "superseded")
-  status(await decision(replacement.id), 200)
+  assert.equal(cloudCodingPushApprovalSchema.parse(status(await decision(replacement.id, "deny"), 200)).status, "denied")
   refuses(await decision(replacement.id), 409, "approval_not_pending")
   assert.equal(refWrites(), before)
 })
@@ -409,7 +438,7 @@ test("removal ends the member's task", async () => {
   const current = await newTask(sam)
   const changeSet = change("openwork/member-removed")
   const approval = await requested(current, changeSet)
-  status(await decision(approval.id, "allow_once", asSam), 200)
+  assert.equal(approval.status, "approved")
   const removal = await own("DELETE", `/v1/members/${sam.memberId}`)
   assert.ok([200, 204].includes(removal.status), summary(removal))
   const before = refWrites()

@@ -58,6 +58,7 @@ export * from "./feature-intros"
 export * from "./config-blobs"
 export * from "./mcp-app-storage"
 export * from "./public-mcp-app-names"
+export * from "./record-permissions"
 export * from "./remote-devices"
 export * from "./computers"
 

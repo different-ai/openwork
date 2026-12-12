@@ -4090,6 +4090,13 @@ export function createDenClient(options: {
       return claimNotificationResponseSchema.parse(payload).claimed;
     },
 
+    async getOrgDeployment(orgId: string): Promise<"cloud" | "self_hosted" | null> {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/org", { method: "GET", token, organizationId: orgId });
+      const capabilities = isRecord(payload) && isRecord(payload.deploymentCapabilities) ? payload.deploymentCapabilities : null;
+      const deployment = capabilities?.deployment;
+      return deployment === "cloud" || deployment === "self_hosted" ? deployment : null;
+    },
+
     async getOrgFeatures(orgId: string): Promise<Record<string, boolean>> {
       const payload = await requestJson<unknown>(baseUrls, "/v1/org", { method: "GET", token, organizationId: orgId });
       const features = isRecord(payload) && isRecord(payload.features) ? payload.features : {};

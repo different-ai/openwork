@@ -122,7 +122,6 @@ import { encodeConnectSkillToken } from "@/react-app/domains/session/surface/com
 import { TextComposer } from "@/react-app/domains/session/surface/composer/text-composer";
 import { AutomationsPage } from "@/react-app/domains/automations/automations-page";
 import { useAutomationsDenContext } from "@/react-app/domains/automations/use-automations";
-import { useQueryCacheState } from "@/react-app/infra/query-cache-state";
 import { agentPromptNoteParts } from "@/react-app/domains/agents/agent-prompt-note";
 import { assertWorkspaceChat } from "@/react-app/domains/agents/agent-chat-mode";
 import { agentFeatureSnapshotKey, usePersonalAgentSessionExtensions, useStandingChatFeature } from "@/react-app/domains/agents/agents-extension";
@@ -134,7 +133,7 @@ import { useOrgFeature } from "@/react-app/domains/cloud/use-org-feature";
 import { ApprovalLoadError } from "@/react-app/design-system/composer-approval-panel";
 import { ConnectionCardResolverProvider } from "@/components/chat/connection-card";
 import { cloudCodingSessionSlots, isCloudCodingWebRuntime } from "./cloud-coding-session";
-import { ApprovalRefresh, ChatApprovalDock } from "@/react-app/domains/tool-approvals/tool-approvals-stack";
+import { ApprovalRefresh, ChatApprovalDock, useCloudToolApprovalsScope } from "@/react-app/domains/tool-approvals/tool-approvals-stack";
 import { RunApprovalSlot, useAutomationApprovals } from "@/react-app/domains/tool-approvals/run-approval-slot";
 import { automationProviderCatalog } from "@/react-app/domains/automations/automation-model-options";
 import { remoteThreadAttentionBySession, setRemoteSessionLiveSync, useRemoteThreadAttentionKey, useRemoteThreadWorkingSessionIds } from "@/react-app/domains/session/remote-threads/remote-thread-store";
@@ -449,20 +448,12 @@ function personalAgentsOrganizationIdNow(snapshot: { scope: AgentScope; token: s
   return features?.status === "success" && features.data?.personalAgents === true ? scope : null;
 }
 
-const NO_ORG_FEATURES: Record<string, boolean> = {};
-
 function applyCreatedConversationComputer({ session, endpoint }: Awaited<ReturnType<typeof createRouteSessionOnEngine>>, draftKey: string) {
   return applyPendingSessionComputer({ client: endpoint.client, workspaceId: endpoint.workspaceId, sessionId: session.id, draftKey });
 }
 
 export function SessionRoute() {
   const agentsDen = useAutomationsDenContext();
-  const orgFeaturesKey = useMemo(
-    () => (agentsDen.ready && agentsDen.organizationId ? ["den", "org-features", agentsDen.organizationId] : null),
-    [agentsDen.ready, agentsDen.organizationId],
-  );
-  const orgFeatures = useQueryCacheState<Record<string, boolean>>(orgFeaturesKey, NO_ORG_FEATURES);
-  const toolPermissionsEnabled = orgFeatures.toolPermissions === true;
   const navigate = useNavigate();
   const location = useLocation();
   const appsRouteActive = /^(?:\/apps|\/dashboard\/apps)(?:\/|$)/.test(location.pathname);
@@ -2988,8 +2979,9 @@ export function SessionRoute() {
   }, [agentsDen.client, agentsDen.organizationId, agentsDen.ready, denAuth.status, handleCreateTaskInWorkspaceWithOpenMode, navigateToWorkspaceSession, opencodeClient, personalAgentsEnabled, personalAgentsScope, renameSessionTitle, selectedSessionId, selectedWorkspaceId]);
   const agentExtensions = usePersonalAgentSessionExtensions(agentsRuntime, standingChatFeature, TextComposer);
   const standingChatSlot = selectedSessionId ? agentExtensions.renderStandingChat?.(selectedSessionId) : null;
-  const approvalsScope = useMemo(() => toolPermissionsEnabled && agentsDen.ready && agentsDen.client && personalAgentsScope
-    ? { ...personalAgentsScope, client: agentsDen.client } : null, [agentsDen.client, agentsDen.ready, personalAgentsScope, toolPermissionsEnabled]);
+  const approvalsCandidate = useMemo(() => agentsDen.ready && agentsDen.client && personalAgentsScope
+    ? { ...personalAgentsScope, client: agentsDen.client } : null, [agentsDen.client, agentsDen.ready, personalAgentsScope]);
+  const approvalsScope = useCloudToolApprovalsScope(approvalsCandidate);
   const automationApprovals = useAutomationApprovals(automationsRouteActive ? approvalsScope : null);
   const cloudCodingWeb = isCloudCodingWebRuntime();
   const cloudCodingEnabled = useOrgFeature("cloudCoding", { active: cloudCodingWeb && !automationsRouteRequested && !dashboardRouteRequested && !appsRouteActive && !activityRouteRequested });

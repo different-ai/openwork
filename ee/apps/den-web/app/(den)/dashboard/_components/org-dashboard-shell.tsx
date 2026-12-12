@@ -61,7 +61,7 @@ import { useOrgListWindow } from "../../_lib/use-org-list-window";
 import { countLabel, organizationPlanLabel } from "../../_lib/plan-display";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { buildDenFeedbackUrl } from "../../_lib/feedback";
-import { useConnectedAppsFeature } from "../_features/connected-apps/use-connected-apps-feature";
+import { useConnectedAppsAvailability } from "../_features/connected-apps/use-connected-apps-availability";
 import { OrgSelectionScreen } from "../_features/org-selection/org-selection-screen";
 import {
   buildDashboardNavSections,
@@ -369,7 +369,7 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
   const prefetch = useDashboardPrefetch();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const connectedApps = useConnectedAppsFeature().data === true;
+  const connectedApps = useConnectedAppsAvailability().data === true;
   const [profilePromptDismissed, setProfilePromptDismissed] = useState(false);
   const searchBarRef = useRef<DenSearchBarHandle>(null);
   const commandPaletteWasOpenRef = useRef(false);

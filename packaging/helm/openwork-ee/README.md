@@ -1,5 +1,7 @@
 # OpenWork EE Helm Chart
 
+For a new self-hosted installation, [choose Standard or Minimal and check the configuration](profiles.md). Standard includes AI Gateway. Leave `installationProfile` unset on existing deployments to preserve the current behavior.
+
 For read-only adoption checks, pinning images by digest with `imageLocks`, or rehearsing a move to a new cluster, see the [Helm handoff guide](../../../scripts/helm-handoff/README.md). Existing installs keep tag-based image selection unless you supply locks.
 
 Initial Helm chart for the OpenWork EE Den stack:

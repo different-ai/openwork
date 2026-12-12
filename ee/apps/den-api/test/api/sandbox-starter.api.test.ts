@@ -16,7 +16,6 @@ const den = await bootDen({ env: {
   DEN_SANDBOX_GATEWAY_API_KEY: "",
   OPENROUTER_MANAGEMENT_API_KEY: "",
   DEN_FEATURE_PERSONAL_AGENTS: "",
-  DEN_FEATURE_TOOL_PERMISSIONS: "",
 } })
 after(() => den.close())
 const { db } = await import("../../src/db.js")
@@ -30,7 +29,7 @@ const ownerAgentsPath = "/v1/personal-agents"
 const adminAgentsPath = "/v1/org/personal-agents"
 const toolPermissionsPath = "/v1/org/tool-permissions"
 const teamNames = ["Engineering", "Operations", "Reviewers"]
-const demoFeatures = ["personalAgents", "toolPermissions"]
+const demoFeatures = ["personalAgents"]
 const input = { connectorBaseUrl: null, days: 2, memberLimit: 5, allowedEmailDomains: [] }
 const teamsSchema = z.array(z.object({ id: z.string(), name: z.string(), memberIds: z.array(z.string()) }))
 const policiesSchema = z.object({ policies: z.array(gatewayUsageLimitPolicySchema) })
@@ -129,12 +128,13 @@ test("demo feature overrides and change history are attributed to the creating p
   assert.deepEqual(changes, demoFeatures.map((key) => ({ key, scope: "organization", action: "on", by: creator.userId })))
 })
 
-test("opting out of demo features leaves their routes disabled and omits only the sample agent", async () => {
+test("opting out of demo features disables Agents but keeps tool permissions available", async () => {
   const sandbox = await createSandbox("Example Sandbox Without Demo Features", { demoFeatures: false })
-  for (const [path, feature] of [[ownerAgentsPath, "personalAgents"], [adminAgentsPath, "personalAgents"], [toolPermissionsPath, "toolPermissions"]]) {
+  await status(sandbox.request("GET", toolPermissionsPath))
+  for (const path of [ownerAgentsPath, adminAgentsPath]) {
     const body = await status(sandbox.request("GET", path), 404)
     assert.equal(field(body, "error"), "feature_disabled", path)
-    assert.equal(field(body, "feature"), feature, path)
+    assert.equal(field(body, "feature"), "personalAgents", path)
   }
   const agents = await db.$primary.select({ id: PersonalAgentTable.id }).from(PersonalAgentTable)
     .where(eq(PersonalAgentTable.organization_id, sandbox.organizationId))

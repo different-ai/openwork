@@ -98,6 +98,7 @@ export async function startAcmeGithubGit(names: readonly string[], parent = tmpd
       const headers = raw.split("\n\n", 1)[0]?.split("\n") ?? [];
       return {
         sha: head,
+        message: raw.slice(raw.indexOf("\n\n") + 2).trimEnd(),
         author: headers.find(line => line.startsWith("author "))?.slice(7),
         committer: headers.find(line => line.startsWith("committer "))?.slice(10),
         parent: headers.find(line => line.startsWith("parent "))?.slice(7),

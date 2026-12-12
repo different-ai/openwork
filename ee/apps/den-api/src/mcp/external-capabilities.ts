@@ -1414,7 +1414,6 @@ export async function executeExternalCapability(input: {
   requireReadOnly?: boolean
   refuseDestructive?: boolean
   requireSchemaMatch?: boolean
-  toolPermissionsEnabled?: boolean
   usageSource: CapabilityUsageSource
 }): Promise<ExternalCapabilityExecuteResult> {
   return observeConnectorCall({
@@ -1518,7 +1517,7 @@ async function executeExternalConnector(input: Parameters<typeof executeExternal
 
     const permissionRefusal = async (tool: ExternalMcpTool): Promise<ExternalCapabilityFailure | null> => {
       const refusal = await toolPermissionRefusal({ scopes: input.scopes, connection, tool,
-        actingMemberId: input.member?.orgMembershipId, teamIds: input.member?.teamIds, toolPermissionsEnabled: input.toolPermissionsEnabled })
+        actingMemberId: input.member?.orgMembershipId, teamIds: input.member?.teamIds })
       return refusal ? { ok: false, capability: buildExternalCapabilityName(connection.id, input.toolName), ...refusal } : null
     }
     const forwardedArguments = isRecord(input.args) ? input.args : {}

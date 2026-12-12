@@ -3,13 +3,15 @@ import { and, eq, isNull } from "@openwork-ee/den-db/drizzle"
 import { AutomationRunTable, AutomationTable } from "@openwork-ee/den-db/schema"
 import { isDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { db } from "../db.js"
-import { cachedOrganizationFeatureEnabled, organizationFeatureEnabled } from "../features.js"
+import { env } from "../env.js"
+import { organizationFeatureEnabled } from "../features.js"
 import { listTeamsForMember } from "../member-teams.js"
 import { AGENT_TOOL_WITHHELD_MESSAGE, automationRunId, personalAgentExecution, type PersonalAgentExecution } from "../mcp/workbot-turn-limits.js"
 import { personalAgentPeople, personOrUnknown } from "../personal-agents/access.js"
 import { personalAgentRequestEventDetail, recordPersonalAgentEvent } from "../personal-agents/events.js"
 import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentExecutionContext, personalAgentPolicyRefusal } from "../personal-agents/permissions-dispatch.js"
 import { personalAgentToolIsReadOnly, personalAgentToolTitle } from "../personal-agents/permissions-policy.js"
+import type { RecordPermissionDecision } from "../personal-agents/record-permissions.js"
 import { agentApprovalContext, claimAgentConnectorToolApproval, claimOrRequestToolApproval, type AgentConnectorApprovalKey, type ToolApprovalKey } from "./approvals.js"
 import { evaluateToolPermission, loadApplicableToolPermissionRules } from "./evaluate.js"
 
@@ -19,7 +21,7 @@ export type ToolPermissionDispatchInput = {
   tool: { name: string; title?: string; annotations?: { title?: string; readOnlyHint?: boolean; destructiveHint?: boolean } }
   actingMemberId?: string
   teamIds?: readonly string[]
-  toolPermissionsEnabled?: boolean
+  recordPermission?: (toolAlreadyAllows: boolean) => Promise<RecordPermissionDecision>
 }
 
 export type ToolPermissionRefusal =
@@ -28,7 +30,7 @@ export type ToolPermissionRefusal =
 
 async function ordinaryToolPermissionRefusal(input: ToolPermissionDispatchInput): Promise<ToolPermissionRefusal | null> {
   const { connection, tool, scopes } = input
-  if (!(input.toolPermissionsEnabled ?? await cachedOrganizationFeatureEnabled(connection.organizationId, "toolPermissions"))) return null
+  if (env.features.deployment !== "cloud") return null
   const organizationId = normalizeDenTypeId("organization", connection.organizationId)
   const memberId = input.actingMemberId && normalizeDenTypeId("member", input.actingMemberId)
   const teamIds = memberId ? (await listTeamsForMember({ organizationId, memberId })).map(({ id }) => id) : undefined
@@ -69,13 +71,14 @@ async function agentToolPermissionRefusal(input: ToolPermissionDispatchInput, ex
   if (!context) return { error: "forbidden", message: "This run is no longer active or no longer has access to this agent." }
   if (context.paused) return personalAgentPolicyRefusal("An admin paused this agent.")
   const memberId = context.memberId
-  const teamAndMember = await cachedOrganizationFeatureEnabled(organizationId, "toolPermissions")
+  const teamAndMember = env.features.deployment === "cloud"
   const teamIds = teamAndMember ? input.teamIds ?? (await listTeamsForMember({ organizationId, memberId })).map(({ id }) => id) : undefined
   const rules = await loadApplicableToolPermissionRules({ mode: "agent", organizationId, agentId: context.agentId,
     memberId: teamAndMember ? memberId : undefined, teamIds, connectionId: connection.id, toolName: tool.name })
   const wildcard = rules.find(({ kind, toolName }) => kind === "agent" && toolName === "*")?.rule
   const state = personalAgentConnectorState(context, { connections: wildcard ? { [connection.id]: wildcard } : {} }, connection.id)
-  const access = evaluateToolPermission(rules.filter(({ kind, toolName }) => kind !== "agent" || toolName !== "*").map(({ rule }) => rule), {
+  const explicitRules = rules.filter(({ kind, toolName }) => kind !== "agent" || toolName !== "*").map(({ rule }) => rule)
+  const access = evaluateToolPermission(explicitRules, {
     kind: "agent", readOnly: personalAgentToolIsReadOnly(tool.annotations),
   })
   if (state === "blocked" || access === "block") return personalAgentPolicyRefusal(`${tool.name} ${AGENT_TOOL_WITHHELD_MESSAGE}`)
@@ -87,7 +90,11 @@ async function agentToolPermissionRefusal(input: ToolPermissionDispatchInput, ex
       && await claimAgentConnectorToolApproval(key)) return null
     return personalAgentPolicyRefusal(`${connection.name} is off for this agent. Ask for access to use it.`)
   }
-  if (access === "allow") return null
+  if (!explicitRules.includes("ask")) {
+    const decision = await input.recordPermission?.(access === "allow")
+    if (decision?.kind === "refuse") return personalAgentPolicyRefusal(decision.message)
+    if (decision?.kind === "allow" || (access === "allow" && decision?.kind !== "ask")) return null
+  }
   if (tool.name.length > 128 || tool.name === "*") return personalAgentPolicyRefusal(PERSONAL_AGENT_UNAPPROVABLE_WRITE)
   const title = personalAgentToolTitle(tool)
   const approval = await claimOrRequestToolApproval({ ...key, connectionName: connection.name, toolTitle: title })

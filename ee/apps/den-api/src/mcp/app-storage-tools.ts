@@ -18,15 +18,14 @@ import {
 } from "@openwork/types/mcp-app"
 import { db } from "../db.js"
 import { env } from "../env.js"
-import { markFeaturesUsed } from "../feature-usage.js"
-import { getMcpAppStorageHosts } from "../mcp-app-storage/index.js"
+import { artifactStorageSupported, getMcpAppStorageHosts } from "../mcp-app-storage/index.js"
 import { claimMcpAppStorage, readMcpAppStorageRecord, recordMcpAppStorageUsage } from "../mcp-app-storage/registry.js"
 import { McpAppStorageError, readMcpAppStorage, writeMcpAppStorage, type McpAppStorageAccess } from "../mcp-app-storage/service.js"
 import { DEN_MCP_READ_SCOPE, DEN_MCP_WRITE_SCOPE } from "./scopes.js"
 
 export const MCP_APP_STORAGE_TOOL_NAMES: ReadonlySet<string> = new Set([MCP_APP_STORAGE_READ_TOOL_NAME, MCP_APP_STORAGE_WRITE_TOOL_NAME])
 
-export const STORAGE_UNAVAILABLE_MESSAGE = "Saved data is unavailable. What was saved is kept, and an OpenWork admin can turn it back on."
+export const STORAGE_UNAVAILABLE_MESSAGE = "Saved data is unavailable. What was saved is kept. Try again later."
 
 type StorageToolResult = CallToolResult & { structuredContent?: Record<string, unknown> }
 
@@ -106,7 +105,6 @@ export async function callMcpAppStorageTool(input: {
   name: string
   args: Record<string, unknown>
   scopes: ReadonlySet<string>
-  usage?: { organizationId: string; memberId: string }
 }): Promise<StorageToolResult> {
   const write = input.name === MCP_APP_STORAGE_WRITE_TOOL_NAME
   const scope = write ? DEN_MCP_WRITE_SCOPE : DEN_MCP_READ_SCOPE
@@ -115,7 +113,6 @@ export async function callMcpAppStorageTool(input: {
   try {
     const access = await input.binding.access()
     const result = write ? await writeMcpAppStorage(access, input.args) : await readMcpAppStorage(access, input.args)
-    if (input.usage) markFeaturesUsed({ ...input.usage, keys: ["artifactStorage"] })
     return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result }
   } catch (error) {
     if (error instanceof McpAppStorageError) return failure(error.code, error.message)
@@ -138,9 +135,8 @@ export function bindMcpAppStorage(input: {
   appId: string
   storage: McpAppStorage
   memberId: string
-  enabled: boolean
 }): McpAppStorageBinding {
-  const hosts = input.enabled ? getMcpAppStorageHosts() : null
+  const hosts = artifactStorageSupported ? getMcpAppStorageHosts() : null
   const collections = input.storage.collections.map((collection) => collection.name)
   if (!hosts?.primary) return { status: { available: false, collections }, storage: input.storage }
   let actor: Promise<{ memberId: string; name: string }> | undefined
@@ -164,7 +160,7 @@ const appId = mcpAppIdSchema.describe("Artifact ID (cob_...) from search_capabil
 export function registerAppStorageTools(input: {
   server: McpServer
   scopes: ReadonlySet<string>
-  bind: (appId: string) => Promise<{ binding: McpAppStorageBinding; usage: { organizationId: string; memberId: string } } | null>
+  bind: (appId: string) => Promise<McpAppStorageBinding | null>
 }) {
   const run = async (name: string, request: { appId: string } & Record<string, unknown>) => {
     const { appId: id, ...args } = request
@@ -172,7 +168,7 @@ export function registerAppStorageTools(input: {
     if (!input.scopes.has(scope)) return failure("insufficient_mcp_scope", `${name} requires the ${scope} scope.`, { requiredScope: scope })
     const bound = await input.bind(id)
     if (!bound) return failure("no_saved_data", "That artifact is not available to you, or it does not save data.")
-    return callMcpAppStorageTool({ binding: bound.binding, name, args, scopes: input.scopes, usage: bound.usage })
+    return callMcpAppStorageTool({ binding: bound, name, args, scopes: input.scopes })
   }
   input.server.registerTool("read_app_data", {
     title: "Read an artifact's saved data",

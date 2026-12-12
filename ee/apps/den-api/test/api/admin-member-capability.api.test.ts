@@ -165,20 +165,19 @@ test("unavailable features reject true and false but permit null to clear a stal
 })
 
 test("organization policy features direct writes to the org tool and allow member cleanup", async () => {
-  for (const capability of ["bedrockGuardrails", "toolPermissions"]) {
-    for (const enabled of [true, false]) {
-      const rejected = await call({ ...input(enabled), capability })
-      assert.equal(rejected.isError, true, rejected.raw)
-      assert.match(rejected.text, /organization policy.*den_set_org_capability/)
-    }
-    assert.equal((await setFeature(org.orgId, capability, true)).status, 200)
-    await client.execute("INSERT INTO member_feature (member_id, feature_key, enabled) VALUES (?, ?, false)", [target.memberId, capability])
-    const reset = await saved(null, { capability })
-    assert.equal(field(reset, "enabled"), true)
-    assert.equal(field(reset, "override"), null)
-    assert.equal(field(reset, "source"), "override")
-    assert.equal(field(reset, "inherited", "enabled"), true)
+  const capability = "bedrockGuardrails"
+  for (const enabled of [true, false]) {
+    const rejected = await call({ ...input(enabled), capability })
+    assert.equal(rejected.isError, true, rejected.raw)
+    assert.match(rejected.text, /organization policy.*den_set_org_capability/)
   }
+  assert.equal((await setFeature(org.orgId, capability, true)).status, 200)
+  await client.execute("INSERT INTO member_feature (member_id, feature_key, enabled) VALUES (?, ?, false)", [target.memberId, capability])
+  const reset = await saved(null, { capability })
+  assert.equal(field(reset, "enabled"), true)
+  assert.equal(field(reset, "override"), null)
+  assert.equal(field(reset, "source"), "override")
+  assert.equal(field(reset, "inherited", "enabled"), true)
 })
 
 test("malformed IDs, unknown keys, missing enabled and non-boolean settings are rejected", async () => {
