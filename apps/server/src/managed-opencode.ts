@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { join, relative, resolve, isAbsolute } from "node:path";
 import { deleteEnv, mergeEnv } from "@openwork/paths";
 import { startupPhase } from "./startup-phase.js";
+import { engineSpawnTimeoutMs } from "./engine-spawn-timeout.js";
 import { randomUUID } from "node:crypto";
 import { appendEngineOutputTail, createEngineStartupLineReader } from "./engine-output.js";
 
@@ -134,8 +135,8 @@ type ManagedOpencodeServerOptions = {
   stateDir?: string;
 };
 
-export function engineStartupBudgetMs(lastOutputMs: number): number {
-  return Math.min(90_000, Math.max(60_000, lastOutputMs + 15_000));
+export function engineStartupBudgetMs(lastOutputMs: number, minimumMs = 60_000): number {
+  return Math.max(minimumMs, Math.min(90_000, lastOutputMs + 15_000));
 }
 
 export class ManagedOpencodeExitError extends Error {
@@ -242,11 +243,12 @@ async function startManagedOpencodeServer(
       let stderr = "";
       let addressInUse = false;
       const startedAt = performance.now();
-      let budgetMs = options.timeoutMs ?? engineStartupBudgetMs(0);
+      const minimumMs = options.timeoutMs ?? engineSpawnTimeoutMs();
+      let budgetMs = minimumMs;
       const output = () => `stdout:\n${stdout}\nstderr:\n${stderr}`;
       const collect = (tail: string, text: string) => {
         if (options.timeoutMs === undefined && text.trim()) {
-          budgetMs = engineStartupBudgetMs(Math.floor(performance.now() - startedAt));
+          budgetMs = engineStartupBudgetMs(Math.floor(performance.now() - startedAt), minimumMs);
         }
         addressInUse ||= /\bEADDRINUSE\b[\s\S]/.test((tail.length > 16 ? "_" : "") + tail.slice(-16) + text);
         return appendEngineOutputTail(tail, text);
