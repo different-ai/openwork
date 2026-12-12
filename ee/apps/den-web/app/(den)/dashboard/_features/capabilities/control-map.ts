@@ -19,6 +19,7 @@ export type MapInput = {
   needsProvider?: boolean;
   grants?: "No active provider" | "No model grants" | "Grants configured";
   computerSetup: boolean;
+  inventory?: { total: number; online?: number };
 };
 export type ControlRow = {
   id: Capability;
@@ -31,8 +32,11 @@ export type ControlRow = {
 
 function health(input: MapInput, id: ServiceId) {
   const item = input.services?.services.find(s => s.id === id);
-  if (!item || item.stale || !item.checkedAt) return "Not verified";
-  if (item.state === "ready") return "Ready";
+  if (input.services?.checking) return "Checking";
+  if (!item?.checkedAt) return "No check yet";
+  if (item.stale) return "Out of date";
+  if (item.state === "ready" && item.reason === "health_verified" && item.lastSuccessAt) return "Ready";
+  if (item.reason === "configuration_only") return "Setup only";
   if (item.state === "unreachable") return "Unreachable";
   if (item.state === "misconfigured") return "Misconfigured";
   return "Not verified";
@@ -41,7 +45,7 @@ function health(input: MapInput, id: ServiceId) {
 function row(id: Capability, setup: string, policy: string, status: string, actions: string[], deploymentChange: boolean): ControlRow {
   const next = [...actions];
   if (status === "Misconfigured" || status === "Unreachable") next.push("Ask the operator to check service diagnostics before changing member access.");
-  if (status === "Not verified") next.push("Ask the operator to verify service health in Diagnostics.");
+  if (["Not verified", "No check yet", "Out of date"].includes(status)) next.push("A platform admin can run a service check. Missing results do not mean the service is down.");
   const impact = deploymentChange ? "Deployment change needed"
     : status === "Ready" || status === "On device" ? "No deployment change indicated" : "Deployment impact not verified";
   return { id, setup, policy, health: status, next, impact };
@@ -87,8 +91,11 @@ export function controlRows(input: MapInput): ControlRow[] {
   const computerSteps: string[] = [];
   if (!input.computerSetup) computerSteps.push("Ask the platform admin to review the rollout for computer setup. This is separate from existing computer access.");
   else if (sizes === undefined) computerSteps.push("Ask a computer admin to check which sizes are configured.");
-  else if (!sizes) computerSteps.push("Ask the operator to configure a cloud computer size on this deployment.");
-  rows.push(row("cloudComputers", sizes === undefined ? "Not verified" : sizes ? "Sizes configured" : "No sizes", input.computerSetup ? "Check grants" : "Setup off", "Not checked", computerSteps, sizes === false));
+  else if (!sizes) computerSteps.push("No size presets are set for new machines. Existing computers and the default runtime are separate.");
+  const inventory = input.inventory;
+  const count = inventory ? `${inventory.total} registered` : "Inventory unknown";
+  const online = inventory?.online === undefined ? "Not checked" : `${inventory.online} online`;
+  rows.push(row("cloudComputers", count, input.computerSetup ? (sizes ? "Sizes configured" : sizes === false ? "No size presets" : "Sizes unknown") : "Setup off", online, computerSteps, false));
   return rows;
 }
 

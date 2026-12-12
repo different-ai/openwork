@@ -23,7 +23,7 @@ import { deploymentCapabilities } from "../../gateway-deployment.js"
 import { automationAvailabilityFor, headlessAutomationsConfigured } from "../../automations/organization-availability.js"
 import { cloudComputerSizeMachines } from "../../workers/cloud-runtime.js"
 import { cachedOrganizationServiceReadiness } from "../../service-readiness-runtime.js"
-import { canManageDeploymentServices } from "../../middleware/admin.js"
+import { canManageDeploymentServices, isAdminRouteUserId } from "../../middleware/admin.js"
 import { findEnterpriseAuthRequirementForEmailDomain, resolveNonSsoSignInMethodForEmail } from "../../enterprise-auth-requirement.js"
 import { findDomainSsoRequirement, sessionCanRequireOrganizationSso, ssoSignInUrl } from "../../organization-sso-access.js"
 import { organizationRequiresSsoSession } from "@openwork-ee/den-sso"
@@ -772,6 +772,9 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
         metadata: currentOrganization.metadata,
         headlessRunnerConfigured: headlessAutomationsConfigured(),
       }) : undefined
+      const session = c.get("session")
+      const canCheckServices = mapEnabled && session && !session.organizationScopeId && !c.get("apiKey")
+        ? await isAdminRouteUserId(payload.currentMember.userId).catch(() => false) : false
       const showSizes = mapEnabled && memberPermissions.keys.has("computers.view") && (features.adminComputerSetup || features.computerGrants)
 
       return c.json({
@@ -801,6 +804,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
           deployment: env.features.deployment,
           ...(serviceReadiness ? { serviceReadiness } : {}),
           ...(automation ? { controlMap: {
+            canCheckServices,
             automationRuntime: env.automations.runtimeEnabled,
             desktopEnabled: env.automations.enabled,
             runnerConfigured: automation.headlessRunnerConfigured,
