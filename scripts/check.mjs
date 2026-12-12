@@ -92,6 +92,11 @@ export const CHECKS = [
     fix: "Keep EMAIL_URL parsing, STARTTLS enforcement and the Amazon SES send and readiness check working, and keep the legacy SMTP_* settings mapping to the same nodemailer options.",
   },
   {
+    name: "media-catalog",
+    command: ["node", "--test", "ee/apps/gateway/test/media-catalog.test.mjs"],
+    fix: "Check new recording modalities against the supported provider transports and formats.",
+  },
+  {
     name: "computer-picker-contract",
     command: ["node", "--test", "packages/types/test/computer-picker.test.ts"],
     fix: "Keep computer picker requests and responses valid on both the client and server.",

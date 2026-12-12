@@ -346,7 +346,7 @@ export function renderOpencodeV2Config(input: {
   const managedSkills = Array.isArray(managed.skills) ? managed.skills.filter((entry): entry is string => typeof entry === "string") : [];
   const skillFolders = [...new Set([...input.skills, ...managedSkills])];
   const { $schema: _schema, providers: managedProviders, plugins: _plugins, permissions: _permissions, skills: _skills, ...managedRest } = managed;
-  const contextWrites = [DRIVE_UPLOAD_PERMISSION, "drive_pull_file", "drive_push_file", GMAIL_DRAFT_PERMISSION, OUTLOOK_DRAFT_PERMISSION, SLACK_UPLOAD_PERMISSION];
+  const contextWrites = [DRIVE_UPLOAD_PERMISSION, "drive_pull_file", "drive_push_file", GMAIL_DRAFT_PERMISSION, OUTLOOK_DRAFT_PERMISSION, SLACK_UPLOAD_PERMISSION, "read_audio", "read_video"];
   const permissions: EngineV2PermissionRule[] = [
     ...ENGINE_FEATURES_OPENWORK_REPLACES,
     ...(input.contextTools && input.contextPluginDirectory ? contextWrites.map(action => ({ action, resource: "*", effect: "ask" as const })) : []),

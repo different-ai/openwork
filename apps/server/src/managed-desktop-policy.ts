@@ -156,6 +156,7 @@ class ManagedDesktopPolicy {
       if (!this.sandboxOrgVerified) this.sandboxOrgForce = required;
     }
     this.session = session;
+    void this.mediaUnderstandingEnabled(session);
     this.onIdentityDelivered?.();
     if (current && sessionKey(current) !== sessionKey(session)) {
       this.lastKnown = undefined;
@@ -710,7 +711,33 @@ class ManagedDesktopPolicy {
     return generation === this.generation && enabled;
   }
 
-  private async organizationFeatureEnabled(key: "privateValues" | "officeVisualReview"): Promise<boolean> {
+  private mediaUnderstandingFlag?: { generation: number; expires: number; ready: Promise<boolean>; enabled: boolean };
+  private mediaUnderstandingFeature(expected: CloudProviderDenSession) {
+    if (!this.session || sessionKey(this.session) !== sessionKey(expected)) return;
+    const generation = this.generation;
+    const now = performance.now();
+    if (this.mediaUnderstandingFlag?.generation !== generation || this.mediaUnderstandingFlag.expires <= now) {
+      const flag = { generation, expires: now + 60_000, enabled: false,
+        ready: this.organizationFeatureEnabled("mediaUnderstanding").then(enabled => {
+          flag.enabled = enabled;
+          return enabled;
+        }),
+      };
+      this.mediaUnderstandingFlag = flag;
+    }
+    return this.mediaUnderstandingFlag;
+  }
+
+  cachedMediaUnderstandingEnabled(expected: CloudProviderDenSession): boolean {
+    return this.mediaUnderstandingFeature(expected)?.enabled === true;
+  }
+
+  async mediaUnderstandingEnabled(expected: CloudProviderDenSession): Promise<boolean> {
+    const flag = this.mediaUnderstandingFeature(expected);
+    return Boolean(flag && await flag.ready && flag.generation === this.generation);
+  }
+
+  private async organizationFeatureEnabled(key: "privateValues" | "officeVisualReview" | "mediaUnderstanding"): Promise<boolean> {
     const session = this.session;
     const generation = this.generation;
     if (!session) return false;

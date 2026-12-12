@@ -393,7 +393,7 @@ export type DenOrgGatewayProvider = Pick<GatewayProviderSummary, "id" | "provide
 export type DenOrgUsableGatewayProvider = Pick<
   GatewayProviderSummary,
   "id" | "providerId" | "name" | "source" | "credentialStatus" | "updatedAt" | "models" | "authorizationRequests"
-> & { gatewayBaseUrl?: string };
+> & { gatewayBaseUrl?: string; providerNpm?: string };
 
 export type DenOrgLlmProviderModel = {
   id: string;
@@ -2066,6 +2066,7 @@ function parseDenOrgUsableGatewayProvider(value: unknown): DenOrgUsableGatewayPr
   return {
     id: value.id,
     ...(typeof gatewayBaseUrl === "string" ? { gatewayBaseUrl } : {}),
+    ...(typeof config?.npm === "string" ? { providerNpm: config.npm } : {}),
     providerId: value.providerId,
     name: value.name,
     source: value.source,

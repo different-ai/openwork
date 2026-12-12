@@ -24,6 +24,7 @@ export { default as gatewayCloudFederation } from "@openwork/features/flags/gate
 export { default as gmailThreadRead } from "@openwork/features/flags/gmail-thread-read"
 export { default as managedDeployments } from "@openwork/features/flags/managed-deployments"
 export { default as managedOpencodeConfig } from "@openwork/features/flags/managed-opencode-config"
+export { default as mediaUnderstanding } from "@openwork/features/flags/media-understanding"
 export { default as notify } from "@openwork/features/flags/notify"
 export { default as officeVisualReview } from "@openwork/features/flags/office-visual-review"
 export { default as opencodeV2Only } from "@openwork/features/flags/opencode-v2-only"

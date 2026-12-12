@@ -9,6 +9,8 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const features = await import("../src/react-app/domains/session/status/use-desktop-feature");
 const { ModelPickerList } = await import("../src/react-app/domains/models/model-picker-list");
+const { TooltipProvider } = await import("../src/components/ui/tooltip");
+const { ModelPickerMediaContext, resolvePickerMediaCapabilities } = await import("../src/react-app/kernel/model-picker-media");
 const { createDefaultPlatform, PlatformProvider } = await import("../src/react-app/kernel/platform");
 const { CommandPalette } = await import("../src/react-app/shell/command-palette");
 const desktopConfig = await import("../src/react-app/domains/cloud/desktop-config-provider");
@@ -31,18 +33,63 @@ const claude = model("ipr_a", "gwm_a", "Claude Opus 5.5", "OpenWork Anthropic");
 const sol = model("ipr_b", "gwm_b", "Sol 6.1", "OpenWork Models");
 const unrelated = model("302ai", "claude-opus-6.1", "Claude Opus 6.1", "302.AI");
 
-async function mount(query: string, options = [claude, sol, unrelated]) {
+async function mount(query: string, options = [claude, sol, unrelated], mediaCapabilities = resolvePickerMediaCapabilities(false, undefined)) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   const onQueryChange = mock((value: string) => {});
-  const render = async (value: string) => {
-    await act(async () => root.render(<PlatformProvider value={createDefaultPlatform()}><ModelPickerList options={options} current={sol} query={value} onQueryChange={onQueryChange} onSelect={() => {}} autoFocusSearch={false} /></PlatformProvider>));
+  const render = async (value: string, media = mediaCapabilities) => {
+    await act(async () => root.render(<PlatformProvider value={createDefaultPlatform()}>
+      <TooltipProvider>
+        <ModelPickerMediaContext.Provider value={media}>
+          <ModelPickerList options={options} current={sol} query={value} onQueryChange={onQueryChange} onSelect={() => {}} autoFocusSearch={false} />
+        </ModelPickerMediaContext.Provider>
+      </TooltipProvider>
+    </PlatformProvider>));
   };
   cleanups.push(async () => { await act(async () => root.unmount()); host.remove(); });
   await render(query);
   return { host, render, onQueryChange };
 }
+
+test("only supported Gateway models show accessible media hints while the flag is on", async () => {
+  const astra = model("ipr_media", "gwm_astra", "Astra", "Gateway");
+  const audio = model("ipr_media", "gwm_audio", "Audio reader", "Gateway");
+  const video = model("ipr_vertex", "gwm_video", "Video reader", "Gateway Vertex");
+  const text = model("ipr_media", "gwm_text", "Text reader", "Gateway");
+  const sameAliasElsewhere = model("openai", astra.modelID, "Astra", "Local OpenAI");
+  const gatewayModel = (id: string, upstreamModelId: string, input: string[]) => ({
+    id, upstreamModelId, config: { id, modalities: { input, output: ["text", "audio", "video"] } },
+    name: id, modelGroupId: "group", modelGroupName: "Group", credentialSetId: "set", credentialSetName: "Set",
+  });
+  const needsSignIn = model("ipr_signin", "gwm_signin", "Sign-in model", "Gateway pending");
+  const catalog = (enabled: boolean) => resolvePickerMediaCapabilities(enabled, [
+    { id: astra.providerID, providerNpm: "@ai-sdk/openai", credentialStatus: "ready", models: [
+      gatewayModel(astra.modelID, "gpt-6.3-astra", ["text", "audio"]),
+      gatewayModel(audio.modelID, "gpt-9-future", ["audio/wav"]),
+      gatewayModel(text.modelID, "text-reader", ["text"]),
+    ] },
+    { id: video.providerID, providerNpm: "@ai-sdk/google", credentialStatus: "ready", models: [gatewayModel(video.modelID, "gemini-2.5-pro", ["video"])] },
+    { id: needsSignIn.providerID, providerNpm: "@ai-sdk/openai", credentialStatus: "member_auth_required", models: [gatewayModel(needsSignIn.modelID, "gpt-6.3-astra", ["audio"])] },
+  ]);
+  const { host, render } = await mount("", [astra, audio, video, text, sameAliasElsewhere, needsSignIn], catalog(true));
+  const row = (option: ModelOption) => host.querySelector(`[data-testid="model-option-${option.providerID}-${option.modelID}"]`);
+  expect(row(astra)?.getAttribute("aria-label")).toBe("Astra, Gateway, OpenWork Gateway");
+  expect(row(astra)?.getAttribute("aria-description")).toBe("Accepts audio and video");
+  expect(row(astra)?.querySelectorAll("[data-model-input-capabilities] svg")).toHaveLength(2);
+  expect(row(audio)?.getAttribute("aria-description")).toBe("Accepts audio");
+  expect(row(video)?.getAttribute("aria-description")).toBe("Accepts video");
+  expect(row(text)?.hasAttribute("aria-description")).toBe(false);
+  expect(row(sameAliasElsewhere)?.hasAttribute("aria-description")).toBe(false);
+  expect(row(needsSignIn)?.hasAttribute("aria-description")).toBe(false);
+  expect(host.textContent).not.toContain("Accepts audio and video");
+  const trigger = row(astra)?.querySelector<HTMLElement>("[data-model-input-capabilities]");
+  expect(trigger?.tabIndex).toBe(-1);
+  await act(async () => { trigger?.dispatchEvent(new MouseEvent("mouseenter")); });
+  expect(document.querySelector('[data-slot="tooltip-content"]')?.textContent).toBe("Accepts audio and video");
+  await render("", catalog(false));
+  expect(host.querySelectorAll("[data-model-input-capabilities], [aria-description]")).toHaveLength(0);
+});
 
 test("scoped search shows only models matching both provider terms", async () => {
   const { host } = await mount("ow anthropic");

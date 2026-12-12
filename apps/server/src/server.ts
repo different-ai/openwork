@@ -131,6 +131,7 @@ import { registerSessionComputerRoutes } from "./routes/session-computer.js";
 import { registerSandboxStatusRoutes } from "./routes/sandbox-status.js";
 import { runtimeDbPath } from "./runtime-db.js";
 import { registerFileRoutes } from "./routes/files.js";
+import { analyzeAttachment } from "./media-analysis.js";
 import { registerOperationRoutes } from "./routes/operations.js";
 import { addRoute, matchRoute, type AuthMode, type RequestContext, type Route } from "./routes/registry.js";
 import { registerSessionGroupRoutes } from "./routes/session-groups.js";
@@ -3987,6 +3988,24 @@ function createRoutes(
   registerUiControlRoutes({
     routes, jsonResponse, readJsonBody, requireClientScope,
     cachedPersonalAgentsEnabled: () => managedDesktopPolicy(config).cachedPersonalAgentsEnabled(),
+  });
+
+  const activeRecordings = new Set<string>();
+  addRoute(routes, "POST", "/workspace/:id/media/analyze", "client", async (ctx) => {
+    requireClientScope(ctx, "collaborator");
+    if (ctx.actor?.tokenHash !== hashToken(config.token)) requireClientScope(ctx, "owner");
+    ensureWritable(config);
+    if (!resolveInboxEnabled()) throw new ApiError(404, "inbox_disabled", "Workspace inbox is disabled");
+    const workspace = await resolveWorkspace(config, ctx.params.id);
+    if (activeRecordings.has(workspace.id)) throw new ApiError(429, "media_busy", "Another recording is being analyzed. Try again shortly.");
+    activeRecordings.add(workspace.id);
+    try {
+      const result = await analyzeAttachment({ workspace: workspace.path, body: await readJsonBody(ctx.request),
+        signal: ctx.request.signal, currentSession: () => cloudProviderSync.currentSession() });
+      const response = jsonResponse(result);
+      response.headers.set("Cache-Control", "no-store");
+      return response;
+    } finally { activeRecordings.delete(workspace.id); }
   });
 
   registerFileRoutes({

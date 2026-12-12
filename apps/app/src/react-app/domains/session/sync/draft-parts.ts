@@ -9,6 +9,7 @@ import {
   composerAttachmentsToWorkspaceFileParts,
   type ChatAttachmentWorkspaceEndpoint,
 } from "./attachment-file-part";
+import type { MediaAnalysisModel } from "./media-understanding";
 import {
   firstLineLocalFileParts,
   isReadInlineablePath,
@@ -32,6 +33,7 @@ export async function draftToParts(
   workspaceRoot: string,
   sessionId: string,
   endpoint: ChatAttachmentWorkspaceEndpoint | null,
+  mediaAnalysis?: { model: MediaAnalysisModel; assertCurrent?: () => void },
 ) {
   const parts: Array<TextPartInput | FilePartInput | AgentPartInput> = [];
   const root = workspaceRoot.trim();
@@ -80,9 +82,15 @@ export async function draftToParts(
       endpoint,
       sessionId,
       workspaceRoot: root,
+      ...(mediaAnalysis ? { mediaAnalysis: {
+        ...mediaAnalysis,
+        question: (draft.resolvedText || draft.text).replace(/\[attachment [^\]]+\]/g, "").trim()
+          || "Summarize the recording and note the times of important events.",
+      } } : {}),
     });
     if (uploaded) {
       parts.push(uploaded.note);
+      if (uploaded.mediaContext) parts.push(uploaded.mediaContext);
       for (const [index, attachment] of draft.attachments.entries()) {
         const filePart = uploaded.files[index];
         if (filePart) attachmentFileById.set(attachment.id, filePart);

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
-import { Building, Check, Cloud, Laptop, Lock, Pin, PinOff, Sparkles } from "lucide-react";
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { Building, Check, Cloud, Headphones, Laptop, Lock, Pin, PinOff, Sparkles, Video } from "lucide-react";
 import type { ModelOption, ModelRef } from "@/app/types";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ActionContextMenu } from "@/components/ui/action-context-menu";
 import { ProviderIcon } from "@/react-app/design-system/provider-icon";
 import { AutoPickerRecovery, useObservedAutoAccessSnapshot } from "@/react-app/domains/cloud/auto-access-ui";
@@ -16,6 +17,7 @@ import { PickerNotice } from "./picker-notice";
 import { resolveSearchIntent, searchIntentSummary, searchIntentTag, searchModels } from "./model-search";
 import { useModelShortcutsStore } from "@/react-app/domains/shortcuts/model-shortcuts-store";
 import { formatChord, resolveShortcutOs } from "@/react-app/domains/shortcuts/shortcut-keys";
+import { ModelPickerMediaContext } from "@/react-app/kernel/model-picker-media";
 
 export function ModelSourceIcon({ model }: { model: ModelRef & { source?: ModelOption["source"] } }) {
   const source = modelSource(model);
@@ -83,6 +85,7 @@ function menuChord(label: string, chord: string) {
 function ModelPickerRows({ options, current, query, onQueryChange, onSelect, focusAlternative = false, footer, leading, searchInputRef, autoFocusSearch = true,
   catalogState, retainedSelection, onConnectProvider, onOpenProviderSettings, onSetWorkspaceDefault, currentBehaviorValue, openWorkModelsSyncing, onReloadWorkspace,
 }: ModelPickerListProps) {
+  const mediaCapabilities = useContext(ModelPickerMediaContext);
   const favorites = useModelCollectionsStore((state) => state.favorites);
   const recent = useModelCollectionsStore((state) => state.recent);
   const modelShortcuts = useModelShortcutsStore((state) => state.shortcuts);
@@ -227,6 +230,10 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
               const meta = isAutoRouterModel(option) ? subtitle
                 : [MIXED_GROUPS.has(group.value) ? option.description?.trim() : null, modelStateLabel(option),
                   active && failed ? "Availability not verified" : null].filter(Boolean).join(" · ");
+              const media = blocked || option.gatewayAuthorization ? undefined : mediaCapabilities.get(key);
+              const audio = Boolean(media?.audio.length);
+              const video = Boolean(media?.video.length);
+              const mediaLabel = audio && video ? "Accepts audio and video" : audio ? "Accepts audio" : video ? "Accepts video" : undefined;
               const applies = search ? searchIntentTag(option, search.intent) : null;
               const pinLabel = pinned.has(key) ? "Unpin" : "Pin to top";
               const actions: MenuAction[] = [
@@ -239,6 +246,7 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
                 value={`${group.value}:${key} ${name} ${subtitle}`} disabled={blocked}
                 data-model-key={key} data-checked={active} data-testid={`model-option-${option.providerID}-${option.modelID}`}
                 aria-label={`${name}, ${subtitle}, ${MODEL_SOURCE_LABELS[modelSource(option)]}${active ? ", current model" : ""}`}
+                aria-description={mediaLabel}
                 tabIndex={blocked ? -1 : 0} className="group/model min-h-9 gap-2.5 rounded-lg px-2 py-1.5 text-sm data-disabled:opacity-55"
                 onFocus={() => setHighlighted(option)} onClick={() => select(option)}
                 onKeyDown={(event) => { if (event.key === "Enter" && event.target === event.currentTarget) { event.preventDefault(); select(option); } }}
@@ -248,6 +256,13 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
                   <span className={`block truncate${active ? " font-medium" : ""}`} title={name}>{name}</span>
                   {meta ? <span className="block truncate text-xs text-muted-foreground" title={meta}>{meta}</span> : null}
                 </span>
+                {mediaLabel ? <Tooltip>
+                  <TooltipTrigger render={<span />} data-model-input-capabilities className="inline-flex shrink-0 items-center gap-1 text-muted-foreground">
+                    {audio ? <Headphones aria-hidden="true" className="size-4" strokeWidth={1.5} /> : null}
+                    {video ? <Video aria-hidden="true" className="size-4" strokeWidth={1.5} /> : null}
+                  </TooltipTrigger>
+                  <TooltipContent>{mediaLabel}</TooltipContent>
+                </Tooltip> : null}
                 {applies ? <span data-testid="model-search-applies" className="shrink-0 text-xs text-muted-foreground">{applies}</span> : null}
                 {shortcutLabels.get(key) ? <kbd data-testid="model-shortcut-key" className="shrink-0 rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground">{shortcutLabels.get(key)}</kbd> : null}
                 <span className="flex size-6 shrink-0 items-center justify-center">{!fixed && !blocked ? <Button type="button" variant="ghost" size="icon-sm" aria-label={`${pinLabel}: ${name}`} title={pinLabel}

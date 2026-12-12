@@ -1,6 +1,7 @@
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
 import type { ModelRef } from "@/app/types";
 import type { RejectedTurnOwner } from "./draft-store";
+import type { MediaAnalysisModel } from "./media-understanding";
 
 export type QueuedSendContext = {
   owner?: string;
@@ -12,6 +13,7 @@ export type QueuedSendContext = {
   agent: string | null;
   variant: string | null;
   model: ModelRef | null;
+  mediaAnalysisModelFor?: (model: ModelRef | null) => MediaAnalysisModel | undefined;
   environmentRuntimeKey: string | null;
   rejectedOwner?: RejectedTurnOwner;
   localRuntime?: boolean;

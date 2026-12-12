@@ -10,11 +10,11 @@ const CONTEXT_CLOSE = "</openwork-context>";
 const PASTED_OPEN = "<pasted-text>";
 const PASTED_CLOSE = "</pasted-text>";
 
-const NOTE_HEADER = "Attached files were copied into this worker workspace for tool access:";
-const NOTE_FOOTER = "Use these paths with Read/Bash/MCP/Docling when a tool needs the file bytes.";
-const NOTE_MEDIA_HINT = "You cannot view video, audio or other binary files directly; inspect or edit them through Bash with command-line tools such as ffmpeg.";
-const NOTE_RE = /Attached files were copied into this worker workspace for tool access:\n((?:- [^\n]*\n)*)Use these paths with Read\/Bash\/MCP\/Docling when a tool needs the file bytes\.(?:\nYou cannot view video, audio or other binary files directly; inspect or edit them through Bash with command-line tools such as ffmpeg\.)?/;
-const NOTE_LINE_RE = /^- ([^:\n]+?)(?: \((\d+(?:\.\d+)? (?:B|KB|MB|GB))\))?: .+ \((file:\/\/[^\n]*)\)$/;
+const NOTE_HEADER = "Workspace attachments:";
+const NOTE_RE = /^Workspace attachments:(?:\n- [^:\n]+: "(?:\/|[A-Za-z]:\/|file:\/\/)[^\n]*"(?=\n|$))+/m;
+const NOTE_LINE_RE = /^- ([^:\n]+?)(?: \((\d+(?:\.\d+)? (?:B|KB|MB|GB))\))?: (".*")$/;
+const LEGACY_NOTE_RE = /Attached files were copied into this worker workspace for tool access:\n(?:- [^\n]*\n)*Use these paths with Read\/Bash\/MCP\/Docling when a tool needs the file bytes\.(?:\nYou cannot view video, audio or other binary files directly; inspect or edit them through Bash with command-line tools such as ffmpeg\.)?/;
+const LEGACY_NOTE_LINE_RE = /^- ([^:\n]+?)(?: \((\d+(?:\.\d+)? (?:B|KB|MB|GB))\))?: .+ \((file:\/\/[^\n]*)\)$/;
 const CONTEXT_RE = /(?:^|\n\n)<openwork-context>\n([\s\S]*)\n<\/openwork-context>$/;
 const INLINE_RE = /<pasted-text>\n([\s\S]*?)\n<\/pasted-text>|<attachment>([^<>\n]+)<\/attachment>/g;
 
@@ -37,24 +37,63 @@ function parseAttachmentBytes(value: string | undefined): number | undefined {
   return Math.round(Number(match[1]) * 1024 ** unit);
 }
 
+function attachmentFileUrl(path: string): string {
+  const encoded = path.split("/").map(encodeURIComponent).join("/");
+  return /^[A-Za-z]:\//.test(path)
+    ? `file:///${encoded.replace(/^([A-Za-z])%3A/, "$1:")}`
+    : `file://${encoded}`;
+}
+
+function pathFromFileUrl(url: string): string | undefined {
+  if (!url.startsWith("file:///")) return undefined;
+  const encodedPath = url.slice(/^file:\/\/\/[A-Za-z]:\//.test(url) ? 8 : 7);
+  try {
+    const path = decodeURIComponent(encodedPath);
+    return attachmentFileUrl(path) === url ? path : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function attachmentNoteText(
   items: ReadonlyArray<{ filename: string; workspacePath: string; url: string; bytes?: number }>,
-  options: { hasBinaryFiles?: boolean } = {},
 ): string {
-  return [
-    NOTE_HEADER,
-    ...items.map((item) => `- ${item.filename}${item.bytes === undefined ? "" : ` (${formatAttachmentBytes(item.bytes)})`}: ${item.workspacePath} (${item.url})`),
-    NOTE_FOOTER,
-    ...(options.hasBinaryFiles ? [NOTE_MEDIA_HINT] : []),
-  ].join("\n");
+  if (items.length === 0) return "";
+  const seen = new Set<string>();
+  const lines = items.flatMap((item) => {
+    const reference = pathFromFileUrl(item.url) ?? (item.url || item.workspacePath);
+    if (seen.has(reference)) return [];
+    seen.add(reference);
+    const size = item.bytes === undefined ? "" : ` (${formatAttachmentBytes(item.bytes)})`;
+    return [`- ${item.filename}${size}: ${JSON.stringify(reference)}`];
+  });
+  return [NOTE_HEADER, ...lines].join("\n");
+}
+
+function noteReferenceUrl(value: string): string | undefined {
+  try {
+    const reference: unknown = JSON.parse(value);
+    if (typeof reference !== "string") return undefined;
+    if (reference.startsWith("file://")) return reference;
+    if (/^(?:\/|[A-Za-z]:\/)/.test(reference)) return attachmentFileUrl(reference);
+  } catch {
+    return undefined;
+  }
+}
+
+function findAttachmentNote(text: string) {
+  return text.match(NOTE_RE) ?? text.match(LEGACY_NOTE_RE);
 }
 
 function parseAttachmentNote(note: string): PromptAttachment[] {
+  const legacy = !note.startsWith(NOTE_HEADER);
   return note.split("\n").flatMap((line) => {
-    const match = line.match(NOTE_LINE_RE);
+    const match = line.match(legacy ? LEGACY_NOTE_LINE_RE : NOTE_LINE_RE);
     if (!match?.[1] || !match[3]) return [];
+    const url = legacy ? match[3] : noteReferenceUrl(match[3]);
+    if (!url) return [];
     const bytes = parseAttachmentBytes(match[2]);
-    return [{ filename: match[1], mime: "application/octet-stream", url: match[3], ...(bytes === undefined ? {} : { bytes }) }];
+    return [{ filename: match[1], mime: "application/octet-stream", url, ...(bytes === undefined ? {} : { bytes }) }];
   });
 }
 
@@ -67,7 +106,7 @@ export function attachmentMarker(filename: string): string {
 }
 
 export function attachmentNoteFilenames(text: string): string[] {
-  const note = text.match(NOTE_RE);
+  const note = findAttachmentNote(text);
   return note ? parseAttachmentNote(note[0]).map((item) => item.filename) : [];
 }
 
@@ -97,13 +136,13 @@ export function splitV2Prompt(text: string): SplitV2Prompt {
     words = text.slice(0, block.index);
     context = block[1];
   } else {
-    const note = text.match(NOTE_RE);
+    const note = findAttachmentNote(text);
     if (note && note.index !== undefined) {
       words = `${text.slice(0, note.index)}${text.slice(note.index + note[0].length)}`;
       context = note[0];
     }
   }
-  const note = context?.match(NOTE_RE);
+  const note = context === null ? null : findAttachmentNote(context);
   const segments: V2PromptSegment[] = [];
   let cursor = 0;
   for (const match of words.matchAll(INLINE_RE)) {

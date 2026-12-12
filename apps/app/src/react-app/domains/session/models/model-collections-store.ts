@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { modelRefKey } from "@/react-app/kernel/model-ref-key";
 
 import type { ModelOption, ModelRef } from "@/app/types";
 
@@ -34,9 +35,7 @@ type ModelCollectionsStore = StoredCollections & {
   recordRecent: (model: ModelRef) => void;
 };
 
-export function modelRefKey(model: ModelRef) {
-  return `${model.providerID}:${model.modelID}`;
-}
+export { modelRefKey };
 
 function isModelRef(value: unknown): value is ModelRef {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
