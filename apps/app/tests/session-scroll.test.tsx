@@ -58,6 +58,29 @@ function state(id = "a", owner?: string) {
   return getSessionScrollState(useSessionScrollStore.getState().sessions, id, owner);
 }
 
+test("a focused inline app holds its place through streaming and resize until Jump to latest", async () => {
+  const view = fixture(undefined, {}, true);
+  await view.render();
+  runFrames();
+  const app = document.createElement("div");
+  app.setAttribute("data-mcp-app-resource", "ui://fixture/report");
+  const field = app.appendChild(document.createElement("input"));
+  view.container.querySelector('[data-message-id="latest"]')?.append(app);
+  field.focus();
+  expect(document.activeElement).toBe(field);
+  const top = view.container.scrollTop;
+  view.layout.height += 600;
+  await view.render();
+  await act(async () => { for (const notify of observers) notify(); runFrames(); });
+  expect(view.container.scrollTop).toBe(top);
+  expect(state().mode).toBe("manual");
+  expect(view.container.textContent).toContain("Jump to latest");
+  field.blur();
+  await act(async () => { view.controls.jumpToLatest("auto"); runFrames(); });
+  expect(view.container.scrollTop).toBe(1400);
+  expect(state().mode).toBe("stickyBottom");
+});
+
 test("mobile send reserves answer space and keeps the new turn through keyboard resize and streaming", async () => {
   const media = window.matchMedia("(max-width: 1023px)");
   Object.defineProperty(media, "matches", { value: true });

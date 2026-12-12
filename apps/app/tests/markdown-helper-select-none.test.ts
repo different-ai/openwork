@@ -84,7 +84,8 @@ describe("markdown and reply helper chrome exclude themselves from native select
   test("reply metadata chrome in message-list.tsx marks rails and footer select-none", () => {
     const source = readFileSync(new URL("../src/components/chat/message-list.tsx", import.meta.url), "utf8");
     expect(source).toContain('data-testid="completed-work-rail" data-completed-work-rail="open" className="mx-auto flex w-full max-w-3xl select-none px-2 md:px-10"');
-    expect(source).toContain('className="group flex min-h-6 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground"');
+    const trigger = source.slice(source.indexOf("function StepRun("), source.indexOf("</CollapsibleTrigger>", source.indexOf("function StepRun(")));
+    expect(trigger).toMatch(/<CollapsibleTrigger\s+className=\{cn\("[^"]*\bselect-none\b/);
     expect(source).toContain('className="mx-auto flex w-full max-w-3xl select-none flex-wrap items-center gap-2 px-2 md:px-8"');
   });
 });
