@@ -63,10 +63,6 @@ import {
 import { computeBrowserBounds, createBrowserBoundsSync, observeBrowserBounds } from "./browser-bounds-sync";
 import type { BrowserPresentationMode } from "./browser-presentation-store";
 import { chooseTabPageSize } from "./agent-viewport";
-import { isBrowserSecretsDialogTarget } from "./browser-secrets";
-import { BrowserSecretsButton } from "./browser-secrets-dialog";
-import { NO_SESSION_SIDE_PANEL_KEY } from "./side-panel-session";
-import { useBrowserSecretsEnabled } from "./use-browser-secrets";
 
 export type BrowserPresentationControls = {
   onPresent: (mode: BrowserPresentationMode) => void;
@@ -131,11 +127,6 @@ function PageSizeMenu({ tabId, viewport }: { tabId: string; viewport: { key: Age
       </PopoverContent>
     </Popover>
   );
-}
-
-function BrowserSecretsControl({ sessionId, pageUrl }: { sessionId: string; pageUrl: string }) {
-  const enabled = useBrowserSecretsEnabled();
-  return enabled && sessionId !== NO_SESSION_SIDE_PANEL_KEY ? <BrowserSecretsButton key={sessionId} sessionId={sessionId} pageUrl={pageUrl} /> : null;
 }
 
 const MARKDOWN_PRIMITIVE_ARTIFACT_CONTENT = `# Artifact Markdown Proof
@@ -506,7 +497,6 @@ export function BrowserPanelContent({
                 </PopoverContent>
               </Popover>
             ) : null}
-            <BrowserSecretsControl sessionId={sessionId} pageUrl={tab.url} />
           </div>
         ) : (
           <p className="px-2 text-sm text-muted-foreground">
@@ -806,7 +796,6 @@ export function SidePanel({
       <div
         className="flex h-full flex-col"
         onKeyDownCapture={(event) => {
-          if (isBrowserSecretsDialogTarget(event.target)) return;
           if (!handlePanelEscape(event.key, onClose)) return;
           event.preventDefault();
           event.stopPropagation();
