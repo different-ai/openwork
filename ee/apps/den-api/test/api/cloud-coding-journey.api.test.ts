@@ -7,9 +7,10 @@ import { dirname, join } from "node:path"
 import { after, test, type TestContext } from "node:test"
 import { createAdaptorServer } from "@hono/node-server"
 import { eq } from "@openwork-ee/den-db/drizzle"
-import { CloudCodingPushApprovalTable as Approvals, CloudCodingTaskTable as Tasks, WorkerTable, WorkerTokenTable } from "@openwork-ee/den-db/schema"
+import { CloudCodingPushApprovalTable as Approvals, CloudCodingTaskTable as Tasks, PersonalAgentChatTurnTable, PersonalAgentConversationTable, WorkerTable, WorkerTokenTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { CLOUD_CODING_WORKER_ID_HEADER, CLOUD_CODING_WORKER_PROOF_HEADER, cloudCodingOverviewSchema, cloudCodingPushApprovalListSchema, cloudCodingPushApprovalSchema, cloudCodingWorkerProofMessage, type CloudCodingPushApproval } from "@openwork/types/den/cloud-coding"
+import { personalAgentDetailSchema } from "@openwork/types/den/personal-agents"
 import { z } from "zod"
 import { startFakeGithubGit } from "./cloud-coding-fake-github-git.js"
 import { gatewayFixtureEnv, grantGatewayModels, stubPublicModelCatalog } from "./gateway-fixture.js"
@@ -44,6 +45,7 @@ after(async () => {
 serveDen = request => den.app.fetch(request)
 const { db } = await import("../../src/db.js")
 const { mintHeadlessTurnCredentials } = await import("../../src/headless-runner/resume-grants.js")
+const { personalAgentChatTurnScope } = await import("../../src/mcp/workbot-turn-limits.js")
 const { setCloudCodingTurnReaderForTests } = await import("../../src/cloud-coding/gateway/turn.js")
 
 const fullName = "acme/storefront"
@@ -89,9 +91,41 @@ const connected = await asMaya("POST", `${root}/github/callback`, { state: insta
 assert.equal(field(ok(connected), "outcome"), "connected")
 const models = await grantGatewayModels(den, maya.owner, maya.orgId, [maya.owner])
 
-function mintTurn(sessionId: string, messageId: string) {
-  return mintHeadlessTurnCredentials({ organizationId, userId: maya.owner.userId, memberId: maya.owner.memberId, sessionId, messageId,
-    model: models["gpt-6-luna"], indexKind: "workbot" })
+ok(await den.setFeature(maya.orgId, "personalAgents", true))
+const { agent } = personalAgentDetailSchema.parse(ok(await asMaya("POST", "/v1/personal-agents", {
+  name: "Storefront Maintainer", brief: taskPrompt,
+}), 201))
+ok(await asMaya("PATCH", `/v1/personal-agents/${agent.id}`, {
+  toolPolicy: {
+    connections: { computer: "allow", openwork: "allow", "github-cloud-coding": "allow" },
+    tools: { "github-cloud-coding": { "cloud-coding:start": "allow" } },
+  },
+}))
+const agentConversationId = createDenTypeId("personalAgentChat")
+const agentTurnId = createDenTypeId("personalAgentChatTurn")
+const now = new Date()
+await db.insert(PersonalAgentConversationTable).values({
+  id: agentConversationId, organization_id: organizationId, agent_id: normalizeDenTypeId("personalAgent", agent.id),
+  member_id: normalizeDenTypeId("member", maya.owner.memberId), created_at: now, updated_at: now,
+})
+await db.insert(PersonalAgentChatTurnTable).values({
+  id: agentTurnId, conversation_id: agentConversationId, client_message_id: "msg_storefront_agent", message: taskPrompt,
+  status: "running", created_at: now, updated_at: now,
+})
+
+async function mintAgentTurn(sessionId: string, messageId: string) {
+  const turn = await mintHeadlessTurnCredentials({ organizationId, userId: maya.owner.userId, memberId: maya.owner.memberId, sessionId, messageId,
+    model: models["gpt-6-luna"], indexKind: "workbot", scopes: [personalAgentChatTurnScope(agentTurnId)] })
+  return { ...turn, agentChat: true }
+}
+
+async function readyAgent(t: TestContext, sessionId: string) {
+  const messageId = `msg_${sessionId}`
+  const caller = await mintAgentTurn(sessionId, messageId)
+  t.after(() => setCloudCodingTurnReaderForTests())
+  setCloudCodingTurnReaderForTests(async () => [{ messageId, status: "running" }])
+  const started = await ready(caller, "/workspace/cloud-coding")
+  return { caller, started }
 }
 
 const workerId = createDenTypeId("worker")
@@ -104,7 +138,7 @@ const webProof = {
   [CLOUD_CODING_WORKER_PROOF_HEADER]: `v1.${createHmac("sha256", workerSecret).update(cloudCodingWorkerProofMessage(workerId, sha(mayaAgent))).digest("hex")}`,
 }
 
-type Caller = { token: string; proof?: Record<string, string>; originSessionId?: string }
+type Caller = { token: string; proof?: Record<string, string>; originSessionId?: string; agentChat?: boolean }
 const web = (originSessionId: string): Caller => ({ token: mayaAgent, proof: webProof, originSessionId })
 const setupCode = (command: string) => text(/--code "(occ_setup_[A-Za-z0-9_-]+)"/.exec(command)?.[1], "setup code")
 const jsonObject = z.record(z.string(), z.unknown())
@@ -117,7 +151,7 @@ function withoutSetupCode(value: unknown, allowSetup: boolean) {
 }
 
 async function mcp(caller: Caller, name: string, args: object) {
-  const response = await den.request(caller.token, "POST", "/mcp/agent", {
+  const response = await den.request(caller.token, "POST", caller.agentChat ? "/mcp/agent-chat" : "/mcp/agent", {
     headers: { accept: "application/json, text/event-stream", ...caller.proof },
     body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
   })
@@ -216,7 +250,7 @@ const decide = (id: string, decision: "allow_once" | "deny" = "allow_once") => a
 const taskRows = () => db.$primary.select().from(Tasks)
 const approvalRows = () => db.$primary.select().from(Approvals)
 
-async function editAndRequest(checkout: Checkout, taskId: string, branch: string, contents = totalAfter) {
+async function requestEditedChange(checkout: Checkout, branch: string, contents = totalAfter, waitSeconds = "0") {
   await writeFile(join(checkout.checkout, "src/total.js"), contents)
   await writeFile(join(checkout.checkout, ".env"), "SECRET=not-for-github\n")
   await writeFile(join(checkout.checkout, ".env.local"), "SECRET=also-not-for-github\n")
@@ -225,16 +259,25 @@ async function editAndRequest(checkout: Checkout, taskId: string, branch: string
   assert.match(tested.output, /# pass 1\b/)
   const bodyFile = join(checkout.taskRoot, "pull-request.md")
   await writeFile(bodyFile, description)
-  const requested = await checkout.helper("request-push", ["--branch", branch, "--title", title,
+  return checkout.helper("request-push", ["--branch", branch, "--title", title,
     "--body-file", bodyFile, "--tests", testReport.status,
-    "--test-command", testReport.command, "--test-summary", testReport.summary, "--wait-seconds", "1"])
+    "--test-command", testReport.command, "--test-summary", testReport.summary, "--wait-seconds", waitSeconds])
+}
+
+async function pendingApprovals() {
+  return cloudCodingPushApprovalListSchema.parse(ok(await asMaya("GET", `${root}/approvals?status=pending`))).approvals
+}
+
+async function editAndRequestApproval(checkout: Checkout, taskId: string, branch: string, contents = totalAfter) {
+  const requested = await requestEditedChange(checkout, branch, contents, "1")
   assert.equal(requested.code, 3, requested.output)
   assert.match(requested.output, /Still waiting for approval/)
-  const { approvals } = cloudCodingPushApprovalListSchema.parse(ok(await asMaya("GET", `${root}/approvals?status=pending`)))
+  const approvals = await pendingApprovals()
   assert.equal(approvals.length, 1)
   const [approval] = approvals
   assert.ok(approval)
   assert.equal(approval.taskId, taskId)
+  assert.equal(approval.agentId, agent.id)
   assert.equal(approval.repositoryFullName, fullName)
   assert.equal(approval.branch, branch)
   assert.deepEqual(approval.files, [{ path: "src/total.js", change: "modified" }])
@@ -248,19 +291,23 @@ async function assertNoPush(branch: string, writesBefore: number) {
   assert.equal(github.pulls.get(fullName)?.some(pull => pull.head.ref === branch) ?? false, false)
 }
 
-async function assertOpened(checkout: Checkout, approval: CloudCodingPushApproval, caller: Caller, writesBefore: number) {
-  const finished = await checkout.helper("wait", ["--wait-seconds", "5"])
+async function assertOpened(checkout: Checkout, finished: Run, branchName: string, taskId: string, caller: Caller, writesBefore: number) {
   assert.equal(finished.code, 0, finished.output)
   const link = /Pull request opened: (\S+)/.exec(finished.output)?.[1]
   assert.ok(link, finished.output)
-  const branch = await github.readBranch(fullName, approval.branch)
+  const branch = await github.readBranch(fullName, branchName)
   assert.ok(branch)
-  const savedApproval = await readApproval(approval.id)
+  const status = await execute(caller, "status", { taskId })
+  assert.equal(field(status, "status"), "pull_request_opened")
+  assert.equal(field(status, "pullRequest", "url"), link)
+  const savedApproval = await readApproval(text(field(status, "approval", "id"), "push record ID"))
+  assert.equal(savedApproval.taskId, taskId)
   assert.equal(branch.sha, savedApproval.headSha, "the pushed commit is recorded on the approval")
   assert.equal(branch.parent, baseSha)
   assert.equal(branch.signed, true, "GitHub signed the commit")
   assert.match(branch.author ?? "", /^Maya Chen <1\+maya-chen@users\.noreply\.github\.com> /)
   assert.match(branch.committer ?? "", /^GitHub <noreply@github\.com> /)
+  assert.equal(branch.message, `${title}\n\nCo-authored-by: OpenWork Contributor <openwork-contributor@users.noreply.github.com>\n`)
   assert.equal(branch.files.find(file => file.path === "src/total.js")?.contents.toString(), totalAfter)
   assert.equal(branch.files.some(file => file.path.startsWith(".env")), false, "ignored files stay on the cloud computer")
   assert.equal((await github.readBranch(fullName, "main"))?.sha, baseSha)
@@ -269,28 +316,37 @@ async function assertOpened(checkout: Checkout, approval: CloudCodingPushApprova
   assert.ok(writes.every(write => write.kind === "user"), "every write used the person's own token")
   assert.equal(writes.filter(write => write.path.endsWith("/git/refs")).length, 1)
   assert.equal(writes.filter(write => write.path === "/graphql").length, 1)
-  const pulls = github.pulls.get(fullName)?.filter(pull => pull.head.ref === approval.branch)
+  assert.equal(writes.filter(write => write.path.endsWith("/pulls")).length, 1)
+  const pulls = github.pulls.get(fullName)?.filter(pull => pull.head.ref === branchName)
   assert.deepEqual(pulls?.map(pull => ({ url: pull.html_url, user: pull.user.login, head: pull.head.sha, base: pull.base.ref, body: pull.body })),
-    [{ url: link, user: "maya-chen", head: branch.sha, base: "main", body: description }])
+    [{ url: link, user: "maya-chen", head: branch.sha, base: "main", body: `${description}\n\nCo-authored by OpenWork` }])
 
   const overview = cloudCodingOverviewSchema.parse(ok(await asMaya("GET", root)))
   const pull = overview.pullRequests.find(pull => pull.url === link)
   assert.deepEqual({ title: pull?.title, state: pull?.state, by: pull?.openedBy.name }, { title, state: "open", by: "Maya Chen" })
-  const status = await execute(caller, "status", { taskId: approval.taskId })
-  assert.equal(field(status, "pullRequest", "url"), link)
   assert.equal(savedApproval.pullRequest?.url, link)
   await absent(checkout.taskRoot)
   refuses(await taskView(checkout.token), 401, "task_closed")
-  const [row] = await taskRows().where(taskIdWhere(approval.taskId))
+  const [row] = await taskRows().where(taskIdWhere(taskId))
   assert.equal(row?.tokenHash, null, "the helper released the credential")
+  return savedApproval
 }
 
-test("in a Workbot conversation the change is made on the conversation's own computer and the pull request opens in the person's name", async t => {
+async function assertApprovedAndOpened(checkout: Checkout, approval: CloudCodingPushApproval, caller: Caller, writesBefore: number) {
+  const decided = cloudCodingPushApprovalSchema.parse(ok(await decide(approval.id)))
+  assert.equal(decided.status, "pushed")
+  assert.ok(decided.pullRequest?.url)
+  const finished = await checkout.helper("wait", ["--wait-seconds", "0"])
+  const opened = await assertOpened(checkout, finished, approval.branch, approval.taskId, caller, writesBefore)
+  assert.equal(opened.id, approval.id)
+}
+
+test("a Workbot agent resumes on the conversation's computer and opens the pull request in the person's name after approval", async t => {
   const computer = await chatComputerWithAbsoluteRootsMappedIntoATempDirectory(t)
   const writesBefore = github.writes.length
   const conversation = "ses_storefront_workbot"
-  const first = await mintTurn(conversation, "msg_fix_rounding")
   const firstMessage = "msg_fix_rounding"
+  const first = await mintAgentTurn(conversation, firstMessage)
   t.after(() => setCloudCodingTurnReaderForTests())
   setCloudCodingTurnReaderForTests(async () => [{ messageId: firstMessage, status: "running" }])
 
@@ -308,7 +364,7 @@ test("in a Workbot conversation the change is made on the conversation's own com
   assert.notEqual(directPush.code, 0, "the cloud computer cannot push with git")
   await assertNoPush("openwork/direct", writesBefore)
 
-  const approval = await editAndRequest(checkout, started.taskId, "openwork/workbot-rounding")
+  const approval = await editAndRequestApproval(checkout, started.taskId, "openwork/workbot-rounding")
   await assertNoPush(approval.branch, writesBefore)
   setCloudCodingTurnReaderForTests(async () => [{ messageId: firstMessage, status: "completed" }])
   const ended = await checkout.helper("status")
@@ -323,12 +379,11 @@ test("in a Workbot conversation the change is made on the conversation's own com
     assert.ok([401, 403].includes(result.status), summary(result))
   }
   assert.equal((await readApproval(approval.id)).status, "pending")
-  assert.equal(cloudCodingPushApprovalSchema.parse(ok(await decide(approval.id))).status, "approved")
   await assertNoPush(approval.branch, writesBefore)
 
-  const other = await mintTurn("ses_other_workbot", "msg_other")
+  const other = await mintAgentTurn("ses_other_workbot", "msg_other")
   const nextMessage = "msg_resume_rounding"
-  const next = await mintTurn(conversation, nextMessage)
+  const next = await mintAgentTurn(conversation, nextMessage)
   assert.notEqual(next.tokenId, first.tokenId)
   setCloudCodingTurnReaderForTests(async () => [{ messageId: nextMessage, status: "running" }, { messageId: "msg_other", status: "running" }])
   const tasksBefore = (await taskRows()).length
@@ -345,13 +400,13 @@ test("in a Workbot conversation the change is made on the conversation's own com
   assert.equal(resumed.checkout, checkout.checkout)
   assert.equal(await readFile(join(resumed.checkout, "src/total.js"), "utf8"), totalAfter)
   assert.notEqual(sha(resumed.token), sha(checkout.token))
-  await assertOpened(resumed, approval, next, writesBefore)
+  await assertApprovedAndOpened(resumed, approval, next, writesBefore)
   assert.equal(field(await start(other, started.taskId), "error"), "task_closed")
   assert.equal((await taskRows()).length, tasksBefore)
   assert.equal((await approvalRows()).length, approvalsBefore)
 })
 
-test("in an OpenWork Web chat the change is made on the chat's own cloud computer", async t => {
+test("a verified interactive Web chat opens one OpenWork-credited pull request without approval", async t => {
   const computer = await chatComputerWithAbsoluteRootsMappedIntoATempDirectory(t)
   const writesBefore = github.writes.length
   const originSessionId = "ses_storefront_web"
@@ -362,29 +417,44 @@ test("in an OpenWork Web chat the change is made on the chat's own cloud compute
   assert.equal(row?.conversationId, originSessionId)
   assert.equal(row?.workerId, workerId)
   assert.equal(row?.runTokenId, null)
+  assert.equal(row?.agentId, null)
   const checkout = await computer.setup(started)
   assert.equal(await readFile(join(checkout.checkout, "src/total.js"), "utf8"), totalBefore)
   const branch = "openwork/web-rounding"
-  const first = await editAndRequest(checkout, started.taskId, branch, `${totalAfter}\n`)
+  const finished = await requestEditedChange(checkout, branch)
+  assert.doesNotMatch(finished.output, /asked .* to approve|waiting for approval/i)
+  const opened = await assertOpened(checkout, finished, branch, started.taskId, caller, writesBefore)
+  assert.equal(opened.status, "pushed")
+  assert.equal(opened.agentId, null)
+  const [pushRecord] = await approvalRows().where(eq(Approvals.id, normalizeDenTypeId("cloudCodingPushApproval", opened.id)))
+  assert.equal(pushRecord?.decidedAt, null, "no person had to approve the push")
+  assert.deepEqual(await pendingApprovals(), [])
+})
+
+test("an agent's replacement change supersedes the earlier approval request", async t => {
+  const computer = await chatComputerWithAbsoluteRootsMappedIntoATempDirectory(t)
+  const writesBefore = github.writes.length
+  const { caller, started } = await readyAgent(t, "ses_storefront_replacement")
+  const checkout = await computer.setup(started)
+  const branch = "openwork/replacement-rounding"
+  const first = await editAndRequestApproval(checkout, started.taskId, branch, `${totalAfter}\n`)
   await assertNoPush(branch, writesBefore)
-  const replacement = await editAndRequest(checkout, started.taskId, branch)
+  const replacement = await editAndRequestApproval(checkout, started.taskId, branch)
   assert.notEqual(replacement.id, first.id)
   assert.equal(first.headSha, null)
   assert.equal(replacement.headSha, null)
   assert.equal((await readApproval(first.id)).status, "superseded")
   refuses(await decide(first.id), 409, "approval_not_pending")
   await assertNoPush(branch, writesBefore)
-  assert.equal(cloudCodingPushApprovalSchema.parse(ok(await decide(replacement.id))).status, "approved")
-  await assertOpened(checkout, replacement, caller, writesBefore)
+  await assertApprovedAndOpened(checkout, replacement, caller, writesBefore)
 })
 
 test("a denied push leaves nothing on the computer or on GitHub", async t => {
   const computer = await chatComputerWithAbsoluteRootsMappedIntoATempDirectory(t)
   const writesBefore = github.writes.length
-  const originSessionId = "ses_denied_web"
-  const started = await ready(web(originSessionId), webRoot(originSessionId))
+  const { started } = await readyAgent(t, "ses_denied_agent")
   const checkout = await computer.setup(started)
-  const approval = await editAndRequest(checkout, started.taskId, "openwork/denied-rounding")
+  const approval = await editAndRequestApproval(checkout, started.taskId, "openwork/denied-rounding")
   assert.equal(cloudCodingPushApprovalSchema.parse(ok(await decide(approval.id, "deny"))).status, "denied")
   const finished = await checkout.helper("wait", ["--wait-seconds", "5"])
   assert.equal(finished.code, 4, finished.output)
@@ -401,9 +471,7 @@ test("a denied push leaves nothing on the computer or on GitHub", async t => {
 test("a credential stops working when it expires, and approvals cannot be used twice", async t => {
   const computer = await chatComputerWithAbsoluteRootsMappedIntoATempDirectory(t)
   const writesBefore = github.writes.length
-  const originSessionId = "ses_expiry_web"
-  const caller = web(originSessionId)
-  const started = await ready(caller, webRoot(originSessionId))
+  const { caller, started } = await readyAgent(t, "ses_expiry_agent")
   const checkout = await computer.setup(started)
   ok(await taskView(checkout.token))
   await db.update(Tasks).set({ tokenExpiresAt: new Date(Date.now() - 1000) }).where(taskIdWhere(started.taskId))
@@ -411,19 +479,18 @@ test("a credential stops working when it expires, and approvals cannot be used t
   assert.equal(expired.code, 6, expired.output)
   refuses(await taskView(checkout.token), 401, "task_closed")
 
-  const replacement = await ready(caller, webRoot(originSessionId), started.taskId)
+  const replacement = await ready(caller, "/workspace/cloud-coding", started.taskId)
   const code = setupCode(replacement.setupCommand)
   await db.update(Tasks).set({ setupCodeExpiresAt: new Date(Date.now() - 1000) }).where(taskIdWhere(started.taskId))
   refuses(await den.request(null, "POST", `${gateway}/setup`, { body: { code } }), 401, "task_closed")
   const branch = "openwork/single-use-rounding"
   await assertNoPush(branch, writesBefore)
 
-  const renewed = await ready(caller, webRoot(originSessionId), started.taskId)
+  const renewed = await ready(caller, "/workspace/cloud-coding", started.taskId)
   const resumed = await computer.setup(renewed)
-  const approval = await editAndRequest(resumed, started.taskId, branch)
-  assert.equal(cloudCodingPushApprovalSchema.parse(ok(await decide(approval.id))).status, "approved")
+  const approval = await editAndRequestApproval(resumed, started.taskId, branch)
+  await assertApprovedAndOpened(resumed, approval, caller, writesBefore)
   refuses(await decide(approval.id), 409, "approval_not_pending")
-  await assertOpened(resumed, approval, caller, writesBefore)
   const writesAfter = github.writes.slice()
   const pullsAfter = github.pulls.get(fullName)?.length
   const changeSet = { branch, baseSha, commitMessage: `${title}\n`, files: [{ path: "src/total.js", mode: "100644", contentBase64: Buffer.from(totalAfter).toString("base64") }] }

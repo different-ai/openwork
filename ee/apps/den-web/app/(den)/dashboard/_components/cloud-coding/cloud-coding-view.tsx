@@ -17,8 +17,8 @@ const introduction = "Let people fix code and open pull requests from Workbot, S
 const steps = [
   "You connect GitHub and choose which repositories OpenWork can use.",
   "The first time someone asks for a code change, they link their own GitHub account from the chat.",
-  "OpenWork does the work on the cloud computer that chat already has, then waits for that person to approve the push.",
-  "The pull request opens in their name.",
+  "OpenWork does the work on the chat's cloud computer. When you ask in chat, OpenWork opens the pull request without a separate push approval. The pull request opens in your name, credits OpenWork, and is reviewed on GitHub.",
+  "Pushes from agent runs still require approval.",
 ];
 const pullStates = { open: "Open", merged: "Merged", closed: "Closed" };
 const valueClass = "text-[13px] text-[var(--dls-text-primary)]";
@@ -150,9 +150,9 @@ export function CloudCodingView({ overview, loadError, callbackError, actionErro
             <section>
               <DenSectionHeader density="compact" title="Rules" className="border-b border-[var(--den-list-line)]" />
               <div className="divide-y divide-[var(--den-list-line)] border-b border-[var(--den-list-line)]">
-                <AccessRow title="Ask before every push" description={<span className="whitespace-normal">The person who asked approves each push in the chat.</span>} trailing={<Locked>Always</Locked>} />
+                <AccessRow title="Approve agent pushes" description={<span className="whitespace-normal">Pushes from agent runs require approval. Requests you make in chat don’t need a separate push approval.</span>} trailing={<Locked>Always</Locked>} />
                 <AccessRow title="Push to new branches only" description={<span className="whitespace-normal">OpenWork never pushes to the main branch or rewrites history.</span>} trailing={<Locked>Always</Locked>} />
-                <AccessRow title="Pull requests open as" trailing={<span className={valueClass}>The person who asked</span>} />
+                <AccessRow title="Pull requests open as" description={<span className="whitespace-normal">Pull requests you ask for in chat credit OpenWork and are reviewed on GitHub.</span>} trailing={<span className={valueClass}>The person who asked</span>} />
               </div>
             </section>
             <section>

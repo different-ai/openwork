@@ -46,13 +46,15 @@ test("an admin connects GitHub once and sees who has linked their account", asyn
     await maya.see({ text: /^On for everyone, 4 repositories$/ });
     for (const name of acmeCloudCodingRepositories) await maya.see({ text: name });
     expect((await page.text()).match(/\bAlways\b/g)).toHaveLength(2);
+    await maya.see({ text: /^Approve agent pushes$/ });
+    await maya.see({ text: /Pull requests you ask for in chat credit OpenWork and are reviewed on GitHub/ });
     await maya.see({ text: /^The person who asked$/ });
     const { response, body } = await probe.api(world.maya, overviewPath);
     expect(response.status).toBe(200);
     expect(body).toMatchObject({ connection: { accountLogin: "acme" }, repositories: expect.arrayContaining(repoNames) });
     const repositories = typeof body === "object" && body !== null && "repositories" in body ? body.repositories : null;
     expect(repositories).toHaveLength(4);
-    evidence.recordAssertionEvidence("Acme is connected and the rules cannot be edited", "GitHub connected · On for everyone, 4 repositories. Both push rules show Always; pull requests open as The person who asked.", response.ok);
+    evidence.recordAssertionEvidence("Acme is connected and the rules cannot be edited", "GitHub connected · On for everyone, 4 repositories. Agent pushes require approval and pushes go to new branches only. Pull requests requested in chat credit OpenWork and are reviewed on GitHub.", response.ok);
     await maya.screenshot();
   });
 
