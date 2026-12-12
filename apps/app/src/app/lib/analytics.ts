@@ -78,6 +78,7 @@ export function syncAnalyticsPreference(enabled = isAnalyticsEnabled()) {
   if (!send) {
     consentEpoch += 1;
     legacyQueue.length = 0;
+    updateAnalytics.cancelPolicyReadRecovery();
   }
   try {
     window.__OPENWORK_ELECTRON__?.analytics?.configure(send ? {
@@ -227,6 +228,7 @@ export const observeDesktopAutomationLifecycle = (event: unknown) => recordDeskt
 export const updateAnalytics = createUpdateAnalytics(
   () => typeof window === "undefined" ? undefined : window.localStorage,
   captureAnalyticsEvent,
+  () => Boolean(POSTHOG_KEY) && isAnalyticsEnabled(),
 );
 
 export function captureOnboardingEvent(event: `onboarding_${string}`, properties: AnalyticsProperties = {}) {

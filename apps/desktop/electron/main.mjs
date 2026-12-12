@@ -31,7 +31,7 @@ import { pickRemoteDebugPort, remoteDebugMenuItems, remoteDebugRelaunchArgs, res
 import { registerSessionPins } from "./session-pins.mjs";
 import { createRuntimeManager, createSystemCaCertificateVerifyProc, enrichedPath, resolveOpenworkServerConfigPath, sandboxFeatureDenOrigin } from "./runtime.mjs";
 import { MANAGED_UPDATES_MESSAGE, readManagedUpdatePolicy } from "./managed-updates.mjs";
-import { createUpdatePolicyReader, readDesktopUpdateMode, UPDATE_POLICY_PENDING_MESSAGE } from "./update-policy.mjs";
+import { createUpdatePolicyReader, readDesktopUpdateMode, UPDATE_POLICY_PENDING_MESSAGE, UPDATE_POLICY_READ_ERROR_MESSAGE, UPDATE_POLICY_UNREADABLE_MESSAGE } from "./update-policy.mjs";
 import { createUpdateGraceStore, UPDATE_GRACE_FILENAME } from "./update-grace.mjs";
 import { resolveCompatibleArchitectureDownloadUrl } from "./os-version-gate.mjs";
 import { registerUpdaterIpc, resolveAppVersion } from "./updater.mjs";
@@ -2785,8 +2785,8 @@ const desktopCommandHandlers = {
       const policy = await readDesktopUpdatePolicy();
       return {
         ...policy,
-        supported: !policy.managed && !policy.pending,
-        reason: policy.managed ? MANAGED_UPDATES_MESSAGE : policy.pending ? UPDATE_POLICY_PENDING_MESSAGE : null,
+        supported: !policy.managed && !policy.pending && !policy.policyReadError,
+        reason: policy.policyReadError === "unreadable" ? UPDATE_POLICY_UNREADABLE_MESSAGE : policy.policyReadError === "timeout" ? UPDATE_POLICY_READ_ERROR_MESSAGE : policy.managed ? MANAGED_UPDATES_MESSAGE : policy.pending ? UPDATE_POLICY_PENDING_MESSAGE : null,
         executablePath,
         appBundlePath:
           process.platform === "darwin"
@@ -3377,6 +3377,7 @@ ipcMain.on("openwork:analytics:configure", (event, config) => {
   analyticsDestination = analyticsAllowed && config?.host === "https://us.i.posthog.com"
     && typeof config.key === "string" && /^phc_[A-Za-z0-9]{1,124}$/.test(config.key) && typeof config.distinctId === "string"
     ? { host: config.host, key: config.key, distinctId: config.distinctId } : null;
+  setPolicyReadReportingEnabled(analyticsDestination !== null);
   event.returnValue = applyAnalyticsDestination() === true;
 });
 ipcMain.handle("openwork:analytics:enqueue", (event, name, properties) => fromAnalyticsFrame(event)
@@ -3550,7 +3551,7 @@ const readDesktopUpdatePolicy = createUpdatePolicyReader({
     refresh,
   }),
 });
-const { ensureAutoUpdater, holdInstallForSessionEnd, prepareForQuit } = registerUpdaterIpc({
+const { ensureAutoUpdater, holdInstallForSessionEnd, prepareForQuit, setPolicyReadReportingEnabled } = registerUpdaterIpc({
   readUpdatePolicy: readDesktopUpdatePolicy,
   app,
   ipcMain,

@@ -421,6 +421,8 @@ jobs:
       - name: Test desktop update policy
         run: |
           pnpm --dir apps/desktop test:updater
+          git fetch --no-tags --depth=1 origin cd51d8030da1aaa88590783ca33d1530ecbe39cb
+          node --test apps/desktop/electron/mac-quit-comparison.test.mjs
           pnpm --dir apps/server exec tsx --conditions=development --test test/desktop-update-mode-cache.test.ts
           pnpm --dir apps/app exec bun test --isolate tests/electron-updater-managed.test.tsx tests/electron-updater-check-now.test.ts tests/electron-updater-install-policy.test.ts
       # These need the workspace's own packages, so they run here and not with the static checks.
