@@ -144,7 +144,7 @@ import { ComputerRequestPanel } from "@/react-app/domains/session/computer/compu
 import { PrivateValueKeysPill } from "@/react-app/domains/session/computer/private-value-keys-pill";
 import { PrivateValueReceiptList } from "@/react-app/domains/session/computer/private-value-receipts";
 import { usePrivateValueChat } from "@/react-app/domains/session/computer/private-value-chat";
-import { NO_RECEIPTS } from "@/components/chat/compact-activity";
+import { compactActivityLayout } from "./compact-activity";
 import { clearPrivateInput, useComputerRequest, useComputerStore } from "@/react-app/domains/session/computer/computer-store";
 import { QuestionPanel } from "@/react-app/domains/session/modals/question-modal";
 import { AgentFormCard } from "@/react-app/domains/session/modals/agent-form-card";
@@ -198,7 +198,7 @@ import {
   useComposerStateStore,
 } from "./composer-state-store";
 import { composerWithWithdrawnFollowUps } from "./composer/undelivered-follow-ups";
-import { MessageList } from "@/components/chat/message-list";
+import { ActivityLayoutContext, MessageList, NO_RECEIPTS } from "@/components/chat/message-list";
 import { MessageListProvider, type DispatchAction } from "@/components/chat/message-list-provider";
 import { createPortableReplyCopyAdapter } from "./message-copy-actions";
 import { NoCreatedSkillSharing, type CreatedSkillSharingProviderProps } from "@/react-app/kernel/created-skill-sharing";
@@ -4123,6 +4123,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                         active={!archived && archiveStateKnown && !archiveHeld && Boolean(props.onOpenLibraryDetail)}
                       >
                         <SandboxActivityContext.Provider value={sandboxActivity}>
+                        <ActivityLayoutContext.Provider value={compactActivity ? compactActivityLayout : null}>
                         <MessageList
                           activityReceipts={compactActivity ? receipts : undefined}
                           messageIdReplacements={pendingReconciliation.messageIdReplacements}
@@ -4138,6 +4139,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                           trailing={threadQuestionCard}
                           trailingWaitsForPerson={Boolean(threadQuestion?.tool)}
                         />
+                        </ActivityLayoutContext.Provider>
                         </SandboxActivityContext.Provider>
                       </SkillSharingProvider>
                     </MessageListProvider>

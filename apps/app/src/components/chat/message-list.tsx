@@ -162,8 +162,6 @@ import { collectLatestAssistantToolParts } from "@/lib/latest-assistant-tool-par
 import { isToolPartInFlight } from "@/lib/tool-activity"
 import { markFeatureUsed } from "@/app/lib/den"
 import type { PrivateValueReceipt } from "@openwork/types/desktop-ipc"
-import { PrivateValueReceiptList } from "@/react-app/domains/session/computer/private-value-receipts"
-import { compactLiveSteps, NO_RECEIPTS, receiptsByTurn } from "./compact-activity"
 import { faviconUrlForHref } from "@/lib/favicon"
 import { useOpenArtifactPath } from "@/lib/artifacts"
 import { cn } from "@/lib/utils"
@@ -179,6 +177,16 @@ import { resolveConnectorToolIdentity } from "@/react-app/kernel/connector-tool-
 const SEARCH_HIGHLIGHT_MARK_CLASS = "rounded px-0.5 bg-amber-4/70 text-current"
 
 const COLLAPSED_STEP_RUN_MIN_ROWS = 1
+export const NO_RECEIPTS: readonly PrivateValueReceipt[] = []
+export const ActivityLayoutContext = React.createContext<{
+  receiptsByTurn: (items: ReturnType<typeof groupMessages>, receipts: readonly PrivateValueReceipt[]) => {
+    turns: Map<string, PrivateValueReceipt[]>; unassigned: PrivateValueReceipt[]
+  }
+  compactLiveSteps: (items: UIMessageWithIndex[], tracked: ReadonlySet<string>, protectedIds: ReadonlySet<string>, receiptCount: number) => {
+    steps: UIMessageWithIndex[]; visible: UIMessageWithIndex[]; count: number
+  }
+  ReceiptList: React.ComponentType<{ sessionId: string; receipts: readonly PrivateValueReceipt[] }>
+} | null>(null)
 
 const AppCreationPartsContext = React.createContext<ReadonlySet<string>>(new Set())
 const AppPanelLiveContext = React.createContext(false)
@@ -1461,6 +1469,7 @@ function StepRun({ label, count, children, compact = false, live = false, receip
   label: string; count?: string | null; children: React.ReactNode; compact?: boolean; live?: boolean
   receipts?: readonly PrivateValueReceipt[]; sessionId: string
 }) {
+  const ReceiptList = React.useContext(ActivityLayoutContext)?.ReceiptList
   const unfinished = receipts.filter(receipt => receipt.failed).length
   const receiptLabel = receipts.length ? `Private values used${unfinished ? ` · ${unfinished} unfinished` : ""}` : null
   const summary = compact ? [label, count, receiptLabel].filter(Boolean).join(" · ") : label
@@ -1481,7 +1490,7 @@ function StepRun({ label, count, children, compact = false, live = false, receip
       </div>
       <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height] duration-150 ease-out data-starting-style:h-0 data-ending-style:h-0 motion-reduce:transition-none [&[hidden]:not([hidden='until-found'])]:hidden">
         {children}
-        {receipts.length > 0 && <PrivateValueReceiptList sessionId={sessionId} receipts={receipts} />}
+        {ReceiptList && receipts.length > 0 && <ReceiptList sessionId={sessionId} receipts={receipts} />}
       </CollapsibleContent>
     </Collapsible>
   )
@@ -1617,8 +1626,9 @@ function MessageGroup({
   const mcpAppParts = collectMcpAppParts(items)
 
   const { composerSubagentToolCallIds } = useMessageList()
-  const liveBundle = activityReceipts && isLiveGroup && !panelLive && !computerHistory && !creationRuns.length
-    ? compactLiveSteps(items, composerSubagentToolCallIds, connectionCardParts, activityReceipts.filter(receipt => receipt.action !== "fill").length) : null
+  const layout = React.useContext(ActivityLayoutContext)
+  const liveBundle = layout && activityReceipts && isLiveGroup && !panelLive && !computerHistory && !creationRuns.length
+    ? layout.compactLiveSteps(items, composerSubagentToolCallIds, connectionCardParts, activityReceipts.filter(receipt => receipt.action !== "fill").length) : null
   const transcript = liveBundle?.visible ?? items
   let stepCount = 0
   while (stepCount < transcript.length && !getRenderableMessage(transcript[stepCount].message)) {
@@ -2028,7 +2038,8 @@ export function MessageList({ activityReceipts, messages, messageIdReplacements,
   const latestUserMessageId = React.useMemo(() => messages.findLast((message) => message.role === "user")?.id, [messages])
   const visibleMessages = React.useMemo(() => dedupeRenderedTurnErrors(joinRecoveredReplies(withoutSilentSteps(messages))), [messages]);
   const items = React.useMemo(() => groupMessages(visibleMessages, status), [visibleMessages, status]);
-  const activity = React.useMemo(() => activityReceipts && receiptsByTurn(items, activityReceipts), [items, activityReceipts])
+  const layout = React.useContext(ActivityLayoutContext)
+  const activity = React.useMemo(() => activityReceipts && layout?.receiptsByTurn(items, activityReceipts), [items, activityReceipts, layout])
   const lastVisibleIndex = visibleMessages.length - 1;
   const error = useSessionErrorMessage();
   const hasSessionErrorMessage = React.useMemo(() => messages.some(isSessionErrorMessage), [messages])
@@ -2124,7 +2135,7 @@ export function MessageList({ activityReceipts, messages, messageIdReplacements,
         {showReconnecting && <ReconnectingMessage lastConfirmedAt={syncHealth?.lastConfirmedAt ?? null} />}
         {retryStatus ? <RetryMessage status={retryStatus} /> : null}
         {error && !hasSessionErrorMessage && !sessionErrorHandled ? <ErrorMessage error={error} /> : null}
-        {activity && activity.unassigned.length > 0 && <PrivateValueReceiptList sessionId={sessionId} receipts={activity.unassigned} />}
+        {layout && activity && activity.unassigned.length > 0 && <layout.ReceiptList sessionId={sessionId} receipts={activity.unassigned} />}
         {trailing}
         {trailing && trailingWaitsForPerson ? null : <LiveTurnReserve key={sessionId} active={runActive || status === "submitted"} />}
       </ProgressiveMessageList>

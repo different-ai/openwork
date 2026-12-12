@@ -16,7 +16,8 @@ afterAll(() => {
 
 const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform")
 const { MessageListProvider } = await import("../src/components/chat/message-list-provider")
-const { MessageList } = await import("../src/components/chat/message-list")
+const { MessageList, ActivityLayoutContext } = await import("../src/components/chat/message-list")
+const { compactActivityLayout } = await import("../src/react-app/domains/session/surface/compact-activity")
 const { ComposerSubagentTracker, useComposerSubagentParts } = await import("../src/react-app/domains/session/surface/composer/composer-subagent-tracker")
 const { DenAuthProvider } = await import("../src/react-app/domains/cloud/den-auth-provider")
 const { DesktopConfigProvider } = await import("../src/react-app/domains/cloud/desktop-config-provider")
@@ -83,7 +84,8 @@ function liveTurnView(status: "streaming" | "ready", content: UIMessage[] = mess
         onMcpReopenAuthorization: async () => {},
         onStopSubagentSession: controls?.onStopSubagentSession,
         children: controls ? createElement(AgentControls, { messages: content, status, ...controls })
-          : createElement(MessageList, { activityReceipts, messages: content, status, activityStatus: status === "streaming" ? "responding" : "idle" }),
+          : createElement(ActivityLayoutContext.Provider, { value: activityReceipts ? compactActivityLayout : null },
+            createElement(MessageList, { activityReceipts, messages: content, status, activityStatus: status === "streaming" ? "responding" : "idle" })),
       }))),
     }) }) })
 }

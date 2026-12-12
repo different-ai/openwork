@@ -2,9 +2,10 @@ import { isToolUIPart } from "ai"
 import type { PrivateValueReceipt } from "@openwork/types/desktop-ipc"
 import { isSkillToolPart, isTaskToolPart, isWebFetchToolPart, isWebSearchToolPart } from "@/lib/build-in-tools"
 import { isAggregatableToolPart } from "@/lib/tool-aggregate"
-import { getMessageCreated, isMessageGroup, type UIMessageWithIndex, type groupMessages } from "./utils"
+import { getMessageCreated, isMessageGroup, type UIMessageWithIndex, type groupMessages } from "@/components/chat/utils"
+import { PrivateValueReceiptList } from "../computer/private-value-receipts"
 
-export const NO_RECEIPTS: readonly PrivateValueReceipt[] = []
+export const compactActivityLayout = { receiptsByTurn, compactLiveSteps, ReceiptList: PrivateValueReceiptList }
 
 export function receiptsByTurn(items: ReturnType<typeof groupMessages>, receipts: readonly PrivateValueReceipt[]) {
   const turns = new Map<string, PrivateValueReceipt[]>()
