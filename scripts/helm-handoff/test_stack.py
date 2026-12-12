@@ -67,6 +67,14 @@ def render(stack, enabled):
 
 
 class StackTest(unittest.TestCase):
+    def test_installation_profiles_preserve_differently_manifests(self):
+        for name, enabled in [('minimal', ()), ('standard', ('gateway',)), ('standard', PARTS)]:
+            with self.subTest(profile=name, parts=enabled):
+                stack = yaml.safe_load((CHART / 'stack.yaml').read_text(encoding='utf-8'))
+                expected = render(stack, enabled)
+                stack['values']['installationProfile'] = name
+                self.assertEqual(render(stack, enabled), expected)
+
     def test_opt_in_stack(self):
         stack = yaml.safe_load((CHART / "stack.yaml").read_text(encoding="utf-8"))
         web, api, models, workbot = (f"https://{prefix}{HOST}" for prefix in ("", "api.", "models.", "workbot."))
