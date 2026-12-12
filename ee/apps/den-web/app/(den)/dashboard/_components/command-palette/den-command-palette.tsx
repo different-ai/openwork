@@ -168,6 +168,7 @@ export function DenCommandPalette({ open, onOpenChange, interceptNavigation }: D
       workbotSettingsInTeams: workbotSettingsInTeams(orgContext),
       capabilitiesView: orgFeatureEnabled(orgContext, "deploymentCapabilitiesView"),
       orgSecrets: orgFeatureEnabled(orgContext, "orgSecrets"),
+      orgSettingsNavigation: orgFeatureEnabled(orgContext, "orgSettingsNavigation"),
       canManageDeploymentServices: orgContext?.canManageDeploymentServices === true,
     });
     const personal = buildPersonalPagesSection({

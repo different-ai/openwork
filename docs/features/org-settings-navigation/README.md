@@ -1,0 +1,21 @@
+# Organization settings navigation
+
+- **Feature key:** `orgSettingsNavigation`
+- **Deployments:** cloud and self-hosted, off by default
+- **Author:** `benjaminshafii`
+
+## What changes
+
+Den reorders the organization Settings sidebar and adds jump links to **Settings › General**. The links use native page anchors and point only to sections the person can already see. This changes navigation only: existing permissions, plan requirements, and policies still apply.
+
+![Den Settings sidebar and the General page's section links](./settings.png)
+
+The organization form stays mounted when you jump to another section. Save and Discard still apply to that draft, not to the sandbox connection.
+
+![Sandbox settings with the organization draft still available](./sandboxes.png)
+
+## Verify the rollout
+
+Enable `orgSettingsNavigation` for a test organization in platform admin. Open **Settings › General**, follow a section link, and confirm the browser scrolls to the matching heading and updates the URL fragment. Check that a member with more limited access sees no links to hidden sections and that the reordered sidebar still leads to the same settings pages.
+
+Turning the flag off restores the previous sidebar order and removes the jump links. There is no settings data or policy change to undo.
