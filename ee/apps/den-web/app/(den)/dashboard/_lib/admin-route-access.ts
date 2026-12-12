@@ -5,6 +5,7 @@ import {
   getApiKeysRoute,
   getBillingRoute,
   getCloudCodingRoute,
+  getCapabilitiesRoute,
   getConfigRoute,
   getComputersRoute,
   getCustomLlmProvidersRoute,
@@ -90,6 +91,7 @@ const ADMIN_ROUTE_RULES: readonly AdminRouteRule[] = [
     needs: ["sharing.manage_all", "connectors.manage", "plugins.import"],
   },
   { prefix: getImportPluginRoute(), allowed: (access) => access.canImportPlugins, needs: ["plugins.import"] },
+  { prefix: getCapabilitiesRoute(), allowed: (access) => access.canManageSettings, needs: ["organization.update"] },
   { prefix: getConfigRoute(), allowed: (access) => access.canManageSettings, needs: ["organization.update"] },
   { prefix: getToolTesterRoute(), allowed: (access) => access.canManageConnections, needs: ["connections.manage"] },
 ];
