@@ -111,14 +111,17 @@ import { CodeModeTool, isSilentCodeModePart } from "@/components/chat/code-mode-
 import { CreatedSkillCard, CreatedSkillsContext, useCreatedSkills, type CreatedSkillsContextValue } from "@/components/chat/created-skill-card"
 import { readCreatedSkillAccess } from "@/components/chat/created-skill-access"
 import { collectCreatedSkills, type ConfirmedSkillAccess, type CreatedSkillsModel } from "@/lib/created-skill"
-import { openWorkNativeFailure } from "@/lib/openwork-native-activity"
+import { openWorkNativeFailure, openWorkNativeSentence } from "@/lib/openwork-native-activity"
 import { TextSentenceLine, TrailingChevron } from "@/components/chat/activity-rail"
 import { ConnectionCard } from "@/components/chat/connection-card"
 import { CredentialPromptCard } from "@/components/chat/credential-prompt-card"
 import { credentialPromptCall } from "@/components/chat/credential-prompt"
 import { connectionFromChatToolPart } from "@/components/tools/error-attribution"
 import { isReservedConnectionQuestion, type ChatConnectionDecisionBinding } from "@/react-app/domains/session/surface/mcp-chat-reconnect"
-import { codeModeToolCalls } from "@/lib/code-mode-tools"
+import { codeModeScriptError, codeModeToolCalls } from "@/lib/code-mode-tools"
+import { getCapabilityCallSentence } from "@/lib/capability-call"
+import { codeModeSummary } from "@/lib/code-mode-summary"
+import { skillShareRequest } from "@/lib/created-skill"
 import { codeModeCallsWithResults, remoteThreadStartsInParts } from "@/lib/remote-thread-starts"
 import { dedupeRenderedTurnErrors, joinRecoveredReplies } from "@/react-app/domains/session/sync/transcript-reconcile"
 import { builtMcpAppId, hasPreservedMcpAppResult, isNativeConnectionAppLaunch, McpAppFrame } from "@/components/chat/mcp-app-frame"
@@ -181,8 +184,8 @@ export const ActivityLayoutContext = React.createContext<{
   receiptsByTurn: (items: ReturnType<typeof groupMessages>, receipts: readonly PrivateValueReceipt[]) => {
     turns: Map<string, PrivateValueReceipt[]>; unassigned: PrivateValueReceipt[]
   }
-  compactLiveSteps: (items: UIMessageWithIndex[], tracked: ReadonlySet<string>, protectedIds: ReadonlySet<string>, receiptCount: number) => {
-    steps: UIMessageWithIndex[]; visible: UIMessageWithIndex[]; count: number
+  compactLiveSteps: (items: UIMessageWithIndex[], tracked: ReadonlySet<string>, canFold: (part: AnyToolPart) => boolean, receiptCount: number) => {
+    steps: UIMessageWithIndex[]; visible: UIMessageWithIndex[]; count: number; current: AnyToolPart | undefined
   }
   ReceiptList: React.ComponentType<{ sessionId: string; receipts: readonly PrivateValueReceipt[] }>
 } | null>(null)
@@ -1260,6 +1263,15 @@ MessageComponent.displayName = "MessageComponent"
 const NO_WAITS: WaitInterval[] = []
 
 type WorkingModel = { label: string; providerId?: string }
+const LiveClockContext = React.createContext<{ elapsed: number; model: WorkingModel | null } | null>(null)
+
+function LiveClock() {
+  const clock = React.useContext(LiveClockContext)
+  if (!clock) return null
+  return <span title={clock.model?.label} className="shrink-0 tabular-nums text-muted-foreground">
+    <span aria-hidden="true" className="mx-1.5">·</span>{formatElapsedSeconds(clock.elapsed)}
+  </span>
+}
 
 const LoadingMessage = React.memo(({ elapsedSeconds, starting, model = null }: {
   elapsedSeconds: number
@@ -1470,6 +1482,33 @@ function LiveTurnReserve({ active }: { active: boolean }) {
   return <div ref={ref} aria-hidden="true" data-live-turn-reserve="" className="-mt-2 shrink-0" style={{ overflowAnchor: "none" }} />
 }
 
+function needsLiveRow(part: DynamicToolUIPart) {
+  return isFailedStep(part) || isQuestionToolPart(part) || hasPreservedMcpAppResult(part)
+    || isAutomationProposalToolPart(part) || isPersonalAgentProposalToolPart(part)
+    || Boolean(skillShareRequest(part) || remoteThreadFromToolPart(part) || credentialPromptCall(part))
+}
+
+function liveStepLabel(part: AnyToolPart | undefined, connectors: Parameters<typeof resolveConnectorToolIdentity>[1]) {
+  if (!part) return "Activity"
+  const running = isToolPartInFlight(part)
+  if (isBashToolPart(part)) return running ? "Running a command" : "Ran a command"
+  if (isEditToolPart(part) || isApplyPatchToolPart(part) || isWriteToolPart(part)) return running ? "Editing files" : "Edited files"
+  if (isReadToolPart(part)) return running ? "Reading files" : "Read files"
+  if (isGrepToolPart(part) || isGlobToolPart(part)) return running ? "Searching files" : "Searched files"
+  if (isTaskToolPart(part)) return running ? "Working with agents" : "Agent finished"
+  if (isSkillToolPart(part)) return running ? "Loading a skill" : "Used a skill"
+  if (isTodoWriteToolPart(part)) return running ? "Updating the plan" : "Updated the plan"
+  if (isWebSearchToolPart(part)) return running ? "Searching the web" : "Searched the web"
+  if (isWebFetchToolPart(part)) return running ? "Reading a page" : "Read a page"
+  if (isLspToolPart(part)) return running ? "Checking code" : "Checked code"
+  if (part.type !== "dynamic-tool" || part.toolName === "use_private_values") return "Activity"
+  const calls = codeModeToolCalls(part)
+  const serviceName = (call: DynamicToolUIPart) => resolveConnectorToolIdentity(call, connectors)?.name ?? getCapabilityCallSentence(call).service
+  if (calls) return codeModeSummary(calls, { running, failed: false, serviceName })
+  const sentence = openWorkNativeSentence(part) ?? getCapabilityCallSentence(part, { includeQuery: false, connectionName: resolveConnectorToolIdentity(part, connectors)?.name })
+  return running ? sentence.present : sentence.past
+}
+
 function StepRun({ label, count, children, compact = false, live = false, receipts = NO_RECEIPTS, sessionId }: {
   label: string; count?: string | null; children: React.ReactNode; compact?: boolean; live?: boolean
   receipts?: readonly PrivateValueReceipt[]; sessionId: string
@@ -1484,18 +1523,27 @@ function StepRun({ label, count, children, compact = false, live = false, receip
     <Collapsible open={open} onOpenChange={setOpen} className="flex w-full flex-col gap-2">
       <div className="mx-auto flex w-full max-w-3xl px-2 md:px-10">
         <CollapsibleTrigger
-          className="group flex min-h-6 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground"
+          className={cn("group flex min-h-6 min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground", compact && "min-h-8 w-full rounded-md focus-visible:ring-2 focus-visible:ring-ring/40")}
+          data-compact-live={live && compact ? "" : undefined}
           aria-label={`${summary}${!compact && count ? `, ${count}` : ""}. ${open ? "Hide steps" : "Show steps"}`}
           data-testid={live ? "live-work-rail" : "completed-work-rail"}
           onClick={() => { if (compact && !open) markFeatureUsed("compactChatActivity") }}
         >
-          <span className="text-start">{summary}</span>
-          <TrailingChevron open={open} />
+          {compact ? <>
+            <TrailingChevron open={open} className="size-3.5" />
+            <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5 text-start">
+              <span key={label} data-activity-label="" className="min-w-0 truncate text-sm motion-safe:animate-in motion-safe:fade-in-50 motion-safe:slide-in-from-bottom-0.5 motion-safe:duration-200 motion-safe:ease-out">{label}</span>
+              {receiptLabel && <span className="text-xs">{receiptLabel}</span>}
+            </span>
+            {count && <span className="inline-flex shrink-0 items-center tabular-nums">{count}{live && <LiveClock />}</span>}
+          </> : <><span className="text-start">{summary}</span><TrailingChevron open={open} /></>}
         </CollapsibleTrigger>
       </div>
-      <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height] duration-150 ease-out data-starting-style:h-0 data-ending-style:h-0 motion-reduce:transition-none [&[hidden]:not([hidden='until-found'])]:hidden">
-        {children}
-        {ReceiptList && receipts.length > 0 && <ReceiptList sessionId={sessionId} receipts={receipts} />}
+      <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height,opacity] duration-200 ease-out data-starting-style:h-0 data-ending-style:h-0 data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none [&[hidden]:not([hidden='until-found'])]:hidden">
+        <div className={compact ? "relative space-y-2 pb-2 ps-5 before:absolute before:inset-y-0 before:start-[15px] before:w-px before:bg-foreground/10 md:before:start-[47px]" : "contents"}>
+          {children}
+          {ReceiptList && receipts.length > 0 && <ReceiptList sessionId={sessionId} receipts={receipts} />}
+        </div>
       </CollapsibleContent>
     </Collapsible>
   )
@@ -1630,10 +1678,19 @@ function MessageGroup({
   const replyModelProviderId = replyModelMessage ? replyModelProvider(replyModelMessage, autoRoutes) : undefined
   const mcpAppParts = collectMcpAppParts(items)
 
-  const { composerSubagentToolCallIds } = useMessageList()
+  const { composerSubagentToolCallIds, connectorIdentities } = useMessageList()
   const layout = React.useContext(ActivityLayoutContext)
+  const resolveLifecycle = useCurrentToolLifecycleResolver()
   const liveBundle = layout && activityReceipts && isLiveGroup && !panelLive && !computerHistory && !creationRuns.length
-    ? layout.compactLiveSteps(items, composerSubagentToolCallIds, connectionCardParts, activityReceipts.filter(receipt => receipt.action !== "fill").length) : null
+    ? layout.compactLiveSteps(items, composerSubagentToolCallIds, part => {
+        if (connectionCardParts.has(part.toolCallId) || isQuestionToolPart(part)) return false
+        const lifecycle = resolveLifecycle(part.toolCallId, isToolPartInFlight(part))
+        if (lifecycle === "waiting" || lifecycle === "interrupted") return false
+        if (part.type !== "dynamic-tool") return false
+        if (needsLiveRow(part)) return false
+        const nested = codeModeCallsWithResults(part)
+        return !nested || (!codeModeScriptError(part) && !nested.some(needsLiveRow))
+      }, activityReceipts.filter(receipt => receipt.action !== "fill").length) : null
   const transcript = liveBundle?.visible ?? items
   let stepCount = 0
   while (stepCount < transcript.length && !getRenderableMessage(transcript[stepCount].message)) {
@@ -1806,6 +1863,7 @@ function MessageGroup({
       {stepItems.length > 0 && stepRowCount > 0 ? (
         collapseSteps ? (
           <StepRun
+            key="activity"
             sessionId={sessionId} compact={Boolean(activityReceipts)} receipts={activityReceipts}
             label={(resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel}
             count={((resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel).startsWith("Worked for") ? stepCountLabel : null}
@@ -1838,7 +1896,7 @@ function MessageGroup({
         <StepRun
           key="activity"
           compact live={isLiveGroup} sessionId={sessionId} receipts={activityReceipts}
-          label="Activity"
+          label={liveStepLabel(liveBundle?.current, connectorIdentities)}
           count={liveBundle?.count ? `${liveBundle.count} ${liveBundle.count === 1 ? "step" : "steps"}` : null}
         >
           {liveBundle && <div className="flex flex-col gap-2">{renderItems(liveBundle.steps, 0)}</div>}
@@ -2082,12 +2140,13 @@ export function MessageList({ activityReceipts, messages, messageIdReplacements,
       activityStatus={activityStatus}
       currentToolCallIds={currentToolCallIds}
     >
+      <LiveClockContext.Provider value={activity && showLoading && !appPanelLive ? { elapsed: runElapsedSeconds, model: workingModel } : null}>
       <ProgressiveMessageList
         groups={items}
         groupKeyReplacements={messageIdReplacements}
         priorityMessageId={latestUserMessageId}
         viewport={viewport}
-        className="@container/message-list"
+        className="@container/message-list [&:has([data-compact-live])>[data-working-fallback]]:hidden"
         getGroupKey={(item) => isMessageGroup(item) ? item.messages[0]?.message.id ?? "empty-assistant-group" : item.message.id}
         getMessageIds={(item) => isMessageGroup(item) ? item.messages.flatMap(({ message }) => [message.id, `${message.id}:steps`]) : [item.message.id]}
         header={messages.length === 0 && <TaskSuggestions className="mx-auto w-full max-w-3xl shrink-0 px-3 pb-3 md:px-5 md:pb-5 grow" />}
@@ -2137,7 +2196,7 @@ export function MessageList({ activityReceipts, messages, messageIdReplacements,
             </button>
           ) : null}
         </div>}
-        {showLoading && !appPanelLive && <LoadingMessage elapsedSeconds={runElapsedSeconds} starting={status === "submitted"} model={workingModel} />}
+        {showLoading && !appPanelLive && <div data-working-fallback=""><LoadingMessage elapsedSeconds={runElapsedSeconds} starting={status === "submitted"} model={workingModel} /></div>}
         {showReconnecting && <ReconnectingMessage lastConfirmedAt={syncHealth?.lastConfirmedAt ?? null} />}
         {retryStatus ? <RetryMessage status={retryStatus} /> : null}
         {error && !hasSessionErrorMessage && !sessionErrorHandled ? <ErrorMessage error={error} /> : null}
@@ -2145,6 +2204,7 @@ export function MessageList({ activityReceipts, messages, messageIdReplacements,
         {trailing}
         {trailing && trailingWaitsForPerson ? null : <LiveTurnReserve key={sessionId} active={runActive || status === "submitted"} />}
       </ProgressiveMessageList>
+      </LiveClockContext.Provider>
     </CurrentToolLifecycleProvider>
     </BuiltAppPreviewSync>
     </AppPanelLiveContext.Provider>

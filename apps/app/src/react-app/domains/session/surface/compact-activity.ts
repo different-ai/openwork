@@ -1,7 +1,8 @@
 import { isToolUIPart } from "ai"
 import type { PrivateValueReceipt } from "@openwork/types/desktop-ipc"
-import { isSkillToolPart, isTaskToolPart, isWebFetchToolPart, isWebSearchToolPart } from "@/lib/build-in-tools"
-import { isAggregatableToolPart } from "@/lib/tool-aggregate"
+import { isTaskToolPart } from "@/lib/build-in-tools"
+import type { AnyToolPart } from "@/lib/tool-aggregate"
+import { isToolPartInFlight } from "@/lib/tool-activity"
 import { getMessageCreated, isMessageGroup, type UIMessageWithIndex, type groupMessages } from "@/components/chat/utils"
 import { PrivateValueReceiptList } from "../computer/private-value-receipts"
 
@@ -28,18 +29,19 @@ export function receiptsByTurn(items: ReturnType<typeof groupMessages>, receipts
   return { turns, unassigned }
 }
 
-export function compactLiveSteps(items: UIMessageWithIndex[], tracked: ReadonlySet<string>, protectedIds: ReadonlySet<string>, receiptCount: number) {
+export function compactLiveSteps(items: UIMessageWithIndex[], tracked: ReadonlySet<string>, canFold: (part: AnyToolPart) => boolean, receiptCount: number) {
   const steps: UIMessageWithIndex[] = []
   const visible: UIMessageWithIndex[] = []
   let count = 0
+  let current: AnyToolPart | undefined
   for (const item of items) {
     const { message } = item
-    const routine = message.parts.filter(part => {
-      if (!isToolUIPart(part) || protectedIds.has(part.toolCallId)) return false
-      if (part.state !== "output-available" && part.state !== "input-available") return false
-      if (isTaskToolPart(part)) return tracked.has(part.toolCallId) || part.state === "output-available"
-      return isAggregatableToolPart(part) || isSkillToolPart(part) || isWebSearchToolPart(part) || isWebFetchToolPart(part)
-        || (part.type === "dynamic-tool" && part.toolName === "use_private_values")
+    const routine = message.parts.filter((part): part is AnyToolPart => {
+      if (!isToolUIPart(part) || (part.state !== "output-available" && part.state !== "input-available")) return false
+      if (isTaskToolPart(part) && !tracked.has(part.toolCallId) && part.state !== "output-available") return false
+      if (!canFold(part)) return false
+      if (!current || !isToolPartInFlight(current) || isToolPartInFlight(part)) current = part
+      return true
     })
     if (!routine.length) {
       visible.push(item)
@@ -54,11 +56,11 @@ export function compactLiveSteps(items: UIMessageWithIndex[], tracked: ReadonlyS
   const hasReceipt = (part: UIMessageWithIndex["message"]["parts"][number]) =>
     part.type === "dynamic-tool" && part.toolName === "use_private_values" && part.state === "output-available"
   if (!receiptCount || steps.reduce((total, item) => total + item.message.parts.filter(hasReceipt).length, 0) !== receiptCount) {
-    return { steps, visible, count }
+    return { steps, visible, count, current }
   }
   const distinct = steps.flatMap(item => {
     const parts = item.message.parts.filter(part => !hasReceipt(part))
     return parts.length ? [{ ...item, message: { ...item.message, parts } }] : []
   })
-  return { steps: distinct, visible, count }
+  return { steps: distinct, visible, count, current }
 }
