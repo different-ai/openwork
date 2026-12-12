@@ -411,8 +411,13 @@ export function useSessionScrollController(options: SessionScrollControllerOptio
         }
       } else if (!cancelledWhileLoading) {
         if (saved.mode === "stickyBottom" && !hasScrollGesture()) {
-          if (!isExactlyAtBottom(container)) scrollToBottom();
-          else lastKnownScrollTop = container.scrollTop;
+          const focusedApp = container.ownerDocument.activeElement?.closest("[data-mcp-app-resource]");
+          if (isExactlyAtBottom(container)) lastKnownScrollTop = container.scrollTop;
+          else if (focusedApp && content.contains(focusedApp)) {
+            cancelFrames();
+            lastKnownScrollTop = container.scrollTop;
+            store.setManualScroll(scrollKey, container.scrollTop, latestMessageTopClippedId(container), currentReadingAnchor());
+          } else scrollToBottom();
         }
       }
       refreshTopClippedMessage();

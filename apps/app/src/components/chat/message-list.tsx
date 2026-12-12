@@ -124,7 +124,7 @@ import { codeModeSummary } from "@/lib/code-mode-summary"
 import { skillShareRequest } from "@/lib/created-skill"
 import { codeModeCallsWithResults, remoteThreadStartsInParts } from "@/lib/remote-thread-starts"
 import { dedupeRenderedTurnErrors, joinRecoveredReplies } from "@/react-app/domains/session/sync/transcript-reconcile"
-import { builtMcpAppId, hasPreservedMcpAppResult, isNativeConnectionAppLaunch, McpAppFrame } from "@/components/chat/mcp-app-frame"
+import { builtMcpAppId, inlineMcpAppLaunch, hasPreservedMcpAppResult, isNativeConnectionAppLaunch, McpAppFrame } from "@/components/chat/mcp-app-frame"
 import { ReasoningBlock } from "@/components/chat/reasoning-block"
 import { SubagentRunLine, useRunningSubagentIds } from "@/components/chat/subagent-run-line"
 import type { RunningJob } from "@/app/lib/background-shell-tasks"
@@ -190,6 +190,7 @@ export const ActivityLayoutContext = React.createContext<{
   ReceiptList: React.ComponentType<{ sessionId: string; receipts: readonly PrivateValueReceipt[] }>
 } | null>(null)
 
+const InlineResultsContext = React.createContext<ReadonlyMap<string, DynamicToolUIPart>>(new Map())
 const AppCreationPartsContext = React.createContext<ReadonlySet<string>>(new Set())
 const AppPanelLiveContext = React.createContext(false)
 const AppPanelFoldContext = React.createContext(false)
@@ -734,6 +735,7 @@ const AssistantMessage = React.memo(
   ({ message, isStreaming, finalAssistantReply, hideReasoning }: AssistantMessageProps) => {
     const { showThinking, highlightQuery, onRunCommand, assistantBubbles, portableReplyCopy } = useMessageList()
     const computerHistory = React.useContext(ComputerHistoryContext)
+    const inlineResults = React.useContext(InlineResultsContext)
     const renderedProse = React.useContext(RenderedReplyProseContext)
     const registerRenderedMarkdown = React.useCallback((element: HTMLElement, source: string) => {
       if (!renderedProse) return
@@ -814,6 +816,13 @@ const AssistantMessage = React.memo(
                 </div>
               )
             }
+
+            const inline = inlineResults.get(group.part.toolCallId)
+            if (inline) return inline === group.part ? (
+              <div key={`inline-${inline.toolCallId}`} className="w-full min-w-0 empty:hidden">
+                <McpAppFrame part={inline} />
+              </div>
+            ) : null
 
             return (
               <div key={`tool-${index}`} className="w-full">
@@ -1692,7 +1701,17 @@ function MessageGroup({
   const { composerSubagentToolCallIds, connectorIdentities } = useMessageList()
   const layout = React.useContext(ActivityLayoutContext)
   const resolveLifecycle = useCurrentToolLifecycleResolver()
-
+  const mcpAppParts = React.useMemo(() => collectMcpAppParts(items), [items])
+  const inlineResults = React.useMemo(() => {
+    const results = new Map<string, DynamicToolUIPart>()
+    for (const part of mcpAppParts) {
+      if (part.state !== "output-available" || !inlineMcpAppLaunch(part) || creationParts.has(part.toolCallId)
+        || connectionCardParts.has(part.toolCallId) || builtAppSummary(part) || isFailedStep(part) || credentialPromptCall(part)
+        || (builtMcpAppId(part) && !newestAppCalls.has(part.toolCallId))) continue
+      results.set(part.toolCallId, part)
+    }
+    return results
+  }, [mcpAppParts, creationParts, connectionCardParts, newestAppCalls])
   if (!lastItem || isMessageEmptyGroup(items)) {
     return null;
   }
@@ -1715,8 +1734,6 @@ function MessageGroup({
   const replyModelMessage = items.findLast(item => item.message.role === "assistant" && replyModelLabel(item.message, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName))?.message
   const resolvedReplyModel = replyModelMessage ? replyModelLabel(replyModelMessage, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName) : null
   const replyModelProviderId = replyModelMessage ? replyModelProvider(replyModelMessage, autoRoutes) : undefined
-  const mcpAppParts = collectMcpAppParts(items)
-
   const liveBundle = layout && activityReceipts
     ? layout.compactLiveSteps(items, composerSubagentToolCallIds, part => {
         if (computerHistory?.toolCallIds.has(part.toolCallId) || creationParts.has(part.toolCallId)) return false
@@ -1730,13 +1747,14 @@ function MessageGroup({
       }, activityReceipts.filter(receipt => receipt.action !== "fill").length) : null
   const transcript = liveBundle?.visible ?? items
   let stepCount = 0
-  while (stepCount < transcript.length && !getRenderableMessage(transcript[stepCount].message)) {
+  const hasInlineResult = (message: UIMessage) => message.parts.some(part => isToolUIPart(part) && inlineResults.has(part.toolCallId))
+  while (stepCount < transcript.length && !getRenderableMessage(transcript[stepCount].message) && !hasInlineResult(transcript[stepCount].message)) {
     stepCount += 1
   }
   let stepItems = transcript.slice(0, stepCount)
   let proseItems = transcript.slice(stepCount)
   const firstProse = proseItems[0]
-  const splitAtAnswer = !isLiveGroup || (panelLive && !liveBundle)
+  const splitAtAnswer = !inlineResults.size && (!isLiveGroup || (panelLive && !liveBundle))
   if (splitAtAnswer && firstProse && firstProse.message.role === "assistant" && !isSessionErrorMessage(firstProse.message)) {
     const split = splitTurnAtAnswer(firstProse.message)
     if (split) {
@@ -1866,8 +1884,30 @@ function MessageGroup({
     return nodes
   }
 
+  const trailingActivity = Boolean(liveBundle || inlineResults.size || creationRuns.length)
+  const replyDuration = !isLiveGroup && resolvedReplyModel && !collapseSteps && replySummaryLabel ? <div data-testid="completed-work-rail" data-completed-work-rail="open" className="mx-auto flex w-full max-w-3xl select-none px-2 md:px-10">
+    <div className="flex min-h-6 items-center gap-2 text-xs text-muted-foreground">
+      <span>{replyWorkedLabel ?? replySummaryLabel}</span>
+    </div>
+  </div> : null
+  const completedActivity = collapseSteps ? (
+    <StepRun
+      key="activity"
+      sessionId={sessionId} compact={Boolean(activityReceipts)} receipts={activityReceipts}
+      label={(resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel}
+      count={((resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel).startsWith("Worked for") ? stepCountLabel : null}
+    >
+      <div className="flex flex-col gap-2">
+        {liveBundle && liveBundle.steps.length > 0 && <RoutineHistory steps={liveBundle.steps} />}
+        {renderItems(stepItems, 0)}
+        {foldedReasoning}
+      </div>
+    </StepRun>
+  ) : null
+
   return (
     <DevProfiler id={`MessageGroup:${lastItem.message.id}`}>
+      <InlineResultsContext.Provider value={inlineResults}>
       <AppCreationPartsContext.Provider value={creationParts}>
       <AppPanelFoldContext.Provider value={panelLive && !layout}>
       <PinnedRemoteThreadsContext.Provider value={pinnedRemoteIds}>
@@ -1892,31 +1932,12 @@ function MessageGroup({
           />
         )}
       >
-      {mcpAppParts.map(appFrame)}
-      {!isLiveGroup && resolvedReplyModel && !collapseSteps && replySummaryLabel ? <div data-testid="completed-work-rail" data-completed-work-rail="open" className="mx-auto flex w-full max-w-3xl select-none px-2 md:px-10">
-        <div className="flex min-h-6 items-center gap-2 text-xs text-muted-foreground">
-          <span>{replyWorkedLabel ?? replySummaryLabel}</span>
+      {mcpAppParts.filter(part => !inlineResults.has(part.toolCallId)).map(appFrame)}
+      {!trailingActivity && (completedActivity ?? replyDuration)}
+      {!collapseSteps && stepItems.length > 0 && stepRowCount > 0 ? (
+        <div data-live-steps="" className="flex flex-col gap-2">
+          {renderItems(stepItems, 0, panelLive)}
         </div>
-      </div> : null}
-      {collapseSteps || (stepItems.length > 0 && stepRowCount > 0) ? (
-        collapseSteps ? (
-          <StepRun
-            key="activity"
-            sessionId={sessionId} compact={Boolean(activityReceipts)} receipts={activityReceipts}
-            label={(resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel}
-            count={((resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel).startsWith("Worked for") ? stepCountLabel : null}
-          >
-            <div className="flex flex-col gap-2">
-              {liveBundle && liveBundle.steps.length > 0 && <RoutineHistory steps={liveBundle.steps} />}
-              {renderItems(stepItems, 0)}
-              {foldedReasoning}
-            </div>
-          </StepRun>
-        ) : (
-          <div data-live-steps="" className="flex flex-col gap-2">
-            {renderItems(stepItems, 0, panelLive)}
-          </div>
-        )
       ) : null}
       {answeredQuestions.map((part) => (
         <Message key={`answered-question-${part.toolCallId}`} data-answered-question="" className="mx-auto flex w-full max-w-3xl flex-col px-2 md:px-10">
@@ -1930,6 +1951,7 @@ function MessageGroup({
         </Message>
       ))}
       {renderItems(proseItems, stepItems.length, collapseSteps || panelLive, !isLiveGroup)}
+      {trailingActivity && (completedActivity ?? replyDuration)}
       {!collapseSteps && (liveBundle?.count || activityReceipts?.length) ? (
         <StepRun
           key="activity"
@@ -2007,6 +2029,7 @@ function MessageGroup({
       </PinnedRemoteThreadsContext.Provider>
       </AppPanelFoldContext.Provider>
       </AppCreationPartsContext.Provider>
+      </InlineResultsContext.Provider>
     </DevProfiler>
   )
 }

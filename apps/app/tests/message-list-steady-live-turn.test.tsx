@@ -240,6 +240,36 @@ for (const compact of [true, false]) test(`inline app stays connected and above 
   }
 })
 
+for (const compact of [true, false]) test(`a second inline app follows its own introduction without replacing the first, compact=${compact}`, async () => {
+  const frames = await import("../src/components/chat/mcp-app-frame")
+  const stub = spyOn(frames, "McpAppFrame").mockImplementation(({ part }) => createElement("iframe", { title: part.toolCallId }))
+  const container = await renderLiveTurn()
+  const app = (toolCallId: string): UIMessage["parts"][number] => ({
+    type: "dynamic-tool", toolCallId, toolName: "open_picker", input: {}, state: "output-available", output: "ok",
+    callProviderMetadata: { openwork: { mcpResult: { content: [], _meta: { "openwork/mcpApp": { toolName: "pick", resourceUri: "ui://fixture/picker", arguments: {} } } } } },
+  })
+  const render = (ready: boolean, second: boolean) => {
+    const turn: UIMessage = { ...messages[1]!, parts: [
+      { type: "text", text: "Choose a team." }, app("teams"),
+      { type: "text", text: "Now choose a date." }, ...(second ? [app("dates")] : []),
+    ] }
+    return act(async () => mounted?.root.render(liveTurnView(ready ? "ready" : "streaming", [messages[0]!, turn], undefined, compact ? [] : undefined)))
+  }
+  try {
+    await render(false, false)
+    const teams = container.querySelector('iframe[title="teams"]')
+    expect(teams).not.toBeNull()
+    await render(false, true)
+    const dates = container.querySelector('iframe[title="dates"]')
+    await render(true, true)
+    expect(container.querySelector('iframe[title="teams"]')).toBe(teams)
+    expect(container.querySelector('iframe[title="dates"]')).toBe(dates)
+    const visible = [...container.querySelectorAll('[data-message-role="assistant"] .prose, iframe')].map(node => node.getAttribute("title") || node.textContent?.trim())
+    expect(visible).toEqual(["Choose a team.", "teams", "Now choose a date.", "dates"])
+    expect(container.querySelector('[data-capability-call="open_picker"]')).toBeNull()
+  } finally { stub.mockRestore() }
+})
+
 test("an Automation review stays mounted outside activity when the turn folds", async () => {
   const content: UIMessage[] = [messages[0]!, {
     id: "msg_automation",

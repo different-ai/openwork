@@ -68,12 +68,12 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message.trim() ? error.message : fallback;
 }
 
-export function WorkbotPanel({ scope }: { scope: TeamScope }) {
+export function WorkbotPanel({ scope, policyOnly = false }: { scope: TeamScope; policyOnly?: boolean }) {
   const { orgContext, orgId: scopedOrgId, orgSlug } = useOrgDashboard();
   const orgId = scopedOrgId ?? "";
   const visible = workbotTabVisible(orgContext);
   const view = useWorkbotTeamSettings(orgId, visible);
-  const models = useWorkbotSettings(orgId, visible && Boolean(orgId));
+  const models = useWorkbotSettings(orgId, !policyOnly && visible && Boolean(orgId));
   const [tab, setTab] = useState<WorkbotSettingsTab>("general");
   if (!orgContext || !visible) return null;
   const tabs = Boolean(view.data && workbotAgentsShown(view.data));
@@ -81,6 +81,12 @@ export function WorkbotPanel({ scope }: { scope: TeamScope }) {
   const canManage = getOrgAccessFlags(orgContext.currentMember.role, orgContext.currentMember.isOwner, orgContext.currentMember.permissions).canManageModelsSettings;
   const canEdit = canManage && (view.data?.canEdit ?? true);
 
+  if (policyOnly && scope.kind === "everyone") return (
+    <div className="grid gap-3" data-testid="workbot-policy">
+      {canEdit ? null : <ReadOnlyNotice permission="inference.manage" />}
+      <EveryoneWorkbotSettings policyOnly scope={scope} orgId={orgId} orgSlug={orgSlug} view={view} models={models} canEdit={canEdit} parts={parts} />
+    </div>
+  );
   return (
     <div className="grid gap-3" data-testid="team-workbot">
       {canEdit ? null : <ReadOnlyNotice permission="inference.manage" />}
@@ -181,7 +187,7 @@ function CalendarRow({ orgId, scope, canEdit, chip }: { orgId: string; scope: Ag
   );
 }
 
-function EveryoneWorkbotSettings({ scope, orgId, orgSlug, view, models, canEdit, parts }: RowsProps & { scope: TeamScope }) {
+function EveryoneWorkbotSettings({ scope, orgId, orgSlug, view, models, canEdit, parts, policyOnly }: RowsProps & { scope: TeamScope; policyOnly?: boolean }) {
   const ids = { enabled: useId(), model: useId(), name: useId() };
   const saveEveryone = useSaveWorkbotEveryoneSettings(orgId);
   const saveModel = useSaveWorkbotModel(orgId);
@@ -208,7 +214,7 @@ function EveryoneWorkbotSettings({ scope, orgId, orgSlug, view, models, canEdit,
       {parts.general ? (<>
       <div className="divide-y divide-[var(--den-list-line)] border-y border-[var(--den-list-line)]" data-section="everyone-workbot-settings">
         <SettingRow flush
-          label="Workbot"
+          label={policyOnly ? "Workbot for Everyone" : "Workbot"}
           labelId={ids.enabled}
           aside={<HelpTip label="Workbot">{WORKBOT_SETTING_HELP.enabled}</HelpTip>}
           stateLine={data && !data.organization.enabled ? <span data-testid="team-workbot-off">{workbotOffLine(scope, workbotTeamsOnCount(data))}</span> : null}
@@ -223,6 +229,7 @@ function EveryoneWorkbotSettings({ scope, orgId, orgSlug, view, models, canEdit,
             </>
           )}
         </SettingRow>
+        {policyOnly ? null : <>
         <SettingRow flush label="Default model" labelId={ids.model}>
           {view.isError || models.isError ? <Unavailable /> : !data || !settings ? <FieldSkeleton className="w-80" /> : (
             <>
@@ -251,6 +258,7 @@ function EveryoneWorkbotSettings({ scope, orgId, orgSlug, view, models, canEdit,
         {data && workbotAgentsShown(data) ? (
           <CalendarRow orgId={orgId} scope={scope} canEdit={canEdit} />
         ) : null}
+        </>}
       </div>
 
       {saveError ? <p role="alert" className="px-1 text-[13px] text-red-700">{saveError}</p> : null}
@@ -258,7 +266,7 @@ function EveryoneWorkbotSettings({ scope, orgId, orgSlug, view, models, canEdit,
         <SavedUndoLine message={workbotEveryoneSavedMessage(saved.change, settings)} pending={pending} onUndo={() => void store(saved.undo, saved.change)} />
       ) : null}
       </>) : null}
-      {parts.agents && data && workbotAgentsShown(data) ? (
+      {!policyOnly && parts.agents && data && workbotAgentsShown(data) ? (
         <EveryoneMembersAgents scope={scope} orgId={orgId} orgSlug={orgSlug} canEdit={canEdit} show={parts.agents} />
       ) : null}
     </>

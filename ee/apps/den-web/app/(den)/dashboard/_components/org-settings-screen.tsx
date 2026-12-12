@@ -6,6 +6,7 @@ import { normalizeAllowedEmailDomainsInput, refreshedDraft, sameStringSet, setti
 import { getErrorMessage, requestJson } from "../../_lib/den-flow";
 import {
   getAllowedDesktopVersionsFromMetadata,
+  computerSettingsRoute,
   parseOrganizationMetadata,
   getOrgAccessFlags,
   orgFeatureEnabled,
@@ -207,8 +208,10 @@ export function OrgSettingsScreen() {
   const canManageDesktopVersions = access.canManageSettings;
   const canDeleteOrganization = access.canDeleteOrganization;
   const showNavigation = orgFeatureEnabled(orgContext, "orgSettingsNavigation");
-  const showComputers = orgFeatureEnabled(orgContext, "computers");
-  const showSandboxes = orgFeatureEnabled(orgContext, "sandboxLink");
+  const computers = orgFeatureEnabled(orgContext, "computers");
+  const dedicatedSettings = computerSettingsRoute(orgContext, access);
+  const showComputers = computers && !dedicatedSettings;
+  const showSandboxes = orgFeatureEnabled(orgContext, "sandboxLink") && !dedicatedSettings;
   const sections = [
     { id: "identity", label: "Organization" },
     { id: "domains", label: "Email domains" },
@@ -547,7 +550,7 @@ export function OrgSettingsScreen() {
         </div>
       ) : null}
 
-      {showNavigation ? <OrgSettingsLinks sections={sections} /> : null}
+      {showNavigation ? <OrgSettingsLinks sections={sections} computerSettings={dedicatedSettings} /> : null}
       <form id="identity" tabIndex={-1} className="grid min-w-0 scroll-mt-6 grid-cols-1 gap-6 text-[13px]" onSubmit={handleSaveSettings}>
         <ItemSection variant="rule" title="Organization identity">
           <label className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">

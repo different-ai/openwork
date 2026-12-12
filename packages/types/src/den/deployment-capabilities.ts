@@ -7,6 +7,7 @@ export const deploymentCapabilitiesSchema = z.object({
   deployment: z.enum(["cloud", "self_hosted"]).optional(),
   serviceReadiness: organizationServiceReadinessSchema.optional().catch(undefined),
   controlMap: z.object({
+    canCheckServices: z.boolean().optional(),
     automationRuntime: z.boolean(),
     desktopEnabled: z.boolean(),
     runnerConfigured: z.boolean(),
