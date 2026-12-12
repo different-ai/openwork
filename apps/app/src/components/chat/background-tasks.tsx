@@ -46,7 +46,7 @@ export const BackgroundTaskNotice = React.memo(function BackgroundTaskNotice({ m
         className="flex w-full min-w-0 items-center gap-2 py-1 text-sm text-muted-foreground"
       >
         <span className="shrink-0">{backgroundShellNoticeLabel(notice)}</span>
-        {command ? <code className="min-w-0 truncate font-mono text-xs text-slate-9" title={notice.command}>{command}</code> : null}
+        {command ? <span className="min-w-0 truncate text-sm text-muted-foreground" title={notice.command}>{command}</span> : null}
       </div>
     </Message>
   )

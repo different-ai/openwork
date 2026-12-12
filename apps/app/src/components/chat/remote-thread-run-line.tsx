@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react"
 import type { DynamicToolUIPart } from "ai"
-import { ChevronRight, Square } from "lucide-react"
+import { ChevronRight } from "lucide-react"
 
 import { useMessageList } from "@/components/chat/message-list-provider"
 import { t } from "@/i18n"
@@ -74,10 +74,10 @@ function RemoteThreadStopButton({ title, stopping, onStop }: { title: string; st
       data-remote-thread-stop=""
       disabled={stopping}
       aria-label={t(stopping ? "session.remote_task_stopping" : "session.remote_task_stop", { title })}
-      className="mt-0.5 flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground disabled:cursor-default disabled:opacity-50"
+      className="shrink-0 cursor-pointer rounded-sm px-1 text-sm text-muted-foreground underline decoration-foreground/20 underline-offset-4 transition-colors hover:text-foreground disabled:cursor-default disabled:opacity-50"
       onClick={onStop}
     >
-      <Square className="size-2.5 fill-current" aria-hidden="true" />
+      {t(stopping ? "session.subagent_tracker_stopping" : "text_activity.stop")}
     </button>
   )
 }
@@ -108,11 +108,11 @@ export function RemoteThreadSentenceRow({ start, view, className, open, stop, st
         onClick={open}
       >
         <span className="flex min-w-0 max-w-full items-center gap-1">
-          <span className={cn("min-w-0 truncate", running && !view.lastChecked && "ow-text-shimmer")}>
+          <span className={cn("min-w-0 wrap-anywhere", running && !view.lastChecked && "ow-text-shimmer")}>
             <span className={cn(waiting ? "font-medium text-amber-11" : "text-muted-foreground group-hover:text-foreground")} data-remote-thread-lead="">
               {sentence.lead}
             </span>
-            <span className="text-muted-foreground/70"> · </span>
+            <span className="text-muted-foreground">: </span>
             <span className="text-muted-foreground/70 group-hover:text-muted-foreground" data-remote-thread-title="">{sentence.title}</span>
           </span>
           <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground/70" />

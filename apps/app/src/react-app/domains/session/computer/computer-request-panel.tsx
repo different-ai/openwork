@@ -56,7 +56,7 @@ function ScriptRequest({ sessionId, request, script }: { sessionId: string; requ
     <div className="overflow-hidden border-b border-dls-border bg-transparent" data-testid="session-computer-request" data-reason="script">
       <div className="flex flex-col gap-3 px-4 py-3">
         <div className="flex min-w-0 items-start gap-3">
-          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-dls-border bg-dls-hover text-dls-secondary">
+          <div className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-dls-secondary">
             <Monitor size={16} strokeWidth={1.9} />
           </div>
           <div className="min-w-0 flex-1">
@@ -102,7 +102,7 @@ function FilesRequest({ sessionId, request, files }: { sessionId: string; reques
     <div className="overflow-hidden border-b border-dls-border bg-transparent" data-testid="session-computer-request" data-reason="files">
       <div className="flex flex-col gap-3 px-4 py-3">
         <div className="flex min-w-0 items-start gap-3">
-          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-dls-border bg-dls-hover text-dls-secondary">
+          <div className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-dls-secondary">
             <Monitor size={16} strokeWidth={1.9} />
           </div>
           <div className="min-w-0 flex-1">
@@ -156,7 +156,7 @@ function CredentialRequest({ sessionId, request, credential }: { sessionId: stri
     <div className="overflow-hidden border-b border-dls-border bg-transparent" data-testid="session-computer-request" data-reason="credential">
       <div className="flex flex-col gap-3 px-4 py-3">
         <div className="flex min-w-0 items-start gap-3">
-          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-dls-border bg-dls-hover text-dls-secondary">
+          <div className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-dls-secondary">
             <Monitor size={16} strokeWidth={1.9} />
           </div>
           <div className="min-w-0 flex-1">
@@ -212,7 +212,7 @@ function SecretRequest({ sessionId, request, site, secret }: { sessionId: string
     <div className="overflow-hidden border-b border-dls-border bg-transparent" data-testid="session-computer-request" data-reason="credential" data-credential="secret">
       <div className="flex flex-col gap-3 px-4 py-3">
         <div className="flex min-w-0 items-start gap-3">
-          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-dls-border bg-dls-hover text-dls-secondary">
+          <div className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-dls-secondary">
             <KeyRound size={16} strokeWidth={1.9} />
           </div>
           <div className="min-w-0 flex-1">
@@ -308,7 +308,7 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
     if (!where || !typed[index]) return null
     const label = fill.ask === undefined ? `Paste the value for ${shown[index]?.field}` : `Paste ${fill.ask}`
     return <SecretField id={`${formId}-${index}`} label={visiblePrivateValueText(label)} labelHidden placeholder={fill.unlock ? "Paste the key here" : "Paste it here"} multiline={fill.field === "textarea"}
-      disabled={busy !== null} testId="session-computer-credential-paste" className="bg-dls-surface" handleRef={(handle) => { handles.current[index] = handle }}
+      disabled={busy !== null} testId="session-computer-credential-paste" className="min-w-0 max-w-full bg-dls-surface [&_input]:min-w-0" handleRef={(handle) => { handles.current[index] = handle }}
       onValueChange={(has) => setFilled(at(index, has))} onSubmit={decision ? undefined : () => void answer("allow")} />
   }
 
@@ -340,7 +340,7 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
         if (event.key === "Enter" && primary && where && ready && !target.closest('button,a,input,textarea,select,[contenteditable],[role="button"]')) { event.preventDefault(); event.stopPropagation(); choose(primary.scope) }
       }}>
       <div className="flex min-w-0 items-start gap-3">
-        <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-dls-border bg-dls-hover text-dls-secondary"><Icon size={16} strokeWidth={1.5} aria-hidden="true" /></div>
+        <div className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-dls-secondary"><Icon size={16} strokeWidth={1.5} aria-hidden="true" /></div>
         <div className="@container min-w-0 flex-1 space-y-1.5 text-[12px] leading-5 wrap-anywhere text-dls-secondary">
           <h3 id={`${formId}-title`} data-testid="session-computer-credential-title" className="text-[13px] font-medium text-dls-text">
             Use {title.secrets.length > 2 ? `${title.secrets.length} private values` : title.secrets.map((name, i) => <span key={i}>{i > 0 && " and "}<code>{revealHidden(name).parts}</code></span>)} to {title.action === "run" ? "run" : title.action === "send" ? "send a request to" : title.field ? <>fill the {revealHidden(title.field).parts} field on</> : "fill a field on"} <code dir="ltr" data-testid="session-computer-credential-site">{revealHidden(title.place).parts}</code>?
@@ -408,7 +408,7 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
     <div className="overflow-hidden border-b border-dls-border bg-transparent" data-testid="session-computer-request" data-reason="credential" data-credential="values">
       <div className="flex flex-col gap-3 px-4 py-3">
         <div className="flex min-w-0 items-start gap-3">
-          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-dls-border bg-dls-hover text-dls-secondary">
+          <div className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-dls-secondary">
             {running > 0 ? <SquareTerminal size={16} strokeWidth={1.9} /> : <KeyRound size={16} strokeWidth={1.9} />}
           </div>
           <div className="min-w-0 flex-1">
@@ -532,7 +532,7 @@ function SetupRequest({ sessionId, request }: { sessionId: string; request: Comp
     <div className="overflow-hidden border-b border-dls-border bg-transparent" data-testid="session-computer-request" data-reason={request.reason}>
       <div className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 items-start gap-3">
-          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-dls-border bg-dls-hover text-dls-secondary">
+          <div className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-dls-secondary">
             <Monitor size={16} strokeWidth={1.9} />
           </div>
           <div className="min-w-0">

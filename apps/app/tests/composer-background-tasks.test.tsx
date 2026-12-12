@@ -26,25 +26,34 @@ function shell(id: string, command: string, startedAt: number) {
   return { id, kind: "shell" as const, label: command, startedAt }
 }
 
-async function render(shells: ReturnType<typeof shell>[], syncDegraded = false, onStop?: (shellID: string) => Promise<void>) {
+async function render(shells: ReturnType<typeof shell>[], syncDegraded = false, onStop?: (shellID: string) => Promise<void>, compact = false) {
   const container = document.createElement("div")
   document.body.append(container)
   const root = createRoot(container)
   mounted = { root, container }
-  await act(async () => root.render(createElement(ComposerBackgroundTasks, { tasks: shells, syncDegraded, onStop })))
+  await act(async () => root.render(createElement(ComposerBackgroundTasks, { tasks: shells, syncDegraded, onStop, compact })))
   return container
 }
 
-test("running commands get the Agents list's header and one row each, the command in monospace", async () => {
+test("running commands use the Agents list's header and one plain text row each", async () => {
   const now = Date.now()
   const container = await render([shell("sh_1", "pnpm export:report", now - 12_000), shell("sh_2", "node resize.js", 0)])
   expect(container.querySelector("[data-background-tasks]")?.getAttribute("data-background-tasks")).toBe("2")
   expect(container.querySelector('[data-testid="background-tasks-toggle"]')?.textContent).toBe("Background tasks2 running")
   const rows = [...container.querySelectorAll("[data-background-task]")]
-  expect(rows.map((row) => row.querySelector("code")?.textContent)).toEqual(["pnpm export:report", "node resize.js"])
+  expect(rows.map((row) => row.querySelector("[data-background-task-command]")?.textContent)).toEqual(["pnpm export:report", "node resize.js"])
   expect(rows[0]?.querySelector("[data-background-task-status]")?.textContent).toMatch(/^Running \d+s$/)
   expect(rows[0]?.querySelector(".ow-text-shimmer")).not.toBeNull()
   expect(rows[1]?.querySelector("[data-background-task-status]")?.textContent).toBe("Running")
+})
+
+test("compact activity keeps a single background task folded until opened", async () => {
+  const container = await render([shell("sh_1", "pnpm test", Date.now())], false, async () => {}, true)
+  const button = container.querySelector<HTMLButtonElement>('[data-testid="background-tasks-toggle"]')
+  expect(button?.getAttribute("aria-expanded")).toBe("false")
+  await act(async () => button?.click())
+  expect(button?.getAttribute("aria-expanded")).toBe("true")
+  expect(container.querySelector("[data-background-task-stop]")).not.toBeNull()
 })
 
 test("more than three commands start collapsed; the header opens them", async () => {
@@ -76,7 +85,7 @@ test("Stop targets only its row and stays disabled until the request finishes", 
   await act(async () => button.click())
   expect(calls).toEqual(["sh_1"])
   expect(button.disabled).toBe(true)
-  expect(container.querySelector('[data-background-task="sh_1"] [data-background-task-status]')?.textContent).toBe("Stopping")
+  expect(container.querySelector('[data-background-task="sh_1"] [data-background-task-status]')?.textContent).toBe("Stopping…")
   expect(container.querySelector('[data-background-task="sh_1"] .ow-text-shimmer')).toBeNull()
   await act(async () => button.click())
   expect(calls).toEqual(["sh_1"])
