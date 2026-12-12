@@ -19,6 +19,9 @@
     "worker:compat": "tsx scripts/compat-check.ts",
     "worker:e2e": "pnpm --filter @openwork-ee/headless-protocol build && tsx scripts/owner-cells-e2e.ts",
     "worker:e2e:celld": "pnpm --filter @openwork-ee/headless-protocol build && tsx scripts/owner-cells-e2e.ts --celld",
+    "worker:e2e:cell-move": "tsx scripts/cell-move-e2e.ts",
+    "cell-move": "tsx scripts/cell-move-cli.ts",
+    "test:cell-move": "tsx --test scripts/cell-move.test.ts",
     "test:conversation": "tsx --test scripts/model-responses.test.ts",
     "test:storage": "tsx --test scripts/storage-migrations.test.ts scripts/storage-seal.test.ts scripts/storage-bodies.test.ts scripts/storage-outbox.test.ts",
     "session": "tsx scripts/session-cli.ts",
@@ -54,6 +57,7 @@
     "axios": "1.20.0"
   },
   "devDependencies": {
+    "@openwork-ee/cell-host": "workspace:*",
     "@modelcontextprotocol/server": "^2.3.1",
     "@types/node": "^24.0.0",
     "esbuild": "0.25.12",
