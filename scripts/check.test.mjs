@@ -19,32 +19,54 @@ test("every check names a script that exists and says how to fix a failure", () 
 
 test("the checks CI requires are the commands pnpm check runs", () => {
   const workflow = readFileSync(resolve(root, ".github/workflows/quick-check.yml"), "utf8");
-  for (const command of [
-    "pnpm --dir apps/app exec bun test --isolate tests/desktop-fetch-binary.test.ts tests/opencode-archive-transport.test.ts",
-    "pnpm --dir apps/app exec bun test --isolate tests/file-action-parity.test.ts tests/file-action-surfaces.test.tsx tests/chat-file-context.test.tsx tests/chat-file-native-resolution.test.ts tests/browser-bounds-sync.test.ts",
-    "pnpm --dir packages/computers test",
-    "pnpm --dir packages/email test",
-    "pnpm --dir apps/app exec bun test --isolate tests/computer-picker-model.test.ts tests/computer-picker.test.tsx tests/use-session-computer.test.tsx tests/composer-computer-mentions.test.ts tests/composer-mention-suggestions.test.ts tests/remote-follow-up-computer.test.tsx tests/openwork-server-session-computer.test.ts tests/new-task-computer-handoff.test.ts tests/session-header-origin.test.tsx tests/session-computer-header.test.tsx tests/computer-picker-reported-state.test.tsx tests/computer-access.test.tsx tests/computer-setup-dialog.test.tsx",
-    "node --test packages/types/test/computer-picker.test.ts",
-    "pnpm --dir apps/app exec bun test --isolate tests/window-in-view.test.tsx",
-    "node --test packages/types/test/desktop-update-policy.test.ts",
-    "pnpm --dir apps/desktop test:updater",
-    "pnpm --dir apps/desktop test:session-runner",
-    "pnpm --filter @openwork-ee/den-api test:remote-session-report",
-    "pnpm --filter @openwork-ee/den-api test:env",
-    "pnpm --dir apps/server exec tsx --conditions=development --test test/desktop-update-mode-cache.test.ts",
-    "pnpm --dir apps/app exec bun test --isolate tests/electron-updater-managed.test.tsx tests/electron-updater-check-now.test.ts tests/electron-updater-install-policy.test.ts",
-    "node scripts/check-outbound-access.mjs",
-    "node scripts/check-node-source-imports.mjs",
-    "pnpm features:check",
-    "node .github/scripts/typecheck-shipped.mjs --all",
-    "node scripts/check-app-structure.mjs",
-    "node scripts/check-package-names.mjs",
-    "node scripts/check-code-habits.mjs",
-    "node scripts/check-prose-habits.mjs",
+  const commands = new Set(workflow.split(/\r?\n/).map((line) => line.trim().replace(/^run:\s+/, "")));
+  // Keep the coverage contract independent of both command definitions.
+  const requiredTestFiles = {
+    "computer-picker-contract": ["packages/types/test/computer-picker.test.ts"],
+    "desktop-window-in-view": ["window-in-view.test.tsx"],
+    "desktop-update-policy-contract": ["packages/types/test/desktop-update-policy.test.ts"],
+    "desktop-update-cache": ["test/desktop-update-mode-cache.test.ts"],
+    "desktop-fetch-renderer": ["desktop-fetch-binary.test.ts", "opencode-archive-transport.test.ts"],
+    "file-action-parity": [
+      "file-action-parity.test.ts", "file-action-surfaces.test.tsx", "chat-file-context.test.tsx",
+      "chat-file-native-resolution.test.ts", "browser-bounds-sync.test.ts",
+    ],
+    "computer-picker-renderer": [
+      "computer-picker-model.test.ts", "computer-picker.test.tsx", "use-session-computer.test.tsx",
+      "composer-computer-mentions.test.ts", "composer-mention-suggestions.test.ts", "remote-follow-up-computer.test.tsx",
+      "openwork-server-session-computer.test.ts", "new-task-computer-handoff.test.ts", "session-header-origin.test.tsx",
+      "session-computer-header.test.tsx", "computer-picker-reported-state.test.tsx", "computer-access.test.tsx",
+      "computer-setup-dialog.test.tsx",
+    ],
+    "desktop-updater-renderer": [
+      "electron-updater-managed.test.tsx", "electron-updater-check-now.test.ts", "electron-updater-install-policy.test.ts",
+    ],
+  };
+  for (const name of [
+    ...Object.keys(requiredTestFiles),
+    "computer-picker-logic",
+    "email-transports",
+    "desktop-updater",
+    "desktop-session-runner",
+    "den-remote-session-report",
+    "den-env-parity",
+    "outbound-access",
+    "node-source-imports",
+    "features",
+    "typecheck",
+    "app-structure",
+    "package-names",
+    "code-habits",
+    "prose-habits",
   ]) {
-    assert.ok(workflow.includes(command), `quick-check.yml no longer runs: ${command}`);
-    assert.ok(CHECKS.some((check) => check.command.join(" ") === command), `pnpm check does not run: ${command}`);
+    const check = CHECKS.find((item) => item.name === name);
+    assert.ok(check, `pnpm check is missing required check: ${name}`);
+    const command = check.command.join(" ");
+    assert.ok(commands.has(command), `quick-check.yml no longer runs ${name}: ${command}`);
+    for (const file of requiredTestFiles[name] ?? []) {
+      const path = file.includes("/") ? file : `tests/${file}`;
+      assert.ok(check.command.includes(path), `${name} no longer runs ${path}`);
+    }
   }
 });
 

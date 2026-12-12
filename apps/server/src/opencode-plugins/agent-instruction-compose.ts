@@ -46,20 +46,7 @@ export function expandInstructionSection(
 }
 
 export function composeAgentInstructions(...groups: AgentInstructionSectionGroup[]): string[] {
-  const seen = new Set<string>();
-  const instructions: string[] = [];
-  for (const group of groups) {
-    if (!group) continue;
-    const sections = Array.isArray(group) ? group : [group];
-    for (const section of sections) {
-      if (seen.has(section.id)) continue;
-      const body = section.body;
-      if (!body) continue;
-      seen.add(section.id);
-      instructions.push(body);
-    }
-  }
-  return instructions;
+  return combineInstructionSections(...groups).map(({ body }) => body);
 }
 
 export function appendAgentInstructions(system: string[], ...groups: AgentInstructionSectionGroup[]): void {
