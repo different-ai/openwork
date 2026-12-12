@@ -26,6 +26,7 @@ import { OrgDefaultModelSection } from "./default-model-section";
 import { OrgAutomationSettingsSection } from "./org-automation-settings-section";
 import { DenSwitch } from "../../_components/ui/switch";
 import { ItemSection } from "./item-list";
+import { OrgSettingsLinks } from "./org-settings-links";
 import { COMPACT_INPUT_CLASS, DASHBOARD_PAGE_CLASS, SETTINGS_MEASURE_CLASS } from "../../_components/ui/dashboard-styles";
 import { DenStickyActionBar } from "../../_components/ui/sticky-action-bar";
 import { DenCheckbox } from "../../_components/ui/checkbox";
@@ -205,6 +206,20 @@ export function OrgSettingsScreen() {
 
   const canManageDesktopVersions = access.canManageSettings;
   const canDeleteOrganization = access.canDeleteOrganization;
+  const showNavigation = orgFeatureEnabled(orgContext, "orgSettingsNavigation");
+  const showComputers = orgFeatureEnabled(orgContext, "computers");
+  const showSandboxes = orgFeatureEnabled(orgContext, "sandboxLink");
+  const sections = [
+    { id: "identity", label: "Organization" },
+    { id: "domains", label: "Email domains" },
+    { id: "automations", label: "Automations" },
+    { id: "desktop", label: "Desktop app" },
+    { id: "computers", label: "Computers", visible: showComputers },
+    { id: "sandboxes", label: "Sandboxes", visible: showSandboxes },
+    { id: "models", label: "Models", visible: access.canViewModelsSettings },
+    { id: "web-origins", label: "Web origins", visible: access.canViewWebOrigins },
+    { id: "owner", label: "Owner controls", visible: canDeleteOrganization },
+  ].filter((section) => section.visible !== false);
   const draftAllowedDomains = useMemo(
     () => normalizeAllowedEmailDomainsInput(allowedDomainsDraft),
     [allowedDomainsDraft],
@@ -532,7 +547,8 @@ export function OrgSettingsScreen() {
         </div>
       ) : null}
 
-      <form className="grid min-w-0 grid-cols-1 gap-6 text-[13px]" onSubmit={handleSaveSettings}>
+      {showNavigation ? <OrgSettingsLinks sections={sections} /> : null}
+      <form id="identity" tabIndex={-1} className="grid min-w-0 scroll-mt-6 grid-cols-1 gap-6 text-[13px]" onSubmit={handleSaveSettings}>
         <ItemSection variant="rule" title="Organization identity">
           <label className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">
             <span className="font-medium text-[var(--dls-text-primary)]">Name</span>
@@ -558,7 +574,7 @@ export function OrgSettingsScreen() {
           </div>
         </ItemSection>
 
-        <section aria-label="Allowed email domains">
+        <section id="domains" tabIndex={-1} className="scroll-mt-6" aria-label="Allowed email domains">
           <ItemSection variant="rule" title="Allowed email domains">
           <div className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">
             <span className="font-medium text-[var(--dls-text-primary)]">Only people with these email domains can join</span>
@@ -631,9 +647,11 @@ export function OrgSettingsScreen() {
           </ItemSection>
         </section>
 
-                  <OrgAutomationSettingsSection canManage={canManageSettings} />
+        <section id="automations" tabIndex={-1} className="scroll-mt-6" aria-label="Automations">
+          <OrgAutomationSettingsSection canManage={canManageSettings} />
+        </section>
 
-        <section aria-label="Desktop app">
+        <section id="desktop" tabIndex={-1} className="scroll-mt-6" aria-label="Desktop app">
           <ItemSection variant="rule" title="Desktop app">
           <div className="flex min-h-12 items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">
             <div>
@@ -688,19 +706,17 @@ export function OrgSettingsScreen() {
         </section>
 
         {!canManageSettings ? <p className="text-[12px] text-[var(--dls-text-secondary)]">{`Read only. ${permissionLockReason("organization.update")}`}</p> : null}
-        {dirty && canManageSettings ? (
-          <DenStickyActionBar summary="Unsaved changes" testId="org-settings-save-bar">
-            <DenButton type="button" size="sm" variant="ghost" disabled={mutationBusy === "update-organization-settings"} onClick={discardChanges}>Discard</DenButton>
-            <DenButton type="submit" size="sm" loading={mutationBusy === "update-organization-settings"}>Save changes</DenButton>
-          </DenStickyActionBar>
-        ) : null}
       </form>
 
-      {orgFeatureEnabled(orgContext, "computers") ? <ComputerRulesSection key={organizationId} orgId={organizationId} canEdit={canManageSettings} /> : null}
-      {orgFeatureEnabled(orgContext, "sandboxLink") ? <SandboxLinkSection key={organizationId} orgId={organizationId} canView={access.canViewComputers} canManage={canManageSettings} /> : null}
+      {showComputers ? <ComputerRulesSection key={`computers:${organizationId}`} orgId={organizationId} canEdit={canManageSettings} /> : null}
+      {showSandboxes ? (
+        <div id="sandboxes" tabIndex={-1} className="scroll-mt-6">
+          <SandboxLinkSection key={organizationId} orgId={organizationId} canView={access.canViewComputers} canManage={canManageSettings} />
+        </div>
+      ) : null}
 
       {access.canViewModelsSettings ? (
-        <div className="mt-6">
+        <div id="models" tabIndex={-1} className="mt-6 scroll-mt-6">
           <ItemSection variant="rule" title="Models">
             <OrgDefaultModelSection embedded canManage={access.canManageModelsSettings} />
           </ItemSection>
@@ -708,13 +724,13 @@ export function OrgSettingsScreen() {
       ) : null}
 
       {access.canViewWebOrigins ? (
-        <div className="mt-6">
+        <div id="web-origins" tabIndex={-1} className="mt-6 scroll-mt-6">
           <OrgWebOriginsSection orgId={organizationId} canManage={access.canManageWebOrigins} />
         </div>
       ) : null}
 
       {canDeleteOrganization ? (
-        <section aria-label="Owner controls" className="mt-6">
+        <section id="owner" tabIndex={-1} aria-label="Owner controls" className="mt-6 scroll-mt-6">
           <ItemSection variant="rule" title="Owner controls">
             <div className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">
               <span className="text-[13px] font-medium text-[var(--dls-text-primary)]" title="Permanently delete this organization, including members, teams, workers, plugins, and connections. This cannot be undone.">Delete organization</span>
@@ -724,6 +740,12 @@ export function OrgSettingsScreen() {
         </section>
       ) : null}
 
+      {dirty && canManageSettings ? (
+        <DenStickyActionBar summary="Unsaved changes" testId="org-settings-save-bar">
+          <DenButton type="button" size="sm" variant="ghost" disabled={mutationBusy === "update-organization-settings"} onClick={discardChanges}>Discard</DenButton>
+          <DenButton type="submit" form="identity" size="sm" loading={mutationBusy === "update-organization-settings"}>Save changes</DenButton>
+        </DenStickyActionBar>
+      ) : null}
       {denVersion ? <p className="mt-8 text-[12px] tabular-nums text-[var(--dls-text-secondary)]" data-den-runtime-version={denVersion} title={`Den API version ${denVersion}`}>Den {denVersion}</p> : null}
       </div>
 

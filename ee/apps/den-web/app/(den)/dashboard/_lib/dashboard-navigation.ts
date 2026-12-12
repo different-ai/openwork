@@ -110,6 +110,7 @@ export type BuildDashboardNavSectionsInput = {
   organizationId?: string | null;
   cloudCoding?: boolean;
   orgSecrets?: boolean;
+  orgSettingsNavigation?: boolean;
   workbotSettingsPage?: boolean;
 };
 
@@ -128,6 +129,7 @@ export function buildDashboardNavSections({
   organizationId = null,
   cloudCoding = false,
   orgSecrets = false,
+  orgSettingsNavigation = false,
   workbotSettingsPage = false,
 }: BuildDashboardNavSectionsInput): DashboardNavSection[] {
   const workbotOff = workbotEntry.kind === "off";
@@ -171,26 +173,8 @@ export function buildDashboardNavSections({
           : []),
       ]
     : [];
-  const settingsChildren: DashboardNavChild[] = orgSlug
-    ? [
-        ...[
-          { href: getOrgSettingsRoute(orgSlug), label: "General" },
-          { href: getDiagnosticsRoute(orgSlug), label: "Diagnostics" },
-          { href: getBillingRoute(orgSlug), label: "Billing" },
-          { href: getApiKeysRoute(orgSlug), label: "API Keys" },
-        ].filter((item) => canOpen(item.href)),
-        ...permissionsNavChildren(orgSlug, access, canOpen(getMembersRoute(orgSlug))),
-        ...authSecurityNavChildren(orgSlug, access),
-        ...(canOpen(getMarketplacesRoute(orgSlug))
-          ? [{ href: getMarketplacesRoute(orgSlug), label: "Advanced" }]
-          : []),
-        ...(canOpen(getConfigRoute(orgSlug))
-          ? [{ href: getConfigRoute(orgSlug), label: "Config" }]
-          : []),
-        ...(capabilities.mcpConnections && canOpen(getToolTesterRoute(orgSlug))
-          ? [{ href: getToolTesterRoute(orgSlug), label: "Tool Tester" }]
-          : []),
-      ]
+  const settingsChildren = orgSlug
+    ? buildSettingsNavChildren(orgSlug, access, capabilities, canOpen, orgSettingsNavigation)
     : [];
   const settingsGroup: DashboardNavItem | null = settingsChildren.length > 0
     ? {
@@ -249,6 +233,30 @@ export function buildPersonalPagesSection({
 
 const PERSONAL_PAGES_LABEL = "Yours";
 
+function buildSettingsNavChildren(
+  orgSlug: string,
+  access: DenOrgAccessFlags,
+  capabilities: DenOrgCapabilities,
+  canOpen: (href: string) => boolean,
+  orgSettingsNavigation: boolean,
+): DashboardNavChild[] {
+  const gated = (href: string, label: string): DashboardNavChild[] => canOpen(href) ? [{ href, label }] : [];
+  const general = gated(getOrgSettingsRoute(orgSlug), "General");
+  const diagnostics = gated(getDiagnosticsRoute(orgSlug), "Diagnostics");
+  const billing = gated(getBillingRoute(orgSlug), "Billing");
+  const apiKeys = gated(getApiKeysRoute(orgSlug), "API Keys");
+  const permissions = permissionsNavChildren(orgSlug, access, canOpen(getMembersRoute(orgSlug)));
+  const authSecurity = authSecurityNavChildren(orgSlug, access);
+  const advanced = gated(getMarketplacesRoute(orgSlug), "Advanced");
+  const config = gated(getConfigRoute(orgSlug), "Config");
+  const toolTester = capabilities.mcpConnections ? gated(getToolTesterRoute(orgSlug), "Tool Tester") : [];
+
+  return (orgSettingsNavigation
+    ? [general, billing, permissions, authSecurity, apiKeys, config, toolTester, diagnostics, advanced]
+    : [general, diagnostics, billing, apiKeys, permissions, authSecurity, advanced, config, toolTester]
+  ).flat();
+}
+
 function permissionsNavChildren(orgSlug: string, access: DenOrgAccessFlags, membersOpen: boolean): DashboardNavChild[] {
   return access.canViewPermissions && !membersOpen ? [{ href: getPermissionsRoute(orgSlug), label: "Roles" }] : [];
 }
@@ -273,7 +281,7 @@ const PAGE_KEYWORDS: Record<string, string[]> = {
   Deployments: ["aws", "self-hosted", "byoc", "install", "health", "status"],
   Dashboards: ["boards", "apps"],
   Diagnostics: ["health", "status", "services", "readiness", "debug", "troubleshooting", "desktop startup"],
-  General: ["organization", "workspace"],
+  General: ["organization", "workspace", "org settings", "organization name", "organization ID", "allowed email domains", "desktop updates", "approved web origins"],
   Home: ["dashboard", "start", "download", "api keys", "spend"],
   Members: ["people", "users", "invite", "teams", "roles", "agent permissions", "commands", "websites", "allow list", "block list", "desktop", "prompt suggestions"],
   Models: ["llm", "provider", "byok", "api key"],

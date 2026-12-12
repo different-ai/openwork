@@ -489,6 +489,7 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
     personalAgents: orgFeatureEnabled(orgContext, "personalAgents"),
     cloudCoding: orgFeatureEnabled(orgContext, "cloudCoding"),
     orgSecrets: orgFeatureEnabled(orgContext, "orgSecrets"),
+    orgSettingsNavigation: orgFeatureEnabled(orgContext, "orgSettingsNavigation"),
     workbotSettingsPage: orgFeatureEnabled(orgContext, "workbotSettingsPage"),
     canManageDeploymentServices: orgContext?.canManageDeploymentServices === true,
 

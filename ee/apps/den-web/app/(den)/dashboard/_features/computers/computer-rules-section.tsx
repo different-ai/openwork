@@ -76,7 +76,7 @@ function scrollToComputersAnchor(node: HTMLDivElement | null) {
 
 export function ComputerRulesSection({ orgId, canEdit }: { orgId: string; canEdit: boolean }) {
   const sandboxId = useId();
-  return <div ref={scrollToComputersAnchor} id="computers" data-testid="computer-rules" className="mt-6 scroll-mt-6">
+  return <div ref={scrollToComputersAnchor} id="computers" tabIndex={-1} data-testid="computer-rules" className="mt-6 scroll-mt-6">
     <ItemSection variant="rule" title="Computers">
       <RemoteAccessSetting orgId={orgId} hideSectionHeading />
       <RunCodeRule orgId={orgId} canEdit={canEdit} />
