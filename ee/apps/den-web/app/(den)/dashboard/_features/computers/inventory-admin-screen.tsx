@@ -47,7 +47,7 @@ const TAB_HOOKS: Record<OrganizationComputerInventoryTab, typeof DesktopsTabHook
   desktops: DesktopsTabHook, cloud: CloudTabHook, attention: AttentionTabHook, former: FormerTabHook,
 };
 
-export function OrganizationInventoryScreen({ scope, orgSlug, canDisconnect }: { scope: InventoryScope; orgSlug: string | null; canDisconnect: boolean }) {
+export function OrganizationInventoryScreen({ scope, orgSlug, canDisconnect, dedicatedSettings }: { scope: InventoryScope; orgSlug: string | null; canDisconnect: boolean; dedicatedSettings?: string }) {
   const filters = readInventoryFilters(useSearchParams());
   const query = useOrganizationInventory(scope, filters);
   const refresh = useRefreshInventory(scope);
@@ -64,8 +64,11 @@ export function OrganizationInventoryScreen({ scope, orgSlug, canDisconnect }: {
 
   return <section className={`min-w-0 ${inventoryText}`} data-testid="computer-inventory" aria-busy={query.isFetching}>
     <InventoryHeader title="Computers" refreshing={query.isFetching} onRefresh={() => void refresh()} />
-    {metadata ? <p className={`mb-4 ${secondaryText}`} data-testid="computer-inventory-rules">
-      {computerRulesLine(metadata.rules)}{" "}<Link href={`${getOrgSettingsRoute(orgSlug)}#computers`} className={`underline underline-offset-2 ${focusRing}`}>Change rules</Link>
+    {metadata || dedicatedSettings ? <p className={`mb-4 ${secondaryText}`} data-testid="computer-inventory-rules">
+      {metadata ? computerRulesLine(metadata.rules) : null}{" "}
+      <Link href={dedicatedSettings ?? `${getOrgSettingsRoute(orgSlug)}#computers`} className={`underline underline-offset-2 ${focusRing}`}>
+        {dedicatedSettings ? "Computer settings" : "Change rules"}
+      </Link>
     </p> : query.isPending ? <InventoryRulesSkeleton /> : null}
     <UnderlineTabs activeTab={filters.tab} tabs={tabs} showZeroCounts className="[&_[role=tab]]:relative"
       onChange={(tab) => { if (tab !== filters.tab) changeInventoryUrl({ tab, page: 1, computer: "" }); }} />

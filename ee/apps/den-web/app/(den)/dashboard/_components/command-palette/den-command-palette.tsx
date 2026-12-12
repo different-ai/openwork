@@ -8,6 +8,7 @@ import {
   Box,
   CalendarClock,
   FileText,
+  Laptop,
   MessageSquare,
   type LucideIcon,
 } from "lucide-react";
@@ -16,6 +17,7 @@ import { useEffect, useMemo, useState } from "react";
 import { buildDenFeedbackUrl } from "../../../_lib/feedback";
 import {
   type DenOrgCapabilities,
+  computerSettingsRoute,
   getAutomationsRoute,
   getOrgAccessFlags,
   getPluginRoute,
@@ -178,9 +180,17 @@ export function DenCommandPalette({ open, onOpenChange, interceptNavigation }: D
       myBot: myAgentAvailable(orgContext),
       connectedApps,
     });
-    return flattenNavigationForSearch([...sections, personal])
+    const pages: PaletteEntry[] = flattenNavigationForSearch([...sections, personal])
       .filter((entry) => entry.href !== "#")
       .map((entry) => ({ ...entry, hint: entry.section }));
+    const href = computerSettingsRoute(orgContext, access);
+    if (href) {
+      pages.push({ id: "page:computer-settings", label: "Computer settings", href, icon: Laptop, hint: "Computers", keywords: ["remote access", "other devices", "run code"] });
+      if (orgFeatureEnabled(orgContext, "sandboxLink")) {
+        pages.push({ id: "page:sandboxes", label: "Where sandboxes run", href: `${href}#sandboxes`, icon: Laptop, hint: "Computers", keywords: ["sandbox hosting", "sandbox connection"] });
+      }
+    }
+    return pages;
   }, [
     access,
     activeOrg?.slug,

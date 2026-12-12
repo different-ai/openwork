@@ -7,6 +7,7 @@ import { permissionLockReason } from "../../../_lib/den-org";
 import { markFeatureUsed } from "../../../_lib/feature-usage";
 import { ORG_SCOPE_HEADER } from "../../../_lib/org-scope";
 import { useOrgDashboard } from "../../_providers/org-dashboard-provider";
+import { loadComputerSettings } from "./computer-settings-request";
 import { inventoryOrganizationKey } from "./inventory-data";
 
 const settingsPath = "/v1/org/computer-rules";
@@ -34,7 +35,10 @@ async function requestRules(orgId: string, input: { runCode: RunCodeChoice } | u
 }
 
 export function useOrganizationComputerRules(orgId: string) {
-  return useQuery({ queryKey: computerRulesQueryKey(orgId), retry: false, queryFn: ({ signal }) => requestRules(orgId, undefined, signal) });
+  return useQuery({
+    queryKey: computerRulesQueryKey(orgId), retry: false, networkMode: "always",
+    queryFn: ({ signal }) => loadComputerSettings(signal, (request) => requestRules(orgId, undefined, request)),
+  });
 }
 
 export function useSaveComputerRunCodeRule(orgId: string) {
