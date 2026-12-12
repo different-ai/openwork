@@ -147,6 +147,78 @@ for (const selector of ["displayName", "ids", "batch", "default", "linked"]) {
   });
 }
 
+async function createSessionsFromCaller(args: Record<string, unknown>, callerModel: Record<string, unknown> | null) {
+  const writes: Array<{ path: string; body: unknown }> = [];
+  const bridge = await createV2ContextBridge(async (path, init) => {
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    let response: Response;
+    if (path === "/workspaces") {
+      response = Response.json({ items: [{ id: "ws1", name: "Test", path: "/work" }] });
+    } else if (path === "/workspace/ws1/opencode2/api/session/caller") {
+      response = Response.json({ data: { id: "caller", title: "Caller", ...(callerModel ? { model: callerModel } : {}) } });
+    } else if (path === "/experimental/ui-control/request") {
+      response = body.kind === "query" && body.input.id === "models.list"
+        ? Response.json({ ok: true, id: "models.list", effects: { data: "read", ui: "none", external: false }, result: {
+          ok: true, workspaceId: "ws1", models: [{
+            providerId: "test-provider", modelId: "test-model", displayName: "Test Model", providerName: "Test Provider", available: true,
+          }],
+        } })
+        : body.kind === "query"
+          ? Response.json({ ok: false, id: body.input.id, error: `Unknown query: ${body.input.id}`, code: "unavailable" })
+          : Response.json({ ok: true });
+    } else if (init?.method === "POST") {
+      writes.push({ path, body });
+      if (path === "/workspace/ws1/opencode2/api/session") {
+        response = Response.json({ data: { id: "created", title: body.title, model: body.model } });
+      } else if (path === "/workspace/ws1/opencode2/api/session/created/model") {
+        response = new Response(null, { status: 204 });
+      } else {
+        response = Response.json({ ok: true });
+      }
+    } else {
+      throw new Error(`Unexpected host request ${init?.method ?? "GET"} ${path}`);
+    }
+    return readHostResponse(response);
+  });
+  try {
+    const response = await fetch(bridge.url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${bridge.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "openwork_execute", sessionId: "caller", input: { id: "session.create", args } }),
+    });
+    return { receipt: await response.json(), writes };
+  } finally {
+    await bridge.close();
+  }
+}
+
+test("session.create starts new sessions on the calling session's model when the call names none", async () => {
+  const callerModel = { providerID: "caller-provider", id: "caller-model", variant: "max" };
+  const sessions = [{ title: "Investigate the issue", prompt: "Start the investigation" }];
+  const { receipt, writes } = await createSessionsFromCaller({ workspaceId: "ws1", sessions }, callerModel);
+  assert.equal(receipt.result?.ok, true, JSON.stringify(receipt));
+  assert.deepEqual(writes.slice(0, 2), [
+    { path: "/workspace/ws1/opencode2/api/session", body: { title: "Investigate the issue", model: callerModel } },
+    { path: "/workspace/ws1/opencode2/api/session/created/model", body: { model: callerModel } },
+  ]);
+  assert.deepEqual(receipt.result.created[0].model, { providerId: "caller-provider", modelId: "caller-model", variant: "max" });
+
+  // A model named in the call still wins over the caller's.
+  const chosen = { providerId: "test-provider", modelId: "test-model", variant: "high" };
+  const named = await createSessionsFromCaller({ workspaceId: "ws1", sessions: [{ ...sessions[0], model: chosen }] }, callerModel);
+  assert.equal(named.receipt.result?.ok, true, JSON.stringify(named.receipt));
+  assert.deepEqual(named.writes[0], { path: "/workspace/ws1/opencode2/api/session", body: {
+    title: "Investigate the issue", model: { providerID: "test-provider", id: "test-model", variant: "high" },
+  } });
+});
+
+test("session.create shows the sessions shape when a title and prompt are passed at the top level", async () => {
+  const { receipt, writes } = await createSessionsFromCaller({ workspaceId: "ws1", title: "Investigate", prompt: "Start" }, null);
+  assert.equal(receipt.ok, false, JSON.stringify(receipt));
+  assert.match(receipt.error, /\{ "sessions": \[\{ "title": "…", "prompt": "…" \}\] \}/);
+  assert.deepEqual(writes, []);
+});
+
 test("a created session carries no metadata other than a well-formed link to its parent", async () => {
   const bodies: unknown[] = [];
   const post = async (_path: string, body: Record<string, unknown>) => {
