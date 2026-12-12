@@ -1,5 +1,7 @@
 # Secret handles: what was verified on the real app
 
+> Historical run: the toolbar dialog has since been removed. The current browser proof checks that the key is absent and page controls still work.
+
 This records the final end-to-end run of secret handles on the OpenWork desktop app,
 what it proved, and what it did not. The feature itself is described in
 [secret-handles.md](./secret-handles.md).
