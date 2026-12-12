@@ -165,9 +165,20 @@ export function featureAvailableOn(key: FeatureKey, deployment: FeatureDeploymen
   return featureDefinition(key).deployments.includes(deployment)
 }
 
-/** Features that exist on this deployment; the only ones with a Helm key there. */
+export function featureGraduatedOn(key: FeatureKey, deployment: FeatureDeployment): boolean {
+  return featureDefinition(key).graduatedOn?.includes(deployment) === true
+}
+
+export function featureConfigurableOn(key: FeatureKey, deployment: FeatureDeployment): boolean {
+  return featureAvailableOn(key, deployment) && !featureGraduatedOn(key, deployment)
+}
+
+export function rolloutCatalogKeys(deployment: FeatureDeployment): FeatureKey[] {
+  return FEATURE_KEYS.filter((key) => !featureGraduatedOn(key, deployment))
+}
+
 export function availableFeatureKeys(deployment: FeatureDeployment): FeatureKey[] {
-  return FEATURE_KEYS.filter((key) => featureAvailableOn(key, deployment))
+  return FEATURE_KEYS.filter((key) => featureConfigurableOn(key, deployment))
 }
 
 /**
@@ -230,6 +241,9 @@ export function resolveFeature(key: FeatureKey, context: FeatureContext): Resolv
   if (!featureAvailableOn(key, context.deployment)) {
     return { ...base, enabled: false, source: "unavailable", overrideApplies: false }
   }
+  if (featureGraduatedOn(key, context.deployment)) {
+    return { key, enabled: true, everyone: true, killed: false, lock: null, override: null, source: "everyone", overrideApplies: false }
+  }
   if (killed) return { ...base, enabled: false, source: "killed", overrideApplies: false }
   if (lock !== null) return { ...base, enabled: lock, source: "lock", overrideApplies: false }
   const memberOverride = context.memberOverrides?.[key]
@@ -270,6 +284,7 @@ export function parseFeatureEnvironment(env: Record<string, string | undefined>)
       problems.push({ variable, message: "is not a known feature and is ignored.", fatal: false })
       continue
     }
+    if (featureGraduatedOn(key, deployment)) continue
     if (value !== "true" && value !== "false") {
       problems.push({ variable, message: `must be "true", "false" or empty, got "${value}".`, fatal: true })
       continue

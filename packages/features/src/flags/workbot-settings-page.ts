@@ -9,5 +9,6 @@ export default defineFeature({
   author: "benjaminshafii",
   docs: "docs/features/workbot-settings-page/README.md",
   deployments: ["cloud", "self_hosted"],
+  graduatedOn: ["cloud"],
   default: false,
 })

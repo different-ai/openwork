@@ -8,6 +8,9 @@ import {
   featuresByCategory,
   featureDocsUrl,
   featureAvailableOn,
+  featureConfigurableOn,
+  featureGraduatedOn,
+  rolloutCatalogKeys,
   featureKeySchema,
   featureLockEnvName,
   mapFeatures,
@@ -27,10 +30,31 @@ test("without stored state, every feature follows its deployment availability an
     for (const key of FEATURE_KEYS) {
       const resolved = resolveFeature(key, { ...base, deployment })
       const available = featureAvailableOn(key, deployment)
-      assert.equal(resolved.enabled, available && FEATURES[key].default, `${deployment}: ${key}`)
+      const graduated = featureGraduatedOn(key, deployment)
+      if (graduated) assert.ok(available, `${deployment}: ${key} must be supported before graduation`)
+      assert.equal(resolved.enabled, graduated || (available && FEATURES[key].default), `${deployment}: ${key}`)
       assert.equal(resolved.source, available ? "everyone" : "unavailable", `${deployment}: ${key}`)
-      assert.equal(resolved.overrideApplies, available, `${deployment}: ${key}`)
+      assert.equal(resolved.overrideApplies, available && !graduated, `${deployment}: ${key}`)
     }
+  }
+})
+
+test("Cloud graduation ignores stale controls while self-hosted keeps its rollout", () => {
+  for (const key of ["automationSimpleReview", "workbotSettingsPage"] as const) {
+    const lock = { [featureLockEnvName(key)]: "false" }
+    assert.equal(parseFeatureEnvironment({ ...lock, DEN_DEPLOYMENT: "cloud" }).locks[key], undefined)
+    assert.equal(parseFeatureEnvironment({ ...lock, DEN_DEPLOYMENT: "self_hosted" }).locks[key], false)
+    assert.equal(featureConfigurableOn(key, "cloud"), false)
+    assert.equal(rolloutCatalogKeys("cloud").includes(key), false)
+    assert.deepEqual(resolveFeature(key, { ...base, locks: { [key]: false }, overrides: { [key]: false },
+      memberOverrides: { [key]: false }, rollouts: { [key]: { enabled: false, killed: true } } }), {
+      key, enabled: true, everyone: true, killed: false, override: null, lock: null, source: "everyone", overrideApplies: false,
+    })
+    const local = { ...base, deployment: "self_hosted" } as const
+    assert.ok(rolloutCatalogKeys(local.deployment).includes(key))
+    assert.equal(resolveFeature(key, local).enabled, false)
+    assert.equal(resolveFeature(key, { ...local, memberOverrides: { [key]: true } }).enabled, true)
+    assert.equal(resolveFeature(key, { ...local, locks: { [key]: true }, rollouts: { [key]: { enabled: true, killed: true } } }).enabled, false)
   }
 })
 
