@@ -57,6 +57,11 @@ export const CHECKS = [
     fix: "Stop retired commands from reading native history or rewriting the journal; keep explicit transcript reads intact.",
   },
   {
+    name: "den-env-parity",
+    command: ["pnpm", "--filter", "@openwork-ee/den-api", "test:env"],
+    fix: "Review changed installation settings. Only regenerate fixtures with env:parity:write for intentional changes.",
+  },
+  {
     name: "den-remote-session-report",
     command: ["pnpm", "--filter", "@openwork-ee/den-api", "test:remote-session-report"],
     fix: "Classify report replays, stale progress and retirement without exposing another runner's command state.",

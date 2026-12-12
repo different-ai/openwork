@@ -31,6 +31,7 @@ test("the checks CI requires are the commands pnpm check runs", () => {
     "pnpm --dir apps/desktop test:updater",
     "pnpm --dir apps/desktop test:session-runner",
     "pnpm --filter @openwork-ee/den-api test:remote-session-report",
+    "pnpm --filter @openwork-ee/den-api test:env",
     "pnpm --dir apps/server exec tsx --conditions=development --test test/desktop-update-mode-cache.test.ts",
     "pnpm --dir apps/app exec bun test --isolate tests/electron-updater-managed.test.tsx tests/electron-updater-check-now.test.ts tests/electron-updater-install-policy.test.ts",
     "node scripts/check-outbound-access.mjs",

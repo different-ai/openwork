@@ -309,6 +309,8 @@ jobs:
           pnpm --filter @openwork-ee/den-api exec node --import tsx --test test/server-supplementary-text.test.ts
       - name: Test Slack file uploads against a mocked Slack
         run: pnpm --filter @openwork-ee/den-api test:slack-uploads
+      - name: Check Den installation settings against existing environments
+        run: pnpm --filter @openwork-ee/den-api test:env
       - name: Test Den remote session report classification
         run: pnpm --filter @openwork-ee/den-api test:remote-session-report
       - name: Wait for MySQL
