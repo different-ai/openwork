@@ -20,7 +20,7 @@ export async function computersLaptopToLaptop(seed: Seed, { place }: { place: Pl
   if (surfaces !== "/private/tmp/ow-c2a-surfaces") throw new Error("Set OPENWORK_EVAL_SURFACES_DIR=/private/tmp/ow-c2a-surfaces to keep personal paths out of the proof.");
   const stack = new AsyncDisposableStack();
   try {
-    const den = await seed.den({ web: true, org: {
+    const den = await seed.den({ web: true, env: { DEN_DEPLOYMENT: "self_hosted" }, org: {
       name: "Northwind Studio", admin: { name: "Platform operator" },
       members: { maya: { name: "Maya Okafor" }, priya: { name: "Priya Nair" } },
     } });

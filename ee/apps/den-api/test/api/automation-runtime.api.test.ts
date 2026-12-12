@@ -4,7 +4,7 @@ import { automationRevisionDigest } from "@openwork/automations"
 import { AUTOMATION_CLOUD_DEFAULT_MODEL, AUTOMATION_FREE_MODEL, automationDetailSchema, automationRunReceiptSchema, automationRunSchema } from "@openwork/types/automations"
 import { bootDen, field, summary } from "./harness.js"
 
-const den = await bootDen({ env: { DEN_HEADLESS_RUNNER_URL: "http://127.0.0.1:9", DEN_HEADLESS_RUNNER_TOKEN: "r".repeat(32) } })
+const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud", DEN_HEADLESS_RUNNER_URL: "http://127.0.0.1:9", DEN_HEADLESS_RUNNER_TOKEN: "r".repeat(32) } })
 after(() => den.close())
 
 const { orgId, owner } = await den.createOrg(await den.signUp("Runtime Owner"), "Runtime fixture")
@@ -31,19 +31,15 @@ async function runReport() {
   return automationRunReceiptSchema.parse(read.body)
 }
 
-test("the default and existing revision stay at 15 minutes while the setting is off", async () => {
+test("Cloud creation and the initial run still default to 15 minutes", async () => {
   assert.equal(original.revision.maximumRuntimeMs, 900_000)
-  const denied = await request("PATCH", path, { maximumRuntimeMs: 3_600_000 })
-  assert.equal(denied.status, 404, summary(denied))
-  assert.deepEqual(denied.body, { error: "feature_disabled", feature: "automationHourRuntime" })
   assert.deepEqual((await request("GET", path)).body, created.body)
   const receipt = await runReport()
   originalRunId = receipt.run.id
   assert.equal(receipt.revision.maximumRuntimeMs, 900_000)
 })
 
-test("an owner explicitly saves a one-hour revision without changing the original or other owners' access", async () => {
-  assert.equal((await den.setFeature(orgId, "automationHourRuntime", true)).status, 200)
+test("an owner on Cloud can save a one-hour revision without rollout setup or access for other owners", async () => {
   const foreign = await den.as(other, orgId)("PATCH", path, { maximumRuntimeMs: 3_600_000 })
   assert.equal(foreign.status, 404, summary(foreign))
   const updated = await request("PATCH", path, { maximumRuntimeMs: 3_600_000 })
@@ -115,8 +111,7 @@ test("the setting does not imply a longer desktop or saved Workflow timeout", as
   assert.deepEqual(workflow.body, { error: "automation_runtime_cloud_agent_only" })
 })
 
-test("turning off the setting preserves saved limits and ordinary edits; lowering the limit is explicit", async () => {
-  assert.equal((await den.setFeature(orgId, "automationHourRuntime", false)).status, 200)
+test("ordinary edits preserve the saved limit and lowering it is explicit", async () => {
   const renamed = await request("PATCH", path, { name: "Renamed report" })
   assert.equal(renamed.status, 200, summary(renamed))
   assert.equal(automationDetailSchema.parse(renamed.body).revision.maximumRuntimeMs, 3_600_000)
@@ -133,9 +128,6 @@ test("turning off the setting preserves saved limits and ordinary edits; lowerin
     assert.deepEqual(refusedMove.body, { error: "automation_runtime_cloud_agent_only" })
   }
   assert.deepEqual((await request("GET", path)).body, beforeMove.body)
-  const refused = await request("PATCH", path, { maximumRuntimeMs: 900_000 })
-  assert.equal(refused.status, 404, summary(refused))
-  assert.equal((await den.setFeature(orgId, "automationHourRuntime", true)).status, 200)
   const lowered = await request("PATCH", path, { maximumRuntimeMs: 900_000 })
   assert.equal(lowered.status, 200, summary(lowered))
   assert.equal(automationDetailSchema.parse(lowered.body).revision.maximumRuntimeMs, 900_000)

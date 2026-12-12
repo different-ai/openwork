@@ -1,8 +1,8 @@
 # Computers
 
-`computers` is off by default on cloud and self-hosted deployments. Owner: `benjaminshafii`.
+`computers` is generally available on OpenWork Cloud and remains off by default on self-hosted deployments. Cloud rollout overrides no longer apply. Owner: `benjaminshafii`.
 
-A computer is a place work can run: a personal Mac, PC or Linux desktop, a registered cloud computer, or Workbot's cloud computer. With the flag on, Den shows one row per computer, and a chat can use its file and shell tools on another computer the same person owns: their other laptop through its sandbox, or their registered cloud computer. Admins get rules, revoke and activity for that access.
+A computer is a place work can run: a personal Mac, PC or Linux desktop, a registered cloud computer, or Workbot's cloud computer. When Computers is available, Den shows one row per computer, and a chat can use its file and shell tools on another computer the same person owns: their other laptop through its sandbox, or their registered cloud computer. Admins can set access rules, revoke access, and view access activity.
 
 ## Who can send work where
 
@@ -16,19 +16,19 @@ A computer can send and take work at the same time. Work never hops: the compute
 
 ## The two Den pages
 
-Flag off, My Computers lists every sign-in. The same MacBook signed in five times is five rows, and each Workbot conversation is a row.
+On a self-hosted deployment with `computers` off, My Computers lists every sign-in. The same MacBook signed in five times is five rows, and each Workbot conversation is a row.
 
 ![My Computers before](my-computers-before.png)
 
-Flag on, it lists computers.
+On OpenWork Cloud, or on a self-hosted deployment with `computers` on, it lists computers.
 
 ![My Computers after](my-computers-after.png)
 
-The admin page before: every sign-in, cloud computers that read "Not checked yet", and a separate OpenWork instances table.
+The legacy admin page shows every sign-in, cloud computers that read "Not checked yet", and a separate OpenWork instances table.
 
 ![Computers before](computers-before.png)
 
-After: tabs with counts, one line for the organization rules, and older computers behind **Show older**.
+The new admin page has tabs with counts, one line for the organization rules, and older computers behind **Show older**.
 
 ![Computers after](computers-after.png)
 
@@ -248,7 +248,7 @@ Every allowed sender gets the same folders.
 
 ## Try it
 
-Enable the flag for a test organization in `/admin`. Open **My Computers** and **Manage > Computers** in Den.
+On OpenWork Cloud, open **My Computers** and **Manage > Computers** in Den without setting a rollout override. On a self-hosted deployment, enable `computers` for a test organization in `/admin` first.
 
 Laptop to laptop: sign in to OpenWork on two computers as the same person. On the one that takes work, open **Settings > Devices**, turn on **Let my other computers run code here (in the sandbox)**, share a folder and allow the other computer. On the other, ask "List the files in my website folder on Studio Mac" using your computer's name. The chat asks for approval as it would locally.
 
@@ -256,8 +256,10 @@ Cloud: set `DAYTONA_API_KEY` or `FREESTYLE_API_KEY` for the local server and reg
 
 ![Access dialog in desktop Settings](devices-dialog.png)
 
-## Turning it off
+## Turning it off on self-hosted deployments
 
-Both Den pages return to their previous screens and the settings sections disappear. Member, source and runner routes return 404. Within about half a minute, `runs_on` and routing disappear on the next prompt, bound chats run locally again, and a computer that was taking work stops asking for it. The desktop stops sending the machine key and stops advertising that it can take work. Stored choices, rules, shared folders and machine keys stay.
+If the rollout is turned off on a self-hosted deployment, both Den pages return to their previous screens and the settings sections disappear. Member, source and runner routes return 404. Within about half a minute, `runs_on` and routing disappear on the next prompt, bound chats run locally again, and a computer that was taking work stops asking for it. The desktop stops sending the machine key and stops advertising that it can take work. Stored choices, rules, shared folders and machine keys stay.
+
+On OpenWork Cloud, admins can still turn off running code from other computers in Organization settings, and owners can still revoke access to their own computers.
 
 Watch for authorize refusals and provider errors in the local server log, and `computer_command` rows that end `expired` or stay `claimed` in Den.

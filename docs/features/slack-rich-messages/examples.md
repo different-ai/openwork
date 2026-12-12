@@ -5,13 +5,13 @@ organizations (`evals/packages/open-workplace`, "Open Slack"): it checks each bl
 and draws it from the Block Kit reference. None of these messages was sent to a real Slack workspace, so spacing, type
 and anything Slack decides for itself (wrapping, truncation, notifications) are not shown.
 
-Each picture is the message OpenWork's own code produced for the input above it. "Flag on" and "flag off" are the
-same branch with `slackRichMessages` on or off for the member; they are not a comparison with another branch.
+Each picture is the message OpenWork's own code produced for the input above it. Cloud has components by default.
+The text-only examples show what self-hosted Den sends when `slackRichMessages` is off.
 
 Regenerate with `pnpm --filter @openwork-ee/den-api slack:examples`. This file and its pictures are written by
 `ee/apps/den-api/scripts/slack-rich-examples.ts`, so an input here is always the one that made its picture.
 
-## A status report with a table (flag on)
+## A status report with a table (with components)
 
 **Where:** A chat or Automation sending with `slack_send_as_bot`
 
@@ -80,9 +80,9 @@ Regenerate with `pnpm --filter @openwork-ee/den-api slack:examples`. This file a
 }
 ````
 
-![A status report with a table, flag on, drawn by the sample renderer](./status-report.png)
+![A status report with a table, with components, drawn by the sample renderer](./status-report.png)
 
-## The same report (flag off)
+## The same report (without components)
 
 **Where:** A chat or Automation sending with `slack_send_as_bot`
 
@@ -97,9 +97,9 @@ Regenerate with `pnpm --filter @openwork-ee/den-api slack:examples`. This file a
 }
 ````
 
-![The same report, flag off, drawn by the sample renderer](./status-report-flag-off.png)
+![The same report, without components, drawn by the sample renderer](./status-report-flag-off.png)
 
-## Pipeline by stage, answered in a thread (flag on)
+## Pipeline by stage, answered in a thread (with components)
 
 **Where:** The Slack assistant's answer to a mention or DM
 
@@ -137,9 +137,9 @@ Two deals moved forward this week and one slipped: **Northwind** is waiting on t
 ```
 ````
 
-![Pipeline by stage, answered in a thread, flag on, drawn by the sample renderer](./pipeline-answer.png)
+![Pipeline by stage, answered in a thread, with components, drawn by the sample renderer](./pipeline-answer.png)
 
-## A meeting follow-up with action items and owners (flag on)
+## A meeting follow-up with action items and owners (with components)
 
 **Where:** A chat or Automation sending with `slack_send_as_bot`
 
@@ -213,9 +213,9 @@ Two deals moved forward this week and one slipped: **Northwind** is waiting on t
 }
 ````
 
-![A meeting follow-up with action items and owners, flag on, drawn by the sample renderer](./meeting-follow-up.png)
+![A meeting follow-up with action items and owners, with components, drawn by the sample renderer](./meeting-follow-up.png)
 
-## A daily brief from Your agent (flag on)
+## A daily brief from Your agent (with components)
 
 **Where:** Your agent's first check of the day
 
@@ -237,9 +237,9 @@ Two deals moved forward this week and one slipped: **Northwind** is waiting on t
 }
 ````
 
-![A daily brief from Your agent, flag on, drawn by the sample renderer](./daily-brief.png)
+![A daily brief from Your agent, with components, drawn by the sample renderer](./daily-brief.png)
 
-## An Automation result with a button to open it in OpenWork (flag on)
+## An Automation result with a button to open it in OpenWork (with components)
 
 **Where:** An Automation run sending with `slack_send_as_bot`
 
@@ -290,9 +290,9 @@ Two deals moved forward this week and one slipped: **Northwind** is waiting on t
 }
 ````
 
-![An Automation result with a button to open it in OpenWork, flag on, drawn by the sample renderer](./automation-result.png)
+![An Automation result with a button to open it in OpenWork, with components, drawn by the sample renderer](./automation-result.png)
 
-## An approval with buttons (flag on)
+## An approval with buttons (with components)
 
 **Where:** The Slack assistant asking before it sends something
 
@@ -318,13 +318,13 @@ Here's the reply to Dana, ready to go:
 ```
 ````
 
-![An approval with buttons, flag on, drawn by the sample renderer](./approval-choice.png)
+![An approval with buttons, with components, drawn by the sample renderer](./approval-choice.png)
 
-Flag on, after the member presses **Send it**. This picture shows the buttons being replaced and nothing more: "Send it" is queued as their next request, and no follow-up run happened here.
+After the member presses **Send it**. This picture shows the buttons being replaced and nothing more: "Send it" is queued as their next request, and no follow-up run happened here.
 
 ![An approval with buttons, answered, drawn by the sample renderer](./approval-choice-chosen.png)
 
-## An app needs reconnecting (flag on)
+## An app needs reconnecting (with components)
 
 **Where:** Your agent, when a source it reads stops working
 
@@ -344,9 +344,9 @@ Flag on, after the member presses **Send it**. This picture shows the buttons be
 }
 ````
 
-![An app needs reconnecting, flag on, drawn by the sample renderer](./needs-connection.png)
+![An app needs reconnecting, with components, drawn by the sample renderer](./needs-connection.png)
 
-## An Automation that could not run (flag on)
+## An Automation that could not run (with components)
 
 **Where:** An Automation run sending with `slack_send_as_bot`
 
@@ -376,9 +376,9 @@ Flag on, after the member presses **Send it**. This picture shows the buttons be
 }
 ````
 
-![An Automation that could not run, flag on, drawn by the sample renderer](./automation-blocked.png)
+![An Automation that could not run, with components, drawn by the sample renderer](./automation-blocked.png)
 
-## A finished desktop task with a table (flag on)
+## A finished desktop task with a table (with components)
 
 **Where:** Work handed to the desktop from Slack, when it finishes
 
@@ -400,9 +400,9 @@ I went through the contracts folder and the CRM export. Three renew next month a
 Tailspin is the only one I couldn't finish: the 2027 price list isn't in the folder yet.
 ````
 
-![A finished desktop task with a table, flag on, drawn by the sample renderer](./desktop-handoff.png)
+![A finished desktop task with a table, with components, drawn by the sample renderer](./desktop-handoff.png)
 
-## The same desktop result (flag off)
+## The same desktop result (without components)
 
 **Where:** Work handed to the desktop from Slack, when it finishes
 
@@ -424,4 +424,4 @@ I went through the contracts folder and the CRM export. Three renew next month a
 Tailspin is the only one I couldn't finish: the 2027 price list isn't in the folder yet.
 ````
 
-![The same desktop result, flag off, drawn by the sample renderer](./desktop-handoff-flag-off.png)
+![The same desktop result, without components, drawn by the sample renderer](./desktop-handoff-flag-off.png)

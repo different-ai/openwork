@@ -1,6 +1,6 @@
 # Slack components in messages from OpenWork (`slackRichMessages`)
 
-Feature key: `slackRichMessages` · Deployments: cloud and self-hosted · Default: off · Author: `benjaminshafii`.
+Generally available on Cloud without feature setup. On self-hosted Den, `slackRichMessages` is off by default and can be enabled in `/admin` › organization › Features.
 
 It needs the OpenWork app installed in Slack (`ee/apps/den-api/src/slack-assistant/README.md`). No new Slack scope and
 no manifest change: every component here is sent with `chat:write`, and interactivity was already on for feedback.
@@ -11,7 +11,7 @@ Until now every message the OpenWork app wrote to Slack was text: a Markdown blo
 desktop results (tables flattened into code blocks), plain `text` for `slack_send_as_bot` and Your agent. Agents had no
 way to ask for anything else and were never told what Slack can draw.
 
-With the feature on, one composer (`slack-assistant/rich-message.ts`) turns agent output into Slack blocks for every
+On Cloud, or on self-hosted Den with the feature enabled, one composer (`slack-assistant/rich-message.ts`) turns agent output into Slack blocks for every
 surface. It accepts two inputs and nothing else:
 
 - **Markdown** the agent already writes. A `#` or `##` heading becomes a header block, `---` a divider, a Markdown
@@ -23,9 +23,9 @@ surface. It accepts two inputs and nothing else:
 Pictures and the exact input for each: [example use cases](./examples.md). Every picture is drawn by the sample
 renderer (the sandbox's sample Slack), not by Slack.
 
-![A status report with a table, flag on, drawn by the sample renderer](./status-report.png)
+![A status report with a table drawn by the sample renderer](./status-report.png)
 
-| Surface | Feature off (unchanged) | Feature on |
+| Surface | Self-hosted default | Cloud or self-hosted with components enabled |
 | --- | --- | --- |
 | Slack assistant, live reply | Streamed Markdown text and task updates | Unchanged. Components belong to the final answer |
 | Slack assistant, final answer | One `markdown` block, 300 character notification | Header, real table, divider, context, fields, link buttons, picture, and one question with choice buttons |
@@ -48,7 +48,7 @@ own message. A press goes through two steps (`slack-assistant/choice.ts`):
    never calls Slack, so the acknowledgment does not wait on Slack.
 2. **The worker** settles the press on its next tick (`settleSlackChoice`). It tells anyone else privately "Only
    @member can answer this." It starts nothing, and says so privately, when the assistant is off, the channel is not
-   allowed, the deployment has no cloud runner, or `slackRichMessages` is now off for that member. Otherwise it records
+   allowed, the deployment has no cloud runner, or a self-hosted member no longer has `slackRichMessages`. Otherwise it records
    the label as that member's next request in the thread, in one transaction keyed by the message, so the first press
    wins. Then it replaces the buttons with "✅ @member chose Send it", always showing the recorded answer. A later
    press of another button is told which answer is already running.
@@ -104,8 +104,8 @@ time with the surface and Slack's error code.
 
 ## Try it
 
-1. In `/admin` › organization › Features, turn on **Slack: tables, buttons and sections in messages from OpenWork**.
-2. In a chat: "Send me my open issues on Slack as a table." The agent's `slack_send_as_bot` call now lists `components`.
+1. On self-hosted Den only, turn on **Slack: tables, buttons and sections in messages from OpenWork** in `/admin` › organization › Features.
+2. In a chat: "Send me my open issues on Slack as a table." The agent's `slack_send_as_bot` call lists `components`.
 3. In Slack: mention the app and ask for something tabular ("pipeline by stage"), or for a draft it should ask before
    sending.
 
@@ -113,13 +113,13 @@ Proof: `evals/proofs/slack-rich-messages.proof.test.ts` (Den, a sandbox organiza
 Unit tests: `ee/apps/den-api/test/slack-rich-message.test.ts`, `ee/apps/den-api/test/slack-rich-surfaces.test.ts`,
 `evals/packages/open-workplace/src/workshop-slack.test.mjs`.
 
-## Turning it off
+## Turning it off on self-hosted Den
 
-Off, or after the kill switch, every surface sends exactly what it sent before. Agents stop being told about
-components on their next message. A reply already in flight keeps its instructions but is delivered as text, so a
-`slack` block in it shows as a code block. A question already posted stops working too: the worker rechecks the
-member's flag when a button is pressed, starts nothing, leaves the buttons, and tells the member privately to reply in
-the thread instead.
+Turning off `slackRichMessages` restores text-only delivery. Agents stop being told about components on their next
+message. A reply already in flight keeps its instructions but is delivered as text, so a `slack` block in it shows
+as a code block. Where a runner handles choice buttons, the worker rechecks availability when a button is pressed.
+If components are off for that member, it starts nothing, leaves the buttons, and tells the member privately to
+reply in the thread instead.
 
 ## What to watch
 

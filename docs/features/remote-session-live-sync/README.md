@@ -2,12 +2,13 @@
 
 * Feature key: `remoteSessionLiveSync`
 * Deployments: `cloud`, `self_hosted`
-* Default: `false`
+* Cloud: generally available, with no rollout control
+* Self-hosted: off by default; existing settings are unchanged
 * Author: `@benjaminshafii`
 
 ## What changes
 
-When enabled for an organization or member:
+On Cloud, or when enabled on a self-hosted installation:
 
 1. **Durable session binding:** `remote-session:create` and `remote-session:attach` store the parent chat's `parent_session_id` and `parent_workspace_id` on `remote_session_command` in Den MySQL. Opening a chat or launching OpenWork on another device fetches its bound remote tasks in one indexed query instead of scraping loaded messages.
 2. **Short-lived transcript tail in Den MySQL:** Den stores the last 20 messages (capped at 32 KB UTF-8 bytes on write, expiring 24 hours after the last update) in `remote_session_tail` so opening a remote task paints from Den without waiting on a round-trip to the remote computer. Optional Redis read-through caching accelerates reads when `DATABASE_REDIS_URL` is configured.
@@ -20,9 +21,9 @@ When enabled for an organization or member:
 * Tails are also deleted immediately on computer disconnect, session detach, and organization or member removal.
 * Signing out on one device keeps the stored tails so the user's other devices retain fast opens.
 
-## Safe revert
+## Turning it off on self-hosted
 
-Turning `remoteSessionLiveSync` off immediately returns desktop and web clients to the existing status long-poll and on-demand `POST /v1/remote-sessions/read` flow. Connected OpenCode clients go back to asking for work every 3 seconds. No queued answers or tasks are lost. Existing remote tasks, unsent drafts, and full session histories on the target computer remain intact.
+On a self-hosted installation, turning `remoteSessionLiveSync` off returns desktop and web clients to the existing status long-poll and on-demand `POST /v1/remote-sessions/read` flow. Connected OpenCode clients go back to asking for work every 3 seconds. No queued answers or tasks are lost. Existing remote tasks, unsent drafts, and full session histories on the target computer remain intact.
 
 ## What to watch
 

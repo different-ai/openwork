@@ -137,7 +137,7 @@ function spread(values: readonly number[]) {
   return { slowest: sorted.at(-1) ?? 0, text: `${sorted.join(", ")} ms` };
 }
 
-client("an OpenCode client hears that work was queued for its owner the moment it is queued", async ({ world, probe, step, evidence }) => {
+client("a self-hosted OpenCode client hears about queued work immediately after opting into live sync", async ({ world, probe, step, evidence }) => {
   const SAMPLES = 5;
   const queueAtAnyMoment = async () => {
     const heard: number[] = [];

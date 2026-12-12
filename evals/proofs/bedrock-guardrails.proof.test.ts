@@ -1,19 +1,22 @@
 import { expect } from "vitest";
 import { spec } from "@openwork/testkit";
-import { BEDROCK_NAME, bedrockGuardrailsOffWorld, bedrockGuardrailsOnWorld } from "../worlds/bedrock-guardrails.ts";
+import { BEDROCK_NAME, bedrockGuardrailsCloudWorld, bedrockGuardrailsSelfHostedWorld } from "../worlds/bedrock-guardrails.ts";
 import { isRecord } from "../worlds/library.ts";
 
-const testOff = spec.world(bedrockGuardrailsOffWorld, { timeout: 600_000, resources: { surfaces: ["web"], services: ["den"] } });
-const testOn = spec.world(bedrockGuardrailsOnWorld, { timeout: 600_000, resources: { surfaces: ["web"], services: ["den"] } });
+const testSelfHosted = spec.world(bedrockGuardrailsSelfHostedWorld, { timeout: 600_000, resources: { surfaces: ["web"], services: ["den"] } });
+const testCloud = spec.world(bedrockGuardrailsCloudWorld, { timeout: 600_000, resources: { surfaces: ["web"], services: ["den"] } });
 const WITHIN = 60_000;
 const IDENTIFIER = "abc123def456";
 const VERSION = "3";
 const PAIR_ERROR = "Enter both the guardrail ID or ARN and its version, or leave both empty.";
 const ERROR_NOTICE = '[role="alert"][data-notice-tone="error"]';
 
-// The default-off organization is a separate seeded identity, not a browser-only flag override.
-testOff("an owner outside the Bedrock guardrail rollout keeps the existing provider editor", async ({ world, user, probe, step, evidence }) => {
+testSelfHosted("a self-hosted owner keeps the existing provider editor while Bedrock guardrails are disabled by default", async ({ world, user, probe, step, evidence }) => {
   await step("before: Bedrock still offers its existing key and region settings", async () => {
+    const { response, body } = await probe.api(world.den.admin, "/v1/org");
+    expect(response.status).toBe(200);
+    if (!isRecord(body) || !isRecord(body.features)) throw new Error("Expected organization features.");
+    expect(body.features.bedrockGuardrails).toBe(false);
     await user.see({ testId: "gateway-provider-save" }, { timeoutMs: WITHIN });
     await user.see({ testId: "gateway-setting-region" });
     const region = (await probe.dom('[data-testid="gateway-setting-region"][value="us-east-1"]')).elements.length;
@@ -21,7 +24,7 @@ testOff("an owner outside the Bedrock guardrail rollout keeps the existing provi
     evidence.recordAssertionEvidence("The existing provider editor is available", "Bedrock region us-east-1 and Save changes are visible.", region === 1);
     await user.screenshot();
   });
-  await step("the owner cannot see guardrail controls before rollout", async () => {
+  await step("the owner cannot see guardrail controls on the default self-hosted deployment", async () => {
     await user.notSee({ testId: "gateway-bedrock-guardrails" });
     const fields = (await probe.dom('[data-testid="gateway-setting-guardrailIdentifier"], [data-testid="gateway-setting-guardrailVersion"]')).elements.length;
     expect(fields).toBe(0);
@@ -36,11 +39,11 @@ testOff("an owner outside the Bedrock guardrail rollout keeps the existing provi
     expect(response.status).toBe(200);
     if (!isRecord(body) || !isRecord(body.inferenceProvider)) throw new Error("Expected saved Bedrock provider details.");
     expect(body.inferenceProvider.settings).toEqual({ region: "us-east-1" });
-    evidence.recordAssertionEvidence("The unrolled organization remains unchanged", "Reload keeps guardrails hidden; saved provider still has only region us-east-1.", response.status === 200);
+    evidence.recordAssertionEvidence("The self-hosted organization remains unchanged", "Reload keeps guardrails hidden; saved provider still has only region us-east-1.", response.status === 200);
   });
 });
 
-testOn("an owner in the rollout saves a Bedrock guardrail and reopens the same configuration", async ({ world, user, probe, step, evidence }) => {
+testCloud("a Cloud owner saves a Bedrock guardrail and reopens the same configuration without opting in", async ({ world, user, probe, step, evidence }) => {
   const readProvider = async () => {
     const { response, body } = await probe.api(world.den.admin, world.providerPath);
     expect(response.status).toBe(200);
@@ -48,7 +51,11 @@ testOn("an owner in the rollout saves a Bedrock guardrail and reopens the same c
     return body.inferenceProvider;
   };
 
-  await step("before: the opted-in owner sees an optional Bedrock guardrail with empty fields", async () => {
+  await step("before: the Cloud owner sees an optional Bedrock guardrail with empty fields", async () => {
+    const { response, body } = await probe.api(world.den.admin, "/v1/org");
+    expect(response.status).toBe(200);
+    if (!isRecord(body) || !isRecord(body.features)) throw new Error("Expected organization features.");
+    expect(body.features.bedrockGuardrails).toBe(true);
     await user.see({ testId: "gateway-bedrock-guardrails" }, { timeoutMs: WITHIN });
     await user.see({ testId: "gateway-setting-guardrailIdentifier" });
     await user.see({ testId: "gateway-setting-guardrailVersion" });

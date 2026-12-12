@@ -321,7 +321,7 @@ const EXAMPLES: Example[] = [
     },
     after: {
       slug: "approval-choice-chosen",
-      caption: "Flag on, after the member presses **Send it**. This picture shows the buttons being replaced and nothing more: \"Send it\" is queued as their next request, and no follow-up run happened here.",
+      caption: "After the member presses **Send it**. This picture shows the buttons being replaced and nothing more: \"Send it\" is queued as their next request, and no follow-up run happened here.",
       run: async (place) => {
         const history = z.object({ messages: z.array(z.object({ ts: z.string() })) }).parse(await place.bot("conversations.history", { channel: place.channel, oldest: "0" }))
         const root = history.messages.at(-1)
@@ -503,13 +503,14 @@ try {
     const place = await newPlace()
     await example.run(place)
     await capture(place, example.slug)
-    const pictures = [`![${example.title}, flag ${example.flag}, drawn by the sample renderer](./${example.slug}.png)`]
+    const mode = example.flag === "on" ? "with components" : "without components"
+    const pictures = [`![${example.title}, ${mode}, drawn by the sample renderer](./${example.slug}.png)`]
     if (example.after) {
       await example.after.run(place)
       await capture(place, example.after.slug)
       pictures.push("", example.after.caption, "", `![${example.title}, answered, drawn by the sample renderer](./${example.after.slug}.png)`)
     }
-    sections.push([`## ${example.title} (flag ${example.flag})`, "", `**Where:** ${example.surface}`, "", `**Made with:** ${example.through}`, "", `**${example.inputLabel}:**`, "", `\`\`\`\`${example.inputLanguage}`, example.input, "````", "", ...pictures].join("\n"))
+    sections.push([`## ${example.title} (${mode})`, "", `**Where:** ${example.surface}`, "", `**Made with:** ${example.through}`, "", `**${example.inputLabel}:**`, "", `\`\`\`\`${example.inputLanguage}`, example.input, "````", "", ...pictures].join("\n"))
     process.stdout.write(`rendered ${example.slug}\n`)
   }
 } finally {
@@ -525,8 +526,8 @@ const intro = [
   "and draws it from the Block Kit reference. None of these messages was sent to a real Slack workspace, so spacing, type",
   "and anything Slack decides for itself (wrapping, truncation, notifications) are not shown.",
   "",
-  "Each picture is the message OpenWork's own code produced for the input above it. \"Flag on\" and \"flag off\" are the",
-  "same branch with `slackRichMessages` on or off for the member; they are not a comparison with another branch.",
+  "Each picture is the message OpenWork's own code produced for the input above it. Cloud has components by default.",
+  "The text-only examples show what self-hosted Den sends when `slackRichMessages` is off.",
   "",
   "Regenerate with `pnpm --filter @openwork-ee/den-api slack:examples`. This file and its pictures are written by",
   "`ee/apps/den-api/scripts/slack-rich-examples.ts`, so an input here is always the one that made its picture.",

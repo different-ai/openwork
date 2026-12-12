@@ -3,7 +3,7 @@ import { queryDenDatabase, type Seed } from "@openwork/env";
 import { COMPUTER_SHELL_RUNNER_CAPABILITY, computerAuthorizeResponseSchema } from "@openwork/types/den/computers";
 import { remoteDeviceResponseSchema } from "@openwork/types/den/remote-devices";
 import { z } from "zod";
-import { enableOrganizationCapabilities, seededOrganizationId } from "./organization-capabilities.ts";
+import { seededOrganizationId } from "./organization-capabilities.ts";
 
 export const computerNames = {
   mayaMac: "Maya's MacBook Pro", mayaWindows: "Maya's Windows PC", workbot: "Workbot's computer",
@@ -24,10 +24,18 @@ const platformInfo = {
 };
 const day = 24 * 60;
 
-export async function computersInventoryWorld(seed: Seed) {
+export function computersInventoryWorld(seed: Seed) {
+  return inventoryWorld(seed, "cloud");
+}
+
+export function selfHostedComputersInventoryWorld(seed: Seed) {
+  return inventoryWorld(seed, "self_hosted");
+}
+
+async function inventoryWorld(seed: Seed, deployment: "cloud" | "self_hosted") {
   const stack = new AsyncDisposableStack();
   try {
-    const den = await seed.den({ web: true, org: {
+    const den = await seed.den({ web: true, env: { DEN_DEPLOYMENT: deployment }, org: {
       name: "Northwind Labs", admin: { name: "Platform operator", email: "operator@northwind.test" },
       members: {
         priya: { name: "Priya Nair", email: "priya@northwind.test" }, maya: { name: "Maya Okafor", email: "maya@northwind.test" },
@@ -120,6 +128,11 @@ export async function computersInventoryWorld(seed: Seed) {
       computer: { label: computerNames.mayaMac, platform: "darwin", appVersion },
       workspaces: [{ workspaceId: "northwind-projects", name: "Northwind projects", active: true, engine: "v2", defaultModel: null, models: [] }],
     });
+    if (deployment === "cloud") {
+      await send({ ...maya, token }, "/v1/computer-runners/access", "PUT", {
+        choice: "allow", grants: [{ source: { kind: "computer", id: mayaWindows.id }, folders: [mayaSharedFolders.website, mayaSharedFolders.drafts], writableFolders: [mayaSharedFolders.drafts] }],
+      });
+    }
 
     const chats = [
       { person: maya, chat: "main", id: `rdv_${"1".repeat(26)}`, seen: 0 },
@@ -148,12 +161,6 @@ export async function computersInventoryWorld(seed: Seed) {
       devices: { mayaMac, mayaWindows, tomasMac, tomasLinux, buildBox, priyaMac, shared, jonasMac, jonasWindows, olderLinux, olderMac },
       mayaOldIds, instanceId,
       url: (path: string) => new URL(path, den.ref.webUrl).toString(),
-      async turnOnComputers() {
-        await enableOrganizationCapabilities(seed, den.admin, { computers: true }, orgId);
-        await send({ ...maya, token }, "/v1/computer-runners/access", "PUT", {
-          choice: "allow", grants: [{ source: { kind: "computer", id: mayaWindows.id }, folders: [mayaSharedFolders.website, mayaSharedFolders.drafts], writableFolders: [mayaSharedFolders.drafts] }],
-        });
-      },
       memberRequest: (path: string) => request(maya, path),
       async authorizeBuildBox() {
         const result = await request(tomas, `/v1/computers/${buildBox.id}/authorize`, "POST", {

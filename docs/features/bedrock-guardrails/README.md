@@ -2,24 +2,24 @@
 
 - **Feature:** `bedrockGuardrails`
 - **Deployments:** `cloud`, `self_hosted`
-- **Default:** `false`
+- **Availability:** Generally available on Cloud; off by default on self-hosted deployments.
 - **Author:** `benjaminshafii`
 - **Product guide:** [`packages/docs/cloud/security-controls/bedrock-guardrails.mdx`](../../../packages/docs/cloud/security-controls/bedrock-guardrails.mdx)
-- **Status:** off-by-default Preview implementation; real-product evidence and the AWS validation below are required before relying on enforcement. No live AWS validation is claimed by this document.
+- **Validation:** Complete the AWS validation below before relying on enforcement. No live AWS validation is claimed by this document.
 
 ## Decision for an operator
 
-Turn this on only for an isolated evaluation organization first. An organization-managed Amazon Bedrock Runtime provider gains `settings.guardrailIdentifier` (ID or ARN) and `settings.guardrailVersion` (numbered version or `DRAFT`). Both fields form one configuration. AWS evaluates the guardrail; Gateway attaches the reference, it does not reimplement the policy or call ApplyGuardrail as a separate content-filter service.
+Configure and validate the guardrail in an isolated environment first. An organization-managed Amazon Bedrock Runtime provider accepts `settings.guardrailIdentifier` (ID or ARN) and `settings.guardrailVersion` (numbered version or `DRAFT`). Both fields form one optional configuration. AWS evaluates the guardrail; Gateway attaches the reference, it does not reimplement the policy or call ApplyGuardrail as a separate content-filter service.
 
-The Preview implementation attaches the reference server-side before AWS authentication/signing on every supported Runtime operation: Converse, ConverseStream, InvokeModel and InvokeModelWithResponseStream. Translated Auto/Smart, Cursor, Claude Code and Codex requests ultimately use Converse/ConverseStream and must pass through the same attachment. The provider-test route applies the same policy to its short Converse request. Mantle is not supported: when the feature is on, configured guardrails are refused before egress, never silently ignored.
+Gateway attaches the reference server-side before AWS authentication/signing on every supported Runtime operation: Converse, ConverseStream, InvokeModel and InvokeModelWithResponseStream. Translated Auto/Smart, Cursor, Claude Code and Codex requests ultimately use Converse/ConverseStream and must pass through the same attachment. The provider-test route applies the same policy to its short Converse request. Mantle is not supported: when the feature is on, configured guardrails are refused before egress, never silently ignored.
 
 This only covers the selected Gateway provider. It does not cover direct desktop engine connections, legacy provider configurations distributed to a client, OpenWork Models/OpenRouter, other providers, tools, or all device traffic. See the product guide's direct desktop section and its links to the current OpenCode configuration reference.
 
-### Turning it off is not an enforcement-preserving fallback
+### Keeping enforcement independent of provider configuration
 
-**Flag off, or no configured guardrail: leave the pre-feature request bytes unchanged.** Saved references do not keep taking effect when the flag is off. The kill switch stops new attachment; it cannot revoke a request already sent to AWS. Never silently retry an AWS refusal without the guardrail. An independent IAM explicit deny must remain in place if omission is supposed to fail closed; with that deny, turning the flag off intentionally causes calls to fail rather than become unguarded.
+**No configured guardrail, or feature off on self-hosted: leave the pre-feature request bytes unchanged.** On self-hosted, disabling the feature stops new attachment; it cannot revoke a request already sent to AWS. Never silently retry an AWS refusal without the guardrail. An independent IAM explicit deny must remain in place if omission is supposed to fail closed; with that deny, a missing guardrail intentionally causes calls to fail rather than become unguarded.
 
-This is organization-owned policy: Runtime reads the organization's effective feature from the primary database with `readFeatures`, without a member override. A member override cannot disable guardrail application. The runtime only resolves the feature when a saved guardrail key exists. Den API and Gateway must agree on deployment and self-hosted operator locks (`DEN_FEATURE_BEDROCK_GUARDRAILS`, Helm `config.features.bedrockGuardrails`). Use the registry resolution, not ad hoc environment reads. Platform admins can evaluate an organization through `/admin`; no production rollout is authorized by these instructions.
+This is organization-owned policy: Runtime reads the organization's effective feature from the primary database with `readFeatures`, without a member override. A member override cannot disable guardrail application. The runtime only resolves the feature when a saved guardrail key exists. Cloud no longer requires an opt-in and ignores legacy rollout state and overrides. Den API and Gateway must agree on deployment and self-hosted operator locks (`DEN_FEATURE_BEDROCK_GUARDRAILS`, Helm `config.features.bedrockGuardrails`). Use the registry resolution, not ad hoc environment reads.
 
 ## Implementation boundary and source audit
 
@@ -65,9 +65,9 @@ Guarded Invoke streams buffer output until stream completion, so incremental mod
 
 See the product guide's **What people see** section for the client-facing matrix and limitations. The source behavior above is not live-AWS validation.
 
-## Evidence required before enabling
+## Local proof and AWS validation
 
-The headless Den proof uses isolated, disposable services and synthetic provider settings; it does not call AWS. The feature-off editor hides the fields as required for this Preview. The enabled editor rejects an incomplete pair, saves both values, then restores them after reopening and reloading.
+The headless Den proof uses isolated, disposable services and synthetic provider settings; it does not call AWS. It checks that the default self-hosted editor hides the guardrail fields and a Cloud organization with no opt-in can reject an incomplete pair, save both values, and restore them after reopening and reloading. The screenshots illustrate the editor states.
 
 ![Feature off: existing Bedrock provider editor](./flag-off.png)
 
@@ -211,7 +211,7 @@ Expected: each harmless call completes without intervention; the synthetic denie
 
 ### 3. Exercise Gateway with the same principal
 
-1. Start the branch-built evaluation Den/Gateway. Configure the Runtime provider with the tested region, guardrail ID and version; use the same AWS principal (or member permission set). Enable `bedrockGuardrails` only for this evaluation organization (not a member-only override). Grant the member access to the model and issue an evaluation Gateway key.
+1. Start the branch-built evaluation Den/Gateway. Configure the Runtime provider with the tested region, guardrail ID and version; use the same AWS principal (or member permission set). Cloud does not need an opt-in. In a self-hosted evaluation, enable `bedrockGuardrails` for the evaluation organization, not just for a member. Grant the member access to the model and issue an evaluation Gateway key.
 2. Run provider **Test connection** and record its outcome. It sends a separate short Converse request and incurs AWS usage. If the guardrail intervenes, including an HTTP 200 response with `guardrail_intervened`, the test fails with `bedrock_guardrail_intervened` and the organization-blocked message; it must not report a successful connection. An accepted short prompt is not proof of every policy rule or runtime path.
 3. Set `GATEWAY_PROVIDER_BASE` to the evaluation Gateway's full provider prefix, and replace `BEDROCK_MODEL_ID` with that member's `gwm_` wire model alias from Gateway's model list. Leave the script's guardrail environment values in place; in Gateway mode it intentionally sends **no caller-selected guardrail**.
 
@@ -227,8 +227,8 @@ The script prompts for the Gateway key without echoing it. Expect the same harml
 5. With the same Gateway key, manually submit a caller-selected `guardrailConfig` and Invoke guardrail headers. Expect refusal before credentials/egress; confirm with isolated test instrumentation, not merely an AWS error.
 6. Attempt a guardrail on a Mantle provider with the flag on. Expect configuration/runtime refusal and no upstream call; do not assert Mantle supports AWS Runtime guardrails.
 7. Test a missing version, whitespace/invalid values and reopening a saved provider. Invalid/partial pairs must not silently become unguarded requests.
-8. In the isolated environment only, leave saved settings intact and turn the feature off. Rerun the Gateway script: expect denial by the AWS missing-reference policy, not success. Turn it on and remove the pair from an evaluation provider: expect the same. Byte-unchanged compatibility itself is proven by local capture tests, not these AWS refusals.
-9. If any step fails, stop the evaluation, record request IDs/error codes, keep IAM enforcement, and do not enable the Preview for production. Do not loosen the policy or resend without the guardrail as an automatic recovery.
+8. In the isolated environment only, remove the pair from an evaluation provider and rerun the Gateway script: expect denial by the AWS missing-reference policy, not success. In a self-hosted evaluation, also test leaving saved settings intact and turning the feature off: expect the same denial. Byte-unchanged compatibility itself is proven by local capture tests, not these AWS refusals.
+9. If any step fails, stop the evaluation, record request IDs/error codes, keep IAM enforcement, and do not route production traffic through the unvalidated provider. Do not loosen the policy or resend without the guardrail as an automatic recovery.
 
 ### What to watch
 
@@ -243,4 +243,4 @@ The public docs source is `packages/docs` (Mintlify, `docs.json` navigation); th
 
 Current repo evidence: `.github/workflows/refresh-api-docs.yml` runs on `dev` and explains that Mintlify's Git integration rebuilds on `packages/docs` changes. Its workflow is an additional API-contract refresh after the live Den API version catches up; it is not a manual product-doc publish step. `.github/workflows/ci-tests.yml` validates with `pnpm dlx mint@4.2.1126 validate` and `broken-links` from `packages/docs`. The external Mintlify project's branch/domain settings were not inspected or changed; confirm them before claiming a particular page is live.
 
-The product page lives at `packages/docs/cloud/security-controls/bedrock-guardrails.mdx`, grouped with organization security controls rather than provider setup. It is titled Preview and deliberately absent from top-level `docs.json` navigation, with natural links from Amazon Bedrock setup and Security and operations. Hiding it from navigation is not access control or a way to prevent publication. Product documentation can publish before an optional server rollout, so retain the availability warning until release evidence supports stronger language.
+The product page lives at `packages/docs/cloud/security-controls/bedrock-guardrails.mdx`, with links from Amazon Bedrock setup and Security and operations.

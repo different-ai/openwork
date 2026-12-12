@@ -1,19 +1,17 @@
 ---
-title: "Bedrock guardrails (Preview)"
+title: "Bedrock guardrails"
 description: "Configure and validate an administrator-selected Amazon Bedrock guardrail for requests routed through OpenWork AI Gateway."
 ---
 
-<Warning>
-**Preview — not a generally available security control.** This page describes the `bedrockGuardrails` rollout. It is off by default on OpenWork Cloud and self-hosted deployments. Confirm availability and complete the validation below on your installed version before depending on it. Saving a guardrail reference is not proof that AWS applied it.
-</Warning>
+Bedrock guardrails are generally available on OpenWork Cloud. Guardrail configuration is optional for each Bedrock Runtime provider. On self-hosted deployments, the feature remains off by default.
 
 ## What this controls
 
-An organization administrator selects an AWS guardrail on an **Amazon Bedrock** AI Gateway provider. In the Preview implementation, Gateway attaches that reference to the final Bedrock Runtime request, before AWS signing or bearer authentication. AWS, not OpenWork, evaluates the guardrail's configured policies.
+An organization administrator selects an AWS guardrail on an **Amazon Bedrock** AI Gateway provider. Gateway attaches that reference to the final Bedrock Runtime request, before AWS signing or bearer authentication. AWS, not OpenWork, evaluates the guardrail's configured policies. Saving a guardrail reference is not proof that AWS applied it.
 
 This is a provider setting, not a prompt that members can remove. It applies only to inference sent through that Gateway provider. It does not inspect local files, MCP tool execution, another provider, or a desktop engine's direct connection to AWS.
 
-| Preview coverage when the feature is on and a guardrail is configured | AWS request |
+| Coverage when a guardrail is configured | AWS request |
 | --- | --- |
 | Native Bedrock Runtime requests | Converse, ConverseStream, InvokeModel and InvokeModelWithResponseStream |
 | Smart/Auto routing that selects this Bedrock provider | Translated Converse or ConverseStream |
@@ -24,7 +22,7 @@ This is a provider setting, not a prompt that members can remove. It applies onl
 Connecting a client's **MCP** integration alone does not route its model requests through AI Gateway. Use that client's [AI Gateway setup](/ai-gateway/third-party-tools) and verify which provider answered.
 
 <Warning>
-**Turning the feature off does not keep injecting the saved guardrail.** The Preview leaves the pre-feature request bytes unchanged when the flag is off, or when no guardrail is configured. Do not treat a saved setting or the rollout switch as an AWS enforcement boundary. Use an IAM deny policy if unguarded requests must fail.
+**No configured guardrail means Gateway does not attach one.** On self-hosted deployments, turning the feature off also stops attaching saved guardrails. Do not treat a saved setting as an AWS enforcement boundary. Use an IAM deny policy if unguarded requests must fail.
 </Warning>
 
 ## Before you begin
@@ -32,7 +30,7 @@ Connecting a client's **MCP** integration alone does not route its model request
 1. Set up an [Amazon Bedrock provider](/ai-gateway/amazon-bedrock), with a region, an enabled model and either shared credentials or per-member IAM Identity Center sign-in.
 2. Create and test a guardrail in AWS. Publish a numbered version for a stable deployment; `DRAFT` is mutable and is better suited to evaluation.
 3. Confirm the guardrail's region and account access work with the actual credentials that Gateway will use. Start with the same region as the Runtime provider. Cross-account sharing and cross-region inference require additional AWS setup; do not infer support from a valid ARN alone.
-4. Have your OpenWork deployment administrator enable the Preview for your evaluation organization. Self-hosted operators must configure the same rollout state on Den API and Gateway.
+4. On self-hosted deployments only, have the operator enable Bedrock guardrails. Den API and Gateway must use the same feature configuration.
 
 ## Find the guardrail ID and version in AWS
 
@@ -44,9 +42,9 @@ Connecting a client's **MCP** integration alone does not route its model request
 
 AWS's [view guardrail information](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-view.html), [create a version](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-versions-create.html) and [deploy a guardrail](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-deploy.html) guides describe these console controls and the distinction between a version snapshot and the working draft. Publishing a new version does not automatically update the version saved in OpenWork.
 
-## Preview provider settings
+## Provider settings
 
-The Preview uses these non-secret settings on the Runtime provider:
+Use these non-secret settings on the Runtime provider:
 
 ```json
 {
@@ -58,7 +56,7 @@ The Preview uses these non-secret settings on the Runtime provider:
 
 The account and guardrail above are fictitious. Use your guardrail ID or ARN and its separate version field. Supply **both** fields; do not append the version to `guardrailIdentifier`. Use a numbered version for change control. The settings do not create, publish or edit a guardrail in AWS.
 
-In an enabled evaluation organization, open **AI Gateway → AI Providers**, choose **Amazon Bedrock**, enter **Guardrail ID or ARN** and **Guardrail version**, then test and save the provider. The exact editor availability depends on your rollout; if those fields are absent, do not put them into a member's prompt or custom headers instead.
+Open **AI Gateway → AI Providers**, choose **Amazon Bedrock**, enter **Guardrail ID or ARN** and **Guardrail version**, then test and save the provider. If those fields are absent on a self-hosted deployment, check the feature configuration. Do not put them into a member's prompt or custom headers instead.
 
 Gateway rejects caller-selected Bedrock guardrail resource references and selective `guardContent` configuration before client translation. Keep selection under provider administration: members should not supply their own `guardrailConfig`, identifier/version, native `amazon-bedrock-guardrailConfig`, or guardrail/trace headers to Gateway. Runtime policy uses the organization's effective feature setting; a member override does not disable it.
 
@@ -148,10 +146,10 @@ Use an isolated AWS evaluation account and non-sensitive prompts. These are **ma
 4. Through Gateway, exercise **all four native Runtime operations**, streaming and non-streaming; confirm allowed content works and the policy-matching input produces AWS's configured intervention. For Invoke requests, use the model's own JSON schema.
 5. Repeat through Smart/Auto (confirm it selected Bedrock), Cursor, Claude Code and Codex. Confirm the actual upstream model, streaming completion and a tool-call round trip; do not count a request that chose another provider as Bedrock proof.
 6. Run **Test connection**. If the guardrail blocks its short Converse prompt, the test fails with `bedrock_guardrail_intervened`; an HTTP 200 intervention is not a successful connection test. A successful test proves only that this prompt was accepted, not that every guardrail rule or client path works. General diagnostics may only validate AWS credentials with STS.
-7. Try a caller-selected guardrail reference: Gateway should refuse it. Configure a guardrail on Mantle in an isolated test: the enabled Preview should refuse it before contacting AWS.
-8. In the isolated environment, switch the feature off and repeat a request while leaving the saved guardrail in place. Gateway should stop attaching it; AWS IAM should then deny the call. Repeat with the feature on and no guardrail configured. **Do not disable production IAM enforcement to make these calls succeed.**
+7. Try a caller-selected guardrail reference: Gateway should refuse it. In an isolated test, attempt to configure a guardrail on Mantle: the configuration should be refused before contacting AWS.
+8. In the isolated environment, test with no guardrail configured. AWS IAM should deny the call. On self-hosted deployments, also test disabling the feature with a saved guardrail in place: Gateway should stop attaching it and AWS IAM should deny the call. **Do not disable production IAM enforcement to make these calls succeed.**
 
-Keep the AWS request IDs, status/error codes, intervention outcome and Gateway request IDs with your evidence. Avoid storing prompts, response traces or credentials in public reports. If a check fails, leave the rollout disabled and investigate; do not retry without the guardrail.
+Keep the AWS request IDs, status/error codes, intervention outcome and Gateway request IDs with your evidence. Avoid storing prompts, response traces or credentials in public reports. If a check fails, investigate before routing production traffic through the provider; do not retry without the guardrail.
 
 ## Direct desktop Bedrock connections are separate
 

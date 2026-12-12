@@ -388,18 +388,19 @@ uses the original alarm policy and waits only for the default runner.
   ([What keeps a cell in memory](#what-keeps-a-cell-in-memory)).
 - **A failed Pi storage transaction resets the cell** (`ctx.abort`). It then starts again from what the database
   holds, writes any transcript entries the read tables are missing, and resumes the turn like after a crash.
-- **One limit to close before turning it on for many people.** The runner writes through `storage.sql` while Pi
-  commits inside `storage.transaction`. A runner write that lands while a Pi transaction is open is rolled back with
-  it if that transaction fails. The reset above repairs the session itself; a write for another conversation in the
-  same owner cell that was already answered to its caller would be lost. Agent chats are sent without the owner
-  header, so each has its own cell and no such neighbour.
+- **Why standing chats use separate cells.** The runner writes through `storage.sql` while Pi commits inside
+  `storage.transaction`. A runner write that lands while a Pi transaction is open is rolled back with it if that
+  transaction fails. The reset above repairs the session itself; a write for another conversation in the same
+  owner cell that was already answered to its caller would be lost. Agent chats are sent without the owner header,
+  so each has its own cell and no such neighbour.
 - **Owner cells.** `POST /v1/owner/split` answers `409 owner_split_pi_session` and the split job waits while an owner
   cell holds a session on the engine: the split copies the runner's rows only and would leave the transcript behind.
 - **Memory.** Measured locally on celld v0.6.3 with a harness open in every cell: about 1.94 MB in use per resident
   cell against 1.70 MB before. The engine opens a harness only for a session with work and closes it when idle.
-- **Order of deploys.** Deploy the runner that supports the durable engine, then turn the `runnerDurableEngine`
-  feature on in `/admin`. An older runner rejects the unknown field with `400 invalid_request`, and Den retries
-  without it. Turning off the flag leaves existing durable chats on the same engine and only affects new chats.
+- **Runner compatibility.** Cloud Den requests the durable engine for Personal Agent standing chats wherever
+  `personalAgents` is enabled; there is no separate rollout switch. If an older runner returns `400 invalid_request`
+  or `400 engine_unavailable` for the preference, Den retries once without it. Chats that already have turns
+  keep their stored engine.
 
 ```sh
 pnpm exec tsx scripts/pi-cell-e2e.ts --runtime wrangler                       # Cloudflare's local runtime

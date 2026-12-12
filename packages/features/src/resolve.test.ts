@@ -40,7 +40,13 @@ test("without stored state, every feature follows its deployment availability an
 })
 
 test("Cloud graduation ignores stale controls while self-hosted keeps its rollout", () => {
-  for (const key of ["automationSimpleReview", "workbotSettingsPage"] as const) {
+  const graduated = [
+    "automationHourRuntime", "automationSimpleReview", "bedrockGuardrails", "computers", "endedSandboxNotice",
+    "gmailThreadRead", "remoteDesktopDeviceLogin", "remoteSessionLiveSync", "runnerDurableEngine", "slackFileUploads",
+    "slackRichMessages", "ssoModelSignIn", "workbotLitellmMemberModel", "workbotSettingsPage",
+  ] as const
+  assert.deepEqual(FEATURE_KEYS.filter((key) => featureGraduatedOn(key, "cloud")), graduated)
+  for (const key of graduated) {
     const lock = { [featureLockEnvName(key)]: "false" }
     assert.equal(parseFeatureEnvironment({ ...lock, DEN_DEPLOYMENT: "cloud" }).locks[key], undefined)
     assert.equal(parseFeatureEnvironment({ ...lock, DEN_DEPLOYMENT: "self_hosted" }).locks[key], false)
@@ -161,7 +167,7 @@ test("environment: self_hosted by default, strict values, unknown keys warn", ()
     DEN_FEATURE_NOT_A_THING: "true",
   })
   assert.equal(parsed.deployment, "cloud")
-  assert.deepEqual(parsed.locks, { endedSandboxNotice: true, browserDemonstrations: false })
+  assert.deepEqual(parsed.locks, { browserDemonstrations: false })
   assert.deepEqual(parsed.problems.map((problem) => [problem.variable, problem.fatal]), [["DEN_FEATURE_WORKBOT", false], ["DEN_FEATURE_PERMISSIONS", false], ["DEN_FEATURE_NOT_A_THING", false]])
 
   const fatal = parseFeatureEnvironment({ DEN_DEPLOYMENT: "prod", DEN_FEATURE_BROWSER_DEMONSTRATIONS: "yes" })

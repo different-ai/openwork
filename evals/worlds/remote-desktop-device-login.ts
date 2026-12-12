@@ -102,7 +102,7 @@ async function targetsReader(seed: Seed, den: Den, organizationId: string) {
 export async function remoteDesktopDeviceLogin(seed: Seed) {
   const binary = process.env.OPENWORK_EVAL_ELECTRON_BINARY?.trim();
   if (!binary?.startsWith("/") || !binary.endsWith("/openwork")) throw new Error("Native proof requires the prebuilt Linux unpacked openwork binary in OPENWORK_EVAL_ELECTRON_BINARY; source Electron is not evidence.");
-  const den = await seed.den({ org: { name: "Device organization A", admin: { name: "Device Approver" }, members: {} }, env: { DEN_FEATURE_REMOTE_DESKTOP_DEVICE_LOGIN: undefined } });
+  const den = await seed.den({ org: { name: "Device organization A", admin: { name: "Device Approver" }, members: {} }, env: { DEN_DEPLOYMENT: "cloud" } });
   // /v1 supports bearer sessions; Better Auth's session-list endpoint requires
   // its signed cookie. Arrange both from one real password sign-in, without
   // copying either credential into the desktop or exposing them to evidence.
@@ -116,10 +116,6 @@ export async function remoteDesktopDeviceLogin(seed: Seed) {
   const api = (path: string, init?: RequestInit) => denFetch(den.admin, path, {
     ...init, headers: { authorization: `Bearer ${den.admin.token}`, ...init?.headers }, signal: AbortSignal.timeout(15_000),
   });
-  const rollout = async (enabled: boolean, killed = false) => {
-    const result = await api("/v1/admin/features/remoteDesktopDeviceLogin", { method: "PUT", body: JSON.stringify({ enabled, killed }) });
-    if (!result.response.ok) throw new Error(`Operator rollout: HTTP ${result.response.status}`);
-  };
   const publicFeatures = async () => record(record((await denFetch(den.ref, "/v1/features")).body).features).remoteDesktopDeviceLogin;
   const sessionCount = async () => {
     const result = await api("/api/auth/list-sessions", { headers: { cookie: approvingCookie } });
@@ -130,6 +126,7 @@ export async function remoteDesktopDeviceLogin(seed: Seed) {
     return result.body.length;
   };
   const defaultEnabled = await publicFeatures();
+  if (defaultEnabled !== true) throw new Error("Cloud Den must advertise desktop device sign-in without a rollout override.");
   const second = await seed.api(den.admin, "/v1/org", { method: "POST", body: JSON.stringify({ name: "Device organization B" }) });
   if (!second.response.ok) throw new Error(`Create second organization: HTTP ${second.response.status}`);
   const orgB = record(record(second.body).organization);
@@ -142,13 +139,6 @@ export async function remoteDesktopDeviceLogin(seed: Seed) {
   const targetsB = await targetsReader(seed, den, text(orgB.id));
   const baselineA = await targetsA();
   const baselineB = await targetsB();
-  // A real pending API-client request lets the off-state prove decision and
-  // redemption enforcement, not just rejection of a fabricated invalid code.
-  await rollout(true);
-  const pending = await denFetch(den.ref, "/api/auth/device/code", { method: "POST", body: JSON.stringify({ client_id: clientId }) });
-  if (!pending.response.ok) throw new Error(`Arrange pending API request: HTTP ${pending.response.status}`);
-  const pendingCode = record(pending.body);
-  await rollout(false);
   const baselineSessionCount = await sessionCount();
   const proxy = await seed.faultProxy({ ...den, ref: { apiUrl: den.ref.apiUrl, webUrl: den.ref.apiUrl } });
   const web = await seed.web({ den, signedInAs: den.admin, startPath: "/device", headless: true, viewport: { width: 1440, height: 1000 } });
@@ -177,23 +167,11 @@ export async function remoteDesktopDeviceLogin(seed: Seed) {
     },
     args: { baseUrl: den.ref.webUrl, apiBaseUrl: den.ref.apiUrl },
     faultArgs: { baseUrl: den.ref.webUrl, apiBaseUrl: proxy.ref.apiUrl },
-    rollout, features: publicFeatures,
-    async enableOrganizationOverride() {
-      const result = await api(`/v1/admin/organizations/${encodeURIComponent(text(orgB.id))}/capabilities`, {
-        method: "PUT", body: JSON.stringify({ capabilities: { remoteDesktopDeviceLogin: true } }),
-      });
-      if (!result.response.ok) throw new Error(`Organization override: HTTP ${result.response.status}`);
-      return result.response.status;
-    },
+    features: publicFeatures,
     async packagedOrigin() { return evaluateOnSurface(app, () => ({ protocol: location.protocol, origin: location.origin, path: location.pathname })); },
     async codeStatus(client = clientId) {
       const result = await denFetch(den.ref, "/api/auth/device/code", { method: "POST", body: JSON.stringify({ client_id: client }), signal: AbortSignal.timeout(15_000) });
       return { status: result.response.status, error: record(result.body).error };
-    },
-    async offBoundaries() {
-      const decision = await api("/v1/auth/device/decision", { method: "POST", body: JSON.stringify({ userCode: text(pendingCode.user_code), decision: "approve", organizationId: text(orgB.id) }) });
-      const redemption = await denFetch(den.ref, tokenPath, { method: "POST", body: JSON.stringify({ client_id: clientId, device_code: text(pendingCode.device_code), grant_type: "urn:ietf:params:oauth:grant-type:device_code" }), signal: AbortSignal.timeout(15_000) });
-      return { decisionStatus: decision.response.status, tokenStatus: redemption.response.status, sessionIssued: typeof record(redemption.body).access_token === "string" };
     },
     async approveWithoutOrganization(userCode: string) {
       return (await api("/v1/auth/device/decision", { method: "POST", body: JSON.stringify({ userCode: userCode.replaceAll("-", ""), decision: "approve" }) })).response.status;
@@ -231,7 +209,6 @@ export async function remoteDesktopDeviceLogin(seed: Seed) {
     },
     async [Symbol.asyncDispose]() {
       await shell.stop();
-      await rollout(false);
       // A packaged executable is not named electron. Use the maintained
       // graceful quit so runtime children close before host disposal.
       await quitDesktop(app);

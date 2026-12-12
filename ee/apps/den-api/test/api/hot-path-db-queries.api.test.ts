@@ -24,6 +24,7 @@ import { bootDen, field, summary, text } from "./harness.js"
 
 const den = await bootDen({
   env: {
+    DEN_DEPLOYMENT: "self_hosted",
     GATEWAY_ENABLED: "true",
     GATEWAY_PUBLIC_BASE_URL: "http://127.0.0.1:8791",
     GATEWAY_PROXY_BASE_URL: "http://127.0.0.1:8791",
@@ -565,7 +566,7 @@ test("GET /v1/me/desktop-config narrows gateway default model resolution and mat
   )
 })
 
-test("GET /v1/me/desktop-config enforces org-level ssoModelSignIn for OIDC LiteLLM default models regardless of per-member override", async () => {
+test("GET /v1/me/desktop-config honors the self-hosted org rollout and always offers eligible OIDC LiteLLM defaults on Cloud", async () => {
   const { orgId, owner } = await den.createOrg(await den.signUp("OIDC Default Owner"), "OIDC Default Org")
   const member = await den.newMember(owner, orgId, "OIDC Default Member")
   const organizationId = normalizeDenTypeId("organization", orgId)
@@ -701,6 +702,27 @@ test("GET /v1/me/desktop-config enforces org-level ssoModelSignIn for OIDC LiteL
     undefined,
     "per-member ssoModelSignIn=true must not enable an OIDC LiteLLM default model when org-level ssoModelSignIn is off",
   )
+
+  const { env } = await import("../../src/env.js")
+  const deployment = env.features.deployment
+  env.features.deployment = "cloud"
+  try {
+    const cloudSummary = await gatewaySummary(provider, memberId, "", false)
+    const alias = cloudSummary.models.find((model) => model.upstreamModelId === "oidc-model")
+    assert.ok(alias)
+    const config = await den.as(member, orgId)("GET", "/v1/me/desktop-config")
+    assert.equal(config.status, 200, summary(config))
+    assert.deepEqual(field(config.body, "defaultModel"), {
+      providerID: providerId,
+      modelID: alias.id,
+      source: "organization",
+    })
+    const ownerConfig = await den.as(owner, orgId)("GET", "/v1/me/desktop-config")
+    assert.equal(ownerConfig.status, 200, summary(ownerConfig))
+    assert.equal(field(ownerConfig.body, "defaultModel"), undefined)
+  } finally {
+    env.features.deployment = deployment
+  }
 
   assert.equal((await den.setFeature(orgId, "ssoModelSignIn", true)).status, 200)
   const disableForMemberOnly = await den.asPlatformAdmin("PUT", memberCapabilitiesPath, {

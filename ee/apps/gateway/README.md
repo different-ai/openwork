@@ -58,10 +58,10 @@ one through the same handler, with the request read as Chat Completions and the
 answer written back in the tool's protocol (`src/smart-tools.ts`). Nothing is
 listed without a TypeSafe key or while the feature is off.
 
-## Bedrock guardrails (Preview)
+## Bedrock guardrails
 
-`bedrockGuardrails` is an off-by-default rollout for cloud and self-hosted deployments.
-The Preview implementation attaches an administrator-selected `settings.guardrailIdentifier`
+Cloud supports guardrails by default. Self-hosted operators can opt in with `bedrockGuardrails`.
+Gateway attaches an administrator-selected `settings.guardrailIdentifier`
 and `settings.guardrailVersion` to Amazon Bedrock Runtime requests before authentication
 or SigV4 signing. It covers native Converse, ConverseStream, InvokeModel and
 InvokeModelWithResponseStream, translated Auto/Smart and Cursor/Claude Code/Codex
@@ -76,15 +76,13 @@ rejection, and retain attachment when output-cap retries recreate headers and re
 the request. Invoke operations are not classified as `bedrock_converse`, so Converse-only
 protocol checks are insufficient coverage.
 
-**Off means the pre-feature request stays byte-unchanged**, even if a guardrail reference
-is saved. No configuration also leaves the request unchanged. Keep independent AWS IAM
-enforcement if omission must fail closed: disabling this rollout is not permission to
-send unguarded inference, and AWS refusals must not trigger an unguarded fallback.
+Without a configured guardrail, or when the self-hosted rollout is off, requests stay
+unchanged. Keep independent AWS IAM enforcement if omission must fail closed. AWS
+refusals must not trigger an unguarded fallback.
 
 See [`docs/features/bedrock-guardrails/README.md`](../../../docs/features/bedrock-guardrails/README.md)
-for the source audit, exact manual AWS validation runbook, rollout cautions and evidence
-requirements. Source implementation is not a claim of live AWS verification or
-general availability.
+for the source audit, manual AWS validation runbook and evidence requirements.
+Mocked tests do not establish live AWS enforcement.
 
 ## Stable Contracts
 

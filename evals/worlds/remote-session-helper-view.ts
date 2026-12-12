@@ -217,8 +217,11 @@ export async function remoteSessionFollowUpWorld(seed: Seed) {
 }
 
 async function remoteSessionWorld(seed: Seed, options: { followUp: boolean }) {
-  const { den, webPort } = await denForAppWeb(seed, { web: false, org: { name: "Launch team", admin: { name: "Launch Owner" } } });
-  // No feature overrides: task progress, conversation and helper navigation are GA.
+  const { den, webPort } = await denForAppWeb(seed, {
+    web: false,
+    env: { DEN_DEPLOYMENT: "cloud" },
+    org: { name: "Launch team", admin: { name: "Launch Owner" } },
+  });
   const orgId = await seededOrganizationId(seed, den.admin);
   if (!orgId) throw new Error("Could not resolve the seeded organization.");
 

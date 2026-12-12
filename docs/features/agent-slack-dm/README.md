@@ -13,7 +13,7 @@ With it, **Send you a Slack message** (`slack_send_as_bot`) appears on the agent
 | `slack_send_as_bot` | no | Ask | DM the person the run is for, from the OpenWork app. |
 
 - **Only the person it runs for.** An agent may only use `target: "me"`. That is the owner on a routine run, or the person chatting with it. Posting in a channel is refused with "an agent can only send a Slack DM to the person it runs for". Agents can't DM anyone else.
-- **Same limits as members.** The usual send rules still apply: rate limits, the duplicate check, and Slack components when `slackRichMessages` is on.
+- **Same limits as members.** The usual send rules still apply: rate limits, the duplicate check, and validation for Slack components.
 - **Ask, Allow or Block.** On **Ask**, the send creates a pending request card for the owner and nothing is sent. On **Allow**, it sends. On **Block**, the tool is hidden from the run. Organization agent rules can still block it.
 - **Routine runs and standing chats.** Both `/mcp/agent` and `/mcp/agent-chat` offer it when the flag is on.
 

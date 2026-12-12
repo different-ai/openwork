@@ -5,29 +5,28 @@ import { enableOrganizationCapabilities } from "./organization-capabilities.ts";
 
 export const BEDROCK_NAME = "Bedrock guardrail proof";
 
-export function bedrockGuardrailsOffWorld(seed: Seed) {
-  return bedrockGuardrailsWorld(seed, false);
+export function bedrockGuardrailsSelfHostedWorld(seed: Seed) {
+  return bedrockGuardrailsWorld(seed, "self_hosted");
 }
 
-export function bedrockGuardrailsOnWorld(seed: Seed) {
-  return bedrockGuardrailsWorld(seed, true);
+export function bedrockGuardrailsCloudWorld(seed: Seed) {
+  return bedrockGuardrailsWorld(seed, "cloud");
 }
 
 export function bedrockFederationWorld(seed: Seed) {
-  return bedrockGuardrailsWorld(seed, false, true);
+  return bedrockGuardrailsWorld(seed, "cloud", true);
 }
 
-/** A disposable cloud Den and real Gateway; dummy AWS keys never call AWS. */
-async function bedrockGuardrailsWorld(seed: Seed, enabled: boolean, federation = false) {
+/** A disposable Den and real Gateway; dummy AWS keys never call AWS. */
+async function bedrockGuardrailsWorld(seed: Seed, deployment: "cloud" | "self_hosted", federation = false) {
   const stack = new AsyncDisposableStack();
   try {
     const gateway = await gatewayEnvironment("https://bedrock-runtime.us-east-1.amazonaws.com");
-    const env = { ...gateway.env, DEN_DEPLOYMENT: "cloud" };
+    const env = { ...gateway.env, DEN_DEPLOYMENT: deployment };
     const den = stack.use(await seed.den({ env, org: { name: "Guardrail proof", admin: { name: "Gateway owner" } } }));
     if (!den.database) throw new Error("The Bedrock proof needs its disposable local database.");
     await startAcmeGateway(stack, den.database.url, { baseUrl: gateway.baseUrl, env });
     if (federation) await enableOrganizationCapabilities(seed, den.admin, { gatewayCloudFederation: true });
-    if (enabled) await enableOrganizationCapabilities(seed, den.admin, { bedrockGuardrails: true });
     const created = await seed.api(den.admin, "/v1/inference-providers", {
       method: "POST",
       body: JSON.stringify({

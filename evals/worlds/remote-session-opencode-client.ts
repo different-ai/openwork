@@ -32,7 +32,7 @@ function field(value: unknown, key: string): unknown {
 type WorkCheck = { startedAt: number; endedAt: number | null; held: boolean };
 
 export async function remoteSessionOpenCodeClient(seed: Seed) {
-  const den = await seed.den({ web: false, org: { name: "Release team", admin: { name: "Release Owner" } } });
+  const den = await seed.den({ web: false, env: { DEN_DEPLOYMENT: "self_hosted" }, org: { name: "Release team", admin: { name: "Release Owner" } } });
   const organizationId = await seededOrganizationId(seed, den.admin);
   const apiUrl = den.ref.apiUrl;
 

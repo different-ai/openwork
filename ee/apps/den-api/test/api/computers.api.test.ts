@@ -15,8 +15,9 @@ import { bootDen, field, list, summary, text, type McpToolResult, type Member } 
 import { gatewayFixtureEnv, grantGatewayModels, stubPublicModelCatalog } from "./gateway-fixture.js"
 
 const restoreCatalog = stubPublicModelCatalog()
-const den = await bootDen({ env: { ...gatewayFixtureEnv, DEN_WORKBOT_URL: "http://localhost:3020" } })
+const den = await bootDen({ env: { ...gatewayFixtureEnv, DEN_DEPLOYMENT: "cloud", DEN_WORKBOT_URL: "http://localhost:3020" } })
 after(async () => { await den.close(); restoreCatalog() })
+const { env } = await import("../../src/env.js")
 const { db } = await import("../../src/db.js")
 const { automationRunnerRowId } = await import("../../src/automations/repository.js")
 const { orgId, owner: ada } = await den.createOrg(await den.signUp("Ada"), "Computer fixtures")
@@ -96,8 +97,6 @@ function refusal(result: McpToolResult, layer: string, code: string, message: st
 }
 const computerOff = "Ada's MacBook isn't set to take work from other computers. Its owner decides whether to allow it."
 const notShared = "Nothing on Ada's MacBook is shared with me. Its owner decides what to share."
-const enabled = await den.asPlatformAdmin("PUT", `/v1/admin/organizations/${orgId}/capabilities`, { capabilities: { computers: true, remoteSessionAccess: true } })
-assert.equal(enabled.status, 200, summary(enabled))
 const adaRun = await workbot(ada, adaToken)
 const samRun = await workbot(sam, samToken)
 await desktop.report(grant)
@@ -117,7 +116,10 @@ async function queued() {
   return execution
 }
 
-test("With Computers off neither capability is visible or executable and all four runner routes are disabled", async () => {
+test("Self-hosted without opt-in hides Computers capabilities and disables all four runner routes", async (t) => {
+  const { deployment } = env.features
+  t.after(() => { env.features.deployment = deployment })
+  env.features.deployment = "self_hosted"
   const off = await den.createOrg(await den.signUp("Pat"), "Computers off fixtures")
   const token = await den.mintMcpToken(off.owner, off.orgId)
   const runner = await simulatedComputer(off.owner, "pat-laptop", "Pat's MacBook", true, off.orgId)
@@ -133,7 +135,7 @@ test("With Computers off neither capability is visible or executable and all fou
   }
 })
 
-test("The computer list discovers both capabilities and shows Workbot, the member's desktop and its reach", async () => {
+test("Cloud discovers Computers capabilities and lists Workbot, the member's desktop and its reach without opt-in", async () => {
   assert.deepEqual((await matches(adaRun)).sort(), ["computers:edit", "computers:glob", "computers:grep", "computers:list", "computers:read", "computers:shell", "computers:write"])
   const result = await listComputers(adaRun)
   assert.equal(result.isError, false, result.raw)

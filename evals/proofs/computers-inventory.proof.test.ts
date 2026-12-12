@@ -1,8 +1,9 @@
 import { expect } from "vitest";
 import { spec } from "@openwork/testkit";
-import { computerNames as names, computersInventoryWorld, mayaSharedFolders } from "../worlds/computers-inventory.ts";
+import { computerNames as names, computersInventoryWorld, mayaSharedFolders, selfHostedComputersInventoryWorld } from "../worlds/computers-inventory.ts";
 
 const test = spec.world(computersInventoryWorld, { timeout: 600_000, resources: { surfaces: ["web"], services: ["den"] } });
+const selfHostedTest = spec.world(selfHostedComputersInventoryWorld, { timeout: 600_000, resources: { surfaces: ["web"], services: ["den"] } });
 const myLegacyRows = '[role="row"]:has([data-testid^="my-computer-row-"])';
 const teamLegacyRows = '[role="row"]:has([data-testid^="computer-row-"])';
 const rows = '[data-testid^="computer-inventory-row-"]';
@@ -18,7 +19,54 @@ const ruleSwitch = { testId: "computer-rules-run-code" };
 const rulesSummary = { testId: "computer-inventory-rules" };
 const wait = { timeoutMs: 90_000 };
 
-test("Maya Okafor and Priya Nair find computers instead of sorting through sign-ins", async ({ world, user, probe, step, evidence }) => {
+selfHostedTest("Maya and Priya still see the legacy self-hosted lists when Computers is off", async ({ world, user, probe, step, evidence }) => {
+  const maya = user.on(world.maya), priya = user.on(world.priya);
+  const myPage = probe.on(world.maya), teamPage = probe.on(world.priya);
+  const { devices, instanceId } = world;
+  const texts = async (page: typeof myPage, css: string) => (await page.dom(css)).elements.map((item) => item.text.replace(/\s+/g, " ").trim());
+  const containing = (items: string[], label: string) => items.filter((item) => item.includes(label)).length;
+  function witness(claim: string, value: string, ok: boolean) {
+    evidence.recordAssertionEvidence(claim, value, ok);
+    expect(ok, value).toBe(true);
+  }
+
+  await step("Maya sees five copies of her MacBook and the new route is disabled", async () => {
+    const listed = await world.memberRequest("/v1/computers");
+    expect(listed.response.status).toBe(404);
+    expect(listed.body).toMatchObject({ error: "feature_disabled", feature: "computers" });
+    await maya.see({ text: names.shared }, wait);
+    const list = await texts(myPage, myLegacyRows);
+    const macs = containing(list, names.mayaMac), workbots = containing(list, names.workbot), shared = containing(list, names.shared);
+    await maya.screenshot();
+    witness("Five MacBook sign-ins and two Workbot conversations take up separate rows", `${list.length - shared} rows for Maya's 3 computers: ${macs} MacBook, ${containing(list, names.mayaWindows)} Windows, ${workbots} Workbot; plus ${shared} shared computer`,
+      list.length === 9 && macs === 5 && workbots === 2 && shared === 1 && containing(list, names.mayaWindows) === 1 && (await texts(myPage, selector("my-computer-inventory"))).length === 0);
+  });
+
+  await step("Priya sees sign-ins and Workbot conversations as separate computers", async () => {
+    await priya.see({ testId: `computer-row-${devices.mayaMac.id}` }, wait);
+    const list = await texts(teamPage, teamLegacyRows);
+    const macs = containing(list, names.mayaMac), workbots = containing(list, names.workbot);
+    const unchecked = list.some((text) => text.includes(names.buildBox) && text.includes("Not checked yet"));
+    const instances = await texts(teamPage, selector(`registered-instance-${instanceId}`));
+    await priya.screenshot();
+    witness("The team list counts sign-ins, and OpenWork instances are in another table", `${list.length} rows by default; ${macs} MacBook sign-ins; ${workbots} Workbot conversations; Build box: ${unchecked ? "Not checked yet" : "unexpected status"}; ${instances.length} separate instance`,
+      list.length === 17 && macs === 5 && workbots === 3 && unchecked && instances.length === 1 && instances.some((text) => text.includes(names.instance)));
+  });
+
+  await step("Priya opens the old list's hidden computers and finds the separate instances table", async () => {
+    await priya.wheelAt({ x: 1170, y: 895, deltaY: 1100 });
+    await priya.click({ testId: "computers-show-stale" });
+    await priya.wheelAt({ x: 1170, y: 895, deltaY: 1100 });
+    await priya.see({ text: names.olderMac }, wait);
+    await priya.see({ text: names.instance }, wait);
+    const list = await texts(teamPage, teamLegacyRows);
+    await priya.screenshot();
+    witness("The legacy list has one more row after showing the oldest desktop", `${list.length} computer rows including ${containing(list, names.olderMac)} oldest desktop; 1 separate OpenWork instance`,
+      list.length === 18 && containing(list, names.olderMac) === 1 && containing(list, names.olderLinux) === 1);
+  });
+});
+
+test("Maya and Priya find computers without a rollout override on OpenWork Cloud", async ({ world, user, probe, step, evidence }) => {
   const maya = user.on(world.maya), priya = user.on(world.priya);
   const myPage = probe.on(world.maya), teamPage = probe.on(world.priya);
   const { devices, mayaOldIds, instanceId } = world;
@@ -40,48 +88,16 @@ test("Maya Okafor and Priya Nair find computers instead of sorting through sign-
     return { list, vagueCells };
   }
 
-  await step("before: Maya sees five copies of her MacBook", async () => {
-    await maya.see({ text: names.shared }, wait);
-    const list = await texts(myPage, myLegacyRows);
-    const macs = containing(list, names.mayaMac), workbots = containing(list, names.workbot), shared = containing(list, names.shared);
-    await maya.screenshot();
-    witness("Five MacBook sign-ins and two Workbot conversations take up separate rows", `${list.length - shared} rows for Maya's 3 computers: ${macs} MacBook, ${containing(list, names.mayaWindows)} Windows, ${workbots} Workbot; plus ${shared} shared computer`,
-      list.length === 9 && macs === 5 && workbots === 2 && shared === 1 && containing(list, names.mayaWindows) === 1 && (await texts(myPage, selector("my-computer-inventory"))).length === 0);
-  });
-
-  await step("before: Priya sees sign-ins and Workbot conversations as separate computers", async () => {
-    await priya.see({ testId: `computer-row-${devices.mayaMac.id}` }, wait);
-    const list = await texts(teamPage, teamLegacyRows);
-    const macs = containing(list, names.mayaMac), workbots = containing(list, names.workbot);
-    const unchecked = list.some((text) => text.includes(names.buildBox) && text.includes("Not checked yet"));
-    const instances = await texts(teamPage, selector(`registered-instance-${instanceId}`));
-    await priya.screenshot();
-    witness("The team list counts sign-ins, and OpenWork instances are in another table", `${list.length} rows by default; ${macs} MacBook sign-ins; ${workbots} Workbot conversations; Build box: ${unchecked ? "Not checked yet" : "unexpected status"}; ${instances.length} separate instance`,
-      list.length === 17 && macs === 5 && workbots === 3 && unchecked && instances.length === 1 && instances.some((text) => text.includes(names.instance)));
-  });
-
-  await step("before: Priya opens the old list's hidden computers and finds the separate instances table", async () => {
-    await priya.wheelAt({ x: 1170, y: 895, deltaY: 1100 });
-    await priya.click({ testId: "computers-show-stale" });
-    await priya.wheelAt({ x: 1170, y: 895, deltaY: 1100 });
-    await priya.see({ text: names.olderMac }, wait);
-    await priya.see({ text: names.instance }, wait);
-    const list = await texts(teamPage, teamLegacyRows);
-    await priya.screenshot();
-    witness("The legacy list has one more row after showing the oldest desktop", `${list.length} computer rows including ${containing(list, names.olderMac)} oldest desktop; 1 separate OpenWork instance`,
-      list.length === 18 && containing(list, names.olderMac) === 1 && containing(list, names.olderLinux) === 1);
-  });
-
-  await step("after: the platform operator turns Computers on just for Northwind Labs", async () => {
-    await world.turnOnComputers();
-    await maya.reload();
+  await step("A new Cloud organization has the Computers route and inventory immediately", async () => {
+    const listed = await world.memberRequest("/v1/computers");
     await maya.see({ testId: "my-computer-inventory" }, wait);
     const legacy = await texts(myPage, myLegacyRows);
     const current = await texts(myPage, selector("my-computer-inventory"));
-    witness("Northwind's member page switches to the new inventory", `${current.length} new inventory; ${legacy.length} legacy rows`, current.length === 1 && legacy.length === 0);
+    witness("Northwind has Computers without enabling a flag", `HTTP ${listed.response.status}; ${current.length} new inventory; ${legacy.length} legacy rows`,
+      listed.response.status === 200 && current.length === 1 && legacy.length === 0);
   });
 
-  await step("after: Maya sees one row per computer and four older sign-ins folded away", async () => {
+  await step("Maya sees one row per computer and four older sign-ins folded away", async () => {
     await maya.see(row(devices.mayaMac.id), wait);
     await maya.see({ testId: "computer-inventory-merged" });
     await maya.see({ text: "3 of 4 reachable now" });
@@ -97,7 +113,7 @@ test("Maya Okafor and Priya Nair find computers instead of sorting through sign-
       && merged.some((text) => text.includes("4 older sign-ins") && text.includes("merged in")) && hidden === 0 && list.every((text) => !vagueStatus.test(text)));
   });
 
-  await step("after: Maya can show the four MacBook sign-ins without adding rows to her inventory", async () => {
+  await step("Maya can show the four MacBook sign-ins without adding rows to her inventory", async () => {
     await maya.click({ role: "button", label: "Show" });
     await maya.see({ role: "button", label: "Hide" });
     const merged = await texts(myPage, `${historic} li`);
@@ -121,7 +137,7 @@ test("Maya Okafor and Priya Nair find computers instead of sorting through sign-
       cards.join(" | ") === "Installed | Run code here | Sessions" && content.includes(expectedAppVersion) && !vagueStatus.test(content) && cellCounts.every((count) => count === 1));
   }
 
-  await step("after: Maya opens the MacBook's installation and access details", async () => {
+  await step("Maya opens the MacBook's installation and access details", async () => {
     await maya.click({ role: "button", label: "Hide" });
     await detail(maya, myPage, devices.mayaMac.id, "Maya's MacBook", "1.6.0");
     const subject = selector(`computer-inventory-detail-${devices.mayaMac.id}`);
@@ -135,7 +151,7 @@ test("Maya Okafor and Priya Nair find computers instead of sorting through sign-
       && access[paths.indexOf(mayaSharedFolders.website)] === "Read-only" && access[paths.indexOf(mayaSharedFolders.drafts)] === "Can edit");
   });
 
-  await step("after: Priya sees the desktop inventory and each tab's count", async () => {
+  await step("Priya sees the desktop inventory and each tab's count", async () => {
     await priya.navigate(world.url("/dashboard/computers"));
     await priya.see(row(devices.tomasMac.id), wait);
     const list = await texts(teamPage, rows);
@@ -160,7 +176,7 @@ test("Maya Okafor and Priya Nair find computers instead of sorting through sign-
       && older.some((text) => text.includes("2 not heard")) && rules.length === 1 && rules.some((text) => text.includes("Change rules")) && list.every((text) => !vagueStatus.test(text)));
   });
 
-  await step("after: Priya can filter the desktop list by an owner's name", async () => {
+  await step("Priya can filter the desktop list by an owner's name", async () => {
     const filter = { placeholder: "Filter by name or owner" };
     await priya.type(filter, "Tomás Rivera");
     const getList = () => texts(teamPage, rows);
@@ -172,7 +188,7 @@ test("Maya Okafor and Priya Nair find computers instead of sorting through sign-
     await priya.see(row(devices.priyaMac.id), wait);
   });
 
-  await step("after: Priya finds both Workbot computers and the OpenWork instance under Cloud", async () => {
+  await step("Priya finds both Workbot computers and the OpenWork instance under Cloud", async () => {
     const { list, vagueCells } = await openTab("cloud", devices.buildBox.id);
     const workbots = list.filter((text) => text.includes(names.workbot));
     const build = (await texts(teamPage, `${selector(row(devices.buildBox.id).testId)} [data-status="starts_when_needed"]`)).join(" ");
@@ -184,7 +200,7 @@ test("Maya Okafor and Priya Nair find computers instead of sorting through sign-
       && build === "Starts when needed" && instance.includes(names.instance) && instance.includes("Ready") && containing(list, names.shared) === 1 && separate.length === 0 && vagueCells === 0);
   });
 
-  await step("after: Priya sees the Mac that needs permissions under Needs attention", async () => {
+  await step("Priya sees the Mac that needs permissions under Needs attention", async () => {
     const { list, vagueCells } = await openTab("attention", devices.tomasMac.id);
     const selected = await tabLabels('[role="tab"][aria-selected="true"]');
     await priya.screenshot();
@@ -192,11 +208,11 @@ test("Maya Okafor and Priya Nair find computers instead of sorting through sign-
       list.length === 1 && selected.join(" ") === "Needs attention 1" && list.some((text) => text.includes(names.tomasMac) && text.includes(permissionsNote) && text.includes("Online")) && vagueCells === 0);
   });
 
-  await step("after: Priya opens Tomás's desktop details without taking ownership", async () => {
+  await step("Priya opens Tomás's desktop details without taking ownership", async () => {
     await detail(priya, teamPage, devices.tomasMac.id, "Tomás's desktop", "1.6.0");
   });
 
-  await step("after: Priya finds both of Jonas's computers and can remove them", async () => {
+  await step("Priya finds both of Jonas's computers and can remove them", async () => {
     const { list, vagueCells } = await openTab("former", devices.jonasMac.id);
     const actions = await texts(teamPage, '[data-testid^="computer-inventory-menu-"]');
     await priya.click({ testId: `computer-inventory-menu-${devices.jonasMac.id}` });
@@ -209,7 +225,7 @@ test("Maya Okafor and Priya Nair find computers instead of sorting through sign-
     await priya.press("Escape");
   });
 
-  await step("after: Priya reveals the two desktops not heard from in a week", async () => {
+  await step("Priya reveals the two desktops not heard from in a week", async () => {
     const before = await openTab("desktops", devices.mayaMac.id);
     await priya.click({ role: "button", label: "Show older" });
     await priya.see(row(devices.olderMac.id), wait);
@@ -221,7 +237,7 @@ test("Maya Okafor and Priya Nair find computers instead of sorting through sign-
       && monitors.every((text) => text.includes("Offline") && text.includes("Last seen")) && list.every((text) => !vagueStatus.test(text)));
   });
 
-  await step("after: Priya follows Change rules to the Computers section of Organization settings", async () => {
+  await step("Priya follows Change rules to the Computers section of Organization settings", async () => {
     await priya.click({ role: "link", label: "Change rules" });
     await priya.see({ testId: "computer-rules" }, wait);
     await priya.see({ testId: "computer-rules-run-code" }, wait);
@@ -231,7 +247,7 @@ test("Maya Okafor and Priya Nair find computers instead of sorting through sign-
     witness("Change rules lands on the Computers section with the code rule visible", `${sections.length} Computers section; ${hash} anchor`, sections.length === 1 && hash === "#computers");
   });
 
-  await step("after: Maya cannot see Tomás's or Jonas's computers or open the team inventory", async () => {
+  await step("Maya cannot see Tomás's or Jonas's computers or open the team inventory", async () => {
     await maya.see(row(devices.mayaMac.id));
     const personal = await texts(myPage, rows);
     const privateNames = [names.tomasMac, names.tomasLinux, names.buildBox, names.jonasMac, names.jonasWindows, names.olderLinux];
@@ -258,7 +274,7 @@ test("Maya Okafor and Priya Nair find computers instead of sorting through sign-
   const sources = `${buildDetail} ul[aria-label="Sources of access"] > li`;
   const confirm = { testId: "confirm-dialog-action" };
 
-  await step("after: Tomás sees what whole-computer access would allow before agreeing", async () => {
+  await step("Tomás sees what whole-computer access would allow before agreeing", async () => {
     await tomas.reload();
     await tomas.see(buildRow, wait);
     await tomas.click(buildRow);
@@ -272,7 +288,7 @@ test("Maya Okafor and Priya Nair find computers instead of sorting through sign-
       `Run code here: ${code}; ${dialog}`, code === "No" && dialog.includes("read, change and delete anything on Build box") && dialog.includes("work starts in /workspace"));
   });
 
-  await step("after: Tomás allows his OpenWork apps to use the whole Build box", async () => {
+  await step("Tomás allows his OpenWork apps to use the whole Build box", async () => {
     await tomas.click(confirm);
     await tomas.see(buildRow, { ...wait, text: /Yes, whole computer/ });
     const code = (await texts(tomasPage, buildCode)).join(" ");
@@ -282,7 +298,7 @@ test("Maya Okafor and Priya Nair find computers instead of sorting through sign-
       code === wholeComputer && source.length === 1 && source.some((text) => text.includes(tomasSource) && text.includes("/workspace")));
   });
 
-  await step("after: Tomás sees what his app was allowed to do without exposing the command", async () => {
+  await step("Tomás sees what his app was allowed to do without exposing the command", async () => {
     const { status, result } = await world.authorizeBuildBox();
     await tomas.click({ testId: "computers-refresh" });
     await tomas.click({ role: "button", label: "Activity" });
@@ -298,7 +314,7 @@ test("Maya Okafor and Priya Nair find computers instead of sorting through sign-
       && commands.length === 1 && commands.some((item) => item.includes("Tomás Rivera's OpenWork app") && item.includes("for Tomás Rivera")) && !leaked);
   });
 
-  await step("after: Priya can see who has access to Build box without owning it", async () => {
+  await step("Priya can see who has access to Build box without owning it", async () => {
     await priya.navigate(world.url("/dashboard/computers"));
     await priya.see(tab("cloud"), wait);
     await openTab("cloud", devices.buildBox.id);
@@ -314,7 +330,7 @@ test("Maya Okafor and Priya Nair find computers instead of sorting through sign-
       && detail.includes("Only Tomás Rivera can change these") && (await texts(teamPage, buildCode)).join(" ") === wholeComputer);
   });
 
-  await step("after: Priya reviews which source she is about to revoke", async () => {
+  await step("Priya reviews which source she is about to revoke", async () => {
     await priya.click({ role: "button", label: "Revoke" });
     await priya.see({ role: "heading", label: "Revoke access?" });
     const dialog = (await texts(teamPage, selector("confirm-dialog"))).join(" ");
@@ -323,7 +339,7 @@ test("Maya Okafor and Priya Nair find computers instead of sorting through sign-
       dialog.includes(`${tomasSource} will no longer be able to run code on Build box`) && dialog.includes("Only its owner can allow it again"));
   });
 
-  await step("after: Priya revokes access and Den refuses the same request from Tomás’s app", async () => {
+  await step("Priya revokes access and Den refuses the same request from Tomás’s app", async () => {
     await priya.click(confirm);
     await priya.see({ text: /Revoked by Priya Nair on/ }, wait);
     await priya.see({ text: "Access was revoked." }, wait);
@@ -340,7 +356,7 @@ test("Maya Okafor and Priya Nair find computers instead of sorting through sign-
       && code === "No" && status === 200 && refused?.code === "computer_not_allowed" && refused.message.includes("I can't use Build box") && result?.connection === null);
   });
 
-  await step("after: Priya turns off code from other computers and the team summary reflects it", async () => {
+  await step("Priya turns off code from other computers and the team summary reflects it", async () => {
     await priya.click({ role: "link", label: "Change rules" });
     await priya.see(ruleSwitch, wait);
     const rule = selector(ruleSwitch.testId);
@@ -360,7 +376,7 @@ test("Maya Okafor and Priya Nair find computers instead of sorting through sign-
       wasOn === 1 && isOff === 1 && sandbox.length === 1 && sandbox.some((text) => text.includes("runs in the sandbox") && text.includes("Required")));
   });
 
-  await step("after: Priya undoes the organization change and the team summary returns to allowed", async () => {
+  await step("Priya undoes the organization change and the team summary returns to allowed", async () => {
     await priya.click({ role: "button", label: "Undo" });
     const checked = await probe.eventually(() => texts(teamPage, `${selector(ruleSwitch.testId)}[aria-checked="true"]`), {
       within: 30_000, until: (items) => items.length === 1, label: "the code setting turns back on",

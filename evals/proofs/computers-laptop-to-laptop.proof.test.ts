@@ -297,7 +297,7 @@ test("Maya runs work from Travel MacBook inside Studio Mac's sandbox without sha
     await other.screenshot();
   });
 
-  await step("Turning Computers off removes both Settings and the chat's computer tool", async () => {
+  await step("Turning Computers off on self-hosted Den removes both Settings and the chat's computer tool", async () => {
     await world.turnOffComputers();
     await travel.reload();
     await settings(travel, travelAgent);

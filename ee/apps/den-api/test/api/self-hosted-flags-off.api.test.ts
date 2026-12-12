@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
+import { FEATURE_KEYS, featureGraduatedOn } from "@openwork/features"
 import { AUTOMATION_FREE_MODEL, automationDetailSchema } from "@openwork/types/automations"
 import { bootDen, field, startFakeMcpServer, summary, text } from "./harness.js"
 
@@ -20,8 +21,8 @@ async function status(pending: ReturnType<typeof admin>, expected: number) {
   return result.body
 }
 
-test("self-hosted keeps the original review and Workbot defaults and opt-ins", async () => {
-  for (const key of ["automationSimpleReview", "workbotSettingsPage"]) {
+test("self-hosted keeps its defaults and opt-ins after Cloud graduation", async () => {
+  for (const key of FEATURE_KEYS.filter((key) => featureGraduatedOn(key, "cloud"))) {
     const enabled = async () => field(await status(admin("GET", "/v1/org"), 200), "features", key)
     assert.equal(await enabled(), false, key)
     await status(den.setFeature(orgId, key, true), 200)

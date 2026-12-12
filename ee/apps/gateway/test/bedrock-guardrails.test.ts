@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Hono } from "hono"
+import { resolveFeature } from "@openwork/features/resolve"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { autoRouterModelId } from "@openwork/types/den/auto-router"
 import { claudeCodeModelName, cursorModelName } from "@openwork/types/den/gateway-cursor"
@@ -36,6 +37,12 @@ const credential: GatewayCredential = {
 
 type Sent = { url: string; headers: Headers; body: string }
 type Options = { enabled?: boolean; policyUnavailable?: boolean; settings?: Record<string, unknown>; mantle?: boolean; credential?: GatewayCredential; respond?: (entry: Sent, attempt: number) => Response }
+
+function cloudGuardrailPolicy() {
+  return resolveFeature("bedrockGuardrails", {
+    deployment: "cloud", rollouts: {}, locks: {}, overrides: {},
+  }).enabled
+}
 
 function eventResponse(events: Array<{ type: string; payload: Record<string, unknown> }>) {
   const frames = events.map(({ type, payload }) => encodeEventStreamFrame(new Map([
@@ -108,7 +115,7 @@ function app(options: Options = {}) {
     reporter: { request: () => {}, handledError: () => {} }, checkUsage: async () => null,
     loadGatewayProvider: async () => provider, loadGatewayAccess: async () => [row], loadMemberGatewayAccess: async () => [row],
     loadProviderCredential: async () => { credentialReads++; return options.credential ?? credential },
-    bedrockGuardrailsEnabled: async (id) => { featureReads.push(id); if (options.policyUnavailable) throw new Error("fixture policy outage"); return options.enabled ?? true },
+    bedrockGuardrailsEnabled: async (id) => { featureReads.push(id); if (options.policyUnavailable) throw new Error("fixture policy outage"); return options.enabled ?? cloudGuardrailPolicy() },
     catalog, now: () => now, autoRouterReasoning: createMemoryReasoningStore(), autoRouterRoutingConfigured: true,
     loadAutoRouterConfig: async () => router, loadMemberAutoRouters: async () => [router], askJev: async () => null,
   })
@@ -331,10 +338,10 @@ test("Bedrock Mantle with an enabled saved guardrail fails without calling upstr
 })
 
 const signingSecret = "fixture-shared-secret-0000000000000000"
-function testDependencies(sent: Sent[], enabled = true): ProviderTestDependencies {
+function testDependencies(sent: Sent[]): ProviderTestDependencies {
   return {
     catalog, signingSecret, now: () => now, mintGcpAccessToken: async () => ({ kind: "error", message: "unused" }),
-    bedrockGuardrailsEnabled: async (id) => { assert.equal(id, organizationId); return enabled },
+    bedrockGuardrailsEnabled: async (id) => { assert.equal(id, organizationId); return cloudGuardrailPolicy() },
     fetch: async (input, init) => {
       const request = new Request(input, init)
       sent.push({ url: request.url, headers: request.headers, body: await request.text() })

@@ -83,6 +83,7 @@ globalThis.fetch = async (input, init) => {
 }
 
 const den = await bootDen({ env: {
+  DEN_DEPLOYMENT: "cloud",
   GATEWAY_ENABLED: "true", GATEWAY_PROXY_BASE_URL: "http://127.0.0.1:8791", GATEWAY_PUBLIC_BASE_URL: "http://127.0.0.1:8791",
   GATEWAY_EGRESS_ALLOWED_ORIGINS: server.url,
 } })
@@ -100,9 +101,12 @@ const owner = (...args: Parameters<ReturnType<typeof den.as>>) => den.as(workspa
 const person = await den.newMember(workspace.owner, workspace.orgId, "Company Person")
 const asPerson = (...args: Parameters<ReturnType<typeof den.as>>) => den.as(person, workspace.orgId)(...args).then(keep)
 
-async function setFlag(enabled: boolean) {
-  const changed = await den.setFeature(workspace.orgId, "ssoModelSignIn", enabled)
-  assert.ok(changed.status >= 200 && changed.status < 300, summary(changed))
+const { env } = await import("../../src/env.js")
+
+async function onSelfHosted(run: () => Promise<void>) {
+  const deployment = env.features.deployment
+  env.features.deployment = "self_hosted"
+  try { await run() } finally { env.features.deployment = deployment }
 }
 
 function oidcProvider(overrides: Record<string, unknown> = {}) {
@@ -178,14 +182,16 @@ const TRY_AGAIN = /Return to OpenWork to try connecting again/
 
 let providerId = ""
 
-test("with the feature off, company sign-in cannot be set up", async () => {
+test("self-hosted company sign-in cannot be set up by default", () => onSelfHosted(async () => {
   const refused = await owner("POST", "/v1/inference-providers/litellm", oidcProvider())
   assert.equal(refused.status, 403, summary(refused))
   assert.equal(field(refused.body, "error"), "feature_disabled")
-})
+}))
 
-test("an admin adds the provider with an issuer, an OIDC app, one API scope and a model list", async () => {
-  await setFlag(true)
+test("a Cloud admin adds the provider with an issuer, an OIDC app, one API scope and a model list without a rollout", async () => {
+  const denied = await asPerson("POST", "/v1/inference-providers/litellm", oidcProvider())
+  assert.equal(denied.status, 403, summary(denied))
+  assert.notEqual(field(denied.body, "error"), "feature_disabled")
   const invalid: Array<[Record<string, unknown>, string]> = [
     [{ oidcIssuer: "not a url" }, "invalid_issuer"],
     [{ oidcIssuer: "http://idp.example.test/oauth2/default" }, "invalid_issuer"],
@@ -459,10 +465,9 @@ test("editing the model list keeps people signed in; changing the scope signs th
   assert.equal((await signIn(person, providerId)).callback.status, 200)
 })
 
-test("turning the feature off hides the models and blocks sign-in, and turning it on again restores them", async () => {
+test("without a self-hosted rollout, saved company sign-ins stay stored but cannot be used", async () => {
   const attempt = await startConnect(person, providerId)
-  await setFlag(false)
-  try {
+  await onSelfHosted(async () => {
     assert.equal(await usable(person, providerId).then((provider) => list(provider?.models).length), 0)
     assert.deepEqual(await usable(person, providerId).then((provider) => provider?.authorizationRequests ?? []), [])
     const start = await browser(person, `/v1/inference-providers/oauth/browser-start?attempt=${encodeURIComponent(attempt)}`)
@@ -474,22 +479,15 @@ test("turning the feature off hides the models and blocks sign-in, and turning i
     const details = await owner("GET", `/v1/inference-providers/${providerId}`)
     assert.equal(list(field(details.body, "inferenceProvider", "accessGrants")).length, 1)
     assert.deepEqual(list(field(details.body, "inferenceProvider", "credentials")).filter((credential) => credential.orgMembershipId === person.memberId && credential.status === "active").length, 1)
-  } finally {
-    await setFlag(true)
-  }
+  })
   assert.equal((await usable(person, providerId))?.credentialStatus, "ready")
 })
 
-test("a key-based LiteLLM provider in the same organization is unaffected by the feature", async () => {
-  await setFlag(false)
-  try {
-    const keyed = await owner("POST", "/v1/inference-providers/litellm", { baseUrl: server.url, mode: "org", apiKey: LITELLM_ADMIN_KEY, allMembers: true })
-    assert.ok(keyed.status === 201 || keyed.status === 400, summary(keyed))
-    assert.notEqual(field(keyed.body, "error"), "feature_disabled")
-  } finally {
-    await setFlag(true)
-  }
-})
+test("a key-based LiteLLM provider is unaffected when self-hosted company sign-in is off", () => onSelfHosted(async () => {
+  const keyed = await owner("POST", "/v1/inference-providers/litellm", { baseUrl: server.url, mode: "org", apiKey: LITELLM_ADMIN_KEY, allMembers: true })
+  assert.ok(keyed.status === 201 || keyed.status === 400, summary(keyed))
+  assert.notEqual(field(keyed.body, "error"), "feature_disabled")
+}))
 
 test("no API response carries a token or the client secret", () => {
   const everything = answered.join("\n")
