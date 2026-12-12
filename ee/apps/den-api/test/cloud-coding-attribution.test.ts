@@ -5,7 +5,12 @@ import {
   attributedPullRequestBody,
 } from "../src/cloud-coding/gateway/attribution.js"
 
-const openWorkTrailer = /^Co-authored-by: OpenWork(?: Contributor)? <[^\s<>]+@[^\s<>]+>$/
+const openWorkTrailer = /^Co-authored-by: OpenWork <278543003\+openwork-cloud\[bot\]@users\.noreply\.github\.com>$/
+
+test("replace the unlinked contributor trailer with the OpenWork GitHub App exactly once", () => {
+  const message = "Update checkout\n\nCo-authored-by: OpenWork Contributor <openwork-contributor@users.noreply.github.com>"
+  assert.equal(attributedCommitMessage(message), attributedCommitMessage("Update checkout"))
+})
 
 function visibleFooter(body: string): string | undefined {
   return body.replace(/<!--[\s\S]*?-->/g, "").trimEnd().split("\n").at(-1)

@@ -307,7 +307,7 @@ async function assertOpened(checkout: Checkout, finished: Run, branchName: strin
   assert.equal(branch.signed, true, "GitHub signed the commit")
   assert.match(branch.author ?? "", /^Maya Chen <1\+maya-chen@users\.noreply\.github\.com> /)
   assert.match(branch.committer ?? "", /^GitHub <noreply@github\.com> /)
-  assert.equal(branch.message, `${title}\n\nCo-authored-by: OpenWork Contributor <openwork-contributor@users.noreply.github.com>\n`)
+  assert.equal(branch.message, `${title}\n\nCo-authored-by: OpenWork <278543003+openwork-cloud[bot]@users.noreply.github.com>\n`)
   assert.equal(branch.files.find(file => file.path === "src/total.js")?.contents.toString(), totalAfter)
   assert.equal(branch.files.some(file => file.path.startsWith(".env")), false, "ignored files stay on the cloud computer")
   assert.equal((await github.readBranch(fullName, "main"))?.sha, baseSha)
