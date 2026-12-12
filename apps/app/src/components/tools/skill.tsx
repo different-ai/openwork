@@ -9,9 +9,9 @@ interface SkillToolProps {
 
 function getSkillToolTitle(part: SkillToolPart): string | null {
   const name = skillDisplayName(part.input).replace(/[-_]+/g, " ").replace(/^./, letter => letter.toUpperCase())
-  const label = name ? `Skill · ${name}` : "Skill"
-  if (part.state === "output-error" || part.state === "output-available") return label
-  return name ? `Loading skill · ${name}` : "Loading a skill"
+  if (part.state === "output-error") return name ? `Skill: ${name}` : "Skill"
+  if (part.state === "output-available") return name ? `Used skill: ${name}` : "Used a skill"
+  return name ? `Loading skill: ${name}` : "Loading a skill"
 }
 
 export function SkillTool({ part }: SkillToolProps) {

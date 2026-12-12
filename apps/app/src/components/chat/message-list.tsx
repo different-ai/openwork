@@ -1268,8 +1268,8 @@ const LiveClockContext = React.createContext<{ elapsed: number; model: WorkingMo
 function LiveClock() {
   const clock = React.useContext(LiveClockContext)
   if (!clock) return null
-  return <span title={clock.model?.label} className="shrink-0 tabular-nums text-muted-foreground">
-    <span aria-hidden="true" className="mx-1.5">·</span>{formatElapsedSeconds(clock.elapsed)}
+  return <span title={clock.model?.label} className="ms-1 shrink-0 tabular-nums text-muted-foreground">
+    {`in ${formatElapsedSeconds(clock.elapsed)}`}
   </span>
 }
 
@@ -1523,25 +1523,25 @@ function StepRun({ label, count, children, compact = false, live = false, receip
     <Collapsible open={open} onOpenChange={setOpen} className={cn("flex w-full flex-col gap-2", compact && live && "-mt-1")}>
       <div className="mx-auto flex w-full max-w-3xl px-2 md:px-10">
         <CollapsibleTrigger
-          className={cn("group flex min-h-6 min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground", compact && "w-fit max-w-full gap-2 rounded-full bg-muted/70 px-3 py-1.5 text-foreground/80 ring-1 ring-inset ring-foreground/5 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 motion-reduce:transition-none")}
+          className={cn("group flex min-h-6 min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground", compact && "w-fit max-w-full gap-1.5 text-sm focus-visible:outline-offset-2 motion-reduce:transition-none")}
           data-compact-live={live && compact ? "" : undefined}
           aria-label={`${summary}${!compact && count ? `, ${count}` : ""}. ${open ? "Hide steps" : "Show steps"}`}
           data-testid={live ? "live-work-rail" : "completed-work-rail"}
           onClick={() => { if (compact && !open) markFeatureUsed("compactChatActivity") }}
         >
           {compact ? <>
-            {live && <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-blue-9 motion-safe:animate-pulse" />}
-            <span key={label} data-activity-label="" className="min-w-0 truncate font-medium motion-safe:animate-in motion-safe:fade-in-50 motion-safe:slide-in-from-bottom-0.5 motion-safe:duration-200 motion-safe:ease-out">{label}</span>
-            {unfinished > 0 && <span className="shrink-0 border-s border-foreground/15 ps-2 text-amber-11">{unfinished} unfinished</span>}
+            {open && count ? (
+              <span data-activity-stats="" className="inline-flex items-center tabular-nums">{live ? <>{count}<LiveClock /></> : `${label}, ${count}`}</span>
+            ) : (
+              <span key={label} data-activity-label="" className="min-w-0 truncate motion-safe:animate-in motion-safe:fade-in-50 motion-safe:slide-in-from-bottom-0.5 motion-safe:duration-200 motion-safe:ease-out">{label}</span>
+            )}
+            {unfinished > 0 && <span className="shrink-0 text-muted-foreground">({unfinished} unfinished)</span>}
           </> : <span className="text-start">{summary}</span>}
           <TrailingChevron open={open} />
         </CollapsibleTrigger>
       </div>
       <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height,opacity] duration-200 ease-out data-starting-style:h-0 data-ending-style:h-0 data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none [&[hidden]:not([hidden='until-found'])]:hidden">
-        <div className={compact ? "relative mx-auto max-w-3xl space-y-2 pb-2 ps-8 before:absolute before:inset-y-0 before:start-[23px] before:w-px before:bg-foreground/10 md:before:start-[55px]" : "contents"}>
-          {compact && count && <div data-activity-stats="" className="flex items-center px-2 text-xs tabular-nums text-muted-foreground md:px-10">
-            {count}{live && <LiveClock />}
-          </div>}
+        <div className={compact ? "relative mx-auto max-w-3xl space-y-2 ps-4 text-sm text-muted-foreground before:absolute before:inset-y-0 before:start-2 before:w-px before:bg-foreground/10 md:before:start-10 [&_[data-tool-icon]]:hidden [&_[data-text-rail-mark]]:hidden [&_[data-text-step]>span]:text-inherit [&_[data-text-group-summary]_span]:text-inherit" : "contents"}>
           {children}
           {ReceiptList && receipts.length > 0 && <ReceiptList sessionId={sessionId} receipts={receipts} />}
         </div>

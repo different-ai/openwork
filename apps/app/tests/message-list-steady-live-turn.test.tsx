@@ -135,15 +135,17 @@ test("compact activity folds routine work and receipts together without hiding p
   await render([messages[0]!, { ...turn, parts: [...turn.parts, { type: "dynamic-tool", toolName: "skill", toolCallId: "skill", state: "output-available", input: { id: "review" }, output: "ok" }] }])
   expect(container.querySelector("[data-activity-stats]")?.textContent).toContain("3 steps")
   expect(rail?.getAttribute("aria-expanded")).toBe("true")
-  expect(container.textContent).toContain("Skill · Review")
+  expect(container.textContent).toContain("Used skill: Review")
+  expect(container.querySelector(".lucide-book-open-check")).toBeNull()
   await render([messages[0]!, { ...turn, parts: [...turn.parts,
     { type: "dynamic-tool", toolName: "openwork-cloud_slack_slack_search_public", toolCallId: "search", state: "input-available", input: { query: "private search" } },
     { type: "dynamic-tool", toolName: "execute", toolCallId: "script", state: "output-available", input: {}, output: "ok", callProviderMetadata: { openwork: { codeMode: { calls: [{ tool: "opencode_models", status: "completed" }] } } } },
   ] }])
   expect(rail?.getAttribute("aria-expanded")).toBe("true")
   expect(container.querySelector("[data-activity-stats]")?.textContent).toContain("4 steps")
-  expect(rail?.querySelector("[data-activity-label]")?.textContent).toMatch(/^Searching/)
-  expect(rail?.textContent).not.toContain("private search")
+  expect(rail?.querySelector("[data-activity-label]")).toBeNull()
+  expect(rail?.getAttribute("aria-label")).toMatch(/^Searching/)
+  expect(rail?.getAttribute("aria-label")).not.toContain("private search")
   await render([messages[0]!, { ...turn, parts: [...turn.parts,
     { type: "dynamic-tool", toolName: "use_private_values", toolCallId: "private", state: "output-available", input: {}, output: "ok" },
     { type: "dynamic-tool", toolName: "bash", toolCallId: "failed", state: "output-error", input: { command: "ls" }, errorText: "Command failed" },

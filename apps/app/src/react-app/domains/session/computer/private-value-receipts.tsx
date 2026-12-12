@@ -1,4 +1,3 @@
-import { KeyRound, Lock } from "lucide-react"
 import type { PrivateValueReceipt } from "@openwork/types/desktop-ipc"
 import { desktopBridge } from "@/app/lib/desktop"
 import { Button } from "@/components/ui/button"
@@ -14,16 +13,14 @@ function ReceiptRow({ sessionId, receipt }: { sessionId: string; receipt: Privat
   const update = usePrivateValueAction(sessionId, (action: keyof typeof actionLabels) => desktopBridge.computerPrivateValueReceiptAction(sessionId, receipt.id, action))
   const action = receipt.done ? receipt.done === "requested" ? "undo" : null : receipt.offer
   const used = receipt.state === "used" || receipt.state === "approved"
-  const Icon = receipt.state === "blocked" ? Lock : KeyRound
-  const names = receipt.secrets.length > 2 ? `${receipt.secrets.length} private values` : <code>{revealHidden(receipt.secrets.join(" and ")).parts}</code>
-  return <li data-testid="session-private-value-receipt" data-state={receipt.state} className="grid min-w-0 grid-cols-[1rem_minmax(0,1fr)_auto] items-start gap-x-2 py-1 text-xs leading-5 text-muted-foreground">
-    <Icon aria-hidden="true" className="mt-0.5 size-4" strokeWidth={1.5} />
-    <span className="wrap-anywhere text-sm text-foreground">{used ? <>Used {names} to {verbs[receipt.action]} <code>{revealHidden(receipt.place).parts}</code></> : <>{names} {receipt.secrets.length === 1 ? "was" : "were"} not used</>}{receipt.failed && " (it did not finish)"}</span>
+  const names = receipt.secrets.length > 2 ? `${receipt.secrets.length} private values` : revealHidden(receipt.secrets.join(" and ")).parts
+  return <li data-testid="session-private-value-receipt" data-state={receipt.state} className="flex min-w-0 flex-wrap items-baseline gap-x-3 text-sm leading-5 text-muted-foreground">
+    <span className="wrap-anywhere">{used ? <>Used {names} to {verbs[receipt.action]} {revealHidden(receipt.place).parts}</> : <>{names} {receipt.secrets.length === 1 ? "was" : "were"} not used</>}{receipt.failed && " (it did not finish)"}</span>
     <time className="whitespace-nowrap tabular-nums" dateTime={new Date(receipt.at).toISOString()}>{clock.format(receipt.at)}</time>
-    <div className="col-span-2 col-start-2 flex min-w-0 flex-wrap items-center gap-x-2 wrap-anywhere">
+    <div className="flex min-w-0 basis-full flex-wrap items-center gap-x-2 wrap-anywhere">
       <span>{revealHidden(receipt.decided).parts}</span>
       {receipt.done && <span role="status">{results[receipt.done]}</span>}
-      {action && <Button size="xs" type="button" variant="ghost" data-testid="session-private-value-receipt-action" disabled={update.isPending} className="h-5 px-1" onClick={() => update.mutate(action)}>{actionLabels[action]}</Button>}
+      {action && <Button size="xs" type="button" variant="ghost" data-testid="session-private-value-receipt-action" disabled={update.isPending} className="h-5 px-1 text-sm font-normal underline decoration-foreground/20 underline-offset-4" onClick={() => update.mutate(action)}>{actionLabels[action]}</Button>}
       {update.isError && <p role="alert" className="basis-full text-red-11">That wasn't saved.</p>}
     </div>
   </li>
@@ -56,8 +53,8 @@ export function PrivateValueReceiptList({ sessionId, receipts }: { sessionId: st
       if (!earlier.length) return row(latest)
       return <li key={group[0]?.id}>
         <ul>{row(latest)}</ul>
-        <details className="text-xs text-muted-foreground">
-          <summary className="ms-6 w-fit cursor-pointer hover:text-foreground">{earlier.length} earlier {earlier.length === 1 ? "use" : "uses"}</summary>
+        <details className="mt-1 text-sm text-muted-foreground">
+          <summary className="w-fit cursor-pointer list-none underline decoration-foreground/20 underline-offset-4 hover:text-foreground [&::-webkit-details-marker]:hidden">{earlier.length} earlier {earlier.length === 1 ? "use" : "uses"}</summary>
           <ul>{earlier.map(row)}</ul>
         </details>
       </li>

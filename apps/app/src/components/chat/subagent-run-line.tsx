@@ -172,13 +172,8 @@ export function SubagentRunLine({ part, className, parentActive = true }: Subage
   const rowClass = "group flex w-full min-w-0 cursor-pointer items-baseline gap-3 text-start text-sm text-muted-foreground transition-colors hover:text-foreground"
   const lines = (
     <>
-      <span className="flex min-w-0 flex-1 items-center gap-2">
-        <span aria-hidden="true" className="inline-flex size-4 shrink-0 items-center justify-center">
-          <span className={cn("size-1.5 rounded-full", permissionPending || questionPending ? "bg-amber-10" : inFlight ? "bg-current" : "border border-current")} />
-        </span>
-        <span className="truncate">{title}</span>
-      </span>
-      <span role={stopError ? "alert" : undefined} className={cn("max-w-[55%] text-end text-xs tabular-nums", (permissionPending || questionPending) && "font-medium text-amber-11", activity === "shimmer" && "ow-text-shimmer")}>
+      <span className="min-w-0 truncate">{title}</span>
+      <span role={stopError ? "alert" : undefined} className={cn("max-w-[55%] text-end tabular-nums", status === "Completed" && "sr-only", (permissionPending || questionPending) && "font-medium text-amber-11", activity === "shimmer" && "ow-text-shimmer")}>
         {summary}
       </span>
     </>
