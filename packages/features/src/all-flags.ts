@@ -12,6 +12,7 @@ export { default as automationSimpleReview } from "@openwork/features/flags/auto
 export { default as bedrockGuardrails } from "@openwork/features/flags/bedrock-guardrails"
 export { default as browserDemonstrations } from "@openwork/features/flags/browser-demonstrations"
 export { default as cloudCoding } from "@openwork/features/flags/cloud-coding"
+export { default as compactChatActivity } from "@openwork/features/flags/compact-chat-activity"
 export { default as composerPasteLinks } from "@openwork/features/flags/composer-paste-links"
 export { default as computerGrants } from "@openwork/features/flags/computer-grants"
 export { default as computers } from "@openwork/features/flags/computers"

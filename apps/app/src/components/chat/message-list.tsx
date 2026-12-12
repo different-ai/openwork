@@ -160,6 +160,10 @@ import { useWorkspaceMaybe } from "@/react-app/shell/workspace-provider"
 import { formatElapsedSeconds, formatToolCallDuration } from "@/lib/tool-call-duration"
 import { collectLatestAssistantToolParts } from "@/lib/latest-assistant-tool-parts"
 import { isToolPartInFlight } from "@/lib/tool-activity"
+import { markFeatureUsed } from "@/app/lib/den"
+import type { PrivateValueReceipt } from "@openwork/types/desktop-ipc"
+import { PrivateValueReceiptList } from "@/react-app/domains/session/computer/private-value-receipts"
+import { compactLiveSteps, NO_RECEIPTS, receiptsByTurn } from "./compact-activity"
 import { faviconUrlForHref } from "@/lib/favicon"
 import { useOpenArtifactPath } from "@/lib/artifacts"
 import { cn } from "@/lib/utils"
@@ -1453,7 +1457,13 @@ function LiveTurnReserve({ active }: { active: boolean }) {
   return <div ref={ref} aria-hidden="true" data-live-turn-reserve="" className="-mt-2 shrink-0" style={{ overflowAnchor: "none" }} />
 }
 
-function CompletedStepRun({ label, count, children }: { label: string; count?: string | null; children: React.ReactNode }) {
+function StepRun({ label, count, children, compact = false, live = false, receipts = NO_RECEIPTS, sessionId }: {
+  label: string; count?: string | null; children: React.ReactNode; compact?: boolean; live?: boolean
+  receipts?: readonly PrivateValueReceipt[]; sessionId: string
+}) {
+  const unfinished = receipts.filter(receipt => receipt.failed).length
+  const receiptLabel = receipts.length ? `Private values used${unfinished ? ` · ${unfinished} unfinished` : ""}` : null
+  const summary = compact ? [label, count, receiptLabel].filter(Boolean).join(" · ") : label
   const [open, setOpen] = React.useState(false)
 
   return (
@@ -1461,21 +1471,24 @@ function CompletedStepRun({ label, count, children }: { label: string; count?: s
       <div className="mx-auto flex w-full max-w-3xl px-2 md:px-10">
         <CollapsibleTrigger
           className="group flex min-h-6 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground"
-          aria-label={`${label}${count ? `, ${count}` : ""}. ${open ? "Hide steps" : "Show steps"}`}
-          data-testid="completed-work-rail"
+          aria-label={`${summary}${!compact && count ? `, ${count}` : ""}. ${open ? "Hide steps" : "Show steps"}`}
+          data-testid={live ? "live-work-rail" : "completed-work-rail"}
+          onClick={() => { if (compact && !open) markFeatureUsed("compactChatActivity") }}
         >
-          <span>{label}</span>
+          <span className="text-start">{summary}</span>
           <TrailingChevron open={open} />
         </CollapsibleTrigger>
       </div>
       <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height] duration-150 ease-out data-starting-style:h-0 data-ending-style:h-0 motion-reduce:transition-none [&[hidden]:not([hidden='until-found'])]:hidden">
         {children}
+        {receipts.length > 0 && <PrivateValueReceiptList sessionId={sessionId} receipts={receipts} />}
       </CollapsibleContent>
     </Collapsible>
   )
 }
 
 interface AssistantMessageGroupProps {
+  activityReceipts?: readonly PrivateValueReceipt[]
   items: UIMessageWithIndex[]
   isLastGroup: boolean
   isStreaming: boolean
@@ -1540,6 +1553,7 @@ function newestBuiltAppCallIds(messages: UIMessage[]): string {
 }
 
 function MessageGroup({
+  activityReceipts,
   items,
   isLastGroup,
   isStreaming,
@@ -1602,12 +1616,16 @@ function MessageGroup({
   const replyModelProviderId = replyModelMessage ? replyModelProvider(replyModelMessage, autoRoutes) : undefined
   const mcpAppParts = collectMcpAppParts(items)
 
+  const { composerSubagentToolCallIds } = useMessageList()
+  const liveBundle = activityReceipts && isLiveGroup && !panelLive && !computerHistory && !creationRuns.length
+    ? compactLiveSteps(items, composerSubagentToolCallIds, connectionCardParts, activityReceipts.filter(receipt => receipt.action !== "fill").length) : null
+  const transcript = liveBundle?.visible ?? items
   let stepCount = 0
-  while (stepCount < items.length && !getRenderableMessage(items[stepCount].message)) {
+  while (stepCount < transcript.length && !getRenderableMessage(transcript[stepCount].message)) {
     stepCount += 1
   }
-  let stepItems = items.slice(0, stepCount)
-  let proseItems = items.slice(stepCount)
+  let stepItems = transcript.slice(0, stepCount)
+  let proseItems = transcript.slice(stepCount)
   const firstProse = proseItems[0]
   const splitAtAnswer = !(isLiveGroup && !panelLive)
   if (splitAtAnswer && firstProse && firstProse.message.role === "assistant" && !isSessionErrorMessage(firstProse.message)) {
@@ -1772,7 +1790,8 @@ function MessageGroup({
       </div> : null}
       {stepItems.length > 0 && stepRowCount > 0 ? (
         collapseSteps ? (
-          <CompletedStepRun
+          <StepRun
+            sessionId={sessionId} compact={Boolean(activityReceipts)} receipts={activityReceipts}
             label={(resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel}
             count={((resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel).startsWith("Worked for") ? stepCountLabel : null}
           >
@@ -1780,7 +1799,7 @@ function MessageGroup({
               {renderItems(stepItems, 0)}
               {foldedReasoning}
             </div>
-          </CompletedStepRun>
+          </StepRun>
         ) : (
           <div data-live-steps="" className="flex flex-col gap-2">
             {renderItems(stepItems, 0, panelLive)}
@@ -1800,6 +1819,16 @@ function MessageGroup({
         </Message>
       ))}
       {renderItems(proseItems, stepItems.length, collapseSteps || panelLive, !isLiveGroup)}
+      {!collapseSteps && (liveBundle?.count || activityReceipts?.length) ? (
+        <StepRun
+          key="activity"
+          compact live={isLiveGroup} sessionId={sessionId} receipts={activityReceipts}
+          label="Activity"
+          count={liveBundle?.count ? `${liveBundle.count} ${liveBundle.count === 1 ? "step" : "steps"}` : null}
+        >
+          {liveBundle && <div className="flex flex-col gap-2">{renderItems(liveBundle.steps, 0)}</div>}
+        </StepRun>
+      ) : null}
       {pinnedProposals.map((part) => (
         <Message key={`automation-proposal-${part.toolCallId}`} className="mx-auto flex w-full max-w-3xl flex-col px-2 md:px-10">
           <ProposalCard part={part} />
@@ -1871,7 +1900,8 @@ function MessageGroup({
 }
 
 function sameMessageGroupProps(left: AssistantMessageGroupProps, right: AssistantMessageGroupProps): boolean {
-  return left.isLastGroup === right.isLastGroup
+  return left.activityReceipts === right.activityReceipts
+    && left.isLastGroup === right.isLastGroup
     && left.isStreaming === right.isStreaming
     && left.newestAppCallIds === right.newestAppCallIds
     && left.items.length === right.items.length
@@ -1900,6 +1930,7 @@ export interface RunSyncHealth {
 }
 
 interface MessageListProps {
+  activityReceipts?: readonly PrivateValueReceipt[]
   messages: UIMessage[]
   messageIdReplacements?: ReadonlyMap<string, string>
   runningJobs?: readonly RunningJob[]
@@ -1924,7 +1955,7 @@ export function shouldShowRunReconnecting(status: ThreadStatus, syncDegraded: bo
   return status === "submitted" || status === "streaming" || status === "retrying"
 }
 
-export function MessageList({ messages, messageIdReplacements, status, activityStatus, retryStatus, syncHealth, viewport, sessionErrorHandled = false, trailing, trailingWaitsForPerson = false, fallbackRunStartedAt = null, runningJobs, hideBackgroundAgentsBanner = false }: MessageListProps) {
+export function MessageList({ activityReceipts, messages, messageIdReplacements, status, activityStatus, retryStatus, syncHealth, viewport, sessionErrorHandled = false, trailing, trailingWaitsForPerson = false, fallbackRunStartedAt = null, runningJobs, hideBackgroundAgentsBanner = false }: MessageListProps) {
   const { workspaceId, sessionId, onStopSubagentSession, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName } = useMessageList()
   const workingModel = React.useMemo<WorkingModel | null>(() => {
     const lastUser = messages.findLastIndex((message) => message.role === "user")
@@ -1997,6 +2028,7 @@ export function MessageList({ messages, messageIdReplacements, status, activityS
   const latestUserMessageId = React.useMemo(() => messages.findLast((message) => message.role === "user")?.id, [messages])
   const visibleMessages = React.useMemo(() => dedupeRenderedTurnErrors(joinRecoveredReplies(withoutSilentSteps(messages))), [messages]);
   const items = React.useMemo(() => groupMessages(visibleMessages, status), [visibleMessages, status]);
+  const activity = React.useMemo(() => activityReceipts && receiptsByTurn(items, activityReceipts), [items, activityReceipts])
   const lastVisibleIndex = visibleMessages.length - 1;
   const error = useSessionErrorMessage();
   const hasSessionErrorMessage = React.useMemo(() => messages.some(isSessionErrorMessage), [messages])
@@ -2047,6 +2079,7 @@ export function MessageList({ messages, messageIdReplacements, status, activityS
           return (
             <MemoizedMessageGroup
               key={item.messages[0]?.message.id ?? "empty-assistant-group"}
+              activityReceipts={activity ? activity.turns.get(item.messages[0]?.message.id ?? "") ?? NO_RECEIPTS : undefined}
               items={item.messages}
               isLastGroup={item.messages.at(-1)?.index === lastVisibleIndex}
               isStreaming={isStreaming && item.messages.at(-1)?.index === lastVisibleIndex}
@@ -2091,6 +2124,7 @@ export function MessageList({ messages, messageIdReplacements, status, activityS
         {showReconnecting && <ReconnectingMessage lastConfirmedAt={syncHealth?.lastConfirmedAt ?? null} />}
         {retryStatus ? <RetryMessage status={retryStatus} /> : null}
         {error && !hasSessionErrorMessage && !sessionErrorHandled ? <ErrorMessage error={error} /> : null}
+        {activity && activity.unassigned.length > 0 && <PrivateValueReceiptList sessionId={sessionId} receipts={activity.unassigned} />}
         {trailing}
         {trailing && trailingWaitsForPerson ? null : <LiveTurnReserve key={sessionId} active={runActive || status === "submitted"} />}
       </ProgressiveMessageList>

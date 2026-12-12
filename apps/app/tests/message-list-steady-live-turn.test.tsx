@@ -70,7 +70,7 @@ function AgentControls({ messages, status, runningJobs, trackLocalAgents = false
   )
 }
 
-function liveTurnView(status: "streaming" | "ready", content: UIMessage[] = messages, controls?: AgentControlsProps) {
+function liveTurnView(status: "streaming" | "ready", content: UIMessage[] = messages, controls?: AgentControlsProps, activityReceipts?: ComponentProps<typeof MessageList>["activityReceipts"]) {
   return createElement(QueryClientProvider, { client: queryClient,
     children: createElement(DenAuthProvider, { children: createElement(PlatformProvider, {
       value: createDefaultPlatform(),
@@ -83,7 +83,7 @@ function liveTurnView(status: "streaming" | "ready", content: UIMessage[] = mess
         onMcpReopenAuthorization: async () => {},
         onStopSubagentSession: controls?.onStopSubagentSession,
         children: controls ? createElement(AgentControls, { messages: content, status, ...controls })
-          : createElement(MessageList, { messages: content, status, activityStatus: status === "streaming" ? "responding" : "idle" }),
+          : createElement(MessageList, { activityReceipts, messages: content, status, activityStatus: status === "streaming" ? "responding" : "idle" }),
       }))),
     }) }) })
 }
@@ -110,6 +110,36 @@ test("a running turn keeps its parts in arrival order, with no steps area to hol
   expect(reserve).not.toBeNull()
   expect(working).not.toBeNull()
   expect(reserve?.previousElementSibling?.contains(working ?? null) || reserve?.previousElementSibling === working).toBe(true)
+})
+
+test("compact activity folds routine work and receipts together without hiding prose or failures", async () => {
+  const container = await renderLiveTurn()
+  const receipt = { id: "use", sessionId: "session_fixture", at: 5, action: "run", secrets: ["EXAMPLE_KEY"], place: "node", state: "used", failed: true, by: { layer: "member", name: "You" }, decided: "You allowed once", automatic: false, offer: null, done: null } as const
+  const render = (content: UIMessage[]) => act(async () => mounted?.root.render(liveTurnView("streaming", content, undefined, [{ ...receipt, secrets: [...receipt.secrets] }])))
+  await render(messages)
+  const rail = container.querySelector<HTMLButtonElement>('[data-testid="live-work-rail"]')
+  expect(rail?.textContent).toContain("2 steps")
+  expect(rail?.textContent).toContain("1 unfinished")
+  expect(rail?.getAttribute("aria-expanded")).toBe("false")
+  expect(container.textContent).toContain(answer)
+  expect(container.textContent).not.toContain("EXAMPLE_KEY")
+  await act(async () => rail?.click())
+  expect(container.textContent).toContain("EXAMPLE_KEY")
+  const turn = messages[1]!
+  await render([messages[0]!, { ...turn, parts: [...turn.parts, { type: "dynamic-tool", toolName: "skill", toolCallId: "skill", state: "output-available", input: { id: "review" }, output: "ok" }] }])
+  expect(rail?.textContent).toContain("3 steps")
+  expect(rail?.getAttribute("aria-expanded")).toBe("true")
+  expect(container.textContent).toContain("Skill · Review")
+  await render([messages[0]!, { ...turn, parts: [...turn.parts,
+    { type: "dynamic-tool", toolName: "use_private_values", toolCallId: "private", state: "output-available", input: {}, output: "ok" },
+    { type: "dynamic-tool", toolName: "bash", toolCallId: "failed", state: "output-error", input: { command: "ls" }, errorText: "Command failed" },
+  ] }])
+  expect(container.textContent).not.toContain("Used private values")
+  expect(container.querySelectorAll('[data-testid="session-private-value-receipt"]')).toHaveLength(1)
+  expect(rail?.textContent).toContain("3 steps")
+  await act(async () => rail?.click())
+  expect(container.textContent).toContain(answer)
+  expect(container.querySelector("[data-live-steps]")?.textContent ?? container.textContent).toMatch(/fail|couldn.t/i)
 })
 
 test("an Automation review stays mounted outside activity when the turn folds", async () => {
