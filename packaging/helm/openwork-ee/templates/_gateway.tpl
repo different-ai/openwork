@@ -113,7 +113,11 @@ false
   {{- if or .Values.secret.create (not .Values.secret.existingSecret) -}}{{- fail "installationProfile requires secret.create=false and a pre-provisioned secret.existingSecret" -}}{{- end -}}
   {{- if not .Values.config.tenancy.ownerEmails -}}{{- fail "installationProfile requires config.tenancy.ownerEmails" -}}{{- end -}}
   {{- include "openwork-ee.gatewayOrigin.validate" (dict "value" .Values.config.public.webOrigin "name" "config.public.webOrigin" "public" true) -}}
-  {{- if or (hasKey .Values.config.internal "gatewayProxyBaseUrl") .Values.config.internal.inferenceProxyBaseUrl -}}{{- fail "installationProfile derives the internal service URL. Omit the profile for custom proxy URLs." -}}{{- end -}}
+  {{- $serviceUrl := printf "http://%s:%v" (include "openwork-ee.inferenceServiceName" .) $gateway.service.port -}}
+  {{- $hasProxy := hasKey .Values.config.internal "gatewayProxyBaseUrl" -}}
+  {{- if or .Values.config.internal.inferenceProxyBaseUrl (and $hasProxy (or (not $enabled) (ne .Values.config.internal.gatewayProxyBaseUrl $serviceUrl))) -}}
+    {{- fail "installationProfile requires the chart service URL. Omit the profile for custom proxy URLs." -}}
+  {{- end -}}
   {{- if and (not $enabled) .Values.config.public.gatewayPublicBaseUrl -}}{{- fail "minimal does not configure a Gateway public URL" -}}{{- end -}}
   {{- $api := include "openwork-ee.companions.apiOrigin" . -}}
   {{- include "openwork-ee.gatewayOrigin.validate" (dict "value" $api "name" "config.public.apiOrigin" "public" true) -}}
