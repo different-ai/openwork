@@ -9,10 +9,54 @@
     "name": "CompactifAI",
     "doc": "https://docs.compactif.ai/pricing/",
     "models": {
+      "glm-5-4": {
+        "id": "glm-5-4",
+        "name": "GLM 5.4",
+        "description": "GLM 5.4 multimodal chat model published by zai-org accepting image and video input, with tool calling, structured output, prompt caching, and reasoning on by default",
+        "family": "glm",
+        "attachment": true,
+        "reasoning": true,
+        "reasoning_options": [
+          {
+            "type": "effort",
+            "values": [
+              "none",
+              "low",
+              "medium",
+              "high",
+              "max"
+            ]
+          }
+        ],
+        "tool_call": true,
+        "structured_output": true,
+        "temperature": true,
+        "release_date": "2026-12-02",
+        "last_updated": "2026-12-09",
+        "modalities": {
+          "input": [
+            "text",
+            "image",
+            "video"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "limit": {
+          "context": 1000000,
+          "output": 128000
+        },
+        "cost": {
+          "input": 1.3,
+          "output": 4.0,
+          "cache_read": 0.25
+        }
+      },
       "glm-5-3": {
         "id": "glm-5-3",
         "name": "GLM 5.3",
-        "description": "Compressed GLM 5.3 chat model published by zai-org with tool calling, structured output, prompt caching, and always-on reasoning",
+        "description": "GLM 5.3 chat model published by zai-org with tool calling, structured output, prompt caching, and always-on reasoning",
         "family": "glm",
         "attachment": false,
         "reasoning": true,
@@ -30,7 +74,7 @@
         "structured_output": true,
         "temperature": true,
         "release_date": "2026-08-29",
-        "last_updated": "2026-10-29",
+        "last_updated": "2026-12-09",
         "modalities": {
           "input": [
             "text"
@@ -47,46 +91,6 @@
           "input": 0.2,
           "output": 0.64,
           "cache_read": 0.018
-        }
-      },
-      "glm-5-2": {
-        "id": "glm-5-2",
-        "name": "GLM 5.2",
-        "description": "Compressed GLM 5.2 chat model published by zai-org with tool calling, structured output, prompt caching, and toggleable reasoning",
-        "family": "glm",
-        "attachment": false,
-        "reasoning": true,
-        "reasoning_options": [
-          {
-            "type": "effort",
-            "values": [
-              "none",
-              "high",
-              "xhigh"
-            ]
-          }
-        ],
-        "tool_call": true,
-        "structured_output": true,
-        "temperature": true,
-        "release_date": "2026-07-15",
-        "last_updated": "2026-10-29",
-        "modalities": {
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ]
-        },
-        "limit": {
-          "context": 1000000,
-          "output": 128000
-        },
-        "cost": {
-          "input": 0.17,
-          "output": 0.54,
-          "cache_read": 0.0153
         }
       },
       "quasar-1-2-358b": {
@@ -128,6 +132,53 @@
           "cache_read": 0.0099
         }
       },
+      "comet-60b": {
+        "id": "comet-60b",
+        "name": "Comet 60B",
+        "description": "Compressed 60B-parameter multimodal chat model (NVIDIA Nemotron 3.5 Super VL 120B architecture) from Multiverse Computing accepting image and video input, with tool calling, structured output, prompt caching, and toggleable reasoning",
+        "family": "comet",
+        "attachment": true,
+        "reasoning": true,
+        "reasoning_options": [
+          {
+            "type": "toggle"
+          },
+          {
+            "type": "effort",
+            "values": [
+              "none",
+              "low",
+              "medium",
+              "high",
+              "max"
+            ]
+          }
+        ],
+        "tool_call": true,
+        "structured_output": true,
+        "temperature": true,
+        "release_date": "2026-12-09",
+        "last_updated": "2026-12-09",
+        "modalities": {
+          "input": [
+            "text",
+            "image",
+            "video"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "limit": {
+          "context": 262144,
+          "output": 32768
+        },
+        "cost": {
+          "input": 0.08,
+          "output": 0.35,
+          "cache_read": 0.02
+        }
+      },
       "carina-60b": {
         "id": "carina-60b",
         "name": "Carina 60B",
@@ -149,7 +200,7 @@
         "structured_output": true,
         "temperature": true,
         "release_date": "2026-07-15",
-        "last_updated": "2026-10-29",
+        "last_updated": "2026-12-09",
         "modalities": {
           "input": [
             "text"
@@ -159,12 +210,13 @@
           ]
         },
         "limit": {
-          "context": 131072,
+          "context": 100000,
           "output": 32768
         },
         "cost": {
           "input": 0.022,
-          "output": 0.085
+          "output": 0.085,
+          "cache_read": 0.0022
         }
       },
       "qwen-3-8-27b": {
@@ -192,7 +244,7 @@
         "structured_output": true,
         "temperature": true,
         "release_date": "2026-08-17",
-        "last_updated": "2026-10-29",
+        "last_updated": "2026-12-09",
         "modalities": {
           "input": [
             "text",
@@ -204,7 +256,7 @@
           ]
         },
         "limit": {
-          "context": 131072,
+          "context": 262144,
           "output": 32768
         },
         "cost": {
