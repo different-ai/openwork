@@ -19,6 +19,7 @@ import {
   useState,
 } from "react";
 import { useLocation, useNavigate } from "react-router";
+import { useQuery } from "@tanstack/react-query";
 import { toast } from "@/components/ui/sonner";
 import type { ProviderListResponse } from "@opencode-ai/sdk/v2/client";
 
@@ -129,7 +130,7 @@ import { PersonalAgentsProvider, type AgentScope, type AgentsRuntime } from "@/r
 import { rememberAgentScope, rememberedAgentScope } from "@/react-app/domains/agents/agent-offline-scope";
 import { useAgentNames } from "@/react-app/domains/agents/use-agents";
 import { SessionExtensionsProvider } from "@/react-app/kernel/session-extensions";
-import { useOrgFeature } from "@/react-app/domains/cloud/use-org-feature";
+import { useOrgFeature, useOrgFeatureState } from "@/react-app/domains/cloud/use-org-feature";
 import { ApprovalLoadError } from "@/react-app/design-system/composer-approval-panel";
 import { ConnectionCardResolverProvider } from "@/components/chat/connection-card";
 import { cloudCodingSessionSlots, isCloudCodingWebRuntime } from "./cloud-coding-session";
@@ -174,6 +175,7 @@ import {
   seedCreatedSessionSnapshot,
 } from "@/react-app/domains/session/sync/session-sync";
 import { draftToParts } from "@/react-app/domains/session/sync/draft-parts";
+import { resolveMediaAnalysisModel } from "@/react-app/domains/session/sync/media-understanding";
 import { useSessionInteractions } from "@/react-app/domains/session/sync/use-session-interactions";
 import { useModelBehavior } from "@/react-app/domains/session/surface/use-model-behavior";
 import { getModelBehaviorSummary, nextModelBehaviorValue, previousModelBehaviorValue, sanitizeModelBehaviorValue } from "@/app/lib/model-behavior";
@@ -184,6 +186,7 @@ import { modelRecoveryChatKey, useModelRecoveryStore } from "@/react-app/domains
 import { readModelDisplayMemory, rememberModelDisplayNames } from "@/react-app/domains/session/surface/model-display-memory";
 import { useSessionFindStore } from "@/react-app/domains/session/surface/find-store";
 import { useModelPicker } from "@/react-app/domains/session/modals/use-model-picker";
+import { ModelPickerMediaContext } from "@/react-app/kernel/model-picker-media";
 import { usePreWorkspaceGatewayModels } from "@/react-app/domains/models/use-pre-workspace-gateway-models";
 import { GatewayModelAccessProvider, type GatewayModelSelectionHandle } from "@/react-app/domains/connections/provider-auth/gateway-model-access";
 import { hasPendingGatewayModelSelection } from "@/react-app/domains/connections/provider-auth/pending-gateway-model-selection";
@@ -1469,6 +1472,19 @@ export function SessionRoute() {
     cloudProviderSyncReady,
     entitledModelCount: entitledModelOptions.length,
   });
+  const mediaFeature = useOrgFeatureState("mediaUnderstanding");
+  const mediaUnderstandingEnabled = mediaFeature.resolved && mediaFeature.enabled;
+  const { data: mediaProviderCatalog, isError: mediaProviderCatalogError } = useQuery({
+    queryKey: ["den", "usable-gateway-providers", readDenSettings().baseUrl,
+      agentsDen.organizationId, denAuth.verifiedIdentity?.principalId, denSessionVersion],
+    queryFn: () => {
+      if (!agentsDen.client || !agentsDen.organizationId) throw new Error("Organization is not ready");
+      return agentsDen.client.listOrgUsableGatewayProviders(agentsDen.organizationId);
+    },
+    enabled: mediaUnderstandingEnabled && agentsDen.ready,
+    staleTime: 30_000,
+    retry: false,
+  });
   const modelPicker = useModelPicker({
     client: opencodeClient,
     baseUrl: opencodeBaseUrl,
@@ -1480,7 +1496,14 @@ export function SessionRoute() {
     disabledProviders: disabledProviderIds,
     gatewayProviderIds,
     cloudProvidersEnabled: denAuth.isSignedIn,
+    mediaUnderstandingEnabled,
+    liveGatewayProviders: mediaProviderCatalogError ? undefined : mediaProviderCatalog,
   });
+  const mediaAnalysisModelFor = useCallback((model: ModelRef | null | undefined) => resolveMediaAnalysisModel(
+    mediaUnderstandingEnabled && !mediaProviderCatalogError && !disabledProviderIds.includes(model?.providerID ?? ""),
+    model,
+    mediaProviderCatalog,
+  ), [disabledProviderIds, mediaUnderstandingEnabled, mediaProviderCatalog, mediaProviderCatalogError]);
   const [modelPickerSessionId, setModelPickerSessionId] = useState<string | null>(null);
   const modelPickerSelection = useSessionModelStore((state) =>
     modelPickerSessionId ? state.bySessionId[modelPickerSessionId] ?? null : null,
@@ -1862,6 +1885,7 @@ export function SessionRoute() {
       gatewayUsageProviderScope: sessionProviderAuthSnapshot.gatewayUsageProviderScope ?? null,
       modelPickerOpen: modelPicker.compactOpen,
       modelOptions: modelPicker.options,
+      mediaAnalysisModelFor,
       modelUnavailable: selectedModelUnavailable,
       modelUnavailableMessage,
       modelRecoveryScope,
@@ -1996,7 +2020,9 @@ export function SessionRoute() {
                     return;
                   }
 
-                  const parts = await draftToParts(draft, selectedWorkspaceRoot, targetSessionId, selectedWorkspaceEndpoint);
+                  const mediaModel = mediaAnalysisModelFor(sendModel);
+                  const parts = await draftToParts(draft, selectedWorkspaceRoot, targetSessionId, selectedWorkspaceEndpoint,
+                    mediaModel ? { model: mediaModel, assertCurrent } : undefined);
                   parts.push(...agentPromptNoteParts(targetSessionId, personalAgentsOrganizationIdNow(personalAgentsSnapshot.current)));
                   assertCurrent();
                   const system = await buildOpenworkSessionSystemContext(client, {
@@ -2151,6 +2177,7 @@ export function SessionRoute() {
     client,
     modelPicker.options,
     modelPicker.compactOpen,
+    mediaAnalysisModelFor,
     handleOpenExtensions,
     handleOpenSettings,
     handleConnectGatewayProvider,
@@ -2370,7 +2397,9 @@ export function SessionRoute() {
                     if (result.error) throw new Error(serializeSDKError(result.error));
                     return;
                   }
-                  const parts = await draftToParts(draft, workspaceRoot, targetSessionId, endpoint);
+                  const mediaModel = mediaAnalysisModelFor(sendModel);
+                  const parts = await draftToParts(draft, workspaceRoot, targetSessionId, endpoint,
+                    mediaModel ? { model: mediaModel, assertCurrent } : undefined);
                   parts.push(...agentPromptNoteParts(targetSessionId, personalAgentsOrganizationIdNow(personalAgentsSnapshot.current)));
                   assertCurrent();
                   const system = await buildOpenworkSessionSystemContext(endpoint.client, {
@@ -4159,6 +4188,7 @@ export function SessionRoute() {
       workspaceId={selectedWorkspaceEndpoint?.workspaceId ?? ""}
       selectedWorkspaceRoot={selectedWorkspaceRoot}
     >
+    <ModelPickerMediaContext.Provider value={modelPicker.mediaCapabilities}>
     <GatewayModelAccessProvider
       providers={gatewayConnectProviders}
       disabledProviders={disabledProviderIds}
@@ -4750,6 +4780,7 @@ export function SessionRoute() {
       restrictToCloud={restrictToCloudProviders}
     />
     </GatewayModelAccessProvider>
+    </ModelPickerMediaContext.Provider>
     </WorkspaceProvider>
   );
 }

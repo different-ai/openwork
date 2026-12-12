@@ -2484,6 +2484,15 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
       } satisfies OpenworkInboxUploadResult;
     },
 
+    analyzeMedia: (workspaceId: string, body: { path: string; providerId: string; model: string; question: string }) =>
+      requestJson<{ analysis: string }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/media/analyze`, {
+        token,
+        hostToken,
+        method: "POST",
+        body,
+        timeoutMs: 185_000,
+      }),
+
     listInbox: (workspaceId: string) =>
       requestJson<OpenworkInboxList>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/inbox`, {
         token,

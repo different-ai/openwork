@@ -131,7 +131,7 @@ import { GatewayUsageApprovalNotice, GatewayUsageNotice } from "../../cloud/gate
 import { gatewayUsageCanSwitchProvider, gatewayUsageForProvider, gatewayUsageNoticeCoverage, gatewayUsageNoticeState, gatewayUsageRefreshKey, isGatewayUsageModel } from "../../cloud/gateway-usage-state";
 import { resolveAttachmentFileMetadata } from "@/react-app/domains/session/sync/attachment-file-part";
 import { deriveSessionRenderModel } from "@/react-app/domains/session/sync/transition-controller";
-import { clearQueuedSendContext, setQueuedSendContext } from "@/react-app/domains/session/sync/queued-send-context";
+import { clearQueuedSendContext, setQueuedSendContext, type QueuedSendContext } from "@/react-app/domains/session/sync/queued-send-context";
 import { useSessionScrollController } from "./scroll-controller";
 import { getSessionScrollState, useSessionScrollStore } from "./scroll-store";
 import { LATEST_HISTORY_WINDOW, sessionHistoryIdentity, SessionHistoryBoundary, SessionHistoryStatus, useOpeningSessionHistory, type OpeningHistoryWindow } from "./session-history";
@@ -770,6 +770,7 @@ export type SessionSurfaceProps = {
   modelUnavailableMessage?: string | null;
   modelRecoveryScope?: string;
   resolveModelAvailability?: (model: ModelRef | null) => ModelAvailability;
+  mediaAnalysisModelFor?: QueuedSendContext["mediaAnalysisModelFor"];
   organizationModelsEmpty?: boolean;
   selectedModel: ModelRef;
   providerCatalog?: ProviderCatalog;
@@ -1274,12 +1275,14 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       agent: sessionAgent.selectedAgent,
       variant: props.modelVariant,
       model: props.selectedModel,
+      mediaAnalysisModelFor: props.mediaAnalysisModelFor,
       environmentRuntimeKey: props.environmentRuntimeKey ?? null,
     });
   }, [
     props.client,
     props.draftScope,
     props.environmentRuntimeKey,
+    props.mediaAnalysisModelFor,
     props.modelVariant,
     props.opencodeBaseUrl,
     props.openworkToken,

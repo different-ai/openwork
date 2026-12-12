@@ -368,6 +368,16 @@
       "development": "./src/den/gateway-usage.ts",
       "default": "./src/den/gateway-usage.ts"
     },
+    "./den/media-capabilities": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/media-capabilities.d.ts",
+        "default": "./src/den/media-capabilities.ts"
+      },
+      "development": "./src/den/media-capabilities.ts",
+      "bun": "./src/den/media-capabilities.ts",
+      "browser": "./src/den/media-capabilities.ts",
+      "default": "./dist/den/media-capabilities.js"
+    },
     "./den/inference": {
       "types": {
         "openwork-build": "./dist/types/src/den/inference.d.ts",

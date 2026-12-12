@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
+import { realpath } from "node:fs/promises";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { serve } from "./serve-node.js";
 import { OpenWorkExtensionsPreview, readOpenworkAgentContext, readOpenworkUiContext } from "./opencode-plugins/openwork-extensions-preview.js";
@@ -21,10 +23,12 @@ import { createSandboxToolsBridge } from "./sandbox-tools-bridge.js";
 import type { ServerConfig } from "./types.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { createMcpEventWatches, listMcpEventServers, listMcpServerEvents, McpEventError, MCP_EVENT_WATCH_TTL_MS } from "./mcp-server-events.js";
+import type { CloudProviderDenSession } from "./cloud-provider-sync.js";
+import { runMediaTool } from "./media-tools.js";
 
 const contextInput = z.object({ topic: z.enum(OPENWORK_CONTEXT_TOPICS).optional() });
 const requestSchema = z.object({
-  name: z.enum(["openwork_context", "openwork_query", "openwork_execute", "openwork_skills", "openwork_skill_read", "openwork_skill_folder", "openwork_mcp_skills", "openwork_mcp_skill_read", "openwork_mcp_events", "openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", "openwork_slack_upload", ASK_WITHOUT_WAITING, ASK_FORM, ...DRIVE_FILE_ACTIONS]),
+  name: z.enum(["openwork_context", "openwork_query", "openwork_execute", "openwork_skills", "openwork_skill_read", "openwork_skill_folder", "openwork_mcp_skills", "openwork_mcp_skill_read", "openwork_mcp_events", "openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", "openwork_slack_upload", "openwork_media_status", "read_audio", "read_video", ASK_WITHOUT_WAITING, ASK_FORM, ...DRIVE_FILE_ACTIONS]),
   input: z.unknown(),
   sessionId: z.string().max(256).optional(),
   caller: z.object({
@@ -52,6 +56,20 @@ export type EngineApproval = {
   save?: string[];
   asked?: (requestId: string) => void;
 };
+
+async function registeredMediaWorkspace(config: ServerConfig, directory: string): Promise<string | undefined> {
+  if (!isAbsolute(directory)) return;
+  const canonical = (path: string) => realpath(resolve(path)).catch(() => undefined);
+  const workspace = await canonical(directory);
+  if (!workspace || !(await Promise.all(config.workspaces.map(entry =>
+    entry.workspaceType === "local" && entry.path ? canonical(entry.path) : undefined,
+  ))).includes(workspace)) return;
+  for (const root of await Promise.all(config.authorizedRoots.map(canonical))) {
+    if (!root) continue;
+    const child = relative(root, workspace);
+    if (child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child)) return workspace;
+  }
+}
 
 export async function askEngineApproval(engine: EngineConnection | undefined, approval: EngineApproval, signal: AbortSignal): Promise<"once" | "always" | "remembered"> {
   const { subject, nothing } = approval;
@@ -198,6 +216,7 @@ export async function createV2ContextBridge(
   prepareDriveUpload?: PrepareDriveUpload,
   fileSends?: { approvals: FileSendApprovals; approvedRequest: (path: string, init?: RequestInit) => Promise<unknown> },
   sandboxConfig?: ServerConfig,
+  providerSession?: () => CloudProviderDenSession | null,
 ) {
   const token = randomBytes(32).toString("base64url");
   const plugin = await OpenWorkExtensionsPreview();
@@ -228,6 +247,65 @@ export async function createV2ContextBridge(
       const text = await request.text();
       if (text.length > 64_000) return new Response(null, { status: 413 });
       const call = requestSchema.parse(JSON.parse(text));
+      if (call.name === "openwork_media_status" || call.name === "read_audio" || call.name === "read_video") {
+        const session = providerSession?.();
+        const policy = sandboxConfig && managedDesktopPolicy(sandboxConfig);
+        const currentSession = () => {
+          const current = providerSession?.();
+          return session && current?.orgId === session.orgId && current.baseUrl === session.baseUrl && current.token === session.token
+            ? current : null;
+        };
+        if (call.name === "openwork_media_status") {
+          const enabled = Boolean(sandboxConfig && !sandboxConfig.readOnly && policy && session && policy.cachedMediaUnderstandingEnabled(session));
+          return Response.json({ enabled });
+        }
+        const { name, sessionId, caller } = call;
+        const initialEngine = engine?.();
+        if (!sandboxConfig || sandboxConfig.readOnly || !policy || !session || !await policy.mediaUnderstandingEnabled(session) || !currentSession()) {
+          throw new Error("Recording analysis is not available for this organization.");
+        }
+        if (!sessionId || !caller) throw new Error("Recording analysis requires a call from this chat.");
+        if (!await hostAllowed()) throw new Error("Recording analysis requires access to this computer's workspace.");
+        const workspace = await registeredMediaWorkspace(sandboxConfig, caller.directory);
+        if (!workspace) throw new Error("Recording analysis requires a registered workspace for this chat.");
+        const signal = AbortSignal.any([request.signal, questions.signal]);
+        const assertCurrent = async () => {
+          signal.throwIfAborted();
+          if (sandboxConfig.readOnly || !await hostAllowed() || !await policy.mediaUnderstandingEnabled(session)
+            || await registeredMediaWorkspace(sandboxConfig, caller.directory) !== workspace) {
+            throw new Error("Recording analysis access changed. Nothing was sent.");
+          }
+          const current = engine?.();
+          if (!currentSession() || !initialEngine || !current || current.url !== initialEngine.url
+            || current.username !== initialEngine.username || current.password !== initialEngine.password) {
+            throw new Error("The chat or organization changed. Nothing was sent.");
+          }
+          signal.throwIfAborted();
+          return current;
+        };
+        await assertCurrent();
+        let asked = false;
+        let approved = false;
+        const findings = await runMediaTool({ workspace, sessionId, kind: name === "read_audio" ? "audio" : "video",
+          args: call.input, currentSession, signal,
+          approve: async description => {
+            if (asked || !description.trim()) throw new Error("Recording analysis requires a fresh approval.");
+            asked = true;
+            const current = await assertCurrent();
+            const reply = await askEngineApproval(current, {
+              directory: caller.directory, sessionId, messageId: caller.messageId, callId: caller.callId,
+              ...(caller.agent ? { agent: caller.agent } : {}),
+              action: name, resources: [description, `media-read-request:${randomBytes(16).toString("hex")}`], save: [],
+              metadata: { description }, subject: "sending this recording for analysis", nothing: "nothing was sent",
+            }, AbortSignal.any([signal, AbortSignal.timeout(APPROVAL_WAIT_MS)]));
+            if (reply !== "once") throw new Error("Recording analysis must be approved for this call only.");
+            await assertCurrent();
+            approved = true;
+          },
+        });
+        if (!approved) throw new Error("Recording analysis was not approved.");
+        return new Response(findings, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+      }
       if (sandboxConfig && (isDriveFileAction(call.name) || ["openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", "openwork_slack_upload"].includes(call.name))) {
         await managedDesktopPolicy(sandboxConfig).assertHostExecution();
       }
