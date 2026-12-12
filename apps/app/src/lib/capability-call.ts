@@ -313,6 +313,10 @@ export function getCapabilityCallSentence(
   options?: { includeQuery?: boolean; connectionName?: string | null },
 ): CapabilityCallSentence {
   const toolName = part.toolName
+  if (toolName === "browser_observe") return sentence(null, "Reading the page", "Read the page", "Couldn’t read the page")
+  if (toolName === "browser_click") return sentence(null, "Selecting an item", "Selected an item", "Couldn’t select an item")
+  if (toolName === "browser_scroll") return sentence(null, "Scrolling the page", "Scrolled the page", "Couldn’t scroll the page")
+  if (toolName === "browser_open") return sentence(null, "Opening a page", "Opened a page", "Couldn’t open a page")
   if (toolName === "use_private_values") {
     return sentence(null, "Using private values", "Used private values", "Couldn't use private values")
   }

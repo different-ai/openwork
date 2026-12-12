@@ -158,6 +158,31 @@ test("compact activity folds routine work and receipts together without hiding p
   expect(container.querySelector("[data-live-steps]")?.textContent ?? container.textContent).toMatch(/fail|couldn.t/i)
 })
 
+test("computer replay stays separate while browser activity and agents fold, including after completion", async () => {
+  const container = await renderLiveTurn()
+  const activity = (toolName: string, id: string) => ({ type: "dynamic-tool" as const, toolName, toolCallId: id, state: "output-available" as const, input: {}, output: "ok" })
+  const turn: UIMessage = { ...messages[1]!, parts: [
+    activity("computer_observe", "capture"),
+    ...Array.from({ length: 37 }, (_, i) => activity("browser_observe", `page${i}`)),
+    ...Array.from({ length: 20 }, (_, i) => ({ ...activity("task", `agent${i}`), input: { description: `Review module ${i}`, subagent_type: "general" } })),
+    { type: "text", text: answer },
+  ] }
+  for (const status of ["streaming", "ready"] as const) {
+    await act(async () => mounted?.root.render(liveTurnView(status, [messages[0]!, turn], undefined, [])))
+    const trigger = container.querySelector<HTMLButtonElement>('[data-testid="live-work-rail"], [data-testid="completed-work-rail"]')
+    expect(container.querySelectorAll("[data-computer-session-history]")).toHaveLength(1)
+    expect(container.textContent).toContain(answer)
+    expect(container.querySelector("[data-activity-family]")).toBeNull()
+    await act(async () => trigger?.click())
+    expect(container.textContent).toContain("37 browser actions")
+    expect(container.textContent).toContain("20 agent calls")
+    expect(container.textContent).not.toContain("Review module 17")
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-activity-family="agent calls"] button')?.click())
+    expect(container.textContent).toContain("Review module 17")
+    await act(async () => trigger?.click())
+  }
+})
+
 test("an Automation review stays mounted outside activity when the turn folds", async () => {
   const content: UIMessage[] = [messages[0]!, {
     id: "msg_automation",

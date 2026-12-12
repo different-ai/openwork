@@ -4335,6 +4335,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                 ) : null}
                 {subagentTrackerShown && !archived ? (
                   <ComposerSubagentTracker
+                    compact={compactActivity}
                     messages={visibleMessages}
                     workspaceId={props.workspaceId}
                     parentActive={subagentTrackerParentActive}
@@ -4353,6 +4354,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                 ) : null}
                 {backgroundTasksShown ? (
                   <ComposerBackgroundTasks
+                    compact={compactActivity}
                     tasks={backgroundTasks}
                     syncDegraded={runSyncHealth.degraded}
                     belowAgents={subagentTrackerShown}

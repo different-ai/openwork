@@ -11,3 +11,31 @@ Chat component with sample activity, collapsed and expanded:
 ![Collapsed activity](collapsed.png)
 
 ![Expanded activity](expanded.png)
+
+## Review the surrounding controls
+
+With grouping enabled, expanding a long turn groups file and command steps together and folds repeated agent, browser and skill calls by type. The agents and background jobs lists start closed unless someone needs attention. Watch live, replay, artifact Open, approval decisions and remote task controls stay separate. Styling updates to those controls also apply outside the rollout.
+
+These are renderer samples with fictional inputs. No approval, remote action or publication was executed to capture them.
+
+### Artifacts and computer use
+
+![Build stages](artifact-stages.png)
+
+![Open a finished artifact](artifact-ready.png)
+
+![Watch live](computer-live.png)
+
+### Agents, commands and remote work
+
+![Agents and background commands](tracker-open.png)
+
+![Connection interrupted](background-lost.png)
+
+![Remote approval](remote-approval.png)
+
+### Permissions
+
+![Private value choice](private.png)
+
+![Connection approval](connector.png)

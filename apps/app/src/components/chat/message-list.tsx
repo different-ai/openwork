@@ -169,8 +169,8 @@ import { useOpenArtifactPath } from "@/lib/artifacts"
 import { cn } from "@/lib/utils"
 import { DevProfiler } from "@/react-app/shell/dev-profiler"
 import { groupMessages, isMessageGroup, getLastTextPart, getAggregateOnlyParts, getAssistantRenderGroups, getFileTitle, getMediaBadge, getMessageCompleted, getMessageCreated, getRunStartedAt, getWaitedMs, formatMessageTimestamp, splitTurnAtAnswer, type UIMessageWithIndex, getMessagesText, getSafeFileDownloadUrl, getSafeFileRevealPath } from "./utils"
-import type { AnyToolPart } from "@/lib/tool-aggregate"
-import { collectComputerSessionHistory, withoutComputerHistory, type ComputerSessionHistory as ComputerHistory } from "@/lib/computer-session-history"
+import { isAggregatableToolPart, type AnyToolPart } from "@/lib/tool-aggregate"
+import { collectComputerSessionHistory, isComputerToolName, withoutComputerHistory, type ComputerSessionHistory as ComputerHistory } from "@/lib/computer-session-history"
 import { ComputerSessionHistory, desktopSavedFileActions } from "./computer-session-history"
 import { ComputerCrewCard, useComputerCrew } from "./computer-crew"
 import { useComputerSessionHistoryStore } from "./computer-session-history-store"
@@ -1488,6 +1488,39 @@ function needsLiveRow(part: DynamicToolUIPart) {
     || Boolean(skillShareRequest(part) || remoteThreadFromToolPart(part) || credentialPromptCall(part))
 }
 
+function RoutineHistory({ steps }: { steps: UIMessageWithIndex[] }) {
+  const groups = new Map<string, AnyToolPart[]>()
+  for (const { message } of steps) {
+    for (const part of message.parts) {
+      if (!isToolUIPart(part)) continue
+      const family = isAggregatableToolPart(part) ? "workspace"
+        : isTaskToolPart(part) ? "agent calls"
+        : isSkillToolPart(part) ? "skills"
+        : part.type === "dynamic-tool" && part.toolName.startsWith("browser_") ? "browser actions"
+        : "other actions"
+      const group = groups.get(family) ?? []
+      group.push(part)
+      groups.set(family, group)
+    }
+  }
+  return <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-2 md:px-10">
+    {[...groups].map(([family, parts]) => {
+      if (family === "workspace") return <ToolAggregateGroup key={family} messageId={parts[0]?.toolCallId ?? family} parts={parts} className="w-full" />
+      const rows = parts.map(part => <ToolMessage key={part.toolCallId} part={part} />)
+      if (parts.length < 3) return <React.Fragment key={family}>{rows}</React.Fragment>
+      return <Collapsible key={family} data-activity-family={family}>
+        <CollapsibleTrigger className="group flex min-h-5 cursor-pointer items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
+          {parts.length} {family}
+          <TrailingChevron open={false} className="group-aria-expanded:rotate-90" />
+        </CollapsibleTrigger>
+        <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height,opacity] duration-200 ease-out data-starting-style:h-0 data-ending-style:h-0 data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none">
+          <div className="mt-2 flex flex-col gap-2 ps-4">{rows}</div>
+        </CollapsibleContent>
+      </Collapsible>
+    })}
+  </div>
+}
+
 function liveStepLabel(part: AnyToolPart | undefined, connectors: Parameters<typeof resolveConnectorToolIdentity>[1]) {
   if (!part) return "Activity"
   const running = isToolPartInFlight(part)
@@ -1502,6 +1535,7 @@ function liveStepLabel(part: AnyToolPart | undefined, connectors: Parameters<typ
   if (isWebFetchToolPart(part)) return running ? "Reading a page" : "Read a page"
   if (isLspToolPart(part)) return running ? "Checking code" : "Checked code"
   if (part.type !== "dynamic-tool" || part.toolName === "use_private_values") return "Activity"
+  if (part.toolName.startsWith("browser_")) return running ? "Using the browser" : "Used the browser"
   const calls = codeModeToolCalls(part)
   const serviceName = (call: DynamicToolUIPart) => resolveConnectorToolIdentity(call, connectors)?.name ?? getCapabilityCallSentence(call).service
   if (calls) return codeModeSummary(calls, { running, failed: false, serviceName })
@@ -1682,13 +1716,14 @@ function MessageGroup({
   const { composerSubagentToolCallIds, connectorIdentities } = useMessageList()
   const layout = React.useContext(ActivityLayoutContext)
   const resolveLifecycle = useCurrentToolLifecycleResolver()
-  const liveBundle = layout && activityReceipts && isLiveGroup && !panelLive && !computerHistory && !creationRuns.length
+  const liveBundle = layout && activityReceipts
     ? layout.compactLiveSteps(items, composerSubagentToolCallIds, part => {
+        if (computerHistory?.toolCallIds.has(part.toolCallId) || creationParts.has(part.toolCallId)) return false
         if (connectionCardParts.has(part.toolCallId) || isQuestionToolPart(part)) return false
         const lifecycle = resolveLifecycle(part.toolCallId, isToolPartInFlight(part))
         if (lifecycle === "waiting" || lifecycle === "interrupted") return false
         if (part.type !== "dynamic-tool") return false
-        if (needsLiveRow(part)) return false
+        if (isComputerToolName(part.toolName) || needsLiveRow(part)) return false
         const nested = codeModeCallsWithResults(part)
         return !nested || (!codeModeScriptError(part) && !nested.some(needsLiveRow))
       }, activityReceipts.filter(receipt => receipt.action !== "fill").length) : null
@@ -1700,7 +1735,7 @@ function MessageGroup({
   let stepItems = transcript.slice(0, stepCount)
   let proseItems = transcript.slice(stepCount)
   const firstProse = proseItems[0]
-  const splitAtAnswer = !(isLiveGroup && !panelLive)
+  const splitAtAnswer = !isLiveGroup || (panelLive && !liveBundle)
   if (splitAtAnswer && firstProse && firstProse.message.role === "assistant" && !isSessionErrorMessage(firstProse.message)) {
     const split = splitTurnAtAnswer(firstProse.message)
     if (split) {
@@ -1718,7 +1753,7 @@ function MessageGroup({
         : builtAppSummary(part) ? null : <McpAppFrame part={part} />}
     </Message>
   )
-  const stepsStartedAt = stepItems.length > 0 ? getMessageCreated(stepItems[0].message) : null
+  const stepsStartedAt = liveBundle?.count ? getMessageCreated(items[0].message) : stepItems.length > 0 ? getMessageCreated(stepItems[0].message) : null
   const stepsEndedAt = getMessageCompleted(lastItem.message) ?? getMessageCreated(lastItem.message)
 
   const proseReasoning = proseItems.flatMap((item) =>
@@ -1735,13 +1770,13 @@ function MessageGroup({
       (total, item) =>
         total +
         (item.message.role === "assistant" && !isSessionErrorMessage(item.message)
-          ? getAssistantRenderGroups(withoutComputerHistory(item.message.parts, computerHistory), showThinking).reduce(
+          ? getAssistantRenderGroups(withoutComputerHistory(item.message.parts, computerHistory).filter(part => !layout || part.type !== "dynamic-tool" || !creationParts.has(part.toolCallId)), showThinking).reduce(
             (rows, group) => rows + (group.kind === "tool-aggregate" ? group.parts.length + group.thoughts.length : 1),
             0
           )
           : 1),
       0
-    ) + proseReasoning.length
+    ) + proseReasoning.length + (isLiveGroup ? 0 : liveBundle?.count ?? 0)
   const stepRunLabel =
     stepsStartedAt !== null && stepsEndedAt !== null && stepsEndedAt > stepsStartedAt
       ? `Worked for ${formatToolCallDuration(stepsEndedAt - stepsStartedAt)}`
@@ -1749,7 +1784,7 @@ function MessageGroup({
         ? "1 step"
         : `${stepRowCount} steps`
   const collapseSteps =
-    !isLiveGroup && stepItems.length > 0 && stepRowCount >= COLLAPSED_STEP_RUN_MIN_ROWS
+    !isLiveGroup && (stepItems.length > 0 || Boolean(liveBundle?.count)) && stepRowCount >= COLLAPSED_STEP_RUN_MIN_ROWS
     && !stepsNeedAttention(stepItems, connectionCardParts, turnAnswered(proseItems))
   const pinnedRemoteThreads = collapseSteps ? remoteThreadStarts : []
   const pinnedRemoteIds = pinnedRemoteThreads.length > 0 ? new Set(pinnedRemoteThreads.map(({ part }) => part.toolCallId)) : NO_PINNED_REMOTE_THREADS
@@ -1798,7 +1833,7 @@ function MessageGroup({
     let run: { parts: AnyToolPart[]; key: string } | null = null
     const flush = () => {
       if (!run) return
-      if (panelLive) {
+      if (panelLive && !layout) {
         run = null
         return
       }
@@ -1833,7 +1868,7 @@ function MessageGroup({
   return (
     <DevProfiler id={`MessageGroup:${lastItem.message.id}`}>
       <AppCreationPartsContext.Provider value={creationParts}>
-      <AppPanelFoldContext.Provider value={panelLive}>
+      <AppPanelFoldContext.Provider value={panelLive && !layout}>
       <PinnedRemoteThreadsContext.Provider value={pinnedRemoteIds}>
       <PinnedQuestionsContext.Provider value={answeredQuestionIds}>
       <PinnedAutomationProposalsContext.Provider value={pinnedProposalIds}>
@@ -1861,7 +1896,7 @@ function MessageGroup({
           <span>{replyWorkedLabel ?? replySummaryLabel}</span>
         </div>
       </div> : null}
-      {stepItems.length > 0 && stepRowCount > 0 ? (
+      {collapseSteps || (stepItems.length > 0 && stepRowCount > 0) ? (
         collapseSteps ? (
           <StepRun
             key="activity"
@@ -1870,6 +1905,7 @@ function MessageGroup({
             count={((resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel).startsWith("Worked for") ? stepCountLabel : null}
           >
             <div className="flex flex-col gap-2">
+              {liveBundle && liveBundle.steps.length > 0 && <RoutineHistory steps={liveBundle.steps} />}
               {renderItems(stepItems, 0)}
               {foldedReasoning}
             </div>
@@ -1900,7 +1936,7 @@ function MessageGroup({
           label={liveStepLabel(liveBundle?.current, connectorIdentities)}
           count={liveBundle?.count ? `${liveBundle.count} ${liveBundle.count === 1 ? "step" : "steps"}` : null}
         >
-          {liveBundle && <div className="flex flex-col gap-2">{renderItems(liveBundle.steps, 0)}</div>}
+          {liveBundle && liveBundle.steps.length > 0 && <RoutineHistory steps={liveBundle.steps} />}
         </StepRun>
       ) : null}
       {pinnedProposals.map((part) => (
@@ -2147,7 +2183,7 @@ export function MessageList({ activityReceipts, messages, messageIdReplacements,
         groupKeyReplacements={messageIdReplacements}
         priorityMessageId={latestUserMessageId}
         viewport={viewport}
-        className="@container/message-list [&:has([data-compact-live])>[data-working-fallback]]:hidden"
+        className={cn("@container/message-list", layout && "[&:has([data-compact-live],[data-active-work])>[data-working-fallback]]:hidden")}
         getGroupKey={(item) => isMessageGroup(item) ? item.messages[0]?.message.id ?? "empty-assistant-group" : item.message.id}
         getMessageIds={(item) => isMessageGroup(item) ? item.messages.flatMap(({ message }) => [message.id, `${message.id}:steps`]) : [item.message.id]}
         header={messages.length === 0 && <TaskSuggestions className="mx-auto w-full max-w-3xl shrink-0 px-3 pb-3 md:px-5 md:pb-5 grow" />}
