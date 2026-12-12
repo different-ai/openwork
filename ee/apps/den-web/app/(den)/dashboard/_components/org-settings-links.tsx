@@ -3,7 +3,6 @@
 import { DenButton } from "../../_components/ui/button";
 import { markFeatureUsed } from "../../_lib/feature-usage";
 
-// The dashboard loads organization permissions before mounting the fragment targets.
 function restoreSection(nav: HTMLElement | null) {
   if (!nav) return;
   const hash = window.location.hash;
