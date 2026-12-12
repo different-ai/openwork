@@ -3,6 +3,7 @@ import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import {
   FEATURE_KEYS,
   RETIRED_FEATURE_KEYS,
+  availableFeatureKeys,
   featureDefinition,
   featureLockEnvName,
   isFeatureKey,
@@ -55,7 +56,7 @@ function toItem(key: FeatureKey): ConfigItem {
 async function readOn(ctx: ConfigAreaContext, ids: readonly string[] | null): Promise<ConfigItem[]> {
   const wanted = ids ? new Set(ids) : null
   const resolved = await resolveForOrganization(ctx)
-  return FEATURE_KEYS
+  return availableFeatureKeys(env.features.deployment)
     .filter((key) => resolved[key].enabled && (!wanted || wanted.has(key)))
     .sort()
     .map(toItem)
