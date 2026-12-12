@@ -17,6 +17,7 @@ import {
   ExternalMcpConnectionTable,
   type ExternalMcpOAuthConfiguration,
   type ExternalMcpToolPolicy,
+  type ExternalMcpReadinessCheck,
   MarketplaceAccessGrantTable,
   MarketplacePluginTable,
   MarketplaceTable,
@@ -44,6 +45,7 @@ import {
   type ExternalMcpOAuthStateIdentitySource,
 } from "./external-mcp-oauth-state-identity.js"
 import { normalizeConnectedAccountScopes, normalizeOAuthClientExtra } from "./oauth-credentials.js"
+import { fingerprintOrganizationReadinessIdentity, fingerprintReadinessIdentity } from "./external-mcp-readiness-identity.js"
 import { withExternalMcpCreationRetry } from "./external-mcp-creation-retry.js"
 import {
   parseStoredExternalMcpRequestHeaders,
@@ -1991,6 +1993,7 @@ export async function upsertConnectedAccountForExternalMcpIdentity(input: {
   orgMembershipId: OrgMembershipId
   changes: ExternalMcpConnectedAccountChanges
   expectedPendingCodeVerifier?: string
+  verifiedApiKeyAt?: string
 }): Promise<boolean> {
   return db.transaction(async (tx) => {
     if (input.connection.authType === "apikey") {
@@ -2020,12 +2023,27 @@ export async function upsertConnectedAccountForExternalMcpIdentity(input: {
     ) {
       return false
     }
+    const rotatesKey = current.authType === "apikey" && input.changes.accessToken !== undefined
+    const readinessCredentialBinding = rotatesKey ? randomUUID() : null
+    let readinessCheck: ExternalMcpReadinessCheck | null = null
+    if (input.verifiedApiKeyAt && readinessCredentialBinding && input.changes.accessToken) {
+      readinessCheck = {
+        status: "ready", checkedAt: input.verifiedApiKeyAt, lastSuccessfulAt: input.verifiedApiKeyAt, reason: null,
+        fingerprint: fingerprintReadinessIdentity(current, {
+          accessToken: input.changes.accessToken, readinessCredentialBinding, externalAccountId: existing?.externalAccountId ?? null,
+        }),
+      }
+      await tx.update(ExternalMcpConnectionTable).set({
+        readinessCheck: { ...readinessCheck, fingerprint: fingerprintOrganizationReadinessIdentity(current) },
+        updatedAt: current.updatedAt,
+      }).where(eq(ExternalMcpConnectionTable.id, current.id))
+    }
     if (existing) {
       await tx
         .update(ConnectedAccountTable)
         .set({
           ...connectedAccountChanges(input.changes),
-          ...(current.authType === "apikey" && input.changes.accessToken !== undefined ? { readinessCredentialBinding: randomUUID(), readinessCheck: null } : {}),
+          ...(rotatesKey ? { readinessCredentialBinding, readinessCheck } : {}),
           ...(current.authType === "apikey" ? { updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)) } : {}),
         })
         .where(eq(ConnectedAccountTable.id, existing.id))
@@ -2039,7 +2057,8 @@ export async function upsertConnectedAccountForExternalMcpIdentity(input: {
       externalAccountId: input.changes.externalAccountId ?? null,
       scopes: input.changes.scopes ?? null,
       accessToken: input.changes.accessToken ?? null,
-      readinessCredentialBinding: current.authType === "apikey" ? randomUUID() : null,
+      readinessCredentialBinding,
+      readinessCheck,
       refreshToken: input.changes.refreshToken ?? null,
       tokenType: input.changes.tokenType ?? null,
       expiresAt: input.changes.expiresAt ?? null,
