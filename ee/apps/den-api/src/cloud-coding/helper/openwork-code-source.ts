@@ -46,7 +46,8 @@ function help(command) {
     line('Usage: node ' + script + ' ' + name + ' ' + options)
     line('Example: node ' + script + ' ' + example)
   }
-  if (!command || command === 'wait' || command === 'request-push') line('The default approval wait is 240 seconds (maximum 280). Use --wait-seconds 0 to return immediately if still pending.')
+  if (!command || command === 'request-push') line('In interactive Cloud Coding, request-push pushes the branch and opens a pull request without a separate approval. Agent tasks still require approval in OpenWork.')
+  if (!command || command === 'wait' || command === 'request-push') line('If approval is pending, the default wait is 240 seconds (maximum 280). Use --wait-seconds 0 to return immediately instead of waiting.')
 }
 function optionsFor(command, args) {
   const options = Object.create(null)
@@ -455,7 +456,11 @@ async function requestPush(options) {
   if (previous && previous.commit !== commit && shaPattern.test(previous.commit)) {
     git(dir, ['update-ref', '-d', 'refs/openwork/cloud-coding/' + state.taskId + '/' + previous.commit], { allowed: [0, 1, 128] })
   }
-  line('Asked ' + state.author.name + ' to approve pushing ' + requested.files.length + ' file(s) to a new branch ' + branch + ' on ' + state.repository.fullName + '. Waiting for their answer in OpenWork.')
+  if (approval.status === 'pending') {
+    line('Asked ' + state.author.name + ' to approve pushing ' + requested.files.length + ' file(s) to a new branch ' + branch + ' on ' + state.repository.fullName + '. Waiting for their answer in OpenWork.')
+  } else if (approval.status === 'approved') {
+    line('Pushing ' + requested.files.length + ' file(s) to a new branch ' + branch + ' on ' + state.repository.fullName + ' and opening a pull request.')
+  }
   await finishApproval(state, duration, approval)
 }
 

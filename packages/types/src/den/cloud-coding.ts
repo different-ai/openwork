@@ -229,7 +229,7 @@ export const cloudCodingPushApprovalListSchema = z.object({ approvals: z.array(c
   .meta({ ref: "CloudCodingPushApprovalList" })
 export type CloudCodingPushApprovalList = z.infer<typeof cloudCodingPushApprovalListSchema>
 
-/** `POST /v1/cloud-coding/approvals/:approvalId/decision`. There is no "always allow": every push asks. */
+/** `POST /v1/cloud-coding/approvals/:approvalId/decision`. A manual decision applies only to this pending push. */
 export const cloudCodingPushDecisionInputSchema = z.object({ decision: z.enum(["allow_once", "deny"]) }).strict()
   .meta({ ref: "CloudCodingPushDecisionInput" })
 export type CloudCodingPushDecisionInput = z.infer<typeof cloudCodingPushDecisionInputSchema>
