@@ -12,7 +12,6 @@ import {
   Download,
   FileIcon,
   FolderOpen,
-  LoaderCircle,
   MoreHorizontal,
   Pencil,
   Split,
@@ -645,7 +644,7 @@ interface CopyMessageButtonProps {
   messages: UIMessage[]
 }
 
-function CopyMessageButton({ messages }: CopyMessageButtonProps) {
+function CopyMessageButton({ messages, compact = false }: CopyMessageButtonProps & { compact?: boolean }) {
   const [copied, setCopied] = React.useState(false)
   const text = React.useMemo(() => getMessagesText(messages), [messages])
 
@@ -665,6 +664,12 @@ function CopyMessageButton({ messages }: CopyMessageButtonProps) {
   if (!text) {
     return null
   }
+
+  if (compact) return (
+    <Button variant="ghost" size="xs" className="px-2 font-normal" aria-label="Copy message" onClick={() => void onCopy()}>
+      {copied ? "Copied" : "Copy"}
+    </Button>
+  )
 
   return (
     <MessageAction tooltip={copied ? "Copied!" : "Copy"}>
@@ -1863,19 +1868,20 @@ function MessageGroup({
         <div className="mx-auto flex w-full max-w-3xl select-none flex-wrap items-center gap-2 px-2 md:px-8">
           <div className={cn("flex items-center gap-2 transition-opacity duration-150 ease-out motion-reduce:transition-none group-hover/message-group:opacity-100 group-focus-within/message-group:opacity-100 pointer-coarse:opacity-100", forkingMessageId && forkingMessageId === lastRealItem?.message.id ? "opacity-100" : "opacity-0")}>
           <MessageActions data-testid="reply-actions" className="flex gap-0">
-            {portableReplyCopy ? portableReplyCopy.renderCopyButton(copyRequest) : <CopyMessageButton messages={renderableItems.map((item) => item.message)} />}
+            {portableReplyCopy ? portableReplyCopy.renderCopyButton(copyRequest) : <CopyMessageButton compact messages={renderableItems.map((item) => item.message)} />}
             {lastRealItem && onForkAtMessage ? (
               <>
                 <MessageAction tooltip={forkingMessageId === lastRealItem.message.id ? "Branching..." : "Branch in new chat"}>
                   <Button
                     variant="ghost"
-                    size="icon"
+                    size="xs"
+                    className="px-2 font-normal"
                     aria-label={forkingMessageId === lastRealItem.message.id ? "Branching..." : "Branch in new chat"}
                     aria-busy={forkingMessageId === lastRealItem.message.id || undefined}
                     disabled={Boolean(forkingMessageId)}
                     onClick={() => onForkAtMessage(lastRealItem.message.id)}
                   >
-                    {forkingMessageId === lastRealItem.message.id ? <LoaderCircle className="motion-safe:animate-spin" /> : <Split className="rotate-90" />}
+                    {forkingMessageId === lastRealItem.message.id ? "Branching…" : "Branch"}
                   </Button>
                 </MessageAction>
                 {forkingMessageId === lastRealItem.message.id ? <span role="status" className="sr-only">Branching...</span> : null}

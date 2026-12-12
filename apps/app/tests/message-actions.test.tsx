@@ -55,7 +55,10 @@ test("a reply offers copy and branch, even when the turn ends with a completion 
   const container = await render([user("u1"), answer("a1"), completionMarker("m1"), user("u2"), answer("a2"), completionMarker("m2")])
   const replies = [...container.querySelectorAll('[data-testid="reply-actions"]')]
   expect(replies.length).toBe(2)
-  for (const reply of replies) expect(buttonLabels(reply)).toEqual(["Copy message", "Branch in new chat"])
+  for (const reply of replies) {
+    expect(buttonLabels(reply)).toEqual(["Copy message", "Branch in new chat"])
+    expect([...reply.querySelectorAll("button")].map(button => button.textContent)).toEqual(["Copy", "Branch"])
+  }
 })
 
 async function openMenu(target: Element | null) {
