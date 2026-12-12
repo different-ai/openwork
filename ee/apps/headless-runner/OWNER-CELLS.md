@@ -531,7 +531,49 @@ How a cell moves (`src/worker/cell-move.ts`, `HeadlessCell` in `src/worker/index
   generation and snapshot, so a crash between export and import loses nothing. Generations only increase. Moving back
   is the same operation in the other direction.
 
-Operator commands, from `ee/apps/headless-runner` (the token is the **destination's** `CELL_TRANSFER_TOKEN`):
+### The workerd fleet
+
+`headless-workerd` ([`render-workerd.yaml`](render-workerd.yaml)) is a private Render service of workerd nodes that
+share the bucket prefix in `WORKERD_RUNNER_BUCKET` (ending in `/headless-runner`). Nodes run with
+`--outbound public,private` so the runner can reach Den and the celld peer on the private network. The
+[runner deploy](../../../.github/workflows/celld-runner-deploy.yml) ships both hosts from one commit: celld first,
+then it bundles the same settings for workerd, smoke-tests a node on a throwaway prefix, publishes, and restarts the
+Render service (nodes load a new version only when they restart). On `celld-production`:
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `WORKERD_RUNNER_DEPLOY_ENABLED` | variable | `true` to ship to workerd. Unset: celld only |
+| `WORKERD_RUNNER_BUCKET` | variable | The fleet prefix, e.g. `s3://openwork-celld/workerd/headless-runner` |
+| `WORKERD_RUNNER_RENDER_SERVICE_ID` | variable | The `headless-workerd` service. Unset: publish only |
+| `WORKERD_R2_ENDPOINT`, `WORKERD_R2_ACCESS_KEY_ID`, `WORKERD_R2_SECRET_ACCESS_KEY` | variable, secrets | Shared with the artifact fleet |
+| `CELLD_RUNNER_TRANSFER_TOKEN`, `WORKERD_RUNNER_TRANSFER_TOKEN` | secrets | Each host's own `CELL_TRANSFER_TOKEN`: different, 32+ characters |
+| `CELLD_RUNNER_PRIVATE_URL`, `WORKERD_RUNNER_PRIVATE_URL` | variables | Each host's private origin, given to the other as its peer |
+| `WORKERD_RUNNER_PULL` | variable | `on` makes workerd take cells over on first use. Celld never pulls |
+
+The four move settings come together or not at all; the deploy refuses a partial set. In order:
+
+1. **Publish.** Set the bucket and `WORKERD_RUNNER_DEPLOY_ENABLED=true`, then run the deploy once: it publishes
+   without restarting anything.
+2. **Start the service** from the blueprint with the bucket, R2 credentials, a new `WORKERD_CLUSTER_KEY` and
+   `WORKERD_PRIVATE_NETWORK_HOST` (the service's own private host name), then set
+   `WORKERD_RUNNER_RENDER_SERVICE_ID`. Nothing calls it yet.
+3. **Connect the hosts.** Set the two tokens and the two private URLs with pulling off, and deploy. Both hosts now
+   answer `/cell-move/v1/…`; nothing moves on its own.
+4. **Canary.** `pnpm cell-move pull` chosen cells by id (commands below). Their callers still reach celld, which
+   forwards.
+5. **Enable.** Set `WORKERD_RUNNER_PULL=on` and deploy, then point `DEN_HEADLESS_RUNNER_URL` (den-api) and
+   `WORKBOT_RUNNER_URL` (workbot) at the workerd service. Each cell moves the first time it's used.
+6. **Sweep** the cells left on celld with `pnpm cell-move pull --ids-file`.
+
+To go back, point the two URLs at celld again: cells on workerd keep serving through celld's forwarding, and
+`pnpm cell-move pull --to <celld>` returns any of them. A workerd restart cuts turns that aren't in step mode, like a
+celld switch does.
+
+### Moving cells by hand
+
+Run these from a machine on the private network, such as a shell on `headless-workerd`, from
+`ee/apps/headless-runner`. `cell-move` needs only Node, so `node scripts/cell-move-cli.ts` works where `pnpm` isn't
+installed. The token is the **destination's** `CELL_TRANSFER_TOKEN`:
 
 ```sh
 pnpm exec cell-host cells --bucket "$CELLD_FLEET" --script openwork-headless-runner --class HeadlessCell --json | jq -r '.[]' > cells.txt
