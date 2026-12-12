@@ -1689,6 +1689,10 @@ function MessageGroup({
     return createdSkillCards.filter((card) => ids.has(card.anchorToolCallId))
   }, [items, createdSkillCards])
 
+  const { composerSubagentToolCallIds, connectorIdentities } = useMessageList()
+  const layout = React.useContext(ActivityLayoutContext)
+  const resolveLifecycle = useCurrentToolLifecycleResolver()
+
   if (!lastItem || isMessageEmptyGroup(items)) {
     return null;
   }
@@ -1713,9 +1717,6 @@ function MessageGroup({
   const replyModelProviderId = replyModelMessage ? replyModelProvider(replyModelMessage, autoRoutes) : undefined
   const mcpAppParts = collectMcpAppParts(items)
 
-  const { composerSubagentToolCallIds, connectorIdentities } = useMessageList()
-  const layout = React.useContext(ActivityLayoutContext)
-  const resolveLifecycle = useCurrentToolLifecycleResolver()
   const liveBundle = layout && activityReceipts
     ? layout.compactLiveSteps(items, composerSubagentToolCallIds, part => {
         if (computerHistory?.toolCallIds.has(part.toolCallId) || creationParts.has(part.toolCallId)) return false

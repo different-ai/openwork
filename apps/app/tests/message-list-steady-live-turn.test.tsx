@@ -99,7 +99,20 @@ async function renderLiveTurn(status: "streaming" | "ready" = "streaming") {
   return container
 }
 
+test("an empty assistant reply can stream its first text without remounting the chat", async () => {
+  const container = document.createElement("div")
+  document.body.append(container)
+  const root = createRoot(container)
+  mounted = { root, container }
+  const render = (parts: UIMessage["parts"]) => act(async () => {
+    root.render(liveTurnView("streaming", [messages[0]!, { ...messages[1]!, parts }]))
+  })
 
+  await render([])
+  expect(container.textContent).not.toContain(answer)
+  await render([{ type: "text", text: answer }])
+  expect(container.textContent).toContain(answer)
+})
 
 test("a running turn keeps its parts in arrival order, with no steps area to hold open", async () => {
   const container = await renderLiveTurn()
