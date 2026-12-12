@@ -125,6 +125,30 @@ For isolated Kubernetes deployments without approved outbound access to the Have
 
 If you do not deploy Den, worker access is token-based with `OPENWORK_TOKEN` and `OPENWORK_HOST_TOKEN`.
 
+## Transactional email
+
+Den sends sign-in codes, password resets, invitations and notifications. Two settings describe the mail service: `EMAIL_URL` names the transport and `EMAIL_FROM` names the sender. In the Helm chart, set them in the chart Secret:
+
+```yaml
+secret:
+  values:
+    emailFrom: "OpenWork <no-reply@example.com>"
+    emailUrl: "smtp://openwork%40example.com:REPLACE_ME@smtp.example.com:587"
+```
+
+`EMAIL_URL` takes one of these forms. Percent-encode `@`, `:` and `/` in the user name and password (`%40`, `%3A`, `%2F`).
+
+| Form | What it does |
+| --- | --- |
+| `smtp://user:password@host[:port]` | SMTP on port 587 by default. The connection must upgrade with STARTTLS before credentials are sent. A server that does not offer STARTTLS is refused. |
+| `smtps://user:password@host[:port]` | TLS from the first byte, port 465 by default. |
+| `smtp://host[:port]?tls=none` | A relay on a trusted network without TLS. It can't carry a user name or password. |
+| `ses://REGION[?configurationSet=NAME]` | Amazon SES through its API with the AWS credentials Den API runs with, such as an IAM role through EKS Pod Identity or IRSA, or the ECS task role. No mail password is needed. |
+
+For `ses://`, verify the `EMAIL_FROM` domain or address in SES, move the account out of the SES sandbox, and give the role `ses:SendEmail` and `ses:SendRawEmail` on the sender identity, plus `ses:GetAccount` and `ses:GetEmailIdentity` so [Diagnostics](/self-host/diagnostics) can check the account without sending.
+
+When `EMAIL_URL` is set, it is the only mail setting Den reads. A value that does not parse stops email and shows Email as **Misconfigured** in Diagnostics. It never falls back to other settings. Without `EMAIL_URL`, the older `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE` and `RESEND_API_KEY` settings work as before.
+
 ## Minimal working stack
 
 ### OpenWork Cloud and the desktop app
