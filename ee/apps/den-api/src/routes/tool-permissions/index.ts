@@ -6,7 +6,7 @@ import { decideToolApprovalSchema, setToolPermissionRuleSchema, setToolPermissio
 import { addAuditRequestResource } from "../../audit/request-capture.js"
 import { getExternalMcpConnection } from "../../capability-sources/external-mcp-connections.js"
 import { db } from "../../db.js"
-import { requireFeature } from "../../features.js"
+import { env } from "../../env.js"
 import { jsonValidator, orgMemberRoute, paramValidator, queryValidator, type OrganizationContextVariables, verifyOrgRole } from "../../middleware/index.js"
 import { forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
 import type { AuthContextVariables } from "../../session.js"
@@ -31,7 +31,7 @@ function metadata(operationId: string, summary: string, description: string, sch
       ...(options.validates ? { 400: jsonResponse("Invalid request.", invalidRequestSchema) } : {}),
       401: jsonResponse("Sign in first.", unauthorizedSchema),
       403: jsonResponse("This caller cannot use this operation.", forbiddenSchema),
-      404: jsonResponse("Tool permissions are off or the requested resource does not belong to this organization or caller.", notFoundSchema),
+      404: jsonResponse("Tool permissions are only available on OpenWork Cloud, or the requested resource was not found.", notFoundSchema),
       ...(options.conflict ? { 409: jsonResponse(options.conflict, conflictSchema) } : {}),
     },
   })
@@ -49,7 +49,10 @@ async function permissions(organizationId: string, connectionId?: string) {
 }
 
 export function registerToolPermissionRoutes<T extends { Variables: Variables }>(app: Hono<T>) {
-  const gate = requireFeature("toolPermissions")
+  const cloudOnly: MiddlewareHandler = async (c, next) => {
+    if (env.features.deployment !== "cloud") return c.json({ error: "not_found" }, 404)
+    await next()
+  }
   const admin: MiddlewareHandler<{ Variables: OrganizationContextVariables }> = async (c, next) => {
     if (!verifyOrgRole({ roles: ["admin"], userContext: c.get("organizationContext").currentMember })) {
       return c.json({ error: "forbidden", message: "Only workspace owners and admins can do this." }, 403)
@@ -59,7 +62,7 @@ export function registerToolPermissionRoutes<T extends { Variables: Variables }>
 
   app.get("/v1/org/tool-permissions",
     metadata("getOrganizationToolPermissions", "Read the organization's tool rules", "Admins only. Returns the organization's rules for which tools are allowed, need approval, or are blocked, for the organization, teams and members, and the written rules every run follows. Pass connectionId for one connection.", toolPermissionsSchema, { validates: true }),
-    orgMemberRoute(), gate, denyMcpDispatch, admin, queryValidator(toolPermissionsQuerySchema), async (c) => {
+    cloudOnly, orgMemberRoute(), denyMcpDispatch, admin, queryValidator(toolPermissionsQuerySchema), async (c) => {
       const { organization } = c.get("organizationContext")
       const { connectionId } = c.req.valid("query")
       if (connectionId === undefined) return c.json(await permissions(organization.id))
@@ -70,7 +73,7 @@ export function registerToolPermissionRoutes<T extends { Variables: Variables }>
 
   app.put("/v1/org/tool-permissions/rule",
     metadata("setOrganizationToolPermissionRule", "Set or remove one tool rule", "Admins only. Sets one tool's rule for the organization, a team or a member, or removes it. Returns the rules for that connection.", toolPermissionsSchema, { validates: true, conflict: "The organization has reached its tool rule limit." }),
-    orgMemberRoute(), gate, denyMcpDispatch, admin, jsonValidator(setToolPermissionRuleSchema), async (c) => {
+    cloudOnly, orgMemberRoute(), denyMcpDispatch, admin, jsonValidator(setToolPermissionRuleSchema), async (c) => {
       const { organization, currentMember } = c.get("organizationContext")
       const { subject, connectionId, toolName, rule } = c.req.valid("json")
       const connection = await connectionForOrganization(organization.id, connectionId)
@@ -94,7 +97,7 @@ export function registerToolPermissionRoutes<T extends { Variables: Variables }>
 
   app.put("/v1/org/tool-permissions/written-rules",
     metadata("setOrganizationWrittenToolRules", "Set the organization's written tool rules", "Admins only. Replaces the written rules, in the admin's own words, that every run follows first.", toolPermissionsSchema, { validates: true }),
-    orgMemberRoute(), gate, denyMcpDispatch, admin, jsonValidator(setToolPermissionWrittenRulesSchema), async (c) => {
+    cloudOnly, orgMemberRoute(), denyMcpDispatch, admin, jsonValidator(setToolPermissionWrittenRulesSchema), async (c) => {
       const { organization, currentMember } = c.get("organizationContext")
       await writeOrganizationWrittenToolRules(organization.id, c.req.valid("json").rules, currentMember.id)
       addAuditRequestResource(c, { type: "organization", id: organization.id })
@@ -103,14 +106,14 @@ export function registerToolPermissionRoutes<T extends { Variables: Variables }>
 
   app.get("/v1/tool-approvals",
     metadata("listToolApprovals", "List your pending chat and Automation tool approvals from the last 30 days", "Returns the tool calls from your chats and Automations that are waiting for your approval, newest first, from the last 30 days.", toolApprovalListSchema),
-    orgMemberRoute(), gate, denyMcpDispatch, async (c) => {
+    cloudOnly, orgMemberRoute(), denyMcpDispatch, async (c) => {
       const { organization, currentMember } = c.get("organizationContext")
       return c.json({ items: await listPendingMemberToolApprovals(organization.id, currentMember.id) })
     })
 
   app.post("/v1/tool-approvals/:approvalId/decision",
     metadata("decideToolApproval", "Allow once or deny your pending tool approval", "Allows a waiting tool call once, or denies it. Only the person who was asked can decide; a 409 means it was already decided.", toolApprovalSchema, { validates: true, conflict: "Someone already decided this." }),
-    orgMemberRoute(), gate, denyMcpDispatch, paramValidator(approvalIdSchema), jsonValidator(decideToolApprovalSchema), async (c) => {
+    cloudOnly, orgMemberRoute(), denyMcpDispatch, paramValidator(approvalIdSchema), jsonValidator(decideToolApprovalSchema), async (c) => {
       const { organization, currentMember } = c.get("organizationContext")
       const { approvalId } = c.req.valid("param")
       const { decision } = c.req.valid("json")

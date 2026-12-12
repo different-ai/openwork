@@ -1,5 +1,5 @@
 const { withBotId } = require("botid/next/config");
-const { denApiUrl } = require("./lib/den-features.ts");
+const { denApiUrl } = require("./lib/den-api.ts");
 
 /** @type {import('next').NextConfig} */
 const mintlifyOrigin = "https://differentai.mintlify.dev";

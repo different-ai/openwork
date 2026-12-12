@@ -292,7 +292,6 @@ export const cloudCodingSource: CapabilitySource = {
         tool: cloudCodingAgentTool(action),
         actingMemberId: ctx.member.orgMembershipId,
         teamIds: ctx.member.teamIds,
-        toolPermissionsEnabled: ctx.toolPermissionsEnabled,
       })
       if (refusal) return output(refusal, true)
     } else if (writeActions.has(action) && ctx.limitedAgentRun) return failure("policy_blocked", LIMITED_AGENT_RUN_MESSAGE)

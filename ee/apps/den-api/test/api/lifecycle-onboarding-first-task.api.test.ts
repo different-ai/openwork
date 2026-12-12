@@ -29,12 +29,9 @@ async function signUp(name: string, options: { ageMs?: number; verified?: boolea
   return { session, userId, email: session.email }
 }
 
-async function candidate(name: string, options: Parameters<typeof signUp>[1] & { enabled?: boolean } = {}) {
+async function candidate(name: string, options: Parameters<typeof signUp>[1] = {}) {
   const user = await signUp(name, options)
   const { orgId, owner } = await den.createOrg(user.session, `${name} Labs`)
-  if (options.enabled !== false) {
-    assert.equal((await den.setFeature(orgId, "onboardingEmails", true)).status, 200)
-  }
   return { ...user, orgId, memberId: normalizeDenTypeId("member", owner.memberId) }
 }
 
@@ -128,12 +125,7 @@ test("send only within the signup window and with a verified address and an acti
   for (const idle of [early, late, unverified, example, noOrg, removed, setup, invited]) assert.equal(sentTo(idle.email), 0)
 })
 
-test("uses the oldest active membership for the flag, and respects opt-outs and the two-day cap", async () => {
-  const off = await candidate("Oldest flag off", { enabled: false })
-  await db.update(MemberTable).set({ createdAt: new Date(now.getTime() - HOUR_MS) }).where(eq(MemberTable.id, off.memberId))
-  const second = await den.createOrg(off.session, "Flag on organization")
-  await db.update(MemberTable).set({ createdAt: now }).where(eq(MemberTable.id, normalizeDenTypeId("member", second.owner.memberId)))
-  assert.equal((await den.setFeature(second.orgId, "onboardingEmails", true)).status, 200)
+test("respects global and topic opt-outs and the two-day cap", async () => {
   const topicOptOut = await candidate("Onboarding opt out")
   await recordLifecycleUnsubscribe(topicOptOut.email, "onboarding")
   const allOptOut = await candidate("All opt out")
@@ -144,7 +136,7 @@ test("uses the oldest active membership for the flag, and respects opt-outs and 
     recipient: recent.email, status: "sent", sentAt: now, createdAt: now,
   })
   assert.equal(await run(), 0)
-  for (const idle of [off, topicOptOut, allOptOut, recent]) assert.equal(sentTo(idle.email), 0)
+  for (const idle of [topicOptOut, allOptOut, recent]) assert.equal(sentTo(idle.email), 0)
 })
 
 test("a claim reminder can delay first-task beyond 48 hours without losing it", async () => {
@@ -179,8 +171,12 @@ test("enterprise and SSO/SCIM members are excluded even if their oldest workspac
   }
 })
 
-test("a full flag-off page does not block later first-task candidates", async () => {
-  const blocked = await candidate("First page disabled", { enabled: false })
+test("a full capped page does not block later first-task candidates", async () => {
+  const blocked = await candidate("First page capped")
+  await db.insert(LifecycleEmailTable).values({
+    kind: LIFECYCLE_EMAIL_KINDS.teamNudge, subjectKey: blocked.orgId,
+    recipient: blocked.email, status: "sent", sentAt: now, createdAt: now,
+  })
   const due = await candidate("Next first-task page", { ageMs: 2 * HOUR_MS })
   assert.equal(await run(1), 0)
   for (let sweep = 0; sweep < 5 && !sentTo(due.email); sweep++) await run(1)

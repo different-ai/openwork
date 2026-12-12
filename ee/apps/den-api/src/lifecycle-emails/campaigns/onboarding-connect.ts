@@ -28,7 +28,6 @@ export const ONBOARDING_CONNECT_MAX_SIGNUP_AGE_MS = 30 * ONBOARDING_CONNECT_TASK
 
 const kind = LIFECYCLE_EMAIL_KINDS.onboardingConnect
 const topic = "onboarding" as const
-const feature = "onboardingEmails" as const
 const MCP_DOCS_URL = "https://openworklabs.com/docs/start-here/connect-openwork-mcp"
 const DEFAULT_MCP_URL = "https://api.openworklabs.com/mcp/agent"
 
@@ -46,7 +45,6 @@ let afterUser: { userId: typeof AuthUserTable.$inferSelect.id; userCreatedAt: Da
 export const onboardingConnectCampaign: LifecycleCampaign = {
   kind,
   topic,
-  feature,
   async run({ now, budget }) {
     if (budget <= 0 || env.features.deployment !== "cloud" || !emailDeliveryConfigured()) return 0
     const taskCutoff = new Date(now.getTime() - ONBOARDING_CONNECT_TASK_DELAY_MS)
@@ -124,8 +122,6 @@ export const onboardingConnectCampaign: LifecycleCampaign = {
       const outcome = await deliverLifecycleEmail({
         kind,
         topic,
-        feature,
-        organizationId: row.organizationId,
         subjectKey: row.userId,
         recipient: row.email,
         userCreatedAt: row.userCreatedAt,

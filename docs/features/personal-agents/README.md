@@ -99,8 +99,8 @@ is stored as a Block. Built-in connectors such as Google Workspace, and
 OpenWork's own actions that change something, are refused to an agent's run
 because they cannot ask yet.
 
-Agent runs always check organization and agent rules. With `toolPermissions`
-on, the acting member's team and individual rules also apply. Block wins,
+Agent runs always check organization and agent rules. On OpenWork Cloud, the
+acting member's team and individual rules also apply. Block wins,
 then Ask, then Allow. An organization Ask also removes Always allow. A run
 with nobody watching still refuses a tool that has to ask.
 
@@ -132,8 +132,8 @@ admins only; existing shares stay), allow shared logins, write rules every run
 is told to follow first, set tool rules (Ask first, Allow automatically,
 Blocked), set the most any agent may spend in a month, and read who changed
 what. A pause or a tool rule applies to tool calls in an active run too.
-With [`toolPermissions`](../tool-permissions/README.md) on, organization tool
-rules and written rules move to Connectors and are no longer agent-only.
+On OpenWork Cloud, manage [organization tool and written rules](../tool-permissions/README.md)
+under Connectors. They apply to more than just agents.
 
 ## Turning it off
 
@@ -144,8 +144,8 @@ admission. Agent data, routines, memory, and history are kept.
 ## What is built so far
 
 Built: sharing by person, team, or organization; per-agent tool rules and
-approvals; memory and per-routine progress; team and member tool rules when
-`toolPermissions` is on.
+approvals; memory and per-routine progress; team and member tool rules on
+OpenWork Cloud.
 
 Not built yet:
 

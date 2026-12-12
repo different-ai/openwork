@@ -113,6 +113,8 @@ export const RETIRED_FEATURE_KEYS = [
   "questionInThread", "sessionTree", "sideChatFromSelection",
   "automationAtomicCancellation", "mcpDiscoveryCancelStream",
   "providerOauthPollSingleFlight", "workspaceSyncRetiredErrorFence",
+  "artifactStorage", "landingAdConsent", "landingDownloadLinkEmail", "mcpLibrary",
+  "onboardingEmails", "poppyDiscovery", "toolPermissions", "usageAlertEmails",
 ] as const
 
 export function isFeatureKey(value: string): value is FeatureKey {

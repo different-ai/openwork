@@ -12,13 +12,13 @@ import { useDenFlow } from "../../_providers/den-flow-provider";
 import { ConfirmDialog, ItemPanel, ItemRow, ItemRowsSkeleton } from "../_components/item-list";
 import { InventoryEmpty } from "../_features/computers/inventory-parts";
 import { connectedAppName, disconnectApp, loadConnectedApps, type ConnectedApp } from "../_features/connected-apps/connected-apps-data";
-import { useConnectedAppsFeature } from "../_features/connected-apps/use-connected-apps-feature";
+import { useConnectedAppsAvailability } from "../_features/connected-apps/use-connected-apps-availability";
 
 export default function ConnectedAppsPage() {
-  const feature = useConnectedAppsFeature();
+  const availability = useConnectedAppsAvailability();
   const { user } = useDenFlow();
-  if (feature.isPending) return null;
-  if (!feature.data) notFound();
+  if (availability.isPending) return null;
+  if (availability.data !== true) notFound();
   if (!user) return null;
   return <ConnectedApps key={user.id} userId={user.id} />;
 }

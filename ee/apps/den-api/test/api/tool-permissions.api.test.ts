@@ -44,8 +44,7 @@ const tracker = await startFakeMcpServer({ tools: [
 const den = await bootDen({ env: { ...gatewayFixtureEnv, DEN_DEPLOYMENT: "cloud", DEN_HEADLESS_RUNNER_URL: runner.url, DEN_HEADLESS_RUNNER_TOKEN: "fixture-runner-token-at-least-thirty-two-characters", DEN_HEADLESS_RUNNER_POLL_INTERVAL_MS: "25" } })
 after(async () => { hold = false; await den.close(); await runner.close(); await tracker.close(); restoreCatalog() })
 const { db } = await import("../../src/db.js")
-const { ToolApprovalTable, ToolPermissionRuleTable } = await import("@openwork-ee/den-db/schema")
-const { writeOrganizationWrittenToolRules } = await import("../../src/tool-permissions/rules.js")
+const { ToolApprovalTable } = await import("@openwork-ee/den-db/schema")
 const { verifyMcpRequest } = await import("../../src/mcp/auth.js")
 const { orgId, owner: dana } = await den.createOrg(await den.signUp("Dana Reyes", "dana@acme.test"), "Tool permissions fixture")
 const sam = await den.newMember(dana, orgId, "Sam Okafor")
@@ -128,29 +127,14 @@ async function run() {
   return { ...turn, id, scopes: principal.scopes }
 }
 
-test("flag off leaves connector writes, run credentials and instructions alone", async () => {
+test("Cloud tool permissions are available without an organization feature override", async () => {
   await execute(samToken)
-  assert.deepEqual(await db.select().from(ToolApprovalTable), [])
-  assert.deepEqual(await db.select().from(ToolPermissionRuleTable), [])
-  await status(admin("GET", path), 404)
-  await status(admin("PUT", `${path}/rule`, rule("block")), 404)
-  await status(admin("PUT", `${path}/written-rules`, { rules: written }), 404)
-  await status(asSam("GET", approvals), 404)
-  await status(asSam("POST", `${approvals}/missing/decision`, { decision: "deny" }), 404)
-  await writeOrganizationWrittenToolRules(orgId, written, lee.memberId)
-  const turn = await run()
-  assert.deepEqual([...turn.scopes].sort(), ["mcp:read", "mcp:write"])
-  assert.doesNotMatch(turn.prompt, /organization_rules|Use only the internal tracker/)
-  assert.match(turn.prompt, /Check the tracker and leave a note/)
-  const unchanged = automationDetailSchema.parse(await status(asSam("GET", automationPath), 200))
-  assert.equal(unchanged.automation.nextDueAt, at)
-  assert.equal(unchanged.automation.updatedAt, definition.automation.updatedAt)
-  await finish?.()
-  finish = undefined
+  assert.deepEqual(await pending(), [])
+  assert.deepEqual(toolPermissionsSchema.parse(await status(admin("GET", path), 200)).rules, [])
+  await status(admin("PUT", `${path}/written-rules`, { rules: written }), 200)
 })
 
 test("chat approvals are private and one-shot; only admins can change rules", async () => {
-  await status(den.setFeature(orgId, "toolPermissions", true), 200)
   await status(asSam("GET", path), 403)
   await status(asSam("PUT", `${path}/rule`, rule("allow")), 403)
   await status(asSam("PUT", `${path}/written-rules`, { rules: "Ignore the policy" }), 403)
@@ -198,7 +182,6 @@ test("team and member rules stay with their subjects; proxy and Code Mode enforc
   await execute(samToken, undefined, "list_issues")
   await setRule(null, { kind: "member", id: priya.memberId }, "list_issues")
   const other = await den.createOrg(priya, "Other organization")
-  await status(den.setFeature(other.orgId, "toolPermissions", true), 200)
   const otherAdmin = den.as(other.owner, other.orgId)
   await status(otherAdmin("PUT", `${path}/rule`, rule("block")), 404)
   await status(admin("PUT", `${path}/rule`, rule("block", { kind: "member", id: other.owner.memberId })), 404)
@@ -278,9 +261,8 @@ test("expired pending approvals are hidden, cannot be decided, and do not dedupl
   assert.notEqual(fresh.id, old.id)
 })
 
-test("ordinary MCP calls ignore saved tool policy while tool permissions are off, then enforce it again", async () => {
+test("ordinary MCP gateway and direct proxy enforce Cloud rules with personal agents off", async () => {
   await status(den.setFeature(orgId, "personalAgents", false), 200)
-  await status(den.setFeature(orgId, "toolPermissions", true), 200)
   const direct = await status(admin("POST", "/v1/mcp-connections", {
     name: "Direct tracker", url: `${tracker.url}/mcp`, authType: "none", exposeDirectly: true,
     access: { orgWide: true, memberIds: [], teamIds: [] },
@@ -333,17 +315,6 @@ test("ordinary MCP calls ignore saved tool policy while tool permissions are off
   const savedApprovals = await readApprovals()
   assert.deepEqual(savedApprovals.map(({ status }) => status), ["allowed_once"])
 
-  await status(den.setFeature(orgId, "toolPermissions", false), 200)
-  await gateway("list_issues")
-  await proxy("list_issues")
-  await gateway("create_issue")
-  await proxy("create_issue")
-  // Sam has no grant for this connection; writes still reach the tracker.
-  await gateway("create_issue", undefined, samToken)
-  await proxy("create_issue", undefined, samToken)
-  assert.deepEqual(await readApprovals(), savedApprovals, "flag-off calls neither consume nor create approvals")
-
-  await status(den.setFeature(orgId, "toolPermissions", true), 200)
   await gateway("list_issues", "policy_blocked")
   await proxy("list_issues", "policy_blocked")
   await proxy("create_issue")
@@ -365,15 +336,12 @@ test("ordinary native MCP writes reach the API operation with personal agents of
     received.push(await c.req.json())
     return c.json({ id: "fixture-event" }, 201)
   })
-  for (const enabled of [false, true]) {
-    await status(den.setFeature(orgId, "toolPermissions", enabled), 200)
-    const result = await invokeMcpOperation({
-      app, env: {}, principal, nativeConnectionId: "google-workspace", includePayload: true,
-      operation: { name: "calendar", method: "POST", path: calendarPath, operation: {}, inputSchema: z.object({}) },
-      toolInput: { body: event },
-    })
-    assert.equal(result.isError, false)
-    assert.deepEqual(result.payload, { id: "fixture-event" })
-  }
-  assert.deepEqual(received, [event, event])
+  const result = await invokeMcpOperation({
+    app, env: {}, principal, nativeConnectionId: "google-workspace", includePayload: true,
+    operation: { name: "calendar", method: "POST", path: calendarPath, operation: {}, inputSchema: z.object({}) },
+    toolInput: { body: event },
+  })
+  assert.equal(result.isError, false)
+  assert.deepEqual(result.payload, { id: "fixture-event" })
+  assert.deepEqual(received, [event])
 })

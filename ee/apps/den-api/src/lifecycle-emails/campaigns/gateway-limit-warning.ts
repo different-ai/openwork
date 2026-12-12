@@ -16,7 +16,6 @@ import { formatGatewayMoney, gatewayBucketExhausted } from "@openwork/types/den/
 import { gatewayUsagePeriod, gatewayUsageTimeframes, type GatewayUsageBucket, type GatewayUsageTimeframe } from "@openwork/types/den/gateway-usage-limits"
 import { db } from "../../db.js"
 import { env } from "../../env.js"
-import { organizationFeatureEnabled } from "../../features.js"
 import { automationAffectedRows } from "../../automations/update-result.js"
 import { withPrimaryReads } from "../../read-routing.js"
 import { sendEmail } from "../../utils/email/send-email.js"
@@ -27,7 +26,6 @@ import type { LifecycleCampaign } from "./types.js"
 
 const kind = LIFECYCLE_EMAIL_KINDS.gatewayLimitWarning
 const topic = "usage_alerts" as const
-const feature = "usageAlertEmails" as const
 export const GATEWAY_LIMIT_WARNING_PERCENT = 80
 export const GATEWAY_LIMIT_WARNING_LOOKBACK_MS = 24 * 60 * 60 * 1_000
 const throttleKind = "gateway_limit_warning_throttle"
@@ -44,9 +42,8 @@ export function gatewayLimitWarningPercent(bucket: GatewayUsageBucket): number |
 export const gatewayLimitWarningCampaign: LifecycleCampaign = {
   kind,
   topic,
-  feature,
   async run({ now, budget }) {
-    if (budget <= 0 || !env.gatewayEnabled || !emailDeliveryConfigured()) return 0
+    if (budget <= 0 || env.features.deployment !== "cloud" || !env.gatewayEnabled || !emailDeliveryConfigured()) return 0
 
     const recent = db.selectDistinct({ orgId: Log.organization_id, memberId: Log.org_membership_id })
       .from(Log)
@@ -125,7 +122,6 @@ export const gatewayLimitWarningCampaign: LifecycleCampaign = {
     for (const row of rows) {
       examined += 1
       cursor = { resetAt: row.resetAt, bucketId: row.bucketId }
-      if (!(await organizationFeatureEnabled(row.organizationId, feature))) continue
       let status = statusByMember.get(row.memberId)
       if (status === undefined) {
         try {
@@ -152,8 +148,7 @@ export const gatewayLimitWarningCampaign: LifecycleCampaign = {
       if (automationAffectedRows(slot) === 0) continue
 
       const outcome = await deliverLifecycleEmail({
-        kind, topic, feature, now,
-        organizationId: row.organizationId,
+        kind, topic, now,
         subjectKey: row.subjectKey,
         recipient: row.email,
         userCreatedAt: row.userCreatedAt,

@@ -4,6 +4,7 @@ import { organizationServiceReadinessSchema } from "@openwork/types/den/service-
 export const deploymentCapabilitiesSchema = z.object({
   version: z.literal(1),
   aiGateway: z.boolean(),
+  deployment: z.enum(["cloud", "self_hosted"]).optional(),
   serviceReadiness: organizationServiceReadinessSchema.optional().catch(undefined),
 })
 

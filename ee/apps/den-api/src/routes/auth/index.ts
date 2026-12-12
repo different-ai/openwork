@@ -21,7 +21,6 @@ import {
 import { db } from "../../db.js"
 import { withDesktopDeviceClaimRequest } from "../../desktop-device-login.js"
 import { env } from "../../env.js"
-import { deploymentFeatureEnabled } from "../../features.js"
 import { findDomainSsoRequirement, listOrganizationSsoSignInOptions, ssoSignInUrl } from "../../organization-sso-access.js"
 import { resolveLoginSsoRouting } from "@openwork-ee/den-sso"
 import {
@@ -204,7 +203,7 @@ async function normalizeMcpOAuthUrl(request: Request) {
   if (libraryResource && hasUnsupportedLibraryOAuthScope(scopes)) {
     return oauthRegistrationError(400, "invalid_scope", "The OpenWork Library resource does not support one or more requested scopes.")
   }
-  if (scopes.includes(DEN_MCP_LIBRARY_SCOPE) && !await deploymentFeatureEnabled("mcpLibrary")) {
+  if (env.features.deployment !== "cloud" && (libraryResource || scopes.includes(DEN_MCP_LIBRARY_SCOPE))) {
     return oauthRegistrationError(400, "invalid_scope", "OpenWork Library access is not available.")
   }
 

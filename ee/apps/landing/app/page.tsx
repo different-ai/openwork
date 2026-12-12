@@ -1,6 +1,6 @@
 import { LandingHome } from "../components/landing-home";
 import { getGithubData } from "../lib/github";
-import { downloadLinkEmailEnabled, isPhoneUserAgent } from "../lib/download-link-email";
+import { isPhoneUserAgent } from "../lib/download-link-email";
 import { headers } from "next/headers";
 import { StructuredData } from "../components/structured-data";
 import { faqSchema, homeFaq } from "../lib/faq";
@@ -45,7 +45,6 @@ export default async function Home() {
   const github = await getGithubData();
   const cal = process.env.NEXT_PUBLIC_CAL_URL || "/enterprise#book";
   const isMobileVisitor = isPhoneUserAgent((await headers()).get("user-agent") ?? "");
-  const emailDownloadLink = isMobileVisitor && (await downloadLinkEmailEnabled());
 
   return (
     <>
@@ -58,7 +57,6 @@ export default async function Home() {
         linuxDownloadHref={github.downloads.linux}
         callHref={cal}
         isMobileVisitor={isMobileVisitor}
-        emailDownloadLink={emailDownloadLink}
       />
     </>
   );

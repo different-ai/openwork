@@ -1,6 +1,5 @@
 "use client";
 
-import { ArrowRight } from "lucide-react";
 import Link from "next/link";
 
 import { LandingFaq } from "./landing-faq";
@@ -23,7 +22,6 @@ type Props = {
   linuxDownloadHref: string;
   callHref: string;
   isMobileVisitor: boolean;
-  emailDownloadLink: boolean;
 };
 
 const CLOUD_SIGNUP_URL = "https://app.openworklabs.com";
@@ -31,7 +29,6 @@ const CLOUD_SIGNUP_URL = "https://app.openworklabs.com";
 export function LandingHome(props: Props) {
   const primaryHref = props.isMobileVisitor ? CLOUD_SIGNUP_URL : "/download";
   const primaryLabel = props.isMobileVisitor ? "Open in browser" : "Download OpenWork";
-  const emailsLink = props.isMobileVisitor && props.emailDownloadLink;
 
   return (
     <div className="relative min-h-screen overflow-x-hidden bg-[var(--lp-page)] text-[var(--lp-ink)]">
@@ -81,20 +78,9 @@ export function LandingHome(props: Props) {
                 The open-source Claude Cowork alternative, and an alternative to Codex. Run any model on any infrastructure.
               </p>
 
-              {emailsLink ? <DownloadLinkEmailForm phone className="mt-8" /> : null}
-              <div className={`${emailsLink ? "mt-5" : "mt-8"} flex flex-wrap items-center gap-3`}>
-                {emailsLink ? null : props.isMobileVisitor ? (
-                  <a
-                    href={CLOUD_SIGNUP_URL}
-                    className="doc-button inline-flex items-center gap-2"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Open in browser <ArrowRight size={18} aria-hidden="true" />
-                  </a>
-                ) : (
-                  <HeroDownloadButton />
-                )}
+              {props.isMobileVisitor ? <DownloadLinkEmailForm phone className="mt-8" /> : null}
+              <div className={`${props.isMobileVisitor ? "mt-5" : "mt-8"} flex flex-wrap items-center gap-3`}>
+                {props.isMobileVisitor ? null : <HeroDownloadButton />}
                 <a href="/enterprise" className="lp-btn lp-btn--secondary">
                   Explore enterprise
                 </a>

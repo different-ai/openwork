@@ -24,8 +24,6 @@ async function soloOrganization(name: string, ageInDays = 5) {
   await db.update(OrganizationTable).set({ createdAt }).where(eq(OrganizationTable.id, organizationId))
   await db.update(MemberTable).set({ joinedAt: createdAt }).where(eq(MemberTable.id, memberId))
   await db.update(AuthUserTable).set({ createdAt, emailVerified: true }).where(eq(AuthUserTable.id, normalizeDenTypeId("user", owner.userId)))
-  // The team nudge itself is not behind a feature; the other onboarding steps in the sequence test are.
-  assert.equal((await den.setFeature(orgId, "onboardingEmails", true)).status, 200)
 
   const task = async (overrides: Partial<typeof TelemetryEventTable.$inferInsert> = {}) => {
     await db.insert(TelemetryEventTable).values({

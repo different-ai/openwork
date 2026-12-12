@@ -51,7 +51,7 @@ import { personalAgentRepository } from "../personal-agents/repository.js"
 import { HTTPException } from "hono/http-exception"
 import { admitPersonalAgentRun } from "../personal-agents/run-admission.js"
 import { readPersonalAgentRunMemory, savePersonalAgentRoutineState } from "../personal-agents/memory.js"
-import { cachedOrganizationFeatureEnabled, organizationFeatureEnabled } from "../features.js"
+import { organizationFeatureEnabled } from "../features.js"
 import { automationRunScope } from "../mcp/workbot-turn-limits.js"
 import { readOrganizationWrittenToolRules } from "../tool-permissions/rules.js"
 import { markFeaturesUsed } from "../feature-usage.js"
@@ -1176,13 +1176,13 @@ export class AutomationService {
       const memory = agentId && await organizationFeatureEnabled(organizationId, "personalAgents")
         ? await readPersonalAgentRunMemory({ organizationId, agentId, routineId: claimed.automation.id, memberId })
         : undefined
-      const toolPermissions = !agentId && await cachedOrganizationFeatureEnabled(organizationId, "toolPermissions")
-      const preamble = toolPermissions ? organizationToolRuleInstructions(await readOrganizationWrittenToolRules(organizationId)) : []
+      const applyOrganizationToolRules = !agentId && env.features.deployment === "cloud"
+      const preamble = applyOrganizationToolRules ? organizationToolRuleInstructions(await readOrganizationWrittenToolRules(organizationId)) : []
       const runAction = agentRun ? { ...taskAction, instructions: personalAgentRunInstructions({
         agentName: agentRun.agentName, brief: agentRun.brief, instructions: taskAction.instructions,
         organizationRules: agentRun.organizationRules, memory,
       }) } : preamble.length ? { ...taskAction, instructions: [...preamble, taskAction.instructions].join("\n") } : taskAction
-      const mcpScopes = agentRun?.mcpScopes ?? (toolPermissions ? [automationRunScope(claimed.run.id)] : [])
+      const mcpScopes = agentRun?.mcpScopes ?? (applyOrganizationToolRules ? [automationRunScope(claimed.run.id)] : [])
       const state = await automationRepository.cloudRunState(claimed.run.id)
       if (agentRun) markFeaturesUsed({ organizationId, memberId, keys: eventOnly ? ["personalAgents", "eventListeners"] : ["personalAgents"] })
       result = await executor({

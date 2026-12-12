@@ -15,7 +15,7 @@ import {
 } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { bootDen, field, list, text, type Session } from "./harness.js"
-import { initialize, libraryClient, libraryFlag, libraryResource } from "./mcp-library-helpers.js"
+import { initialize, libraryClient, libraryResource } from "./mcp-library-helpers.js"
 
 const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud" } })
 let rowsBefore: Awaited<ReturnType<typeof countRows>> | undefined
@@ -95,7 +95,6 @@ let hidden: Awaited<ReturnType<typeof saveAndRun>>
 let foreign: Awaited<ReturnType<typeof saveAndRun>>
 
 before(async () => {
-  assert.equal((await den.asPlatformAdmin("PUT", libraryFlag, { enabled: true })).status, 200)
   const first = await den.createOrg(await den.signUp("Workspace owner"), "First workspace")
   const reader = await den.newMember(first.owner, first.orgId, "Library reader")
   const other = await den.createOrg(await den.signUp("Other owner"), "Other workspace")

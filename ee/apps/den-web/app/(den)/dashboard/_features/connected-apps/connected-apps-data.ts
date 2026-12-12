@@ -10,6 +10,13 @@ const connectedApp = z.object({
 const connectedAppsResponse = z.object({ items: z.array(connectedApp), nextCursor: z.string().nullable() });
 export type ConnectedApp = z.infer<typeof connectedApp>;
 
+const cloudDeployment = z.object({ version: z.literal(1), deployment: z.literal("cloud") });
+
+export async function loadConnectedAppsAvailability(): Promise<boolean> {
+  const result = await requestJson("/v1/features", { method: "GET" }, 4000).catch(() => null);
+  return result?.response.ok === true && cloudDeployment.safeParse(result.payload).success;
+}
+
 export function connectedAppName(app: Pick<ConnectedApp, "name" | "clientId">) {
   return app.name?.trim() || fallbackMcpClientName(app.clientId) || "Unnamed app";
 }

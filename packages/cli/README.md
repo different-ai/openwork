@@ -204,9 +204,8 @@ stops, so a change never reaches more people than you asked for.
   to distinguish `catalog` from `live`.
 - **`connectors written-rules`** shows the organization's written rules.
   Use `--set` to replace them with text, `--file` to replace them with the
-  contents of a file, or `--clear` to empty them. A platform admin must turn
-  on tool rules for the organization to use `connectors tools` rules or
-  `connectors written-rules`.
+  contents of a file, or `--clear` to empty them. Tool rules and written rules
+  are available to organization admins on OpenWork Cloud.
 - **`connectors read-only`** turns off every tool the server does not mark as
   read-only, and `connectors read-write` allows them all again. When the server
   marks nothing, the command changes nothing. A tool the service adds later is

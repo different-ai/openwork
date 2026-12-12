@@ -115,14 +115,6 @@ test("an existing PostHog identity is read from its cookie or local storage valu
   }
 });
 
-test("with the feature off the PostHog script sets no persistence, and on it only adds that one line", () => {
-  const off = posthogInitScript("phc_test");
-  const on = posthogInitScript("phc_test", posthogPersistenceExpression());
-  assert.doesNotMatch(off, /persistence/);
-  assert.match(off, /posthog\.init\('phc_test', \{/);
-  assert.equal(on.replace(`\n        persistence: ${posthogPersistenceExpression()},`, ""), off);
-});
-
 test("a refusal removes PostHog cookies and storage keys, including on the parent domain", () => {
   const names = cookieNames(`ph_phc_test_posthog=%7B%7D; ${AD_CONSENT_COOKIE}=rejected; __ph_opt_in_out_phc_test=0; other=1`);
   assert.deepEqual(names.filter(isPosthogStorageKey), ["ph_phc_test_posthog", "__ph_opt_in_out_phc_test"]);
@@ -148,6 +140,7 @@ test("posthogInitScript replaces a non-stub global like a DOM script element so 
   const snippet = posthogInitScript("phc_test", posthogPersistenceExpression());
   vm.runInNewContext(snippet, sandbox);
   assert.equal(typeof sandbox.posthog.push, "function");
+  assert.equal(sandbox.posthog._i[0][1].persistence, "memory");
   assert.doesNotThrow(() => {
     sandbox.posthog.set_config({ persistence: "localStorage+cookie" });
   });

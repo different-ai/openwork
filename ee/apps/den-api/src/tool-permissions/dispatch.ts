@@ -3,7 +3,8 @@ import { and, eq, isNull } from "@openwork-ee/den-db/drizzle"
 import { AutomationRunTable, AutomationTable } from "@openwork-ee/den-db/schema"
 import { isDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { db } from "../db.js"
-import { cachedOrganizationFeatureEnabled, organizationFeatureEnabled } from "../features.js"
+import { env } from "../env.js"
+import { organizationFeatureEnabled } from "../features.js"
 import { listTeamsForMember } from "../member-teams.js"
 import { AGENT_TOOL_WITHHELD_MESSAGE, automationRunId, personalAgentExecution, type PersonalAgentExecution } from "../mcp/workbot-turn-limits.js"
 import { personalAgentPeople, personOrUnknown } from "../personal-agents/access.js"
@@ -20,7 +21,6 @@ export type ToolPermissionDispatchInput = {
   tool: { name: string; title?: string; annotations?: { title?: string; readOnlyHint?: boolean; destructiveHint?: boolean } }
   actingMemberId?: string
   teamIds?: readonly string[]
-  toolPermissionsEnabled?: boolean
   recordPermission?: (toolAlreadyAllows: boolean) => Promise<RecordPermissionDecision>
 }
 
@@ -30,7 +30,7 @@ export type ToolPermissionRefusal =
 
 async function ordinaryToolPermissionRefusal(input: ToolPermissionDispatchInput): Promise<ToolPermissionRefusal | null> {
   const { connection, tool, scopes } = input
-  if (!(input.toolPermissionsEnabled ?? await cachedOrganizationFeatureEnabled(connection.organizationId, "toolPermissions"))) return null
+  if (env.features.deployment !== "cloud") return null
   const organizationId = normalizeDenTypeId("organization", connection.organizationId)
   const memberId = input.actingMemberId && normalizeDenTypeId("member", input.actingMemberId)
   const teamIds = memberId ? (await listTeamsForMember({ organizationId, memberId })).map(({ id }) => id) : undefined
@@ -71,7 +71,7 @@ async function agentToolPermissionRefusal(input: ToolPermissionDispatchInput, ex
   if (!context) return { error: "forbidden", message: "This run is no longer active or no longer has access to this agent." }
   if (context.paused) return personalAgentPolicyRefusal("An admin paused this agent.")
   const memberId = context.memberId
-  const teamAndMember = await cachedOrganizationFeatureEnabled(organizationId, "toolPermissions")
+  const teamAndMember = env.features.deployment === "cloud"
   const teamIds = teamAndMember ? input.teamIds ?? (await listTeamsForMember({ organizationId, memberId })).map(({ id }) => id) : undefined
   const rules = await loadApplicableToolPermissionRules({ mode: "agent", organizationId, agentId: context.agentId,
     memberId: teamAndMember ? memberId : undefined, teamIds, connectionId: connection.id, toolName: tool.name })

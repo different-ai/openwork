@@ -28,6 +28,7 @@ export function WrittenRulesCard({ orgId }: { orgId: string }) {
   const permissions = useToolPermissions(orgId);
   const edit = useSetWrittenRules(orgId);
   const rules = permissions.data?.writtenRules;
+  if (permissions.data === null) return null;
   return <section data-written-rules="" aria-labelledby={headingId} className="space-y-2 border-t border-[var(--dls-border)] pt-3">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div>

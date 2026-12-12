@@ -100,10 +100,9 @@ function operationTools(operations: readonly McpToolOperation[]): ListedTool[] {
 export async function personalAgentToolCatalog(caller: PersonalAgentCaller, policy: PersonalAgentToolPolicy, agent: PersonalAgentAccess, operations: readonly McpToolOperation[] = []): Promise<PersonalAgentToolCatalog> {
   const organizationId = normalizeDenTypeId("organization", caller.organizationId)
   const memberId = normalizeDenTypeId("member", caller.memberId)
-  const [teams, organization, memberRulesEnabled, managedDeploymentsEnabled, gmailThreadRead, conversationMentions, cloudCodingOffered, harnessFeedbackOffered, supportTriageOffered, slackDmOffered] = await Promise.all([
+  const [teams, organization, managedDeploymentsEnabled, gmailThreadRead, conversationMentions, cloudCodingOffered, harnessFeedbackOffered, supportTriageOffered, slackDmOffered] = await Promise.all([
     listTeamsForMember({ organizationId, memberId }),
     personalAgentOrganizationRules(organizationId, { fresh: true }),
-    organizationFeatureEnabled(organizationId, "toolPermissions"),
     organizationFeatureEnabled(organizationId, "managedDeployments"),
     organizationFeatureEnabled(organizationId, "gmailThreadRead"),
     organizationFeatureEnabled(organizationId, "conversationMentions"),
@@ -112,6 +111,7 @@ export async function personalAgentToolCatalog(caller: PersonalAgentCaller, poli
     supportTriageReadAvailableForMember({ organizationId, memberId }),
     personalAgentSlackDmOffered(organizationId),
   ])
+  const memberRulesEnabled = env.features.deployment === "cloud"
   const computerOffered = true
   const teamIds = teams.map(({ id }) => id)
   const [connections, native, teamPolicies, memberPolicies, agentSkills] = await Promise.all([

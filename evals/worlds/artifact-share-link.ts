@@ -45,15 +45,6 @@ export async function artifactShareLinkWorld(seed: Seed) {
     throw new Error("This world needs Den web and Den API to share the session cookie hostname.");
   }
 
-  async function setFeatures(_artifactShareLinks: boolean) {
-    const result = await seed.api(den.admin, `/v1/admin/organizations/${organizationId}/capabilities`, {
-      method: "PUT",
-      body: JSON.stringify({ capabilities: { artifactStorage: true } }),
-    });
-    if (!result.response.ok) throw new Error(`Setting artifact features failed: HTTP ${result.response.status} ${result.text.slice(0, 500)}`);
-  }
-
-  await setFeatures(false);
   const minted = await seed.api(owner, "/v1/mcp/token", {
     method: "POST", headers: { "x-openwork-org-id": organizationId },
     body: JSON.stringify({ scopes: ["mcp:read", "mcp:write"] }),
@@ -109,7 +100,6 @@ export async function artifactShareLinkWorld(seed: Seed) {
   return {
     app, web, title, appId, resourceUri, organizationId, webOrigin, apiOrigin, teammate, outsider,
     artifactUrl: artifactUrl.href, memberUrl: memberUrl.href,
-    setFeatures,
     freshBrowser: () => seed.web({ den, startPath: "about:blank", headless: true }),
     currentUrl: (surface: Surface) => evaluateOnSurface(surface, () => location.href),
     signInHref: (surface: Surface) => evaluateOnSurface(surface, () => document.querySelector<HTMLAnchorElement>("#status a")?.href ?? null),

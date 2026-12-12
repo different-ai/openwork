@@ -126,6 +126,7 @@ export function ToolPermissionsSection({ org, connectionId, signedIn, catalog, o
     void mutation.mutateAsync({ subject, connectionId, toolName, rule }).catch(() => undefined).finally(() => { saving.current = false; });
   }
 
+  if (permissions.data === null) return null;
   return <section data-tool-permissions="" aria-labelledby={headingId} className="space-y-2">
     <h2 id={headingId} className="text-base font-semibold">Tool permissions</h2>
     <p className={muted}>A block always wins. Then Ask, then Allow. With no rule, tools are allowed in ordinary chats.</p>

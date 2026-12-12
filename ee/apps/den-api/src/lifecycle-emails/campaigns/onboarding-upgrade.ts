@@ -13,7 +13,6 @@ import type { LifecycleCampaign } from "./types.js"
 const DAY_MS = 86_400_000
 const KIND = LIFECYCLE_EMAIL_KINDS.onboardingUpgrade
 const TOPIC = "onboarding"
-const FEATURE = "onboardingEmails"
 
 let lastScannedOwner: {
   organizationCreatedAt: Date
@@ -24,7 +23,6 @@ let lastScannedOwner: {
 export const onboardingUpgradeCampaign: LifecycleCampaign = {
   kind: KIND,
   topic: TOPIC,
-  feature: FEATURE,
   async run({ now, budget }) {
     if (budget <= 0 || env.features.deployment !== "cloud" || !emailDeliveryConfigured()) return 0
     const since = new Date(now.getTime() - 14 * DAY_MS)
@@ -98,8 +96,6 @@ export const onboardingUpgradeCampaign: LifecycleCampaign = {
         subjectKey: row.organizationId,
         topic: TOPIC,
         recipient,
-        organizationId: row.organizationId,
-        feature: FEATURE,
         now,
         send: ({ unsubscribeLink, headers }) => sendEmail({
           to: recipient,

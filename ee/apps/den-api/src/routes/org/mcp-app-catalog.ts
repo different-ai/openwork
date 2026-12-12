@@ -77,12 +77,12 @@ const noNewTools: ResolveMcpAppTools = async (tools) => {
   return []
 }
 
-async function deploy<T extends { Variables: OrgRouteVariables }>(c: Context<T>, write: (context: PluginArchActorContext, storageEnabled: boolean) => Promise<z.infer<typeof mcpAppSummarySchema>>) {
+async function deploy<T extends { Variables: OrgRouteVariables }>(c: Context<T>, write: (context: PluginArchActorContext) => Promise<z.infer<typeof mcpAppSummarySchema>>) {
   c.header("Cache-Control", "no-store")
   if (!env.appMcpServersEnabled) return c.json({ error: "not_found", message: "Artifacts built in OpenWork are turned off on this deployment." }, 404)
   const organizationContext = c.get("organizationContext")
   try {
-    const summary = await write({ organizationContext, memberTeams: c.get("memberTeams") ?? [], session: c.get("session") }, organizationContext.features.artifactStorage)
+    const summary = await write({ organizationContext, memberTeams: c.get("memberTeams") ?? [], session: c.get("session") })
     addAuditRequestResource(c, { type: "mcp_app", id: summary.appId, relationship: "target" })
     return c.json(summary)
   } catch (error) {
@@ -186,7 +186,7 @@ export function registerOrgMcpAppCatalogRoutes<T extends { Variables: OrgRouteVa
     description: "Compiles React source and publishes it as a new artifact in a new private Plugin named after its title, exactly as create_app does for an agent. The artifact has no tools and no saved data; build it in chat to give it either. Requires the artifactsCli feature and permission to create a Plugin.",
     responses: { 200: jsonResponse("The published artifact.", deployResponse), ...deployFailures },
   }), orgMemberRoute(), resolveMemberTeamsMiddleware, requireFeature("artifactsCli", DEPLOY_OFF), jsonValidator(deployCreate),
-  (c) => deploy(c, (context, storageEnabled) => createMcpApp({ ...c.req.valid("json"), context, resolveTools: noNewTools, storageEnabled })))
+  (c) => deploy(c, (context) => createMcpApp({ ...c.req.valid("json"), context, resolveTools: noNewTools })))
   app.put("/v1/mcp-apps/:appId", describeRoute({
     operationId: "redeployBuiltMcpApp",
     tags: ["Artifacts"],
@@ -195,7 +195,7 @@ export function registerOrgMcpAppCatalogRoutes<T extends { Variables: OrgRouteVa
     description: "Compiles React source and publishes it as the next revision of an artifact, exactly as update_app does for an agent. The artifact keeps its tools, saved data and public link. Requires the artifactsCli feature, editor access to the artifact, and the revision the caller last saw.",
     responses: { 200: jsonResponse("The published revision.", deployResponse), ...deployFailures },
   }), orgMemberRoute(), resolveMemberTeamsMiddleware, requireFeature("artifactsCli", DEPLOY_OFF), paramValidator(appParams), jsonValidator(deployReplace),
-  (c) => deploy(c, (context, storageEnabled) => updateMcpApp({ ...c.req.valid("json"), appId: c.req.valid("param").appId, context, resolveTools: noNewTools, storageEnabled })))
+  (c) => deploy(c, (context) => updateMcpApp({ ...c.req.valid("json"), appId: c.req.valid("param").appId, context, resolveTools: noNewTools })))
   app.get(
     "/v1/mcp-apps",
     describeRoute({
