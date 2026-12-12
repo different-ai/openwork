@@ -10,6 +10,7 @@ import {
   comparisonHeading,
   claudeCoworkAlternativeAnswer,
   claudeCoworkAlternativeFaq,
+  monitoring,
   claudeCoworkAlternativeHeading,
   otherAlternatives,
   otherAlternativesHeading,
@@ -119,6 +120,19 @@ export function ClaudeCoworkAlternativePage({ stars }: Props) {
             <LpArrowLink href="/alternatives/claude-desktop">Comparing with Claude Desktop in general? See OpenWork vs Claude Desktop</LpArrowLink>
           </div>
         </div>
+
+        <CompareSection id="competitor-monitoring" heading={monitoring.heading}>
+          <div className="max-w-[740px] space-y-5 text-[16px] leading-[26px] text-[var(--lp-body)]">
+            <p>{monitoring.answer}</p>
+            <ol className="list-decimal space-y-3 pl-5">
+              {monitoring.steps.map((step) => <li key={step}>{step}</li>)}
+            </ol>
+            <blockquote className="rounded-[20px] bg-[var(--lp-tonal)] p-6 text-[var(--lp-ink)]">
+              {monitoring.prompt}
+            </blockquote>
+            <LpArrowLink href="/guides/persistent-ai-agents">Schedule recurring work</LpArrowLink>
+          </div>
+        </CompareSection>
 
         <CompareSection id="why-heading" heading="Why people switch">
           <CompareCards cards={alternativeCards} />

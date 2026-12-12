@@ -161,6 +161,7 @@ The cloud offering (see [Pricing](https://openworklabs.com/pricing)) adds manage
 - [Cloud App](https://openworklabs.com/cloud) — the team dashboard and OpenWork Web
 - [Download](https://openworklabs.com/download)
 - [Best Claude Cowork alternatives (free and open source)](https://openworklabs.com/alternatives/claude-cowork)
+- [Self-hosted ChatGPT alternatives for work](https://openworklabs.com/alternatives/self-hosted-chatgpt) — browser chat, desktop agents and where model requests go
 - [Claude Desktop alternative](https://openworklabs.com/alternatives/claude-desktop)
 - [OpenWork vs Claude Cowork on 3P](https://openworklabs.com/alternatives/claude-cowork-3p)
 - [Open-source Claude alternatives](https://openworklabs.com/alternatives/open-source-claude) — open-weight models, open-source apps, and how to run them

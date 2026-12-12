@@ -313,16 +313,21 @@ export function QuestionPanel(props: QuestionPanelProps) {
     const otherSelected = customAnswerEnabled && state.customAnswerActive;
     const questionTextId = `question-text-${props.requestId ?? "thread"}-${state.currentIndex}`;
     const described = options.some(({ description, label }) => description && description !== label);
-    const controlClass = "inline-flex min-h-7 max-w-full gap-1.5 border px-2.5 text-left text-sm text-foreground transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-60";
-    const pillClass = `${controlClass} items-center rounded-full py-0.5`;
-    const wrappingRowClass = `${controlClass} w-full items-start justify-start rounded-md py-[3px]`;
-    const selectedClass = "border-blue-9 bg-blue-9/10 font-medium";
+    const controlClass = "inline-flex min-h-8 max-w-full cursor-pointer gap-2.5 text-start text-sm text-foreground transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-60";
+    const choiceClass = described
+      ? `${controlClass} w-full items-start rounded-lg px-2 py-2 hover:bg-muted/70 aria-checked:bg-muted`
+      : `${controlClass} items-center rounded-full border border-foreground/15 px-3 py-1 hover:bg-muted aria-checked:border-foreground aria-checked:bg-muted`;
     const optionRole = currentQuestion.multiple ? "checkbox" : "radio";
     const selection = state.currentSelection.filter(Boolean);
     const tabStop = otherSelected ? options.length : Math.max(0, options.findIndex(({ label }) => selection.includes(label)));
-    const check = (selected: boolean) => selected && currentQuestion.multiple
-      ? <Check aria-hidden="true" className={`size-3 shrink-0${described ? " mt-1" : ""}`} />
-      : null;
+    const indicator = (selected: boolean) => {
+      if (!described) return selected && currentQuestion.multiple ? <Check aria-hidden="true" className="size-3 shrink-0" /> : null;
+      return (
+        <span aria-hidden="true" className={`mt-0.5 grid size-4 shrink-0 place-items-center border ${currentQuestion.multiple ? "rounded-[4px]" : "rounded-full"} ${selected ? "border-foreground bg-foreground text-background" : "border-foreground/35"}`}>
+          {selected && (currentQuestion.multiple ? <Check className="size-3" /> : <span className="size-1.5 rounded-full bg-background" />)}
+        </span>
+      );
+    };
     const pick = (label: string, idx: number) => {
       if (props.busy) return;
       dispatch({ type: "setFocusedOptionIndex", value: idx });
@@ -350,16 +355,16 @@ export function QuestionPanel(props: QuestionPanelProps) {
     };
     return (
       <section
-        className="flex min-w-0 flex-col gap-1.5 py-1"
+        className="my-2 flex w-full min-w-0 flex-col gap-3 rounded-2xl border border-foreground/15 bg-background px-4 py-3.5 text-foreground shadow-xs"
         data-question-variant="thread"
         aria-label={currentQuestion.header || t("common.question")}
       >
-        <div id={questionTextId} className="text-sm leading-relaxed text-foreground wrap-anywhere" data-question-text="">
+        <div id={questionTextId} className="text-[15px] font-medium leading-snug wrap-anywhere" data-question-text="">
           {currentQuestion.question}
         </div>
         {textOnly ? null : (
           <div
-            className={described ? "flex flex-col items-start" : "flex flex-wrap gap-1.5"}
+            className={described ? "-mx-2 -my-1 flex flex-col gap-0.5" : "flex flex-wrap gap-1.5"}
             role={currentQuestion.multiple ? "group" : "radiogroup"}
             aria-labelledby={questionTextId}
             data-question-options=""
@@ -382,6 +387,7 @@ export function QuestionPanel(props: QuestionPanelProps) {
             {options.map((option, idx) => {
               const selected = selection.includes(option.label);
               const description = option.description !== option.label ? option.description : "";
+              const recommendation = described && option.label.match(/^(.+?)\s+\((recommended)\)$/i);
               return (
                 <button
                   key={`${option.label}:${idx}`}
@@ -391,12 +397,13 @@ export function QuestionPanel(props: QuestionPanelProps) {
                   tabIndex={currentQuestion.multiple ? undefined : idx === tabStop ? 0 : -1}
                   disabled={props.busy}
                   onClick={() => pick(option.label, idx)}
-                  className={`${described ? wrappingRowClass : pillClass} ${selected ? selectedClass : described ? "border-transparent hover:bg-muted" : "border-dls-border hover:bg-muted"}`}
+                  className={choiceClass}
                 >
-                  {check(selected)}
+                  {indicator(selected)}
                   <span className="min-w-0 wrap-anywhere">
-                    <span data-option-label="">{option.label}</span>
-                    {description ? <>{" "}<span className="ms-1 text-muted-foreground" data-option-description="">{description}</span></> : null}
+                    <span className={described ? "font-medium" : undefined} data-option-label="">{recommendation ? recommendation[1] : option.label}</span>
+                    {recommendation && <>{" "}<span className="ms-1 text-xs font-medium text-green-11">{recommendation[2]}</span></>}
+                    {description ? <>{" "}<span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground" data-option-description="">{description}</span></> : null}
                   </span>
                 </button>
               );
@@ -409,15 +416,15 @@ export function QuestionPanel(props: QuestionPanelProps) {
                 tabIndex={currentQuestion.multiple ? undefined : otherSelected ? 0 : -1}
                 disabled={props.busy}
                 onClick={() => pickOther(true)}
-                className={`${pillClass} ${otherSelected ? selectedClass : "border-dls-border hover:bg-muted"}`}
+                className={choiceClass}
               >
-                {check(otherSelected)}
+                {indicator(otherSelected)}
                 <span className="wrap-anywhere">{t("question_modal.something_else")}</span>
               </button>
             ) : null}
           </div>
         )}
-        <div className="flex flex-wrap items-center gap-1.5" data-question-actions="">
+        <div className="flex flex-wrap items-center gap-2 border-t border-foreground/10 pt-3" data-question-actions="">
           {customAnswerVisible ? (
             <Input
               ref={(input) => {
@@ -436,16 +443,8 @@ export function QuestionPanel(props: QuestionPanelProps) {
                 submitThread();
               }}
               placeholder={t("question_modal.custom_answer_placeholder")}
-              className="h-7 w-64 max-w-full text-sm"
+              className="h-8 min-w-0 basis-full text-sm"
             />
-          ) : null}
-          <Button size="xs" disabled={!threadCanProceed || props.busy} onClick={submitThread}>
-            {isLastQuestion ? t("question_modal.custom_answer_send") : t("common.next")}
-          </Button>
-          {props.onDismiss ? (
-            <Button variant="ghost" size="xs" className="text-muted-foreground" disabled={props.busy} title={t("question_modal.dismiss_hint")} onClick={dismiss}>
-              {t("question_modal.skip")}
-            </Button>
           ) : null}
           {canGoBack ? (
             <Button variant="ghost" size="xs" disabled={props.busy} onClick={goBack} data-question-back="">
@@ -461,6 +460,16 @@ export function QuestionPanel(props: QuestionPanelProps) {
               })}
             </span>
           ) : null}
+          <div className="ms-auto flex items-center gap-2">
+            {props.onDismiss ? (
+              <Button variant="ghost" size="sm" className="text-muted-foreground" disabled={props.busy} title={t("question_modal.dismiss_hint")} onClick={dismiss}>
+                {t("question_modal.skip")}
+              </Button>
+            ) : null}
+            <Button size="sm" className="px-4" disabled={!threadCanProceed || props.busy} onClick={submitThread}>
+              {isLastQuestion ? t("question_modal.custom_answer_send") : t("common.next")}
+            </Button>
+          </div>
         </div>
       </section>
     );

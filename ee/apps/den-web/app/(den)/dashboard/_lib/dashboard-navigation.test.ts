@@ -48,6 +48,15 @@ test("the flag reorders the existing Settings links", () => {
   assert.deepEqual(settings?.children, [general, billing, roles, authSecurity, apiKeys, config, toolTester, diagnostics, advanced]);
 });
 
+test("Control map follows General only when enabled and permitted in either layout", () => {
+  for (const orgSettingsNavigation of [false, true]) {
+    const options = { orgSettingsNavigation, capabilitiesView: true };
+    assert.deepEqual(settingsGroup(options)?.children?.slice(0, 2).map(item => item.label), ["General", "Control map"]);
+    const access = getOrgAccessFlags("member", false, ["api_keys.view"]);
+    assert.equal(settingsGroup({ ...options, access })?.children?.some(item => item.label === "Control map"), false);
+  }
+});
+
 test("Settings keeps the legacy order when the flag is omitted or off", () => {
   const legacy = [general, diagnostics, billing, apiKeys, roles, authSecurity, advanced, config, toolTester];
   assert.deepEqual(settingsGroup()?.children, legacy);

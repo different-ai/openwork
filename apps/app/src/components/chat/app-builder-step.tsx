@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Blocks, CircleCheck, CircleDashed, CircleX } from "lucide-react";
+import { TrailingChevron } from "./activity-rail";
 import { formatToolCallDuration } from "@/lib/tool-call-duration";
 import { isToolPartInFlight } from "@/lib/tool-activity";
 import { useOptionalMessageList } from "./message-list-provider";
@@ -12,7 +12,7 @@ import {
 } from "@/react-app/domains/apps/app-creation-progress";
 import { appBuilderResultFailed } from "@/react-app/domains/apps/built-mcp-app-model";
 import { BuiltAppChatPreview } from "@/react-app/domains/apps/built-app-chat-preview";
-import { DetailsToggle, TechnicalDetailsPanel } from "./capability-call-line";
+import { TechnicalDetailsPanel } from "./capability-call-line";
 import { toolErrorMessage } from "@/components/tools/error-attribution";
 import type { DynamicToolUIPart } from "ai";
 
@@ -97,21 +97,6 @@ function appCreationStages(
     buildStage,
     readyStage,
   ];
-}
-
-function StageMark({ state, running }: { state: StageState; running: boolean }) {
-  if (state === "done") {
-    return <CircleCheck className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} aria-hidden="true" />;
-  }
-  if (state === "failed") {
-    return <CircleX className="size-4 shrink-0 text-destructive" strokeWidth={1.5} aria-hidden="true" />;
-  }
-  if (state === "active") {
-    return <span className="inline-flex size-4 shrink-0 items-center justify-center gap-0.5 rounded-full border border-current text-foreground" aria-hidden="true">
-      {[0, 1, 2].map(dot => <span key={dot} className={`size-0.5 rounded-full bg-current ${running ? "ow-app-progress-dot" : ""}`} style={{ animationDelay: `${dot * 160}ms` }} />)}
-    </span>;
-  }
-  return <CircleDashed className="size-4 shrink-0 text-muted-foreground/60" strokeWidth={1.5} aria-hidden="true" />;
 }
 
 export function AppBuilderStep({
@@ -217,46 +202,36 @@ export function AppBuilderStep({
     <section
       className="group/step w-full min-w-0"
       data-app-builder-step
+      data-active-work={progress.running ? "" : undefined}
       data-artifact-progress
       data-app-creation-stage={progress.stage}
       aria-label={artifactSentence}
     >
-      <div className="flex min-h-12 min-w-0 items-center gap-2 text-sm">
-        <span className="shrink-0" aria-hidden="true">
-          {built ? <Blocks className="size-4 text-muted-foreground" strokeWidth={1.5} />
-            : <StageMark state={progress.failed || progress.unavailable ? "failed" : "active"} running={progress.running} />}
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className={`truncate ${built ? "text-muted-foreground" : "text-foreground"}`}>{artifactSentence}</div>
-          <div
-            className={`h-4 truncate text-xs ${progress.failed || progress.unavailable ? "text-destructive" : "text-muted-foreground"}`}
-            data-app-builder-activity
-            title={subtitle ?? undefined}
-          >
-            {subtitle}
-          </div>
-        </div>
-        <span className="flex shrink-0 items-center gap-1">
-          {shownElapsed ? <span className="text-xs tabular-nums text-muted-foreground/70" data-app-builder-elapsed>{shownElapsed}</span> : null}
-          {progress.app && progress.build ? <BuiltAppChatPreview part={progress.build} compact /> : null}
-          <DetailsToggle open={detailsOpen} onToggle={() => setDetailsOpen(!detailsOpen)} label={artifactSentence} alwaysVisible={!progress.running && !built} />
-        </span>
+      <div className="flex min-h-7 min-w-0 items-center gap-3 text-sm">
+        <button type="button" className="flex min-w-0 cursor-pointer items-center gap-1.5 text-start text-muted-foreground transition-colors hover:text-foreground" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(!detailsOpen)}>
+          <span className="min-w-0 wrap-anywhere">
+            <span className="text-foreground">{artifactSentence}</span>
+            {subtitle && <span key={subtitle} data-app-builder-activity className="ms-2 motion-safe:animate-in motion-safe:fade-in motion-safe:duration-200">{subtitle}</span>}
+          </span>
+          <TrailingChevron open={detailsOpen} />
+        </button>
+        {progress.app && progress.build ? <BuiltAppChatPreview part={progress.build} compact /> : null}
       </div>
       {detailsOpen ? (
-        <div className="mt-2 min-w-0">
-          <ol className="flex flex-col gap-2 text-sm" aria-label={`Stages of ${artifactSentence}`} data-app-builder-checklist>
+        <div className="mt-2 min-w-0 space-y-2 border-s border-foreground/10 ps-4 text-sm text-muted-foreground motion-safe:animate-in motion-safe:fade-in motion-safe:duration-200">
+          <ol className="flex list-none flex-col gap-2" aria-label={`Stages of ${artifactSentence}`} data-app-builder-checklist>
             {appCreationStages(run, progress, editing, fixedProblems, latestProblem).map((stage) => (
-              <li key={stage.key} className="flex min-w-0 flex-col" data-checklist-state={stage.state}>
-                <span className="flex min-w-0 items-center gap-2">
-                  <StageMark state={stage.state} running={progress.running} />
-                  <span className={stage.state === "failed" ? "text-destructive" : "text-muted-foreground"}>{stage.label}</span>
-                </span>
-                {stage.notes?.map((note) => <span key={note} className="ml-6 text-muted-foreground">{note}</span>)}
-                {stage.state === "active" ? <span className="ml-6 h-4 truncate text-xs text-muted-foreground">{progress.running ? activity : null}</span> : null}
+              <li key={stage.key} className="min-w-0 wrap-anywhere" data-checklist-state={stage.state}>
+                <span className={stage.state === "active" || stage.state === "failed" ? "text-foreground" : undefined}>{stage.state === "pending" ? "Next: " : ""}{stage.label}</span>
+                {stage.notes?.map((note) => <span key={note} className="block">{note}</span>)}
+                {stage.state === "active" && progress.running && activity ? <span className="block truncate">{activity}</span> : null}
               </li>
             ))}
           </ol>
-          {details}
+          <div className="flex flex-wrap items-baseline gap-x-3">
+            {shownElapsed && <span className="tabular-nums" data-app-builder-elapsed>{shownElapsed}</span>}
+            {details && <details className="min-w-0 flex-1"><summary className="w-fit cursor-pointer list-none underline decoration-foreground/20 underline-offset-4 [&::-webkit-details-marker]:hidden">Technical details</summary>{details}</details>}
+          </div>
         </div>
       ) : null}
     </section>

@@ -16,7 +16,8 @@ afterAll(() => {
 
 const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform")
 const { MessageListProvider } = await import("../src/components/chat/message-list-provider")
-const { MessageList } = await import("../src/components/chat/message-list")
+const { MessageList, ActivityLayoutContext } = await import("../src/components/chat/message-list")
+const { compactActivityLayout } = await import("../src/react-app/domains/session/surface/compact-activity")
 const { ComposerSubagentTracker, useComposerSubagentParts } = await import("../src/react-app/domains/session/surface/composer/composer-subagent-tracker")
 const { DenAuthProvider } = await import("../src/react-app/domains/cloud/den-auth-provider")
 const { DesktopConfigProvider } = await import("../src/react-app/domains/cloud/desktop-config-provider")
@@ -70,7 +71,7 @@ function AgentControls({ messages, status, runningJobs, trackLocalAgents = false
   )
 }
 
-function liveTurnView(status: "streaming" | "ready", content: UIMessage[] = messages, controls?: AgentControlsProps) {
+function liveTurnView(status: "streaming" | "ready", content: UIMessage[] = messages, controls?: AgentControlsProps, activityReceipts?: ComponentProps<typeof MessageList>["activityReceipts"]) {
   return createElement(QueryClientProvider, { client: queryClient,
     children: createElement(DenAuthProvider, { children: createElement(PlatformProvider, {
       value: createDefaultPlatform(),
@@ -83,7 +84,8 @@ function liveTurnView(status: "streaming" | "ready", content: UIMessage[] = mess
         onMcpReopenAuthorization: async () => {},
         onStopSubagentSession: controls?.onStopSubagentSession,
         children: controls ? createElement(AgentControls, { messages: content, status, ...controls })
-          : createElement(MessageList, { messages: content, status, activityStatus: status === "streaming" ? "responding" : "idle" }),
+          : createElement(ActivityLayoutContext.Provider, { value: activityReceipts ? compactActivityLayout : null },
+            createElement(MessageList, { activityReceipts, messages: content, status, activityStatus: status === "streaming" ? "responding" : "idle" })),
       }))),
     }) }) })
 }
@@ -110,6 +112,75 @@ test("a running turn keeps its parts in arrival order, with no steps area to hol
   expect(reserve).not.toBeNull()
   expect(working).not.toBeNull()
   expect(reserve?.previousElementSibling?.contains(working ?? null) || reserve?.previousElementSibling === working).toBe(true)
+})
+
+test("compact activity folds routine work and receipts together without hiding prose or failures", async () => {
+  const container = await renderLiveTurn()
+  const receipt = { id: "use", sessionId: "session_fixture", at: 5, action: "run", secrets: ["EXAMPLE_KEY"], place: "node", state: "used", failed: true, by: { layer: "member", name: "You" }, decided: "You allowed once", automatic: false, offer: null, done: null } as const
+  const render = (content: UIMessage[]) => act(async () => mounted?.root.render(liveTurnView("streaming", content, undefined, [{ ...receipt, secrets: [...receipt.secrets] }])))
+  await render(messages)
+  const rail = container.querySelector<HTMLButtonElement>('[data-testid="live-work-rail"]')
+  expect(rail?.querySelector("[data-activity-label]")?.textContent).toBe("Running a command")
+  expect(rail?.textContent).not.toContain("steps")
+  expect(rail?.textContent).not.toContain("Private values used")
+  expect(rail?.getAttribute("aria-label")).toContain("2 steps")
+  expect(container.querySelector("[data-activity-stats]")).toBeNull()
+  expect(rail?.textContent).toContain("1 unfinished")
+  expect(rail?.getAttribute("aria-expanded")).toBe("false")
+  expect(container.textContent).toContain(answer)
+  expect(container.textContent).not.toContain("EXAMPLE_KEY")
+  await act(async () => rail?.click())
+  expect(container.textContent).toContain("EXAMPLE_KEY")
+  const turn = messages[1]!
+  await render([messages[0]!, { ...turn, parts: [...turn.parts, { type: "dynamic-tool", toolName: "skill", toolCallId: "skill", state: "output-available", input: { id: "review" }, output: "ok" }] }])
+  expect(container.querySelector("[data-activity-stats]")?.textContent).toContain("3 steps")
+  expect(rail?.getAttribute("aria-expanded")).toBe("true")
+  expect(container.textContent).toContain("Used skill: Review")
+  expect(container.querySelector(".lucide-book-open-check")).toBeNull()
+  await render([messages[0]!, { ...turn, parts: [...turn.parts,
+    { type: "dynamic-tool", toolName: "openwork-cloud_slack_slack_search_public", toolCallId: "search", state: "input-available", input: { query: "private search" } },
+    { type: "dynamic-tool", toolName: "execute", toolCallId: "script", state: "output-available", input: {}, output: "ok", callProviderMetadata: { openwork: { codeMode: { calls: [{ tool: "opencode_models", status: "completed" }] } } } },
+  ] }])
+  expect(rail?.getAttribute("aria-expanded")).toBe("true")
+  expect(container.querySelector("[data-activity-stats]")?.textContent).toContain("4 steps")
+  expect(rail?.querySelector("[data-activity-label]")).toBeNull()
+  expect(rail?.getAttribute("aria-label")).toMatch(/^Searching/)
+  expect(rail?.getAttribute("aria-label")).not.toContain("private search")
+  await render([messages[0]!, { ...turn, parts: [...turn.parts,
+    { type: "dynamic-tool", toolName: "use_private_values", toolCallId: "private", state: "output-available", input: {}, output: "ok" },
+    { type: "dynamic-tool", toolName: "bash", toolCallId: "failed", state: "output-error", input: { command: "ls" }, errorText: "Command failed" },
+  ] }])
+  expect(container.textContent).not.toContain("Used private values")
+  expect(container.querySelectorAll('[data-testid="session-private-value-receipt"]')).toHaveLength(1)
+  expect(container.querySelector("[data-activity-stats]")?.textContent).toContain("3 steps")
+  await act(async () => rail?.click())
+  expect(container.textContent).toContain(answer)
+  expect(container.querySelector("[data-live-steps]")?.textContent ?? container.textContent).toMatch(/fail|couldn.t/i)
+})
+
+test("computer replay stays separate while browser activity and agents fold, including after completion", async () => {
+  const container = await renderLiveTurn()
+  const activity = (toolName: string, id: string) => ({ type: "dynamic-tool" as const, toolName, toolCallId: id, state: "output-available" as const, input: {}, output: "ok" })
+  const turn: UIMessage = { ...messages[1]!, parts: [
+    activity("computer_observe", "capture"),
+    ...Array.from({ length: 37 }, (_, i) => activity("browser_observe", `page${i}`)),
+    ...Array.from({ length: 20 }, (_, i) => ({ ...activity("task", `agent${i}`), input: { description: `Review module ${i}`, subagent_type: "general" } })),
+    { type: "text", text: answer },
+  ] }
+  for (const status of ["streaming", "ready"] as const) {
+    await act(async () => mounted?.root.render(liveTurnView(status, [messages[0]!, turn], undefined, [])))
+    const trigger = container.querySelector<HTMLButtonElement>('[data-testid="live-work-rail"], [data-testid="completed-work-rail"]')
+    expect(container.querySelectorAll("[data-computer-session-history]")).toHaveLength(1)
+    expect(container.textContent).toContain(answer)
+    expect(container.querySelector("[data-activity-family]")).toBeNull()
+    await act(async () => trigger?.click())
+    expect(container.textContent).toContain("37 browser actions")
+    expect(container.textContent).toContain("20 agent calls")
+    expect(container.textContent).not.toContain("Review module 17")
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-activity-family="agent calls"] button')?.click())
+    expect(container.textContent).toContain("Review module 17")
+    await act(async () => trigger?.click())
+  }
 })
 
 test("an Automation review stays mounted outside activity when the turn folds", async () => {

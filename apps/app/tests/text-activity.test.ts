@@ -34,6 +34,8 @@ test("a command names its description in sentence case, never the command line",
   expect(joined(textStepSentence(running("bash", { command: "ls", description: "list Daytona sandboxes" }), "running"))).toBe("Running List Daytona sandboxes")
   expect(joined(textStepSentence(failed("bash", { command: "infisical export", description: "Export secrets from Infisical" }), "failed"))).toBe("Couldn't run Export secrets from Infisical")
   expect(joined(textStepSentence(done("bash", { command: "ls" }), "done"))).toBe("Ran a command")
+  expect(joined(textStepSentence(done("bash", { command: "pnpm test --filter report" }), "done"))).toBe("Ran tests")
+  expect(joined(textStepSentence(done("bash", { command: "npm run build --mode draft" }), "done"))).toBe("Ran a build")
 })
 
 test("files are named by their file name; the full path stays in the title", () => {

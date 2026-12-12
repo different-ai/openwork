@@ -102,6 +102,15 @@ test("receipts say what happened and who decided; their single action changes th
   expect(rows[3]?.querySelector("button")?.textContent).toBe("Request access")
 })
 
+test("matching uses keep the newest visible and different outcomes stay separate", async () => {
+  const first = receipt("first", "used", "run", "stop", "Allowed for this chat")
+  await mount({ ...base, receipts: [first, { ...first, id: "next", at: 2000 }, { ...first, id: "failed", failed: true }] })
+  expect(id("receipts")?.querySelector("summary")?.textContent).toBe("1 earlier use")
+  expect(id("receipts")?.querySelector("time")?.dateTime).toBe(new Date(2000).toISOString())
+  expect(id("receipts")?.querySelector<HTMLTimeElement>("details time")?.dateTime).toBe(new Date(1000).toISOString())
+  expect(id("receipts")?.lastElementChild?.textContent).toContain("did not finish")
+})
+
 test("a refused action reports a failure without claiming the change was saved", async () => {
   await mount(base, { fail: true })
   await click(id("receipt-action"))

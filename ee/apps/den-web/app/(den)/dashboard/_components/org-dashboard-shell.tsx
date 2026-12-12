@@ -28,6 +28,7 @@ import {
   getAuditLogsRoute,
   getBrandAppearanceRoute,
   getBillingRoute,
+  getCapabilitiesRoute,
   getConfigRoute,
   getComputersRoute,
   getConnectedAppsRoute,
@@ -294,6 +295,9 @@ function getDashboardPageTitle(pathname: string, orgSlug: string | null) {
   ) {
     return "Advanced";
   }
+  if (pathname.startsWith(getCapabilitiesRoute(orgSlug))) {
+    return "Control map";
+  }
   if (pathname.startsWith(getConfigRoute(orgSlug))) {
     return "Config";
   }
@@ -491,6 +495,7 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
     orgSecrets: orgFeatureEnabled(orgContext, "orgSecrets"),
     orgSettingsNavigation: orgFeatureEnabled(orgContext, "orgSettingsNavigation"),
     workbotSettingsPage: orgFeatureEnabled(orgContext, "workbotSettingsPage"),
+    capabilitiesView: orgFeatureEnabled(orgContext, "deploymentCapabilitiesView"),
     canManageDeploymentServices: orgContext?.canManageDeploymentServices === true,
 
     desktopPolicyScreenRemoved: desktopPolicyScreenRemoved(orgContext),

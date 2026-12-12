@@ -304,12 +304,13 @@ describe("a question in the conversation", () => {
     options: [{ label: "dev", description: "" }, { label: "main", description: "main" }, { label: "release", description: "" }],
   }];
 
-  test("the question reads like prose without a box, header, or status label", async () => {
+  test("a thread question has a distinct boundary without a redundant header or status label", async () => {
     await render(<QuestionPanel variant="thread" questions={shortQuestions} busy={false} onReply={() => {}} />, ({ container }) => {
       const section = container.querySelector("section[data-question-variant='thread']");
       const text = section?.querySelector("[data-question-text]");
       expect(section?.getAttribute("aria-label")).toBe("Deployment branch");
-      expect(section?.className).not.toMatch(/(?:^|\s)(?:border|rounded|bg-)/);
+      expect(section?.classList.contains("border")).toBe(true);
+      expect(text?.classList.contains("font-medium")).toBe(true);
       expect(text?.textContent).toBe("Which branch?");
       expect(text?.className).not.toMatch(/max-h-|overflow-/);
       expect(section?.textContent).not.toContain("Deployment branch");
@@ -420,6 +421,20 @@ describe("a question in the conversation", () => {
     });
   });
 
+  test("a recommendation is secondary text but submits the original option", async () => {
+    const label = "Keep settings (Recommended)";
+    const questions = [{ ...shortQuestions[0], options: [{ label, description: "Keep your current defaults." }] }];
+    const replies: string[][][] = [];
+    await render(<QuestionPanel variant="thread" questions={questions} busy={false} onReply={(a) => replies.push(a)} />, async ({ container }) => {
+      const choice = button(container, "Keep settings");
+      expect(choice.querySelector("[data-option-label]")?.textContent).toBe("Keep settings");
+      expect(choice.textContent).toContain("Recommended");
+      await click(choice);
+      await click(button(container, "Send"));
+      expect(replies).toEqual([[[label]]]);
+    });
+  });
+
   test("distinct descriptions use rows that wrap, so no description is cut off", async () => {
     const long = "Accept any file, send text-like formats as plain text, and add a server-side fallback for binaries, with tests.";
     const questions = [{ ...twoQuestions[0], options: [{ label: "dev", description: "Default" }, { label: "main", description: long }] }];
@@ -432,6 +447,8 @@ describe("a question in the conversation", () => {
       expect(row.querySelector("[data-option-label]")?.textContent).toBe("main");
       const description = row.querySelector("[data-option-description]");
       expect(description?.textContent).toBe(long);
+      expect(description?.classList.contains("block")).toBe(true);
+      expect(row.querySelector('[aria-hidden="true"]')).not.toBeNull();
       expect(row.textContent).toBe(`main ${long}`);
       for (const node of [row, ...row.querySelectorAll("*")]) {
         expect(node.className).not.toMatch(/truncate|line-clamp|overflow-hidden|whitespace-nowrap|max-w-\[/);

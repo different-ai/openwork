@@ -5,6 +5,7 @@ import { claudeCoworkAlternativeMarkdown } from "./claude-cowork-alternative"
 import { claudeDesktopAlternativeMarkdown } from "./claude-desktop-alternative"
 import { openSourceClaudeMarkdown } from "./open-source-claude-alternatives"
 import { GUIDES_PATH, guideMarkdown, guidePath, guides, guidesIndexMarkdown } from "./guides"
+import { enterpriseFaq } from "./enterprise"
 
 const home = `# OpenWork
 
@@ -117,6 +118,10 @@ A proposed 30-day evaluation starts with per-user installation and a small pilot
 
 - [Manage shadow AI](https://openworklabs.com/shadow-ai)
 - [AI governance and policy guide](https://openworklabs.com/ai-governance)
+
+## Enterprise questions
+
+${enterpriseFaq.map(({ question, answer }) => `### ${question}\n\n${answer}`).join("\n\n")}
 
 ## What Enterprise includes
 

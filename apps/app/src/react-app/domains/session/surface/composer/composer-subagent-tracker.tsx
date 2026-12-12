@@ -319,6 +319,7 @@ export function subagentTrackerSummary(kinds: readonly SubagentTrackerKind[]): {
 }
 
 type ComposerSubagentTrackerProps = {
+  compact?: boolean
   messages: readonly UIMessage[]
   workspaceId: string
   parentActive: boolean
@@ -416,7 +417,7 @@ export function ComposerSubagentTracker(props: ComposerSubagentTrackerProps) {
   const anyAttention = current.includes("attention")
   const settled = current.length === ids.length && current.every((kind) => kind === "done" || kind === "stopped" || kind === "error")
   const allQuiet = current.length === ids.length && current.every((kind) => kind === "done" || kind === "stopped")
-  const expanded = manualExpanded ?? (anyAttention || ((!allQuiet || remoteTasks.length > 0) && ids.length <= 3))
+  const expanded = manualExpanded ?? (anyAttention || (!props.compact && (!allQuiet || remoteTasks.length > 0) && ids.length <= 3))
   const summary = current.length === 0 && runningLocalIds.length > 0
     ? [{ kind: "working" as const, text: t("session.subagent_tracker_summary_working", { count: runningLocalIds.length }) }]
     : subagentTrackerSummary(current)
@@ -442,7 +443,7 @@ export function ComposerSubagentTracker(props: ComposerSubagentTrackerProps) {
           ref={toggleButtonRef}
           data-testid="subagent-tracker-toggle"
           aria-expanded={expanded}
-          className="group/toggle flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-4 pt-3 pb-1.5 text-start text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          className="group/toggle flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-4 pt-3 pb-1.5 text-start text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           onClick={() => setManualExpanded(!expanded)}
         >
           <span className="shrink-0 font-medium text-gray-12">{t("session.subagent_tracker_label")}</span>

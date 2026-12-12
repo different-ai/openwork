@@ -1,5 +1,5 @@
 /** @jsxImportSource react */
-import { Check, ChevronRight, RefreshCcw, ShieldCheck } from "lucide-react";
+import { ChevronRight, RefreshCcw, ShieldCheck } from "lucide-react";
 import { useMemo } from "react";
 import type { RemoteSessionPending } from "@openwork/types/automations";
 
@@ -292,7 +292,6 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
                 onClick={() => local?.respondPermission?.(local.permission.id, "always")}
                 disabled={props.busy || !(remote || local?.respondPermission)}
               >
-                <Check data-icon="inline-start" />
                 {fileSend ? t("session.file_send_allow_chat") : t("session.allow_for_session")}
               </Button>
             ) : null}
@@ -304,7 +303,6 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
                 onClick={() => local?.respondPermission?.(local.permission.id, "always", "always")}
                 disabled={props.busy || !(remote || local?.respondPermission)}
               >
-                <ShieldCheck data-icon="inline-start" />
                 {t("session.file_send_allow_always")}
               </Button>
             ) : null}
@@ -335,7 +333,7 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
         <div className="border-t border-dls-border px-4 py-3">
           <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
             <div>
-              <div className="text-[10px] font-semibold uppercase tracking-[0.16em] text-dls-secondary">
+              <div className="text-xs font-medium text-dls-secondary">
                 {t("session.permission_label")}
               </div>
               <div className="mt-1 font-mono text-[12px] leading-5 text-dls-text">
@@ -343,10 +341,10 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
               </div>
             </div>
             <div>
-              <div className="text-[10px] font-semibold uppercase tracking-[0.16em] text-dls-secondary">
+              <div className="text-xs font-medium text-dls-secondary">
                 {presentation.scopeLabel}
               </div>
-              <div title={presentation.scopeValue} className={`mt-1 ${fileSend?.kind === "slack_upload_files" ? "whitespace-pre-line wrap-anywhere" : "truncate"} rounded-lg border border-dls-border bg-dls-hover/55 px-2.5 py-1.5 font-mono text-[12px] leading-5 text-dls-text`}>
+              <div title={presentation.scopeValue} className={`mt-1 max-h-36 overflow-y-auto wrap-anywhere text-sm leading-5 text-dls-text ${fileSend?.kind === "slack_upload_files" ? "whitespace-pre-line" : "whitespace-pre-wrap"}`}>
                 {presentation.scopeValue}
               </div>
             </div>

@@ -20,6 +20,8 @@ import { checkEntitlement, getOrganizationEntitlements, parseOrganizationPlan } 
 import { env } from "../../env.js"
 import { clientFeatures, clientFeaturesSchema } from "../../feature-response.js"
 import { deploymentCapabilities } from "../../gateway-deployment.js"
+import { automationAvailabilityFor, headlessAutomationsConfigured } from "../../automations/organization-availability.js"
+import { cloudComputerSizeMachines } from "../../workers/cloud-runtime.js"
 import { cachedOrganizationServiceReadiness } from "../../service-readiness-runtime.js"
 import { canManageDeploymentServices } from "../../middleware/admin.js"
 import { findEnterpriseAuthRequirementForEmailDomain, resolveNonSsoSignInMethodForEmail } from "../../enterprise-auth-requirement.js"
@@ -765,6 +767,12 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
       ])
       const owner = directory.members.find((member) => member.isOwner) ?? null
       const serviceReadiness = await cachedOrganizationServiceReadiness()
+      const mapEnabled = features.deploymentCapabilitiesView && memberPermissions.keys.has("organization.update")
+      const automation = mapEnabled ? automationAvailabilityFor({
+        metadata: currentOrganization.metadata,
+        headlessRunnerConfigured: headlessAutomationsConfigured(),
+      }) : undefined
+      const showSizes = mapEnabled && memberPermissions.keys.has("computers.view") && (features.adminComputerSetup || features.computerGrants)
 
       return c.json({
         ...payload,
@@ -792,6 +800,13 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
           ...deploymentCapabilities(),
           deployment: env.features.deployment,
           ...(serviceReadiness ? { serviceReadiness } : {}),
+          ...(automation ? { controlMap: {
+            automationRuntime: env.automations.runtimeEnabled,
+            desktopEnabled: env.automations.enabled,
+            runnerConfigured: automation.headlessRunnerConfigured,
+            policy: automation.settings,
+            ...(showSizes ? { computerSizesConfigured: Object.values(cloudComputerSizeMachines()).some(Boolean) } : {}),
+          } } : {}),
         },
         plan: parseOrganizationPlan(currentOrganization.metadata),
         entitlements: getOrganizationEntitlements(currentOrganization.metadata),

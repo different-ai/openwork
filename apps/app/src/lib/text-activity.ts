@@ -68,7 +68,11 @@ const SEARCH_VERBS: Verbs = {
 export function textStepSentence(part: AnyToolPart, status: TextStepStatus): TextSentence {
   if (isBashToolPart(part)) {
     const description = inputString(part, "description")
-    return { verb: t(COMMAND_VERBS[status]), object: description ? sentenceCase(description) : t("text_activity.object_command") }
+    const task = /^(pnpm|npm|yarn|bun)\s+(?:run\s+)?(test|check|build|lint|typecheck|dev)(?=\s|$)/.exec(inputString(part, "command")?.trim() ?? "")
+    const label = task?.[2] === "test" ? "tests" : task?.[2] === "typecheck" ? "a type check"
+      : task?.[2] === "build" ? "a build" : task?.[2] === "lint" ? "the linter"
+      : task?.[2] === "check" ? "project checks" : task?.[2] === "dev" ? "the development server" : t("text_activity.object_command")
+    return { verb: t(COMMAND_VERBS[status]), object: description ? sentenceCase(description) : label }
   }
   if (isGrepToolPart(part) || isGlobToolPart(part)) {
     const pattern = inputString(part, "pattern")

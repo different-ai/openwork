@@ -33,6 +33,7 @@ import {
   getAutomationsRoute,
   getBillingRoute,
   getCloudCodingRoute,
+  getCapabilitiesRoute,
   getConfigRoute,
   getComputersRoute,
   getConnectedAppsRoute,
@@ -103,6 +104,7 @@ export type BuildDashboardNavSectionsInput = {
   libraryNeedsSignIn?: number;
   managedDeployments?: boolean;
   personalAgents?: boolean;
+  capabilitiesView?: boolean;
   desktopPolicyScreenRemoved?: boolean;
   workbotSettingsInTeams?: boolean;
   canManageDeploymentServices?: boolean;
@@ -122,6 +124,7 @@ export function buildDashboardNavSections({
   libraryNeedsSignIn = 0,
   managedDeployments = false,
   personalAgents = false,
+  capabilitiesView = false,
   desktopPolicyScreenRemoved = false,
   workbotSettingsInTeams = false,
   canManageDeploymentServices = false,
@@ -174,7 +177,7 @@ export function buildDashboardNavSections({
       ]
     : [];
   const settingsChildren = orgSlug
-    ? buildSettingsNavChildren(orgSlug, access, capabilities, canOpen, orgSettingsNavigation)
+    ? buildSettingsNavChildren(orgSlug, access, capabilities, canOpen, orgSettingsNavigation, capabilitiesView)
     : [];
   const settingsGroup: DashboardNavItem | null = settingsChildren.length > 0
     ? {
@@ -239,9 +242,11 @@ function buildSettingsNavChildren(
   capabilities: DenOrgCapabilities,
   canOpen: (href: string) => boolean,
   orgSettingsNavigation: boolean,
+  capabilitiesView: boolean,
 ): DashboardNavChild[] {
   const gated = (href: string, label: string): DashboardNavChild[] => canOpen(href) ? [{ href, label }] : [];
   const general = gated(getOrgSettingsRoute(orgSlug), "General");
+  const controlMap = capabilitiesView ? gated(getCapabilitiesRoute(orgSlug), "Control map") : [];
   const diagnostics = gated(getDiagnosticsRoute(orgSlug), "Diagnostics");
   const billing = gated(getBillingRoute(orgSlug), "Billing");
   const apiKeys = gated(getApiKeysRoute(orgSlug), "API Keys");
@@ -252,8 +257,8 @@ function buildSettingsNavChildren(
   const toolTester = capabilities.mcpConnections ? gated(getToolTesterRoute(orgSlug), "Tool Tester") : [];
 
   return (orgSettingsNavigation
-    ? [general, billing, permissions, authSecurity, apiKeys, config, toolTester, diagnostics, advanced]
-    : [general, diagnostics, billing, apiKeys, permissions, authSecurity, advanced, config, toolTester]
+    ? [general, controlMap, billing, permissions, authSecurity, apiKeys, config, toolTester, diagnostics, advanced]
+    : [general, controlMap, diagnostics, billing, apiKeys, permissions, authSecurity, advanced, config, toolTester]
   ).flat();
 }
 
@@ -273,6 +278,7 @@ const PAGE_KEYWORDS: Record<string, string[]> = {
   "API Keys": ["token", "secret"],
   "Auth & Security": ["sso", "single sign on", "saml", "oidc", "scim", "provisioning", "directory", "okta", "entra", "identity provider"],
   Billing: ["plan", "invoice", "payment"],
+  "Control map": ["capabilities", "installed", "infrastructure", "member access", "workbot", "automations", "ai gateway", "cloud computers"],
   Config: ["export", "import", "backup", "json", "copy settings", "change requests", "revert"],
   "Bring Your Own Keys (Legacy)": ["llm", "provider", "byok", "api key"],
   Computers: ["devices", "team computers", "desktop", "virtual computers", "inventory", "owners", "remote access", "other devices"],
