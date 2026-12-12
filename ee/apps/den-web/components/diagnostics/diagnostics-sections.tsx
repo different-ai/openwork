@@ -201,7 +201,7 @@ export function DesktopSection({ report, now }: SectionProps) {
 
 const FAILING_PROVIDER_STATES: ReadonlySet<ProviderCheckState> = new Set(["key_rejected", "unreachable", "misconfigured"]);
 
-function providerHref(provider: ProviderCheck, orgSlug: string | null): string {
+export function providerHref(provider: ProviderCheck, orgSlug: string | null): string {
   if (provider.source === "openwork") return getInferenceRoute(orgSlug);
   if (provider.source === "legacy") return getLlmProvidersRoute(orgSlug);
   return getAiGatewayProvidersRoute(orgSlug);

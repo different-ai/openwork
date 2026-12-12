@@ -14,6 +14,10 @@ The organization form stays mounted when you jump to another section. Save and D
 
 ![Sandbox settings with the organization draft still available](./sandboxes.png)
 
+Diagnostics goes directly from Desktop app to Connectors. Provider checks remain in the copied report. Provider alerts link to provider settings rather than an inventory row.
+
+![Diagnostics without the AI providers list](./diagnostics.png)
+
 ## Verify the rollout
 
 Enable `orgSettingsNavigation` for a test organization in platform admin. Open **Settings › General**, follow a section link, and confirm the browser scrolls to the matching heading and updates the URL fragment. Check that a member with more limited access sees no links to hidden sections and that the reordered sidebar still leads to the same settings pages.
