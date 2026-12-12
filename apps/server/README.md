@@ -47,6 +47,15 @@ Set `OPENWORK_OPENCODE_BIN` to use your own OpenCode install instead of the
 managed download; `/health` reports both the pinned `opencodeVersion` and the
 `opencodeInstalledVersion` actually running.
 
+For slow cold starts, set `OPENWORK_ENGINE_SPAWN_TIMEOUT_MS=120000` in the
+server or desktop process environment before launch. This allows two minutes
+per managed engine start, not per request. Use decimal whole milliseconds.
+Missing, malformed or unsafe integers keep the default. Values below 60000
+cannot shorten the wait; values above 300000 are capped at five minutes.
+V1 still allows up to 90 seconds when there is late output, or the configured
+minimum if longer. V2 uses the setting for its health wait. Explicit startup
+deadlines supplied by the caller take precedence. Unset it to restore defaults.
+
 Or from source:
 
 ```bash
