@@ -373,6 +373,7 @@ export function CapabilityCallLine({
   return (
     <div data-capability-call={part.toolName} className={cn(RAIL_ROW, className)}>
       <div className={RAIL_LINE}>
+        {part.toolName === "use_private_values" && <Lock aria-hidden="true" className="me-1 size-3.5 shrink-0 text-muted-foreground" />}
         <TextSentenceLine {...splitSentence(line)} mark={mark ? <ConnectorMark connector={mark} /> : null} tone={shimmer && inFlight ? "running" : "normal"} />
         {repeat > 1 ? <RepeatCount count={repeat} /> : null}
         <DetailsToggle open={open} onToggle={() => setOpen(!open)} label={line} />

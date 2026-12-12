@@ -164,21 +164,23 @@ export function SubagentRunLine({ part, className, parentActive = true }: Subage
       ? "Task failed"
       : "Completed"
 
+  const latest = inFlight && child?.latestActivity
+    ? `${child.latestActivity}${child.lastProgressAt > 0 ? ` · ${formatElapsedSeconds(Math.max(0, Math.floor((Date.now() - child.lastProgressAt) / 1000)))} ago` : ""}`
+    : null
+  const summary = `${status}${!inFlight && !isFailed && duration ? ` · ${duration}` : ""}`
+  const details = [`${agent} agent`, title, summary, latest].filter(Boolean).join(" · ")
+  const rowClass = "group flex w-full min-w-0 cursor-pointer items-baseline gap-3 text-start text-sm text-muted-foreground transition-colors hover:text-foreground"
   const lines = (
     <>
-      <span className="flex min-w-0 items-center gap-2">
-        <span className={cn("min-w-0 truncate", activity === "shimmer" && "ow-text-shimmer")}>
-          {title}
-          <span className="text-muted-foreground/70"> · {agent} agent</span>
+      <span className="flex min-w-0 flex-1 items-center gap-2">
+        <span aria-hidden="true" className="inline-flex size-4 shrink-0 items-center justify-center">
+          <span className={cn("size-1.5 rounded-full", permissionPending || questionPending ? "bg-amber-10" : inFlight ? "bg-current" : "border border-current")} />
         </span>
+        <span className="truncate">{title}</span>
       </span>
-      <span role={stopError ? "alert" : undefined} className={cn("min-w-0 truncate text-xs", permissionPending ? "font-medium text-amber-11" : "text-muted-foreground/70")}>
-        {status}
-        {!inFlight && !isFailed && duration ? ` · ${duration}` : ""}
+      <span role={stopError ? "alert" : undefined} className={cn("max-w-[55%] text-end text-xs tabular-nums", (permissionPending || questionPending) && "font-medium text-amber-11", activity === "shimmer" && "ow-text-shimmer")}>
+        {summary}
       </span>
-      {inFlight && child?.latestActivity ? (
-        <span className="text-xs text-muted-foreground/70">Last activity: {child.latestActivity}{child.lastProgressAt > 0 ? ` · ${formatElapsedSeconds(Math.max(0, Math.floor((Date.now() - child.lastProgressAt) / 1000)))} ago` : ""}</span>
-      ) : null}
     </>
   )
 
@@ -193,7 +195,7 @@ export function SubagentRunLine({ part, className, parentActive = true }: Subage
       >
         <button
           type="button"
-          className="group flex min-w-0 max-w-full cursor-pointer flex-col gap-0.5 text-start text-sm text-muted-foreground transition-colors hover:text-foreground"
+          className={rowClass} title={details} aria-description={details}
           aria-label={`${title}. Open sub-agent chat`}
           onClick={() => onOpenSubagentSession(childSessionId)}
         >
@@ -231,7 +233,7 @@ export function SubagentRunLine({ part, className, parentActive = true }: Subage
       className={cn("min-w-0 max-w-full", className)}
     >
       <CollapsibleTrigger
-        className="group flex min-w-0 max-w-full cursor-pointer flex-col gap-0.5 text-start text-sm text-muted-foreground transition-colors hover:text-foreground"
+        className={rowClass} title={details} aria-description={details}
         aria-label={open ? `${title}. Hide details` : `${title}. Show details`}
       >
         {lines}

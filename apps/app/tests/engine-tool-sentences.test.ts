@@ -74,9 +74,17 @@ test("Slack upload activity falls back to generic wording for missing or invalid
   }
 })
 
+test("private value activity does not invent a service or expose inputs", () => {
+  expect(getCapabilityCallSentence(call("use_private_values", { values: [{ name: "EXAMPLE_KEY" }] }))).toEqual({
+    service: null, past: "Used private values", present: "Using private values", failure: "Couldn't use private values",
+  })
+})
+
 test("the native skill tool names the skill a person would recognize", () => {
   expect(skillDisplayName({ id: "openwork-cloud-debug-openwork-logs-ex2w5r7s" })).toBe("debug-openwork-logs")
   expect(skillDisplayName({ id: "openwork-cloud-create-skill" })).toBe("create-skill")
+  expect(skillDisplayName({ id: "openwork-cloud-get-environment-variable-zepjtfnn" })).toBe("get-environment-variable")
+  expect(skillDisplayName({ id: "openwork-cloud-release-zepjtfnn-ex2w5r7s" })).toBe("release")
   expect(skillDisplayName({ id: "release" })).toBe("release")
   expect(skillDisplayName({ name: "release" })).toBe("release")
   expect(skillDisplayName(undefined)).toBe("")

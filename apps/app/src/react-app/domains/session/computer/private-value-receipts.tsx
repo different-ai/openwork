@@ -32,7 +32,31 @@ function ReceiptRow({ sessionId, receipt }: { sessionId: string; receipt: Privat
 export function PrivateValueReceipts({ sessionId }: { sessionId: string }) {
   const { data } = usePrivateValueChat(sessionId)
   if (!data?.enabled || !data.receipts.length) return null
+  const groups: PrivateValueReceipt[][] = []
+  for (const receipt of data.receipts) {
+    const group = groups.at(-1)
+    const prev = group?.at(-1)
+    if (group && prev && !prev.done && !receipt.done && (receipt.state === "used" || receipt.state === "approved") &&
+      prev.state === receipt.state && prev.action === receipt.action && prev.place === receipt.place &&
+      prev.failed === receipt.failed && prev.approval === receipt.approval && prev.decided === receipt.decided && prev.offer === receipt.offer &&
+      prev.automatic === receipt.automatic && prev.by.layer === receipt.by.layer && prev.by.name === receipt.by.name &&
+      prev.secrets.length === receipt.secrets.length && prev.secrets.every((key, i) => key === receipt.secrets[i])) {
+      group.push(receipt)
+    } else groups.push([receipt])
+  }
+  const row = (receipt: PrivateValueReceipt) => <ReceiptRow key={receipt.id} sessionId={sessionId} receipt={receipt} />
   return <ul data-testid="session-private-value-receipts" aria-label="Private value activity" className="min-w-0 space-y-0.5">
-    {data.receipts.map((receipt) => <ReceiptRow key={receipt.id} sessionId={sessionId} receipt={receipt} />)}
+    {groups.map((group) => {
+      const [latest, ...earlier] = group.toSorted((a, b) => b.at - a.at)
+      if (!latest) return null
+      if (!earlier.length) return row(latest)
+      return <li key={group[0]?.id}>
+        <ul>{row(latest)}</ul>
+        <details className="ps-5 text-xs text-muted-foreground">
+          <summary className="w-fit cursor-pointer hover:text-foreground">{earlier.length} earlier {earlier.length === 1 ? "use" : "uses"}</summary>
+          <ul>{earlier.map(row)}</ul>
+        </details>
+      </li>
+    })}
   </ul>
 }

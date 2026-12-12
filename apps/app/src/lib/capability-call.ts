@@ -313,6 +313,9 @@ export function getCapabilityCallSentence(
   options?: { includeQuery?: boolean; connectionName?: string | null },
 ): CapabilityCallSentence {
   const toolName = part.toolName
+  if (toolName === "use_private_values") {
+    return sentence(null, "Using private values", "Used private values", "Couldn't use private values")
+  }
   if (toolName === "openwork_drive_upload") {
     const input = parseRecord(part.input)
     const name = typeof input?.path === "string" ? input.path.split(/[\\/]/).filter(Boolean).at(-1) : null
