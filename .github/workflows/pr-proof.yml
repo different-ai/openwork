@@ -40,7 +40,7 @@ jobs:
       packagedMatrix: ${{ steps.select.outputs.packagedMatrix }}
       packagedSelected: ${{ steps.select.outputs.packagedSelected }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
@@ -89,7 +89,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.select.outputs.coreMatrix) }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
@@ -152,7 +152,7 @@ jobs:
       max-parallel: 12
       matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.select.outputs.head }}
           persist-credentials: false
@@ -212,7 +212,7 @@ jobs:
       max-parallel: 2
       matrix: ${{ fromJSON(needs.select.outputs.packagedMatrix) }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.select.outputs.head }}
           persist-credentials: false
@@ -294,7 +294,7 @@ jobs:
       max-parallel: 1
       matrix: ${{ fromJSON(needs.select.outputs.checkpointMatrix) }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false

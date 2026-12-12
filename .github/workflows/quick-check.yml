@@ -34,7 +34,7 @@ jobs:
     steps:
       # Classification reads only its scripts and the workspace manifests.
       - name: Checkout build inputs
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           sparse-checkout: |
             .github/scripts/
@@ -76,7 +76,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - name: Setup Node
         uses: actions/setup-node@v6
         with:
@@ -236,7 +236,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           # The PR merge commit and its base parent, or the pushed range's tip.
           fetch-depth: 2
@@ -280,7 +280,7 @@ jobs:
       DEN_DB_ENCRYPTION_KEY: local-dev-db-encryption-key-please-change-1234567890
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       # MySQL boots while dependencies install; the tests wait for it below.
       - name: Start MySQL
         run: docker compose -p openwork-den-local -f packaging/docker/docker-compose.web-local.yml -f packaging/docker/docker-compose.ci-mysql.yml up -d mysql
@@ -371,7 +371,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       # The server build bundles with Bun, which the engine setup installs.
       - name: Setup dependencies
         uses: ./.github/actions/setup-tests
@@ -440,7 +440,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-node@v6
@@ -461,7 +461,7 @@ jobs:
     steps:
       # Only the policy module is needed; the runner's preinstalled Node runs it.
       - name: Checkout required-check policy
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           sparse-checkout: .github/scripts/classify-ci-changes.mjs
           sparse-checkout-cone-mode: false

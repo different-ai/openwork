@@ -18,7 +18,7 @@ jobs:
     outputs:
       affected: ${{ steps.classify.outputs.affected }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -46,7 +46,7 @@ jobs:
       AWS_REGION: auto
       SERVICE_ID: ${{ vars.WORKERD_ARTIFACT_RENDER_SERVICE_ID }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           # A queued older push must not roll a newer published bundle back.
           ref: dev
