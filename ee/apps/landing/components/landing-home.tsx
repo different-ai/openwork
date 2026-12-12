@@ -129,6 +129,7 @@ export function LandingHome(props: Props) {
             </div>
             <div className="mt-6">
               <LpArrowLink href="/alternatives/claude-cowork">Compare Claude Cowork alternatives</LpArrowLink>
+              <LpArrowLink href="/alternatives/claude-cowork#competitor-monitoring">Try weekly competitor monitoring</LpArrowLink>
             </div>
           </section>
 

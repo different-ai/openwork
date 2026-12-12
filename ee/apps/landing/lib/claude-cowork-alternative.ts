@@ -209,7 +209,22 @@ export const recentWork: RecentWork[] = [
   }
 ];
 
+export const monitoring = {
+  heading: "Which Claude Cowork alternative can monitor competitors every week?",
+  answer: "Use OpenWork if you want a scheduled report you can check against saved evidence. Keep dated snapshots of public pricing pages and release notes in an approved folder. Start with this two-week example before giving the agent web access.",
+  steps: [
+    "Create week-1.csv with the header source,seats,price and the row example.org/team,10,50. Copy it to week-2.csv and change 10 to 20. These are sample values, not a live offer.",
+    "Run the prompt below in that folder. Expect one change: example.org/team, seats, 10 → 20. The price stayed at 50. Repeat with identical rows to check that the agent reports no change.",
+    "For a live report, replace the samples with approved URLs and dated captures. Schedule a weekly Automation with access to the sources and previous snapshots. Keep the desktop app running for a desktop schedule, or give a cloud worker its own accessible storage. Review the draft before sharing."
+  ],
+  prompt: "Compare the two latest snapshots by source. Draft a report with source, dates, field, previous value, new value and supporting quotes. Ignore formatting changes. Mark missing sources as “not checked” and retain the last good snapshot. If nothing changed, say so. Save the draft without sending it."
+};
+
 export const claudeCoworkAlternativeFaq: FaqEntry[] = [
+  {
+    question: "What should I budget for when switching from Cowork?",
+    answer: "OpenWork Desktop is free and MIT-licensed. Model usage may cost extra. The team control plane is source-available with a five-user free limit and separate Enterprise features. Plan time to reconnect accounts and recreate schedules: saved credentials, Cowork tasks and schedules do not transfer automatically."
+  },
   {
     question: "What are the best Claude Cowork alternatives?",
     answer: `OpenWork, ${otherAlternatives.map((item) => item.name).join(", ")}. OpenWork, Eigent, and CoWork OS are open-source desktop apps; Copilot Cowork, ChatGPT Work, and Gemini Spark come with a suite you may already pay for; Dust and Lindy are hosted assistants.`
@@ -275,6 +290,16 @@ ${allAlternatives
   .join("\n")}`
   )
   .join("\n\n")}
+
+## ${monitoring.heading}
+
+${monitoring.answer}
+
+${monitoring.steps.map((step, index) => `${index + 1}. ${step}`).join("\n")}
+
+Prompt: ${monitoring.prompt}
+
+[Schedule recurring work](https://openworklabs.com/guides/persistent-ai-agents)
 
 ## OpenWork vs Claude Cowork
 

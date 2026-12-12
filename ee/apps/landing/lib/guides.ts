@@ -1,4 +1,5 @@
 import type { CompareCard, CompareSource } from "./compare";
+import { selfHostedChatGPT } from "./self-hosted-chatgpt";
 import { anthropicPricingCheckedAt, planPrices } from "./cowork-cost";
 import type { FaqEntry } from "./faq";
 
@@ -32,6 +33,7 @@ export type GuideSection = {
 
 export type Guide = {
   slug: string;
+  path?: string;
   label: string;
   title: string;
   description: string;
@@ -461,6 +463,7 @@ export const guides: Guide[] = [
       }
     ],
     cards: [
+      { icon: "cloud", title: "Choose a workspace for your model", link: { label: "Self-hosted ChatGPT alternatives", href: guidePath(selfHostedChatGPT) } },
       { icon: "cpu", title: "Full Ollama and LM Studio guide", link: { label: "Use Ollama or LM Studio", href: "/docs/start-here/connect-your-stack/use-local-models" } },
       { icon: "key", title: "Add a custom LLM or gateway", link: { label: "Custom LLM", href: "/docs/start-here/connect-your-stack/add-a-custom-llm" } },
       { icon: "users", title: "Share a self-hosted model with your team", link: { label: "Custom provider", href: "/docs/cloud/share-with-your-team/custom-llm-provider" } },
@@ -751,7 +754,7 @@ export const guides: Guide[] = [
   {
     slug: "claude-cowork-pricing",
     label: "Claude Cowork pricing",
-    title: "Claude Cowork pricing: what each plan costs and includes",
+    title: "Claude Cowork pricing: plans, usage limits and a 25-seat example",
     description: `Claude Cowork is included in Claude's paid plans, from ${usd(claudePro.monthly)} a month on Pro. Plan prices, usage limits, and what a team pays, checked ${claudePricesChecked}.`,
     heading: "How much does Claude Cowork cost?",
     answer: `Claude Cowork is included in Claude's paid plans and is not on the Free plan. As of ${claudePricesChecked}, that is Pro at ${usd(claudePro.monthly)} a month, Max at ${usd(claudeMax)}, Ultra at ${usd(claudeUltra)}, Team from ${usd(claudeTeamStandard.annual)} a seat, and Enterprise at ${usd(planPrices.claudeEnterpriseSeat)} a seat plus usage at API rates.`,
@@ -767,7 +770,7 @@ export const guides: Guide[] = [
         id: "plans",
         heading: "Claude Cowork price by plan",
         paragraphs: [
-          "Cowork is not sold on its own. Anthropic includes it in every paid Claude plan, and is folding it into Claude itself, starting with Pro, Max, and Ultra. Prices are Anthropic's US list prices before tax."
+          "Cowork is part of a paid Claude subscription. For Team and Enterprise, confirm that the administrator has enabled access. Prices below are US list prices before tax. The Enterprise figures refer to the self-serve, usage-based offer, not a negotiated contract."
         ],
         table: {
           caption: "Claude plans that include Cowork, with list prices",
@@ -780,8 +783,8 @@ export const guides: Guide[] = [
               "Included",
               "Suited to quick tasks. Cowork uses limits faster than chat"
             ],
-            ["Max", `${usd(claudeMax)} a month`, "Included", "5x the usage of Pro"],
-            ["Ultra", `${usd(claudeUltra)} a month`, "Included", "10x the weekly usage of Pro"],
+            ["Max", `${usd(claudeMax)} a month`, "Included", "5x Pro usage per five-hour window and per week"],
+            ["Ultra", `${usd(claudeUltra)} a month`, "Included", "10x Pro weekly usage. Verified Ultra accounts have no five-hour limit"],
             [
               "Team, Standard seat",
               `${usd(claudeTeamStandard.monthly)} a seat a month, or ${usd(claudeTeamStandard.annual)} billed annually`,
@@ -809,10 +812,19 @@ export const guides: Guide[] = [
         heading: "Usage limits and extra cost",
         paragraphs: [
           "The plan price is a floor. Anthropic says agentic tasks use more capacity than chat, because Claude coordinates sub-agents and tool calls to finish the work.",
-          "Chat, Cowork, and Claude Code draw from the same allowance. Most accounts have a limit that resets every five hours, and paid plans add a weekly limit. There is no fixed message count: it depends on the model and the length of the task.",
-          "When you reach a limit you can wait for it to reset, move to a higher plan, or turn on usage credits and keep working at standard API rates. On Enterprise, usage is billed at API rates from the start."
+          "On plans with included usage, chat, Cowork and Claude Code share an allowance. Most have five-hour and weekly limits. Verified Ultra accounts have no five-hour cap. Task length and model choice affect how quickly you reach a limit.",
+          "When an allowance runs out, wait for a reset or use paid credits where available. Usage-based Enterprise charges for inference from the first request. Older seat-based contracts can include an allowance."
         ],
-        sources: claudeSources
+        sources: [...claudeSources, { label: "Usage and length limits", href: "https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work" }]
+      },
+      {
+        id: "enterprise-example",
+        heading: "What would 25 seats cost with $300 of monthly usage?",
+        paragraphs: [
+          `Self-serve Enterprise starts at ${planPrices.claudeEnterpriseMinSeats} seats. Sales-assisted Enterprise starts at 50. For 25 self-serve seats at ${usd(planPrices.claudeEnterpriseSeat)} per month billed annually, the seat commitment is ${usd(25 * planPrices.claudeEnterpriseSeat * 12)} per year.`,
+          `Example: ${usd(25 * planPrices.claudeEnterpriseSeat)} in monthly seat costs plus a hypothetical $300 in metered usage comes to ${usd(25 * planPrices.claudeEnterpriseSeat + 300)} for that month before tax. The usage figure is an example, not a forecast. Team Standard includes an allowance, so do not add that same usage charge to its seat price.`
+        ],
+        sources: [{ label: "Enterprise buying options and billing", href: "https://support.claude.com/en/articles/9797531-what-is-the-enterprise-plan" }]
       },
       {
         id: "team-cost",
@@ -864,12 +876,12 @@ export const guides: Guide[] = [
       {
         question: "Does Claude Cowork have usage limits?",
         answer:
-          "Yes. Cowork shares one allowance with chat and Claude Code, with a five-hour limit and a weekly limit on paid plans. Past the limit, usage credits are billed at API rates."
+          "Yes. Plans with included usage generally share limits across chat, Cowork and Claude Code. Verified Ultra accounts have a weekly limit but no five-hour cap. Usage-based Enterprise bills model use separately."
       },
       {
         question: "Is Claude Cowork a separate subscription?",
         answer:
-          "No. It is part of Claude's paid plans, and Anthropic is folding it into Claude itself, starting with Pro, Max, and Ultra."
+          "No. Cowork is included in paid Claude plans. Check availability and admin settings for your workspace before buying seats."
       },
       {
         question: "Is there a free alternative to Claude Cowork?",
@@ -1019,6 +1031,7 @@ export const guides: Guide[] = [
       }
     ],
     cards: [
+      { icon: "users", title: "Decide between chat and file workflows", link: { label: "Self-hosted ChatGPT alternatives", href: guidePath(selfHostedChatGPT) } },
       { icon: "cloud", title: "Deploy on AWS, Azure, or Google Cloud", link: { label: "Deploy to your cloud", href: "/docs/self-host/deploy-to-your-cloud/overview" } },
       { icon: "monitor", title: "Try it on one machine first", link: { label: "Docker Compose", href: "/docs/self-host/evaluate-with-docker-compose" } },
       { icon: "cpu", title: "Run models on your own hardware", link: { label: "OpenWork with Ollama", href: "/guides/ollama" } },
@@ -1461,13 +1474,13 @@ export const guides: Guide[] = [
   {
     slug: "open-source-claude",
     label: "Open source Claude",
-    title: "Is Claude open source? What is open, and what to use instead",
+    title: "Is Claude open source? Model weights vs. Claude for Open Source",
     description:
-      "Claude's models and apps are not open source. The Claude Agent SDK for Python and the Model Context Protocol are. Here is the line, plus an open-source app that runs Claude or any other model.",
+      "Compare Claude model access, Anthropic’s six-month program for maintainers, open-weight models and open-source desktop apps that can use Claude.",
     heading: "Is Claude open source?",
     answer:
-      "No. Anthropic does not publish Claude's model weights, and Claude Code ships under an all-rights-reserved license. What is open: the Claude Agent SDK for Python and the Model Context Protocol. If you want an open-source app around Claude, OpenWork is a free, MIT-licensed desktop app that runs Claude with your own key, or any other model.",
-    updated: "2026-11-28",
+      "No. Anthropic does not publish Claude’s model weights. Claude for Open Source gives eligible contributors six months of Claude Ultra, not a license to run Claude on their own servers. For a desktop app you can modify, OpenWork Desktop is MIT-licensed. For inference you host, choose a model with downloadable weights and a license that permits your use.",
+    updated: "2026-12-11",
     keyFacts: [
       "Claude models: weights not published",
       "Claude Code: all rights reserved",
@@ -1475,6 +1488,24 @@ export const guides: Guide[] = [
       "OpenWork desktop app: MIT license"
     ],
     sections: [
+      {
+        id: "which-option",
+        heading: "Do you want free access, model weights or an app you can change?",
+        table: {
+          caption: "Three different meanings of open source in a Claude search",
+          columns: ["Goal", "Start here", "Check first"],
+          rows: [
+            ["Use Claude for a project you maintain", "Apply for Claude for Open Source", "Eligibility and the term of the subscription"],
+            ["Run inference on your servers", "Choose an open-weight model", "Commercial rights, hardware and redistribution terms. Open weights alone do not guarantee an open-source license."],
+            ["Customize the workspace", "Use OpenWork Desktop with Claude or another provider", "The desktop license does not cover hosted model fees. Den, the team control plane, is source-available."]
+          ]
+        },
+        sources: [
+          { label: "Apply for Claude for Open Source", href: "https://claude.com/contact-sales/claude-for-oss" },
+          { label: "Run a model with Ollama", href: "/guides/ollama" },
+          { label: "OpenWork licensing", href: "/docs/start-here/pricing-and-licensing" }
+        ]
+      },
       {
         id: "what-is-open",
         heading: "What is open and what is not",
@@ -1574,11 +1605,12 @@ export const guides: Guide[] = [
       primary: { label: "Download OpenWork free", href: "/download" },
       secondary: { label: "Compare Claude Cowork alternatives", href: "/alternatives/claude-cowork" }
     }
-  }
+  },
+  selfHostedChatGPT
 ];
 
 export function guidePath(guide: Guide): string {
-  return `${GUIDES_PATH}/${guide.slug}`;
+  return guide.path ?? `${GUIDES_PATH}/${guide.slug}`;
 }
 
 export function findGuide(slug: string): Guide | undefined {
