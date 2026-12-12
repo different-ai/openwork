@@ -137,7 +137,7 @@ function spread(values: readonly number[]) {
   return { slowest: sorted.at(-1) ?? 0, text: `${sorted.join(", ")} ms` };
 }
 
-client("an OpenCode client hears that work was queued for its owner the moment it is queued", async ({ world, probe, step, evidence }) => {
+client("a self-hosted OpenCode client hears about queued work immediately after its organization turns live sync back on", async ({ world, probe, step, evidence }) => {
   const SAMPLES = 5;
   const queueAtAnyMoment = async () => {
     const heard: number[] = [];
@@ -146,7 +146,7 @@ client("an OpenCode client hears that work was queued for its owner the moment i
   };
   const longestAsk = () => Math.max(0, ...world.workChecks().map((check) => (check.endedAt ?? Date.now()) - check.startedAt));
 
-  await step("before: with live sync off the client asks Den for work about every three seconds, and queued work waits for the next ask", async () => {
+  await step("before: the self-hosted organization has opted out, so the client asks Den for work about every three seconds", async () => {
     const from = Date.now();
     const heard = spread(await queueAtAnyMoment());
     const checks = world.workChecks().filter((check) => check.startedAt >= from);
@@ -158,7 +158,7 @@ client("an OpenCode client hears that work was queued for its owner the moment i
     expect(held).toBe(0);
   });
 
-  await step("after: with live sync on Den holds the client's ask open and answers it within a quarter of a second of work being queued", async () => {
+  await step("after: the organization turns live sync back on, and Den answers a held work check within a quarter of a second of work being queued", async () => {
     await world.turnOnLiveSync();
     const holding = await probe.eventually(longestAsk, { within: 15_000, intervalMs: 100, label: "Den holds one of the client's asks open", until: (ms) => ms >= 1_500 }).then(() => true, () => false);
     const from = Date.now();

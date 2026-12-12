@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
+import { FEATURE_KEYS, featureGraduatedOn } from "@openwork/features"
 import { inArray } from "@openwork-ee/den-db/drizzle"
 import { PlatformAuditEventTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
@@ -57,13 +58,13 @@ test("cloud-only graduated features stay on for old clients but cannot be config
   }
 })
 
-test("Cloud UI graduations stay on without deployment, organization or member controls", async () => {
+test("Cloud graduations stay on without deployment, organization or member controls", async () => {
   const catalog = await den.request(adminToken, "GET", "/v1/admin/features")
   const items = field(catalog.body, "features")
   assert.ok(Array.isArray(items), summary(catalog))
   const publicState = await den.request(null, "GET", "/v1/features")
   const memberState = await den.request(target.token, "GET", "/v1/org", { orgId: org.orgId })
-  for (const key of ["automationSimpleReview", "workbotSettingsPage"]) {
+  for (const key of FEATURE_KEYS.filter((key) => featureGraduatedOn(key, "cloud"))) {
     assert.equal(items.some((item) => field(item, "key") === key), false)
     assert.equal(field(publicState.body, "features", key), true)
     assert.equal(field(memberState.body, "features", key), true)

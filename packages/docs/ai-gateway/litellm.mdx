@@ -13,7 +13,7 @@ OpenWork can use your LiteLLM proxy in three ways with LiteLLM keys:
 - **Each person's own key.** Each person pastes their own LiteLLM key once in the OpenWork app. Pick this when people already have LiteLLM keys and you want LiteLLM to budget and log each person.
 - **OpenWork creates a key for each person.** You paste a LiteLLM admin key, and OpenWork creates a key in LiteLLM for each person, found by their email. Pick this when everyone is already a LiteLLM user and you want per-person LiteLLM budgets without asking anyone to paste a key.
 
-If your proxy has LiteLLM keys turned off and only accepts sign-in tokens (LiteLLM's JWT auth), use [Microsoft sign-in](#microsoft-sign-in) instead: each person signs in with Microsoft Entra ID and their own access token is sent to LiteLLM.
+If your proxy only accepts sign-in tokens (LiteLLM's JWT auth), use [Microsoft sign-in](#microsoft-sign-in) for Microsoft Entra ID or [Company SSO sign-in](/ai-gateway/litellm-company-sso) for another OpenID Connect identity provider. OpenWork sends each person's own access token to LiteLLM.
 
 | | One organization key | Each person's own key | OpenWork creates keys |
 | --- | --- | --- | --- |

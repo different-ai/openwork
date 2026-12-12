@@ -1,20 +1,20 @@
 # Cloud Automation runtime limits
 
-`automationHourRuntime` lets an owner explicitly change the saved runtime of a Cloud **agent** Automation, up to 60 minutes. It is off by default on cloud and self-hosted deployments. Owner: `benjaminshafii`.
+An owner can explicitly change the saved runtime of a Cloud **agent** Automation, up to 60 minutes. This is generally available on OpenWork Cloud and no longer has a Cloud rollout switch. On self-hosted deployments, `automationHourRuntime` is on by default, but an explicit off setting still takes effect. Owner: `benjaminshafii`.
 
 ## Scope and operation
 
-With the feature enabled for the organization/member, send `PATCH /v1/automations/{id}` with `{"maximumRuntimeMs":3600000}`. The existing owner and organization checks apply. Values must be integer milliseconds between 10,000 and 3,600,000. Desktop Automations and saved Workflow actions reject this setting. A Cloud Automation with a limit above 15 minutes cannot be moved to Desktop, run once on Desktop, or changed to a saved Workflow. Lower its Cloud limit to 15 minutes first; this also applies while the feature is off.
+On OpenWork Cloud or on a self-hosted deployment where `automationHourRuntime` is on for the caller, send `PATCH /v1/automations/{id}` with `{"maximumRuntimeMs":3600000}`. The existing owner and organization checks apply. Values must be integer milliseconds between 10,000 and 3,600,000. Desktop Automations and saved Workflow actions reject this setting. A Cloud Automation with a limit above 15 minutes cannot be moved to Desktop, run once on Desktop, or changed to a saved Workflow. Lower its Cloud limit to 15 minutes first; this restriction still applies if the setting is off on self-hosted.
 
 A changed limit creates an immutable revision and contributes to its digest. The response, list, and existing Automation detail runtime display use the saved value. Already-created runs stay pinned to their original revision. Sending the same value again does not create another revision. Omission preserves the saved value, including when an older client edits the name or instructions.
 
 Creation still defaults to 15 minutes. No existing Automation is upgraded automatically; no data migration or environment change is needed. Copying a shared Automation continues to create a new definition with the creation default.
 
-A platform admin must enable the feature before a person can change this setting. Enabling it does not itself authorize any Automation run or connector write. A longer runtime allows more model/tool spending and keeps a concurrency slot occupied longer, potentially four times as long as the default. It does not change the action's authority, schedule, overlap behavior, or retry policy.
+A longer runtime allows more model/tool spending and keeps a concurrency slot occupied longer, potentially four times as long as the default. It does not change who can run an Automation or write to a connector, or change the schedule, overlap behavior, or retry policy.
 
-## What turning it off does
+## What turning it off does on self-hosted deployments
 
-The kill switch refuses further runtime edits. It does not rewrite saved revisions, shorten in-flight runs, or alter historical receipts. Ordinary edits remain available. To lower a saved limit, explicitly save the desired value while the feature is enabled, then disable it. Runs already admitted retain their pinned revision.
+Turning the feature off on self-hosted deployments refuses further runtime edits for the affected callers. It does not rewrite saved revisions, shorten in-flight runs, or alter historical receipts. Ordinary edits remain available. To lower a saved limit, explicitly save the desired value while the feature is enabled, then disable it. Runs already admitted retain their pinned revision.
 
 ## Deadlines that stay separate
 
@@ -32,10 +32,11 @@ The kill switch refuses further runtime edits. It does not rewrite saved revisio
 Run from `ee/apps/den-api` with local MySQL available:
 
 ```sh
-node --conditions=development --import tsx --test test/api/automation-runtime.api.test.ts
-node --conditions=development --import tsx --test test/automation-runtime.test.ts
+node --conditions=development --import tsx --test --test-force-exit \
+  test/api/automation-runtime.api.test.ts test/api/automation-runtime-self-hosted.api.test.ts \
+  test/automation-runtime.test.ts
 ```
 
-The API check boots Den against a disposable database and covers flag-off rejection, owner isolation, revision pinning, digest changes, bounds, preservation, and explicit lowering. The executor check uses an injected runner transport and a simulated clock: work continues beyond 15 minutes, an interrupted turn obtains fresh credentials under the same message ID, work can finish after 20 minutes, and a running turn is aborted at 60 minutes. It also verifies the unchanged 15-minute case. No live connectors or models are called; simulated time is not a wall-clock endurance test.
+The API checks boot Den against disposable databases. They cover Cloud access without rollout setup, self-hosted access by default and rejection after explicit opt-out, owner isolation, revision pinning, digest changes, bounds, preservation, and explicit lowering. The executor check uses an injected runner transport and a simulated clock: work continues beyond 15 minutes, an interrupted turn obtains fresh credentials under the same message ID, work can finish after 20 minutes, and a running turn is aborted at 60 minutes. It also verifies the unchanged 15-minute case. No live connectors or models are called; simulated time is not a wall-clock endurance test.
 
-After an authorized rollout, inspect run receipts for `execution_timed_out`, `lease_lost`, connection/model errors, duration, and queue pressure. A timeout is not evidence that connector writes were rolled back. Inspect retained step/provider evidence before deciding whether a retry is safe. Timeout paths may retain only the terminal event, so missing steps do not prove no side effects occurred.
+When monitoring long runs, inspect run receipts for `execution_timed_out`, `lease_lost`, connection/model errors, duration, and queue pressure. A timeout is not evidence that connector writes were rolled back. Inspect retained step/provider evidence before deciding whether a retry is safe. Timeout paths may retain only the terminal event, so missing steps do not prove no side effects occurred.

@@ -9,5 +9,6 @@ export default defineFeature({
   author: "benjaminshafii",
   docs: "docs/features/bedrock-guardrails/README.md",
   deployments: ["cloud", "self_hosted"],
-  default: false,
+  graduatedOn: ["cloud"],
+  default: true,
 })

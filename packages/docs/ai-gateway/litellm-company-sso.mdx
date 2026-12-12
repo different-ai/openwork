@@ -2,12 +2,9 @@
 title: "Sign in to LiteLLM with your company SSO"
 sidebarTitle: "LiteLLM with company SSO"
 description: "Let each person sign in to your LiteLLM proxy with your OpenID Connect identity provider, such as Okta, instead of a LiteLLM key."
-noindex: true
 ---
 
-<Warning>
-Company SSO sign-in is in private alpha. OpenWork does not officially support this feature yet, and how it works may change. To try it, ask your OpenWork contact to turn it on for your organization.
-</Warning>
+Company SSO sign-in is generally available in OpenWork Cloud and on by default in self-hosted OpenWork. Self-hosted administrators can turn it off.
 
 Use this when your [LiteLLM proxy](/ai-gateway/litellm) runs LiteLLM's JWT auth with an OpenID Connect identity provider other than Microsoft Entra ID, such as Okta, Auth0, Keycloak or Ping. For Entra ID, use [Microsoft sign-in](/ai-gateway/litellm#microsoft-sign-in).
 
@@ -19,7 +16,7 @@ OpenWork sends the person to your identity provider's normal sign-in page. If th
 
 - A LiteLLM proxy with JWT auth turned on (`enable_jwt_auth: true`), reachable from OpenWork over HTTPS.
 - An administrator of your identity provider who can add an app, a scope and an access rule.
-- **Company SSO sign-in** turned on for your organization.
+- Permission to manage AI Gateway providers.
 
 ## Set it up
 
@@ -229,7 +226,7 @@ Start from the red step in the checklist.
   </Accordion>
 
   <Accordion title="Company SSO sign-in isn't offered">
-    It isn't turned on for your organization. Ask your OpenWork contact.
+    Make sure you can manage AI Gateway providers and are adding a LiteLLM provider. If you use self-hosted OpenWork, ask your deployment administrator whether they turned off `ssoModelSignIn`.
   </Accordion>
 </AccordionGroup>
 

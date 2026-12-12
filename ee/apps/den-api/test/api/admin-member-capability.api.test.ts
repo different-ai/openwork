@@ -164,19 +164,19 @@ test("unavailable features reject true and false but permit null to clear a stal
   assert.deepEqual(rows, [])
 })
 
-test("organization policy features direct writes to the org tool and allow member cleanup", async () => {
+test("Cloud rejects Bedrock rollout changes and still allows stale member overrides to be cleared", async () => {
   const capability = "bedrockGuardrails"
   for (const enabled of [true, false]) {
     const rejected = await call({ ...input(enabled), capability })
     assert.equal(rejected.isError, true, rejected.raw)
-    assert.match(rejected.text, /organization policy.*den_set_org_capability/)
+    assert.match(rejected.text, /rollout is not part of this deployment/)
+    assert.equal((await setFeature(org.orgId, capability, enabled)).status, 400)
   }
-  assert.equal((await setFeature(org.orgId, capability, true)).status, 200)
   await client.execute("INSERT INTO member_feature (member_id, feature_key, enabled) VALUES (?, ?, false)", [target.memberId, capability])
   const reset = await saved(null, { capability })
   assert.equal(field(reset, "enabled"), true)
   assert.equal(field(reset, "override"), null)
-  assert.equal(field(reset, "source"), "override")
+  assert.equal(field(reset, "source"), "everyone")
   assert.equal(field(reset, "inherited", "enabled"), true)
 })
 

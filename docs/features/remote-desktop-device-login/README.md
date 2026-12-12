@@ -1,7 +1,7 @@
 # Remote desktop device sign-in
 
 - **Flag:** `remoteDesktopDeviceLogin`
-- **Deployments:** cloud and self-hosted; **default off**
+- **Deployments:** always on in OpenWork Cloud; **on by default** on self-hosted Den
 - **Owner:** [yomgui](https://github.com/yomgui)
 - **Client ID:** `openwork-desktop-device`
 
@@ -17,13 +17,12 @@ verification.
 
 ## Enable and try
 
-Use a Den API, Den web and desktop from the release shipping this feature. Enable
-**Remote desktop device sign-in** for **everyone** on the deployment's `/admin`
-Features page. An organization-only override cannot enable anonymous code starts.
-A self-host operator may instead set the generated Helm value
-`config.features.remoteDesktopDeviceLogin: true`
-(`DEN_FEATURE_REMOTE_DESKTOP_DEVICE_LOGIN=true`). Kill switches take precedence.
-Decision and redemption also require the approving member/organization's flag.
+No setup is needed on OpenWork Cloud or on self-hosted Den with default settings.
+An explicit self-hosted opt-out stays in effect. If a self-hosted deployment is
+off, an organization-only override cannot enable anonymous code starts. The
+self-hosted kill switch takes precedence, and approval and redemption also check
+the approving member's effective feature setting. The approving user must be a
+member of the chosen organization on both deployments.
 
 On the remote computer, start/activate the OpenWork desktop, then run its normal
 packaged executable with `login`. No separate Node installation, PATH setup or
@@ -166,17 +165,22 @@ Device code/token requests refuse redirects and retain cancellation/deadlines.
 Private request bodies and credentials are never exposed to control callers,
 engine configuration or plugins.
 
-## Turn it off
+## Disabling on self-hosted Den
 
-Use **Turn off everywhere** in Features for the immediate server kill switch.
-New desktop starts are rejected, pending desktop decisions and redemptions cannot
-issue a session, and polling terminates with unsupported/failed. Codes are not
-restarted under `openwork-cli`. Approval metadata is captured only from the
-successful atomic claim and kept in request-scoped state, cleared in `finally`.
-The session insert then rechecks membership and rollout policy under lock. If a
-later guard refuses issuance, the one-time code has already been consumed: the
-person must restart the command. It is never reused or rebound to a default org.
-Existing completed sessions are not revoked by a rollout change. Explicit sign-out/revocation remains separate.
+To opt out on self-hosted Den, set `config.features.remoteDesktopDeviceLogin: false`
+in Helm (`DEN_FEATURE_REMOTE_DESKTOP_DEVICE_LOGIN=false`). For an immediate opt-out
+without a restart, use **Turn off everywhere** in `/admin` → Features. New desktop
+starts are rejected, pending desktop decisions and redemptions cannot issue a
+session, and polling terminates with unsupported/failed. Cloud has no feature
+switch for device sign-in.
+
+Codes are not restarted under `openwork-cli`. Approval metadata is captured only
+from the successful atomic claim and kept in request-scoped state, cleared in
+`finally`. The session insert then rechecks membership and applicable rollout
+policy under lock. If a later guard refuses issuance, the one-time code has
+already been consumed: the person must restart the command. It is never reused
+or rebound to a default org. A self-hosted rollout change does not revoke
+completed sessions. Explicit sign-out and revocation remain separate.
 
 Existing CLI/plugin device sign-in, desktop sign-in links and
 `auth.exchange-grant` are never gated by this flag and retain their behavior.
@@ -202,10 +206,11 @@ link handoffs and `auth.exchange-grant` retain their organization-choice behavio
 and are not gated. Only this new device path supplies an explicit browser-approved
 organization.
 
-`ee/apps/den-api/test/api/sso-callback.api.test.ts` extends the existing real-SSO
-fixture to cover the new client: a password session cannot approve an SSO-required
-organization, and a fresh device session inherits the approving session's actual
-provider and original authentication time. It does not change SSO policy.
+Cloud GA does not change SSO policy: a password session cannot approve an
+SSO-required organization, and a fresh device session inherits the approving
+session's actual provider and original authentication time. The device sign-in
+API tests cover Cloud discovery, organization approval and redemption, plus the
+self-hosted default-on, explicit opt-out, and kill-switch behavior.
 
 ## Watch and limits
 

@@ -110,19 +110,7 @@ const REPORT = {
   ],
 }
 
-test("with the feature off the agent is offered text only and components are refused", async () => {
-  assert.deepEqual(await offered(), ["channelId", "target", "text", "threadTs"])
-  const refused = await send(REPORT)
-  assert.equal(field(refused.body, "error"), "invalid_capability_arguments", refused.raw)
-  const plain = await send({ target: "me", text: "Plain note" })
-  assert.equal(field(plain.body, "sent"), true, plain.raw)
-  const page = await averyBrowser.slackPage()
-  assert.match(page, /Plain note/)
-  assert.doesNotMatch(page, /<div class="bk-table">/)
-})
-
-test("with the feature on the same call arrives as a header, a real table, a context line and a button", async () => {
-  assert.equal((await den.setFeature(orgId, "slackRichMessages", true)).status, 200)
+test("Cloud offers Slack components without setup and delivers a header, a real table, a context line and a button", async () => {
   assert.deepEqual(await offered(), ["channelId", "components", "target", "text", "threadTs"])
   const sent = await send(REPORT)
   assert.equal(field(sent.body, "sent"), true, sent.raw)
@@ -221,21 +209,6 @@ test("a choice is acknowledged at once, then answered only by the member it was 
   await post(press(averySlackId, "Send it"))
   assert.equal(await settlePresses(), 1)
   assert.equal((await requests()).length, before + 1, "pressing again later starts nothing new")
-})
-
-test("a question already in Slack starts nothing after the feature is turned off, and works again when it is back on", async () => {
-  const { averySlackId, press, post } = await ask("The reply to Lee is drafted.")
-  const before = (await requests()).length
-  assert.equal((await den.setFeature(orgId, "slackRichMessages", false)).status, 200)
-  assert.equal((await post(press(averySlackId, "Send it"))).status, 200)
-  assert.equal(await settlePresses(), 1)
-  assert.equal((await requests()).length, before, "off: the press starts nothing")
-  assert.match(await averyBrowser.slackPage(), BUTTON, "and the question is left as it was")
-
-  assert.equal((await den.setFeature(orgId, "slackRichMessages", true)).status, 200)
-  assert.equal((await post(press(averySlackId, "Send it"))).status, 200)
-  assert.equal(await settlePresses(), 1)
-  assert.equal((await requests()).length, before + 1)
 })
 
 async function slackUserOf(person: Session) {

@@ -6,16 +6,18 @@ import { sessionComputerStateSchema } from "@openwork/types/computer-picker";
 import { COMPUTER_SHELL_RUNNER_CAPABILITY } from "@openwork/types/den/computers";
 import { remoteDeviceResponseSchema, type RemoteDeviceRegisterableProvider } from "@openwork/types/den/remote-devices";
 import { z } from "zod";
-import { enableOrganizationCapabilities } from "./organization-capabilities.ts";
+import { seededOrganizationId } from "./organization-capabilities.ts";
 import { denForAppWeb, signedInAppWeb } from "./signed-in-app-web.ts";
 
 export async function composerComputerPickerWorld(seed: Seed) {
   const { den, webPort } = await denForAppWeb(seed, {
+    env: { DEN_DEPLOYMENT: "cloud" },
     org: { name: "Picker Proof", admin: { name: "Organization owner" }, members: { member: { name: "Workspace member" } } },
   });
   if (!den.database) throw new Error("The computer picker proof requires a disposable Den database.");
   const database = den.database.url;
-  const orgId = await enableOrganizationCapabilities(seed, den.admin, { computers: true });
+  const orgId = await seededOrganizationId(seed, den.admin);
+  if (!orgId) throw new Error("The world has no organization.");
   const member = den.members.member;
   if (!member) throw new Error("The workspace member was not seeded.");
 

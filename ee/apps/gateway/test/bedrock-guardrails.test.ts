@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Hono } from "hono"
+import { resolveFeature } from "@openwork/features/resolve"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { autoRouterModelId } from "@openwork/types/den/auto-router"
 import { claudeCodeModelName, cursorModelName } from "@openwork/types/den/gateway-cursor"
@@ -35,7 +36,17 @@ const credential: GatewayCredential = {
 }
 
 type Sent = { url: string; headers: Headers; body: string }
-type Options = { enabled?: boolean; policyUnavailable?: boolean; settings?: Record<string, unknown>; mantle?: boolean; credential?: GatewayCredential; respond?: (entry: Sent, attempt: number) => Response }
+type PolicyFixture = "cloud" | "self-hosted default" | "self-hosted disabled"
+type Options = { policy?: PolicyFixture; policyUnavailable?: boolean; settings?: Record<string, unknown>; mantle?: boolean; credential?: GatewayCredential; respond?: (entry: Sent, attempt: number) => Response }
+
+function guardrailPolicy(policy: PolicyFixture = "cloud") {
+  return resolveFeature("bedrockGuardrails", {
+    deployment: policy === "cloud" ? "cloud" : "self_hosted",
+    rollouts: {},
+    locks: policy === "self-hosted disabled" ? { bedrockGuardrails: false } : {},
+    overrides: {},
+  }).enabled
+}
 
 function eventResponse(events: Array<{ type: string; payload: Record<string, unknown> }>) {
   const frames = events.map(({ type, payload }) => encodeEventStreamFrame(new Map([
@@ -108,7 +119,7 @@ function app(options: Options = {}) {
     reporter: { request: () => {}, handledError: () => {} }, checkUsage: async () => null,
     loadGatewayProvider: async () => provider, loadGatewayAccess: async () => [row], loadMemberGatewayAccess: async () => [row],
     loadProviderCredential: async () => { credentialReads++; return options.credential ?? credential },
-    bedrockGuardrailsEnabled: async (id) => { featureReads.push(id); if (options.policyUnavailable) throw new Error("fixture policy outage"); return options.enabled ?? true },
+    bedrockGuardrailsEnabled: async (id) => { featureReads.push(id); if (options.policyUnavailable) throw new Error("fixture policy outage"); return guardrailPolicy(options.policy) },
     catalog, now: () => now, autoRouterReasoning: createMemoryReasoningStore(), autoRouterRoutingConfigured: true,
     loadAutoRouterConfig: async () => router, loadMemberAutoRouters: async () => [router], askJev: async () => null,
   })
@@ -134,6 +145,17 @@ async function assertSigned(entry: Sent | undefined) {
   assert.equal(actual, headers.get("authorization"), "the exact dispatched body and guardrail headers must be signed")
   return entry
 }
+
+test("self-hosted default attaches an already-saved guardrail unless explicitly disabled", async () => {
+  const body = nativeBody("converse")
+  for (const policy of ["self-hosted default", "self-hosted disabled"] as const) {
+    const harness = app({ policy })
+    const response = await harness.post(nativePath("converse"), body)
+    assert.equal(response.status, 200, await response.text())
+    const entry = await assertSigned(harness.sent[0])
+    assert.deepEqual(record(JSON.parse(entry.body)).guardrailConfig, policy === "self-hosted default" ? guardrail : undefined)
+  }
+})
 
 const operations = ["converse", "converse-stream", "invoke", "invoke-with-response-stream"]
 for (const operation of operations) {
@@ -184,7 +206,7 @@ for (const operation of operations) {
 
   for (const mode of ["no configuration", "flag off"]) {
     test(`Bedrock ${operation} with ${mode} preserves the exact request bytes`, async () => {
-      const harness = app(mode === "no configuration" ? { settings: {} } : { enabled: false })
+      const harness = app(mode === "no configuration" ? { settings: {} } : { policy: "self-hosted disabled" })
       const original = `${JSON.stringify(nativeBody(operation), null, 2)}\n`
       const response = await harness.post(nativePath(operation), original)
       assert.equal(response.status, 200)
@@ -233,7 +255,7 @@ for (const client of translations) {
   for (const stream of [false, true]) {
     test(`${client} ${stream ? "streaming" : "nonstreaming"} no-policy and flag-off requests have identical bytes and authentication`, async () => {
       const baseline = app({ settings: {} })
-      const disabled = app({ enabled: false })
+      const disabled = app({ policy: "self-hosted disabled" })
       await (await translatedRequest(baseline, client, stream)).text()
       await (await translatedRequest(disabled, client, stream)).text()
       const unconfigured = await assertSigned(baseline.sent[0])
@@ -331,10 +353,10 @@ test("Bedrock Mantle with an enabled saved guardrail fails without calling upstr
 })
 
 const signingSecret = "fixture-shared-secret-0000000000000000"
-function testDependencies(sent: Sent[], enabled = true): ProviderTestDependencies {
+function testDependencies(sent: Sent[]): ProviderTestDependencies {
   return {
     catalog, signingSecret, now: () => now, mintGcpAccessToken: async () => ({ kind: "error", message: "unused" }),
-    bedrockGuardrailsEnabled: async (id) => { assert.equal(id, organizationId); return enabled },
+    bedrockGuardrailsEnabled: async (id) => { assert.equal(id, organizationId); return guardrailPolicy() },
     fetch: async (input, init) => {
       const request = new Request(input, init)
       sent.push({ url: request.url, headers: request.headers, body: await request.text() })
@@ -515,7 +537,7 @@ for (const stream of [false, true]) {
 
 for (const stream of [false, true]) {
   test(`flag-off ${stream ? "streaming" : "nonstreaming"} responses retain their previous provider representation`, async () => {
-    const harness = app({ enabled: false, respond: () => blockedConverse(stream, "prompt") })
+    const harness = app({ policy: "self-hosted disabled", respond: () => blockedConverse(stream, "prompt") })
     const response = await harness.post(nativePath(stream ? "converse-stream" : "converse"), nativeBody("converse"))
     assert.equal(response.status, 200)
     const text = stream ? JSON.stringify(await eventPayloads(response)) : await response.text()

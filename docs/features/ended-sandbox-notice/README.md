@@ -16,6 +16,6 @@ When a trial reaches its end date, current members with verified addresses get o
 - The unsubscribe link stops all [lifecycle emails](../lifecycle-emails/README.md#email-preferences), including this notice. Turning off just one topic does not stop this notice.
 - Each send is recorded in the `lifecycle_email` table with kind `sandbox_trial_ended`. A failed send is recorded as `failed` and logged as `sandbox trial ended email failed`; it is not retried.
 
-## Turning it on and off
+## Availability
 
-The `endedSandboxNotice` feature defaults off on cloud and self-hosted deployments. Enable it for a test organization in **Admin → Organizations → the test organization → Features** to try it, or turn it off to remove the notice and stop the email. Turning it off never recalls an email already sent. The feature owner is reachjalil.
+The notice and trial-ended email are generally available on OpenWork Cloud and no longer have a Cloud rollout switch. On self-hosted Den, `endedSandboxNotice` is on by default. To hide the notice and stop future trial-ended emails for an organization, turn it off in **Admin → Organizations → the organization → Features**. Existing off settings are respected, and turning it off does not recall emails already sent. The feature owner is reachjalil.

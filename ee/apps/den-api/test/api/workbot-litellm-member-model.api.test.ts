@@ -20,14 +20,15 @@ const proxy = await startFakeHttpServer((request, raw, response) => {
   response.writeHead(result === null ? 404 : 200, { "content-type": "application/json" }).end(JSON.stringify(result))
 })
 const den = await bootDen({ env: {
+  DEN_DEPLOYMENT: "cloud",
   GATEWAY_ENABLED: "true", GATEWAY_PROXY_BASE_URL: "http://127.0.0.1:8791", GATEWAY_PUBLIC_BASE_URL: "http://127.0.0.1:8791",
   GATEWAY_EGRESS_ALLOWED_ORIGINS: proxy.url, DEN_WORKBOT_URL: "http://localhost:3020",
 } })
 after(async () => { await den.close(); await proxy.close(); restoreCatalog() })
 
-test("Workbot uses each authorized team route for one shared LiteLLM alias", async () => {
-  const org = await den.createOrg(await den.signUp("Fixture Owner"), "Fixture workspace")
-  const people = [org.owner, await den.newMember(org.owner, org.orgId, "Fixture Member B"), await den.newMember(org.owner, org.orgId, "Fixture Member C")]
+async function setupTeamRoutes(deployment: "Cloud" | "Self-hosted") {
+  const org = await den.createOrg(await den.signUp(`${deployment} Fixture Owner`), `${deployment} fixture workspace`)
+  const people = [org.owner, await den.newMember(org.owner, org.orgId, `${deployment} Fixture Member B`), await den.newMember(org.owner, org.orgId, `${deployment} Fixture Member C`)]
   people.forEach((person, index) => users.set(person.email, teams[index]))
   const owner = den.as(org.owner, org.orgId)
   const created = await owner("POST", "/v1/inference-providers/litellm", { name: "Fixture LiteLLM", baseUrl: proxy.url, mode: "issued", apiKey: "fixture-admin-key", allMembers: true })
@@ -49,14 +50,15 @@ test("Workbot uses each authorized team route for one shared LiteLLM alias", asy
   assert.equal(saved.status, 200, summary(saved))
   const tokens = await Promise.all(people.map(person => den.mintMcpToken(person, org.orgId)))
   const run = (index: number) => den.request(tokens[index], "POST", "/v1/workbot/run-token", { body: { model: aliases[0] } })
-  const before = await run(1)
-  assert.equal(before.status, 403, summary(before))
-  assert.equal(field(before.body, "reason"), "gateway_member_access_missing")
-  assert.equal((await den.setFeature(org.orgId, "workbotLitellmMemberModel", true)).status, 200)
+  return { orgId: org.orgId, owner, people, providerId, aliases, run }
+}
+
+test("Cloud Workbot uses each authorized LiteLLM team route without a rollout override", async () => {
+  const { owner, people, providerId, aliases, run } = await setupTeamRoutes("Cloud")
   for (const index of [0, 1, 2]) {
     const turn = await run(index)
     assert.equal(turn.status, 200, summary(turn))
-    assert.equal(field(turn.body, "modelAccess", "model") ?? aliases[0], aliases[index])
+    assert.equal(field(turn.body, "modelAccess", "model"), index === 0 ? undefined : aliases[index])
     assert.equal(field(turn.body, "modelAccess", "protocol"), "openai")
   }
   const grants = await owner("GET", `/v1/inference-providers/${providerId}/access-grants`)
@@ -69,6 +71,23 @@ test("Workbot uses each authorized team route for one shared LiteLLM alias", asy
   }
   assert.equal((await run(1)).status, 403, "revoked member cannot borrow another team's route")
   assert.equal((await run(2)).status, 200, "another member's grant is unchanged")
-  assert.equal((await den.setFeature(org.orgId, "workbotLitellmMemberModel", false)).status, 200)
-  assert.equal((await run(2)).status, 403, "kill switch restores exact-route checks")
+})
+
+test("self-hosted Workbot uses alternate LiteLLM team routes by default and respects explicit off", async (t) => {
+  const { env } = await import("../../src/env.js")
+  const { deployment } = env.features
+  t.after(() => { env.features.deployment = deployment })
+  env.features.deployment = "self_hosted"
+
+  const { orgId, aliases, run } = await setupTeamRoutes("Self-hosted")
+  const alternate = await run(1)
+  assert.equal(alternate.status, 200, summary(alternate))
+  assert.equal(field(alternate.body, "modelAccess", "model"), aliases[1])
+
+  const disabled = await den.setFeature(orgId, "workbotLitellmMemberModel", false)
+  assert.equal(disabled.status, 200, summary(disabled))
+  const denied = await run(1)
+  assert.equal(denied.status, 403, summary(denied))
+  assert.equal(field(denied.body, "reason"), "gateway_member_access_missing")
+  assert.equal((await run(0)).status, 200, "the exact route still works with member routing off")
 })

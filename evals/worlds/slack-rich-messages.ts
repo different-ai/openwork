@@ -3,7 +3,6 @@ import { fileURLToPath } from "node:url";
 import { allocateFreePort } from "@openwork/cdp";
 import type { Seed } from "@openwork/env";
 import { sandboxListSchema } from "@openwork/types/den/sandbox-organizations";
-import { enableOrganizationCapabilities } from "./organization-capabilities.ts";
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -128,7 +127,6 @@ export async function slackRichMessagesWorld(seed: Seed) {
         await new Promise<void>((resolve) => setTimeout(resolve, (Number(first.retryAfterSeconds) + 1) * 1000));
         return call(person, "execute_capability", { name: "slack_send_as_bot", body });
       },
-      turnOnRichMessages: () => enableOrganizationCapabilities(seed, den.admin, { slackRichMessages: true }, organizationId),
       async [Symbol.asyncDispose]() { await resources.disposeAsync(); },
     };
   } catch (error) { await resources.disposeAsync(); throw error; }

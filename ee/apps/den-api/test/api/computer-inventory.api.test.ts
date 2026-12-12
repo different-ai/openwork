@@ -11,8 +11,9 @@ import { organizationComputerListResponseSchema, remoteDeviceListResponseSchema,
 import { deviceInventoryStatus, groupComputerSignIns, type InventorySignIn } from "../../src/computers/inventory.js"
 import { bootDen, field, summary, text, type Call } from "./harness.js"
 
-const den = await bootDen()
+const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud" } })
 after(() => den.close())
+const { env } = await import("../../src/env.js")
 const { db } = await import("../../src/db.js")
 const { automationRunnerRowId } = await import("../../src/automations/repository.js")
 const { replaceComputerAccess } = await import("../../src/computers/store.js")
@@ -20,14 +21,12 @@ const { orgId, owner } = await den.createOrg(await den.signUp("Priya Nair"), "No
 const maya = await den.newMember(owner, orgId, "Maya Okafor")
 const tomas = await den.newMember(owner, orgId, "Tomas Rivera")
 const jonas = await den.newMember(owner, orgId, "Jonas Weber")
-const off = await den.createOrg(owner, "Clearwater Labs")
+const other = await den.createOrg(owner, "Clearwater Labs")
 const asOwner = den.as(owner, orgId)
 const asMaya = den.as(maya, orgId)
 const asTomas = den.as(tomas, orgId)
 const asJonas = den.as(jonas, orgId)
-const asOff = den.as(off.owner, off.orgId)
-const enabled = await den.setFeature(orgId, "computers", true)
-assert.equal(enabled.status, 200, summary(enabled))
+const asOther = den.as(other.owner, other.orgId)
 
 const personal = "/v1/computers/inventory"
 const team = "/v1/org/computers/inventory"
@@ -151,7 +150,7 @@ test("desktop permissions are a note, while a registered Daytona computer can ru
   assert.deepEqual(revoked.runCode.value, { value: "no", reason: "revoked" })
   assert.deepEqual((await tab("?tab=cloud")).computers.find(({ id }) => id === cloud)?.runCode, revoked.runCode.value)
   assert.deepEqual(revoked.runCode.sources.map(({ revokedAt, revokedBy }) => [revokedAt, revokedBy]), [[revokedAt.toISOString(), owner.name]])
-  await db.update(ComputerGrantTable).set({ revokedByMemberId: normalizeDenTypeId("member", off.owner.memberId) }).where(eq(ComputerGrantTable.targetDeviceId, cloud))
+  await db.update(ComputerGrantTable).set({ revokedByMemberId: normalizeDenTypeId("member", other.owner.memberId) }).where(eq(ComputerGrantTable.targetDeviceId, cloud))
   assert.deepEqual((await detail(cloud)).runCode.sources.map(({ revokedBy }) => revokedBy), [null])
 })
 
@@ -310,20 +309,27 @@ test("My Computers groups desktops, cloud, Workbot and shared computers without 
   assert.deepEqual((await tab("?tab=cloud&search=Sort%20fixture")).computers.map(({ id }) => id), [sharedCloud, readyCloud, failedCloud])
 })
 
-test("flag-off inventory answers feature disabled and ignores machine keys, with distinct keys across enabled organizations", async () => {
-  const id = await report(asOff, "off-field-mac", { machineKey: hardwareHash })
-  for (const path of [personal, `${personal}/${id}`, team, `${team}/${id}`]) {
-    const call = await asOff("GET", path)
+test("self-hosted opt-out disables inventory and ignores machine keys; Cloud ignores the opt-out and scopes keys by organization", async (t) => {
+  const { deployment } = env.features
+  env.features.deployment = "self_hosted"
+  t.after(() => { env.features.deployment = deployment })
+  const optedOut = await den.setFeature(other.orgId, "computers", false)
+  assert.equal(optedOut.status, 200, summary(optedOut))
+  const id = await report(asOther, "other-field-mac", { machineKey: hardwareHash })
+  const paths = [personal, `${personal}/${id}`, team, `${team}/${id}`]
+  for (const path of paths) {
+    const call = await asOther("GET", path)
     assert.equal(call.status, 404, summary(call))
-    assert.equal(field(call.body, "error"), "feature_disabled")
+    assert.deepEqual(call.body, { error: "feature_disabled", feature: "computers" })
     assert.equal(call.headers.get("cache-control"), "no-store")
   }
   const readKey = async () => (await db.select({ key: RemoteDeviceTable.machineKey }).from(RemoteDeviceTable).where(eq(RemoteDeviceTable.id, id)))[0]?.key
   assert.equal(await readKey(), null)
-  const toggle = await den.setFeature(off.orgId, "computers", true)
-  assert.equal(toggle.status, 200, summary(toggle))
-  assert.equal(await report(asOff, "off-field-mac", { machineKey: hardwareHash }), id)
-  assert.equal(await readKey(), storedHash(off.orgId))
+
+  env.features.deployment = deployment
+  assert.equal(await report(asOther, "other-field-mac", { machineKey: hardwareHash }), id)
+  for (const path of paths) inventoryBody(await asOther("GET", path))
+  assert.equal(await readKey(), storedHash(other.orgId))
   assert.notEqual(await readKey(), storedHash(orgId))
   assert.equal((await asOwner("GET", `${team}/${id}`)).status, 404)
 })

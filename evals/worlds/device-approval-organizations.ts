@@ -35,6 +35,7 @@ async function deviceRequest(den: Den, clientId: string) {
 export async function deviceApprovalOrganizations(seed: Seed) {
   const den = await seed.den({
     org: { name: "Organization A", admin: { name: "Organization Owner" }, members: { single: { name: "Organization Member" } } },
+    env: { DEN_DEPLOYMENT: "cloud" },
   });
   const member = den.members.single;
   if (!member) throw new Error("The single-organization member was not provisioned.");
@@ -46,8 +47,10 @@ export async function deviceApprovalOrganizations(seed: Seed) {
   const orgB = record(record(second.body).organization);
   const active = await seed.api(den.admin, "/v1/me/active-organization", { method: "POST", body: JSON.stringify({ organizationId: text(orgA.id) }) });
   if (!active.response.ok) throw new Error(`Activate organization A: HTTP ${active.response.status}`);
-  const rollout = await seed.api(den.admin, "/v1/admin/features/remoteDesktopDeviceLogin", { method: "PUT", body: JSON.stringify({ enabled: true, killed: false }) });
-  if (!rollout.response.ok) throw new Error(`Enable isolated device sign-in: HTTP ${rollout.response.status}`);
+  const { response, body } = await denFetch(den.ref, "/v1/features", { signal: AbortSignal.timeout(15_000) });
+  if (!response.ok || record(record(body).features).remoteDesktopDeviceLogin !== true) {
+    throw new Error("Cloud Den must advertise desktop device sign-in without a rollout override.");
+  }
   const desktop = await deviceRequest(den, "openwork-desktop-device");
   const single = await deviceRequest(den, "openwork-desktop-device");
   const cli = await deviceRequest(den, "openwork-cli");
@@ -64,12 +67,6 @@ export async function deviceApprovalOrganizations(seed: Seed) {
       const result = await denFetch(den.admin, "/v1/me/orgs", { headers: { authorization: `Bearer ${den.admin.token}` }, signal: AbortSignal.timeout(15_000) });
       if (!result.response.ok) throw new Error(`Read browser organization: HTTP ${result.response.status}`);
       return rows(record(result.body).orgs).find((organization) => organization.isActive === true)?.id ?? null;
-    },
-    async [Symbol.asyncDispose]() {
-      const result = await denFetch(den.admin, "/v1/admin/features/remoteDesktopDeviceLogin", {
-        method: "PUT", headers: { authorization: `Bearer ${den.admin.token}` }, body: JSON.stringify({ enabled: false, killed: false }), signal: AbortSignal.timeout(15_000),
-      });
-      if (!result.response.ok) throw new Error(`Restore isolated device sign-in rollout: HTTP ${result.response.status}`);
     },
   };
 }

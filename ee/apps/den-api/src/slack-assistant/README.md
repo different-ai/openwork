@@ -134,7 +134,8 @@ interactivity with the generated URL and grant `chat:write` if it is missing.
 
 ## Components (`slackRichMessages`)
 
-With the `slackRichMessages` feature on for the member, the final answer, task
+Slack components are on by default on Cloud and self-hosted Den. Unless a
+self-hosted administrator turns off `slackRichMessages`, the final answer, task
 reports and desktop results go through one composer (`rich-message.ts`) instead
 of a single Markdown block: headings become header blocks, Markdown tables
 become table blocks, and one fenced `slack` block of validated JSON adds a

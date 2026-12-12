@@ -17,8 +17,9 @@ import { gatewayFixtureEnv, grantGatewayModels, stubPublicModelCatalog } from ".
 import { bootDen, field, summary, text, type Call, type Member, type Method } from "./harness.js"
 
 const restoreCatalog = stubPublicModelCatalog()
-const den = await bootDen({ http: true, env: { ...gatewayFixtureEnv, DEN_WORKBOT_URL: "http://localhost:3020" } })
+const den = await bootDen({ http: true, env: { ...gatewayFixtureEnv, DEN_DEPLOYMENT: "cloud", DEN_WORKBOT_URL: "http://localhost:3020" } })
 after(async () => { await den.close(); restoreCatalog() })
+const { env } = await import("../../src/env.js")
 const { db } = await import("../../src/db.js")
 const { automationRunnerRowId } = await import("../../src/automations/repository.js")
 const { orgId, owner: priya } = await den.createOrg(await den.signUp("Priya Raman"), "Cedar Workshop")
@@ -32,7 +33,6 @@ function ok(call: Call, status = 200) {
   return call.body
 }
 
-ok(await den.setFeature(orgId, "computers", true))
 const access = "/v1/computer-runners/access"
 const pending = "/v1/computer-runners/commands"
 const sources = "/v1/computer-sources/computers"
@@ -290,7 +290,7 @@ test("Workbot can send shell and file tools, but only Workbot matches its grant"
 })
 
 test("Access reports validate sources and write permissions, and inventory shows each reason", async () => {
-  const foreign = await desktop(offOrg.owner, "off-mac-fixture", "Off Mac", { organization: offOrg.orgId })
+  const foreign = await desktop(offOrg.owner, "foreign-mac-fixture", "Foreign Mac", { organization: offOrg.orgId })
   for (const id of [other.id, foreign.id, studio.id, createDenTypeId("remoteDevice")]) {
     const invalid = await studio.call("PUT", access, { choice: "allow", grants: [{ ...travelGrant, source: { kind: "computer", id } }] })
     assert.equal(field(ok(invalid, 400), "message"), "Choose another desktop that you own in this organization.")
@@ -310,8 +310,16 @@ test("Access reports validate sources and write permissions, and inventory shows
   assert.deepEqual(await inventory(), { value: "sandbox", folders: 2 })
   for (const key of [travel.id, "workbot"]) ok(await asMaya("DELETE", `/v1/computers/${studio.id}/sources/${key}`))
   assert.deepEqual(await inventory(), { value: "no", reason: "revoked" })
-  for (const [method, path] of [["GET", sources], ["POST", authorizePath(foreign.id)], ["POST", commandPath(foreign.id)], ["GET", followPath(createDenTypeId("computerCommand"))], ["GET", access]] satisfies [Method, string][]) {
-    assert.deepEqual(ok(await foreign.call(method, path), 404), { error: "feature_disabled", feature: "computers" })
+})
+
+test("Self-hosted opt-out disables desktop source routes", async (t) => {
+  const { deployment } = env.features
+  t.after(() => { env.features.deployment = deployment })
+  env.features.deployment = "self_hosted"
+  ok(await den.setFeature(offOrg.orgId, "computers", false))
+  const own = await desktop(offOrg.owner, "self-hosted-mac", "Self-hosted Mac", { organization: offOrg.orgId })
+  for (const [method, path] of [["GET", sources], ["POST", authorizePath(own.id)], ["POST", commandPath(own.id)], ["GET", followPath(createDenTypeId("computerCommand"))], ["GET", access]] satisfies [Method, string][]) {
+    assert.deepEqual(ok(await own.call(method, path), 404), { error: "feature_disabled", feature: "computers" })
   }
 })
 
@@ -338,7 +346,7 @@ test("Executable virtual computers return direct connections and activity coales
   }
 })
 
-test("Desktop names are owner-chosen, unique among live peers and unchanged when the flag is off", async () => {
+test("Cloud desktop names are owner-chosen and unique among live peers", async () => {
   const rename = `/v1/remote-devices/${studio.id}`
   assert.equal(field(ok(await asMaya("PATCH", rename, { label: "travel macbook" }), 409), "error"), "name_taken")
   assert.equal((await asAdmin("PATCH", rename, { label: "Not mine" })).status, 404)
@@ -358,6 +366,13 @@ test("Desktop names are owner-chosen, unique among live peers and unchanged when
   await db.update(RemoteDeviceTable).set({ lastSeenAt: offlineAt }).where(eq(RemoteDeviceTable.id, normalizeDenTypeId("remoteDevice", text(twins[1 - suffixedSlot]?.id, "other twin"))))
   assert.equal((await reportDesktop(asMaya, text(ids[suffixedSlot], "suffixed install"), "Packing Mac")).label, "Packing Mac (2)")
   assert.equal((await reportDesktop(asMaya, text(ids[suffixedSlot], "suffixed install"), "Renamed in macOS")).label, "Renamed in macOS")
+})
+
+test("Self-hosted opt-out keeps desktop names device-chosen", async (t) => {
+  const { deployment } = env.features
+  t.after(() => { env.features.deployment = deployment })
+  env.features.deployment = "self_hosted"
+  ok(await den.setFeature(offOrg.orgId, "computers", false))
   const asOff = den.as(offOrg.owner, offOrg.orgId)
   const first = await reportDesktop(asOff, "off-first", "Same Name")
   assert.equal((await reportDesktop(asOff, "off-second", "Same Name")).label, "Same Name")

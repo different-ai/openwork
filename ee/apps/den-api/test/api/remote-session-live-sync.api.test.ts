@@ -6,9 +6,10 @@ import { automationRunnerWorkResponseSchema, remoteSessionCommandClaimResponseSc
 import { boundRemoteSessionsResponseSchema, remoteSessionTailResponseSchema } from "@openwork/types/den/remote-sessions"
 import { bootDen, field, list, summary, text, type Member } from "./harness.js"
 
-const den = await bootDen({ http: true })
+const den = await bootDen({ http: true, env: { DEN_DEPLOYMENT: "cloud" } })
 after(() => den.close())
 const { db } = await import("../../src/db.js")
+const { env } = await import("../../src/env.js")
 const { automationRunnerRowId } = await import("../../src/automations/repository.js")
 const { boundRemoteSessionTailPayload, REMOTE_SESSION_TAIL_MAX_BYTES, REMOTE_SESSION_TAIL_MAX_MESSAGES, sweepExpiredRemoteSessionTails } = await import("../../src/remote-sessions/tails.js")
 
@@ -19,13 +20,13 @@ const PARENT_SESSION = "ses_parent_origin_1"
 const PARENT_WORKSPACE = "ws_parent_laptop_1"
 const CAPABILITIES = ["remote_session_v1", "remote_session_only_v1", "remote_session_control_v1", "remote_session_recovery_v1", "remote_session_answer_v1", "remote_session_access_v1", "remote_session_choice_v1"]
 
-async function connectComputer(person: Member, runnerId: string, label: string) {
-  const minted = await den.as(person, orgId)("POST", "/v1/session-runners/token", {
+async function connectComputer(person: Member, runnerId: string, label: string, organizationId = orgId) {
+  const minted = await den.as(person, organizationId)("POST", "/v1/session-runners/token", {
     runnerId, protocolVersion: 1, supportedExecutionTargets: ["desktop"], appVersion: "1.6.0", platform: "darwin", concurrency: 1, capabilities: CAPABILITIES,
   })
   assert.equal(minted.status, 200, summary(minted))
   const token = text(field(minted.body, "token"), "runner token")
-  const computerId = automationRunnerRowId({ organizationId: orgId, ownerMemberId: person.memberId, runnerId })
+  const computerId = automationRunnerRowId({ organizationId, ownerMemberId: person.memberId, runnerId })
   const call = (method: "GET" | "POST" | "PUT", path: string, body?: unknown) => den.request(token, method, path, body === undefined ? {} : { body })
   const allowed = await call("PUT", "/v1/session-runners/sessions", { access: "created", chosen: true, sessions: [] })
   assert.equal(allowed.status, 200, summary(allowed))
@@ -39,11 +40,6 @@ async function connectComputer(person: Member, runnerId: string, label: string) 
 
 const WAIT_HEADER = "X-OpenWork-Work-Wait"
 const WORK = "/v1/session-runners/work"
-
-async function setLiveSync(enabled: boolean) {
-  const result = await den.setFeature(orgId, "remoteSessionLiveSync", enabled)
-  assert.equal(result.status, 200, summary(result))
-}
 
 function makeMessages(count: number, padding = 100) {
   return Array.from({ length: count }, (_, index) => ({
@@ -94,14 +90,43 @@ async function readNextSseEvent(reader: ReadableStreamDefaultReader<Uint8Array>,
   throw new Error(`Timed out waiting for SSE event ${expectedEvent}`)
 }
 
-test("remoteSessionLiveSync is gated off by default, binds parent sessions, enforces tail caps, streams live updates, keeps tails on sign-out, sweeps expiry, and clears on disconnect", async () => {
-  const offBound = await asOwner("GET", "/v1/remote-sessions/bound")
-  assert.equal(offBound.status, 404, summary(offBound))
-  const offTail = await asOwner("GET", "/v1/remote-sessions/tail/command%3Arsc_none")
-  assert.equal(offTail.status, 404, summary(offTail))
+test("self-hosted live sync defaults on and respects an explicit organization opt-out", async () => {
+  const deployment = env.features.deployment
+  env.features.deployment = "self_hosted"
+  try {
+    const selfHosted = await den.createOrg(await den.signUp("Self-hosted Owner"), "Self-hosted organization")
+    const call = den.as(selfHosted.owner, selfHosted.orgId)
+    const initial = await call("GET", "/v1/org")
+    assert.equal(initial.status, 200, summary(initial))
+    assert.equal(field(initial.body, "features", "remoteSessionLiveSync"), true)
+    const bound = await call("GET", "/v1/remote-sessions/bound")
+    assert.equal(bound.status, 200, summary(bound))
 
-  const enabled = await den.setFeature(orgId, "remoteSessionLiveSync", true)
-  assert.equal(enabled.status, 200, summary(enabled))
+    const disabled = await den.setFeature(selfHosted.orgId, "remoteSessionLiveSync", false)
+    assert.equal(disabled.status, 200, summary(disabled))
+    const org = await call("GET", "/v1/org")
+    assert.equal(org.status, 200, summary(org))
+    assert.equal(field(org.body, "features", "remoteSessionLiveSync"), false)
+    for (const path of ["/v1/remote-sessions/bound", "/v1/remote-sessions/tail/command%3Arsc_none", "/v1/remote-sessions/stream"]) {
+      const off = await call("GET", path)
+      assert.equal(off.status, 404, summary(off))
+      assert.equal(field(off.body, "error"), "feature_disabled")
+    }
+
+    const studio = await connectComputer(selfHosted.owner, "runner_wait_disabled", "Self-hosted computer", selfHosted.orgId)
+    const work = await studio.call("GET", `${WORK}?waitMs=300`)
+    assert.equal(work.status, 200, summary(work))
+    assert.equal(work.headers.get(WAIT_HEADER), null)
+    assert.deepEqual(automationRunnerWorkResponseSchema.parse(work.body).items, [])
+  } finally {
+    env.features.deployment = deployment
+  }
+})
+
+test("Cloud live sync binds parent sessions without rollout setup, caps and streams transcript tails, keeps them on sign-out, and sweeps or clears them", async () => {
+  const org = await asOwner("GET", "/v1/org")
+  assert.equal(org.status, 200, summary(org))
+  assert.equal(field(org.body, "features", "remoteSessionLiveSync"), true)
 
   const studio = await connectComputer(owner, "runner_live_sync_1", "Studio Mac")
   const mcpToken = await den.mintMcpToken(owner, orgId, ["mcp:read", "mcp:write"])
@@ -346,9 +371,8 @@ test("remoteSessionLiveSync is gated off by default, binds parent sessions, enfo
   }
 })
 
-test("only a session runner with live sync enabled can wait for work", async () => {
+test("Cloud session runners can wait for work without rollout setup, but automation runners cannot", async () => {
   const studio = await connectComputer(owner, "runner_wait_empty", "Work computer")
-  await setLiveSync(false)
   const plain = await studio.call("GET", WORK)
   assert.equal(plain.status, 200, summary(plain))
   assert.deepEqual(automationRunnerWorkResponseSchema.parse(plain.body).items, [])
@@ -363,8 +387,6 @@ test("only a session runner with live sync enabled can wait for work", async () 
     assert.equal(response.headers.get(WAIT_HEADER), null)
     assert.equal(response.text, plain.text)
   }
-  await immediate(`${WORK}?waitMs=20000`)
-  await setLiveSync(true)
   await immediate("/v1/automation-runner/work?waitMs=20000")
   await immediate(`${WORK}?waitMs=3.5`)
 
@@ -378,7 +400,6 @@ test("only a session runner with live sync enabled can wait for work", async () 
 })
 
 test("a waiting session exposes its full prompt on request and wakes its runner when answered", async (t) => {
-  await setLiveSync(true)
   const studio = await connectComputer(owner, "runner_wait_answer", "Question computer")
   const mcp = await den.mintMcpToken(owner, orgId)
   const sessionId = "ses_wait_answer"
