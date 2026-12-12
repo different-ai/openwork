@@ -1,11 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Laptop, Compass, KeyRound, Layers, MessageCircle, ScrollText, ShieldCheck, SquareTerminal, Users } from "lucide-react";
 import type { TabItem } from "../../_components/ui/tabs";
-import { getMembersTeamsRoute, getOrgAccessFlags, permissionLockReason } from "../../_lib/den-org";
+import { getMembersTeamsRoute, getOrgAccessFlags, getWorkbotSettingsRoute, orgFeatureEnabled, permissionLockReason } from "../../_lib/den-org";
 import { DenButton } from "../../_components/ui/button";
 import { desktopPolicyScreenRemoved } from "../_lib/desktop-policy-screen-rollout";
+import { workbotSettingsInTeams } from "../_lib/workbot-settings-rollout";
 import { DesktopSuggestionsPanel } from "./desktop-suggestions-panel";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { AgentsPanel, agentsTabVisible } from "./agent-permissions-editor";
@@ -29,6 +31,7 @@ export type TeamDetailTab = "role" | "overview" | "access" | "agents" | "browser
 
 export function TeamDetailScreen({ teamId, initialTab = null }: { teamId: string; initialTab?: TeamDetailTab | null }) {
   const { orgContext, orgId, orgSlug } = useOrgDashboard();
+  const router = useRouter();
   const viewerAccess = orgContext
     ? getOrgAccessFlags(orgContext.currentMember.role, orgContext.currentMember.isOwner, orgContext.currentMember.permissions)
     : null;
@@ -40,7 +43,17 @@ export function TeamDetailScreen({ teamId, initialTab = null }: { teamId: string
   const showDesktop = desktopPolicyScreenRemoved(orgContext);
   const showModels = modelsTabVisible(orgContext);
   const showPrompts = promptsTabVisible(orgContext);
-  const showWorkbot = workbotTabVisible(orgContext);
+  const team = orgContext?.teams.find((entry) => entry.id === teamId);
+  const standaloneWorkbot = orgFeatureEnabled(orgContext, "workbotAdminPane") && workbotSettingsInTeams(orgContext);
+  const showWorkbot = !standaloneWorkbot && workbotTabVisible(orgContext);
+  const workbotHref = standaloneWorkbot && team
+    ? `${getWorkbotSettingsRoute(orgSlug)}?team=${encodeURIComponent(team.id)}`
+    : null;
+  useEffect(() => {
+    if (!workbotHref || initialTab !== "workbot") return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("tab") === "workbot") router.replace(`${workbotHref}${url.hash}`);
+  }, [initialTab, router, workbotHref]);
   const [chosenTab, setChosenTab] = useState<TeamDetailTab | null>(initialTab);
   const defaultTab: TeamDetailTab = "role";
   const setActiveTab = (tab: TeamDetailTab) => {
@@ -59,7 +72,6 @@ export function TeamDetailScreen({ teamId, initialTab = null }: { teamId: string
         : tab === "prompts" ? showPrompts
           : true;
   const activeTab: TeamDetailTab = chosenTab && available(chosenTab) ? chosenTab : defaultTab;
-  const team = orgContext?.teams.find((entry) => entry.id === teamId);
   const membersById = new Map((orgContext?.members ?? []).map((member) => [member.id, member]));
   const teamMembers = (team?.memberIds ?? []).flatMap((memberId) => {
     const member = membersById.get(memberId);
@@ -93,6 +105,14 @@ export function TeamDetailScreen({ teamId, initialTab = null }: { teamId: string
         ? <LinkButton size="sm" variant="secondary" href={`${getMembersTeamsRoute(orgSlug)}?editTeam=${encodeURIComponent(teamId)}`} data-testid="team-edit">Edit team</LinkButton>
         : <span className="flex flex-col items-end gap-1"><DenButton size="sm" variant="secondary" disabled title={editTeamLockedReason} data-testid="team-edit-locked">Edit team</DenButton><span className="max-w-72 text-right text-[12px] text-[var(--dls-text-secondary)]">{editTeamLockedReason}</span></span>
         : undefined}>
+      {workbotHref && team ? (
+        <div className="mt-6 flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-y border-[var(--den-list-line)] py-1.5">
+          <span className="text-sm font-medium">Workbot</span>
+          <LinkButton size="sm" href={workbotHref} data-testid="team-workbot-settings-link">
+            Open Workbot settings for {team.name}
+          </LinkButton>
+        </div>
+      ) : null}
       <TeamSections
         tabs={tabs}
         activeTab={activeTab}

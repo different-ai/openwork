@@ -14,6 +14,7 @@ import {
   MonitorSmartphone,
   ScrollText,
   Server,
+  Settings,
   Plug,
   SlidersHorizontal,
   Sparkles,
@@ -107,6 +108,7 @@ export type BuildDashboardNavSectionsInput = {
   capabilitiesView?: boolean;
   desktopPolicyScreenRemoved?: boolean;
   workbotSettingsInTeams?: boolean;
+  workbotAdminPane?: boolean;
   canManageDeploymentServices?: boolean;
   workbotEntry?: WorkbotEntry;
   organizationId?: string | null;
@@ -127,6 +129,7 @@ export function buildDashboardNavSections({
   capabilitiesView = false,
   desktopPolicyScreenRemoved = false,
   workbotSettingsInTeams = false,
+  workbotAdminPane = false,
   canManageDeploymentServices = false,
   workbotEntry = { kind: "open" },
   organizationId = null,
@@ -161,9 +164,10 @@ export function buildDashboardNavSections({
         { href: getMcpConnectionsRoute(orgSlug), label: "Connectors", icon: Plug, badge: "MCPs" },
         ...(cloudCoding ? [{ href: getCloudCodingRoute(orgSlug), label: "Cloud coding", icon: GitPullRequest }] : []),
         { href: getAiGatewayRoute(orgSlug), label: "AI Gateway", icon: Sparkles },
+        ...(workbotAdminPane ? [{ href: getWorkbotSettingsRoute(orgSlug), label: "Workbot settings", icon: Settings, testId: "dashboard-nav-workbot-settings" }] : []),
         ...(!desktopPolicyScreenRemoved ? [{ href: getDesktopPoliciesRoute(orgSlug), label: "Desktop policies", icon: Laptop }] : []),
         { href: getComputersRoute(orgSlug), label: "Computers", icon: Laptop, testId: "dashboard-nav-computers" },
-        ...(!workbotSettingsInTeams ? [{ href: getWorkbotSettingsRoute(orgSlug), label: "Workbot", icon: MessageCircle, testId: "dashboard-nav-workbot-settings" }] : []),
+        ...(!workbotAdminPane && !workbotSettingsInTeams ? [{ href: getWorkbotSettingsRoute(orgSlug), label: "Workbot", icon: MessageCircle, testId: "dashboard-nav-workbot-settings" }] : []),
         ...(managedDeployments ? [{ href: getDeploymentsRoute(orgSlug), label: "Deployments", icon: Server }] : []),
         ...(personalAgents ? [{ href: agentsAdminRoute, label: "Agents", icon: Radar }] : []),
       ].filter((item) => canOpen(item.href))
@@ -304,6 +308,7 @@ const PAGE_KEYWORDS: Record<string, string[]> = {
   Settings: ["organization", "workspace"],
   "Tool Tester": ["tools", "test", "mcp"],
   Workbot: ["model", "default model", "assistant", "slack", "automations"],
+  "Workbot settings": ["model", "default model", "assistant", "slack", "automations", "proactive mode", "team settings"],
 };
 
 function keywordsFor(...labels: string[]): string[] {

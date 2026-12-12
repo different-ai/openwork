@@ -1,15 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Laptop, Compass, Layers, MessageCircle, ScrollText, ShieldCheck, SquareTerminal } from "lucide-react";
 import type { TabItem } from "../../_components/ui/tabs";
-import { getMembersTeamsRoute, getOrgAccessFlags, getPermissionSetRoute } from "../../_lib/den-org";
+import { getMembersTeamsRoute, getOrgAccessFlags, getPermissionSetRoute, getWorkbotSettingsRoute, orgFeatureEnabled } from "../../_lib/den-org";
 import { desktopPolicyScreenRemoved } from "../_lib/desktop-policy-screen-rollout";
+import { workbotSettingsInTeams } from "../_lib/workbot-settings-rollout";
 import { DesktopSuggestionsPanel } from "./desktop-suggestions-panel";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { IconTile } from "./access-rows";
 import { AgentsPanel, agentsTabVisible } from "./agent-permissions-editor";
-import { ItemPanel, ItemRow } from "./item-list";
+import { ItemPanel, ItemRow, LinkButton } from "./item-list";
 import { ModelsPanel, modelsTabVisible } from "./team-models-panel";
 import { PromptsPanel, promptsTabVisible } from "./prompts-panel";
 import { EVERYONE_SCOPE } from "./team-scope";
@@ -21,6 +23,7 @@ export type EveryoneTab = "role" | "agents" | "browser" | "models" | "workbot" |
 
 export function EveryoneScreen({ initialTab }: { initialTab: EveryoneTab | null }) {
   const { orgContext, orgId, orgSlug } = useOrgDashboard();
+  const router = useRouter();
   const access = orgContext
     ? getOrgAccessFlags(orgContext.currentMember.role, orgContext.currentMember.isOwner, orgContext.currentMember.permissions)
     : null;
@@ -30,8 +33,17 @@ export function EveryoneScreen({ initialTab }: { initialTab: EveryoneTab | null 
   const showDesktop = desktopPolicyScreenRemoved(orgContext);
   const showModels = modelsTabVisible(orgContext);
   const showPrompts = promptsTabVisible(orgContext);
-  const showWorkbot = workbotTabVisible(orgContext);
+  const workbotSettingsHref = orgFeatureEnabled(orgContext, "workbotAdminPane") && workbotSettingsInTeams(orgContext)
+    ? getWorkbotSettingsRoute(orgSlug)
+    : null;
+  const showWorkbot = !workbotSettingsHref && workbotTabVisible(orgContext);
   const [chosenTab, setChosenTab] = useState<EveryoneTab | null>(initialTab);
+  useEffect(() => {
+    if (!workbotSettingsHref || (initialTab !== "workbot" && chosenTab !== "workbot")) return;
+    const { searchParams, hash } = new URL(window.location.href);
+    const tabs = searchParams.getAll("tab");
+    if (tabs.length === 1 && tabs[0] === "workbot") router.replace(`${workbotSettingsHref}${hash}`);
+  }, [chosenTab, initialTab, router, workbotSettingsHref]);
   const chooseTab = (tab: EveryoneTab) => {
     setChosenTab(tab);
     const url = new URL(window.location.href);
@@ -60,6 +72,14 @@ export function EveryoneScreen({ initialTab }: { initialTab: EveryoneTab | null 
 
   return (
     <TeamPageFrame title="Everyone" memberCount={memberCount} backHref={getMembersTeamsRoute(orgSlug)} testId="everyone-screen">
+      {workbotSettingsHref ? (
+        <div className="mt-6 flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-y border-[var(--den-list-line)] py-1.5">
+          <span className="text-sm font-medium">Workbot</span>
+          <LinkButton size="sm" href={workbotSettingsHref} data-testid="everyone-workbot-settings-link">
+            Open Workbot settings for Everyone
+          </LinkButton>
+        </div>
+      ) : null}
       <TeamSections tabs={tabs} activeTab={activeTab} onChange={chooseTab}>
         {activeTab === "desktop" ? (<div role="tabpanel" aria-label="Desktop"><DesktopSuggestionsPanel team={null} /></div>) : activeTab === "role" ? (
           <div role="tabpanel" aria-label="Role">

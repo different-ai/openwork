@@ -169,6 +169,7 @@ export function DenCommandPalette({ open, onOpenChange, interceptNavigation }: D
       desktopPolicyScreenRemoved: desktopPolicyScreenRemoved(orgContext),
       workbotSettingsInTeams: workbotSettingsInTeams(orgContext),
       capabilitiesView: orgFeatureEnabled(orgContext, "deploymentCapabilitiesView"),
+      workbotAdminPane: orgFeatureEnabled(orgContext, "workbotAdminPane"),
       orgSecrets: orgFeatureEnabled(orgContext, "orgSecrets"),
       orgSettingsNavigation: orgFeatureEnabled(orgContext, "orgSettingsNavigation"),
       canManageDeploymentServices: orgContext?.canManageDeploymentServices === true,

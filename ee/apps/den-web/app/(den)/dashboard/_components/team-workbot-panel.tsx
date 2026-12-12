@@ -22,6 +22,8 @@ import { HelpTip } from "./help-tip";
 import { ConflictLine, ReadOnlyNotice, SavedUndoLine, ScopeChip, SettingRow, UseEveryonesButton } from "./scoped-setting";
 import type { TeamScope } from "./team-scope";
 import { agentPolicyRestoreChange, type AgentPolicyScope } from "./workbot-agent-scope";
+import { useWorkbotDraft } from "./workbot-draft-guard";
+import { WorkbotModelDiagnostics } from "./workbot-model-diagnostics";
 import { workbotDisplayName } from "./workbot-model-options";
 import { useSaveWorkbotProactive, useWorkbotProactive, type AgentPolicyView } from "./workbot-proactive-data";
 import { WorkbotProactiveHealthSection } from "./workbot-proactive-health";
@@ -55,7 +57,7 @@ import {
 
 type TeamSettingsQuery = ReturnType<typeof useWorkbotTeamSettings>;
 type ModelsQuery = ReturnType<typeof useWorkbotSettings>;
-type RowsProps = { orgId: string; orgSlug: string | null; view: TeamSettingsQuery; models: ModelsQuery; canEdit: boolean; parts: WorkbotSettingsParts };
+type RowsProps = { orgId: string; orgSlug: string | null; view: TeamSettingsQuery; models: ModelsQuery; canEdit: boolean; parts: WorkbotSettingsParts; standalone: boolean };
 type TeamOnlyScope = Extract<TeamScope, { kind: "team" }>;
 
 export function workbotTabVisible(orgContext: DenOrgContext | null): boolean {
@@ -68,7 +70,7 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message.trim() ? error.message : fallback;
 }
 
-export function WorkbotPanel({ scope, policyOnly = false }: { scope: TeamScope; policyOnly?: boolean }) {
+export function WorkbotPanel({ scope, policyOnly = false, standalone = false }: { scope: TeamScope; policyOnly?: boolean; standalone?: boolean }) {
   const { orgContext, orgId: scopedOrgId, orgSlug } = useOrgDashboard();
   const orgId = scopedOrgId ?? "";
   const visible = workbotTabVisible(orgContext);
@@ -76,7 +78,7 @@ export function WorkbotPanel({ scope, policyOnly = false }: { scope: TeamScope; 
   const models = useWorkbotSettings(orgId, !policyOnly && visible && Boolean(orgId));
   const [tab, setTab] = useState<WorkbotSettingsTab>("general");
   if (!orgContext || !visible) return null;
-  const tabs = Boolean(view.data && workbotAgentsShown(view.data));
+  const tabs = !standalone && Boolean(view.data && workbotAgentsShown(view.data));
   const parts = workbotSettingsParts(tabs, tab);
   const canManage = getOrgAccessFlags(orgContext.currentMember.role, orgContext.currentMember.isOwner, orgContext.currentMember.permissions).canManageModelsSettings;
   const canEdit = canManage && (view.data?.canEdit ?? true);
@@ -84,7 +86,7 @@ export function WorkbotPanel({ scope, policyOnly = false }: { scope: TeamScope; 
   if (policyOnly && scope.kind === "everyone") return (
     <div className="grid gap-3" data-testid="workbot-policy">
       {canEdit ? null : <ReadOnlyNotice permission="inference.manage" />}
-      <EveryoneWorkbotSettings policyOnly scope={scope} orgId={orgId} orgSlug={orgSlug} view={view} models={models} canEdit={canEdit} parts={parts} />
+      <EveryoneWorkbotSettings policyOnly standalone={false} scope={scope} orgId={orgId} orgSlug={orgSlug} view={view} models={models} canEdit={canEdit} parts={parts} />
     </div>
   );
   return (
@@ -113,8 +115,8 @@ export function WorkbotPanel({ scope, policyOnly = false }: { scope: TeamScope; 
       ) : null}
       {tabs ? <WorkbotSettingsTabs activeTab={tab} onChange={setTab} /> : null}
       {scope.kind === "team"
-        ? <TeamWorkbotSettings key={scope.teamId} scope={scope} orgId={orgId} orgSlug={orgSlug} view={view} models={models} canEdit={canEdit} parts={parts} />
-        : <EveryoneWorkbotSettings scope={scope} orgId={orgId} orgSlug={orgSlug} view={view} models={models} canEdit={canEdit} parts={parts} />}
+        ? <TeamWorkbotSettings key={scope.teamId} scope={scope} orgId={orgId} orgSlug={orgSlug} view={view} models={models} canEdit={canEdit} parts={parts} standalone={standalone} />
+        : <EveryoneWorkbotSettings scope={scope} orgId={orgId} orgSlug={orgSlug} view={view} models={models} canEdit={canEdit} parts={parts} standalone={standalone} />}
     </div>
   );
 }
@@ -187,7 +189,18 @@ function CalendarRow({ orgId, scope, canEdit, chip }: { orgId: string; scope: Ag
   );
 }
 
-function EveryoneWorkbotSettings({ scope, orgId, orgSlug, view, models, canEdit, parts, policyOnly }: RowsProps & { scope: TeamScope; policyOnly?: boolean }) {
+function GeneralSection({ standalone, children }: { standalone: boolean; children: ReactNode }) {
+  const headingId = useId();
+  if (!standalone) return children;
+  return (
+    <section aria-labelledby={headingId} className="grid gap-2">
+      <h2 id={headingId} className="px-1 text-[13px] font-medium text-gray-500">General</h2>
+      {children}
+    </section>
+  );
+}
+
+function EveryoneWorkbotSettings({ scope, orgId, orgSlug, view, models, canEdit, parts, standalone, policyOnly }: RowsProps & { scope: TeamScope; policyOnly?: boolean }) {
   const ids = { enabled: useId(), model: useId(), name: useId() };
   const saveEveryone = useSaveWorkbotEveryoneSettings(orgId);
   const saveModel = useSaveWorkbotModel(orgId);
@@ -211,7 +224,7 @@ function EveryoneWorkbotSettings({ scope, orgId, orgSlug, view, models, canEdit,
 
   return (
     <>
-      {parts.general ? (<>
+      {parts.general ? (<GeneralSection standalone={standalone}>
       <div className="divide-y divide-[var(--den-list-line)] border-y border-[var(--den-list-line)]" data-section="everyone-workbot-settings">
         <SettingRow flush
           label={policyOnly ? "Workbot for Everyone" : "Workbot"}
@@ -242,6 +255,9 @@ function EveryoneWorkbotSettings({ scope, orgId, orgSlug, view, models, canEdit,
             </>
           )}
         </SettingRow>
+        {standalone && data && settings && !view.isError && !models.isError ? (
+          <WorkbotModelDiagnostics orgId={orgId} canEdit={canEdit && !pending} />
+        ) : null}
         <SettingRow flush label="Name" labelId={ids.name}>
           {view.isError ? <Unavailable /> : !data ? <FieldSkeleton className="w-40" /> : (
             <>
@@ -265,20 +281,21 @@ function EveryoneWorkbotSettings({ scope, orgId, orgSlug, view, models, canEdit,
       {saved ? (
         <SavedUndoLine message={workbotEveryoneSavedMessage(saved.change, settings)} pending={pending} onUndo={() => void store(saved.undo, saved.change)} />
       ) : null}
-      </>) : null}
+      </GeneralSection>) : null}
       {!policyOnly && parts.agents && data && workbotAgentsShown(data) ? (
-        <EveryoneMembersAgents scope={scope} orgId={orgId} orgSlug={orgSlug} canEdit={canEdit} show={parts.agents} />
+        <EveryoneMembersAgents scope={scope} orgId={orgId} orgSlug={orgSlug} canEdit={canEdit} show={parts.agents} standalone={standalone} />
       ) : null}
     </>
   );
 }
 
-function EveryoneMembersAgents({ scope, orgId, orgSlug, canEdit, show }: {
+function EveryoneMembersAgents({ scope, orgId, orgSlug, canEdit, show, standalone }: {
   show: WorkbotAgentsPart;
   scope: TeamScope;
   orgId: string;
   orgSlug: string | null;
   canEdit: boolean;
+  standalone: boolean;
 }) {
   return (
     <div className={show === "all" ? "mt-3" : undefined} data-testid="team-workbot-agents">
@@ -286,6 +303,7 @@ function EveryoneMembersAgents({ scope, orgId, orgSlug, canEdit, show }: {
         orgId={orgId}
         scope={scope}
         show={show}
+        compact={standalone}
         canManage={canEdit}
         connectorsHref={getMcpConnectionsRoute(orgSlug)}
       />
@@ -294,13 +312,14 @@ function EveryoneMembersAgents({ scope, orgId, orgSlug, canEdit, show }: {
   );
 }
 
-function TeamMembersAgents({ scope, orgId, orgSlug, row, canEdit, show }: {
+function TeamMembersAgents({ scope, orgId, orgSlug, row, canEdit, show, standalone }: {
   show: WorkbotAgentsPart;
   scope: TeamOnlyScope;
   orgId: string;
   orgSlug: string | null;
   row: Pick<WorkbotTeamSettingsTeam, "agent">;
   canEdit: boolean;
+  standalone: boolean;
 }) {
   const policy = useWorkbotProactive(orgId, Boolean(orgId), scope);
   const savePolicy = useSaveWorkbotProactive(orgId, scope);
@@ -341,6 +360,7 @@ function TeamMembersAgents({ scope, orgId, orgSlug, row, canEdit, show }: {
         orgId={orgId}
         scope={scope}
         show={show}
+        compact={standalone}
         canManage={canEdit}
         connectorsHref={getMcpConnectionsRoute(orgSlug)}
         busy={pending}
@@ -373,7 +393,7 @@ function TeamMembersAgents({ scope, orgId, orgSlug, row, canEdit, show }: {
   );
 }
 
-function TeamWorkbotSettings({ scope, orgId, orgSlug, view, models, canEdit, parts }: RowsProps & { scope: TeamOnlyScope }) {
+function TeamWorkbotSettings({ scope, orgId, orgSlug, view, models, canEdit, parts, standalone }: RowsProps & { scope: TeamOnlyScope }) {
   const ids = { enabled: useId(), model: useId(), name: useId() };
   const save = useSaveWorkbotTeamSettings(orgId);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -401,15 +421,27 @@ function TeamWorkbotSettings({ scope, orgId, orgSlug, view, models, canEdit, par
     }
   }
 
-  async function saveName(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!row || nameToSave === null) return;
-    if (await store({ name: { inherit: false, value: nameToSave } }, { name: row.name })) setNameDraft(null);
+  function discardName() {
+    setNameDraft(null);
   }
+
+  async function saveName(): Promise<boolean> {
+    if (disabled || view.isError || !row || nameToSave === null) return false;
+    if (!(await store({ name: { inherit: false, value: nameToSave } }, { name: row.name }))) return false;
+    discardName();
+    return true;
+  }
+
+  function submitName(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void saveName();
+  }
+
+  useWorkbotDraft(standalone && drafting, saveName, discardName);
 
   return (
     <>
-      {parts.general ? (<>
+      {parts.general ? (<GeneralSection standalone={standalone}>
       <div className="divide-y divide-[var(--den-list-line)] border-y border-[var(--den-list-line)]" data-section="team-workbot-settings">
         <SettingRow flush
           label="Workbot"
@@ -458,12 +490,12 @@ function TeamWorkbotSettings({ scope, orgId, orgSlug, view, models, canEdit, par
                   settingLabel="Name"
                   disabled={save.isPending}
                   onClick={() => {
-                    setNameDraft(null);
+                    discardName();
                     void store({ name: { inherit: true } }, { name: row.name });
                   }}
                 />
               ) : null}
-              <form className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2" aria-label="Workbot's name for this team" onSubmit={(event) => void saveName(event)}>
+              <form className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2" aria-label="Workbot's name for this team" onSubmit={submitName}>
                 <div className="w-64 min-w-0 max-w-full">
                   <DenInput
                     className={COMPACT_INPUT_CLASS}
@@ -479,7 +511,7 @@ function TeamWorkbotSettings({ scope, orgId, orgSlug, view, models, canEdit, par
                 </div>
                 {drafting ? (
                   <>
-                    <DenButton variant="secondary" size="sm" disabled={save.isPending} onClick={() => setNameDraft(null)}>Discard</DenButton>
+                    <DenButton variant="secondary" size="sm" disabled={save.isPending} onClick={discardName}>Discard</DenButton>
                     <DenButton type="submit" size="sm" loading={save.isPending} disabled={nameToSave === null}>Save name</DenButton>
                   </>
                 ) : null}
@@ -497,9 +529,9 @@ function TeamWorkbotSettings({ scope, orgId, orgSlug, view, models, canEdit, par
       {saved ? (
         <SavedUndoLine message={workbotTeamSavedMessage(saved.change, settings)} pending={save.isPending} onUndo={() => void store(saved.undo, saved.change)} />
       ) : null}
-      </>) : null}
+      </GeneralSection>) : null}
       {parts.agents && data && row && workbotAgentsShown(data) ? (
-        <TeamMembersAgents scope={scope} orgId={orgId} orgSlug={orgSlug} row={row} canEdit={canEdit} show={parts.agents} />
+        <TeamMembersAgents scope={scope} orgId={orgId} orgSlug={orgSlug} row={row} canEdit={canEdit} show={parts.agents} standalone={standalone} />
       ) : null}
     </>
   );

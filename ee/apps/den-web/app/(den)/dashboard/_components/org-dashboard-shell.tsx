@@ -237,7 +237,7 @@ export function WorkspaceFavicon({
   return null;
 }
 
-function getDashboardPageTitle(pathname: string, orgSlug: string | null) {
+function getDashboardPageTitle(pathname: string, orgSlug: string | null, workbotAdminPane: boolean) {
   if (!orgSlug) {
     return "Home";
   }
@@ -287,7 +287,7 @@ function getDashboardPageTitle(pathname: string, orgSlug: string | null) {
     return "Desktop policies";
   }
   if (pathname.startsWith(getWorkbotSettingsRoute(orgSlug))) {
-    return "Workbot";
+    return workbotAdminPane ? "Workbot settings" : "Workbot";
   }
   if (
     pathname.startsWith(getMarketplacesRoute(orgSlug))
@@ -458,7 +458,8 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  const basePageTitle = getDashboardPageTitle(pathname, activeOrg?.slug ?? null);
+  const workbotAdminPane = orgFeatureEnabled(orgContext, "workbotAdminPane");
+  const basePageTitle = getDashboardPageTitle(pathname, activeOrg?.slug ?? null, workbotAdminPane);
   const pageTitle = connectedApps && pathname === getConnectedAppsRoute() ? "Connected apps"
     : basePageTitle === "Permissions" ? "Roles"
     : basePageTitle === "My bot" && orgFeatureEnabled(orgContext, "workbotSettingsPage") ? "Workbot"
@@ -500,6 +501,7 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
 
     desktopPolicyScreenRemoved: desktopPolicyScreenRemoved(orgContext),
     workbotSettingsInTeams: workbotSettingsInTeams(orgContext),
+    workbotAdminPane,
     workbotEntry: workbot.entry,
   });
 
