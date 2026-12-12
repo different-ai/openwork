@@ -313,13 +313,18 @@ export function browserTabsForSession(tabs, sessionId) {
 }
 
 /**
- * The active browser tab for a conversation from a state payload: its own
- * active tab, else the shared active tab, else the global on-screen tab, else
- * the first tab it may see.
+ * Prefer the on-screen tab for the visible conversation when it can show
+ * that tab. Otherwise try its own active tab, the shared active tab, the
+ * on-screen tab, and finally the first tab it may see.
  */
 export function activeBrowserTabIdForSession(payload, sessionId, tabs) {
+  const { activeTabId, visibleSessionId } = payload;
+  if (visibleSessionId === sessionId && activeTabId && tabs.some((tab) => tab.id === activeTabId)) {
+    return activeTabId;
+  }
+
   const byOwner = payload.activeTabIdByOwner ?? {};
-  const candidates = [byOwner[sessionId], byOwner[SHARED_OWNER_KEY], payload.activeTabId];
+  const candidates = [byOwner[sessionId], byOwner[SHARED_OWNER_KEY], activeTabId];
   for (const candidate of candidates) {
     if (candidate && tabs.some((tab) => tab.id === candidate)) return candidate;
   }
