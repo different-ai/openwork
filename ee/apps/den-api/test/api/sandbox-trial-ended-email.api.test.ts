@@ -120,7 +120,7 @@ test("nobody is emailed when the trial was closed early, it ended long ago, or t
   assert.equal(sentTo(heard), 1)
 })
 
-test("trial-ended emails still default off and can be enabled for a self-hosted organization", async () => {
+test("trial-ended emails default on for self-hosted organizations and respect an explicit opt-out", async () => {
   const deployment = env.features.deployment
   env.features.deployment = "self_hosted"
   try {
@@ -128,11 +128,14 @@ test("trial-ended emails still default off and can be enabled for a self-hosted 
     const member = await sandbox.join("Dana")
     await sandbox.runOut()
 
-    assert.equal(await sendSandboxTrialEndedEmails(), 0)
-    assert.equal(sentTo(member), 0)
-    assert.equal((await den.setFeature(sandbox.orgId, "endedSandboxNotice", true)).status, 200)
+    const disabled = await trial("Self-hosted trial with the notice off")
+    const disabledMember = await disabled.join("Dana")
+    assert.equal((await den.setFeature(disabled.orgId, "endedSandboxNotice", false)).status, 200)
+    await disabled.runOut()
+
     assert.equal(await sendSandboxTrialEndedEmails(), 1)
     assert.equal(sentTo(member), 1)
+    assert.equal(sentTo(disabledMember), 0)
   } finally {
     env.features.deployment = deployment
   }

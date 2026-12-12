@@ -10,5 +10,5 @@ export default defineFeature({
   docs: "docs/features/remote-desktop-device-login/README.md",
   deployments: everywhere,
   graduatedOn: ["cloud"],
-  default: false,
+  default: true,
 })

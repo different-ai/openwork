@@ -73,28 +73,21 @@ test("Cloud Workbot uses each authorized LiteLLM team route without a rollout ov
   assert.equal((await run(2)).status, 200, "another member's grant is unchanged")
 })
 
-test("self-hosted Workbot requires opt-in to use alternate LiteLLM team routes", async (t) => {
+test("self-hosted Workbot uses alternate LiteLLM team routes by default and respects explicit off", async (t) => {
   const { env } = await import("../../src/env.js")
   const { deployment } = env.features
   t.after(() => { env.features.deployment = deployment })
   env.features.deployment = "self_hosted"
 
   const { orgId, aliases, run } = await setupTeamRoutes("Self-hosted")
-  const assertAlternateDenied = async () => {
-    const turn = await run(1)
-    assert.equal(turn.status, 403, summary(turn))
-    assert.equal(field(turn.body, "reason"), "gateway_member_access_missing")
-  }
-  await assertAlternateDenied()
-  assert.equal((await run(0)).status, 200, "the exact route still works by default")
-
-  const enabled = await den.setFeature(orgId, "workbotLitellmMemberModel", true)
-  assert.equal(enabled.status, 200, summary(enabled))
   const alternate = await run(1)
   assert.equal(alternate.status, 200, summary(alternate))
   assert.equal(field(alternate.body, "modelAccess", "model"), aliases[1])
 
   const disabled = await den.setFeature(orgId, "workbotLitellmMemberModel", false)
   assert.equal(disabled.status, 200, summary(disabled))
-  await assertAlternateDenied()
+  const denied = await run(1)
+  assert.equal(denied.status, 403, summary(denied))
+  assert.equal(field(denied.body, "reason"), "gateway_member_access_missing")
+  assert.equal((await run(0)).status, 200, "the exact route still works with member routing off")
 })

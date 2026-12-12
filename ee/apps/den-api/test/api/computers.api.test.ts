@@ -116,13 +116,18 @@ async function queued() {
   return execution
 }
 
-test("Self-hosted without opt-in hides Computers capabilities and disables all four runner routes", async (t) => {
+test("Self-hosted enables Computers by default and an explicit opt-out disables capabilities and runner routes", async (t) => {
   const { deployment } = env.features
   t.after(() => { env.features.deployment = deployment })
   env.features.deployment = "self_hosted"
   const off = await den.createOrg(await den.signUp("Pat"), "Computers off fixtures")
   const token = await den.mintMcpToken(off.owner, off.orgId)
   const runner = await simulatedComputer(off.owner, "pat-laptop", "Pat's MacBook", true, off.orgId)
+  assert.ok((await matches(token)).includes("computers:list"))
+  assert.equal((await runner.call("GET", listPath)).status, 200)
+
+  const optedOut = await den.setFeature(off.orgId, "computers", false)
+  assert.equal(optedOut.status, 200, summary(optedOut))
   assert.deepEqual(await matches(token), [])
   for (const result of [await listComputers(token), await shell(token, { computerId: "unknown", command: "fixture command" })]) {
     assert.equal(result.isError, true, result.raw)

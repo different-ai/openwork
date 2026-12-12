@@ -103,10 +103,15 @@ const asPerson = (...args: Parameters<ReturnType<typeof den.as>>) => den.as(pers
 
 const { env } = await import("../../src/env.js")
 
-async function onSelfHosted(run: () => Promise<void>) {
+async function onSelfHosted(run: () => Promise<void>, { disabled = false } = {}) {
   const deployment = env.features.deployment
+  const locks = env.features.locks
   env.features.deployment = "self_hosted"
-  try { await run() } finally { env.features.deployment = deployment }
+  if (disabled) env.features.locks = { ...locks, ssoModelSignIn: false }
+  try { await run() } finally {
+    env.features.deployment = deployment
+    env.features.locks = locks
+  }
 }
 
 function oidcProvider(overrides: Record<string, unknown> = {}) {
@@ -182,11 +187,18 @@ const TRY_AGAIN = /Return to OpenWork to try connecting again/
 
 let providerId = ""
 
-test("self-hosted company sign-in cannot be set up by default", () => onSelfHosted(async () => {
-  const refused = await owner("POST", "/v1/inference-providers/litellm", oidcProvider())
-  assert.equal(refused.status, 403, summary(refused))
-  assert.equal(field(refused.body, "error"), "feature_disabled")
-}))
+test("self-hosted company sign-in is on by default but can be explicitly disabled", async () => {
+  await onSelfHosted(async () => {
+    const result = await owner("GET", "/v1/org")
+    assert.equal(result.status, 200, summary(result))
+    assert.equal(field(result.body, "features", "ssoModelSignIn"), true)
+  })
+  await onSelfHosted(async () => {
+    const refused = await owner("POST", "/v1/inference-providers/litellm", oidcProvider())
+    assert.equal(refused.status, 403, summary(refused))
+    assert.equal(field(refused.body, "error"), "feature_disabled")
+  }, { disabled: true })
+})
 
 test("a Cloud admin adds the provider with an issuer, an OIDC app, one API scope and a model list without a rollout", async () => {
   const denied = await asPerson("POST", "/v1/inference-providers/litellm", oidcProvider())
@@ -465,7 +477,7 @@ test("editing the model list keeps people signed in; changing the scope signs th
   assert.equal((await signIn(person, providerId)).callback.status, 200)
 })
 
-test("without a self-hosted rollout, saved company sign-ins stay stored but cannot be used", async () => {
+test("when self-hosted company sign-in is explicitly disabled, saved sign-ins stay stored but cannot be used", async () => {
   const attempt = await startConnect(person, providerId)
   await onSelfHosted(async () => {
     assert.equal(await usable(person, providerId).then((provider) => list(provider?.models).length), 0)
@@ -479,7 +491,7 @@ test("without a self-hosted rollout, saved company sign-ins stay stored but cann
     const details = await owner("GET", `/v1/inference-providers/${providerId}`)
     assert.equal(list(field(details.body, "inferenceProvider", "accessGrants")).length, 1)
     assert.deepEqual(list(field(details.body, "inferenceProvider", "credentials")).filter((credential) => credential.orgMembershipId === person.memberId && credential.status === "active").length, 1)
-  })
+  }, { disabled: true })
   assert.equal((await usable(person, providerId))?.credentialStatus, "ready")
 })
 
@@ -487,7 +499,7 @@ test("a key-based LiteLLM provider is unaffected when self-hosted company sign-i
   const keyed = await owner("POST", "/v1/inference-providers/litellm", { baseUrl: server.url, mode: "org", apiKey: LITELLM_ADMIN_KEY, allMembers: true })
   assert.ok(keyed.status === 201 || keyed.status === 400, summary(keyed))
   assert.notEqual(field(keyed.body, "error"), "feature_disabled")
-}))
+}, { disabled: true }))
 
 test("no API response carries a token or the client secret", () => {
   const everything = answered.join("\n")

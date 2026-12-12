@@ -28,10 +28,10 @@ package name (`@openwork-ee/gateway-upstreams/egress`), and use only syntax Node
 
 `bedrock-guardrail.ts` supplies shared, pure request attachment (`applyBedrockGuardrail`)
 and original-client override detection, used by Gateway runtime forwarding and provider
-tests. Guardrails are standard on Cloud and opt-in on self-hosted deployments. Gateway/Den resolve the
-organization-owned feature; this package does not read the database or independently
-resolve a member's rollout. The non-secret settings are `guardrailIdentifier` and
-`guardrailVersion`, supplied together.
+tests. Guardrails are standard on Cloud and on by default on self-hosted deployments,
+where explicit disablement still applies. Gateway and Den resolve the organization-owned
+feature; this package does not read the database or resolve member overrides. The
+non-secret settings are `guardrailIdentifier` and `guardrailVersion`, supplied together.
 
 Attach to the final request before auth: `guardrailConfig` in Converse/ConverseStream
 JSON, and `X-Amzn-Bedrock-GuardrailIdentifier` / `X-Amzn-Bedrock-GuardrailVersion` headers

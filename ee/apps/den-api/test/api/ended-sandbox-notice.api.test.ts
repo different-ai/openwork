@@ -49,14 +49,14 @@ test("Cloud members see their own trial lifecycle without enabling a feature, in
   await status("open")
 })
 
-test("the notice still defaults off and can be enabled for a self-hosted organization", async () => {
+test("the notice defaults on for self-hosted organizations and respects an explicit opt-out", async () => {
   const deployment = env.features.deployment
   env.features.deployment = "self_hosted"
   try {
     const { orgId, status } = await expiredTrial()
-    await status(null)
-    assert.equal((await den.setFeature(orgId, "endedSandboxNotice", true)).status, 200)
     await status("expired")
+    assert.equal((await den.setFeature(orgId, "endedSandboxNotice", false)).status, 200)
+    await status(null)
   } finally {
     env.features.deployment = deployment
   }

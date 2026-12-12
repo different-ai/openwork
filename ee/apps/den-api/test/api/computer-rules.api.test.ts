@@ -111,10 +111,11 @@ test("the independent computer rule inherits until chosen, never changes session
   assert.equal((await detail(desktop.id)).sessions.sendTasks, false)
 })
 
-test("Self-hosted without opt-in disables computer rules and source changes", async (t) => {
+test("Self-hosted opt-out disables computer rules and source changes", async (t) => {
   const { deployment } = env.features
   t.after(() => { env.features.deployment = deployment })
   env.features.deployment = "self_hosted"
+  successful(await den.setFeature(off.orgId, "computers", false))
   const device = await asOff("POST", "/v1/remote-devices", { provider: "daytona", platform: "linux", label: "Build computer", externalId: "self-hosted-build-computer" })
   const { id } = remoteDeviceResponseSchema.parse(successful(device, 201)).device
   const ownPath = sourcesPath(id, COMPUTER_OWNER_WHOLE_VM_SOURCE_KEY)

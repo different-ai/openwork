@@ -10,5 +10,5 @@ export default defineFeature({
   docs: "docs/features/ended-sandbox-notice/README.md",
   deployments: everywhere,
   graduatedOn: ["cloud"],
-  default: false,
+  default: true,
 })

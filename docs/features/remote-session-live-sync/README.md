@@ -3,12 +3,12 @@
 * Feature key: `remoteSessionLiveSync`
 * Deployments: `cloud`, `self_hosted`
 * Cloud: generally available, with no rollout control
-* Self-hosted: off by default; existing settings are unchanged
+* Self-hosted: on by default; explicit off settings are still respected
 * Author: `@benjaminshafii`
 
 ## What changes
 
-On Cloud, or when enabled on a self-hosted installation:
+Live sync is on for Cloud and for self-hosted installations that have not turned it off:
 
 1. **Durable session binding:** `remote-session:create` and `remote-session:attach` store the parent chat's `parent_session_id` and `parent_workspace_id` on `remote_session_command` in Den MySQL. Opening a chat or launching OpenWork on another device fetches its bound remote tasks in one indexed query instead of scraping loaded messages.
 2. **Short-lived transcript tail in Den MySQL:** Den stores the last 20 messages (capped at 32 KB UTF-8 bytes on write, expiring 24 hours after the last update) in `remote_session_tail` so opening a remote task paints from Den without waiting on a round-trip to the remote computer. Optional Redis read-through caching accelerates reads when `DATABASE_REDIS_URL` is configured.

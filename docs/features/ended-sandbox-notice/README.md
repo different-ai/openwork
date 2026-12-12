@@ -18,4 +18,4 @@ When a trial reaches its end date, current members with verified addresses get o
 
 ## Availability
 
-The notice and trial-ended email are generally available on OpenWork Cloud and no longer have a Cloud rollout switch. On self-hosted Den, `endedSandboxNotice` still defaults off. Enable it in **Admin → Organizations → the organization → Features** to show the notice and allow eligible trial-ended emails. Turning it off hides the notice and stops future sends; it does not recall emails already sent. The feature owner is reachjalil.
+The notice and trial-ended email are generally available on OpenWork Cloud and no longer have a Cloud rollout switch. On self-hosted Den, `endedSandboxNotice` is on by default. To hide the notice and stop future trial-ended emails for an organization, turn it off in **Admin → Organizations → the organization → Features**. Existing off settings are respected, and turning it off does not recall emails already sent. The feature owner is reachjalil.

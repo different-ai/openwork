@@ -20,13 +20,13 @@ const PARENT_SESSION = "ses_parent_origin_1"
 const PARENT_WORKSPACE = "ws_parent_laptop_1"
 const CAPABILITIES = ["remote_session_v1", "remote_session_only_v1", "remote_session_control_v1", "remote_session_recovery_v1", "remote_session_answer_v1", "remote_session_access_v1", "remote_session_choice_v1"]
 
-async function connectComputer(person: Member, runnerId: string, label: string) {
-  const minted = await den.as(person, orgId)("POST", "/v1/session-runners/token", {
+async function connectComputer(person: Member, runnerId: string, label: string, organizationId = orgId) {
+  const minted = await den.as(person, organizationId)("POST", "/v1/session-runners/token", {
     runnerId, protocolVersion: 1, supportedExecutionTargets: ["desktop"], appVersion: "1.6.0", platform: "darwin", concurrency: 1, capabilities: CAPABILITIES,
   })
   assert.equal(minted.status, 200, summary(minted))
   const token = text(field(minted.body, "token"), "runner token")
-  const computerId = automationRunnerRowId({ organizationId: orgId, ownerMemberId: person.memberId, runnerId })
+  const computerId = automationRunnerRowId({ organizationId, ownerMemberId: person.memberId, runnerId })
   const call = (method: "GET" | "POST" | "PUT", path: string, body?: unknown) => den.request(token, method, path, body === undefined ? {} : { body })
   const allowed = await call("PUT", "/v1/session-runners/sessions", { access: "created", chosen: true, sessions: [] })
   assert.equal(allowed.status, 200, summary(allowed))
@@ -90,20 +90,30 @@ async function readNextSseEvent(reader: ReadableStreamDefaultReader<Uint8Array>,
   throw new Error(`Timed out waiting for SSE event ${expectedEvent}`)
 }
 
-test("remoteSessionLiveSync stays off by default on self-hosted installations", async () => {
+test("self-hosted live sync defaults on and respects an explicit organization opt-out", async () => {
   const deployment = env.features.deployment
   env.features.deployment = "self_hosted"
   try {
-    const org = await asOwner("GET", "/v1/org")
+    const selfHosted = await den.createOrg(await den.signUp("Self-hosted Owner"), "Self-hosted organization")
+    const call = den.as(selfHosted.owner, selfHosted.orgId)
+    const initial = await call("GET", "/v1/org")
+    assert.equal(initial.status, 200, summary(initial))
+    assert.equal(field(initial.body, "features", "remoteSessionLiveSync"), true)
+    const bound = await call("GET", "/v1/remote-sessions/bound")
+    assert.equal(bound.status, 200, summary(bound))
+
+    const disabled = await den.setFeature(selfHosted.orgId, "remoteSessionLiveSync", false)
+    assert.equal(disabled.status, 200, summary(disabled))
+    const org = await call("GET", "/v1/org")
     assert.equal(org.status, 200, summary(org))
     assert.equal(field(org.body, "features", "remoteSessionLiveSync"), false)
     for (const path of ["/v1/remote-sessions/bound", "/v1/remote-sessions/tail/command%3Arsc_none", "/v1/remote-sessions/stream"]) {
-      const off = await asOwner("GET", path)
+      const off = await call("GET", path)
       assert.equal(off.status, 404, summary(off))
       assert.equal(field(off.body, "error"), "feature_disabled")
     }
 
-    const studio = await connectComputer(owner, "runner_wait_disabled", "Self-hosted computer")
+    const studio = await connectComputer(selfHosted.owner, "runner_wait_disabled", "Self-hosted computer", selfHosted.orgId)
     const work = await studio.call("GET", `${WORK}?waitMs=300`)
     assert.equal(work.status, 200, summary(work))
     assert.equal(work.headers.get(WAIT_HEADER), null)

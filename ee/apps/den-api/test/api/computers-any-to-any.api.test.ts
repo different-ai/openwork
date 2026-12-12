@@ -312,10 +312,11 @@ test("Access reports validate sources and write permissions, and inventory shows
   assert.deepEqual(await inventory(), { value: "no", reason: "revoked" })
 })
 
-test("Self-hosted without opt-in disables desktop source routes", async (t) => {
+test("Self-hosted opt-out disables desktop source routes", async (t) => {
   const { deployment } = env.features
   t.after(() => { env.features.deployment = deployment })
   env.features.deployment = "self_hosted"
+  ok(await den.setFeature(offOrg.orgId, "computers", false))
   const own = await desktop(offOrg.owner, "self-hosted-mac", "Self-hosted Mac", { organization: offOrg.orgId })
   for (const [method, path] of [["GET", sources], ["POST", authorizePath(own.id)], ["POST", commandPath(own.id)], ["GET", followPath(createDenTypeId("computerCommand"))], ["GET", access]] satisfies [Method, string][]) {
     assert.deepEqual(ok(await own.call(method, path), 404), { error: "feature_disabled", feature: "computers" })
@@ -367,10 +368,11 @@ test("Cloud desktop names are owner-chosen and unique among live peers", async (
   assert.equal((await reportDesktop(asMaya, text(ids[suffixedSlot], "suffixed install"), "Renamed in macOS")).label, "Renamed in macOS")
 })
 
-test("Self-hosted without opt-in keeps desktop names device-chosen", async (t) => {
+test("Self-hosted opt-out keeps desktop names device-chosen", async (t) => {
   const { deployment } = env.features
   t.after(() => { env.features.deployment = deployment })
   env.features.deployment = "self_hosted"
+  ok(await den.setFeature(offOrg.orgId, "computers", false))
   const asOff = den.as(offOrg.owner, offOrg.orgId)
   const first = await reportDesktop(asOff, "off-first", "Same Name")
   assert.equal((await reportDesktop(asOff, "off-second", "Same Name")).label, "Same Name")

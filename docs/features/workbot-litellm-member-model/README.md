@@ -1,6 +1,6 @@
 # LiteLLM member model routes in Workbot
 
-Feature: `workbotLitellmMemberModel`. Always on in OpenWork Cloud; off by
+Feature: `workbotLitellmMemberModel`. Always on in OpenWork Cloud; on by
 default and configurable on self-hosted deployments. Owner: `openwork-bot`.
 
 ## What changes
@@ -26,11 +26,12 @@ catalog listings are unchanged.
 1. Configure three LiteLLM teams with the same model alias and distinct backend
    mappings. Issue a key per team and sync models.
 2. Select the first team's model for Workbot and sign in as a member of another
-   team. On Cloud, sending should reach the backend chosen by that member's own
-   team key without any rollout configuration.
-3. On self-hosted, sending initially fails the model access check. Enable the
-   feature for the test organization and retry: sending should reach that
-   member's backend.
+   team. On Cloud and on self-hosted with the default settings, sending should
+   reach the backend chosen by that member's own team key.
+3. On self-hosted, explicitly turn the feature off for the test organization
+   and retry. The alternate route should fail the model access check, but the
+   exact selected route should still work for members who have access to it.
+   Restore the default before continuing.
 4. With member routing active, revoke the member's model grant or credential.
    Sending must fail.
 5. Give a member two alternate routes but not the selected route. Sending must

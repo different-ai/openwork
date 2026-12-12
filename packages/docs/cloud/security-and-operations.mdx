@@ -123,7 +123,7 @@ These controls address different boundaries; configuring one does not turn the o
 - [Model access and teams](/ai-gateway/users-and-teams) control which Gateway models a member can invoke.
 - [Desktop policies](/cloud/share-with-your-team/desktop-policies) govern supported desktop configuration, including locally added providers.
 - [Agent permissions](/cloud/share-with-your-team/agent-permissions) govern agent tool use, not the model provider's content policy.
-- [Bedrock guardrails](/cloud/security-controls/bedrock-guardrails) explains how admins can apply guardrails to Bedrock Runtime requests through AI Gateway and enforce them independently with AWS IAM. This option is standard on Cloud and opt-in on self-hosted installations. It does not cover other providers, direct desktop connections or tool traffic.
+- [Bedrock guardrails](/cloud/security-controls/bedrock-guardrails) explains how admins can apply guardrails to Bedrock Runtime requests through AI Gateway and enforce them independently with AWS IAM. This option is standard on Cloud and on by default on self-hosted installations unless explicitly disabled. It does not cover other providers, direct desktop connections or tool traffic.
 
 Review the actual client route, provider, AWS principal and effective rollout state before treating a model-content policy as enforced. A successful credential diagnostic or a saved provider setting alone is not proof.
 

@@ -89,20 +89,24 @@ async function reportDesktop() {
   return remoteDeviceResponseSchema.parse(call.body).device.id
 }
 
-test("Self-hosted without opt-in disables listing, saving access, and authorizing actions", async (t) => {
+test("Self-hosted opt-out disables listing, saving access, and authorizing actions", async (t) => {
   const { deployment } = env.features
   t.after(() => { env.features.deployment = deployment })
   env.features.deployment = "self_hosted"
+  const optedOut = await den.setFeature(offOrg.orgId, "computers", false)
+  assert.equal(optedOut.status, 200, summary(optedOut))
   const { id } = await registerVm(asOff)
   assertError(await asOff("GET", listPath), 404, featureOff)
   assertError(await asOff("PUT", accessPath(id), wholeVmAccess), 404, featureOff)
   assertError(await asOff("POST", authorizePath(id), { action: shell }), 404, featureOff)
 })
 
-test("Self-hosted without opt-in still allows renaming to an already used name", async (t) => {
+test("Self-hosted opt-out still allows renaming to an already used name", async (t) => {
   const { deployment } = env.features
   t.after(() => { env.features.deployment = deployment })
   env.features.deployment = "self_hosted"
+  const optedOut = await den.setFeature(offOrg.orgId, "computers", false)
+  assert.equal(optedOut.status, 200, summary(optedOut))
   await registerVm(asOff, "Existing box")
   const { id } = await registerVm(asOff, "Other box")
   const renamed = await asOff("PATCH", devicePath(id), { label: "EXISTING box" })

@@ -10,5 +10,5 @@ export default defineFeature({
   docs: "docs/features/automation-hour-runtime/README.md",
   deployments: everywhere,
   graduatedOn: ["cloud"],
-  default: false,
+  default: true,
 })

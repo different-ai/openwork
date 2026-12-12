@@ -2,7 +2,7 @@
 
 - **Feature:** `ssoModelSignIn`
 - **Deployments:** `cloud`, `self_hosted`
-- **Availability:** Generally available on Cloud; off by default on self-hosted deployments.
+- **Availability:** Generally available on Cloud; on by default on self-hosted deployments, where administrators can still turn it off.
 - **Author:** `benjaminshafii`
 - **Product guide:** [`packages/docs/ai-gateway/litellm-company-sso.mdx`](../../../packages/docs/ai-gateway/litellm-company-sso.mdx)
 

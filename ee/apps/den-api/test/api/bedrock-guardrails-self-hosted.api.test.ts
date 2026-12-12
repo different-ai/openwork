@@ -25,27 +25,32 @@ const path = "/v1/inference-providers"
 const settings = { region: "us-east-1", guardrailIdentifier: "fixture123", guardrailVersion: "DRAFT" }
 const create = { name: "Bedrock fixture", providerId: "amazon-bedrock", modelIds: [], settings }
 
-test("self-hosted guardrails remain off by default and saving or testing a policy requires enabling them", async () => {
+test("self-hosted guardrails are on by default and an explicit opt-out blocks policy changes and tests", async () => {
   const org = await den.createOrg(await den.signUp("Guardrail owner"), "Self-hosted guardrail workspace")
   const owner = den.as(org.owner, org.orgId)
   const context = await owner("GET", "/v1/org")
   assert.equal(context.status, 200, summary(context))
-  assert.equal(field(context.body, "features", "bedrockGuardrails"), false)
+  assert.equal(field(context.body, "features", "bedrockGuardrails"), true)
 
-  const blocked = await owner("POST", path, create)
-  assert.equal(blocked.status, 403, summary(blocked))
-  assert.equal(field(blocked.body, "error"), "feature_disabled")
-  const input = { providerId: create.providerId, model, settings, credential: { kind: "aws_keys", secret: JSON.stringify({ accessKeyId: "fixture-access", secretAccessKey: "fixture-secret" }) } }
-  const blockedTest = await owner("POST", `${path}/test-connection`, input)
-  assert.equal(blockedTest.status, 403, summary(blockedTest))
-  assert.equal(forwarded, false)
-
-  assert.equal((await den.setFeature(org.orgId, "bedrockGuardrails", true)).status, 200)
   const created = await owner("POST", path, create)
   assert.equal(created.status, 201, summary(created))
   const providerPath = `${path}/${text(field(created.body, "inferenceProvider", "id"), "provider id")}`
+  const input = { providerId: create.providerId, model, settings, credential: { kind: "aws_keys", secret: JSON.stringify({ accessKeyId: "fixture-access", secretAccessKey: "fixture-secret" }) } }
+  const tested = await owner("POST", `${path}/test-connection`, input)
+  assert.equal(tested.status, 200, summary(tested))
+  assert.equal(forwarded, true)
 
   assert.equal((await den.setFeature(org.orgId, "bedrockGuardrails", false)).status, 200)
+  assert.equal(field((await owner("GET", "/v1/org")).body, "features", "bedrockGuardrails"), false)
+  const blocked = await owner("POST", path, create)
+  assert.equal(blocked.status, 403, summary(blocked))
+  assert.equal(field(blocked.body, "error"), "feature_disabled")
+  forwarded = false
+  const blockedTest = await owner("POST", `${path}/test-connection`, input)
+  assert.equal(blockedTest.status, 403, summary(blockedTest))
+  assert.equal(field(blockedTest.body, "error"), "feature_disabled")
+  assert.equal(forwarded, false)
+
   const renamed = await owner("PATCH", providerPath, { name: "Renamed provider", settings: { region: settings.region } })
   assert.equal(renamed.status, 200, summary(renamed))
   assert.deepEqual(field(renamed.body, "inferenceProvider", "settings"), settings)

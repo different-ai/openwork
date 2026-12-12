@@ -168,11 +168,13 @@ export async function deviceLoginStartupCache(seed: Seed) {
     trial: (mode: "default" | "same-url", bridgeReady = false) => runTrial(den, mode, bridgeReady, true),
     featureRequestMetadata: () => requestMetadata(den),
     async flagOffTrial() {
-      const selfHosted = await seed.den({
+      // Self-hosted defaults on now. Exercise the operator's explicit opt-out
+      // rather than relying on the deployment default or changing Cloud state.
+      const optedOutDen = await seed.den({
         org: { name: "Self-hosted startup cache diagnostic", admin: { name: "Startup Approver" }, members: {} },
         env: { DEN_DEPLOYMENT: "self_hosted", DEN_FEATURE_REMOTE_DESKTOP_DEVICE_LOGIN: "false" },
       });
-      return runTrial(selfHosted, "default", true, false);
+      return runTrial(optedOutDen, "default", true, false);
     },
     async [Symbol.asyncDispose]() { for (const profile of profiles) await remote({ operation: "cleanup", profile }); },
   };

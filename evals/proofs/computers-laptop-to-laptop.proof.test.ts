@@ -108,7 +108,7 @@ test("Maya runs work from Travel MacBook inside Studio Mac's sandbox without sha
     return carrying?.text ?? "";
   }
 
-  await step("before: Studio Mac is not taking work from other computers", async () => {
+  await step("Computers is on by default on self-hosted Den, but Studio Mac has not allowed incoming work", async () => {
     await settings(studio, studioAgent);
     await studio.see(sharing, wait);
     await sharingReady(false);

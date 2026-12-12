@@ -309,10 +309,12 @@ test("My Computers groups desktops, cloud, Workbot and shared computers without 
   assert.deepEqual((await tab("?tab=cloud&search=Sort%20fixture")).computers.map(({ id }) => id), [sharedCloud, readyCloud, failedCloud])
 })
 
-test("self-hosted without opt-in disables inventory and ignores machine keys; Cloud scopes keys by organization", async (t) => {
+test("self-hosted opt-out disables inventory and ignores machine keys; Cloud ignores the opt-out and scopes keys by organization", async (t) => {
   const { deployment } = env.features
   env.features.deployment = "self_hosted"
   t.after(() => { env.features.deployment = deployment })
+  const optedOut = await den.setFeature(other.orgId, "computers", false)
+  assert.equal(optedOut.status, 200, summary(optedOut))
   const id = await report(asOther, "other-field-mac", { machineKey: hardwareHash })
   const paths = [personal, `${personal}/${id}`, team, `${team}/${id}`]
   for (const path of paths) {

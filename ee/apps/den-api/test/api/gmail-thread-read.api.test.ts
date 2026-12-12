@@ -85,7 +85,7 @@ test("a blocked Google Workspace policy maps to 403 and policy_blocked", () => {
   })
 })
 
-test("self-hosted defaults block direct thread reads and hide the native thread tool", async (t) => {
+test("self-hosted enables thread reads by default and respects an explicit opt-out", async (t) => {
   const { deployment } = env.features
   t.after(() => {
     env.features.deployment = deployment
@@ -94,6 +94,13 @@ test("self-hosted defaults block direct thread reads and hide the native thread 
   env.features.deployment = "self_hosted"
   const { orgId, owner, api, connect } = await createReader("Self-hosted Gmail Reader")
   await connect([gmailRead])
+  const read = await api("GET", `${base}/gmail-thread/empty`)
+  assert.equal(read.status, 200, summary(read))
+  assert.deepEqual(read.body, { ok: true, threadId: "empty", messages: [] })
+  calls.length = 0
+
+  const disabled = await den.setFeature(orgId, "gmailThreadRead", false)
+  assert.equal(disabled.status, 200, summary(disabled))
   const denied = await api("GET", `${base}/gmail-thread/thread`)
   assert.equal(denied.status, 404, summary(denied))
   assert.deepEqual(denied.body, { error: "feature_disabled", feature: "gmailThreadRead" })

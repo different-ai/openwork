@@ -1,10 +1,10 @@
 # Cloud Automation runtime limits
 
-An owner can explicitly change the saved runtime of a Cloud **agent** Automation, up to 60 minutes. This is generally available on OpenWork Cloud and no longer has a Cloud rollout switch. On self-hosted deployments, `automationHourRuntime` remains off by default. Owner: `benjaminshafii`.
+An owner can explicitly change the saved runtime of a Cloud **agent** Automation, up to 60 minutes. This is generally available on OpenWork Cloud and no longer has a Cloud rollout switch. On self-hosted deployments, `automationHourRuntime` is on by default, but an explicit off setting still takes effect. Owner: `benjaminshafii`.
 
 ## Scope and operation
 
-On OpenWork Cloud, or with `automationHourRuntime` enabled for the caller on a self-hosted deployment, send `PATCH /v1/automations/{id}` with `{"maximumRuntimeMs":3600000}`. The existing owner and organization checks apply. Values must be integer milliseconds between 10,000 and 3,600,000. Desktop Automations and saved Workflow actions reject this setting. A Cloud Automation with a limit above 15 minutes cannot be moved to Desktop, run once on Desktop, or changed to a saved Workflow. Lower its Cloud limit to 15 minutes first; this restriction still applies if the setting is off on self-hosted.
+On OpenWork Cloud or on a self-hosted deployment where `automationHourRuntime` is on for the caller, send `PATCH /v1/automations/{id}` with `{"maximumRuntimeMs":3600000}`. The existing owner and organization checks apply. Values must be integer milliseconds between 10,000 and 3,600,000. Desktop Automations and saved Workflow actions reject this setting. A Cloud Automation with a limit above 15 minutes cannot be moved to Desktop, run once on Desktop, or changed to a saved Workflow. Lower its Cloud limit to 15 minutes first; this restriction still applies if the setting is off on self-hosted.
 
 A changed limit creates an immutable revision and contributes to its digest. The response, list, and existing Automation detail runtime display use the saved value. Already-created runs stay pinned to their original revision. Sending the same value again does not create another revision. Omission preserves the saved value, including when an older client edits the name or instructions.
 
@@ -14,7 +14,7 @@ A longer runtime allows more model/tool spending and keeps a concurrency slot oc
 
 ## What turning it off does on self-hosted deployments
 
-The self-hosted kill switch refuses further runtime edits. It does not rewrite saved revisions, shorten in-flight runs, or alter historical receipts. Ordinary edits remain available. To lower a saved limit, explicitly save the desired value while the feature is enabled, then disable it. Runs already admitted retain their pinned revision.
+Turning the feature off on self-hosted deployments refuses further runtime edits for the affected callers. It does not rewrite saved revisions, shorten in-flight runs, or alter historical receipts. Ordinary edits remain available. To lower a saved limit, explicitly save the desired value while the feature is enabled, then disable it. Runs already admitted retain their pinned revision.
 
 ## Deadlines that stay separate
 
@@ -37,6 +37,6 @@ node --conditions=development --import tsx --test --test-force-exit \
   test/automation-runtime.test.ts
 ```
 
-The API checks boot Den against disposable databases. They cover Cloud access without rollout setup, self-hosted rejection by default and opt-in, owner isolation, revision pinning, digest changes, bounds, preservation, and explicit lowering. The executor check uses an injected runner transport and a simulated clock: work continues beyond 15 minutes, an interrupted turn obtains fresh credentials under the same message ID, work can finish after 20 minutes, and a running turn is aborted at 60 minutes. It also verifies the unchanged 15-minute case. No live connectors or models are called; simulated time is not a wall-clock endurance test.
+The API checks boot Den against disposable databases. They cover Cloud access without rollout setup, self-hosted access by default and rejection after explicit opt-out, owner isolation, revision pinning, digest changes, bounds, preservation, and explicit lowering. The executor check uses an injected runner transport and a simulated clock: work continues beyond 15 minutes, an interrupted turn obtains fresh credentials under the same message ID, work can finish after 20 minutes, and a running turn is aborted at 60 minutes. It also verifies the unchanged 15-minute case. No live connectors or models are called; simulated time is not a wall-clock endurance test.
 
 When monitoring long runs, inspect run receipts for `execution_timed_out`, `lease_lost`, connection/model errors, duration, and queue pressure. A timeout is not evidence that connector writes were rolled back. Inspect retained step/provider evidence before deciding whether a retry is safe. Timeout paths may retain only the terminal event, so missing steps do not prove no side effects occurred.

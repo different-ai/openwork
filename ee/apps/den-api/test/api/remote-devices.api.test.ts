@@ -22,7 +22,7 @@ import { bootDen, field, list, summary, text } from "./harness.js"
  * Devices (feature `remoteDevices`): what a member, Workbot and an organization admin
  * see of the same registry, through the real routes and a real database.
  */
-const den = await bootDen()
+const den = await bootDen({ env: { DEN_DEPLOYMENT: "self_hosted" } })
 after(() => den.close())
 const { db } = await import("../../src/db.js")
 const { pruneRemoteDeviceEvents } = await import("../../src/remote-devices.js")
@@ -77,7 +77,7 @@ test("a desktop reports itself, and what changes afterwards is recorded once", a
   assert.ok(listed)
   assert.deepEqual(
     { id: listed.id, kind: listed.kind, provider: listed.provider, label: listed.label, access: listed.access, availability: listed.availability, appVersion: listed.appVersion, canRename: listed.canRename },
-    { id, kind: "desktop", provider: "openwork_desktop", label: "Milo's MacBook Pro", access: "mine", availability: "online", appVersion: "1.4.0", canRename: false },
+    { id, kind: "desktop", provider: "openwork_desktop", label: "Milo's MacBook Pro", access: "mine", availability: "online", appVersion: "1.4.0", canRename: true },
   )
   // A signed-in desktop would only report itself back, so it is disconnected, not removed.
   assert.deepEqual([listed.canRemove, listed.canDisconnect, listed.disconnectedAt], [false, true, null])
@@ -110,9 +110,15 @@ test("a desktop reports itself, and what changes afterwards is recorded once", a
   assert.equal((await asOwner("DELETE", `/v1/remote-devices/${id}`)).status, 404, "an admin does not manage someone's own computer")
   assert.equal((await asElsewhere("GET", `/v1/remote-devices/${id}`)).status, 404)
 
-  // Desktops name themselves.
-  const rename = await asMember("PATCH", `/v1/remote-devices/${id}`, { label: "Renamed" })
-  assert.equal(rename.status, 403, summary(rename))
+  assert.equal((await den.setFeature(orgId, "computers", false)).status, 200)
+  try {
+    const [restricted] = devicesOf(await asMember("GET", "/v1/remote-devices"))
+    assert.equal(restricted?.canRename, false)
+    const rename = await asMember("PATCH", `/v1/remote-devices/${id}`, { label: "Renamed" })
+    assert.equal(rename.status, 403, summary(rename))
+  } finally {
+    assert.equal((await den.setFeature(orgId, "computers", true)).status, 200)
+  }
 })
 
 test("the desktop and its runner are one computer, and a desktop that only registered a runner is listed too", async () => {

@@ -7,5 +7,5 @@ export default defineFeature({
   docs: "docs/features/gmail-thread-read/README.md",
   deployments: everywhere,
   graduatedOn: ["cloud"],
-  default: false,
+  default: true,
 })

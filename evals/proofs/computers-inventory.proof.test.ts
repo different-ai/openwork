@@ -19,7 +19,7 @@ const ruleSwitch = { testId: "computer-rules-run-code" };
 const rulesSummary = { testId: "computer-inventory-rules" };
 const wait = { timeoutMs: 90_000 };
 
-selfHostedTest("Maya and Priya still see the legacy self-hosted lists when Computers is off", async ({ world, user, probe, step, evidence }) => {
+selfHostedTest("Maya and Priya still see the legacy lists when a self-hosted operator turns Computers off", async ({ world, user, probe, step, evidence }) => {
   const maya = user.on(world.maya), priya = user.on(world.priya);
   const myPage = probe.on(world.maya), teamPage = probe.on(world.priya);
   const { devices, instanceId } = world;

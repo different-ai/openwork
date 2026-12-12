@@ -1,6 +1,6 @@
 # Slack components in messages from OpenWork (`slackRichMessages`)
 
-Generally available on Cloud without feature setup. On self-hosted Den, `slackRichMessages` is off by default and can be enabled in `/admin` › organization › Features.
+Generally available on Cloud without feature setup. On self-hosted Den, `slackRichMessages` is on by default and can be turned off in `/admin` › organization › Features.
 
 It needs the OpenWork app installed in Slack (`ee/apps/den-api/src/slack-assistant/README.md`). No new Slack scope and
 no manifest change: every component here is sent with `chat:write`, and interactivity was already on for feedback.
@@ -25,7 +25,7 @@ renderer (the sandbox's sample Slack), not by Slack.
 
 ![A status report with a table drawn by the sample renderer](./status-report.png)
 
-| Surface | Self-hosted default | Cloud or self-hosted with components enabled |
+| Surface | Self-hosted with components turned off | Default on Cloud and self-hosted |
 | --- | --- | --- |
 | Slack assistant, live reply | Streamed Markdown text and task updates | Unchanged. Components belong to the final answer |
 | Slack assistant, final answer | One `markdown` block, 300 character notification | Header, real table, divider, context, fields, link buttons, picture, and one question with choice buttons |
@@ -104,9 +104,8 @@ time with the surface and Slack's error code.
 
 ## Try it
 
-1. On self-hosted Den only, turn on **Slack: tables, buttons and sections in messages from OpenWork** in `/admin` › organization › Features.
-2. In a chat: "Send me my open issues on Slack as a table." The agent's `slack_send_as_bot` call lists `components`.
-3. In Slack: mention the app and ask for something tabular ("pipeline by stage"), or for a draft it should ask before
+1. In a chat: "Send me my open issues on Slack as a table." The agent's `slack_send_as_bot` call lists `components`.
+2. In Slack: mention the app and ask for something tabular ("pipeline by stage"), or for a draft it should ask before
    sending.
 
 Proof: `evals/proofs/slack-rich-messages.proof.test.ts` (Den, a sandbox organization and the sample Slack).

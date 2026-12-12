@@ -3,7 +3,11 @@ title: "Bedrock guardrails"
 description: "Configure and validate an administrator-selected Amazon Bedrock guardrail for requests routed through OpenWork AI Gateway."
 ---
 
-Bedrock guardrails are generally available on OpenWork Cloud. Guardrail configuration is optional for each Bedrock Runtime provider. On self-hosted deployments, the feature remains off by default.
+Bedrock guardrails are generally available on OpenWork Cloud and enabled by default on self-hosted deployments. Configuring a guardrail is optional for each Bedrock Runtime provider. Self-hosted deployments still respect an explicit opt-out.
+
+<Warning>
+After upgrading, a saved guardrail that was skipped because the feature was off by default will start applying unless a self-hosted opt-out still disables it. Review and test saved guardrail IDs and versions before upgrading. Providers with no saved guardrail are unchanged.
+</Warning>
 
 ## What this controls
 
@@ -30,7 +34,7 @@ Connecting a client's **MCP** integration alone does not route its model request
 1. Set up an [Amazon Bedrock provider](/ai-gateway/amazon-bedrock), with a region, an enabled model and either shared credentials or per-member IAM Identity Center sign-in.
 2. Create and test a guardrail in AWS. Publish a numbered version for a stable deployment; `DRAFT` is mutable and is better suited to evaluation.
 3. Confirm the guardrail's region and account access work with the actual credentials that Gateway will use. Start with the same region as the Runtime provider. Cross-account sharing and cross-region inference require additional AWS setup; do not infer support from a valid ARN alone.
-4. On self-hosted deployments only, have the operator enable Bedrock guardrails. Den API and Gateway must use the same feature configuration.
+4. On self-hosted deployments, use the same feature configuration on Den API and Gateway. To keep the feature off, set `DEN_FEATURE_BEDROCK_GUARDRAILS=false` on both (Helm: `config.features.bedrockGuardrails: false`).
 
 ## Find the guardrail ID and version in AWS
 

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
+import { parseFeatureEnvironment, resolveFeature } from "@openwork/features"
 import { bootDen, field, list, text } from "./harness.js"
 
 const key = "remoteDesktopDeviceLogin"
@@ -21,12 +22,28 @@ async function assertStartOff() {
   assert.equal(field(result.body, "error"), "invalid_client")
 }
 
-test("self-hosted device sign-in defaults off and retains organization and kill-switch policy", async () => {
-  assert.equal(await discover(), false)
+test("the self-hosted operator's explicit false wins over organization opt-in", () => {
+  const { problems, ...environment } = parseFeatureEnvironment({
+    DEN_DEPLOYMENT: "self_hosted",
+    DEN_FEATURE_REMOTE_DESKTOP_DEVICE_LOGIN: "false",
+  })
+  assert.deepEqual(problems, [])
+  const state = resolveFeature(key, { ...environment, rollouts: {}, overrides: { [key]: true } })
+  assert.equal(state.enabled, false)
+  assert.equal(state.source, "lock")
+})
+
+test("self-hosted device sign-in defaults on and retains deployment opt-out and kill-switch policy", async () => {
+  assert.equal(await discover(), true)
+  assert.equal((await start()).status, 200)
   const catalog = await den.asPlatformAdmin("GET", "/v1/admin/features")
   assert.equal(catalog.status, 200)
   assert.equal(field(catalog.body, "deployment"), "self_hosted")
   assert.ok(list(field(catalog.body, "features")).some((feature) => feature.key === key))
+
+  const disabled = await den.asPlatformAdmin("PUT", rolloutPath, { enabled: false, killed: false })
+  assert.equal(disabled.status, 200)
+  assert.equal(await discover(), false)
   await assertStartOff()
 
   const approver = await den.signUp("Device Approver")

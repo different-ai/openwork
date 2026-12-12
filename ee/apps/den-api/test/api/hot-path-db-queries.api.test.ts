@@ -724,7 +724,10 @@ test("GET /v1/me/desktop-config honors the self-hosted org rollout and always of
     env.features.deployment = deployment
   }
 
-  assert.equal((await den.setFeature(orgId, "ssoModelSignIn", true)).status, 200)
+  const restoreDefault = await den.asPlatformAdmin("PUT", `/v1/admin/organizations/${orgId}/capabilities`, {
+    capabilities: { ssoModelSignIn: null },
+  })
+  assert.equal(restoreDefault.status, 200, summary(restoreDefault))
   const disableForMemberOnly = await den.asPlatformAdmin("PUT", memberCapabilitiesPath, {
     capabilities: { ssoModelSignIn: false },
   })

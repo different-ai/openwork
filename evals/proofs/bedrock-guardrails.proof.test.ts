@@ -1,9 +1,9 @@
 import { expect } from "vitest";
 import { spec } from "@openwork/testkit";
-import { BEDROCK_NAME, bedrockGuardrailsCloudWorld, bedrockGuardrailsSelfHostedWorld } from "../worlds/bedrock-guardrails.ts";
+import { BEDROCK_NAME, bedrockGuardrailsCloudWorld, bedrockGuardrailsSelfHostedDisabledWorld } from "../worlds/bedrock-guardrails.ts";
 import { isRecord } from "../worlds/library.ts";
 
-const testSelfHosted = spec.world(bedrockGuardrailsSelfHostedWorld, { timeout: 600_000, resources: { surfaces: ["web"], services: ["den"] } });
+const testSelfHosted = spec.world(bedrockGuardrailsSelfHostedDisabledWorld, { timeout: 600_000, resources: { surfaces: ["web"], services: ["den"] } });
 const testCloud = spec.world(bedrockGuardrailsCloudWorld, { timeout: 600_000, resources: { surfaces: ["web"], services: ["den"] } });
 const WITHIN = 60_000;
 const IDENTIFIER = "abc123def456";
@@ -11,7 +11,7 @@ const VERSION = "3";
 const PAIR_ERROR = "Enter both the guardrail ID or ARN and its version, or leave both empty.";
 const ERROR_NOTICE = '[role="alert"][data-notice-tone="error"]';
 
-testSelfHosted("a self-hosted owner keeps the existing provider editor while Bedrock guardrails are disabled by default", async ({ world, user, probe, step, evidence }) => {
+testSelfHosted("a self-hosted owner keeps the existing provider editor while Bedrock guardrails are explicitly disabled", async ({ world, user, probe, step, evidence }) => {
   await step("before: Bedrock still offers its existing key and region settings", async () => {
     const { response, body } = await probe.api(world.den.admin, "/v1/org");
     expect(response.status).toBe(200);
@@ -24,7 +24,7 @@ testSelfHosted("a self-hosted owner keeps the existing provider editor while Bed
     evidence.recordAssertionEvidence("The existing provider editor is available", "Bedrock region us-east-1 and Save changes are visible.", region === 1);
     await user.screenshot();
   });
-  await step("the owner cannot see guardrail controls on the default self-hosted deployment", async () => {
+  await step("the owner cannot see guardrail controls after an explicit self-hosted opt-out", async () => {
     await user.notSee({ testId: "gateway-bedrock-guardrails" });
     const fields = (await probe.dom('[data-testid="gateway-setting-guardrailIdentifier"], [data-testid="gateway-setting-guardrailVersion"]')).elements.length;
     expect(fields).toBe(0);

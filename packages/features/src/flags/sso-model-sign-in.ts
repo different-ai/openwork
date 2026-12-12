@@ -10,5 +10,5 @@ export default defineFeature({
   docs: "docs/features/sso-model-sign-in/README.md",
   deployments: ["cloud", "self_hosted"],
   graduatedOn: ["cloud"],
-  default: false,
+  default: true,
 })

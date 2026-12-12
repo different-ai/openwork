@@ -34,6 +34,12 @@ type WorkCheck = { startedAt: number; endedAt: number | null; held: boolean };
 export async function remoteSessionOpenCodeClient(seed: Seed) {
   const den = await seed.den({ web: false, env: { DEN_DEPLOYMENT: "self_hosted" }, org: { name: "Release team", admin: { name: "Release Owner" } } });
   const organizationId = await seededOrganizationId(seed, den.admin);
+  if (!organizationId) throw new Error("Could not resolve the seeded organization.");
+  const disabled = await seed.api(den.admin, `/v1/admin/organizations/${organizationId}/capabilities`, {
+    method: "PUT",
+    body: JSON.stringify({ capabilities: { remoteSessionLiveSync: false } }),
+  });
+  if (!disabled.response.ok) throw new Error(`Opting out of live sync failed: HTTP ${disabled.response.status} ${disabled.text.slice(0, 300)}`);
   const apiUrl = den.ref.apiUrl;
 
   const tmp = seed.tmpPath("remote-session-opencode-client");

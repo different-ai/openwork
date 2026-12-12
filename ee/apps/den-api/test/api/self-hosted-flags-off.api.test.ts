@@ -21,10 +21,13 @@ async function status(pending: ReturnType<typeof admin>, expected: number) {
   return result.body
 }
 
-test("self-hosted keeps its defaults and opt-ins after Cloud graduation", async () => {
+test("self-hosted uses the new defaults while retaining explicit organization choices", async () => {
+  const optIn = new Set(["runnerDurableEngine", "automationSimpleReview", "workbotSettingsPage"])
+  const publicFeatures = await status(den.request(null, "GET", "/v1/features"), 200)
   for (const key of FEATURE_KEYS.filter((key) => featureGraduatedOn(key, "cloud"))) {
     const enabled = async () => field(await status(admin("GET", "/v1/org"), 200), "features", key)
-    assert.equal(await enabled(), false, key)
+    assert.equal(field(publicFeatures, "features", key), !optIn.has(key), key)
+    assert.equal(await enabled(), !optIn.has(key), key)
     await status(den.setFeature(orgId, key, true), 200)
     assert.equal(await enabled(), true, key)
     await status(den.setFeature(orgId, key, false), 200)

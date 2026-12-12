@@ -2,7 +2,7 @@
 
 - **Feature:** `bedrockGuardrails`
 - **Deployments:** `cloud`, `self_hosted`
-- **Availability:** Generally available on Cloud; off by default on self-hosted deployments.
+- **Availability:** Generally available on Cloud; on by default on self-hosted deployments, where explicit disablement is still respected.
 - **Author:** `benjaminshafii`
 - **Product guide:** [`packages/docs/cloud/security-controls/bedrock-guardrails.mdx`](../../../packages/docs/cloud/security-controls/bedrock-guardrails.mdx)
 - **Validation:** Complete the AWS validation below before relying on enforcement. No live AWS validation is claimed by this document.
@@ -14,6 +14,10 @@ Configure and validate the guardrail in an isolated environment first. An organi
 Gateway attaches the reference server-side before AWS authentication/signing on every supported Runtime operation: Converse, ConverseStream, InvokeModel and InvokeModelWithResponseStream. Translated Auto/Smart, Cursor, Claude Code and Codex requests ultimately use Converse/ConverseStream and must pass through the same attachment. The provider-test route applies the same policy to its short Converse request. Mantle is not supported: when the feature is on, configured guardrails are refused before egress, never silently ignored.
 
 This only covers the selected Gateway provider. It does not cover direct desktop engine connections, legacy provider configurations distributed to a client, OpenWork Models/OpenRouter, other providers, tools, or all device traffic. See the product guide's direct desktop section and its links to the current OpenCode configuration reference.
+
+### Upgrading a self-hosted deployment
+
+A saved guardrail that was skipped only because the feature defaulted to off starts applying after the upgrade. Review the saved ID or ARN and version, and validate the AWS principal before upgrading. Providers with no saved guardrail are unchanged. To preserve the off behavior across a deployment, set `DEN_FEATURE_BEDROCK_GUARDRAILS=false` on both Den API and Gateway (Helm: `config.features.bedrockGuardrails: false`). Existing explicit opt-outs still take effect under the normal precedence rules.
 
 ### Keeping enforcement independent of provider configuration
 
@@ -67,7 +71,7 @@ See the product guide's **What people see** section for the client-facing matrix
 
 ## Local proof and AWS validation
 
-The headless Den proof uses isolated, disposable services and synthetic provider settings; it does not call AWS. It checks that the default self-hosted editor hides the guardrail fields and a Cloud organization with no opt-in can reject an incomplete pair, save both values, and restore them after reopening and reloading. The screenshots illustrate the editor states.
+The headless Den proof uses isolated, disposable services and synthetic provider settings; it does not call AWS. It checks that the editor hides the guardrail fields on an explicitly opted-out self-hosted deployment, and that a Cloud organization with no opt-in can reject an incomplete pair, save both values, and restore them after reopening and reloading. The screenshots illustrate the editor states.
 
 ![Feature off: existing Bedrock provider editor](./flag-off.png)
 
@@ -211,7 +215,7 @@ Expected: each harmless call completes without intervention; the synthetic denie
 
 ### 3. Exercise Gateway with the same principal
 
-1. Start the branch-built evaluation Den/Gateway. Configure the Runtime provider with the tested region, guardrail ID and version; use the same AWS principal (or member permission set). Cloud does not need an opt-in. In a self-hosted evaluation, enable `bedrockGuardrails` for the evaluation organization, not just for a member. Grant the member access to the model and issue an evaluation Gateway key.
+1. Start the branch-built evaluation Den/Gateway. Configure the Runtime provider with the tested region, guardrail ID and version; use the same AWS principal (or member permission set). No opt-in is required. In a self-hosted evaluation, confirm that the organization has not explicitly disabled the feature and that Den API and Gateway agree. Grant the member access to the model and issue an evaluation Gateway key.
 2. Run provider **Test connection** and record its outcome. It sends a separate short Converse request and incurs AWS usage. If the guardrail intervenes, including an HTTP 200 response with `guardrail_intervened`, the test fails with `bedrock_guardrail_intervened` and the organization-blocked message; it must not report a successful connection. An accepted short prompt is not proof of every policy rule or runtime path.
 3. Set `GATEWAY_PROVIDER_BASE` to the evaluation Gateway's full provider prefix, and replace `BEDROCK_MODEL_ID` with that member's `gwm_` wire model alias from Gateway's model list. Leave the script's guardrail environment values in place; in Gateway mode it intentionally sends **no caller-selected guardrail**.
 

@@ -1,6 +1,6 @@
 # Computers
 
-`computers` is generally available on OpenWork Cloud and remains off by default on self-hosted deployments. Cloud rollout overrides no longer apply. Owner: `benjaminshafii`.
+`computers` is generally available on OpenWork Cloud and on by default on self-hosted deployments. Rollout overrides no longer apply on Cloud; self-hosted deployments can still turn Computers off. Owner: `benjaminshafii`.
 
 A computer is a place work can run: a personal Mac, PC or Linux desktop, a registered cloud computer, or Workbot's cloud computer. When Computers is available, Den shows one row per computer, and a chat can use its file and shell tools on another computer the same person owns: their other laptop through its sandbox, or their registered cloud computer. Admins can set access rules, revoke access, and view access activity.
 
@@ -248,7 +248,7 @@ Every allowed sender gets the same folders.
 
 ## Try it
 
-On OpenWork Cloud, open **My Computers** and **Manage > Computers** in Den without setting a rollout override. On a self-hosted deployment, enable `computers` for a test organization in `/admin` first.
+Open **My Computers** and **Manage > Computers** in Den. No rollout override is needed on OpenWork Cloud or on a self-hosted deployment using the default settings.
 
 Laptop to laptop: sign in to OpenWork on two computers as the same person. On the one that takes work, open **Settings > Devices**, turn on **Let my other computers run code here (in the sandbox)**, share a folder and allow the other computer. On the other, ask "List the files in my website folder on Studio Mac" using your computer's name. The chat asks for approval as it would locally.
 
@@ -258,7 +258,7 @@ Cloud: set `DAYTONA_API_KEY` or `FREESTYLE_API_KEY` for the local server and reg
 
 ## Turning it off on self-hosted deployments
 
-If the rollout is turned off on a self-hosted deployment, both Den pages return to their previous screens and the settings sections disappear. Member, source and runner routes return 404. Within about half a minute, `runs_on` and routing disappear on the next prompt, bound chats run locally again, and a computer that was taking work stops asking for it. The desktop stops sending the machine key and stops advertising that it can take work. Stored choices, rules, shared folders and machine keys stay.
+To turn Computers off on a self-hosted deployment, set `DEN_FEATURE_COMPUTERS=false` (the Helm setting is `config.features.computers: false`) or turn it off in `/admin` when no operator lock is set. Both Den pages return to their previous screens and the settings sections disappear. Member, source and runner routes return 404. Within about half a minute, `runs_on` and routing disappear on the next prompt, bound chats run locally again, and a computer that was taking work stops asking for it. The desktop stops sending the machine key and stops advertising that it can take work. Stored choices, rules, shared folders and machine keys stay.
 
 On OpenWork Cloud, admins can still turn off running code from other computers in Organization settings, and owners can still revoke access to their own computers.
 

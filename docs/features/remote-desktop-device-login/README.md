@@ -1,7 +1,7 @@
 # Remote desktop device sign-in
 
 - **Flag:** `remoteDesktopDeviceLogin`
-- **Deployments:** always on in OpenWork Cloud; **off by default** on self-hosted Den
+- **Deployments:** always on in OpenWork Cloud; **on by default** on self-hosted Den
 - **Owner:** [yomgui](https://github.com/yomgui)
 - **Client ID:** `openwork-desktop-device`
 
@@ -17,14 +17,12 @@ verification.
 
 ## Enable and try
 
-OpenWork Cloud needs no setup. On self-hosted Den, enable **Remote desktop device
-sign-in** for **everyone** on the deployment's `/admin` Features page, or set
-`config.features.remoteDesktopDeviceLogin: true` in Helm
-(`DEN_FEATURE_REMOTE_DESKTOP_DEVICE_LOGIN=true`). A self-hosted organization-only
-override cannot enable anonymous code starts. The self-hosted kill switch takes
-precedence; approval and redemption also check the approving member's effective
-feature setting. The approving user must be a member of the chosen organization
-on both deployments.
+No setup is needed on OpenWork Cloud or on self-hosted Den with default settings.
+An explicit self-hosted opt-out stays in effect. If a self-hosted deployment is
+off, an organization-only override cannot enable anonymous code starts. The
+self-hosted kill switch takes precedence, and approval and redemption also check
+the approving member's effective feature setting. The approving user must be a
+member of the chosen organization on both deployments.
 
 On the remote computer, start/activate the OpenWork desktop, then run its normal
 packaged executable with `login`. No separate Node installation, PATH setup or
@@ -169,10 +167,12 @@ engine configuration or plugins.
 
 ## Disabling on self-hosted Den
 
-On self-hosted Den, use **Turn off everywhere** in Features for the immediate
-server kill switch. New desktop starts are rejected, pending desktop decisions
-and redemptions cannot issue a session, and polling terminates with
-unsupported/failed. Cloud has no feature switch for device sign-in.
+To opt out on self-hosted Den, set `config.features.remoteDesktopDeviceLogin: false`
+in Helm (`DEN_FEATURE_REMOTE_DESKTOP_DEVICE_LOGIN=false`). For an immediate opt-out
+without a restart, use **Turn off everywhere** in `/admin` → Features. New desktop
+starts are rejected, pending desktop decisions and redemptions cannot issue a
+session, and polling terminates with unsupported/failed. Cloud has no feature
+switch for device sign-in.
 
 Codes are not restarted under `openwork-cli`. Approval metadata is captured only
 from the successful atomic claim and kept in request-scoped state, cleared in
@@ -210,7 +210,7 @@ Cloud GA does not change SSO policy: a password session cannot approve an
 SSO-required organization, and a fresh device session inherits the approving
 session's actual provider and original authentication time. The device sign-in
 API tests cover Cloud discovery, organization approval and redemption, plus the
-self-hosted default-off and kill-switch behavior.
+self-hosted default-on, explicit opt-out, and kill-switch behavior.
 
 ## Watch and limits
 

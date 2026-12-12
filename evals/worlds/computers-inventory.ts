@@ -35,7 +35,10 @@ export function selfHostedComputersInventoryWorld(seed: Seed) {
 async function inventoryWorld(seed: Seed, deployment: "cloud" | "self_hosted") {
   const stack = new AsyncDisposableStack();
   try {
-    const den = await seed.den({ web: true, env: { DEN_DEPLOYMENT: deployment }, org: {
+    const den = await seed.den({ web: true, env: {
+      DEN_DEPLOYMENT: deployment,
+      ...(deployment === "self_hosted" ? { DEN_FEATURE_COMPUTERS: "false" } : {}),
+    }, org: {
       name: "Northwind Labs", admin: { name: "Platform operator", email: "operator@northwind.test" },
       members: {
         priya: { name: "Priya Nair", email: "priya@northwind.test" }, maya: { name: "Maya Okafor", email: "maya@northwind.test" },
@@ -122,7 +125,7 @@ async function inventoryWorld(seed: Seed, deployment: "cloud" | "self_hosted") {
 
     const { token } = z.object({ token: z.string() }).parse(await send(maya, "/v1/session-runners/token", "POST", {
       runnerId: mayaInstallId, protocolVersion: 1, supportedExecutionTargets: ["desktop"], appVersion, platform: "darwin", concurrency: 1,
-      capabilities: ["remote_session_v1", "remote_session_control_v1", "remote_session_access_v1", COMPUTER_SHELL_RUNNER_CAPABILITY],
+      capabilities: ["remote_session_v1", "remote_session_control_v1", "remote_session_access_v1", "remote_session_choice_v1", COMPUTER_SHELL_RUNNER_CAPABILITY],
     }));
     await send({ ...maya, token }, "/v1/session-runners/inventory", "PUT", {
       computer: { label: computerNames.mayaMac, platform: "darwin", appVersion },

@@ -60,7 +60,11 @@ listed without a TypeSafe key or while the feature is off.
 
 ## Bedrock guardrails
 
-Cloud supports guardrails by default. Self-hosted operators can opt in with `bedrockGuardrails`.
+Bedrock guardrails are standard on Cloud and on by default on self-hosted deployments.
+Self-hosted operators can explicitly opt out with `DEN_FEATURE_BEDROCK_GUARDRAILS=false`
+on Den API and Gateway. On upgrade, a saved guardrail previously skipped because the
+feature was implicitly off will start applying unless an explicit opt-out still applies.
+Review saved identifiers and versions before upgrading.
 Gateway attaches an administrator-selected `settings.guardrailIdentifier`
 and `settings.guardrailVersion` to Amazon Bedrock Runtime requests before authentication
 or SigV4 signing. It covers native Converse, ConverseStream, InvokeModel and

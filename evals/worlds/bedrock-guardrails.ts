@@ -5,7 +5,7 @@ import { enableOrganizationCapabilities } from "./organization-capabilities.ts";
 
 export const BEDROCK_NAME = "Bedrock guardrail proof";
 
-export function bedrockGuardrailsSelfHostedWorld(seed: Seed) {
+export function bedrockGuardrailsSelfHostedDisabledWorld(seed: Seed) {
   return bedrockGuardrailsWorld(seed, "self_hosted");
 }
 
@@ -22,7 +22,11 @@ async function bedrockGuardrailsWorld(seed: Seed, deployment: "cloud" | "self_ho
   const stack = new AsyncDisposableStack();
   try {
     const gateway = await gatewayEnvironment("https://bedrock-runtime.us-east-1.amazonaws.com");
-    const env = { ...gateway.env, DEN_DEPLOYMENT: deployment };
+    const env = {
+      ...gateway.env,
+      DEN_DEPLOYMENT: deployment,
+      ...(deployment === "self_hosted" ? { DEN_FEATURE_BEDROCK_GUARDRAILS: "false" } : {}),
+    };
     const den = stack.use(await seed.den({ env, org: { name: "Guardrail proof", admin: { name: "Gateway owner" } } }));
     if (!den.database) throw new Error("The Bedrock proof needs its disposable local database.");
     await startAcmeGateway(stack, den.database.url, { baseUrl: gateway.baseUrl, env });

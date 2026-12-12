@@ -2,7 +2,7 @@
 
 - Feature: `slackFileUploads`
 - Cloud: generally available; no feature setup required
-- Self-hosted: off by default; opt in with `slackFileUploads`
+- Self-hosted: on by default; administrators can turn off `slackFileUploads`
 - Author: `benjaminshafii`
 
 ## What changes
@@ -79,9 +79,8 @@ apps made by guided setup do not rotate tokens.
 
 ## How to try it
 
-1. On self-hosted Den only, turn `slackFileUploads` on in `/admin` › Features.
-2. Make sure the Slack connection requests `files:write`, then reconnect Slack to grant it.
-3. In the desktop app (OpenCode v2), ask: "Upload chart-1.png to #channel in Slack."
+1. Make sure the Slack connection requests `files:write`, then reconnect Slack to grant it.
+2. In the desktop app (OpenCode v2), ask: "Upload chart-1.png to #channel in Slack."
    Use a test channel you belong to. Approve the prompt, then check the post in Slack.
 
 ## Blocking uploads
@@ -90,9 +89,10 @@ On Cloud, administrators can block **Send files to connected accounts** or block
 `slack_upload_files` in the Slack connection's tool rules. GA does not bypass
 these controls or the member's upload approval.
 
-On self-hosted Den, turning the feature off also removes the catalog entry and
-makes the Den route answer 404 `feature_disabled`. The desktop tool stays listed
-but reports that uploads are unavailable. Files already posted stay in Slack.
+On self-hosted Den, turning `slackFileUploads` off in `/admin` › Features removes
+the catalog entry and makes the Den route answer 404 `feature_disabled`. The
+desktop tool stays listed but reports that uploads are unavailable. Files already
+posted stay in Slack.
 
 ## What to watch
 
@@ -106,7 +106,7 @@ but reports that uploads are unavailable. Files already posted stay in Slack.
 ## Verification
 
 - `ee/apps/den-api/test/api/slack-file-uploads.api.test.ts`: the Cloud route works without rollout setup and still requires a Slack connection.
-- `ee/apps/den-api/test/api/slack-features-self-hosted.api.test.ts`: self-hosted defaults and opt-in behavior.
+- `ee/apps/den-api/test/api/slack-features-self-hosted.api.test.ts`: self-hosted defaults and opt-out behavior.
 - `ee/apps/den-api/test/slack-upload-transport.test.ts`: exact bytes, upload order and one completion for all files.
 - `ee/apps/den-api/test/slack-upload-transport-failures.test.ts`: rejected upload URLs, failed transfers and completion outcomes without retries.
 - `ee/apps/den-api/test/slack-upload-route.test.ts`: multipart validation, feature gating and channel or thread sharing.

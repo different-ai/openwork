@@ -58,7 +58,12 @@ test("Cloud graduation ignores stale controls while self-hosted keeps its rollou
     })
     const local = { ...base, deployment: "self_hosted" } as const
     assert.ok(rolloutCatalogKeys(local.deployment).includes(key))
-    assert.equal(resolveFeature(key, local).enabled, false)
+    const optIn = key === "runnerDurableEngine" || key === "automationSimpleReview" || key === "workbotSettingsPage"
+    assert.equal(resolveFeature(key, local).enabled, !optIn, key)
+    assert.equal(resolveFeature(key, { ...local, rollouts: { [key]: { enabled: false, killed: false } } }).enabled, false, key)
+    assert.equal(resolveFeature(key, { ...local, overrides: { [key]: false } }).enabled, false, key)
+    assert.equal(resolveFeature(key, { ...local, memberOverrides: { [key]: false } }).enabled, false, key)
+    assert.equal(resolveFeature(key, { ...local, locks: { [key]: false }, overrides: { [key]: true } }).enabled, false, key)
     assert.equal(resolveFeature(key, { ...local, memberOverrides: { [key]: true } }).enabled, true)
     assert.equal(resolveFeature(key, { ...local, locks: { [key]: true }, rollouts: { [key]: { enabled: true, killed: true } } }).enabled, false)
   }
