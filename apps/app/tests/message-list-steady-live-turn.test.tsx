@@ -121,7 +121,10 @@ test("compact activity folds routine work and receipts together without hiding p
   await render(messages)
   const rail = container.querySelector<HTMLButtonElement>('[data-testid="live-work-rail"]')
   expect(rail?.querySelector("[data-activity-label]")?.textContent).toBe("Running a command")
-  expect(rail?.textContent).toContain("2 steps")
+  expect(rail?.textContent).not.toContain("steps")
+  expect(rail?.textContent).not.toContain("Private values used")
+  expect(rail?.getAttribute("aria-label")).toContain("2 steps")
+  expect(container.querySelector("[data-activity-stats]")).toBeNull()
   expect(rail?.textContent).toContain("1 unfinished")
   expect(rail?.getAttribute("aria-expanded")).toBe("false")
   expect(container.textContent).toContain(answer)
@@ -130,7 +133,7 @@ test("compact activity folds routine work and receipts together without hiding p
   expect(container.textContent).toContain("EXAMPLE_KEY")
   const turn = messages[1]!
   await render([messages[0]!, { ...turn, parts: [...turn.parts, { type: "dynamic-tool", toolName: "skill", toolCallId: "skill", state: "output-available", input: { id: "review" }, output: "ok" }] }])
-  expect(rail?.textContent).toContain("3 steps")
+  expect(container.querySelector("[data-activity-stats]")?.textContent).toContain("3 steps")
   expect(rail?.getAttribute("aria-expanded")).toBe("true")
   expect(container.textContent).toContain("Skill · Review")
   await render([messages[0]!, { ...turn, parts: [...turn.parts,
@@ -138,7 +141,7 @@ test("compact activity folds routine work and receipts together without hiding p
     { type: "dynamic-tool", toolName: "execute", toolCallId: "script", state: "output-available", input: {}, output: "ok", callProviderMetadata: { openwork: { codeMode: { calls: [{ tool: "opencode_models", status: "completed" }] } } } },
   ] }])
   expect(rail?.getAttribute("aria-expanded")).toBe("true")
-  expect(rail?.textContent).toContain("4 steps")
+  expect(container.querySelector("[data-activity-stats]")?.textContent).toContain("4 steps")
   expect(rail?.querySelector("[data-activity-label]")?.textContent).toMatch(/^Searching/)
   expect(rail?.textContent).not.toContain("private search")
   await render([messages[0]!, { ...turn, parts: [...turn.parts,
@@ -147,7 +150,7 @@ test("compact activity folds routine work and receipts together without hiding p
   ] }])
   expect(container.textContent).not.toContain("Used private values")
   expect(container.querySelectorAll('[data-testid="session-private-value-receipt"]')).toHaveLength(1)
-  expect(rail?.textContent).toContain("3 steps")
+  expect(container.querySelector("[data-activity-stats]")?.textContent).toContain("3 steps")
   await act(async () => rail?.click())
   expect(container.textContent).toContain(answer)
   expect(container.querySelector("[data-live-steps]")?.textContent ?? container.textContent).toMatch(/fail|couldn.t/i)

@@ -1520,27 +1520,28 @@ function StepRun({ label, count, children, compact = false, live = false, receip
   const [open, setOpen] = React.useState(false)
 
   return (
-    <Collapsible open={open} onOpenChange={setOpen} className="flex w-full flex-col gap-2">
+    <Collapsible open={open} onOpenChange={setOpen} className={cn("flex w-full flex-col gap-2", compact && live && "-mt-1")}>
       <div className="mx-auto flex w-full max-w-3xl px-2 md:px-10">
         <CollapsibleTrigger
-          className={cn("group flex min-h-6 min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground", compact && "min-h-8 w-full rounded-md focus-visible:ring-2 focus-visible:ring-ring/40")}
+          className={cn("group flex min-h-6 min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground", compact && "w-fit max-w-full gap-2 rounded-full bg-muted/70 px-3 py-1.5 text-foreground/80 ring-1 ring-inset ring-foreground/5 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 motion-reduce:transition-none")}
           data-compact-live={live && compact ? "" : undefined}
           aria-label={`${summary}${!compact && count ? `, ${count}` : ""}. ${open ? "Hide steps" : "Show steps"}`}
           data-testid={live ? "live-work-rail" : "completed-work-rail"}
           onClick={() => { if (compact && !open) markFeatureUsed("compactChatActivity") }}
         >
           {compact ? <>
-            <TrailingChevron open={open} className="size-3.5" />
-            <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5 text-start">
-              <span key={label} data-activity-label="" className="min-w-0 truncate text-sm motion-safe:animate-in motion-safe:fade-in-50 motion-safe:slide-in-from-bottom-0.5 motion-safe:duration-200 motion-safe:ease-out">{label}</span>
-              {receiptLabel && <span className="text-xs">{receiptLabel}</span>}
-            </span>
-            {count && <span className="inline-flex shrink-0 items-center tabular-nums">{count}{live && <LiveClock />}</span>}
-          </> : <><span className="text-start">{summary}</span><TrailingChevron open={open} /></>}
+            {live && <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-blue-9 motion-safe:animate-pulse" />}
+            <span key={label} data-activity-label="" className="min-w-0 truncate font-medium motion-safe:animate-in motion-safe:fade-in-50 motion-safe:slide-in-from-bottom-0.5 motion-safe:duration-200 motion-safe:ease-out">{label}</span>
+            {unfinished > 0 && <span className="shrink-0 border-s border-foreground/15 ps-2 text-amber-11">{unfinished} unfinished</span>}
+          </> : <span className="text-start">{summary}</span>}
+          <TrailingChevron open={open} />
         </CollapsibleTrigger>
       </div>
       <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height,opacity] duration-200 ease-out data-starting-style:h-0 data-ending-style:h-0 data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none [&[hidden]:not([hidden='until-found'])]:hidden">
-        <div className={compact ? "relative space-y-2 pb-2 ps-5 before:absolute before:inset-y-0 before:start-[15px] before:w-px before:bg-foreground/10 md:before:start-[47px]" : "contents"}>
+        <div className={compact ? "relative mx-auto max-w-3xl space-y-2 pb-2 ps-8 before:absolute before:inset-y-0 before:start-[23px] before:w-px before:bg-foreground/10 md:before:start-[55px]" : "contents"}>
+          {compact && count && <div data-activity-stats="" className="flex items-center px-2 text-xs tabular-nums text-muted-foreground md:px-10">
+            {count}{live && <LiveClock />}
+          </div>}
           {children}
           {ReceiptList && receipts.length > 0 && <ReceiptList sessionId={sessionId} receipts={receipts} />}
         </div>
