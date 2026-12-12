@@ -1,0 +1,40 @@
+# Synthetic on-prem profile. Provision the referenced resources in the release namespace.
+config:
+  databaseMode: mysql
+  tenancy:
+    ownerEmails: admin@example.org
+  public:
+    webOrigin: https://openwork.example.org
+    authCallbackUrl: https://openwork.example.org
+    gatewayPublicBaseUrl: https://models.example.org
+  internal:
+    gatewayProxyBaseUrl: https://models.example.org
+
+# Use an operator-managed model endpoint, not the chart-managed Gateway.
+gateway:
+  enabled: false
+
+# Required keys: DATABASE_URL, BETTER_AUTH_SECRET, DEN_DB_ENCRYPTION_KEY.
+# DATABASE_URL must point to the external MySQL host (e.g. mysql.example.org)
+# with sslmode=verify-full. For first-owner setup, also supply DEN_INITIAL_ADMIN_BOOTSTRAP_CODE.
+secret:
+  create: false
+  existingSecret: openwork-on-prem-secrets
+
+customCa:
+  enabled: true
+  existingConfigMap: openwork-internal-ca
+  key: ca.crt
+
+ingress:
+  enabled: true
+  className: nginx
+  web:
+    host: openwork.example.org
+  api:
+    # Den Web proxies API traffic on the same origin.
+    enabled: false
+  tls:
+    - hosts:
+        - openwork.example.org
+      secretName: openwork-ingress-tls

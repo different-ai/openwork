@@ -63,7 +63,7 @@ spec:
       {{- end }}
       containers:
         - name: inference
-          image: "{{ $gateway.image.repository }}:{{ include "openwork-ee.imageTag" (dict "root" . "componentTag" $gateway.image.tag) }}"
+          image: {{ include "openwork-ee.image" (dict "root" . "image" $gateway.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: http

@@ -198,7 +198,7 @@ export function buildInputPatterns(target, options = {}) {
       ".vercelignore", ".github/workflows/review-app-deploy.yml",
     ]; break;
     case "helm": patterns = [
-      "packaging/**", ".devcontainer/**", "scripts/tests/node-runtime-baseline.test.mjs",
+      "packaging/**", ".devcontainer/**", "scripts/tests/node-runtime-baseline.test.mjs", "scripts/helm-handoff/**",
       // The published chart lists every feature key, written at packaging time.
       "packages/features/**", "scripts/features-sync.mjs",
       "apps/server/package.json", "apps/desktop/package.json", EE_WORKFLOW, EE_SELECTION,

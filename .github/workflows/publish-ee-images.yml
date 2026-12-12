@@ -148,6 +148,14 @@ jobs:
           pnpm install --frozen-lockfile --filter "@openwork/features"
           node scripts/features-sync.mjs --chart
 
+      - name: Verify Helm handoff against the release chart
+        if: ${{ steps.inputs.outputs.affected == 'true' }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/helm-handoff-venv"
+          export PATH="$RUNNER_TEMP/helm-handoff-venv/bin:$PATH"
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
+          python3 -m unittest discover -s scripts/helm-handoff
+
       - name: Lint chart
         if: ${{ steps.inputs.outputs.affected == 'true' }}
         run: helm lint packaging/helm/openwork-ee
