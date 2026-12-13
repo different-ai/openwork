@@ -1,0 +1,40 @@
+.hero {
+  position: relative;
+}
+
+/* Follow the first grid row so wrapping text and the phone form move the fold with them. */
+.hero::before {
+  content: "";
+  position: absolute;
+  grid-row: 1 / 2;
+  z-index: -1;
+  pointer-events: none;
+  right: -24px;
+  --overhang: 141px;
+  bottom: calc(-1 * var(--overhang));
+  width: min(82vw, 320px);
+  height: 300px;
+  background: url("/home-fold-mobile.webp") right bottom / 100% 100% no-repeat;
+}
+
+/* Leave the single-line trust badges on plain paper. */
+@media (min-width: 393px) and (max-width: 639px) {
+  .hero::before {
+    --overhang: 234px;
+  }
+}
+
+/* On phones the next section follows immediately, without a prompt card. */
+.hero:has(> :only-child)::before {
+  mask-image: linear-gradient(to top, transparent calc(var(--overhang) - 80px), black var(--overhang));
+}
+
+@media (min-width: 1024px) {
+  .hero::before {
+    right: min(-24px, 50% - 50vw);
+    --overhang: 148px;
+    width: min(56vw, 800px);
+    height: 760px;
+    background-image: url("/home-fold.webp");
+  }
+}
