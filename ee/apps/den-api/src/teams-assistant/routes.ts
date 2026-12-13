@@ -26,6 +26,7 @@ export function registerTeamsAssistantRoutes<T extends Env>(app: Hono<T>, deps: 
       "x-mcp": false,
       tags: ["Webhooks"],
       summary: "Receive Microsoft Teams bot activities",
+      description: "Verifies Bot Framework requests and accepts direct messages, mentions and card actions from authorized members of the configured Teams tenant.",
       security: [],
       responses: {
         200: jsonResponse("Activity acknowledged.", okSchema),
