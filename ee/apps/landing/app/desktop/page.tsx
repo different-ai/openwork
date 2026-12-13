@@ -1,3 +1,4 @@
+import { DemoFrame } from "../../components/lp-demo-frame";
 import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
@@ -10,7 +11,6 @@ import { LpCopyIcon } from "../../components/lp-copy";
 import { LpDemoDesktop } from "../../components/lp-demo-desktop";
 import {
   LpFact,
-  LpPreviewFrame,
   LpProductCta,
   LpProductHeading,
   LpProductHero,
@@ -112,32 +112,29 @@ export default async function DesktopPage() {
 
       <LpProductHero
         id="desktop-heading"
-        label="Desktop App"
+        label="OpenWork Desktop"
         badge="Free and open source"
         lines={["An AI agent that works on your computer."]}
-        sub="Open a folder. Ask OpenWork to clean up a spreadsheet or turn your notes into a report. Review the result right in that folder. No OpenWork account needed."
+        sub="Open a folder and ask OpenWork to clean up a spreadsheet. Local file work needs no OpenWork account. Sign in to save and share dashboards."
         actions={
           <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
             <div className="flex flex-col gap-3 sm:flex-row">
               <DownloadLink className="lp-pill-primary">Download OpenWork</DownloadLink>
-              <a href={GITHUB_URL} target="_blank" rel="noreferrer" className="lp-pill-secondary">
-                View on GitHub
+              <a href="#first-task" className="lp-pill-secondary">
+                See how to run your first task
               </a>
             </div>
             <span className="text-[13px] text-[var(--lp-muted)]">macOS, Windows and Linux.</span>
           </div>
         }
       >
-        <LpPreviewFrame label="OpenWork desktop app preview" tall>
+        <DemoFrame label="OpenWork desktop app preview" hint="Open invoices.xlsx, sort the rows, then open the dashboard." tall>
           <LpDemoDesktop />
-        </LpPreviewFrame>
-        <p className="mt-3 text-[13px] text-[var(--lp-muted)]">
-          Open the spreadsheet or try the interactive “Invoices by client” artifact.
-        </p>
+        </DemoFrame>
       </LpProductHero>
 
-      <section aria-label="How to run your first task" className="mt-16 grid gap-6 md:mt-[72px] md:grid-cols-3">
-        <LpStep number="01" title="Pick a folder">
+      <section id="first-task" aria-label="How to run your first task" className="mt-16 grid scroll-mt-28 gap-6 md:mt-[72px] md:grid-cols-3">
+        <LpStep number="01" title="Open a folder in OpenWork">
           <LpStepCard>
             <span className="flex items-center gap-2 text-sm font-medium text-[#111827]">
               <Folder size={16} strokeWidth={1.5} aria-hidden="true" /> April invoices
@@ -152,13 +149,15 @@ export default async function DesktopPage() {
             <ModelRow mark={<BrandLogo name="anthropic" className="h-4 w-4 text-[#191919]" />} label="Add an API key" />
           </LpStepCard>
         </LpStep>
-        <LpStep number="03" title="Run a task">
+        <LpStep number="03" title="Ask for a summary">
           <LpStepCard mono>
-            <span className="text-[var(--lp-ink)]">&gt; Remove duplicates and total by client</span>
-            <span className="text-[var(--lp-muted)]">Read invoices.xlsx · 212 rows</span>
-            <span className="text-[#047857]">✓ Updated invoices.xlsx · 203 rows</span>
+            <span className="text-[var(--lp-ink)]">&gt; Summarize this folder without changing any files.</span>
+            <span className="text-[var(--lp-muted)]">Review the summary in chat.</span>
           </LpStepCard>
         </LpStep>
+        <p className="text-sm md:col-span-3">
+          <FactLink href="/docs/desktop-app/first-task">Read the first-task guide</FactLink> · <FactLink href="/docs/dashboards/overview">Build an artifact</FactLink>
+        </p>
       </section>
 
       <section aria-labelledby="features-heading" className="mt-24 md:mt-32">

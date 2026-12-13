@@ -51,6 +51,7 @@ export function LandingAnalytics() {
         if (decorated !== anchor.href) {
           anchor.href = decorated;
         }
+        if (url.pathname.startsWith("/dashboard/") || url.pathname === "/organization") return;
         capturePosthogEvent("cloud_signup_clicked", {
           source_path: sourcePath,
           target_path: url.pathname,

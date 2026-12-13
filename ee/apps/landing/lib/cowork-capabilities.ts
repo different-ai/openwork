@@ -101,7 +101,7 @@ export const capabilityGroups: CapabilityGroup[] = [
         cells: {
           enterprise: yes(claudeWorkSources.dispatch, "After Dispatch, use Devices in Claude Mobile to start a Cowork task. Computer access must be enabled, with Claude Desktop open and the computer awake. HIPAA-configured organizations cannot use cloud Cowork."),
           thirdParty: no(A.matrix, "The third-party desktop deployment does not include mobile access."),
-          openwork: yes("/roadmap#across-apps", "Ask Workbot in a phone browser to start a remote session on a connected computer. The computer must be online and allow access. No native iPhone app is required.")
+          openwork: yes("/workbot", "Ask Workbot in a phone browser to start a remote session on a connected computer. The computer must be online and allow access. No native iPhone app is required.")
         }
       },
       {

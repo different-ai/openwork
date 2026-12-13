@@ -15,6 +15,7 @@ export type ActivePage =
   | "connect"
   | "ai-gateway"
   | "desktop"
+  | "workbot"
   | "cloud"
   | "dashboard"
   | "docs"
@@ -39,6 +40,7 @@ const PRODUCT_PAGE_HREF: Partial<Record<ActivePage, string>> = {
   connect: "/connect",
   "ai-gateway": "/ai-gateway",
   desktop: "/desktop",
+  workbot: "/workbot",
   cloud: "/cloud"
 };
 
@@ -65,13 +67,8 @@ export function SiteNav(props: Props) {
     { href: "/docs", label: "Docs", key: "docs", newTab: true },
     { href: "/roadmap", label: "Roadmap", key: "roadmap" }
   ];
-  const productsActive =
-    props.active === "connect" ||
-    props.active === "ai-gateway" ||
-    props.active === "desktop" ||
-    props.active === "cloud";
-
   const activeProductHref = props.active ? PRODUCT_PAGE_HREF[props.active] : undefined;
+  const desktopPrimaryClass = "lp-pill-primary lp-pill-sm !hidden lg:!inline-flex";
 
   const opensInNewTab = (item: NavItem) =>
     item.newTab || /^(?:https?:\/\/)/.test(item.href);
@@ -95,7 +92,7 @@ export function SiteNav(props: Props) {
           </Link>
 
           <nav className="hidden items-center justify-start gap-7 pl-10 text-[14px] font-normal lg:flex">
-            <ProductsMenu active={productsActive} currentHref={activeProductHref} />
+            <ProductsMenu currentHref={activeProductHref} />
             {navItems.map(item => (
               <Link
                 key={item.key}
@@ -127,12 +124,16 @@ export function SiteNav(props: Props) {
               {props.stars}
             </a>
             {prioritizeDemo ? (
-              <a href={callHref} className="lp-pill-primary lp-pill-sm !hidden lg:!inline-flex">
+              <a href={callHref} className={desktopPrimaryClass}>
                 Book a demo
               </a>
+            ) : activeProductHref && mobilePrimaryHref !== "/download" ? (
+              <Link href={mobilePrimaryHref} className={desktopPrimaryClass}>
+                {mobilePrimaryLabel}
+              </Link>
             ) : (
-              <DownloadLink className="lp-pill-primary lp-pill-sm !hidden lg:!inline-flex">
-                Download OpenWork
+              <DownloadLink className={desktopPrimaryClass}>
+                {activeProductHref ? mobilePrimaryLabel : "Download OpenWork"}
               </DownloadLink>
             )}
             <button
@@ -164,7 +165,10 @@ export function SiteNav(props: Props) {
                   onClick={() => setMobileOpen(false)}
                 >
                   <product.icon size={16} strokeWidth={1.5} aria-hidden="true" />
-                  {product.name}
+                  <span>
+                    {product.name}
+                    {product.key === "workbot" && <span className="block text-[13px] font-normal text-[var(--lp-muted)]">{product.line}</span>}
+                  </span>
                 </Link>
               ))}
               <div className="mx-4 my-2 border-t border-[var(--lp-border)]" />
@@ -225,10 +229,11 @@ export function SiteNav(props: Props) {
   );
 }
 
-function ProductsMenu({ active, currentHref }: { active: boolean; currentHref?: string }) {
+function ProductsMenu({ currentHref }: { currentHref?: string }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const openedByHover = useRef(false);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const panelId = useId();
 
@@ -281,6 +286,7 @@ function ProductsMenu({ active, currentHref }: { active: boolean; currentHref?: 
       onPointerEnter={event => {
         if (event.pointerType !== "mouse") return;
         cancelClose();
+        if (!open) openedByHover.current = true;
         setOpen(true);
       }}
       onPointerLeave={event => {
@@ -302,9 +308,14 @@ function ProductsMenu({ active, currentHref }: { active: boolean; currentHref?: 
         type="button"
         aria-expanded={open}
         aria-controls={panelId}
-        onClick={() => setOpen(current => !current)}
+        onClick={event => {
+          cancelClose();
+          const keepOpen = event.detail > 0 && openedByHover.current;
+          openedByHover.current = false;
+          setOpen(current => keepOpen || !current);
+        }}
         className={`inline-flex items-center gap-1.5 rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--lp-ink)] ${
-          active || open
+          currentHref || open
             ? "text-[#011627]"
             : "text-gray-600 transition-colors hover:text-[#011627]"
         }`}
@@ -322,7 +333,7 @@ function ProductsMenu({ active, currentHref }: { active: boolean; currentHref?: 
         hidden={!open}
         className="absolute left-[-18px] top-full z-30 pt-3"
       >
-        <ul className="lp-products-menu w-[420px] rounded-2xl bg-white p-2">
+        <ul className="lp-products-menu max-h-[calc(100dvh-110px)] w-[420px] overflow-y-auto rounded-2xl bg-white p-2">
           {PRODUCT_MENU.map(product => (
             <li key={product.key} className={product.key === "desktop-app" ? "mb-1 border-b border-[var(--lp-border)] pb-1" : undefined}>
               <Link

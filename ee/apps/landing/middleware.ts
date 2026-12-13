@@ -9,6 +9,7 @@ export const config = {
     "/connect",
     "/ai-gateway",
     "/desktop",
+    "/workbot",
     "/cloud",
     "/pricing",
     "/enterprise",

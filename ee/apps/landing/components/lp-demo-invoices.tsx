@@ -13,6 +13,33 @@ export const invoiceClients = [
 
 export const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 
+export function InvoiceSheet({ onChart }: { onChart: () => void }) {
+  const [byCount, setByCount] = useState(false);
+  const rows = byCount ? [...invoiceClients].sort((a, b) => b.count - a.count) : invoiceClients;
+  return (
+    <div className="min-w-0 overflow-auto p-3 text-[12px] text-[#334155]">
+      <div className="mb-4 flex items-center justify-between gap-2">
+        <span className="font-medium">Totals by client</span>
+        <select aria-label="Sort clients by" className={`rounded-md border border-[#e3e6eb] bg-white p-1.5 ${focusRing}`} value={byCount ? "count" : "amount"} onChange={(event) => setByCount(event.target.value === "count")}>
+          <option value="amount">Total ↓</option>
+          <option value="count">Invoices ↓</option>
+        </select>
+      </div>
+      <table className="w-full border-collapse text-right tabular-nums [&_td]:border [&_td]:border-[#e4e8ed] [&_td]:px-2 [&_td]:py-2 [&_th]:border [&_th]:border-[#e4e8ed] [&_th]:p-2 [&_th]:font-medium">
+        <caption className="sr-only">Four largest clients by invoice amount</caption>
+        <thead className="bg-[#f3f6f8]"><tr><th className="text-left">Client</th><th>Invoices</th><th>Total</th></tr></thead>
+        <tbody>{rows.map((client) => (
+          <tr key={client.name}><th scope="row" className="text-left">{client.name}</th><td>{client.count}</td><td>{dollars.format(client.amount)}</td></tr>
+        ))}</tbody>
+      </table>
+      <p className="mt-3 text-xs text-[#586576]">Top four clients · 203 source rows</p>
+      <button type="button" onClick={onChart} className={`mt-5 inline-flex items-center gap-2 rounded-lg bg-[var(--lp-ink)] px-3 py-2 font-medium text-white ${focusRing}`}>
+        <ChartNoAxesColumn size={14} /> Open dashboard
+      </button>
+    </div>
+  );
+}
+
 export function InvoiceArtifactCard({ onOpen }: { onOpen: () => void }) {
   return (
     <button type="button" onClick={onOpen} className={`flex items-center gap-3 rounded-xl px-3.5 py-3 text-left shadow-[0_0_0_1px_rgba(1,22,39,0.1)] hover:bg-[#FAFBFC] ${focusRing}`}>

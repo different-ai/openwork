@@ -1,3 +1,4 @@
+import { DemoFrame } from "../../components/lp-demo-frame";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { Plug } from "lucide-react";
@@ -33,6 +34,18 @@ export const metadata: Metadata = withSocialMetadata({
   alternates: { canonical: "/connect" }
 });
 
+const MCP_CTA = { href: "#setup", label: "Get MCP link" };
+const GUIDE_LINK = "underline underline-offset-4 hover:text-[var(--lp-ink)]";
+
+function ConnectActions() {
+  return (
+    <div className="flex flex-wrap gap-3">
+      <a href={MCP_CTA.href} className="lp-pill-primary">{MCP_CTA.label}</a>
+      <a href="#sharing" className="lp-pill-secondary">Share with your team</a>
+    </div>
+  );
+}
+
 export default async function ConnectPage() {
   const github = await getGithubData();
   const callHref = salesCallHref();
@@ -43,39 +56,41 @@ export default async function ConnectPage() {
       callHref={callHref}
       active="connect"
       current="mcp-gateway"
-      mobilePrimary={{ href: CLOUD_SIGNUP_URL, label: "Get started for free" }}
+      mobilePrimary={MCP_CTA}
     >
       <LpProductHero
         id="connect-heading"
         label="OpenWork Connect"
         badge="Free for up to 5 users"
-        lines={["Stop copying information", "from app to app."]}
-        sub="Connect the apps you use. OpenWork can pull the latest numbers from Drive, draft a report and ask before posting it in Slack."
-        actions={
-          <div className="flex flex-wrap gap-3">
-            <a href={CLOUD_SIGNUP_URL} className="lp-pill-primary">Open OpenWork Cloud</a>
-            <a href="#setup" className="lp-pill-secondary">Use with another AI assistant</a>
-          </div>
-        }
+        lines={["Give your agent access to your apps."]}
+        sub="Connect your apps and choose who can use them. A shared skill turns the same steps into a task your team can repeat."
+        actions={<ConnectActions />}
       >
-        <div className="grid items-center gap-8 lg:grid-cols-[1fr_1.3fr] lg:gap-16">
-          <div>
-            <h2 className="text-3xl font-medium tracking-tight">“Draft our weekly update.”</h2>
-            <p className="mt-4 text-[17px] leading-7 text-[var(--lp-body)]">
-              A <strong className="font-medium text-[var(--lp-ink)]">connector</strong> lets OpenWork use an app you authorize. A <strong className="font-medium text-[var(--lp-ink)]">skill</strong> tells it which steps to follow each time you ask.
-            </p>
-          </div>
+        <DemoFrame label="OpenWork Connect preview" hint="Share Google Drive with Marketing and watch the draft change.">
           <LpUpdateExample />
-        </div>
+        </DemoFrame>
       </LpProductHero>
 
-      <section aria-labelledby="sharing-heading" className="mt-24 md:mt-32">
+      <section id="sharing" aria-labelledby="sharing-heading" className="mt-24 scroll-mt-28 md:mt-32">
         <LpProductHeading
           id="sharing-heading"
-          label="Skill sharing"
-          lines={["Share the instructions, not your login."]}
-          aside="Choose who gets the skill. With individual sign-in, each teammate connects their own accounts and uses their own access."
+          label="Team sharing"
+          lines={["Share apps and skills with your team."]}
         />
+        <div className="mt-8 grid gap-8 md:grid-cols-3">
+          <LpFact title="1. Add a connector">
+            Admins and anyone with Manage connections permission can open <a href={`${CLOUD_SIGNUP_URL}/dashboard/mcp-connections`} className={GUIDE_LINK}>Manage › Connectors</a> and choose Add connector.
+          </LpFact>
+          <LpFact title="2. Choose who can use it">
+            Pick how people sign in, then select your team under Who can use it. You can also <a href="/docs/start-here/do-work-with-it/share-your-setup#share-skills" className={GUIDE_LINK}>share a skill you made</a> from My Library.
+          </LpFact>
+          <LpFact title="3. Connect as a teammate">
+            Open <a href={`${CLOUD_SIGNUP_URL}/dashboard/your-connections`} className={GUIDE_LINK}>Your Connections</a> and <a href="/docs/cloud/share-with-your-team/connect-your-own-account" className={GUIDE_LINK}>sign in with your own account</a> if prompted. If the app is missing, ask an admin for access.
+          </LpFact>
+        </div>
+        <p className="mt-4 text-sm leading-[22px] text-[var(--lp-body)]">
+          <a href="/docs/cloud/share-with-your-team/connectors" className={GUIDE_LINK}>Read the connector sharing guide</a>
+        </p>
         <div className="mt-10 flex flex-col items-stretch gap-6 rounded-[20px] bg-[var(--lp-tonal)] p-5 md:p-8 lg:flex-row lg:items-center lg:gap-0">
           <SkillCard />
           <div className="flex items-center justify-center lg:flex-1" aria-hidden="true">
@@ -91,17 +106,6 @@ export default async function ConnectPage() {
             <TeammateRow mark={<BrandLogo name="openai" className="h-4 w-4 text-[#111]" />} who="Sam" app="Codex" />
           </ul>
         </div>
-        <div className="mt-8 grid gap-8 md:grid-cols-3">
-          <LpFact title="Loaded when it's needed">
-            Your assistant can find the weekly update by name and read the instructions when you ask for it.
-          </LpFact>
-          <LpFact title="Edits reach everyone">
-            Add a step to the shared skill and teammates get the change the next time they use it.
-          </LpFact>
-          <LpFact title="Access checked on every call">
-            Share with a person, a team or everyone. Remove someone and their agent loses the skill.
-          </LpFact>
-        </div>
       </section>
 
       <section aria-labelledby="connections-heading" className="mt-24 md:mt-28">
@@ -116,11 +120,18 @@ export default async function ConnectPage() {
       </section>
 
       <section id="setup" aria-labelledby="setup-heading" className="mt-20 scroll-mt-28">
-        <LpProductHeading id="setup-heading" label="Optional setup · MCP Gateway" lines={["Already work in Claude Code, Cursor or Codex?"]} size="small" />
-        <p className="mb-7 mt-4 max-w-2xl text-[17px] leading-7 text-[var(--lp-body)]">
-          You can use the same approved tools and skills there. Choose your assistant below, add OpenWork using its setup instructions, then sign in through your browser. If you only use OpenWork, skip this step.
+        <LpProductHeading id="setup-heading" label="Optional MCP setup" lines={["Use OpenWork in another AI assistant."]} size="small" />
+        <div className="mt-6">
+          <LpConnectConsole />
+        </div>
+        <ol className="mt-5 list-decimal space-y-1 pl-5 text-sm leading-[22px] text-[var(--lp-body)]">
+          <li>Add OpenWork as a remote MCP server using the URL or the setup steps for your assistant above.</li>
+          <li>Sign in through your browser and choose your OpenWork organization.</li>
+          <li>Try asking, “Which OpenWork organization am I connected to?”</li>
+        </ol>
+        <p className="mt-3 text-sm leading-[22px] text-[var(--lp-body)]">
+          <a href="/docs/start-here/connect-openwork-mcp" className={GUIDE_LINK}>See setup steps for your assistant</a>
         </p>
-        <LpConnectConsole />
       </section>
 
       <LpTiers
@@ -132,11 +143,8 @@ export default async function ConnectPage() {
         ]}
       />
 
-      <LpProductCta heading="Connect your first app." note="Free for teams of up to 5.">
-        <div className="flex flex-wrap gap-3">
-          <a href={CLOUD_SIGNUP_URL} className="lp-pill-primary">Open OpenWork Cloud</a>
-          <a href="/docs/cloud/share-with-your-team/connectors" className="lp-pill-secondary">Read the setup guide</a>
-        </div>
+      <LpProductCta heading="Use your apps in the assistant you already work in." note="Free for teams of up to 5.">
+        <ConnectActions />
       </LpProductCta>
     </LpProductShell>
   );

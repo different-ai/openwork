@@ -1,3 +1,4 @@
+import { DemoFrame } from "../../components/lp-demo-frame";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { Globe, Monitor, Plug } from "lucide-react";
@@ -6,15 +7,11 @@ import { LandingFaq } from "../../components/landing-faq";
 import { BrandLogo } from "../../components/lp-brand-logos";
 import { LpDemoCloud } from "../../components/lp-demo-panels";
 import {
-  CLOUD_SIGNUP_URL,
   LpFact,
-  LpPreviewFrame,
   LpProductCta,
   LpProductHeading,
   LpProductHero,
   LpProductShell,
-  LpStep,
-  LpStepCard,
   LpTiers,
   salesCallHref
 } from "../../components/lp-product-page";
@@ -32,12 +29,16 @@ export const metadata: Metadata = withSocialMetadata({
   alternates: { canonical: "/cloud" }
 });
 
+const membersHref = "https://app.openworklabs.com/dashboard/members";
+const organizationHref = "https://app.openworklabs.com/organization";
+const membersLabel = "Manage members";
+
 export default async function CloudPage() {
   const github = await getGithubData();
   const callHref = salesCallHref();
 
   return (
-    <LpProductShell stars={github.stars} callHref={callHref} active="cloud" current="cloud-app" mobilePrimary={{ href: CLOUD_SIGNUP_URL, label: "Get started for free" }}>
+    <LpProductShell stars={github.stars} callHref={callHref} active="cloud" current="cloud-app" mobilePrimary={{ href: membersHref, label: membersLabel }}>
       <StructuredData data={faqSchema(cloudFaq)} />
 
       <LpProductHero
@@ -45,54 +46,22 @@ export default async function CloudPage() {
         label="OpenWork Cloud"
         badge="Free for up to 5 users"
         lines={["Give each team the right tools."]}
-        sub="Manage the models, tools and skills people see in Desktop. Workbot is a browser assistant where enabled. OpenWork Web adds a hosted workspace."
+        sub="Invite people to your workspace, then choose which tools and models appear in their desktop app."
         actions={
-          <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
-            <div className="flex flex-col gap-3 sm:flex-row">
-              <a href={CLOUD_SIGNUP_URL} className="lp-pill-primary">
-                Get started free
-              </a>
-              <a href={callHref} className="lp-pill-secondary">
-                Talk to sales
-              </a>
-            </div>
-            <span className="text-[13px] text-[var(--lp-muted)]">For the desktop app, the browser and any MCP client.</span>
+          <div className="flex flex-col items-start gap-3 sm:flex-row">
+            <a href={membersHref} className="lp-pill-primary">
+              {membersLabel}
+            </a>
+            <a href={organizationHref} className="lp-pill-secondary">
+              Create a workspace
+            </a>
           </div>
         }
       >
-        <LpPreviewFrame label="OpenWork Cloud preview" tall>
+        <DemoFrame label="OpenWork Cloud preview" hint="Invite a sample member, then change their role. No email is sent." tall>
           <LpDemoCloud adminOnly />
-        </LpPreviewFrame>
-        <p className="mt-3 text-[13px] text-[var(--lp-muted)]">
-          A working preview of the admin dashboard. Click around Members, Library, Gateways and Policies.
-        </p>
+        </DemoFrame>
       </LpProductHero>
-
-      <section aria-label="How to set up a team" className="mt-16 grid gap-6 md:mt-[72px] md:grid-cols-3">
-        <LpStep number="01" title="Create your organization">
-          <LpStepCard>
-            <span className="text-sm font-medium text-[#111827]">Name your organization</span>
-            <span className="flex h-[34px] items-center justify-between rounded-lg px-3 text-[13px] text-[#111827] shadow-[0_0_0_1px_#E5E7EB]">
-              Acme Studio <span className="text-[#6B7280]">Free plan</span>
-            </span>
-            <span className="self-start rounded-lg bg-[var(--lp-ink)] px-3 py-1.5 text-xs text-white">Create organization</span>
-          </LpStepCard>
-        </LpStep>
-        <LpStep number="02" title="Invite your team">
-          <LpStepCard>
-            <StepRow label="priya@acme.studio" value="Admin" />
-            <StepRow label="jordan@acme.studio" value="Member" />
-            <span className="text-xs text-[#6B7280]">3 of 5 users on the Free plan</span>
-          </LpStepCard>
-        </LpStep>
-        <LpStep number="03" title="Share what they need">
-          <LpStepCard>
-            <ShareRow mark={<SkillMark className="h-4 w-4" />} name="Weekly update" who="Everyone" />
-            <ShareRow mark={<LinearMark className="h-4 w-4" />} name="Linear" who="Everyone" />
-            <ShareRow mark={<BrandLogo name="anthropic" className="h-4 w-4 text-[#191919]" />} name="Claude Sonnet" who="Engineering" />
-          </LpStepCard>
-        </LpStep>
-      </section>
 
       <section aria-labelledby="everywhere-heading" className="mt-24 md:mt-32">
         <LpProductHeading
@@ -147,7 +116,7 @@ export default async function CloudPage() {
         />
         <div className="mt-8 grid gap-8 md:grid-cols-3">
           <LpFact title="Members and roles">
-            Invite people, group them into teams and choose what each role can do.
+            After signing in, open Members and choose Add member. Joining a team instead? Use the invitation they sent you. <FactLink href="/docs/cloud/team-quickstart" label="Read the team quickstart">Team quickstart</FactLink>
           </LpFact>
           <LpFact title="Library">
             Skills, plugins and connections, shared with everyone, a team or one person.
@@ -171,7 +140,7 @@ export default async function CloudPage() {
         <LpProductHeading id="workbot-heading" label="Workbot" lines={["Ask in a browser. Get a heads-up in Slack."]} size="small" />
         <div className="mt-8 grid gap-8 md:grid-cols-3">
           <LpFact title="Workbot on the web">
-            Where enabled, open Workbot in your dashboard. Ask about a connected app, or start a task on an online computer you’ve linked. <a className="underline underline-offset-4" href="/docs/workbot/overview">Set up Workbot</a>
+            Ask about connected apps or start a task on a linked computer. <a className="underline underline-offset-4" href="/workbot">Try the Workbot examples</a>
           </LpFact>
           <LpFact title="Coming from Claude Tag?">
             Where enabled, mention @openwork in a Slack thread or send a direct message after linking your account. <a className="underline underline-offset-4" href="/docs/slack/overview">Connect Slack</a>
@@ -182,7 +151,7 @@ export default async function CloudPage() {
         </div>
       </section>
 
-      <section aria-labelledby="web-heading" className="mt-24 md:mt-28">
+      <section id="web" aria-labelledby="web-heading" className="mt-24 scroll-mt-28 md:mt-28">
         <LpProductHeading
           id="web-heading"
           label="OpenWork Web"
@@ -233,6 +202,10 @@ export default async function CloudPage() {
             <a href="/pricing" className="text-[var(--lp-ink)] underline underline-offset-4">
               See pricing
             </a>
+            {" · "}
+            <a href={callHref} className="text-[var(--lp-ink)] underline underline-offset-4">
+              Talk to sales
+            </a>
           </>
         }
       />
@@ -243,34 +216,15 @@ export default async function CloudPage() {
 
       <LpProductCta heading="Bring your team onto OpenWork." note="Free plan for up to 5 users.">
         <div className="flex flex-col gap-3 sm:flex-row">
-          <a href={CLOUD_SIGNUP_URL} className="lp-pill-primary">
-            Get started free
+          <a href={membersHref} className="lp-pill-primary">
+            {membersLabel}
           </a>
-          <a href={callHref} className="lp-pill-secondary">
-            Talk to sales
+          <a href={organizationHref} className="lp-pill-secondary">
+            Create a workspace
           </a>
         </div>
       </LpProductCta>
     </LpProductShell>
-  );
-}
-
-function StepRow({ label, value }: { label: string; value: string }) {
-  return (
-    <span className="flex items-center justify-between gap-3 text-[13px]">
-      <span className="min-w-0 truncate text-[#111827]">{label}</span>
-      <span className="text-[#4B5563]">{value}</span>
-    </span>
-  );
-}
-
-function ShareRow({ mark, name, who }: { mark: ReactNode; name: string; who: string }) {
-  return (
-    <span className="flex items-center gap-2.5 text-[13px]">
-      {mark}
-      <span className="min-w-0 flex-1 truncate font-medium text-[#111827]">{name}</span>
-      <span className="text-[#4B5563]">{who}</span>
-    </span>
   );
 }
 
