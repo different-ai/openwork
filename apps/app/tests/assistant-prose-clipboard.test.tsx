@@ -240,7 +240,12 @@ describe("real markdown renderer integration", () => {
 
     const remoteRoot = prose(renderMarkdownHtml("Preview: [demo](https://example.com/clip.mp4)\n\nNext step."));
     expect(remoteRoot.querySelector("span[data-openwork-video] video")).not.toBeNull();
-    expect(remoteRoot.querySelector("span[data-openwork-video-fallback][hidden]")).not.toBeNull();
+    expect(serializeAssistantProseRange(remoteRoot, all(remoteRoot))?.text).toBe("Preview: demo (https://example.com/clip.mp4)\n\nNext step.");
+    function revealPlayer(root: HTMLElement) {
+      root.querySelector("[data-openwork-video-loaded]")?.removeAttribute("hidden");
+      root.querySelector("[data-openwork-video-fallback]")?.setAttribute("hidden", "");
+    }
+    revealPlayer(remoteRoot);
     expect(serializeAssistantProseRange(remoteRoot, all(remoteRoot))).toEqual({
       html: '<p>Preview: <a href="https://example.com/clip.mp4">https://example.com/clip.mp4</a></p><p>Next step.</p>',
       text: "Preview: https://example.com/clip.mp4\n\nNext step.",
@@ -248,6 +253,7 @@ describe("real markdown renderer integration", () => {
 
     const localLinkRoot = prose(renderMarkdownHtml("Saved clip: [clip](clips/demo.mp4)"));
     expect(localLinkRoot.querySelector("span[data-openwork-video] video")).not.toBeNull();
+    revealPlayer(localLinkRoot);
     expect(serializeAssistantProseRange(localLinkRoot, all(localLinkRoot))).toEqual({
       html: "<p>Saved clip: <code>clips/demo.mp4</code></p>",
       text: "Saved clip: clips/demo.mp4",
