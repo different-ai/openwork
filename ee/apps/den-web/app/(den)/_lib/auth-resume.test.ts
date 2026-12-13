@@ -13,6 +13,14 @@ test("artifact links sign in in place and keep their query on callback", () => {
   }
 });
 
+test("tool approval links preserve the workspace and request through sign-in", () => {
+  const pathname = "/tool-approvals";
+  const approvalSearch = `?org=org_${"1".repeat(26)}&id=${"2".repeat(26)}`;
+  assert.equal(signsInInPlace(pathname), true);
+  assert.equal(getAuthResumeUrl({ pathname, search: approvalSearch }, origin), `${origin}${pathname}${approvalSearch}`);
+  assert.equal(signsInInPlace(`${pathname}/nested`), false);
+});
+
 test("only the exact artifact route signs in in place", () => {
   for (const pathname of ["/artifacts", "/artifact/nested", "/dashboard"]) {
     assert.equal(signsInInPlace(pathname), false);

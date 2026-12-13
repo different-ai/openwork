@@ -21,12 +21,14 @@ export type ToolPermissionDispatchInput = {
   tool: { name: string; title?: string; annotations?: { title?: string; readOnlyHint?: boolean; destructiveHint?: boolean } }
   actingMemberId?: string
   teamIds?: readonly string[]
+  browserApprovalUserId?: string
   recordPermission?: (toolAlreadyAllows: boolean) => Promise<RecordPermissionDecision>
 }
 
 export type ToolPermissionRefusal =
   | { error: "forbidden"; message: string }
-  | { error: "policy_blocked" | "needs_approval"; message: string; retryable: false; sameArgumentsRetryable: false }
+  | { error: "policy_blocked"; message: string; retryable: false; sameArgumentsRetryable: false }
+  | { error: "needs_approval"; message: string; retryable: false; sameArgumentsRetryable: false; approvalUrl?: string }
 
 async function ordinaryToolPermissionRefusal(input: ToolPermissionDispatchInput): Promise<ToolPermissionRefusal | null> {
   const { connection, tool, scopes } = input
@@ -53,8 +55,27 @@ async function ordinaryToolPermissionRefusal(input: ToolPermissionDispatchInput)
   }
   const approval = await claimOrRequestToolApproval({ organizationId, memberId, context, connectionId: connection.id,
     connectionName: connection.name, toolName: tool.name, toolTitle: title })
-  if (approval === "claimed") return null
-  if (approval === "member_missing") return { error: "forbidden", message: "This tool needs an active organization member to approve it." }
+  if (approval.status === "claimed") return null
+  if (approval.status === "member_missing") return { error: "forbidden", message: "This tool needs an active organization member to approve it." }
+  if (context.kind === "chat" && input.browserApprovalUserId) {
+    const next = "This tool did not run and will not resume automatically. Do not retry unless the person approves and explicitly asks you to try again."
+    if (await organizationFeatureEnabled(organizationId, "browserToolApprovals", { userId: input.browserApprovalUserId })) {
+      const url = new URL("/tool-approvals", env.webUrl)
+      url.searchParams.set("org", organizationId)
+      url.searchParams.set("id", approval.id)
+      const approvalUrl = url.href
+      return {
+        error: "needs_approval",
+        message: `${title} needs your yes first. Review the request in OpenWork:\n${approvalUrl}\nShare the review link and wait. ${next}`,
+        approvalUrl, retryable: false, sameArgumentsRetryable: false,
+      }
+    }
+    return {
+      error: "needs_approval",
+      message: `${title} needs your yes first. Review the request in OpenWork Desktop. ${next}`,
+      retryable: false, sameArgumentsRetryable: false,
+    }
+  }
   return {
     error: "needs_approval",
     message: context.kind === "automation"
@@ -98,9 +119,9 @@ async function agentToolPermissionRefusal(input: ToolPermissionDispatchInput, ex
   if (tool.name.length > 128 || tool.name === "*") return personalAgentPolicyRefusal(PERSONAL_AGENT_UNAPPROVABLE_WRITE)
   const title = personalAgentToolTitle(tool)
   const approval = await claimOrRequestToolApproval({ ...key, connectionName: connection.name, toolTitle: title })
-  if (approval === "claimed") return null
-  if (approval === "member_missing") return { error: "forbidden", message: "This run is no longer active or no longer has access to this agent." }
-  if (approval === "created") {
+  if (approval.status === "claimed") return null
+  if (approval.status === "member_missing") return { error: "forbidden", message: "This run is no longer active or no longer has access to this agent." }
+  if (approval.status === "created") {
     const people = await personalAgentPeople(organizationId, [memberId])
     await recordPersonalAgentEvent({ organizationId, agentId: context.agentId, actorMemberId: memberId, action: "request.asked",
       detail: personalAgentRequestEventDetail({ requester: personOrUnknown(people, memberId).name, kind: "tool", tool: title, connection: connection.name.slice(0, 160) }),

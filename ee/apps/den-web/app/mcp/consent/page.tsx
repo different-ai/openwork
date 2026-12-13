@@ -16,7 +16,7 @@ import { denApiCredentials, denBrowserEndpoint } from "../../(den)/_lib/den-api-
 import { describeMcpOAuthError } from "../../(den)/_lib/mcp-oauth-route";
 import { getRuntimeConfig } from "../../(den)/_lib/runtime-config";
 import { McpReturnLine, McpUnverifiedAppWarning, mcpIdentityFacts, useMcpRedirect } from "../client-identity";
-import { McpConsentPermissions, McpTechnicalDetails } from "../consent-permissions";
+import { CHANGE_PERMISSIONS_ERROR, McpConsentPermissions, McpTechnicalDetails } from "../consent-permissions";
 import { McpStoryTiles, mcpStoryCopy } from "../mcp-story";
 import { useConsentScopeSelection } from "../use-consent-scope-selection";
 import { useLocationQuery } from "../use-location-query";
@@ -38,10 +38,14 @@ async function requestJson(path: string, init?: RequestInit) {
   return { response, payload };
 }
 
-function readActiveWorkspaceName(payload: unknown): string | null {
-  if (!isRecord(payload) || !Array.isArray(payload.orgs)) return null;
+function readActiveWorkspace(payload: unknown): { id: string | null; name: string | null } {
+  if (!isRecord(payload) || !Array.isArray(payload.orgs)) return { id: null, name: null };
   const active = payload.orgs.find((org) => isRecord(org) && org.isActive === true) ?? payload.orgs[0];
-  return isRecord(active) && typeof active.name === "string" && active.name.trim() ? active.name.trim() : null;
+  if (!isRecord(active)) return { id: null, name: null };
+  return {
+    id: active.isActive === true && typeof active.id === "string" ? active.id : null,
+    name: typeof active.name === "string" && active.name.trim() ? active.name.trim() : null,
+  };
 }
 
 function readEmail(payload: unknown): string | null {
@@ -52,11 +56,12 @@ export default function McpConsentPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"accept" | "deny" | null>(null);
   const [denied, setDenied] = useState(false);
-  const [workspaceName, setWorkspaceName] = useState<string | null>(null);
+  const [workspace, setWorkspace] = useState<{ id: string | null; name: string | null }>({ id: null, name: null });
+  const workspaceName = workspace.name;
   const [email, setEmail] = useState<string | null>(null);
   const locationQuery = useLocationQuery();
   const oauthQuery = locationQuery ?? "";
-  const selection = useConsentScopeSelection(locationQuery);
+  const selection = useConsentScopeSelection(locationQuery, workspace.id);
   const client = useMcpClient(oauthQuery);
   const redirect = useMcpRedirect(oauthQuery);
   const story = mcpStoryCopy(client);
@@ -68,7 +73,7 @@ export default function McpConsentPage() {
       const [me, orgs] = await Promise.all([requestJson("/v1/me", { method: "GET" }), requestJson("/v1/me/orgs", { method: "GET" })]);
       if (cancelled) return;
       setEmail(me.response.ok ? readEmail(me.payload) : null);
-      setWorkspaceName(orgs.response.ok ? readActiveWorkspaceName(orgs.payload) : null);
+      setWorkspace(orgs.response.ok ? readActiveWorkspace(orgs.payload) : { id: null, name: null });
     })();
     return () => {
       cancelled = true;
@@ -82,6 +87,11 @@ export default function McpConsentPage() {
     const scope = accept ? await selection.scopeForApproval() : selection.requested;
     if (scope === null) {
       setBusy(null);
+      return;
+    }
+    if (accept && !(await selection.applyNarrowedApproval(scope))) {
+      setBusy(null);
+      setError(CHANGE_PERMISSIONS_ERROR);
       return;
     }
     const result = await requestJson("/api/auth/oauth2/consent", {

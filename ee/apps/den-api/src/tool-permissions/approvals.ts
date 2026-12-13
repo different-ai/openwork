@@ -117,11 +117,17 @@ export async function claimAgentConnectorToolApproval(input: AgentConnectorAppro
   return db.transaction(async (tx) => await lockMember(tx, input) && claim(tx, input, true))
 }
 
-export async function claimOrRequestToolApproval(input: PendingToolApproval): Promise<"claimed" | "created" | "pending" | "member_missing"> {
+type ToolApprovalDispatchResult =
+  | { status: "claimed" }
+  | { status: "member_missing" }
+  | { status: "created" | "pending"; id: string }
+
+export async function claimOrRequestToolApproval(input: PendingToolApproval): Promise<ToolApprovalDispatchResult> {
   return db.transaction(async (tx) => {
-    if (!await lockMember(tx, input)) return "member_missing"
-    if (await claim(tx, input)) return "claimed"
-    return (await createPending(tx, input)).created ? "created" : "pending"
+    if (!await lockMember(tx, input)) return { status: "member_missing" }
+    if (await claim(tx, input)) return { status: "claimed" }
+    const { id, created } = await createPending(tx, input)
+    return { status: created ? "created" : "pending", id }
   })
 }
 

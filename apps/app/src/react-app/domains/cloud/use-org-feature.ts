@@ -11,6 +11,7 @@ import {
 export type OrgFeatureOptions = {
   desktopOnly?: boolean
   active?: boolean
+  memberScope?: string
 }
 
 const ORG_FEATURES_QUERY_PREFIX = ["den", "org-features"] as const
@@ -21,7 +22,7 @@ export function useOrgFeatureState(name: string, options: OrgFeatureOptions = {}
   const allowed = options.active !== false && context.ready && Boolean(context.client && context.organizationId)
     && (!options.desktopOnly || isDesktopRuntime())
   const query = useQuery({
-    queryKey: ["den", "org-features", context.organizationId],
+    queryKey: options.memberScope ? [...ORG_FEATURES_QUERY_PREFIX, context.organizationId, options.memberScope] : [...ORG_FEATURES_QUERY_PREFIX, context.organizationId],
     queryFn: () => {
       if (!context.client || !context.organizationId) throw new Error("Organization is not ready")
       return context.client.getOrgFeatures(context.organizationId)

@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { consentScopeChoices, consentSelection, mcpPermissionLines, selectedConsentScope } from "./consent-scope-choices";
-import { createConsentProfileCheck, fetchPartialScopes, useConsentScopeSelection } from "./use-consent-scope-selection";
+import { consentScopeChoices, consentSelection, grantExceedsApproval, mcpPermissionLines, selectedConsentScope } from "./consent-scope-choices";
+import { consentProfileTarget, createConsentProfileCheck, fetchConsentProfile, useConsentScopeSelection } from "./use-consent-scope-selection";
 
 test("a pending HTTPS profile does not disable approval or display optional choices", () => {
   function Approval() {
@@ -27,7 +27,7 @@ for (const partialScopes of [false, true]) {
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(result, undefined, "no scope may be posted before the lookup settles");
     reply(Response.json({ partialScopes }));
-    assert.equal(await startedOnMount, partialScopes);
+    assert.deepEqual(await startedOnMount, { partialScopes, accessControls: false });
     await click;
     assert.equal(result, partialScopes ? null : requested);
     if (partialScopes) {
@@ -46,13 +46,82 @@ test("only an explicit true profile response enables choices for the exact app",
       request = new URL(path, "https://workspace.example");
       return Response.json(body, { status });
     });
-    assert.equal(await fetchPartialScopes(clientId), expected);
+    assert.deepEqual(await fetchConsentProfile(clientId), { partialScopes: expected, accessControls: false });
     assert.equal(request?.pathname, "/v1/oauth/consent-profile");
     assert.deepEqual([...request.searchParams], [["client_id", clientId]]);
     fetch.mock.restore();
   }
   t.mock.method(globalThis, "fetch", () => { throw new Error("offline"); });
-  assert.equal(await fetchPartialScopes(clientId), false);
+  assert.deepEqual(await fetchConsentProfile(clientId), { partialScopes: false, accessControls: false });
+});
+
+test("the workspace is named in the lookup only when one is chosen, and its answer never applies without partial choices", async (t) => {
+  for (const [body, expected] of [
+    [{ partialScopes: true, accessControls: true }, { partialScopes: true, accessControls: true }],
+    [{ partialScopes: false, accessControls: true }, { partialScopes: false, accessControls: false }],
+    [{ partialScopes: true, accessControls: "true" }, { partialScopes: true, accessControls: false }],
+  ] as const) {
+    let request: URL | undefined;
+    const fetch = t.mock.method(globalThis, "fetch", (path: string) => {
+      request = new URL(path, "https://workspace.example");
+      return Response.json(body);
+    });
+    assert.deepEqual(await fetchConsentProfile("app_1", "org_1"), expected);
+    assert.deepEqual([...request!.searchParams], [["client_id", "app_1"], ["organization_id", "org_1"]]);
+    fetch.mock.restore();
+  }
+});
+
+test("an app is looked up for a chosen workspace; without one only HTTPS apps are, and OpenWork's own app never is", () => {
+  assert.deepEqual(consentProfileTarget("app_1", "org_1"), { clientId: "app_1", organizationId: "org_1" });
+  assert.equal(consentProfileTarget("app_1", null), null);
+  assert.deepEqual(consentProfileTarget("https://agent.example/app.json", null), { clientId: "https://agent.example/app.json", organizationId: null });
+  assert.equal(consentProfileTarget("openwork-workbot", "org_1"), null);
+  assert.equal(consentProfileTarget(null, "org_1"), null);
+});
+
+test("with access controls, turning off reading also turns off and locks using tools", () => {
+  const requested = "openid mcp:read mcp:write offline_access";
+  const all = consentSelection(requested, true, [], true);
+  assert.equal(all.approved, requested);
+  assert.equal(all.narrowed, false);
+  assert.equal(all.accessControls, true);
+  assert.equal(all.staysConnected, true);
+
+  const noRead = consentSelection(requested, true, ["mcp:read"], true);
+  assert.equal(noRead.approved, "openid offline_access");
+  assert.equal(noRead.narrowed, true);
+  const write = noRead.choices.find((choice) => choice.scopes[0] === "mcp:write");
+  assert.deepEqual(write, {
+    label: "Use your connected tools, including actions that create, change, or delete data",
+    scopes: ["mcp:write"], checked: false, needs: "Find and read what is in this workspace",
+  });
+
+  const readOnly = consentSelection(requested, true, ["mcp:write", "offline_access"], true);
+  assert.equal(readOnly.approved, "openid mcp:read");
+  assert.equal(readOnly.staysConnected, false);
+  assert.equal(readOnly.choices.some((choice) => "needs" in choice), false);
+});
+
+test("without access controls the same choice still approves tools without reading, as before", () => {
+  const selection = consentSelection("mcp:read mcp:write", true, ["mcp:read"]);
+  assert.equal(selection.approved, "mcp:write");
+  assert.equal(selection.accessControls, false);
+  assert.deepEqual(selection.choices.map((choice) => choice.checked), [false, true]);
+});
+
+test("access controls never apply to an approval that offers no choices", () => {
+  const selection = consentSelection("mcp:read mcp:write", false, ["mcp:read"], true);
+  assert.equal(selection.approved, "mcp:read mcp:write");
+  assert.equal(selection.accessControls, false);
+  assert.equal(selection.narrowed, false);
+});
+
+test("an earlier approval is wider only when it holds a permission the new approval leaves out", () => {
+  assert.equal(grantExceedsApproval(["mcp:read", "mcp:write", "offline_access"], "mcp:read offline_access"), true);
+  assert.equal(grantExceedsApproval(["mcp:read"], "mcp:read offline_access"), false);
+  assert.equal(grantExceedsApproval(["mcp:read", "offline_access"], "offline_access  mcp:read"), false);
+  assert.equal(grantExceedsApproval([], "mcp:read"), false);
 });
 
 test("legacy approvals keep the original wording, scope string and missing-scope default", () => {

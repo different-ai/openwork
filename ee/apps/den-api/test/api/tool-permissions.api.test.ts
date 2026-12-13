@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash, randomBytes } from "node:crypto"
 import { after, test } from "node:test"
 import { eq } from "@openwork-ee/den-db/drizzle"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
@@ -6,7 +7,7 @@ import { AUTOMATION_CLOUD_DEFAULT_MODEL, automationDetailSchema } from "@openwor
 import { toolApprovalListSchema, toolPermissionsSchema, type SetToolPermissionRule } from "@openwork/types/den/tool-permissions"
 import { Hono } from "hono"
 import { z } from "zod"
-import { bootDen, field, list, startFakeHttpServer, startFakeMcpServer, summary, text } from "./harness.js"
+import { bootDen, field, list, startFakeHttpServer, startFakeMcpServer, summary, text, type Session } from "./harness.js"
 import { gatewayFixtureEnv, grantGatewayModels, stubPublicModelCatalog } from "./gateway-fixture.js"
 
 const restoreCatalog = stubPublicModelCatalog()
@@ -84,6 +85,36 @@ const onePending = async () => {
 const instruction = "Check the tracker and leave a note."
 const written = "Use only the internal tracker."
 const providerCalls = () => tracker.wire.filter((entry) => entry.rpcMethod === "tools/call").length
+
+async function thirdPartyToken(session: Session, mcpScopes = "mcp:read mcp:write") {
+  const { DEN_MCP_OAUTH_RESOURCE: resource } = await import("../../src/auth.js")
+  const scope = `openid profile email ${mcpScopes} offline_access`
+  const redirectUri = "http://127.0.0.1:9/callback"
+  const registration = await status(den.request(null, "POST", "/api/auth/oauth2/register", { body: {
+    client_name: "Tracker test client", redirect_uris: [redirectUri], token_endpoint_auth_method: "none",
+    grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], scope,
+  } }), 201)
+  const clientId = text(field(registration, "client_id"), "third-party client ID")
+  const headers = { cookie: session.cookie }
+  await status(den.request(session.token, "POST", "/api/auth/organization/set-active", { headers, body: { organizationId: orgId } }), 200)
+  const verifier = randomBytes(32).toString("base64url")
+  const query = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, response_type: "code", scope, resource,
+    state: randomBytes(8).toString("hex"), code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256" })
+  const authorized = await den.request(session.token, "GET", `/api/auth/oauth2/authorize?${query}`, { headers })
+  assert.equal(authorized.status, 302, summary(authorized))
+  const consentUrl = new URL(text(authorized.headers.get("location"), "consent URL"))
+  const consent = await status(den.request(session.token, "POST", "/api/auth/oauth2/consent", { headers, body: {
+    accept: true, scope, oauth_query: consentUrl.search.slice(1),
+  } }), 200)
+  const redirect = new URL(text(field(consent, "url"), "consent redirect URL"))
+  const code = text(redirect.searchParams.get("code"), "authorization code")
+  const exchange = await status(den.request(null, "POST", "/api/auth/oauth2/token", {
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    rawBody: new URLSearchParams({ grant_type: "authorization_code", code, code_verifier: verifier,
+      redirect_uri: redirectUri, client_id: clientId, resource }).toString(),
+  }), 200)
+  return text(field(exchange, "access_token"), "third-party access token")
+}
 
 async function execute(token: string, expected?: "needs_approval" | "policy_blocked", toolName = "create_issue") {
   const before = providerCalls()
@@ -172,6 +203,105 @@ test("chat approvals are private and one-shot; only admins can change rules", as
   await setRule(null)
 })
 
+test("third-party gateway, proxy and interactive Code Mode share a review link without granting permission", async () => {
+  const externalToken = await thirdPartyToken(sam)
+  const readOnlyToken = await thirdPartyToken(sam, "mcp:read")
+  const appHostToken = text(field(await status(asSam("POST", "/v1/mcp/token", { scopes: ["mcp:read", "mcp:write"] }), 200), "appHostToken"), "app host token")
+  async function proxy(token: string, appHost = false) {
+    const before = providerCalls()
+    const response = await den.request(token, "POST", `/mcp/agent/connections/${connectionId}`, {
+      headers: { accept: "application/json, text/event-stream" },
+      body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: appHost
+        ? { name: "create_issue", arguments: {} }
+        : { name: "execute_capability", arguments: { name: "create_issue", body: {} } } },
+    })
+    assert.equal(response.status, 200, summary(response))
+    const event = response.text.split("\n").find((line) => line.startsWith("data:"))
+    const envelope = event ? JSON.parse(event.slice(5)) : response.body
+    assert.equal(field(envelope, "result", "isError"), true, response.text)
+    const raw = text(list(field(envelope, "result", "content"))[0]?.text, "proxy refusal")
+    const body: unknown = JSON.parse(raw)
+    assert.equal(field(body, "error"), "needs_approval", raw)
+    assert.equal(providerCalls(), before)
+    return { body, structured: field(envelope, "result", "structuredContent") }
+  }
+  const search = await den.callMcpTool(externalToken, "search_capabilities", { query: "Tracker create issue", type: "mcp", limit: 20 })
+  const match = list(field(search.body, "matches")).find(({ name }) => name === `mcp:${connectionId}:create_issue`)
+  const scriptPath = text(match?.scriptPath, "script path")
+  const codeMode = (token: string) => den.callMcpTool(token, "execute_capability_script", { code: `return await ${scriptPath}({})` })
+  await setRule("ask")
+  try {
+    const before = await execute(externalToken, "needs_approval")
+    assert.equal(field(before.body, "approvalUrl"), undefined)
+    assert.equal(field(before.structured, "approvalUrl"), undefined)
+    assert.match(before.text, /OpenWork Desktop.*will not resume automatically/)
+    const approval = await onePending()
+    assert.equal(field((await proxy(externalToken)).body, "approvalUrl"), undefined)
+    const scriptOff = await codeMode(externalToken)
+    assert.match(scriptOff.raw, /needs_approval/)
+    assert.doesNotMatch(scriptOff.raw, /\/tool-approvals\?org=/)
+
+    await status(den.setFeature(orgId, "browserToolApprovals", true), 200)
+    const external = await execute(externalToken, "needs_approval")
+    const approvalUrl = text(field(external.body, "approvalUrl"), "browser review URL")
+    assert.equal(field(external.structured, "approvalUrl"), approvalUrl)
+    assert.equal(field(external.body, "retryable"), false)
+    assert.equal(field(external.body, "sameArgumentsRetryable"), false)
+    assert.match(external.text, /will not resume automatically/)
+    const target = new URL(approvalUrl)
+    assert.equal(target.origin, "http://localhost:3005")
+    assert.equal(target.pathname, "/tool-approvals")
+    assert.deepEqual(Object.fromEntries(target.searchParams), { org: orgId, id: approval.id })
+    const proxied = await proxy(externalToken)
+    assert.equal(field(proxied.body, "approvalUrl"), approvalUrl)
+    assert.equal(field(proxied.structured, "approvalUrl"), approvalUrl)
+    const scriptOn = await codeMode(externalToken)
+    assert.match(scriptOn.raw, /needs_approval/)
+    assert.ok(scriptOn.raw.includes(approvalUrl), scriptOn.raw)
+    await status(den.setFeature(orgId, "browserToolApprovals", false), 200)
+    assert.equal(field((await execute(externalToken, "needs_approval")).structured, "approvalUrl"), undefined)
+    assert.equal((await onePending()).id, approval.id)
+    await status(den.setFeature(orgId, "browserToolApprovals", true), 200)
+
+    const desktop = await execute(samToken, "needs_approval")
+    assert.match(desktop.text, /OpenWork continues automatically/)
+    assert.doesNotMatch(desktop.text, /\/tool-approvals\?org=/)
+    assert.equal(field((await proxy(samToken)).body, "approvalUrl"), undefined)
+    assert.equal(field((await proxy(appHostToken, true)).body, "approvalUrl"), undefined)
+    assert.doesNotMatch((await codeMode(samToken)).raw, /\/tool-approvals\?org=/)
+    const readonly = await den.callMcpTool(readOnlyToken, "execute_capability", { name: `mcp:${connectionId}:create_issue`, body: {} })
+    assert.equal(field(readonly.body, "error"), "insufficient_mcp_scope", readonly.raw)
+    assert.equal(field(readonly.body, "approvalUrl"), undefined)
+
+    const providerBeforeReads = providerCalls()
+    await status(den.request(null, "GET", approvals, { orgId }), 401)
+    assert.equal((await onePending()).id, approval.id)
+    const readDecision = await asSam("GET", `${approvals}/${approval.id}/decision?decision=allow_once`)
+    assert.ok(readDecision.status === 404 || readDecision.status === 405, summary(readDecision))
+    assert.equal((await onePending()).id, approval.id)
+    assert.equal(providerCalls(), providerBeforeReads)
+    await execute(externalToken, "needs_approval")
+    const wrongOrg = await den.createOrg(sam, "Different workspace")
+    await status(den.as(sam, wrongOrg.orgId)("POST", `${approvals}/${approval.id}/decision`, { decision: "allow_once" }), 404)
+    await status(asPriya("POST", `${approvals}/${approval.id}/decision`, { decision: "allow_once" }), 404)
+    await decide(approval.id, "deny")
+    assert.deepEqual(await pending(), [])
+
+    const newRequest = await execute(externalToken, "needs_approval")
+    const pendingApproval = await onePending()
+    assert.notEqual(pendingApproval.id, approval.id)
+    assert.equal(new URL(text(field(newRequest.body, "approvalUrl"), "new review URL")).searchParams.get("id"), pendingApproval.id)
+    await decide(pendingApproval.id, "allow_once")
+    await decide(pendingApproval.id, "deny", 409)
+    await execute(externalToken)
+    await execute(externalToken, "needs_approval")
+    await decide((await onePending()).id, "deny")
+  } finally {
+    await status(den.setFeature(orgId, "browserToolApprovals", false), 200)
+    await setRule(null)
+  }
+})
+
 test("team and member rules stay with their subjects; proxy and Code Mode enforce the same rules", async () => {
   await setRule("block", { kind: "team", id: teamId }, "list_issues")
   await execute(samToken, "policy_blocked", "list_issues")
@@ -222,8 +352,16 @@ test("a run approval covers one Automation run and written rules precede its tas
   await execute(first.token)
   assert.deepEqual(await pending(), [])
   await setRule("ask")
-  const refusal = await execute(first.token, "needs_approval")
-  approvalOutputs.set(first.sessionId, refusal.text)
+  await status(den.setFeature(orgId, "browserToolApprovals", true), 200)
+  try {
+    const refusal = await execute(first.token, "needs_approval")
+    assert.equal(field(refusal.structured, "approvalUrl"), undefined)
+    assert.equal(field(refusal.body, "retryable"), false)
+    assert.match(refusal.text, /Do not try it again in this run/)
+    approvalOutputs.set(first.sessionId, refusal.text)
+  } finally {
+    await status(den.setFeature(orgId, "browserToolApprovals", false), 200)
+  }
   const approval = await onePending()
   assert.deepEqual(approval.context, { kind: "automation", id: definition.automation.id, label: automationName })
   assert.equal(approval.runId, first.id)

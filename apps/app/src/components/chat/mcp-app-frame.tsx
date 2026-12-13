@@ -4,7 +4,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { DynamicToolUIPart } from "ai"
 import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge"
 import type { McpUiStyles, McpUiStyleVariableKey } from "@modelcontextprotocol/ext-apps"
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
+import { JSONRPCMessageSchema, type JSONRPCMessage, type CallToolResult } from "@modelcontextprotocol/sdk/types.js"
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js"
 
 import { connectionActionAppResourceUri, legacyConnectionActionAppResourceUri } from "@openwork/types/connection-action-app"
 import { parseMcpAppResourceUri } from "@openwork/types/mcp-app"
@@ -38,6 +39,43 @@ import {
   type McpAppDiagnostic,
   type McpAppDiagnosticStage,
 } from "./mcp-app-diagnostics"
+
+export type ArtifactHostWindow = Window & typeof globalThis & {
+  __openworkArtifactPostMessage?: (frame: HTMLIFrameElement, message: JSONRPCMessage, origin: string) => void;
+};
+
+function isMcpAppWindowMessage(event: MessageEvent, frame: HTMLIFrameElement, origin: string) {
+  return event.isTrusted && event.source === frame.contentWindow && event.origin === origin;
+}
+
+export class McpAppWindowTransport implements Transport {
+  onclose?: () => void
+  onerror?: (error: Error) => void
+  onmessage?: (message: JSONRPCMessage) => void
+
+  constructor(private host: ArtifactHostWindow, private frame: HTMLIFrameElement, private origin: string) {}
+
+  private receive = (event: MessageEvent) => {
+    if (!isMcpAppWindowMessage(event, this.frame, this.origin) || event.data?.jsonrpc !== "2.0") return
+    const result = JSONRPCMessageSchema.safeParse(event.data)
+    if (result.success) this.onmessage?.(result.data)
+    else this.onerror?.(result.error)
+  }
+
+  async start() {
+    if (!this.host.__openworkArtifactPostMessage) throw new Error("The artifact window is not ready.")
+    this.host.addEventListener("message", this.receive)
+  }
+
+  async send(message: JSONRPCMessage) {
+    this.host.__openworkArtifactPostMessage?.(this.frame, message, this.origin === "null" ? "*" : this.origin)
+  }
+
+  async close() {
+    this.host.removeEventListener("message", this.receive)
+    this.onclose?.()
+  }
+}
 
 const MIN_HEIGHT = 1
 const MAX_HEIGHT = 800
@@ -258,14 +296,14 @@ const HOST_STYLE_SOURCES: Partial<Record<McpUiStyleVariableKey, string>> = {
   "--shadow-sm": "--dls-card-shadow",
 }
 
-function hostStyleVariables(): McpUiStyles {
-  const computed = getComputedStyle(document.documentElement)
+function hostStyleVariables(document: Document): McpUiStyles {
+  const computed = document.defaultView?.getComputedStyle(document.documentElement)
   const entries: Array<[string, string]> = []
   for (const [target, source] of Object.entries(HOST_STYLE_SOURCES)) {
-    const value = computed.getPropertyValue(source).trim()
+    const value = computed?.getPropertyValue(source).trim()
     if (value) entries.push([target, value])
   }
-  const bodyFont = getComputedStyle(document.body).fontFamily
+  const bodyFont = document.defaultView?.getComputedStyle(document.body).fontFamily
   if (bodyFont) entries.push(["--font-sans", bodyFont])
   return Object.fromEntries(entries) as McpUiStyles
 }
@@ -403,7 +441,9 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
 
   useLayoutEffect(() => {
     const iframe = iframeRef.current
-    if (!iframe || !iframe.contentWindow || !openworkServerClient || !workspaceId) return
+    const hostDocument = iframe?.ownerDocument
+    const hostWindow: ArtifactHostWindow | null | undefined = hostDocument?.defaultView
+    if (!iframe || !iframe.contentWindow || !hostDocument || !hostWindow || !openworkServerClient || !workspaceId) return
     let disposed = false
     let actions = createMcpAppActions(origin, app)
     const loads = createMcpAppOpenLoads(openKey === undefined ? undefined : JSON.stringify([openKey, retryAttempt]))
@@ -474,10 +514,10 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
       return
     }
     const currentHostContext = () => ({
-      theme: document.documentElement.dataset.theme === "dark" || document.documentElement.classList.contains("dark") ? "dark" as const : "light" as const,
+      theme: hostDocument.documentElement.dataset.theme === "dark" || hostDocument.documentElement.classList.contains("dark") ? "dark" as const : "light" as const,
       displayMode: "inline" as const,
       availableDisplayModes: ["inline" as const],
-      styles: { variables: hostStyleVariables() },
+      styles: { variables: hostStyleVariables(hostDocument) },
       containerDimensions: { maxHeight: MAX_HEIGHT, width: Math.round(iframe.getBoundingClientRect().width) },
       ...(!readOnly || savedLive ? { experimental: {
         "openwork/result-cache": true,
@@ -667,9 +707,9 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
     const syncHostContext = () => {
       if (!disposed && !failed && initialized) bridge.setHostContext(currentHostContext())
     }
-    const themeObserver = new MutationObserver(syncHostContext)
-    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "style"] })
-    const sizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(syncHostContext) : null
+    const themeObserver = new hostWindow.MutationObserver(syncHostContext)
+    themeObserver.observe(hostDocument.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "style"] })
+    const sizeObserver = typeof hostWindow.ResizeObserver === "function" ? new hostWindow.ResizeObserver(syncHostContext) : null
     sizeObserver?.observe(iframe)
     stopHostContextSync = () => {
       themeObserver.disconnect()
@@ -706,10 +746,12 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
       if (resourceDeliveryTimer !== undefined) window.clearTimeout(resourceDeliveryTimer)
       startInitializeTimer()
     }
+    const fromSandbox = (event: MessageEvent) => hostWindow === window
+      ? event.source === iframe.contentWindow && event.origin === sandbox.expectedOrigin
+      : isMcpAppWindowMessage(event, iframe, sandbox.expectedOrigin)
     const handleSandboxDiagnosticMessage = (event: MessageEvent) => {
       if (disposed || failed || !navigationStarted
-        || event.source !== iframe.contentWindow
-        || event.origin !== sandbox.expectedOrigin
+        || !fromSandbox(event)
         || !isRecord(event.data)) return
       if (event.data.method === "ui/notifications/sandbox-resource-loaded") {
         const params = isRecord(event.data.params) ? event.data.params : {}
@@ -742,14 +784,17 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
     }
     const handleSandboxReady = (event: MessageEvent) => {
       if (disposed || failed || !navigationStarted
-        || event.source !== iframe.contentWindow
-        || event.origin !== sandbox.expectedOrigin
+        || !fromSandbox(event)
         || !isRecord(event.data)
         || event.data.method !== "ui/notifications/sandbox-proxy-ready") return
-      window.removeEventListener("message", handleSandboxReady)
+      hostWindow.removeEventListener("message", handleSandboxReady)
       checkpoint("sandbox-proxy-ready")
       if (sandboxReadyTimer !== undefined) window.clearTimeout(sandboxReadyTimer)
-      const transport = new PostMessageTransport(iframe.contentWindow!, iframe.contentWindow!)
+      const sandboxWindow = iframe.contentWindow
+      if (!sandboxWindow) return
+      const transport = hostWindow === window
+        ? new PostMessageTransport(sandboxWindow, sandboxWindow)
+        : new McpAppWindowTransport(hostWindow, iframe, sandbox.expectedOrigin)
       const deliverResource = async () => {
         if (disposed || failed) return
         resourceSendAttempts += 1
@@ -810,8 +855,8 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
       if (deliverToolDataRef.current === deliverToolData) deliverToolDataRef.current = null
       actions.dispose()
       releaseStartup?.()
-      window.removeEventListener("message", handleSandboxDiagnosticMessage)
-      window.removeEventListener("message", handleSandboxReady)
+      hostWindow.removeEventListener("message", handleSandboxDiagnosticMessage)
+      hostWindow.removeEventListener("message", handleSandboxReady)
       if (sandboxReadyTimer !== undefined) window.clearTimeout(sandboxReadyTimer)
       if (resourceDeliveryTimer !== undefined) window.clearTimeout(resourceDeliveryTimer)
       if (initializeTimer !== undefined) window.clearTimeout(initializeTimer)
@@ -830,11 +875,11 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
       }
       if (navigationStarted) iframe.removeAttribute("src")
     }
-    window.addEventListener("message", handleSandboxDiagnosticMessage)
-    window.addEventListener("message", handleSandboxReady)
+    hostWindow.addEventListener("message", handleSandboxDiagnosticMessage)
+    hostWindow.addEventListener("message", handleSandboxReady)
     const startWhenVisible = (start: () => void) => {
-      if (presentation === "dashboard" || typeof IntersectionObserver !== "function") return start()
-      const observer = new IntersectionObserver((entries) => {
+      if (presentation === "dashboard" || typeof hostWindow.IntersectionObserver !== "function") return start()
+      const observer = new hostWindow.IntersectionObserver((entries) => {
         if (!entries.some(entry => entry.isIntersecting)) return
         observer.disconnect()
         stopWaitingForVisibility = undefined

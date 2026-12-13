@@ -1,6 +1,8 @@
 "use client";
 
 import { useId, useState, type ReactNode } from "react";
+import { orgFeatureEnabled } from "../../../_lib/den-org";
+import { ToolActivityHistory } from "./tool-activity-history";
 import { ChevronRight, Clock } from "lucide-react";
 import {
   formatGatewayMoney,
@@ -42,16 +44,19 @@ const COSTS_DOCS = "https://openworklabs.com/docs/ai-gateway/token-costs";
 export function MyUsageScreen() {
   const { orgId, orgContext } = useOrgDashboard();
   if (!orgId || !orgContext) return <div className={`${DASHBOARD_PAGE_CLASS} grid gap-4`} role="status" aria-label="Loading your usage"><DenSkeleton className="h-6 w-32" /><DenSkeleton className="h-24 w-full" /></div>;
-  return <MyUsage key={orgId} orgId={orgId} />;
+  const memberId = orgContext.organization.id === orgId && orgFeatureEnabled(orgContext, "toolActivityHistory")
+    ? orgContext.currentMember.id : null;
+  return <MyUsage key={orgId} orgId={orgId} toolActivityMemberId={memberId} />;
 }
 
-function MyUsage({ orgId }: { orgId: string }) {
+function MyUsage({ orgId, toolActivityMemberId }: { orgId: string; toolActivityMemberId: string | null }) {
   const usage = useMyGatewayUsage(orgId);
   const period = usage.data ? `Past ${usage.data.usage.days} days, UTC (${usage.data.usage.from} to ${usage.data.usage.to})` : "Past 30 days, UTC";
   return (
     <div className={`${DASHBOARD_PAGE_CLASS} grid gap-10`} data-testid="my-usage">
       <DenPageHeader size="compact" title="My Usage" state={period} />
       <SpendLimits orgId={orgId} providerManagedBudgets={usage.data?.providerManagedBudgets} />
+      {toolActivityMemberId ? <ToolActivityHistory key={toolActivityMemberId} orgId={orgId} memberId={toolActivityMemberId} /> : null}
       <PastUsage query={usage} />
       <ModelCatalog query={usage} />
     </div>
