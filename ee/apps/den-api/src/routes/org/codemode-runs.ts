@@ -104,6 +104,7 @@ export function registerOrgWorkflowRunRoutes<T extends { Variables: OrgRouteVari
     "/v1/tool-activity/me",
     describeRoute({
       tags: ["Workflow Runs"],
+      ...{ "x-mcp": false, "x-mcp-reason": "Personal tool activity is for the signed-in member's My Usage page." },
       summary: "List my tool activity",
       description: "Search the signed-in member’s own run receipts from the last 30 days, newest first. No tool inputs, outputs, or raw errors.",
       responses: {
