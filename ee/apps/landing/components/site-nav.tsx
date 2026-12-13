@@ -5,7 +5,7 @@ import { ChevronDown, Menu, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { OpenWorkMark } from "./openwork-mark";
 import { DownloadLink } from "./download-link";
-import { LP_PRODUCTS } from "./lp-products";
+import { PRODUCT_MENU } from "./lp-products";
 
 export type ActivePage =
   | "home"
@@ -150,12 +150,12 @@ export function SiteNav(props: Props) {
         </div>
 
         {mobileOpen ? (
-          <div className="mb-8 rounded-xl bg-white p-4 shadow-[0_1px_3px_rgba(1,22,39,0.08)] lg:hidden">
+          <div className="mb-8 max-h-[calc(100dvh-100px)] overflow-y-auto rounded-xl bg-white p-4 shadow-[0_1px_3px_rgba(1,22,39,0.08)] lg:hidden">
             <div className="flex flex-col gap-1 text-[15px] font-medium text-gray-700">
               <div className="px-4 pb-1 pt-2 text-[13px] font-normal text-[var(--lp-muted)]">
                 Products
               </div>
-              {LP_PRODUCTS.map(product => (
+              {PRODUCT_MENU.map(product => (
                 <Link
                   key={product.key}
                   href={product.href}
@@ -323,22 +323,20 @@ function ProductsMenu({ active, currentHref }: { active: boolean; currentHref?: 
         className="absolute left-[-18px] top-full z-30 pt-3"
       >
         <ul className="lp-products-menu w-[420px] rounded-2xl bg-white p-2">
-          {LP_PRODUCTS.map(product => (
-            <li key={product.key}>
+          {PRODUCT_MENU.map(product => (
+            <li key={product.key} className={product.key === "desktop-app" ? "mb-1 border-b border-[var(--lp-border)] pb-1" : undefined}>
               <Link
                 href={product.href}
                 aria-current={product.href === currentHref ? "page" : undefined}
                 onClick={() => setOpen(false)}
-                className={`flex h-12 items-center gap-3 rounded-[10px] px-2.5 text-[var(--lp-ink)] transition-colors duration-150 hover:bg-[#f5f7fa] focus-visible:bg-[#f5f7fa] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lp-ink)] ${product.href === currentHref ? "bg-[#f5f7fa]" : ""}`}
+                className={`flex items-center gap-3 rounded-[10px] px-2.5 py-2.5 text-[var(--lp-ink)] transition-colors duration-150 hover:bg-[#f5f7fa] focus-visible:bg-[#f5f7fa] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lp-ink)] ${product.href === currentHref ? "bg-[#f5f7fa]" : ""}`}
               >
                 <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--lp-tonal)]">
                   <product.icon size={16} strokeWidth={1.5} aria-hidden="true" />
                 </span>
                 <span className="flex-1 text-[14px] font-medium tracking-[-0.005em]">
                   {product.name}
-                </span>
-                <span className="w-[130px] shrink-0 text-right text-[13px] text-[var(--lp-muted)]">
-                  {product.fact}
+                  <span className="mt-0.5 block text-[13px] font-normal text-[var(--lp-muted)]">{product.line}</span>
                 </span>
               </Link>
             </li>

@@ -54,8 +54,8 @@ export default async function AiGatewayPage() {
         id="ai-gateway-heading"
         label="AI Gateway"
         badge="Keys stay on the server"
-        lines={["Add a provider once.", "Everyone gets the right models."]}
-        sub="Connect OpenAI, Anthropic, Bedrock, Vertex or Azure, or keep the LiteLLM or TrueFoundry gateway you already run. Choose who can use each model and set spend limits. Members never handle a key."
+        lines={["Choose which AI models", "your team can use."]}
+        sub="Connect a provider or your existing gateway. Your team picks a model in Desktop. You set access and budgets without handing out provider keys."
         actions={
           <>
             <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
@@ -93,7 +93,7 @@ export default async function AiGatewayPage() {
       </LpProductHero>
 
       <section aria-label="How to set up AI Gateway" className="mt-16 grid gap-6 md:mt-[72px] md:grid-cols-3">
-        <LpStep number="01" title="Add a provider">
+        <LpStep number="01" title="Connect a provider or gateway">
           <LpStepCard>
             <span className="flex items-center gap-2 text-sm font-medium text-[#111827]">
               <BrandLogo name="anthropic" className="h-4 w-4 text-[#191919]" /> Anthropic
@@ -111,7 +111,7 @@ export default async function AiGatewayPage() {
             <StepRow label="Members' own keys" value="Not allowed" />
           </LpStepCard>
         </LpStep>
-        <LpStep number="03" title="Members pick a model">
+        <LpStep number="03" title="Pick a model in Desktop">
           <LpStepCard>
             <span className="text-[11px] text-[#6B7280]">From Acme Studio</span>
             <span className="flex h-[30px] items-center justify-between rounded-lg bg-[#F5F7FA] px-2.5 text-[13px] font-medium text-[#111827]">
@@ -126,13 +126,13 @@ export default async function AiGatewayPage() {
         <LpProductHeading
           id="works-with-heading"
           label="Works with"
-          lines={["Keep your gateway.", "Use any harness."]}
-          aside="Sign in with the OpenWork plugin for OpenCode. Other tools can connect with a personal AI Gateway key."
+          lines={["Already have an AI gateway? Keep it."]}
+          aside="Connect OpenWork to LiteLLM or TrueFoundry instead of setting up each provider again. If you don’t use a gateway, connect a provider directly."
           size="small"
         />
         <div className="mt-8 grid gap-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] lg:gap-12">
           <GuideList label="AI gateways you already run" items={GATEWAYS} />
-          <GuideList label="Harnesses" items={HARNESSES} twoColumns />
+          <GuideList label="Apps that can use your models" items={HARNESSES} twoColumns />
         </div>
       </section>
 
@@ -146,7 +146,7 @@ export default async function AiGatewayPage() {
           <FlowCard title="Priya in OpenWork" className="lg:w-[320px] lg:shrink-0">
             <FlowLine label="model" value="Claude Sonnet" />
             <FlowLine label="key" value="ow_gw_••••••••" />
-            <span className="mono mt-1 text-xs text-[var(--lp-ink)]">&gt; Summarize the Q3 pipeline</span>
+            <span className="mono mt-1 text-xs text-[var(--lp-ink)]">&gt; Total invoices by client</span>
           </FlowCard>
           <FlowConnector />
           <FlowCard title="AI Gateway" className="lg:w-[320px] lg:shrink-0">

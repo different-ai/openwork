@@ -1215,6 +1215,9 @@ importers:
       '@openwork/ui':
         specifier: workspace:*
         version: link:../../../packages/ui
+      '@paper-design/shaders':
+        specifier: 0.0.72
+        version: 0.0.72
       '@paper-design/shaders-react':
         specifier: 0.0.72
         version: 0.0.72(@types/react@18.2.79)(react@18.2.0)

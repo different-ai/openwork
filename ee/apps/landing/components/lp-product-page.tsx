@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 
+import { workflowGuide } from "../lib/cowork-workflows";
+import { LpArrowLink } from "./lp-primitives";
 import { LP_PRODUCTS, type LpProductKey } from "./lp-products";
 import { SiteFooter } from "./site-footer";
 import { SiteNav, type ActivePage } from "./site-nav";
@@ -75,6 +77,11 @@ export function LpProductHero({ id, label, badge, lines, sub, actions, children 
       </h1>
       <p className="mt-5 max-w-[620px] text-[17px] leading-[27px] text-[var(--lp-body)] md:text-lg md:leading-7">{sub}</p>
       {actions ? <div className="mt-8">{actions}</div> : null}
+      <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-3">
+        <LpArrowLink href={workflowGuide}>Coming from Claude? Find your workflow</LpArrowLink>
+        {id === "desktop-heading" && <LpArrowLink href="/docs/start-here/migrate-from-claude-cowork">Bring your Cowork plugins</LpArrowLink>}
+        {id === "cloud-heading" && <LpArrowLink href="#workbot">Workbot or OpenWork Web?</LpArrowLink>}
+      </div>
       {children ? <div className="mt-10">{children}</div> : null}
     </section>
   );

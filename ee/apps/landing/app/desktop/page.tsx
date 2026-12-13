@@ -114,8 +114,8 @@ export default async function DesktopPage() {
         id="desktop-heading"
         label="Desktop App"
         badge="Free and open source"
-        lines={["An AI agent for your files."]}
-        sub="Turn a folder of notes into a weekly update with the model you choose. Free on Mac, Windows and Linux. No OpenWork account needed."
+        lines={["An AI agent that works on your computer."]}
+        sub="Open a folder. Ask OpenWork to clean up a spreadsheet or turn your notes into a report. Review the result right in that folder. No OpenWork account needed."
         actions={
           <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
             <div className="flex flex-col gap-3 sm:flex-row">
@@ -132,7 +132,7 @@ export default async function DesktopPage() {
           <LpDemoDesktop />
         </LpPreviewFrame>
         <p className="mt-3 text-[13px] text-[var(--lp-muted)]">
-          A working preview. Open a session, the Library or Automations.
+          Open the spreadsheet or try the interactive “Invoices by client” artifact.
         </p>
       </LpProductHero>
 
@@ -140,9 +140,9 @@ export default async function DesktopPage() {
         <LpStep number="01" title="Pick a folder">
           <LpStepCard>
             <span className="flex items-center gap-2 text-sm font-medium text-[#111827]">
-              <Folder size={16} strokeWidth={1.5} aria-hidden="true" /> Q3 launch
+              <Folder size={16} strokeWidth={1.5} aria-hidden="true" /> April invoices
             </span>
-            <span className="mono text-xs text-[#6B7280]">~/Documents/Q3 launch</span>
+            <span className="mono text-xs text-[#6B7280]">~/Documents/April invoices</span>
             <span className="text-xs text-[#047857]">OpenWork only works in folders you allow</span>
           </LpStepCard>
         </LpStep>
@@ -154,9 +154,9 @@ export default async function DesktopPage() {
         </LpStep>
         <LpStep number="03" title="Run a task">
           <LpStepCard mono>
-            <span className="text-[var(--lp-ink)]">&gt; Draft a weekly update from these notes</span>
-            <span className="text-[var(--lp-muted)]">Read 14 files in Q3 launch</span>
-            <span className="text-[#047857]">✓ Wrote weekly-update.md</span>
+            <span className="text-[var(--lp-ink)]">&gt; Remove duplicates and total by client</span>
+            <span className="text-[var(--lp-muted)]">Read invoices.xlsx · 212 rows</span>
+            <span className="text-[#047857]">✓ Updated invoices.xlsx · 203 rows</span>
           </LpStepCard>
         </LpStep>
       </section>
@@ -206,7 +206,7 @@ export default async function DesktopPage() {
               <span className="text-[11px] text-[#6B7280]">Your computer</span>
             </div>
             <ul className="flex flex-col px-4">
-              <LocalRow label="Files" value="~/Documents/Q3 launch" />
+              <LocalRow label="Files" value="~/Documents/April invoices" />
               <LocalRow label="Skills" value="Weekly update, Invoice cleanup" />
               <LocalRow label="Chats" value="Saved on this computer" last />
             </ul>
