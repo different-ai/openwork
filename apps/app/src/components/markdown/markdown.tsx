@@ -389,25 +389,43 @@ function MarkdownBlockInner({
         videoCleanups.current.delete(video);
       }
     }
+    if (streaming) return;
     for (const video of root.querySelectorAll("video[data-openwork-video-path]")) {
       if (!(video instanceof HTMLVideoElement)) continue;
       if (videoCleanups.current.has(video)) continue;
       let cancelled = false;
       let objectUrl: string | null = null;
       const href = video.dataset.openworkVideoPath ?? "";
+      const box = video.closest("[data-openwork-video-container]");
+      const player = video.closest<HTMLElement>("[data-openwork-video-loaded]");
+      const fallback = box?.querySelector<HTMLElement>(":scope > [data-openwork-video-fallback]");
+      if (!box || !player || !fallback) continue;
       const showError = () => {
-        const box = video.closest("[data-openwork-video]");
-        const fallback = box?.querySelector(":scope > [data-openwork-video-fallback]");
-        if (!box || !(fallback instanceof HTMLElement)) return;
-        box.replaceWith(...Array.from(fallback.childNodes));
+        fallback.hidden = false;
+        if (player.contains(document.activeElement)) fallback.querySelector<HTMLElement>("a, button, [tabindex]")?.focus({ preventScroll: true });
+        player.remove();
+        videoCleanups.current.get(video)?.();
+        videoCleanups.current.delete(video);
       };
+      const showPlayer = () => {
+        if (!video.videoWidth || !video.videoHeight) return showError();
+        player.hidden = false;
+        if (fallback.contains(document.activeElement)) video.focus({ preventScroll: true });
+        fallback.hidden = true;
+      };
+      video.addEventListener("loadeddata", showPlayer);
       video.addEventListener("error", showError);
       videoCleanups.current.set(video, () => {
         cancelled = true;
+        video.removeEventListener("loadeddata", showPlayer);
         video.removeEventListener("error", showError);
         if (objectUrl) URL.revokeObjectURL(objectUrl);
       });
-      if (/^https?:/i.test(href)) continue;
+      if (/^https?:/i.test(href)) {
+        if (video.error) showError();
+        else if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) showPlayer();
+        continue;
+      }
       const target = targetAt(href, video, video.dataset.openworkPathDecode === "true");
       if (!client || !workspaceId || !target) {
         showError();
@@ -428,10 +446,11 @@ function MarkdownBlockInner({
         const contentType = result.contentType && result.contentType !== "application/octet-stream" ? result.contentType : fallbackType;
         const url = URL.createObjectURL(new Blob([result.data], { type: contentType }));
         objectUrl = url;
+        video.preload = "auto";
         video.src = url;
       })().catch(() => { if (!cancelled) showError(); });
     }
-  }, [client, workspaceId, workspaceRoot, sessionId, sessionFileEvidence, targetAt, rendered]);
+  }, [client, workspaceId, workspaceRoot, sessionId, sessionFileEvidence, targetAt, rendered, streaming]);
 
   const loadLocalImage = useCallback(async (href: string, node: Element, decode: boolean) => {
     const literal = openTargetFromLocalPath(href, { decode })?.value;
