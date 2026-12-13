@@ -49,6 +49,7 @@ export const contentAuditRoutes: readonly AuditRouteDeclaration[] = [
   alias("ALL", "/v1/programs/*", "program.alias.proxy", "One-release alias re-dispatched through app.fetch to /v1/workflows/*; the destination records."),
   alias("ALL", "/v1/codemode-runs", "workflow_run.alias.proxy", "Legacy alias re-dispatched through app.fetch to GET /v1/workflow-runs; the destination records."),
 
+  member("GET", "/v1/tool-activity/me", "tenant_read", "workflow_run.list_own", "workflow.run", "workflow_run", null, { notes: "Member's own run references, tool names, status and timing. No inputs, outputs or raw errors." }),
   member("GET", "/v1/workflow-runs", "tenant_read", "workflow_run.list", "workflow.run", "workflow_run", null, { notes: "Owners and admins; run receipts with tool call names, status and error text. No inputs or results." }),
 
   member("GET", "/v1/personal-agents", "tenant_read", "personal_agent.list", "personal_agent.management", "personal_agent", null, { notes: `Returns the caller's own agents with their briefs; never capture a brief. ${MCP_NATIVE}` }),

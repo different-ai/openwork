@@ -176,6 +176,7 @@ export type CapabilityRegistryContext = {
   resolvePlatformAdmin: () => Promise<boolean>
   resolveNamespaceContext: () => Promise<CodemodeConnectionNamespaceContext>
   audit: McpAuditPrincipal | null
+  browserApprovalUserId?: string
   usageSource: CapabilityUsageSource
 }
 
@@ -191,6 +192,7 @@ export type CapabilityRegistryContextInput = {
   generatedArtifactViewsEnabled: boolean
   organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "personalAgents" | "slackRichMessages" | "slackFileUploads" | "conversationMentions" | "cloudCoding" | "agentSlackDm" | "orgSecrets">>
   audit?: McpAuditPrincipal | null
+  browserApprovalUserId?: string
   usageSource: CapabilityUsageSource
   sourceKinds?: readonly CapabilitySourceKind[]
 }
@@ -264,6 +266,7 @@ export function createCapabilityRegistryContext(input: CapabilityRegistryContext
     resolvePlatformAdmin,
     resolveNamespaceContext,
     audit: input.audit ?? null,
+    browserApprovalUserId: input.browserApprovalUserId,
     usageSource: input.usageSource,
   }
 }
@@ -370,6 +373,7 @@ const externalCapabilityErrorPayloadSchema = z.object({
   requiredScope: z.enum(["mcp:read", "mcp:write"]).optional(),
   referenceId: z.string().optional(),
   retryable: z.boolean().optional(),
+  approvalUrl: z.url().optional(),
   providerError: externalMcpProviderErrorOutputSchema.optional(),
   connectionStatus: z.unknown().optional(),
   capability: z.string().optional(),
@@ -401,6 +405,7 @@ export function externalCapabilityErrorToolResult(
     ...(result.requiredScope ? { requiredScope: result.requiredScope } : {}),
     ...(result.referenceId === undefined ? {} : { referenceId: result.referenceId }),
     ...(result.retryable === undefined ? {} : { retryable: result.retryable }),
+    ...(result.error === "needs_approval" && result.approvalUrl ? { approvalUrl: result.approvalUrl } : {}),
     ...(result.providerError ? { providerError: result.providerError } : {}),
     ...(result.connectionStatus ? { connectionStatus: result.connectionStatus } : {}),
     ...(result.capability ? { capability: result.capability } : {}),
@@ -687,6 +692,7 @@ const externalMcpSource: CapabilitySource = {
       organizationId: ctx.organizationId,
       member: ctx.member,
       scopes: ctx.principal.scopes,
+      browserApprovalUserId: ctx.usageSource === "agent" ? ctx.browserApprovalUserId : undefined,
       redirectUriBase: ctx.redirectUriBase,
       namespaceContext: await ctx.resolveNamespaceContext(),
       required,
@@ -717,6 +723,7 @@ const externalMcpSource: CapabilitySource = {
       organizationId: ctx.organizationId,
       member: ctx.member,
       scopes: ctx.principal.scopes,
+      browserApprovalUserId: ctx.usageSource === "agent" ? ctx.browserApprovalUserId : undefined,
       connectionId: parsed.connectionId,
       toolName: parsed.toolName,
       args: normalizeToolBody(input.body),

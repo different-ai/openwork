@@ -7,6 +7,8 @@
 // same local about:blank portal lockdown for the computer watch pop-out window.
 
 export const FLOATING_VIEW_PREFIX = "openwork-floating-";
+export const BROWSER_POPOUT_NAME = `${FLOATING_VIEW_PREFIX}browser`;
+export const ARTIFACT_POPOUT_NAME = /^openwork-floating-artifact-[1-9]\d*$/;
 // Must match COMPUTER_POPOUT_PREFIX in the app's computer-popout.ts.
 export const COMPUTER_POPOUT_NAME = /^openwork-computer-view-\d+$/;
 
@@ -34,7 +36,10 @@ function localPortalPopoutWebPreferences(extra = {}) {
  * @returns {import("electron").BrowserWindowConstructorOptions | null}
  */
 export function floatingViewWindowOptions({ url, frameName, dark = false, platform = process.platform }) {
-  if (url !== "about:blank" || typeof frameName !== "string" || !frameName.startsWith(FLOATING_VIEW_PREFIX)) return null;
+  if (url !== "about:blank" || typeof frameName !== "string") return null;
+  const browser = frameName === BROWSER_POPOUT_NAME;
+  const artifact = platform === "darwin" && ARTIFACT_POPOUT_NAME.test(frameName);
+  if (!browser && !artifact) return null;
   return {
     show: false,
     // The tab strip sits in the title bar, with the same controls as the app window.
@@ -72,10 +77,29 @@ export function computerPopoutWindowOptions({ url, frameName }) {
   };
 }
 
-function lockDownLocalPopoutWebContents(webContents) {
+function artifactSandboxNavigation({ isMainFrame, url, frame, initiator }) {
+  if (isMainFrame !== false || !frame?.parent) return false;
+  if (url === "about:srcdoc" || url === "about:blank") return true;
+  // A direct child may load the MCP Apps proxy. The nested artifact document
+  // stays opaque (sandbox="allow-scripts") and gets no privileged web contents.
+  if (frame.parent.parent || initiator !== frame.parent) return false;
+  try {
+    const target = new URL(url);
+    return (target.protocol === "https:" || target.protocol === "http:")
+      && target.pathname.endsWith("/mcp-apps/sandbox.html")
+      && target.searchParams.has("hostOrigin") && target.searchParams.has("csp")
+      && !target.username && !target.password;
+  } catch {
+    return false;
+  }
+}
+
+function lockDownLocalPopoutWebContents(webContents, allowArtifactSandbox = false) {
   webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   webContents.on("will-navigate", (event) => event.preventDefault());
-  webContents.on("will-frame-navigate", (event) => event.preventDefault());
+  webContents.on("will-frame-navigate", (event) => {
+    if (!allowArtifactSandbox || !artifactSandboxNavigation(event)) event.preventDefault();
+  });
   webContents.on("will-redirect", (event) => event.preventDefault());
 }
 
@@ -83,11 +107,11 @@ function lockDownLocalPopoutWebContents(webContents) {
  * Shows a new window above other apps and on every Space, without taking focus:
  * reopening one with its conversation must not steal the keyboard.
  */
-export function attachFloatingViewWindow(child) {
+export function attachFloatingViewWindow(child, kind = "browser") {
   child.setAlwaysOnTop(true, "floating");
   // Without skipTransformProcessType, Electron hides the app's Dock icon to float over full screen.
   child.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-  lockDownLocalPopoutWebContents(child.webContents);
+  lockDownLocalPopoutWebContents(child.webContents, kind === "artifact");
   child.showInactive();
 }
 

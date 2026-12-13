@@ -21,9 +21,10 @@ import { cache } from "../cache.js"
 import { db } from "../db.js"
 import { env } from "../env.js"
 import { publicRequestUrl } from "../request-url.js"
+import { WORKBOT_OAUTH_CLIENT_ID } from "../workbot/config.js"
 import { DEN_JWT_SIGNING_ALGORITHM, getDenAuthIssuer } from "./jwt-policy.js"
 import { mcpProtectedResourceMetadataUrl, mcpRouteResource, resolveMcpResourceFromRequest, type McpResourceRoute } from "./resource.js"
-import { DEN_MCP_LIBRARY_SCOPE, DEN_MCP_READ_SCOPE, DEN_MCP_REQUESTED_SCOPE, DEN_MCP_WRITE_SCOPE } from "./scopes.js"
+import { DEN_MCP_APP_HOST_SCOPE, DEN_MCP_LIBRARY_SCOPE, DEN_MCP_READ_SCOPE, DEN_MCP_REQUESTED_SCOPE, DEN_MCP_WRITE_SCOPE } from "./scopes.js"
 import { getMcpGrantLiveness } from "./grant-liveness.js"
 import { getMcpSignInLiveness } from "./sign-in-liveness.js"
 import { getMcpSessionLiveness } from "./session-liveness.js"
@@ -204,6 +205,11 @@ export function isFirstPartyMcpPrincipal(principal: McpPrincipal): boolean {
   return clientId !== null && FIRST_PARTY_OPAQUE_CLIENT_IDS.has(clientId)
 }
 
+export function thirdPartyMcpUserId(principal: McpPrincipal): string | undefined {
+  const clientId = readStringClaim(principal.payload, "client_id") ?? readStringClaim(principal.payload, "azp")
+  if (!clientId || FIRST_PARTY_OPAQUE_CLIENT_IDS.has(clientId) || clientId === WORKBOT_OAUTH_CLIENT_ID || principal.scopes.has(DEN_MCP_APP_HOST_SCOPE)) return undefined
+  return principal.userId
+}
 
 function bearerChallenge(input: {
   metadataUrl: string

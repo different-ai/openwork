@@ -26,7 +26,7 @@ import { getRuntimeConfig } from "../../(den)/_lib/runtime-config";
 import { useOrgListWindow } from "../../(den)/_lib/use-org-list-window";
 import { FilterInput } from "../../(den)/dashboard/_components/item-list";
 import { McpReturnLine, McpUnverifiedAppWarning, mcpIdentityFacts, useMcpRedirect } from "../client-identity";
-import { McpConsentPermissions, McpTechnicalDetails } from "../consent-permissions";
+import { CHANGE_PERMISSIONS_ERROR, McpConsentPermissions, McpTechnicalDetails } from "../consent-permissions";
 import { McpStoryTiles, mcpStoryCopy } from "../mcp-story";
 import { useConsentScopeSelection } from "../use-consent-scope-selection";
 import { useLocationQuery } from "../use-location-query";
@@ -168,7 +168,7 @@ export default function McpSelectOrganizationPage() {
 
   const locationQuery = useLocationQuery();
   const oauthQuery = locationQuery ?? "";
-  const selection = useConsentScopeSelection(locationQuery);
+  const selection = useConsentScopeSelection(locationQuery, orgs.some((org) => org.id === selectedOrgId) ? selectedOrgId : null);
   const client = useMcpClient(oauthQuery);
   const workbot = isWorkbotSignIn(oauthQuery);
   const firstParty = client.clientId !== null && FIRST_PARTY_APP_CLIENT_IDS.has(client.clientId);
@@ -255,6 +255,12 @@ export default function McpSelectOrganizationPage() {
     if (!active.response.ok) {
       setFlowState("ready");
       setErrorMessage(getErrorMessage(active.payload, "Could not choose this workspace. Try again."));
+      return;
+    }
+
+    if (!(await selection.applyNarrowedApproval(scope))) {
+      setFlowState("ready");
+      setErrorMessage(CHANGE_PERMISSIONS_ERROR);
       return;
     }
 

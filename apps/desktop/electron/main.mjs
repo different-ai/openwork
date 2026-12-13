@@ -132,6 +132,7 @@ import { createKeepAwake } from "./keep-awake.mjs";
 import {
   attachComputerPopoutWindow,
   attachFloatingViewWindow,
+  BROWSER_POPOUT_NAME,
   COMPUTER_POPOUT_NAME,
   computerPopoutWindowOptions,
   floatingViewWindowOptions,
@@ -3276,12 +3277,13 @@ async function createMainWindowInner() {
 
   mainWindow.webContents.on("did-create-window", (child, { frameName }) => {
     if (!floatingViewWindowOptions({ url: "about:blank", frameName })) return;
-    attachFloatingViewWindow(child);
+    const kind = frameName === BROWSER_POPOUT_NAME ? "browser" : "artifact";
+    attachFloatingViewWindow(child, kind);
     applicationMenu.applyVisibility(child);
-    browserPanel.adoptPopOutWindow(child);
+    if (kind === "browser") browserPanel.adoptPopOutWindow(child);
     const closeWithMain = () => { if (!child.isDestroyed()) child.close(); };
-    mainWindow?.once("closed", closeWithMain);
-    child.once("closed", () => mainWindow?.off("closed", closeWithMain));
+    trackedWindow.once("closed", closeWithMain);
+    child.once("closed", () => trackedWindow.off("closed", closeWithMain));
   });
 
   mainWindow.webContents.on("did-create-window", (child, { frameName }) => {
