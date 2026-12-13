@@ -14,7 +14,7 @@ import type { AuditServiceActionName } from "../audit/service-actions.js"
 import { cloudCodingSource } from "../cloud-coding/mcp/capabilities.js"
 import { isPlatformAdminUserId } from "../middleware/admin.js"
 import { mcpPrincipalCredentialId, type McpPrincipal } from "./auth.js"
-import { catalogOperationAvailableToCapabilities, filterGmailThreadRead, filterOrgSecrets, filterPersonalAgents } from "./catalog-availability.js"
+import { catalogOperationAvailableToCapabilities, filterGmailThreadRead, filterOrgSecrets, filterPersonalAgents, filterTeamsMessaging } from "./catalog-availability.js"
 import { decidedBySecretGrant, OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, personalAgentOperationAlwaysRefused, personalAgentRemoteSessionToolForExecution } from "../personal-agents/builtin-connection.js"
 import { personalAgentConnectionToolFilter, personalAgentConnectorAccess, SLACK_DM_AGENT_TOOLS } from "../personal-agents/connector-access.js"
 import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentPolicyRefusal, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
@@ -190,7 +190,7 @@ export type CapabilityRegistryContextInput = {
   cloudCodingCaller?: CloudCodingTaskOrigin | null
   redirectUriBase: string
   generatedArtifactViewsEnabled: boolean
-  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "personalAgents" | "slackRichMessages" | "slackFileUploads" | "conversationMentions" | "cloudCoding" | "agentSlackDm" | "orgSecrets">>
+  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "teamsMessaging" | "personalAgents" | "slackRichMessages" | "slackFileUploads" | "conversationMentions" | "cloudCoding" | "agentSlackDm" | "orgSecrets">>
   audit?: McpAuditPrincipal | null
   browserApprovalUserId?: string
   usageSource: CapabilityUsageSource
@@ -222,12 +222,13 @@ export function createCapabilityRegistryContext(input: CapabilityRegistryContext
     const access = await agentAccess
     return access ? personalAgentConnectionToolFilter(access, connectionId) : null
   }
+  const catalog = filterTeamsMessaging(input.catalog, input.organizationFeatures.teamsMessaging)
   return {
     app: input.app,
     env: input.env,
     catalog: filterOrgSecrets(
       filterPersonalAgents(
-        filterGmailThreadRead(input.catalog, input.organizationFeatures.gmailThreadRead),
+        filterGmailThreadRead(catalog, input.organizationFeatures.gmailThreadRead),
         input.organizationFeatures.personalAgents,
       ),
       input.organizationFeatures.orgSecrets,

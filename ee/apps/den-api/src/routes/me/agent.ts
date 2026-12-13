@@ -50,6 +50,7 @@ import { resolveMemberSources, sourceOn, type MemberConnection, type ResolvedSou
 import { countConnectedMembers, listMemberConnections, loadMemberConnectorInventory } from "../../workbot-proactive/sources-repository.js"
 import { sourceReadToolCounts } from "../../workbot-proactive/agent-tools.js"
 import { getCatalog } from "../../mcp/index.js"
+import { filterTeamsMessaging } from "../../mcp/catalog-availability.js"
 import type { McpToolOperation } from "../../mcp/catalog.js"
 import { nativeOperations } from "../../mcp/native-capabilities.js"
 import { workbotOrigin } from "../../workbot/config.js"
@@ -81,6 +82,7 @@ async function memberAgentView(input: {
   organizationId: DenTypeId<"organization">
   memberId: DenTypeId<"member">
   userId: DenTypeId<"user">
+  teamsMessagingEnabled: boolean
   settings: WorkbotProactiveSettings
   row: ViewRow
   brief: AgentBriefPolicy
@@ -109,7 +111,10 @@ async function memberAgentView(input: {
     sources,
     overrides: settings.sources.toolOverrides ?? {},
     listTools: (connection) => inventory.listTools(connection.id, PAGE_TOOLS_DEADLINE_MS, input.toolCounts === "cached"),
-    nativeOperations: async (providerKey) => nativeOperations(await input.catalog(), providerKey).map((operation) => ({ name: operation.name, method: operation.method, path: operation.path, summary: operation.operation.summary ?? null })),
+    nativeOperations: async (providerKey) => {
+      const catalog = filterTeamsMessaging(await input.catalog(), input.teamsMessagingEnabled)
+      return nativeOperations(catalog, providerKey).map((operation) => ({ name: operation.name, method: operation.method, path: operation.path, summary: operation.operation.summary ?? null }))
+    },
   })
   const limits = memberLimits(settings, row?.overrides, brief)
   const state = parseAgentState(row?.state)
@@ -177,7 +182,7 @@ function disabled(feature: string): { error: "feature_disabled"; feature: string
 }
 
 type MemberContext = { organizationId: DenTypeId<"organization">; memberId: DenTypeId<"member">; userId: DenTypeId<"user"> }
-type AgentMember = MemberContext & { workbot: MemberTeamAgent }
+type AgentMember = MemberContext & { workbot: MemberTeamAgent; teamsMessagingEnabled: boolean }
 
 export function registerMeAgentRoutes<T extends { Variables: AuthContextVariables & Partial<OrganizationContextVariables> }>(app: Hono<T>) {
   const memberOf = async (context: OrganizationContextVariables["organizationContext"] | undefined): Promise<AgentMember | { error: "workbot" | "workbotProactive" }> => {
@@ -186,7 +191,7 @@ export function registerMeAgentRoutes<T extends { Variables: AuthContextVariable
     if (!userId) return { error: "workbotProactive" }
     const member = { organizationId: context.organization.id, memberId: context.currentMember.id, userId }
     const workbot = await resolveMemberWorkbotSettings({ ...member, organization: context.organization })
-    return workbot.enabled ? { ...member, workbot: { agent: workbot.agent, agentFrom: workbot.agentFrom } } : { error: "workbot" }
+    return workbot.enabled ? { ...member, workbot: { agent: workbot.agent, agentFrom: workbot.agentFrom }, teamsMessagingEnabled: context.features.teamsMessaging } : { error: "workbot" }
   }
 
   app.get(

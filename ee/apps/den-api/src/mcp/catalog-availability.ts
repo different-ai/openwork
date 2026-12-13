@@ -11,6 +11,20 @@ export function filterGmailThreadRead<T extends { path: string }>(catalog: reado
   return enabled ? catalog : catalog.filter((operation) => operation.path !== GMAIL_THREAD_READ_PATH)
 }
 
+const TEAMS_MESSAGING_OPERATION_IDS = new Set([
+  "getMicrosoft365TeamsChatMessage",
+  "getMicrosoft365TeamsChannelMessage",
+  "getMicrosoft365TeamsChannelReply",
+  "searchMicrosoft365TeamsMessages",
+  "sendMicrosoft365TeamsRichChatMessage",
+  "postMicrosoft365TeamsRichChannelMessage",
+  "replyMicrosoft365TeamsRichChannelMessage",
+])
+
+export function filterTeamsMessaging<T extends { operation: { operationId?: string } }>(catalog: readonly T[], enabled?: boolean): readonly T[] {
+  return enabled ? catalog : catalog.filter(({ operation }) => !TEAMS_MESSAGING_OPERATION_IDS.has(operation.operationId ?? ""))
+}
+
 const PERSONAL_AGENT_PATHS = ["/v1/personal-agents", "/v1/record-permissions", "/v1/org/personal-agents", "/v1/org/personal-agent-policy", "/v1/org/personal-agent-events"]
 const TOOL_PERMISSION_PATHS = ["/v1/org/tool-permissions", "/v1/tool-approvals"]
 

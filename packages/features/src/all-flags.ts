@@ -49,6 +49,8 @@ export { default as singleSlotSidePane } from "@openwork/features/flags/single-s
 export { default as slackFileUploads } from "@openwork/features/flags/slack-file-uploads"
 export { default as slackRichMessages } from "@openwork/features/flags/slack-rich-messages"
 export { default as ssoModelSignIn } from "@openwork/features/flags/sso-model-sign-in"
+export { default as teamsAssistant } from "@openwork/features/flags/teams-assistant"
+export { default as teamsMessaging } from "@openwork/features/flags/teams-messaging"
 export { default as toolActivityHistory } from "@openwork/features/flags/tool-activity-history"
 export { default as toolInputSearch } from "@openwork/features/flags/tool-input-search"
 export { default as unifiedFileActions } from "@openwork/features/flags/unified-file-actions"

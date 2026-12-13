@@ -31,6 +31,7 @@ import { readAgentChecks, readAgentMutes } from "../../workbot-proactive/reposit
 import { checkSourcesChange, groupSourceConnections } from "../../workbot-proactive/sources.js"
 import { countConnectedMembers, listConnectionToolsForMember, listOrganizationSourceConnections } from "../../workbot-proactive/sources-repository.js"
 import { mcpConnectionToolsView, nativeConnectionToolsView, unlistedConnectionToolsView } from "../../workbot-proactive/agent-tools.js"
+import { filterTeamsMessaging } from "../../mcp/catalog-availability.js"
 import { getCatalog } from "../../mcp/index.js"
 import { nativeOperations } from "../../mcp/native-capabilities.js"
 import { probeExternalConnectionStatus } from "../../mcp/external-capabilities.js"
@@ -170,6 +171,7 @@ export async function agentConnectionTools<T extends { Variables: OrgRouteVariab
   organizationId: DenTypeId<"organization">
   memberId: DenTypeId<"member">
   connectionId: string
+  teamsMessagingEnabled: boolean
   sources: () => Promise<AgentSourcesPolicy>
 }): Promise<AgentConnectionToolsView | null> {
   const { organizationId, memberId } = input
@@ -178,7 +180,8 @@ export async function agentConnectionTools<T extends { Variables: OrgRouteVariab
   const overrides = agentToolOverrides(await input.sources(), connection.id)
   if (connection.native !== null) {
     const catalog = await getCatalog(app as unknown as Hono, env)
-    const operations = nativeOperations(catalog, connection.native).map((operation) => ({ name: operation.name, method: operation.method, path: operation.path, summary: operation.operation.summary ?? null }))
+    const available = filterTeamsMessaging(catalog, input.teamsMessagingEnabled)
+    const operations = nativeOperations(available, connection.native).map((operation) => ({ name: operation.name, method: operation.method, path: operation.path, summary: operation.operation.summary ?? null }))
     return nativeConnectionToolsView({ connectionId: connection.id, operations, overrides })
   }
   const tools = await listConnectionToolsForMember({ organizationId, memberId, connectionId: connection.id })
@@ -277,12 +280,13 @@ export function registerOrgWorkbotSettingsRoutes<T extends { Variables: OrgRoute
     paramValidator(connectionToolsParamsSchema),
     async (c) => {
       c.header("Cache-Control", "no-store")
-      const { organization, currentMember } = c.get("organizationContext")
+      const { organization, currentMember, features } = c.get("organizationContext")
       const { connectionId } = c.req.valid("param")
       const view = await agentConnectionTools(app, c.env, {
         organizationId: organization.id,
         memberId: currentMember.id,
         connectionId,
+        teamsMessagingEnabled: features.teamsMessaging,
         sources: async () => (await readProactiveSettings(organization.id)).sources,
       })
       if (!view) return c.json({ error: "connection_not_found" as const, message: CONNECTION_NOT_FOUND_MESSAGE }, 404)

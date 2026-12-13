@@ -6,6 +6,7 @@ import { DEN_HTTP_KEEP_ALIVE_TIMEOUT_MS, serveDenHttp } from "./http-server.js"
 import { DEN_SHUTDOWN_DRAIN_MS, installGracefulShutdown, trackEventStreams } from "./graceful-shutdown.js"
 import { markDraining } from "./drain-state.js"
 import app from "./app.js"
+import { startTeamsBot } from "./teams-assistant/index.js"
 import { startSlackAssistantWorker } from "./slack-assistant/worker.js"
 import { startCloudCodingSlackNoticeWorker } from "./cloud-coding/slack/notices.js"
 import { startSlackDesktopHandoffWorker } from "./slack-assistant/desktop-handoff.js"
@@ -50,6 +51,7 @@ function startBackgroundWork() {
     stopLoops.push(() => configureRemoteSessionSignalRedis(null))
     for (const start of [
       startSlackAssistantWorker,
+      startTeamsBot,
       startSlackDesktopHandoffWorker,
       startCloudCodingSlackNoticeWorker,
       startMcpEventWorker,

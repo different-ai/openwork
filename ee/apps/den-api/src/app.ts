@@ -2,6 +2,7 @@ import { registerMcpEventRoutes } from "./mcp-events/routes.js"
 import { registerListenerRoutes } from "./listeners/routes.js"
 import { registerNotificationRoutes } from "./notifications/routes.js"
 import "./load-env.js"
+import { registerTeamsBot } from "./teams-assistant/index.js"
 import { registerSlackAssistantRoutes } from "./slack-assistant/routes.js"
 import { registerWorkbotRoutes } from "./workbot/routes.js"
 import { registerHeadlessRunnerRoutes } from "./headless-runner/routes.js"
@@ -306,6 +307,7 @@ registerToolPermissionRoutes(app)
 registerRemoteSessionRoutes(app)
 registerOrgRoutes(app)
 registerSlackAssistantRoutes(app)
+registerTeamsBot(app)
 registerWorkbotRoutes(app)
 registerMcpEventRoutes(app)
 registerListenerRoutes(app)
