@@ -127,6 +127,24 @@ test("a running turn keeps its parts in arrival order, with no steps area to hol
   expect(reserve?.previousElementSibling?.contains(working ?? null) || reserve?.previousElementSibling === working).toBe(true)
 })
 
+test("turning compact chat off restores the original live and completed activity for the same turn", async () => {
+  const container = await renderLiveTurn()
+  const content: UIMessage[] = [{ id: "reply", role: "assistant", metadata: { opencode: { created: 1000, completed: 8000 } }, parts: [
+    { type: "dynamic-tool", toolName: "bash", toolCallId: "inspect", input: { command: "cat src/navigation.ts" }, state: "output-available", output: "ok" },
+    { type: "dynamic-tool", toolName: "bash", toolCallId: "check", input: { command: "pnpm check" }, state: "output-available", output: "ok" },
+    { type: "text", text: answer },
+  ] }]
+  for (const status of ["streaming", "ready"] as const) {
+    await act(async () => mounted?.root.render(liveTurnView(status, content, undefined, [])))
+    expect(container.querySelector("[data-activity-label]")?.textContent).toContain("Ran project checks")
+    await act(async () => mounted?.root.render(liveTurnView(status, content)))
+    expect(container.querySelector("[data-activity-label]")).toBeNull()
+    expect(container.textContent).toContain(answer)
+    if (status === "streaming") expect(container.querySelector("[data-text-group-summary]")?.textContent).toBe("Ran 2 commands")
+    else expect(container.querySelector('[data-testid="completed-work-rail"]')?.textContent).toBe("Worked for 7s")
+  }
+})
+
 test("the fold keeps its subject through inspection, checks, expansion and completion", async () => {
   const container = await renderLiveTurn()
   const commands = ["cat src/products.ts", "rg query src", "sed -n '1,20p;24,36p' src/navigation.ts", "rg word src"]
