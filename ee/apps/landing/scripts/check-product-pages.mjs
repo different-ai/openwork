@@ -41,6 +41,8 @@ assert.match(homeMarkdown, /Book a demo/);
 assert.match(homeMarkdown, /native iPhone chat app is in development/);
 assert.match(home, /Switch model providers without changing workspaces/);
 assert.match(home, /Claude Tag/);
+assert.ok(hrefs(home).includes("/enterprise#comparison"));
+assert.match(homeMarkdown, /SSO starts on Team/);
 assert.match(home, /Remote sessions/);
 assert.match(homeMarkdown, /Claude Tag/);
 assert.match(homeMarkdown, /Remote sessions/);
@@ -53,6 +55,13 @@ assert.match(comparison, /Remote sessions: .*\| Yes .*\| No .*\| Yes /);
 assert.match(comparison, /Claude Tag lets Team and Enterprise/);
 assert.match(comparison, /Live artifacts and connected dashboards .*Unverified .*Yes /);
 assert.match(comparison, /Claude Duet is a separate app/);
+const controls = await (await get("/enterprise")).text();
+for (const page of [comparison, text(controls)]) {
+  assert.match(page, /Add and remove members through SCIM/);
+  assert.match(page, /Rolling out on Enterprise with OpenCode v2/);
+  assert.match(page, /CSV or NDJSON/);
+  assert.match(page, /Den, the admin console, is source-available/);
+}
 
 const menu = home.match(/<ul class="lp-products-menu[\s\S]*?<\/ul>/)?.[0];
 assert.ok(menu, "Home page has the Products menu");

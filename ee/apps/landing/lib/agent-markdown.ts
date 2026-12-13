@@ -34,7 +34,7 @@ const home = `# OpenWork
 - **Open in your browser** — [OpenWork Web](https://app.openworklabs.com)
 - **Team plans** — [Pricing](https://openworklabs.com/pricing) (Free plan up to 5 users; Team \\$10 per user/mo; self-hosting free up to 5 users)
 - **Sign in to the hosted workspace** — [Cloud](https://app.openworklabs.com)
-- **SCIM / audit / procurement** — [Enterprise](https://openworklabs.com/enterprise)
+- [Compare enterprise controls](https://openworklabs.com/enterprise#comparison) — SSO starts on Team. SCIM, role-based access, desktop policies and audit logging require Enterprise.
 - **Docs** — [openworklabs.com/docs](https://openworklabs.com/docs)
 - **Compare Claude Cowork alternatives** — [Best Claude Cowork alternatives, free and open source](https://openworklabs.com/alternatives/claude-cowork)
 - **Compare with Claude Desktop** — [Claude Desktop alternative](https://openworklabs.com/alternatives/claude-desktop)
@@ -122,7 +122,9 @@ ${enterpriseFaq.map(({ question, answer }) => `### ${question}\n\n${answer}`).jo
 
 ## What Enterprise includes
 
-- SSO / SAML integration and SCIM provisioning
+- SSO starts on Team. Enterprise adds SCIM provisioning, role-based access and audit exports in CSV or NDJSON.
+- Grant models and connectors to teams or individuals. Gateway budgets warn or pause routed usage.
+- [Agent permissions](https://openworklabs.com/docs/cloud/share-with-your-team/agent-permissions) are rolling out on Enterprise with OpenCode v2. Set separate approval rules for commands and file edits.
 - Desktop policies and version controls — guardrails for providers, models, extensions, and app versions, enforced by the desktop app
 - Managed deployment — self-hosted in your environment or hosted by OpenWork
 - Custom skill development for your team's workflows
