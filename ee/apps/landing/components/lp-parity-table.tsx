@@ -21,8 +21,17 @@ type ParityRow = {
 
 const rows: ParityRow[] = [
   { capability: "Chat on your files and tools", cowork: "check" },
-  { capability: "Claude models (Sonnet, Opus, Haiku)", cowork: "check" },
-  { capability: "GPT-5, Gemini, Mistral, and 50+ providers", cowork: "none" },
+  { capability: "Work with Claude", cowork: "check" },
+  {
+    capability: "Switch model providers without changing workspaces",
+    cowork: "none",
+    openwork: { label: "50+ providers", href: "/ai-gateway" }
+  },
+  {
+    capability: "Give an agent a task in Slack",
+    cowork: { label: "Claude Tag", href: claudeWorkSources.tag },
+    openwork: { label: "@openwork", href: "/docs/slack/overview" }
+  },
   { capability: "Scheduled tasks", cowork: "check" },
   {
     capability: "Artifacts: build interactive tools in chat",
@@ -45,9 +54,9 @@ const rows: ParityRow[] = [
     openwork: { label: "iPhone · building", href: "/roadmap#across-apps" }
   },
   {
-    capability: "Assign desktop tasks from a native phone app",
-    cowork: { label: "Dispatch retired", href: claudeWorkSources.dispatch },
-    openwork: { label: "Planned", href: "/roadmap#across-apps" }
+    capability: "Remote sessions: start work on your computer from your phone",
+    cowork: { label: "Claude Mobile", href: claudeWorkSources.dispatch },
+    openwork: { label: "Workbot on web", href: "/roadmap#across-apps" }
   },
   { capability: "Browser automation", cowork: "limited" },
   { capability: "Anthropic-compatible plugins and skills", cowork: "check" },
@@ -182,6 +191,10 @@ export function LpParityTable({ showMigrationLink = true }: { showMigrationLink?
         ))}
 
       </div>
+
+      <p className="px-1 pt-5 text-[13px] leading-5 text-[var(--lp-muted)] md:px-5">
+        Used Dispatch? In Claude Mobile, choose your computer under Devices. In OpenWork, start a remote session from Workbot in your phone’s browser.
+      </p>
 
       {showMigrationLink ? (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 pt-5 text-[13px] text-[var(--lp-faint)] md:px-5">

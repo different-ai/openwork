@@ -43,7 +43,7 @@ const A = {
   adminConsole: "https://claude.com/docs/third-party/claude-desktop/admin-console",
   linux: "https://code.claude.com/docs/en/desktop-linux",
   changelog: "https://claude.com/docs/cowork/changelog",
-  slack: "https://claude.com/docs/connectors/slack",
+  slack: claudeWorkSources.tag,
   computerUse: "https://support.claude.com/en/articles/14128542-let-claude-use-your-computer-in-cowork",
   pricing: "https://claude.com/pricing/enterprise"
 } as const;
@@ -78,11 +78,11 @@ export const capabilityGroups: CapabilityGroup[] = [
         }
       },
       {
-        label: "Start work from Slack",
+        label: "Start work in a Slack thread or direct message",
         cells: {
-          enterprise: yes(A.slack),
+          enterprise: yes(A.slack, "Claude Tag lets Team and Enterprise users mention @Claude in Slack or send a direct message."),
           thirdParty: no(A.matrix),
-          openwork: yes("/docs/slack/overview", "An admin turns on OpenWork in Slack for the organization.")
+          openwork: yes("/docs/slack/overview", "Where enabled, mention @openwork in Slack or send a direct message. Each person links their own account.")
         }
       },
       {
@@ -94,11 +94,11 @@ export const capabilityGroups: CapabilityGroup[] = [
         }
       },
       {
-        label: "Assign desktop tasks from a native phone app",
+        label: "Remote sessions: start work on your computer from your phone",
         cells: {
-          enterprise: no(claudeWorkSources.dispatch, "Anthropic retired Dispatch, the phone-to-desktop beta."),
+          enterprise: yes(claudeWorkSources.dispatch, "After Dispatch, use Devices in Claude Mobile to start a Cowork task. Computer access must be enabled, with Claude Desktop open and the computer awake. HIPAA-configured organizations cannot use cloud Cowork."),
           thirdParty: no(A.matrix, "The third-party desktop deployment does not include mobile access."),
-          openwork: planned(no("/roadmap#across-apps", "Desktop task controls are not part of the first iPhone chat experience."))
+          openwork: yes("/roadmap#across-apps", "Ask Workbot in a phone browser to start a remote session on a connected computer. The computer must be online and allow access. No native iPhone app is required.")
         }
       },
       {
@@ -301,7 +301,7 @@ export const capabilitySources: CompareSource[] = [
   { label: "3P overview", href: A.overview },
   { label: "3P plugins and MCP", href: A.extensions },
   { label: "Claude Desktop on Linux", href: A.linux },
-  { label: "Claude in Slack", href: A.slack },
+  { label: "Claude Tag in Slack", href: A.slack },
   { label: "Claude computer use", href: A.computerUse },
   { label: "Claude Enterprise pricing", href: A.pricing },
   { label: "OpenWork roadmap", href: "/roadmap" },

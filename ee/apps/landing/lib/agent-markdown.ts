@@ -23,7 +23,8 @@ const home = `# OpenWork
 - OpenWork Web is a cloud workspace. For self-hosted browser chat, deploy [Workbot](https://openworklabs.com/docs/self-host/workbot-kubernetes).
 - [Artifacts and live dashboards](https://openworklabs.com/guides/claude-artifacts-alternative) are available. Connected views can refresh using each viewer's permissions.
 - For proactive assistance like Claude Duet, [My bot](https://openworklabs.com/docs/workbot/my-bot) can send meeting prep and reminders in Slack where enabled. Custom agents are in private alpha.
-- [Phone access](https://openworklabs.com/roadmap#across-apps): use Workbot in a mobile browser today. The native iPhone chat app is in development. Anthropic has [retired Dispatch](https://support.claude.com/en/articles/13947068-what-happened-to-dispatch-in-claude-cowork).
+- [Remote sessions](https://openworklabs.com/roadmap#across-apps): ask Workbot in a browser to start work on a connected computer. The native iPhone chat app is in development. For the task previously handled by Dispatch, Claude Mobile now offers [computer access through Devices](https://support.claude.com/en/articles/13947068-what-happened-to-dispatch-in-claude-cowork).
+- [OpenWork in Slack](https://openworklabs.com/docs/slack/overview): mention @openwork in a channel or send a direct message where enabled. [Claude Tag](https://support.claude.com/en/articles/15594475-what-is-claude-tag) is Anthropic’s Slack integration for Team and Enterprise.
 
 ## Primary calls-to-action
 
