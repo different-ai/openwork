@@ -23,7 +23,8 @@ const home = `# OpenWork
 - OpenWork Web is a cloud workspace. For self-hosted browser chat, deploy [Workbot](https://openworklabs.com/docs/self-host/workbot-kubernetes).
 - [Artifacts and live dashboards](https://openworklabs.com/guides/claude-artifacts-alternative) are available. Connected views can refresh using each viewer's permissions.
 - For proactive assistance like Claude Duet, [My bot](https://openworklabs.com/docs/workbot/my-bot) can send meeting prep and reminders in Slack where enabled. Custom agents are in private alpha.
-- [Phone access](https://openworklabs.com/roadmap#across-apps): use Workbot in a mobile browser today. The native iPhone chat app is in development. Anthropic has [retired Dispatch](https://support.claude.com/en/articles/13947068-what-happened-to-dispatch-in-claude-cowork).
+- [Remote sessions](https://openworklabs.com/roadmap#across-apps): ask Workbot in a browser to start work on a connected computer. The native iPhone chat app is in development. For the task previously handled by Dispatch, Claude Mobile now offers [computer access through Devices](https://support.claude.com/en/articles/13947068-what-happened-to-dispatch-in-claude-cowork).
+- [OpenWork in Slack](https://openworklabs.com/docs/slack/overview): mention @openwork in a channel or send a direct message where enabled. [Claude Tag](https://support.claude.com/en/articles/15594475-what-is-claude-tag) is Anthropic’s Slack integration for Team and Enterprise.
 
 ## Primary calls-to-action
 
@@ -33,7 +34,7 @@ const home = `# OpenWork
 - **Open in your browser** — [OpenWork Web](https://app.openworklabs.com)
 - **Team plans** — [Pricing](https://openworklabs.com/pricing) (Free plan up to 5 users; Team \\$10 per user/mo; self-hosting free up to 5 users)
 - **Sign in to the hosted workspace** — [Cloud](https://app.openworklabs.com)
-- **SCIM / audit / procurement** — [Enterprise](https://openworklabs.com/enterprise)
+- [Compare enterprise controls](https://openworklabs.com/enterprise#comparison) — SSO starts on Team. SCIM, role-based access, desktop policies and audit logging require Enterprise.
 - **Docs** — [openworklabs.com/docs](https://openworklabs.com/docs)
 - **Compare Claude Cowork alternatives** — [Best Claude Cowork alternatives, free and open source](https://openworklabs.com/alternatives/claude-cowork)
 - **Compare with Claude Desktop** — [Claude Desktop alternative](https://openworklabs.com/alternatives/claude-desktop)
@@ -121,7 +122,9 @@ ${enterpriseFaq.map(({ question, answer }) => `### ${question}\n\n${answer}`).jo
 
 ## What Enterprise includes
 
-- SSO / SAML integration and SCIM provisioning
+- SSO starts on Team. Enterprise adds SCIM provisioning, role-based access and audit exports in CSV or NDJSON.
+- Grant models and connectors to teams or individuals. Gateway budgets warn or pause routed usage.
+- [Agent permissions](https://openworklabs.com/docs/cloud/share-with-your-team/agent-permissions) are rolling out on Enterprise with OpenCode v2. Set separate approval rules for commands and file edits.
 - Desktop policies and version controls — guardrails for providers, models, extensions, and app versions, enforced by the desktop app
 - Managed deployment — self-hosted in your environment or hosted by OpenWork
 - Custom skill development for your team's workflows

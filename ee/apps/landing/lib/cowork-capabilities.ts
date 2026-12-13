@@ -1,7 +1,7 @@
 import type { CompareSource } from "./compare";
 import { claudeWorkSources } from "./claude-work-sources";
 
-export const capabilitiesCheckedAt = "October 27, 2026; mobile, Duet, Dispatch and artifacts reviewed December 12, 2026";
+export const capabilitiesCheckedAt = "October 27, 2026; mobile, Duet, Dispatch, artifacts and admin controls reviewed December 12, 2026";
 
 export type Support = "yes" | "partial" | "no" | "unknown";
 
@@ -32,7 +32,10 @@ export const capabilityColumns: CapabilityColumn[] = [
   { key: "openwork", label: "OpenWork" }
 ];
 
+const license = "/docs/start-here/pricing-and-licensing";
+
 const A = {
+  plans: "https://claude.com/pricing",
   matrix: "https://claude.com/docs/third-party/claude-desktop/feature-matrix",
   overview: "https://claude.com/docs/third-party/claude-desktop/overview",
   install: "https://claude.com/docs/third-party/claude-desktop/installation",
@@ -43,7 +46,7 @@ const A = {
   adminConsole: "https://claude.com/docs/third-party/claude-desktop/admin-console",
   linux: "https://code.claude.com/docs/en/desktop-linux",
   changelog: "https://claude.com/docs/cowork/changelog",
-  slack: "https://claude.com/docs/connectors/slack",
+  slack: claudeWorkSources.tag,
   computerUse: "https://support.claude.com/en/articles/14128542-let-claude-use-your-computer-in-cowork",
   pricing: "https://claude.com/pricing/enterprise"
 } as const;
@@ -78,11 +81,11 @@ export const capabilityGroups: CapabilityGroup[] = [
         }
       },
       {
-        label: "Start work from Slack",
+        label: "Start work in a Slack thread or direct message",
         cells: {
-          enterprise: yes(A.slack),
+          enterprise: yes(A.slack, "Claude Tag lets Team and Enterprise users mention @Claude in Slack or send a direct message."),
           thirdParty: no(A.matrix),
-          openwork: yes("/docs/slack/overview", "An admin turns on OpenWork in Slack for the organization.")
+          openwork: yes("/docs/slack/overview", "Where enabled, mention @openwork in Slack or send a direct message. Each person links their own account.")
         }
       },
       {
@@ -94,11 +97,11 @@ export const capabilityGroups: CapabilityGroup[] = [
         }
       },
       {
-        label: "Assign desktop tasks from a native phone app",
+        label: "Remote sessions: start work on your computer from your phone",
         cells: {
-          enterprise: no(claudeWorkSources.dispatch, "Anthropic retired Dispatch, the phone-to-desktop beta."),
+          enterprise: yes(claudeWorkSources.dispatch, "After Dispatch, use Devices in Claude Mobile to start a Cowork task. Computer access must be enabled, with Claude Desktop open and the computer awake. HIPAA-configured organizations cannot use cloud Cowork."),
           thirdParty: no(A.matrix, "The third-party desktop deployment does not include mobile access."),
-          openwork: planned(no("/roadmap#across-apps", "Desktop task controls are not part of the first iPhone chat experience."))
+          openwork: yes("/roadmap#across-apps", "Ask Workbot in a phone browser to start a remote session on a connected computer. The computer must be online and allow access. No native iPhone app is required.")
         }
       },
       {
@@ -224,7 +227,7 @@ export const capabilityGroups: CapabilityGroup[] = [
     label: "Control and deployment",
     rows: [
       {
-        label: "Any model, including open-weight and self-hosted",
+        label: "Use open-weight or self-hosted models",
         cells: {
           enterprise: no(A.pricing),
           thirdParty: partial(A.gateway, "Claude models; others only through an Anthropic-compatible gateway you run."),
@@ -232,11 +235,11 @@ export const capabilityGroups: CapabilityGroup[] = [
         }
       },
       {
-        label: "Prompts stay in your cloud, vendor telemetry off",
+        label: "Run inference in your own environment",
         cells: {
           enterprise: no(A.overview, "Inference runs on Anthropic's API."),
           thirdParty: yes(A.telemetry, "On Bedrock or Vertex. On Foundry, Anthropic processes conversations."),
-          openwork: yes("/docs/start-here/outbound-network-access")
+          openwork: yes("/docs/start-here/connect-your-stack/use-local-models", "Choose a local or private model endpoint. Self-hosting the workspace does not change where a hosted model processes prompts.")
         }
       },
       {
@@ -248,43 +251,87 @@ export const capabilityGroups: CapabilityGroup[] = [
         }
       },
       {
-        label: "SSO, SCIM, teams, and custom roles",
+        label: "Sign in with SSO",
         cells: {
-          enterprise: yes(A.matrix),
-          thirdParty: partial(A.adminConsole, "Through the Enterprise Admin Console, hosted by Anthropic and provisioned on request."),
-          openwork: yes("/docs/cloud/members-and-rbac")
+          enterprise: yes(A.plans, "Available on Team and Enterprise."),
+          thirdParty: yes(A.adminConsole, "SSO and SCIM require the Enterprise Admin Console."),
+          openwork: yes(license, "SSO starts on Team. SCIM, role-based access, desktop policies and audit logging require Enterprise.")
         }
       },
       {
-        label: "Desktop policies and version control",
+        label: "Add and remove members through SCIM",
+        cells: { enterprise: yes(A.plans), thirdParty: yes(A.adminConsole), openwork: yes(license) }
+      },
+      {
+        label: "Delegate admin access by role",
         cells: {
-          enterprise: yes(A.matrix),
-          thirdParty: yes(A.config),
-          openwork: yes(
-            "/docs/cloud/share-with-your-team/agent-permissions",
-            "Model access, allowed versions, and agent permissions for commands, file edits, websites, and the skills and MCP servers people add themselves."
-          )
+          enterprise: yes(A.pricing),
+          thirdParty: yes(A.matrix, "Assign admin roles and set group policies in the Enterprise Admin Console."),
+          openwork: yes("/docs/cloud/members-and-rbac", "Assign a custom role to a person or a team.")
         }
       },
       {
-        label: "Spend limits per team or person",
+        label: "Choose which models a team can use",
         cells: {
-          enterprise: yes(A.matrix),
-          thirdParty: partial(A.adminConsole, "Per-user token limits; dollar budgets live in your cloud or gateway."),
-          openwork: yes("/docs/ai-gateway/overview")
+          enterprise: { value: "unknown", source: A.pricing },
+          thirdParty: yes(A.adminConsole, "Group policies can narrow the model list and managed MCP servers by name."),
+          openwork: yes("/docs/ai-gateway/overview", "Grant selected models to the organization, a team or a person through the AI Gateway.")
         }
       },
       {
-        label: "Usage analytics, OpenTelemetry, and audit log",
+        label: "Manage access to connectors",
         cells: {
-          enterprise: yes(A.matrix),
-          thirdParty: partial(A.matrix, "OpenTelemetry export; the Compliance API only in Admin Console organizations, and no Analytics API."),
-          openwork: planned(partial("/docs/cloud/security-and-operations", "Usage analytics and an audit log with API and CSV export ship; OpenTelemetry export is next."))
+          enterprise: yes(A.plans, "Admins can manage remote and local connectors on Team and Enterprise."),
+          thirdParty: yes(A.extensions, "Distribute managed MCP servers through the console or device management."),
+          openwork: yes("/docs/cloud/share-with-your-team/connectors", "Grant a connector to everyone, selected teams or individuals.")
         }
       },
       {
-        label: "Self-host the control plane, with open source code",
-        cells: { enterprise: no(A.overview), thirdParty: no(A.adminConsole), openwork: yes("/docs/start-here/self-host") }
+        label: "Require approval for commands and file edits",
+        cells: {
+          enterprise: { value: "unknown", source: A.pricing },
+          thirdParty: { value: "unknown", source: A.config },
+          openwork: partial("/docs/cloud/share-with-your-team/agent-permissions", "Rolling out on Enterprise with OpenCode v2. Set commands and file edits separately to Allow, Ask first or Block. File rules alone do not cover writes made by commands.")
+        }
+      },
+      {
+        label: "Manage desktop settings",
+        cells: {
+          enterprise: yes(A.plans), thirdParty: yes(A.config),
+          openwork: yes(license, "Enterprise admins can restrict providers, extensions and desktop versions.")
+        }
+      },
+      {
+        label: "Set spending limits",
+        cells: {
+          enterprise: yes(A.plans, "Set organization and user spending limits."),
+          thirdParty: partial(A.adminConsole, "Per-user token limits are not dollar budgets. Check your cloud or gateway for spending controls."),
+          openwork: yes("/docs/ai-gateway/overview", "Warn or pause model access at a daily, weekly or monthly dollar limit per team or person. Only traffic routed through the gateway counts.")
+        }
+      },
+      {
+        label: "Export an audit trail of admin changes",
+        cells: {
+          enterprise: yes(A.pricing, "Audit logs and programmatic access through the Compliance API."),
+          thirdParty: yes(A.adminConsole, "Export admin events from the Enterprise Admin Console. The Compliance API Activity Feed requires separate activation."),
+          openwork: yes("/docs/cloud/export-audit-logs", "Export organization changes through the API as CSV or NDJSON. Self-hosted deployments must enable audit recording.")
+        }
+      },
+      {
+        label: "Monitor usage and activity",
+        cells: {
+          enterprise: yes(A.pricing, "Usage reporting and Analytics API."),
+          thirdParty: yes(A.matrix, "Send OpenTelemetry data to your collector."),
+          openwork: yes("/docs/roadmap", "Enterprise usage analytics and OpenTelemetry server logs are available. Broader trace and metric coverage is in development.")
+        }
+      },
+      {
+        label: "Self-host the admin console",
+        cells: {
+          enterprise: no(A.pricing, "Anthropic hosts Claude Enterprise."),
+          thirdParty: no(A.adminConsole, "Anthropic hosts the optional Enterprise Admin Console even when inference runs in your cloud."),
+          openwork: yes(license, "The desktop is MIT-licensed. Den, the admin console, is source-available. Free production use covers up to five users, excluding Enterprise features. Configure inference separately.")
+        }
       }
     ]
   }
@@ -297,11 +344,13 @@ export const seatPrice: Record<ProductKey, string> = {
 };
 
 export const capabilitySources: CompareSource[] = [
+  { label: "Claude plans", href: A.plans },
+  { label: "3P admin console", href: A.adminConsole },
   { label: "3P feature matrix", href: A.matrix },
   { label: "3P overview", href: A.overview },
   { label: "3P plugins and MCP", href: A.extensions },
   { label: "Claude Desktop on Linux", href: A.linux },
-  { label: "Claude in Slack", href: A.slack },
+  { label: "Claude Tag in Slack", href: A.slack },
   { label: "Claude computer use", href: A.computerUse },
   { label: "Claude Enterprise pricing", href: A.pricing },
   { label: "OpenWork roadmap", href: "/roadmap" },

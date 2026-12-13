@@ -227,9 +227,14 @@ export const claudeCoworkAlternativeFaq: FaqEntry[] = [
     links: [{ label: "My bot", href: "/docs/workbot/my-bot" }, { label: "Claude Duet availability", href: claudeWorkSources.duet }]
   },
   {
-    question: "Can I use OpenWork from my phone after Claude Dispatch?",
-    answer: "Anthropic retired Dispatch. You can use Workbot in your mobile browser now, including opening artifacts from chat. The native iPhone app is in development and starts with chat, not desktop task controls.",
-    links: [{ label: "Phone roadmap", href: "/roadmap#across-apps" }, { label: "Dispatch retirement", href: claudeWorkSources.dispatch }]
+    question: "Can I start a remote session from my phone like I could with Claude Dispatch?",
+    answer: "Yes. Open Workbot in your phone’s browser and ask it to run a task on a connected computer you can access. For example, ask it to draft a weekly update from notes on your laptop. The laptop must be online. The native iPhone app is a separate project in development. Anthropic retired Dispatch, but Claude Mobile can still start a Cowork task on a computer selected under Devices when computer access is enabled.",
+    links: [{ label: "Remote sessions and iPhone progress", href: "/roadmap#across-apps" }, { label: "Claude Mobile after Dispatch", href: claudeWorkSources.dispatch }]
+  },
+  {
+    question: "What is the OpenWork alternative to Claude Tag in Slack?",
+    answer: "Once your organization enables OpenWork in Slack and you link your account, mention @openwork in a channel or send it a direct message. It uses your connected tools and permissions. For example, ask it to summarize the decisions in a thread and draft next steps. Claude Tag is available on Claude Team and Enterprise plans.",
+    links: [{ label: "OpenWork in Slack", href: "/docs/slack/overview" }, { label: "Claude Tag", href: claudeWorkSources.tag }]
   },
   {
     question: "What should I budget for when switching from Cowork?",

@@ -142,7 +142,7 @@ export const SUGGESTIONS: { label: string; sessionId: SessionId }[] = [
   { label: "Prep a board slide", sessionId: "q3" }
 ];
 
-const MODELS = ["Claude Sonnet 5", "GPT-5", "Gemini 3 Pro", "DeepSeek V4 Pro"];
+const MODELS = ["Claude Sonnet", "GPT", "Gemini Pro", "DeepSeek"];
 const RUN_MODES = ["Ask before actions", "Workspace defaults", "Keep going"];
 const PLUS_ITEMS = [
   { id: "file", label: "Attach a file", prefill: "Use the attached file to " },

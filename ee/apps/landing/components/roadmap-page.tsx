@@ -79,23 +79,23 @@ export const ROADMAP_PRODUCTS: RoadmapProduct[] = [
   {
     id: "admin",
     label: "Admin",
-    heading: ["You set the rules.", "Every surface follows."],
+    heading: ["Choose who gets access.", "Set limits for each team."],
     intro: "OpenWork Cloud is where admins manage models, spend, policies, and access for every team.",
     top: [
-      "AI Gateway for every provider",
-      "Usage, spend, and hard limits by team",
-      "SSO, teams, and roles",
-      "Allow, ask first, or block what agents can do",
-      "Audit logs",
+      "Model access by team or person",
+      "Gateway budgets: warn or pause by team or person",
+      "SSO on Team and Enterprise",
+      "Connector access by team or person",
+      "Enterprise audit exports in CSV or NDJSON",
       "Managed install in your own AWS or Google Cloud"
     ],
     items: {
       ready: [
-        "AI Gateway for every provider",
-        "Usage, spend, and hard limits by team",
+        "Model access by team or person",
+        "Gateway budgets: warn or pause by team or person",
         "Desktop policies by team or member",
-        "SSO, teams, and roles",
-        "Audit logs",
+        "SSO on Team and Enterprise",
+        "Enterprise audit exports in CSV or NDJSON",
         "AI Gateway in Cursor, Claude Code, and Codex",
         "Smart Model Router",
         "Custom OpenAI-compatible providers",
@@ -103,10 +103,10 @@ export const ROADMAP_PRODUCTS: RoadmapProduct[] = [
         "Export and import organization config",
         "Admin roles for security and IT",
         "Custom roles for a person or a team",
-        "Allow, ask first, or block what agents can do",
+        "Connector access by team or person",
         "OpenTelemetry-compatible server logs",
         "Deterministic configs",
-        "SCIM provisioning",
+        "SCIM provisioning on Enterprise",
         "Session length and admin re-sign-in rules",
         "Usage limits for each provider",
         "Test a provider before adding it",
@@ -117,7 +117,7 @@ export const ROADMAP_PRODUCTS: RoadmapProduct[] = [
         "Install links and a setup checklist for new members",
         "Managed install in your own AWS or Google Cloud"
       ],
-      building: ["Fully managed desktop", "Share a provider key from your device", "Turn Ollama and LM Studio on or off"],
+      building: ["Agent permissions: allow, ask first or block (Enterprise rollout on OpenCode v2)", "Fully managed desktop", "Share a provider key from your device", "Turn Ollama and LM Studio on or off"],
       soon: []
     },
     preview: ["Managed install in your own AWS or Google Cloud"],
@@ -303,9 +303,14 @@ export const ROADMAP_PRODUCTS: RoadmapProduct[] = [
     id: "across-apps",
     label: "Across apps",
     heading: ["One OpenWork,", "wherever you work."],
-    intro: "What reaches across the desktop app, the web, and Workbot: your other computers, the chat tools your team already uses, and your colleagues.",
+    intro: "Start a remote session from Workbot in your phone’s browser. Ask it to turn notes on your connected laptop into a weekly update. For a Claude Tag-style workflow in Slack, mention @openwork in a thread where it’s enabled.",
     items: {
-      ready: ["Use your remote computers", "OpenWork in Slack", "Slack answers arrive as their own reply", "Workbot chat and artifacts in your phone’s browser"],
+      ready: [
+        "Remote sessions: start a task on a connected computer from Workbot",
+        "Mention @openwork in Slack channels or send a direct message where enabled",
+        "Follow replies in the Slack thread",
+        "Workbot chat and artifacts in your phone’s browser"
+      ],
       building: ["OpenWork for iPhone: sign in, read history and chat with Workbot", "OpenWork in Microsoft Teams"],
       soon: ["Share sessions with colleagues", "Assign desktop tasks from the native phone app"]
     }

@@ -109,10 +109,10 @@ type Provider = { id: string; mark: ReactNode; name: string; models: string; who
 
 const PROVIDERS: Provider[] = [
   { id: "anthropic", mark: <BrandLogo name="anthropic" className="h-[18px] w-[18px] text-[#191919]" />, name: "Anthropic", models: "Claude Opus, Sonnet, Haiku", who: "Everyone", ready: true },
-  { id: "openai", mark: <BrandLogo name="openai" className="h-[18px] w-[18px] text-[#111]" />, name: "OpenAI", models: "GPT-5, GPT-5 mini", who: "Engineering", ready: true },
+  { id: "openai", mark: <BrandLogo name="openai" className="h-[18px] w-[18px] text-[#111]" />, name: "OpenAI", models: "GPT, GPT mini", who: "Engineering", ready: true },
   { id: "bedrock", mark: <AwsMark className="h-[18px] w-[18px]" />, name: "Amazon Bedrock", models: "Claude, Llama", who: "Everyone", ready: true },
-  { id: "vertex", mark: <BrandLogo name="gemini" className="h-[18px] w-[18px] text-[#4285F4]" />, name: "Google Vertex AI", models: "Gemini 3 Pro", who: "Research", ready: true },
-  { id: "openrouter", mark: <BrandLogo name="openrouter" className="h-[18px] w-[18px] text-[#6467F2]" />, name: "OpenRouter", models: "DeepSeek V4 Pro, Kimi K2", who: "Engineering", ready: true }
+  { id: "vertex", mark: <BrandLogo name="gemini" className="h-[18px] w-[18px] text-[#4285F4]" />, name: "Google Vertex AI", models: "Gemini Pro, Gemini Flash", who: "Research", ready: true },
+  { id: "openrouter", mark: <BrandLogo name="openrouter" className="h-[18px] w-[18px] text-[#6467F2]" />, name: "OpenRouter", models: "DeepSeek, Kimi", who: "Engineering", ready: true }
 ];
 
 const MISTRAL: Provider = { id: "mistral", mark: <BrandLogo name="mistral" className="h-[18px] w-[18px] text-[#FA520F]" />, name: "Mistral", models: "Mistral Large, Codestral", who: "Everyone", ready: true };
