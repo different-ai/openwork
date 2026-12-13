@@ -1,3 +1,5 @@
+import { menuLabel, menuRole } from "./menu-language.mjs";
+
 // Native application menu: template installation, the macOS/system menu
 // actions that forward into the renderer (settings, updates, sidebar, zoom),
 // and Windows/Linux menu-bar visibility. Extracted from main.mjs as a
@@ -48,7 +50,7 @@ export function createApplicationMenu({ appName, docsUrl, getWindow, closeBrowse
   function install() {
     const isMac = process.platform === "darwin";
     const closeItem = {
-      label: "Close",
+      label: menuLabel("Close", "关闭"),
       accelerator: "CommandOrControl+W",
       click: (_item, focusedWindow) => {
         const host = focusedWindow ?? BrowserWindow.getFocusedWindow();
@@ -63,25 +65,25 @@ export function createApplicationMenu({ appName, docsUrl, getWindow, closeBrowse
               submenu: [
                 { role: "about" },
                 {
-                  label: "Check for Updates...",
+                  label: menuLabel("Check for Updates...", "检查更新…"),
                   click: () => {
                     runDetachedTask("check for updates from menu", checkForUpdatesFromNativeMenu);
                   },
                 },
                 { type: "separator" },
                 {
-                  label: "Settings...",
+                  label: menuLabel("Settings...", "设置…"),
                   accelerator: "Command+,",
                   click: () => {
                     runDetachedTask("open settings from menu", openSettingsFromNativeMenu);
                   },
                 },
                 { type: "separator" },
-                { role: "services" },
+                menuRole("services"),
                 { type: "separator" },
                 { role: "hide" },
-                { role: "hideOthers" },
-                { role: "unhide" },
+                menuRole("hideOthers"),
+                menuRole("unhide"),
                 { type: "separator" },
                 { role: "quit" },
               ],
@@ -89,13 +91,13 @@ export function createApplicationMenu({ appName, docsUrl, getWindow, closeBrowse
           ]
         : []),
       {
-        label: "File",
+        label: menuLabel("File", "文件"),
         submenu: [
           ...(isMac
             ? []
             : [
                 {
-                  label: "Settings",
+                  label: menuLabel("Settings", "设置"),
                   accelerator: "Control+,",
                   click: () => {
                     runDetachedTask("open settings from menu", openSettingsFromNativeMenu);
@@ -107,93 +109,93 @@ export function createApplicationMenu({ appName, docsUrl, getWindow, closeBrowse
         ],
       },
       {
-        label: "Edit",
+        label: menuLabel("Edit", "编辑"),
         submenu: [
-          { role: "undo" },
-          { role: "redo" },
+          menuRole("undo"),
+          menuRole("redo"),
           { type: "separator" },
-          { role: "cut" },
-          { role: "copy" },
-          { role: "paste" },
+          menuRole("cut"),
+          menuRole("copy"),
+          menuRole("paste"),
           ...(isMac
             ? [
-                { role: "pasteAndMatchStyle" },
-                { role: "delete" },
-                { role: "selectAll" },
+                menuRole("pasteAndMatchStyle"),
+                menuRole("delete"),
+                menuRole("selectAll"),
                 { type: "separator" },
                 {
-                  label: "Speech",
+                  label: menuLabel("Speech", "朗读"),
                   submenu: [
-                    { role: "startSpeaking" },
-                    { role: "stopSpeaking" },
+                    menuRole("startSpeaking"),
+                    menuRole("stopSpeaking"),
                   ],
                 },
                 { type: "separator" },
                 {
-                  label: "Settings...",
+                  label: menuLabel("Settings...", "设置…"),
                   click: () => {
                     runDetachedTask("open settings from menu", openSettingsFromNativeMenu);
                   },
                 },
               ]
             : [
-                { role: "delete" },
+                menuRole("delete"),
                 { type: "separator" },
-                { role: "selectAll" },
+                menuRole("selectAll"),
               ]),
         ],
       },
       {
-        label: "View",
+        label: menuLabel("View", "视图"),
         submenu: [
           {
-            label: "Toggle Sidebar",
+            label: menuLabel("Toggle Sidebar", "显示或隐藏侧边栏"),
             accelerator: "CommandOrControl+B",
             click: () => {
               runDetachedTask("toggle sidebar from menu", toggleSidebarFromNativeMenu);
             },
           },
           { type: "separator" },
-          { role: "reload" },
-          { role: "forceReload" },
-          { role: "toggleDevTools" },
+          menuRole("reload"),
+          menuRole("forceReload"),
+          menuRole("toggleDevTools"),
           { type: "separator" },
           {
-            label: "Actual Size",
+            label: menuLabel("Actual Size", "实际大小"),
             accelerator: "CommandOrControl+0",
             click: () => {
               runDetachedTask("reset zoom from menu", () => zoomFromNativeMenu("reset"));
             },
           },
           {
-            label: "Zoom In",
+            label: menuLabel("Zoom In", "放大"),
             accelerator: "CommandOrControl+Plus",
             click: () => {
               runDetachedTask("zoom in from menu", () => zoomFromNativeMenu("in"));
             },
           },
           {
-            label: "Zoom Out",
+            label: menuLabel("Zoom Out", "缩小"),
             accelerator: "CommandOrControl+-",
             click: () => {
               runDetachedTask("zoom out from menu", () => zoomFromNativeMenu("out"));
             },
           },
           { type: "separator" },
-          { role: "togglefullscreen" },
+          menuRole("togglefullscreen"),
         ],
       },
       {
-        label: "Window",
+        label: menuLabel("Window", "窗口"),
         submenu: [
-          { role: "minimize" },
-          { role: "zoom" },
+          menuRole("minimize"),
+          menuRole("zoom"),
           ...(isMac
             ? [
                 { type: "separator" },
-                { role: "front" },
+                menuRole("front"),
                 { type: "separator" },
-                { role: "window" },
+                menuRole("window"),
               ]
             : [
                 closeItem,
@@ -201,13 +203,13 @@ export function createApplicationMenu({ appName, docsUrl, getWindow, closeBrowse
         ],
       },
       {
-        role: "help",
+        ...menuRole("help"),
         submenu: [
           ...(isMac
             ? []
             : [
                 {
-                  label: "Check for Updates...",
+                  label: menuLabel("Check for Updates...", "检查更新…"),
                   click: () => {
                     runDetachedTask("check for updates from menu", checkForUpdatesFromNativeMenu);
                   },
@@ -215,7 +217,7 @@ export function createApplicationMenu({ appName, docsUrl, getWindow, closeBrowse
                 { type: "separator" },
               ]),
           {
-            label: "Docs",
+            label: menuLabel("Docs", "使用文档"),
             click: () => {
               runDetachedTask("open documentation from menu", () => shell.openExternal(docsUrl));
             },

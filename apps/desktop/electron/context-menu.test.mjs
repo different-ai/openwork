@@ -2,6 +2,19 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import { contentMenuTemplate } from "./context-menu.mjs";
+import { setMenuLanguage } from "./menu-language.mjs";
+
+it("uses the app language for native actions and restores system role labels when leaving Chinese", () => {
+  const menu = () => contentMenuTemplate({}, { selectionText: "text", linkURL: "https://example.com" }, {});
+  try {
+    setMenuLanguage("zh");
+    assert.deepEqual(menu().map(item => item.label), ["复制", "复制链接地址"]);
+    assert.equal(menu()[0].role, "copy");
+  } finally {
+    setMenuLanguage("en");
+  }
+  assert.deepEqual(menu().map(item => item.label), [undefined, "Copy Link Address"]);
+});
 
 describe("contentMenuTemplate clipboard writes", () => {
   it("handles async Promise rejections from clipboard.writeText without throwing", async () => {

@@ -17,6 +17,8 @@ import {
   LayoutSectionItemTitle,
 } from "../settings-layout";
 
+const languageItems = LANGUAGE_OPTIONS.map(({ value, nativeName }) => ({ value, label: nativeName }));
+
 interface LanguageSectionProps extends Pick<AppearanceViewProps, "busy" | "language" | "setLanguage"> {}
 
 export function LanguageSection(props: LanguageSectionProps) {
@@ -30,7 +32,7 @@ export function LanguageSection(props: LanguageSectionProps) {
           <div className="w-64 max-w-full">
             <Select
               value={props.language}
-              items={LANGUAGE_OPTIONS}
+              items={languageItems}
               onValueChange={(value) => {
                 if (value) props.setLanguage(value);
               }}
@@ -41,9 +43,9 @@ export function LanguageSection(props: LanguageSectionProps) {
               </SelectTrigger>
               <SelectContent>
                 <SelectGroup>
-                  {LANGUAGE_OPTIONS.map((option) => (
+                  {languageItems.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
-                      {option.nativeName}
+                      {option.label}
                     </SelectItem>
                   ))}
                 </SelectGroup>

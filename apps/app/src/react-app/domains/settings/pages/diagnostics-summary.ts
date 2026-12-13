@@ -16,21 +16,21 @@ export function summarizeDiagnostics(input: {
   health: OpenworkCloudMcpHealth | null;
 }): DiagnosticsSummary {
   if (input.checking && !input.health) {
-    return { tone: "neutral", label: "Checking", detail: "Checking your connected tools." };
+    return { tone: "neutral", label: t("settings.advanced.checking"), detail: t("settings.advanced.tools_check") };
   }
   if (!input.signedIn) {
-    return { tone: "neutral", label: "Signed out", detail: t("den.organization_tools_signin") };
+    return { tone: "neutral", label: t("den.signed_out"), detail: t("den.organization_tools_signin") };
   }
   if (!input.orgSelected) {
-    return { tone: "neutral", label: "No organization", detail: "Choose an organization to use connected tools." };
+    return { tone: "neutral", label: t("den.no_organization"), detail: t("settings.advanced.choose_org") };
   }
   if (!input.health) {
     return {
       tone: "neutral",
-      label: "Not checked",
+      label: t("updates.not_checked"),
       detail: input.canCheck
-        ? "Check whether your connected tools are working."
-        : "The check runs once this workspace is connected.",
+        ? t("settings.advanced.check_tools")
+        : t("settings.advanced.after_connect"),
     };
   }
   const summary = cloudMcpDisplaySummary({
@@ -40,15 +40,15 @@ export function summarizeDiagnostics(input: {
     health: input.health,
   });
   if (summary.status === "ready") {
-    return { tone: "ready", label: "Working", detail: "Your connected tools are ready to use." };
+    return { tone: "ready", label: t("settings.advanced.working"), detail: t("settings.advanced.tools_ready") };
   }
   if (summary.status === "disabled") {
-    return { tone: "neutral", label: "Turned off", detail: "Connected tools are turned off for this workspace." };
+    return { tone: "neutral", label: t("settings.advanced.off"), detail: t("settings.advanced.tools_off") };
   }
   return {
     tone: "error",
-    label: "Needs attention",
-    detail: `${summary.stageLabel}. Copy the report and send it to OpenWork support.`,
+    label: t("connect.state_unavailable_label"),
+    detail: t("settings.advanced.report_help", { stage: summary.stageLabel }),
   };
 }
 

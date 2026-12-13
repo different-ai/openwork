@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { t } from "@/i18n";
 import { useEffect, useState } from "react";
 import { useLocation } from "react-router";
 import type { RecoveryActionResult, RecoveryRelease } from "@/app/lib/desktop";
@@ -82,14 +83,14 @@ export function LoadingOverlay() {
 
   const runRecovery = async (action: (() => Promise<RecoveryActionResult>) | undefined) => {
     if (!action) return;
-    setActionState("Preparing verified recovery…");
+    setActionState(t("startup.preparing"));
     try {
       const result = await action();
       setActionState(result.ok
-        ? result.message ?? "Recovery is ready."
-        : result.reason ?? "Recovery could not be started. Please retry.");
+        ? result.message ?? t("startup.recovery_ready")
+        : result.reason ?? t("startup.recovery_failed"));
     } catch {
-      setActionState("Recovery could not be started. Please retry.");
+      setActionState(t("startup.recovery_failed"));
     }
   };
 
@@ -114,19 +115,19 @@ export function LoadingOverlay() {
         {error ? (
           <div className="flex w-full flex-col gap-3 text-[12px] leading-5">
             <div className="text-base font-medium text-dls-primary">
-              {engineTimedOut ? "OpenWork couldn't start in time" : "OpenWork couldn't start"}
+              {engineTimedOut ? t("startup.timed_out") : t("startup.failed")}
             </div>
             <div className="text-dls-secondary">
               {engineTimedOut
-                ? "Your computer may be busy. Try opening the same workspace again."
-                : "Reload to try again, or return to a version that works on this computer."}
+                ? t("startup.busy")
+                : t("startup.try_again")}
             </div>
             <button
               type="button"
               className={engineTimedOut ? primary : secondary}
               onClick={() => window.location.reload()}
             >
-              {engineTimedOut ? "Try again" : "Reload"}
+              {engineTimedOut ? t("common.retry") : t("common.reload")}
             </button>
             <button
               type="button"
@@ -134,14 +135,14 @@ export function LoadingOverlay() {
               className={engineTimedOut ? secondary : primary}
               onClick={() => void runRecovery(window.__OPENWORK_ELECTRON__?.recovery?.restorePrevious)}
             >
-              Restore previous version
+              {t("startup.previous")}
             </button>
             <button
               type="button"
               className="rounded-md border border-dls-border px-3 py-2 font-medium text-dls-primary"
               onClick={() => setShowPicker((value) => !value)}
             >
-              Pick another version
+              {t("startup.pick_version")}
             </button>
             {showPicker ? (
               <div className="flex flex-col gap-2">
@@ -161,7 +162,7 @@ export function LoadingOverlay() {
                             : undefined,
                         )}
                       >
-                        Use {release.version}
+                        {t("startup.use_version", { version: release.version })}
                       </button>
                     )}
                     {release.marking ? <span className="text-dls-secondary">{release.marking}</span> : null}
@@ -171,7 +172,7 @@ export function LoadingOverlay() {
             ) : null}
             {actionState ? <div className="text-dls-secondary">{actionState}</div> : null}
             <details className="text-left text-dls-secondary">
-              <summary className="cursor-pointer">Technical details</summary>
+              <summary className="cursor-pointer">{t("text_activity.technical_details")}</summary>
               <div className="mt-2 break-words" data-testid="boot-error-detail">{error}</div>
             </details>
           </div>
@@ -179,14 +180,14 @@ export function LoadingOverlay() {
           <>
             <OwDotTicker size="md" />
             <div className="text-[12px] leading-5 text-dls-secondary">
-              {phase === "starting-engine" && detail ? detail : message || "Preparing workspace"}
+              {phase === "starting-engine" && detail ? detail : message || t("session.preparing_workspace")}
             </div>
             <button
               type="button"
               className="rounded-md border border-dls-border px-3 py-2 text-sm font-medium text-dls-primary"
               onClick={() => window.location.reload()}
             >
-              Reload
+              {t("common.reload")}
             </button>
           </>
         )}

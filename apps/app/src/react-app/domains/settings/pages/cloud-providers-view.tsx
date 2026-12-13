@@ -159,7 +159,7 @@ export function CloudProvidersView({
       });
       const providerDetail = provider.source === "openwork"
         ? `Organization credential · ${provider.models.length ? `${provider.models.length} models` : "All models"}`
-        : `${imported?.source === "openwork_gateway" ? "AI Gateway" : "Organization credential"} · ${provider.credentialMode === "per_member" ? "Each member signs in" : "Shared org key"}`;
+        : `${imported?.source === "openwork_gateway" ? "AI Gateway" : "Organization credential"} · ${provider.credentialMode === "per_member" ? t("settings.providers.member") : t("settings.providers.shared_key")}`;
       const detail = status === "blocked"
         ? t("den.cloud_provider_blocked")
         : status === "unavailable"
@@ -219,7 +219,7 @@ export function CloudProvidersView({
           status,
           detail: status === "blocked" ? t("den.cloud_provider_blocked") : isGateway
             ? `AI Gateway · ${formatGatewayModelPreview(modelNames) ?? "Organization credential"}`
-            : "Managed in Den",
+            : t("settings.providers.den"),
           metaId: cleanProviderSlug(sourceProviderId),
           modelCountLabel: modelCount > 0 ? (modelCount === 1 ? "1 model" : `${modelCount} models`) : null,
           credentialReady: !isGateway || provider.modelIds.length > 0,
@@ -247,7 +247,7 @@ export function CloudProvidersView({
         status: allowed ? "needs_credential" : "blocked",
         sourceProviderId: provider.sourceProviderId,
         metaId: cleanProviderSlug(provider.sourceProviderId),
-        detail: allowed ? "AI Gateway · Waiting on admin setup" : t("den.cloud_provider_blocked"),
+        detail: allowed ? t("settings.providers.gateway_wait") : t("den.cloud_provider_blocked"),
         credentialReady: false,
       });
     }
@@ -256,7 +256,7 @@ export function CloudProvidersView({
       .map<CloudProviderRow>((row) => {
         if (row.status === "blocked" || (liveGatewayProviders !== null && row.imported?.source === "openwork_gateway")) return row;
         return serverSync?.lastRun?.status === "failed"
-          ? { ...row, status: "unavailable", detail: "Could not verify with Den. Sync again to check access." }
+          ? { ...row, status: "unavailable", detail: t("settings.providers.sync_retry") }
           : row;
       });
     return { rows, waitingRows };
@@ -279,7 +279,7 @@ export function CloudProvidersView({
     let current = true;
     setBusy(true);
     void refreshCloudOrgProviders().catch(() => {
-      if (current) setActionError("Could not verify organization providers. Sync again to retry.");
+      if (current) setActionError(t("settings.providers.sync_failed"));
     }).finally(() => { if (current) setBusy(false); });
     return () => { current = false; };
   }, [activeOrganization?.id, isSignedIn, refreshCloudOrgProviders]);
@@ -314,8 +314,8 @@ export function CloudProvidersView({
     const notice = (
       <section className="flex flex-col gap-3" aria-labelledby="ai-providers-organization">
         <div className="space-y-1">
-          <h2 id="ai-providers-organization" className="text-base font-medium text-dls-text">From your organization</h2>
-          <p className="text-sm text-muted-foreground">Providers your team pays for, delivered through the OpenWork Gateway. Nothing to set up on this device.</p>
+          <h2 id="ai-providers-organization" className="text-base font-medium text-dls-text">{t("settings.providers.org_title")}</h2>
+          <p className="text-sm text-muted-foreground">{t("settings.providers.org_desc")}</p>
         </div>
         <div className="flex flex-col gap-4 rounded-2xl border border-dashed border-dls-border px-5 py-5 sm:flex-row sm:items-center">
           <div className="flex shrink-0 items-center -space-x-2" aria-hidden>
@@ -323,10 +323,10 @@ export function CloudProvidersView({
             <span className="flex size-8 items-center justify-center rounded-full border border-dls-border bg-dls-hover text-[11px] font-medium text-muted-foreground">+2</span>
           </div>
           <div className="min-w-0 flex-1 space-y-0.5">
-            <h3 className="text-sm font-medium text-dls-text">No organization yet</h3>
-            <p className="text-sm text-muted-foreground">Sign in to see what your organization already provides. Your keys on this device keep working either way.</p>
+            <h3 className="text-sm font-medium text-dls-text">{t("settings.providers.no_org")}</h3>
+            <p className="text-sm text-muted-foreground">{t("settings.providers.sign_in_hint")}</p>
           </div>
-          <Button variant="outline" className="shrink-0 self-start sm:self-center" onClick={onOpenAccount}>Sign in to OpenWork</Button>
+          <Button variant="outline" className="shrink-0 self-start sm:self-center" onClick={onOpenAccount}>{t("settings.providers.sign_in")}</Button>
         </div>
       </section>
     );
@@ -342,7 +342,7 @@ export function CloudProvidersView({
     && (liveGatewayProviders === null || rows.some((row) => row.status !== "blocked" && row.imported?.source !== "openwork_gateway"));
   const section = (
     <CloudProvidersSection
-      actionError={actionError ?? (hasLegacyServerFailure ? "Could not verify providers with Den. Sync again to retry." : null)}
+      actionError={actionError ?? (hasLegacyServerFailure ? t("settings.providers.retry_den") : null)}
       actionId={actionId}
       busy={busy}
       rows={rows}

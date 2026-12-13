@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 import fuzzysort from "fuzzysort";
 
 import { ADVANCED_SETTINGS_SECTIONS } from "@/react-app/domains/settings/advanced-sections";
@@ -26,11 +27,11 @@ export type PaletteResultGroup = {
 
 const GROUP_ORDER: PaletteGroup[] = ["recent", "actions", "settings", "sessions"];
 const SETTINGS_PREVIEW_LIMIT = Math.max(6, ADVANCED_SETTINGS_SECTIONS.length);
-const GROUP_LABELS: Record<PaletteGroup, string> = {
-  recent: "Recent",
-  actions: "Actions",
-  settings: "Settings",
-  sessions: "Sessions",
+const GROUP_LABELS: Record<PaletteGroup, () => string> = {
+  recent: () => t("composer.plus_recent"),
+  actions: () => t("palette.actions"),
+  settings: () => t("settings.tab_general"),
+  sessions: () => t("session.search_group"),
 };
 
 function itemGroup(item: PaletteItem): PaletteGroup {
@@ -52,7 +53,7 @@ function normalizeSearchText(value: string) {
 }
 
 function resultGroup(value: PaletteGroup, items: PaletteItem[]): PaletteResultGroup {
-  return { value, label: GROUP_LABELS[value], items };
+  return { value, label: GROUP_LABELS[value](), items };
 }
 
 export function rankPaletteItems(

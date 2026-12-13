@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 import { useQuery } from "@tanstack/react-query"
 import { EndedSandboxNotice } from "@openwork/ui/sandbox-trial-notice"
 import { useAutomationsDenContext } from "../domains/automations/use-automations"
@@ -20,5 +21,5 @@ export function SandboxTrialNotice() {
     staleTime: 30_000,
     retry: false,
   })
-  return <EndedSandboxNotice state={enabled && !query.isError ? query.data : null} className="shrink-0 border-b border-border bg-muted px-4 py-2 text-sm text-foreground" />
+  return <EndedSandboxNotice title={t("sandbox.ended")} description={t("sandbox.reopen")} state={enabled && !query.isError ? query.data : null} className="shrink-0 border-b border-border bg-muted px-4 py-2 text-sm text-foreground" />
 }

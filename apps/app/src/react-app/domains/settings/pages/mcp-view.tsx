@@ -2477,9 +2477,9 @@ function LibrarySectionHeader(props: { section: LibrarySection; label: string; m
 }
 
 const lockedLibraryPreviews: Array<{ name: string; description: string; iconSrc: string }> = [
-  { name: "Google Workspace", description: "Gmail, Calendar and Drive", iconSrc: "/ext-google-workspace.svg" },
-  { name: "Slack", description: "Read and post in your channels", iconSrc: "/ext-slack.svg" },
-  { name: "Linear", description: "Issues and projects", iconSrc: "/ext-linear.svg" },
+  { name: "Google Workspace", get description() { return t("settings.preview.google"); }, iconSrc: "/ext-google-workspace.svg" },
+  { name: "Slack", get description() { return t("settings.preview.slack"); }, iconSrc: "/ext-slack.svg" },
+  { name: "Linear", get description() { return t("settings.preview.linear"); }, iconSrc: "/ext-linear.svg" },
 ];
 
 function LibrarySignUpBanner(props: { onSignUp?: () => void }) {

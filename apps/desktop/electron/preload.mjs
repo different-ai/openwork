@@ -460,6 +460,17 @@ ipcRenderer.on("openwork:window-fullscreen", (_event, fullscreen) => {
   applyShellDocumentMarkers();
 });
 
+if (process.isMainFrame && typeof document !== "undefined") {
+  const syncMenuLanguage = () => {
+    const root = document.documentElement;
+    const send = () => ipcRenderer.send("openwork:menu-language", root.lang);
+    new MutationObserver(send).observe(root, { attributes: true, attributeFilter: ["lang"] });
+    send();
+  };
+  if (document.documentElement) syncMenuLanguage();
+  else document.addEventListener("DOMContentLoaded", syncMenuLanguage, { once: true });
+}
+
 if (!applyShellDocumentMarkers() && typeof document !== "undefined") {
   document.addEventListener("DOMContentLoaded", applyShellDocumentMarkers, { once: true });
 }
