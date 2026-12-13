@@ -20,6 +20,8 @@ import { useGatewayPolicies } from "./gateway-usage-limits-data";
 import { GatewayLimitRow } from "./gateway-usage-limits-section";
 import { ItemPanel, ItemRow, ItemRowsSkeleton, ItemSection } from "./item-list";
 import { getProviderIconSlug } from "./llm-provider-data";
+import { TeamRolloutPanel } from "./team-rollout-panel";
+import { rolloutAccess } from "./team-rollout-access";
 
 export function teamModelsAccess(orgContext: DenOrgContext | null) {
   if (!orgContext) return null;
@@ -42,13 +44,14 @@ export function modelsTabVisible(orgContext: DenOrgContext | null): boolean {
 }
 
 export function ModelsPanel({ team }: { team: { id: string; name: string } | null }) {
-  const { orgContext, orgId, orgSlug } = useOrgDashboard();
+  const { orgContext, orgId, orgSlug, orgBusy, orgError } = useOrgDashboard();
   const access = teamModelsAccess(orgContext);
   if (!orgContext || !orgId || !access) return <ItemPanel><ItemRowsSkeleton label="Loading models" /></ItemPanel>;
   const subject: DirectorySubject = team ? { type: "team", teamId: team.id } : { type: "organization" };
   const name = team?.name ?? "Everyone";
   return (
     <div className="flex flex-col gap-8" data-testid="team-models">
+      {team && !orgBusy && !orgError ? <TeamRolloutPanel orgId={orgId} teamId={team.id} orgContext={orgContext} /> : null}
       {access.defaultModel ? (
         <ItemSection title="Default model">
           {team
@@ -121,7 +124,7 @@ function ProvidersSection({ orgId, orgSlug, subject, name, orgContext }: {
                 testId="team-models-provider-withheld"
                 logo={<span className="opacity-60"><ProviderLogo provider={provider} /></span>}
                 title={<span className="text-gray-500">{provider.name}</span>}
-                description={subject.type === "organization" ? "Not shared with everyone" : `${name} can't use it`}
+                description={subject.type === "organization" ? "Not shared with everyone" : rolloutAccess(orgContext) === "allowed" ? "Not assigned to the team as a whole" : `${name} can't use it`}
                 status={<span className="inline-flex items-center gap-1"><LockKeyhole className="h-3 w-3" aria-hidden />{providerAudienceLabel(provider, orgContext.teams, orgContext.members)}</span>}
               />
             ))}
