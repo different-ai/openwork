@@ -416,7 +416,8 @@ test("tree menu ignores opening scroll and releases its capturing listener on ev
     for (const exit of ["scroll", "escape", "target", "workspace", "unmount"] as const) {
       add.mockClear();
       remove.mockClear();
-      const openedAt = performance.now();
+      // Subtracting this fractional start from its 100 ms deadline rounds below 100.
+      const openedAt = 950.000001;
       clock.mockReturnValue(openedAt);
       await rightClick(row());
       await eventually(() => expect(labels()).toContain("Download"));

@@ -116,7 +116,7 @@ export function WorkspaceFileTree({ client, workspaceId, workspaceName, selected
   unifiedOpen.current = (entry, path, context) => {
     if (!unifiedMenu) return false;
     context.close({ restoreFocus: false });
-    const openedAt = performance.now();
+    const ignoreScrollUntil = performance.now() + 100;
     if (entry?.kind !== "file") {
       removeScrollListener.current?.();
       closeReason.current = "outside-press";
@@ -132,7 +132,7 @@ export function WorkspaceFileTree({ client, workspaceId, workspaceName, selected
     removeScrollListener.current?.();
     closeReason.current = undefined;
     const onScroll = () => {
-      if (performance.now() - openedAt < 100) return;
+      if (performance.now() < ignoreScrollUntil) return;
       cleanup();
       setMenu(current => current?.anchor === anchor ? { ...current, open: false } : current);
     };
