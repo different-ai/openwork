@@ -3,6 +3,7 @@
 import { ArrowUp, ChevronRight, FileSpreadsheet, FileText, Plus, Presentation, Square, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { InvoiceArtifactCard, dollars, invoiceClients } from "./lp-demo-invoices";
 import { DownloadLink } from "./download-link";
 import { DemoMenu, focusRing } from "./lp-demo-ui";
 import { GoogleDriveMark, LinearMark, SkillMark, SlackMark } from "./lp-service-marks";
@@ -51,10 +52,29 @@ export const INITIAL_SESSIONS: DemoSession[] = [
     }
   },
   {
+    id: "invoices",
+    title: "Clean up invoices.xlsx",
+    group: "marketing",
+    meta: "now",
+    prompt: "Clean up invoices.xlsx and chart my top four clients.",
+    steps: [
+      { mark: <FileSpreadsheet size={16} strokeWidth={1.5} className="text-[#047857]" />, text: "Read invoices.xlsx · 212 rows", duration: "0.4s" },
+      { mark: <FileSpreadsheet size={16} strokeWidth={1.5} className="text-[#047857]" />, text: "Edited invoices.xlsx", duration: "1.6s" }
+    ],
+    worked: "Worked for 2s",
+    reply: "I removed 9 duplicates and fixed 31 dates. Open the dashboard to compare clients by amount or invoice count.",
+    artifact: {
+      name: "invoices.xlsx",
+      meta: "Spreadsheet · 203 rows",
+      icon: "sheet",
+      lines: ["Client · Invoices · Total", ...invoiceClients.map(({ name, count, amount }) => `${name} · ${count} · ${dollars.format(amount)}`)]
+    }
+  },
+  {
     id: "weekly",
     title: "Weekly update",
     group: "marketing",
-    meta: "now",
+    meta: "1h",
     prompt: "Pull last week's closed Linear issues and the Q3 numbers from Drive, then draft the weekly update for #launch.",
     steps: [
       { mark: <LinearMark className="h-4 w-4" />, text: "Searched issues · Linear — “closed last week” · 23 issues", duration: "1.2s" },
@@ -75,26 +95,6 @@ export const INITIAL_SESSIONS: DemoSession[] = [
       detail: "48 people will see it. You can delete it from Slack.",
       action: "Post to #launch",
       done: "Posted to #launch"
-    }
-  },
-  {
-    id: "invoices",
-    title: "Clean up invoices.xlsx",
-    group: "marketing",
-    meta: "",
-    unread: true,
-    prompt: "Clean up invoices.xlsx: fix the dates, remove duplicates, and total it by client.",
-    steps: [
-      { mark: <FileSpreadsheet size={16} strokeWidth={1.5} className="text-[#047857]" />, text: "Read invoices.xlsx · 212 rows", duration: "0.4s" },
-      { mark: <FileSpreadsheet size={16} strokeWidth={1.5} className="text-[#047857]" />, text: "Edited invoices.xlsx", duration: "1.6s" }
-    ],
-    worked: "Worked for 2s",
-    reply: "Removed 9 duplicates, fixed 31 dates to YYYY-MM-DD, and added a Totals by client sheet. Acme is your largest client at $48,200.",
-    artifact: {
-      name: "invoices.xlsx",
-      meta: "Spreadsheet · 203 rows",
-      icon: "sheet",
-      lines: ["Client · Invoices · Total", "Acme Corp · 14 · $48,200", "Northwind · 9 · $31,750", "Globex · 11 · $22,400", "Initech · 6 · $9,900"]
     }
   },
   {
@@ -136,8 +136,8 @@ export const INITIAL_SESSIONS: DemoSession[] = [
 ];
 
 export const SUGGESTIONS: { label: string; sessionId: SessionId }[] = [
-  { label: "Summarize my week", sessionId: "weekly" },
   { label: "Clean up a spreadsheet", sessionId: "invoices" },
+  { label: "Summarize my week", sessionId: "weekly" },
   { label: "Draft a document", sessionId: "launch" },
   { label: "Prep a board slide", sessionId: "q3" }
 ];
@@ -241,6 +241,7 @@ export type ExtraMessage = { role: "user" | "assistant"; text: string };
 export type ApprovalState = "pending" | "done" | "denied";
 
 type ChatPaneProps = {
+  onOpenArtifact: () => void;
   session: DemoSession;
   extras: ExtraMessage[];
   approval: ApprovalState;
@@ -250,14 +251,14 @@ type ChatPaneProps = {
   busy: boolean;
 };
 
-export function ChatPane({ session, extras, approval, onApproval, onSend, onStop, busy }: ChatPaneProps) {
-  const [stepsOpen, setStepsOpen] = useState(true);
+export function ChatPane({ onOpenArtifact, session, extras, approval, onApproval, onSend, onStop, busy }: ChatPaneProps) {
+  const [stepsOpen, setStepsOpen] = useState(session.id !== "invoices");
   const [artifactOpen, setArtifactOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setArtifactOpen(false);
-    setStepsOpen(true);
+    setStepsOpen(session.id !== "invoices");
   }, [session.id]);
 
   useEffect(() => {
@@ -316,6 +317,7 @@ export function ChatPane({ session, extras, approval, onApproval, onSend, onStop
                   <span className="text-xs text-[#374151]">Open</span>
                 </button>
               ) : null}
+              {session.id === "invoices" ? <InvoiceArtifactCard onOpen={onOpenArtifact} /> : null}
               {session.approval && approval !== "pending" ? (
                 <div className="flex items-center gap-2 text-xs text-[#4B5563]">
                   <SlackMark className="h-3.5 w-3.5" />

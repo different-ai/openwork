@@ -1,4 +1,5 @@
 import type { CompareCard } from "./compare";
+import { coworkWorkflows } from "./cowork-workflows";
 import { capabilityMarkdown } from "./cowork-capabilities";
 import { claudeWorkSources } from "./claude-work-sources";
 import { faqMarkdown, type FaqEntry } from "./faq";
@@ -290,6 +291,10 @@ export const claudeCoworkAlternativeFaq: FaqEntry[] = [
 export const claudeCoworkAlternativeMarkdown = `# ${claudeCoworkAlternativeHeading}
 
 > ${claudeCoworkAlternativeAnswer}
+
+## Coming from Claude?
+
+${coworkWorkflows.map(({ from, task, to, href }) => `- ${from}: ${task} [${to}](https://openworklabs.com${href})`).join("\n")}
 
 ## ${comparisonHeading}
 

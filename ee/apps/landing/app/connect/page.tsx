@@ -4,8 +4,7 @@ import { Plug } from "lucide-react";
 
 import { BrandLogo } from "../../components/lp-brand-logos";
 import { LpConnectConsole } from "../../components/lp-connect-console";
-import { LpCopyButton } from "../../components/lp-copy";
-import { MCP_SERVER_URL } from "../../components/lp-mcp-clients";
+import { LpUpdateExample } from "../../components/lp-update-example";
 import {
   CLOUD_SIGNUP_URL,
   LpFact,
@@ -14,8 +13,6 @@ import {
   LpProductHeading,
   LpProductHero,
   LpProductShell,
-  LpStep,
-  LpStepCard,
   LpTiers,
   salesCallHref
 } from "../../components/lp-product-page";
@@ -24,16 +21,15 @@ import {
   LinearMark,
   MicrosoftMark,
   SkillMark,
-  SlackMark,
-  TerminalMark
+  SlackMark
 } from "../../components/lp-service-marks";
 import { getGithubData } from "../../lib/github";
 import { withSocialMetadata } from "../../lib/seo";
 
 export const metadata: Metadata = withSocialMetadata({
-  title: "MCP Gateway — add one URL, use your MCPs in every app",
+  title: "OpenWork Connect — share apps and skills with your team",
   description:
-    "Paste one URL into Claude Code, Cursor, Codex or any MCP client. Sign up in the browser, and your skills and connections follow you. Free for solo use.",
+    "Connect Slack, Google Drive and other apps to OpenWork. Share repeatable tasks with your team and use them in compatible AI assistants through one MCP gateway.",
   alternates: { canonical: "/connect" }
 });
 
@@ -51,69 +47,56 @@ export default async function ConnectPage() {
     >
       <LpProductHero
         id="connect-heading"
-        label="MCP Gateway"
-        badge="Free for solo use"
-        lines={["Add one URL.", "Use your MCPs in every app."]}
-        sub="Paste it into Claude Code, Cursor, Codex or any MCP client. Sign up when the browser opens. Your skills and connections follow you everywhere."
+        label="OpenWork Connect"
+        badge="Free for up to 5 users"
+        lines={["Stop copying information", "from app to app."]}
+        sub="Connect the apps you use. OpenWork can pull the latest numbers from Drive, draft a report and ask before posting it in Slack."
+        actions={
+          <div className="flex flex-wrap gap-3">
+            <a href={CLOUD_SIGNUP_URL} className="lp-pill-primary">Open OpenWork Cloud</a>
+            <a href="#setup" className="lp-pill-secondary">Use with another AI assistant</a>
+          </div>
+        }
       >
-        <LpConnectConsole />
+        <div className="grid items-center gap-8 lg:grid-cols-[1fr_1.3fr] lg:gap-16">
+          <div>
+            <h2 className="text-3xl font-medium tracking-tight">“Draft our weekly update.”</h2>
+            <p className="mt-4 text-[17px] leading-7 text-[var(--lp-body)]">
+              A <strong className="font-medium text-[var(--lp-ink)]">connector</strong> lets OpenWork use an app you authorize. A <strong className="font-medium text-[var(--lp-ink)]">skill</strong> tells it which steps to follow each time you ask.
+            </p>
+          </div>
+          <LpUpdateExample />
+        </div>
       </LpProductHero>
-
-      <section aria-label="What happens when you add the URL" className="mt-16 grid gap-6 md:mt-[72px] md:grid-cols-3">
-        <LpStep number="01" title="Paste the URL">
-          <LpStepCard mono>
-            <span className="text-[var(--lp-ink)]">$ claude mcp add … openwork</span>
-            <span className="text-[var(--lp-muted)]">&gt; /mcp  openwork · needs sign-in</span>
-            <span className="text-[#047857]">Opening your browser…</span>
-          </LpStepCard>
-        </LpStep>
-        <LpStep number="02" title="Sign up in the browser">
-          <LpStepCard>
-            <span className="text-sm font-medium text-[#111827]">Name your workspace</span>
-            <span className="flex h-[34px] items-center justify-between rounded-lg px-3 text-[13px] text-[#111827] shadow-[0_0_0_1px_#E5E7EB]">
-              Sam&apos;s workspace <span className="text-[#6B7280]">Free plan · up to 5 users</span>
-            </span>
-            <span className="self-start rounded-lg bg-[var(--lp-ink)] px-3 py-1.5 text-xs text-white">
-              Create workspace and authorize
-            </span>
-          </LpStepCard>
-        </LpStep>
-        <LpStep number="03" title="Your tools are there">
-          <LpStepCard mono>
-            <span className="text-[#047857]">✓ openwork connected</span>
-            <span className="text-[var(--lp-ink)]">tools: search_capabilities,</span>
-            <span className="text-[var(--lp-ink)]">execute_capability, list_skills, get_skill</span>
-          </LpStepCard>
-        </LpStep>
-      </section>
 
       <section aria-labelledby="sharing-heading" className="mt-24 md:mt-32">
         <LpProductHeading
           id="sharing-heading"
           label="Skill sharing"
-          lines={["Share a skill once.", "Every agent on your team can use it."]}
+          lines={["Share the instructions, not your login."]}
+          aside="Choose who gets the skill. With individual sign-in, each teammate connects their own accounts and uses their own access."
         />
         <div className="mt-10 flex flex-col items-stretch gap-6 rounded-[20px] bg-[var(--lp-tonal)] p-5 md:p-8 lg:flex-row lg:items-center lg:gap-0">
           <SkillCard />
           <div className="flex items-center justify-center lg:flex-1" aria-hidden="true">
             <span className="hidden h-px flex-1 bg-[#9FB0C3] lg:block" />
             <span className="mono rounded-full bg-white px-3 py-1.5 text-[11px] text-[var(--lp-ink)] shadow-[0_0_0_1px_rgba(1,22,39,0.1)]">
-              /mcp/agent
+              OpenWork Connect
             </span>
             <span className="hidden h-px flex-1 bg-[#9FB0C3] lg:block" />
           </div>
           <ul className="flex flex-col gap-2.5 lg:w-[380px] lg:shrink-0" aria-label="Teammates using the shared skill">
             <TeammateRow mark={<BrandLogo name="claude" className="h-4 w-4 text-[#D97757]" />} who="Priya" app="Claude Code" />
             <TeammateRow mark={<BrandLogo name="cursor" className="h-4 w-4 text-[#111]" />} who="Jordan" app="Cursor" />
-            <TeammateRow mark={<TerminalMark className="h-4 w-4" />} who="Sam" app="Codex" />
+            <TeammateRow mark={<BrandLogo name="openai" className="h-4 w-4 text-[#111]" />} who="Sam" app="Codex" />
           </ul>
         </div>
         <div className="mt-8 grid gap-8 md:grid-cols-3">
           <LpFact title="Loaded when it's needed">
-            Agents see each skill&apos;s name and description. The full SKILL.md loads only when the task calls for it.
+            Your assistant can find the weekly update by name and read the instructions when you ask for it.
           </LpFact>
           <LpFact title="Edits reach everyone">
-            Change the skill and every teammate&apos;s next call uses the new version. Nothing to re-install.
+            Add a step to the shared skill and teammates get the change the next time they use it.
           </LpFact>
           <LpFact title="Access checked on every call">
             Share with a person, a team or everyone. Remove someone and their agent loses the skill.
@@ -125,11 +108,19 @@ export default async function ConnectPage() {
         <LpProductHeading
           id="connections-heading"
           label="Connections"
-          lines={["Your tools come along too."]}
-          aside="Connect a service once in OpenWork. Every agent you add the URL to can use it."
+          lines={["Which apps can your team use?"]}
+          aside="Admins choose who can use each connection. Team members sign in when the app requires it."
           size="small"
         />
         <LpMarkGrid label="Connections" items={CONNECTIONS} />
+      </section>
+
+      <section id="setup" aria-labelledby="setup-heading" className="mt-20 scroll-mt-28">
+        <LpProductHeading id="setup-heading" label="Optional setup · MCP Gateway" lines={["Already work in Claude Code, Cursor or Codex?"]} size="small" />
+        <p className="mb-7 mt-4 max-w-2xl text-[17px] leading-7 text-[var(--lp-body)]">
+          You can use the same approved tools and skills there. Choose your assistant below, add OpenWork using its setup instructions, then sign in through your browser. If you only use OpenWork, skip this step.
+        </p>
+        <LpConnectConsole />
       </section>
 
       <LpTiers
@@ -141,15 +132,10 @@ export default async function ConnectPage() {
         ]}
       />
 
-      <LpProductCta heading="Copy the URL. Try it in the agent you already use." note="Free for solo use. No credit card.">
-        <div className="flex w-full flex-col gap-3 sm:flex-row sm:items-center">
-          <div className="flex h-[52px] min-w-0 flex-1 items-center gap-3 rounded-full bg-white pl-5 pr-2 shadow-[0_0_0_1px_rgba(1,22,39,0.08)]">
-            <code className="mono min-w-0 flex-1 truncate text-[15px] text-[var(--lp-ink)]">{MCP_SERVER_URL}</code>
-            <LpCopyButton value={MCP_SERVER_URL} />
-          </div>
-          <a href="/docs/start-here/connect-openwork-mcp" className="lp-pill-secondary">
-            Read the docs
-          </a>
+      <LpProductCta heading="Connect your first app." note="Free for teams of up to 5.">
+        <div className="flex flex-wrap gap-3">
+          <a href={CLOUD_SIGNUP_URL} className="lp-pill-primary">Open OpenWork Cloud</a>
+          <a href="/docs/cloud/share-with-your-team/connectors" className="lp-pill-secondary">Read the setup guide</a>
         </div>
       </LpProductCta>
     </LpProductShell>
@@ -176,19 +162,15 @@ function SkillCard() {
         <span className="flex items-center gap-2 text-sm font-medium text-[#111827]">
           <SkillMark className="h-[18px] w-[18px]" /> Weekly update
         </span>
-        <span className="mono text-[11px] text-[#6B7280]">SKILL.md</span>
+        <span className="text-xs text-[#6B7280]">Shared skill</span>
       </div>
-      <pre className="mono overflow-x-auto px-4 py-3.5 text-xs leading-[18px] text-[#374151]">
-{`---
-name: weekly-update
-description: Draft the Monday update
----
-1. Pull closed issues from Linear
-2. Add the numbers from Drive
-3. Ask before posting to #launch`}
-      </pre>
+      <ol className="list-decimal space-y-1 px-9 py-4 text-sm text-[#374151]">
+        <li>Find closed issues in Linear.</li>
+        <li>Add the latest numbers from Drive.</li>
+        <li>Ask before posting to #launch.</li>
+      </ol>
       <div className="flex flex-wrap items-center gap-2.5 border-t border-[#F0F1F3] px-4 py-3">
-        <span className="flex-1 text-xs text-[#4B5563]">Who can use it</span>
+        <span className="text-xs text-[#4B5563]">Who can use it</span>
         <span className="flex h-[30px] items-center rounded-lg px-2.5 text-xs text-[#111827] shadow-[0_0_0_1px_#E5E7EB]">
           Everyone in the organization
         </span>

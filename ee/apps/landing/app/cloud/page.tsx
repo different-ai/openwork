@@ -28,7 +28,7 @@ import { withSocialMetadata } from "../../lib/seo";
 export const metadata: Metadata = withSocialMetadata({
   title: "OpenWork Cloud — run OpenWork for your team from one dashboard",
   description:
-    "OpenWork Cloud is where a team shares skills, connections and models, manages members and sets policies. OpenWork Web opens the full app in a browser tab. Free for up to 5 users.",
+    "Manage the models, tools and skills people see in Desktop. Workbot is a browser assistant where enabled. OpenWork Web adds a hosted workspace. Free for up to 5 users.",
   alternates: { canonical: "/cloud" }
 });
 
@@ -42,10 +42,10 @@ export default async function CloudPage() {
 
       <LpProductHero
         id="cloud-heading"
-        label="Cloud App"
+        label="OpenWork Cloud"
         badge="Free for up to 5 users"
-        lines={["Run OpenWork for your team.", "From one dashboard."]}
-        sub="OpenWork Cloud is where a team shares skills, connections and models, manages members and sets policies. OpenWork Web opens the full app in a browser tab."
+        lines={["Give each team the right tools."]}
+        sub="Manage the models, tools and skills people see in Desktop. Workbot is a browser assistant where enabled. OpenWork Web adds a hosted workspace."
         actions={
           <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
             <div className="flex flex-col gap-3 sm:flex-row">
@@ -163,6 +163,21 @@ export default async function CloudPage() {
           </LpFact>
           <LpFact title="Analytics">
             Usage and adoption across every member. Basic on Team, full on Enterprise.
+          </LpFact>
+        </div>
+      </section>
+
+      <section id="workbot" aria-labelledby="workbot-heading" className="mt-24 scroll-mt-28 md:mt-28">
+        <LpProductHeading id="workbot-heading" label="Workbot" lines={["Ask in a browser. Get a heads-up in Slack."]} size="small" />
+        <div className="mt-8 grid gap-8 md:grid-cols-3">
+          <LpFact title="Workbot on the web">
+            Where enabled, open Workbot in your dashboard. Ask about a connected app, or start a task on an online computer you’ve linked. <a className="underline underline-offset-4" href="/docs/workbot/overview">Set up Workbot</a>
+          </LpFact>
+          <LpFact title="Coming from Claude Tag?">
+            Where enabled, mention @openwork in a Slack thread or send a direct message after linking your account. <a className="underline underline-offset-4" href="/docs/slack/overview">Connect Slack</a>
+          </LpFact>
+          <LpFact title="Looking for Claude Duet-style prep?">
+            My bot can flag unanswered requests before a meeting in a Slack DM. It’s rolling out and requires a linked Slack account. <a className="underline underline-offset-4" href="/docs/workbot/my-bot">Explore My bot</a>
           </LpFact>
         </div>
       </section>

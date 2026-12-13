@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { coworkWorkflows } from "../lib/cowork-workflows";
 
 import { CLAUDE_COWORK_3P_PATH } from "../lib/claude-cowork-3p";
 import {
@@ -48,13 +49,30 @@ export function ClaudeCoworkAlternativePage({ stars }: Props) {
           sub={claudeCoworkAlternativeAnswer}
           note={
             <>
-              No account needed. Rolling out to a team?{" "}
-              <a href="/enterprise" className="underline underline-offset-4">See enterprise</a>
+              No OpenWork account needed. <a href="/desktop" className="underline underline-offset-4">Try the desktop preview</a> · <a href={MIGRATION_GUIDE_PATH} className="underline underline-offset-4">Move your plugins</a>
             </>
           }
         >
           <DownloadLinkEmailForm align="center" fallback={download} />
         </CompareHero>
+
+        <section id="workflows" aria-labelledby="workflows-heading" className="scroll-mt-28 py-12 md:py-16">
+          <h2 id="workflows-heading" className="text-4xl font-medium tracking-tight">Coming from Claude?</h2>
+          <p className="mb-7 mt-4 max-w-2xl text-[17px] leading-relaxed text-[var(--lp-body)]">
+            Start with your files in Desktop, or find a familiar Claude workflow below.
+          </p>
+          <ul className="divide-y divide-[var(--lp-border)] border-y border-[var(--lp-border)]">
+            {coworkWorkflows.map(({ from, task, to, href }) => (
+              <li key={from}>
+                <a className="grid items-center gap-2 py-5 hover:bg-[var(--lp-tonal)] md:grid-cols-[1fr_2fr_1fr] md:gap-6" href={href}>
+                  <span className="font-medium">{from}</span>
+                  <span className="text-[15px] leading-6 text-[var(--lp-body)]">{task}</span>
+                  <span className="text-sm font-medium md:text-right">{to} →</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
 
         <CompareSection id="alternatives-heading" heading={comparisonHeading}>
           <p className="-mt-4 mb-8 max-w-[680px] text-[16px] leading-[26px] text-[var(--lp-body)]">

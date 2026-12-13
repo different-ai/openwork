@@ -100,7 +100,7 @@ export function LandingEnterprise(props: Props) {
             <span className="block">Control IT needs.</span>
           </h1>
           <p className="mt-5 max-w-[620px] text-[17px] leading-[27px] text-[var(--lp-body)] md:text-lg md:leading-7">
-            Turn the models you already pay for into agents your employees can use. In a demo, follow a request from a file to the model provider and see how IT controls access, permissions and spend.
+            See what happens when an employee asks OpenWork to reconcile a spreadsheet. Follow the request from Desktop to your model provider, including what leaves the computer and where IT sets limits.
           </p>
           <div className="mt-8 flex flex-wrap items-center gap-3">
             <a href={calHref} {...calProps} className="lp-btn">
