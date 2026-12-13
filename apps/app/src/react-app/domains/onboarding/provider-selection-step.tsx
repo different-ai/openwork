@@ -35,7 +35,7 @@ export function ProviderSelectionStep({
         <PageHeader className="mb-8 text-center">
           <PageTitle>Power your first task</PageTitle>
           <PageDescription>
-            Connect a model, then try a real task in chat so you can see OpenWork work.
+            Choose how to connect a model. You can switch models later and keep working in the same workspace.
           </PageDescription>
         </PageHeader>
 

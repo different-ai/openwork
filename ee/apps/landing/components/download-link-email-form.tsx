@@ -81,7 +81,7 @@ export function DownloadLinkEmailForm({ phone, align = "start", fallback, classN
             />
           </div>
           <label htmlFor={`${id}-email`} className="mb-2 block text-sm font-medium text-[var(--lp-ink)]">
-            OpenWork runs on your computer. Email yourself the download link.
+            Want to try OpenWork Desktop? Email yourself the download link.
           </label>
           <div className="flex flex-col gap-2 sm:flex-row">
             <input
@@ -100,7 +100,7 @@ export function DownloadLinkEmailForm({ phone, align = "start", fallback, classN
               aria-describedby={state === "error" ? `${id}-error` : undefined}
               className="min-h-11 w-full min-w-0 flex-1 rounded-lg border border-[var(--lp-border)] bg-white px-4 py-3 text-base text-[var(--lp-ink)] placeholder:text-[var(--lp-muted)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lp-ink)] disabled:opacity-60"
             />
-            <button type="submit" disabled={state === "loading"} className="lp-pill-primary shrink-0 justify-center disabled:opacity-60">
+            <button type="submit" disabled={state === "loading"} className={`${phone ? "lp-pill-secondary" : "lp-pill-primary"} shrink-0 justify-center disabled:opacity-60`}>
               Email me the link
             </button>
           </div>

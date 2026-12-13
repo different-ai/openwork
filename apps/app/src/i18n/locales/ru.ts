@@ -436,7 +436,7 @@ export default {
   "time.minutes_ago": "{count} мин назад",
   "time.seconds_ago": "{count} с назад",
   "welcome.title": "Добро пожаловать в OpenWork",
-  "welcome.subtitle": "Ваш компьютер, но он работает для вас.",
+  "welcome.subtitle": "Выберите модель и дайте ей задачу, например составить еженедельный отчёт по вашим заметкам.",
   "welcome.sign_in_cloud": "Войти в OpenWork Cloud",
   "welcome.use_without_cloud": "Использовать без облака",
   "welcome.folder_title": "Выберите папку",

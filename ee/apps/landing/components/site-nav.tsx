@@ -52,6 +52,7 @@ export function SiteNav(props: Props) {
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
+  const prioritizeDemo = props.active === "home" || props.active === "enterprise";
   const callHref = props.callUrl || "/enterprise#book";
   const cloudSignupHref = "https://app.openworklabs.com?mode=sign-up";
   const mobilePrimaryHref = props.mobilePrimaryHref || cloudSignupHref;
@@ -125,11 +126,15 @@ export function SiteNav(props: Props) {
               </svg>
               {props.stars}
             </a>
-            <DownloadLink
-              className="lp-pill-primary lp-pill-sm !hidden lg:!inline-flex"
-            >
-              Download OpenWork
-            </DownloadLink>
+            {prioritizeDemo ? (
+              <a href={callHref} className="lp-pill-primary lp-pill-sm !hidden lg:!inline-flex">
+                Book a demo
+              </a>
+            ) : (
+              <DownloadLink className="lp-pill-primary lp-pill-sm !hidden lg:!inline-flex">
+                Download OpenWork
+              </DownloadLink>
+            )}
             <button
               type="button"
               className="rounded-full p-2 text-[#011627] transition-colors hover:bg-white/70 lg:hidden"
@@ -181,7 +186,7 @@ export function SiteNav(props: Props) {
             <div className="mt-4 flex flex-col gap-3">
               <Link
                 href={mobilePrimaryHref}
-                className="doc-button text-sm"
+                className={prioritizeDemo ? "secondary-button text-sm" : "doc-button text-sm"}
                 rel={mobilePrimaryExternal ? "noreferrer" : undefined}
                 target={mobilePrimaryExternal ? "_blank" : undefined}
                 onClick={() => setMobileOpen(false)}
@@ -190,11 +195,11 @@ export function SiteNav(props: Props) {
               </Link>
               <a
                 href={callHref}
-                className="secondary-button text-sm"
+                className={prioritizeDemo ? "doc-button text-sm" : "secondary-button text-sm"}
                 rel={callExternal ? "noreferrer" : undefined}
                 target={callExternal ? "_blank" : undefined}
               >
-                Book a call
+                Book a demo
               </a>
               <a
                 href="https://github.com/different-ai/openwork"

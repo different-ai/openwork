@@ -11,7 +11,7 @@ import { LandingAnalytics } from "../components/landing-analytics";
 import { AdConsentProvider } from "../components/ad-consent";
 import { posthogPersistenceExpression } from "../lib/ad-consent";
 import { posthogInitScript } from "../lib/posthog-snippet";
-import { baseOpenGraph, baseTwitter } from "../lib/seo";
+import { baseOpenGraph, baseTwitter, homeMetadata } from "../lib/seo";
 
 const posthogEnabled = process.env.VERCEL_ENV === "production";
 
@@ -39,9 +39,7 @@ const jetbrains = JetBrains_Mono({
 
 export const metadata = {
   metadataBase: new URL("https://openworklabs.com"),
-  title: "OpenWork — Free, open-source Claude Cowork alternative",
-  description:
-    "Free, open-source desktop AI agent app for macOS, Windows, and Linux. Any model, your own keys. Share skills and MCPs with your team.",
+  ...homeMetadata,
   alternates: {
     canonical: "/"
   },

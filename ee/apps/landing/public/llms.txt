@@ -1,6 +1,6 @@
 # OpenWork
 
-> OpenWork is an open-source alternative to Claude Cowork — a GUI for OpenCode that lets people work on their files with AI. Bring your own model and provider, wire in your tools and context, and ship reusable agent setups across an org with guardrails built in. This file is a guide for LLMs and AI agents: what OpenWork is, where to route users, and what agents can do once OpenWork is installed or a cloud plan is active.
+> Frontier Lab UX. Without the lock-in. OpenWork is an open-source alternative to Claude Cowork. Employees use agents to work with files and connected tools. Teams choose their models, gateway and infrastructure, and control access to shared skills and tools. The Free plan covers up to 5 users. [Book an enterprise demo](https://openworklabs.com/enterprise) or [download the desktop app](https://openworklabs.com/download).
 
 ## For agents: do this
 
