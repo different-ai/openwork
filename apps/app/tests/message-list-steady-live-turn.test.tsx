@@ -127,13 +127,60 @@ test("a running turn keeps its parts in arrival order, with no steps area to hol
   expect(reserve?.previousElementSibling?.contains(working ?? null) || reserve?.previousElementSibling === working).toBe(true)
 })
 
+test("turning compact chat off restores the original live and completed activity for the same turn", async () => {
+  const container = await renderLiveTurn()
+  const content: UIMessage[] = [{ id: "reply", role: "assistant", metadata: { opencode: { created: 1000, completed: 8000 } }, parts: [
+    { type: "dynamic-tool", toolName: "bash", toolCallId: "inspect", input: { command: "cat src/navigation.ts" }, state: "output-available", output: "ok" },
+    { type: "dynamic-tool", toolName: "bash", toolCallId: "check", input: { command: "pnpm check" }, state: "output-available", output: "ok" },
+    { type: "text", text: answer },
+  ] }]
+  for (const status of ["streaming", "ready"] as const) {
+    await act(async () => mounted?.root.render(liveTurnView(status, content, undefined, [])))
+    expect(container.querySelector("[data-activity-label]")?.textContent).toContain("Ran project checks")
+    await act(async () => mounted?.root.render(liveTurnView(status, content)))
+    expect(container.querySelector("[data-activity-label]")).toBeNull()
+    expect(container.textContent).toContain(answer)
+    if (status === "streaming") expect(container.querySelector("[data-text-group-summary]")?.textContent).toBe("Ran 2 commands")
+    else expect(container.querySelector('[data-testid="completed-work-rail"]')?.textContent).toBe("Worked for 7s")
+  }
+})
+
+test("the fold keeps its subject through inspection, checks, expansion and completion", async () => {
+  const container = await renderLiveTurn()
+  const commands = ["cat src/products.ts", "rg query src", "sed -n '1,20p;24,36p' src/navigation.ts", "rg word src"]
+  const render = async (phase: "inspect" | "check" | "done") => {
+    const parts: UIMessage["parts"] = commands.map((command, i) => ({ type: "dynamic-tool", toolName: "bash", toolCallId: `inspect${i}`, input: { command }, state: "output-available", output: "ok" }))
+    if (phase !== "inspect") {
+      parts.push({ type: "dynamic-tool", toolName: "edit", toolCallId: "edit", input: { filePath: "src/menu.ts" }, state: "output-available", output: "ok" })
+      const check = { type: "dynamic-tool" as const, toolName: "bash", toolCallId: "checks", input: { command: "pnpm check" } }
+      parts.push(phase === "check" ? { ...check, state: "input-available" } : { ...check, state: "output-available", output: "ok" })
+    }
+    parts.push({ type: "text", text: "Review the changes." })
+    await act(async () => mounted?.root.render(liveTurnView(phase === "done" ? "ready" : "streaming", [messages[0]!, { ...messages[1]!, parts }], undefined, [])))
+  }
+  await render("inspect")
+  const summary = container.querySelector("[data-activity-label]")
+  expect(summary?.textContent).toBe("Reviewed product pages and navigation, ran 2 code searches")
+  const button = summary?.closest("button")
+  await act(async () => button?.click())
+  expect(container.textContent).toContain("2 file inspections")
+  expect(container.textContent).toContain("2 code searches")
+  await render("check")
+  expect(summary?.textContent).toBe("Running project checks, edited menu.ts")
+  await render("done")
+  expect(container.querySelector("[data-activity-label]")).toBe(summary)
+  expect(summary?.textContent).toBe("Edited menu.ts, ran project checks")
+  expect(button?.getAttribute("aria-expanded")).toBe("true")
+  expect(container.textContent).toContain("Review the changes.")
+})
+
 test("compact activity folds routine work and receipts together without hiding prose or failures", async () => {
   const container = await renderLiveTurn()
   const receipt = { id: "use", sessionId: "session_fixture", at: 5, action: "run", secrets: ["EXAMPLE_KEY"], place: "node", state: "used", failed: true, by: { layer: "member", name: "You" }, decided: "You allowed once", automatic: false, offer: null, done: null } as const
   const render = (content: UIMessage[]) => act(async () => mounted?.root.render(liveTurnView("streaming", content, undefined, [{ ...receipt, secrets: [...receipt.secrets] }])))
   await render(messages)
   const rail = container.querySelector<HTMLButtonElement>('[data-testid="live-work-rail"]')
-  expect(rail?.querySelector("[data-activity-label]")?.textContent).toBe("Running a command")
+  expect(rail?.querySelector("[data-activity-label]")?.textContent).toBe("Reviewing the calendar, listed files")
   expect(rail?.textContent).not.toContain("steps")
   expect(rail?.textContent).not.toContain("Private values used")
   expect(rail?.getAttribute("aria-label")).toContain("2 steps")
@@ -156,7 +203,7 @@ test("compact activity folds routine work and receipts together without hiding p
   ] }])
   expect(rail?.getAttribute("aria-expanded")).toBe("true")
   expect(container.querySelector("[data-activity-stats]")?.textContent).toContain("4 steps")
-  expect(rail?.querySelector("[data-activity-label]")).toBeNull()
+  expect(rail?.querySelector("[data-activity-label]")?.textContent).toMatch(/^Searching/)
   expect(rail?.getAttribute("aria-label")).toMatch(/^Searching/)
   expect(rail?.getAttribute("aria-label")).not.toContain("private search")
   await render([messages[0]!, { ...turn, parts: [...turn.parts,

@@ -181,11 +181,12 @@ const SEARCH_HIGHLIGHT_MARK_CLASS = "rounded px-0.5 bg-amber-4/70 text-current"
 const COLLAPSED_STEP_RUN_MIN_ROWS = 1
 export const NO_RECEIPTS: readonly PrivateValueReceipt[] = []
 export const ActivityLayoutContext = React.createContext<{
+  commandGroup: (input: unknown) => string | null
   receiptsByTurn: (items: ReturnType<typeof groupMessages>, receipts: readonly PrivateValueReceipt[]) => {
     turns: Map<string, PrivateValueReceipt[]>; unassigned: PrivateValueReceipt[]
   }
-  compactLiveSteps: (items: UIMessageWithIndex[], tracked: ReadonlySet<string>, canFold: (part: AnyToolPart) => boolean, receiptCount: number) => {
-    steps: UIMessageWithIndex[]; visible: UIMessageWithIndex[]; count: number; current: AnyToolPart | undefined
+  compactLiveSteps: (items: UIMessageWithIndex[], tracked: ReadonlySet<string>, canFold: (part: AnyToolPart) => boolean, receiptCount: number, describe: (part: AnyToolPart) => string) => {
+    steps: UIMessageWithIndex[]; visible: UIMessageWithIndex[]; count: number; label: string | undefined
   }
   ReceiptList: React.ComponentType<{ sessionId: string; receipts: readonly PrivateValueReceipt[] }>
 } | null>(null)
@@ -1276,7 +1277,7 @@ const LiveClockContext = React.createContext<{ elapsed: number; model: WorkingMo
 
 function LiveClock() {
   const clock = React.useContext(LiveClockContext)
-  if (!clock) return null
+  if (!clock || clock.elapsed < 1) return null
   return <span title={clock.model?.label} className="ms-1 shrink-0 tabular-nums text-muted-foreground">
     {`in ${formatElapsedSeconds(clock.elapsed)}`}
   </span>
@@ -1498,11 +1499,13 @@ function needsLiveRow(part: DynamicToolUIPart) {
 }
 
 function RoutineHistory({ steps }: { steps: UIMessageWithIndex[] }) {
+  const layout = React.useContext(ActivityLayoutContext)
   const groups = new Map<string, AnyToolPart[]>()
   for (const { message } of steps) {
     for (const part of message.parts) {
       if (!isToolUIPart(part)) continue
-      const family = isAggregatableToolPart(part) ? "workspace"
+      const family = isBashToolPart(part) ? layout?.commandGroup(part.input) ?? "workspace"
+        : isAggregatableToolPart(part) ? "workspace"
         : isTaskToolPart(part) ? "agent calls"
         : isSkillToolPart(part) ? "skills"
         : part.type === "dynamic-tool" && part.toolName.startsWith("browser_") ? "browser actions"
@@ -1514,7 +1517,10 @@ function RoutineHistory({ steps }: { steps: UIMessageWithIndex[] }) {
   }
   return <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-2 md:px-10">
     {[...groups].map(([family, parts]) => {
-      if (family === "workspace") return <ToolAggregateGroup key={family} messageId={parts[0]?.toolCallId ?? family} parts={parts} className="w-full" />
+      if (family === "workspace" || family === "file inspections" || family === "code searches") {
+        const groupLabel = family === "workspace" ? undefined : `${parts.length} ${family}`
+        return <ToolAggregateGroup key={family} messageId={parts[0]?.toolCallId ?? family} parts={parts} groupLabel={groupLabel} className="w-full" />
+      }
       const rows = parts.map(part => <ToolMessage key={part.toolCallId} part={part} />)
       if (parts.length < 3) return <React.Fragment key={family}>{rows}</React.Fragment>
       return <Collapsible key={family} data-activity-family={family}>
@@ -1530,21 +1536,12 @@ function RoutineHistory({ steps }: { steps: UIMessageWithIndex[] }) {
   </div>
 }
 
-function liveStepLabel(part: AnyToolPart | undefined, connectors: Parameters<typeof resolveConnectorToolIdentity>[1]) {
-  if (!part) return "Activity"
+function liveStepLabel(part: AnyToolPart, connectors: Parameters<typeof resolveConnectorToolIdentity>[1]) {
   const running = isToolPartInFlight(part)
-  if (isBashToolPart(part)) return running ? "Running a command" : "Ran a command"
-  if (isEditToolPart(part) || isApplyPatchToolPart(part) || isWriteToolPart(part)) return running ? "Editing files" : "Edited files"
-  if (isReadToolPart(part)) return running ? "Reading files" : "Read files"
-  if (isGrepToolPart(part) || isGlobToolPart(part)) return running ? "Searching files" : "Searched files"
-  if (isTaskToolPart(part)) return running ? "Working with agents" : "Agent finished"
   if (isSkillToolPart(part)) return running ? "Loading a skill" : "Used a skill"
   if (isTodoWriteToolPart(part)) return running ? "Updating the plan" : "Updated the plan"
-  if (isWebSearchToolPart(part)) return running ? "Searching the web" : "Searched the web"
-  if (isWebFetchToolPart(part)) return running ? "Reading a page" : "Read a page"
   if (isLspToolPart(part)) return running ? "Checking code" : "Checked code"
-  if (part.type !== "dynamic-tool" || part.toolName === "use_private_values") return "Activity"
-  if (part.toolName.startsWith("browser_")) return running ? "Using the browser" : "Used the browser"
+  if (part.type !== "dynamic-tool") return "Activity"
   const calls = codeModeToolCalls(part)
   const serviceName = (call: DynamicToolUIPart) => resolveConnectorToolIdentity(call, connectors)?.name ?? getCapabilityCallSentence(call).service
   if (calls) return codeModeSummary(calls, { running, failed: false, serviceName })
@@ -1552,14 +1549,14 @@ function liveStepLabel(part: AnyToolPart | undefined, connectors: Parameters<typ
   return running ? sentence.present : sentence.past
 }
 
-function StepRun({ label, count, children, compact = false, live = false, receipts = NO_RECEIPTS, sessionId }: {
-  label: string; count?: string | null; children: React.ReactNode; compact?: boolean; live?: boolean
+function StepRun({ label, count, duration, children, compact = false, live = false, receipts = NO_RECEIPTS, sessionId }: {
+  label: string; count?: string | null; duration?: string | null; children: React.ReactNode; compact?: boolean; live?: boolean
   receipts?: readonly PrivateValueReceipt[]; sessionId: string
 }) {
   const ReceiptList = React.useContext(ActivityLayoutContext)?.ReceiptList
   const unfinished = receipts.filter(receipt => receipt.failed).length
   const receiptLabel = receipts.length ? `Private values used${unfinished ? ` · ${unfinished} unfinished` : ""}` : null
-  const summary = compact ? [label, count, receiptLabel].filter(Boolean).join(" · ") : label
+  const summary = compact ? [label, count, duration, receiptLabel].filter(Boolean).join(" · ") : label
   const [open, setOpen] = React.useState(false)
 
   return (
@@ -1573,11 +1570,7 @@ function StepRun({ label, count, children, compact = false, live = false, receip
           onClick={() => { if (compact && !open) markFeatureUsed("compactChatActivity") }}
         >
           {compact ? <>
-            {open && count ? (
-              <span data-activity-stats="" className="inline-flex items-center tabular-nums">{live ? <>{count}<LiveClock /></> : `${label}, ${count}`}</span>
-            ) : (
-              <span key={label} data-activity-label="" className="min-w-0 truncate motion-safe:animate-in motion-safe:fade-in-50 motion-safe:slide-in-from-bottom-0.5 motion-safe:duration-200 motion-safe:ease-out">{label}</span>
-            )}
+            <span data-activity-label="" className="min-w-0 text-start wrap-anywhere leading-5">{label}</span>
             {unfinished > 0 && <span className="shrink-0 text-muted-foreground">({unfinished} unfinished)</span>}
           </> : <span className="text-start">{summary}</span>}
           <TrailingChevron open={open} />
@@ -1585,6 +1578,9 @@ function StepRun({ label, count, children, compact = false, live = false, receip
       </div>
       <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height,opacity] duration-200 ease-out data-starting-style:h-0 data-ending-style:h-0 data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none [&[hidden]:not([hidden='until-found'])]:hidden">
         <div className={compact ? "relative mx-auto max-w-3xl space-y-2 ps-4 text-sm text-muted-foreground before:absolute before:inset-y-0 before:start-2 before:w-px before:bg-foreground/10 md:before:start-10 [&_[data-tool-icon]]:hidden [&_[data-text-rail-mark]]:hidden [&_[data-text-step]>span]:text-inherit [&_[data-text-group-summary]_span]:text-inherit" : "contents"}>
+          {compact && open && count && <div data-activity-stats="" className="mx-auto flex w-full max-w-3xl items-center px-2 text-xs tabular-nums md:px-10">
+            {count}{live ? <LiveClock /> : duration ? ` · ${duration}` : null}
+          </div>}
           {children}
           {ReceiptList && receipts.length > 0 && <ReceiptList sessionId={sessionId} receipts={receipts} />}
         </div>
@@ -1744,7 +1740,7 @@ function MessageGroup({
         if (isComputerToolName(part.toolName) || needsLiveRow(part)) return false
         const nested = codeModeCallsWithResults(part)
         return !nested || (!codeModeScriptError(part) && !nested.some(needsLiveRow))
-      }, activityReceipts.filter(receipt => receipt.action !== "fill").length) : null
+      }, activityReceipts.filter(receipt => receipt.action !== "fill").length, part => liveStepLabel(part, connectorIdentities)) : null
   const transcript = liveBundle?.visible ?? items
   let stepCount = 0
   const hasInlineResult = (message: UIMessage) => message.parts.some(part => isToolUIPart(part) && inlineResults.has(part.toolCallId))
@@ -1894,8 +1890,9 @@ function MessageGroup({
     <StepRun
       key="activity"
       sessionId={sessionId} compact={Boolean(activityReceipts)} receipts={activityReceipts}
-      label={(resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel}
-      count={((resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel).startsWith("Worked for") ? stepCountLabel : null}
+      label={liveBundle?.label ?? (resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel}
+      duration={liveBundle?.label ? replyWorkedLabel : null}
+      count={liveBundle?.label || ((resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel).startsWith("Worked for") ? stepCountLabel : null}
     >
       <div className="flex flex-col gap-2">
         {liveBundle && liveBundle.steps.length > 0 && <RoutineHistory steps={liveBundle.steps} />}
@@ -1956,7 +1953,7 @@ function MessageGroup({
         <StepRun
           key="activity"
           compact live={isLiveGroup} sessionId={sessionId} receipts={activityReceipts}
-          label={liveStepLabel(liveBundle?.current, connectorIdentities)}
+          label={liveBundle?.label ?? "Private value activity"}
           count={liveBundle?.count ? `${liveBundle.count} ${liveBundle.count === 1 ? "step" : "steps"}` : null}
         >
           {liveBundle && liveBundle.steps.length > 0 && <RoutineHistory steps={liveBundle.steps} />}
