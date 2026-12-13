@@ -115,7 +115,7 @@ export default async function DesktopPage() {
         label="Desktop App"
         badge="Free and open source"
         lines={["An AI agent for your files."]}
-        sub="OpenWork runs on Mac, Windows and Linux with the model you choose. No account needed."
+        sub="Turn a folder of notes into a weekly update with the model you choose. Free on Mac, Windows and Linux. No OpenWork account needed."
         actions={
           <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
             <div className="flex flex-col gap-3 sm:flex-row">
@@ -154,9 +154,9 @@ export default async function DesktopPage() {
         </LpStep>
         <LpStep number="03" title="Run a task">
           <LpStepCard mono>
-            <span className="text-[var(--lp-ink)]">&gt; Summarize this folder</span>
+            <span className="text-[var(--lp-ink)]">&gt; Draft a weekly update from these notes</span>
             <span className="text-[var(--lp-muted)]">Read 14 files in Q3 launch</span>
-            <span className="text-[#047857]">✓ Wrote summary.md</span>
+            <span className="text-[#047857]">✓ Wrote weekly-update.md</span>
           </LpStepCard>
         </LpStep>
       </section>

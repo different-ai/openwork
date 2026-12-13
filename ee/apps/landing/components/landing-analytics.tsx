@@ -61,6 +61,7 @@ export function LandingAnalytics() {
 
       if (
         isCalHost(url.hostname) ||
+        (url.protocol === "https:" && url.href === process.env.NEXT_PUBLIC_CAL_URL) ||
         (url.origin === window.location.origin && url.pathname === "/enterprise" && url.hash === "#book")
       ) {
         capturePosthogEvent("book_demo_clicked", {

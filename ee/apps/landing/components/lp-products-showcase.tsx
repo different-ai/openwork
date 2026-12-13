@@ -19,7 +19,7 @@ const STAGES: Record<LpProductKey, Stage> = {
   "desktop-app": {
     content: <LpDemoDesktop />,
     tall: true,
-    note: "Chat, Library and Automations, on your own files. No account needed.",
+    note: "Draft a weekly update from your files, review it, then share it in Slack. Schedule it with Automations.",
     action: (
       <StageActions>
         <a href="/desktop" className="lp-pill-secondary lp-pill-sm">
@@ -32,7 +32,7 @@ const STAGES: Record<LpProductKey, Stage> = {
   "mcp-gateway": {
     content: <LpDemoMcp />,
     tall: false,
-    note: "Share a skill or connection once. Every teammate's agent gets it.",
+    note: "Share a skill or connection once. Choose which teams can use it in their agents.",
     action: (
       <a href="/connect" className="lp-pill-secondary lp-pill-sm">
         Explore MCP Gateway
@@ -117,10 +117,11 @@ export function LpProductsShowcase() {
         id="products-heading"
         className="mt-3 text-[32px] font-medium leading-[38px] tracking-[-0.035em] text-[var(--lp-ink)] md:text-[40px] md:leading-[46px]"
       >
-        <span className="block">Start with the open-source app.</span>
-        <span className="block">Add the rest when you need it.</span>
+        You’ve got the models. Now what?
       </h2>
-      <p className="mt-4 text-[17px] text-[var(--lp-body)]">Free for teams of up to 5.</p>
+      <p className="mt-4 max-w-2xl text-[17px] leading-relaxed text-[var(--lp-body)]">
+        Connect your gateway and approve the tools each team can use. Finance can reconcile invoices, sales can prepare for calls and operations can draft a weekly update for Slack.
+      </p>
 
       <div
         role="tablist"

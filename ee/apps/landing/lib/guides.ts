@@ -1107,7 +1107,7 @@ export const guides: Guide[] = [
         ],
         bullets: [
           "Artifacts need Claude's cloud code execution and file creation turned on.",
-          "Live artifacts are the ones made in Claude Cowork before August 19, 2026. They still open and share, but they can't be edited in place.",
+          "Claude generally calls Cowork artifacts made before August 19, 2026 live artifacts. They can still be opened and shared, but not edited in place. Organizations using customer-managed encryption keys, zero data retention or a HIPAA-ready configuration continue to use live artifacts.",
           "Legacy artifacts are the ones made in a chat before September 16, 2026. They keep working, but you can't make new ones."
         ],
         sources: claudeArtifactSources
@@ -1118,6 +1118,7 @@ export const guides: Guide[] = [
         paragraphs: [
           "An OpenWork artifact is an interactive view you can come back to: a dashboard, tracker, form, calculator, or lookup. You ask for it in chat, OpenWork builds it, and it opens beside the conversation.",
           "Artifacts are saved under Artifacts in the sidebar, where you can pin one or share it with teammates. An artifact can read live data from connected apps such as Slack, Linear, or GitHub. It uses the connections of the person viewing it, not the person who built it.",
+          "A live dashboard can fetch current records from a connected tool. A tracker on OpenWork Cloud can also store its own rows between visits. These are separate capabilities: refreshing a view is not the same as saving a new record.",
           "Documents and spreadsheets are handled as ordinary files. OpenWork writes them into your folder, and you preview, edit, and download them in the app."
         ],
         sources: [{ label: "Artifacts in OpenWork", href: "/docs/dashboards/overview" }]

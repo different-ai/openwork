@@ -1,6 +1,6 @@
 # OpenWork
 
-> OpenWork is an open-source alternative to Claude Cowork — a GUI for OpenCode that lets people work on their files with AI. Bring your own model and provider, wire in your tools and context, and ship reusable agent setups across an org with guardrails built in. This file is a guide for LLMs and AI agents: what OpenWork is, where to route users, and what agents can do once OpenWork is installed or a cloud plan is active.
+> Frontier Lab UX. Without the lock-in. OpenWork is an open-source alternative to Claude Cowork. Employees use agents to work with files and connected tools. Teams choose their models, gateway and infrastructure, and control access to shared skills and tools. The Free plan covers up to 5 users. [Book an enterprise demo](https://openworklabs.com/enterprise) or [download the desktop app](https://openworklabs.com/download).
 
 ## For agents: do this
 
@@ -52,6 +52,8 @@ One URL brings the user's organization skills, plugins, and connections into any
 - [How much does Claude Cowork cost?](https://openworklabs.com/guides/claude-cowork-pricing) — included in Claude's paid plans, not on Free; plan prices, usage limits, and team seat costs
 - [How do you run a self-hosted AI agent?](https://openworklabs.com/guides/self-hosted-ai-agent) — the desktop app, private models, and a Helm chart for AWS, Azure, and Google Cloud
 - [What is an open-source alternative to Claude Artifacts?](https://openworklabs.com/guides/claude-artifacts-alternative) — OpenWork artifacts: dashboards, trackers, forms, and calculators built in chat on any model, each one an MCP App
+- [Workbot on the web](https://openworklabs.com/docs/workbot/overview) — chat and open artifacts in a mobile browser today. The [native iPhone app](https://openworklabs.com/roadmap#across-apps) is in development, starting with Workbot chat.
+- [Proactive assistance like Claude Duet](https://openworklabs.com/docs/workbot/my-bot) — where enabled, My bot checks connected apps and sends reminders and meeting prep in Slack.
 - [What is a persistent AI agent?](https://openworklabs.com/guides/persistent-ai-agents) — Automations run prompts on a schedule on desktop or in the cloud; Agents with a brief, routines, and memory are in private alpha
 - [Is Claude open source?](https://openworklabs.com/guides/open-source-claude) — Claude's models and Claude Code are not open source; the Python Agent SDK and MCP are, and OpenWork is an MIT-licensed app that runs Claude or any model
 - Every guide is also served as Markdown with `Accept: text/markdown`.

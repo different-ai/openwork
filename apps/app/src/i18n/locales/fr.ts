@@ -1868,7 +1868,7 @@ export default {
   "notifications.updater_error": "Échec de la recherche de mises à jour",
   "notifications.view": "Voir",
   "welcome.title": "Bienvenue dans OpenWork",
-  "welcome.subtitle": "Votre ordinateur, mais qui travaille pour vous.",
+  "welcome.subtitle": "Choisissez un modèle et confiez-lui une tâche, comme rédiger un bilan hebdomadaire à partir de vos notes.",
   "welcome.creating_workspace": "Création de l'espace de travail…",
   "welcome.get_started": "Commencer",
   "welcome.sign_in_cloud": "Se connecter à OpenWork Cloud",

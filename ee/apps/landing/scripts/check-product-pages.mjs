@@ -29,6 +29,24 @@ const hrefs = (html) => [...html.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g)].map((ma
 const sitemap = await (await get("/sitemap.xml")).text();
 const llms = await (await get("/llms.txt")).text();
 const home = await (await get("/")).text();
+const hero = home.match(/<main\b[^>]*>\s*<section\b[\s\S]*?<\/section>/)?.[0];
+assert.ok(hero, "Home page has a hero");
+assert.match(text(hero), /Frontier Lab UX\.\s*Without the lock-in\./);
+assert.match(hero, /open-source alternative to Claude Cowork/);
+assert.match(hero, /<a [^>]*class="lp-btn"[^>]*>Book a demo<\/a>/);
+assert.ok(hrefs(hero).includes("/download"), "Desktop download stays available beside the demo");
+const homeMarkdown = await (await get("/", "text/markdown")).text();
+assert.match(homeMarkdown, /Frontier Lab UX\. Without the lock-in\./);
+assert.match(homeMarkdown, /Book a demo/);
+assert.match(homeMarkdown, /native iPhone chat app is in development/);
+assert.match(home, /Dispatch retired/);
+assert.match(home, /Duet · select plans/);
+assert.match(home, /Live artifacts: dashboards with connected data/);
+assert.doesNotMatch(homeMarkdown, /Coming soon: Dispatch/);
+const comparison = await (await get("/alternatives/claude-cowork", "text/markdown")).text();
+assert.match(comparison, /Native phone app .*No \(planned\)/);
+assert.match(comparison, /Live artifacts and connected dashboards .*Unverified .*Yes /);
+assert.match(comparison, /Claude Duet is a separate app/);
 
 const menu = home.match(/<ul class="lp-products-menu[\s\S]*?<\/ul>/)?.[0];
 assert.ok(menu, "Home page has the Products menu");

@@ -21,8 +21,8 @@
   "seo": {
     "metatags": {
       "og:image": "https://openworklabs.com/docs/images/openwork-social.png",
-      "og:image:alt": "OpenWork — Your AI workspace. Without vendor lock-in.",
-      "twitter:image:alt": "OpenWork — Your AI workspace. Without vendor lock-in."
+      "og:image:alt": "OpenWork — Frontier Lab UX. Without the lock-in.",
+      "twitter:image:alt": "OpenWork — Frontier Lab UX. Without the lock-in."
     }
   },
   "api": {

@@ -6,10 +6,13 @@ import { claudeDesktopAlternativeMarkdown } from "./claude-desktop-alternative"
 import { openSourceClaudeMarkdown } from "./open-source-claude-alternatives"
 import { GUIDES_PATH, guideMarkdown, guidePath, guides, guidesIndexMarkdown } from "./guides"
 import { enterpriseFaq } from "./enterprise"
+import { faqMarkdown, homeFaq } from "./faq"
 
 const home = `# OpenWork
 
-> The open-source Claude Cowork alternative. Chat on files, use skills, schedule tasks, automate a browser, and run on any model — plus an MCP gateway for your whole team.
+> Frontier Lab UX. Without the lock-in. OpenWork is the open-source alternative to Claude Cowork and Anthropic’s wider work suite. Use your models, gateway and infrastructure. Free for teams of up to 5.
+
+[Book a demo](https://openworklabs.com/enterprise) · [Download OpenWork](https://openworklabs.com/download)
 
 ## What it is
 
@@ -17,11 +20,14 @@ const home = `# OpenWork
 - Any model or provider: Claude, GPT, Gemini, Mistral, and 50+ providers
 - Chat on files, browser automation, scheduled tasks, skills, and Anthropic-compatible plugins
 - OpenWork Connect: one MCP gateway URL for org-wide skills, servers, roles, and policies
-- OpenWork Web in alpha; central management and private deployment options for teams
-- Coming soon: Dispatch (assign tasks from your phone) and live artifacts (auto-refreshing dashboards)
+- OpenWork Web is a cloud workspace. For self-hosted browser chat, deploy [Workbot](https://openworklabs.com/docs/self-host/workbot-kubernetes).
+- [Artifacts and live dashboards](https://openworklabs.com/guides/claude-artifacts-alternative) are available. Connected views can refresh using each viewer's permissions.
+- For proactive assistance like Claude Duet, [My bot](https://openworklabs.com/docs/workbot/my-bot) can send meeting prep and reminders in Slack where enabled. Custom agents are in private alpha.
+- [Phone access](https://openworklabs.com/roadmap#across-apps): use Workbot in a mobile browser today. The native iPhone chat app is in development. Anthropic has [retired Dispatch](https://support.claude.com/en/articles/13947068-what-happened-to-dispatch-in-claude-cowork).
 
 ## Primary calls-to-action
 
+- **Book a demo** — [Enterprise walkthrough](https://openworklabs.com/enterprise)
 - **Download for free** — [Desktop](https://openworklabs.com/download)
 - **Products** — [Desktop App](https://openworklabs.com/desktop), [MCP Gateway](https://openworklabs.com/connect), [AI Gateway](https://openworklabs.com/ai-gateway), [Cloud App](https://openworklabs.com/cloud)
 - **Open in your browser** — [OpenWork Web](https://app.openworklabs.com)
@@ -36,23 +42,13 @@ const home = `# OpenWork
 
 ## How it compares
 
-- **vs Claude Cowork** — feature parity without model or vendor lock-in, plus an MCP gateway usable from any compatible client
+- **vs Claude Cowork** — compare supported workflows, model choice and deployment options in the [comparison table](https://openworklabs.com/alternatives/claude-cowork)
 - **vs Codex** — general knowledge work on files (not only coding), model and provider agnostic
 - **vs ChatGPT Desktop** — agents act on your files and tools (MCP, plugins, skills) with guardrails; the setup is shareable and self-hostable
 
 ## FAQ
 
-### What is OpenWork?
-A free, open-source desktop app (macOS, Windows, Linux) for doing work with AI agents on your own files. Built on OpenCode; an open-source alternative to Claude Cowork and Codex.
-
-### Is OpenWork free?
-Yes — the desktop app is free and open source with bring-your-own keys. On OpenWork Cloud, the Free plan covers up to 5 users and Team is \\$10 per user/mo; self-hosting is free for organizations up to 5 users; Enterprise is custom.
-
-### Which models does it support?
-Any model OpenCode supports: OpenAI, Anthropic, Google, and more, across 50+ providers.
-
-### Does it send files to the cloud?
-No. Desktop mode keeps files on your computer; prompts go directly to your chosen LLM provider. Cloud workers are optional.
+${faqMarkdown(homeFaq)}
 
 ## For agents
 

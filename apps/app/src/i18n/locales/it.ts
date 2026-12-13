@@ -1440,7 +1440,7 @@ export default {
   "notifications.view": "Visualizza",
   "onboarding.authorize_folder": "Autorizza cartella",
   "welcome.title": "Benvenuto in OpenWork",
-  "welcome.subtitle": "Il tuo computer, ma al tuo servizio.",
+  "welcome.subtitle": "Scegli un modello e affidagli un compito, come preparare un riepilogo settimanale dai tuoi appunti.",
   "welcome.creating_workspace": "Creazione del workspace…",
   "welcome.get_started": "Inizia",
   "welcome.sign_in_cloud": "Accedi a OpenWork Cloud",

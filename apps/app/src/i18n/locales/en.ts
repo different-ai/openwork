@@ -1606,7 +1606,7 @@ export default {
   "notifications.view": "View",
   "onboarding.authorize_folder": "Authorize folder",
   "welcome.title": "Welcome to OpenWork",
-  "welcome.subtitle": "Your computer, but it works for you.",
+  "welcome.subtitle": "Choose a model and give it a task, like turning your notes into a weekly update.",
   "welcome.creating_workspace": "Creating workspace\u2026",
   "welcome.get_started": "Get started",
   "welcome.sign_in_cloud": "Sign in to OpenWork Cloud",
