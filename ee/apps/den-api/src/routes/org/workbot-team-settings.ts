@@ -196,7 +196,7 @@ export function registerOrgWorkbotTeamSettingsRoutes<T extends { Variables: OrgR
     paramValidator(teamConnectionParamsSchema),
     async (c) => {
       c.header("Cache-Control", "no-store")
-      const { organization, currentMember } = c.get("organizationContext")
+      const { organization, currentMember, features } = c.get("organizationContext")
       const { connectionId, teamId: requestedTeamId } = c.req.valid("param")
       const teamId = normalizeDenTypeId("team", requestedTeamId)
       if (!await findOrganizationTeamForDefaultModel(organization.id, teamId)) return c.json({ error: "team_not_found" }, 404)
@@ -204,6 +204,7 @@ export function registerOrgWorkbotTeamSettingsRoutes<T extends { Variables: OrgR
         organizationId: organization.id,
         memberId: currentMember.id,
         connectionId,
+        teamsMessagingEnabled: features.teamsMessaging,
         sources: async () => ((await readTeamAgentPolicy(organization.id, teamId))?.settings ?? await readProactiveSettings(organization.id)).sources,
       })
       if (!view) return c.json({ error: "connection_not_found" as const, message: CONNECTION_NOT_FOUND_MESSAGE }, 404)
