@@ -40,7 +40,7 @@ const rows: ParityRow[] = [
   {
     capability: "Live artifacts: dashboards with connected data",
     cowork: { label: "Varies by setup", href: claudeWorkSources.live },
-    openwork: { label: "Available", href: "/roadmap#dashboards" }
+    openwork: { label: "Available", href: "/docs/dashboards/overview" }
   },
   {
     capability: "Proactive meeting prep and reminders",
@@ -55,7 +55,7 @@ const rows: ParityRow[] = [
   {
     capability: "Remote sessions: start work on your computer from your phone",
     cowork: { label: "Claude Mobile", href: claudeWorkSources.dispatch },
-    openwork: { label: "Workbot on web", href: "/roadmap#across-apps" }
+    openwork: { label: "Workbot on web", href: "/workbot" }
   },
   { capability: "Browser automation", cowork: "limited" },
   { capability: "Anthropic-compatible plugins and skills", cowork: "check" },

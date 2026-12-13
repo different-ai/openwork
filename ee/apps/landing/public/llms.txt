@@ -1,6 +1,6 @@
 # OpenWork
 
-> Frontier Lab UX. Without the lock-in. OpenWork is an open-source alternative to Claude Cowork. Employees use agents to work with files and connected tools. Teams choose their models, gateway and infrastructure, and control access to shared skills and tools. The Free plan covers up to 5 users. [Book an enterprise demo](https://openworklabs.com/enterprise) or [download the desktop app](https://openworklabs.com/download).
+> Frontier Lab UX. Without the lock-in. OpenWork is the open-source alternative to Claude Cowork and Anthropic’s wider work suite. Employees use agents to work with files and connected tools. Teams choose their models, gateway and infrastructure, and control access to shared skills and tools. The Free plan covers up to 5 users. [Book an enterprise demo](https://openworklabs.com/enterprise) or [download the desktop app](https://openworklabs.com/download).
 
 ## For agents: do this
 
@@ -161,6 +161,7 @@ The cloud offering (see [Pricing](https://openworklabs.com/pricing)) adds manage
 - [Desktop App](https://openworklabs.com/desktop) — the free, open-source app for macOS, Windows, and Linux
 - [MCP Gateway](https://openworklabs.com/connect) — one URL for your team's skills and connections in any MCP client
 - [AI Gateway](https://openworklabs.com/ai-gateway) — connect model providers once, control who uses which model, set spend limits
+- [Workbot](https://openworklabs.com/workbot) — Personal and proactive agents. Ask in a browser; My bot can send Slack reminders where enabled.
 - [Cloud App](https://openworklabs.com/cloud) — the team dashboard and OpenWork Web
 - [Download](https://openworklabs.com/download)
 - [Best Claude Cowork alternatives (free and open source)](https://openworklabs.com/alternatives/claude-cowork)

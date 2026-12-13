@@ -68,7 +68,8 @@ export function LandingHome(props: Props) {
                 <span className="block">Without the lock-in.</span>
               </h1>
               <p className="mt-6 max-w-xl text-[17px] leading-[1.6] text-[var(--lp-body)] lg:text-lg">
-                An open-source alternative to Claude Cowork. Open a folder and ask OpenWork to edit the files inside, using the model you choose.
+                OpenWork is the open-source alternative to Claude Cowork and Anthropic’s wider work suite.{" "}
+                Give every employee an AI agent that works with your models, your tools and your infrastructure.
               </p>
               <div className="mt-7 flex flex-wrap items-center gap-3">
                 {props.isMobileVisitor ? null : <DownloadLink className="lp-btn">Download OpenWork ↓</DownloadLink>}

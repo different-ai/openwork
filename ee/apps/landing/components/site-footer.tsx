@@ -12,6 +12,9 @@ export function SiteFooter() {
           <Link href="/desktop" className="whitespace-nowrap transition-colors hover:text-gray-800">
             Desktop
           </Link>
+          <Link href="/workbot" className="whitespace-nowrap transition-colors hover:text-gray-800">
+            Workbot
+          </Link>
           <Link href="/connect" className="whitespace-nowrap transition-colors hover:text-gray-800">
             MCP Gateway
           </Link>

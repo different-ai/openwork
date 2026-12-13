@@ -67,7 +67,7 @@ export function LpHomeWorkflow() {
             Check in from a browser. Where enabled, My bot sends meeting prep in Slack.
           </p>
           <div className="flex flex-wrap gap-x-6 gap-y-3">
-            <LpArrowLink href="/cloud#workbot">Explore Workbot</LpArrowLink>
+            <LpArrowLink href="/workbot">Explore Workbot</LpArrowLink>
             <LpArrowLink href="/docs/workbot/my-bot">Meet My bot</LpArrowLink>
           </div>
         </div>

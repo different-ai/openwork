@@ -17,7 +17,10 @@ type Tool = {
 
 const destinations: Record<string, string> = {
   home: "/",
-  download: "https://app.openworklabs.com?mode=sign-up",
+  download: "/download",
+  workbot: "https://chat.openworklabs.com/",
+  connect: "/connect#setup",
+  "ai-gateway": "/ai-gateway",
   pricing: "/pricing",
   enterprise: "/enterprise",
   cloud: "https://app.openworklabs.com",
@@ -75,19 +78,19 @@ const pricingSummary = {
 }
 
 const downloadLinks = {
-  page: "https://app.openworklabs.com?mode=sign-up",
+  page: "https://openworklabs.com/download",
   platforms: {
     macos: {
-      page: "https://app.openworklabs.com?mode=sign-up",
-      note: "Sign up for OpenWork Cloud first, then use the guided desktop app access flow.",
+      page: "https://openworklabs.com/download",
+      note: "Choose the installer for your operating system. No OpenWork account is required for local file work.",
     },
     windows: {
-      page: "https://app.openworklabs.com?mode=sign-up",
-      note: "Sign up for OpenWork Cloud first, then use the guided desktop app access flow.",
+      page: "https://openworklabs.com/download",
+      note: "Choose the installer for your operating system. No OpenWork account is required for local file work.",
     },
     linux: {
-      page: "https://app.openworklabs.com?mode=sign-up",
-      note: "Sign up for OpenWork Cloud first, then use the guided desktop app access flow.",
+      page: "https://openworklabs.com/download",
+      note: "Choose the installer for your operating system. No OpenWork account is required for local file work.",
     },
   },
 }
@@ -96,7 +99,7 @@ const tools: Tool[] = [
   {
     name: "navigate_to",
     description:
-      "Navigate the current tab to a key section of openworklabs.com. Use this when the user expresses intent to view pricing, download, enterprise, cloud, docs, trust, or feedback.",
+      "Navigate the current tab to a key section of openworklabs.com. Use this when the user expresses intent to view pricing, download, Workbot, Connect, AI Gateway, enterprise, cloud, docs, trust, or feedback.",
     inputSchema: {
       type: "object",
       properties: {
@@ -151,7 +154,7 @@ const tools: Tool[] = [
   {
     name: "get_download_links",
     description:
-      "Return the canonical cloud signup URL users should visit before getting desktop app access. Read-only; does not navigate.",
+      "Return the official desktop download page and supported platforms. Read-only; does not navigate.",
     inputSchema: {
       type: "object",
       properties: {},
