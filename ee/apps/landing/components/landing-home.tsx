@@ -5,7 +5,7 @@ import Link from "next/link";
 import { LandingFaq } from "./landing-faq";
 import { LandingHeroPrompt } from "./landing-hero-prompt";
 import { LpCta } from "./lp-cta";
-import { LpHeroBackground } from "./lp-hero-background";
+import styles from "./landing-home.module.css";
 import { LpParityTable } from "./lp-parity-table";
 import { LpProductsShowcase } from "./lp-products-showcase";
 import { LpArrowLink, LpSectionHeader } from "./lp-primitives";
@@ -32,8 +32,6 @@ export function LandingHome(props: Props) {
 
   return (
     <div className="relative min-h-screen overflow-x-hidden bg-[var(--lp-page)] text-[var(--lp-ink)]">
-      <LpHeroBackground />
-
       <div className="relative z-10">
         <SiteNav
           stars={props.stars}
@@ -60,7 +58,7 @@ export function LandingHome(props: Props) {
         <main className="mx-auto w-full max-w-[1176px] px-6 pb-8">
           <section
             aria-labelledby="sovereign-hero-heading"
-            className="grid items-start gap-10 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,0.9fr)] lg:gap-12"
+            className={`${styles.hero} grid items-start gap-10 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,0.9fr)] lg:gap-12`}
           >
             <div className="relative min-w-0 lg:pt-2">
               <div className="relative">
