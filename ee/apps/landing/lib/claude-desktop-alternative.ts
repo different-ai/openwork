@@ -101,7 +101,7 @@ export const claudeDesktopAlternativeFaq: FaqEntry[] = [
   {
     question: "How is OpenWork different from Claude Cowork?",
     answer:
-      "Anthropic describes Claude Cowork as Claude Code's agentic architecture for knowledge work, available on paid Claude plans in Claude Desktop, on the web, and on mobile. OpenWork is a free, open-source desktop app that does agent work on your files with the model provider you choose. The Claude Cowork comparison covers 25 capabilities side by side.",
+      "Anthropic describes Claude Cowork as Claude Code's agentic architecture for knowledge work, available on paid Claude plans in Claude Desktop, on the web, and on mobile. OpenWork is a free, open-source desktop app that does agent work on your files with the model provider you choose. The Claude Cowork comparison covers mobile access, live artifacts, automation and enterprise controls.",
     links: [
       { label: "OpenWork vs Claude Cowork", href: CLAUDE_COWORK_ALTERNATIVE_PATH },
       { label: `Source: ${anthropicSources.cowork.label} (Anthropic)`, href: anthropicSources.cowork.href }

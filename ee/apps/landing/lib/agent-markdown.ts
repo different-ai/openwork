@@ -20,8 +20,10 @@ const home = `# OpenWork
 - Any model or provider: Claude, GPT, Gemini, Mistral, and 50+ providers
 - Chat on files, browser automation, scheduled tasks, skills, and Anthropic-compatible plugins
 - OpenWork Connect: one MCP gateway URL for org-wide skills, servers, roles, and policies
-- OpenWork Web in alpha; central management and private deployment options for teams
-- Coming soon: Dispatch (assign tasks from your phone) and live artifacts (auto-refreshing dashboards)
+- OpenWork Web is a cloud workspace. For self-hosted browser chat, deploy [Workbot](https://openworklabs.com/docs/self-host/workbot-kubernetes).
+- [Artifacts and live dashboards](https://openworklabs.com/guides/claude-artifacts-alternative) are available. Connected views can refresh using each viewer's permissions.
+- For proactive assistance like Claude Duet, [My bot](https://openworklabs.com/docs/workbot/my-bot) can send meeting prep and reminders in Slack where enabled. Custom agents are in private alpha.
+- [Phone access](https://openworklabs.com/roadmap#across-apps): use Workbot in a mobile browser today. The native iPhone chat app is in development. Anthropic has [retired Dispatch](https://support.claude.com/en/articles/13947068-what-happened-to-dispatch-in-claude-cowork).
 
 ## Primary calls-to-action
 

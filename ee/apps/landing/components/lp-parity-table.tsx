@@ -1,17 +1,21 @@
 import { Check, CheckCircle2, Minus } from "lucide-react";
 
-import { LpAlphaBadge } from "./lp-primitives";
+import { claudeWorkSources } from "../lib/claude-work-sources";
 import { OpenWorkMark } from "./openwork-mark";
 
-type CoworkSupport = "check" | "none" | "limited";
+type Detail = { label: string; href: string };
+type CoworkSupport = "check" | "none" | "limited" | Detail;
+type OpenWorkSupport = "check" | Detail;
 
-type OpenWorkSupport = "check" | "soon";
+function DetailLink({ support }: { support: Detail }) {
+  return <a className="text-[13px] leading-5 text-[var(--lp-ink)] underline underline-offset-4" href={support.href}>{support.label}</a>;
+}
 
 type ParityRow = {
   capability: string;
   cowork: CoworkSupport;
   openwork?: OpenWorkSupport;
-  badge?: "alpha" | "openwork";
+  badge?: "openwork";
   highlighted?: boolean;
 };
 
@@ -19,16 +23,31 @@ const rows: ParityRow[] = [
   { capability: "Chat on your files and tools", cowork: "check" },
   { capability: "Claude models (Sonnet, Opus, Haiku)", cowork: "check" },
   { capability: "GPT-5, Gemini, Mistral, and 50+ providers", cowork: "none" },
-  { capability: "Scheduled tasks", cowork: "check", badge: "alpha" },
+  { capability: "Scheduled tasks", cowork: "check" },
   {
-    capability: "Dispatch: assign tasks from your phone",
-    cowork: "check",
-    openwork: "soon"
+    capability: "Artifacts: build interactive tools in chat",
+    cowork: { label: "Claude Artifacts", href: claudeWorkSources.artifacts },
+    openwork: { label: "Available", href: "/guides/claude-artifacts-alternative" }
   },
   {
-    capability: "Live artifacts: auto-refreshing dashboards",
+    capability: "Live artifacts: dashboards with connected data",
+    cowork: { label: "Varies by setup", href: claudeWorkSources.live },
+    openwork: { label: "Available", href: "/roadmap#dashboards" }
+  },
+  {
+    capability: "Proactive meeting prep and reminders",
+    cowork: { label: "Duet · select plans", href: claudeWorkSources.duet },
+    openwork: { label: "My bot · rolling out", href: "/docs/workbot/my-bot" }
+  },
+  {
+    capability: "Native phone app",
     cowork: "check",
-    openwork: "soon"
+    openwork: { label: "iPhone · building", href: "/roadmap#across-apps" }
+  },
+  {
+    capability: "Assign desktop tasks from a native phone app",
+    cowork: { label: "Dispatch retired", href: claudeWorkSources.dispatch },
+    openwork: { label: "Planned", href: "/roadmap#across-apps" }
   },
   { capability: "Browser automation", cowork: "limited" },
   { capability: "Anthropic-compatible plugins and skills", cowork: "check" },
@@ -55,6 +74,7 @@ function OpenWorkCheck() {
 }
 
 function CoworkCell({ support }: { support: CoworkSupport }) {
+  if (typeof support === "object") return <DetailLink support={support} />;
   if (support === "limited") {
     return <span className="text-[13px] text-[var(--lp-faint)]">Limited</span>;
   }
@@ -77,15 +97,7 @@ function CoworkCell({ support }: { support: CoworkSupport }) {
 }
 
 function OpenWorkCell({ support }: { support?: OpenWorkSupport }) {
-  if (support === "soon") {
-    return (
-      <span className="text-[12px] font-medium text-[var(--lp-blue)]">
-        Coming soon
-      </span>
-    );
-  }
-
-  return <OpenWorkCheck />;
+  return typeof support === "object" ? <DetailLink support={support} /> : <OpenWorkCheck />;
 }
 
 function Capability({ row }: { row: ParityRow }) {
@@ -96,7 +108,6 @@ function Capability({ row }: { row: ParityRow }) {
       }`}
     >
       <span>{row.capability}</span>
-      {row.badge === "alpha" ? <LpAlphaBadge /> : null}
       {row.badge === "openwork" ? (
         <span className="rounded-full bg-[#dbeafe] px-2 py-0.5 text-[9.5px] font-bold tracking-[0.08em] text-[#1d4ed8]">
           OPENWORK ONLY
@@ -128,7 +139,7 @@ export function LpParityTable({ showMigrationLink = true }: { showMigrationLink?
               </div>
               <div>
                 <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--lp-muted)]">
-                  Claude Cowork
+                  Claude suite
                 </div>
                 <CoworkCell support={row.cowork} />
               </div>
@@ -147,7 +158,7 @@ export function LpParityTable({ showMigrationLink = true }: { showMigrationLink?
             OpenWork
           </div>
           <div className="w-40 text-center text-[13px] font-medium text-[var(--lp-muted)]">
-            Claude Cowork
+            Claude suite
           </div>
         </div>
 

@@ -1,8 +1,9 @@
 import type { CompareSource } from "./compare";
+import { claudeWorkSources } from "./claude-work-sources";
 
-export const capabilitiesCheckedAt = "2026-10-27";
+export const capabilitiesCheckedAt = "October 27, 2026; mobile, Duet, Dispatch and artifacts reviewed December 12, 2026";
 
-export type Support = "yes" | "partial" | "no";
+export type Support = "yes" | "partial" | "no" | "unknown";
 
 export type ProductKey = "enterprise" | "thirdParty" | "openwork";
 
@@ -73,7 +74,7 @@ export const capabilityGroups: CapabilityGroup[] = [
         cells: {
           enterprise: yes(A.matrix),
           thirdParty: no(A.matrix),
-          openwork: yes("/docs/cloud/run-in-the-cloud/open-cloud-in-browser", "OpenWork Web runs on OpenWork Cloud or your own deployment.")
+          openwork: yes("/docs/cloud/run-in-the-cloud/open-cloud-in-browser", "OpenWork Web is cloud-only. Self-hosted deployments can use Workbot for browser chat.")
         }
       },
       {
@@ -85,8 +86,28 @@ export const capabilityGroups: CapabilityGroup[] = [
         }
       },
       {
-        label: "Phone app",
-        cells: { enterprise: yes(A.matrix), thirdParty: no(A.matrix), openwork: planned(no("/roadmap")) }
+        label: "Native phone app",
+        cells: {
+          enterprise: yes(A.matrix),
+          thirdParty: no(A.matrix),
+          openwork: planned(no("/roadmap#across-apps", "The iPhone app is in development, starting with Workbot chat. Workbot already works in a mobile browser."))
+        }
+      },
+      {
+        label: "Assign desktop tasks from a native phone app",
+        cells: {
+          enterprise: no(claudeWorkSources.dispatch, "Anthropic retired Dispatch, the phone-to-desktop beta."),
+          thirdParty: no(A.matrix, "The third-party desktop deployment does not include mobile access."),
+          openwork: planned(no("/roadmap#across-apps", "Desktop task controls are not part of the first iPhone chat experience."))
+        }
+      },
+      {
+        label: "Proactive assistant for meeting prep and reminders",
+        cells: {
+          enterprise: partial(claudeWorkSources.duet, "Claude Duet is a separate app. Enterprise customers can request private beta access. Availability varies by plan and country."),
+          thirdParty: { value: "unknown", source: A.matrix, note: "Duet is not listed as part of Claude Desktop on third-party infrastructure." },
+          openwork: partial("/docs/workbot/my-bot", "My bot checks connected sources and sends relevant updates in Slack. It requires Workbot and Slack and is rolling out by organization.")
+        }
       },
       {
         label: "Your skills and connections inside Claude Code, Codex, and Cursor",
@@ -128,9 +149,17 @@ export const capabilityGroups: CapabilityGroup[] = [
       {
         label: "Artifacts and interactive app views",
         cells: {
-          enterprise: yes(A.matrix),
+          enterprise: yes(claudeWorkSources.artifacts),
           thirdParty: yes(A.matrix),
-          openwork: yes("/docs/dashboards/build-an-mcp-app", "Artifacts, live artifacts, and MCP Apps in chat and on dashboards.")
+          openwork: yes("/guides/claude-artifacts-alternative", "Build a tracker, form or calculator in chat and reopen it from Artifacts. On OpenWork Cloud, artifacts can also store their own rows.")
+        }
+      },
+      {
+        label: "Live artifacts and connected dashboards",
+        cells: {
+          enterprise: yes(claudeWorkSources.live, "New Claude artifacts can use connected data. The older Live Artifacts format is retained for earlier work and certain enterprise configurations."),
+          thirdParty: { value: "unknown", source: A.matrix, note: "The 3P matrix lists artifacts and connectors, but does not specify live dashboard refresh behavior." },
+          openwork: yes("/docs/dashboards/build-an-mcp-app", "Connected artifacts can fetch current data with the viewer’s access. Eligible read-only dashboards can refresh in place.")
         }
       },
       {
@@ -281,11 +310,11 @@ export const capabilitySources: CompareSource[] = [
 
 export const capabilityRows: CapabilityRow[] = capabilityGroups.flatMap((group) => group.rows);
 
-export type SupportTotals = { yes: number; partial: number; no: number; total: number };
+export type SupportTotals = Record<Support, number> & { total: number };
 
 export function supportTotals(key: ProductKey, rows: CapabilityRow[] = capabilityRows): SupportTotals {
   const count = (value: Support) => rows.filter((row) => row.cells[key].value === value).length;
-  return { yes: count("yes"), partial: count("partial"), no: count("no"), total: rows.length };
+  return { yes: count("yes"), partial: count("partial"), no: count("no"), unknown: count("unknown"), total: rows.length };
 }
 
 export function plannedCount(key: ProductKey, rows: CapabilityRow[] = capabilityRows): number {
@@ -295,6 +324,7 @@ export function plannedCount(key: ProductKey, rows: CapabilityRow[] = capability
 export function supportLabel(value: Support): string {
   if (value === "yes") return "Yes";
   if (value === "partial") return "Partial";
+  if (value === "unknown") return "Unverified";
   return "No";
 }
 
@@ -303,7 +333,7 @@ export function totalsText(totals: SupportTotals): string {
 }
 
 export function capabilitySubtitle(rows: CapabilityRow[] = capabilityRows): string {
-  return `${rows.length} capabilities, checked against each vendor's own docs. Yes, Partial, or No for what ships today.`;
+  return `${rows.length} capabilities, checked against each vendor's own docs. Unverified means the documentation does not establish support.`;
 }
 
 export function capabilityFootnotes(rows: CapabilityRow[] = capabilityRows): { id: string; number: number; note: string; source: string }[] {

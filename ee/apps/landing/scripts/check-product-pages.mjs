@@ -38,6 +38,15 @@ assert.ok(hrefs(hero).includes("/download"), "Desktop download stays available b
 const homeMarkdown = await (await get("/", "text/markdown")).text();
 assert.match(homeMarkdown, /Frontier Lab UX\. Without the lock-in\./);
 assert.match(homeMarkdown, /Book a demo/);
+assert.match(homeMarkdown, /native iPhone chat app is in development/);
+assert.match(home, /Dispatch retired/);
+assert.match(home, /Duet · select plans/);
+assert.match(home, /Live artifacts: dashboards with connected data/);
+assert.doesNotMatch(homeMarkdown, /Coming soon: Dispatch/);
+const comparison = await (await get("/alternatives/claude-cowork", "text/markdown")).text();
+assert.match(comparison, /Native phone app .*No \(planned\)/);
+assert.match(comparison, /Live artifacts and connected dashboards .*Unverified .*Yes /);
+assert.match(comparison, /Claude Duet is a separate app/);
 
 const menu = home.match(/<ul class="lp-products-menu[\s\S]*?<\/ul>/)?.[0];
 assert.ok(menu, "Home page has the Products menu");

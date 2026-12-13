@@ -1,5 +1,6 @@
 import type { CompareCard } from "./compare";
 import { capabilityMarkdown } from "./cowork-capabilities";
+import { claudeWorkSources } from "./claude-work-sources";
 import { faqMarkdown, type FaqEntry } from "./faq";
 
 export const CLAUDE_COWORK_ALTERNATIVE_PATH = "/alternatives/claude-cowork";
@@ -163,10 +164,9 @@ export const recentWorkIntro =
 
 export const recentWork: RecentWork[] = [
   {
-    title: "Artifacts that keep their own data",
+    title: "Artifacts and live dashboards",
     detail:
-      "An artifact can save what people add to it, so it works as an intake form, a tracker, or an approval queue.",
-    preview: true,
+      "Build a dashboard that reads current data from connected tools. On OpenWork Cloud, forms and trackers can also save their own rows between visits.",
     href: "/guides/claude-artifacts-alternative"
   },
   {
@@ -178,8 +178,8 @@ export const recentWork: RecentWork[] = [
   },
   {
     title: "Run a chat on your other computers",
-    detail: "Use a chat's file and shell tools on another laptop or on your cloud computer.",
-    preview: true
+    detail: "Use a chat's file and shell tools on another connected laptop or on your cloud computer.",
+    href: "/roadmap#across-apps"
   },
   {
     title: "Passwords the agent never sees",
@@ -221,6 +221,16 @@ export const monitoring = {
 };
 
 export const claudeCoworkAlternativeFaq: FaqEntry[] = [
+  {
+    question: "What is the OpenWork alternative to Claude Duet?",
+    answer: "Use Workbot for an ongoing conversation. Where My bot is enabled, it can check your calendar, email and team chat and send meeting prep or reminders in Slack. Custom agents with their own routines are a separate private alpha.",
+    links: [{ label: "My bot", href: "/docs/workbot/my-bot" }, { label: "Claude Duet availability", href: claudeWorkSources.duet }]
+  },
+  {
+    question: "Can I use OpenWork from my phone after Claude Dispatch?",
+    answer: "Anthropic retired Dispatch. You can use Workbot in your mobile browser now, including opening artifacts from chat. The native iPhone app is in development and starts with chat, not desktop task controls.",
+    links: [{ label: "Phone roadmap", href: "/roadmap#across-apps" }, { label: "Dispatch retirement", href: claudeWorkSources.dispatch }]
+  },
   {
     question: "What should I budget for when switching from Cowork?",
     answer: "OpenWork Desktop is free and MIT-licensed. Model usage may cost extra. The team control plane is source-available with a five-user free limit and separate Enterprise features. Plan time to reconnect accounts and recreate schedules: saved credentials, Cowork tasks and schedules do not transfer automatically."
