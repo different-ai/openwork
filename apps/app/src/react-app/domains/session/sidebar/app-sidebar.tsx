@@ -290,7 +290,6 @@ interface SessionStatusIndicatorProps {
   isUnread: boolean;
   attentionLabel?: string;
   attentionSource?: "child" | "descendant";
-  showError?: boolean;
 }
 
 function ShowMoreSessionsButton({
@@ -314,11 +313,11 @@ function ShowMoreSessionsButton({
   );
 }
 
-function SessionStatusIndicator({ status, isActiveWork, isStarting, isUnread, attentionLabel, attentionSource, showError }: SessionStatusIndicatorProps) {
+function SessionStatusIndicator({ status, isActiveWork, isStarting, isUnread, attentionLabel, attentionSource }: SessionStatusIndicatorProps) {
   return (
     <SidebarGlyphSlot>
-      {showError && status === "error" ? (
-        <span aria-hidden="true" data-session-error-indicator className="size-2 shrink-0 rounded-full bg-destructive" />
+      {status === "error" ? (
+        <span aria-hidden="true" data-session-error-indicator title={getSessionActivityStatusLabel(status)} className="size-2 shrink-0 rounded-full bg-destructive" />
       ) : isActiveWork || isStarting ? (
         <SessionDotMatrixLoader label={isStarting ? t("workspace_list.session_starting") : isSessionActivityStatus(status) && status !== "idle"
           ? getSessionActivityStatusLabel(status)
@@ -867,7 +866,6 @@ export function AppSidebar(props: AppSidebarProps) {
     developerMode: props.developerMode,
     showSessionActions: props.showSessionActions,
     sessionStatusById: props.sessionStatusById,
-    sideChatErrorParentIds: props.sideChatErrorParentIds,
     sideChatCreateDisabledReason: props.sideChatCreateDisabledReason,
     sessionAttentionLabelById: props.sessionAttentionLabelById,
     sessionAttentionSourceById: props.sessionAttentionSourceById,
@@ -2644,7 +2642,7 @@ export function SessionMenuItem({
         : isUnread
           ? `${displayTitle}, ${t("workspace_list.session_unread")}`
           : itemTitle;
-  const statusLabel = ctx.sideChatErrorParentIds?.has(session.id) && sessionActivityStatus === "error"
+  const statusLabel = sessionActivityStatus === "error"
     ? `${displayTitle}, ${getSessionActivityStatusLabel("error")}` : ownState;
   const accessibleState = isMultiSelected ? `${statusLabel}, ${t("session_management.selected_chat")}` : statusLabel;
 
@@ -2665,7 +2663,6 @@ export function SessionMenuItem({
 
   const leading = (
     <SessionStatusIndicator
-      showError={ctx.sideChatErrorParentIds?.has(session.id)}
       status={sessionActivityStatus}
       isActiveWork={resolvedActiveWork}
       isStarting={isStarting}
