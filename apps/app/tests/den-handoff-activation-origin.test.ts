@@ -57,8 +57,8 @@ test("Desktop handoff still opens the native two-address confirmation before gra
   const distribution = { flavor: "enterprise", requireActivation: true };
   const events: string[] = [];
   const window = { isMinimized: () => true, restore: () => events.push("restore"), show: () => events.push("show"), focus: () => events.push("focus") };
-  let approve!: (value: { response: number }) => void;
-  const response = new Promise<{ response: number }>((resolve) => { approve = resolve; });
+  let approve!: (value: { status: "approved" | "declined" | "unavailable" }) => void;
+  const response = new Promise<{ status: "approved" | "declined" | "unavailable" }>((resolve) => { approve = resolve; });
   let opened!: () => void;
   const modalOpened = new Promise<void>((resolve) => { opened = resolve; });
   let config = previousBootstrap;
@@ -72,10 +72,11 @@ test("Desktop handoff still opens the native two-address confirmation before gra
       },
     },
     fetcher: async () => Response.json({ denApiUrl: apiOrigin }),
-    confirmActivation: createEnterpriseActivationConfirm({ getWindow: () => window, env: {}, showMessageBox: (_window, options) => {
+    confirmActivation: createEnterpriseActivationConfirm({ getWindow: () => window, env: {}, showConfirmationDialog: (_window, view) => {
       events.push("modal");
-      expect(options.message).toBe(`Link OpenWork Enterprise to ${baseUrl}?`);
-      expect(options.detail).toContain(apiOrigin);
+      expect(view.heading).toBe("Switch Enterprise server");
+      expect(view.rows).toContainEqual({ label: "Web server", value: baseUrl });
+      expect(view.rows).toContainEqual({ label: "API server", value: apiOrigin });
       opened();
       return response;
     } }),
@@ -97,7 +98,7 @@ test("Desktop handoff still opens the native two-address confirmation before gra
   try {
     await Promise.race([modalOpened, signedIn]);
     expect(events).toEqual(["restore", "show", "focus", "modal"]);
-  } finally { approve({ response: 0 }); }
+  } finally { approve({ status: "approved" }); }
   expect(await signedIn).toMatchObject({ ok: true, baseUrl });
   expect(events).toEqual(["restore", "show", "focus", "modal", "exchange", "commit"]);
   expect(config.enterpriseActivation).toMatchObject({ denBaseUrl: baseUrl, denApiBaseUrl: apiOrigin });
