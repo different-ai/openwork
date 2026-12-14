@@ -9,7 +9,7 @@ test("legacy and v2 replace the native question description without replacing th
   const hooks = await OpenWorkCapabilitiesKnowledge();
   const question = { description: upstreamDescription };
   await hooks["tool.definition"]({ toolID: "question" }, question);
-  expect(question.description).toStartWith("Use only when a real blocker");
+  expect(question.description).toStartWith("Collect a necessary answer, not an action.");
   expect(question.description).toContain(questionWritingGuidance);
   expect(question.description).not.toContain(upstreamDescription);
   for (const note of ['"Type your own answer"', "multiple: true", '"(Recommended)"', "When the Connection flow applies, follow it exactly"]) {
@@ -50,9 +50,11 @@ test("question tools share the act-first policy and only ask about real blockers
     "Explain before you ask", "In the same reply, before the question", "what you found, what each choice means and which you recommend",
     "Never ask about something you have not shown them", "never name an option, term or plan your reply has not explained",
     "Keep the question and each option short", "the explanation belongs in the reply, not in option descriptions",
-    "instead of asking whether they are done", "Never collect passwords, keys or other private values in a question",
+    "you can check the result", "verify the result yourself", "Don't request a reply",
+    "Never collect passwords, keys or other private values in a question",
   ]) expect(questionWritingGuidance).toContain(rule);
   expect(questionWritingGuidance).not.toContain("a secret");
+  expect(askDescription).toStartWith("Collect a necessary answer, not an action.");
   expect(askDescription).toContain(questionWritingGuidance);
   expect(askFormDescription).toContain(questionWritingGuidance);
   expect(askDescription).toContain("Keep working on independent parts; use question if nothing useful can continue");
