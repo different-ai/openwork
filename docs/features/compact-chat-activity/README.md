@@ -4,7 +4,9 @@
 
 Turn this on to fold routine tool calls, including connector calls, into a single row.
 
-While the assistant works, the row shows a small moving indicator, the one thing it is doing now ("Running tests", or "Working" between steps) and the time elapsed. When the turn ends, the row becomes a short recap of what was done ("Edited 2 files in src, ran tests, and 6 more steps") with no indicator and no timer. While the assistant waits for you or reconnects, the row stays still and the waiting notice speaks instead.
+While the assistant works, the row shows a small moving indicator, the one thing it is doing now and the time elapsed. During a step that is the step itself ("Running tests"). Between steps it is the model's own short note about what it is thinking ("Checking the new label against the style guide"), or "Working" when the model gives none.
+
+To get that note, desktop chats ask the model for a short summary of its thinking on every turn while this is on, even when Settings › Show model reasoning is off. Only the one-line heading is shown; the full thinking stays hidden unless that setting is on. Summaries add a small number of billed output tokens per turn on models that charge for them. When the turn ends, the row becomes a short recap of what was done ("Edited 2 files in src, ran tests, and 6 more steps") with no indicator and no timer. While the assistant waits for you or reconnects, the row stays still and the waiting notice speaks instead.
 
 Expand the row for the step count, individual steps and receipts; the step in progress is listed last. Open an individual step for more detail. Expansion uses a 200 ms transition unless reduced motion is enabled, and the indicator stops moving under reduced motion. Unfinished private-value uses have a count in the summary. Questions, failed tools, blocked receipts and requests for access stay outside. Turning this off restores inline steps and the separate receipt list without changing stored messages or permissions.
 

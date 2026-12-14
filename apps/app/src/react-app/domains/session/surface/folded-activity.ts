@@ -131,3 +131,11 @@ function rankedClauses(parts: readonly AnyToolPart[], describe: Describe, mode: 
   }
   return candidates.sort((a, b) => b.priority - a.priority)
 }
+
+export function thoughtHeading(text: string): string | undefined {
+  const heading = [...text.matchAll(/^\s*\*\*(.+?)\*\*\s*$/gm)].at(-1)?.[1]
+  const sentence = text.split(/\n\s*\n/).findLast(paragraph => paragraph.trim())?.trim().split(/(?<=[.!?])\s/, 1)[0]
+  const label = (heading ?? sentence)?.replace(/[*_#>]/g, "").replace(/\s+/g, " ").trim().replace(/[.:]$/, "")
+  if (!label || label.length < 8 || label.length > 90 || /[`{}<>\\]|https?:|\/[\w.-]+\//.test(label)) return
+  return label.charAt(0).toUpperCase() + label.slice(1)
+}

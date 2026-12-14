@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import type { DynamicToolUIPart } from "ai"
 import { openWorkNativeSentence } from "../src/lib/openwork-native-activity"
-import { currentActionLabel, foldedActivity, turnRecap } from "../src/react-app/domains/session/surface/folded-activity"
+import { currentActionLabel, foldedActivity, thoughtHeading, turnRecap } from "../src/react-app/domains/session/surface/folded-activity"
 
 function call(toolName: string, input: unknown, running = false): DynamicToolUIPart {
   const base = { type: "dynamic-tool" as const, toolName, toolCallId: String(serial++), input }
@@ -148,4 +148,14 @@ test("stale calls neither boost recap rank nor switch built-in or delegated labe
   const stale = [call("skill", {}, true), call("connector_search", {}, true)]
   expect(recap(stale)).toBe("Searched messages, used a skill")
   expect(currentActionLabel(stale, describe)).toBe("Searching messages")
+})
+
+test("a thought line is the latest short heading or sentence, never raw detail", () => {
+  expect(thoughtHeading("**Planning the layout**\n\nI am weighing two options.\n\n**Checking the release dates**\n\nComparing sources.")).toBe("Checking the release dates")
+  expect(thoughtHeading("Earlier idea.\n\nnow I'm comparing the two sales figures. Then I will chart them.")).toBe("Now I'm comparing the two sales figures")
+  expect(thoughtHeading("")).toBeUndefined()
+  expect(thoughtHeading("Ok.")).toBeUndefined()
+  expect(thoughtHeading("Reading `src/app/secret.ts` to find the token handler before I change anything else.")).toBeUndefined()
+  expect(thoughtHeading("I should open /Users/sam/project/notes.md next.")).toBeUndefined()
+  expect(thoughtHeading(`I need to think about ${"many ".repeat(30)}things.`)).toBeUndefined()
 })
