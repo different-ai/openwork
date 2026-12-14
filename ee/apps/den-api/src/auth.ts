@@ -547,9 +547,6 @@ async function hasPendingInvitationForEmail(input: { invitationIdOrToken: string
   return Boolean(invitation);
 }
 
-// Invitation-restricted self-service sign-in: a pending, unexpired invitation
-// for the exact address is enough (email OTP proves inbox control; there is no
-// invite token on that route).
 async function hasAnyPendingInvitationForEmail(email: string) {
   const normalized = email.trim().toLowerCase();
   if (!normalized) {
@@ -926,13 +923,10 @@ export const auth = betterAuth({
           const passwordSignup = context?.path === "/sign-up/email";
           const verifiedByBootstrap = passwordSignup
             && Boolean(await authorizeInitialAdminBootstrapSignup({ body: context.body, email }));
-          // Single-org signup policy for every self-service creation path. The
-          // request hook above only sees /sign-up/email; email OTP sign-in and
-          // other plugins create users without passing through it.
           const signupViolation = await resolveUserCreationSignupPolicyViolation({
             path: context?.path ?? null,
             email,
-            hasBootstrapGrant: verifiedByBootstrap,
+            hasVerifiedBootstrapGrant: verifiedByBootstrap,
             hasPendingInvitation: hasAnyPendingInvitationForEmail,
             getViolation: getSingleOrgEmailSignupPolicyViolation,
           });

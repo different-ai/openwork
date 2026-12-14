@@ -5,7 +5,6 @@ export type VerificationEmailPurpose = "sign-in" | "email-verification" | "forge
 
 export type VerificationEmailProps = {
   verificationCode: string
-  /** Why the code was requested. Matches Better Auth's email OTP `type`. Defaults to email verification. */
   purpose?: VerificationEmailPurpose
 }
 
