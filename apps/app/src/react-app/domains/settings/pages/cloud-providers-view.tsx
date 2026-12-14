@@ -80,6 +80,7 @@ export type CloudProvidersViewProps = {
   cloudOrgProviders: DenOrgLlmProvider[];
   connectCloudProvider: (cloudProviderId: string) => Promise<string | void>;
   embedded?: boolean;
+  audience?: boolean;
   importedCloudProviders: Record<string, CloudImportedProvider>;
   importsUnavailable: boolean;
   lastSyncError: Record<string, CloudProviderSyncError>;
@@ -106,6 +107,7 @@ export function CloudProvidersView({
   cloudOrgProviders,
   connectCloudProvider,
   embedded = false,
+  audience = false,
   importedCloudProviders,
   importsUnavailable,
   lastSyncError,
@@ -311,6 +313,10 @@ export function CloudProvidersView({
   }, [actionId, connectCloudProvider]);
 
   if (!isSignedIn) {
+    if (audience) return <section className="space-y-3" aria-labelledby="ai-providers-organization">
+      <h2 id="ai-providers-organization" className="text-base font-medium">My team</h2>
+      <Button variant="outline" onClick={onOpenAccount}>Sign in to see team providers</Button>
+    </section>;
     const notice = (
       <section className="flex flex-col gap-3" aria-labelledby="ai-providers-organization">
         <div className="space-y-1">
@@ -342,6 +348,7 @@ export function CloudProvidersView({
     && (liveGatewayProviders === null || rows.some((row) => row.status !== "blocked" && row.imported?.source !== "openwork_gateway"));
   const section = (
     <CloudProvidersSection
+      audience={audience}
       actionError={actionError ?? (hasLegacyServerFailure ? "Could not verify providers with Den. Sync again to retry." : null)}
       actionId={actionId}
       busy={busy}

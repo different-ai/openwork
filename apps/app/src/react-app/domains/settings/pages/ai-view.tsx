@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { CLAUDE_AGENT_HOST_PROVIDER_ID, CLAUDE_AGENT_PROVIDER_ID, CLAUDE_CODE_NAME, claudeAgentConnected, claudeAgentProblem, type ClaudeAgentSetupState } from "@/app/lib/claude-agent";
-import { Lock, Plus } from "lucide-react";
+import { ChevronRight, Lock, Plus } from "lucide-react";
+import { PersonalProviders } from "./audience-rows";
 import { Button } from "@/components/ui/button";
 import type { DesktopFreePreferences } from "@/app/lib/openwork-server";
 import { t } from "@/i18n";
@@ -24,6 +25,8 @@ export type ConnectedProvider = {
 };
 
 export type AiSettingsViewProps = {
+  audience?: boolean;
+  onLocalModels?: () => void;
   claudeAgent?: ClaudeAgentSetupState;
   onOpenClaudeAgent?: () => void | Promise<void>;
   busy: boolean;
@@ -138,7 +141,7 @@ export function AiSettingsView(props: AiSettingsViewProps) {
   const signedIn = props.signedIn ?? Boolean(props.organizationName);
   const managed = (provider: ConnectedProvider) => provider.id !== AUTO_PROVIDER_ID && (isCloudManagedProviderKey(provider.id) || props.cloudProviderIds?.has(provider.id) || props.gatewayProviderIds?.has(provider.id));
   const local = props.connectedProviders.filter((provider) => provider.id !== CLAUDE_AGENT_PROVIDER_ID && !managed(provider) && provider.id !== AUTO_PROVIDER_ID && !isKeylessZenProvider(provider));
-  const organization = props.connectedProviders.filter(managed);
+  const organization = props.connectedProviders.filter(provider => managed(provider) && (!props.audience || provider.id !== "openwork"));
   const disabled = props.onEnableProvider ? props.disabledProviders ?? [] : [];
   const showAuto = props.showOpenWorkModelsDeviceRow !== false && !props.autoSwitchedOff && Boolean(props.autoPreferences || props.connectedProviders.some((provider) => provider.id === AUTO_PROVIDER_ID));
   const autoOff = props.autoPreferences?.enabled === false;
@@ -158,10 +161,10 @@ export function AiSettingsView(props: AiSettingsViewProps) {
     <SettingsPanel>
       <SettingsPanelHeading className="max-w-xl">
         <SettingsPanelTitle>{getSettingsTabLabel("ai")}</SettingsPanelTitle>
-        <SettingsPanelDescription>{aiProvidersDescription({ signedIn, organizationName: props.organizationName, canShare: Boolean(props.shareRows?.size) })}</SettingsPanelDescription>
+        {!props.audience ? <SettingsPanelDescription>{aiProvidersDescription({ signedIn, organizationName: props.organizationName, canShare: Boolean(props.shareRows?.size) })}</SettingsPanelDescription> : null}
       </SettingsPanelHeading>
       <Button className="shrink-0 self-start" disabled={locked || props.busy || props.providerAuthBusy || (!ready && !props.claudeAgent)} onClick={() => void props.onOpenProviderAuth()}>
-        {locked ? <Lock className="size-4" /> : <Plus className="size-4" />}Connect a provider
+        {locked ? <Lock className="size-4" /> : <Plus className="size-4" />}{props.audience ? "Add provider" : "Connect a provider"}
       </Button>
     </SettingsPanel>
 
@@ -169,17 +172,18 @@ export function AiSettingsView(props: AiSettingsViewProps) {
     {error ? <SettingsNotice tone="error" className="flex flex-wrap items-center justify-between gap-3"><div role="alert"><p>{props.claudeAgent ? "Other provider settings could not be loaded." : error}</p>{props.connectedProviders.length ? <p>{t("settings.providers_not_refreshed")}</p> : null}</div><Button variant="outline" disabled={props.busy || loading} aria-busy={loading} onClick={() => void props.onRetryProviders()}>{t("settings.providers_retry")}</Button></SettingsNotice> : null}
 
     <section className="flex flex-col gap-3" aria-labelledby="ai-providers-device">
-      <div className="space-y-1">
+      {props.audience ? <h2 id="ai-providers-device" className="text-base font-medium">Just for me</h2> : <div className="space-y-1">
         <div className="flex items-baseline justify-between gap-3">
           <h2 id="ai-providers-device" className="text-base font-medium text-dls-text">On this device</h2>
           {ready ? <span className="text-xs text-muted-foreground">{deviceCount === 1 ? "1 provider" : `${deviceCount} providers`}</span> : null}
         </div>
         <p className="text-sm text-muted-foreground">{signedIn ? props.shareRows?.size ? "Signed in or pasted by you. A key stays on this device unless you share it, and only you can disconnect it." : "Signed in or pasted by you. Keys never leave this device and only you can disconnect them." : "Works without an account. Keys you paste never leave this device and only you can disconnect them."}</p>
-      </div>
+      </div>}
 
       {loading && !props.connectedProviders.length ? <div role="status" aria-label={t("settings.loading_providers")} className="grid gap-2">{[0, 1].map((key) => <div key={key} className="h-16 animate-pulse rounded-2xl bg-muted" />)}</div> : null}
 
-      {claudeConnected || showAuto || local.length || disabled.length ? <ProviderList>
+      {props.audience ? <PersonalProviders settings={props} local={local} rejected={needsCredentialRecovery} />
+        : claudeConnected || showAuto || local.length || disabled.length ? <ProviderList>
         {claudeConnected ? <ProviderRow
           testId="local-provider-claude-agent"
           scope="device"
@@ -253,5 +257,9 @@ export function AiSettingsView(props: AiSettingsViewProps) {
         {props.gatewayConnectProviders?.map((provider) => <GatewayConnectRow key={gatewayConnectProviderKey(provider)} provider={provider} busy={props.connectingGatewayProviderId === gatewayConnectProviderKey(provider)} onConnect={props.onConnectGatewayProvider} onCancel={props.onCancelGatewayConnect} />)}
       </ProviderList>
     </section> : null)}
+    {props.audience ? <div className="flex flex-wrap items-center justify-between gap-2 border-t border-dls-border pt-3">
+      <Button variant="ghost" size="sm" className="-ml-3 text-muted-foreground" onClick={props.onLocalModels}><ChevronRight />Local models</Button>
+      {showAuto && props.onSetAutoEnabled ? <Button variant="ghost" size="sm" disabled={props.autoBusy || (autoOff && !props.autoPreferences?.canEnable)} onClick={() => void props.onSetAutoEnabled?.(autoOff)}>{autoOff ? "Turn on OpenWork Free" : "Turn off OpenWork Free"}</Button> : null}
+    </div> : null}
   </LayoutStack>;
 }
