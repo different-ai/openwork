@@ -120,7 +120,8 @@ test("Desktop Config migration skips missing audiences and imports once, paused,
   status(await a("GET", `/v1/automations/${imported}`), 404)
   status(await b("PATCH", `/v1/automations/${imported}`, { name: "Edited at destination", schedule: { kind: "daily", timezone: "UTC", hour: 12, minute: 0 } }), 200)
   const edited = status(await b("GET", `/v1/automations/${imported}`), 200)
-  assert.equal(field(edited, "automation", "state"), "active")
+  assert.equal(field(edited, "automation", "state"), "inactive")
+  assert.equal(field(edited, "automation", "nextDueAt"), null)
   const destRecipient = await den.join(target.owner, target.orgId, recipient)
   // A separately provisioned team is not ready when its roster includes a new
   // person, or when its entire original roster has yet to sync.
