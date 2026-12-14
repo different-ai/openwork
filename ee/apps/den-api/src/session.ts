@@ -214,6 +214,7 @@ async function getSessionFromInternalMcpPrincipal(headers: Headers): Promise<(Au
     return null
   }
 
+  const organizationId = normalizeDenTypeId("organization", parsed.organizationId)
   return {
     user: {
       ...user,
@@ -224,7 +225,8 @@ async function getSessionFromInternalMcpPrincipal(headers: Headers): Promise<(Au
       id: "mcp_internal",
       token: "mcp_internal",
       userId: user.id,
-      activeOrganizationId: normalizeDenTypeId("organization", parsed.organizationId),
+      activeOrganizationId: organizationId,
+      organizationScopeId: organizationId,
       activeTeamId: null,
       expiresAt: new Date(parsed.expiresAt),
       createdAt: new Date(),
@@ -232,7 +234,7 @@ async function getSessionFromInternalMcpPrincipal(headers: Headers): Promise<(Au
       ipAddress: null,
       userAgent: null,
     },
-    activeOrganizationId: normalizeDenTypeId("organization", parsed.organizationId),
+    activeOrganizationId: organizationId,
   }
 }
 

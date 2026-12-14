@@ -31,7 +31,7 @@ import { ADMIN_REAUTH_MINUTES, MAX_SESSION_LENGTH_DAYS, organizationSessionLimit
 import { shortenMemberSessions } from "../../session-security-lifetime.js"
 import { jsonValidator, memberPermissionsForOrganizationContext, orgMemberRoute, orgPermissionRoute, publicRoute, queryValidator, resolveMemberPermissionsMiddleware, resolveMemberTeamsMiddleware, userSessionRoute } from "../../middleware/index.js"
 import { sortedPermissionKeys } from "../../permissions/effective.js"
-import { denTypeIdSchema, enterprisePlanRequiredSchema, forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
+import { denTypeIdSchema, enterprisePlanRequiredSchema, forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, singleOrgModeSchema, unauthorizedSchema } from "../../openapi.js"
 import { validateInvitationAcceptVerification } from "../../organization-join-verification.js"
 import { desktopUpdateModeSchema } from "@openwork/types/den/desktop-policies"
 import { roleIncludesPrivileged } from "../../organization-member-guards.js"
@@ -139,11 +139,6 @@ const scimDeprovisionedSchema = z.object({
 const organizationResponseSchema = z.object({
   organization: z.object({}).passthrough().nullable(),
 }).meta({ ref: "OrganizationResponse" })
-
-const singleOrgModeSchema = z.object({
-  error: z.literal("single_org_mode"),
-  message: z.string(),
-}).meta({ ref: "SingleOrgModeError" })
 
 const organizationOwnerSchema = z.object({
   memberId: denTypeIdSchema("member"),
