@@ -564,6 +564,7 @@ export function registerAutomationRoutes<T extends { Variables: RouteVariables }
       responses: {
         200: jsonResponse("Automation state returned.", automationDetailSchema),
         ...(action === "activate" ? {
+          400: jsonResponse("The one-time date has passed. Choose a future time.", invalidRequestSchema),
           403: jsonResponse("OpenWork Web access is required to activate a Cloud Automation.", openWorkWebAccessRequiredSchema),
         } : {}),
         404: jsonResponse("Not found.", notFoundSchema),

@@ -20,10 +20,23 @@ image:
 imagePullSecrets: []
 
 # Optional chart-managed companions. Independent opt-ins, both OFF by default.
-# Sparse maps keep upgrades from older saved values default-off. See
-# companions.md for the complete interface and staged lifecycle.
+# Older saved values also keep both companions default-off. See companions.md
+# for the complete interface and staged lifecycle.
 headlessRunner: {}
-workbot: {}
+workbot:
+  httpRoute:
+    enabled: false
+    parentRefs: []
+    hostnames: []
+    annotations: {}
+    labels: {}
+    matches:
+      - path:
+          type: PathPrefix
+          value: /
+    filters: []
+    timeouts: {}
+    extraRules: []
 
 config:
   databaseMode: mysql
@@ -435,6 +448,28 @@ inference:
     annotations: {}
     loadBalancerClass: ""
     loadBalancerSourceRanges: []
+  # Opt-in public routing to the Service. Does not install an Ingress controller.
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: "" # Falls back to the hostname in config.public.gatewayPublicBaseUrl.
+    path: /
+    pathType: Prefix
+    tls: []
+  httpRoute:
+    enabled: false
+    parentRefs: []
+    hostnames: []
+    annotations: {}
+    labels: {}
+    matches:
+      - path:
+          type: PathPrefix
+          value: /
+    filters: []
+    timeouts: {}
+    extraRules: []
   containerPort: 8791
   env: {}
   podAnnotations: {}
@@ -495,3 +530,37 @@ ingress:
     path: /
     pathType: Prefix
   tls: []
+
+httpRoute:
+  enabled: false
+
+  # Shared Gateway attachments. A non-empty per-route list replaces these.
+  parentRefs: []
+
+  web:
+    enabled: true
+    parentRefs: []
+    hostnames: []
+    annotations: {}
+    labels: {}
+    matches:
+      - path:
+          type: PathPrefix
+          value: /
+    filters: []
+    timeouts: {}
+    extraRules: []
+
+  api:
+    enabled: false
+    parentRefs: []
+    hostnames: []
+    annotations: {}
+    labels: {}
+    matches:
+      - path:
+          type: PathPrefix
+          value: /
+    filters: []
+    timeouts: {}
+    extraRules: []

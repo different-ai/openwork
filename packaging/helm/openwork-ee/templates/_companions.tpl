@@ -98,7 +98,7 @@ http://{{ include "openwork-ee.fullname" . }}-headless-runner:8795
 {{- end -}}
 
 {{- define "openwork-ee.companions.validate" -}}
-{{- range $name, $allowed := dict "headlessRunner" (list "enabled" "image" "model" "secret" "persistence" "resources" "differently") "workbot" (list "enabled" "image" "publicUrl" "secret" "ingress" "resources") -}}
+{{- range $name, $allowed := dict "headlessRunner" (list "enabled" "image" "model" "secret" "persistence" "resources" "differently") "workbot" (list "enabled" "image" "publicUrl" "secret" "ingress" "resources" "httpRoute") -}}
 {{- $raw := get $.Values $name -}}
 {{- if hasKey $.Values $name -}}
 {{- include "openwork-ee.companions.fields" (dict "name" $name "value" $raw "allowed" $allowed) -}}
