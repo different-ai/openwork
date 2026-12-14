@@ -25,7 +25,7 @@ import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { ConfirmDialog } from "./item-list";
 import { deleteGatewayResource, deleteInferenceProvider, saveGatewayResource, saveInferenceProvider, testInferenceProvider, useInferenceProvider, useOrgInferenceProviders } from "./inference-provider-data";
 import {
-  accessFromGrants, bedrockGuardrailPatch, buildInferenceProviderRequestBody, EMPTY_AWS_SSO, filterSupportedGatewayCatalogModels, getAwsKeysError, getAwsSsoError, getMemberSignInBrand, getMemberSignInMethod, getReusableAwsKeyProviders, getNewInferenceProviderSettings, getRequiredSettingKeys, getSettingLabel,
+  accessFromGrants, bedrockGuardrailPatch, googleScopePatch, buildInferenceProviderRequestBody, EMPTY_AWS_SSO, filterSupportedGatewayCatalogModels, getAwsKeysError, getAwsSsoError, getMemberSignInBrand, getMemberSignInMethod, getReusableAwsKeyProviders, getNewInferenceProviderSettings, getRequiredSettingKeys, getSettingLabel,
   isAmazonBedrockNpm, isAwsRegion, isGoogleVertexNpm, isMicrosoftTenantId, isSupportedGatewayNpm, MEMBER_SIGN_IN_DOC_URLS, syncInferenceProviderMatrix, trimAwsSso, type AwsKeysInput, type AwsSsoInput, type InferenceProviderFormInput,
 } from "./inference-provider-request";
 import { LITELLM_PROVIDER_ID } from "./litellm-provider-data";
@@ -157,6 +157,8 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
   const federationAvailable = (vertex || bedrock) && orgFeatureEnabled(orgContext, "gatewayCloudFederation");
   const usingFederation = credentialMode === "org" && federated && (vertex || bedrock);
   const guardrailsEnabled = providerId === "amazon-bedrock" && orgFeatureEnabled(orgContext, "bedrockGuardrails");
+  const savedGoogleScope = provider?.settings.googleScope ?? (orgFeatureEnabled(orgContext, "vertexAiScope") ? "vertex-ai" : "cloud-platform");
+  const googleScope = settings.googleScope === "vertex-ai" || settings.googleScope === "cloud-platform" ? settings.googleScope : savedGoogleScope === "vertex-ai" ? "vertex-ai" : "cloud-platform";
   const reusableKeyProviders = !inferenceProviderId && bedrock ? getReusableAwsKeyProviders(inferenceProviders) : [];
   const reuseSource = reusableKeyProviders.find((entry) => entry.id === reuseKeysFrom) ?? null;
   const envNames = detail ? getProviderEnvNames(detail.config) : [];
@@ -300,7 +302,7 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
         if (!provider) {
           await saveInferenceProvider({ inferenceProviderId: null, body: buildInferenceProviderRequestBody({ ...formInput, name: name.trim() || displayName }), auditContext });
         } else {
-          await saveInferenceProvider({ inferenceProviderId: provider.id, body: { name: name.trim() || provider.name, modelIds: allowAllModels ? [] : modelIds, status: "active", settings: bedrockGuardrailPatch(settings, provider.settings, guardrailsEnabled) }, auditContext });
+          await saveInferenceProvider({ inferenceProviderId: provider.id, body: { name: name.trim() || provider.name, modelIds: allowAllModels ? [] : modelIds, status: "active", settings: vertex && googleScopePatch(settings, savedGoogleScope) ? { ...bedrockGuardrailPatch(settings, provider.settings, guardrailsEnabled), ...googleScopePatch(settings, savedGoogleScope) } : bedrockGuardrailPatch(settings, provider.settings, guardrailsEnabled) }, auditContext });
           await syncAccessAndCredential(auditContext);
           await reload();
         }
@@ -385,6 +387,17 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
               onChange={(event) => setSettings((current) => ({ ...current, [key]: key === "resourceName" ? normalizeAzureResourceNameInput(event.target.value) : event.target.value }))} />
           </label>
         ))}
+        {vertex ? <div className="mt-4" data-testid="gateway-google-scope">
+          <p className="text-[12px] font-medium text-gray-700">Google access</p>
+          <DenSegmented<"vertex-ai" | "cloud-platform"> className="mt-1.5" aria-label="Google access scope" value={googleScope} options={[
+            { value: "vertex-ai", label: "Vertex AI only" },
+            { value: "cloud-platform", label: "Google Cloud (legacy)" },
+          ]} onChange={(value) => setSettings((current) => ({ ...current, googleScope: value }))} />
+          <p className="mt-2 text-xs text-[var(--dls-text-secondary)]">
+            {googleScope === "vertex-ai" ? "Asks Google for Vertex AI access only. Gemini token counting is not available." : "Asks Google for the broader Google Cloud access. Keep it if you need Gemini token counting."}
+            {provider && credentialMode === "member" && googleScope !== savedGoogleScope ? " Members who signed in with Google connect again after you save." : ""}
+          </p>
+        </div> : null}
         {guardrailsEnabled ? <div className="mt-4 border-t border-[var(--dls-border)] pt-3" data-testid="gateway-bedrock-guardrails">
           <h3 className="text-sm font-medium">Bedrock guardrail</h3>
           <label className={LABEL}>Guardrail ID or ARN

@@ -23,7 +23,7 @@ import { ensureMemberGatewayKey } from "../../gateway-keys.js"
 import { gatewayMemberConnections } from "../../llm/gateway-member-connections.js"
 import { requestGatewayProviderTest } from "../../llm/gateway-provider-test.js"
 import { checkRateLimit } from "../../utils/rate-limit.js"
-import { GatewayWriteError, normalizeCredential, reusableAwsCredential, enableGatewayGroupModels, gatewayCatalog, effectiveGatewaySummaryGrants, gatewayGrantSummary, gatewaySummary, readGatewaySummaries, refreshGatewayCatalog, resolveGatewayCatalog, trustedProviderCatalog, validateGatewaySettings, writeGatewayGrant, writeGatewayGroup, writeGatewayModels, writeGatewaySet, type GatewayMemberId, type GatewayProvider, type GatewaySet, type GatewayTx } from "../../llm/gateway-matrix.js"
+import { GatewayWriteError, providerVertexAiScope, normalizeCredential, reusableAwsCredential, enableGatewayGroupModels, gatewayCatalog, effectiveGatewaySummaryGrants, gatewayGrantSummary, gatewaySummary, readGatewaySummaries, refreshGatewayCatalog, resolveGatewayCatalog, trustedProviderCatalog, validateGatewaySettings, writeGatewayGrant, writeGatewayGroup, writeGatewayModels, writeGatewaySet, type GatewayMemberId, type GatewayProvider, type GatewaySet, type GatewayTx } from "../../llm/gateway-matrix.js"
 import { buildProviderConfigSnapshot, gatewayConfigurationError, gatewayModelConfigurationError, nonSecretProviderConfig, readProviderConfigNpm, upstreamBaseUrlSettingError } from "../../llm/inference-provider-config.js"
 import { buildGoogleAuthorizeUrl, exchangeGoogleAuthorizationCode, googleOAuthClientBinding, googleOAuthNonce, readGoogleOAuthAttempt, revokeGoogleToken, verifyGoogleIdentity } from "../../llm/inference-provider-google-oauth.js"
 import { buildMicrosoftAuthorizeUrl, exchangeMicrosoftAuthorizationCode, microsoftOAuthNonce, verifyMicrosoftIdentity } from "../../llm/inference-provider-microsoft-oauth.js"
@@ -1028,7 +1028,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
         ? buildOidcAuthorizeUrl({ discovery, clientId: set.oauth_client_id ?? "", redirectUri, state, codeChallenge: challenge, nonce: oidcOAuthNonce(verifier, state), apiScope: signInScope?.scope ?? "" })
         : method === "microsoft"
         ? buildMicrosoftAuthorizeUrl({ tenantId: set.oauth_tenant_id ?? "", clientId: set.oauth_client_id ?? "", redirectUri, state, codeChallenge: challenge, nonce: microsoftOAuthNonce(verifier, state), apiScope: signInScope?.scope ?? null })
-        : buildGoogleAuthorizeUrl({ clientId: set.oauth_client_id ?? "", redirectUri, state, codeChallenge: challenge, nonce: googleOAuthNonce(verifier, state), scope: vertexOAuthScope(await organizationFeatureEnabled(provider.organization_id, "vertexAiScope")) })
+        : buildGoogleAuthorizeUrl({ clientId: set.oauth_client_id ?? "", redirectUri, state, codeChallenge: challenge, nonce: googleOAuthNonce(verifier, state), scope: vertexOAuthScope(await providerVertexAiScope(provider)) })
       appLogger.info("gateway_sign_in_redirected", { request_id: c.get("requestId"), provider_id: provider.id, set_id: set.id, member_id: entry.org_membership_id, method, authorize_host: new URL(authUrl).host })
       if (c.req.header("accept")?.includes("application/json")) return c.json({ authUrl })
       return c.redirect(authUrl, 302)
@@ -1135,7 +1135,7 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
         values = { kind: "oauth_oidc", expires_at: new Date(exchangeStartedAt + tokens.expiresIn * 1000), scopes: tokens.scope,
           secret: JSON.stringify({ accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, tokenType: "Bearer", oidcIdentity: { ...identity, scope: apiScope, authorizationRevision: randomBytes(32).toString("base64url") } }) }
       } else {
-        const tokens = await exchangeGoogleAuthorizationCode({ clientId, clientSecret, code: query.code, codeVerifier: attempt.verifier, redirectUri, scope: vertexOAuthScope(await organizationFeatureEnabled(provider.organization_id, "vertexAiScope")) })
+        const tokens = await exchangeGoogleAuthorizationCode({ clientId, clientSecret, code: query.code, codeVerifier: attempt.verifier, redirectUri, scope: vertexOAuthScope(await providerVertexAiScope(provider)) })
         issuedToken = tokens.refresh_token
         step = "identity"
         const googleIdentity = await verifyGoogleIdentity({ idToken: tokens.id_token, clientId, nonce: googleOAuthNonce(attempt.verifier, state.state) })
