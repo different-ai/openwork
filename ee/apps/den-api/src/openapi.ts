@@ -68,6 +68,11 @@ export const forbiddenSchema = z.object({
   message: z.string().optional(),
 }).meta({ ref: "ForbiddenError" })
 
+export const singleOrgModeSchema = z.object({
+  error: z.literal("single_org_mode"),
+  message: z.string(),
+}).meta({ ref: "SingleOrgModeError" })
+
 export const ssoRequiredSchema = z.object({
   error: z.literal("sso_required"),
   message: z.string(),

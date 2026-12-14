@@ -22,6 +22,7 @@ import { recordUserSessionsRevokedBySystem } from "./audit/domain/sessions.js"
 import { cache } from "./cache.js"
 import { db } from "./db.js"
 import { env } from "./env.js"
+import { isPreclaimAgentEmail, preclaimAgentEmail } from "./preclaim-identity.js"
 import { sessionTokenDigest } from "./session-token.js"
 import { getDenAuthIssuer } from "./mcp/jwt-policy.js"
 
@@ -31,7 +32,6 @@ export const PRECLAIM_SCOPE = "mcp:read mcp:write"
 export const PRECLAIM_ACCESS_TOKEN_TTL_SECONDS = 15 * 60
 export const CLAIM_CODE_TTL_SECONDS = 15 * 60
 export const CLAIM_CODE_POLL_INTERVAL_SECONDS = 5
-export const PRECLAIM_AGENT_EMAIL_DOMAIN = "agents.openwork.invalid"
 export const PRECLAIM_CLIENT_ID = "openwork-preclaim"
 
 const USER_CODE_CHARSET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -46,14 +46,6 @@ export function preclaimIssuer(): string {
 
 export function preclaimAssertionAudience(): string {
   return `${preclaimIssuer()}/oauth2/token`
-}
-
-export function preclaimAgentEmail(bootstrapId: string): string {
-  return `agent+${bootstrapId}@${PRECLAIM_AGENT_EMAIL_DOMAIN}`
-}
-
-export function isPreclaimAgentEmail(email: string | null | undefined): boolean {
-  return typeof email === "string" && email.toLowerCase().endsWith(`@${PRECLAIM_AGENT_EMAIL_DOMAIN}`)
 }
 
 export function claimVerificationUri(): string {
@@ -146,6 +138,10 @@ export type JwtBearerResult =
   | { ok: false; status: 400; body: { error: "invalid_grant" | "invalid_request"; error_description: string } }
 
 export async function exchangePreclaimAssertion(assertion: string, now = new Date()): Promise<JwtBearerResult> {
+  if (env.orgMode === "single_org") {
+    return { ok: false, status: 400, body: { error: "invalid_grant", error_description: "Anonymous workspace bootstrap is disabled in single-org mode." } }
+  }
+
   const checked = await verifyPreclaimAssertion(assertion, now)
   if (!checked.ok) {
     return { ok: false, status: 400, body: { error: checked.error, error_description: checked.description } }
@@ -233,8 +229,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export async function preclaimActionAllowed(request: PreclaimRequest): Promise<boolean> {
   const method = request.method.toUpperCase()
-  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return true
   const path = request.path
+  if (method === "GET" || method === "HEAD") {
+    return !/^\/v1\/(me\/orgs|workers)\/?$/.test(path)
+  }
+  if (method === "OPTIONS") return true
   if (/^\/v1\/(config-objects|plugins|marketplaces)(\/|$)/.test(path)) return true
   if (/^\/v1\/orgs\/[^/]+\/install-links$/.test(path) && method === "POST") return true
   if (path === "/v1/mcp-connections" && method === "POST") {
@@ -350,8 +349,8 @@ export async function revokePreclaimCredentials(bootstrapId: string, now = new D
 }
 
 export async function retirePreclaimAgent(bootstrapId: string, now = new Date()): Promise<void> {
-  const [bootstrap] = await db
-    .select({ agentUserId: WorkspaceBootstrapTable.agentUserId, setupMemberId: WorkspaceBootstrapTable.setupMemberId })
+  const [bootstrap] = await db.$primary
+    .select({ agentUserId: WorkspaceBootstrapTable.agentUserId })
     .from(WorkspaceBootstrapTable)
     .where(eq(WorkspaceBootstrapTable.id, normalizeDenTypeId("workspaceBootstrap", bootstrapId)))
     .limit(1)
@@ -361,7 +360,7 @@ export async function retirePreclaimAgent(bootstrapId: string, now = new Date())
     await tx
       .update(MemberTable)
       .set({ removedAt: now })
-      .where(and(eq(MemberTable.id, bootstrap.setupMemberId), isNull(MemberTable.removedAt)))
+      .where(and(eq(MemberTable.userId, agentUserId), isNull(MemberTable.removedAt)))
     await tx
       .update(MemberTable)
       .set({ userId: null })
