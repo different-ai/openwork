@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { registerCloudAgents, type CloudAgentContext } from "./openwork-cloud-agents-v2.js";
 
 const catalogSchema = z.object({
   skills: z.array(z.object({
@@ -21,7 +22,7 @@ type NativeSkill = { id: string; name: string; description: string; path: string
 type Registration = { dispose(): Promise<void> };
 type PromptEvent = { prompt: { text: string; skills?: Array<{ id: string }> } };
 type ToolEvent = { tool: string; input: unknown; sessionID?: string };
-export type CloudSkillContext = {
+export type CloudSkillContext = CloudAgentContext & {
   options: { url: string; token: string };
   skill: {
     transform(callback: (editor: { get(id: string): unknown; add(skill: NativeSkill): void }) => void): Promise<Registration>;
@@ -157,7 +158,7 @@ export function mentionedSkillIds(text: string, skills: ReadonlyArray<Pick<Nativ
     if (ids.length === MAX_MENTIONED_SKILLS) break;
     const phrases = new Set([plainName(skill.id.slice(CLOUD_SKILL_ID_PREFIX.length)), skill.name.toLowerCase().trim()]);
     const named = [...phrases].some(phrase => {
-      if (phrase.length < 3) return false;
+      if (phrase.length < 3 || !/[\p{L}\p{N}]/u.test(phrase)) return false;
       const multiWord = /[\s-]/.test(phrase);
       const pattern = multiWord
         ? `(^|[^a-z0-9-])[/$]?${escapeRegExp(phrase)}($|[^a-z0-9-])`
@@ -200,7 +201,7 @@ export async function registerCloudSkillDiscovery(
   let promptHook: Registration | undefined;
   let toolHook: Registration | undefined;
 
-  const call = async (name: "openwork_skills" | "openwork_skill_read" | "openwork_skill_folder", input: unknown) => {
+  const call = async (name: "openwork_agents" | "openwork_skills" | "openwork_skill_read" | "openwork_skill_folder", input: unknown) => {
     const response = await fetch(context.options.url, {
       method: "POST", redirect: "error",
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
@@ -209,6 +210,8 @@ export async function registerCloudSkillDiscovery(
     });
     return response.ok ? await response.json() : null;
   };
+
+  const agents = await registerCloudAgents(context, () => call("openwork_agents", {}));
 
   const readBodies = async (entries: CatalogSkill[], use: boolean) => {
     const loadable = entries.filter(skill => skill.url && skill.digest && !skill.setup);
@@ -311,6 +314,7 @@ export async function registerCloudSkillDiscovery(
     const effectiveForce = force && (now() - lastForcedAt >= CLOUD_SKILL_FORCE_COOLDOWN_MS);
     if (effectiveForce) lastForcedAt = now();
     refreshing = true;
+    void agents?.refresh().catch(() => {});
     const run = (async () => {
       let succeeded = false;
       try {
@@ -418,6 +422,7 @@ export async function registerCloudSkillDiscovery(
     pendingForce = false;
     clearTimer();
     controller.abort();
+    await agents?.dispose();
     skills = [];
     contents.clear();
     missingSkills.clear();

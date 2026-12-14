@@ -1,4 +1,5 @@
 import { inferenceErrorTransportMetadata } from "@openwork/types/den/inference";
+import { PLUGIN_AGENT_PREFIX, PLUGIN_AGENT_RPC } from "@openwork/types/plugin-agents";
 import { readAgentForm, type AgentForm } from "@openwork/types/agent-form";
 import type {
   Agent,
@@ -1253,7 +1254,7 @@ export function mapV2Agent(value: unknown): Agent | null {
     mode,
     hidden: value.hidden === true,
     permission: [],
-    options: {},
+    options: id.startsWith(PLUGIN_AGENT_PREFIX) ? { displayName: readString(value, "name") } : {},
     ...(description ? { description } : {}),
     ...(color ? { color } : {}),
   };
@@ -2443,6 +2444,14 @@ export function createClientV2(
     }
     return result;
   };
+  const refreshPluginAgents = async (signal?: AbortSignal) =>
+    request("POST", `/api/rpc/${PLUGIN_AGENT_RPC}/refresh`, { input: {} }, signal);
+  let lastDiscovery = 0;
+  const discoverPluginAgents = async () => {
+    if (Date.now() - lastDiscovery < 10_000) return;
+    const result = await refreshPluginAgents().catch(() => null);
+    if (result?.response.ok) lastDiscovery = Date.now();
+  };
   const sessionAgents = new Map<string, string | undefined>();
   const resolvePromptAgent = async (
     sessionID: string,
@@ -2458,6 +2467,18 @@ export function createClientV2(
     }
     const wanted = picked ?? current;
     if (!wanted) return { current, known: true };
+    if (picked?.startsWith(PLUGIN_AGENT_PREFIX)) {
+      const refreshed = await refreshPluginAgents(signal);
+      if (!refreshed.response.ok) return { failed: refreshed };
+      const catalog = await readAgentCatalog(signal);
+      if (!catalog.response.ok) return { failed: catalog };
+      if (!agentCatalog.some(agent => agent.name === picked && !agent.hidden && agent.mode !== "subagent")) {
+        return { failed: {
+          request: catalog.request, response: new Response(null, { status: 409 }),
+          payload: { name: "AgentUnavailable", message: "This agent is no longer available. Choose another agent. Nothing was sent." },
+        } };
+      }
+    }
     if (!agentCatalog.some((agent) => agent.name === wanted) && !agentsMissingFromCatalog.has(wanted)) {
       const agents = await readAgentCatalog(signal);
       if (!agents.response.ok) return { failed: agents };
@@ -3465,6 +3486,8 @@ export function createClientV2(
   };
 
   const client = Object.assign(compatibilityClient, {
+    discoverPluginAgents,
+    refreshPluginAgents,
     integration, forProviderWorkspace,
     listRunningJobs,
     listRunningWorkspaceJobs,

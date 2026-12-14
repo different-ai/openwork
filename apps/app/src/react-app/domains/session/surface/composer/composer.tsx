@@ -40,7 +40,8 @@ import {
   type ComposerSlashCommandOption,
   type SlashTrigger,
 } from "./slash-command";
-import { encodeConnectSkillToken } from "./connect-skill-token";
+import { agentDisplayName, connectSkillDraft } from "@/react-app/kernel/capability-draft";
+import { PLUGIN_AGENT_PREFIX } from "@openwork/types/plugin-agents";
 import { FILE_URL_RE, HTTP_URL_RE, type PastedTextChip, type PasteTextOptions } from "./pasted-text";
 import { loadSessionConnectCapabilities } from "@/react-app/domains/connections/cloud-inventory-cache";
 import { useOrgMcpConnections } from "@/react-app/domains/connections/use-org-mcp-connections";
@@ -664,7 +665,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       if (cancelled) return;
       const recent = props.recentFiles.slice(0, 8);
       const next: MentionItem[] = [
-        ...agentList.map((agent) => ({ id: `agent:${agent.name}`, kind: "agent" as const, value: agent.name, label: agent.name })),
+        ...agentList.map((agent) => ({ id: `agent:${agent.name}`, kind: "agent" as const, value: agent.name, label: agentDisplayName(agent) })),
         ...recent.map((file) => ({ id: `file:${file}`, kind: "file" as const, value: file, label: file })),
         ...files.filter((file) => !recent.includes(file)).map((file) => ({ id: `file:${file}`, kind: "file" as const, value: file, label: file })),
       ];
@@ -925,7 +926,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       { name: null, label: t("composer.default_agent"), selected: props.selectedAgent === null },
       ...nonDefaultAgents.map((agent) => ({
         name: agent.name,
-        label: agent.name.charAt(0).toUpperCase() + agent.name.slice(1),
+        label: agentDisplayName(agent),
         description: agent.description,
         selected: props.selectedAgent === agent.name,
       })),
@@ -1001,12 +1002,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     if (skill?.origin === "openwork-connect") {
       const slug = skillSlashCommandName(skill);
       applied = editor?.replaceSlashAtSelection(slashTrigger, {
-        kind: "skill", name: slug, token: encodeConnectSkillToken({
-          slug,
-          name: skill.name,
-          marketplace: skill.marketplaceName ?? "assigned",
-          capability: skill.connectCapabilityName ?? skill.name,
-        }),
+        kind: "skill", name: slug, token: connectSkillDraft(skill),
       });
     } else {
       applied = editor?.replaceSlashAtSelection(slashTrigger, {
@@ -1025,12 +1021,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       : input;
     if (skill.origin === "openwork-connect") {
       const slug = skillSlashCommandName(skill);
-      const token = encodeConnectSkillToken({
-        slug,
-        name: skill.name,
-        marketplace: skill.marketplaceName ?? "assigned",
-        capability: skill.connectCapabilityName ?? skill.name,
-      });
+      const token = connectSkillDraft(skill);
       if (options?.replaceSkillDraft) {
         props.onDraftChange(`${token} `);
       } else {
@@ -1066,6 +1057,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     if (file.skillOrigin === "openwork-connect") {
       applySkillSelection({
         name: file.skillName ?? file.title,
+        trigger: file.skillTrigger,
         path: file.path,
         origin: "openwork-connect",
         marketplaceName: file.marketplaceName,
@@ -1082,7 +1074,13 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       });
       return;
     }
-    if (file.objectType === "mcp" || file.objectType === "agent") return;
+    if (file.objectType === "agent") {
+      const agent = agents.find(entry => entry.name === (file.agentId ?? file.title));
+      if (agent) applyAgentSelection(agent.name);
+      else toast.warning(t("composer.plugin_agent_unavailable"));
+      return;
+    }
+    if (file.objectType === "mcp") return;
     const commandName = pluginSlashCommandName(file);
     if (commandName) {
       if (file.objectType === "skill") applySkillSelection(commandName);
@@ -1891,17 +1889,17 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                       className="flex h-9 max-h-9 max-w-full items-center gap-1 rounded-md px-1.5 text-[12px] font-medium text-gray-10 transition-colors hover:bg-gray-3 hover:text-gray-12"
                       title={t("composer.agent_label")}
                     >
-                      <span className="max-w-[140px] truncate">{props.agentLabel}</span>
+                      <span className="max-w-[140px] truncate">{props.selectedAgent?.startsWith(PLUGIN_AGENT_PREFIX)
+                        ? plusMenuAgents.find(agent => agent.selected)?.label ?? t("composer.agent_label")
+                        : props.agentLabel}</span>
                       <ChevronDown size={13} />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-64">
                       <DropdownMenuGroup>
                         <DropdownMenuLabel>{t("composer.agent_label")}</DropdownMenuLabel>
-                        {[null, ...nonDefaultAgents.map((agent) => agent.name)].map((name) => (
-                          <DropdownMenuItem key={name ?? ""} onClick={() => applyAgentSelection(name)}>
-                            <span className="min-w-0 flex-1 truncate">
-                              {name === null ? t("composer.default_agent") : name.charAt(0).toUpperCase() + name.slice(1)}
-                            </span>
+                        {plusMenuAgents.map(({ name, label, description }) => (
+                          <DropdownMenuItem key={name ?? ""} title={description} onClick={() => applyAgentSelection(name)}>
+                            <span className="min-w-0 flex-1 truncate">{label}</span>
                             {props.selectedAgent === name ? <Check aria-hidden="true" /> : null}
                           </DropdownMenuItem>
                         ))}

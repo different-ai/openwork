@@ -30,7 +30,7 @@ import {
   TeamMemberTable,
 } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
-import { hasSkillFrontmatterName, parseSkillMarkdown } from "@openwork-ee/utils"
+import { hasSkillFrontmatterName, parseMarkdownFrontmatter, parseSkillMarkdown } from "@openwork-ee/utils"
 import { isAuthoredMcpAppVersion, redactMcpAppRevision } from "@openwork/types/mcp-app"
 import type { PluginArchActorContext, PluginArchResourceKind, PluginArchRole } from "./access.js"
 import { canManageAllPluginArchResources, PluginArchAuthorizationError, pluginArchHasPermission, requirePluginArchResourceRole, resolvePluginArchGrantRole, resolvePluginArchPluginRoles, resolvePluginArchResourceRole } from "./access.js"
@@ -430,11 +430,16 @@ function normalizeOptionalString(value: string | null | undefined) {
   return trimmed ? trimmed : null
 }
 
-function firstTextLine(value: string) {
-  return value
-    .split(/\r?\n/g)
-    .map((line) => line.trim())
-    .filter(Boolean)[0] ?? ""
+const thematicBreak = /^(?:-{3,}|\*{3,}|_{3,})$/
+
+function markdownProjection(source: string) {
+  const { data, body } = parseMarkdownFrontmatter(source)
+  const lines = body.split("\n").map(line => stripLineDecorators(line.trim()))
+    .filter(line => line && !thematicBreak.test(line))
+  return {
+    title: data.title || data.name || lines[0],
+    description: data.description || data.summary || lines[1],
+  }
 }
 
 function stripLineDecorators(value: string) {
@@ -806,25 +811,19 @@ function deriveProjection(input: { objectType: ConfigObjectRow["objectType"]; va
   const metadata = input.value.metadata ?? {}
   const payload = input.value.normalizedPayloadJson ?? {}
   const rawSourceText = normalizeOptionalString(input.value.rawSourceText)
+  const markdown = rawSourceText ? markdownProjection(rawSourceText) : null
   const titleCandidate = [
     typeof metadata.title === "string" ? metadata.title : null,
     typeof metadata.name === "string" ? metadata.name : null,
     typeof payload.title === "string" ? payload.title : null,
     typeof payload.name === "string" ? payload.name : null,
-    rawSourceText ? stripLineDecorators(firstTextLine(rawSourceText)) : null,
+    markdown?.title,
   ].find((value) => Boolean(normalizeOptionalString(value ?? undefined)))
 
   const descriptionCandidate = [
     typeof metadata.description === "string" ? metadata.description : null,
     typeof payload.description === "string" ? payload.description : null,
-    rawSourceText
-      ? rawSourceText
-        .split(/\r?\n/g)
-        .map((line) => stripLineDecorators(line.trim()))
-        .filter(Boolean)
-        .slice(1)
-        .find(Boolean) ?? null
-      : null,
+    markdown?.description,
   ].find((value) => Boolean(normalizeOptionalString(value ?? undefined)))
 
   const title = clampCodePoints(
@@ -879,6 +878,9 @@ function serializeVersion(row: ConfigObjectVersionRow) {
 }
 
 function serializeConfigObject(row: ConfigObjectRow, latestVersion: ConfigObjectVersionRow | null) {
+  const recovered = thematicBreak.test(row.title) && latestVersion?.rawSourceText
+    && ["agent", "command", "context", "custom", "skill"].includes(row.objectType)
+    ? markdownProjection(latestVersion.rawSourceText) : null
   return {
     connectorInstanceId: row.connectorInstanceId,
     createdAt: row.createdAt.toISOString(),
@@ -887,7 +889,7 @@ function serializeConfigObject(row: ConfigObjectRow, latestVersion: ConfigObject
     currentFileName: row.currentFileName,
     currentRelativePath: row.currentRelativePath,
     deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
-    description: row.description,
+    description: recovered ? recovered.description ?? null : row.description,
     externalKey: row.externalKey,
     id: row.id,
     latestVersion: latestVersion ? serializeVersion(latestVersion) : null,
@@ -896,7 +898,7 @@ function serializeConfigObject(row: ConfigObjectRow, latestVersion: ConfigObject
     searchText: row.searchText,
     sourceMode: row.sourceMode,
     status: row.status,
-    title: row.title,
+    title: recovered?.title ?? row.title,
     updatedAt: row.updatedAt.toISOString(),
   }
 }
@@ -7078,34 +7080,6 @@ function importableGithubPathsForMapping(input: {
     return matchingBlobs.filter((entry) => entry.path.endsWith(".md"))
   }
   return matchingBlobs
-}
-
-function parseMarkdownFrontmatter(rawSourceText: string): { body: string; data: Record<string, string> } {
-  const match = rawSourceText.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/)
-  if (!match) {
-    return { body: rawSourceText, data: {} }
-  }
-
-  const [, yaml, body] = match
-  const data: Record<string, string> = {}
-  for (const line of yaml.split(/\r?\n/)) {
-    const trimmed = line.trim()
-    if (!trimmed || trimmed.startsWith("#")) continue
-    const colonIndex = trimmed.indexOf(":")
-    if (colonIndex === -1) continue
-    const key = trimmed.slice(0, colonIndex).trim()
-    let value = trimmed.slice(colonIndex + 1).trim()
-    if (value.length > 1) {
-      const first = value[0]
-      const last = value[value.length - 1]
-      if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
-        value = value.slice(1, -1)
-      }
-    }
-    if (!key || !value) continue
-    data[key] = value
-  }
-  return { body: body ?? "", data }
 }
 
 function importedObjectMetadata(input: { objectType: ConnectorMappingRow["objectType"]; path: string; rawSourceText: string }) {

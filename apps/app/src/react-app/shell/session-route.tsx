@@ -1802,12 +1802,14 @@ export function SessionRoute() {
     return [{ id: "openwork:side-question", name: SIDE_QUESTION_COMMAND, description: t("side_question.command_description"), source: "command" }, ...commands];
   }, [engineReloadVersion, opencodeClient, selectedWorkspaceRoot, sideQuestionsEnabled]);
 
+  const pluginAgents = useOrgFeature("pluginAgents");
   const listAgents = useCallback(async () => {
     void engineReloadVersion;
     if (!opencodeClient) return [];
+    if (pluginAgents && isOpencodeV2Client(opencodeClient)) await opencodeClient.discoverPluginAgents();
     const list = unwrap(await opencodeClient.app.agents());
     return list.filter(isLibraryAgent);
-  }, [engineReloadVersion, opencodeClient]);
+  }, [engineReloadVersion, opencodeClient, pluginAgents]);
 
   const handleOpenSettings = useCallback((route = "/settings/general", workspaceId = sidebarActiveWorkspaceId) => {
     const sessionId = workspaceId === sidebarActiveWorkspaceId ? connectSessionId : null;

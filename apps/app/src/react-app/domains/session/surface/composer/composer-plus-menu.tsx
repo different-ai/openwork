@@ -167,6 +167,7 @@ function ItemIcon(props: { item: PlusMenuItem }) {
     case "command":
       return <Terminal className={iconClass} aria-hidden="true" />;
     case "plugin-file":
+      return item.file.objectType === "agent" ? <Bot className={iconClass} aria-hidden="true" /> : <FileText className={iconClass} aria-hidden="true" />;
     case "file":
       return <FileText className={iconClass} aria-hidden="true" />;
     case "manage":

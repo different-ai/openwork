@@ -7,7 +7,7 @@ import {
   writeConnectState,
 } from "../connect-state.js";
 import type { CloudMcpLiveStatusObserver } from "../cloud-mcp-health.js";
-import { readOpenWorkConnectSkillContent, readOpenWorkConnectSkillContents, readOpenWorkConnectSkillIndex, readOpenWorkConnectSkillSource, renderOpenWorkConnectSkillInstruction } from "../connect-skill-catalog.js";
+import { readOpenWorkConnectAgents, readOpenWorkConnectSkillContent, readOpenWorkConnectSkillContents, readOpenWorkConnectSkillIndex, readOpenWorkConnectSkillSource, renderOpenWorkConnectSkillInstruction } from "../connect-skill-catalog.js";
 import { cloudSkillFoldersRoot } from "../cloud-skill-folders-root.js";
 import { managedDesktopPolicy } from "../managed-desktop-policy.js";
 import { MCP_SERVER_SKILL_ID_PREFIX, readMcpServerSkillCatalog, readMcpServerSkillContent } from "../mcp-server-skill-catalog.js";
@@ -293,6 +293,10 @@ export function registerCoreRoutes(options: RegisterCoreRoutesOptions): void {
       schemaVersion: 1,
       ...(await getConnectSnapshot(config, { ...connectSnapshotBaseOptions, ...connectSnapshotOptionsFromQuery(ctx.url) })),
     });
+  });
+
+  addRoute(routes, "GET", "/experimental/connect/agents", "client", async () => {
+    return jsonResponse(await readOpenWorkConnectAgents(config));
   });
 
   addRoute(routes, "GET", "/experimental/connect/skills", "client", async (ctx) => {

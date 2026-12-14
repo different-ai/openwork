@@ -28,7 +28,7 @@ import { runMediaTool } from "./media-tools.js";
 
 const contextInput = z.object({ topic: z.enum(OPENWORK_CONTEXT_TOPICS).optional() });
 const requestSchema = z.object({
-  name: z.enum(["openwork_context", "openwork_query", "openwork_execute", "openwork_skills", "openwork_skill_read", "openwork_skill_folder", "openwork_mcp_skills", "openwork_mcp_skill_read", "openwork_mcp_events", "openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", "openwork_slack_upload", "openwork_media_status", "read_audio", "read_video", ASK_WITHOUT_WAITING, ASK_FORM, ...DRIVE_FILE_ACTIONS]),
+  name: z.enum(["openwork_context", "openwork_query", "openwork_execute", "openwork_agents", "openwork_skills", "openwork_skill_read", "openwork_skill_folder", "openwork_mcp_skills", "openwork_mcp_skill_read", "openwork_mcp_events", "openwork_drive_upload", "openwork_gmail_draft", "openwork_outlook_draft", "openwork_slack_upload", "openwork_media_status", "read_audio", "read_video", ASK_WITHOUT_WAITING, ASK_FORM, ...DRIVE_FILE_ACTIONS]),
   input: z.unknown(),
   sessionId: z.string().max(256).optional(),
   caller: z.object({
@@ -335,6 +335,9 @@ export async function createV2ContextBridge(
           return reply === "always" ? "always" : "once";
         });
       };
+      if (call.name === "openwork_agents") {
+        return Response.json(await read("/experimental/connect/agents"));
+      }
       if (call.name === "openwork_skills") {
         const force = isRecord(call.input) && call.input.force === true;
         return Response.json(await read(force ? "/experimental/connect/skills?force=1" : "/experimental/connect/skills"));

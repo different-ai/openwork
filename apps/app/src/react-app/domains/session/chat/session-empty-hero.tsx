@@ -121,15 +121,17 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
 
   useEffect(() => {
     const seed = () => {
-      const draft = consumePendingChatSeed();
-      if (draft === null) return;
-      setPrompt(draft);
+      if (!props.composer) return;
+      const pending = consumePendingChatSeed();
+      if (!pending) return;
+      if (pending.agent) props.composer.onSelectAgent(pending.agent);
+      if (pending.draft) setPrompt(pending.draft);
       window.dispatchEvent(new Event("openwork:focusPrompt"));
     };
     seed();
     window.addEventListener(pendingChatSeedEvent, seed);
     return () => window.removeEventListener(pendingChatSeedEvent, seed);
-  }, []);
+  }, [props.composer, setPrompt]);
 
   const onFreeStarterModel = props.composer?.selectedModel.providerID === DEFAULT_MODEL.providerID;
   const showModelsHint =
