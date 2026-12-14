@@ -19,7 +19,7 @@ alone does not. Gateway here means `ee/apps/gateway`, not the separate
 `den-gateway` web edge application.
 See [Gateway configuration and stable contracts](../../../ee/apps/gateway/README.md).
 - shared ConfigMap and Secret templating
-- optional Ingress for web and API hosts
+- optional Ingress for Den Web, Den API, AI Gateway and Workbot
 - pre-install/pre-upgrade migration Job scaffold
 
 ## Gateway Compatibility (Chart 0.2.0)
@@ -65,9 +65,9 @@ Helm's deletion operator, not a supported chart clear value here.
 
 The `*-inference` Service, Deployment, container name, selectors and default
 `ghcr.io/different-ai/openwork-inference` repository are unchanged. Existing Den
-web/API ingress hosts and resource names are untouched. This chart does not
-create Gateway ingress automatically: provision a desktop-reachable TLS endpoint
-using your existing ingress/mesh or `gateway.service` load balancer settings.
+web/API ingress hosts and resource names are untouched. Gateway Ingress is
+[opt-in](#ai-gateway-ingress). Leave it off to keep your existing ingress, mesh,
+or `gateway.service` load balancer settings.
 
 Explicit enablement with an existing Secret:
 
@@ -581,6 +581,40 @@ Provider-specific starter guides:
 `ingress.enabled=true` only emits Kubernetes `Ingress` resources; it does not
 install an ingress controller. Use it only when the cluster already has a
 compatible provider ingress controller.
+
+### AI Gateway Ingress
+
+Set `inference.ingress.enabled: true` to expose the existing `*-inference`
+Service through its named `http` port. The Ingress is independent of the Den
+Web and Den API Ingress and is off by default. It requires the Gateway Service
+(`gateway.enabled: true`, the Standard profile, or legacy `inference.enabled:
+true` without a canonical disable).
+
+```yaml
+config:
+  public:
+    gatewayPublicBaseUrl: https://gateway.example.com
+inference:
+  ingress:
+    enabled: true
+    className: your-ingress-class
+    tls:
+      - hosts: [gateway.example.com]
+        secretName: gateway-tls
+```
+
+`inference.ingress.host` overrides the hostname derived from
+`config.public.gatewayPublicBaseUrl`. Set it to a DNS hostname without a scheme,
+port or path. TLS uses the same `hosts` and `secretName` list as `ingress.tls`.
+Keep DNS, TLS hosts and the public URL aligned for clients. Routing defaults to
+`path: /` and `pathType: Prefix`, with no path rewrite configured by the chart.
+
+`inference.ingress.annotations` is empty by default. Add annotations supported
+by your controller if needed, for example to allow 32 MiB request bodies for
+image-heavy requests. There is no portable Ingress annotation for this limit.
+The community [ingress-nginx controller retired in March 2026](https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/).
+The Kubernetes `networking.k8s.io/v1` Ingress API still works with maintained
+controllers. Gateway API `HTTPRoute` support is planned as a follow-up.
 
 Published self-host planning pages:
 

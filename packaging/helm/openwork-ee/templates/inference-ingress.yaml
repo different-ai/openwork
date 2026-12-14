@@ -1,0 +1,52 @@
+{{- $ingress := .Values.inference.ingress | default dict -}}
+{{- if $ingress.enabled -}}
+{{- $gateway := include "openwork-ee.gateway" . | fromYaml -}}
+{{- if not $gateway.enabled -}}
+{{- fail "inference.ingress.enabled=true requires the inference Service: enable gateway.enabled or inference.enabled (gateway.enabled takes precedence)" -}}
+{{- end -}}
+{{- $host := $ingress.host | default "" -}}
+{{- $message := "inference.ingress.host must be a valid DNS hostname without a scheme, port, path or whitespace" -}}
+{{- if not $host -}}
+{{- $message = "inference.ingress.enabled=true requires inference.ingress.host or a valid DNS hostname in config.public.gatewayPublicBaseUrl" -}}
+{{- $publicUrl := .Values.config.public.gatewayPublicBaseUrl | default "" -}}
+{{- /* Match the URL authority without passing malformed URLs into urlParse. */ -}}
+{{- $pattern := `^https?://([a-zA-Z0-9.-]+)(:[0-9]{1,5})?([/?#][^[:space:]]*)?$` -}}
+{{- if not (and (kindIs "string" $publicUrl) (regexMatch $pattern $publicUrl)) -}}{{- fail $message -}}{{- end -}}
+{{- $port := regexReplaceAll $pattern $publicUrl "${2}" | trimPrefix ":" -}}
+{{- if and $port (or (lt (atoi $port) 1) (gt (atoi $port) 65535)) -}}{{- fail $message -}}{{- end -}}
+{{- $host = regexReplaceAll $pattern $publicUrl "${1}" | lower -}}
+{{- end -}}
+{{- $label := `[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?` -}}
+{{- if or (gt (len $host) 253) (not (regexMatch (printf `^%s(\.%s)*$` $label $label) $host)) (regexMatch `^([0-9]+\.){3}[0-9]+$` $host) -}}
+{{- fail $message -}}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "openwork-ee.inferenceServiceName" . }}
+  labels:
+    {{- include "openwork-ee.componentLabels" (dict "root" . "component" "inference") | nindent 4 }}
+  {{- with $ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $ingress.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  {{- with $ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: {{ $ingress.path | default "/" | quote }}
+            pathType: {{ $ingress.pathType | default "Prefix" | quote }}
+            backend:
+              service:
+                name: {{ include "openwork-ee.inferenceServiceName" . }}
+                port:
+                  name: http
+{{- end }}

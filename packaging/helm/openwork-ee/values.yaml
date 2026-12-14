@@ -435,6 +435,15 @@ inference:
     annotations: {}
     loadBalancerClass: ""
     loadBalancerSourceRanges: []
+  # Opt-in public routing to the Service. Does not install an Ingress controller.
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: "" # Falls back to the hostname in config.public.gatewayPublicBaseUrl.
+    path: /
+    pathType: Prefix
+    tls: []
   containerPort: 8791
   env: {}
   podAnnotations: {}
