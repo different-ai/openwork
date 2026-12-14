@@ -33,6 +33,19 @@ export const DEN_READ_ATTEMPT_TIMEOUT_MS = 10_000;
 const DEN_READ_MAX_ATTEMPTS = 2;
 export const DEN_READ_RETRY_DELAY_MS = 1_000;
 export const DEN_READ_RETRY_MAX_DELAY_MS = 8_000;
+const PRIVATE_VALUE_POLICY_MS = 30_000;
+
+type PrivateValuePolicy = {
+  enabled: boolean;
+  scope: { baseUrl: string; organizationId: string; memberId: string } | null;
+  rules: AgentPermissionRule[];
+  layers: PrivateValueLayers | null;
+};
+
+type PrivateValuePolicyCache = {
+  confirmed?: { expiresAt: number; policy: PrivateValuePolicy };
+  pending?: Promise<PrivateValuePolicy>;
+};
 
 export function denReadRetryDelayMs(attempt: number, random: () => number = Math.random): number {
   const retryIndex = Math.max(0, attempt - 2);
@@ -143,6 +156,7 @@ class ManagedDesktopPolicy {
     if (current && (current.orgId !== session.orgId || current.baseUrl !== session.baseUrl)) setRunnerCredential(this.config, null);
     if (!current || sessionKey(current) !== sessionKey(session)) {
       this.generation++;
+      this.invalidatePrivateValuePolicy();
       const generation = this.generation;
       this.session = session;
       this.desktopUpdateRefreshAt = 0;
@@ -171,6 +185,7 @@ class ManagedDesktopPolicy {
     setRunnerCredential(this.config, null);
     this.resetSandboxAuthority();
     this.generation++;
+    this.invalidatePrivateValuePolicy();
     this.installed = undefined;
     this.lastKnown = undefined;
     this.onV2OnlyChange?.(false);
@@ -638,12 +653,34 @@ class ManagedDesktopPolicy {
     return this.organizationFeatureEnabled("privateValues");
   }
 
-  async privateValuePolicy(): Promise<{
-    enabled: boolean;
-    scope: { baseUrl: string; organizationId: string; memberId: string } | null;
-    rules: AgentPermissionRule[];
-    layers: PrivateValueLayers | null;
-  }> {
+  private privateValuePolicyCache: PrivateValuePolicyCache = {};
+
+  private invalidatePrivateValuePolicy() {
+    this.privateValuePolicyCache = {};
+  }
+
+  privateValuePolicy({ cached = false } = {}): Promise<PrivateValuePolicy> {
+    const cache = this.privateValuePolicyCache;
+    if (cached && cache.confirmed && cache.confirmed.expiresAt > performance.now()) return Promise.resolve(cache.confirmed.policy);
+    if (cached && cache.pending) return cache.pending;
+    const generation = this.generation;
+    const read = this.readPrivateValuePolicy().then((policy) => {
+      this.identityChanged(generation);
+      if (cache.pending === read) {
+        cache.confirmed = policy.enabled ? { policy, expiresAt: performance.now() + PRIVATE_VALUE_POLICY_MS } : undefined;
+      }
+      return policy;
+    }, (error: unknown) => {
+      if (cache.pending === read) cache.confirmed = undefined;
+      throw error;
+    }).finally(() => {
+      if (cache.pending === read) cache.pending = undefined;
+    });
+    cache.pending = read;
+    return read;
+  }
+
+  private async readPrivateValuePolicy(): Promise<PrivateValuePolicy> {
     const session = this.session;
     const generation = this.generation;
     const off = { enabled: false, scope: null, rules: [], layers: null };

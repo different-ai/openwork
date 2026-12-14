@@ -46,7 +46,6 @@ function host({ rules = [], enabled = true, own = {}, answer = YES } = {}) {
     },
     onRecord: (record) => state.records.push(record),
     now: () => state.clock,
-    policyMs: 1_000,
   });
   const approve = (fills, site = SITE) => values.approve("chat", { site, fills }, new AbortController().signal);
   return { values, state, approve };
@@ -99,13 +98,12 @@ test("the programs named as sources outlive a restart, by file name only", async
   await rm(dir, { recursive: true, force: true });
 });
 
-test("the organization's answer is read again after its time, and a rollout that turns off stops fills", async () => {
+test("a rollout that turns off stops fills without waiting for a desktop cache", async () => {
   const { approve, state, values } = host();
+  assert.equal(await values.enabled(), true);
   assert.equal((await approve([BW])).approved, true);
   state.policy = { enabled: false, rules: [] };
-  state.clock = 999;
-  assert.equal(await values.enabled(), true);
-  state.clock = 1_000;
+  assert.equal(await values.enabled(), false);
   assert.equal((await approve([BW])).approved, false);
   assert.equal(state.asked.length, 1);
 });

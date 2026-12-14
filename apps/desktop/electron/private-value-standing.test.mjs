@@ -41,7 +41,6 @@ async function world({ rules = [DENY_TERMINAL], scope = MEMBER, enabled = true, 
     onRecord: (record) => state.records.push(record),
     onEvent: (event) => state.events.push(event),
     now: () => 0,
-    policyMs: 0,
   });
   const approve = (fills, site = SITE, sessionId = "chat") => values.approve(sessionId, { site, fills }, new AbortController().signal);
   const use = (target, fills, sessionId = "chat") => values.approve(sessionId, { use: target, fills, workspace: HOME }, new AbortController().signal);
