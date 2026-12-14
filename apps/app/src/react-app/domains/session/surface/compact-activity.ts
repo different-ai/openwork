@@ -2,7 +2,8 @@ import { isToolUIPart } from "ai"
 import type { PrivateValueReceipt } from "@openwork/types/desktop-ipc"
 import { isTaskToolPart } from "@/lib/build-in-tools"
 import type { AnyToolPart } from "@/lib/tool-aggregate"
-import { foldedActivity, commandGroup } from "./folded-activity"
+import { isToolPartInFlight } from "@/lib/tool-activity"
+import { commandGroup, currentActionLabel, turnRecap } from "./folded-activity"
 import { getMessageCreated, isMessageGroup, type UIMessageWithIndex, type groupMessages } from "@/components/chat/utils"
 import { PrivateValueReceiptList } from "../computer/private-value-receipts"
 
@@ -30,37 +31,28 @@ export function receiptsByTurn(items: ReturnType<typeof groupMessages>, receipts
 }
 
 export function compactLiveSteps(items: UIMessageWithIndex[], tracked: ReadonlySet<string>, canFold: (part: AnyToolPart) => boolean, receiptCount: number, describe: (part: AnyToolPart) => string) {
-  const steps: UIMessageWithIndex[] = []
+  const latest = new Map<string, AnyToolPart>()
+  for (const { message } of items) {
+    for (const part of message.parts) if (isToolUIPart(part)) latest.set(part.toolCallId, part)
+  }
+  const calls: AnyToolPart[] = []
   const visible: UIMessageWithIndex[] = []
-  const calls = new Map<string, AnyToolPart>()
   for (const item of items) {
     const { message } = item
-    const routine = message.parts.filter((part): part is AnyToolPart => {
-      if (!isToolUIPart(part) || (part.state !== "output-available" && part.state !== "input-available")) return false
-      if (isTaskToolPart(part) && !tracked.has(part.toolCallId) && part.state !== "output-available") return false
-      if (!canFold(part)) return false
-      calls.set(part.toolCallId, part)
-      return true
+    const parts = message.parts.filter(part => {
+      if (!isToolUIPart(part)) return true
+      if (latest.get(part.toolCallId) !== part) return false
+      latest.delete(part.toolCallId)
+      if (part.state !== "output-available" && !isToolPartInFlight(part)) return true
+      if (isTaskToolPart(part) && !tracked.has(part.toolCallId) && isToolPartInFlight(part)) return true
+      if (!canFold(part)) return true
+      calls.push(part)
+      return false
     })
-    if (!routine.length) {
-      visible.push(item)
-      continue
-    }
-    const selected = new Set<typeof message.parts[number]>(routine)
-    const rest = message.parts.filter(part => !selected.has(part))
-    steps.push({ ...item, message: { ...message, id: `${message.id}:steps`, parts: routine } })
-    if (rest.length) visible.push({ ...item, message: { ...message, parts: rest } })
+    if (parts.length === message.parts.length) visible.push(item)
+    else if (parts.length) visible.push({ ...item, message: { ...message, parts } })
   }
-  const label = foldedActivity([...calls.values()], describe)
-  const count = calls.size
-  const hasReceipt = (part: UIMessageWithIndex["message"]["parts"][number]) =>
-    part.type === "dynamic-tool" && part.toolName === "use_private_values" && part.state === "output-available"
-  if (!receiptCount || steps.reduce((total, item) => total + item.message.parts.filter(hasReceipt).length, 0) !== receiptCount) {
-    return { steps, visible, count, label }
-  }
-  const distinct = steps.flatMap(item => {
-    const parts = item.message.parts.filter(part => !hasReceipt(part))
-    return parts.length ? [{ ...item, message: { ...item.message, parts } }] : []
-  })
-  return { steps: distinct, visible, count, label }
+  const hasReceipt = (part: AnyToolPart) => part.type === "dynamic-tool" && part.toolName === "use_private_values" && part.state === "output-available"
+  const steps = receiptCount && calls.filter(hasReceipt).length === receiptCount ? calls.filter(part => !hasReceipt(part)) : calls
+  return { steps, visible, count: calls.length, label: turnRecap(calls, describe), current: currentActionLabel(calls, describe) }
 }

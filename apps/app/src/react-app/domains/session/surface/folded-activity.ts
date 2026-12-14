@@ -30,30 +30,59 @@ export function commandGroup(input: unknown) {
   return null
 }
 
-function together(labels: string[]) {
-  const [first, second] = [...new Set(labels)].filter((label, index) => index === 0 || !/^(?:Ran|Running) (?:a command|\d+ commands)$|^Private value activity$/.test(label))
-  if (!first || !second || first === second || first.length + second.length > 86) return first
-  return `${first}, ${second.charAt(0).toLowerCase()}${second.slice(1)}`
+type Describe = (part: AnyToolPart) => string
+type Clause = { label: string; priority: number; count: number }
+
+export function currentActionLabel(parts: readonly AnyToolPart[], describe: Describe): string | undefined {
+  const part = parts.findLast(isToolPartInFlight)
+  if (!part) return
+  const label = rankedClauses([part], describe, "live")[0]?.label.trim().replace(/\.+$/, "")
+  if (!label || label === getToolName(part) || label === part.toolCallId || /[{}]|^\[/.test(label)) return "Working"
+  return label.charAt(0).toUpperCase() + label.slice(1)
 }
 
-export function foldedActivity(parts: readonly AnyToolPart[], describe: (part: AnyToolPart) => string) {
+export function turnRecap(parts: readonly AnyToolPart[], describe: Describe): string | undefined {
+  const calls = new Map<string, AnyToolPart>()
+  for (const part of parts) {
+    calls.set(part.toolCallId, part.state === "input-streaming" || part.state === "input-available"
+      ? { ...part, state: "output-available", output: undefined } : part)
+  }
+  return together(rankedClauses([...calls.values()], describe, "recap"), calls.size)
+}
+
+export function foldedActivity(parts: readonly AnyToolPart[], describe: Describe) {
+  return together(rankedClauses(parts, describe, "folded"))
+}
+
+function together(clauses: Clause[], total?: number) {
+  const first = clauses[0]
+  if (!first) return
+  const next = clauses.find(({ label }) => label !== first.label && !/^(?:Ran|Running) (?:a command|\d+ commands)$|^Private value activity$/.test(label))
+  const second = next && first.label.length + next.label.length <= 86 ? next : undefined
+  const label = second ? `${first.label}, ${second.label.charAt(0).toLowerCase()}${second.label.slice(1)}` : first.label
+  const more = total === undefined ? 0 : total - first.count - (second?.count ?? 0)
+  return more ? `${label}${second ? "," : ""} and ${more} more ${more === 1 ? "step" : "steps"}` : label
+}
+
+function rankedClauses(parts: readonly AnyToolPart[], describe: Describe, mode: "live" | "recap" | "folded") {
   const buckets = new Map<string, AnyToolPart[]>()
   for (const part of parts) {
     const name = getToolName(part)
-    const kind = getToolFamily(part) ?? (name.startsWith("browser_") ? "browser" : name)
+    const tool = name === "search" && mode !== "folded" ? "capability-search" : name
+    const kind = getToolFamily(part) ?? (name.startsWith("browser_") ? "browser" : tool)
     const group = buckets.get(kind) ?? []
     group.push(part)
     buckets.set(kind, group)
   }
-  const candidates: { label: string; priority: number }[] = []
+  const candidates: Clause[] = []
   for (const [kind, group] of buckets) {
     const active = group.findLast(isToolPartInFlight)
     const last = active ?? group.at(-1)
     if (!last) continue
-    const add = (label: string | null | undefined, priority: number, running = Boolean(active)) => {
-      if (label) candidates.push({ label, priority: priority + (running ? 100 : 0) })
-    }
     const n = group.length
+    const add = (label: string | null | undefined, priority: number, running = Boolean(active), count = n) => {
+      if (label) candidates.push({ label, priority: priority + (running ? 100 : 0), count })
+    }
     switch (kind) {
       case "edit": case "read": case "search":
         add(fileActivityLabel(group, Boolean(active)), kind === "edit" ? 90 : kind === "read" ? 35 : 30)
@@ -63,37 +92,42 @@ export function foldedActivity(parts: readonly AnyToolPart[], describe: (part: A
       case "webfetch": add(`${active ? "Reading" : "Read"} ${n === 1 ? "a web page" : `${n} web pages`}`, 70); break
       case "websearch": add(`${active ? "Searching" : "Searched"} the web${n > 1 ? ` (${n} searches)` : ""}`, 72); break
       case "command": case "shell": {
+        if (mode === "live") {
+          add(commandIntent(last.input, true) ?? "Running a command", 1)
+          break
+        }
         const targets = new Set<string>()
-        const intents = new Map<string, AnyToolPart>()
-        let searches = 0
+        const intents = new Map<string, { part: AnyToolPart; count: number }>()
         for (const part of group) {
           const intent = commandIntent(part.input, false)
           if (!intent) continue
-          if (intent === "Searched code") searches++
           if (intent === "Read files") {
             const subject = inspectionSubject(part.input)
             if (subject) targets.add(subject)
           }
-          if (!intents.has(intent) || isToolPartInFlight(part)) intents.set(intent, part)
+          const entry = intents.get(intent) ?? { part, count: 0 }
+          entry.count++
+          if (isToolPartInFlight(part)) entry.part = part
+          intents.set(intent, entry)
         }
-        if (targets.size) {
-          const reading = active && commandIntent(active.input, false) === "Read files"
-          add(`${reading ? "Reviewing" : "Reviewed"} ${[...targets].slice(0, 2).join(" and ")}`, 64, Boolean(reading))
-          intents.delete("Read files")
-        }
-        for (const [intent, part] of intents) {
+        for (const [intent, { part, count }] of intents) {
+          if (intent === "Read files" && targets.size) {
+            const reading = active && commandIntent(active.input, false) === intent
+            add(`${reading ? "Reviewing" : "Reviewed"} ${[...targets].slice(0, 2).join(" and ")}`, 64, Boolean(reading), count)
+            continue
+          }
           const running = isToolPartInFlight(part)
           const label = commandIntent(part.input, running)
           const priority = /tests|checks|types|code style|a build/.test(intent) ? 80 : intent === "Searched code" ? 44 : 25
-          add(searches > 1 && intent === "Searched code" ? `${running ? "Running" : "Ran"} ${searches} code searches` : label, priority, running)
+          add(count > 1 && intent === "Searched code" ? `${running ? "Running" : "Ran"} ${count} code searches` : label, priority, running, count)
         }
-        if (!intents.size && !targets.size) add(`${active ? "Running" : "Ran"} ${n === 1 ? "a command" : `${n} commands`}`, 1, false)
+        if (!intents.size) add(`${active ? "Running" : "Ran"} ${n === 1 ? "a command" : `${n} commands`}`, 1, false)
         break
       }
-      case "use_private_values": add("Private value activity", 3); break
+      case "use_private_values": add(mode === "live" ? "Using private values" : "Private value activity", 3); break
       case "skill": add(n === 1 ? describe(last) : `Used ${n} skills`, 10); break
-      default: add(describe(last), 68)
+      default: add(describe(last), 68, Boolean(active), 1)
     }
   }
-  return together(candidates.sort((a, b) => b.priority - a.priority).map(item => item.label))
+  return candidates.sort((a, b) => b.priority - a.priority)
 }

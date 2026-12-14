@@ -76,6 +76,7 @@ import {
   DescriptiveButtonTitle,
 } from "@/components/descriptive-button"
 import { Button, buttonVariants } from "@/components/ui/button"
+import { DotMatrixLoader } from "@/components/ui/dot-matrix-loader"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -186,7 +187,7 @@ export const ActivityLayoutContext = React.createContext<{
     turns: Map<string, PrivateValueReceipt[]>; unassigned: PrivateValueReceipt[]
   }
   compactLiveSteps: (items: UIMessageWithIndex[], tracked: ReadonlySet<string>, canFold: (part: AnyToolPart) => boolean, receiptCount: number, describe: (part: AnyToolPart) => string) => {
-    steps: UIMessageWithIndex[]; visible: UIMessageWithIndex[]; count: number; label: string | undefined
+    steps: AnyToolPart[]; visible: UIMessageWithIndex[]; count: number; label: string | undefined; current: string | undefined
   }
   ReceiptList: React.ComponentType<{ sessionId: string; receipts: readonly PrivateValueReceipt[] }>
 } | null>(null)
@@ -1275,14 +1276,6 @@ const NO_WAITS: WaitInterval[] = []
 type WorkingModel = { label: string; providerId?: string }
 const LiveClockContext = React.createContext<{ elapsed: number; model: WorkingModel | null } | null>(null)
 
-function LiveClock() {
-  const clock = React.useContext(LiveClockContext)
-  if (!clock || clock.elapsed < 1) return null
-  return <span title={clock.model?.label} className="ms-1 shrink-0 tabular-nums text-muted-foreground">
-    {`in ${formatElapsedSeconds(clock.elapsed)}`}
-  </span>
-}
-
 const LoadingMessage = React.memo(({ elapsedSeconds, starting, model = null }: {
   elapsedSeconds: number
   starting: boolean
@@ -1498,31 +1491,34 @@ function needsLiveRow(part: DynamicToolUIPart) {
     || Boolean(skillShareRequest(part) || remoteThreadFromToolPart(part) || credentialPromptCall(part))
 }
 
-function RoutineHistory({ steps }: { steps: UIMessageWithIndex[] }) {
+function RoutineHistory({ steps }: { steps: AnyToolPart[] }) {
   const layout = React.useContext(ActivityLayoutContext)
   const groups = new Map<string, AnyToolPart[]>()
-  for (const { message } of steps) {
-    for (const part of message.parts) {
-      if (!isToolUIPart(part)) continue
-      const family = isBashToolPart(part) ? layout?.commandGroup(part.input) ?? "workspace"
-        : isAggregatableToolPart(part) ? "workspace"
-        : isTaskToolPart(part) ? "agent calls"
-        : isSkillToolPart(part) ? "skills"
-        : part.type === "dynamic-tool" && part.toolName.startsWith("browser_") ? "browser actions"
-        : "other actions"
-      const group = groups.get(family) ?? []
-      group.push(part)
-      groups.set(family, group)
+  const running: [string, AnyToolPart[]][] = []
+  for (const part of steps) {
+    const family = isBashToolPart(part) ? layout?.commandGroup(part.input) ?? "workspace"
+      : isAggregatableToolPart(part) ? "workspace"
+      : isTaskToolPart(part) ? "agent calls"
+      : isSkillToolPart(part) ? "skills"
+      : part.type === "dynamic-tool" && part.toolName.startsWith("browser_") ? "browser actions"
+      : "other actions"
+    if (isToolPartInFlight(part)) {
+      running.push([family, [part]])
+      continue
     }
+    const group = groups.get(family) ?? []
+    group.push(part)
+    groups.set(family, group)
   }
   return <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-2 md:px-10">
-    {[...groups].map(([family, parts]) => {
+    {[...groups, ...running].map(([family, parts]) => {
+      const key = parts[0]?.toolCallId ?? family
       if (family === "workspace" || family === "file inspections" || family === "code searches") {
         const groupLabel = family === "workspace" ? undefined : `${parts.length} ${family}`
-        return <ToolAggregateGroup key={family} messageId={parts[0]?.toolCallId ?? family} parts={parts} groupLabel={groupLabel} className="w-full" />
+        return <ToolAggregateGroup key={key} messageId={key} parts={parts} groupLabel={groupLabel} className="w-full" />
       }
       const rows = parts.map(part => <ToolMessage key={part.toolCallId} part={part} />)
-      if (parts.length < 3) return <React.Fragment key={family}>{rows}</React.Fragment>
+      if (parts.length < 3) return <React.Fragment key={key}>{rows}</React.Fragment>
       return <Collapsible key={family} data-activity-family={family}>
         <CollapsibleTrigger className="group flex min-h-5 cursor-pointer items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
           {parts.length} {family}
@@ -1536,50 +1532,61 @@ function RoutineHistory({ steps }: { steps: UIMessageWithIndex[] }) {
   </div>
 }
 
-function liveStepLabel(part: AnyToolPart, connectors: Parameters<typeof resolveConnectorToolIdentity>[1]) {
+function liveStepLabel(part: AnyToolPart, connectors: Parameters<typeof resolveConnectorToolIdentity>[1]): string {
   const running = isToolPartInFlight(part)
   if (isSkillToolPart(part)) return running ? "Loading a skill" : "Used a skill"
   if (isTodoWriteToolPart(part)) return running ? "Updating the plan" : "Updated the plan"
   if (isLspToolPart(part)) return running ? "Checking code" : "Checked code"
   if (part.type !== "dynamic-tool") return "Activity"
   const calls = codeModeToolCalls(part)
-  const serviceName = (call: DynamicToolUIPart) => resolveConnectorToolIdentity(call, connectors)?.name ?? getCapabilityCallSentence(call).service
-  if (calls) return codeModeSummary(calls, { running, failed: false, serviceName })
-  const sentence = openWorkNativeSentence(part) ?? getCapabilityCallSentence(part, { includeQuery: false, connectionName: resolveConnectorToolIdentity(part, connectors)?.name })
+  if (calls) {
+    const current = running && calls.findLast(isToolPartInFlight)
+    if (current) return liveStepLabel(current, connectors)
+    const serviceName = (call: DynamicToolUIPart) => resolveConnectorToolIdentity(call, connectors)?.name ?? getCapabilityCallSentence(call).service
+    return codeModeSummary(running ? [] : calls, { running, failed: false, serviceName })
+  }
+  const sentence = openWorkNativeSentence(part, { includeQuery: false }) ?? getCapabilityCallSentence(part, { includeQuery: false, connectionName: resolveConnectorToolIdentity(part, connectors)?.name })
   return running ? sentence.present : sentence.past
 }
 
-function StepRun({ label, count, duration, children, compact = false, live = false, receipts = NO_RECEIPTS, sessionId }: {
-  label: string; count?: string | null; duration?: string | null; children: React.ReactNode; compact?: boolean; live?: boolean
-  receipts?: readonly PrivateValueReceipt[]; sessionId: string
+function StepRun({ label: recap, current, count, duration, children, compact = false, live = false, standaloneTask, receipts = NO_RECEIPTS, sessionId }: {
+  label: string; current?: string; count?: string | null; duration?: string | null; children: React.ReactNode; compact?: boolean; live?: boolean
+  standaloneTask?: boolean; receipts?: readonly PrivateValueReceipt[]; sessionId: string
 }) {
   const ReceiptList = React.useContext(ActivityLayoutContext)?.ReceiptList
+  const [open, setOpen] = React.useState(false)
+  if (compact && live && !count && !receipts.length) return null
+  const clock = compact && live && !standaloneTask ? React.use(LiveClockContext) : null
+  const label = compact && live ? current ?? (clock ? "Working" : recap) : recap
   const unfinished = receipts.filter(receipt => receipt.failed).length
   const receiptLabel = receipts.length ? `Private values used${unfinished ? ` · ${unfinished} unfinished` : ""}` : null
-  const summary = compact ? [label, count, duration, receiptLabel].filter(Boolean).join(" · ") : label
-  const [open, setOpen] = React.useState(false)
+  const summary = clock ? `${label}, in progress${unfinished ? `, ${unfinished} unfinished` : ""}`
+    : compact ? [label, count, duration, receiptLabel].filter(Boolean).join(" · ") : label
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} className={cn("flex w-full flex-col gap-2", compact && live && "-mt-1")}>
       <div className="mx-auto flex w-full max-w-3xl px-2 md:px-10">
         <CollapsibleTrigger
           className={cn("group flex min-h-6 min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground", compact && "w-fit max-w-full gap-1.5 text-sm focus-visible:outline-offset-2 motion-reduce:transition-none")}
-          data-compact-live={live && compact ? "" : undefined}
+          data-compact-live={clock ? "" : undefined}
           aria-label={`${summary}${!compact && count ? `, ${count}` : ""}. ${open ? "Hide steps" : "Show steps"}`}
           data-testid={live ? "live-work-rail" : "completed-work-rail"}
           onClick={() => { if (compact && !open) markFeatureUsed("compactChatActivity") }}
         >
           {compact ? <>
-            <span data-activity-label="" className="min-w-0 text-start wrap-anywhere leading-5">{label}</span>
+            {clock && <DotMatrixLoader label="Working" aria-hidden="true" className="size-3 text-muted-foreground" />}
+            <span data-activity-label="" className={cn("min-w-0 text-start wrap-anywhere leading-5", clock && "truncate")}>{label}</span>
             {unfinished > 0 && <span className="shrink-0 text-muted-foreground">({unfinished} unfinished)</span>}
+            {clock && <span role="timer" aria-live="off" title={clock.model?.label} className="shrink-0 tabular-nums text-muted-foreground/80">{formatElapsedSeconds(clock.elapsed)}</span>}
           </> : <span className="text-start">{summary}</span>}
           <TrailingChevron open={open} />
         </CollapsibleTrigger>
+        {compact && <span role="status" className="sr-only">{clock ? "Working" : ""}</span>}
       </div>
       <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height,opacity] duration-200 ease-out data-starting-style:h-0 data-ending-style:h-0 data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none [&[hidden]:not([hidden='until-found'])]:hidden">
         <div className={compact ? "relative mx-auto max-w-3xl space-y-2 ps-4 text-sm text-muted-foreground before:absolute before:inset-y-0 before:start-2 before:w-px before:bg-foreground/10 md:before:start-10 [&_[data-tool-icon]]:hidden [&_[data-text-rail-mark]]:hidden [&_[data-text-step]>span]:text-inherit [&_[data-text-group-summary]_span]:text-inherit" : "contents"}>
           {compact && open && count && <div data-activity-stats="" className="mx-auto flex w-full max-w-3xl items-center px-2 text-xs tabular-nums md:px-10">
-            {count}{live ? <LiveClock /> : duration ? ` · ${duration}` : null}
+            {count}{!live && duration ? ` · ${duration}` : null}
           </div>}
           {children}
           {ReceiptList && receipts.length > 0 && <ReceiptList sessionId={sessionId} receipts={receipts} />}
@@ -1734,14 +1741,15 @@ function MessageGroup({
     ? layout.compactLiveSteps(items, composerSubagentToolCallIds, part => {
         if (computerHistory?.toolCallIds.has(part.toolCallId) || creationParts.has(part.toolCallId)) return false
         if (connectionCardParts.has(part.toolCallId) || isQuestionToolPart(part)) return false
-        const lifecycle = resolveLifecycle(part.toolCallId, isToolPartInFlight(part))
-        if (lifecycle === "waiting" || lifecycle === "interrupted") return false
+        if (isToolPartInFlight(part) && (!isLiveGroup || resolveLifecycle(part.toolCallId, true) !== "running")) return false
         if (part.type !== "dynamic-tool") return false
         if (isComputerToolName(part.toolName) || needsLiveRow(part)) return false
         const nested = codeModeCallsWithResults(part)
         return !nested || (!codeModeScriptError(part) && !nested.some(needsLiveRow))
       }, activityReceipts.filter(receipt => receipt.action !== "fill").length, part => liveStepLabel(part, connectorIdentities)) : null
   const transcript = liveBundle?.visible ?? items
+  const standaloneTask = Boolean(liveBundle && isLiveGroup && transcript.some(({ message }) => message.parts.some(part =>
+    isToolUIPart(part) && isTaskToolPart(part) && isToolPartInFlight(part) && resolveLifecycle(part.toolCallId, true) === "running")))
   let stepCount = 0
   const hasInlineResult = (message: UIMessage) => message.parts.some(part => isToolUIPart(part) && inlineResults.has(part.toolCallId))
   while (stepCount < transcript.length && !getRenderableMessage(transcript[stepCount].message) && !hasInlineResult(transcript[stepCount].message)) {
@@ -1920,6 +1928,7 @@ function MessageGroup({
         render={(
           <div
             className="flex flex-col gap-2 group/message-group !select-text"
+            data-compact-task={standaloneTask ? "" : undefined}
             style={{ userSelect: "text" }}
             onCopy={portableReplyCopy?.enabled ? (event) => {
               if (portableReplyCopy.copySelection(event.nativeEvent, event.currentTarget, true, [...renderedProse.keys()])) {
@@ -1949,14 +1958,14 @@ function MessageGroup({
       ))}
       {renderItems(proseItems, stepItems.length, collapseSteps || panelLive, !isLiveGroup)}
       {trailingActivity && (completedActivity ?? replyDuration)}
-      {!collapseSteps && (liveBundle?.count || activityReceipts?.length) ? (
+      {!collapseSteps && liveBundle && (isLiveGroup || liveBundle.count || activityReceipts?.length) ? (
         <StepRun
           key="activity"
-          compact live={isLiveGroup} sessionId={sessionId} receipts={activityReceipts}
-          label={liveBundle?.label ?? "Private value activity"}
-          count={liveBundle?.count ? `${liveBundle.count} ${liveBundle.count === 1 ? "step" : "steps"}` : null}
+          compact live={isLiveGroup} standaloneTask={standaloneTask} sessionId={sessionId} receipts={activityReceipts}
+          label={liveBundle.label ?? "Private value activity"} current={liveBundle.current}
+          count={liveBundle.count ? `${liveBundle.count} ${liveBundle.count === 1 ? "step" : "steps"}` : null}
         >
-          {liveBundle && liveBundle.steps.length > 0 && <RoutineHistory steps={liveBundle.steps} />}
+          {liveBundle.steps.length > 0 && <RoutineHistory steps={liveBundle.steps} />}
         </StepRun>
       ) : null}
       {pinnedProposals.map((part) => (
@@ -2126,7 +2135,9 @@ export function MessageList({ activityReceipts, messages, messageIdReplacements,
   const isStreaming = status === "streaming" || status === "retrying"
   const runActive = status === "streaming" || status === "retrying"
   const appRunActive = runActive || activityStatus === "thinking" || activityStatus === "responding" || activityStatus === "compacting" || activityStatus === "waiting"
-  const appPanelLive = React.useMemo(() => (appRunActive || status === "submitted") && appBuildInProgress(messages), [appRunActive, status, messages])
+  const layout = React.useContext(ActivityLayoutContext)
+  const compact = Boolean(layout && activityReceipts)
+  const appPanelLive = React.useMemo(() => (appRunActive || status === "submitted") && appBuildInProgress(messages, { runningOnly: compact }), [appRunActive, status, messages, compact])
   const syncDegraded = syncHealth?.degraded === true
   const activityActive = runActive || tasks.length > 0
   const runStartedAtRef = React.useRef<number | null>(null)
@@ -2160,7 +2171,6 @@ export function MessageList({ activityReceipts, messages, messageIdReplacements,
   const latestUserMessageId = React.useMemo(() => messages.findLast((message) => message.role === "user")?.id, [messages])
   const visibleMessages = React.useMemo(() => dedupeRenderedTurnErrors(joinRecoveredReplies(withoutSilentSteps(messages))), [messages]);
   const items = React.useMemo(() => groupMessages(visibleMessages, status), [visibleMessages, status]);
-  const layout = React.useContext(ActivityLayoutContext)
   const activity = React.useMemo(() => activityReceipts && layout?.receiptsByTurn(items, activityReceipts), [items, activityReceipts, layout])
   const lastVisibleIndex = visibleMessages.length - 1;
   const error = useSessionErrorMessage();
@@ -2204,7 +2214,7 @@ export function MessageList({ activityReceipts, messages, messageIdReplacements,
         groupKeyReplacements={messageIdReplacements}
         priorityMessageId={latestUserMessageId}
         viewport={viewport}
-        className={cn("@container/message-list", layout && "[&:has([data-compact-live],[data-active-work])>[data-working-fallback]]:hidden")}
+        className={cn("@container/message-list", activity && "[&:has([data-compact-live])>[data-working-fallback]]:hidden [&:has([data-compact-task]_[data-subagent-activity=shimmer])>[data-working-fallback]]:hidden")}
         getGroupKey={(item) => isMessageGroup(item) ? item.messages[0]?.message.id ?? "empty-assistant-group" : item.message.id}
         getMessageIds={(item) => isMessageGroup(item) ? item.messages.flatMap(({ message }) => [message.id, `${message.id}:steps`]) : [item.message.id]}
         header={messages.length === 0 && <TaskSuggestions className="mx-auto w-full max-w-3xl shrink-0 px-3 pb-3 md:px-5 md:pb-5 grow" />}

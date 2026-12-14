@@ -2,15 +2,25 @@
 
 `compactChatActivity` · cloud and self-hosted · owner: benjaminshafii · off by default
 
-Turn this on to fold routine tool calls, including connector calls, into a single live row. It shows the current action and flags unfinished uses. Expand it for the step count, elapsed time, individual steps and receipts; open an individual step for more detail. Changes to the label and expansion use 200 ms transitions unless reduced motion is enabled. Unfinished private-value uses have a count in the summary. Questions, failed tools, blocked receipts and requests for access stay outside. Turning this off restores inline steps and the separate receipt list without changing stored messages or permissions.
+Turn this on to fold routine tool calls, including connector calls, into a single row.
 
-Try a chat with several file reads and a running command. Check that the answer remains visible, the count updates and opening Activity keeps it open as work arrives. Watch for missing controls when a tool needs attention.
+While the assistant works, the row shows a small moving indicator, the one thing it is doing now ("Running tests", or "Working" between steps) and the time elapsed. When the turn ends, the row becomes a short recap of what was done ("Edited 2 files in src, ran tests, and 6 more steps") with no indicator and no timer. While the assistant waits for you or reconnects, the row stays still and the waiting notice speaks instead.
 
-Chat component with sample activity, collapsed and expanded:
+Expand the row for the step count, individual steps and receipts; the step in progress is listed last. Open an individual step for more detail. Expansion uses a 200 ms transition unless reduced motion is enabled, and the indicator stops moving under reduced motion. Unfinished private-value uses have a count in the summary. Questions, failed tools, blocked receipts and requests for access stay outside. Turning this off restores inline steps and the separate receipt list without changing stored messages or permissions.
 
-![Collapsed activity](collapsed.png)
+Try a chat with several file reads and a long command. Check that the row keeps moving and counting between steps, names the command while it runs, and turns into a recap when the answer arrives. Watch for missing controls when a tool needs attention.
 
-![Expanded activity](expanded.png)
+Chat component with sample activity:
+
+![Working: the current action and elapsed time](live.png)
+
+![Between steps](between-steps.png)
+
+![Finished: a recap](collapsed.png)
+
+![Expanded while working](expanded-live.png)
+
+![Expanded when finished](expanded.png)
 
 ## Review the surrounding controls
 

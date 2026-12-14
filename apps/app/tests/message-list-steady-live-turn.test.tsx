@@ -71,7 +71,7 @@ function AgentControls({ messages, status, runningJobs, trackLocalAgents = false
   )
 }
 
-function liveTurnView(status: "streaming" | "ready", content: UIMessage[] = messages, controls?: AgentControlsProps, activityReceipts?: ComponentProps<typeof MessageList>["activityReceipts"]) {
+function liveTurnView(status: "streaming" | "ready", content: UIMessage[] = messages, controls?: AgentControlsProps, activityReceipts?: ComponentProps<typeof MessageList>["activityReceipts"], activityStatus: ComponentProps<typeof MessageList>["activityStatus"] = status === "streaming" ? "responding" : "idle") {
   return createElement(QueryClientProvider, { client: queryClient,
     children: createElement(DenAuthProvider, { children: createElement(PlatformProvider, {
       value: createDefaultPlatform(),
@@ -85,7 +85,7 @@ function liveTurnView(status: "streaming" | "ready", content: UIMessage[] = mess
         onStopSubagentSession: controls?.onStopSubagentSession,
         children: controls ? createElement(AgentControls, { messages: content, status, ...controls })
           : createElement(ActivityLayoutContext.Provider, { value: activityReceipts ? compactActivityLayout : null },
-            createElement(MessageList, { activityReceipts, messages: content, status, activityStatus: status === "streaming" ? "responding" : "idle" })),
+            createElement(MessageList, { activityReceipts, messages: content, status, activityStatus })),
       }))),
     }) }) })
 }
@@ -136,7 +136,7 @@ test("turning compact chat off restores the original live and completed activity
   ] }]
   for (const status of ["streaming", "ready"] as const) {
     await act(async () => mounted?.root.render(liveTurnView(status, content, undefined, [])))
-    expect(container.querySelector("[data-activity-label]")?.textContent).toContain("Ran project checks")
+    expect(container.querySelector("[data-activity-label]")?.textContent).toBe(status === "streaming" ? "Working" : "Ran project checks, reviewed navigation")
     await act(async () => mounted?.root.render(liveTurnView(status, content)))
     expect(container.querySelector("[data-activity-label]")).toBeNull()
     expect(container.textContent).toContain(answer)
@@ -145,7 +145,172 @@ test("turning compact chat off restores the original live and completed activity
   }
 })
 
-test("the fold keeps its subject through inspection, checks, expansion and completion", async () => {
+test("a streaming desktop command follows finished steps in a single live disclosure", async () => {
+  const now = spyOn(Date, "now").mockReturnValue(72_001)
+  try {
+    const container = await renderLiveTurn()
+    const content: UIMessage[] = [messages[0]!, { ...messages[1]!, parts: [
+      messages[1]!.parts[0]!,
+      { type: "dynamic-tool", toolName: "skill", toolCallId: "review", state: "output-available", input: { id: "review" }, output: "ok" },
+      { type: "dynamic-tool", toolName: "bash", toolCallId: "checks", state: "input-streaming", input: { command: "pnpm check" } },
+    ] }]
+    await act(async () => mounted?.root.render(liveTurnView("streaming", content)))
+    const markupHash = () => new Bun.CryptoHasher("sha256").update(container.innerHTML).digest("hex")
+    const original = markupHash()
+    expect(container.querySelector('[data-tool-aggregate="checks"]')).not.toBeNull()
+    expect(container.querySelector("[data-working-fallback]")?.textContent).toBe("Working 1m 12s")
+    expect(container.querySelector('[data-compact-live], [data-activity-label], [role="timer"], .ow-dot-matrix-dot, [aria-label*="in progress"], [role="status"].sr-only')).toBeNull()
+
+    await act(async () => mounted?.root.render(liveTurnView("streaming", content, undefined, [])))
+    const rail = container.querySelector<HTMLButtonElement>("[data-compact-live]")
+    expect(rail?.textContent).toBe("Running project checks1m 12s")
+    expect(rail?.getAttribute("aria-label")).toBe("Running project checks, in progress. Show steps")
+    expect(rail?.querySelector('[aria-hidden="true"] .ow-dot-matrix-dot')).not.toBeNull()
+    expect(rail?.querySelector('[role="timer"][aria-live="off"]')?.textContent).toBe("1m 12s")
+    expect(rail?.parentElement?.querySelector('[role="status"].sr-only')?.textContent).toBe("Working")
+    expect(container.querySelector('[data-tool-aggregate="checks"]')).toBeNull()
+    await act(async () => rail?.click())
+    expect(rail?.getAttribute("aria-label")).toBe("Running project checks, in progress. Hide steps")
+    expect(container.querySelector("[data-activity-stats]")?.textContent).toBe("3 steps")
+    expect(container.querySelector('[data-tool-aggregate="checks"]:last-child [data-text-step-row="running"]')).not.toBeNull()
+    await act(async () => mounted?.root.render(liveTurnView("streaming", content)))
+    expect(markupHash()).toBe(original)
+  } finally { now.mockRestore() }
+})
+
+const runningTests = { type: "dynamic-tool", toolName: "bash", toolCallId: "tests", state: "input-streaming", input: { command: "pnpm test" } } as const
+const listedFiles = messages[1]!.parts[0]!
+
+async function renderCompact(parts: UIMessage["parts"], options: {
+  extra?: UIMessage[]; status?: "streaming" | "ready"; activityStatus?: ComponentProps<typeof MessageList>["activityStatus"]
+} = {}) {
+  const container = mounted?.container ?? await renderLiveTurn()
+  const content = [messages[0]!, { ...messages[1]!, parts }, ...options.extra ?? []]
+  await act(async () => mounted?.root.render(liveTurnView(options.status ?? "streaming", content, undefined, [], options.activityStatus)))
+  const rail = container.querySelector<HTMLButtonElement>("[data-activity-label]")?.closest("button")
+  return { container, rail, label: rail?.querySelector("[data-activity-label]")?.textContent }
+}
+
+test("a running script describes only its latest active call, or the script between calls", async () => {
+  const script = (calls: { tool: string; status: string }[]): UIMessage["parts"][number] => ({
+    type: "dynamic-tool", toolName: "execute", toolCallId: "script", state: "input-streaming", input: {},
+    callProviderMetadata: { openwork: { codeMode: { calls } } },
+  })
+  const finished = { tool: "linear.create_issue", status: "completed" }
+  const { rail, label } = await renderCompact([script([finished, { tool: "slack.search", status: "running" }])])
+  expect(label).toBe("Searching Slack")
+  expect(rail?.getAttribute("aria-label")).not.toContain("Linear")
+  expect((await renderCompact([script([finished])])).label).toBe("Running a script")
+})
+
+test("the compact action and recap keep native search terms out of the accessible name", async () => {
+  const search = { type: "dynamic-tool", toolName: "openwork_query", toolCallId: "query", input: { id: "session.search", args: { query: "private search" } } } as const
+  const live = await renderCompact([{ ...search, state: "input-streaming" }])
+  expect(live.label).toBe("Searching your chats")
+  expect(live.rail?.getAttribute("aria-label")).not.toContain("private search")
+  const done = await renderCompact([{ ...search, state: "output-available", output: "ok" }], { status: "ready" })
+  expect(done.label).toBe("Searched your chats")
+  expect(done.rail?.getAttribute("aria-label")).not.toContain("private search")
+})
+
+test("unresolved calls stay outside the fold across messages, stops and new turns", async () => {
+  const extra: UIMessage[] = [{ id: "later", role: "assistant", parts: [{ type: "text", text: answer }] }]
+  const stale = await renderCompact([runningTests], { extra })
+  expect(stale.rail).toBeUndefined()
+  expect(stale.container.querySelector('[data-text-step-row="unknown"]')?.textContent).toContain("Status unknown")
+  expect(stale.container.querySelector("[data-working-fallback]")?.textContent).toMatch(/^Working /)
+  const mixed = await renderCompact([listedFiles, runningTests], { extra })
+  expect(mixed.label).toBe("Working")
+  expect(mixed.container.querySelector('[data-text-step-row="unknown"]')).not.toBeNull()
+  for (const options of [{ status: "ready" as const }, { extra: [{ ...messages[0]!, id: "next" }] }]) {
+    const { container, rail, label } = await renderCompact([{ ...runningTests, state: "input-available" }], options)
+    expect(label).not.toBe("Ran tests")
+    if (rail?.getAttribute("aria-expanded") === "false") await act(async () => rail.click())
+    expect(container.querySelector('[data-text-step-row="unknown"]')).not.toBeNull()
+  }
+})
+
+test("only the last snapshot counts and open command details survive its completion", async () => {
+  const { rail, container } = await renderCompact([runningTests])
+  await act(async () => rail?.click())
+  await act(async () => container.querySelector<HTMLButtonElement>("[data-text-step-row] button")?.click())
+  const done = { ...runningTests, state: "output-available", output: "Test result" } as const
+  const next = await renderCompact([runningTests, done])
+  expect(next.label).toBe("Working")
+  expect(container.querySelector("[data-activity-stats]")?.textContent).toBe("1 step")
+  expect(container.querySelectorAll("[data-text-step-row]")).toHaveLength(1)
+  expect(container.textContent).toContain("Test result")
+  const extra = [{ ...messages[1]!, id: "latest", parts: [done] }]
+  await renderCompact([runningTests], { extra })
+  expect(container.querySelectorAll("[data-text-step-row]")).toHaveLength(1)
+  expect(container.querySelector('[data-text-step-row="unknown"]')).toBeNull()
+})
+
+test("the live disclosure survives a silent lookup, timer ticks and a wait for the person", async () => {
+  const lookup = { type: "dynamic-tool", toolName: "search", toolCallId: "lookup", input: { query: "tools" } } as const
+  const { rail } = await renderCompact([{ ...lookup, state: "input-streaming" }])
+  await act(async () => rail?.click())
+  const next = await renderCompact([{ ...lookup, state: "output-available", output: "ok" }, runningTests])
+  expect(next.rail).toBe(rail)
+  const timer = rail?.querySelector('[role="timer"]')
+  const time = timer?.textContent
+  await act(async () => { await Bun.sleep(1100) })
+  expect(timer?.textContent).not.toBe(time)
+  expect(rail?.getAttribute("aria-expanded")).toBe("true")
+  const waiting = await renderCompact([runningTests], { activityStatus: "waiting" })
+  expect(waiting.container.querySelector('[role="timer"], .ow-dot-matrix-dot, [data-working-fallback]')).toBeNull()
+  expect(waiting.container.querySelector('[data-text-step-row="waiting"]')).not.toBeNull()
+  const resumed = await renderCompact([runningTests])
+  expect(resumed.rail?.getAttribute("aria-expanded")).toBe("true")
+  expect(resumed.label).toBe("Running tests")
+})
+
+test("a standalone running agent owns the working indicator alongside a quiet recap", async () => {
+  const { container, label, rail } = await renderCompact([listedFiles, {
+    type: "dynamic-tool", toolName: "task", toolCallId: "review", state: "input-streaming", input: { description: "Review results", subagent_type: "general" },
+  }])
+  expect(container.querySelector('[data-compact-task] [data-subagent-activity="shimmer"] .ow-text-shimmer')?.textContent).toMatch(/^Working /)
+  expect(label).toBe("Listed files")
+  expect(rail?.querySelector('[role="timer"], .ow-dot-matrix-dot')).toBeNull()
+  expect(container.querySelector("[data-working-fallback]")?.parentElement?.className).toContain("[&:has([data-compact-task]_[data-subagent-activity=shimmer])>[data-working-fallback]]:hidden")
+})
+
+test("only a running artifact suppresses compact progress, keeping legacy panel behavior intact", async () => {
+  const build = { type: "dynamic-tool", toolName: "create_app", toolCallId: "create", input: { title: "Schedule" } } as const
+  const { container } = await renderCompact([{ ...build, state: "input-available" }, runningTests])
+  expect(container.querySelector("[data-app-builder-step][data-active-work]")).not.toBeNull()
+  expect(container.querySelector('[role="timer"], [data-working-fallback]')).toBeNull()
+  const failed: UIMessage["parts"] = [{ ...build, state: "output-error", errorText: "Failed" }, runningTests]
+  const next = await renderCompact(failed)
+  expect(next.label).toBe("Running tests")
+  expect(next.rail?.querySelector('[role="timer"]')).not.toBeNull()
+  expect(container.querySelector("[data-app-builder-step]")?.textContent).toContain("Failed")
+  await act(async () => mounted?.root.render(liveTurnView("streaming", [messages[0]!, { ...messages[1]!, parts: failed }])))
+  expect(container.querySelector('[role="timer"], [data-working-fallback], [data-activity-label]')).toBeNull()
+})
+
+test("a partial first command starts at zero and pauses without a second working line", async () => {
+  const now = spyOn(Date, "now").mockReturnValue(2)
+  try {
+    const container = await renderLiveTurn()
+    const content: UIMessage[] = [messages[0]!, { ...messages[1]!, parts: [
+      { type: "dynamic-tool", toolName: "bash", toolCallId: "first", state: "input-streaming", input: {} },
+    ] }]
+    await act(async () => mounted?.root.render(liveTurnView("streaming", content, undefined, [])))
+    const rail = container.querySelector('[data-testid="live-work-rail"]')
+    expect(rail?.querySelector('[role="timer"]')?.textContent).toBe("0s")
+    expect(rail?.querySelector("[data-activity-label]")?.textContent).toBe("Running a command")
+    await act(async () => mounted?.root.render(liveTurnView("streaming", content, undefined, [], "compacting")))
+    expect(rail?.textContent).toBe("Running a command")
+    expect(rail?.parentElement?.querySelector('[role="status"].sr-only')?.textContent).toBe("")
+    expect(container.querySelector('[role="timer"], .ow-dot-matrix-dot, [data-working-fallback]')).toBeNull()
+    await act(async () => mounted?.root.render(liveTurnView("streaming", messages, undefined, [], "waiting")))
+    expect(rail?.textContent).toBe("Listed files")
+    expect(container.querySelector('[role="timer"], .ow-dot-matrix-dot, [data-working-fallback]')).toBeNull()
+  } finally { now.mockRestore() }
+})
+
+test("the fold keeps its heartbeat between calls and becomes a quiet recap on completion", async () => {
   const container = await renderLiveTurn()
   const commands = ["cat src/products.ts", "rg query src", "sed -n '1,20p;24,36p' src/navigation.ts", "rg word src"]
   const render = async (phase: "inspect" | "check" | "done") => {
@@ -160,16 +325,28 @@ test("the fold keeps its subject through inspection, checks, expansion and compl
   }
   await render("inspect")
   const summary = container.querySelector("[data-activity-label]")
-  expect(summary?.textContent).toBe("Reviewed product pages and navigation, ran 2 code searches")
+  expect(summary?.textContent).toBe("Working")
   const button = summary?.closest("button")
+  const indicator = button?.querySelector(".ow-dot-matrix-dot")
+  const timer = button?.querySelector('[role="timer"]')
+  expect(indicator).not.toBeNull()
+  expect(timer?.textContent).toMatch(/^\d+m \d+s$/)
+  const fallback = container.querySelector("[data-working-fallback]")
+  expect(fallback?.textContent).toBe(`Working ${timer?.textContent}`)
+  expect(fallback?.parentElement?.classList.contains("[&:has([data-compact-live])>[data-working-fallback]]:hidden")).toBe(true)
+  expect(fallback?.parentElement?.querySelector("[data-compact-live]")).toBe(button)
   await act(async () => button?.click())
   expect(container.textContent).toContain("2 file inspections")
   expect(container.textContent).toContain("2 code searches")
   await render("check")
-  expect(summary?.textContent).toBe("Running project checks, edited menu.ts")
+  expect(summary?.textContent).toBe("Running project checks")
+  expect(button?.querySelector(".ow-dot-matrix-dot")).toBe(indicator)
+  expect(button?.querySelector('[role="timer"]')).toBe(timer)
   await render("done")
   expect(container.querySelector("[data-activity-label]")).toBe(summary)
-  expect(summary?.textContent).toBe("Edited menu.ts, ran project checks")
+  expect(summary?.textContent).toBe("Edited menu.ts, ran project checks, and 4 more steps")
+  expect(container.querySelector('[data-compact-live], [role="timer"], .ow-dot-matrix-dot, [data-working-fallback]')).toBeNull()
+  expect(button?.getAttribute("aria-label")).not.toContain("in progress")
   expect(button?.getAttribute("aria-expanded")).toBe("true")
   expect(container.textContent).toContain("Review the changes.")
 })
@@ -180,10 +357,10 @@ test("compact activity folds routine work and receipts together without hiding p
   const render = (content: UIMessage[]) => act(async () => mounted?.root.render(liveTurnView("streaming", content, undefined, [{ ...receipt, secrets: [...receipt.secrets] }])))
   await render(messages)
   const rail = container.querySelector<HTMLButtonElement>('[data-testid="live-work-rail"]')
-  expect(rail?.querySelector("[data-activity-label]")?.textContent).toBe("Reviewing the calendar, listed files")
+  expect(rail?.querySelector("[data-activity-label]")?.textContent).toBe("Reading files")
   expect(rail?.textContent).not.toContain("steps")
   expect(rail?.textContent).not.toContain("Private values used")
-  expect(rail?.getAttribute("aria-label")).toContain("2 steps")
+  expect(rail?.getAttribute("aria-label")).toBe("Reading files, in progress, 1 unfinished. Show steps")
   expect(container.querySelector("[data-activity-stats]")).toBeNull()
   expect(rail?.textContent).toContain("1 unfinished")
   expect(rail?.getAttribute("aria-expanded")).toBe("false")
@@ -216,6 +393,19 @@ test("compact activity folds routine work and receipts together without hiding p
   await act(async () => rail?.click())
   expect(container.textContent).toContain(answer)
   expect(container.querySelector("[data-live-steps]")?.textContent ?? container.textContent).toMatch(/fail|couldn.t/i)
+})
+
+test("computer use without routine steps keeps the working fallback", async () => {
+  const container = await renderLiveTurn()
+  const turn: UIMessage = { ...messages[1]!, parts: [
+    { type: "dynamic-tool", toolName: "computer_observe", toolCallId: "capture", state: "input-streaming", input: {} },
+  ] }
+  await act(async () => mounted?.root.render(liveTurnView("streaming", [messages[0]!, turn], undefined, [])))
+  expect(container.querySelector("[data-computer-session-history][data-active-work]")).not.toBeNull()
+  expect(container.querySelector("[data-compact-live]")).toBeNull()
+  const fallback = container.querySelector("[data-working-fallback]")
+  expect(fallback?.textContent).toMatch(/^Working /)
+  expect(fallback?.parentElement?.className).not.toContain("[data-active-work]")
 })
 
 test("computer replay stays separate while browser activity and agents fold, including after completion", async () => {
