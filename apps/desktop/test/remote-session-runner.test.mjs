@@ -8,6 +8,7 @@ import { createSessionRunner } from "@openwork/remote-sessions"
 import { createDesktopAutomationRunner } from "../electron/automation-runner.mjs"
 import { createDesktopSessionAdapter } from "../electron/session-runner-adapter.mjs"
 import { createDesktopSessionJournal, desktopSessionRunnerPartition } from "../electron/session-runner-journal.mjs"
+import { assertV01879JournalShape, assertV01880JournalShape } from "../../../packages/remote-sessions/test/journal-compatibility.ts"
 
 const den = "https://den.invalid"
 const local = "https://native.invalid"
@@ -74,7 +75,9 @@ async function journalFixture(t, ids = ["retired"]) {
       expiresAt: Date.now() + 60_000, workspaceId }, signal())
   }
   await seed.reconcile(signal())
-  assert.doesNotMatch(await readFile(path, "utf8"), /"reportRetirement"/)
+  const bytes = await readFile(path, "utf8")
+  assert.doesNotMatch(bytes, /"reportRetirement"/)
+  assertV01879JournalShape(bytes)
   return { root, path, store, runners }
 }
 
@@ -131,6 +134,9 @@ for (const [http, error] of [[404, "command_not_found"], [409, "command_session_
     const report = (id, body) => { posts.push({ id, body }); return json({ error }, http) }
     const hot = startRunner(journal, native, report)
     await until(async () => (await journal.store.load()).commands[0].reportRetirement === error, "expected retirement")
+    const retiredBytes = await readFile(journal.path, "utf8")
+    assertV01880JournalShape(retiredBytes)
+    assert.throws(() => assertV01879JournalShape(retiredBytes), /Unknown journal fields: reportRetirement/)
     const command = (await journal.store.load()).commands[0]
     assert.equal(command.phase, "delivered")
     assert.equal(command.completionAcknowledged, true)
