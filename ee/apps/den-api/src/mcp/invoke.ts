@@ -83,6 +83,7 @@ function buildInternalRequest(input: {
       organizationId: input.principal.organizationId,
       credentialId: mcpPrincipalCredentialId(input.principal),
       agentId: input.runAgentId,
+      authTimeMs: input.principal.authTimeMs,
     }),
   })
   if (input.nativeConnectionId) {

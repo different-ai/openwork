@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
 import { eq } from "@openwork-ee/den-db/drizzle"
-import { GatewayProviderModelTable } from "@openwork-ee/den-db/schema"
+import { AuthSessionTable, GatewayProviderModelTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { gatewayFixtureEnv } from "./gateway-fixture.js"
 import { bootDen, field, list, summary, text } from "./harness.js"
@@ -33,7 +33,7 @@ test("MCP provider PATCH accepts ordinary settings but refuses credential fields
   const { createInternalMcpPrincipalHeader } = await import("../../src/session.js")
   const { workspace, providerPath } = await stageProvider("MCP editing")
   const headers = { "x-den-internal-mcp-principal": createInternalMcpPrincipalHeader({
-    userId: workspace.owner.userId, organizationId: workspace.orgId,
+    userId: workspace.owner.userId, organizationId: workspace.orgId, authTimeMs: Date.now(),
   }) }
   const patch = (body: Record<string, unknown>) => den.request(null, "PATCH", providerPath, { headers, body })
   const updated = await patch({ name: "MCP provider name" })
@@ -54,6 +54,68 @@ test("MCP provider PATCH accepts ordinary settings but refuses credential fields
   const read = await den.request(null, "GET", providerPath, { headers })
   assert.equal(read.status, 200, summary(read))
   assert.equal(field(read.body, "inferenceProvider", "name"), "MCP provider name")
+})
+
+test("provider changes use the default session freshness window for browser and MCP callers", async (t) => {
+  const { db } = await import("../../src/db.js")
+  const { createInternalMcpPrincipalHeader } = await import("../../src/session.js")
+  const { buildMcpCatalog, loadOpenApiDocument } = await import("../../src/mcp/catalog.js")
+  const { workspace, owner, providerId, providerPath } = await stageProvider("Session freshness")
+  const key = await owner("POST", "/v1/api-keys", { name: "Fixture key" })
+  assert.equal(key.status, 201, summary(key))
+  const apiKey = text(field(key.body, "key"), "API key")
+  const operation = buildMcpCatalog(await loadOpenApiDocument(den.app, undefined)).find((tool) =>
+    tool.method === "PATCH" && tool.path === `${providersPath}/{inferenceProviderId}`)
+  assert.ok(operation)
+
+  const now = Date.now()
+  const minute = 60_000
+  t.mock.timers.enable({ apis: ["Date"], now })
+  const setBrowserAge = (minutes: number) => db.update(AuthSessionTable)
+    .set({ createdAt: new Date(now - minutes * minute) })
+    .where(eq(AuthSessionTable.userId, normalizeDenTypeId("user", workspace.owner.userId)))
+  const patch = (name: string, headers: Record<string, string>) =>
+    den.request(null, "PATCH", providerPath, { orgId: workspace.orgId, headers, body: { name } })
+  const browserHeaders = { cookie: workspace.owner.cookie }
+  const internalHeaders = (authTimeMs?: number) => ({
+    "x-den-internal-mcp-principal": createInternalMcpPrincipalHeader({
+      userId: workspace.owner.userId, organizationId: workspace.orgId, authTimeMs,
+    }),
+  })
+  const reauth = { error: "reauth", reason: "fresh_auth_required" }
+  const assertReauth = (result: Awaited<ReturnType<typeof patch>>) => {
+    assert.equal(result.status, 403, summary(result))
+    assert.equal(field(result.body, "error"), reauth.error)
+    assert.equal(field(result.body, "reason"), reauth.reason)
+  }
+  const callMcp = (token: string, name: string) => den.callMcpTool(token, "execute_capability", {
+    name: operation.name, path: { inferenceProviderId: providerId }, body: { name },
+  })
+
+  await setBrowserAge(1)
+  for (const result of [await patch("Fresh browser", browserHeaders), await patch("Fresh internal", internalHeaders(now - minute))]) {
+    assert.equal(result.status, 200, summary(result))
+  }
+  const token = await den.mintMcpToken(workspace.owner, workspace.orgId)
+  const fresh = await callMcp(token, "Fresh delegated")
+  assert.equal(fresh.status, 200, fresh.raw)
+  assert.equal(fresh.isError, false, fresh.raw)
+  assert.equal(field(fresh.body, "inferenceProvider", "name"), "Fresh delegated", fresh.raw)
+
+  t.mock.timers.setTime(now + 29 * minute)
+  assertReauth(await patch("Stale browser", browserHeaders))
+  assertReauth(await patch("Stale internal", internalHeaders(now - minute)))
+  assertReauth(await patch("Missing authentication time", internalHeaders()))
+  assertReauth(await patch("Future authentication time", internalHeaders(now + 30 * minute)))
+  const stale = await callMcp(token, "Stale delegated")
+  assert.equal(stale.status, 200, stale.raw) // MCP carries the downstream denial as a tool error.
+  assert.equal(stale.isError, true, stale.raw)
+  assert.equal(field(stale.body, "error"), reauth.error, stale.raw)
+  assert.equal(field(stale.body, "reason"), reauth.reason, stale.raw)
+
+  const asKey = await patch("API key", { "x-api-key": apiKey })
+  assert.equal(asKey.status, 200, summary(asKey))
+  assert.equal(field(asKey.body, "inferenceProvider", "name"), "API key")
 })
 
 test("MCP model inspection does not persist a catalog refresh, even for an owner", async () => {

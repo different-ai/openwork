@@ -699,8 +699,10 @@ function parseCachedActiveSessionId(raw: string | null) {
   }
 
   const id = readDenId("session", parsed.id)
+  const userId = readDenId("user", parsed.userId)
+  const createdAt = readDate(parsed.createdAt)
   const expiresAt = readDate(parsed.expiresAt)
-  return id && expiresAt && expiresAt > new Date() ? { id, expiresAt } : null
+  return id && userId && createdAt && expiresAt && expiresAt > new Date() ? { id, userId, createdAt, expiresAt } : null
 }
 
 function parseCachedActiveGrant(raw: string | null) {
@@ -926,7 +928,7 @@ async function loadAuthSession(token: string, now: Date): Promise<CachedAuthSess
   }
 }
 
-async function loadActiveSessionId(sessionId: DenTypeId<"session">, now: Date) {
+async function loadActiveSessionId(sessionId: DenTypeId<"session">, now: Date, renew: boolean) {
   const rows = await cachedLoaderDb()
     .select({
       id: AuthSessionTable.id,
@@ -943,8 +945,14 @@ async function loadActiveSessionId(sessionId: DenTypeId<"session">, now: Date) {
   if (!row) {
     return null
   }
-  if (!sessionRefreshDue(row, now)) {
-    return { id: normalizeDenTypeId("session", row.id), expiresAt: row.expiresAt }
+  const session = {
+    id: normalizeDenTypeId("session", row.id),
+    userId: normalizeDenTypeId("user", row.userId),
+    createdAt: row.createdAt,
+    expiresAt: row.expiresAt,
+  }
+  if (!renew || !sessionRefreshDue(row, now)) {
+    return session
   }
 
   let nextExpiresAt: Date
@@ -953,7 +961,7 @@ async function loadActiveSessionId(sessionId: DenTypeId<"session">, now: Date) {
     nextExpiresAt = await userSessionExpiresAt(row.userId, now, row.createdAt)
   } catch (error) {
     console.error("openwork_session_length_read_failed", { error })
-    return { id: normalizeDenTypeId("session", row.id), expiresAt: row.expiresAt }
+    return session
   }
   await db
     .update(AuthSessionTable)
@@ -967,7 +975,7 @@ async function loadActiveSessionId(sessionId: DenTypeId<"session">, now: Date) {
       eq(AuthSessionTable.updatedAt, row.updatedAt),
     ))
   return nextExpiresAt > now
-    ? { id: normalizeDenTypeId("session", row.id), expiresAt: nextExpiresAt }
+    ? { ...session, expiresAt: nextExpiresAt }
     : null
 }
 
@@ -1191,7 +1199,7 @@ async function getAuthSession(token: string) {
   return (await getAuthSessionResult(token)).value
 }
 
-async function getActiveSessionId(sessionId: DenTypeId<"session">) {
+async function getActiveSessionId(sessionId: DenTypeId<"session">, renew = true) {
   const now = new Date()
   const keyInput = { parent: "auth", child: "session-id", id: sessionId } as const
   const revokedKeyInput = { parent: "auth", child: "session-id-revoked", id: sessionId } as const
@@ -1212,8 +1220,9 @@ async function getActiveSessionId(sessionId: DenTypeId<"session">) {
     }
   }
 
-  const loaded = await activeAuthSessionIdLoader(sessionId, now)
-  if (!loaded || !redis) {
+  const loaded = await activeAuthSessionIdLoader(sessionId, now, renew)
+  // A read for authentication time must not delay the next session renewal.
+  if (!loaded || !redis || !renew) {
     return loaded
   }
 

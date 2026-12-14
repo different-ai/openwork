@@ -16,8 +16,8 @@ let orgId: string
 let desktopToken: string
 let apiKey: string
 
-function internalHeaders() {
-  return { "x-den-internal-mcp-principal": createInternalMcpPrincipalHeader({ userId: owner.userId, organizationId: orgId }) }
+function internalHeaders(authTimeMs?: number) {
+  return { "x-den-internal-mcp-principal": createInternalMcpPrincipalHeader({ userId: owner.userId, organizationId: orgId, authTimeMs }) }
 }
 
 before(async () => {
@@ -41,7 +41,7 @@ before(async () => {
 })
 
 test("an agent cannot enable Require SSO without a real SSO session", async () => {
-  const result = await den.request(null, "PATCH", "/v1/org", { headers: internalHeaders(), body: { requireSso: true } })
+  const result = await den.request(null, "PATCH", "/v1/org", { headers: internalHeaders(Date.now()), body: { requireSso: true } })
   assert.equal(result.status, 409, summary(result))
   assert.equal(field(result.body, "error"), "sso_session_required")
 })

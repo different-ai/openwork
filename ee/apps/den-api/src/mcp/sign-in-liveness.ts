@@ -16,13 +16,29 @@ export function signInId(authorizationCodeId: string) {
 type Identity = { id: string; clientId: string; userId: string }
 type Select = (identity: Identity, primary: boolean) => Promise<boolean>
 
-const selectLineage: Select = async ({ id, clientId, userId }, primary) => {
-  const [row] = await (primary ? db.$primary : db).select({
-    explicitlyRevoked: sql<number | null>`max(${refresh.revoked} is not null and ${refresh.rotatedAt} is null)`,
-  }).from(refresh).where(and(
+function matchesLineage({ id, clientId, userId }: Identity) {
+  return and(
     eq(refresh.userId, normalizeDenTypeId("user", userId)), eq(refresh.clientId, clientId),
     sql`sha2(concat(${domain}, ${refresh.authorizationCodeId}), 256) = ${id}`,
-  ))
+  )
+}
+
+// Rotation retains the original authentication time, not the refresh issuance time.
+export async function getMcpSignInAuthTime(identity: Identity): Promise<number | null> {
+  try {
+    const [row] = await db.$primary.select({ authTime: refresh.authTime })
+      .from(refresh).where(matchesLineage(identity)).orderBy(refresh.authTime).limit(1)
+    return row?.authTime?.getTime() ?? null
+  } catch {
+    console.error("mcp_sign_in_auth_time_check_failed")
+    return null
+  }
+}
+
+const selectLineage: Select = async (identity, primary) => {
+  const [row] = await (primary ? db.$primary : db).select({
+    explicitlyRevoked: sql<number | null>`max(${refresh.revoked} is not null and ${refresh.rotatedAt} is null)`,
+  }).from(refresh).where(matchesLineage(identity))
   const lineageHasRows = row?.explicitlyRevoked != null
   return lineageHasRows && Number(row.explicitlyRevoked) === 0
 }
