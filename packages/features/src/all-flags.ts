@@ -26,6 +26,7 @@ export { default as endedSandboxNotice } from "@openwork/features/flags/ended-sa
 export { default as eventListeners } from "@openwork/features/flags/event-listeners"
 export { default as featureRecapEmails } from "@openwork/features/flags/feature-recap-emails"
 export { default as gatewayCloudFederation } from "@openwork/features/flags/gateway-cloud-federation"
+export { default as gatewayIpNotifications } from "@openwork/features/flags/gateway-ip-notifications"
 export { default as gmailThreadRead } from "@openwork/features/flags/gmail-thread-read"
 export { default as managedDeployments } from "@openwork/features/flags/managed-deployments"
 export { default as managedOpencodeConfig } from "@openwork/features/flags/managed-opencode-config"

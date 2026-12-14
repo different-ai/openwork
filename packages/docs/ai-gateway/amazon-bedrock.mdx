@@ -25,6 +25,8 @@ With **Each member signs in**, each person approves OpenWork once in their brows
 
 ### Cross-account role
 
+For OpenWork Cloud, you can restrict role assumption with `aws:SourceIp` using the [AI Gateway outbound IPs](/start-here/outbound-network-access#ai-gateway-outbound-ips). Keep the trusted principal and external ID checks. A trust policy restricts where a role can be assumed, not where the session is used. To restrict subsequent Bedrock requests, also constrain the role’s permissions. Test a fresh session and an inference request before enforcing changes.
+
 With the **Federated inference credentials** preview enabled, choose **Cross-account role** to keep employee AWS sessions out of Gateway. The customer's role controls inference access. OpenWork identifies the member to AWS. Requests pass through Gateway for model access, limits and usage reporting.
 
 1. Open **AI Gateway → AI Providers → Add a provider → Amazon Bedrock** and select **Cross-account role**. Copy the required external ID from the form. OpenWork generates a random one for each provider and keeps it with the provider's encrypted credential, so each role trusts only its own provider. It stays the same when you edit the provider, and the provider's page shows it again.
