@@ -24,7 +24,8 @@ test("a cold-start discovery 403 prices an exact first-party model and persists 
   const unverifiedId = "routes/gpt-4o"
   const client = createTrueFoundryClient({ controlPlaneUrl, gatewayBaseUrl }, async (input) => {
     const path = new URL(String(input)).pathname
-    if (path.endsWith("/users/register")) return Response.json({})
+    if (path === "/api/svc/v1/users") return Response.json({ data: [{ id: "fixture-user", email: "member@example.invalid" }] })
+    if (path === "/api/svc/v1/personal-access-tokens/for-user") return Response.json({ data: [], pagination: { total: 0 } })
     if (path.endsWith("/models")) return Response.json({ data: [{ id: directId }, { id: unverifiedId }] })
     assert.equal(path, "/api/svc/v1/provider-integrations")
     return Response.json({ message: "fixture upstream details not safe for rendering" }, { status: 403 })

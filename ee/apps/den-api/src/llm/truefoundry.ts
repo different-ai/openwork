@@ -22,8 +22,10 @@ export type TrueFoundryErrorCode =
   | "unauthorized"
   | "forbidden"
   | "not_admin"
+  | "admin_check_unavailable"
   | "personal_token"
   | "user_not_found"
+  | "user_limit"
   | "token_limit"
   | "bad_response"
   | "no_models"
@@ -189,16 +191,37 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
     return { status: "ok", index }
   }
 
+  function requireAdminProbeSuccess(status: number) {
+    if (status === 200) return
+    if (status === 401) throw new TrueFoundryError("unauthorized", "TrueFoundry rejected the key.", 401)
+    if (status === 403) throw new TrueFoundryError("not_admin", "This TrueFoundry key can't manage users. Use a virtual account token with the tenant admin role.", 403)
+    if (status === 402) throw new TrueFoundryError("admin_check_unavailable", "TrueFoundry returned HTTP 402 while verifying the tenant admin key. Check your TrueFoundry plan and permissions, then try again.", 402)
+    throw new TrueFoundryError("bad_response", `TrueFoundry returned HTTP ${status} while verifying the tenant admin key.`, status)
+  }
+
+  function unexpectedAdminProbeResponse(): never {
+    throw new TrueFoundryError("bad_response", "TrueFoundry returned an unexpected response while verifying the tenant admin key.", 200)
+  }
+
   async function requireAdmin(adminKey: string): Promise<void> {
     if (adminKey.startsWith("tfy_pat_")) {
       throw new TrueFoundryError("personal_token", "This is a personal access token. Use a TrueFoundry virtual account token with the tenant admin role.")
     }
-    const path = "/api/svc/v1/users/register"
-    const { status, body } = await request(path, adminKey, { method: "POST", body: { email: "openwork-admin-check@openwork.invalid", dryRun: true, skipIfUserExists: true } })
-    if (status >= 200 && status < 300) return
-    if (status === 401) throw new TrueFoundryError("unauthorized", "TrueFoundry rejected the key.", 401)
-    if (status === 403) throw new TrueFoundryError("not_admin", "This TrueFoundry key can't manage users. Use a virtual account token with the tenant admin role.", 403)
-    fail(path, status, body)
+    const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    const users = await request("/api/svc/v1/users?limit=1&offset=0", adminKey, { signal })
+    requireAdminProbeSuccess(users.status)
+    if (!isRecord(users.body) || !Array.isArray(users.body.data)) unexpectedAdminProbeResponse()
+    const user = users.body.data.filter(isRecord).find((row) => row.active !== false && readString(row.id) && readString(row.email))
+    const email = readString(user?.email)
+    if (!email) throw new TrueFoundryError("admin_check_unavailable", "OpenWork needs an active TrueFoundry user to verify the tenant admin key. Check that the virtual account can list users, then try again.", 200)
+    const query = new URLSearchParams({ userEmail: email, limit: "1", offset: "0", nameSearchQuery: "openwork-admin-check" })
+    const { status, body } = await request(`/api/svc/v1/personal-access-tokens/for-user?${query}`, adminKey, { signal })
+    if (status === 404 || status === 405) throw new TrueFoundryError("admin_check_unavailable", "OpenWork couldn't verify the TrueFoundry tenant admin key. Check that your TrueFoundry version supports listing personal access tokens for another user and that the user still exists, then try again.", status)
+    requireAdminProbeSuccess(status)
+    if (!isRecord(body) || !Array.isArray(body.data) || !isRecord(body.pagination)
+      || typeof body.pagination.total !== "number" || !Number.isSafeInteger(body.pagination.total) || body.pagination.total < 0) {
+      unexpectedAdminProbeResponse()
+    }
   }
 
   async function findUserByEmail(adminKey: string, email: string): Promise<TrueFoundryUser | null> {
@@ -217,6 +240,9 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
     const { status, body } = await request(path, adminKey, { method: "POST", body: { email: email.trim(), sendInviteEmail: false, skipIfUserExists: true } })
     if (status >= 200 && status < 300) return
     if (status === 403) throw new TrueFoundryError("not_admin", "This TrueFoundry key can't add users. Use a virtual account token with the tenant admin role.", 403)
+    if (status === 402 && /current plan supports adding \d+ users?\b/i.test(readMessage(body) ?? "")) {
+      throw new TrueFoundryError("user_limit", "TrueFoundry has reached its user limit. Free a seat or upgrade your TrueFoundry plan, then sync again.", 402)
+    }
     fail(path, status, body)
   }
 

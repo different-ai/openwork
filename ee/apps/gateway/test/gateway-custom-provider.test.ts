@@ -284,7 +284,8 @@ for (const failure of [403, "timeout", 200] as const) {
     const controlPlaneUrl = "https://control.example.com"
     const client = createTrueFoundryClient({ controlPlaneUrl, gatewayBaseUrl: upstreamBaseUrl }, async (input) => {
       const url = new URL(String(input))
-      if (url.pathname.endsWith("/users/register")) return Response.json({})
+      if (url.pathname === "/api/svc/v1/users") return Response.json({ data: [{ id: "fixture-user", email: "member@example.invalid" }] })
+      if (url.pathname === "/api/svc/v1/personal-access-tokens/for-user") return Response.json({ data: [], pagination: { total: 0 } })
       if (url.pathname === "/v1/models") return Response.json({ data: [{ id: selectedModel, owned_by: "routes" }] })
       assert.equal(url.pathname, "/api/svc/v1/provider-integrations")
       if (failure === "timeout") throw new DOMException("fixture timeout", "TimeoutError")
@@ -491,7 +492,8 @@ test("a catalog outage preserves hard-limit dispatch only until verified direct 
   const sync = async (foundationModel: string, age: number, loadCatalog: () => Promise<typeof providers>, previous?: Awaited<ReturnType<typeof planTrueFoundryCatalog>>["catalog"]) => {
     const client = createTrueFoundryClient({ controlPlaneUrl: "https://control.example.com", gatewayBaseUrl: "https://gateway.example.com" }, async (input) => {
       const path = new URL(String(input)).pathname
-      if (path.endsWith("/users/register")) return Response.json({})
+      if (path === "/api/svc/v1/users") return Response.json({ data: [{ id: "fixture-user", email: "member@example.invalid" }] })
+      if (path === "/api/svc/v1/personal-access-tokens/for-user") return Response.json({ data: [], pagination: { total: 0 } })
       if (path === "/models") return Response.json({ data: [{ id: selectedModel }] })
       assert.equal(path, "/api/svc/v1/provider-integrations")
       return Response.json({ data: [{ providerAccount: { manifest: { name: "azure", type: "provider-account/azure-openai" } }, manifest: { name: "deployment", type: "integration/model/azure-openai", foundation_model: foundationModel } }] })
