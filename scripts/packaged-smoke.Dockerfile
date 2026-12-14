@@ -1,6 +1,6 @@
 FROM node:24.22.1-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    xvfb xauth x11-utils libnss3-tools libgtk-3-0 libasound2 libgbm1 \
+    lsof xvfb xauth x11-utils libnss3-tools libgtk-3-0 libasound2 libgbm1 \
     libnotify4 libxss1 fonts-liberation unzip zip && rm -rf /var/lib/apt/lists/*
 RUN npm install -g pnpm@11.4.0 bun@1.3.14
 USER node
