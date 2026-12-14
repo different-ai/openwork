@@ -237,7 +237,32 @@ test("server switch preserves previous context and does not run first-activation
   assert.deepEqual(s.activated, []);
 });
 
-const invalidApis = ["http://api.example.com", "/api/den", `${API}/api/den`, `${API}/?`, `${API}/#`,
+for (const denApiUrl of ["/api/den", `${WEB}/api/den`, `${WEB}/api/den/`]) {
+  test(`same-origin proxy ${denApiUrl} stays bound through sign-in and offline reuse`, async () => {
+    const proxy = `${WEB}/api/den`;
+    let offline = false;
+    const s = setup({ runtime: () => offline ? new Response(null, { status: 503 }) : Response.json({ denApiUrl }) });
+    assert.equal((await s.resolve({ baseUrl: WEB, allowPrompt: false })).status, "confirmation_required");
+    const approval = await s.resolve({ baseUrl: WEB });
+    assert.equal(approval.apiOrigin, WEB);
+    assert.equal(approval.apiBaseUrl, proxy);
+    const next = await s.set(request(WEB, proxy, approval.approvalToken));
+    assert.equal(next.apiBaseUrl, proxy);
+    assert.equal(next.enterpriseActivation.denApiBaseUrl, proxy);
+    assert.equal((await s.resolve({ baseUrl: WEB })).alreadyBound, true);
+    offline = true;
+    assert.equal((await s.resolve({ baseUrl: WEB })).apiBaseUrl, proxy);
+    assert.equal(s.confirmations.length, 1);
+  });
+}
+
+test("local development supports the same-origin proxy", async () => {
+  const baseUrl = "http://localhost:3005";
+  const s = setup({ isDevMode: true, runtime: () => Response.json({ denApiUrl: "/api/den" }) });
+  assert.equal((await s.set(request(baseUrl))).apiBaseUrl, `${baseUrl}/api/den`);
+});
+
+const invalidApis = ["http://api.example.com", "/other", `${WEB}/other`, `${WEB}/x/../api/den`, `${WEB}/api/den?`, `${API}/api/den`, `${API}/?`, `${API}/#`,
   "https://user:pass@api.example.com", "https://@api.example.com", "https://localhost", "https://localhost.",
   "https://127.1.2.3", "https://0.1.2.3", "https://169.254.169.254", "https://100.100.100.200", "https://[::1]",
   "https://[::]", "https://[fe80::1]", "https://[febf::1]", "https://[fd00:ec2::254]", "https://[::ffff:169.254.169.254]",

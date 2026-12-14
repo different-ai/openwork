@@ -4,28 +4,7 @@ import { test } from "node:test";
 import { isBuildAffected } from "./build-inputs.mjs";
 import { QUICK_CHECKS, assertQuickChecks, classifyQuickChanges, pullRequestChanges } from "./classify-ci-changes.mjs";
 
-import { smokeCommits } from "../../scripts/pre-push-smoke.mjs";
-
-test("pre-push and PRs agree on boot inputs, including removals and renames", () => {
-  const push = `refs/heads/topic ${head} refs/heads/topic ${base}`;
-  for (const path of ["apps/desktop/electron/main.mjs", "apps/desktop/electron/desktop-bootstrap-ipc.mjs",
-    "apps/app/src/react-app/domains/cloud/activation/use-activation.ts", "apps/app/src/react-app/shell/desktop-runtime-boot.ts",
-    "apps/app/src/app/lib/den-handoff.ts", "evals/worlds/enterprise-first-launch-activation.ts", ".github/workflows/packaged-smoke.yml"]) {
-    assert.equal(quick([{ filename: landing, previous_filename: path, status: "renamed" }]).packaged_smoke, true, path);
-    assert.deepEqual(smokeCommits(`${push}\n${push}`, () => `${path}\0${landing}\0`), [head]);
-  }
-  assert.deepEqual(smokeCommits(push, () => landing), []);
-  const zero = "0".repeat(40);
-  assert.deepEqual(smokeCommits(`(delete) ${zero} refs/heads/topic ${base}\nrefs/tags/v1 ${head} refs/tags/v1 ${zero}`), []);
-  const calls = [];
-  assert.deepEqual(smokeCommits(push.replace(base, zero), (...args) => {
-    calls.push(args);
-    return args[0] === "merge-base" ? base : "apps/desktop/electron/main.mjs\0";
-  }), [head]);
-  assert.deepEqual(calls, [["merge-base", "origin/dev", head], ["diff", "--name-only", "--no-renames", "-z", base, head, "--"]]);
-});
-
-const electron = "apps/desktop/electron/context-menu.mjs";
+const electron = "apps/desktop/electron/main.ts";
 const landing = "ee/apps/landing/app/page.tsx";
 const backend = "ee/apps/den-api/src/routes/example.ts";
 const base = "a".repeat(40);
@@ -35,13 +14,13 @@ const quick = (files, expectedCount = files?.length) => classifyQuickChanges({ e
 // PR quick check: the Den API auth and permission tests follow their inputs.
 test("PRs run the Den API auth tests only when Den API inputs change", () => {
   for (const path of [backend, "ee/packages/den-db/src/schema.ts", "packages/types/src/index.ts", "pnpm-lock.yaml", ".github/workflows/ci-tests.yml", "packaging/docker/docker-compose.ci-mysql.yml", ".spectral.yaml", ".spectral-baseline.json", "scripts/api-lint.mjs"]) {
-    assert.deepEqual(quick([modified(path)]), { den_quick: true, packaged_smoke: false }, path);
+    assert.deepEqual(quick([modified(path)]), { den_quick: true }, path);
   }
   for (const path of [landing, electron, "apps/app/src/index.ts", "ee/apps/den-web/app/page.tsx", "packages/docs/guide.mdx", "evals/specs/drive-files.e2e.test.ts"]) {
-    assert.deepEqual(quick([modified(path)]), { den_quick: false, packaged_smoke: false }, path);
+    assert.deepEqual(quick([modified(path)]), { den_quick: false }, path);
   }
   // Renames keep both ends.
-  assert.deepEqual(quick([{ filename: landing, previous_filename: backend, status: "renamed" }]), { den_quick: true, packaged_smoke: false });
+  assert.deepEqual(quick([{ filename: landing, previous_filename: backend, status: "renamed" }]), { den_quick: true });
 });
 
 test("migration changes select the required Den job, which lints against a shallow checkout base", () => {
@@ -51,7 +30,7 @@ test("migration changes select the required Den job, which lints against a shall
     "ee/packages/den-db/scripts/lint-migrations.ts",
     "ee/packages/den-db/test/migration-hygiene-cli.test.ts",
     ".github/workflows/quick-check.yml",
-  ]) assert.deepEqual(quick([modified(path)]), { den_quick: true, packaged_smoke: false }, path);
+  ]) assert.deepEqual(quick([modified(path)]), { den_quick: true }, path);
   const den = job("den-quick", quickCheck);
   assert.match(den, /BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.before \}\}/);
   assert.match(den, /git fetch --no-tags --depth=1 origin "\$BASE_SHA"\n +DEN_DB_MIGRATION_BASE="\$BASE_SHA" pnpm --filter @openwork-ee\/den-db migrations:lint/);
@@ -75,26 +54,25 @@ test("the Den API auth tests follow every file they read", () => {
   }
   assert.ok(outside.size > 0, "the scan finds files read outside den-api");
   for (const path of [...outside, "ee/apps/den-api/test/api/harness.ts", "ee/apps/den-api/package.json"]) {
-    assert.deepEqual(quick([modified(path)]), { den_quick: true, packaged_smoke: false }, path);
+    assert.deepEqual(quick([modified(path)]), { den_quick: true }, path);
   }
 });
 
-const allChecks = { den_quick: true, packaged_smoke: true };
-test("an unknown, incomplete or broken PR comparison runs both checks", () => {
-  for (const expectedCount of [null, -1, 0, 2, 3001, "1"]) assert.deepEqual(quick([modified(landing)], expectedCount), allChecks);
-  assert.deepEqual(classifyQuickChanges({ eventName: "pull_request", files: [modified(landing)] }, isBuildAffected), allChecks);
-  for (const files of [null, undefined, [null], ["../outside"], [{ filename: landing, status: "renamed" }], [landing]]) assert.deepEqual(quick(files), allChecks);
+test("an unknown, incomplete or broken PR comparison runs the Den API tests", () => {
+  for (const expectedCount of [null, -1, 0, 2, 3001, "1"]) assert.deepEqual(quick([modified(landing)], expectedCount), { den_quick: true });
+  assert.deepEqual(classifyQuickChanges({ eventName: "pull_request", files: [modified(landing)] }, isBuildAffected), { den_quick: true });
+  for (const files of [null, undefined, [null], ["../outside"], [{ filename: landing, status: "renamed" }], [landing]]) assert.deepEqual(quick(files), { den_quick: true });
   for (const isAffected of [() => { throw new Error("missing manifest"); }, () => undefined, () => "false"]) {
-    assert.deepEqual(classifyQuickChanges({ eventName: "pull_request", files: [modified(landing)], expectedCount: 1 }, isAffected), allChecks);
+    assert.deepEqual(classifyQuickChanges({ eventName: "pull_request", files: [modified(landing)], expectedCount: 1 }, isAffected), { den_quick: true });
   }
-  // Alpha already runs packaged smoke after merge.
+  // Only PRs are narrowed: a dev push and a manual run check everything, whatever changed.
   for (const eventName of ["push", "workflow_dispatch", "schedule", "unknown-event"]) {
-    assert.deepEqual(classifyQuickChanges({ eventName, files: [modified(landing)], expectedCount: 1 }, () => false), { den_quick: true, packaged_smoke: false }, eventName);
+    assert.deepEqual(classifyQuickChanges({ eventName, files: [modified(landing)], expectedCount: 1 }, () => false), { den_quick: true }, eventName);
   }
 });
 
 test("a known empty PR may skip work; an empty PR still runs the always-on quick checks", () => {
-  assert.deepEqual(quick([], 0), { den_quick: false, packaged_smoke: false });
+  assert.deepEqual(quick([], 0), { den_quick: false });
 });
 
 function pullFixture({ files, count = files.length, before = {}, after = {}, fail } = {}) {
@@ -132,7 +110,7 @@ test("PR collection uses pagination past 100 files and retains rename origins", 
     ["paginate", { owner: "test", repo: "repository", pull_number: 1, per_page: 100 }],
     ["get", { owner: "test", repo: "repository", pull_number: 1 }],
   ]);
-  assert.deepEqual(classifyQuickChanges({ eventName: "pull_request", ...result }, isBuildAffected), { den_quick: true, packaged_smoke: false });
+  assert.deepEqual(classifyQuickChanges({ eventName: "pull_request", ...result }, isBuildAffected), { den_quick: true });
 });
 
 for (const [name, options] of [
@@ -149,7 +127,7 @@ for (const [name, options] of [
   test(`PR collection fails open for ${name}`, async () => {
     const result = await pullFixture({ files: [modified(landing)], ...options }).read();
     assert.equal(result.files, null);
-    assert.deepEqual(classifyQuickChanges({ eventName: "pull_request", ...result }, isBuildAffected), allChecks);
+    assert.deepEqual(classifyQuickChanges({ eventName: "pull_request", ...result }, isBuildAffected), { den_quick: true });
   });
 }
 
@@ -157,19 +135,12 @@ for (const [name, options] of [
 const quickReport = (denQuick, denResult = denQuick ? "success" : "skipped") => ({
   classification: "success",
   always: { static: "success", typecheck: "success", desktop_build: "success" },
-  selected: { den_quick: String(denQuick), packaged_smoke: false },
-  results: { den_quick: denResult, packaged_smoke: "skipped" },
+  selected: { den_quick: String(denQuick) },
+  results: { den_quick: denResult },
 });
 
 test("the PR gate passes only when always-run checks pass and the Den tests match their selection", () => {
-  assert.deepEqual(QUICK_CHECKS, ["den_quick", "packaged_smoke"]);
-  const boot = quickReport(false);
-  boot.selected.packaged_smoke = true;
-  for (const result of ["failure", "cancelled", "skipped", undefined]) {
-    assert.throws(() => assertQuickChecks({ ...boot, results: { ...boot.results, packaged_smoke: result } }), /packaged_smoke/);
-  }
-  boot.results.packaged_smoke = "success";
-  assert.doesNotThrow(() => assertQuickChecks(boot));
+  assert.deepEqual(QUICK_CHECKS, ["den_quick"]);
   assert.doesNotThrow(() => assertQuickChecks(quickReport(true)));
   assert.doesNotThrow(() => assertQuickChecks(quickReport(false)));
   for (const result of ["skipped", "cancelled", "failure", "", null]) assert.throws(() => assertQuickChecks(quickReport(true, result)), /den_quick/);
@@ -182,7 +153,7 @@ test("the PR gate passes only when always-run checks pass and the Den tests matc
   }
   for (const result of ["skipped", "cancelled", "failure", "", undefined]) assert.throws(() => assertQuickChecks({ ...quickReport(false), classification: result }), /blocking merge/);
   assert.throws(() => assertQuickChecks({ ...quickReport(false), always: {} }), /blocking merge/);
-  for (const value of ["", "TRUE", undefined, null, 0]) assert.throws(() => assertQuickChecks({ ...quickReport(false), selected: { den_quick: value, packaged_smoke: false } }), /Invalid selection/);
+  for (const value of ["", "TRUE", undefined, null, 0]) assert.throws(() => assertQuickChecks({ ...quickReport(false), selected: { den_quick: value } }), /Invalid selection/);
   assert.throws(() => assertQuickChecks({ ...quickReport(false), selected: {} }), /Missing or unexpected/);
   assert.throws(() => assertQuickChecks({ ...quickReport(false), results: { den_quick: "skipped", extra: "skipped" } }), /Missing or unexpected/);
 });
@@ -232,12 +203,26 @@ test("cheap source guards need no install, build or classification", () => {
   for (const name of tests) assert.ok(staticJob.includes(`.github/scripts/${name}`), name);
 });
 
+test("packaged smoke gates boot changes, including renames and incomplete PR diffs", async () => {
+  const { needsPackagedSmoke } = await import("./classify-ci-changes.mjs");
+  const selected = files => needsPackagedSmoke({ eventName: "pull_request", files, expectedCount: 1 });
+  for (const path of ["apps/desktop/electron/main.mjs", "apps/desktop/electron/desktop-bootstrap-ipc.mjs",
+    "apps/app/src/app/lib/den-handoff.ts", "evals/worlds/enterprise-first-launch-activation.ts",
+    ".github/workflows/packaged-smoke.yml", "apps/desktop/scripts/packaged-smoke.mjs"]) {
+    assert.equal(selected([modified(path)]), true, path);
+    assert.equal(selected([{ status: "renamed", previous_filename: path, filename: landing }]), true);
+  }
+  assert.equal(selected(null), true);
+  assert.equal(selected([]), true);
+  assert.equal(selected([modified(landing)]), false);
+  assert.equal(needsPackagedSmoke({ eventName: "push" }), false);
+  assert.ok(job("packaged-smoke", quickCheck).includes("needs.quick-select.outputs.packaged_smoke == 'true'"));
+  assert.ok(job("openwork-tests-required", quickCheck).includes("needs.packaged-smoke.result"));
+});
+
 test("the PR gate requires the always-run checks and the Den job only when selected", () => {
   const required = job("openwork-tests-required", quickCheck);
   assert.match(required, /needs: \[quick-select, quick-static, quick-typecheck, desktop-build, den-quick, packaged-smoke\]/);
-  assert.ok(required.includes("needs.packaged-smoke.result"));
-  assert.ok(job("packaged-smoke", quickCheck).includes("if: needs.quick-select.outputs.packaged_smoke == 'true'"));
-  assert.ok(job("packaged-smoke", quickCheck).includes("uses: ./.github/workflows/packaged-smoke.yml"));
   assert.match(required, /if: always\(\)/);
   assert.match(required, /assertQuickChecks\(checks\)/);
   assert.ok(required.includes("needs.quick-static.result"));

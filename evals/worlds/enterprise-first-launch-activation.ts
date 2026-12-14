@@ -21,6 +21,7 @@ async function issueLoopbackCertificate(dir: string) {
 }
 
 async function startActivationDen(cert: Awaited<ReturnType<typeof issueLoopbackCertificate>>) {
+  const proxy = process.env.OPENWORK_EVAL_DEN_PROXY === "1";
   const grant = randomUUID();
   const token = randomUUID();
   const user = { id: "fixture-member", email: "member@example.com", name: null };
@@ -30,8 +31,10 @@ async function startActivationDen(cert: Awaited<ReturnType<typeof issueLoopbackC
   const orgList = Promise.withResolvers<void>();
   const server = createServer({ key: cert.key, cert: cert.cert }, (request, response) => {
     const serve = async () => {
-      const path = (request.url ?? "").split("?", 1)[0];
-      if (path === "/api/runtime-config") return sendJson(response, 200, { denApiUrl: origin });
+      const route = (request.url ?? "").split("?", 1)[0];
+      if (route === "/api/runtime-config") return sendJson(response, 200, { denApiUrl: proxy ? "/api/den" : origin });
+      if (proxy && !route.startsWith("/api/den/")) return sendJson(response, 404, { error: "expected_proxy" });
+      const path = proxy ? route.slice("/api/den".length) : route;
       if (path === "/v1/app-version") return sendJson(response, 200, { minAppVersion: "0.0.0", latestAppVersion: "0.0.0" });
       if (path === "/v1/auth/desktop-handoff/exchange" && request.method === "POST") {
         const body: unknown = JSON.parse(await readBody(request));
@@ -78,6 +81,7 @@ async function startActivationDen(cert: Awaited<ReturnType<typeof issueLoopbackC
   const origin = `https://den.openwork.test:${address.port}`;
   return {
     origin,
+    apiBaseUrl: proxy ? `${origin}/api/den` : origin,
     code: `openwork://den-auth?${new URLSearchParams({ grant, denBaseUrl: origin })}`,
     exchanges: () => exchangeCount,
     selectedOrg: () => selectedOrg,

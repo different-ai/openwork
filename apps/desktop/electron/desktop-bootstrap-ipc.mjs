@@ -53,8 +53,24 @@ async function readRuntimeConfig(reader, signal) {
   return JSON.parse(text + decoder.decode());
 }
 
+function activationApiBase(value, webOrigin, isDevMode) {
+  if (typeof value !== "string") return null;
+  const raw = value.trim();
+  if (raw === "/api/den" || raw === "/api/den/") return `${webOrigin}/api/den`;
+  const api = parseActivationUrl(raw, isDevMode);
+  if (!api) return null;
+  if (/^https?:\/\/[^/?#]+\/?$/i.test(raw)) return api.origin;
+  if (api.origin === webOrigin && /^https?:\/\/[^/?#]+\/api\/den\/?$/.test(raw)) return `${webOrigin}/api/den`;
+  return null;
+}
+
+function approvedTarget(webOrigin, apiBaseUrl, details) {
+  const apiOrigin = new URL(apiBaseUrl).origin;
+  return { status: "approved", webOrigin, apiOrigin, ...(apiOrigin !== apiBaseUrl ? { apiBaseUrl } : {}), ...details };
+}
+
 /**
- * @typedef {{ status: "split", origin: string } | { status: "same_origin" }
+ * @typedef {{ status: "resolved", apiBaseUrl: string }
  *   | { status: "unavailable", reason: string } | { status: "invalid", reason: string }} ApiDiscovery
  */
 /** @returns {Promise<ApiDiscovery>} */
@@ -82,11 +98,8 @@ async function discoverApiOrigin(web, fetcher, isDevMode, timeoutMs) {
     }
     reader = response.body.getReader();
     const config = await readRuntimeConfig(reader, signal);
-    const api = parseActivationUrl(config?.denApiUrl, isDevMode);
-    if (!api || api.pathname !== "/" || !/^https?:\/\/[^/?#]+\/?$/i.test(config.denApiUrl.trim())) {
-      return { status: "invalid", reason: "invalid_api_origin" };
-    }
-    return api.origin === web.origin ? { status: "same_origin" } : { status: "split", origin: api.origin };
+    const apiBaseUrl = activationApiBase(config?.denApiUrl, web.origin, isDevMode);
+    return apiBaseUrl ? { status: "resolved", apiBaseUrl } : { status: "invalid", reason: "invalid_api_origin" };
   };
   try {
     return await Promise.race([fetchConfig(), deadline]);
@@ -111,11 +124,11 @@ function activationKey(config) {
 function confirmationContext(previous, webOrigin, apiOrigin, isDevMode) {
   const existing = previous.enterpriseActivation;
   const previousOrigin = parseActivationUrl(existing?.denBaseUrl, isDevMode)?.origin ?? null;
-  const previousApiOrigin = parseActivationUrl(existing?.denApiBaseUrl, isDevMode)?.origin ?? null;
+  const previousApiBase = previousOrigin && activationApiBase(existing?.denApiBaseUrl, previousOrigin, isDevMode);
   const reason = !existing ? "initial" : previousOrigin !== webOrigin ? "server_switch"
-    : !previousApiOrigin ? "api_backfill" : "api_change";
+    : !previousApiBase ? "api_backfill" : "api_change";
   return { origin: webOrigin, apiOrigin: apiOrigin !== webOrigin ? apiOrigin : null,
-    previousOrigin, previousApiOrigin, reason };
+    previousOrigin, previousApiOrigin: previousApiBase, reason };
 }
 
 export function createDesktopBootstrapSetter({
@@ -174,30 +187,30 @@ export function createDesktopBootstrapSetter({
       const discovery = await discoverApiOrigin(web, fetcher, isDevMode, runtimeConfigTimeoutMs);
       if (!unchanged()) return failure("unavailable", "bootstrap_changed", web.origin);
       const existing = previous.enterpriseActivation;
-      const existingApiOrigin = existing?.activatedAt && parseActivationUrl(existing.denBaseUrl, isDevMode)?.origin === web.origin
-        ? parseActivationUrl(existing.denApiBaseUrl, isDevMode)?.origin : null;
+      const existingApiBase = existing?.activatedAt && parseActivationUrl(existing.denBaseUrl, isDevMode)?.origin === web.origin
+        ? activationApiBase(existing.denApiBaseUrl, web.origin, isDevMode) : null;
       if (discovery.status === "unavailable" || discovery.status === "invalid") {
-        if (existingApiOrigin) {
-          return { status: "approved", webOrigin: web.origin, apiOrigin: existingApiOrigin, alreadyBound: true };
+        if (existingApiBase) {
+          return approvedTarget(web.origin, existingApiBase, { alreadyBound: true });
         }
         return failure(discovery.status, discovery.reason, web.origin);
       }
-      const apiOrigin = discovery.status === "split" ? discovery.origin : web.origin;
-      if (existingApiOrigin === apiOrigin) {
-        return { status: "approved", webOrigin: web.origin, apiOrigin, alreadyBound: true };
+      const apiBaseUrl = discovery.apiBaseUrl;
+      if (existingApiBase === apiBaseUrl) {
+        return approvedTarget(web.origin, apiBaseUrl, { alreadyBound: true });
       }
       if (!allowPrompt) {
         return { status: "confirmation_required", reason: "desktop_confirmation_required", webOrigin: web.origin,
-          apiOrigin, message: DESKTOP_CONFIRMATION_REQUIRED_MESSAGE };
+          apiOrigin: new URL(apiBaseUrl).origin, message: DESKTOP_CONFIRMATION_REQUIRED_MESSAGE };
       }
-      const result = await confirmTarget(previous, web.origin, apiOrigin);
-      if (result.status === "declined") return { status: "declined", webOrigin: web.origin, apiOrigin };
+      const result = await confirmTarget(previous, web.origin, apiBaseUrl);
+      if (result.status === "declined") return { status: "declined", webOrigin: web.origin, apiOrigin: new URL(apiBaseUrl).origin };
       if (result.status !== "approved") return failure("unavailable", "confirmation_unavailable", web.origin);
       if (!unchanged()) return failure("unavailable", "bootstrap_changed", web.origin);
       const approvalToken = randomUUID();
-      preApprovals.set(approvalToken, { webOrigin: web.origin, apiOrigin,
+      preApprovals.set(approvalToken, { webOrigin: web.origin, apiBaseUrl,
         previousActivationKey: activationKey(previous), expiresAt: now().getTime() + APPROVAL_TTL_MS });
-      return { status: "approved", webOrigin: web.origin, apiOrigin, approvalToken };
+      return approvedTarget(web.origin, apiBaseUrl, { approvalToken });
     });
   }
 
@@ -215,18 +228,18 @@ export function createDesktopBootstrapSetter({
       const web = parseActivationUrl(requested?.enterpriseActivation?.denBaseUrl, isDevMode);
       const existing = previous.enterpriseActivation;
       const previousOrigin = parseActivationUrl(existing?.denBaseUrl, isDevMode)?.origin ?? null;
-      const previousApiOrigin = parseActivationUrl(existing?.denApiBaseUrl, isDevMode)?.origin ?? null;
+      const previousApiBase = previousOrigin && activationApiBase(existing?.denApiBaseUrl, previousOrigin, isDevMode);
       const requestedApi = requested?.enterpriseActivation?.denApiBaseUrl;
       const aligned = web && parseActivationUrl(requested?.baseUrl, isDevMode)?.origin === web.origin;
       const bind = Boolean(aligned && (activationRequired || (existing && previousOrigin !== web.origin)
         || requested?.enterpriseApprovalToken
-        || (previousApiOrigin && requestedApi && parseActivationUrl(requestedApi, isDevMode)?.origin !== previousApiOrigin)));
+        || (previousApiBase && requestedApi && activationApiBase(requestedApi, previousOrigin, isDevMode) !== previousApiBase)));
       const entry = preApprovals.get(requested?.enterpriseApprovalToken);
       if (requested?.enterpriseApprovalToken) {
         const expired = entry && entry.expiresAt <= now().getTime();
         if (!bind || !entry || expired || entry.webOrigin !== web.origin
           || entry.previousActivationKey !== activationKey(previous)
-          || (requestedApi !== undefined && requestedApi !== entry.apiOrigin)) {
+          || (requestedApi !== undefined && requestedApi !== entry.apiBaseUrl)) {
           clearPreApprovals();
           throw Object.assign(new Error(failure("unavailable", expired ? "approval_expired" : "approval_invalid").message),
             { code: "activation_unavailable" });
@@ -236,14 +249,14 @@ export function createDesktopBootstrapSetter({
         throw Object.assign(new Error(failure("invalid", "invalid_web_origin").message), { code: "activation_invalid" });
       }
       // A legacy seat can backfill only after explicit resolution grants a token.
-      const backfill = entry && existing?.activatedAt && previousOrigin === web?.origin && !previousApiOrigin;
+      const backfill = entry && existing?.activatedAt && previousOrigin === web?.origin && !previousApiBase;
       const snapshot = JSON.stringify(previous);
       const startedGeneration = generation;
       const unchanged = () => generation === startedGeneration
         && JSON.stringify(store.readDesktopBootstrapConfigSync()) === snapshot;
 
       if (web && bind) {
-        let apiOrigin = entry?.apiOrigin;
+        let apiBaseUrl = entry?.apiBaseUrl;
         if (!entry) {
           const discovery = await discoverApiOrigin(web, fetcher, isDevMode, runtimeConfigTimeoutMs);
           if (!unchanged()) return store.readDesktopBootstrapConfigSync();
@@ -251,20 +264,20 @@ export function createDesktopBootstrapSetter({
             throw Object.assign(new Error(failure(discovery.status, discovery.reason, web.origin).message),
               { code: `activation_${discovery.status}` });
           }
-          apiOrigin = discovery.status === "split" ? discovery.origin : web.origin;
-          if (previousOrigin === web.origin && previousApiOrigin === apiOrigin) {
-            return write({ ...guarded, apiBaseUrl: apiOrigin });
+          apiBaseUrl = discovery.apiBaseUrl;
+          if (previousOrigin === web.origin && previousApiBase === apiBaseUrl) {
+            return write({ ...guarded, apiBaseUrl });
           }
-          const result = await confirmTarget(previous, web.origin, apiOrigin);
+          const result = await confirmTarget(previous, web.origin, apiBaseUrl);
           if (result.status !== "approved") {
             throw Object.assign(new Error(result.status === "declined" ? "Activation was cancelled."
               : failure("unavailable", "confirmation_unavailable", web.origin).message), { code: `activation_${result.status}` });
           }
           if (!unchanged()) return store.readDesktopBootstrapConfigSync();
         }
-        const next = await write({ ...guarded, apiBaseUrl: apiOrigin }, {
+        const next = await write({ ...guarded, apiBaseUrl }, {
           activatedAt: backfill ? existing.activatedAt : now().toISOString(),
-          denBaseUrl: web.origin, denApiBaseUrl: apiOrigin,
+          denBaseUrl: web.origin, denApiBaseUrl: apiBaseUrl,
         });
         if (activationRequired && !desktopActivationRequired(distribution, next)) await onActivated(next);
         return next;

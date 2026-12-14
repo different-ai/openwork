@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { pipeline } from "node:stream/promises";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { touchesDesktopBoot } from "../.github/scripts/classify-ci-changes.mjs";
+import { needsPackagedSmoke } from "../.github/scripts/classify-ci-changes.mjs";
 
 const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trimEnd();
 
@@ -15,7 +15,8 @@ export function smokeCommits(input, run = git) {
     try {
       const base = /^0+$/.test(remote) ? run("merge-base", "origin/dev", sha) : remote;
       const paths = run("diff", "--name-only", "--no-renames", "-z", base, sha, "--").split("\0");
-      if (!touchesDesktopBoot(paths)) continue;
+      const files = paths.filter(Boolean).map(filename => ({ filename, status: "modified" }));
+      if (!needsPackagedSmoke({ eventName: "pull_request", files, expectedCount: files.length })) continue;
     } catch {
       console.warn("Cannot determine pushed paths; selecting packaged smoke.");
     }

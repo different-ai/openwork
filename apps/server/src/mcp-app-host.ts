@@ -38,6 +38,7 @@ import { diagnoseMcpToolDenies, listMcpFromRuntimeSnapshot } from "./mcp.js";
 import { isOrganizationMcpName } from "./organization-mcp-names.js";
 import { readEffectiveRuntimeOpencodeConfig, readRuntimeOpencodeConfig, runtimeMcpMap, readRuntimeMcpConfigRevisions } from "./runtime-opencode-config-store.js";
 import { localManagedMcpAppIdentity } from "./local-managed-mcp.js";
+import { isActivatedEnterpriseDenOrigin } from "./enterprise-den-origin.js";
 import { externalFetch } from "./server-fetch.js";
 
 type AppEndpoint = { config: Record<string, unknown>; desktopLoopback?: boolean };
@@ -362,6 +363,7 @@ function connectionFailure(error: unknown): string {
 }
 
 function remoteAccessError(error: unknown): McpAppHostError | null {
+  if (error instanceof LocalManagedMcpPrivateUrlError) return new McpAppHostError("unsafe_server_url", error.message);
   if (error instanceof UnauthorizedError
     || ((error instanceof StreamableHTTPError || error instanceof SseError) && error.code === 401)) {
     return new McpAppHostError("mcp_auth_required", "Sign in to the connection in settings, then reopen this view.");
@@ -375,15 +377,13 @@ function remoteAccessError(error: unknown): McpAppHostError | null {
 async function connectRemoteClient({ config, desktopLoopback }: AppEndpoint): Promise<Client> {
   const url = remoteUrl(config);
   if (!url) throw new McpAppHostError("unsupported_transport", "MCP Apps currently require a configured remote HTTP MCP server.");
+  const allowDesktopLoopback = desktopLoopback && !await isActivatedEnterpriseDenOrigin(url.origin);
   try {
-    if (!desktopLoopback) await assertLocalManagedMcpUrl(url.toString());
+    if (!allowDesktopLoopback) await assertLocalManagedMcpUrl(url.toString(), url.origin);
   } catch (error) {
-    if (error instanceof LocalManagedMcpPrivateUrlError) {
-      throw new McpAppHostError("unsafe_server_url", error.message);
-    }
-    throw error;
+    throw remoteAccessError(error) ?? error;
   }
-  const transportFetch = desktopLoopback ? createDesktopLoopbackMcpFetch(url) : createLocalManagedMcpGuardedFetch();
+  const transportFetch = allowDesktopLoopback ? createDesktopLoopbackMcpFetch(url) : createLocalManagedMcpGuardedFetch(url.origin);
   const canonicalCloud = url.pathname === "/mcp/agent" && await trustedAppHostCloudEndpoint(config);
   const guardedFetch: typeof transportFetch = async (target, init) => {
     if (canonicalCloud && new URL(String(target)).href !== url.href) {

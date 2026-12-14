@@ -42,7 +42,7 @@ edits. It compares new branches to the merge base with `origin/dev` and updates
 to the previous remote tip. A failed build or boot stops the push. If Docker is
 unavailable, the hook warns and defers to the PR gate.
 
-The PR checks the entire diff using the same `touchesDesktopBoot` selector,
+The PR checks the entire diff using the same `needsPackagedSmoke` selector,
 even if a hook was skipped. On dev pushes Alpha owns packaged smoke instead.
 The remaining quick checks run on every dev push. That result gates
 releases: the alpha workflow publishes nothing, and a fresh release tags

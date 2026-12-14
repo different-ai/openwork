@@ -1053,7 +1053,7 @@ export async function resolveDenBaseUrlsForDestination(
       throw new DenActivationError(result.reason, result.message);
     }
     if (result.status === "approved") {
-      return { baseUrl: result.webOrigin, apiBaseUrl: result.apiOrigin, approvalToken: result.approvalToken };
+      return { baseUrl: result.webOrigin, apiBaseUrl: result.apiBaseUrl ?? result.apiOrigin, approvalToken: result.approvalToken };
     }
     if (result.status === "declined") {
       throw new DenActivationError("activation_declined", "Linking was cancelled.");
