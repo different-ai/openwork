@@ -1,5 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { gzipSync } from "node:zlib"
+import { GATEWAY_EARLY_BUDGET_HEADER, GATEWAY_EARLY_UPSTREAM_READY } from "@openwork/types/den/inference"
+import { assertRewrittenHeaders, representationHeaders, withEncodingUpstream } from "./fixtures/encoding-http.js"
 import { Hono } from "hono"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import type { GatewayAccessRow } from "../src/provider-access.js"
@@ -594,6 +597,8 @@ test("isIdentityContentEncoding allows absent or identity encodings and rejects 
   assert.equal(isIdentityContentEncoding("   "), true)
   assert.equal(isIdentityContentEncoding("identity"), true)
   assert.equal(isIdentityContentEncoding("Identity, identity"), true)
+  assert.equal(isIdentityContentEncoding(",\tidentity, ,"), true)
+  assert.equal(isIdentityContentEncoding("\u00a0identity"), false)
   assert.equal(isIdentityContentEncoding("gzip"), false)
   assert.equal(isIdentityContentEncoding("br"), false)
   assert.equal(isIdentityContentEncoding("zstd"), false)
@@ -631,6 +636,7 @@ test("relayed SSE skips keepalive injection when upstream carries a non-identity
   })
   assert.equal(compressedRes.status, 200)
   assert.equal(compressedRes.headers.get("x-accel-buffering"), "no")
+  assert.equal(compressedRes.headers.get("content-encoding"), "gzip")
   const actualCompressed = new Uint8Array(await compressedRes.arrayBuffer())
   assert.deepEqual(actualCompressed, opaquePayload)
 
@@ -663,6 +669,128 @@ test("relayed SSE skips keepalive injection when upstream carries a non-identity
   assert.equal(identityRes.status, 200)
   const identityRaw = await identityRes.text()
   assert.ok(identityRaw.includes(": keepalive\n\n"))
+})
+
+function requestEncodedStream(api: ReturnType<typeof createGatewayTestApp>["api"]) {
+  return api.request(`${gatewayPathPrefix}/${customProviderId}/chat/completions`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "fixture-model", stream: true, messages: [{ role: "user", content: "hi" }] }),
+  })
+}
+
+const usageFrame = 'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":5,"total_tokens":17}}\n\n'
+
+test("opaque mixed-case encoding preserves bytes and skips usage parsing", async () => {
+  const { api, logs } = createGatewayTestApp({ fetch: async () => new Response(usageFrame, {
+    headers: { "content-type": "text/event-stream", "content-encoding": "GZip", etag: '"opaque"' },
+  }) })
+  const response = await requestEncodedStream(api)
+  assert.equal(response.headers.get("content-encoding"), "GZip")
+  assert.equal(response.headers.get("etag"), '"opaque"')
+  assert.equal(await response.text(), usageFrame)
+  const log = await waitForCompletedLog(logs)
+  assert.equal(log?.outcome, "ok")
+  assert.ok(!log?.total_tokens)
+})
+
+test("identity coding lists allow keepalives", async () => {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const { api } = createGatewayTestApp({ relayKeepaliveMs: 15, fetch: async () => new Response(new ReadableStream({
+    async start(controller) {
+      await promise
+      controller.enqueue(encoder.encode(usageFrame))
+      controller.close()
+    },
+  }), { headers: { ...representationHeaders, "content-type": "text/event-stream" } }) })
+  const response = await requestEncodedStream(api)
+  assertRewrittenHeaders(response)
+  const reader = response.body!.getReader()
+  try {
+    // The timer is unref'd, so keep a deadline active until the heartbeat arrives.
+    const deadline = setTimeout(() => { void reader.cancel() }, 2_000)
+    try { assert.equal(decoder.decode((await reader.read()).value), ": keepalive\n\n") }
+    finally { clearTimeout(deadline) }
+    resolve()
+    assert.equal(decoder.decode((await reader.read()).value), usageFrame)
+    assert.equal((await reader.read()).done, true)
+  } finally { resolve() }
+})
+
+for (const coding of ["GZip", "x-custom"]) {
+  for (const status of [200, 422]) {
+    test(`early SSE rejects opaque ${coding} at upstream HTTP ${status} without logging an abort`, async () => {
+      const { promise, resolve } = Promise.withResolvers<Response>()
+      let cancelled = false
+      const { api, logs } = createGatewayTestApp({ responseStartMs: 10, fetch: async () => promise })
+      const response = await requestEncodedStream(api)
+      assert.equal(response.status, 200)
+      const text = response.text()
+      resolve(new Response(new ReadableStream({
+        start(controller) { controller.enqueue(encoder.encode("OPAQUE-SENTINEL")) },
+        cancel() { cancelled = true },
+      }), { status, headers: { "content-type": "text/event-stream", "content-encoding": coding } }))
+      const transcript = await text
+      assert.ok(transcript.startsWith(": processing\n\n"))
+      assert.ok(!transcript.includes("OPAQUE-SENTINEL"))
+      const events = parseSseDataEvents(transcript)
+      assert.equal(events.length, 1)
+      assert.equal(JSON.parse(events[0]).error.code, `http_${status === 200 ? 502 : status}`)
+      assert.equal(cancelled, true)
+      const log = await waitForCompletedLog(logs)
+      assert.equal(log?.outcome, "upstream_error")
+      assert.equal(log?.error_code, "upstream_unsupported_encoding")
+    })
+  }
+}
+
+test("held SSE rejects an encoded response before the upstream-ready marker or error-body parsing", async () => {
+  const { respondBeforeUpstream } = await import("../src/early-response.js")
+  for (const status of [200, 422]) {
+    const { promise, resolve } = Promise.withResolvers<Response>()
+    let failures = 0
+    let cancelled = false
+    const held = await respondBeforeUpstream({
+      pending: promise, protocol: "openai_responses", commitAfterMs: 1, heartbeatMs: 20,
+      headers: { [GATEWAY_EARLY_BUDGET_HEADER]: "1" },
+      onFailure() { failures++ },
+    })
+    resolve(new Response(new ReadableStream({
+      start(controller) { controller.enqueue(encoder.encode('{"error":{"message":"OPAQUE-SENTINEL"}}')) },
+      cancel() { cancelled = true },
+    }), { status, headers: { "content-type": "text/event-stream", "content-encoding": "x-custom" } }))
+    const raw = await held.text()
+    assert.ok(!raw.includes(GATEWAY_EARLY_UPSTREAM_READY))
+    assert.ok(!raw.includes("OPAQUE-SENTINEL"))
+    assert.equal(parseSseDataEvents(raw).length, 1)
+    assert.equal(JSON.parse(parseSseDataEvents(raw)[0]).code, `http_${status === 200 ? 502 : status}`)
+    assert.equal(failures, 1)
+    assert.equal(cancelled, true)
+  }
+})
+
+test("early SSE accepts GZip decoded by the egress transport", async () => {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  await withEncodingUpstream(async (req, res) => {
+    req.resume()
+    await promise
+    res.writeHead(200, { "content-type": "text/event-stream", "content-encoding": "GZip" }).end(gzipSync(usageFrame))
+  }, async (origin, fetch) => {
+    const { api, logs } = createGatewayTestApp({
+      provider: { ...customProvider, settings: { upstreamBaseUrl: `${origin}/v1` } },
+      responseStartMs: 10, fetch,
+    })
+    const response = await requestEncodedStream(api)
+    try {
+      const transcript = response.text()
+      assert.equal(response.status, 200)
+      assert.equal(response.headers.get("content-encoding"), null)
+      resolve()
+      const raw = await transcript
+      assert.ok(raw.startsWith(": processing\n\n"))
+      assert.deepEqual(parseSseDataEvents(raw), parseSseDataEvents(usageFrame))
+      assert.equal((await waitForCompletedLog(logs))?.total_tokens, 17)
+    } finally { resolve() }
+  })
 })
 
 test("createLeadingUtf8BomStripper strips a single leading UTF-8 BOM across split chunks and preserves non-BOM prefixes", () => {

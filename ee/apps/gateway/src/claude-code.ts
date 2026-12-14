@@ -9,7 +9,7 @@ import type { GatewayContext } from "./middleware/gateway-auth.js"
 import type { ProtocolFamily } from "@openwork-ee/gateway-upstreams"
 import type { GatewayMemberAccessRow } from "./provider-access.js"
 import type { ProviderCatalog } from "@openwork-ee/gateway-catalog"
-import { isEventStreamContentType, isJsonContentType } from "./relay.js"
+import { isEventStreamContentType, isIdentityContentEncoding, isJsonContentType, rewrittenResponseHeaders } from "./relay.js"
 import { resolveSmartRouter, type SmartToolDependencies, type SmartToolRouter } from "./smart-tools.js"
 
 export const claudeCodePathPrefix = "/api/v1/claude-code"
@@ -77,30 +77,38 @@ function requestedEffort(body: JsonObject, levels: readonly AutoRouterThinkingLe
   return AUTO_ROUTER_THINKING_LEVELS.find((level) => level === effort && levels.includes(level)) ?? "default"
 }
 
+async function unsupportedMessagesEncoding(response: Response) {
+  await response.body?.cancel().catch(() => {})
+  const failure = claudeCodeError(502, "api_error", "The provider returned an unsupported response encoding.")
+  const requestId = response.headers.get("x-openwork-request-id")
+  if (requestId) failure.headers.set("x-openwork-request-id", requestId)
+  return failure
+}
+
 async function asMessagesError(response: Response): Promise<Response> {
   if (response.ok || !isJsonContentType(response.headers.get("content-type"))) return response
+  if (!isIdentityContentEncoding(response.headers.get("content-encoding"))) return unsupportedMessagesEncoding(response)
   const body: unknown = await response.json().catch(() => null)
-  const headers = new Headers(response.headers)
-  headers.delete("content-length")
+  const headers = rewrittenResponseHeaders(response.headers)
   const converted = isJsonObject(body) && body.type === "error" ? body : chatErrorToMessages(body, response.status)
   return new Response(JSON.stringify(converted), { status: response.status, headers })
 }
 
 async function asMessages(response: Response, model: string): Promise<Response> {
   if (!response.ok) return asMessagesError(response)
-  const headers = new Headers(response.headers)
-  headers.delete("content-length")
   const contentType = response.headers.get("content-type")
-  if (response.body && isEventStreamContentType(contentType)) {
+  const json = isJsonContentType(contentType)
+  const eventStream = response.body && isEventStreamContentType(contentType) ? response.body : null
+  if (!json && !eventStream) return response
+  if (!isIdentityContentEncoding(response.headers.get("content-encoding"))) return unsupportedMessagesEncoding(response)
+  const headers = rewrittenResponseHeaders(response.headers)
+  if (eventStream) {
     headers.set("content-type", "text/event-stream; charset=utf-8")
-    return new Response(chatStreamToMessages(response.body, model), { status: response.status, headers })
+    return new Response(chatStreamToMessages(eventStream, model), { status: response.status, headers })
   }
-  if (isJsonContentType(contentType)) {
-    const body: unknown = await response.json().catch(() => null)
-    headers.set("content-type", "application/json")
-    return new Response(JSON.stringify(chatToMessages(body, model)), { status: response.status, headers })
-  }
-  return response
+  const body: unknown = await response.json().catch(() => null)
+  headers.set("content-type", "application/json")
+  return new Response(JSON.stringify(chatToMessages(body, model)), { status: response.status, headers })
 }
 
 function messagesHeaders(request: Request): Record<string, string> {

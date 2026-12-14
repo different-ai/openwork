@@ -2,6 +2,7 @@
 // /api/v1/claude-code, and every model answers as Anthropic Messages under a name a person can set.
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { assertRewrittenHeaders, opaqueResponse, representationHeaders } from "./fixtures/encoding-http.js"
 import { Hono } from "hono"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { claudeCodeBaseUrl, claudeCodeModelName, claudeDesktopListsModel, parseClaudeCodeModelName } from "@openwork/types/den/gateway-cursor"
@@ -56,7 +57,7 @@ const CHAT_STREAM = [
   { id: "c1", object: "chat.completion.chunk", choices: [], usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 } },
 ].map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n"
 
-function app(rows: GatewayMemberAccessRow[]) {
+function app(rows: GatewayMemberAccessRow[], respond?: () => Response) {
   const sent: Request[] = []
   const api = new Hono<{ Variables: InferenceAuthVariables & OrganizationVariables }>()
   api.use("*", async (c, next) => {
@@ -69,6 +70,7 @@ function app(rows: GatewayMemberAccessRow[]) {
     fetch: async (input, init) => {
       const request = new Request(input, init)
       sent.push(request)
+      if (respond) return respond()
       const body: unknown = await request.clone().json()
       const stream = typeof body === "object" && body !== null && Reflect.get(body, "stream") === true
       if (request.url.includes("anthropic.com")) {
@@ -184,6 +186,38 @@ test("a streamed answer from another provider comes back as Messages events", as
   assert.match(text, /"type":"tool_use","id":"call_1","name":"Read"/)
   assert.match(text, /"stop_reason":"tool_use"/)
   assert.match(text, /"output_tokens":5/)
+})
+
+test("translated Messages drop representation metadata from plaintext JSON and SSE", async () => {
+  const model = accessRow(deepseekId, { modelId: "deepseek-v4", name: "DeepSeek V4" })
+  for (const stream of [false, true]) {
+    const { messages } = app([model], () => stream
+      ? new Response(CHAT_STREAM, { headers: { ...representationHeaders, "content-type": "text/event-stream" } })
+      : Response.json({ choices: [{ message: { content: "fixture reply" }, finish_reason: "stop" }] }, { headers: representationHeaders }))
+    const response = await messages({ model: name(model), stream, max_tokens: 512, messages: [{ role: "user", content: "hi" }] })
+    assert.equal(response.status, 200)
+    assertRewrittenHeaders(response)
+    assert.match(await response.text(), stream ? /event: message_stop/ : /fixture reply/)
+  }
+})
+
+test("opaque responses are cancelled for translation but preserved for native Messages", async () => {
+  const translated = accessRow(deepseekId, { modelId: "deepseek-v4", name: "DeepSeek V4" })
+  const native = accessRow(anthropicId, { modelId: "claude-opus-5-5", name: "Claude Opus 5.5" })
+  const opaque = opaqueResponse("application/json")
+  const payload = { max_tokens: 512, messages: [{ role: "user", content: "hi" }] }
+  const failure = await app([translated], () => opaque.response).messages({ ...payload, model: name(translated) })
+  assert.equal(failure.status, 502)
+  assertRewrittenHeaders(failure)
+  assert.equal((await failure.json()).type, "error")
+  assert.equal(opaque.cancelled(), true)
+
+  const response = await app([native], () => new Response(opaque.bytes, { headers: { "content-type": "application/json", "content-encoding": "GZip", etag: '"opaque"' } }))
+    .messages({ ...payload, model: name(native) })
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get("content-encoding"), "GZip")
+  assert.equal(response.headers.get("etag"), '"opaque"')
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), opaque.bytes)
 })
 
 test("a Claude Code conversation with tool results becomes the same chat conversation", () => {

@@ -31,7 +31,7 @@ import { loadProviderCatalogFromFile } from "./provider-catalog.js"
 import type { ProviderCatalog } from "@openwork-ee/gateway-catalog"
 import { loadProviderCredentialFromDb, resolveUpstreamCredential } from "./provider-credentials.js"
 import type { GatewayCredential, GatewayProvider, LoadProviderCredential } from "./provider-credentials.js"
-import { isEventStreamContentType, isIdentityContentEncoding, isJsonContentType, trackStream, readBoundedBody, RequestBodyLimitError, upstreamLifetime, describeUpstreamFetchFailure } from "./relay.js"
+import { isEventStreamContentType, isIdentityContentEncoding, isJsonContentType, rewrittenResponseHeaders, trackStream, readBoundedBody, RequestBodyLimitError, upstreamLifetime, describeUpstreamFetchFailure } from "./relay.js"
 import { env } from "./env.js"
 import { gatewayLog } from "./log.js"
 import { respondBeforeUpstream } from "./early-response.js"
@@ -79,6 +79,9 @@ export type GatewayDependencies = {
   bedrockGuardrailsEnabled: (organizationId: string) => Promise<boolean>
   vertexAiScopeEnabled: (organizationId: string) => Promise<boolean>
   checkUsage: CheckGatewayUsage
+  /** Response bytes must match Content-Encoding. Production uses createInferenceEgressFetch().
+   * Native Fetch auto-decodes without clearing that header and is not interchangeable.
+   */
   fetch: typeof fetch
   insertRequestLog: InsertRequestLog
   updateRequestLog?: RequestLogRecorderDependencies["updateRequestLog"]
@@ -532,11 +535,47 @@ function trueFoundryBudgetExceeded(body: unknown, headers: Headers): boolean {
   return isJsonObject(rules) && isJsonObject(rules.budget_limiting) && rules.budget_limiting.violated === true
 }
 
+async function discardEncodedResponse(
+  upstream: Response,
+  status: number,
+  recorder: RequestLogRecorder,
+  lifetime: ReturnType<typeof upstreamLifetime>,
+) {
+  void recorder.finish({ status, outcome: "upstream_error", errorCode: "upstream_unsupported_encoding", upstreamRequestId: upstreamRequestId(upstream.headers) })
+  lifetime.dispose()
+  await upstream.body?.cancel().catch(() => {})
+}
+
+async function rejectEncodedResponse(
+  upstream: Response,
+  status: number,
+  requestId: string | null,
+  recorder: RequestLogRecorder,
+  lifetime: ReturnType<typeof upstreamLifetime>,
+) {
+  await discardEncodedResponse(upstream, status, recorder, lifetime)
+  const message = upstream.ok ? "The provider returned an unsupported response encoding." : "The provider rejected this request."
+  const response = gatewayError(status, "upstream_error", message)
+  if (requestId) response.headers.set("x-openwork-request-id", requestId)
+  const retryAfter = upstream.headers.get("retry-after")
+  if (retryAfter && (/^\d+$/.test(retryAfter) || Number.isFinite(Date.parse(retryAfter)))) response.headers.set("retry-after", retryAfter)
+  const shouldRetry = upstream.headers.get("x-should-retry")
+  if (shouldRetry === "true" || shouldRetry === "false") response.headers.set("x-should-retry", shouldRetry)
+  return response
+}
+
 async function relayErrorResponse(upstream: Response, protocol: GatewayRequestProtocol, headers: Headers, recorder: RequestLogRecorder, lifetime: ReturnType<typeof upstreamLifetime>, trueFoundry: boolean) {
+  if (!isIdentityContentEncoding(upstream.headers.get("content-encoding"))) {
+    return rejectEncodedResponse(upstream, upstream.status, headers.get("x-openwork-request-id"), recorder, lifetime)
+  }
   try {
     const bytes = await readBoundedBody({ body: upstream.body, signal: lifetime.signal }, 1_048_576)
     let body: unknown
-    try { body = JSON.parse(new TextDecoder().decode(bytes)) } catch { body = null }
+    let parsed = false
+    try {
+      body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
+      parsed = true
+    } catch { body = null }
     const usage = parseJsonUsage(protocol, body, trueFoundry)
     const resolvedModel = trueFoundry ? upstream.headers.get("x-tfy-resolved-model")?.trim() ?? null : null
     if (trueFoundry && upstream.status === 429 && trueFoundryBudgetExceeded(body, upstream.headers)) {
@@ -563,7 +602,7 @@ async function relayErrorResponse(upstream: Response, protocol: GatewayRequestPr
       for (const child of Object.values(value)) if (typeof child === "object" && child !== null) pending.push(child)
     }
     void recorder.finish({ status: upstream.status, outcome: "upstream_error", upstreamRequestId: upstreamRequestId(upstream.headers), responseBytes: bytes.length })
-    return new Response(body === null ? bytes : JSON.stringify(body), { status: upstream.status, headers })
+    return new Response(parsed ? JSON.stringify(body) : bytes, { status: upstream.status, headers: parsed ? rewrittenResponseHeaders(headers) : headers })
   } catch {
     void recorder.finish({ status: upstream.status, outcome: "upstream_error", errorCode: "upstream_error_body_unavailable" })
     return gatewayError(upstream.status, "upstream_error", "The provider rejected this request.")
@@ -674,8 +713,9 @@ function relayStreamResponse(
   }
 
   const contentType = upstream.headers.get("content-type")
-  const parser = createStreamUsageParser(protocol, contentType, options.trueFoundry)
-  const decoder = new TextDecoder()
+  const identityEncoding = isIdentityContentEncoding(upstream.headers.get("content-encoding"))
+  const parser = identityEncoding ? createStreamUsageParser(protocol, contentType, options.trueFoundry) : null
+  const decoder = parser && !parser.pushBytes ? new TextDecoder() : null
   let responseBytes = 0
   const finish = (outcome: GatewayRequestOutcome, errorCode?: string) => {
     try {
@@ -690,14 +730,13 @@ function relayStreamResponse(
       resolvedModel,
     })
   }
-  const plaintextEventStream = isEventStreamContentType(contentType)
-    && isIdentityContentEncoding(upstream.headers.get("content-encoding"))
+  const plaintextEventStream = identityEncoding && isEventStreamContentType(contentType)
   const body = trackStream(upstream.body, {
     chunk(value) {
       if (value.byteLength) recorder.markFirstByte()
       responseBytes += value.byteLength
       if (parser?.pushBytes) parser.pushBytes(value)
-      else if (parser) parser.push(decoder.decode(value, { stream: true }))
+      else if (parser && decoder) parser.push(decoder.decode(value, { stream: true }))
     },
     done() {
       finish(upstreamOutcome(upstream))
@@ -710,7 +749,9 @@ function relayStreamResponse(
       finish(outcome, lifetime.timedOut ? "upstream_timeout" : undefined)
     },
   }, lifetime, plaintextEventStream ? options : undefined)
-  return new Response(body, { status: upstream.status, statusText: upstream.statusText, headers })
+  const mayRewrite = plaintextEventStream && (options.leadingHeartbeatEmitted()
+    || (Number.isFinite(options.sseKeepaliveMs) && options.sseKeepaliveMs > 0))
+  return new Response(body, { status: upstream.status, statusText: upstream.statusText, headers: mayRewrite ? rewrittenResponseHeaders(headers) : headers })
 }
 
 function refreshMemberTokenWithDb(): RefreshMemberToken {
@@ -1221,9 +1262,10 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         lifetime.signal.throwIfAborted()
         upstream = await dependencies.fetch(prepared.url, { method, headers, body: prepared.body, signal: lifetime.signal, redirect: "error" })
         const requestedCap = prepared.json ? requestedOutputCap(prepared.json, resolved.protocol) : null
-        if (prepared.json && requestedCap !== null && (upstream.status === 400 || upstream.status === 422)) {
-          const refusal = new TextDecoder().decode(await readBoundedBody({ body: upstream.body, signal: lifetime.signal }, 1_048_576).catch(() => new Uint8Array()))
-          const rejection = rejectedOutputCap(upstream.status, refusal, requestedCap)
+        if (prepared.json && requestedCap !== null && (upstream.status === 400 || upstream.status === 422)
+          && isIdentityContentEncoding(upstream.headers.get("content-encoding"))) {
+          const refusal = await readBoundedBody({ body: upstream.body, signal: lifetime.signal }, 1_048_576).catch(() => new Uint8Array())
+          const rejection = rejectedOutputCap(upstream.status, new TextDecoder().decode(refusal), requestedCap)
           if (rejection && relaxOutputCap(prepared.json, resolved.protocol, rejection.limit)) {
             if (rejection.limit !== null && outputLimitKey) learnedOutputLimits.learn(outputLimitKey, rejection.limit, dependencies.now().getTime())
             gatewayLog.info("provider refused the output cap, retrying", {
@@ -1239,7 +1281,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
             lifetime.signal.throwIfAborted()
             upstream = await dependencies.fetch(prepared.url, { method, headers: retry.headers, body: prepared.body, signal: lifetime.signal, redirect: "error" })
           } else {
-            upstream = new Response(refusal, { status: upstream.status, statusText: upstream.statusText, headers: upstream.headers })
+            upstream = new Response(refusal, { status: upstream.status, statusText: upstream.statusText, headers: rewrittenResponseHeaders(upstream.headers) })
           }
         }
       } catch (error) {
@@ -1275,6 +1317,15 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       }
 
       attribution.upstreamStatus = upstream.status
+      const identityEncoding = isIdentityContentEncoding(upstream.headers.get("content-encoding"))
+      if (committedEarly && !identityEncoding) {
+        const status = upstream.ok ? 502 : upstream.status
+        await discardEncodedResponse(upstream, status, recorder, lifetime)
+        return new Response(null, { status })
+      }
+      if (guardrailApplied && upstream.ok && !identityEncoding) {
+        return rejectEncodedResponse(upstream, 502, openworkRequestId, recorder, lifetime)
+      }
       if ((upstream.status === 401 || upstream.status === 403) && selection.row.credentialSet.credential_mode === "org"
         && await input.sponsoredTrialEnded?.(identity.organizationId, selection.row.credentialSet.id).catch(() => false)) {
         const code = "sandbox_trial_ended"
@@ -1342,7 +1393,10 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       }
 
       if (isLiteLlmProviderId(provider.provider_id) && (upstream.status === 401 || upstream.status === 403)) {
-        const snippet = new TextDecoder().decode(await readBoundedBody({ body: upstream.body, signal: lifetime.signal }, 4096).catch(() => new Uint8Array()))
+        if (!identityEncoding) await upstream.body?.cancel().catch(() => {})
+        const snippet = identityEncoding
+          ? new TextDecoder().decode(await readBoundedBody({ body: upstream.body, signal: lifetime.signal }, 4096).catch(() => new Uint8Array()))
+          : ""
         const reason = classifyLiteLlmAuthError(snippet)
         const keySource = liteLlmKeySource(provider)
         gatewayLog.warn("litellm upstream auth or permission failure", {
@@ -1382,7 +1436,16 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         return result.response
       }
 
-      if (guardrailApplied && upstream.ok) upstream = await normalizeBedrockGuardrailResponse(upstream, prepared.url.pathname.split("/").at(-1) ?? "")
+      if (guardrailApplied && upstream.ok) {
+        const normalized = await normalizeBedrockGuardrailResponse(upstream, prepared.url.pathname.split("/").at(-1) ?? "")
+        if (normalized !== upstream) {
+          upstream = new Response(normalized.body, {
+            status: normalized.status,
+            statusText: normalized.statusText,
+            headers: rewrittenResponseHeaders(normalized.headers),
+          })
+        }
+      }
       const responseHeaders = relayHeaders(upstream, openworkRequestId)
       if (!upstream.ok) return relayErrorResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime, isTrueFoundryProviderId(provider.provider_id))
       return relayStreamResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime, {

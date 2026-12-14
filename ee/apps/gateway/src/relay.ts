@@ -25,9 +25,15 @@ export function isIdentityContentEncoding(contentEncoding: string | null) {
   if (!contentEncoding) return true
   const codings = contentEncoding
     .split(",")
-    .map((part) => part.trim().toLowerCase())
+    .map((part) => part.replace(/^[\t ]+|[\t ]+$/g, "").toLowerCase())
     .filter(Boolean)
   return codings.every((coding) => coding === "identity")
+}
+
+export function rewrittenResponseHeaders(source: Headers): Headers {
+  const headers = new Headers(source)
+  for (const name of ["content-length", "content-encoding", "etag", "content-md5", "content-digest", "repr-digest"]) headers.delete(name)
+  return headers
 }
 
 export function createLeadingUtf8BomStripper() {

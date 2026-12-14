@@ -1,8 +1,59 @@
 import assert from "node:assert/strict"
-import { test } from "node:test"
+import { after, test } from "node:test"
 import { FreeAutoFailure, meterFreeResponse } from "../src/free/shared/meter.js"
+import type { FreeAllowanceStore, FreeUsageReceipt } from "../src/free/shared/allowance.js"
+import { assertRewrittenHeaders, opaqueResponse, representationHeaders } from "./fixtures/encoding-http.js"
+
+process.env.DATABASE_URL ??= "mysql://fixture:fixture@127.0.0.1:1/fixture"
+process.env.DEN_DB_ENCRYPTION_KEY ??= "fixture-encryption-key-0000000000000000"
+const { dispatchFreeCompletion } = await import("../src/free/shared/dispatch.js")
+const { readAutoConfig } = await import("../src/free/shared/config.js")
+const { client } = await import("../src/db.js")
+after(async () => { if ("end" in client) await client.end() })
 
 const config = { upstreamModel: "gpt-6-luna", inputPrice: 1, cachedInputPrice: 0.1, outputPrice: 4 }
+
+async function dispatch(upstream: Response, stream: boolean) {
+  const charges: Array<FreeUsageReceipt | null> = []
+  const store: FreeAllowanceStore = {
+    family: "member", safetyPaused: async () => false, consumeNonce: async () => "accepted", consumeSession: async () => {},
+    read: async () => ({ state: "ready", allowance: null, code: null }),
+    admit: async () => ({ ok: true, windows: [], reserved: true }),
+    charge: async ({ receipt }) => {
+      charges.push(receipt)
+      return true
+    },
+  }
+  const controller = new AbortController()
+  const response = await dispatchFreeCompletion({
+    config: readAutoConfig({ INFERENCE_FREE_OPENAI_API_KEY: "fixture" }), store, fetch: async () => upstream,
+    principal: { kind: "installation", id: "fixture" }, prepared: { body: "{}", stream },
+    signal: controller.signal, controller, request: new Request("https://example.test"),
+  })
+  return { response, charges }
+}
+
+test("Free Auto cancels opaque JSON and SSE before error inspection or metering", async () => {
+  for (const [type, stream, status] of [["application/json", false, 200], ["text/event-stream", true, 200], ["application/json", false, 400]] as const) {
+    const opaque = opaqueResponse(type, status)
+    const { response, charges } = await dispatch(opaque.response, stream)
+    assert.equal(response.status, status === 400 ? 503 : 502)
+    assert.equal((await response.json()).error.code, status === 400 ? "free_inference_upstream_unavailable" : "free_inference_upstream_error")
+    assertRewrittenHeaders(response)
+    assert.deepEqual(charges, [null])
+    assert.equal(opaque.cancelled(), true)
+  }
+})
+
+test("Free Auto meters plaintext JSON and does not inherit stale representation metadata", async () => {
+  const result = { id: "fixture", model: config.upstreamModel, choices: [{ index: 0, finish_reason: "stop" }], usage: { prompt_tokens: 3, completion_tokens: 2 } }
+  const { response, charges } = await dispatch(Response.json(result, { headers: representationHeaders }), false)
+  assert.equal(response.status, 200)
+  assertRewrittenHeaders(response)
+  assert.equal((await response.json()).id, result.id)
+  assert.equal(charges.length, 1)
+  assert.equal(charges[0]?.inputTokens, 3)
+})
 const encoder = new TextEncoder()
 
 function upstream(text: string) {
