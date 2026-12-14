@@ -54,8 +54,6 @@ function activationRecoveryMessage(value: unknown): string | undefined {
     "OpenWork couldn't confirm this sign-in. Start sign-in again.", "Open OpenWork and try again.",
     "Enter a valid OpenWork server address.", "This OpenWork app doesn't use Enterprise activation. Sign in normally.",
     "OpenWork Enterprise needs to trust this server before remote sign-in. Open OpenWork on that computer, confirm the server addresses, then run `openwork login` again."].includes(message)) return message;
-  // The only interpolated recovery copy carries a canonical origin, never a
-  // path, credentials, response body, or arbitrary exception text.
   const origin = /^(https?:\/\/[^\s]+) sent server settings OpenWork can't use\. Contact your IT team\.$/.exec(message)?.[1]
     ?? /^Couldn't verify server settings for (https?:\/\/[^\s]+)\. Check your network or VPN and try again\.$/.exec(message)?.[1];
   if (origin && URL.canParse(origin) && new URL(origin).origin === origin) return message;
@@ -182,7 +180,6 @@ export async function runDesktopDeviceLogin(argv: string[]): Promise<number> {
     const bridge = await readyDesktopBridge(stop.signal);
     async function request(kind: "query" | "command", id: string, input: unknown = {}, cleanup = false) {
       if (!cleanup) stop.signal.throwIfAborted();
-      // Leave bridge overhead above the renderer's two startup budgets.
       const timeout = AbortSignal.timeout(id === "auth.device-login.start" ? 25_000 : 15_000);
       const signal = cleanup ? timeout : AbortSignal.any([stop.signal, timeout]);
       const response = await fetch(new URL(`/${kind}`, bridge.baseUrl), {

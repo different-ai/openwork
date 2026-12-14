@@ -1,4 +1,4 @@
-import { DenActivationError } from "./den-activation-error";
+import { DenActivationError } from "./enterprise-activation";
 
 const NETWORK_TIMEOUT_MS = 10_000;
 export const DESKTOP_DEVICE_CLIENT_ID = "openwork-desktop-device";
@@ -82,8 +82,6 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 
 async function withinStartupBudget<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
   signal.throwIfAborted();
-  // An Electron IPC invocation cannot be aborted by the renderer. Stop waiting
-  // even if a dependency doesn't observe the signal, and discard late results.
   let abort: () => void = () => {};
   const aborted = new Promise<never>((_, reject) => {
     abort = () => reject(signal.reason);

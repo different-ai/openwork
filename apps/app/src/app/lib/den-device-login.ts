@@ -5,7 +5,7 @@ import {
   resolveDenBaseUrls,
   resolveDenBaseUrlsForDestination,
 } from "./den";
-import { DenActivationError } from "./den-activation-error";
+import { DenActivationError } from "./enterprise-activation";
 import { beginDenEnrollment, commitDenEnrollment } from "./den-handoff";
 import { createDesktopDeviceLogin, DeviceLoginDiscoveryUnavailable, DeviceLoginRequestRefused, type DeviceLoginStartOptions } from "./device-login-flow";
 import { desktopFetchViaMain, readDesktopDistributionInfo } from "./desktop";

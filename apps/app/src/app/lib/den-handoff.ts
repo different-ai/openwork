@@ -21,7 +21,7 @@ import {
   resolveHandoffOrgPlan,
 } from "./den-sign-in-intent";
 import { noteSignInReturnHandoff } from "./den-sign-in-return";
-import { readBootstrapActivationError, type DenActivationErrorCode } from "./den-activation-error";
+import { readBootstrapActivationError, type DenActivationErrorCode } from "./enterprise-activation";
 
 export function isActivationDeclinedError(error: unknown): boolean {
   return readBootstrapActivationError(error)?.code === "activation_declined";

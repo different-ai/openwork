@@ -11,7 +11,7 @@ import {
   type RemoteSessionTailResponse,
 } from "@openwork/types/den/remote-sessions";
 import { memberSandboxStatusSchema } from "@openwork/types/den/sandbox-organizations";
-import { DenActivationError } from "./den-activation-error";
+import { DenActivationError } from "./enterprise-activation";
 import { builtMcpAppCatalogSchema, type BuiltMcpAppCatalogEntry } from "./built-mcp-app-catalog";
 import {
   normalizeDesktopConfig,
@@ -1013,8 +1013,6 @@ async function resolveDenBootstrapConfigWithRuntimeApi(
   input: Parameters<typeof resolveDenBootstrapConfig>[0],
 ): Promise<DenBootstrapConfig> {
   const resolved = resolveDenBootstrapConfig(input);
-  // Enterprise API discovery belongs to the main process and must not
-  // override the bound origin, including immediately after a commit.
   if (!isDesktopRuntime() || isEnterpriseDesktop()) {
     return resolved;
   }
