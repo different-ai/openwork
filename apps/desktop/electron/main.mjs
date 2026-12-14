@@ -86,6 +86,7 @@ import { fetchAgentContextDiagnosticsResponse } from "./agent-context-diagnostic
 import { fetchFiniteDesktopHttp } from "./finite-http-fetch.mjs";
 import { createDesktopBootstrapSetter } from "./desktop-bootstrap-ipc.mjs";
 import { ACTIVATION_CONFIRM_UNAVAILABLE_MESSAGE, createEnterpriseActivationConfirm } from "./enterprise-activation-confirm.mjs";
+import { createEnterpriseActivationConfirmWindow } from "./enterprise-activation-confirm-window.mjs";
 import { createDesktopTransferRegistry } from "./binary-transfer.mjs";
 import {
   createLinuxDesktopIntegration,
@@ -1594,7 +1595,7 @@ async function onDesktopActivated() {
 }
 
 const confirmActivation = createEnterpriseActivationConfirm({
-  showMessageBox: (window, options) => dialog.showMessageBox(window, options),
+  showConfirmationDialog: createEnterpriseActivationConfirmWindow({ BrowserWindow, ipcMain, nativeTheme }),
   getWindow: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow : null,
   env: process.env,
 });

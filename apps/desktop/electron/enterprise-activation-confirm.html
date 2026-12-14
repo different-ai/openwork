@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'">
+  <title>OpenWork Enterprise</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --background: #fcfcfd;
+      --foreground: #1c2024;
+      --muted-foreground: #60646c;
+      --border: rgba(0, 0, 0, 0.08);
+      --secondary: #f0f0f3;
+      --secondary-hover: #e8e8ec;
+      --dls-accent: #011627;
+      --primary-foreground: #ffffff;
+      --focus: var(--dls-accent);
+      --warning-background: #fefbe9;
+      --warning-border: #f3d673;
+      --warning-foreground: #4f3422;
+      --warning-icon: #ab6400;
+      --radius: 7px;
+      font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #18191b;
+        --foreground: #edeef0;
+        --muted-foreground: #b0b4ba;
+        --border: rgba(255, 255, 255, 0.1);
+        --secondary: #272a2d;
+        --secondary-hover: #303438;
+        --dls-accent: #d5e7f4;
+        --primary-foreground: #011627;
+        --warning-background: #302008;
+        --warning-border: #714f19;
+        --warning-foreground: #ffe7b3;
+        --warning-icon: #ffc46a;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--background); color: var(--foreground); }
+    main { padding: 20px; }
+    .brand { display: flex; align-items: center; gap: 8px; color: var(--muted-foreground); font-size: 12.5px; }
+    svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+    h1 { margin: 8px 0 14px; font-size: 15px; font-weight: 600; letter-spacing: -0.015em; }
+    dl { margin: 0; border-block: 1px solid var(--border); font-size: 12.5px; }
+    dl > div { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 14px; min-height: 40px; }
+    dl > div + div { border-top: 1px solid var(--border); }
+    dt, .muted { color: var(--muted-foreground); }
+    dd { margin: 0; text-align: right; white-space: nowrap; overflow-x: auto; font: 500 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .warning { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; padding: 8px 10px; border: 1px solid var(--warning-border); border-radius: var(--radius); background: var(--warning-background); color: var(--warning-foreground); font-size: 12.5px; }
+    .warning[hidden] { display: none; }
+    .warning svg { margin-top: 1px; color: var(--warning-icon); }
+    .consent { margin: 12px 0 0; color: var(--muted-foreground); font-size: 12.5px; }
+    footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+    button { padding: 6px 12px; min-height: 32px; border: 0; border-radius: var(--radius); background: var(--secondary); color: var(--foreground); font: inherit; font-weight: 600; cursor: pointer; }
+    button:hover { background: var(--secondary-hover); }
+    button.primary { background: var(--dls-accent); color: var(--primary-foreground); }
+    button.primary:hover { opacity: 0.9; }
+    :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+    @media (prefers-reduced-motion: no-preference) {
+      button { transition: background-color 140ms ease-out, opacity 140ms ease-out; }
+    }
+  </style>
+  <script defer src="enterprise-activation-confirm-view.js"></script>
+</head>
+<body>
+  <main aria-labelledby="heading">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.68-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.5 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+      <span>OpenWork Enterprise</span>
+    </div>
+    <h1 id="heading"></h1>
+    <dl id="servers"></dl>
+    <div id="warning" class="warning" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.73 18 13.73 4a2 2 0 0 0-3.46 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4m0 4h.01"/></svg>
+      <span></span>
+    </div>
+    <p id="consent" class="consent"></p>
+    <footer>
+      <button id="cancel" type="button" autofocus></button>
+      <button id="confirm" class="primary" type="button"></button>
+    </footer>
+  </main>
+</body>
+</html>

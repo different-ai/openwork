@@ -207,7 +207,7 @@ test("an unavailable native window does not suppress a later explicit retry", as
   let window = null;
   let prompts = 0;
   const confirmActivation = createEnterpriseActivationConfirm({ getWindow: () => window, env: {},
-    showMessageBox: async () => { prompts++; return { response: 0 }; } });
+    showConfirmationDialog: async () => { prompts++; return { status: "approved" }; } });
   const s = setup({ previous: { enterpriseActivation: EXISTING }, confirmActivation });
   assert.deepEqual(await s.resolve({ baseUrl: WEB }), {
     status: "unavailable", reason: "confirmation_unavailable", message: "Open OpenWork and try again.",

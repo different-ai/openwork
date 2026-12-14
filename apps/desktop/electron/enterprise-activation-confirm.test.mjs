@@ -1,96 +1,106 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createEnterpriseActivationConfirm } from "./enterprise-activation-confirm.mjs";
+import { buildEnterpriseActivationConfirmationView as buildView, createEnterpriseActivationConfirm } from "./enterprise-activation-confirm.mjs";
 
-const origin = "https://portal.example.com";
-const apiOrigin = "https://api-portal.example.com";
-const previousOrigin = "https://previous.example.net";
-const previousApiOrigin = "https://old-api.example.com";
+const origin = "https://portal.example.test";
+const apiOrigin = "https://api-portal.example.test";
+const other = "https://api.other-vendor.org";
+const webRow = { label: "Web server", value: origin };
+const apiRow = { label: "API server", value: apiOrigin };
+const splitConsent = "Sign-in and workspace connections use these servers. Continue only if your IT team manages them.";
+const sameConsent = "Continue only if your IT team manages this server.";
+
+test("initial split lists both endpoints without a same-site warning", () => {
+  assert.deepEqual(buildView({ origin, apiOrigin }), {
+    heading: "Link OpenWork Enterprise", rows: [webRow, apiRow],
+    crossDomainWarning: null, consentLine: splitConsent, confirmLabel: "Link", cancelLabel: "Cancel",
+  });
+});
+
+test("server switch shows the muted current address before the new pair", () => {
+  const view = buildView({ origin, apiOrigin, previousOrigin: other, reason: "server_switch" });
+  assert.deepEqual(view.rows, [{ label: "Current", value: other, muted: true }, webRow, apiRow]);
+  assert.equal(view.confirmLabel, "Link");
+});
+
+test("split backfill confirms trust for the new API", () => {
+  const view = buildView({ origin, apiOrigin, previousOrigin: origin, reason: "api_backfill" });
+  assert.equal(view.heading, "Trust Enterprise API server");
+  assert.deepEqual(view.rows, [webRow, apiRow]);
+  assert.equal(view.confirmLabel, "Trust server");
+  assert.equal(view.consentLine, splitConsent);
+});
+
+for (const reason of ["initial", "api_backfill"]) {
+  for (const apiOrigin of [null, origin]) {
+    test(`${reason} with ${apiOrigin ?? "no API override"} shows one address`, () => {
+      assert.deepEqual(buildView({ origin, apiOrigin, reason }), {
+        heading: "Link OpenWork Enterprise", rows: [webRow], crossDomainWarning: null,
+        consentLine: sameConsent, confirmLabel: "Link", cancelLabel: "Cancel",
+      });
+    });
+  }
+}
+
+test("API switch identifies the old and new API and the sign-in consequence", () => {
+  assert.deepEqual(buildView({ origin, apiOrigin: other, previousApiOrigin: apiOrigin, reason: "api_change" }), {
+    heading: "Switch Enterprise API server",
+    rows: [webRow, { label: "Previous API", value: apiOrigin, muted: true }, { label: "New API", value: other }],
+    crossDomainWarning: "API server is on a different domain than the Web server.",
+    consentLine: `${splitConsent} You may need to sign in again.`, confirmLabel: "Switch server", cancelLabel: "Cancel",
+  });
+});
+
+test("API switch back to the Web address still shows both old and new API values", () => {
+  const view = buildView({ origin, previousOrigin: other, reason: "api_change" });
+  assert.deepEqual(view.rows, [webRow, { label: "Previous API", value: other, muted: true }, { label: "New API", value: origin }]);
+  assert.equal(view.crossDomainWarning, null);
+});
+
+test("initial cross-domain pairing gets an explicit warning", () => {
+  assert.equal(buildView({ origin, apiOrigin: other }).crossDomainWarning, "API server is on a different domain than the Web server.");
+});
+
 function fakeWindow({ minimized = false, destroyed = false } = {}) {
   const calls = [];
   return { calls, isDestroyed: () => destroyed, isMinimized: () => minimized,
     restore: () => calls.push("restore"), show: () => calls.push("show"), focus: () => calls.push("focus") };
 }
-function setup({ window = fakeWindow(), env = {}, response = 0, throws = false } = {}) {
-  let options;
+
+function setup({ window = fakeWindow(), env = {}, status = "approved", throws = false } = {}) {
+  let view;
   const confirm = createEnterpriseActivationConfirm({ getWindow: () => window, env,
-    showMessageBox: async (parent, input) => {
+    showConfirmationDialog: async (parent, input) => {
       assert.equal(parent, window);
-      options = input;
-      if (throws) throw new Error("Modal unavailable");
-      return { response };
+      view = input;
+      if (throws) throw new Error("Sheet unavailable");
+      return { status };
     } });
-  return { confirm, options: () => options };
+  return { confirm, view: () => view };
 }
 
-for (const reason of ["initial", "server_switch", "api_backfill", "api_change"]) {
-  test(`${reason} uses outcome-specific copy with both servers and default Cancel`, async () => {
-    const s = setup();
-    assert.deepEqual(await s.confirm({ origin, apiOrigin, previousOrigin: reason === "initial" ? null : previousOrigin,
-      previousApiOrigin, reason }), { status: "approved" });
-    const options = s.options();
-    const safety = "Continue only if your IT team manages these servers.";
-    const expected = reason === "api_backfill" ? {
-      title: "Trust Enterprise API server", message: `Trust ${apiOrigin} for ${origin}?`, buttons: ["Trust server", "Cancel"],
-      detail: `${origin} routes sign-in and workspace connections through ${apiOrigin}. ${safety}`,
-    } : reason === "api_change" ? {
-      title: "Confirm new Enterprise API server", message: `Switch ${origin} to ${apiOrigin}?`, buttons: ["Switch server", "Cancel"],
-      detail: `Sign-in and workspace connections will use ${apiOrigin} instead of ${previousApiOrigin}. You may need to sign in again. ${safety}`,
-    } : {
-      title: "Link OpenWork Enterprise", message: `Link OpenWork Enterprise to ${origin}?`, buttons: ["Link", "Cancel"],
-      detail: `${reason === "server_switch" ? `OpenWork Enterprise is currently linked to ${previousOrigin}.\n\n` : ""}Sign-in and workspace connections will also use ${apiOrigin}. ${safety}`,
-    };
-    assert.deepEqual(options, { type: "question", ...expected, defaultId: 1, cancelId: 1, noLink: true });
-  });
-}
-for (const [web, api, warning] of [
-  [origin, apiOrigin, false], [origin, "https://api.example.org", true],
-  ["https://portal.example.co.uk", "https://api.example.co.uk", false],
-  ["https://portal.example.co.uk", "https://api.other.co.uk", true],
-  ["https://tenant-a.github.io", "https://tenant-b.github.io", true],
-]) {
-  test(`registrable-site warning for ${web} and ${api}: ${warning}`, async () => {
-    const s = setup();
-    await s.confirm({ origin: web, apiOrigin: api });
-    assert.equal(s.options().detail.includes(`${api} is on a different domain than ${web}.`), warning);
+for (const status of ["approved", "declined", "unavailable"]) {
+  test(`forwards the sheet's ${status} outcome`, async () => {
+    const s = setup({ status });
+    const activation = { origin, apiOrigin };
+    assert.deepEqual(await s.confirm(activation), { status });
+    assert.deepEqual(s.view(), buildView(activation));
   });
 }
 
-test("same-origin initial and API change copy names the server", async () => {
-  const s = setup();
-  await s.confirm({ origin });
-  assert.equal(s.options().detail, "Continue only if your IT team manages this server.");
-  await s.confirm({ origin, previousApiOrigin, reason: "api_change" });
-  assert.equal(s.options().message, `Switch ${origin} to ${origin}?`);
-  assert.ok(s.options().detail.includes(previousApiOrigin));
-});
-for (const backfillApi of [null, origin]) {
-  test(`legacy same-origin backfill uses the one-address Link copy (${backfillApi})`, async () => {
-    const s = setup();
-    await s.confirm({ origin, apiOrigin: backfillApi, previousOrigin: origin, reason: "api_backfill" });
-    const { title, message, detail, buttons } = s.options();
-    assert.deepEqual({ title, message, detail, buttons }, {
-      title: "Link OpenWork Enterprise", message: `Link OpenWork Enterprise to ${origin}?`,
-      detail: "Continue only if your IT team gave you this address.", buttons: ["Link", "Cancel"],
-    });
-  });
-}
-for (const response of [1, 2, -1]) {
-  test(`response ${response} is an explicit decline`, async () => {
-    assert.deepEqual(await setup({ response }).confirm({ origin }), { status: "declined" });
-  });
-}
-test("auto-confirm returns approved without a window or modal", async () => {
+test("auto-confirm does not need a window or sheet", async () => {
   const s = setup({ window: null, env: { OPENWORK_ENTERPRISE_ACTIVATION_AUTO_CONFIRM: "1" } });
   assert.deepEqual(await s.confirm({ origin }), { status: "approved" });
-  assert.equal(s.options(), undefined);
+  assert.equal(s.view(), undefined);
 });
-for (const options of [{ window: null }, { window: fakeWindow({ destroyed: true }) }, { throws: true }]) {
-  test("missing/destroyed window and modal failure are unavailable, never declined", async () => {
+
+for (const [label, options] of [["missing parent", { window: null }], ["destroyed parent", { window: fakeWindow({ destroyed: true }) }], ["sheet error", { throws: true }]]) {
+  test(`${label} makes confirmation unavailable`, async () => {
     assert.deepEqual(await setup(options).confirm({ origin }), { status: "unavailable" });
   });
 }
-test("minimized window is restored and focused before confirmation", async () => {
+
+test("minimized parent is restored and focused before confirmation", async () => {
   const window = fakeWindow({ minimized: true });
   assert.deepEqual(await setup({ window }).confirm({ origin }), { status: "approved" });
   assert.deepEqual(window.calls, ["restore", "show", "focus"]);
