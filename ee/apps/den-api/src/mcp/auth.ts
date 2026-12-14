@@ -527,7 +527,6 @@ export async function verifyMcpRequest(headers: Headers, optionsInput?: string |
     })
   }
 
-  // Access token issuance is not a sign-in and may be repeated by a refresh grant.
   let authTimeMs: number | null = null
   if (!headless) {
     if (session === undefined && sessionId) session = await getMcpSession(sessionId, { renew: false })

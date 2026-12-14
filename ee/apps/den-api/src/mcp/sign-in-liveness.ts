@@ -26,7 +26,6 @@ function matchesLineage({ id, clientId, userId }: Identity) {
 const selectLineage: Select = async (identity, primary) => {
   const [row] = await (primary ? db.$primary : db).select({
     explicitlyRevoked: sql<number | null>`max(${refresh.revoked} is not null and ${refresh.rotatedAt} is null)`,
-    // Rotation retains the original authentication time. Incomplete lineage stays unknown.
     authTimeMs: sql<string | number | null>`case when count(${refresh.authTime}) = count(*)
       then unix_timestamp(min(${refresh.authTime})) * 1000 end`,
   }).from(refresh).where(matchesLineage(identity))
@@ -48,7 +47,6 @@ export async function getMcpSignIn(identity: Identity) {
     return await cache.auth.signIn(identity, async (primaryOnly) =>
       (!primaryOnly ? await select(identity, false) : null) ?? await select(identity, true)) ?? "missing"
   } catch (error) {
-    // Driver messages can include SQL and parameters. Log only the error code or class.
     const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error
     const code = cause instanceof Error && "code" in cause ? cause.code : undefined
     const detail = typeof code === "string" && /^[A-Z0-9_]{1,64}$/.test(code) ? code

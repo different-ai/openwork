@@ -1221,7 +1221,6 @@ async function getActiveSessionId(sessionId: DenTypeId<"session">, renew = true)
   }
 
   const loaded = await activeAuthSessionIdLoader(sessionId, now, renew)
-  // A read for authentication time must not delay the next session renewal.
   if (!loaded || !redis || !renew) {
     return loaded
   }
