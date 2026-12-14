@@ -19,9 +19,7 @@ import {
   type BillingPlans,
   type BillingPlanSummary,
 } from "../../_lib/billing-checkout";
-import { planUsageLabel } from "../../_lib/plan-display";
-
-const TIER_NAMES: Record<BillingPlanSummary["tier"], string> = { free: "Free", team: "Team", enterprise: "Enterprise" };
+import { planName, planUsageLabel } from "../../_lib/plan-display";
 
 export function BillingPlanCard({
   plan,
@@ -67,7 +65,7 @@ export function BillingPlanCard({
         action={
           plan.tier === "free"
             ? <DenBadge tone="neutral">Free</DenBadge>
-            : <DenBadge tone="success" icon={Check}>{TIER_NAMES[plan.tier]}</DenBadge>
+            : <DenBadge tone="success" icon={Check}>{planName(plan.tier)}</DenBadge>
         }
       />
 
@@ -75,7 +73,7 @@ export function BillingPlanCard({
         {plan.tier !== "free" ? (
           <DenLineItemRow
             leading={<DenMarkTile label={`${billedPeople}x`} active />}
-            title={TIER_NAMES[plan.tier]}
+            title={planName(plan.tier)}
             description={paidByStripe
               ? `${billedPeople} ${billedPeople === 1 ? "person" : "people"} × ${formatMoneyMinor(unitAmount, team.currency)}`
               : "Included for this workspace"}

@@ -25,11 +25,53 @@ export const PLAN_INTERVAL = "month";
 /** Most people one plan checkout may add on top of the people already counted. */
 export const PLAN_MAX_ADD_PEOPLE = 50;
 
-const PLAN_TIER_RANK: Record<BillingPlanTier, number> = { free: 0, team: 1, enterprise: 2 };
+/** What a plan can include. The first six are the organization entitlements Den reports; `headlessAutomations` runs automations without a desktop. */
+export const PLAN_FEATURES = ["sso", "desktopPolicies", "orgControls", "analytics", "auditLogs", "scim", "headlessAutomations"] as const;
+export type PlanFeature = (typeof PLAN_FEATURES)[number];
+
+export type BillingPlanDefinition = {
+  name: string;
+  rank: number;
+  features: readonly PlanFeature[];
+};
+
+/**
+ * Every plan in one place: its name, its order, and what it includes. Code
+ * that needs to know about a plan reads it here instead of comparing tier
+ * names, so adding a plan is one entry.
+ */
+export const BILLING_PLANS: Readonly<Record<BillingPlanTier, BillingPlanDefinition>> = {
+  free: { name: "Free", rank: 0, features: [] },
+  team: { name: "Team", rank: 1, features: ["sso", "headlessAutomations"] },
+  enterprise: {
+    name: "Enterprise",
+    rank: 2,
+    features: ["sso", "desktopPolicies", "orgControls", "analytics", "auditLogs", "scim", "headlessAutomations"],
+  },
+};
+
+export function isBillingPlanTier(value: unknown): value is BillingPlanTier {
+  return typeof value === "string" && BILLING_PLAN_TIERS.some((tier) => tier === value);
+}
+
+/** The plan's display name, such as "Team". */
+export function planName(tier: BillingPlanTier): string {
+  return BILLING_PLANS[tier].name;
+}
 
 /** free < team < enterprise. */
 export function planTierRank(tier: BillingPlanTier): number {
-  return PLAN_TIER_RANK[tier];
+  return BILLING_PLANS[tier].rank;
+}
+
+export function planIncludes(tier: BillingPlanTier, feature: PlanFeature): boolean {
+  return BILLING_PLANS[tier].features.includes(feature);
+}
+
+/** The cheapest plan that includes the feature, or null when no plan does. */
+export function lowestPlanWith(feature: PlanFeature): BillingPlanTier | null {
+  const tiers = BILLING_PLAN_TIERS.filter((tier) => planIncludes(tier, feature));
+  return tiers.sort((a, b) => planTierRank(a) - planTierRank(b))[0] ?? null;
 }
 
 export function isPlanCheckoutTier(value: unknown): value is PlanCheckoutTier {

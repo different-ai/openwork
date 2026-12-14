@@ -1,4 +1,4 @@
-import type { BillingPlanSource, BillingPlanTier, OrganizationPlanState, PlanPaidBy } from "@openwork/types/den/billing-plans"
+import { planName, type BillingPlanSource, type BillingPlanTier, type OrganizationPlanState, type PlanPaidBy } from "@openwork/types/den/billing-plans"
 import { FREE_ORG_SEAT_COUNT, additionalFreeSeatCountFromMetadata, normalizeUserCount } from "./billing-quantities.js"
 import type { DenOrgMode } from "./env.js"
 
@@ -45,7 +45,7 @@ export function isSeatBillingGateEnabled(input: {
 }
 
 export function isAdminSetPlan(plan: { tier: BillingPlanTier; source: BillingPlanSource }) {
-  return (plan.tier === "team" || plan.tier === "enterprise") && (plan.source === "manual" || plan.source === "grandfathered")
+  return plan.tier !== "free" && (plan.source === "manual" || plan.source === "grandfathered")
 }
 
 export function readStoredPlanDetails(metadata: MetadataRecord) {
@@ -106,8 +106,7 @@ export function freePlanLimitReachedMessage(freeSeatCount: number, billingUrl: s
 }
 
 export function planLimitReachedMessage(state: Pick<OrganizationPlanState, "tier" | "userLimit">) {
-  const plan = state.tier === "enterprise" ? "Enterprise" : "Team"
-  return `Your ${plan} plan includes ${state.userLimit ?? 0} users, counting pending invitations. Ask your OpenWork contact to add seats.`
+  return `Your ${planName(state.tier)} plan includes ${state.userLimit ?? 0} users, counting pending invitations. Ask your OpenWork contact to add seats.`
 }
 
 export type AdminPlanInput = {

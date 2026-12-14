@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Lock } from "lucide-react";
 import type { AdminOrganizationDetail } from "@openwork/types/den/admin-organization";
-import { organizationPlanStateSchema, type OrganizationPlanState } from "@openwork/types/den/billing-plans";
+import { BILLING_PLAN_TIERS, isBillingPlanTier, organizationPlanStateSchema, type OrganizationPlanState } from "@openwork/types/den/billing-plans";
 import { DenButton } from "../../app/(den)/_components/ui/button";
 import { DenInput } from "../../app/(den)/_components/ui/input";
 import { DenSelect } from "../../app/(den)/_components/ui/select";
@@ -150,12 +150,10 @@ export function AdminOrganizationBilling({ organization, onSaved, onAccessFailur
             Plan
             <DenSelect aria-label="Plan" value={draft.tier} disabled={saving}
               onChange={(event) => {
-                const tier = event.target.value === "team" || event.target.value === "enterprise" ? event.target.value : "free";
+                const tier = isBillingPlanTier(event.target.value) ? event.target.value : "free";
                 setDraft({ ...draft, tier });
               }}>
-              <option value="free">Free</option>
-              <option value="team">Team</option>
-              <option value="enterprise">Enterprise</option>
+              {BILLING_PLAN_TIERS.map((tier) => <option key={tier} value={tier}>{planName(tier)}</option>)}
             </DenSelect>
           </label>
           <label className="grid min-w-0 gap-1.5 text-xs font-medium text-[color:var(--dls-text-secondary)]">

@@ -26,7 +26,7 @@ import {
   type BillingPlanSummary,
 } from "../../_lib/billing-checkout";
 import { BillingPlanCard } from "./billing-plan-card";
-import { planUsageLabel } from "../../_lib/plan-display";
+import { planName, planUsageLabel } from "../../_lib/plan-display";
 import { ORG_SCOPE_HEADER } from "../../_lib/org-scope";
 import { useDenFlow } from "../../_providers/den-flow-provider";
 import {
@@ -394,7 +394,7 @@ export function BillingDashboardScreen() {
   const showPlanCard = planSummary !== null && planOffers !== null;
   const peopleSummary = planSummary ? planUsageLabel(planSummary) ?? peopleLabel(planSummary) : `${activeMemberCount} ${activeMemberCount === 1 ? "person" : "people"}`;
   const planActiveLabel = planSummary && planSummary.tier !== "free"
-    ? `${planSummary.tier === "enterprise" ? "Enterprise" : "Team"} is active for ${activeOrg?.name ?? "this workspace"}.`
+    ? `${planName(planSummary.tier)} is active for ${activeOrg?.name ?? "this workspace"}.`
     : null;
 
   const seatsActive = seatBilling?.hasActiveSubscription === true;
@@ -534,7 +534,7 @@ export function BillingDashboardScreen() {
                 active={seatsActive && (showPlanCard || billableSeatCount > 0)}
               />
             }
-            title={showPlanCard && planSummary ? `${planSummary.tier === "enterprise" ? "Enterprise" : planSummary.tier === "team" ? "Team" : "Free"} plan` : seatsActive ? "Team plan" : "Free plan"}
+            title={showPlanCard && planSummary ? `${planName(planSummary.tier)} plan` : seatsActive ? "Team plan" : "Free plan"}
             description={
               showPlanCard
                 ? peopleSummary

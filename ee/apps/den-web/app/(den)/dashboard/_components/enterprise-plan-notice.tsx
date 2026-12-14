@@ -5,6 +5,7 @@ import { buttonVariants } from "../../_components/ui/button";
 import { DenNotice } from "../../_components/ui/notice";
 import { ENTERPRISE_CONTACT_URL } from "../_lib/enterprise-contact";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
+import { planName } from "../../_lib/plan-display";
 
 type Props = {
   feature: string;
@@ -16,7 +17,7 @@ type Props = {
 export function EnterprisePlanNotice(props: Props) {
   const { orgContext } = useOrgDashboard();
   const teamPlan = props.plan === "team";
-  const planLabel = teamPlan ? "Team" : "Enterprise";
+  const planLabel = planName(teamPlan ? "team" : "enterprise");
   const guidance = orgContext?.currentMember.isOwner
     ? "You can change the plan."
     : "Your workspace owner can change the plan.";

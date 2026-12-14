@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BILLING_PLAN_TIERS } from "./billing-plans.js";
 
 /** The fictional workplace apps a sandbox connects, each served at `<connectorBaseUrl>/<key>/mcp`. */
 export const SANDBOX_WORKPLACE_APPS = [
@@ -64,7 +65,7 @@ export const sandboxSchema = z.object({
   sampleMicrosoft365: z.boolean().optional(),
   sampleSlack: z.boolean().optional(),
   modelProviderCount: z.number().int().optional(),
-  planTier: z.enum(["free", "team", "enterprise"]).optional(),
+  planTier: z.enum(BILLING_PLAN_TIERS).optional(),
   modelCredit: z.object({ limitUsd: z.number(), remainingUsd: z.number().nullable() }).nullable().optional(),
   allowedEmailDomains: z.array(z.string()),
   joinRole: sandboxJoinRoleSchema,

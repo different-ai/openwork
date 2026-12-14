@@ -7,6 +7,7 @@ import {
   billingPlansSchema,
   checkoutStartResponseSchema,
   parseBillingReturnTo,
+  planName,
   seatPlanQuoteSchema,
   withReturnParams,
   type BillingCheckoutReturnKind,
@@ -167,7 +168,7 @@ export type CheckoutSuccessTitleInput = {
 export function checkoutSuccessTitle(input: CheckoutSuccessTitleInput): string {
   if (input.kind === "models") return `OpenWork Models is on for ${input.organizationName}`;
   if (input.kind === "web") return `OpenWork Web is on for ${input.organizationName}`;
-  if (input.kind === "plan" && input.planTier === "enterprise") return `Enterprise is active for ${input.organizationName}`;
+  if (input.kind === "plan" && input.planTier && input.planTier !== "free") return `${planName(input.planTier)} is active for ${input.organizationName}`;
   if (input.kind === "plan" || input.kind === "seat") return `Team is active for ${input.organizationName}`;
   return `Billing is up to date for ${input.organizationName}`;
 }
