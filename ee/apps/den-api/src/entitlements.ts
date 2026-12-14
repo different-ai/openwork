@@ -91,10 +91,15 @@ export function isSandboxGrantedEnterprisePlan(metadata: MetadataInput): boolean
   )
 }
 
-export function getAuditEntitlement(metadata: MetadataInput, selfHostedEnabled = env.auditSelfHostedEnabled): AuditEntitlement {
+export function getAuditEntitlement(
+  metadata: MetadataInput,
+  selfHostedEnabled = env.auditSelfHostedEnabled,
+  deployment = env.features.deployment,
+): AuditEntitlement {
   if (selfHostedEnabled) return { enabled: true, source: "self_hosted" }
   const plan = parseOrganizationPlan(metadata)
-  if (plan.tier === "enterprise" && plan.source !== "grandfathered" && !isSandboxGrantedEnterprisePlan(metadata)) {
+  const excludedGrant = plan.source === "grandfathered" && deployment !== "self_hosted"
+  if (plan.tier === "enterprise" && !excludedGrant && !isSandboxGrantedEnterprisePlan(metadata)) {
     return { enabled: true, source: "enterprise_plan" }
   }
   return { enabled: false, source: "none" }
