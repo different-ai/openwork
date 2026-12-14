@@ -38,7 +38,12 @@ export async function providerAudience(seed: Seed) {
   return {
     app,
     settings: `${app.webUrl}/workspace/${encodeURIComponent(workspace.workspaceId)}/settings/ai`,
-    member: { app: member.app, url: `${member.app.webUrl}/workspace/${encodeURIComponent(member.workspace.workspaceId)}/settings/ai` },
+    chat: `${app.webUrl}/workspace/${encodeURIComponent(workspace.workspaceId)}/session`,
+    member: {
+      app: member.app,
+      url: `${member.app.webUrl}/workspace/${encodeURIComponent(member.workspace.workspaceId)}/settings/ai`,
+      chat: `${member.app.webUrl}/workspace/${encodeURIComponent(member.workspace.workspaceId)}/session`,
+    },
     async ownerGrant() {
       const response = await seed.api(den.admin, "/v1/auth/desktop-handoff", { method: "POST", body: JSON.stringify({ desktopScheme: "openwork" }) });
       if (!response.response.ok) throw new Error(`One-time handoff: HTTP ${response.response.status}`);

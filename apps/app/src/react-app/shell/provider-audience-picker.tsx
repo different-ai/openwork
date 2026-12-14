@@ -1,7 +1,10 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ChevronRight, Lock, UserRound, Users } from "lucide-react";
-import { DenApiError, isDenSessionSnapshotCurrent, readDenSettings } from "@/app/lib/den";
+import { createDenClient, DenApiError, isDenSessionSnapshotCurrent, readDenSettings } from "@/app/lib/den";
+import { denDashboardUrl } from "@/app/lib/den-dashboard-links";
+import { usePlatform } from "@/react-app/kernel/platform";
+import { useDenAuth } from "@/react-app/kernel/den-auth-context";
 import { Button } from "@/components/ui/button";
 import { Command, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -11,15 +14,17 @@ import type { SecretFieldHandle } from "@/components/secret-field";
 import { SecretTextInput } from "@/react-app/design-system/secret-text-input";
 import { ProviderIcon } from "@/react-app/design-system/provider-icon";
 import { DenReauthNotice } from "../domains/cloud/den-reauth-notice";
-import { useCloudSession } from "../domains/settings/cloud/cloud-session-provider";
+import { CloudSessionProvider } from "../domains/settings/cloud/cloud-session-provider";
+import { useDenSession } from "../domains/settings/cloud/use-den-session";
+import { DenSignedOutPanel } from "../domains/settings/pages/cloud-account-view";
 import { shareLockedLine, type SharedProviderArrival } from "../domains/settings/provider-share/device-provider-share";
 import { availableProviders, type ProviderChoice } from "../domains/settings/provider-share/provider-choices";
 
 export type ProviderAudienceActions = {
   startOnTeam: boolean;
-  signIn: ReactNode;
+  signIn?: ReactNode;
+  teamReturnPath: string;
   onAccount: () => void;
-  onManage?: () => void;
   allowed: (id: string) => boolean;
   onAdded: (id: string, created: { inferenceProviderId: string; name: string }) => Promise<SharedProviderArrival>;
 };
@@ -27,25 +32,34 @@ export type ProviderAudienceActions = {
 type Props = ProviderAudienceActions & {
   personal: ProviderChoice[];
   onPersonal: (id: string) => void;
+  onConnected?: (providerId: string) => void;
   onClose: () => void;
   error: string | null;
 };
 
+function ChatSignIn({ returnPath }: { returnPath: string }) {
+  const platform = usePlatform();
+  const session = useDenSession({ developerMode: false, openLink: url => platform.openLink(url) });
+  return <DenSignedOutPanel {...session} teamReturnPath={returnPath} />;
+}
+
 export function ProviderAudiencePicker(props: Props) {
-  const session = useCloudSession();
-  const orgId = session.activeOrganization?.id;
-  const org = session.activeOrgName;
+  const platform = usePlatform();
+  const auth = useDenAuth();
+  const { activeOrgId: orgId, activeOrgName, baseUrl, apiBaseUrl, authToken } = readDenSettings();
+  const org = activeOrgName?.trim() ?? "";
+  const client = useMemo(() => createDenClient({ baseUrl, apiBaseUrl, token: authToken }), [baseUrl, apiBaseUrl, authToken]);
   const [team, setTeam] = useState(props.startOnTeam);
   const [selected, select] = useState<ProviderChoice | null>(null);
   const [query, search] = useState("");
   const [all, expand] = useState(false);
   const [busy, setBusy] = useState(false);
-  const canCheck = session.isSignedIn && !!orgId && !!org && !!session.user;
+  const canCheck = auth.isSignedIn && !!orgId && !!org && !!auth.user && !!authToken;
   const catalog = useQuery({
-    queryKey: ["den", "team-provider-catalog", session.baseUrl, orgId, session.user?.id],
+    queryKey: ["den", "team-provider-catalog", baseUrl, apiBaseUrl, orgId, auth.user?.id],
     queryFn: () => {
       if (!orgId) throw new Error("Choose an organization first.");
-      return session.client.teamProviderCatalog(orgId);
+      return client.teamProviderCatalog(orgId);
     },
     enabled: team && canCheck,
     retry: false,
@@ -88,6 +102,7 @@ export function ProviderAudiencePicker(props: Props) {
             back={() => select(null)}
             onClose={props.onClose}
             onAdded={props.onAdded}
+            onConnected={props.onConnected}
           />
         ) : (
           <>
@@ -157,14 +172,16 @@ export function ProviderAudiencePicker(props: Props) {
                     <ChevronRight />
                   </Button>
                 ) : null}
-                {team && props.onManage && (all || !choices.items.length) ? (
-                  <Button variant="link" onClick={props.onManage}>
+                {team && (all || !choices.items.length) ? (
+                  <Button variant="link" onClick={() => platform.openLink(denDashboardUrl(baseUrl, "gatewayProviders"))}>
                     Advanced setup in AI Gateway
                   </Button>
                 ) : null}
               </>
-            ) : !session.isSignedIn ? (
-              <div className="mt-4">{props.signIn}</div>
+            ) : !auth.isSignedIn ? (
+              <div className="mt-4">
+                {props.signIn ?? <CloudSessionProvider><ChatSignIn returnPath={props.teamReturnPath} /></CloudSessionProvider>}
+              </div>
             ) : !canCheck ? (
               <Button
                 variant="outline"
@@ -211,8 +228,9 @@ function TeamProviderForm({
   back,
   verify,
   onAdded,
+  onConnected,
   onClose,
-}: Pick<Props, "onAdded" | "onClose"> & {
+}: Pick<Props, "onAdded" | "onConnected" | "onClose"> & {
   provider: ProviderChoice;
   orgId: string;
   org: string;
@@ -221,7 +239,6 @@ function TeamProviderForm({
   back: () => void;
   verify: boolean;
 }) {
-  const session = useCloudSession();
   const cache = useQueryClient();
   const [initial, setInitial] = useState(readDenSettings);
   const [verification, setVerification] = useState(verify);
@@ -233,8 +250,7 @@ function TeamProviderForm({
     if (
       !isDenSessionSnapshotCurrent(initial) ||
       initial.activeOrgId !== orgId ||
-      initial.authToken !== session.authToken ||
-      initial.baseUrl !== session.baseUrl
+      !initial.authToken
     ) {
       setError("Your account or organization changed. Close this window and start again.");
       return;
@@ -244,7 +260,8 @@ function TeamProviderForm({
     setError("");
     setBusy(true);
     try {
-      const created = await session.client.addTeamProvider(orgId, provider, key);
+      const client = createDenClient({ baseUrl: initial.baseUrl, apiBaseUrl: initial.apiBaseUrl, token: initial.authToken });
+      const created = await client.addTeamProvider(orgId, provider, key);
       void cache.invalidateQueries({ queryKey: ["den", "device-share-options"] });
       void cache.invalidateQueries({ queryKey: ["den", "team-provider-catalog"], refetchType: "none" });
       if (!isDenSessionSnapshotCurrent(initial)) return;
@@ -257,6 +274,7 @@ function TeamProviderForm({
       void onAdded(provider.id, created).then((result) => {
         if (result.status === "pending") pending();
       }, pending);
+      onConnected?.(created.inferenceProviderId);
     } catch (cause) {
       const code = cause instanceof DenApiError ? cause.code : null;
       if (code === "reauth") setVerification(true);

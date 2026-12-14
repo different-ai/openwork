@@ -81,8 +81,10 @@ test("OAuth connection checks skip ticks during a slow refresh and retry after i
   await modal.tick();
   expect(modal.onRefreshProviders).toHaveBeenCalledTimes(2);
   await modal.settle();
-  await modal.render({ connectedProviderIds: ["fixture"] });
+  const onConnected = mock(() => {});
+  await modal.render({ connectedProviderIds: ["fixture"], onConnected });
   expect(modal.onClose).toHaveBeenCalledTimes(1);
+  expect(onConnected).toHaveBeenCalledWith("fixture");
   const callsAfterClose = modal.onRefreshProviders.mock.calls.length;
   await modal.tick();
   expect(modal.onRefreshProviders).toHaveBeenCalledTimes(callsAfterClose);
@@ -115,12 +117,16 @@ async function mountNativeModal(overrides: Partial<ProviderAuthModalProps> = {})
 test("native sign-in polls the current attempt and waits even if the provider is already connected", async () => {
   let approve: (result: { connected: boolean }) => void = () => {};
   const onSubmitOAuth = mock(() => new Promise<{ connected: boolean }>(resolve => { approve = resolve; }));
-  const modal = await mountNativeModal({ onSubmitOAuth });
+  const onConnected = mock(() => {});
+  const modal = await mountNativeModal({ onSubmitOAuth, onConnected });
+  expect(onConnected).not.toHaveBeenCalled();
   expect(onSubmitOAuth).toHaveBeenCalledWith("fixture", 0, undefined, "con_fixture");
   expect(modal.onClose).not.toHaveBeenCalled();
   await act(async () => approve({ connected: true }));
   expect(modal.onClose).toHaveBeenCalledTimes(1);
   expect(modal.cancel).not.toHaveBeenCalled();
+  expect(onConnected).toHaveBeenCalledTimes(1);
+  expect(onConnected).toHaveBeenCalledWith("fixture");
 });
 
 test("native sign-in sends the complete pasted callback, including state and client ID", async () => {
@@ -139,12 +145,14 @@ test("native sign-in sends the complete pasted callback, including state and cli
 
 test("leaving a native sign-in cancels its listener and ignores a late poll result", async () => {
   let finish: (result: { connected: boolean }) => void = () => {};
-  const modal = await mountNativeModal({ onSubmitOAuth: () => new Promise(resolve => { finish = resolve; }) });
+  const onConnected = mock(() => {});
+  const modal = await mountNativeModal({ onConnected, onSubmitOAuth: () => new Promise(resolve => { finish = resolve; }) });
   const back = Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Back")!;
   await act(async () => back.click());
   expect(modal.cancel).toHaveBeenCalledTimes(1);
   await act(async () => finish({ connected: true }));
   expect(modal.onClose).not.toHaveBeenCalled();
+  expect(onConnected).not.toHaveBeenCalled();
 });
 
 test("provider sign-in collects the conditional enterprise address before it starts OAuth", async () => {

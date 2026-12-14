@@ -78,7 +78,10 @@ export function ModelSelect({ open, value, hideValue = false, onOpenChange, onCh
     if (behavior && !managesOwnBehavior(option)) onBehaviorChange?.(behavior.variant);
     onOpenChange(false);
   });
-  const openProvider = () => { onOpenChange(false); window.dispatchEvent(new Event(openProviderAuthEvent)); };
+  const openProvider = () => {
+    onOpenChange(false);
+    window.dispatchEvent(new CustomEvent(openProviderAuthEvent, { detail: { sessionId } }));
+  };
   const openSettings = () => { onOpenChange(false); openAutoProviderSettings(); };
   return <Popover open={open} onOpenChange={(next) => {
     if (!next && choice.loginOpen) return;

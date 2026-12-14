@@ -84,10 +84,12 @@ export const PROVIDER_LABELS: Record<string, string> = {
 const OPENWORK_MODELS_PROVIDER_ID = "openwork";
 
 export type ProviderAuthModalProps = {
+  onConnected?: (providerId: string) => void;
   renderPicker?: (props: {
     personal: ProviderAuthEntry[];
     error: string | null;
     onPersonal: (id: string) => void;
+    onConnected?: (providerId: string) => void;
     onClose: () => void;
   }) => React.ReactElement;
   claudeAgent?: ClaudeAgentSetupState;
@@ -475,6 +477,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     }
     if ((props.connectedProviderIds ?? []).includes(id)) {
       handleClose();
+      props.onConnected?.(id);
     }
   };
 
@@ -494,6 +497,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     }
     if (isActiveProviderConnected) {
       handleClose();
+      props.onConnected?.(activeProviderId);
       return;
     }
     startProviderPolling();
@@ -672,6 +676,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
         description: props.renderPicker ? "API key saved on this device." : "API key saved locally by OpenCode.",
       });
       props.onClose();
+      props.onConnected?.(selectedEntry.id);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to save API key";
       setLocalError(message);
@@ -703,6 +708,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
       void reportActivationEvent("own_provider");
       toast.success(result);
       props.onClose();
+      props.onConnected?.(CLAUDE_AGENT_PROVIDER_ID);
     } catch {
     }
   };
@@ -865,7 +871,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
 
   if (props.renderPicker && props.open && resolvedView === "list") {
     return props.renderPicker({
-      personal: entries, error: errorMessage ?? null, onClose: handleClose,
+      personal: entries, error: errorMessage ?? null, onClose: handleClose, onConnected: props.onConnected,
       onPersonal: id => {
         const entry = entries.find(item => item.id === id);
         if (entry) handleEntrySelect(entry);
@@ -1125,7 +1131,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                 name={selectedEntry.name} session={oauthSession}
                 check={code => props.onSubmitOAuth(oauthSession.providerId, oauthSession.methodIndex, code, oauthSession.attemptID)}
                 openBrowser={() => openOauthUrl(oauthSession.authorization.url)}
-                onBack={handleBack} onConnected={() => { activeAttempt.current = null; handleClose(); }} />}
+                onBack={handleBack} onConnected={() => { activeAttempt.current = null; handleClose(); props.onConnected?.(selectedEntry.id); }} />}
               {resolvedView === "oauth-code" && selectedEntry && oauthSession && !oauthSession.attemptID ? (
                 <div className="rounded-xl border border-gray-6/40 bg-gray-2/50 shadow-sm p-5 space-y-4">
                   <div className="flex items-center justify-between gap-4">
