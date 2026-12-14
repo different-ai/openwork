@@ -24,7 +24,7 @@ const now = new Date()
 const model = "gemini-example"
 
 for (const mode of ["org", "member"] as const) {
-  test(`Gemini ${mode} credentials keep generation and token counting until the organization turns on the Vertex AI scope`, async () => {
+  test(`Gemini ${mode} credentials keep generation and token counting until the provider or its organization chooses the Vertex AI scope`, async () => {
     const organizationId = createDenTypeId("organization")
     const orgMembershipId = createDenTypeId("member")
     const providerId = createDenTypeId("inferenceProvider")
@@ -95,5 +95,11 @@ for (const mode of ["org", "member"] as const) {
       assert.equal(sent.at(-1), "countTokens Bearer compatible")
       assert.deepEqual(minted, [full, narrow])
     }
+    Object.assign(settings, { googleScope: "vertex-ai" })
+    assert.equal((await send("generateContent")).status, 200)
+    assert.equal((await (await send("countTokens")).json()).error.code, "vertex_scope_unsupported")
+    limited = true
+    Object.assign(settings, { googleScope: "cloud-platform" })
+    assert.equal((await send("countTokens")).status, mode === "org" ? 200 : 401)
   })
 }

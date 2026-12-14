@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util"
-import { bedrockGuardrailSettingsError, vertexGrantMatches } from "@openwork/types/den/inference"
+import { bedrockGuardrailSettingsError, vertexGrantMatches, vertexScopeSetting } from "@openwork/types/den/inference"
 import { and, asc, eq, inArray, isNull, or } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, GatewayCredentialSetTable, GatewayLiteLlmIssuedKeyTable, GatewayModelGroupModelTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderModelTable, GatewayProviderOauthStateTable, GatewayProviderTable, GatewayTrueFoundryUserTable, MemberTable, TeamTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
@@ -36,12 +36,19 @@ export class GatewayWriteError extends Error {
   constructor(readonly status: 400 | 403 | 404 | 409, readonly code: string, message = code) { super(message) }
 }
 
+export async function providerVertexAiScope(provider: Pick<GatewayProvider, "organization_id" | "settings">): Promise<boolean> {
+  return vertexScopeSetting(provider.settings) ?? await organizationFeatureEnabled(provider.organization_id, "vertexAiScope")
+}
+
 export function validateGatewaySettings(config: Record<string, unknown>, settings: Record<string, unknown>) {
   const guardrailError = bedrockGuardrailSettingsError(typeof config.id === "string" ? config.id : "", settings)
   if (guardrailError) throw new GatewayWriteError(400, "invalid_settings", guardrailError)
   const error = upstreamBaseUrlSettingError(settings) ?? gatewayConfigurationError(config, settings)
   if (error) throw new GatewayWriteError(400, "invalid_settings", error)
   const npm = readProviderConfigNpm(config)
+  if (settings.googleScope !== undefined && npm !== "@ai-sdk/google-vertex" && npm !== "@ai-sdk/google-vertex/anthropic") {
+    throw new GatewayWriteError(400, "invalid_settings", "The Google access scope only applies to Google Vertex AI providers.")
+  }
   if (npm === "@ai-sdk/google-vertex" || npm === "@ai-sdk/google-vertex/anthropic") {
     if (!vertexPublisherBase(settings, npm === "@ai-sdk/google-vertex" ? "google" : "anthropic")) {
       throw new GatewayWriteError(400, "invalid_settings", "Vertex requires a 6-63 character project ID or 6-20 digit project number, and global, eu, us, or a region ending in digits.")
@@ -658,7 +665,7 @@ export async function resolveGatewayMemberDefaultModel(input: {
     ))
     .orderBy(asc(GatewayProviderCredentialTable.id))
 
-  const vertexAiScope = await organizationFeatureEnabled(provider.organization_id, "vertexAiScope")
+  const vertexAiScope = await providerVertexAiScope(provider)
   const readySetIds = new Set(
     grantedSetIds.filter((setId) => {
       const set = setsById.get(setId)
@@ -856,7 +863,7 @@ export async function gatewaySummary(provider: GatewayProvider, memberId: Gatewa
   const activeAccess = access.filter((grant) => activeGroupIds.has(grant.model_group_id) && activeSetIds.has(grant.credential_set_id))
   const grants = provider.status === "active" && !summaryReads.signInDisabled.has(provider.id) ? effectiveGatewayGrants(activeAccess, memberId, summaryReads.teamIds) : []
   const creators = summaryReads.creators
-  const vertexAiScope = await organizationFeatureEnabled(provider.organization_id, "vertexAiScope")
+  const vertexAiScope = await providerVertexAiScope(provider)
   const setSummaries: GatewayCredentialSet[] = sets.map((set) => {
     const creator = creators.find((member) => member.id === set.created_by_org_membership_id)
     const { configured, credentialStatus } = evaluateGatewayCredentialSetStatus(provider, set, memberId, credentialRows, vertexAiScope)

@@ -1,4 +1,4 @@
-import { GATEWAY_EARLY_BUDGET_HEADER, PROVIDER_BUDGET_ERROR_CODE, PROVIDER_BUDGET_ERROR_MESSAGE } from "@openwork/types/den/inference"
+import { GATEWAY_EARLY_BUDGET_HEADER, PROVIDER_BUDGET_ERROR_CODE, PROVIDER_BUDGET_ERROR_MESSAGE, vertexScopeSetting } from "@openwork/types/den/inference"
 import { applyFederatedAttribution } from "./credentials/federated-attribution.js"
 import { requestOutcome } from "./request-outcome.js"
 import { isDeepStrictEqual } from "node:util"
@@ -1103,7 +1103,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
 
     let vertexAiScope = false
     if (resolved.family === "google_vertex" || resolved.family === "google_vertex_anthropic") {
-      try { vertexAiScope = await dependencies.vertexAiScopeEnabled(identity.organizationId) } catch {
+      try { vertexAiScope = vertexScopeSetting(provider.settings) ?? await dependencies.vertexAiScopeEnabled(identity.organizationId) } catch {
         startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
         return reject(gatewayError(503, "vertex_scope_unavailable", "Your organization's Google access scope could not be verified. Retry shortly or contact your administrator."), "vertex_scope_unavailable", "Vertex scope unavailable")
       }
@@ -1111,7 +1111,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     if (vertexAiScope && prepared.url.pathname.endsWith(":countTokens")) {
       startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
       return reject(
-        gatewayError(400, "vertex_scope_unsupported", "Your organization is limited to the Vertex AI scope, which Google does not accept for token counting. Ask your administrator to allow the Google Cloud scope.", { provider_id: provider.id }),
+        gatewayError(400, "vertex_scope_unsupported", "This provider is limited to the Vertex AI scope, which Google does not accept for token counting. Ask your administrator to switch the provider to the Google Cloud scope.", { provider_id: provider.id }),
         "vertex_scope_unsupported",
         "Token counting needs the Google Cloud scope",
       )

@@ -139,7 +139,7 @@ export function isGoogleVertexNpm(npm: string | null): boolean {
 }
 
 export function getNewInferenceProviderSettings(npm: string | null): Record<string, string> {
-  return isGoogleVertexNpm(npm) ? { location: "global" } : {};
+  return isGoogleVertexNpm(npm) ? { location: "global", googleScope: "vertex-ai" } : {};
 }
 
 export function isAzureNpm(npm: string | null): boolean {
@@ -527,6 +527,12 @@ export function bedrockGuardrailPatch(settings: Record<string, string>, previous
   const guardrailVersion = (settings.guardrailVersion ?? "").trim();
   if (guardrailIdentifier === (previous.guardrailIdentifier ?? "") && guardrailVersion === (previous.guardrailVersion ?? "")) return undefined;
   return { guardrailIdentifier, guardrailVersion };
+}
+
+export function googleScopePatch(settings: Record<string, string>, savedScope: string): { googleScope: "vertex-ai" | "cloud-platform" } | undefined {
+  const googleScope = settings.googleScope;
+  if ((googleScope !== "vertex-ai" && googleScope !== "cloud-platform") || googleScope === savedScope) return undefined;
+  return { googleScope };
 }
 
 function trimmedSettings(settings: Record<string, string>) {

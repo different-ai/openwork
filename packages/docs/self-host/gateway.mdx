@@ -221,7 +221,7 @@ The authorization request uses exactly these scopes:
 - `email`
 - `https://www.googleapis.com/auth/cloud-platform`
 
-It requests offline access with consent and PKCE. Cloud-platform consent does not grant IAM permissions by itself. With `DEN_FEATURE_VERTEX_AI_SCOPE=true` on Den API and Gateway, it requests `https://www.googleapis.com/auth/aiplatform` in its place, and Gemini token counting is unavailable. See [Limit Google access to Vertex AI](/ai-gateway/google-agent-platform#limit-google-access-to-vertex-ai). The OAuth-client project and inference project can differ; neither is automatically a separately configured quota project.
+It requests offline access with consent and PKCE. Cloud-platform consent does not grant IAM permissions by itself. A provider set to Vertex AI only requests `https://www.googleapis.com/auth/aiplatform` in its place, and Gemini token counting is unavailable. `DEN_FEATURE_VERTEX_AI_SCOPE=true` on Den API and Gateway makes that the default for providers with no saved choice. See [Limit Google access to Vertex AI](/ai-gateway/google-agent-platform#limit-google-access-to-vertex-ai). The OAuth-client project and inference project can differ; neither is automatically a separately configured quota project.
 
 <Warning>
   There is currently no administrator-configurable quota-project setting or Gateway injection of `x-goog-user-project`. Caller-supplied quota-project headers and Vertex quota query parameters are stripped. If your Google setup requires an explicit quota project, this is an unsupported gap, not something to fix by adding a client header or local ADC. A future supported implementation must select the project from administrator-controlled configuration and verify `serviceusage.services.use` on that project.

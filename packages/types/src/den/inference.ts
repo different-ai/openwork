@@ -471,6 +471,16 @@ export function vertexGrantMatches(limited: boolean, scopes: string | null | und
   return limited === (granted.includes(VERTEX_OAUTH_SCOPE) && !granted.includes(GOOGLE_CLOUD_PLATFORM_SCOPE));
 }
 
+export const vertexScopeSettingSchema = z.enum(["vertex-ai", "cloud-platform"]);
+export type VertexScopeSetting = z.infer<typeof vertexScopeSettingSchema>;
+
+/** A Vertex provider's own scope choice: true for the Vertex AI scope, false for Google Cloud (legacy), undefined when the provider has none and follows its organization. */
+export function vertexScopeSetting(settings: Record<string, unknown>): boolean | undefined {
+  if (settings.googleScope === "vertex-ai") return true;
+  if (settings.googleScope === "cloud-platform") return false;
+  return undefined;
+}
+
 export const gatewayProviderSettingsSchema = z.object({
   project: z.string().trim().max(255).optional(),
   location: z.string().trim().max(63).optional(),
@@ -478,6 +488,7 @@ export const gatewayProviderSettingsSchema = z.object({
   apiVersion: z.string().trim().max(64).optional(),
   region: z.string().trim().max(63).optional(),
   upstreamBaseUrl: z.string().trim().max(2048).optional(),
+  googleScope: vertexScopeSettingSchema.optional(),
   ...bedrockGuardrailSettingsSchema.shape,
 }).strict().refine(bedrockGuardrailSettingsPaired, {
   message: "Enter both the guardrail ID or ARN and its version, or leave both empty.",

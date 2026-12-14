@@ -11,7 +11,7 @@ import { lookup } from "node:dns/promises"
 import { isIP } from "node:net"
 import type { Context, Hono } from "hono"
 import { z } from "zod"
-import { bedrockGuardrailIdentifierSchema, bedrockGuardrailVersionSchema, bedrockGuardrailSettingsPaired, vertexOAuthScope } from "@openwork/types/den/inference"
+import { bedrockGuardrailIdentifierSchema, bedrockGuardrailVersionSchema, bedrockGuardrailSettingsPaired, vertexOAuthScope, vertexScopeSetting, vertexScopeSettingSchema } from "@openwork/types/den/inference"
 import { applyFederatedAttribution } from "./credentials/federated-attribution.js"
 import type { InferenceAuthVariables } from "./middleware/inference-auth.js"
 import type { OrganizationVariables } from "./middleware/org-context.js"
@@ -38,6 +38,7 @@ const requestSchema = z.object({
     apiVersion: z.string().trim().max(64).optional(),
     region: z.string().trim().max(63).optional(),
     upstreamBaseUrl: z.string().trim().max(2048).optional(),
+    googleScope: vertexScopeSettingSchema.optional(),
     guardrailIdentifier: bedrockGuardrailIdentifierSchema.optional(),
     guardrailVersion: bedrockGuardrailVersionSchema.optional(),
   }).strict().refine(bedrockGuardrailSettingsPaired, "Enter both the guardrail ID or ARN and its version, or leave both empty.").default({}),
@@ -396,7 +397,7 @@ export function registerProviderTestRoute(api: Hono<ProviderTestEnv>, dependenci
     }
     let vertexAiScope = false
     if (parsed.data.credential.kind === "gcp_service_account" || parsed.data.credential.kind === "gcp_workload_identity") {
-      try { vertexAiScope = await (dependencies.vertexAiScopeEnabled ?? vertexAiScopeEnabled)(identity.organizationId) } catch {
+      try { vertexAiScope = vertexScopeSetting(parsed.data.settings) ?? await (dependencies.vertexAiScopeEnabled ?? vertexAiScopeEnabled)(identity.organizationId) } catch {
         return c.json(failed("vertex_scope_unavailable", "Your organization's Google access scope could not be verified. Retry shortly or contact your administrator.", parsed.data.model, 503))
       }
     }
