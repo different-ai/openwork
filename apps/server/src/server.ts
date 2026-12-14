@@ -3619,8 +3619,11 @@ function createRoutes(
     response.headers.set("Cache-Control", "no-store");
     return response;
   });
-  addRoute(routes, "GET", "/managed-policy/private-values", "client", async () =>
-    jsonResponse(await managedDesktopPolicy(config).privateValuePolicy()));
+  addRoute(routes, "GET", "/managed-policy/private-values", "client", async ({ url }) => {
+    const response = jsonResponse(await managedDesktopPolicy(config).privateValuePolicy({ cached: url.searchParams.get("cached") === "1" }));
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  });
   addRoute(routes, "POST", "/managed-policy/private-values/record", "client", async (ctx) => {
     const report = privateValueFillReportSchema.safeParse(await ctx.request.json().catch(() => null));
     if (!report.success) return jsonResponse({ ok: false, code: "invalid_report" }, 400);

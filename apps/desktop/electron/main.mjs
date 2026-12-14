@@ -1386,11 +1386,11 @@ async function setBrowserSecretsEnabled(requested) {
 // or from what they paste into the card. The local server verifies the signed-in member's rollout and their
 // organization's rules with Den; this process asks it directly and trusts nothing the app window reports.
 const privateValues = createPrivateValues({
-  readPolicy: async () => {
+  readPolicy: async (fresh) => {
     const server = await runtimeManager.openworkServerInfo();
     if (!server.baseUrl || !(server.clientToken ?? server.ownerToken)) throw new Error("OpenWork server unavailable");
     // loopback-fetch: the local policy service verifies the signed-in Den identity.
-    const response = await fetch(`${server.baseUrl}/managed-policy/private-values`, {
+    const response = await fetch(`${server.baseUrl}/managed-policy/private-values${fresh ? "" : "?cached=1"}`, {
       headers: { Authorization: `Bearer ${server.clientToken ?? server.ownerToken}` }, signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) throw new Error("Private value policy unavailable");

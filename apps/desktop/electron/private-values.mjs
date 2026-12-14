@@ -306,7 +306,7 @@ const memberGrant = (entry) => ({ ...entry, scope: /** @type {const} */ ("always
 
 /**
  * @param {{
- *   readPolicy: () => Promise<unknown>,
+ *   readPolicy: (fresh: boolean) => Promise<unknown>,
  *   switches: { read: () => Promise<PrivateValueSwitches>, write: (switches: PrivateValueSwitches) => Promise<void> },
  *   approveValues: (sessionId: string, request: { site?: string, use?: PrivateValueUse, fills: PrivateValueFill[], limits: { everyTime: boolean, paste: boolean, keep: boolean, decision: CardDecision } }, signal: AbortSignal) => Promise<{ approved: boolean, values: Array<string | null>, keep: boolean[], scope?: PrivateValueApproval, remember?: boolean[] }>,
  *   grants: { list: () => Array<{ id: string, sessionId: string, site: string, field: string, command?: string[], kept?: true }>, remove: (id?: string) => boolean },
@@ -317,11 +317,9 @@ const memberGrant = (entry) => ({ ...entry, scope: /** @type {const} */ ("always
  *   onRecord?: (record: PrivateValueRecord) => void,
  *   onChange?: (sessionId: string) => void,
  *   now?: () => number,
- *   policyMs?: number,
  * }} input
  */
-export function createPrivateValues({ readPolicy, switches, approveValues, grants, sources = memorySources(), standing, secrets, onRecord, onEvent, onChange, now = Date.now, policyMs = 30_000 }) {
-  let cached = { at: Number.NEGATIVE_INFINITY, policy: OFF };
+export function createPrivateValues({ readPolicy, switches, approveValues, grants, sources = memorySources(), standing, secrets, onRecord, onEvent, onChange, now = Date.now }) {
   let owner;
   let editingSettings = Promise.resolve();
   /** @template T @param {() => Promise<T>} change @returns {Promise<T>} */
@@ -336,8 +334,6 @@ export function createPrivateValues({ readPolicy, switches, approveValues, grant
     return chats.get(id);
   }
   const changed = (id) => { try { Promise.resolve(onChange?.(id)).catch(() => undefined); } catch { /* A window update never decides a use. */ } };
-  /** @type {Promise<PrivateValuePolicy> | null} */
-  let reading = null;
   /** @type {PrivateValueRecord[]} */
   const recent = [];
 
@@ -365,35 +361,26 @@ export function createPrivateValues({ readPolicy, switches, approveValues, grant
   const has = (policy, action, effect) => policy.rules.some((rule) => rule.action === action && rule.effect === effect);
 
   /**
-   * The organization's answer, read again after `policyMs`. Anything but a confirmed yes with its rules is off:
-   * a fill is refused while the rules that might block it cannot be read.
    * @returns {Promise<PrivateValuePolicy>}
    */
   async function current(fresh = false) {
-    if (!fresh && now() - cached.at < policyMs) return cached.policy;
-    if (fresh && reading) await reading;
-    reading ??= (async () => {
-      /** @type {PrivateValuePolicy} */
-      let policy = OFF;
-      try {
-        const read = /** @type {{ enabled?: unknown, rules?: unknown, scope?: unknown, layers?: unknown } | null} */ (await readPolicy());
-        if (read?.enabled === true && Array.isArray(read.rules)) {
-          const scope = /** @type {import("./private-value-standing.mjs").PrivateValueAccount | null} */ (privateValueAccountKey(read.scope) ? read.scope : null);
-          const layers = read.layers == null ? null : privateValueLayersSchema.parse(read.layers);
-          policy = { enabled: true, rules: read.rules.map((r) => agentPermissionRuleSchema.parse(r)), scope, layers };
-          const next = privateValueAccountKey(scope);
-          if (owner !== undefined && owner !== next) {
-            chats.clear(); recent.length = 0; secrets.forgetAllKept(); grants.remove(); changed("");
-          }
-          owner = next;
+    let policy = OFF;
+    try {
+      const read = /** @type {{ enabled?: unknown, rules?: unknown, scope?: unknown, layers?: unknown } | null} */ (await readPolicy(fresh));
+      if (read?.enabled === true && Array.isArray(read.rules)) {
+        const scope = /** @type {import("./private-value-standing.mjs").PrivateValueAccount | null} */ (privateValueAccountKey(read.scope) ? read.scope : null);
+        const layers = read.layers == null ? null : privateValueLayersSchema.parse(read.layers);
+        policy = { enabled: true, rules: read.rules.map((r) => agentPermissionRuleSchema.parse(r)), scope, layers };
+        const next = privateValueAccountKey(scope);
+        if (owner !== undefined && owner !== next) {
+          chats.clear(); recent.length = 0; secrets.forgetAllKept(); grants.remove(); changed("");
         }
-      } catch { /* Not confirmed: off until the next read. */ }
-      cached = { at: now(), policy };
-      // A value pasted before the organization turned pasting off is not typed afterwards.
-      if (policy.enabled && pasteBlocked(policy)) secrets.forgetAllKept();
-      return policy;
-    })().finally(() => { reading = null; });
-    return reading;
+        owner = next;
+      }
+    } catch { /* Not confirmed: off until the next read. */ }
+    // A value pasted before the organization turned pasting off is not typed afterwards.
+    if (policy.enabled && pasteBlocked(policy)) secrets.forgetAllKept();
+    return policy;
   }
 
   /** @param {Omit<PrivateValueRecord, "at">} entry */

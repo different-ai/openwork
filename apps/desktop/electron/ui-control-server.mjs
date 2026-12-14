@@ -207,7 +207,6 @@ export function createUiControlServer({
           sendJsonResponse(response, 200, { ok: true, ...await redactPrivate(texts) });
           return;
         }
-        // Whether private values are on for this person, so the engine offers the tool only then.
         if (request.method === "POST" && url.pathname === "/private/state") {
           const enabled = typeof privateValuesOn === "function" && typeof privateValueUse === "function" && await privateValuesOn() === true;
           // The commands the person asked to remember as sources, so the agent can name one in a later chat. Each

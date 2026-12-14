@@ -20,16 +20,17 @@ export function terminalBlockReply(value: unknown): TerminalBlock | null {
 const askDesktop: TerminalBlockRequest = async () =>
   terminalBlockReply(await uiBridgeRequest("/private/terminal", { method: "POST", body: { check: true }, timeoutMs: 10_000 }));
 
-export function fillOnlyRefusal(program: string, source: string): string {
-  return `"${program}" was used to get a private value, so your organization keeps it out of your own terminal (set for ${source}), where you would read what it prints. Nothing was run. To type a value it prints into a website, use fill_from with that command; to give it to a program or an https request, use use_private_values. OpenWork runs the command after the person approves, and you never see the value. Tell the person if you cannot do the task that way; they can review what is kept out of this terminal in Settings under Permissions.`;
+export function fillOnlyRefusal(program: string, source: string, privateValuesRegistered: boolean): string {
+  const use = privateValuesRegistered ? " To give it to a program or an HTTPS request, use use_private_values if this chat offers it." : "";
+  return `"${program}" was used to get a private value, so your organization keeps it out of your own terminal (set for ${source}), where you would read what it prints. Nothing was run. To type a value it prints into a website, use fill_from with that command.${use} OpenWork runs the command after the person approves, and you never see the value. If you cannot do the task this way, tell the person. They can review what is kept out of this terminal in Settings under Permissions.`;
 }
 
-export async function refuseFillOnlyPrograms(tool: string, args: unknown, ask: TerminalBlockRequest = askDesktop): Promise<void> {
+export async function refuseFillOnlyPrograms(tool: string, args: unknown, ask: TerminalBlockRequest = askDesktop, privateValuesRegistered = false): Promise<void> {
   if (tool !== "bash" && tool !== "shell") return;
   const command = record(args) ? args.command : undefined;
   if (typeof command !== "string") return;
   const block = await ask().catch(() => null);
   if (!block?.blocked) return;
   const program = fillOnlyProgramIn(command, block.programs, block.commands);
-  if (program !== null) throw new Error(fillOnlyRefusal(program, block.source));
+  if (program !== null) throw new Error(fillOnlyRefusal(program, block.source, privateValuesRegistered));
 }
