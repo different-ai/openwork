@@ -129,6 +129,9 @@ jobs:
       - name: Set up Helm
         if: ${{ steps.inputs.outputs.affected == 'true' }}
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+          checksum-policy: required
 
       - name: Check Node security baseline and Helm runtime probe
         if: ${{ steps.inputs.outputs.affected == 'true' }}
