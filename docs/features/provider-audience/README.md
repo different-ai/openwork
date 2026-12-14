@@ -20,6 +20,10 @@ Search covers the full catalog, not just the shortlist. Personal sign-in and API
 
 ![Personal picker](personal.png)
 
+In chat, choose Change model → Connect more providers. The same picker opens over the draft. Signing in for team setup resumes that choice in chat. After connecting, choose a model in the picker you started from.
+
+![Add provider from the composer](chat.png)
+
 A manager chooses a provider, completes verification if needed, then enters a new shared key. The key goes directly to the organization's AI Gateway, not into the personal store. Confirming gives all members, including future members, access. Existing personal credentials are not copied or removed. Watch for catalog load errors, rejected writes and delayed sync.
 
 ![Team setup dialog (cropped)](team.png)
