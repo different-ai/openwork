@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { assertRewrittenHeaders, invalidGzipBodies, noTransformResponse, opaqueResponse, representationHeaders, withEncodingUpstream } from "./fixtures/encoding-http.js"
 import { Hono } from "hono"
 import { resolveFeature } from "@openwork/features/resolve"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
@@ -37,7 +38,7 @@ const credential: GatewayCredential = {
 
 type Sent = { url: string; headers: Headers; body: string }
 type PolicyFixture = "cloud" | "self-hosted default" | "self-hosted disabled"
-type Options = { policy?: PolicyFixture; policyUnavailable?: boolean; settings?: Record<string, unknown>; mantle?: boolean; credential?: GatewayCredential; respond?: (entry: Sent, attempt: number) => Response }
+type Options = { policy?: PolicyFixture; policyUnavailable?: boolean; settings?: Record<string, unknown>; mantle?: boolean; credential?: GatewayCredential; respond?: (entry: Sent, attempt: number) => Response | Promise<Response> }
 
 function guardrailPolicy(policy: PolicyFixture = "cloud") {
   return resolveFeature("bedrockGuardrails", {
@@ -496,13 +497,71 @@ async function eventPayloads(response: Response) {
 }
 
 const blockedMessage = "Your organization’s guardrail blocked this prompt or response. Contact your administrator if you need help."
+
+for (const [operation, contentType] of [["converse", "application/json"], ["converse-stream", "application/vnd.amazon.eventstream"]]) {
+  test(`guarded ${operation} cancels opaque HTTP encoding before response normalization`, async () => {
+    const opaque = opaqueResponse(contentType)
+    const guarded = app({ respond: () => opaque.response })
+    const failure = await guarded.post(nativePath(operation), nativeBody("converse"))
+    assert.equal(failure.status, 502)
+    assertRewrittenHeaders(failure)
+    assert.equal((await failure.json()).error.code, "upstream_error")
+    assert.equal(opaque.cancelled(), true)
+
+    const unguarded = app({ policy: "self-hosted disabled", respond: () => new Response(opaque.bytes, {
+      headers: { ...representationHeaders, "content-encoding": "x-custom", "content-type": contentType },
+    }) })
+    const raw = await unguarded.post(nativePath(operation), nativeBody("converse"))
+    assert.equal(raw.status, 200)
+    assert.equal(raw.headers.get("content-encoding"), "x-custom")
+    assert.equal(raw.headers.get("etag"), representationHeaders.etag)
+    assert.deepEqual(new Uint8Array(await raw.arrayBuffer()), opaque.bytes)
+  })
+}
+test("no-transform blocks Bedrock guardrail normalization but does not block unguarded passthrough", async () => {
+  for (const [operation, contentType] of [["converse", "application/json"], ["converse-stream", "application/vnd.amazon.eventstream"]]) {
+    const protectedBody = noTransformResponse("fixture", contentType)
+    const guarded = app({ respond: () => protectedBody.response })
+    const failure = await guarded.post(nativePath(operation), nativeBody(operation))
+    assert.equal(failure.status, 502)
+    assertRewrittenHeaders(failure)
+    assert.equal((await failure.json()).error.code, "upstream_error")
+    assert.equal(protectedBody.cancelled(), true)
+
+    const bytes = new Uint8Array([0, 255, 31, 139])
+    const headers = { ...representationHeaders, "content-type": contentType, "content-length": String(bytes.length), "cache-control": "no-transform" }
+    const unguarded = app({ policy: "self-hosted disabled", respond: () => new Response(bytes, { headers }) })
+    const raw = await unguarded.post(nativePath(operation), nativeBody(operation))
+    assert.equal(raw.status, 200)
+    for (const [name, value] of Object.entries(headers)) assert.equal(raw.headers.get(name), value, name)
+    assert.deepEqual(new Uint8Array(await raw.arrayBuffer()), bytes)
+  }
+})
+
+test("guarded Converse returns 502 when compressed JSON cannot be read", async () => {
+  for (const [label, wire] of invalidGzipBodies('{"stopReason":"end_turn"}')) {
+    await withEncodingUpstream((_req, res) => res.writeHead(200, { "content-type": "application/json", "content-encoding": "gzip" }).end(wire), async (origin, fetch) => {
+      const guarded = app({ respond: () => fetch(origin) })
+      const response = await guarded.post(nativePath("converse"), nativeBody("converse"))
+      assert.equal(response.status, 502, label)
+      assertRewrittenHeaders(response)
+      assert.ok(await response.json())
+    })
+  }
+})
+
 const phases: Array<"prompt" | "response"> = ["prompt", "response"]
 for (const phase of phases) {
   for (const stream of [false, true]) {
     test(`native Converse ${stream ? "streaming" : "nonstreaming"} blocked ${phase} shows an actionable organization-policy message`, async () => {
-      const harness = app({ respond: () => blockedConverse(stream, phase) })
+      const harness = app({ respond: () => {
+        const plaintext = blockedConverse(stream, phase)
+        for (const [name, value] of Object.entries(representationHeaders)) plaintext.headers.set(name, value)
+        return plaintext
+      } })
       const response = await harness.post(nativePath(stream ? "converse-stream" : "converse"), nativeBody("converse"))
       assert.equal(response.status, 200)
+      assertRewrittenHeaders(response)
       const text = stream ? JSON.stringify(await eventPayloads(response)) : await response.text()
       assert.ok(text.includes(blockedMessage), text)
       assert.doesNotMatch(text, /fixture_tool/)

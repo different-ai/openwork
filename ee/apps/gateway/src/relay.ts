@@ -1,9 +1,35 @@
 import { randomUUID } from "node:crypto"
+import { hasNoTransformCacheControl } from "@openwork-ee/gateway-upstreams/egress"
+
+export { hasNoTransformCacheControl }
+
+export class GatewayUpstreamRejection {
+  readonly status = 502
+
+  constructor(
+    readonly errorCode: "upstream_no_transform" | "upstream_unsupported_content_encoding",
+    readonly message: string,
+  ) {}
+}
+
+export function responseTransformationRejection(headers: Headers): GatewayUpstreamRejection | null {
+  if (hasNoTransformCacheControl(headers.get("cache-control"))) {
+    return new GatewayUpstreamRejection("upstream_no_transform", "The provider does not allow the response to be transformed.")
+  }
+  if (!isIdentityContentEncoding(headers.get("content-encoding"))) {
+    return new GatewayUpstreamRejection("upstream_unsupported_content_encoding", "The provider returned an unsupported response encoding.")
+  }
+  return null
+}
+
+export function responseTransformationError(headers: Headers): string | null {
+  return responseTransformationRejection(headers)?.message ?? null
+}
 
 export type StreamHooks = {
   chunk(value: Uint8Array): void
   done(): void
-  fail(): void
+  fail(reason?: unknown): void
 }
 
 export type TrackStreamOptions = {
@@ -25,9 +51,15 @@ export function isIdentityContentEncoding(contentEncoding: string | null) {
   if (!contentEncoding) return true
   const codings = contentEncoding
     .split(",")
-    .map((part) => part.trim().toLowerCase())
+    .map((part) => part.replace(/^[\t ]+|[\t ]+$/g, "").toLowerCase())
     .filter(Boolean)
   return codings.every((coding) => coding === "identity")
+}
+
+export function rewrittenResponseHeaders(source: Headers): Headers {
+  const headers = new Headers(source)
+  for (const name of ["content-length", "content-encoding", "etag", "content-md5", "content-digest", "repr-digest"]) headers.delete(name)
+  return headers
 }
 
 export function createLeadingUtf8BomStripper() {
@@ -266,13 +298,14 @@ export function trackStream(
     }
   }
   const observe = (run: () => void) => { try { run() } catch {} }
-  const finish = (failed: boolean) => {
+  const finish = (failed: boolean, reason?: unknown) => {
     if (ended) return
     ended = true
     stopKeepalive()
     lifetime?.signal.removeEventListener("abort", abort)
     lifetime?.dispose()
-    observe(failed ? hooks.fail : hooks.done)
+    if (failed) observe(() => hooks.fail(reason))
+    else observe(hooks.done)
   }
   let streamController: ReadableStreamDefaultController<Uint8Array>
   const scheduleKeepalive = (delayMs: number) => {
@@ -365,10 +398,10 @@ export function trackStream(
         }
       }
     },
-    async cancel(reason) {
+    async cancel(reason: unknown) {
       lifetime?.signal.removeEventListener("abort", abort)
       lifetime?.abort()
-      finish(true)
+      finish(true, reason)
       await reader.cancel(reason).catch(() => {})
     },
   }, { highWaterMark: 0 })
