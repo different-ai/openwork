@@ -1899,6 +1899,69 @@ the browser only talks to Den. Use a shared read-only PVC when
 consumed in MySQL, so the guided flow is safe when preview and acceptance land
 on different API replicas.
 
+## Gateway API (`HTTPRoute`)
+
+Set `httpRoute.enabled: true` to use Kubernetes Gateway API for Den. The chart
+renders `gateway.networking.k8s.io/v1` HTTPRoutes only. The cluster operator
+installs the Gateway API CRDs and controller, and owns the Gateway, its
+listeners, TLS certificates, and `allowedRoutes` policy. If the Gateway is in
+another namespace, set `parentRefs[].namespace` and allow routes from the release
+namespace on the listener. TLS is configured on the Gateway, not the HTTPRoute.
+
+**Single origin:** Attach Den Web to the HTTPS listener. Den Web handles the
+public origin, so no direct public Den API route is needed.
+
+```yaml
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: public
+      namespace: gateway-system
+      sectionName: https
+  web:
+    enabled: true
+    hostnames: [openwork.example.com]
+  api:
+    enabled: false
+```
+
+**Split origins:** Enable both routes with distinct hostnames. This example
+shows optional timeouts and an additional Web rule for health requests.
+
+```yaml
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: public
+      namespace: gateway-system
+      sectionName: https
+  web:
+    enabled: true
+    hostnames: [openwork.example.com]
+    extraRules:
+      - matches:
+          - path: {type: Exact, value: /api/health}
+        timeouts: {request: 5s}
+  api:
+    enabled: true
+    hostnames: [api.openwork.example.com]
+    timeouts: {request: 5m, backendRequest: 4m30s}
+```
+
+A non-empty `web.parentRefs` or `api.parentRefs` replaces the shared list.
+Set hostnames explicitly on each enabled route. Align `config.public.webOrigin`
+and, for split origins, `config.public.apiOrigin` and any associated overrides
+separately. Routing settings do not change application origins. The primary
+rule defaults to `PathPrefix: /`, and extra rules use the same chart-managed
+Service. The chart does not set timeout defaults. Controller defaults and
+support for optional filters and timeouts vary.
+
+**Migrate from Ingress:** Keep `ingress.enabled: true` while enabling
+`httpRoute.enabled: true`. Check the HTTPRoute parent status for `Accepted=True`
+and `ResolvedRefs=True`. Test both application traffic and TLS through the
+Gateway before switching DNS. Once the cutover is verified, set
+`ingress.enabled: false`.
+
 ## Health Probes
 
 The chart uses the existing service health endpoints:

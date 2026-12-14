@@ -143,6 +143,138 @@ function renderValues(current, block) {
   return current.slice(0, start) + block + current.slice(end + `  ${END}`.length)
 }
 
+function httpRouteSchema() {
+  const object = (properties, required = []) => ({
+    type: "object", additionalProperties: false, properties, ...(required.length ? { required } : {}),
+  })
+  const list = (items, maxItems, minItems) => ({ type: "array", items, maxItems, ...(minItems ? { minItems } : {}) })
+  const string = (maxLength) => ({ type: "string", minLength: 1, maxLength })
+  const ref = (name) => ({ $ref: `#/definitions/${name}` })
+  const field = (name, schema) => ({ required: [name], properties: { [name]: schema } })
+  const labelPattern = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
+  const dnsLabel = { ...string(63), pattern: `^${labelPattern}$` }
+  const dnsName = { ...string(253), pattern: `^${labelPattern}(\\.${labelPattern})*$` }
+  const octet = "([01]?[0-9]?[0-9]|2[0-4][0-9]|25[0-5])"
+  const key = { ...string(256), pattern: "^[A-Za-z0-9!#$%&'*+\\-.^_`|~]+$" }
+  const keyValue = (maxLength, match = false) => object({
+    name: key, value: string(maxLength), ...(match ? { type: { enum: ["Exact", "RegularExpression"] } } : {}),
+  }, ["name", "value"])
+  const headerModifier = object({
+    add: list(keyValue(4096), 16), set: list(keyValue(4096), 16), remove: list({ type: "string" }, 16),
+  })
+  const filterFields = {
+    RequestHeaderModifier: ["requestHeaderModifier", ref("httpRouteHeaderModifier")],
+    ResponseHeaderModifier: ["responseHeaderModifier", ref("httpRouteHeaderModifier")],
+    RequestMirror: ["requestMirror", {
+      ...object({
+        backendRef: object({
+          name: string(253), namespace: dnsLabel,
+          group: { anyOf: [{ const: "" }, dnsName] }, kind: { ...string(63), pattern: "^[a-zA-Z]([-a-zA-Z0-9]*[a-zA-Z0-9])?$" },
+          port: { type: "integer", minimum: 1, maximum: 65535 },
+        }, ["name"]),
+        percent: { type: "integer", minimum: 0, maximum: 100 },
+        fraction: object({
+          numerator: { type: "integer", minimum: 0, maximum: 2147483647 },
+          denominator: { type: "integer", minimum: 1, maximum: 2147483647 },
+        }, ["numerator"]),
+      }, ["backendRef"]),
+      not: { required: ["percent", "fraction"] },
+    }],
+    URLRewrite: ["urlRewrite", object({
+      hostname: dnsName,
+      path: {
+        oneOf: ["ReplaceFullPath", "ReplacePrefixMatch"].map((type) => {
+          const key = type[0].toLowerCase() + type.slice(1)
+          return object({ type: { const: type }, [key]: { type: "string", maxLength: 1024 } }, ["type", key])
+        }),
+      },
+    })],
+    ExtensionRef: ["extensionRef", object({
+      group: { anyOf: [{ const: "" }, dnsName] }, kind: { ...string(63), pattern: "^[a-zA-Z]([-a-zA-Z0-9]*[a-zA-Z0-9])?$" }, name: string(253),
+    }, ["group", "kind", "name"])],
+  }
+  const duration = { type: "string", pattern: "^([0-9]{1,5}(h|m|s|ms)){1,4}$" }
+  const ruleFields = {
+    matches: ref("httpRouteMatches"), filters: ref("httpRouteFilters"),
+    timeouts: object({ request: duration, backendRequest: duration }),
+  }
+  const prefixRewrite = {
+    if: field("filters", { contains: field("urlRewrite", field("path", field("type", { const: "ReplacePrefixMatch" }))) }),
+    then: { properties: { matches: { maxItems: 1, items: { properties: { path: { properties: { type: { const: "PathPrefix" } } } } } } } },
+  }
+  const metadata = { type: "object", additionalProperties: { type: "string" } }
+  const route = (enabled) => ({
+    ...object({
+      enabled: { type: ["boolean", "null"], default: enabled },
+      parentRefs: ref("httpRouteParents"),
+      hostnames: { ...list(ref("httpRouteHostname"), 16), uniqueItems: true },
+      annotations: metadata,
+      labels: {
+        ...metadata,
+        properties: Object.fromEntries([
+          "app.kubernetes.io/name", "app.kubernetes.io/instance", "app.kubernetes.io/component",
+          "app.kubernetes.io/part-of", "app.kubernetes.io/managed-by", "helm.sh/chart",
+        ].map((label) => [label, false])),
+      },
+      ...ruleFields,
+      extraRules: list({ ...object(ruleFields, ["matches"]), ...prefixRewrite }, 15),
+    }),
+    ...prefixRewrite,
+  })
+  const webOff = field("web", field("enabled", { const: false }))
+  const apiOn = field("api", field("enabled", { const: true }))
+  const sharedParents = field("parentRefs", { minItems: 1 })
+  const activeRoute = field("hostnames", { minItems: 1 })
+  return {
+    property: {
+      ...object({
+        enabled: { type: ["boolean", "null"], default: false },
+        parentRefs: ref("httpRouteParents"), web: route(true), api: route(false),
+      }),
+      if: field("enabled", { const: true }),
+      then: {
+        allOf: [
+          { if: webOff, then: apiOn, else: field("web", activeRoute) },
+          { if: apiOn, then: field("api", activeRoute) },
+          {
+            if: { not: sharedParents },
+            then: {
+              allOf: [
+                { if: { not: webOff }, then: field("web", sharedParents) },
+                { if: apiOn, then: field("api", sharedParents) },
+              ],
+            },
+          },
+        ],
+      },
+    },
+    definitions: {
+      httpRouteParents: { ...list(object({
+        name: string(253), namespace: dnsLabel, sectionName: dnsName,
+        group: { const: "gateway.networking.k8s.io" }, kind: { const: "Gateway" },
+      }, ["name"]), 32), uniqueItems: true },
+      httpRouteHostname: { ...dnsName, not: { pattern: `^${octet}(\\.${octet}){3}$` } },
+      httpRouteMatches: list(object({
+        path: object({
+          type: { enum: ["Exact", "PathPrefix"], default: "PathPrefix" },
+          value: {
+            ...string(1024), pattern: "^/([-A-Za-z0-9/._~!$&'()*+,\u003b=:@]|%[0-9a-fA-F]{2})*$", default: "/",
+            not: { pattern: "//|/\\.\\.?(/|$)|%2[fF]" },
+          },
+        }),
+        method: { enum: ["GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH"] },
+        headers: list(keyValue(4096, true), 16), queryParams: list(keyValue(1024, true), 16),
+      }), 64, 1),
+      httpRouteHeaderModifier: headerModifier,
+      httpRouteFilters: list({
+        oneOf: Object.entries(filterFields).map(([type, [key, schema]]) => object({
+          type: { const: type }, [key]: schema,
+        }, ["type", key])),
+      }, 16),
+    },
+  }
+}
+
 /**
  * `full` is the published chart's schema: a key that is not a feature fails
  * `helm install`. The schema kept in git accepts any key with a valid value,
@@ -151,11 +283,12 @@ function renderValues(current, block) {
  */
 function renderSchema(full) {
   const lockValue = { enum: ["", "true", "false", true, false] }
+  const httpRoute = httpRouteSchema()
   const schema = {
     $schema: "http://json-schema.org/draft-07/schema#",
     $comment: full
-      ? "Generated by scripts/features-sync.mjs --chart. Constrains config.auth.scimRateLimitMax, config.deployment, config.features, config.administratorRecovery and inference.ingress."
-      : "Generated by pnpm features:sync. Constrains config.auth.scimRateLimitMax, config.deployment, config.features, config.administratorRecovery and inference.ingress. The published chart also rejects config.features keys that are not features.",
+      ? "Generated by scripts/features-sync.mjs --chart. Constrains config.auth.scimRateLimitMax, config.deployment, config.features, config.administratorRecovery, inference.ingress and httpRoute."
+      : "Generated by pnpm features:sync. Constrains config.auth.scimRateLimitMax, config.deployment, config.features, config.administratorRecovery, inference.ingress and httpRoute. The published chart also rejects config.features keys that are not features.",
     type: "object",
     properties: {
       inference: {
@@ -244,7 +377,9 @@ function renderSchema(full) {
             },
         },
       },
+      httpRoute: httpRoute.property,
     },
+    definitions: httpRoute.definitions,
   }
   return `${JSON.stringify(schema, null, 2)}\n`
 }
