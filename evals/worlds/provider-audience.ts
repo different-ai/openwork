@@ -2,10 +2,10 @@ import { join } from "node:path";
 import { allocateFreePorts } from "@openwork/cdp";
 import type { Seed } from "@openwork/env";
 import { denForAppWeb, signedInAppWeb } from "./signed-in-app-web.ts";
-import { enableOrganizationCapabilities } from "./organization-capabilities.ts";
-import { record, rows } from "./org-invite.ts";
+import { record, rows, text } from "./org-invite.ts";
 
 export async function providerAudience(seed: Seed) {
+  if (process.env.OPENWORK_EVAL_DEN_API_URL) throw new Error("This proof needs an isolated Den deployment");
   const [memberPort] = await allocateFreePorts(1);
   if (!memberPort) throw new Error("No port available for the second workspace");
   const { den, webPort } = await denForAppWeb(seed, {
@@ -19,30 +19,35 @@ export async function providerAudience(seed: Seed) {
     },
     org: { name: "Example Studio", admin: { name: "Studio Owner" }, members: { member: { name: "Studio Member" } } },
   });
-  await enableOrganizationCapabilities(seed, den.admin, { providerAudience: true });
-  const workspace = async (as: string, port: number) => {
+  const rollout = await seed.api(den.admin, "/v1/admin/features/providerAudience", {
+    method: "PUT", body: JSON.stringify({ enabled: true }),
+  });
+  if (!rollout.response.ok) throw new Error(`Test deployment rollout: HTTP ${rollout.response.status}`);
+  const options = (name: string) => {
     const hostToken = crypto.randomUUID();
-    const { app, workspace } = await signedInAppWeb(seed, {
-      den,
-      webPort: port,
-      as,
-      name: `provider-audience-${as}`,
-      engine: "v2",
-      workspacePath: join(seed.tmpPath(`studio-${as}`), "Studio"),
+    return {
+      name, engine: "v2" as const, headless: true, mouse: true,
+      workspacePath: join(seed.tmpPath(name), "Studio"),
       env: { OPENWORK_HOST_TOKEN: hostToken, VITE_OPENWORK_HOST_TOKEN: hostToken },
-    });
-    return { app, url: `${app.webUrl}/workspace/${encodeURIComponent(workspace.workspaceId)}/settings/ai` };
+    };
   };
-  const owner = await workspace("admin", webPort);
-  const member = await workspace("member", memberPort);
+  const owner = options("studio-admin");
+  const app = await seed.appWeb({ ...owner, webPort, den: den.ref });
+  const workspace = await seed.workspace(app, owner.workspacePath);
+  const member = await signedInAppWeb(seed, { ...options("studio-member"), den, webPort: memberPort, as: "member" });
   return {
-    app: owner.app,
-    settings: owner.url,
-    member,
+    app,
+    settings: `${app.webUrl}/workspace/${encodeURIComponent(workspace.workspaceId)}/settings/ai`,
+    member: { app: member.app, url: `${member.app.webUrl}/workspace/${encodeURIComponent(member.workspace.workspaceId)}/settings/ai` },
+    async ownerGrant() {
+      const response = await seed.api(den.admin, "/v1/auth/desktop-handoff", { method: "POST", body: JSON.stringify({ desktopScheme: "openwork" }) });
+      if (!response.response.ok) throw new Error(`One-time handoff: HTTP ${response.response.status}`);
+      return text(record(response.body).grant);
+    },
     async shared() {
       const response = await seed.api(den.admin, "/v1/inference-providers?scope=manageable");
       if (!response.response.ok) throw new Error(`Provider inventory: HTTP ${response.response.status}`);
-      return rows(record(response.body).inferenceProviders).filter((p) => p.providerId === "openai").length;
+      return rows(record(response.body).inferenceProviders).length;
     },
   };
 }

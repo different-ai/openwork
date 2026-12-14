@@ -22,7 +22,7 @@ import {
   type DenOrgSummary,
 } from "@/app/lib/den";
 import { markDesktopSignInInitiated, readOrgSelectionPending } from "@/app/lib/den-sign-in-intent";
-import { clearSignInReturnTarget } from "@/app/lib/den-sign-in-return";
+import { clearSignInReturnTarget, recordSignInReturnTarget } from "@/app/lib/den-sign-in-return";
 import { clearDesktopBootstrapConfig } from "@/app/lib/desktop";
 import { exchangeHandoffAndSignIn } from "@/app/lib/den-handoff";
 import { parseManualAuthInput } from "@/app/lib/manual-auth-input";
@@ -218,10 +218,11 @@ export function useDenSession({
   }, [baseUrl, openLink]);
 
   const openBrowserAuth = React.useCallback(
-    (mode: "sign-in" | "sign-up") => {
+    (mode: "sign-in" | "sign-up", returnPath?: string) => {
       const url = buildDenAuthUrl(baseUrl, mode);
       const usesPasteHandoff = new URL(url).searchParams.get("desktopAuth") === "1";
-      clearSignInReturnTarget();
+      if (returnPath) recordSignInReturnTarget({ path: returnPath });
+      else clearSignInReturnTarget();
       markDesktopSignInInitiated();
       setSigninFallbackUrl(url);
       setStatusMessage(
@@ -479,7 +480,7 @@ export function useDenSession({
     return () => window.removeEventListener(denSessionUpdatedEvent, handler);
   }, [clearSessionState, setActiveOrganization, setAuthToken, setBaseUrl, setStatusMessage, setUser]);
 
-  const submitManualAuth = React.useCallback(async (input: string) => {
+  const submitManualAuth = React.useCallback(async (input: string, returnPath?: string) => {
     const parsed = parseManualAuthInput(input);
     if (!parsed || authBusy) {
       if (!parsed) setAuthError(t("den.error_paste_valid_code"));
@@ -490,7 +491,8 @@ export function useDenSession({
     setAuthBusy(true);
     setAuthError(null);
     setStatusMessage(t("den.signing_in"));
-    clearSignInReturnTarget();
+    if (returnPath) recordSignInReturnTarget({ path: returnPath });
+    else clearSignInReturnTarget();
 
     try {
       const result = await exchangeHandoffAndSignIn(parsed.grant, {
@@ -499,6 +501,7 @@ export function useDenSession({
         fallbackErrorMessage: t("den.error_no_token"),
       });
       if (!result.ok) {
+        if (returnPath) setAuthError(result.error);
         return false;
       }
 

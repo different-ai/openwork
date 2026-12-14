@@ -10,7 +10,13 @@ Turn the flag on and open Settings → AI Providers. The list separates personal
 
 ![Personal and team providers](settings.png)
 
-Choose Add provider. Each visit starts on Just for me. Search covers the full catalog, not just the shortlist. Personal sign-in and API keys use the existing device flows. My entire team checks AI Gateway management access; members see who can help. Providers that need more than one key or custom settings still use advanced setup in AI Gateway.
+Choose Add provider. New visits start on Just for me. Personal setup works without an OpenWork account. Signed-out people see the new flow only when the deployment rollout is on; an organization override alone applies after sign-in.
+
+My entire team offers sign-in or account creation before any key entry. The return link only requests team setup, not a provider or a credential. After sign-in and any organization selection, the picker checks that organization's permissions. No personal key is shared automatically.
+
+![Sign in before adding a team provider](sign-in.png)
+
+Search covers the full catalog, not just the shortlist. Personal sign-in and API keys use the existing device flows. My entire team checks AI Gateway management access; members see who can help. Providers that need more than one key or custom settings still use advanced setup in AI Gateway.
 
 ![Personal picker](personal.png)
 

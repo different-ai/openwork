@@ -4,6 +4,7 @@ import { desktopPolicyDefinitions } from "@openwork/types/den/desktop-policies";
 import { ArrowUpRight } from "lucide-react";
 import { useNavigate } from "react-router";
 
+import { SecretField, type SecretFieldHandle } from "@/components/secret-field";
 import { Button } from "@/components/ui/button";
 import {
   Collapsible,
@@ -83,7 +84,8 @@ type DenSignedOutPanelProps = Pick<
   | "signinFallbackUrl"
 >;
 
-function DenSignedOutPanel({
+export function DenSignedOutPanel({
+  teamReturnPath,
   authBusy,
   authError,
   onClearAuthError,
@@ -91,10 +93,12 @@ function DenSignedOutPanel({
   onSubmitManualAuth,
   sessionBusy,
   signinFallbackUrl,
-}: DenSignedOutPanelProps) {
+}: DenSignedOutPanelProps & { teamReturnPath?: string }) {
   const display = useControlPlaneDisplay(useOrgRestrictions().brandAppName);
   const [manualAuthOpen, setManualAuthOpen] = React.useState(false);
   const [manualAuthInput, setManualAuthInput] = React.useState("");
+  const teamCode = React.useRef<SecretFieldHandle>(null);
+  const [hasTeamCode, setHasTeamCode] = React.useState(false);
   const controlsDisabled = [authBusy, sessionBusy].some(Boolean);
 
   React.useEffect(() => {
@@ -102,7 +106,8 @@ function DenSignedOutPanel({
   }, [signinFallbackUrl]);
 
   const submitManualAuth = async () => {
-    const ok = await onSubmitManualAuth(manualAuthInput);
+    const code = teamReturnPath ? teamCode.current?.take() ?? "" : manualAuthInput;
+    const ok = await onSubmitManualAuth(code, teamReturnPath);
     if (!ok) return;
     setManualAuthInput("");
     setManualAuthOpen(false);
@@ -110,7 +115,7 @@ function DenSignedOutPanel({
 
   return (
     <SettingsSection>
-      <SettingsSectionHeader>
+      {teamReturnPath ? <p className="text-pretty text-muted-foreground">Sign in to add a provider for your team. You’ll return here before entering an API key.</p> : <SettingsSectionHeader>
         <SettingsSectionHeaderContent>
           <SettingsSectionHeaderTitle>{display.isHosted ? t("den.signin_title") : t("den.service_signin", { service: display.serviceName })}</SettingsSectionHeaderTitle>
           {display.isHosted ? (
@@ -119,15 +124,15 @@ function DenSignedOutPanel({
             </SettingsSectionHeaderDescription>
           ) : null}
         </SettingsSectionHeaderContent>
-      </SettingsSectionHeader>
+      </SettingsSectionHeader>}
 
-      <div className="flex flex-col gap-6">
+      <div className={teamReturnPath ? "flex flex-col gap-2" : "flex flex-col gap-6"}>
         <div className="flex flex-wrap items-center gap-2">
-          <Button onClick={() => onOpenBrowserAuth("sign-in")}>
+          <Button disabled={!!teamReturnPath && controlsDisabled} onClick={() => onOpenBrowserAuth("sign-in", teamReturnPath)}>
             {t("den.signin_button")}
             <ArrowUpRight size={13} />
           </Button>
-          <Button variant="outline" onClick={() => onOpenBrowserAuth("sign-up")}>
+          <Button variant="outline" disabled={!!teamReturnPath && controlsDisabled} onClick={() => onOpenBrowserAuth("sign-up", teamReturnPath)}>
             {t("den.create_account")}
             <ArrowUpRight size={13} />
           </Button>
@@ -139,6 +144,7 @@ function DenSignedOutPanel({
           open={manualAuthOpen}
           onOpenChange={(open) => {
             setManualAuthOpen(open);
+            if (!open) teamCode.current?.clear();
             onClearAuthError();
           }}
           disabled={controlsDisabled}
@@ -151,7 +157,14 @@ function DenSignedOutPanel({
           </CollapsibleTrigger>
           <CollapsibleContent>
             <SettingsInset className="flex flex-col gap-y-3">
-              <Field data-disabled={controlsDisabled}>
+              {teamReturnPath ? <SecretField
+                id="team-signin-link"
+                handleRef={teamCode}
+                label={t("den.signin_link_label")}
+                placeholder={t("den.signin_link_placeholder")}
+                disabled={controlsDisabled}
+                onValueChange={setHasTeamCode}
+              /> : <Field data-disabled={controlsDisabled}>
                 <FieldLabel htmlFor="den-signin-link">{t("den.signin_link_label")}</FieldLabel>
                 <Input
                   id="den-signin-link"
@@ -161,11 +174,11 @@ function DenSignedOutPanel({
                   disabled={controlsDisabled}
                 />
                 <FieldDescription className="text-xs">{t(display.isHosted ? "den.signin_link_hint" : "den.organization_signin_link_hint")}</FieldDescription>
-              </Field>
+              </Field>}
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   onClick={() => void submitManualAuth()}
-                  disabled={[controlsDisabled, !manualAuthInput.trim()].some(Boolean)}
+                  disabled={controlsDisabled || (teamReturnPath ? !hasTeamCode : !manualAuthInput.trim())}
                 >
                   {authBusy ? t("den.finishing") : t("den.finish_signin")}
                 </Button>
@@ -177,9 +190,9 @@ function DenSignedOutPanel({
 
       {authError ? <SettingsNotice tone="error">{authError}</SettingsNotice> : null}
 
-      <SettingsInset className="text-sm text-gray-10">
+      {!teamReturnPath ? <SettingsInset className="text-sm text-gray-10">
         {t("den.auto_reconnect_hint")}
-      </SettingsInset>
+      </SettingsInset> : null}
     </SettingsSection>
   );
 }

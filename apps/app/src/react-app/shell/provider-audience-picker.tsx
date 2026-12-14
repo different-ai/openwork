@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ChevronRight, Lock, UserRound, Users } from "lucide-react";
 import { DenApiError, isDenSessionSnapshotCurrent, readDenSettings } from "@/app/lib/den";
@@ -16,6 +16,8 @@ import { shareLockedLine, type SharedProviderArrival } from "../domains/settings
 import { availableProviders, type ProviderChoice } from "../domains/settings/provider-share/provider-choices";
 
 export type ProviderAudienceActions = {
+  startOnTeam: boolean;
+  signIn: ReactNode;
   onAccount: () => void;
   onManage?: () => void;
   allowed: (id: string) => boolean;
@@ -33,7 +35,7 @@ export function ProviderAudiencePicker(props: Props) {
   const session = useCloudSession();
   const orgId = session.activeOrganization?.id;
   const org = session.activeOrgName;
-  const [team, setTeam] = useState(false);
+  const [team, setTeam] = useState(props.startOnTeam);
   const [selected, select] = useState<ProviderChoice | null>(null);
   const [query, search] = useState("");
   const [all, expand] = useState(false);
@@ -161,6 +163,8 @@ export function ProviderAudiencePicker(props: Props) {
                   </Button>
                 ) : null}
               </>
+            ) : !session.isSignedIn ? (
+              <div className="mt-4">{props.signIn}</div>
             ) : !canCheck ? (
               <Button
                 variant="outline"
@@ -170,7 +174,7 @@ export function ProviderAudiencePicker(props: Props) {
                   props.onAccount();
                 }}
               >
-                {session.isSignedIn ? "Choose an organization" : "Sign in to OpenWork"}
+                Choose an organization
               </Button>
             ) : catalog.isPending ? (
               <p role="status" className="mt-4 text-muted-foreground">

@@ -21,7 +21,7 @@ test("an owner chooses who can use a provider and a member cannot add one for ev
   await step("before: no personal connection or team key has been added", async () => {
     await user.navigate(world.settings);
     await user.see(add, wait);
-    await user.see({ text: "No team providers yet." }, wait);
+    await user.see({ role: "button", label: "Sign in to see team providers" }, wait);
     await user.notSee({ text: "OpenWork Models" });
     const count = await world.shared();
     evidence.recordAssertionEvidence("No OpenAI provider is shared", `${count} shared connections`, count === 0);
@@ -41,16 +41,38 @@ test("an owner chooses who can use a provider and a member cannot add one for ev
     await user.type({ label: "API key" }, `synthetic-${crypto.randomUUID()}`, { sensitive: true });
     await user.click({ role: "button", label: "Save key" });
     await user.see({ testId: "local-provider-mistral" }, wait);
-    await user.see({ text: "No team providers yet." });
+    await user.see({ role: "button", label: "Sign in to see team providers" });
     const shared = (await probe.dom('[data-provider-scope="organization"]')).elements.length;
     evidence.recordAssertionEvidence("Mistral is personal", `${shared} team rows after saving`, shared === 0);
     expect(shared).toBe(0);
     await user.screenshot();
   });
-  await step("the owner selects My entire team and reviews who pays before saving", async () => {
+  await step("team setup asks for sign-in before accepting any provider key", async () => {
     await user.click(add);
     await user.click(team);
+    await user.see({ text: /Sign in to add a provider for your team/ }, wait);
+    await user.see({ role: "button", label: "Sign in" });
+    await user.see({ role: "button", label: "Create account" });
+    await probe.eventually(() => probe.has("Mistral connected"), {
+      label: "Personal connection notice clears", within: 15_000, until: visible => !visible,
+    });
+    const keys = (await probe.dom('[role=dialog] input[type=password]')).elements.length;
+    evidence.recordAssertionEvidence("No team key requested before sign-in", `${keys} key fields`, keys === 0);
+    expect(keys).toBe(0);
+    await user.screenshot();
+  });
+  await step("signing in returns the owner to team setup without sharing the personal key", async () => {
+    await user.click({ role: "button", label: "Paste sign-in code" });
+    await user.type({ label: "Sign-in link or one-time code" }, await world.ownerGrant(), { sensitive: true });
+    await user.click({ role: "button", label: "Finish sign-in" });
     await user.see({ text: "Everyone at Example Studio can use this provider." }, wait);
+    await user.see({ role: "option", label: "OpenAI" }, wait);
+    const count = await world.shared();
+    evidence.recordAssertionEvidence("No provider was shared during sign-in", `${count} shared providers`, count === 0);
+    expect(count).toBe(0);
+    await user.screenshot();
+  });
+  await step("the owner reviews who pays before saving", async () => {
     await user.click({ role: "option", label: "OpenAI" });
     await user.see({ text: /bills the account/ }, wait);
     const count = await world.shared();
@@ -61,7 +83,10 @@ test("an owner chooses who can use a provider and a member cannot add one for ev
   await step("after: confirming once adds one team provider", async () => {
     await user.type({ label: "OpenAI API key" }, `synthetic-${crypto.randomUUID()}`, { sensitive: true });
     await user.click({ role: "button", label: "Add for my entire team" });
-    await user.notSee({ role: "button", label: "Add for my entire team" }, wait);
+    await user.see({ text: "OpenAI" }, wait);
+    await probe.eventually(() => probe.dom('[data-provider-scope="organization"]'), {
+      label: "OpenAI appears under the team", within: 45_000, until: rows => rows.elements.some(row => row.text.includes("OpenAI")),
+    });
     const count = await world.shared();
     evidence.recordAssertionEvidence(
       "Exactly one OpenAI connection was created",
