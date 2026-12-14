@@ -203,9 +203,26 @@ test("cheap source guards need no install, build or classification", () => {
   for (const name of tests) assert.ok(staticJob.includes(`.github/scripts/${name}`), name);
 });
 
+test("packaged smoke gates boot changes, including renames and incomplete PR diffs", async () => {
+  const { needsPackagedSmoke } = await import("./classify-ci-changes.mjs");
+  const selected = files => needsPackagedSmoke({ eventName: "pull_request", files, expectedCount: 1 });
+  for (const path of ["apps/desktop/electron/main.mjs", "apps/desktop/electron/desktop-bootstrap-ipc.mjs",
+    "apps/app/src/app/lib/den-handoff.ts", "evals/worlds/enterprise-first-launch-activation.ts",
+    ".github/workflows/packaged-smoke.yml", "apps/desktop/scripts/packaged-smoke.mjs"]) {
+    assert.equal(selected([modified(path)]), true, path);
+    assert.equal(selected([{ status: "renamed", previous_filename: path, filename: landing }]), true);
+  }
+  assert.equal(selected(null), true);
+  assert.equal(selected([]), true);
+  assert.equal(selected([modified(landing)]), false);
+  assert.equal(needsPackagedSmoke({ eventName: "push" }), false);
+  assert.ok(job("packaged-smoke", quickCheck).includes("needs.quick-select.outputs.packaged_smoke == 'true'"));
+  assert.ok(job("openwork-tests-required", quickCheck).includes("needs.packaged-smoke.result"));
+});
+
 test("the PR gate requires the always-run checks and the Den job only when selected", () => {
   const required = job("openwork-tests-required", quickCheck);
-  assert.match(required, /needs: \[quick-select, quick-static, quick-typecheck, desktop-build, den-quick\]/);
+  assert.match(required, /needs: \[quick-select, quick-static, quick-typecheck, desktop-build, den-quick, packaged-smoke\]/);
   assert.match(required, /if: always\(\)/);
   assert.match(required, /assertQuickChecks\(checks\)/);
   assert.ok(required.includes("needs.quick-static.result"));
