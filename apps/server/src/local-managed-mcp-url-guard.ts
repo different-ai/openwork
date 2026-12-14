@@ -1,11 +1,15 @@
 import type { LookupAddress, LookupAllOptions } from "node:dns";
-import { lookup } from "node:dns/promises";
+import dns from "node:dns/promises";
 import { isIP, type LookupFunction } from "node:net";
 import {
   Agent,
   fetch as undiciFetch,
   type RequestInit as UndiciRequestInit,
-} from "undici";
+} from "undici/index.js";
+
+import { isActivatedEnterpriseDenOrigin } from "./enterprise-den-origin.js";
+
+type AddressPolicy = "default" | "enterprise" | "public";
 
 export class LocalManagedMcpPrivateUrlError extends Error {
   constructor(url: string, detail: string) {
@@ -21,19 +25,18 @@ function parseIpv4(address: string): number[] | null {
   return octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255) ? null : octets;
 }
 
-function isPrivateIpv4(address: string): boolean {
+function isPrivateIpv4(address: string, policy: AddressPolicy = "default"): boolean {
   const octets = parseIpv4(address);
   if (!octets) return true;
-  const [a, b, c] = octets;
+  const [a, b, c, d] = octets;
+  if (a === 100 && b === 100 && c === 100 && d === 200) return true;
+  if (a === 10 || (a === 100 && b >= 64 && b <= 127)
+    || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) return policy !== "enterprise";
   return a === 0
-    || a === 10
     || a === 127
-    || (a === 100 && b >= 64 && b <= 127)
     || (a === 169 && b === 254)
-    || (a === 172 && b >= 16 && b <= 31)
     || (a === 192 && b === 0 && (c === 0 || c === 2))
     || (a === 192 && b === 88 && c === 99)
-    || (a === 192 && b === 168)
     || (a === 198 && (b === 18 || b === 19))
     || (a === 198 && b === 51 && c === 100)
     || (a === 203 && b === 0 && c === 113)
@@ -70,20 +73,23 @@ function embeddedIpv4(words: number[], offset: number): string {
   return [words[offset] >> 8, words[offset] & 0xff, words[offset + 1] >> 8, words[offset + 1] & 0xff].join(".");
 }
 
-function isPrivateIpv6(address: string): boolean {
+function isPrivateIpv6(address: string, policy: AddressPolicy): boolean {
   const words = parseIpv6Words(address);
   if (!words) return true;
   const [first, second, third] = words;
   const fifth = words[4];
   const sixth = words[5];
-  if (words.slice(0, 7).every((word) => word === 0) && (words[7] === 0 || words[7] === 1)) return true;
-  if (words.slice(0, 5).every((word) => word === 0) && sixth === 0xffff) return isPrivateIpv4(embeddedIpv4(words, 6));
+  if (words.slice(0, 5).every((word) => word === 0) && sixth === 0xffff) return isPrivateIpv4(embeddedIpv4(words, 6), policy);
+  if ((first & 0xfe00) === 0xfc00) {
+    return policy !== "enterprise" || (first === 0xfd00 && second === 0x0ec2 && words.slice(2, 7).every((word) => word === 0) && words[7] === 0x0254);
+  }
+  if (policy !== "default" && ((first & 0xe000) !== 0x2000 || (first === 0x3fff && second < 0x1000))) return true;
   if (words.slice(0, 4).every((word) => word === 0) && fifth === 0xffff && sixth === 0) return isPrivateIpv4(embeddedIpv4(words, 6));
   if (words.slice(0, 6).every((word) => word === 0)) return true;
   if (first === 0x0064 && second === 0xff9b && words.slice(2, 6).every((word) => word === 0)) {
     return isPrivateIpv4(embeddedIpv4(words, 6));
   }
-  if ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xffc0) === 0xfec0) return true;
+  if ((first & 0xffc0) === 0xfe80 || (first & 0xffc0) === 0xfec0) return true;
   if ((first & 0xff00) === 0xff00) return true;
   if (first === 0x0100 && words.slice(1, 4).every((word) => word === 0)) return true;
   if (first === 0x2001 && (second === 0x0db8 || (second === 0x0002 && third === 0))) return true;
@@ -91,10 +97,10 @@ function isPrivateIpv6(address: string): boolean {
   return first === 0x2002 && isPrivateIpv4(embeddedIpv4(words, 1));
 }
 
-export function isLocalManagedMcpPrivateAddress(address: string): boolean {
+export function isLocalManagedMcpPrivateAddress(address: string, policy: AddressPolicy = "default"): boolean {
   const version = isIP(address);
-  if (version === 4) return isPrivateIpv4(address);
-  if (version === 6) return isPrivateIpv6(address);
+  if (version === 4) return isPrivateIpv4(address, policy);
+  if (version === 6) return isPrivateIpv6(address, policy);
   return true;
 }
 
@@ -120,15 +126,37 @@ function allowPrivateUrls(): boolean {
 
 type ResolveAddresses = (hostname: string, options: LookupAllOptions) => Promise<LookupAddress[]>;
 
-const resolveAddresses: ResolveAddresses = (hostname, options) => lookup(hostname, options);
+const resolveAddresses: ResolveAddresses = (hostname, options) => dns.lookup(hostname, options);
 
-function validateResolvedAddresses(hostname: string, addresses: LookupAddress[]): void {
+async function appHostAddressPolicy(url: URL, appHostOrigin?: string): Promise<AddressPolicy> {
+  if (!appHostOrigin || !await isActivatedEnterpriseDenOrigin(appHostOrigin)) return "default";
+  return url.origin === appHostOrigin ? "enterprise" : "public";
+}
+
+function addressPolicyBypassed(policy: AddressPolicy): boolean {
+  return policy !== "public" && allowPrivateUrls();
+}
+
+function validateRequestUrl(url: URL, policy: AddressPolicy): string {
+  const hostname = url.hostname.replace(/^\[|\]$/g, "");
+  if (addressPolicyBypassed(policy)) return hostname;
+  if (url.protocol !== "https:") {
+    throw new LocalManagedMcpPrivateUrlError(url.toString(), "managed MCP egress requires HTTPS");
+  }
+  if ((isIP(hostname) && isLocalManagedMcpPrivateAddress(hostname, policy))
+    || (policy !== "default" && /(?:^|\.)localhost\.?$/.test(hostname))) {
+    throw new LocalManagedMcpPrivateUrlError(url.toString(), "the address is private or reserved");
+  }
+  return hostname;
+}
+
+function validateResolvedAddresses(hostname: string, addresses: LookupAddress[], policy: AddressPolicy): void {
   if (addresses.length === 0) {
     throw new LocalManagedMcpPrivateUrlError(`https://${hostname}/`, "the hostname does not resolve");
   }
-  if (allowPrivateUrls()) return;
+  if (addressPolicyBypassed(policy)) return;
   for (const { address } of addresses) {
-    if (isLocalManagedMcpPrivateAddress(address)) {
+    if (isLocalManagedMcpPrivateAddress(address, policy)) {
       throw new LocalManagedMcpPrivateUrlError(
         `https://${hostname}/`,
         `the hostname resolves to a private or reserved address (${address})`,
@@ -137,23 +165,32 @@ function validateResolvedAddresses(hostname: string, addresses: LookupAddress[])
   }
 }
 
-export function createLocalManagedMcpPublicLookup(
-  resolver: ResolveAddresses = resolveAddresses,
-): LookupFunction {
+export function createLocalManagedMcpPublicLookup(resolver: ResolveAddresses = resolveAddresses): LookupFunction {
+  return createGuardedLookup("default", resolver);
+}
+
+function createGuardedLookup(policy: AddressPolicy, resolver: ResolveAddresses = resolveAddresses): LookupFunction {
   return (hostname, options, callback) => {
-    const lookupOptions: LookupAllOptions = { ...options, all: true, verbatim: true };
+    const lookupOptions: LookupAllOptions = { ...(policy === "default" ? options : {}), all: true, verbatim: true };
     void resolver(hostname, lookupOptions).then((addresses) => {
       try {
-        validateResolvedAddresses(hostname, addresses);
+        validateResolvedAddresses(hostname, addresses, policy);
       } catch (error) {
         callback(error instanceof Error ? error : new Error("Managed MCP hostname lookup failed."), []);
         return;
       }
+      const resolved = policy !== "default" && options.family
+        ? addresses.filter(({ family }) => family === options.family)
+        : addresses;
       if (options.all) {
-        callback(null, addresses);
+        callback(null, resolved);
         return;
       }
-      const first = addresses[0];
+      const first = resolved[0];
+      if (!first) {
+        callback(new Error("Managed MCP hostname lookup returned no addresses for the requested family."), []);
+        return;
+      }
       callback(null, first.address, first.family);
     }, (error: unknown) => {
       callback(error instanceof Error ? error : new Error("Managed MCP hostname lookup failed."), []);
@@ -161,26 +198,18 @@ export function createLocalManagedMcpPublicLookup(
   };
 }
 
-export async function assertLocalManagedMcpUrl(rawUrl: string): Promise<void> {
+export async function assertLocalManagedMcpUrl(rawUrl: string, appHostOrigin?: string): Promise<void> {
   const url = parseHttpUrl(rawUrl);
-  if (allowPrivateUrls()) return;
-  if (url.protocol !== "https:") {
-    throw new LocalManagedMcpPrivateUrlError(rawUrl, "managed MCP egress requires HTTPS");
-  }
-  const hostname = url.hostname.replace(/^\[|\]$/g, "");
-  if (isIP(hostname)) {
-    if (isLocalManagedMcpPrivateAddress(hostname)) {
-      throw new LocalManagedMcpPrivateUrlError(rawUrl, "the address is private or reserved");
-    }
-    return;
-  }
+  const policy = await appHostAddressPolicy(url, appHostOrigin);
+  const hostname = validateRequestUrl(url, policy);
+  if (addressPolicyBypassed(policy) || isIP(hostname)) return;
   let addresses: LookupAddress[];
   try {
     addresses = await resolveAddresses(hostname, { all: true, verbatim: true });
   } catch {
     throw new LocalManagedMcpPrivateUrlError(rawUrl, "the hostname does not resolve");
   }
-  validateResolvedAddresses(hostname, addresses);
+  validateResolvedAddresses(hostname, addresses, policy);
 }
 
 type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Response>;
@@ -212,13 +241,21 @@ export function createDesktopLoopbackMcpFetch(endpoint: URL): FetchLike {
 }
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-const publicDispatcher = new Agent({
-  connect: {
-    lookup: createLocalManagedMcpPublicLookup(),
-    autoSelectFamily: true,
-    autoSelectFamilyAttemptTimeout: 1_000,
-  },
-});
+const dispatchers = {
+  default: createGuardedDispatcher("default"),
+  enterprise: createGuardedDispatcher("enterprise"),
+  public: createGuardedDispatcher("public"),
+};
+
+function createGuardedDispatcher(policy: AddressPolicy): Agent {
+  return new Agent({
+    connect: {
+      lookup: createGuardedLookup(policy),
+      autoSelectFamily: true,
+      autoSelectFamilyAttemptTimeout: 1_000,
+    },
+  });
+}
 
 function redirectedRequestInit(init: RequestInit | undefined, status: number, from: URL, to: URL): RequestInit {
   const headers = new Headers(init?.headers);
@@ -243,40 +280,36 @@ function redirectedRequestInit(init: RequestInit | undefined, status: number, fr
   return { ...init, headers, redirect: "manual" };
 }
 
-async function guardedTransportFetch(input: string | URL, init?: RequestInit, guardedDispatcher = publicDispatcher): Promise<Response> {
+async function guardedTransportFetch(input: string | URL, init: RequestInit | undefined, guardedDispatcher: Agent): Promise<Response> {
   const requestInit = { ...init, dispatcher: guardedDispatcher } as unknown as UndiciRequestInit;
   return await undiciFetch(input, requestInit) as unknown as Response;
 }
 
-export function createLocalManagedMcpGuardedFetch(): FetchLike {
+export function createLocalManagedMcpGuardedFetch(appHostOrigin?: string): FetchLike {
   return async (input, init) => {
-    let current = new URL(String(input));
+    let current = parseHttpUrl(String(input));
+    let policy = await appHostAddressPolicy(current, appHostOrigin);
     let currentInit: RequestInit = { ...init, redirect: "manual" };
     for (let redirectCount = 0; ; redirectCount += 1) {
-      const parsed = parseHttpUrl(current.toString());
-      if (!allowPrivateUrls() && parsed.protocol !== "https:") {
-        throw new LocalManagedMcpPrivateUrlError(current.toString(), "managed MCP egress requires HTTPS");
-      }
-      const hostname = parsed.hostname.replace(/^\[|\]$/g, "");
-      if (!allowPrivateUrls() && isIP(hostname) && isLocalManagedMcpPrivateAddress(hostname)) {
-        throw new LocalManagedMcpPrivateUrlError(current.toString(), "the address is private or reserved");
-      }
-      const response = await guardedTransportFetch(current, currentInit);
+      validateRequestUrl(current, policy);
+      const response = await guardedTransportFetch(current, currentInit, dispatchers[policy]).catch((error: unknown) => {
+        if (policy !== "default" && error instanceof Error && error.cause instanceof LocalManagedMcpPrivateUrlError) throw error.cause;
+        throw error;
+      });
       const location = response.headers.get("location");
       if (!REDIRECT_STATUSES.has(response.status) || !location) return response;
       if (redirectCount >= 5) {
         await response.body?.cancel();
         throw new Error("Managed MCP outbound request exceeded the guarded redirect limit.");
       }
-      const next = new URL(location, current);
       try {
+        const next = parseHttpUrl(new URL(location, current).toString());
         currentInit = redirectedRequestInit(currentInit, response.status, current, next);
-      } catch (error) {
+        if (policy === "enterprise" && next.origin !== appHostOrigin) policy = "public";
+        current = next;
+      } finally {
         await response.body?.cancel();
-        throw error;
       }
-      current = next;
-      await response.body?.cancel();
     }
   };
 }
