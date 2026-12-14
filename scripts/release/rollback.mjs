@@ -258,7 +258,9 @@ export function runRollback(args, dependencies = {}) {
   log(`Bad release: ${badTag}`);
   log(`Last good: ${targetTag}`);
   log(`Mode: ${options.execute ? "EXECUTE" : "DRY RUN"}`);
-  log("Desktop can downgrade on the default stable feed when Latest points to an older release.")
+  log("Ordinary stable Desktop updates reject older versions before downloading.")
+  log("Explicit recovery downgrades, manual reinstalls, and MDM deployments can install older builds on existing profiles.")
+  log("This script blocks repointing Latest across the incompatible journal boundary so it does not recommend an installer that cannot read those journals.")
   log("Before changing Latest or demoting a release, verify that the target can read data from newer Desktop installs.")
   checkDesktopRollback(badTag, targetTag, releaseTag(latest))
 

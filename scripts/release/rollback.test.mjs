@@ -21,7 +21,9 @@ for (const args of [[], ["--execute"], ["--execute", "--keep-bad-listed"]]) {
   test(`rejects an incompatible Desktop rollback in ${args.join(" ") || "dry-run"} mode`, t => {
     const { gh, output } = fixture(t)
     assert.throws(() => runRollback(["--bad", "v0.18.80", ...args], { gh }), /v0\.18\.79 cannot read remote session journals/)
-    assert.match(output(), /Desktop can downgrade on the default stable feed when Latest points to an older release/)
+    assert.match(output(), /Ordinary stable Desktop updates reject older versions before downloading/)
+    assert.match(output(), /Explicit recovery downgrades, manual reinstalls, and MDM deployments can install older builds on existing profiles/)
+    assert.match(output(), /blocks repointing Latest across the incompatible journal boundary/)
     assert.equal(gh.mock.callCount(), 2)
   })
 }
