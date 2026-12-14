@@ -1,6 +1,6 @@
 name: Quick check
 
-# The critical checks, in under two minutes (`openwork-tests-required`). They
+# The critical checks, including packaged smoke for boot-related PRs (`openwork-tests-required`). They
 # run on every PR, where they gate the merge, and on every dev push, where the
 # alpha build and the release refuse a commit they did not pass
 # (.github/scripts/require-quick-check.mjs). Nothing else gates a merge or a
@@ -31,6 +31,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       den_quick: ${{ steps.classify.outputs.den_quick }}
+      packaged_smoke: ${{ steps.classify.outputs.packaged_smoke }}
     steps:
       # Classification reads only its scripts and the workspace manifests.
       - name: Checkout build inputs
@@ -52,7 +53,7 @@ jobs:
             const { pathToFileURL } = require("node:url")
             const scripts = pathToFileURL(`${process.env.GITHUB_WORKSPACE}/.github/scripts/`)
             const { isBuildAffected } = await import(new URL("build-inputs.mjs", scripts))
-            const { classifyQuickChanges, pullRequestChanges } = await import(new URL("classify-ci-changes.mjs", scripts))
+            const { classifyQuickChanges, needsPackagedSmoke, pullRequestChanges } = await import(new URL("classify-ci-changes.mjs", scripts))
             let files = null
             let expectedCount = null
             if (context.eventName === "pull_request") {
@@ -63,9 +64,18 @@ jobs:
               }))
               if (files === null) core.warning("A complete changed-file comparison is unavailable; selecting every quick check.")
             }
-            const selection = classifyQuickChanges({ eventName: context.eventName, files, expectedCount }, isBuildAffected)
+            const diff = { eventName: context.eventName, files, expectedCount }
+            const selection = classifyQuickChanges(diff, isBuildAffected)
+            selection.packaged_smoke = needsPackagedSmoke(diff)
             for (const [name, value] of Object.entries(selection)) core.setOutput(name, String(value))
             core.info(`Selected quick checks: ${JSON.stringify(selection)}`)
+
+  packaged-smoke:
+    needs: quick-select
+    if: needs.quick-select.outputs.packaged_smoke == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/packaged-smoke.yml
 
   # Source-only guards: CI selection and policy, outbound access, the feature
   # registry with its Helm chart, and the imports production Node loads from
@@ -457,7 +467,7 @@ jobs:
   # quick check must succeed; the Den job must succeed when selected and be
   # skipped otherwise. Classification failure never green-skips the Den tests.
   openwork-tests-required:
-    needs: [quick-select, quick-static, quick-typecheck, desktop-build, den-quick]
+    needs: [quick-select, quick-static, quick-typecheck, desktop-build, den-quick, packaged-smoke]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -477,6 +487,8 @@ jobs:
           DESKTOP_BUILD_RESULT: ${{ needs.desktop-build.result }}
           DEN_QUICK: ${{ needs.quick-select.outputs.den_quick }}
           DEN_QUICK_RESULT: ${{ needs.den-quick.result }}
+          SMOKE_SELECTED: ${{ needs.quick-select.outputs.packaged_smoke }}
+          SMOKE_RESULT: ${{ needs.packaged-smoke.result }}
         run: |
           node --input-type=module <<'NODE'
           import { assertQuickChecks } from "./.github/scripts/classify-ci-changes.mjs"
@@ -489,4 +501,8 @@ jobs:
           }
           console.log(JSON.stringify(checks, null, 2))
           assertQuickChecks(checks)
+          const expectedSmoke = { true: "success", false: "skipped" }[env.SMOKE_SELECTED]
+          if (!expectedSmoke || env.SMOKE_RESULT !== expectedSmoke) {
+            throw new Error(`Packaged smoke: expected ${expectedSmoke}, received ${env.SMOKE_RESULT}`)
+          }
           NODE

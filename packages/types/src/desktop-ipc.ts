@@ -625,7 +625,7 @@ export type DesktopCommandMap = {
   resolveEnterpriseActivationTarget: {
     args: [input: { baseUrl: string; allowPrompt?: boolean }];
     result:
-      | { status: "approved"; webOrigin: string; apiOrigin: string; approvalToken?: string; alreadyBound?: boolean }
+      | { status: "approved"; webOrigin: string; apiOrigin: string; apiBaseUrl?: string; approvalToken?: string; alreadyBound?: boolean }
       | { status: "declined"; webOrigin: string; apiOrigin: string }
       | { status: "confirmation_required"; reason: "desktop_confirmation_required"; webOrigin: string; apiOrigin: string; message: string }
       | { status: "unavailable" | "invalid"; reason?: string; message?: string; webOrigin?: string; apiOrigin?: string };
