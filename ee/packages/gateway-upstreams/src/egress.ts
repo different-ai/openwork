@@ -169,14 +169,26 @@ export function createInferenceEgressFetch(options: { allowedOrigins?: ReadonlyS
         if (plan?.length) {
           const decoders = plan.map((coding) => decoderFactories[coding]())
           for (const name of ["content-length", "content-encoding", "etag", "content-md5", "content-digest", "repr-digest"]) responseHeaders.delete(name)
-          // The Web adapter destroys the final stage on cancel. Pipeline tears down the rest,
-          // including the incoming HTTP response, on cancellation or any decoder error.
           pipeline([incoming, ...decoders], () => {})
           source = decoders[decoders.length - 1]
         }
-        const body = toWeb(source, {
+        const web = toWeb(source, {
           strategy: { highWaterMark: 64 * 1024, size: (chunk: Uint8Array) => chunk.byteLength },
-        }) as ReadableStream<Uint8Array>
+        })
+        const reader = web.getReader()
+        const body = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            const next = await reader.read()
+            if (next.done) {
+              controller.close()
+              return
+            }
+            controller.enqueue(next.value instanceof Uint8Array ? next.value : new Uint8Array(next.value))
+          },
+          cancel(reason) {
+            return reader.cancel(reason)
+          },
+        })
         resolve(new Response(body, { status, headers: responseHeaders }))
       })
       outgoing.on("error", () => reject(new Error("Inference upstream transport failed")))

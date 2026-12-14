@@ -75,14 +75,13 @@ const loadTrueFoundryEnforcementFromPrimary: LoadTrueFoundryEnforcement = async 
   return row ? { status: row.status, trackUsageCosts: row.trackUsageCosts === "true", budgetAuthority: row.budgetAuthority === "provider" ? "provider" : "openwork" } : null
 }
 
+export type ContentEncodingConsistentFetch = typeof fetch
+
 export type GatewayDependencies = {
   bedrockGuardrailsEnabled: (organizationId: string) => Promise<boolean>
   vertexAiScopeEnabled: (organizationId: string) => Promise<boolean>
   checkUsage: CheckGatewayUsage
-  /** Response bytes must match Content-Encoding. Production uses createInferenceEgressFetch().
-   * Native Fetch auto-decodes without clearing that header and is not interchangeable.
-   */
-  fetch: typeof fetch
+  fetch: ContentEncodingConsistentFetch
   insertRequestLog: InsertRequestLog
   updateRequestLog?: RequestLogRecorderDependencies["updateRequestLog"]
   reporter: InferenceReporter
