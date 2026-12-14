@@ -70,9 +70,9 @@ export function renderReference(input: unknown) {
     "# Den API environment reference",
     "<!-- Generated with pnpm --filter @openwork-ee/den-api env:reference:write. Edit env-reference.json, not this file. -->",
     "**Start with MySQL and one organization.** Set `DEN_BASE_URL`, `DATABASE_URL`, `BETTER_AUTH_SECRET` and `DEN_DB_ENCRYPTION_KEY`. Use two independent secrets, at least 32 characters each. Keep the encryption key across upgrades. Set `DEN_BOOTSTRAP_ADMIN_EMAILS` for the first administrator. For private code-based setup, also supply a one-time code or its file. Leave the rest unset unless the installation needs it.",
-    "[Example](.env.example) · [Ownership audit](config-audit.md) · [Machine-readable inventory](env-reference.json) · [Schema](src/env-schema.ts) · [Parser](src/env.ts)",
+    "[Example](.env.example) · [Machine-readable inventory](env-reference.json) · [Schema](src/env-schema.ts) · [Parser](src/env.ts)",
     `${apply} Defaults describe absent variables, not empty strings or overrides supplied by Helm, Compose or a hosting platform.`,
-    "Owner means who normally sets the value: **operator** for installation choices, **platform** for service infrastructure, **release** for build and distribution, **engineering** for internal behavior and tests. A group is not an access rule. **No reader** means no downstream Den API use was found, not permission to remove the setting.",
+    "Owner means who normally sets the value: **operator** for installation choices, **platform** for service infrastructure, **release** for build and distribution, **engineering** for internal behavior and tests. A group is not an access rule.",
   ]
   const groups = Object.entries(titles)
   const index = groups.map(([key, title]) => {
