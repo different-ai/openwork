@@ -19,7 +19,8 @@ import { RestrictionNoticeProvider } from "@/react-app/domains/cloud/restriction
 import { LocalProvider } from "@/react-app/kernel/local-provider";
 import { KeepAwakeBridge } from "@/react-app/domains/session/status/keep-awake-bridge";
 import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
-import { OfficeVisualReviewEnabled } from "@/lib/target-provider";
+import { FileListPresentation, OfficeVisualReviewEnabled } from "@/lib/target-provider";
+import { presentFileLists } from "@/react-app/domains/session/artifacts/file-list";
 import { ClientlessFileActionsEnabled } from "@/react-app/design-system/clientless-file-action-provider";
 import { ServerProvider } from "@/react-app/kernel/server-provider";
 import { ArchitectureMismatchGate } from "./architecture-mismatch-gate";
@@ -69,7 +70,9 @@ function FileActionFeatureProvider({ children }: AppProvidersProps) {
   const officeVisualReview = useDesktopFeature("officeVisualReview");
   return (
     <OfficeVisualReviewEnabled.Provider value={officeVisualReview}>
-      <ClientlessFileActionsEnabled.Provider value={enabled}>{children}</ClientlessFileActionsEnabled.Provider>
+      <FileListPresentation.Provider value={officeVisualReview ? presentFileLists : null}>
+        <ClientlessFileActionsEnabled.Provider value={enabled}>{children}</ClientlessFileActionsEnabled.Provider>
+      </FileListPresentation.Provider>
     </OfficeVisualReviewEnabled.Provider>
   );
 }

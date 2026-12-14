@@ -6,6 +6,9 @@ import type { OpenTarget } from "@/react-app/domains/session/artifacts/open-targ
 
 export const OfficeVisualReviewEnabled = React.createContext(false);
 export const useOfficeVisualReview = () => React.useContext(OfficeVisualReviewEnabled);
+export type FileListPresenter = (root: HTMLElement, loadImage: (path: string) => Promise<string | null>) => () => void;
+export const FileListPresentation = React.createContext<FileListPresenter | null>(null);
+export const useFileListPresenter = () => React.useContext(FileListPresentation);
 
 export type OpenTargetOptions = {
   external?: boolean;

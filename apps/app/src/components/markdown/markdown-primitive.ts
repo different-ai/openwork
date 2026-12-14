@@ -706,19 +706,29 @@ export function isDocumentOutputPath(path: string): boolean {
   return DOCUMENT_OUTPUT_DIR.test(path);
 }
 
-export function workspaceDocumentLinkPath(href: string): string | null {
+function workspaceLinkPath(href: string, extension: RegExp): string[] | null {
   let path: string;
   try {
     path = decodeURIComponent(href).replace(/^\.\//, "");
   } catch {
     return null;
   }
-  if (path.length > 512 || !/\.(?:md|markdown)$/i.test(path) || /[%\\:?#<>|"*\u0000-\u001f\u007f]/.test(path)) return null;
+  if (path.length > 512 || !extension.test(path) || /[%\\:?#<>|"*\u0000-\u001f\u007f]/.test(path)) return null;
   const segments = path.split("/");
-  const name = segments.at(-1);
-  if (!name || segments.some((part) => !part || part !== part.trim() || /^[.~]/.test(part) || part.endsWith("."))) return null;
+  if (segments.some((part) => !part || part !== part.trim() || /^[.~]/.test(part) || part.endsWith("."))) return null;
+  return segments;
+}
+
+export function workspaceDocumentLinkPath(href: string): string | null {
+  const segments = workspaceLinkPath(href, /\.(?:md|markdown)$/i);
+  const name = segments?.at(-1);
+  if (!segments || !name) return null;
   if (segments.slice(0, -1).some((part) => SOURCE_DOCUMENT_DIR.test(part)) || SOURCE_DOCUMENT_NAME.test(name)) return null;
-  return path;
+  return segments.join("/");
+}
+
+export function workspaceImageLinkPath(href: string): string | null {
+  return workspaceLinkPath(href, /\.(?:png|jpe?g|gif|webp|avif)$/i)?.join("/") ?? null;
 }
 
 export function workspaceDocumentLinks(source: string): ReadonlyMap<string, string> {

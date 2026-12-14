@@ -12,6 +12,10 @@ Test with a report in `reports/` that includes a heading, table and list. Check 
 
 ![Report and document card](report.png)
 
+When a finished reply ends with a list that contains only file links, the list is shown as one group of files without bullets: documents as title cards, pictures as thumbnails, other files and folders as rows. Lists that mix files with text keep their bullets.
+
+![A reply's files shown as one group](file-group.png)
+
 ## Same PowerPoint, shared artifact panel
 
 Synthetic three-slide file in Chromium. Off uses the existing shared preview without a rendered page manifest. Desktop chat already has separate visual readers for PPTX and DOCX; these stay available when off.
