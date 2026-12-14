@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { after, test } from "node:test"
 import { eq, inArray } from "@openwork-ee/den-db/drizzle"
 import { MemberTable, WorkspaceBootstrapTable } from "@openwork-ee/den-db/schema"
+import { gatewayBearerKey } from "@openwork-ee/utils/gateway-bearer-key"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { bootDen, field, list, summary, text } from "./harness.js"
 
@@ -28,7 +29,11 @@ test("provisional agents cannot read organization or worker lists, but can read 
   }
 })
 
-test("multi-org claim succeeds and retires all memberships of the setup identity", async () => {
+test("multi-org claim retires all memberships and Gateway access of the setup identity", async (t) => {
+  const { client } = await import("../../../gateway/src/db.js")
+  if ("end" in client) t.after(() => client.end())
+  const { findActiveGatewayKey } = await import("../../../gateway/src/keys.js")
+  const { ensureMemberGatewayKey } = await import("../../src/gateway-keys.js")
   const owner = await den.signUp("Fixture owner")
   const other = await den.createOrg(owner, "Other fixture workspace")
   const { id, token, assertion } = await bootstrap()
@@ -37,15 +42,26 @@ test("multi-org claim succeeds and retires all memberships of the setup identity
   const [row] = await db.select().from(WorkspaceBootstrapTable).where(eq(WorkspaceBootstrapTable.id, id))
   assert.ok(row?.agentUserId)
   const extraId = createDenTypeId("member")
-  await db.insert(MemberTable).values({ id: extraId, organizationId: normalizeDenTypeId("organization", other.orgId), userId: row.agentUserId })
+  const organizationId = normalizeDenTypeId("organization", other.orgId)
+  await db.insert(MemberTable).values({ id: extraId, organizationId, userId: row.agentUserId })
+  const setupKey = gatewayBearerKey(await ensureMemberGatewayKey({ organizationId, memberId: extraId }))
+  const humanId = normalizeDenTypeId("member", other.owner.memberId)
+  const humanKey = gatewayBearerKey(await ensureMemberGatewayKey({ organizationId, memberId: humanId }))
+  assert.equal((await findActiveGatewayKey(setupKey))?.org_membership_id, extraId)
 
   const result = await den.request(owner.token, "POST", "/v1/bootstrap/claims/accept", { body: { token } })
   assert.equal(result.status, 200, summary(result))
   const memberships = await db.select().from(MemberTable).where(inArray(MemberTable.id, [row.setupMemberId, extraId]))
   assert.equal(memberships.length, 2)
-  assert.ok(memberships.every((membership) => membership.removedAt instanceof Date))
-  const [human] = await db.select().from(MemberTable).where(eq(MemberTable.id, normalizeDenTypeId("member", other.owner.memberId)))
+  for (const membership of memberships) {
+    assert.ok(membership.removedAt instanceof Date)
+    assert.equal(membership.userId, null)
+  }
+  const [human] = await db.select().from(MemberTable).where(eq(MemberTable.id, humanId))
   assert.equal(human?.removedAt, null)
+  assert.equal(human?.userId, normalizeDenTypeId("user", owner.userId))
+  assert.equal(await findActiveGatewayKey(setupKey), null)
+  assert.equal((await findActiveGatewayKey(humanKey))?.org_membership_id, humanId)
 })
 
 test("legacy links require a provisional, unexpired workspace as well as a valid token", async () => {

@@ -259,6 +259,18 @@ async function enforceBootstrapRateLimit(headers: Headers) {
 
 type BootstrapTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
+async function lockWorkspaceBootstrap(tx: BootstrapTransaction, bootstrapId: typeof WorkspaceBootstrapTable.$inferSelect.id) {
+  const [bootstrap] = await tx.select().from(WorkspaceBootstrapTable)
+    .where(eq(WorkspaceBootstrapTable.id, bootstrapId)).limit(1).for("update")
+  return bootstrap
+}
+
+async function lockBootstrapOrganization(tx: BootstrapTransaction, organizationId: typeof OrganizationTable.$inferSelect.id) {
+  const [organization] = await tx.select().from(OrganizationTable)
+    .where(eq(OrganizationTable.id, organizationId)).limit(1).for("update")
+  return organization
+}
+
 async function transferProvisionalWorkspace(tx: BootstrapTransaction, claim: {
   organizationId: typeof OrganizationTable.$inferSelect.id
   organization: typeof OrganizationTable.$inferSelect
@@ -619,54 +631,35 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
       }
 
       const input = c.req.valid("json")
-      const now = new Date()
       const tokenHash = sha256(input.token)
       const normalizedUserId = normalizeDenTypeId("user", user.id)
 
-      const [pendingClaim] = await db
-        .select({ organizationId: WorkspaceClaimTable.organizationId })
+      const [pendingClaim] = await db.$primary
+        .select({ id: WorkspaceClaimTable.id, bootstrapId: WorkspaceClaimTable.bootstrapId, organizationId: WorkspaceClaimTable.organizationId })
         .from(WorkspaceClaimTable)
-        .where(and(eq(WorkspaceClaimTable.tokenHash, tokenHash), eq(WorkspaceClaimTable.status, "pending"), gt(WorkspaceClaimTable.expiresAt, now)))
+        .where(and(eq(WorkspaceClaimTable.tokenHash, tokenHash), eq(WorkspaceClaimTable.status, "pending"), gt(WorkspaceClaimTable.expiresAt, new Date())))
         .limit(1)
       if (pendingClaim) {
         const auditBlocked = await attributeBootstrap(c, { organizationId: pendingClaim.organizationId, userId: normalizedUserId })
         if (auditBlocked) return auditBlocked
       }
 
-      const result = await db.transaction(async (tx) => {
-        const [claim] = await tx
-          .select({
-            id: WorkspaceClaimTable.id,
-            organizationId: WorkspaceClaimTable.organizationId,
-            bootstrapId: WorkspaceClaimTable.bootstrapId,
-            role: WorkspaceClaimTable.role,
-            setupMemberId: WorkspaceBootstrapTable.setupMemberId,
-            organization: OrganizationTable,
-          })
-          .from(WorkspaceClaimTable)
-          .innerJoin(WorkspaceBootstrapTable, eq(WorkspaceClaimTable.bootstrapId, WorkspaceBootstrapTable.id))
-          .innerJoin(OrganizationTable, eq(WorkspaceClaimTable.organizationId, OrganizationTable.id))
-          .where(
-            and(
-              eq(WorkspaceClaimTable.tokenHash, tokenHash),
-              eq(WorkspaceClaimTable.status, "pending"),
-              gt(WorkspaceClaimTable.expiresAt, now),
-              eq(WorkspaceBootstrapTable.status, "provisional"),
-              gt(WorkspaceBootstrapTable.expiresAt, now),
-            ),
-          )
-          .limit(1)
-          .for("update")
-
-        if (!claim) {
-          return null
-        }
+      const result = pendingClaim ? await db.transaction(async (tx) => {
+        const bootstrap = await lockWorkspaceBootstrap(tx, pendingClaim.bootstrapId)
+        if (!bootstrap || bootstrap.status !== "provisional" || bootstrap.organizationId !== pendingClaim.organizationId) return null
+        const [claim] = await tx.select().from(WorkspaceClaimTable)
+          .where(eq(WorkspaceClaimTable.id, pendingClaim.id)).limit(1).for("update")
+        if (!claim || claim.tokenHash !== tokenHash || claim.bootstrapId !== bootstrap.id
+          || claim.organizationId !== bootstrap.organizationId || claim.status !== "pending") return null
+        const organization = await lockBootstrapOrganization(tx, bootstrap.organizationId)
+        const now = new Date()
+        if (!organization || claim.expiresAt <= now || bootstrap.expiresAt <= now) return null
 
         const transferred = await transferProvisionalWorkspace(tx, {
-          organizationId: claim.organizationId,
-          organization: claim.organization,
-          bootstrapId: claim.bootstrapId,
-          setupMemberId: claim.setupMemberId,
+          organizationId: organization.id,
+          organization,
+          bootstrapId: bootstrap.id,
+          setupMemberId: bootstrap.setupMemberId,
           role: claim.role,
           userId: normalizedUserId,
           now,
@@ -682,13 +675,13 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
           bootstrapId: claim.bootstrapId,
           memberId,
           organization: {
-            id: claim.organization.id,
-            name: claim.organization.name,
-            slug: claim.organization.slug,
+            id: organization.id,
+            name: organization.name,
+            slug: organization.slug,
             role: claim.role,
           },
         }
-      })
+      }) : null
 
       if (!result) {
         return c.json({ error: "claim_not_found", message: "This workspace claim link is missing, expired, or already used." }, 404)
@@ -829,36 +822,20 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
       if (auditBlocked) return auditBlocked
 
       const result = await db.transaction(async (tx) => {
-        const [claim] = await tx
-          .select({
-            codeId: WorkspaceClaimCodeTable.id,
-            codeState: WorkspaceClaimCodeTable.state,
-            codeExpiresAt: WorkspaceClaimCodeTable.expiresAt,
-            bootstrapId: WorkspaceBootstrapTable.id,
-            bootstrapStatus: WorkspaceBootstrapTable.status,
-            bootstrapExpiresAt: WorkspaceBootstrapTable.expiresAt,
-            setupMemberId: WorkspaceBootstrapTable.setupMemberId,
-            organization: OrganizationTable,
-          })
-          .from(WorkspaceClaimCodeTable)
-          .innerJoin(WorkspaceBootstrapTable, and(
-            eq(WorkspaceClaimCodeTable.bootstrapId, WorkspaceBootstrapTable.id),
-            eq(WorkspaceClaimCodeTable.organizationId, WorkspaceBootstrapTable.organizationId),
-          ))
-          .innerJoin(OrganizationTable, eq(WorkspaceBootstrapTable.organizationId, OrganizationTable.id))
-          .where(eq(WorkspaceClaimCodeTable.id, normalizeDenTypeId("workspaceClaimCode", lookup.codeId)))
-          .limit(1)
-          .for("update")
+        const bootstrap = await lockWorkspaceBootstrap(tx, normalizeDenTypeId("workspaceBootstrap", lookup.bootstrapId))
+        if (!bootstrap || bootstrap.status !== "provisional" || bootstrap.organizationId !== lookup.organizationId) return null
+        const [code] = await tx.select().from(WorkspaceClaimCodeTable)
+          .where(eq(WorkspaceClaimCodeTable.id, normalizeDenTypeId("workspaceClaimCode", lookup.codeId))).limit(1).for("update")
+        if (!code || code.bootstrapId !== bootstrap.id || code.organizationId !== bootstrap.organizationId || code.state !== "pending") return null
+        const organization = await lockBootstrapOrganization(tx, bootstrap.organizationId)
         const now = new Date()
-        if (!claim || claim.codeState !== "pending" || claim.codeExpiresAt <= now
-          || claim.bootstrapStatus !== "provisional" || claim.bootstrapExpiresAt <= now) return null
+        if (!organization || code.expiresAt <= now || bootstrap.expiresAt <= now) return null
 
-        const { organization } = claim
         const transferred = await transferProvisionalWorkspace(tx, {
           organizationId: organization.id,
           organization,
-          bootstrapId: claim.bootstrapId,
-          setupMemberId: claim.setupMemberId,
+          bootstrapId: bootstrap.id,
+          setupMemberId: bootstrap.setupMemberId,
           role: "owner",
           userId: normalizedUserId,
           now,
@@ -866,14 +843,14 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
         if (transferred.status !== "ok") return transferred
         await tx.update(WorkspaceClaimCodeTable)
           .set({ state: "accepted", claimedByUserId: normalizedUserId, acceptedAt: now })
-          .where(eq(WorkspaceClaimCodeTable.id, claim.codeId))
+          .where(eq(WorkspaceClaimCodeTable.id, code.id))
         await tx.update(WorkspaceClaimTable)
           .set({ status: "cancelled" })
-          .where(and(eq(WorkspaceClaimTable.bootstrapId, claim.bootstrapId), eq(WorkspaceClaimTable.status, "pending")))
+          .where(and(eq(WorkspaceClaimTable.bootstrapId, bootstrap.id), eq(WorkspaceClaimTable.status, "pending")))
         return {
           status: "claimed" as const,
-          codeId: claim.codeId,
-          bootstrapId: claim.bootstrapId,
+          codeId: code.id,
+          bootstrapId: bootstrap.id,
           acceptedAt: now,
           memberId: transferred.memberId,
           organization: { id: organization.id, name: organization.name, slug: organization.slug, role: "owner" },

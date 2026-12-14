@@ -57,13 +57,13 @@ test("worker listing does not fall back to another organization after membership
 
 test("MCP dispatch accepts one path segment and rejects invalid input before dispatch", async () => {
   const paths: string[] = []
-  const invoke = (id: string) => invokeMcpOperation({
+  const invoke = (id: string, path = "/v1/fixtures/{id}") => invokeMcpOperation({
     app: { fetch(request) {
       paths.push(new URL(request.url).pathname)
       return Response.json({ ok: true })
     } },
     env: undefined,
-    operation: { name: "fixture", method: "GET", path: "/v1/fixtures/{id}", operation: {}, inputSchema: z.object({}) },
+    operation: { name: "fixture", method: "GET", path, operation: {}, inputSchema: z.object({}) },
     principal: { userId: createDenTypeId("user"), organizationId: createDenTypeId("organization"), scopes: new Set(["mcp:read"]), payload: {} },
     toolInput: { path: { id } },
   })
@@ -72,6 +72,11 @@ test("MCP dispatch accepts one path segment and rejects invalid input before dis
     const result = await invoke(segment)
     assert.equal(result.isError, true, JSON.stringify(segment))
     assert.deepEqual(result.content, [{ type: "text", text: JSON.stringify({ error: "invalid_tool_input", message: "Invalid path parameter: id" }) }])
+  }
+  for (const path of ["/v1/fixture records/{id}", "https://fixture.invalid/v1/fixtures/{id}"]) {
+    const result = await invoke("item", path)
+    assert.equal(result.isError, true)
+    assert.deepEqual(result.content, [{ type: "text", text: JSON.stringify({ error: "invalid_tool_input", message: "Invalid internal operation path" }) }])
   }
   assert.deepEqual(paths, [])
   const id = createDenTypeId("worker")

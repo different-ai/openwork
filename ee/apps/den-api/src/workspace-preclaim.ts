@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes } from "node:crypto"
-import { and, desc, eq, gt, inArray, isNull, lte } from "@openwork-ee/den-db/drizzle"
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lte } from "@openwork-ee/den-db/drizzle"
 import {
   AuthAccountTable,
   AuthSessionTable,
@@ -364,7 +364,7 @@ export async function retirePreclaimAgent(bootstrapId: string, now = new Date())
     await tx
       .update(MemberTable)
       .set({ userId: null })
-      .where(and(eq(MemberTable.userId, agentUserId), eq(MemberTable.isSetupAgent, true)))
+      .where(and(eq(MemberTable.userId, agentUserId), isNotNull(MemberTable.removedAt)))
     await tx.delete(AuthAccountTable).where(eq(AuthAccountTable.userId, agentUserId))
     await tx.delete(AuthUserTable).where(eq(AuthUserTable.id, agentUserId))
   })

@@ -121,7 +121,7 @@ function touchApiKey(key: Extract<ActiveGatewayKey, { source: "api_key" }>) {
 
 export async function findActiveGatewayKey(key: GatewayBearerKey): Promise<ActiveGatewayKey | null> {
   const digest = await gatewayBearerKeyLookupDigest(key)
-  const found = await lookupGatewayKey(db.$primary, digest)
+  const found = await lookupGatewayKey(db, digest) ?? await lookupGatewayKey(db.$primary, digest)
   if (found?.source !== "api_key") return found
   if (!await memberApiKeysAllowed(found.organization_id)) return null
   touchApiKey(found)

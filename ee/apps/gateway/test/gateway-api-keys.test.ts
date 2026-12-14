@@ -13,7 +13,7 @@ import type { InferenceReporter } from "../src/inference-reporting.js"
 // env.ts validates at import; nothing here touches a database.
 process.env.DATABASE_URL ??= "mysql://fixture:fixture@127.0.0.1:1/fixture"
 process.env.DEN_DB_ENCRYPTION_KEY ??= "fixture-encryption-key-0000000000000000"
-const { client } = await import("../src/db.js")
+const { client, db } = await import("../src/db.js")
 const { findActiveGatewayKey } = await import("../src/keys.js")
 const { gatewayAuth, gatewayContextFor } = await import("../src/middleware/gateway-auth.js")
 const { createRequestLogRecorder } = await import("../src/request-log.js")
@@ -46,18 +46,23 @@ test("a key the lookup refuses (revoked, or member keys turned off) is a 401", a
   assert.equal(((await response.json()) as { error: { code: string } }).error.code, "invalid_api_key")
 })
 
-test("both member key lookups require a matching user row", async (t) => {
+test("member key lookups require a matching user row on both readers", async (t) => {
   assert.ok("query" in client)
+  const replicaSelect = t.mock.method(db, "select")
   const statements: string[] = []
   t.mock.method(client, "query", async ({ sql }: { sql: string }) => {
     statements.push(sql)
+    assert.equal(replicaSelect.mock.callCount(), Math.min(statements.length, 2))
     return [[], []]
   })
 
   assert.equal(await findActiveGatewayKey(createGatewayBearerKey()), null)
-  assert.equal(statements.length, 2)
-  assert.match(statements[0], /from `gateway_keys`/)
-  assert.match(statements[1], /from `gateway_api_keys`/)
+  assert.equal(replicaSelect.mock.callCount(), 2)
+  assert.equal(statements.length, 4)
+  for (const offset of [0, 2]) {
+    assert.match(statements[offset], /from `gateway_keys`/)
+    assert.match(statements[offset + 1], /from `gateway_api_keys`/)
+  }
   for (const sql of statements) {
     assert.match(sql, /inner join `user` on `member`\.`user_id` = `user`\.`id`/)
   }

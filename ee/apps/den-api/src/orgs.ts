@@ -1238,7 +1238,7 @@ export async function ensureSingletonOrganizationForUser(userId: UserId, options
     .where(eq(AuthUserTable.id, userId))
     .limit(1))[0]?.email ?? null
   const userEmail = await readUserEmail(db) ?? await readUserEmail(db.$primary)
-  if (isPreclaimAgentEmail(userEmail)) return null
+  if (!userEmail?.trim() || isPreclaimAgentEmail(userEmail)) return null
 
   let organization = await getSingletonOrganization() ?? await getSingletonOrganization(db.$primary)
   if (!organization) {
