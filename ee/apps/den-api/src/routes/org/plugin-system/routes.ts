@@ -483,22 +483,28 @@ export function registerPluginArchRoutes<T extends { Variables: OrgRouteVariable
         200: jsonResponse("Config objects returned successfully.", configObjectListResponseSchema),
         400: jsonResponse("The config object query parameters were invalid.", invalidRequestSchema),
         401: jsonResponse("The caller must be signed in to list config objects.", unauthorizedSchema),
+        403: jsonResponse("The caller lacks permission to view the requested connector instance or plugin.", forbiddenSchema),
+        404: jsonResponse("The requested connector instance or plugin could not be found.", notFoundSchema),
       },
     }),
     async (c: OrgContext) => {
-      const query = validQuery<any>(c)
-      return c.json(await listConfigObjects({
-        connectorInstanceId: query.connectorInstanceId,
-        context: actorContext(c),
-        cursor: query.cursor,
-        includeDeleted: query.includeDeleted,
-        limit: query.limit,
-        pluginId: query.pluginId,
-        q: query.q,
-        sourceMode: query.sourceMode,
-        status: query.status,
-        type: query.type,
-      }))
+      try {
+        const query = validQuery<z.infer<typeof configObjectListQuerySchema>>(c)
+        return c.json(await listConfigObjects({
+          connectorInstanceId: query.connectorInstanceId,
+          context: actorContext(c),
+          cursor: query.cursor,
+          includeDeleted: query.includeDeleted,
+          limit: query.limit,
+          pluginId: query.pluginId,
+          q: query.q,
+          sourceMode: query.sourceMode,
+          status: query.status,
+          type: query.type,
+        }))
+      } catch (error) {
+        return routeErrorResponse(c, error)
+      }
     },
   )
 
