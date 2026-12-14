@@ -13,7 +13,7 @@ import {
 import { cn } from "@/lib/utils";
 import { desktopBridge } from "@/app/lib/desktop";
 import { isElectronRuntime } from "@/app/lib/runtime-env";
-import { useOfficeVisualReview, useOpenTargets } from "@/lib/target-provider";
+import { useFileListPresenter, useOfficeVisualReview, useOpenTargets } from "@/lib/target-provider";
 import { useSessionReferencesMaybe } from "@/components/chat/session-reference-context";
 import { useUntrustedMarkdown } from "./untrusted-markdown";
 import { contextualizeFileTarget, precedingDirectory } from "@/react-app/domains/session/artifacts/path-reference-context";
@@ -101,6 +101,7 @@ type DocumentCardContents = { target: OpenTarget; title: string; excerpt: string
 type DocumentCard = DocumentCardContents & { slot: HTMLElement; href: string };
 const MAX_DOCUMENT_LINKS = 3;
 const MAX_DOCUMENT_METADATA_BYTES = 64 * 1024;
+const MAX_THUMBNAIL_BYTES = 8 * 1024 * 1024;
 
 function MarkdownBlockInner({
   className,
@@ -169,6 +170,7 @@ function MarkdownBlockInner({
   const references = useSessionReferencesMaybe();
   const untrusted = useUntrustedMarkdown();
   const officeVisualReview = useOfficeVisualReview();
+  const presentFileLists = useFileListPresenter();
   const presentation = untrusted ? (unifiedFileActionsEnabled ? "remote-file-actions" : "remote")
     : !unifiedFileActionsEnabled ? "chat" : fileActionController ? "chat-file-actions" : "chat-clientless-file-actions";
   const runCommand = onRunCommand && !untrusted && !streaming ? onRunCommand : null;
@@ -254,8 +256,25 @@ function MarkdownBlockInner({
   const attachDocumentCards = useCallback((node: HTMLDivElement) => {
     if (documentText === undefined || documentHtml === undefined || !client || !workspaceId || !canOpenDocument) return;
     setDocumentCards((current) => current.length ? [] : current);
+    const thumbnails = new Map<string, Promise<string | null>>();
+    const restoreLists = presentFileLists?.(node, (path) => {
+      const reference = openTargetFromLocalPath(path);
+      const pending = thumbnails.get(path) ?? (reference ? (async () => {
+        const found = (await client.resolveArtifacts(workspaceId, [{ ...reference, fileScope: "workspace" }], { search: false })).items
+          .find((file) => file.kind === "file" && file.value === path && file.fileScope === "workspace");
+        if (!found?.exists || (found.size ?? 0) > MAX_THUMBNAIL_BYTES) return null;
+        const file = await client.downloadWorkspaceFile(workspaceId, path, { fileScope: "workspace" });
+        return URL.createObjectURL(new Blob([file.data], { type: file.contentType ?? "" }));
+      })().catch(() => null) : Promise.resolve(null));
+      thumbnails.set(path, pending);
+      return pending;
+    });
+    const detachLists = () => {
+      restoreLists?.();
+      for (const pending of thumbnails.values()) void pending.then((url) => { if (url) URL.revokeObjectURL(url); });
+    };
     const allowed = workspaceDocumentLinks(documentText);
-    if (allowed.size === 0 || allowed.size > MAX_DOCUMENT_LINKS) return;
+    if (allowed.size === 0 || allowed.size > MAX_DOCUMENT_LINKS) return detachLists;
     const unrecorded = new Set([...node.querySelectorAll<HTMLAnchorElement>("a[data-openwork-link-href]")].filter((link) => (
       allowed.has(occurrenceHref(link)) && !link.querySelector("code, img") && !link.closest("pre, code")
     )).slice(0, MAX_DOCUMENT_LINKS));
@@ -312,8 +331,9 @@ function MarkdownBlockInner({
       if (watchDocumentLinks.current === watchRecorded) watchDocumentLinks.current = null;
       for (const stopObserving of observers) stopObserving();
       for (const [slot, chip] of replacements) slot.replaceWith(chip);
+      detachLists();
     };
-  }, [canOpenDocument, client, documentReads, documentText, documentHtml, workspaceId, workspaceRoot]);
+  }, [canOpenDocument, client, documentReads, documentText, documentHtml, presentFileLists, workspaceId, workspaceRoot]);
   const attachCards = documentSource ? attachDocumentCards : undefined;
   const setRootRef = useCallback((node: HTMLDivElement | null) => {
     rootRef.current = node;
