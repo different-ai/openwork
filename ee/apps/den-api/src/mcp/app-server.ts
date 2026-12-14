@@ -329,15 +329,18 @@ async function resolveMcpAppServer(input: {
   return { ok: true, server, definition }
 }
 
+type InProcessAppInput = {
+  app: InternalApp
+  env: unknown
+  request: Request
+  userId: string
+  organizationId: string
+  appId: string
+  authTimeMs?: number | null
+}
+
 async function withInProcessAppClient<T>(
-  input: {
-    app: InternalApp
-    env: unknown
-    request: Request
-    userId: string
-    organizationId: string
-    appId: string
-  },
+  input: InProcessAppInput,
   run: (client: Client, definition: McpAppServerDefinition) => Promise<T>,
 ): Promise<{ ok: true; value: T } | { ok: false; reason: AppRefusal }> {
   const principal: McpPrincipal = {
@@ -345,6 +348,7 @@ async function withInProcessAppClient<T>(
     organizationId: input.organizationId,
     scopes: new Set([DEN_MCP_READ_SCOPE, DEN_MCP_WRITE_SCOPE]),
     payload: {},
+    authTimeMs: input.authTimeMs,
   }
   const resolved = await resolveMcpAppServer({
     app: input.app,
@@ -366,14 +370,7 @@ async function withInProcessAppClient<T>(
   }
 }
 
-export async function openMcpAppInProcess(input: {
-  app: InternalApp
-  env: unknown
-  request: Request
-  userId: string
-  organizationId: string
-  appId: string
-}): Promise<{ ok: true; html: string; result: unknown } | { ok: false; reason: AppRefusal | "no_page" }> {
+export async function openMcpAppInProcess(input: InProcessAppInput): Promise<{ ok: true; html: string; result: unknown } | { ok: false; reason: AppRefusal | "no_page" }> {
   const opened = await withInProcessAppClient(input, async (client, definition) => {
     const result = await client.callTool({ name: MCP_APP_LAUNCH_TOOL_NAME, arguments: { input: {} } })
     const resource = await client.readResource({ uri: definition.app.resourceUri })
@@ -385,13 +382,7 @@ export async function openMcpAppInProcess(input: {
   return opened.value ? { ok: true, ...opened.value } : { ok: false, reason: "no_page" }
 }
 
-export async function callMcpAppInProcess(input: {
-  app: InternalApp
-  env: unknown
-  request: Request
-  userId: string
-  organizationId: string
-  appId: string
+export async function callMcpAppInProcess(input: InProcessAppInput & {
   name: string
   arguments: Record<string, unknown>
 }): Promise<{ ok: true; result: unknown } | { ok: false; reason: AppRefusal }> {

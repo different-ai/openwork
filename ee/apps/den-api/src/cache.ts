@@ -1322,22 +1322,31 @@ async function revokeAuthSessionId(sessionId: DenTypeId<"session">) {
   await deleteAuthSessionId(sessionId)
 }
 
-async function getActiveSignIn(identity: { id: string; clientId: string; userId: string }, load: (primaryOnly: boolean) => Promise<boolean>) {
+export type ActiveSignIn = { authTimeMs: number | null }
+
+async function getActiveSignIn(identity: { id: string; clientId: string; userId: string }, load: (primaryOnly: boolean) => Promise<ActiveSignIn | null>) {
   const key = cacheKey({ parent: "auth", child: "sign-in", id: identity.id })
   const revokedKey = cacheKey({ parent: "auth", child: "sign-in-revoked", id: identity.id })
-  const value = JSON.stringify([identity.clientId, identity.userId])
   const redis = readyRedisForRead()
   if (!redis) return load(true)
   try {
     const [revoked, cached] = redis.mget ? await redis.mget(revokedKey, key) : [await redis.get(revokedKey), await redis.get(key)]
-    if (revoked) return false
-    if (cached === value) return true
+    if (revoked) return null
+    const entry: unknown = cached ? JSON.parse(cached) : null
+    if (Array.isArray(entry) && entry.length === 3 && entry[0] === identity.clientId && entry[1] === identity.userId) {
+      const authTimeMs: unknown = entry[2]
+      if (authTimeMs === null || (typeof authTimeMs === "number" && Number.isSafeInteger(authTimeMs) && authTimeMs > 0)) {
+        return { authTimeMs }
+      }
+    }
   } catch {
     return load(true)
   }
-  if (!await load(false)) return false
+  const loaded = await load(false)
+  if (!loaded) return null
   try {
-    return await setUnlessRevoked({ redis, key, revokedKey, value, ttlSeconds: DEFAULT_CACHE_TTL_SECONDS })
+    const value = JSON.stringify([identity.clientId, identity.userId, loaded.authTimeMs])
+    return await setUnlessRevoked({ redis, key, revokedKey, value, ttlSeconds: DEFAULT_CACHE_TTL_SECONDS }) ? loaded : null
   } catch {
     return load(true)
   }
