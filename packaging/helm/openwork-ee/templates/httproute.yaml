@@ -1,0 +1,32 @@
+{{- $routes := .Values.httpRoute | default dict -}}
+{{- if $routes.enabled -}}
+{{- $web := $routes.web | default dict -}}
+{{- $api := $routes.api | default dict -}}
+{{- $webEnabled := true -}}
+{{- if kindIs "bool" $web.enabled -}}{{- $webEnabled = $web.enabled -}}{{- end -}}
+{{- if not (or $webEnabled $api.enabled) -}}
+  {{- fail "httpRoute.enabled requires httpRoute.web.enabled or httpRoute.api.enabled" -}}
+{{- end -}}
+{{- $documents := list -}}
+{{- $webDocument := "" -}}
+{{- if $webEnabled -}}
+  {{- $webDocument = include "openwork-ee.httpRoute.render" (dict
+    "root" . "component" "den-web" "route" $web "routePath" "httpRoute.web"
+    "parentRefs" ($web.parentRefs | default $routes.parentRefs)
+    "serviceName" (include "openwork-ee.denWebServiceName" .) "servicePort" .Values.denWeb.service.port) -}}
+  {{- $documents = append $documents $webDocument -}}
+{{- end -}}
+{{- if $api.enabled -}}
+  {{- $apiDocument := include "openwork-ee.httpRoute.render" (dict
+    "root" . "component" "den-api" "route" $api "routePath" "httpRoute.api"
+    "parentRefs" ($api.parentRefs | default $routes.parentRefs)
+    "serviceName" (include "openwork-ee.denApiServiceName" .) "servicePort" .Values.denApi.service.port) -}}
+  {{- if $webEnabled -}}
+    {{- include "openwork-ee.httpRoute.rejectCollision" (dict
+      "namespace" .Release.Namespace "firstPath" "httpRoute.web" "secondPath" "httpRoute.api"
+      "first" ($webDocument | fromYaml).spec "second" ($apiDocument | fromYaml).spec) -}}
+  {{- end -}}
+  {{- $documents = append $documents $apiDocument -}}
+{{- end -}}
+{{ join "\n---\n" $documents }}
+{{- end -}}

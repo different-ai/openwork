@@ -504,3 +504,37 @@ ingress:
     path: /
     pathType: Prefix
   tls: []
+
+httpRoute:
+  enabled: false
+
+  # Shared Gateway attachments. A non-empty per-route list replaces these.
+  parentRefs: []
+
+  web:
+    enabled: true
+    parentRefs: []
+    hostnames: []
+    annotations: {}
+    labels: {}
+    matches:
+      - path:
+          type: PathPrefix
+          value: /
+    filters: []
+    timeouts: {}
+    extraRules: []
+
+  api:
+    enabled: false
+    parentRefs: []
+    hostnames: []
+    annotations: {}
+    labels: {}
+    matches:
+      - path:
+          type: PathPrefix
+          value: /
+    filters: []
+    timeouts: {}
+    extraRules: []
