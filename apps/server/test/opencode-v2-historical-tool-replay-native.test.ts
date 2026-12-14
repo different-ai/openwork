@@ -123,39 +123,42 @@ test("native persisted tool history replays through the provider bridge without 
   const directory = join(root, "workspace")
   const filePath = join(directory, "fixture.txt")
   const home = join(root, "home")
+  const temp = join(root, "tmp")
+  const runtime = join(root, "runtime")
   const previousPlugins = process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR
   const requests: ChatRequest[] = []
   const rejected: unknown[] = []
   let engine: ManagedOpencodeV2Server | undefined
   let bridge: Awaited<ReturnType<typeof createV2ProviderSessionBridge>> | undefined
-  const gateway = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    const url = new URL(request.url)
-    if (request.method !== "POST" || url.pathname !== `${providerPath}/chat/completions`) return new Response(null, { status: 404 })
-    if (request.headers.get("authorization") !== `Bearer ${gatewayKey}`) return new Response(null, { status: 401 })
-    const body = chatRequest.parse(await request.json())
-    const rejection = validateWireNames(body)
-    if (rejection) {
-      rejected.push(await rejection.clone().json())
-      return rejection
-    }
-    requests.push(body)
-    if (requests.length === 1) return chatStream(body, { content: continuation }, "stop")
-    if (requests.length === 2) {
-      const read = body.tools?.find(tool => tool.function.name === "read")
-      const schema = z.object({ properties: z.object({ path: z.object({ type: z.literal("string") }) }) })
-      if (!read || !schema.safeParse(read.function.parameters).success) {
-        return new Response("Missing native read schema", { status: 400 })
-      }
-      return chatStream(body, { tool_calls: [{ index: 0, id: readCallId, type: "function",
-        function: { name: read.function.name, arguments: JSON.stringify({ path: filePath }) } }] }, "tool_calls")
-    }
-    const result = body.messages.find(message => message.role === "tool" && message.tool_call_id === readCallId)
-    if (requests.length === 3 && typeof result?.content === "string" && result.content.includes(sentinel)) {
-      return chatStream(body, { content: sentinel }, "stop")
-    }
-    return new Response("Missing native read result or unexpected request", { status: 400 })
-  } })
+  let gateway: ReturnType<typeof Bun.serve> | undefined
   try {
+    gateway = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+      const url = new URL(request.url)
+      if (request.method !== "POST" || url.pathname !== `${providerPath}/chat/completions`) return new Response(null, { status: 404 })
+      if (request.headers.get("authorization") !== `Bearer ${gatewayKey}`) return new Response(null, { status: 401 })
+      const body = chatRequest.parse(await request.json())
+      const rejection = validateWireNames(body)
+      if (rejection) {
+        rejected.push(await rejection.clone().json())
+        return rejection
+      }
+      requests.push(body)
+      if (requests.length === 1) return chatStream(body, { content: continuation }, "stop")
+      if (requests.length === 2) {
+        const read = body.tools?.find(tool => tool.function.name === "read")
+        const schema = z.object({ properties: z.object({ path: z.object({ type: z.literal("string") }) }) })
+        if (!read || !schema.safeParse(read.function.parameters).success) {
+          return new Response("Missing native read schema", { status: 400 })
+        }
+        return chatStream(body, { tool_calls: [{ index: 0, id: readCallId, type: "function",
+          function: { name: read.function.name, arguments: JSON.stringify({ path: filePath }) } }] }, "tool_calls")
+      }
+      const result = body.messages.find(message => message.role === "tool" && message.tool_call_id === readCallId)
+      if (requests.length === 3 && typeof result?.content === "string" && result.content.includes(sentinel)) {
+        return chatStream(body, { content: sentinel }, "stop")
+      }
+      return new Response("Missing native read result or unexpected request", { status: 400 })
+    } })
     const binary = process.env.OPENWORK_TEST_OPENCODE2 ?? await installOpencodeV2Binary(join(root, "sidecars"), constants.opencodeV2Version)
     if (!previousPlugins) {
       const plugins = join(root, "plugins")
@@ -167,6 +170,8 @@ test("native persisted tool history replays through the provider bridge without 
     }
     await mkdir(directory)
     await mkdir(home)
+    await mkdir(temp, { mode: 0o700 })
+    await mkdir(runtime, { mode: 0o700 })
     const den = { baseUrl: "https://den.example.invalid", token: "synthetic-den-token", orgId: "org_fixture" }
     const gatewayBase = `http://127.0.0.1:${gateway.port}${providerPath}`
     bridge = await createV2ProviderSessionBridge(() => den, { fetch: async (url, init) => {
@@ -186,7 +191,8 @@ test("native persisted tool history replays through the provider bridge without 
       engine = await createManagedOpencodeV2Server({ bin: binary, rootDir: join(root, "engine"),
         historyDatabase: join(root, "history.sqlite"),
         env: { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_DATA_HOME: join(home, "data"),
-          XDG_CACHE_HOME: join(home, "cache"), XDG_STATE_HOME: join(home, "state"), OPENCODE_DISABLE_MODELS_FETCH: "true" } })
+          XDG_CACHE_HOME: join(home, "cache"), XDG_STATE_HOME: join(home, "state"), XDG_RUNTIME_DIR: runtime,
+          TMPDIR: temp, TMP: temp, TEMP: temp, OPENCODE_DISABLE_MODELS_FETCH: "true" } })
       expect((await engine.health()).version).toBe(constants.opencodeV2Version)
       await engine.injectProvider({ id: providerID, name: "Fixture Gateway", package: "@ai-sdk/openai-compatible",
         apiKey: inferenceKey, baseUrl: `${inferenceOrigin}${providerPath}`,
@@ -286,7 +292,7 @@ test("native persisted tool history replays through the provider bridge without 
       try {
         await bridge?.close()
       } finally {
-        gateway.stop(true)
+        gateway?.stop(true)
         if (previousPlugins === undefined) delete process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR
         else process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR = previousPlugins
         await rm(root, { recursive: true, force: true })
