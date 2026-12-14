@@ -45,6 +45,10 @@ const ENTITLEMENT_FEATURE_LABELS: Record<EntitlementKey, string> = {
 
 type MetadataInput = Record<string, unknown> | string | null | undefined
 
+export function enterpriseSoldByCard(): boolean {
+  return Boolean(env.stripe.secretKey && env.stripe.enterprisePriceId)
+}
+
 type EntitlementOptions = {
   gatingEnabled?: boolean
   enterpriseSoldByCard?: boolean
@@ -145,7 +149,7 @@ export function checkEntitlement(
   }
 
   const plan = lowestPlanWith(key) ?? "enterprise"
-  const enterpriseSoldByCard = options.enterpriseSoldByCard ?? Boolean(env.stripe.secretKey && env.stripe.enterprisePriceId)
+  const soldByCard = options.enterpriseSoldByCard ?? enterpriseSoldByCard()
   const label = ENTITLEMENT_FEATURE_LABELS[key]
   return {
     ok: false,
@@ -157,7 +161,7 @@ export function checkEntitlement(
       message:
         plan === "team"
           ? `${label} requires a Team or Enterprise plan. Upgrade at openworklabs.com/pricing.`
-          : enterpriseSoldByCard
+          : soldByCard
             ? `${label} requires an Enterprise plan. Upgrade at openworklabs.com/pricing.`
             : `${label} requires an Enterprise plan. Talk to us at openworklabs.com/enterprise.`,
     },

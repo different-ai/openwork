@@ -324,6 +324,7 @@ export type DenOrgCapabilities = {
   openworkWeb: boolean;
   cloud: boolean;
   workbot?: boolean;
+  enterpriseByCard?: boolean;
 };
 
 export type DenOrganizationMetadata = {
@@ -1365,6 +1366,7 @@ function parseOrgCapabilities(value: unknown): DenOrgCapabilities {
     openworkWeb: value.openworkWeb === true,
     cloud: value.cloud === true,
     workbot: value.workbot === true,
+    enterpriseByCard: value.enterpriseByCard === true,
   };
 }
 

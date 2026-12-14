@@ -15,17 +15,23 @@ import { formatMoneyMinor, formatSubscriptionStatus, getErrorMessage, getRequest
 import { DashboardPageTemplate } from "../../_components/ui/dashboard-page-template";
 import { getAiGatewayProvidersRoute, getBillingInvoicesRoute, getInferenceRoute, getMembersRoute, getOrgAccessFlags, getWebRoute, permissionLockReason } from "../../_lib/den-org";
 import {
+  BILLING_RETURN_DESKTOP,
   billingNotConfiguredMessage,
+  changePlan,
   isBillingNotConfiguredError,
   parseBillingPlans,
+  parseBillingReturnTo,
+  requestedPlanFromSearch,
   parseBillingPlanSummary,
   peopleLabel,
   PLAN_MAX_ADD_PEOPLE,
   startCheckout,
   type BillingPlans,
   type BillingPlanSummary,
+  type PlanCheckoutTier,
 } from "../../_lib/billing-checkout";
 import { BillingPlanCard } from "./billing-plan-card";
+import { BillingPlanSwitchDialog } from "./billing-plan-switch-dialog";
 import { planName, planUsageLabel } from "../../_lib/plan-display";
 import { ORG_SCOPE_HEADER } from "../../_lib/org-scope";
 import { useDenFlow } from "../../_providers/den-flow-provider";
@@ -148,6 +154,17 @@ function requestedAddPeopleFromUrl(): number | null {
   return value <= PLAN_MAX_ADD_PEOPLE ? value : null;
 }
 
+function requestedPlanFromUrl(): PlanCheckoutTier | null {
+  if (typeof window === "undefined") return null;
+  return requestedPlanFromSearch(window.location.search);
+}
+
+function requestedReturnToFromUrl(): string | null {
+  if (typeof window === "undefined") return null;
+  const returnTo = parseBillingReturnTo(new URLSearchParams(window.location.search).get("returnTo"));
+  return returnTo && returnTo !== BILLING_RETURN_DESKTOP ? returnTo : null;
+}
+
 function checkoutOutcomeFromUrl(): "complete" | "canceled" | null {
   if (typeof window === "undefined") return null;
   const value = new URLSearchParams(window.location.search).get("checkout");
@@ -181,9 +198,13 @@ export function BillingDashboardScreen() {
   const [stripeBillingValue, setStripeBillingValue] = useState<StripeBilling | null>(null);
   const [stripeBillingOrgId, setStripeBillingOrgId] = useState<string | null>(null);
   const [stripeBusy, setStripeBusy] = useState(false);
-  const [stripeActionBusy, setStripeActionBusy] = useState<"seat-checkout" | "plan-checkout" | "portal" | null>(null);
-  const [planNotSold, setPlanNotSold] = useState(false);
+  const [stripeActionBusy, setStripeActionBusy] = useState<"seat-checkout" | "plan-checkout" | "plan-switch" | "portal" | null>(null);
+  const [planNotSold, setPlanNotSold] = useState<PlanCheckoutTier[]>([]);
+  const [checkoutPlan, setCheckoutPlan] = useState<PlanCheckoutTier | null>(null);
+  const [switchPlan, setSwitchPlan] = useState<PlanCheckoutTier | null>(null);
   const [requestedAddPeople, setRequestedAddPeople] = useState<number | null>(null);
+  const [requestedPlan, setRequestedPlan] = useState<PlanCheckoutTier | null>(null);
+  const [requestedReturnTo, setRequestedReturnTo] = useState<string | null>(null);
   const [checkoutOutcome, setCheckoutOutcome] = useState<"complete" | "canceled" | null>(null);
   const [stripeError, setStripeError] = useState<string | null>(null);
   const [stripeReturnChecking, setStripeReturnChecking] = useState(false);
@@ -242,6 +263,8 @@ export function BillingDashboardScreen() {
 
   useEffect(() => {
     setRequestedAddPeople(requestedAddPeopleFromUrl());
+    setRequestedPlan(requestedPlanFromUrl());
+    setRequestedReturnTo(requestedReturnToFromUrl());
     setCheckoutOutcome(checkoutOutcomeFromUrl());
   }, []);
 
@@ -325,22 +348,55 @@ export function BillingDashboardScreen() {
     }
   }
 
-  async function startTeamCheckout(addPeople: number) {
+  async function startPlanCheckout(plan: PlanCheckoutTier, addPeople: number) {
     if (!canManageBillingSettings) {
       setStripeError(permissionLockReason("billing.manage"));
       return;
     }
 
     setStripeError(null);
+    setCheckoutPlan(plan);
     try {
       await runReauthableAction("plan-checkout", async () => {
         setStripeActionBusy("plan-checkout");
-        const { url } = await startCheckout({ type: "plan", plan: "team", addPeople, returnTo: "/dashboard/billing" });
+        const { url } = await startCheckout({ type: "plan", plan, addPeople, returnTo: requestedReturnTo ?? "/dashboard/billing" });
         window.location.href = url;
       });
     } catch (error) {
-      if (isBillingNotConfiguredError(error)) setPlanNotSold(true);
-      else setStripeError(error instanceof Error ? error.message : "Could not start Team checkout.");
+      if (isBillingNotConfiguredError(error)) setPlanNotSold((current) => [...current, plan]);
+      else setStripeError(error instanceof Error ? error.message : `Could not start ${planName(plan)} checkout.`);
+    } finally {
+      setStripeActionBusy(null);
+      setCheckoutPlan(null);
+    }
+  }
+
+  function openPlanSwitch(plan: PlanCheckoutTier) {
+    if (!canManageBillingSettings) {
+      setStripeError(permissionLockReason("billing.manage"));
+      return;
+    }
+    setStripeError(null);
+    setSwitchPlan(plan);
+  }
+
+  async function confirmPlanSwitch(plan: PlanCheckoutTier) {
+    try {
+      await runReauthableAction("plan-switch", async () => {
+        setStripeActionBusy("plan-switch");
+        const result = await changePlan(plan);
+        setSwitchPlan(null);
+        if (result.pendingPayment) {
+          setStripeError(`Stripe needs another payment step before ${planName(plan)} starts. Open Manage plan to finish it.`);
+        } else if (requestedReturnTo) {
+          router.push(requestedReturnTo);
+          return;
+        }
+        await refreshStripeBilling(true);
+      });
+    } catch (error) {
+      if (isBillingNotConfiguredError(error)) setPlanNotSold((current) => [...current, plan]);
+      throw error;
     } finally {
       setStripeActionBusy(null);
     }
@@ -499,10 +555,21 @@ export function BillingDashboardScreen() {
           canManageBilling={canManageBillingSettings}
           canOpenPortal={canOpenPortal}
           requestedAddPeople={requestedAddPeople}
-          busy={stripeActionBusy === "plan-checkout" || stripeActionBusy === "portal" ? stripeActionBusy : null}
+          requestedPlan={requestedPlan}
+          busy={stripeActionBusy === "seat-checkout" ? null : stripeActionBusy}
+          checkoutPlan={checkoutPlan}
           notSold={planNotSold}
-          onStartTeam={(addPeople) => void startTeamCheckout(addPeople)}
+          onStartPlan={(plan, addPeople) => void startPlanCheckout(plan, addPeople)}
+          onSwitchPlan={openPlanSwitch}
           onOpenPortal={() => void openStripePortal()}
+        />
+      ) : null}
+
+      {switchPlan ? (
+        <BillingPlanSwitchDialog
+          plan={switchPlan}
+          onCancel={() => setSwitchPlan(null)}
+          onConfirm={() => confirmPlanSwitch(switchPlan)}
         />
       ) : null}
 
