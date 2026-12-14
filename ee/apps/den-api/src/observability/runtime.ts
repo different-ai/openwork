@@ -1,5 +1,7 @@
 import type { Context, Env, Hono, MiddlewareHandler } from "hono"
+import type { NodeOptions } from "@sentry/node"
 import type { JsonObject, ObservabilityBackend, ObservabilityConfig, StructuredLogLevel } from "@openwork-ee/utils/observability"
+import { shouldRegisterSentryEsmLoaderHooks } from "@openwork-ee/utils/observability"
 import { observabilityConfig } from "./config.js"
 import { normalizedHonoRoute } from "./hono-route.js"
 import { sanitizeExceptionForTelemetry, sanitizeFields, sanitizeText, stripUrlQuery } from "./safe-fields.js"
@@ -563,8 +565,9 @@ async function startSentry(state: RuntimeState) {
   const sentryLogLevel = parseSentryLogLevel()
   const baselineSampleRate = observabilityConfig.sentry.tracesSampleRate
 
-  Sentry.init({
+  const options: NodeOptions = {
     dsn: observabilityConfig.sentry.dsn,
+    registerEsmLoaderHooks: shouldRegisterSentryEsmLoaderHooks(process.env),
     tracesSampler: (context) => sampleScimDiagnosticTrace(context, baselineSampleRate),
     release,
     environment,
@@ -618,7 +621,8 @@ async function startSentry(state: RuntimeState) {
         }),
       ]
     },
-  })
+  }
+  Sentry.init(options)
 
   state.countOutcome = (name, attributes) => Sentry.metrics.count(name, 1, { attributes })
   state.honoMiddlewareFactory = (app) => {
