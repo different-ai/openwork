@@ -70,6 +70,7 @@ import {
   cloudCodingPushDecisionInputSchema, cloudCodingRedirectSchema, type CloudCodingPushDecisionInput,
 } from "@openwork/types/den/cloud-coding";
 import type { GatewayAuthorizationRequest, GatewayProviderSummary } from "@openwork/types/den/gateway";
+import { canAnswerTestPrompt, gatewayModelConfigurationError, sortModelsNewestFirst } from "@openwork/types/den/inference";
 import { claimNotificationResponseSchema, notificationListSchema, type Notification } from "@openwork/types/den/notifications";
 import { parseGatewayUsableModel } from "./gateway-usable-model";
 import type { DesktopStartupReport } from "@openwork/types/den/diagnostics";
@@ -3453,12 +3454,47 @@ export function createDenClient(options: {
       return deviceShareOptionsSchema.parse(response);
     },
 
-    async addTeamProvider(orgId: string, provider: { id: string; name: string }, key: string) {
+    async providerTestModels(orgId: string, providerId: string) {
+      const response = await requestJson<unknown>(baseUrls, `/v1/llm-provider-catalog/${encodeURIComponent(providerId)}`, {
+        token, organizationId: orgId, timeoutMs: 20_000,
+      });
+      const provider = isRecord(response) ? response.provider : null;
+      if (!isRecord(provider) || provider.id !== providerId || !isRecord(provider.config) || !Array.isArray(provider.models)) {
+        throw new DenApiError(502, "invalid_catalog", "Could not load models.");
+      }
+      const config = provider.config;
+      const models = provider.models.flatMap((model: unknown) => {
+        if (!isRecord(model) || typeof model.id !== "string" || !model.id || !isRecord(model.config)) return [];
+        const item = { id: model.id, name: typeof model.name === "string" && model.name ? model.name : model.id, config: model.config };
+        return canAnswerTestPrompt(item) && !gatewayModelConfigurationError(config, [item.config]) ? [item] : [];
+      });
+      return sortModelsNewestFirst(models).map(({ id, name }) => ({ id, name }));
+    },
+
+    async testTeamProvider(orgId: string, providerId: string, model: string, key: string) {
+      const result = await requestJson<unknown>(baseUrls, "/v1/inference-providers/test-connection", {
+        method: "POST", token, organizationId: orgId, timeoutMs: 45_000,
+        body: { providerId, model, credential: { kind: "api_key", secret: key } },
+      });
+      if (!isRecord(result) || result.model !== model || result.ok !== true || typeof result.status !== "number" || result.status < 200 || result.status >= 300) {
+        const code = isRecord(result) && result.ok === false && typeof result.code === "string" ? result.code : "test_failed";
+        throw new DenApiError(502, code, "The provider test did not succeed.");
+      }
+    },
+
+    async addTeamProvider(orgId: string, provider: { id: string; name: string }, key: string, access: {
+      allMembers: boolean; teamIds: string[]; memberIds: string[]; modelIds: string[] | "all";
+    }) {
+      if (access.modelIds.length === 0 || (!access.allMembers && !access.teamIds.length && !access.memberIds.length)) {
+        throw new DenApiError(400, "selection_required", "Choose who can use this provider and at least one model.");
+      }
       const response = await requestJson<unknown>(baseUrls, "/v1/inference-providers", {
         method: "POST", token, organizationId: orgId,
         body: {
           providerId: provider.id, name: provider.name, credential: { kind: "api_key", secret: key },
-          allMembers: true, shareFromDevice: true,
+          modelIds: access.modelIds === "all" ? [] : access.modelIds,
+          ...(access.allMembers ? { allMembers: true, shareFromDevice: true }
+            : { allMembers: false, teamIds: access.teamIds, memberIds: access.memberIds }),
         },
       });
       const created = isRecord(response) ? response.inferenceProvider : null;

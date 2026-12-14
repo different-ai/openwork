@@ -96,6 +96,7 @@ export type CloudProvidersViewProps = {
   onConnectGatewayProvider?: (provider: GatewayConnectProvider) => void | Promise<void>;
   onCancelGatewayConnect?: () => void;
   onOpenDen?: () => void;
+  onManageProvider?: (id: string) => void;
   onOpenModelConnections?: () => void;
   shareEmptyState?: OrganizationShareEmptyState;
   openWorkModelsToggle?: OpenWorkModelsToggle;
@@ -123,6 +124,7 @@ export function CloudProvidersView({
   onConnectGatewayProvider,
   onCancelGatewayConnect,
   onOpenDen,
+  onManageProvider,
   onOpenModelConnections,
   shareEmptyState,
   openWorkModelsToggle,
@@ -314,8 +316,8 @@ export function CloudProvidersView({
 
   if (!isSignedIn) {
     if (audience) return <section className="space-y-3" aria-labelledby="ai-providers-organization">
-      <h2 id="ai-providers-organization" className="text-base font-medium">My team</h2>
-      <Button variant="outline" onClick={onOpenAccount}>Sign in to see team providers</Button>
+      <h2 id="ai-providers-organization" className="text-base font-medium">My organization</h2>
+      <Button variant="outline" onClick={onOpenAccount}>Sign in to see your organization’s providers</Button>
     </section>;
     const notice = (
       <section className="flex flex-col gap-3" aria-labelledby="ai-providers-organization">
@@ -357,6 +359,7 @@ export function CloudProvidersView({
       onRefresh={syncNow}
       onRetry={retryProvider}
       onOpenDen={onOpenDen}
+      onManageProvider={onManageProvider}
       onOpenModelConnections={onOpenModelConnections}
       shareEmptyState={shareEmptyState}
       lastVerifiedAt={liveGatewaySyncedAt ?? serverSync?.lastVerifiedAt}

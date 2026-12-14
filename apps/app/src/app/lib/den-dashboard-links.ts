@@ -13,6 +13,10 @@ export function denDashboardUrl(baseUrl: string, link: DenDashboardLink): string
   return new URL(DEN_DASHBOARD_LINKS[link], baseUrl).toString();
 }
 
+export function denProviderAccessUrl(baseUrl: string, providerId: string): string {
+  return new URL(`/dashboard/ai-gateway/providers/${encodeURIComponent(providerId)}`, baseUrl).toString();
+}
+
 export const DEN_YOUR_CONNECTIONS_PATH = "/dashboard/your-connections";
 
 export function denYourConnectionUrl(baseUrl: string, connectionId: string): string | null {

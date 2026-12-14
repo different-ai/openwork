@@ -1034,6 +1034,7 @@ export default {
   "extensions.share_owner_hint": "Can change and delete it",
   "extensions.share_owner_role": "Owner",
   "extensions.share_team_hint": "{count} people, and anyone who joins {team} later",
+  "extensions.share_team_hint_one": "1 person, and anyone who joins {team} later",
   "extensions.share_person_hint": "Can use it",
   "extensions.share_remove": "Remove {name}",
   "extensions.share_remove_short": "Remove",

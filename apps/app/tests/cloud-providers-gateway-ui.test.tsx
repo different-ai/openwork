@@ -133,11 +133,11 @@ test("provider metadata uses only public slugs and compact human model names", (
 
 test("team providers with unknown grants do not promise everyone access", async () => {
   const [row] = await renderProviders([openAI], { audience: true });
-  expect(host.querySelector("h2")?.textContent).toBe("My team");
+  expect(host.querySelector("h2")?.textContent).toBe("My organization");
   expect(row.textContent).toContain("Managed by Example team");
   expect(row.textContent).not.toMatch(/Everyone|Not checked yet|ipr_/);
   expect(row.querySelector('[aria-label="Manage OW OpenAI"]')).toBeNull();
-  expect(host.querySelector('[aria-label="Manage team providers"]')).not.toBeNull();
+  expect(host.querySelector('[aria-label="Manage organization providers"]')).not.toBeNull();
 });
 
 test("live OpenAI shows brand and models even when legacy imports fail", async () => {
