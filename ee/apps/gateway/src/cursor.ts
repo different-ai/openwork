@@ -10,7 +10,7 @@ import type { GatewayContext } from "./middleware/gateway-auth.js"
 import { classifyProtocolFamily, type ProtocolFamily } from "@openwork-ee/gateway-upstreams"
 import type { GatewayMemberAccessRow } from "./provider-access.js"
 import type { ProviderCatalog } from "@openwork-ee/gateway-catalog"
-import { isEventStreamContentType, isJsonContentType, responseTransformationError, rewrittenResponseHeaders } from "./relay.js"
+import { isEventStreamContentType, isJsonContentType, responseTransformationRejection, rewrittenResponseHeaders } from "./relay.js"
 import { resolveSmartRouter, type SmartToolDependencies, type SmartToolRouter } from "./smart-tools.js"
 
 export const cursorPathPrefix = "/api/v1/cursor"
@@ -135,10 +135,10 @@ export async function asResponses(response: Response, model: string, tools?: Res
     if (requestId) failure.headers.set("x-openwork-request-id", requestId)
     return failure
   }
-  const transformationError = responseTransformationError(response.headers)
-  if (transformationError) {
-    await response.body?.cancel().catch(() => {})
-    return fail(transformationError)
+  const rejection = responseTransformationRejection(response.headers)
+  if (rejection) {
+    await response.body?.cancel(rejection).catch(() => {})
+    return fail(rejection.message)
   }
   const headers = rewrittenResponseHeaders(response.headers)
   if (eventStream) {

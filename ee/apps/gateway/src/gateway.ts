@@ -31,7 +31,7 @@ import { loadProviderCatalogFromFile } from "./provider-catalog.js"
 import type { ProviderCatalog } from "@openwork-ee/gateway-catalog"
 import { loadProviderCredentialFromDb, resolveUpstreamCredential } from "./provider-credentials.js"
 import type { GatewayCredential, GatewayProvider, LoadProviderCredential } from "./provider-credentials.js"
-import { hasNoTransformCacheControl, isEventStreamContentType, isIdentityContentEncoding, isJsonContentType, responseTransformationError, rewrittenResponseHeaders, trackStream, readBoundedBody, RequestBodyLimitError, upstreamLifetime, describeUpstreamFetchFailure } from "./relay.js"
+import { GatewayUpstreamRejection, hasNoTransformCacheControl, isEventStreamContentType, isIdentityContentEncoding, isJsonContentType, responseTransformationError, rewrittenResponseHeaders, trackStream, readBoundedBody, RequestBodyLimitError, upstreamLifetime, describeUpstreamFetchFailure } from "./relay.js"
 import { env } from "./env.js"
 import { gatewayLog } from "./log.js"
 import { respondBeforeUpstream } from "./early-response.js"
@@ -748,12 +748,12 @@ function relayStreamResponse(
   const parser = identityEncoding ? createStreamUsageParser(protocol, contentType, options.trueFoundry) : null
   const decoder = parser && !parser.pushBytes ? new TextDecoder() : null
   let responseBytes = 0
-  const finish = (outcome: GatewayRequestOutcome, errorCode?: string) => {
+  const finish = (status: number, outcome: GatewayRequestOutcome, errorCode?: string) => {
     try {
       if (parser) recordUsage(recorder, parser.result(), isJsonContentType(contentType) ? "json" : "stream", parser.complete?.() ?? false)
     } catch {}
     void recorder.finish({
-      status: upstream.status,
+      status,
       outcome,
       errorCode,
       upstreamRequestId: upstreamRequestId(upstream.headers),
@@ -771,14 +771,18 @@ function relayStreamResponse(
       else if (parser && decoder) parser.push(decoder.decode(value, { stream: true }))
     },
     done() {
-      finish(upstreamOutcome(upstream))
+      finish(upstream.status, upstreamOutcome(upstream))
     },
-    fail() {
+    fail(reason) {
+      if (reason instanceof GatewayUpstreamRejection) {
+        finish(reason.status, "upstream_error", reason.errorCode)
+        return
+      }
       const outcome = lifetime.signal.aborted && !lifetime.timedOut ? "client_aborted" : "upstream_error"
       if (outcome === "client_aborted") gatewayLog.debug("inference response cancelled", {
         component: "relay", request_id: headers.get("x-openwork-request-id") ?? undefined, http_status_code: upstream.status,
       })
-      finish(outcome, lifetime.timedOut ? "upstream_timeout" : undefined)
+      finish(upstream.status, outcome, lifetime.timedOut ? "upstream_timeout" : undefined)
     },
   }, lifetime, plaintextEventStream ? options : undefined)
   const mayRewrite = plaintextEventStream && (options.leadingHeartbeatEmitted()

@@ -16,7 +16,7 @@ import { classifyProtocolFamily, type ProtocolFamily } from "@openwork-ee/gatewa
 import type { GatewayMemberAccessRow } from "../provider-access.js"
 import type { GatewayContext } from "../middleware/gateway-auth.js"
 import type { ProviderCatalog } from "@openwork-ee/gateway-catalog"
-import { isEventStreamContentType, isJsonContentType, responseTransformationError, rewrittenResponseHeaders } from "../relay.js"
+import { isEventStreamContentType, isJsonContentType, responseTransformationRejection, rewrittenResponseHeaders } from "../relay.js"
 import { isAwsEventStreamContentType, anthropicTranslator, bedrockTranslator, isJsonObject, openAiChatTranslator, readAutoPrompt, type AutoRouteInfo, type JsonObject, googleTranslator, openAiResponsesTranslator, chatToolCallIds, type AutoTranslator, type TranslateResponseInput } from "@openwork-ee/gateway-protocols"
 import type { ReasoningStore } from "@openwork-ee/gateway-protocols"
 import type { AutoRouterConfigModel, LoadAutoRouterConfig } from "./config.js"
@@ -244,10 +244,10 @@ export async function translateResponse(response: Response, translator: AutoTran
     if (requestId) failure.headers.set("x-openwork-request-id", requestId)
     return options.smart ? withRouteHeaders(failure, route, failure.body) : failure
   }
-  const transformationError = responseTransformationError(response.headers)
-  if (transformationError) {
-    await response.body?.cancel().catch(() => {})
-    return fail(transformationError)
+  const rejection = responseTransformationRejection(response.headers)
+  if (rejection) {
+    await response.body?.cancel(rejection).catch(() => {})
+    return fail(rejection.message)
   }
   const error = (body: JsonObject) => options.smart ? annotateChatError(body, route) : body
   const stream = (body: ReadableStream<Uint8Array>) => options.smart ? annotateChatStreamErrors(body, route) : body

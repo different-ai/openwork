@@ -9,7 +9,7 @@ import type { GatewayContext } from "./middleware/gateway-auth.js"
 import type { ProtocolFamily } from "@openwork-ee/gateway-upstreams"
 import type { GatewayMemberAccessRow } from "./provider-access.js"
 import type { ProviderCatalog } from "@openwork-ee/gateway-catalog"
-import { hasNoTransformCacheControl, isEventStreamContentType, isIdentityContentEncoding, isJsonContentType, readBoundedBody, responseTransformationError, rewrittenResponseHeaders } from "./relay.js"
+import { hasNoTransformCacheControl, isEventStreamContentType, isIdentityContentEncoding, isJsonContentType, readBoundedBody, responseTransformationRejection, rewrittenResponseHeaders } from "./relay.js"
 import { resolveSmartRouter, type SmartToolDependencies, type SmartToolRouter } from "./smart-tools.js"
 
 export const claudeCodePathPrefix = "/api/v1/claude-code"
@@ -86,7 +86,7 @@ function unreadableMessagesResponse(response: Response, message: string) {
 
 async function asMessagesError(response: Response, native = false): Promise<Response> {
   if (response.ok || !isJsonContentType(response.headers.get("content-type"))) return response
-  const transformationError = responseTransformationError(response.headers)
+  const rejection = responseTransformationRejection(response.headers)
   if (native && hasNoTransformCacheControl(response.headers.get("cache-control")) && isIdentityContentEncoding(response.headers.get("content-encoding"))) {
     try {
       const bytes = await readBoundedBody({ body: response.body, signal: AbortSignal.timeout(5000) }, 1_048_576)
@@ -96,9 +96,9 @@ async function asMessagesError(response: Response, native = false): Promise<Resp
       }
     } catch {}
   }
-  if (transformationError) {
-    await response.body?.cancel().catch(() => {})
-    return unreadableMessagesResponse(response, transformationError)
+  if (rejection) {
+    await response.body?.cancel(rejection).catch(() => {})
+    return unreadableMessagesResponse(response, rejection.message)
   }
   const body: unknown = await response.json().catch(() => null)
   const headers = rewrittenResponseHeaders(response.headers)
@@ -112,10 +112,10 @@ async function asMessages(response: Response, model: string): Promise<Response> 
   const json = isJsonContentType(contentType)
   const eventStream = response.body && isEventStreamContentType(contentType) ? response.body : null
   if (!json && !eventStream) return response
-  const transformationError = responseTransformationError(response.headers)
-  if (transformationError) {
-    await response.body?.cancel().catch(() => {})
-    return unreadableMessagesResponse(response, transformationError)
+  const rejection = responseTransformationRejection(response.headers)
+  if (rejection) {
+    await response.body?.cancel(rejection).catch(() => {})
+    return unreadableMessagesResponse(response, rejection.message)
   }
   const headers = rewrittenResponseHeaders(response.headers)
   if (eventStream) {

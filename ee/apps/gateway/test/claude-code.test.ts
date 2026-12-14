@@ -10,6 +10,7 @@ import type { GatewayCredential, GatewayProvider } from "../src/gateway.js"
 import type { InferenceAuthVariables } from "../src/middleware/inference-auth.js"
 import type { OrganizationVariables } from "../src/middleware/org-context.js"
 import type { GatewayMemberAccessRow } from "../src/provider-access.js"
+import type { GatewayRequestLogRow } from "../src/request-log.js"
 
 process.env.DATABASE_URL ??= "mysql://fixture:fixture@127.0.0.1:1/fixture"
 process.env.DEN_DB_ENCRYPTION_KEY ??= "fixture-encryption-key-0000000000000000"
@@ -59,6 +60,8 @@ const CHAT_STREAM = [
 
 function app(rows: GatewayMemberAccessRow[], respond?: () => Response | Promise<Response>) {
   const sent: Request[] = []
+  const insertedLogs: GatewayRequestLogRow[] = []
+  const completedLog = Promise.withResolvers<GatewayRequestLogRow>()
   const api = new Hono<{ Variables: InferenceAuthVariables & OrganizationVariables }>()
   api.use("*", async (c, next) => {
     c.set("inference", { kind: "gateway", organizationId, orgMembershipId, keySource: "api_key", gatewayKeyId: createDenTypeId("gatewayApiKey") })
@@ -79,8 +82,11 @@ function app(rows: GatewayMemberAccessRow[], respond?: () => Response | Promise<
       if (stream) return new Response(CHAT_STREAM, { headers: { "content-type": "text/event-stream" } })
       return Response.json({ id: "c1", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "From DeepSeek", tool_calls: [{ id: "call_9", type: "function", function: { name: "Bash", arguments: "{\"command\":\"ls\"}" } }] }, finish_reason: "tool_calls" }], usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 } })
     },
-    insertRequestLog: async () => {},
-    updateRequestLog: async () => true,
+    insertRequestLog: async (row) => { insertedLogs.push(row) },
+    updateRequestLog: async (row) => {
+      if (row.completed_at) completedLog.resolve(row)
+      return true
+    },
     reporter: { request: () => {}, handledError: () => {} },
     checkUsage: async () => null,
     loadGatewayProvider: async ({ inferenceProviderId }) => providers[inferenceProviderId] ?? null,
@@ -91,10 +97,10 @@ function app(rows: GatewayMemberAccessRow[], respond?: () => Response | Promise<
     autoRouterReasoning: createMemoryReasoningStore(),
     now: () => now,
   })
-  const messages = (body: Record<string, unknown>, headers: Record<string, string> = {}) => api.request("/api/v1/claude-code/v1/messages", {
-    method: "POST", headers: { "content-type": "application/json", "anthropic-version": "2023-06-01", ...headers }, body: JSON.stringify(body),
+  const messages = (body: Record<string, unknown>, headers: Record<string, string> = {}, signal?: AbortSignal) => api.request("/api/v1/claude-code/v1/messages", {
+    method: "POST", headers: { "content-type": "application/json", "anthropic-version": "2023-06-01", ...headers }, body: JSON.stringify(body), signal,
   })
-  return { api, sent, messages }
+  return { api, sent, messages, insertedLogs, completedLog: completedLog.promise }
 }
 
 const name = (row: GatewayMemberAccessRow) => {
@@ -218,6 +224,32 @@ test("opaque responses are cancelled for translation but preserved for native Me
   assert.equal(response.headers.get("content-encoding"), "GZip")
   assert.equal(response.headers.get("etag"), '"opaque"')
   assert.deepEqual(new Uint8Array(await response.arrayBuffer()), opaque.bytes)
+})
+
+test("Gateway records mandatory translation rejections as upstream 502 errors", { timeout: 5000 }, async () => {
+  const model = accessRow(deepseekId, { modelId: "fixture-chat", name: "Fixture Chat" })
+  for (const stream of [false, true]) {
+    const contentType = stream ? "text/event-stream" : "application/json"
+    const cases = {
+      upstream_no_transform: noTransformResponse("fixture", contentType),
+      upstream_unsupported_content_encoding: opaqueResponse(contentType),
+    }
+    for (const [errorCode, upstream] of Object.entries(cases)) {
+      const controller = new AbortController()
+      const gateway = app([model], () => upstream.response)
+      const response = await gateway.messages({ model: name(model), stream, max_tokens: 512, messages: [{ role: "user", content: "hi" }] }, {}, controller.signal)
+      assert.equal(response.status, 502, errorCode)
+      assert.equal((await response.json()).type, "error")
+      assert.equal(controller.signal.aborted, false)
+      assert.equal(upstream.cancelled(), true)
+      const log = await gateway.completedLog
+      assert.equal(gateway.insertedLogs.length, 1)
+      assert.equal(log.id, gateway.insertedLogs[0]?.id)
+      assert.equal(log.status, 502, errorCode)
+      assert.equal(log.outcome, "upstream_error")
+      assert.equal(log.error_code, errorCode)
+    }
+  }
 })
 
 test("no-transform rejects Messages conversions but preserves native Messages bytes and headers", async () => {
