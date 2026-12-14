@@ -96,6 +96,9 @@ interface MessageListContextValue {
 
 const NO_TOOL_CALL_IDS: ReadonlySet<string> = new Set()
 
+export type AnswerTableProps = { workspaceId: string; origin: string; markdown: string }
+export const AnswerTableAction = React.createContext<React.ComponentType<AnswerTableProps> | null>(null)
+
 const MessageListContext = React.createContext<MessageListContextValue | null>(null)
 
 interface MessageListProviderProps {

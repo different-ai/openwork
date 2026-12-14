@@ -1,11 +1,13 @@
 "use client";
 
 import { Check, ChevronRight, Copy, Pencil, SlidersHorizontal, Trash2 } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { normalizeAllowedEmailDomainsInput, refreshedDraft, sameStringSet, settingsDraftChanged } from "./page-consistency-state";
 import { getErrorMessage, requestJson } from "../../_lib/den-flow";
 import {
   getAllowedDesktopVersionsFromMetadata,
+  getAiGatewayProvidersRoute,
   computerSettingsRoute,
   parseOrganizationMetadata,
   getOrgAccessFlags,
@@ -24,10 +26,12 @@ import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { EnterprisePlanNotice } from "./enterprise-plan-notice";
 import { OrgWebOriginsSection } from "./org-web-origins-section";
 import { OrgDefaultModelSection } from "./default-model-section";
+import { OrgModelSettings } from "./org-model-settings";
 import { OrgAutomationSettingsSection } from "./org-automation-settings-section";
 import { DenSwitch } from "../../_components/ui/switch";
 import { ItemSection } from "./item-list";
 import { OrgSettingsLinks } from "./org-settings-links";
+import { OrgSettingsTopics, useSettingsTopics } from "./org-settings-topics";
 import { COMPACT_INPUT_CLASS, DASHBOARD_PAGE_CLASS, SETTINGS_MEASURE_CLASS } from "../../_components/ui/dashboard-styles";
 import { DenStickyActionBar } from "../../_components/ui/sticky-action-bar";
 import { DenCheckbox } from "../../_components/ui/checkbox";
@@ -39,6 +43,10 @@ import {
 } from "./desktop-version-options";
 
 const MANAGED_UPDATES_MIN_DESKTOP_VERSION: string | null = null;
+
+function focusLinkedModels(section: HTMLDivElement | null) {
+  if (section && window.location.hash === "#models") section.scrollIntoView({ block: "start" });
+}
 
 function toggleAllowedDesktopVersion(
   current: string[],
@@ -212,14 +220,23 @@ export function OrgSettingsScreen() {
   const dedicatedSettings = computerSettingsRoute(orgContext, access);
   const showComputers = computers && !dedicatedSettings;
   const showSandboxes = orgFeatureEnabled(orgContext, "sandboxLink") && !dedicatedSettings;
+  const focused = orgFeatureEnabled(orgContext, "onboardingImprovement");
+  const showModelOptions = focused && access.canViewDesktopPolicies;
+  const showModels = access.canViewModelsSettings || showModelOptions;
+  const topics = useSettingsTopics(showModels, canDeleteOrganization || access.canViewWebOrigins);
+  const topic = focused ? topics.active : null;
+  const organizationVisible = !topic || topic === "organization";
+  const computersVisible = !topic || topic === "computers";
+  const advancedVisible = !topic || topic === "advanced";
   const sections = [
     { id: "identity", label: "Organization" },
     { id: "domains", label: "Email domains" },
     { id: "automations", label: "Automations" },
     { id: "desktop", label: "Desktop app" },
+    ...(showModelOptions ? [{ id: "models", label: "Models" }] : []),
     { id: "computers", label: "Computers", visible: showComputers },
     { id: "sandboxes", label: "Sandboxes", visible: showSandboxes },
-    { id: "models", label: "Models", visible: access.canViewModelsSettings },
+    { id: "models", label: "Models", visible: !showModelOptions && access.canViewModelsSettings },
     { id: "web-origins", label: "Web origins", visible: access.canViewWebOrigins },
     { id: "owner", label: "Owner controls", visible: canDeleteOrganization },
   ].filter((section) => section.visible !== false);
@@ -526,10 +543,21 @@ export function OrgSettingsScreen() {
     }
   }
 
+  const modelSection = showModels ? (
+    <div id="models" ref={showModelOptions ? focusLinkedModels : undefined} tabIndex={-1} className="mt-6 scroll-mt-20">
+      <ItemSection variant="rule" title={focused ? "Chat models" : "Models"} meta={focused && access.canViewGatewayProviders ? (
+        <Link href={getAiGatewayProvidersRoute()} className="inline-flex items-center gap-1 font-medium hover:underline">Manage shared providers <ChevronRight size={13} aria-hidden="true" /></Link>
+      ) : null}>
+        {access.canViewModelsSettings ? <OrgDefaultModelSection embedded focused={focused} canManage={access.canManageModelsSettings} /> : null}
+        {showModelOptions ? <OrgModelSettings key={organizationId} orgId={organizationId} canManage={access.canManageDesktopPolicies} entitled={orgContext.entitlements.desktopPolicies} /> : null}
+      </ItemSection>
+    </div>
+  ) : null;
+
   return (
     <DashboardPageTemplate
       icon={SlidersHorizontal}
-      title="Org settings"
+      title={focused ? "Organization settings" : "Org settings"}
       description={null}
       measure
     >
@@ -550,9 +578,12 @@ export function OrgSettingsScreen() {
         </div>
       ) : null}
 
-      {showNavigation ? <OrgSettingsLinks sections={sections} computerSettings={dedicatedSettings} /> : null}
-      <form id="identity" tabIndex={-1} className="grid min-w-0 scroll-mt-6 grid-cols-1 gap-6 text-[13px]" onSubmit={handleSaveSettings}>
-        <ItemSection variant="rule" title="Organization identity">
+      {focused ? <OrgSettingsTopics {...topics} /> : showNavigation ? <OrgSettingsLinks sections={sections} computerSettings={dedicatedSettings} /> : null}
+      {topic === "computers" && showComputers ? <ComputerRulesSection key={`computers:${organizationId}`} orgId={organizationId} canEdit={canManageSettings} focused /> : null}
+      {topic === "computers" && dedicatedSettings ? <DenButton href={dedicatedSettings} variant="secondary" size="sm">Manage remote access and sandboxes</DenButton> : null}
+      <form id="identity" tabIndex={-1} className={`${topic && topic !== "organization" && topic !== "computers" && topic !== "automations" ? "hidden" : "grid"} min-w-0 scroll-mt-6 grid-cols-1 gap-6 text-[13px]`} onSubmit={handleSaveSettings}>
+        {organizationVisible ? <>
+        <ItemSection variant="rule" title={focused ? "Organization details" : "Organization identity"}>
           <label className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">
             <span className="font-medium text-[var(--dls-text-primary)]">Name</span>
             <DenInput
@@ -650,22 +681,24 @@ export function OrgSettingsScreen() {
           </ItemSection>
         </section>
 
-        <section id="automations" tabIndex={-1} className="scroll-mt-6" aria-label="Automations">
-          <OrgAutomationSettingsSection canManage={canManageSettings} />
-        </section>
+        </> : null}
+        {!topic || topic === "automations" ? <section id="automations" tabIndex={-1} className="scroll-mt-44" aria-label="Automations">
+          <OrgAutomationSettingsSection canManage={canManageSettings} focused={focused} />
+        </section> : null}
 
-        <section id="desktop" tabIndex={-1} className="scroll-mt-6" aria-label="Desktop app">
-          <ItemSection variant="rule" title="Desktop app">
+        {computersVisible ? <section id="desktop" tabIndex={-1} className={focused ? "mt-6 scroll-mt-44" : "scroll-mt-6"} aria-label="Desktop app">
+          <ItemSection variant="rule" title={focused ? "Desktop updates" : "Desktop app"}>
           <div className="flex min-h-12 items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">
             <div>
               <div className="font-medium text-[var(--dls-text-primary)]">IT-managed updates</div>
+              {focused ? <p id="managed-updates-compatibility" className="mt-1 text-xs text-[var(--dls-text-secondary)]">{access.isAdmin ? "IT distributes updates instead of OpenWork. Older versions still update automatically." : "Only admins can change how updates are distributed."}</p> : <>
               <p className="text-[13px] text-[var(--dls-text-secondary)]">{access.isAdmin ? "When this is on, IT must distribute new versions." : "Only organization admins can change this."}</p>
               <p id="managed-updates-compatibility" className="text-[13px] text-[var(--dls-text-secondary)]">
                 {MANAGED_UPDATES_MIN_DESKTOP_VERSION
                   ? `Requires OpenWork Desktop ${MANAGED_UPDATES_MIN_DESKTOP_VERSION} or later.`
                   : "Requires OpenWork Desktop with IT-managed updates support."}{" "}
                 Older desktop versions keep updating themselves.
-              </p>
+              </p></>}
             </div>
             <DenSwitch aria-label="IT-managed updates" aria-describedby="managed-updates-compatibility" checked={managedUpdatesDraft}
               disabled={!canManageDesktopUpdates} onChange={setManagedUpdatesDraft} />
@@ -706,40 +739,41 @@ export function OrgSettingsScreen() {
             ) : null}
           </details>
           </ItemSection>
-        </section>
+        </section> : null}
 
-        {!canManageSettings ? <p className="text-[12px] text-[var(--dls-text-secondary)]">{`Read only. ${permissionLockReason("organization.update")}`}</p> : null}
+        {!canManageSettings && organizationVisible ? <p className="text-[12px] text-[var(--dls-text-secondary)]">{`Read only. ${permissionLockReason("organization.update")}`}</p> : null}
       </form>
 
-      {showComputers ? <ComputerRulesSection key={`computers:${organizationId}`} orgId={organizationId} canEdit={canManageSettings} /> : null}
-      {showSandboxes ? (
+      {topic === "models" ? modelSection : null}
+      {!focused && showComputers ? <ComputerRulesSection key={`computers:${organizationId}`} orgId={organizationId} canEdit={canManageSettings} /> : null}
+      {computersVisible && showSandboxes ? (
         <div id="sandboxes" tabIndex={-1} className="scroll-mt-6">
           <SandboxLinkSection key={organizationId} orgId={organizationId} canView={access.canViewComputers} canManage={canManageSettings} />
         </div>
       ) : null}
 
-      {access.canViewModelsSettings ? (
-        <div id="models" tabIndex={-1} className="mt-6 scroll-mt-6">
-          <ItemSection variant="rule" title="Models">
-            <OrgDefaultModelSection embedded canManage={access.canManageModelsSettings} />
-          </ItemSection>
+      {!focused ? modelSection : null}
+
+      {advancedVisible && access.canViewWebOrigins ? (
+        <div id="web-origins" tabIndex={-1} className="mt-6 scroll-mt-44">
+          <OrgWebOriginsSection orgId={organizationId} canManage={access.canManageWebOrigins} focused={focused} />
         </div>
       ) : null}
 
-      {access.canViewWebOrigins ? (
-        <div id="web-origins" tabIndex={-1} className="mt-6 scroll-mt-6">
-          <OrgWebOriginsSection orgId={organizationId} canManage={access.canManageWebOrigins} />
-        </div>
-      ) : null}
-
-      {canDeleteOrganization ? (
-        <section id="owner" tabIndex={-1} aria-label="Owner controls" className="mt-6 scroll-mt-6">
-          <ItemSection variant="rule" title="Owner controls">
+      {advancedVisible && canDeleteOrganization ? (
+        <section id="owner" tabIndex={-1} aria-label="Owner controls" className="mt-6 scroll-mt-44">
+          {focused ? <details className="group border-b border-[var(--den-list-line)] text-[13px]">
+            <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 font-medium [&::-webkit-details-marker]:hidden"><ChevronRight size={16} className="text-gray-400 group-open:rotate-90" aria-hidden="true" />Owner controls</summary>
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4">
+              <p className="max-w-md text-xs text-[var(--dls-text-secondary)]">Permanently delete this organization, its teams and connections. This cannot be undone.</p>
+              <DenButton type="button" size="sm" variant="destructive" icon={Trash2} onClick={openDeleteDialog}>Delete organization</DenButton>
+            </div>
+          </details> : <ItemSection variant="rule" title="Owner controls">
             <div className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-[var(--den-list-line)] py-2">
               <span className="text-[13px] font-medium text-[var(--dls-text-primary)]" title="Permanently delete this organization, including members, teams, workers, plugins, and connections. This cannot be undone.">Delete organization</span>
               <DenButton type="button" size="sm" variant="destructive" icon={Trash2} onClick={openDeleteDialog}>Delete organization</DenButton>
             </div>
-          </ItemSection>
+          </ItemSection>}
         </section>
       ) : null}
 
@@ -749,7 +783,7 @@ export function OrgSettingsScreen() {
           <DenButton type="submit" form="identity" size="sm" loading={mutationBusy === "update-organization-settings"}>Save changes</DenButton>
         </DenStickyActionBar>
       ) : null}
-      {denVersion ? <p className="mt-8 text-[12px] tabular-nums text-[var(--dls-text-secondary)]" data-den-runtime-version={denVersion} title={`Den API version ${denVersion}`}>Den {denVersion}</p> : null}
+      {advancedVisible && denVersion ? <p className="mt-8 text-[12px] tabular-nums text-[var(--dls-text-secondary)]" data-den-runtime-version={denVersion} title={`Den API version ${denVersion}`}>Den {denVersion}</p> : null}
       </div>
 
       <DeleteOrganizationDialog

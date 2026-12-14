@@ -95,6 +95,12 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
   const testedConfig = useRef<string | null>(null);
   const cancelDeleteRef = useRef<HTMLButtonElement | null>(null);
   const removalLimits = useProviderRemovalUsageLimits({ orgId, providerId: provider?.id ?? "", open: confirmDelete && Boolean(provider), providers: inferenceProviders });
+  const accessSection = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (provider && !catalogBusy && window.location.hash === "#gateway-access-heading") {
+      accessSection.current?.scrollIntoView({ block: "start" });
+    }
+  }, [provider?.id, catalogBusy]);
   const initializedProviderId = useRef<string | null>(null);
   const initializedNewProviderId = useRef<string | null>(null);
 
@@ -350,6 +356,10 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
 
   const teams = orgContext?.teams ?? [];
   const members = orgContext?.members ?? [];
+  const focused = orgFeatureEnabled(orgContext, "onboardingImprovement");
+  const selectedTeams = teams.filter((team) => access.teamIds.includes(team.id));
+  const includedIds = new Set([...access.memberIds, ...selectedTeams.flatMap((team) => team.memberIds)]);
+  const included = members.filter((member) => access.allMembers || includedIds.has(member.id));
   const teamOptions = teams.filter((team) => !access.teamIds.includes(team.id)).map((team) => ({ value: team.id, label: team.name, description: `${team.memberIds.length} ${team.memberIds.length === 1 ? "member" : "members"}` }));
   const memberOptions = members.filter((member) => !access.memberIds.includes(member.id)).map((member) => ({ value: member.id, label: member.user.name, description: member.user.email }));
 
@@ -495,12 +505,12 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
         )}
       </section>
 
-      <section className={`${CARD} mt-3`} aria-labelledby="gateway-access-heading">
-        <h2 id="gateway-access-heading" className={CARD_TITLE}>Who can use it</h2>
+      <section className={`${CARD} mt-3 scroll-mt-20`} aria-labelledby="gateway-access-heading" ref={accessSection}>
+        <h2 id="gateway-access-heading" className={CARD_TITLE}>{focused ? `Who can use ${displayName}?` : "Who can use it"}</h2>
         <div className="mt-3 flex items-center gap-3">
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gray-100 text-gray-500"><Globe className="h-4 w-4" aria-hidden="true" /></span>
           <span className="min-w-0 flex-1">
-            <span className="block text-[13px] font-medium text-gray-900">Everyone in the organization</span>
+            <span className="block text-[13px] font-medium text-gray-900">{focused && orgContext ? `Everyone at ${orgContext.organization.name}` : "Everyone in the organization"}</span>
             <span className="block text-[12px] text-gray-500">{access.allMembers ? "All organization members can use these models." : "Only people and teams you add below can use these models."}</span>
           </span>
           <DenSwitch checked={access.allMembers} aria-label="Everyone in the organization" data-testid="gateway-access-all-members"
@@ -552,6 +562,13 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
             </div>
           ) : null}
         </div>
+        {focused && !access.allMembers ? (
+          <div className="mt-3 border-t border-border pt-3 text-xs text-muted-foreground" aria-live="polite" data-testid="gateway-effective-access">
+            {included.length ? <><p className="font-medium text-foreground">{included.length} {included.length === 1 ? "person" : "people"} will have access</p>
+              <p className="mt-1">{included.map((member) => member.user.name || member.user.email).join(", ")}</p></> : <p>No one selected. Add a person or team to give them access.</p>}
+            {selectedTeams.length ? <p className="mt-1">New members of selected teams get access automatically.</p> : null}
+          </div>
+        ) : null}
       </section>
 
       <ConfirmDialog
@@ -586,7 +603,7 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
         </div>
       ) : null}
 
-      <DenStickyActionBar summary={<span>{allowAllModels ? `All ${displayName} models` : `${modelIds.length} models`} · {access.allMembers ? "everyone" : `${access.teamIds.length + access.memberIds.length} teams or people`}{provider?.updatedAt ? ` · saved ${formatProviderTimestamp(provider.updatedAt)}` : ""}</span>}>
+      <DenStickyActionBar summary={<span>{allowAllModels ? `All ${displayName} models` : `${modelIds.length} ${modelIds.length === 1 ? "model" : "models"}`} · {access.allMembers ? "everyone" : `${access.teamIds.length + access.memberIds.length} teams or people`}{provider?.updatedAt ? ` · saved ${formatProviderTimestamp(provider.updatedAt)}` : ""}</span>}>
         {provider ? (
           <AlertDialog.Root open={confirmDelete && !reauthDialogOpen} onOpenChange={(open) => { if (saving) return; setConfirmDelete(open); if (open) setSaveError(null); else removalLimits.reset(); }}>
             <AlertDialog.Trigger disabled={saving} className={buttonVariants({ variant: "secondary" })} data-testid="gateway-provider-remove">Remove</AlertDialog.Trigger>

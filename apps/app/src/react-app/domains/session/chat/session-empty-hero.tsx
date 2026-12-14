@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, X, Zap } from "lucide-react";
+import { ArrowRight, FileText, NotebookPen, Plug, Table2, X, Zap, type LucideIcon } from "lucide-react";
 
 import { DEFAULT_MODEL } from "@/app/constants";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -29,11 +29,17 @@ import {
 } from "./new-task-composer";
 import { consumePendingChatSeed, pendingChatSeedEvent } from "./pending-chat-seed";
 import { hideEmptyHeroIntroduction } from "./empty-hero-introduction";
+import { hasOrganizationStarterPrompts } from "./connected-app-starters";
+import { onboardingConnectorLogo } from "@/react-app/design-system/connector-logos";
 
 type HeroSuggestion = {
   title: string;
   description: string;
   prompt: string;
+  open?: () => void;
+  requiresEmptyDraft?: boolean;
+  icon?: LucideIcon;
+  logo?: string;
 };
 
 const DEFAULT_SUGGESTIONS: HeroSuggestion[] = [
@@ -68,6 +74,8 @@ export type SessionEmptyHeroProps = {
     handoff?: NewTaskComposerHandoff,
   ) => void | Promise<void>;
   onOpenProviderAuth?: () => void;
+  onLibraryStart?: (kind: "connection" | "skill") => void;
+  connectedAppSuggestions?: Array<Pick<HeroSuggestion, "title" | "description" | "prompt">>;
   composer?: NewTaskComposerContext | null;
 };
 
@@ -141,7 +149,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
     onFreeStarterModel;
 
   const organizationPrompts = orgRestrictions.onboardingPrompts;
-  const suggestions: HeroSuggestion[] = organizationPrompts !== undefined
+  const suggestions: HeroSuggestion[] = organizationPrompts !== undefined && (!props.onLibraryStart || hasOrganizationStarterPrompts(organizationPrompts))
     ? organizationPrompts.map((orgPrompt, index) => {
       const card = resolveOrganizationPromptCardContent({
         prompt: orgPrompt,
@@ -150,7 +158,13 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
       });
       return { title: card.title, description: card.description, prompt: card.selectionPrompt };
     })
-    : DEFAULT_SUGGESTIONS;
+    : props.onLibraryStart ? [
+      ...(props.connectedAppSuggestions ?? []).map(suggestion => ({ ...suggestion, logo: onboardingConnectorLogo(suggestion.title), icon: Plug, requiresEmptyDraft: true })),
+      { title: "Connect an app", icon: Plug, description: "Choose a connector from your Library.", prompt: "", open: () => props.onLibraryStart?.("connection") },
+      { title: "Create a skill", icon: NotebookPen, description: "Save reusable instructions in your Library.", prompt: "", open: () => props.onLibraryStart?.("skill") },
+      { ...DEFAULT_SUGGESTIONS[1], icon: Table2 },
+      { ...DEFAULT_SUGGESTIONS[2], icon: FileText },
+    ].slice(0, 4) : DEFAULT_SUGGESTIONS;
 
   const submit = async (
     resolvedPrompt: string,
@@ -249,9 +263,16 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
             key={suggestion.title}
             className="min-h-10 items-center rounded-xl bg-background px-3 py-2 text-foreground hover:border-foreground/20 hover:bg-muted/60 max-lg:min-h-11"
             aria-label={`${suggestion.title}: ${suggestion.description}`}
-            onClick={() => fillPrompt(suggestion.prompt)}
+            disabled={suggestion.requiresEmptyDraft && Boolean(prompt)}
+            title={suggestion.requiresEmptyDraft && prompt ? "Clear the draft to use this starter." : undefined}
+            onClick={suggestion.open ?? (() => {
+              if (!suggestion.requiresEmptyDraft || !promptRef.current) fillPrompt(suggestion.prompt);
+            })}
           >
+            {suggestion.logo ? <img src={suggestion.logo} alt="" className="size-4 shrink-0 object-contain" />
+              : suggestion.icon && <suggestion.icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground group-hover/button:text-foreground" strokeWidth={1.5} />}
             <DescriptiveButtonTitle>{suggestion.title}</DescriptiveButtonTitle>
+            {suggestion.icon && <ArrowRight aria-hidden="true" className="ml-auto size-4 shrink-0 text-muted-foreground/70 transition-transform duration-150 ease-out motion-safe:group-hover/button:translate-x-0.5 motion-reduce:transition-none" strokeWidth={1.5} />}
           </DescriptiveButton>
         ))}
       </div>
