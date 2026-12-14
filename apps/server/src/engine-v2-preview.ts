@@ -677,11 +677,32 @@ export function planWorkspaceMcpReconcile(input: {
   return plan;
 }
 
-type McpFailures = ReadonlyMap<string, string>;
+type McpFailures = ReadonlyMap<string, unknown>;
 
 async function rejectMcpFailures(run: Promise<McpFailures>, names?: readonly string[]): Promise<void> {
   const failures = [...await run].filter(([name]) => !names || names.includes(name));
-  if (failures.length) throw new Error(failures.map(([name, message]) => `${name}: ${message}`).join("; "));
+  if (!failures.length) return;
+  if (failures.length === 1 && failures[0][1] instanceof ApiError) throw failures[0][1];
+  throw new Error(failures.map(([name, cause]) => `${name}: ${errorMessage(cause)}`).join("; "));
+}
+
+export async function reconnectWorkspaceMcp(
+  active: Pick<ManagedOpencodeV2Server, "fetchJson">,
+  directory: string,
+  name: string,
+): Promise<void> {
+  try {
+    const result = await active.fetchJson(`/api/experimental/mcp/${encodeURIComponent(name)}/connect`, {
+      method: "POST", directory, timeoutMs: 30_000,
+    });
+    if (result.status !== 204) throw new ApiError(502, "mcp_reconnect_failed", `${name}: reconnect failed (${result.status})`);
+  } catch (error) {
+    if (!(error instanceof Error) || error.name !== "TimeoutError") throw error;
+    const live = await readLiveMcpStatus(active, directory);
+    if (live?.get(name) !== "connected") {
+      throw new ApiError(504, "mcp_reconnect_timeout", `${name}: the connection timed out. Try reconnecting.`);
+    }
+  }
 }
 
 async function readLiveMcpStatus(
@@ -876,8 +897,7 @@ export function createEngineV2Preview(options: {
       await managedDesktopPolicy(config).assertHostExecution();
       attempts.set(name, { fingerprint, at: Date.now() });
       warn(`MCP ${name}: connection ${live?.get(name) ?? "missing"}; reconnecting`);
-      const result = await active.fetchJson(`/api/experimental/mcp/${encodeURIComponent(name)}/connect`, { method: "POST", directory, timeoutMs: 30_000 });
-      if (result.status !== 204) warn(`MCP ${name}: reconnect failed (${result.status})`);
+      await reconnectWorkspaceMcp(active, directory, name);
     };
     for (const name of plan.clearAttempts) attempts.delete(name);
     const tasks: Array<[string, Promise<void>]> = [];
@@ -885,10 +905,10 @@ export function createEngineV2Preview(options: {
     for (const { name, entry } of plan.update) tasks.push([name, remove(name).then(() => register(name, entry.config, entry.fingerprint))]);
     for (const { name, entry } of plan.register) tasks.push([name, register(name, entry.config, entry.fingerprint)]);
     for (const { name, fingerprint } of plan.restart) tasks.push([name, restart(name, fingerprint)]);
-    const failures = new Map<string, string>();
+    const failures = new Map<string, unknown>();
     const results = await Promise.allSettled(tasks.map(([, task]) => task));
     results.forEach((result, index) => {
-      if (result.status === "rejected") failures.set(tasks[index][0], errorMessage(result.reason));
+      if (result.status === "rejected") failures.set(tasks[index][0], result.reason);
     });
     return failures;
   }

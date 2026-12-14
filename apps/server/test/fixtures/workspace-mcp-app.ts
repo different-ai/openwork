@@ -4,7 +4,10 @@ const rpcRequest = z.object({ method: z.string(), id: z.union([z.number(), z.str
 export const RESOURCE_URI = "ui://board/app.html";
 const readOnly = { readOnlyHint: true, destructiveHint: false };
 
-export function startAppServer(kind: "workspace" | "cloud" = "workspace") {
+export function startAppServer(
+  kind: "workspace" | "cloud" = "workspace",
+  intercept?: (request: z.infer<typeof rpcRequest>) => Promise<Response | undefined> | Response | undefined,
+) {
   const methods: string[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -14,6 +17,8 @@ export function startAppServer(kind: "workspace" | "cloud" = "workspace") {
       if (request.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
       const body = rpcRequest.parse(await request.json());
       methods.push(body.method);
+      const intercepted = await intercept?.(body);
+      if (intercepted) return intercepted;
       const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id: body.id, result });
       switch (body.method) {
         case "initialize":

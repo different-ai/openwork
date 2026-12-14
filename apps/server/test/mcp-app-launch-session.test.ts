@@ -12,12 +12,13 @@ describe("MCP App launch sessions", () => {
   let workspaceRoot: string;
   let config: ServerConfig;
   let app: ReturnType<typeof startAppServer>;
+  let intercept: Parameters<typeof startAppServer>[1];
   const previous = { ...process.env };
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "openwork-mcp-app-launch-"));
     workspaceRoot = join(dir, "workspace");
-    app = startAppServer();
+    app = startAppServer("workspace", request => intercept?.(request));
     process.env.OPENWORK_RUNTIME_DB = join(dir, "runtime.sqlite");
     process.env.OPENCODE_CONFIG_DIR = join(dir, "opencode-global");
     process.env.XDG_CONFIG_HOME = join(dir, "xdg");
@@ -67,6 +68,78 @@ describe("MCP App launch sessions", () => {
     expect(releaseMcpAppLaunch(config, base.workspaceId, opened!.launchId!)).toBe(true);
     await expect(callMcpAppTool(call)).rejects.toMatchObject({ code: "stale_launch_context" });
     expect(count("initialize")).toBe(1);
+  });
+
+  test("releasing a launch during tool discovery refuses the call without closing the busy client", async () => {
+    const { callMcpAppTool, releaseMcpAppLaunch, resolveMcpAppResource } = await import("../src/mcp-app-host.js");
+    const base = { serverConfig: config, workspaceId: "ws_launch_session", workspaceRoot };
+    const opened = await resolveMcpAppResource({ ...base, context: { sessionId: null, readOnly: false }, projectedToolName: "board_open_app" });
+    const launchId = opened?.launchId;
+    if (!launchId) throw new Error("Expected a live launch");
+    const call = { ...base, launchId, sessionId: null, serverName: "board", name: "list_items", resourceUri: RESOURCE_URI };
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const before = app.methods.length;
+    intercept = async ({ method }) => {
+      if (method !== "tools/list") return;
+      started.resolve();
+      await finish.promise;
+    };
+    const pending = Promise.allSettled([callMcpAppTool(call)]);
+    try {
+      await started.promise;
+      expect(releaseMcpAppLaunch(config, base.workspaceId, launchId)).toBe(true);
+    } finally {
+      finish.resolve();
+      intercept = undefined;
+    }
+    expect(await pending).toMatchObject([{ status: "rejected", reason: { code: "stale_launch_context" } }]);
+    expect(app.methods.slice(before)).not.toContain("tools/call");
+  });
+
+  test.each(["succeeds", "fails"])("a failed action retires its client without disrupting a sibling that %s", async (sibling) => {
+    const { callMcpAppTool, releaseMcpAppLaunch, resolveMcpAppResource } = await import("../src/mcp-app-host.js");
+    const base = { serverConfig: config, workspaceId: "ws_launch_session", workspaceRoot };
+    const opened = await resolveMcpAppResource({ ...base, context: { sessionId: null, readOnly: false }, projectedToolName: "board_open_app" });
+    const launchId = opened?.launchId;
+    if (!launchId) throw new Error("Expected a live launch");
+    const call = { ...base, launchId, sessionId: null, serverName: "board", name: "list_items", resourceUri: RESOURCE_URI };
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const before = app.methods.length;
+    let calls = 0;
+    intercept = async ({ method, id }) => {
+      if (method !== "tools/call") return;
+      calls += 1;
+      if (calls === 1) {
+        started.resolve();
+        await finish.promise;
+        if (sibling === "succeeds") return;
+        return Response.json({ jsonrpc: "2.0", id, error: { code: -32603, message: "Sibling failed" } });
+      }
+      if (calls === 2) return Response.json({ jsonrpc: "2.0", id, error: { code: -32603, message: "Fixture failed" } });
+    };
+    const pending = Promise.allSettled([callMcpAppTool(call)]);
+    try {
+      await started.promise;
+      await expect(callMcpAppTool(call)).rejects.toMatchObject({ code: "tool_call_failed", message: expect.stringContaining("Fixture failed") });
+      await expect(callMcpAppTool(call)).resolves.toMatchObject({ content: [{ type: "text", text: "3 items" }] });
+      finish.resolve();
+      if (sibling === "succeeds") {
+        expect(await pending).toMatchObject([{ status: "fulfilled", value: { content: [{ type: "text", text: "3 items" }] } }]);
+      } else {
+        expect(await pending).toMatchObject([{ status: "rejected", reason: { code: "tool_call_failed", message: expect.stringContaining("Sibling failed") } }]);
+      }
+      await expect(callMcpAppTool(call)).resolves.toMatchObject({ content: [{ type: "text", text: "3 items" }] });
+      const methods = app.methods.slice(before);
+      expect(methods.filter(method => method === "initialize")).toHaveLength(1);
+      expect(methods.filter(method => method === "tools/call")).toHaveLength(4);
+    } finally {
+      finish.resolve();
+      await pending;
+      intercept = undefined;
+      releaseMcpAppLaunch(config, base.workspaceId, launchId);
+    }
   });
 
   test("loopback requires the desktop workspace connection added in Settings", async () => {
