@@ -4,6 +4,26 @@ import { test } from "node:test";
 import { isBuildAffected } from "./build-inputs.mjs";
 import { QUICK_CHECKS, assertQuickChecks, classifyQuickChanges, pullRequestChanges } from "./classify-ci-changes.mjs";
 
+import { smokeCommits } from "../../scripts/pre-push-smoke.mjs";
+
+test("pre-push checks outgoing boot commits once, ignoring tags and deleted branches", () => {
+  const push = `refs/heads/topic ${head} refs/heads/topic ${base}`;
+  for (const path of ["apps/desktop/electron/main.mjs", "apps/desktop/electron/desktop-bootstrap-ipc.mjs",
+    "apps/app/src/react-app/domains/cloud/activation/use-activation.ts", "apps/app/src/react-app/shell/desktop-runtime-boot.ts",
+    "apps/app/src/app/lib/den-handoff.ts", "evals/worlds/enterprise-first-launch-activation.ts", ".github/workflows/packaged-smoke.yml"]) {
+    assert.deepEqual(smokeCommits(`${push}\n${push}`, () => `${path}\0${landing}\0`), [head], path);
+  }
+  assert.deepEqual(smokeCommits(push, () => landing), []);
+  const zero = "0".repeat(40);
+  assert.deepEqual(smokeCommits(`(delete) ${zero} refs/heads/topic ${base}\nrefs/tags/v1 ${head} refs/tags/v1 ${zero}`), []);
+  const calls = [];
+  assert.deepEqual(smokeCommits(push.replace(base, zero), (...args) => {
+    calls.push(args);
+    return args[0] === "merge-base" ? base : "apps/desktop/electron/main.mjs\0";
+  }), [head]);
+  assert.deepEqual(calls, [["merge-base", "origin/dev", head], ["diff", "--name-only", "--no-renames", "-z", base, head, "--"]]);
+});
+
 const electron = "apps/desktop/electron/main.ts";
 const landing = "ee/apps/landing/app/page.tsx";
 const backend = "ee/apps/den-api/src/routes/example.ts";
