@@ -419,6 +419,9 @@ importers:
       node-pty:
         specifier: npm:@lydell/node-pty@1.2.0-beta.12
         version: '@lydell/node-pty@1.2.0-beta.12'
+      tldts:
+        specifier: 7.4.10
+        version: 7.4.10
       undici:
         specifier: 6.29.1
         version: 6.29.1

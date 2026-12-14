@@ -203,7 +203,7 @@ export type DesktopBootstrapConfig = {
   enterpriseActivation?: {
     activatedAt: string;
     denBaseUrl: string;
-    denApiBaseUrl?: string;
+    denApiBaseUrl?: string | null;
   } | null;
 };
 
@@ -622,8 +622,15 @@ export type DesktopCommandMap = {
   getDesktopBootstrapConfig: { args: []; result: DesktopBootstrapConfig };
   debugDesktopBootstrapConfig: { args: []; result: unknown };
   clearDesktopBootstrapConfig: { args: []; result: unknown };
+  resolveEnterpriseActivationTarget: {
+    args: [input: { baseUrl: string }];
+    result:
+      | { status: "approved"; webOrigin: string; apiOrigin: string; approvalToken?: string; alreadyBound?: boolean }
+      | { status: "declined"; webOrigin: string; apiOrigin: string }
+      | { status: "unavailable" | "invalid"; reason?: string; message?: string; webOrigin?: string; apiOrigin?: string };
+  };
   setDesktopBootstrapConfig: {
-    args: [config: Partial<DesktopBootstrapConfig>];
+    args: [config: Partial<DesktopBootstrapConfig> & { enterpriseApprovalToken?: string }];
     result: DesktopBootstrapConfig;
   };
 

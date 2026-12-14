@@ -136,6 +136,7 @@ import {
   getDesktopBootstrapConfig as getDesktopBootstrapConfigFromShell,
   readDesktopDistributionInfo,
   readInitialDesktopBootstrapConfig,
+  resolveEnterpriseActivationTarget,
   setDesktopBootstrapConfig as setDesktopBootstrapConfigInShell,
   type DesktopBootstrapConfig as ShellDesktopBootstrapConfig,
 } from "./desktop";
@@ -274,6 +275,7 @@ export type DenBootstrapPrepared = DenBootstrapOrgSkill & {
 export type DenEnterpriseActivation = {
   activatedAt: string;
   denBaseUrl: string;
+  denApiBaseUrl?: string | null;
 };
 
 export type DenBootstrapConfig = DenBaseUrls & {
@@ -922,6 +924,10 @@ export function resolveCloudMcpResourceUrl(resource: string | null | undefined):
   }
 }
 
+function isEnterpriseDesktop(): boolean {
+  return isDesktopRuntime() && readDesktopDistributionInfo().flavor === "enterprise";
+}
+
 function resolveDenBootstrapConfig(
   input: {
     baseUrl: string;
@@ -939,8 +945,10 @@ function resolveDenBootstrapConfig(
     enterpriseActivation?: DenEnterpriseActivation | null;
   },
 ): DenBootstrapConfig {
+  const boundApiBaseUrl = isEnterpriseDesktop() ? input.enterpriseActivation?.denApiBaseUrl : null;
   return {
     ...resolveDenBaseUrls(input),
+    ...(boundApiBaseUrl ? { apiBaseUrl: normalizeDenBaseUrl(boundApiBaseUrl) ?? boundApiBaseUrl } : {}),
     source: input.source === "file" || input.fromFile === true ? "file" : "default",
     requireSignin: input.requireSignin === true,
     ...(typeof input.requireActivation === "boolean"
@@ -1004,7 +1012,9 @@ async function resolveDenBootstrapConfigWithRuntimeApi(
   input: Parameters<typeof resolveDenBootstrapConfig>[0],
 ): Promise<DenBootstrapConfig> {
   const resolved = resolveDenBootstrapConfig(input);
-  if (!isDesktopRuntime()) {
+  // Enterprise API discovery belongs to the main process and must not
+  // override the bound origin, including immediately after a commit.
+  if (!isDesktopRuntime() || isEnterpriseDesktop()) {
     return resolved;
   }
 
@@ -1034,7 +1044,19 @@ async function resolveBootBootstrapConfig(
 
 export async function resolveDenBaseUrlsForDestination(
   input: { baseUrl: string; apiBaseUrl?: string | null },
-): Promise<DenBaseUrls> {
+): Promise<DenBaseUrls & { approvalToken?: string }> {
+  if (isEnterpriseDesktop()) {
+    const result = await resolveEnterpriseActivationTarget({ baseUrl: input.baseUrl });
+    if (result.status === "approved") {
+      return { baseUrl: result.webOrigin, apiBaseUrl: result.apiOrigin, approvalToken: result.approvalToken };
+    }
+    if (result.status === "declined") {
+      throw Object.assign(new Error("Linking was cancelled."), { code: "activation_declined" });
+    }
+    throw new Error(result.message ?? (result.status === "invalid"
+      ? "Enter a valid OpenWork server address."
+      : "Open OpenWork and try again."));
+  }
   const resolved = resolveDenBaseUrls(input);
   if (input.apiBaseUrl || !isDesktopRuntime()) {
     return resolved;
@@ -1265,7 +1287,7 @@ export async function refreshDenBootstrapConfigFromShell(): Promise<DenBootstrap
 }
 
 export async function setDenBootstrapConfig(
-  next: ShellDesktopBootstrapConfig,
+  next: ShellDesktopBootstrapConfig & { enterpriseApprovalToken?: string },
   options?: { dispatchSettingsChanged?: boolean },
 ): Promise<DenBootstrapConfig> {
   const previous = readDenBootstrapConfig();
@@ -1280,6 +1302,7 @@ export async function setDenBootstrapConfig(
   if (isDesktopRuntime()) {
     desktopBootstrapGeneration += 1;
     const persisted = await setDesktopBootstrapConfigInShell({
+      ...(next.enterpriseApprovalToken ? { enterpriseApprovalToken: next.enterpriseApprovalToken } : {}),
       baseUrl: normalized.baseUrl,
       apiBaseUrl: normalized.apiBaseUrl,
       requireSignin: normalized.requireSignin,
@@ -1293,7 +1316,7 @@ export async function setDenBootstrapConfig(
       ...(normalized.prepared ? { prepared: normalized.prepared } : {}),
       ...(normalized.enterpriseActivation ? { enterpriseActivation: normalized.enterpriseActivation } : {}),
     });
-    
+
     applyDesktopBootstrapConfig(await resolveDenBootstrapConfigWithRuntimeApi({ ...persisted, source: "file" }));
   } else {
     applyDesktopBootstrapConfig(normalized);

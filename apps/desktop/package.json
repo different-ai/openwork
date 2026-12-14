@@ -56,6 +56,7 @@
     "jsonc-parser": "^3.2.1",
     "minimatch": "^11.0.8",
     "node-pty": "npm:@lydell/node-pty@1.2.0-beta.12",
+    "tldts": "7.4.10",
     "undici": "6.29.1",
     "yaml": "^2.9.0",
     "zod": "^4.6.6",

@@ -222,7 +222,7 @@ export async function commitDenEnrollment(input: {
     const previousBootstrap = readDenBootstrapConfig();
     const bootstrapChangesOrigin =
       denOriginComparisonKey(previousBootstrap.baseUrl) !== destinationKey;
-    const needsBootstrapCommit = bootstrapChangesOrigin || options.bootstrap !== undefined;
+    const needsBootstrapCommit = Boolean(destination.approvalToken) || bootstrapChangesOrigin || options.bootstrap !== undefined;
     if (needsBootstrapCommit) {
       const carryOriginScopedFields = !bootstrapChangesOrigin;
       const clearHandoff = options.bootstrap?.clearHandoff === true || bootstrapChangesOrigin;
@@ -250,11 +250,14 @@ export async function commitDenEnrollment(input: {
           ...(carryOriginScopedFields && previousBootstrap.prepared
             ? { prepared: previousBootstrap.prepared }
             : {}),
-          enterpriseActivation: options.bootstrap?.enterpriseActivation
-            ? options.bootstrap.enterpriseActivation
-            : carryOriginScopedFields && previousBootstrap.enterpriseActivation
-              ? previousBootstrap.enterpriseActivation
-              : null,
+          ...(destination.approvalToken ? { enterpriseApprovalToken: destination.approvalToken } : {}),
+          enterpriseActivation: destination.approvalToken
+            ? { activatedAt: new Date().toISOString(), denBaseUrl: destination.baseUrl, denApiBaseUrl: apiBaseUrl }
+            : options.bootstrap?.enterpriseActivation
+              ? { ...options.bootstrap.enterpriseActivation, denBaseUrl: destination.baseUrl, denApiBaseUrl: apiBaseUrl }
+              : carryOriginScopedFields && previousBootstrap.enterpriseActivation
+                ? previousBootstrap.enterpriseActivation
+                : null,
         });
       } catch (error) {
         if (isActivationDeclinedError(error)) {
@@ -265,10 +268,11 @@ export async function commitDenEnrollment(input: {
       }
 
       const persistedBootstrap = readDenBootstrapConfig();
-      if (options.bootstrap?.enterpriseActivation
+      if ((destination.approvalToken || options.bootstrap?.enterpriseActivation)
         && (!persistedBootstrap.enterpriseActivation?.activatedAt
           || !destinationKey
-          || denOriginComparisonKey(persistedBootstrap.enterpriseActivation.denBaseUrl) !== destinationKey)) {
+          || denOriginComparisonKey(persistedBootstrap.enterpriseActivation.denBaseUrl) !== destinationKey
+          || (destination.approvalToken && persistedBootstrap.enterpriseActivation.denApiBaseUrl !== apiBaseUrl))) {
         await setDenBootstrapConfig(bootstrapRestorePayload(previousBootstrap)).catch(() => undefined);
         return fail("Unable to activate OpenWork Enterprise for this organization.", { grantConsumed: true, safe: true });
       }

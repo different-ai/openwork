@@ -7,7 +7,7 @@ import {
 } from "./den";
 import { beginDenEnrollment, commitDenEnrollment } from "./den-handoff";
 import { createDesktopDeviceLogin, DeviceLoginDiscoveryUnavailable, DeviceLoginRequestRefused, type DeviceLoginStartOptions } from "./device-login-flow";
-import { desktopFetchViaMain } from "./desktop";
+import { desktopFetchViaMain, readDesktopDistributionInfo } from "./desktop";
 import { isDesktopRuntime } from "./runtime-env";
 
 export function fetchDenDeviceLogin(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -100,11 +100,12 @@ export const denDeviceLogin = createDesktopDeviceLogin({
     const stored = readDenSettings();
     const baseUrl = options.baseUrl?.trim() || stored.baseUrl;
     assertDeviceLoginUrl(baseUrl);
-    if (options.apiBaseUrl) assertDeviceLoginUrl(options.apiBaseUrl);
+    const enterprise = isDesktopRuntime() && readDesktopDistributionInfo().flavor === "enterprise";
+    if (!enterprise && options.apiBaseUrl) assertDeviceLoginUrl(options.apiBaseUrl);
     const sameOrigin = denOriginComparisonKey(stored.baseUrl) === denOriginComparisonKey(baseUrl);
     const destination = await resolveDenBaseUrlsForDestination({
       baseUrl,
-      apiBaseUrl: options.apiBaseUrl ?? (sameOrigin ? stored.apiBaseUrl : undefined),
+      ...(!enterprise ? { apiBaseUrl: options.apiBaseUrl ?? (sameOrigin ? stored.apiBaseUrl : undefined) } : {}),
     });
     assertDeviceLoginUrl(destination.baseUrl);
     assertDeviceLoginUrl(destination.apiBaseUrl);

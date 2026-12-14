@@ -12,7 +12,7 @@ export class DeviceLoginRequestRefused extends Error {
   constructor(readonly host: string, readonly httpStatus: number) { super("Device sign-in request was refused."); }
 }
 
-type Destination = { baseUrl: string; apiBaseUrl: string };
+type Destination = { baseUrl: string; apiBaseUrl: string; approvalToken?: string };
 type Attempt = { activate(): boolean; isCurrent(): boolean; cancel(): void };
 export type DeviceLoginStatus = {
   state: "pending" | "approved" | "denied" | "expired" | "unsupported" | "failed" | "signed_in";

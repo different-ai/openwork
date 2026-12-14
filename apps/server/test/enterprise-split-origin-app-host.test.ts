@@ -106,6 +106,20 @@ describe("Enterprise trust follows the configured base URL", () => {
 });
 
 describe("self-hosted Enterprise with separate web and API origins", () => {
+  test.each(["https://api-portal.example.com", WEB])(
+    "reads a catalog from the explicitly approved custom or same-origin API %s",
+    async (apiOrigin) => {
+      activatedSplitOrigin({ enterpriseActivation: { ...activation, denApiBaseUrl: apiOrigin } });
+      expect(await readActivatedEnterpriseDenOrigins()).toEqual({ webOrigin: WEB, apiOrigin: apiOrigin === WEB ? null : apiOrigin });
+      expect(await trustedAppHostCloudEndpoint({ url: `${apiOrigin}/mcp/agent` })).toBe(true);
+      const result = await readOpenWorkConnectMcpServerIndexWithDiagnostics(
+        { type: "remote", url: `${apiOrigin}/mcp/agent` }, "Bearer fixture-token", catalogDen([server(apiOrigin)]),
+      );
+      expect(result.diagnostic).toBe("ready");
+      expect(result.index?.servers[0]?.url).toBe(`${apiOrigin}/mcp/agent/connections/conn-1`);
+    },
+  );
+
   test("reads the API origin recorded for the activated Den", async () => {
     activatedSplitOrigin();
     expect(await readActivatedEnterpriseDenOrigins()).toEqual({ webOrigin: WEB, apiOrigin: API });
