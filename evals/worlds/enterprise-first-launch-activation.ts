@@ -32,8 +32,8 @@ async function startActivationDen(cert: Awaited<ReturnType<typeof issueLoopbackC
     const serve = async () => {
       const path = (request.url ?? "").split("?", 1)[0];
       if (path === "/api/runtime-config") return sendJson(response, 200, { denApiUrl: origin });
-      if (path === "/api/den/v1/app-version") return sendJson(response, 200, { minAppVersion: "0.0.0", latestAppVersion: "0.0.0" });
-      if (path === "/api/den/v1/auth/desktop-handoff/exchange" && request.method === "POST") {
+      if (path === "/v1/app-version") return sendJson(response, 200, { minAppVersion: "0.0.0", latestAppVersion: "0.0.0" });
+      if (path === "/v1/auth/desktop-handoff/exchange" && request.method === "POST") {
         const body: unknown = JSON.parse(await readBody(request));
         if (!isRecord(body) || body.grant !== grant || exchangeCount !== 0) return sendJson(response, 403, { error: "invalid_grant" });
         exchangeCount++;
@@ -41,29 +41,29 @@ async function startActivationDen(cert: Awaited<ReturnType<typeof issueLoopbackC
       }
       if (request.headers.authorization !== `Bearer ${token}`) return sendJson(response, 401, { error: "unauthenticated" });
       switch (path) {
-        case "/api/den/v1/me": return sendJson(response, 200, { user });
-        case "/api/den/v1/me/orgs":
+        case "/v1/me": return sendJson(response, 200, { user });
+        case "/v1/me/orgs":
           await orgList.promise;
           return sendJson(response, 200, { orgs: [org], activeOrgId: selectedOrg });
-        case "/api/den/v1/me/active-organization": {
+        case "/v1/me/active-organization": {
           const body: unknown = JSON.parse(await readBody(request));
           if (request.method !== "POST" || !isRecord(body) || body.organizationId !== org.id) return sendJson(response, 400, { error: "invalid_organization" });
           selectedOrg = org.id;
           return sendJson(response, 200, { activeOrgId: selectedOrg });
         }
-        case "/api/den/v1/me/desktop-config": return sendJson(response, 200, { desktopUpdatePolicy: { mode: "managed", organizationId: org.id, memberId: user.id }, connectEnabled: false });
-        case "/api/den/v1/llm-providers": return sendJson(response, 200, { llmProviders: [] });
-        case "/api/den/v1/inference-providers": return sendJson(response, 200, { inferenceProviders: [] });
-        case "/api/den/v1/org": return sendJson(response, 200, {
+        case "/v1/me/desktop-config": return sendJson(response, 200, { desktopUpdatePolicy: { mode: "managed", organizationId: org.id, memberId: user.id }, connectEnabled: false });
+        case "/v1/llm-providers": return sendJson(response, 200, { llmProviders: [] });
+        case "/v1/inference-providers": return sendJson(response, 200, { inferenceProviders: [] });
+        case "/v1/org": return sendJson(response, 200, {
           organization: org, currentMember: { id: user.id, role: org.role, permissions: [] },
           capabilities: {}, features: {}, members: [], teams: [],
         });
-        case "/api/den/v1/me/library": return sendJson(response, 200, { items: [], nextCursor: null });
-        case "/api/den/v1/mcp-connections": return sendJson(response, 200, { connections: [] });
-        case "/api/den/v1/notifications": return sendJson(response, 200, { notifications: [], nextCursor: null });
-        case "/api/den/v1/personal-agents": return sendJson(response, 200, { items: [], nextCursor: null });
-        case "/api/den/v1/resources": return sendJson(response, 200, { organizationId: org.id, orgMemberId: user.id, teamIds: [], resources: {} });
-        case "/api/den/v1/marketplaces": return sendJson(response, 200, { items: [] });
+        case "/v1/me/library": return sendJson(response, 200, { items: [], nextCursor: null });
+        case "/v1/mcp-connections": return sendJson(response, 200, { connections: [] });
+        case "/v1/notifications": return sendJson(response, 200, { notifications: [], nextCursor: null });
+        case "/v1/personal-agents": return sendJson(response, 200, { items: [], nextCursor: null });
+        case "/v1/resources": return sendJson(response, 200, { organizationId: org.id, orgMemberId: user.id, teamIds: [], resources: {} });
+        case "/v1/marketplaces": return sendJson(response, 200, { items: [] });
         default: return sendJson(response, 404, { error: "no_fixture_route" });
       }
     };
