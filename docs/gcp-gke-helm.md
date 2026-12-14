@@ -11,7 +11,7 @@ global IP address, and explicit backend health checks.
 Google recommends Gateway API for new L7 traffic management, and GKE Ingress is
 in maintenance mode. The chart can render opt-in `gateway.networking.k8s.io/v1`
 `HTTPRoute` resources. See the [chart routing reference](../packaging/helm/openwork-ee/README.md#gateway-api-httproute)
-and the [Envoy Gateway operator guide](kubernetes-gateway-api-envoy.md).
+and [How to expose OpenWork EE with Envoy Gateway](kubernetes-gateway-api-envoy.md).
 For GKE Gateway, configure a `HealthCheckPolicy` per routed Service for Den Web
 (`/api/health`), Den API (`/health`), and AI Gateway (`/ready`) if enabled.
 Verify backend streaming timeouts on the chosen GatewayClass before cutover.

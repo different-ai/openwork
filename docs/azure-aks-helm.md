@@ -18,9 +18,9 @@ MySQL Flexible Server.
 > chart's ingress starter is updated.
 
 The chart also supports opt-in `gateway.networking.k8s.io/v1` `HTTPRoute`
-resources. For a controller-managed Gateway, see the
-[Envoy Gateway operator guide](kubernetes-gateway-api-envoy.md) for setup and
-staging checks. Verify the behavior of the controller you select on AKS.
+resources. For a controller-managed Gateway, see
+[How to expose OpenWork EE with Envoy Gateway](kubernetes-gateway-api-envoy.md)
+for setup and staging checks. Verify the behavior of the controller you select on AKS.
 
 Do not use raw Kubernetes `LoadBalancer` Services as the normal Azure path for
 OpenWork. Azure Load Balancer is a layer 4 load balancer. It is useful for TCP

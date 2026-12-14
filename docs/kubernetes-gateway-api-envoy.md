@@ -1,42 +1,49 @@
-# Expose OpenWork EE with Envoy Gateway
+# How to expose OpenWork EE with Envoy Gateway
 
-## 1. Check the baseline
+This guide shows you how to expose OpenWork EE through Envoy Gateway using the
+Helm chart's opt-in `HTTPRoute` resources, verify traffic in staging, and cut
+over from an existing Ingress.
 
-Start in staging with Envoy Gateway `v1.10.1` and Gateway API `v1.6.1` Standard
-CRDs. The main Envoy Gateway Helm chart installs Experimental channel Gateway
-API CRDs by default. For the Standard channel, install CRDs with
-`gateway-crds-helm` and `--set crds.gatewayAPI.channel=standard`, then install
-Envoy Gateway with `--set crds.enabled=false`. Follow the
-[Envoy Gateway Helm install guide](https://gateway.envoyproxy.io/docs/install/install-helm/)
-for the full commands. If the cluster already has Gateway API CRDs, check who
-manages them and whether the version and channel are compatible before
-installing or replacing anything. Check the
-[Envoy Gateway compatibility matrix](https://gateway.envoyproxy.io/news/releases/matrix/)
-for your Kubernetes version (`v1.34` through `v1.37` for Envoy Gateway `v1.10`).
+> Live-cluster Envoy Gateway qualification is pending a follow-up smoke
+> workflow. Complete the staging verification steps in this guide before
+> switching production DNS.
 
-The OpenWork chart templates are verified offline. Live-cluster Envoy Gateway
-qualification is pending a follow-up smoke workflow. Run the checklist below
-in staging before changing DNS. A successful Helm render does not verify the
-controller or the data path.
+## Prerequisites
 
-## 2. Prepare the platform Gateway
+- A Kubernetes cluster within the [Envoy Gateway compatibility matrix](https://gateway.envoyproxy.io/news/releases/matrix/)
+  (`v1.34` through `v1.37` for Envoy Gateway `v1.10`).
+- Envoy Gateway `v1.10.1` with Gateway API `v1.6.1` Standard CRDs installed.
+  The main Envoy Gateway Helm chart installs Experimental channel CRDs by
+  default; for the Standard channel, install CRDs with `gateway-crds-helm` and
+  `--set crds.gatewayAPI.channel=standard`, then install Envoy Gateway with
+  `--set crds.enabled=false` per the
+  [Envoy Gateway Helm install guide](https://gateway.envoyproxy.io/docs/install/install-helm/).
+  If the cluster already has Gateway API CRDs, confirm their owner, version,
+  and channel before changing them.
+- A `GatewayClass` named `envoy` with
+  `spec.controllerName: gateway.envoyproxy.io/gatewayclass-controller` showing
+  `Accepted=True`.
+- External MySQL and the OpenWork
+  [runtime Secret](../packaging/helm/openwork-ee/README.md#secrets) provisioned
+  in the `openwork-ee` namespace. For a fresh install, include a private
+  `DEN_INITIAL_ADMIN_BOOTSTRAP_CODE`.
+- A TLS certificate covering your public Den Web, Den API, and AI Gateway
+  hostnames, stored as Secret `openwork-public-tls` in `gateway-system`.
 
-The platform operator owns the CRDs, Envoy Gateway controller, `GatewayClass`,
-`Gateway`, TLS Secrets, and listener `allowedRoutes` policy. Of the Gateway API
-resources, the OpenWork chart owns only its `HTTPRoute` manifests. The chart
-also deploys the application and its Services.
+For the full list of chart routing options and validation rules, refer to the
+[Gateway API (`HTTPRoute`) chart reference](../packaging/helm/openwork-ee/README.md#gateway-api-httproute).
 
-Create the `gateway-system` and `openwork-ee` namespaces if needed. Provision
-`openwork-public-tls` in `gateway-system` as a TLS Secret with a certificate
-covering all three public hosts. Create or reuse a `GatewayClass` named `envoy`
-with `spec.controllerName: gateway.envoyproxy.io/gatewayclass-controller`, and
-check that its `Accepted` condition is `True`.
+## 1. Create the platform Gateway
 
-Label the application namespace, then apply the following Gateway manifest:
+Create the `gateway-system` and `openwork-ee` namespaces if they do not exist,
+then label only the application namespace authorized to attach routes to this
+listener:
 
 ```bash
 kubectl label namespace openwork-ee openwork.example.com/public-gateway=enabled
 ```
+
+Apply the Gateway manifest in `gateway-system`:
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -63,49 +70,22 @@ spec:
               openwork.example.com/public-gateway: enabled
 ```
 
-The listener uses `allowedRoutes` to authorize attachment from the application
-namespace. No `ReferenceGrant` is needed for this attachment: the primary
-backends are Services in the same namespace as the routes, and the TLS Secret
-is in the Gateway namespace. Label only namespaces authorized to publish on
-this listener. Check that the Gateway is `Programmed=True` and has an address.
+Confirm the Gateway reports `Programmed=True` and an assigned address:
 
-## 3. Review edge policies
+```bash
+kubectl -n gateway-system get gateway public -o yaml
+```
 
-- **Streaming and SSE.** Set `timeouts: { request: 0s, backendRequest: 0s }` on
-  the AI Gateway route and on the Workbot route if deployed. This disables those
-  route deadlines, not Envoy's separate five-minute default `streamIdleTimeout`.
-  Set `spec.timeout.http.streamIdleTimeout` in a `ClientTrafficPolicy` for the
-  listener or in a `BackendTrafficPolicy` targeting an `HTTPRoute` to override
-  it per route. Check load balancer and proxy idle limits and response buffering
-  across the full path.
-- **Large request bodies.** Envoy streams request bodies by default, without
-  ingress-nginx's default 1 MiB body cap. For image-heavy prompts, test a 32 MiB
-  or larger encoded request that the chosen model and application accept. To
-  enforce a whole-body edge ceiling on a non-streaming request, use
-  `BackendTrafficPolicy.spec.requestBuffer` with `BufferAndLimit`. It buffers
-  the full body and rejects oversized requests with HTTP 413. `LimitOnly`
-  sets the limit for filters that buffer without forcing full buffering. It is
-  not a whole-body ceiling for requests that no filter buffers. See the
-  [Envoy request buffering guide](https://gateway.envoyproxy.io/docs/tasks/traffic/request-buffering/).
-- **Better Auth and SAML SSO.** Set `config.public.webOrigin` to the canonical
-  HTTPS Web origin. The chart renders it as `DEN_BASE_URL`. Keep the split API
-  origin and identity provider callback URLs aligned with the public hostnames.
-  Preserve the original `Host` or `:authority`. Verify at the backend that the
-  trusted edge supplies `X-Forwarded-Proto: https` and the expected public host
-  in `X-Forwarded-Host` where used. Do not trust client-supplied forwarding
-  headers. Strip or overwrite them at the trust boundary and verify that spoofed
-  values cannot change the effective origin or redirect destination.
+No `ReferenceGrant` is needed here because the TLS Secret lives in
+`gateway-system` and each route targets a Service in `openwork-ee`.
 
-## 4. Render, install, and check route status
+## 2. Render, install, and check route attachment
 
-Copy the [standalone values example](../packaging/helm/openwork-ee/examples/values.gateway-api-envoy.yaml)
-and replace the version, domains, owner email, and runtime Secret name. Keep
-`config.public` URLs and explicit route hostnames aligned, and make sure the
-certificate covers every hostname. Before installing, provision MySQL and the
-[runtime Secret](../packaging/helm/openwork-ee/README.md#secrets)
-in `openwork-ee`. For a fresh install, include a private
-`DEN_INITIAL_ADMIN_BOOTSTRAP_CODE` for initial setup. Workbot is optional. Use
-the commented route only after [configuring Workbot and its runner](../packaging/helm/openwork-ee/companions.md).
+Copy the [standalone Envoy Gateway values example](../packaging/helm/openwork-ee/examples/values.gateway-api-envoy.yaml)
+and replace the image version, hostnames, owner email, and Secret name. Keep
+`config.public.*` URLs, explicit route `hostnames`, and TLS certificate SANs
+aligned. If you also run Workbot, enable the commented `workbot.httpRoute`
+block only after [configuring Workbot and its runner](../packaging/helm/openwork-ee/companions.md).
 
 ```bash
 cp packaging/helm/openwork-ee/examples/values.gateway-api-envoy.yaml values.envoy.yaml
@@ -114,46 +94,79 @@ chart=oci://ghcr.io/different-ai/charts/openwork-ee
 version=REPLACE_OPENWORK_VERSION
 helm template openwork-ee "$chart" --version "$version" -n openwork-ee -f values.envoy.yaml
 helm upgrade --install openwork-ee "$chart" --version "$version" -n openwork-ee -f values.envoy.yaml
-kubectl -n gateway-system get gateway public -o yaml
 kubectl -n openwork-ee get httproute openwork-ee-den-web openwork-ee-den-api openwork-ee-inference -o yaml
 ```
 
-Expect three routes targeting Den Web on `3005`, Den API on `8788`, and AI
-Gateway on `8791`. For each route, inspect the `status.parents` entry for Envoy
-Gateway and the `public` Gateway's `https` listener in `gateway-system`. Both
-`Accepted` and `ResolvedRefs` must be `True` and their `observedGeneration`
-must match `metadata.generation`. If status is missing or stale, check the
-controller, namespace selector, listener name, and Service names and ports.
+Check that the release creates three routes targeting Den Web (`3005`), Den API
+(`8788`), and AI Gateway (`8791`). In each route's `status.parents` entry for
+the `public` Gateway's `https` listener in `gateway-system`, confirm both
+conditions are `True` at the current `metadata.generation`:
 
-## 5. Verify and cut over
+- `Accepted=True`
+- `ResolvedRefs=True`
 
-- **TLS and health:** Probe all hosts through the Gateway before moving DNS.
-  Use `curl --resolve` with the Gateway IP and the real public hostname so the
-  request uses the correct TLS SNI and validates the certificate. Check Den Web
-  `/api/health`, Den API `/health`, and AI Gateway `/ready`.
-- **Upload:** Send a supported 32 MiB or larger image-heavy request via the
-  AI Gateway. Confirm it reaches the backend without HTTP 413 or a proxy
-  timeout. If a ceiling is configured, test rejection above it separately.
-- **SSE:** Run a streaming model request and, if installed, a Workbot request.
-  Confirm events arrive incrementally and the stream survives the expected
-  quiet intervals. Check for buffering with `curl -N` or a client event trace.
-- **SSO:** Sign in with a staging identity through the Gateway, complete the
-  SAML callback, and confirm session cookies and redirects use the canonical
-  HTTPS origin. Repeat the edge header check with untrusted forwarded values.
+If either status is missing or stale, check the controller logs, namespace
+selector label, listener `sectionName`, and Service names and ports.
 
-For an existing release, merge the route settings into the current values
-without changing its installation profile, application origins, or Ingress
-settings. Keep Ingress and Gateway serving the same hosts on separate addresses.
-Lower DNS TTL ahead of time and verify the Gateway using direct address overrides
-while the Ingress still serves production. Switch DNS only after the staging
-checks pass. Keep the old endpoint and TLS valid during the observation window
-so you can restore the previous DNS records if checks fail. After the cutover
-is stable, retire only the Ingress routes you no longer need.
+## 3. Configure optional Envoy edge policies
 
-## Other controllers
+Apply only the policies your deployment needs:
 
-Consider Cilium Gateway API if the cluster already runs Cilium as its CNI, or
-Istio if Istio is already deployed. Traefik Proxy OSS, kgateway, and cloud-managed
-Gateway controllers are other options. Check their support for the route fields
-and look up their policy equivalents. This guide covers Envoy Gateway only;
-qualify other controllers with the same checklist.
+- **To keep long streaming or SSE connections alive past five minutes:** Keep
+  `timeouts: { request: 0s, backendRequest: 0s }` on the AI Gateway route (and
+  on the Workbot route if enabled), then raise Envoy's separate
+  `spec.timeout.http.streamIdleTimeout` (default `5m`) via a
+  `ClientTrafficPolicy` on the listener or a `BackendTrafficPolicy` on the
+  route. Verify idle timeouts and response buffering on any upstream load
+  balancer in front of Envoy.
+- **To enforce a whole-body request size ceiling with HTTP 413 rejection:**
+  Envoy streams request bodies by default without an ingress-nginx 1 MiB cap.
+  If you want a hard whole-body edge cap on a non-streaming route, attach a
+  `BackendTrafficPolicy` with `spec.requestBuffer` mode `BufferAndLimit`. See
+  the [Envoy Gateway request buffering documentation](https://gateway.envoyproxy.io/docs/tasks/traffic/request-buffering/)
+  for `BufferAndLimit` versus `LimitOnly` behavior.
+- **To protect Better Auth and SAML SSO redirects:** Keep
+  `config.public.webOrigin` set to the canonical HTTPS origin (`DEN_BASE_URL`),
+  preserve the public `Host` header, and configure your edge trust boundary to
+  strip or overwrite untrusted client `X-Forwarded-Proto` and
+  `X-Forwarded-Host` headers.
+
+## 4. Verify traffic in staging
+
+Run all four checks against the Gateway IP before changing DNS:
+
+1. **TLS and health:** Use `curl --resolve <host>:443:<gateway-ip>` so TLS SNI
+   and certificate validation use the real hostname. Confirm HTTP 200 on Den
+   Web `/api/health`, Den API `/health`, and AI Gateway `/ready`.
+2. **Large uploads:** Send a 32 MiB or larger encoded image-heavy request
+   through the AI Gateway and confirm it reaches the backend without HTTP 413
+   or a proxy timeout. If you configured a size cap, confirm an oversized
+   request returns HTTP 413.
+3. **Streaming and SSE:** Run a streaming model request (and a Workbot request
+   if installed) with `curl -N` or a client trace. Confirm events arrive
+   incrementally without buffering and survive expected quiet intervals.
+4. **SAML SSO and forwarded headers:** Sign in with a staging account through
+   the Gateway, complete the callback, and confirm cookies and redirects stay
+   on the canonical HTTPS origin. Repeat with spoofed `X-Forwarded-Proto` and
+   `X-Forwarded-Host` headers and confirm the effective origin does not change.
+
+## 5. Cut over from an existing Ingress
+
+If you are migrating an existing release from `Ingress` to `HTTPRoute`:
+
+1. Merge the `httpRoute` and `inference.httpRoute` settings into your existing
+   values file without changing `installationProfile`, `config.public.*`, or
+   existing `ingress.*` settings.
+2. Run `helm upgrade` so both Ingress and Gateway serve the same hosts on
+   separate external addresses.
+3. Lower DNS TTL ahead of the window and complete step 4 against the Gateway
+   address while Ingress continues serving production traffic.
+4. Point DNS records to the Gateway address and keep the previous Ingress and
+   TLS configuration intact during the observation window so you can revert DNS
+   if checks fail.
+5. Once traffic is stable, disable only the Ingress routes you no longer need.
+
+Using a different Gateway API controller? Consult the
+[Gateway API (`HTTPRoute`) chart reference](../packaging/helm/openwork-ee/README.md#gateway-api-httproute)
+for controller-neutral route settings and run step 4 against your controller's
+equivalent policies.

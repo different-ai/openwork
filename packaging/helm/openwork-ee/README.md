@@ -30,7 +30,7 @@ mask an existing `inference.enabled: true`. An absent root (including old
 rejected. Supported structural overrides are
 `enabled`, `replicaCount`, `image`, `service`, `containerPort`, `env`,
 `podAnnotations`, `podLabels`, `resources`, `probes`, and `retention`.
-Configure public AI Gateway routing under `inference.ingress` and `inference.httpRoute`, not `gateway.ingress` or `gateway.httpRoute`.
+Public AI Gateway routing is configured under `inference.ingress` and `inference.httpRoute`. The chart ignores `gateway.ingress` and `gateway.httpRoute`.
 
 | Configuration | Service | `GATEWAY_ENABLED` in Den API / Gateway |
 | --- | --- | --- |
@@ -1908,8 +1908,9 @@ operator installs the Gateway API CRDs and controller, and owns the Gateway,
 its listeners, TLS certificates, and `allowedRoutes` policy. If the Gateway is
 in another namespace, set `parentRefs[].namespace` and allow routes from the
 release namespace on the listener. TLS is configured on the Gateway, not the
-HTTPRoute. For Envoy Gateway, start with the [example values](examples/values.gateway-api-envoy.yaml)
-and follow the [operator guide](../../../docs/kubernetes-gateway-api-envoy.md).
+HTTPRoute. For step-by-step Envoy Gateway setup, see
+[How to expose OpenWork EE with Envoy Gateway](../../../docs/kubernetes-gateway-api-envoy.md)
+and the [example values](examples/values.gateway-api-envoy.yaml).
 
 Use `httpRoute.enabled: true` for Den Web and Den API. Den Web is on by default
 when that switch is set, and at least one Den route must be enabled. Use
