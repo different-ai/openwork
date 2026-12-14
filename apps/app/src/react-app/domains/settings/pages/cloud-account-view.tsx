@@ -115,7 +115,7 @@ export function DenSignedOutPanel({
 
   return (
     <SettingsSection>
-      {teamReturnPath ? <p className="text-pretty text-muted-foreground">Sign in to add a provider for your team. You’ll return here before entering an API key.</p> : <SettingsSectionHeader>
+      {teamReturnPath ? <p className="text-pretty text-muted-foreground">Sign in to add a provider for your organization. You’ll return here before entering an API key.</p> : <SettingsSectionHeader>
         <SettingsSectionHeaderContent>
           <SettingsSectionHeaderTitle>{display.isHosted ? t("den.signin_title") : t("den.service_signin", { service: display.serviceName })}</SettingsSectionHeaderTitle>
           {display.isHosted ? (

@@ -1,8 +1,10 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ChevronRight, Lock, UserRound, Users } from "lucide-react";
+import { ArrowLeft, ChevronRight, CircleCheck, Lock, UserRound, Users } from "lucide-react";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { createDenClient, DenApiError, isDenSessionSnapshotCurrent, readDenSettings } from "@/app/lib/den";
-import { denDashboardUrl } from "@/app/lib/den-dashboard-links";
+import { denDashboardUrl, denProviderAccessUrl } from "@/app/lib/den-dashboard-links";
 import { usePlatform } from "@/react-app/kernel/platform";
 import { useDenAuth } from "@/react-app/kernel/den-auth-context";
 import { Button } from "@/components/ui/button";
@@ -39,7 +41,7 @@ type Props = ProviderAudienceActions & {
 
 function ChatSignIn({ returnPath }: { returnPath: string }) {
   const platform = usePlatform();
-  const session = useDenSession({ developerMode: false, openLink: url => platform.openLink(url) });
+  const session = useDenSession({ developerMode: false, openLink: (url) => platform.openLink(url) });
   return <DenSignedOutPanel {...session} teamReturnPath={returnPath} />;
 }
 
@@ -116,14 +118,17 @@ export function ProviderAudiencePicker(props: Props) {
                 expand(false);
               }}
             >
-              <TabsList aria-label="Who can use this provider?" className="w-full rounded-xl bg-secondary p-0.5">
-                <TabsTrigger value="personal" className="data-active:shadow-sm">
+              <TabsList
+                aria-label="Who can use this provider?"
+                className="grid h-auto! w-full grid-cols-1 rounded-xl bg-secondary p-0.5 min-[380px]:grid-cols-[2fr_3fr]"
+              >
+                <TabsTrigger value="personal" className="h-8 gap-1.5 px-1.5 data-active:shadow-sm">
                   <UserRound />
                   Just for me
                 </TabsTrigger>
-                <TabsTrigger value="team" className="data-active:shadow-sm">
+                <TabsTrigger value="team" className="h-8 gap-1.5 px-1.5 data-active:shadow-sm">
                   <Users />
-                  My entire team
+                  My entire organization
                 </TabsTrigger>
               </TabsList>
             </Tabs>
@@ -135,7 +140,9 @@ export function ProviderAudiencePicker(props: Props) {
             {ready ? (
               <>
                 <p className="mb-4 mt-2 text-muted-foreground">
-                  {team ? `Everyone at ${org} can use this provider.` : "Only you can use this connection on this device."}
+                  {team
+                    ? `Test a connection for ${org}, then choose who can use it.`
+                    : "Only you can use this connection on this device."}
                 </p>
                 <Command items={choices.items} value={query} onValueChange={search} filter={null}>
                   <div className="rounded-xl border border-border focus-within:border-ring">
@@ -180,7 +187,11 @@ export function ProviderAudiencePicker(props: Props) {
               </>
             ) : !auth.isSignedIn ? (
               <div className="mt-4">
-                {props.signIn ?? <CloudSessionProvider><ChatSignIn returnPath={props.teamReturnPath} /></CloudSessionProvider>}
+                {props.signIn ?? (
+                  <CloudSessionProvider>
+                    <ChatSignIn returnPath={props.teamReturnPath} />
+                  </CloudSessionProvider>
+                )}
               </div>
             ) : !canCheck ? (
               <Button
@@ -195,11 +206,11 @@ export function ProviderAudiencePicker(props: Props) {
               </Button>
             ) : catalog.isPending ? (
               <p role="status" className="mt-4 text-muted-foreground">
-                Checking team access…
+                Checking access…
               </p>
             ) : catalog.isError ? (
               <div className="mt-4" role="alert">
-                Couldn’t load team providers.{" "}
+                Couldn’t load providers for {org}.{" "}
                 <Button variant="link" onClick={() => void catalog.refetch()}>
                   Try again
                 </Button>
@@ -217,6 +228,23 @@ export function ProviderAudiencePicker(props: Props) {
       </DialogContent>
     </Dialog>
   );
+}
+
+function providerTestError(code: string | null) {
+  switch (code) {
+    case "invalid_credential":
+    case "provider_authentication_failed":
+      return "The provider rejected this key. Paste a valid key and try again.";
+    case "provider_permission_denied":
+    case "model_not_found":
+      return "This key can’t use that model. Choose another model and paste the key again.";
+    case "insufficient_credit":
+      return "The account has no credit left. Check billing with your provider.";
+    case "rate_limited":
+      return "Too many requests. Wait a few minutes before testing again.";
+    default:
+      return "Couldn’t verify the connection. Nothing was saved. Try again or choose a different model.";
+  }
 }
 
 function TeamProviderForm({
@@ -244,32 +272,78 @@ function TeamProviderForm({
   const [verification, setVerification] = useState(verify);
   const [hasKey, setHasKey] = useState(false);
   const [error, setError] = useState("");
+  const platform = usePlatform();
   const field = useRef<SecretFieldHandle>(null);
-  const submit = async () => {
-    if (busy || verification) return;
-    if (
-      !isDenSessionSnapshotCurrent(initial) ||
-      initial.activeOrgId !== orgId ||
-      !initial.authToken
-    ) {
+  const testedKey = useRef<string | null>(null);
+  const [testedModel, setTestedModel] = useState("");
+  const [selectedModel, setSelectedModel] = useState("");
+  const [access, setAccess] = useState<"everyone" | "none">("none");
+  const [uncertain, setUncertain] = useState(false);
+  const client = useMemo(
+    () => createDenClient({ baseUrl: initial.baseUrl, apiBaseUrl: initial.apiBaseUrl, token: initial.authToken }),
+    [initial],
+  );
+  const catalog = useQuery({
+    queryKey: ["den", "provider-test-models", initial.baseUrl, initial.apiBaseUrl, orgId, provider.id],
+    queryFn: () => client.providerTestModels(orgId, provider.id),
+    enabled: !verification,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const models = catalog.data ?? [];
+  const model = selectedModel ? models.find((entry) => entry.id === selectedModel) : models[0];
+  const reset = () => {
+    testedKey.current = null;
+    setAccess("none");
+    setTestedModel("");
+    setError("");
+  };
+  const submit = async (step: "test" | "save") => {
+    if (busy || verification || uncertain) return;
+    if (!isDenSessionSnapshotCurrent(initial) || initial.activeOrgId !== orgId || !initial.authToken) {
       setError("Your account or organization changed. Close this window and start again.");
       return;
     }
-    const key = field.current?.take().trim();
+    const testing = step === "test";
+    if (!testing && !testedModel) return;
+    const key = testing ? field.current?.take().trim() : testedKey.current;
     if (!key) return setError("Enter an API key.");
     setError("");
     setBusy(true);
     try {
-      const client = createDenClient({ baseUrl: initial.baseUrl, apiBaseUrl: initial.apiBaseUrl, token: initial.authToken });
-      const created = await client.addTeamProvider(orgId, provider, key);
+      if (testing) {
+        if (!model) return;
+        await client.testTeamProvider(orgId, provider.id, model.id, key);
+        if (!isDenSessionSnapshotCurrent(initial)) {
+          setError("Your account changed. Close this window and start again.");
+          return;
+        }
+        testedKey.current = key;
+        setTestedModel(model.name);
+        return;
+      }
+      const created = await client.addTeamProvider(orgId, provider, key, access);
+      testedKey.current = null;
       void cache.invalidateQueries({ queryKey: ["den", "device-share-options"] });
       void cache.invalidateQueries({ queryKey: ["den", "team-provider-catalog"], refetchType: "none" });
       if (!isDenSessionSnapshotCurrent(initial)) return;
       onClose();
-      toast.success(`Added ${provider.name} for everyone at ${org}`);
+      const manageUrl = denProviderAccessUrl(initial.baseUrl, created.inferenceProviderId);
+      toast.success(`${provider.name} added`, {
+        description:
+          access === "none"
+            ? "No one has access yet. Choose models and people in Den."
+            : `Everyone at ${org} has access. You can change who can use which models in Den.`,
+        action: { label: "Manage access", onClick: () => platform.openLink(manageUrl) },
+        duration: 10_000,
+      });
+      if (access === "none") {
+        void platform.openLink(manageUrl);
+        return;
+      }
       const pending = () => {
         if (isDenSessionSnapshotCurrent(initial))
-          toast.info("Provider added. Sync team providers to check availability on this device.");
+          toast.info("Provider added. Sync your organization’s providers to check availability on this device.");
       };
       void onAdded(provider.id, created).then((result) => {
         if (result.status === "pending") pending();
@@ -277,11 +351,23 @@ function TeamProviderForm({
       onConnected?.(created.inferenceProviderId);
     } catch (cause) {
       const code = cause instanceof DenApiError ? cause.code : null;
-      if (code === "reauth") setVerification(true);
-      else if (code === "already_shared") setError(`${org} already has this provider.`);
-      else if (cause instanceof DenApiError && cause.status === 403)
+      if (code === "reauth") {
+        reset();
+        setVerification(true);
+      } else if (code === "already_shared") {
+        reset();
+        setUncertain(true);
+        setError(`${org} already has this provider.`);
+      } else if (cause instanceof DenApiError && cause.status === 403) {
+        reset();
         setError("Ask your administrator to add this provider.");
-      else setError("Couldn’t confirm the new provider. Check team providers before trying again.");
+      } else if (testing) {
+        setError(providerTestError(code));
+      } else {
+        reset();
+        setUncertain(true);
+        setError("Couldn’t confirm the save. Check AI Gateway before trying again.");
+      }
     } finally {
       setBusy(false);
     }
@@ -294,22 +380,30 @@ function TeamProviderForm({
           variant="ghost"
           size="icon-sm"
           className="-ml-2"
-          aria-label="Back to providers"
-          onClick={back}
+          aria-label={testedModel ? "Change key or model" : "Back to providers"}
+          onClick={testedModel ? reset : back}
         >
           <ArrowLeft />
         </Button>
         <ProviderIcon providerId={provider.id} size={20} />
         Add {provider.name}
       </DialogTitle>
-      <div className="mb-5 flex flex-wrap items-center gap-2 border-y border-border py-3">
-        <Users className="size-4" />
-        Who can use it<span className="ml-auto text-muted-foreground">Everyone at {org}</span>
-      </div>
-      {verification ? (
+      {uncertain ? (
+        <>
+          <p role="alert" className="text-pretty">
+            {error}
+          </p>
+          <Button
+            className="mt-5 self-end"
+            onClick={() => platform.openLink(denDashboardUrl(initial.baseUrl, "gatewayProviders"))}
+          >
+            Check AI Gateway
+          </Button>
+        </>
+      ) : verification ? (
         <DenReauthNotice
-          title="Confirm your identity to add a team provider"
-          description="Verify in your browser, then return here to enter the team key."
+          title="Confirm your identity to add a provider"
+          description="Verify in your browser, then return here to test your key."
           onCancel={back}
           onVerified={async (_, commitSession) => {
             commitSession();
@@ -319,18 +413,96 @@ function TeamProviderForm({
         />
       ) : (
         <>
-          <SecretTextInput
-            id="team-provider-key"
-            label={`${provider.name} API key`}
-            placeholder="Paste API key"
-            handleRef={field}
-            disabled={busy}
-            onValueChange={setHasKey}
-          />
-          <p className="mt-2 text-pretty text-muted-foreground">
-            AI Gateway stores the key encrypted. Teammates can’t see it. {provider.name} bills the account that owns it for
-            all team usage.
-          </p>
+          {testedModel ? (
+            <>
+              <p className="flex items-center gap-2 text-sm" role="status">
+                <CircleCheck className="size-4 shrink-0 text-green-11" />
+                {testedModel} responded. Nothing has been saved yet.
+              </p>
+              <h3 id="provider-access" className="mb-2 mt-5 font-medium">
+                Who can use {provider.name} at {org}?
+              </h3>
+              <RadioGroup
+                aria-labelledby="provider-access"
+                value={access}
+                disabled={busy}
+                onValueChange={(value) => setAccess(value === "everyone" ? "everyone" : "none")}
+                className="gap-0 divide-y divide-border rounded-xl border border-border"
+              >
+                <label className="flex cursor-pointer items-start gap-3 p-3">
+                  <RadioGroupItem className="mt-0.5" value="none" />
+                  <span>
+                    Choose models and people in Den
+                    <span className="block text-muted-foreground">No one gets access until you grant it.</span>
+                  </span>
+                </label>
+                <label className="flex cursor-pointer items-start gap-3 p-3">
+                  <RadioGroupItem className="mt-0.5" value="everyone" aria-label="My entire organization" />
+                  <span>
+                    My entire organization
+                    <span className="block text-muted-foreground">
+                      All current and future members get all supported models. Only {testedModel} was tested.
+                    </span>
+                  </span>
+                </label>
+              </RadioGroup>
+              <p className="mt-3 text-pretty text-muted-foreground">
+                AI Gateway stores the key encrypted. Members can’t see it. {provider.name} bills usage to the account that
+                owns the key.
+              </p>
+            </>
+          ) : (
+            <>
+              <SecretTextInput
+                id="team-provider-key"
+                label={`${provider.name} API key`}
+                placeholder="Paste API key"
+                handleRef={field}
+                disabled={busy}
+                onValueChange={(value) => {
+                  setHasKey(value);
+                  if (value) setError("");
+                }}
+              />
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium">Test model</span>
+                {catalog.isPending ? (
+                  <span role="status">Loading models…</span>
+                ) : catalog.isError ? (
+                  <Button variant="outline" onClick={() => void catalog.refetch()}>
+                    Retry loading models
+                  </Button>
+                ) : !models.length ? (
+                  <span>No compatible models</span>
+                ) : (
+                  <Select
+                    items={models.map((item) => ({ value: item.id, label: item.name }))}
+                    value={model?.id ?? null}
+                    disabled={busy}
+                    onValueChange={(id) => {
+                      setSelectedModel(id ?? "");
+                      setError("");
+                    }}
+                  >
+                    <SelectTrigger aria-label="Test model" className="max-w-full min-w-0 rounded-lg sm:max-w-64">
+                      <SelectValue className="truncate" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {models.map((item) => (
+                        <SelectItem key={item.id} value={item.id}>
+                          {item.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              </div>
+              <p className="mt-3 text-pretty text-muted-foreground">
+                Den uses your key for one short test prompt. {provider.name} may charge for it. Testing won’t save your key
+                or give anyone access.
+              </p>
+            </>
+          )}
           {error ? (
             <p className="mt-2 text-destructive" role="alert">
               {error}
@@ -340,9 +512,15 @@ function TeamProviderForm({
             <Button variant="ghost" disabled={busy} onClick={onClose}>
               Cancel
             </Button>
-            <Button disabled={!hasKey || busy} onClick={() => void submit()}>
-              {busy ? "Adding…" : "Add for my entire team"}
-            </Button>
+            {testedModel ? (
+              <Button key="save" disabled={busy} onClick={() => void submit("save")}>
+                {busy ? "Adding…" : access === "everyone" ? "Add for everyone" : "Add and open Den"}
+              </Button>
+            ) : (
+              <Button key="test" disabled={!hasKey || !model || busy || catalog.isError} onClick={() => void submit("test")}>
+                {busy ? "Testing…" : "Test connection"}
+              </Button>
+            )}
           </div>
         </>
       )}

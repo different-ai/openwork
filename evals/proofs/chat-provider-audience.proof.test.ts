@@ -9,7 +9,7 @@ const test = spec.world(providerAudience, {
 const wait = { timeoutMs: 45_000 };
 const connect = { role: "button", label: "Connect more providers" } as const;
 const change = { label: "Change model" } as const;
-const team = { role: "tab", label: "My entire team" } as const;
+const team = { role: "tab", label: "My entire organization" } as const;
 const personal = { role: "tab", label: "Just for me" } as const;
 const models = { testId: "composer-model-picker" } as const;
 
@@ -68,7 +68,7 @@ test("an owner can add personal and team providers without leaving the chat mode
     await user.click(connect);
     await user.see(team, wait);
     await user.click(team);
-    await user.see({ text: /Sign in to add a provider for your team/ }, wait);
+    await user.see({ text: /Sign in to add a provider for your organization/ }, wait);
     const fields = (await probe.dom("[role=dialog] input[type=password]")).elements.length;
     evidence.recordAssertionEvidence("No team key field while signed out", `${fields} password fields`, fields === 0);
     expect(fields).toBe(0);
@@ -78,7 +78,7 @@ test("an owner can add personal and team providers without leaving the chat mode
     await user.click({ role: "button", label: "Paste sign-in code" });
     await user.type({ label: "Sign-in link or one-time code" }, await world.ownerGrant(), { sensitive: true });
     await user.click({ role: "button", label: "Finish sign-in" });
-    await user.see({ text: "Everyone at Example Studio can use this provider." }, wait);
+    await user.see({ text: "Test a connection for Example Studio, then choose who can use it." }, wait);
     await user.see({ role: "option", label: "OpenAI" }, wait);
     const route = await probe.hash();
     const resumed = route.includes("/session") && !route.includes("addProvider");
@@ -88,8 +88,13 @@ test("an owner can add personal and team providers without leaving the chat mode
   });
   await step("adding for everyone returns to the model list with one team connection", async () => {
     await user.click({ role: "option", label: "OpenAI" });
-    await user.type({ label: "OpenAI API key" }, `synthetic-${crypto.randomUUID()}`, { sensitive: true });
-    await user.click({ role: "button", label: "Add for my entire team" });
+    await user.see({ label: "Test model" }, wait);
+    await user.type({ label: "OpenAI API key" }, world.key, { sensitive: true });
+    await user.click({ role: "button", label: "Test connection" });
+    await user.see({ role: "radio", label: "My entire organization" }, wait);
+    expect(await world.shared()).toBe(0);
+    await user.click({ role: "radio", label: "My entire organization" });
+    await user.click({ role: "button", label: "Add for everyone" });
     await user.see(models, wait);
     const count = await world.shared();
     evidence.recordAssertionEvidence("One shared provider was saved", `${count} team connections`, count === 1);

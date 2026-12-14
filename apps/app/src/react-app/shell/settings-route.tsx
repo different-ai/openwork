@@ -210,7 +210,7 @@ import { buildCommandPaletteSessions } from "./command-palette-sessions";
 import { useCommandPaletteShortcut } from "./use-shell-shortcuts";
 import { buildFeedbackUrl } from "@/app/lib/feedback";
 import { getDenInferenceUrl, markFeatureUsed, isDenOrgAdminRole, readDenSettings, type DenSettings } from "@/app/lib/den";
-import { denDashboardUrl } from "@/app/lib/den-dashboard-links";
+import { denDashboardUrl, denProviderAccessUrl } from "@/app/lib/den-dashboard-links";
 import { readActiveWorkspaceId, writeActiveWorkspaceId } from "./session-memory";
 import { useUiStateStore } from "./ui-state-store";
 import {
@@ -2452,6 +2452,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
                 embedded
                 audience={providerAudience}
                 onOpenDen={openProviderCloudPage}
+                onManageProvider={deviceShare.canShare ? id => platform.openLink(denProviderAccessUrl(cloudSession.baseUrl, id)) : undefined}
                 onOpenModelConnections={() => { void platform.openLink(denDashboardUrl(readDenSettings().baseUrl, "modelConnections")); }}
                 {...cloudGatewayProps}
                 checkDesktopAppRestriction={checkDesktopRestriction}

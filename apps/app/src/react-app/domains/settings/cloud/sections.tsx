@@ -297,6 +297,7 @@ export interface CloudProvidersSectionProps {
   onRefresh: () => void | Promise<void>;
   onRetry: (cloudProviderId: string) => void | Promise<void>;
   onOpenDen?: () => void;
+  onManageProvider?: (id: string) => void;
   onOpenModelConnections?: () => void;
   lastVerifiedAt?: string | number | null;
   additionalRows?: React.ReactNode;
@@ -326,7 +327,7 @@ export function OrganizationShareEmpty({ state, organizationName, onOpenDen }: {
   </div>;
 }
 
-export function CloudProvidersSection({ audience, actionError, actionId, busy, rows, waitingRows = [], onRefresh, onRetry, onOpenDen, onOpenModelConnections, lastVerifiedAt, additionalRows, additionalProviderIds = [], shareEmptyState, openWorkModelsToggle }: CloudProvidersSectionProps) {
+export function CloudProvidersSection({ audience, actionError, actionId, busy, rows, waitingRows = [], onRefresh, onRetry, onOpenDen, onManageProvider, onOpenModelConnections, lastVerifiedAt, additionalRows, additionalProviderIds = [], shareEmptyState, openWorkModelsToggle }: CloudProvidersSectionProps) {
   const { hasActiveOrg, activeOrgName } = useCloudSession();
   const organizationName = activeOrgName || "your organization";
   const verified = lastVerifiedAt ? new Date(lastVerifiedAt) : null;
@@ -336,11 +337,11 @@ export function CloudProvidersSection({ audience, actionError, actionId, busy, r
   if (audience) {
     const visible = [...rows, ...waitingRows].filter(row => row.provider?.source !== "openwork" && row.imported?.source !== "openwork" && row.metaId !== "openwork");
     const count = visible.length + additionalProviderIds.length;
-    const entireTeam = !additionalProviderIds.length && visible.every(row => row.provider?.access?.allMembers);
+    const entireTeam = visible.length > 0 && !additionalProviderIds.length && visible.every(row => row.provider?.access?.allMembers);
     return <section className="space-y-3" aria-labelledby="ai-providers-organization">
       <div className="flex items-center justify-between">
-        <h2 id="ai-providers-organization" className="text-base font-medium">{entireTeam ? "My entire team" : "My team"}</h2>
-        <ProviderActions label="team providers">
+        <h2 id="ai-providers-organization" className="text-base font-medium">{entireTeam ? "My entire organization" : "My organization"}</h2>
+        <ProviderActions label="organization providers">
           <DropdownMenuItem disabled={busy || !hasActiveOrg} onClick={() => void onRefresh()}>Sync now</DropdownMenuItem>
           {onOpenModelConnections ? <DropdownMenuItem onClick={onOpenModelConnections}>My model connections</DropdownMenuItem> : null}
           {onOpenDen ? <DropdownMenuItem onClick={onOpenDen}>Manage in AI Gateway</DropdownMenuItem> : null}
@@ -348,14 +349,18 @@ export function CloudProvidersSection({ audience, actionError, actionId, busy, r
         </ProviderActions>
       </div>
       {actionError ? <SettingsNotice tone="error">{actionError}</SettingsNotice> : null}
-      {!count ? <p className="text-muted-foreground" role="status">{busy ? "Loading team providers…" : !hasActiveOrg ? t("den.choose_org_for_providers") : shareEmptyState?.kind === "locked" ? shareLockedLine(shareEmptyState.managerName, organizationName) : "No team providers yet."}</p> : <ProviderList>
+      {!count ? <p className="text-muted-foreground" role="status">{busy ? "Loading organization providers…" : !hasActiveOrg ? t("den.choose_org_for_providers") : shareEmptyState?.kind === "locked" ? shareLockedLine(shareEmptyState.managerName, organizationName) : "No providers shared with you yet."}</p> : <ProviderList>
         {visible.map(row => {
           const id = row.sourceProviderId ?? row.imported?.sourceProviderId ?? row.provider?.providerId ?? "";
           const access = row.provider?.access?.allMembers ? `Everyone at ${organizationName}` : row.access || `Managed by ${organizationName}`;
           const normal = row.status === "connected" || row.status === "credential_unverified";
           return <AudienceRow key={row.key} team id={id} name={row.name} state={normal ? access : cloudProviderStatusLabel(row.status)}>
             {row.status === "error" && row.provider ? <Button variant="outline" size="sm" disabled={actionId !== null} onClick={() => void onRetry(row.cloudProviderId)}>Retry</Button> : null}
-            {onOpenDen ? <ProviderActions label={row.name}><DropdownMenuItem onClick={onOpenDen}>Manage in AI Gateway</DropdownMenuItem></ProviderActions> : null}
+            {onOpenDen ? <ProviderActions label={row.name}>
+              {onManageProvider && row.cloudProviderId.startsWith("ipr_")
+                ? <DropdownMenuItem onClick={() => onManageProvider(row.cloudProviderId)}>Manage models and access</DropdownMenuItem>
+                : <DropdownMenuItem onClick={onOpenDen}>Manage in AI Gateway</DropdownMenuItem>}
+            </ProviderActions> : null}
           </AudienceRow>;
         })}
         {additionalRows}

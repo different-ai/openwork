@@ -2,30 +2,35 @@
 
 `providerAudience` · cloud and self-hosted · @benjaminshafii · off by default
 
-With the flag off, the picker still adds connections only on this device.
+With the flag off, the picker adds connections only on this device.
 
 ![Original device-only picker](before.png)
 
-Turn the flag on and open Settings → AI Providers. The list separates personal connections from team providers. Only use "My entire team" for known organization-wide access; narrower or unknown grants keep their own labels. Personal connection actions, including sharing an existing key, live in the row menu. Built-in models aren't connections people added.
+With the flag on, open Settings → AI Providers or choose Connect more providers from chat. Both start on Just for me. Personal connections do not require an OpenWork account. Organization overrides apply only after sign-in; the deployment rollout controls the signed-out flow.
 
-![Personal and team providers](settings.png)
+[Open the Settings picker](personal.png)
 
-Choose Add provider. New visits start on Just for me. Personal setup works without an OpenWork account. Signed-out people see the new flow only when the deployment rollout is on; an organization override alone applies after sign-in.
+![Add provider from chat](chat.png)
 
-My entire team offers sign-in or account creation before any key entry. The return link only requests team setup, not a provider or a credential. After sign-in and any organization selection, the picker checks that organization's permissions. No personal key is shared automatically.
+## My entire organization
 
-![Sign in before adding a team provider](sign-in.png)
+People who are signed out can sign in or create an account and resume setup. No personal key is transferred. Den checks who can manage providers. Someone without permission sees who to contact. Providers requiring additional configuration use advanced setup in AI Gateway.
 
-Search covers the full catalog, not just the shortlist. Personal sign-in and API keys use the existing device flows. My entire team checks AI Gateway management access; members see who can help. Providers that need more than one key or custom settings still use advanced setup in AI Gateway.
+![Sign in before adding an organization provider](sign-in.png)
 
-![Personal picker](personal.png)
+Select a provider and a test model. Pasting a key does not submit it. Test connection sends the unsaved key and model to Den's existing test endpoint. AI Gateway sends one short prompt which may cost a few tokens. A rejection or unavailable test blocks saving. A successful test applies to that key and model only; going back requires another test.
 
-In chat, choose Change model → Connect more providers. The same picker opens over the draft. Signing in for team setup resumes that choice in chat. After connecting, choose a model in the picker you started from.
+![Test an unsaved connection](team.png)
 
-![Add provider from the composer](chat.png)
+[Rejected key example](rejected.png)
 
-A manager chooses a provider, completes verification if needed, then enters a new shared key. The key goes directly to the organization's AI Gateway, not into the personal store. Confirming gives all members, including future members, access. Existing personal credentials are not copied or removed. Watch for catalog load errors, rejected writes and delayed sync.
+## Choose access after the test
 
-![Team setup dialog (cropped)](team.png)
+- **Add and open Den** saves an encrypted organization credential with no grants and opens that provider's editor. Pick models and grant access to people or teams there. Until then it won't appear in members' usable providers.
+- **Add for everyone** explicitly grants all current and future organization members access to the provider's supported models. The provider account pays for usage. The success notification links to the same editor to change models and access.
 
-Turning off the feature restores the old settings and picker without changing saved providers or access. To revoke an existing grant, manage it in AI Gateway.
+![Choose models and people or add for everyone](access.png)
+
+The settings list separates personal connections from organization providers. A provider's menu includes Manage models and access for managers. Existing personal credentials do not change. Turning off the flag restores the previous interface without changing stored keys or grants. Revoke grants in AI Gateway.
+
+![Personal and organization providers](settings.png)

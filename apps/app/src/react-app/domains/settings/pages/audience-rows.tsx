@@ -103,7 +103,7 @@ export function PersonalProviders({
       <ProviderActions label={provider.name} disabled={busy || (isClaude ? settings.claudeAgent?.busy : !ready)}>
         {share ? (
           <DropdownMenuItem onClick={() => share(provider)}>
-            Share with {settings.organizationName || "my team"}
+            Share with {settings.organizationName || "my organization"}
           </DropdownMenuItem>
         ) : null}
         {canRemove ? (
