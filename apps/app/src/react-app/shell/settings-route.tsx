@@ -93,6 +93,7 @@ import { createProviderAuthStore, useProviderAuthStoreSnapshot } from "@/react-a
 import ProviderAuthModal, { PROVIDER_LABELS } from "@/react-app/domains/connections/provider-auth/provider-auth-modal";
 import { keylessProviderIds } from "@/react-app/domains/connections/provider-auth/provider-policy";
 import ConnectionsModals from "@/react-app/domains/connections/modals";
+import { ProviderAudiencePicker } from "./provider-audience-picker";
 import { AiSettingsView } from "@/react-app/domains/settings/pages/ai-view";
 import { ORG_OPENWORK_MODELS_PROVIDER_ID, planOpenWorkModelsRow } from "@/react-app/domains/settings/pages/openwork-models-row";
 import { deviceProviders, useLocalProviderEngineStates } from "@/react-app/domains/connections/provider-auth/local-provider-engine-state";
@@ -121,7 +122,7 @@ import { ComputerSharingSection } from "@/react-app/domains/devices/computer-sha
 import { useOrgFeature } from "@/react-app/domains/cloud/use-org-feature";
 import { isOpencodeV2Client } from "@/app/lib/opencode-v2-adapter";
 import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
-import { CloudAccountView } from "@/react-app/domains/settings/pages/cloud-account-view";
+import { CloudAccountView, DenSignedOutPanel } from "@/react-app/domains/settings/pages/cloud-account-view";
 import {
   connectPluginsForComposer,
   EMPTY_CONNECT_CAPABILITY_INVENTORY,
@@ -524,6 +525,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const [workspaceConnectionOverrides, setWorkspaceConnectionOverrides] = useState<Record<string, WorkspaceConnectionState>>({});
   const [legacySelectedWorkspaceId, setLegacySelectedWorkspaceId] = useState(() => navigationWorkspaceId ?? readActiveWorkspaceId() ?? "");
   const selectedWorkspaceId = routeWorkspaceId || legacySelectedWorkspaceId;
+  const providerAudience = useDesktopFeature("providerAudience") && route.tab === "ai";
   const settingsTabBlocked = !props.standaloneExtensions
     && !isSettingsTabAllowed({ tab: route.tab, checkRestriction: checkDesktopRestriction });
 
@@ -1981,13 +1983,22 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     },
   });
   const openProviderCloudPage = deviceShare.resolved && !deviceShare.canShare ? undefined : openProvidersInDen;
+  const [startOnTeam, setStartOnTeam] = useState(false);
+  const teamReturnPath = `${selectedWorkspaceId ? workspaceSettingsRoute(selectedWorkspaceId, "ai") : "/settings/ai"}?add=team`;
+  const returningToTeam = providerAudience && cloudSession.isSignedIn && cloudSession.hasActiveOrg && new URLSearchParams(location.search).get("add") === "team";
   const shareRequested = route.tab === "ai" && new URLSearchParams(location.search).get("share") === "1";
   useEffect(() => {
+    if (returningToTeam && !loading && activeClient && providerAuthSnapshot.providerLoadState.status === "ready") {
+      navigate({ pathname: location.pathname }, { replace: true, state: location.state });
+      setStartOnTeam(true);
+      if (!providerAuthSnapshot.providerAuthModalOpen) handleOpenProviderAuth();
+      return;
+    }
     if (!shareRequested || loading || !activeClient || providerAuthSnapshot.providerLoadState.status !== "ready" || !deviceShare.resolved) return;
     navigate({ pathname: location.pathname }, { replace: true, state: location.state });
     if (deviceShare.firstShareable) deviceShare.open(deviceShare.firstShareable);
     else if (deviceShare.canShare) openProvidersInDen();
-  }, [shareRequested, loading, activeClient, providerAuthSnapshot.providerLoadState.status, deviceShare.resolved, deviceShare.firstShareable, deviceShare.canShare, deviceShare.open, location.pathname, location.state, navigate, openProvidersInDen]);
+  }, [returningToTeam, handleOpenProviderAuth, providerAuthSnapshot.providerAuthModalOpen, shareRequested, loading, activeClient, providerAuthSnapshot.providerLoadState.status, deviceShare.resolved, deviceShare.firstShareable, deviceShare.canShare, deviceShare.open, location.pathname, location.state, navigate, openProvidersInDen]);
   const openworkCloudMcpUrl = connectionsSnapshot.mcpServers.find(
     (server) => server.name === "openwork-cloud",
   )?.config.url ?? null;
@@ -2364,6 +2375,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
           <>
           {deviceShare.dialog}
           <AiSettingsView
+            audience={providerAudience}
+            onLocalModels={() => navigateSettingsPath("ollama")}
             shareRows={deviceShare.rows}
             onShareProvider={deviceShare.open}
             claudeAgent={providerAuthSnapshot.claudeAgent}
@@ -2380,13 +2393,18 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             connectedProviders={connectedProviders}
             disconnectingProviderId={null}
             providerConnectError={providerAuthSnapshot.providerAuthError}
-            providerDisconnectStatus={configActionStatus}
+            providerDisconnectStatus={providerAudience ? null : configActionStatus}
             providerDisconnectError={null}
-            onOpenProviderAuth={handleOpenProviderAuth}
+            onOpenProviderAuth={() => {
+              setStartOnTeam(false);
+              if (providerAudience) markFeatureUsed("providerAudience");
+              handleOpenProviderAuth();
+            }}
             onDisconnectProvider={async (providerId) => {
               const message = await providerAuthStore.disconnectProvider(providerId);
               if (typeof message === "string" && message.trim()) {
-                setConfigActionStatus(message);
+                if (providerAudience) toast.info(message);
+                else setConfigActionStatus(message);
               }
             }}
             canDisconnectProvider={(provider) =>
@@ -2398,7 +2416,10 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
               setEnablingProviderId(providerId);
               try {
                 const message = await providerAuthStore.enableProvider(providerId);
-                if (message.trim()) setConfigActionStatus(message);
+                if (message.trim()) {
+                  if (providerAudience) toast.info(message);
+                  else setConfigActionStatus(message);
+                }
               } catch {
               } finally {
                 setEnablingProviderId(null);
@@ -2428,6 +2449,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
                 runtimeWorkspaceId={runtimeWorkspaceId}
                 key={`${cloudSession.baseUrl}:${cloudSession.activeOrganization?.id ?? "signed-out"}`}
                 embedded
+                audience={providerAudience}
                 onOpenDen={openProviderCloudPage}
                 onOpenModelConnections={() => { void platform.openLink(denDashboardUrl(readDenSettings().baseUrl, "modelConnections")); }}
                 {...cloudGatewayProps}
@@ -2441,7 +2463,11 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
                 }
                 lastSyncError={providerAuthSnapshot.lastSyncError}
                 openworkServerAvailable={Boolean(openworkServerSnapshot.openworkServerClient)}
-                onOpenAccount={openCloudAccountSettings}
+                onOpenAccount={providerAudience && !providerAuthStore.isProviderAddRestricted() ? () => {
+                  setStartOnTeam(true);
+                  markFeatureUsed("providerAudience");
+                  handleOpenProviderAuth();
+                } : openCloudAccountSettings}
                 refreshCloudOrgProviders={providerAuthStore.refreshCloudOrgProviders}
                 serverSync={providerAuthSnapshot.cloudProviderServerSync}
                 shareEmptyState={deviceShare.emptyState}
@@ -2878,6 +2904,16 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       />
 
       <ProviderAuthModal
+        key={providerAudience ? JSON.stringify([cloudSession.baseUrl, cloudSession.user?.id, cloudSession.activeOrganization?.id, runtimeWorkspaceId]) : "default"}
+        renderPicker={providerAudience ? picker => <ProviderAudiencePicker {...picker}
+          key={startOnTeam ? "team" : "personal"}
+          startOnTeam={startOnTeam}
+          signIn={<DenSignedOutPanel {...denSession} teamReturnPath={teamReturnPath} />}
+          onAccount={openCloudAccountSettings}
+          onManage={openProviderCloudPage}
+          allowed={providerId => !isDesktopProviderBlocked({ providerId, checkRestriction: checkDesktopRestriction })}
+          onAdded={providerAuthStore.syncSharedDeviceProvider}
+        /> : undefined}
         open={providerAuthSnapshot.providerAuthModalOpen}
         loading={false}
         submitting={providerAuthSnapshot.providerAuthBusy}
@@ -2917,7 +2953,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         organizationProviderIds={organizationProviderIds}
         organizationProviderCount={cloudSession.isSignedIn ? new Set([...providerAuthSnapshot.cloudOrgProviders.map((provider) => provider.id), ...Object.keys(settingsImportedCloudProviders), ...gatewayConnectProviders.map((provider) => provider.cloudProviderId)]).size : undefined}
         onOpenDen={cloudSession.isSignedIn ? openProvidersInDen : undefined}
-        onClose={() => providerAuthStore.closeProviderAuthModal()}
+        onClose={() => { setStartOnTeam(false); providerAuthStore.closeProviderAuthModal(); }}
       />
       <RenameWorkspaceModal
         open={renameWorkspaceId !== null}

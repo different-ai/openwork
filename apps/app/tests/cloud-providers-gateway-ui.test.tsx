@@ -131,6 +131,15 @@ test("provider metadata uses only public slugs and compact human model names", (
   expect(formatGatewayModelPreview(["gwm_123", " "])).toBeNull();
 });
 
+test("team providers with unknown grants do not promise everyone access", async () => {
+  const [row] = await renderProviders([openAI], { audience: true });
+  expect(host.querySelector("h2")?.textContent).toBe("My team");
+  expect(row.textContent).toContain("Managed by Example team");
+  expect(row.textContent).not.toMatch(/Everyone|Not checked yet|ipr_/);
+  expect(row.querySelector('[aria-label="Manage OW OpenAI"]')).toBeNull();
+  expect(host.querySelector('[aria-label="Manage team providers"]')).not.toBeNull();
+});
+
 test("live OpenAI shows brand and models even when legacy imports fail", async () => {
   const [row] = await renderProviders([openAI], {
     importsUnavailable: true,
@@ -225,7 +234,7 @@ test("a granted provider that needs admin setup is shown in both live and legacy
   expect(await renderProviders([], { serverSync: legacy })).toHaveLength(0);
 });
 
-test("a busy Google Vertex sign-in uses the Gemini logo and can stop waiting", async () => {
+test("a busy Google Vertex sign-in uses the Google Cloud logo and can stop waiting", async () => {
   const [pending] = resolveLiveGatewayConnectProviders([{
     ...missing, name: "Vertex", providerId: "google-vertex", credentialStatus: "member_auth_required",
   }]);
@@ -236,7 +245,7 @@ test("a busy Google Vertex sign-in uses the Gemini logo and can stop waiting", a
     onConnectGatewayProvider: () => {},
     onCancelGatewayConnect,
   });
-  expect(row.querySelector("img")?.getAttribute("src")).toContain("googlegemini");
+  expect(row.querySelector("img")?.getAttribute("src")).toContain("googlecloud");
   expect(row.textContent).not.toContain("IP");
   expect(row.querySelector(".font-mono")?.textContent).toBe("google-vertex");
   expect(button("Waiting for sign-in…").disabled).toBe(true);

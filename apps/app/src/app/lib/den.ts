@@ -3446,6 +3446,28 @@ export function createDenClient(options: {
       }
     },
 
+    async teamProviderCatalog(orgId: string): Promise<DeviceShareOptions> {
+      const response = await requestJson<unknown>(baseUrls, "/v1/inference-providers/device-share-options?catalog=shareable", {
+        token, organizationId: orgId, cache: "no-store",
+      });
+      return deviceShareOptionsSchema.parse(response);
+    },
+
+    async addTeamProvider(orgId: string, provider: { id: string; name: string }, key: string) {
+      const response = await requestJson<unknown>(baseUrls, "/v1/inference-providers", {
+        method: "POST", token, organizationId: orgId,
+        body: {
+          providerId: provider.id, name: provider.name, credential: { kind: "api_key", secret: key },
+          allMembers: true, shareFromDevice: true,
+        },
+      });
+      const created = isRecord(response) ? response.inferenceProvider : null;
+      if (!isRecord(created) || typeof created.id !== "string" || !created.id) {
+        throw new DenApiError(502, "share_unconfirmed", "Could not confirm the new provider.");
+      }
+      return { inferenceProviderId: created.id, name: provider.name };
+    },
+
     async getDeviceShareOptions(orgId: string, providerIds: readonly string[]): Promise<DeviceShareOptions | null> {
       try {
         const payload = await requestJson<unknown>(baseUrls, `/v1/inference-providers/device-share-options?providerIds=${encodeURIComponent(providerIds.join(","))}`, {

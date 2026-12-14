@@ -1,0 +1,227 @@
+import { useState, type ReactNode } from "react";
+import { Ellipsis } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { ProviderIcon } from "@/react-app/design-system/provider-icon";
+import {
+  CLAUDE_AGENT_PROVIDER_ID,
+  CLAUDE_CODE_NAME,
+  claudeAgentConnected,
+  claudeAgentProblem,
+} from "@/app/lib/claude-agent";
+import { t } from "@/i18n";
+import type { AiSettingsViewProps, ConnectedProvider } from "./ai-view";
+import { ProviderList } from "./provider-rows";
+
+export function ProviderActions({ label, children, disabled }: { label: string; children: ReactNode; disabled?: boolean }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            disabled={disabled}
+            aria-label={`Manage ${label}`}
+            className="text-muted-foreground"
+          />
+        }
+      >
+        <Ellipsis />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">{children}</DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+export function AudienceRow({
+  id,
+  name,
+  state,
+  children,
+  team,
+  testId,
+}: {
+  id: string;
+  name: string;
+  state: ReactNode;
+  children?: ReactNode;
+  team?: boolean;
+  testId?: string;
+}) {
+  return (
+    <div
+      data-testid={testId}
+      data-provider-scope={team ? "organization" : "device"}
+      className="flex min-h-12 items-center gap-3 px-4 py-2"
+    >
+      <ProviderIcon providerId={id} providerName={name} size={20} />
+      <div className="flex min-w-0 flex-1 flex-col gap-x-3 @md/settings:flex-row @md/settings:items-center @md/settings:justify-between">
+        <span className="truncate font-medium" title={name}>
+          {name}
+        </span>
+        <span className="min-w-0 break-words text-muted-foreground">{state}</span>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+export function PersonalProviders({
+  settings,
+  local,
+  rejected,
+}: {
+  settings: AiSettingsViewProps;
+  local: ConnectedProvider[];
+  rejected: (id: string) => boolean;
+}) {
+  const [removing, setRemoving] = useState<ConnectedProvider | null>(null);
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const busy = pending || settings.busy || settings.providerAuthBusy || settings.disconnectingProviderId !== null;
+  const ready = settings.providerLoadState.status === "ready";
+  const claude = claudeAgentConnected(settings.claudeAgent);
+  const problem = claudeAgentProblem(settings.claudeAgent);
+  const disabled = settings.onEnableProvider ? (settings.disabledProviders ?? []) : [];
+  const state = (provider: ConnectedProvider) => {
+    const engine = settings.localProviderStates?.get(provider.id);
+    if (engine === "managed_by_organization") return "Managed by your organization";
+    if (engine === "not_on_engine") return "Unavailable on this device";
+    if (rejected(provider.id))
+      return provider.source === "env" ? "Update the environment key and restart" : "Key not accepted";
+    if (provider.source === "env") return t("settings.managed_by_env");
+    if (provider.source === "api") return "API key saved on this device";
+    return "Configured on this device";
+  };
+  const menu = (provider: ConnectedProvider, isClaude = false) => {
+    const share = settings.shareRows?.get(provider.id)?.state === "shareable" && settings.onShareProvider;
+    const canRemove = isClaude || settings.canDisconnectProvider(provider);
+    if (!share && !canRemove) return null;
+    return (
+      <ProviderActions label={provider.name} disabled={busy || (isClaude ? settings.claudeAgent?.busy : !ready)}>
+        {share ? (
+          <DropdownMenuItem onClick={() => share(provider)}>
+            Share with {settings.organizationName || "my team"}
+          </DropdownMenuItem>
+        ) : null}
+        {canRemove ? (
+          <DropdownMenuItem
+            variant="destructive"
+            onClick={() => {
+              setFailed(false);
+              setRemoving(provider);
+            }}
+          >
+            Disconnect
+          </DropdownMenuItem>
+        ) : null}
+      </ProviderActions>
+    );
+  };
+  if (!claude && !local.length && !disabled.length)
+    return ready ? <p className="text-sm text-muted-foreground">No personal providers yet.</p> : null;
+  return (
+    <>
+      <ProviderList>
+        {claude ? (
+          <AudienceRow
+            id="anthropic"
+            name={CLAUDE_CODE_NAME}
+            testId="local-provider-claude-agent"
+            state={
+              problem
+                ? "Sign in again"
+                : settings.claudeAgent?.verified
+                  ? "Signed in on this device"
+                  : "Configured on this device"
+            }
+          >
+            {problem && settings.onOpenClaudeAgent ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy || !settings.canAddProviders}
+                onClick={() => void settings.onOpenClaudeAgent?.()}
+              >
+                Sign in
+              </Button>
+            ) : null}
+            {menu({ id: CLAUDE_AGENT_PROVIDER_ID, name: CLAUDE_CODE_NAME }, true)}
+          </AudienceRow>
+        ) : null}
+        {local.map((provider) => (
+          <AudienceRow
+            key={provider.id}
+            id={provider.id}
+            name={provider.name}
+            state={state(provider)}
+            testId={`local-provider-${provider.id}`}
+          >
+            {rejected(provider.id) && provider.source !== "env" && settings.onReplaceProviderKey ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || !ready || !settings.canAddProviders}
+                onClick={() => void settings.onReplaceProviderKey?.(provider.id)}
+              >
+                Replace key
+              </Button>
+            ) : null}
+            {menu(provider)}
+          </AudienceRow>
+        ))}
+        {disabled.map((provider) => (
+          <AudienceRow key={provider.id} id={provider.id} name={provider.name} state="Turned off">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || !!settings.enablingProviderId}
+              onClick={() => void settings.onEnableProvider?.(provider.id)}
+            >
+              Turn on
+            </Button>
+          </AudienceRow>
+        ))}
+      </ProviderList>
+      <Dialog
+        open={!!removing}
+        onOpenChange={(open) => {
+          if (!open && !pending) setRemoving(null);
+        }}
+      >
+        <DialogContent showCloseButton={!pending}>
+          <DialogTitle>Disconnect {removing?.name}?</DialogTitle>
+          <DialogDescription>
+            This removes your personal connection from this device. Team connections won’t change.
+          </DialogDescription>
+          {failed ? <p role="alert">Couldn’t disconnect this provider. Try again.</p> : null}
+          <DialogFooter>
+            <Button variant="ghost" disabled={pending} onClick={() => setRemoving(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={busy || !removing}
+              onClick={async () => {
+                if (!removing) return;
+                setPending(true);
+                try {
+                  await settings.onDisconnectProvider(removing.id);
+                  setRemoving(null);
+                } catch {
+                  setFailed(true);
+                } finally {
+                  setPending(false);
+                }
+              }}
+            >
+              Disconnect
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
