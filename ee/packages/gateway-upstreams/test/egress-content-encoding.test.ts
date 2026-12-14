@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { once } from "node:events"
 import { createServer, type RequestListener } from "node:http"
-import type { AddressInfo } from "node:net"
+import type { AddressInfo, Socket } from "node:net"
 import { test } from "node:test"
 import { brotliCompressSync, createBrotliCompress, createGzip, deflateSync, gzipSync } from "node:zlib"
 import { createInferenceEgressFetch } from "../src/egress.js"
@@ -83,6 +83,49 @@ for (const [label, body] of [["corrupt", Buffer.from("not gzip")], ["truncated",
     }, (_req, res) => res.writeHead(200, { "content-encoding": "gzip" }).end(body))
   })
 }
+
+for (const [failure, wire] of [
+  ["a corrupt outer Brotli layer", Buffer.from([0xff, 0xff, 0xff])],
+  ["a truncated inner gzip layer", brotliCompressSync(gzipSync(payload).subarray(0, -4))],
+] as const) {
+  test(`layered egress rejects ${failure} and closes the upstream socket`, { timeout: 5_000 }, async ({ signal }) => {
+    const closed = Promise.withResolvers<void>()
+    await withUpstream(async (fetch, origin) => {
+      const response = await fetch(origin, { signal })
+      assert.equal(response.headers.get("content-encoding"), null)
+      await assert.rejects(response.arrayBuffer())
+      await closed.promise
+    }, (req, res) => {
+      req.socket.once("close", () => closed.resolve())
+      res.writeHead(200, { "content-encoding": "gzip, br" }).end(wire)
+    })
+  })
+}
+
+test("layered egress rejects a socket interruption after emitting decoded bytes", { timeout: 5_000 }, async ({ signal }) => {
+  const upstreamSocket = Promise.withResolvers<Socket>()
+  const wire = brotliCompressSync(gzipSync(payload))
+  await withUpstream(async (fetch, origin) => {
+    const response = await fetch(origin, { signal })
+    assert.equal(response.headers.get("content-encoding"), null)
+    const reader = response.body!.getReader()
+    assert.deepEqual(Buffer.from((await reader.read()).value!), payload)
+
+    const socket = await upstreamSocket.promise
+    const closed = once(socket, "close")
+    socket.destroy()
+    await assert.rejects(async () => {
+      let chunk = await reader.read()
+      while (!chunk.done) chunk = await reader.read()
+    })
+    await closed
+  }, (req, res) => {
+    upstreamSocket.resolve(req.socket)
+    // A complete coding stack was sent, but the advertised HTTP body is still incomplete.
+    res.writeHead(200, { "content-encoding": "gzip, br", "content-length": wire.length + 1 })
+    res.write(wire)
+  })
+})
 
 test("cancelling a layered decode closes the upstream HTTP response before EOF", { timeout: 5_000 }, async () => {
   const wireClosed = Promise.withResolvers<void>()

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { brotliCompressSync, gzipSync } from "node:zlib"
-import { representationHeaders, withEncodingUpstream } from "./fixtures/encoding-http.js"
+import { assertRewrittenHeaders, representationHeaders, withEncodingUpstream } from "./fixtures/encoding-http.js"
 import { Hono } from "hono"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import type { GatewayAccessRow } from "../src/provider-access.js"
@@ -202,6 +202,24 @@ test("any other refusal reaches the caller unchanged, with no second attempt", a
   assert.equal(response.status, 400)
   assert.deepEqual(await response.json(), refusal)
   assert.equal(sent.length, 1)
+})
+
+test("JSON errors with malformed UTF-8 still normalize reserved fields and representation headers", async () => {
+  const bytes = Buffer.concat([
+    Buffer.from('{"source":"openwork_gateway","error":{"source":"openwork_gateway","code":"openwork_gateway_fixture","type":"usage_limit_error","message":"invalid '),
+    Buffer.from([0xc3, 0x28]),
+    Buffer.from('"}}'),
+  ])
+  const { send } = app({ savedLimit: null, realLimit: 0, refusal: null, respond: async () => new Response(bytes, {
+    status: 422, headers: { ...representationHeaders, "content-type": "application/json", "retry-after": "3" },
+  }) })
+  const response = await send(null)
+  assert.equal(response.status, 422)
+  assert.deepEqual(await response.json(), {
+    error: { code: "upstream_error", type: "upstream_error", message: "invalid \ufffd(" },
+  })
+  assertRewrittenHeaders(response)
+  assert.equal(response.headers.get("retry-after"), "3")
 })
 
 test("unparsed identity error bytes preserve their original representation", async () => {

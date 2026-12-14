@@ -573,7 +573,7 @@ async function relayErrorResponse(upstream: Response, protocol: GatewayRequestPr
     let body: unknown
     let parsed = false
     try {
-      body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
+      body = JSON.parse(new TextDecoder().decode(bytes))
       parsed = true
     } catch { body = null }
     const usage = parseJsonUsage(protocol, body, trueFoundry)
