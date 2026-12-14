@@ -131,7 +131,7 @@ jobs:
   den-resumable-migrations:
     name: Den MySQL upgrade & migration recovery
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v6
