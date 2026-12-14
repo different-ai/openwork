@@ -119,6 +119,7 @@ import { PrivateValues, RememberedFileSends, RememberedFileSharing } from "@/rea
 import { DevicesView } from "@/react-app/domains/settings/pages/devices-view";
 import { ComputerSharingSection } from "@/react-app/domains/devices/computer-sharing-section";
 import { useOrgFeature } from "@/react-app/domains/cloud/use-org-feature";
+import { isOpencodeV2Client } from "@/app/lib/opencode-v2-adapter";
 import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
 import { CloudAccountView } from "@/react-app/domains/settings/pages/cloud-account-view";
 import {
@@ -1244,13 +1245,17 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
 
   const [libraryCommands, setLibraryCommands] = useState<LibraryCommandItem[]>([]);
   const [libraryAgents, setLibraryAgents] = useState<LibraryAgentItem[]>([]);
+  const pluginAgents = useOrgFeature("pluginAgents");
+  const agentClient = chatEngine.client ?? opencodeClient;
   const loadLibraryLists = useCallback(async () => {
-    if (opencodeClient) {
+    if (opencodeClient && agentClient) {
       try {
         const [commands, agents] = await Promise.all([
           listCommands(opencodeClient, selectedWorkspaceRoot || undefined),
-          opencodeClient.app.agents()
-            .then((result) => unwrap(result))
+          (async () => {
+            if (pluginAgents && isOpencodeV2Client(agentClient)) await agentClient.refreshPluginAgents();
+            return unwrap(await agentClient.app.agents());
+          })()
             .catch(() => []),
         ]);
         setLibraryCommands(libraryCommandsFromSlashOptions(commands));
@@ -1264,7 +1269,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       setLibraryAgents([]);
     }
     await refreshConnectCapabilities({ force: true });
-  }, [opencodeClient, refreshConnectCapabilities, selectedWorkspaceRoot]);
+  }, [agentClient, opencodeClient, pluginAgents, refreshConnectCapabilities, selectedWorkspaceRoot]);
   useEffect(() => {
     void loadLibraryLists();
   }, [loadLibraryLists]);

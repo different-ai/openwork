@@ -291,7 +291,7 @@ function sectionModel(input: PlusMenuInput, section: PlusMenuSection, query: str
 
 function pluginModel(input: PlusMenuInput, pluginId: string, query: string): PlusMenuModel {
   const plugin = input.plugins.find((entry) => entry.pluginId === pluginId);
-  const files = plugin?.files ?? [];
+  const files = (plugin?.files ?? []).filter(file => !file.agentId || input.agents.some(agent => agent.name === file.agentId));
   const items = query ? rank(query, files, pluginFileEntry, pluginFileItem).items : files.map((file) => pluginFileItem(file));
   const groups: PlusMenuGroup[] = items.length ? [{ id: "plugin-files", items }] : [];
   return { noMatches: Boolean(query) && items.length === 0, groups: [...groups, { id: "manage", items: [manageItem("plugins")] }] };

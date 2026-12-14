@@ -106,6 +106,14 @@
       "development": "./src/openwork-affordance.ts",
       "default": "./src/openwork-affordance.ts"
     },
+    "./plugin-agents": {
+      "types": {
+        "openwork-build": "./dist/types/src/plugin-agents.d.ts",
+        "default": "./src/plugin-agents.ts"
+      },
+      "development": "./src/plugin-agents.ts",
+      "default": "./src/plugin-agents.ts"
+    },
     "./openwork-context": {
       "types": {
         "openwork-build": "./dist/types/src/openwork-context.d.ts",

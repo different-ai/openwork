@@ -135,7 +135,7 @@ import {
 } from "../library-sharing";
 import { ProviderIcon } from "../../../design-system/provider-icon";
 import { librarySignInBrand, type LibraryModelProvider } from "../library-models";
-import { seededConnectorDraft } from "../../session/surface/composer/connector-token";
+import { libraryChatDraft, pluginChat, type LibraryChat } from "../library-chat";
 import { useStartSeededChat } from "../../../shell/use-start-seeded-chat";
 import { libraryConnectorCues } from "../library-connector-cues";
 import { useLibraryCloud, type LibraryEditableSkill, type LibraryShareTarget } from "../use-library-cloud";
@@ -178,6 +178,7 @@ export type SkillItem = {
   origin?: "local" | "openwork-connect";
   marketplaceName?: string;
   pluginName?: string;
+  connectCapabilityName?: string;
 };
 
 const getSkillHiddenId = (skill: SkillItem) => `skill:${skill.name}`;
@@ -613,12 +614,9 @@ export function McpView(props: McpViewProps) {
   });
   const libraryDirectory = libraryCloud.directory;
   const startSeededChat = useStartSeededChat();
-  const chatWith = (chips: { skills?: string[]; connectors?: string[] }) => {
-    const draft = [
-      ...(chips.skills ?? []).map((name) => `[skill ${name}]`),
-      ...(chips.connectors ?? []).map((name) => seededConnectorDraft({ connector: name, prompt: "" }).trim()),
-    ].join(" ");
-    return draft ? () => startSeededChat(`${draft} `) : undefined;
+  const chatWith = (chat: LibraryChat) => {
+    const draft = libraryChatDraft(chat);
+    return draft || chat.agent ? () => startSeededChat(draft, chat.agent) : undefined;
   };
   const shareOwned = (pluginId: string | undefined) =>
     pluginId && libraryCloud.ownedPluginIds.has(pluginId) && libraryCloud.pluginById.has(pluginId)
@@ -901,10 +899,10 @@ export function McpView(props: McpViewProps) {
   };
 
   const openPluginFile = (plugin: CloudImportedPlugin, file: CloudImportedPluginFile) => {
-    const preferred = libraryPluginFilePreferredDetailId(file);
+    const preferred = file.agentId ? null : libraryPluginFilePreferredDetailId(file);
     if (preferred) {
       const resolved = resolveExtensionDetailTarget(preferred, libraryDetailLists);
-      if (resolved) {
+      if (resolved && (resolved.kind !== "skill" || resolved.skill.connectCapabilityName === file.connectCapabilityName)) {
         openDetail(resolved, plugin);
         return;
       }
@@ -1329,7 +1327,7 @@ export function McpView(props: McpViewProps) {
               props.uninstallSkill?.(detailSkill.name);
               closeDetail();
             } : undefined}
-            onChat={chatWith({ skills: [detailSkill.name] })}
+            onChat={chatWith({ skills: [detailSkill] })}
             onHide={() => setOpenWorkExtensionHidden(getSkillHiddenId(detailSkill), true)}
             onShow={() => setOpenWorkExtensionHidden(getSkillHiddenId(detailSkill), false)}
           />
@@ -1472,11 +1470,7 @@ export function McpView(props: McpViewProps) {
         const marketplaceName = detailPlugin.files.find((file) => file.marketplaceName)?.marketplaceName;
         const cloudItem = libraryCloud.pluginById.get(detailPlugin.pluginId);
         const pluginTaxonomy = cloudItem ? libraryCloudItemTaxonomy(cloudItem.componentKinds, cloudItem.componentCount) : "plugin";
-        const filesOfKind = (kind: string) => detailPlugin.files
-          .filter((file) => libraryPluginFileKind(file.objectType) === kind)
-          .map((file) => libraryPluginFileDisplayName(file));
-        const pluginSkills = filesOfKind("skill");
-        const pluginConnectors = filesOfKind("mcp");
+        const chat = pluginChat(detailPlugin.files, installedAgents);
         return (
           <ExtensionDetailModal
             open={!!detailPlugin}
@@ -1509,10 +1503,7 @@ export function McpView(props: McpViewProps) {
               };
             })}
             configSlot={openInDenAction({ id: `marketplace:installed:${detailPlugin.pluginId}`, pluginId: detailPlugin.pluginId })}
-            onChat={chatWith({
-              skills: pluginSkills.length === 0 && pluginTaxonomy === "skill" ? [detailPlugin.name] : pluginSkills,
-              connectors: pluginConnectors,
-            })}
+            onChat={chatWith(chat)}
             onShare={shareOwned(detailPlugin.pluginId)}
             onUninstall={props.removeCloudPlugin && props.hasLocalPluginCopy?.(detailPlugin.pluginId) ? () => {
               void props.removeCloudPlugin?.(detailPlugin.pluginId);
@@ -1528,6 +1519,8 @@ export function McpView(props: McpViewProps) {
       {detailPluginFile ? (() => {
         const { plugin, file } = detailPluginFile;
         const kind = libraryPluginFileKind(file.objectType);
+        const chat = pluginChat([file], installedAgents);
+        const agent = file.agentId ? installedAgents.find(item => item.name === file.agentId) : undefined;
         const taxonomy = kind === "skill" || kind === "command" || kind === "agent" || kind === "mcp" || kind === "app"
           ? kind
           : "plugin";
@@ -1539,11 +1532,11 @@ export function McpView(props: McpViewProps) {
             breadcrumbs={detailBreadcrumbs}
             backLabel={plugin.name}
             name={libraryPluginFileDisplayName(file)}
-            description={file.connectCapabilityName
-              ? `Provided by ${plugin.name}.`
-              : `From ${plugin.name}.`}
+            description={file.description ?? (file.connectCapabilityName ? `Provided by ${plugin.name}.` : `From ${plugin.name}.`)}
+            contentPreview={file.agentInstructions}
             taxonomy={taxonomy}
-            connected={true}
+            connected={kind !== "agent" || Boolean(chat.agent)}
+            disconnectedLabel={agent?.mode === "subagent" ? t("extensions.detail_subagent") : t("extensions.detail_agent_unavailable")}
             facts={[
               { label: t("extensions.detail_fact_plugin"), value: plugin.name },
               ...(file.marketplaceName
@@ -1551,11 +1544,7 @@ export function McpView(props: McpViewProps) {
                 : []),
             ]}
             configSlot={openInDenAction({ id: `marketplace:installed:${plugin.pluginId}`, pluginId: plugin.pluginId })}
-            onChat={kind === "skill"
-              ? chatWith({ skills: [libraryPluginFileDisplayName(file)] })
-              : kind === "mcp"
-                ? chatWith({ connectors: [libraryPluginFileDisplayName(file)] })
-                : undefined}
+            onChat={chatWith(chat)}
           />
         );
       })() : null}

@@ -7,6 +7,7 @@ export { createAgentMcpServer, AGENT_MCP_INSTRUCTIONS, LEGACY_AGENT_MCP_INSTRUCT
 import { APP_STARTER_RESOURCE_ROOT, appAuthoringStarter, registerAppStarterResources } from "./app-authoring-starter.js"
 import type { BuildAnAppSkillOptions } from "./build-an-app-skill.js"
 import type { McpAppStorage } from "@openwork/types/mcp-app"
+import { PLUGIN_AGENT_INDEX } from "@openwork/types/plugin-agents"
 import { startMcpAppTiming } from "@openwork/types/mcp-app-timing"
 import {
   McpServer,
@@ -48,7 +49,7 @@ import {
   type CapabilityMatch,
 } from "./search.js"
 import { mcpMemberForToken, resolveMcpMember, resolveMcpMemberIdentity } from "./external-capabilities.js"
-import { executeMarketplaceCapability, listAccessibleMarketplaceSkillDescriptors, listAccessibleMarketplaceSkillSources, parseMarketplaceCapabilityName, readMarketplaceSkillFiles, type RemoteSkillDescriptor } from "./marketplace-capabilities.js"
+import { executeMarketplaceCapability, listAccessiblePluginAgents, listAccessibleMarketplaceSkillDescriptors, listAccessibleMarketplaceSkillSources, parseMarketplaceCapabilityName, readMarketplaceSkillFiles, type RemoteSkillDescriptor } from "./marketplace-capabilities.js"
 import { findSkillFile, registerSkillsExtension, resolveSkills, type ResolvedSkill } from "./skills-extension.js"
 import { readSkillFileBytes } from "../skill-file-blobs.js"
 import { skillFileMimeType, skillFileText } from "../skill-files.js"
@@ -881,6 +882,16 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
         ...(appServersEnabled && connectMcpAppHostSupported ? { apps: await loadMcpApps() } : {}),
         connections: await readyExternalMcpConnectionsForMember(indexCandidates, memberIdentity.orgMembershipId),
         publicOrigin: redirectUriBase,
+      })
+    }
+    const agentsUri = PLUGIN_AGENT_INDEX
+    if (memberIdentity && !agentExecution && !capabilityContext.limitedAgentRun && organizationFeatures.pluginAgents
+      && (method === "resources/list" || requestInfo.resourceUri === agentsUri)) {
+      server.registerResource("plugin-agents", agentsUri, {
+        title: "Shared plugin agents", mimeType: "application/json",
+      }, async () => {
+        const agents = await listAccessiblePluginAgents({ organizationId, member: memberIdentity })
+        return { contents: [{ uri: agentsUri, mimeType: "application/json", text: JSON.stringify({ agents }) }] }
       })
     }
     if (resourceFamilies.skills) {
