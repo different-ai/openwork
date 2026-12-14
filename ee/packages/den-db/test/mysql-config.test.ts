@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { parseMySqlConnectionConfig } from "../src/mysql-config.ts"
+import { mysqlConnectionConfigFromEnv, parseMySqlConnectionConfig } from "../src/mysql-config.ts"
 
 test("parses a Cloud SQL Unix socket from DATABASE_URL", () => {
   assert.deepEqual(
@@ -28,6 +28,52 @@ test("keeps TCP database URLs unchanged", () => {
     database: "openwork_den",
     ssl: undefined,
   })
+})
+
+test("DATABASE_URL takes precedence over discrete fields and is trimmed", () => {
+  const databaseUrl = "mysql://openwork:secret@db.example.test:3307/openwork_den?sslmode=verify-full"
+  assert.deepEqual(
+    mysqlConnectionConfigFromEnv({ DATABASE_URL: ` ${databaseUrl} `, DATABASE_HOST: "ignored", DATABASE_PORT: "invalid" }),
+    parseMySqlConnectionConfig(databaseUrl),
+  )
+})
+
+const discreteEnv = { DATABASE_HOST: " db.example.test ", DATABASE_USERNAME: " openwork ", DATABASE_NAME: " openwork_den " }
+
+test("discrete fields are trimmed with a default port and verified TLS", () => {
+  assert.deepEqual(mysqlConnectionConfigFromEnv({ ...discreteEnv, DATABASE_URL: " ", DATABASE_PORT: " " }), {
+    host: "db.example.test",
+    port: 3306,
+    user: "openwork",
+    password: "",
+    database: "openwork_den",
+    ssl: { rejectUnauthorized: true },
+  })
+  assert.equal(mysqlConnectionConfigFromEnv({ ...discreteEnv, DATABASE_PORT: " 3307 " }).port, 3307)
+})
+
+test("discrete passwords preserve whitespace and allow empty or absent values", () => {
+  for (const password of [" secret ", " ", "", undefined]) {
+    assert.equal(mysqlConnectionConfigFromEnv({ ...discreteEnv, DATABASE_PASSWORD: password }).password, password ?? "")
+  }
+})
+
+test("discrete configuration requires host, username and database", () => {
+  for (const key of Object.keys(discreteEnv)) {
+    for (const value of [undefined, " "]) {
+      assert.throws(() => mysqlConnectionConfigFromEnv({ ...discreteEnv, [key]: value }), {
+        message: "Provide DATABASE_URL, or DATABASE_HOST/DATABASE_USERNAME/DATABASE_PASSWORD/DATABASE_NAME.",
+      })
+    }
+  }
+})
+
+test("discrete ports must be positive integers", () => {
+  for (const port of ["0", "-1", "1.5", "invalid", "Infinity"]) {
+    assert.throws(() => mysqlConnectionConfigFromEnv({ ...discreteEnv, DATABASE_PORT: port }), {
+      message: "DATABASE_PORT must be a positive integer",
+    })
+  }
 })
 
 const ssl = (query: string) => parseMySqlConnectionConfig(`mysql://openwork:secret@db.example.test:3306/openwork_den?${query}`).ssl

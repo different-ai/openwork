@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { readMigrationFiles } from "drizzle-orm/migrator"
-import { parseMySqlConnectionConfig } from "../src/mysql-config.ts"
+import { mysqlConnectionConfigFromEnv } from "../src/mysql-config.ts"
 import { ensureSchemaRepairs, preflightSupplementaryTextRepair } from "../src/schema-repairs.ts"
 import { supplementaryTextRepairOptionsFromEnv } from "./supplementary-text-options.ts"
 import { ensureFreshDatabaseUsesUtf8mb4 } from "./fresh-database-charset.ts"
@@ -22,37 +22,6 @@ const scriptPath = fileURLToPath(import.meta.url)
 const distDir = path.resolve(path.dirname(scriptPath), "..")
 const migrationsFolder = path.join(distDir, "drizzle")
 const currentSchemaPath = path.join(distDir, "current-schema.sql")
-
-function mysqlConnectionConfigFromEnv(): ReturnType<typeof parseMySqlConnectionConfig> {
-  const databaseUrl = process.env.DATABASE_URL?.trim()
-  if (databaseUrl) {
-    return parseMySqlConnectionConfig(databaseUrl)
-  }
-
-  const host = process.env.DATABASE_HOST?.trim()
-  const user = process.env.DATABASE_USERNAME?.trim()
-  const password = process.env.DATABASE_PASSWORD ?? ""
-  const database = process.env.DATABASE_NAME?.trim()
-  const portValue = process.env.DATABASE_PORT?.trim()
-  const port = portValue ? Number(portValue) : 3306
-
-  if (!host || !user || !database) {
-    throw new Error("Provide DATABASE_URL, or DATABASE_HOST/DATABASE_USERNAME/DATABASE_PASSWORD/DATABASE_NAME.")
-  }
-
-  if (!Number.isInteger(port) || port <= 0) {
-    throw new Error("DATABASE_PORT must be a positive integer")
-  }
-
-  return {
-    host,
-    port,
-    user,
-    password,
-    database,
-    ssl: { rejectUnauthorized: true },
-  }
-}
 
 function splitSqlStatements(sql: string) {
   return sql
@@ -153,7 +122,7 @@ export async function bootstrapDenDb() {
     await recoverAdministratorsFromEnv()
     return
   }
-  const executor = await createMysqlExecutor({ ...mysqlConnectionConfigFromEnv(), ...bootstrapMigrationSqlOptions })
+  const executor = await createMysqlExecutor({ ...mysqlConnectionConfigFromEnv(process.env), ...bootstrapMigrationSqlOptions })
   const log = console.log
   try {
     await withMigrationLock(executor, { advisoryLock: true, log }, async () => {
