@@ -132,7 +132,7 @@ describe("anonymous device deployment discovery", () => {
     } finally { fetch.mockRestore(); }
   });
 
-  test("each stalled anonymous read has a finite deadline inside the prepare budget", async () => {
+  test("each stalled anonymous read has a finite deadline inside the startup network budget", async () => {
     const fetch = spyOn(globalThis, "fetch").mockImplementation((_url, init) => new Promise((_resolve, reject) => {
       const signal = init?.signal;
       if (!signal) throw new Error("Discovery must carry an abort signal");

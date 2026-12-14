@@ -11,6 +11,7 @@ import {
   type RemoteSessionTailResponse,
 } from "@openwork/types/den/remote-sessions";
 import { memberSandboxStatusSchema } from "@openwork/types/den/sandbox-organizations";
+import { DenActivationError } from "./den-activation-error";
 import { builtMcpAppCatalogSchema, type BuiltMcpAppCatalogEntry } from "./built-mcp-app-catalog";
 import {
   normalizeDesktopConfig,
@@ -1051,11 +1052,12 @@ export async function resolveDenBaseUrlsForDestination(
       return { baseUrl: result.webOrigin, apiBaseUrl: result.apiOrigin, approvalToken: result.approvalToken };
     }
     if (result.status === "declined") {
-      throw Object.assign(new Error("Linking was cancelled."), { code: "activation_declined" });
+      throw new DenActivationError("activation_declined", "Linking was cancelled.");
     }
-    throw new Error(result.message ?? (result.status === "invalid"
-      ? "Enter a valid OpenWork server address."
-      : "Open OpenWork and try again."));
+    if (result.status === "invalid") {
+      throw new DenActivationError("activation_invalid", result.message ?? "Enter a valid OpenWork server address.");
+    }
+    throw new DenActivationError("activation_unavailable", result.message ?? "Open OpenWork and try again.");
   }
   const resolved = resolveDenBaseUrls(input);
   if (input.apiBaseUrl || !isDesktopRuntime()) {

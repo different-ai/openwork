@@ -14,7 +14,7 @@ function harness(input: { enabled?: boolean; signedIn?: boolean; start?: Respons
   const responses = [...(input.responses ?? [])];
   const starts = [...(input.starts ?? [])];
   const enroll = mock(input.enroll ?? (async () => identity));
-  const prepare = mock(async () => input.enabled === false ? null : destination);
+  const prepare = mock(async () => destination);
   const flow = createDesktopDeviceLogin({
     isSignedIn: () => input.signedIn === true,
     beginEnrollment() {
@@ -22,6 +22,7 @@ function harness(input: { enabled?: boolean; signedIn?: boolean; start?: Respons
       return { activate: () => attempt === generation, isCurrent: () => attempt === generation, cancel: () => { if (attempt === generation) generation++; } };
     },
     prepare,
+    discover: async () => input.enabled !== false,
     enroll,
     now: () => clock,
     sleep: (ms, signal) => new Promise((resolve, reject) => {

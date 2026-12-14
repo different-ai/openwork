@@ -81,7 +81,7 @@ test("reports a declined desktop activation as cancelled without writing setting
     throw new Error("Error invoking remote method 'openwork:desktop:invoke': Error: activation_declined: Activation was cancelled.");
   });
 
-  expect(await enroll()).toEqual({ ok: false, error: "Linking was cancelled.", grantConsumed: true, stale: false });
+  expect(await enroll()).toEqual({ ok: false, error: "Linking was cancelled.", grantConsumed: true, stale: false, activationErrorCode: "activation_declined" });
   expect(save).toHaveBeenCalledTimes(1);
   expect(readDenBootstrapConfig()).toMatchObject(previousBootstrap);
   expect(readDenSettings().authToken).toBe("previous-session");

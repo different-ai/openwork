@@ -3107,12 +3107,13 @@ async function handleDesktopInvoke(event, command, ...args) {
   try {
     return await handler(event, ...args);
   } catch (error) {
-    const message = desktopErrorMessageWithCauses(error);
     // Electron only carries the message of an invoke rejection to the renderer.
-    const prefix = command === "setDesktopBootstrapConfig" && error?.code === "activation_declined"
-      ? "activation_declined: "
-      : "";
-    throw new Error(prefix + message, { cause: error });
+    // Send the typed recovery copy, without any internal cause details.
+    if (command === "setDesktopBootstrapConfig"
+      && ["activation_declined", "activation_invalid", "activation_unavailable"].includes(error?.code)) {
+      throw new Error(`${error.code}: ${error.message}`);
+    }
+    throw new Error(desktopErrorMessageWithCauses(error), { cause: error });
   }
 }
 

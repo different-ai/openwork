@@ -5,6 +5,7 @@ import {
   resolveDenBaseUrls,
   resolveDenBaseUrlsForDestination,
 } from "./den";
+import { DenActivationError } from "./den-activation-error";
 import { beginDenEnrollment, commitDenEnrollment } from "./den-handoff";
 import { createDesktopDeviceLogin, DeviceLoginDiscoveryUnavailable, DeviceLoginRequestRefused, type DeviceLoginStartOptions } from "./device-login-flow";
 import { desktopFetchViaMain, readDesktopDistributionInfo } from "./desktop";
@@ -107,11 +108,12 @@ export const denDeviceLogin = createDesktopDeviceLogin({
       baseUrl,
       ...(!enterprise ? { apiBaseUrl: options.apiBaseUrl ?? (sameOrigin ? stored.apiBaseUrl : undefined) } : {}),
     });
+    signal.throwIfAborted();
     assertDeviceLoginUrl(destination.baseUrl);
     assertDeviceLoginUrl(destination.apiBaseUrl);
-    if (!await readDeviceLoginDeployment(destination.apiBaseUrl, signal)) return null;
     return destination;
   },
+  discover: ({ apiBaseUrl }, signal) => readDeviceLoginDeployment(apiBaseUrl, signal),
   async enroll({ token, destination, attempt, signal }) {
     const payload = await getJson(destination.apiBaseUrl, "/v1/me", signal, token);
     if (!record(payload) || !record(payload.user) || !record(payload.session)) throw new Error("Invalid device session.");
@@ -138,7 +140,10 @@ export const denDeviceLogin = createDesktopDeviceLogin({
         options: { ...destination, activeOrg: organization, desktopInitiated: false },
         safeErrors: true,
       });
-      if (!committed.ok) throw new Error("Device enrollment failed.");
+      if (!committed.ok) {
+        if (committed.activationErrorCode) throw new DenActivationError(committed.activationErrorCode, committed.error);
+        throw new Error("Device enrollment failed.");
+      }
       try { markFeatureUsed("remoteDesktopDeviceLogin"); } catch {}
       return { email: user.email, org: { id: organization.id, name: organization.name } };
     } finally {

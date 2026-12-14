@@ -1,3 +1,6 @@
+import { DenActivationError } from "./den-activation-error";
+
+const NETWORK_TIMEOUT_MS = 10_000;
 export const DESKTOP_DEVICE_CLIENT_ID = "openwork-desktop-device";
 export const DEVICE_LOGIN_UNSUPPORTED = "This OpenWork server doesn't support device sign-in yet. Use the sign-in link instead.";
 const FAILED = "Device sign-in failed. Try again or use the sign-in link.";
@@ -17,7 +20,7 @@ type Attempt = { activate(): boolean; isCurrent(): boolean; cancel(): void };
 export type DeviceLoginStatus = {
   state: "pending" | "approved" | "denied" | "expired" | "unsupported" | "failed" | "signed_in";
   message?: string;
-  reason?: "den_unreachable" | "den_refused" | "already_signed_in";
+  reason?: "den_unreachable" | "den_refused" | "already_signed_in" | "activation_recovery";
   host?: string;
   httpStatus?: number;
   email?: string;
@@ -27,7 +30,8 @@ export type DeviceLoginStartOptions = { baseUrl?: string; apiBaseUrl?: string; f
 type Dependencies = {
   isSignedIn(): boolean;
   beginEnrollment(): Attempt;
-  prepare(options: DeviceLoginStartOptions, signal: AbortSignal): Promise<Destination | null>;
+  prepare(options: DeviceLoginStartOptions, signal: AbortSignal): Promise<Destination>;
+  discover(destination: Destination, signal: AbortSignal): Promise<boolean>;
   enroll(input: { token: string; destination: Destination; attempt: Attempt; signal: AbortSignal }): Promise<{ email: string; org: { id: string; name: string } }>;
   fetcher?: typeof fetch;
   now?: () => number;
@@ -39,6 +43,7 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 function publicRequestFailure(error: unknown): DeviceLoginStatus | undefined {
+  if (error instanceof DenActivationError) return { state: "failed", reason: "activation_recovery", message: error.message };
   if (error instanceof DeviceLoginDiscoveryUnavailable) return { state: "failed", reason: "den_unreachable", host: error.host };
   if (error instanceof DeviceLoginRequestRefused) return { state: "failed", reason: "den_refused", host: error.host, httpStatus: error.httpStatus };
   return undefined;
@@ -114,27 +119,33 @@ export function createDesktopDeviceLogin(deps: Dependencies) {
       flow.controller.abort();
       flow.attempt.cancel();
     };
-    const startDeadline = now() + 10_000;
-    async function request(destination: Destination, path: string, body: unknown, deadline: number) {
+    async function request(destination: Destination, path: string, body: unknown, signal: AbortSignal) {
+      signal.throwIfAborted();
       const response = await (deps.fetcher ?? fetch)(`${destination.apiBaseUrl.replace(/\/+$/, "")}${path}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body), credentials: "omit", redirect: "error",
-        signal: AbortSignal.any([flow.controller.signal, AbortSignal.timeout(Math.max(1, Math.ceil(Math.min(10_000, deadline - now()))))]),
+        signal,
       });
       const payload: unknown = await response.json().catch(() => null);
+      signal.throwIfAborted();
       return { response, payload };
     }
     try {
-      const prepared = await deps.prepare(options, AbortSignal.any([flow.controller.signal, AbortSignal.timeout(10_000)]));
+      const destination = await deps.prepare(options, flow.controller.signal);
       if (!live()) throw new Error("superseded");
-      if (!prepared) {
+      // The native confirmation is interactive. Only discovery and code issuance
+      // share the startup network budget.
+      const startupSignal = AbortSignal.any([flow.controller.signal, AbortSignal.timeout(NETWORK_TIMEOUT_MS)]);
+      const supported = await deps.discover(destination, startupSignal);
+      if (!live()) throw new Error("superseded");
+      startupSignal.throwIfAborted();
+      if (!supported) {
         finish("unsupported", DEVICE_LOGIN_UNSUPPORTED);
         return { state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED };
       }
       admittedAt = now();
       if (!flow.attempt.activate()) throw new Error("superseded");
-      const destination = prepared;
-      const started = await request(destination, "/api/auth/device/code", { client_id: DESKTOP_DEVICE_CLIENT_ID }, startDeadline);
+      const started = await request(destination, "/api/auth/device/code", { client_id: DESKTOP_DEVICE_CLIENT_ID }, startupSignal);
       if (!live()) throw new Error("superseded");
       const body = started.payload;
       if (started.response.status === 404 || (record(body) && body.error === "invalid_client") || deviceUnavailable(body)) {
@@ -164,7 +175,7 @@ export function createDesktopDeviceLogin(deps: Dependencies) {
             try {
               polled = await request(destination, "/api/auth/device/token", {
                 grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: deviceCode, client_id: DESKTOP_DEVICE_CLIENT_ID,
-              }, deadline);
+              }, AbortSignal.any([flow.controller.signal, AbortSignal.timeout(Math.max(1, Math.ceil(Math.min(NETWORK_TIMEOUT_MS, deadline - now()))))]));
             } catch {
               if (!live()) break;
               intervalMs = Math.min(MAX_LIFETIME_MS, intervalMs * 2);

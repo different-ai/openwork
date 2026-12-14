@@ -33,7 +33,8 @@ function preparingFlow() {
   const flow = createDesktopDeviceLogin({
     isSignedIn: () => false,
     beginEnrollment: () => ({ activate: () => active, isCurrent: () => active, cancel }),
-    prepare: () => preparation,
+    prepare: async () => destination,
+    discover: async () => (await preparation) !== null,
     enroll: async () => { throw new Error("Enrollment is outside this regression"); },
     fetcher,
     now: () => 10,
@@ -91,6 +92,15 @@ describe("device control deployment observations", () => {
     expect(h.start).toHaveBeenCalledTimes(2);
     expect(h.control.status().state).toBe("pending");
     expect(h.cancel).not.toHaveBeenCalled();
+  });
+
+  test("a cached OFF flag does not hide a device activation recovery message", async () => {
+    const h = harness();
+    await h.control.start();
+    const failure = { state: "failed", reason: "activation_recovery", message: "Linking was cancelled." } as const;
+    h.state(failure);
+    h.enable(false);
+    expect(h.control.status()).toEqual(failure);
   });
 
   test("turning the deployment on permits retry after historical unsupported", async () => {

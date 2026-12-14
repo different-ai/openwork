@@ -1,5 +1,5 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import {
   initializeDenBootstrapConfig, readDenBootstrapConfig, readDenSettings, refreshDenBootstrapConfigFromShell,
   resolveDenBaseUrlsForDestination, setDenBootstrapConfig, writeDenSettings,
@@ -26,7 +26,8 @@ afterEach(async () => {
   await GlobalRegistrator.unregister();
 });
 
-function install(result: DesktopCommandResult<"resolveEnterpriseActivationTarget"> = approved, flavor = "enterprise", changedRuntimeApi?: string) {
+function install(result: DesktopCommandResult<"resolveEnterpriseActivationTarget"> = approved, flavor = "enterprise", changedRuntimeApi?: string,
+  faults: { confirm?: () => Promise<void>; commitError?: Error } = {}) {
   const calls: Array<{ command: string; input: unknown }> = [];
   const requests: string[] = [];
   let bootstrap: DesktopBootstrapConfig = readDenBootstrapConfig();
@@ -35,8 +36,12 @@ function install(result: DesktopCommandResult<"resolveEnterpriseActivationTarget
     meta: { distribution: { flavor, requireActivation: true } },
     async invokeDesktop(command: string, input: unknown) {
       calls.push({ command, input });
-      if (command === "resolveEnterpriseActivationTarget") return result;
+      if (command === "resolveEnterpriseActivationTarget") {
+        await faults.confirm?.();
+        return result;
+      }
       if (command === "setDesktopBootstrapConfig") {
+        if (faults.commitError) throw faults.commitError;
         bootstrap = { ...(input as DesktopBootstrapConfig), ...(changedRuntimeApi ? { apiBaseUrl: changedRuntimeApi } : {}) };
         return bootstrap;
       }
@@ -144,15 +149,89 @@ test("same-origin handoff exchanges against the approved root and commits an exp
   });
 });
 
+async function waitForDeviceLogin() {
+  const deadline = Date.now() + 4000;
+  while (["pending", "approved"].includes(denDeviceLogin.status().state) && Date.now() < deadline) await Bun.sleep(10);
+  return denDeviceLogin.status();
+}
+
 test("Enterprise device login resolves before discovery and preserves approval through polling and commit", async () => {
   const s = install();
   await denDeviceLogin.start({ baseUrl: WEB, apiBaseUrl: "http://not-trusted.invalid", force: true });
-  const deadline = Date.now() + 4000;
-  while (["pending", "approved"].includes(denDeviceLogin.status().state) && Date.now() < deadline) await Bun.sleep(10);
-  expect(denDeviceLogin.status().state).toBe("signed_in");
+  expect((await waitForDeviceLogin()).state).toBe("signed_in");
   expect(s.calls[0]).toEqual({ command: "resolveEnterpriseActivationTarget", input: { baseUrl: WEB } });
   expect(s.requests[0]).toBe(`${API}/v1/features`);
   const commits = s.calls.filter(({ command }) => command === "setDesktopBootstrapConfig");
   expect(commits).toHaveLength(1);
   expect(commits[0].input).toMatchObject({ enterpriseApprovalToken: TOKEN, enterpriseActivation: { denBaseUrl: WEB, denApiBaseUrl: API } });
+});
+
+test("15 seconds in native confirmation does not spend the startup network budget", async () => {
+  let now = Date.now();
+  let approve!: () => void;
+  const confirmation = new Promise<void>((resolve) => { approve = resolve; });
+  const s = install(approved, "enterprise", undefined, { confirm: () => confirmation });
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  const timers: Array<{ deadline: number; controller: AbortController }> = [];
+  const timeout = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const controller = new AbortController();
+    timers.push({ deadline: now + ms, controller });
+    return controller.signal;
+  });
+  try {
+    const start = denDeviceLogin.start({ baseUrl: WEB });
+    expect(s.calls[0]?.command).toBe("resolveEnterpriseActivationTarget");
+    expect(s.requests).toEqual([]);
+    now += 15_000;
+    for (const timer of timers) if (now >= timer.deadline) timer.controller.abort();
+    approve();
+    expect(await start).toHaveProperty("userCode", "ABCD-EFGH");
+    expect(s.requests).toEqual([`${API}/v1/features`, `${API}/api/auth/device/code`]);
+    expect(timers[0]?.deadline).toBe(now + 10_000);
+  } finally { denDeviceLogin.cancel(); approve(); timeout.mockRestore(); clock.mockRestore(); }
+});
+
+test("cancelling during native confirmation prevents discovery even if approval arrives later", async () => {
+  let approve!: () => void;
+  const confirmation = new Promise<void>((resolve) => { approve = resolve; });
+  const s = install(approved, "enterprise", undefined, { confirm: () => confirmation });
+  const start = denDeviceLogin.start({ baseUrl: WEB, requestId: "cancelled" });
+  expect(denDeviceLogin.cancel("cancelled")).toEqual({ state: "failed", message: "Device sign-in was cancelled." });
+  approve();
+  await start;
+  expect(s.requests).toEqual([]);
+  expect(denDeviceLogin.status("cancelled")).toEqual({ state: "failed", message: "Device sign-in was cancelled." });
+});
+
+const recovery = (message: string) => ({ state: "failed", reason: "activation_recovery", message });
+
+for (const { target, message } of [
+  { target: { status: "unavailable", reason: "confirmation_unavailable", message: "Open OpenWork and try again." }, message: "Open OpenWork and try again." },
+  { target: { status: "invalid", reason: "invalid_api_origin", message: `${WEB} sent server settings OpenWork can't use. Contact your IT team.` }, message: `${WEB} sent server settings OpenWork can't use. Contact your IT team.` },
+  { target: { status: "declined", webOrigin: WEB, apiOrigin: API }, message: "Linking was cancelled." },
+] as const) {
+  test(`Enterprise device login shows ${target.status} recovery before network discovery`, async () => {
+    const s = install(target);
+    expect(await denDeviceLogin.start({ baseUrl: WEB })).toEqual(recovery(message));
+    expect(denDeviceLogin.status()).toEqual(recovery(message));
+    expect(s.requests).toEqual([]);
+    expect(readDenSettings().authToken).toBeNull();
+  });
+}
+
+test("expired Enterprise pre-approval preserves the main-process recovery through device enrollment", async () => {
+  const message = "Sign-in took too long. Start sign-in again.";
+  const commitError = new Error(`Error invoking remote method 'openwork:desktop:invoke': Error: activation_unavailable: ${message}`);
+  const s = install(approved, "enterprise", undefined, { commitError });
+  expect(await denDeviceLogin.start({ baseUrl: WEB })).toHaveProperty("userCode");
+  expect(await waitForDeviceLogin()).toEqual(recovery(message));
+  expect(s.calls.find(({ command }) => command === "setDesktopBootstrapConfig")?.input).toMatchObject({ enterpriseApprovalToken: TOKEN });
+  expect(readDenSettings().authToken).toBeNull();
+});
+
+test("untyped bootstrap failures do not expose internal enrollment details", async () => {
+  install(approved, "enterprise", undefined, { commitError: new Error("Private write failure: activation_unavailable: internal detail") });
+  expect(await denDeviceLogin.start({ baseUrl: WEB })).toHaveProperty("userCode");
+  expect(await waitForDeviceLogin()).toEqual({ state: "failed", message: "Device sign-in failed. Try again or use the sign-in link." });
+  expect(readDenSettings().authToken).toBeNull();
 });

@@ -42,6 +42,24 @@ function requestFailureMessage(value: unknown): string | undefined {
     : `Couldn't reach ${host}. Check the network and try again.`;
 }
 
+const activationRecoverySchema = z.object({
+  state: z.literal("failed"), reason: z.literal("activation_recovery"), message: z.string().max(512),
+});
+
+function activationRecoveryMessage(value: unknown): string | undefined {
+  const recovery = activationRecoverySchema.safeParse(value);
+  if (!recovery.success) return undefined;
+  const { message } = recovery.data;
+  if (["Linking was cancelled.", "Sign-in took too long. Start sign-in again.",
+    "OpenWork couldn't confirm this sign-in. Start sign-in again.", "Open OpenWork and try again.",
+    "Enter a valid OpenWork server address.", "This OpenWork app doesn't use Enterprise activation. Sign in normally."].includes(message)) return message;
+  // The only interpolated recovery copy carries a canonical origin, never a
+  // path, credentials, response body, or arbitrary exception text.
+  const origin = /^(https?:\/\/[^\s]+) sent server settings OpenWork can't use\. Contact your IT team\.$/.exec(message)?.[1]
+    ?? /^Couldn't verify server settings for (https?:\/\/[^\s]+)\. Check your network or VPN and try again\.$/.exec(message)?.[1];
+  if (origin && URL.canParse(origin) && new URL(origin).origin === origin) return message;
+}
+
 class DesktopSetupError extends Error {
   constructor(readonly reason: "unavailable" | "unsafe" | "not_ready" | "permission") { super(reason); }
 }
@@ -163,9 +181,12 @@ export async function runDesktopDeviceLogin(argv: string[]): Promise<number> {
     const bridge = await readyDesktopBridge(stop.signal);
     async function request(kind: "query" | "command", id: string, input: unknown = {}, cleanup = false) {
       if (!cleanup) stop.signal.throwIfAborted();
-      const timeout = AbortSignal.timeout(15_000);
+      // Start can wait for the native confirmation; the desktop owns the
+      // network deadline once the user approves. Ctrl-C still cancels the wait.
+      const timeout = id === "auth.device-login.start" ? undefined : AbortSignal.timeout(15_000);
+      const signal = timeout ? (cleanup ? timeout : AbortSignal.any([stop.signal, timeout])) : stop.signal;
       const response = await fetch(new URL(`/${kind}`, bridge.baseUrl), {
-        method: "POST", redirect: "error", signal: cleanup ? timeout : AbortSignal.any([stop.signal, timeout]),
+        method: "POST", redirect: "error", signal,
         headers: { authorization: `Bearer ${bridge.token}`, "content-type": "application/json" },
         body: JSON.stringify({ id, args: input }),
       }).catch(() => { throw new DesktopSetupError("unavailable"); });
@@ -200,7 +221,7 @@ export async function runDesktopDeviceLogin(argv: string[]): Promise<number> {
       console.error("OpenWork is already signed in. Use --force to replace that sign-in.");
       return 1;
     }
-    const startRequestFailure = requestFailureMessage(start.result);
+    const startRequestFailure = activationRecoveryMessage(start.result) ?? requestFailureMessage(start.result);
     if (startRequestFailure) {
       console.error(startRequestFailure);
       return 1;
@@ -224,7 +245,7 @@ export async function runDesktopDeviceLogin(argv: string[]): Promise<number> {
         console.log(`Signed in as ${printable(status.email)} in ${printable(status.org.name)}.`);
         return 0;
       }
-      console.error(requestFailureMessage(receipt.result) ?? (status.state === "unsupported"
+      console.error(activationRecoveryMessage(receipt.result) ?? requestFailureMessage(receipt.result) ?? (status.state === "unsupported"
         ? "Device sign-in is not available on this server. Use the sign-in link instead."
         : `Device sign-in ${status.state}.`));
       return status.state === "denied" ? 2 : status.state === "expired" ? 3 : status.state === "unsupported" ? 4 : 1;

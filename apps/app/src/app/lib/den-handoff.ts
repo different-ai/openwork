@@ -21,13 +21,10 @@ import {
   resolveHandoffOrgPlan,
 } from "./den-sign-in-intent";
 import { noteSignInReturnHandoff } from "./den-sign-in-return";
-
-const ACTIVATION_DECLINED = "activation_declined";
+import { readBootstrapActivationError, type DenActivationErrorCode } from "./den-activation-error";
 
 export function isActivationDeclinedError(error: unknown): boolean {
-  if (typeof error !== "object" || error === null) return false;
-  if ("code" in error && error.code === ACTIVATION_DECLINED) return true;
-  return error instanceof Error && error.message.includes(`${ACTIVATION_DECLINED}:`);
+  return readBootstrapActivationError(error)?.code === "activation_declined";
 }
 
 export const DEN_HANDOFF_AUTO_CONTINUE_KEY = "openwork.den.handoffAutoContinueAt";
@@ -60,6 +57,7 @@ export type ExchangeHandoffResult =
       error: string;
       grantConsumed: boolean;
       stale: boolean;
+      activationErrorCode?: DenActivationErrorCode;
     };
 
 let handoffAttemptCounter = 0;
@@ -176,11 +174,12 @@ export async function commitDenEnrollment(input: {
   const sameOrigin = denOriginComparisonKey(storedSettings.baseUrl) === destinationKey;
   const fail = (
     error: string,
-    details: { grantConsumed: boolean; stale?: boolean; publishError?: boolean; safe?: boolean },
+    details: { grantConsumed: boolean; stale?: boolean; publishError?: boolean; safe?: boolean; activationErrorCode?: DenActivationErrorCode },
   ): ExchangeHandoffResult => {
-    const message = details.safe || details.stale || !input.safeErrors ? error : fallback;
+    const message = details.activationErrorCode || details.safe || details.stale || !input.safeErrors ? error : fallback;
     if (details.publishError !== false) dispatchDenSessionUpdated({ status: "error", message });
-    return { ok: false, error: message, grantConsumed: details.grantConsumed, stale: details.stale === true };
+    return { ok: false, error: message, grantConsumed: details.grantConsumed, stale: details.stale === true,
+      ...(details.activationErrorCode ? { activationErrorCode: details.activationErrorCode } : {}) };
   };
 
   const commit = async (): Promise<ExchangeHandoffResult> => {
@@ -260,8 +259,9 @@ export async function commitDenEnrollment(input: {
                 : null,
         });
       } catch (error) {
-        if (isActivationDeclinedError(error)) {
-          return fail("Linking was cancelled.", { grantConsumed: true, safe: true });
+        const activationError = readBootstrapActivationError(error);
+        if (activationError) {
+          return fail(activationError.message, { grantConsumed: true, activationErrorCode: activationError.code });
         }
         const message = error instanceof Error ? error.message : fallback;
         return fail(message, { grantConsumed: true });

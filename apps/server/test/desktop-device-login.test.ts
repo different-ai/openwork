@@ -21,6 +21,7 @@ async function fixture(options: {
   networkFailureAt?: "start" | "status"; networkHost?: string; explicitOff?: boolean; localUnsupported?: boolean;
   refusedAt?: "start" | "status"; httpStatus?: number; alreadySignedIn?: boolean; genericStartFailure?: boolean;
   interruptAfter?: number; signal?: "SIGINT" | "SIGTERM";
+  activationFailure?: { phase: "start" | "status"; message: string; reason?: string };
 } = {}) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "desktop-device-login-")));
   await chmod(directory, options.unsafe ? 0o777 : 0o700);
@@ -68,6 +69,9 @@ async function fixture(options: {
     }
     if (input.id === "auth.device-login.start" && options.alreadySignedIn) result = { state: "failed", reason: "already_signed_in", error: secret };
     if (input.id === "auth.device-login.start" && options.explicitOff) result = { state: "unsupported" };
+    if (options.activationFailure && input.id === `auth.device-login.${options.activationFailure.phase}`) {
+      result = { state: "failed", reason: options.activationFailure.reason ?? "activation_recovery", message: options.activationFailure.message };
+    }
     response.writeHead(200, { "content-type": "application/json" });
     const refusedLocally = input.id === "auth.device-login.start" && (options.localUnsupported || options.genericStartFailure);
     response.end(JSON.stringify(refusedLocally ? { ok: false, code: options.localUnsupported ? "unsupported" : "failed", error: secret } : { ok: true, result }));
@@ -396,6 +400,27 @@ for (const networkHost of ["https://den.example.test/path?token=private", "perso
     assert.equal(result.stderr, "Device sign-in failed. Try again or use the sign-in link instead.\n");
   });
 }
+
+for (const [phase, message] of [
+  ["start", "Open OpenWork and try again."],
+  ["start", "https://den.example.test sent server settings OpenWork can't use. Contact your IT team."],
+  ["start", "Linking was cancelled."],
+  ["status", "Sign-in took too long. Start sign-in again."],
+] as const) {
+  test(`device login CLI displays ${phase} recovery: ${message}`, async () => {
+    await using world = await fixture({ activationFailure: { phase, message } });
+    const result = await world.run();
+    assert.equal(result.code, 1);
+    assert.equal(result.stderr, `${message}\n`);
+  });
+}
+
+test("device login CLI does not echo arbitrary messages marked as activation recovery", async () => {
+  await using world = await fixture({ activationFailure: { phase: "start", message: `https://den.example.test/path?token=${secret} sent server settings OpenWork can't use. Contact your IT team.` } });
+  const result = await world.run();
+  assert.equal(result.code, 1);
+  assert.equal(result.stderr, "Device sign-in failed. Try again or use the sign-in link instead.\n");
+});
 
 test("server CLI advertises login and rejects unknown commands without starting a server", async () => {
   async function command(args: string[]) {
