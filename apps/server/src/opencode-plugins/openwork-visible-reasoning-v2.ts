@@ -37,9 +37,10 @@ function isRecord(value: unknown): value is JsonRecord {
 }
 
 export function promptShowReasoning(metadata: unknown): boolean | undefined {
-  const openwork = isRecord(metadata) ? metadata.openwork : undefined;
-  const value = isRecord(openwork) ? openwork.showReasoning : undefined;
-  return typeof value === "boolean" ? value : undefined;
+  const openwork = isRecord(metadata) && isRecord(metadata.openwork) ? metadata.openwork : undefined;
+  const value = openwork?.showReasoning;
+  if (typeof value !== "boolean") return undefined;
+  return value || openwork?.activitySummary === true;
 }
 
 function record(value: unknown): JsonRecord | undefined {

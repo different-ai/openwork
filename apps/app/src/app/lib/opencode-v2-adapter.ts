@@ -38,7 +38,7 @@ import {
   fileMentionInstruction,
   mentionText,
 } from "../../react-app/domains/session/surface/composer/sent-message-tokens";
-import { readShowThinkingPreference } from "../../react-app/kernel/local-preferences-storage";
+import { readActivitySummaryPreference, readShowThinkingPreference } from "../../react-app/kernel/local-preferences-storage";
 import {
   BACKGROUND_SHELL_FINISHED_EVENT,
   BACKGROUND_SHELL_NOTICE_KEY,
@@ -2955,7 +2955,7 @@ export function createClientV2(
           ...(parameters.messageID ? { id: parameters.messageID } : {}),
           delivery: "steer",
           ...(skills.length ? { skills } : {}),
-          metadata: { openwork: { showReasoning: readShowThinkingPreference() } },
+          metadata: { openwork: { showReasoning: readShowThinkingPreference(), ...(readActivitySummaryPreference() ? { activitySummary: true } : {}) } },
         },
         options?.signal,
       );

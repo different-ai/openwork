@@ -189,6 +189,7 @@ export const ActivityLayoutContext = React.createContext<{
   compactLiveSteps: (items: UIMessageWithIndex[], tracked: ReadonlySet<string>, canFold: (part: AnyToolPart) => boolean, receiptCount: number, describe: (part: AnyToolPart) => string) => {
     steps: AnyToolPart[]; visible: UIMessageWithIndex[]; count: number; label: string | undefined; current: string | undefined
   }
+  latestThought: (items: UIMessageWithIndex[]) => string | undefined
   ReceiptList: React.ComponentType<{ sessionId: string; receipts: readonly PrivateValueReceipt[] }>
 } | null>(null)
 
@@ -1549,15 +1550,15 @@ function liveStepLabel(part: AnyToolPart, connectors: Parameters<typeof resolveC
   return running ? sentence.present : sentence.past
 }
 
-function StepRun({ label: recap, current, count, duration, children, compact = false, live = false, standaloneTask, receipts = NO_RECEIPTS, sessionId }: {
-  label: string; current?: string; count?: string | null; duration?: string | null; children: React.ReactNode; compact?: boolean; live?: boolean
+function StepRun({ label: recap, current, thought, count, duration, children, compact = false, live = false, standaloneTask, receipts = NO_RECEIPTS, sessionId }: {
+  label: string; current?: string; thought?: string; count?: string | null; duration?: string | null; children: React.ReactNode; compact?: boolean; live?: boolean
   standaloneTask?: boolean; receipts?: readonly PrivateValueReceipt[]; sessionId: string
 }) {
   const ReceiptList = React.useContext(ActivityLayoutContext)?.ReceiptList
   const [open, setOpen] = React.useState(false)
   if (compact && live && !count && !receipts.length) return null
   const clock = compact && live && !standaloneTask ? React.use(LiveClockContext) : null
-  const label = compact && live ? current ?? (clock ? "Working" : recap) : recap
+  const label = compact && live ? current ?? (clock ? thought ?? "Working" : recap) : recap
   const unfinished = receipts.filter(receipt => receipt.failed).length
   const receiptLabel = receipts.length ? `Private values used${unfinished ? ` · ${unfinished} unfinished` : ""}` : null
   const summary = clock ? `${label}, in progress${unfinished ? `, ${unfinished} unfinished` : ""}`
@@ -1962,7 +1963,7 @@ function MessageGroup({
         <StepRun
           key="activity"
           compact live={isLiveGroup} standaloneTask={standaloneTask} sessionId={sessionId} receipts={activityReceipts}
-          label={liveBundle.label ?? "Private value activity"} current={liveBundle.current}
+          label={liveBundle.label ?? "Private value activity"} current={liveBundle.current} thought={isLiveGroup ? layout?.latestThought(items) : undefined}
           count={liveBundle.count ? `${liveBundle.count} ${liveBundle.count === 1 ? "step" : "steps"}` : null}
         >
           {liveBundle.steps.length > 0 && <RoutineHistory steps={liveBundle.steps} />}

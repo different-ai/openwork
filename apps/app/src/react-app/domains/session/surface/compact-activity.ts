@@ -1,13 +1,13 @@
-import { isToolUIPart } from "ai"
+import { isReasoningUIPart, isToolUIPart } from "ai"
 import type { PrivateValueReceipt } from "@openwork/types/desktop-ipc"
 import { isTaskToolPart } from "@/lib/build-in-tools"
 import type { AnyToolPart } from "@/lib/tool-aggregate"
 import { isToolPartInFlight } from "@/lib/tool-activity"
-import { commandGroup, currentActionLabel, turnRecap } from "./folded-activity"
+import { commandGroup, currentActionLabel, thoughtHeading, turnRecap } from "./folded-activity"
 import { getMessageCreated, isMessageGroup, type UIMessageWithIndex, type groupMessages } from "@/components/chat/utils"
 import { PrivateValueReceiptList } from "../computer/private-value-receipts"
 
-export const compactActivityLayout = { receiptsByTurn, compactLiveSteps, commandGroup, ReceiptList: PrivateValueReceiptList }
+export const compactActivityLayout = { receiptsByTurn, compactLiveSteps, latestThought, commandGroup, ReceiptList: PrivateValueReceiptList }
 
 export function receiptsByTurn(items: ReturnType<typeof groupMessages>, receipts: readonly PrivateValueReceipt[]) {
   const turns = new Map<string, PrivateValueReceipt[]>()
@@ -28,6 +28,17 @@ export function receiptsByTurn(items: ReturnType<typeof groupMessages>, receipts
     turns.set(id, group)
   }
   return { turns, unassigned }
+}
+
+export function latestThought(items: UIMessageWithIndex[]) {
+  let thought: string | undefined
+  for (const { message } of items) {
+    for (const part of message.parts) {
+      if (isReasoningUIPart(part)) thought = thoughtHeading(part.text) ?? thought
+      else if (isToolUIPart(part) || (part.type === "text" && part.text.trim())) thought = undefined
+    }
+  }
+  return thought
 }
 
 export function compactLiveSteps(items: UIMessageWithIndex[], tracked: ReadonlySet<string>, canFold: (part: AnyToolPart) => boolean, receiptCount: number, describe: (part: AnyToolPart) => string) {

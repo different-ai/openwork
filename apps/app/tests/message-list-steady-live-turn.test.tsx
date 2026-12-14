@@ -310,6 +310,17 @@ test("a partial first command starts at zero and pauses without a second working
   } finally { now.mockRestore() }
 })
 
+test("between calls the row shows the model's latest thought, and nothing stale once a call or the answer starts", async () => {
+  const thought = { type: "reasoning" as const, text: "**Comparing the two capture files**\n\nThe first one is shorter." }
+  expect((await renderCompact([listedFiles, thought])).label).toBe("Comparing the two capture files")
+  expect((await renderCompact([thought, listedFiles])).label).toBe("Working")
+  expect((await renderCompact([listedFiles, thought, runningTests])).label).toBe("Running tests")
+  expect((await renderCompact([listedFiles, thought, { type: "text", text: "Here is what I found." }])).label).toBe("Working")
+  const done = await renderCompact([listedFiles, thought], { status: "ready" })
+  expect(done.label).not.toContain("Comparing")
+  expect(done.container.textContent).not.toContain("The first one is shorter")
+})
+
 test("the fold keeps its heartbeat between calls and becomes a quiet recap on completion", async () => {
   const container = await renderLiveTurn()
   const commands = ["cat src/products.ts", "rg query src", "sed -n '1,20p;24,36p' src/navigation.ts", "rg word src"]
