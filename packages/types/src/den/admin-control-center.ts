@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { BILLING_PLAN_TIERS } from "./billing-plans.js"
+import { BILLING_PLAN_TIERS } from "@openwork/types/den/billing-plans"
 
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
 const rate = z.number().nonnegative().nullable()

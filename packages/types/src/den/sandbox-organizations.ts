@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { BILLING_PLAN_TIERS } from "./billing-plans.js";
+import { BILLING_PLAN_TIERS } from "@openwork/types/den/billing-plans";
 
 /** The fictional workplace apps a sandbox connects, each served at `<connectorBaseUrl>/<key>/mcp`. */
 export const SANDBOX_WORKPLACE_APPS = [
