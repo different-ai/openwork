@@ -64,11 +64,23 @@ async function disablePolicy(policy: DenDesktopPolicy, writes: DesktopPolicyWrit
   });
 }
 
-export async function saveModelAccess(
-  state: Pick<ModelAccessState, "defaultPolicy" | "adminExceptionPolicies">,
-  next: { mode: ModelAccessMode; adminException: boolean; zenAllowed: boolean; localAllowed: boolean },
-  writes: DesktopPolicyWrites = desktopPolicyWrites,
-) {
+type PolicySource = Pick<ModelAccessState, "defaultPolicy" | "adminExceptionPolicies">;
+export type ModelSettings = Pick<ModelAccessState, "mode" | "adminException" | "zenAllowed" | "localAllowed">;
+export type PersonalKeyAudience = "everyone" | "admins" | "none";
+
+export function personalKeyAudience(settings: ModelSettings): PersonalKeyAudience {
+  return settings.mode === "open" ? "everyone" : settings.adminException ? "admins" : "none";
+}
+
+export function withPersonalKeyAudience(settings: ModelSettings, audience: PersonalKeyAudience): ModelSettings {
+  return { ...settings, mode: audience === "everyone" ? "open" : "managed", adminException: audience !== "none" };
+}
+
+export async function saveModelAccess(state: PolicySource, next: ModelSettings, writes: DesktopPolicyWrites = desktopPolicyWrites) {
+  return saveOrgModelSettings(state, { ...next, zenAllowed: next.mode === "open" || next.zenAllowed }, writes);
+}
+
+export async function saveOrgModelSettings(state: PolicySource, next: ModelSettings, writes: DesktopPolicyWrites = desktopPolicyWrites) {
   const local = { allowLocalModels: next.localAllowed };
   const { defaultPolicy, adminExceptionPolicies } = state;
   if (!defaultPolicy) throw new Error("Default desktop policy not found.");
@@ -78,7 +90,7 @@ export async function saveModelAccess(
     policy: {
       ...defaultPolicy.policy,
       allowCustomProviders: !managed,
-      allowZenModel: managed ? next.zenAllowed : true,
+      allowZenModel: next.zenAllowed,
       ...local,
     },
     priority: 0,

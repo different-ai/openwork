@@ -462,6 +462,14 @@
       "development": "./src/den/workbot-settings.ts",
       "default": "./src/den/workbot-settings.ts"
     },
+    "./den/connector-access-requests": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/connector-access-requests.d.ts",
+        "default": "./src/den/connector-access-requests.ts"
+      },
+      "development": "./src/den/connector-access-requests.ts",
+      "default": "./src/den/connector-access-requests.ts"
+    },
     "./den/mcp-registration": {
       "types": {
         "openwork-build": "./dist/types/src/den/mcp-registration.d.ts",

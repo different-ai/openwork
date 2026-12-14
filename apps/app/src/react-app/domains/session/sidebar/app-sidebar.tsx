@@ -723,6 +723,7 @@ export type AppSidebarProps = {
   onOpenCreateWorkspace: () => void;
   automationsActive?: boolean;
   automationsNeedAttention?: boolean;
+  automationNotice?: string;
   onOpenAutomations?: () => void;
   dashboardActive?: boolean;
   dashboardLabel?: string;
@@ -976,10 +977,18 @@ export function AppSidebar(props: AppSidebarProps) {
                 active={props.automationsActive === true}
                 icon={Clock3}
                 label="Automations"
+                description={props.automationNotice}
                 labelContent={(
                   <span className="flex min-w-0 flex-1 items-center gap-2">
                     <span className="truncate">Automations</span>
-                    {props.automationsNeedAttention ? (
+                    {props.automationNotice ? (
+                      <span
+                        aria-hidden="true"
+                        data-automations-attention-indicator
+                        className="ml-auto size-1.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: OUTCOME_DOT_NEEDS_ACTION }}
+                      />
+                    ) : props.automationsNeedAttention ? (
                       <AlertTriangle
                         data-automations-attention-indicator
                         className="ml-auto size-3.5 shrink-0 text-warning"
@@ -1071,7 +1080,11 @@ export function AppSidebar(props: AppSidebarProps) {
         </SidebarReorderScope>
 
         <SidebarFooter className="border-t border-sidebar-border/60 p-1.5 pe-0">
-          <ActivationCard onOpenExtensions={props.onOpenExtensions} />
+          <ActivationCard
+            onOpenExtensions={props.onOpenExtensions}
+            onOpenArtifacts={props.onOpenDashboard}
+            onOpenAutomations={props.onOpenAutomations}
+          />
           <AccountStatusMenu {...props.status} onOpenAccountSettings={props.onOpenAccountSettings} />
         </SidebarFooter>
 

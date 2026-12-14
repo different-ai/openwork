@@ -11,6 +11,7 @@ import {
   type RemoteSessionTailResponse,
 } from "@openwork/types/den/remote-sessions";
 import { memberSandboxStatusSchema } from "@openwork/types/den/sandbox-organizations";
+import { mcpRegistrationStatusSchema, type McpRegistrationStatus } from "@openwork/types/den/mcp-registration";
 import { DenActivationError } from "./enterprise-activation";
 import { builtMcpAppCatalogSchema, type BuiltMcpAppCatalogEntry } from "./built-mcp-app-catalog";
 import {
@@ -80,6 +81,7 @@ import {
 } from "../../react-app/domains/session/surface/model-removal-inventory";
 export type { ModelRemovalInventory } from "../../react-app/domains/session/surface/model-removal-inventory";
 import { activationStateSchema, type ActivationEventRequest, type ActivationState } from "@openwork/types/den/activation";
+import { listAllConnectorRequests, connectorAccessRequestResponseSchema } from "@openwork/types/den/connector-access-requests";
 import { deviceShareOptionsSchema, type DeviceShareOptions } from "@openwork/types/den/device-provider-share";
 import {
   remoteSessionStatusResultSchema,
@@ -461,6 +463,7 @@ export type DenExternalMcpConnection = {
 };
 
 export type DenExternalMcpPreset = {
+  registrationStatus?: McpRegistrationStatus;
   presetId: string;
   displayName: string;
   description: string;
@@ -2201,7 +2204,9 @@ function parseDenExternalMcpPreset(value: unknown): DenExternalMcpPreset | null 
     return null;
   }
 
+  const registration = mcpRegistrationStatusSchema.safeParse(value.registrationStatus);
   return {
+    ...(registration.success ? { registrationStatus: registration.data } : {}),
     presetId: value.presetId,
     displayName: value.displayName,
     description: value.description,
@@ -4217,6 +4222,24 @@ export function createDenClient(options: {
       const connections = getDenExternalMcpConnections(payload);
       verifyInventory(payload, "connections", connections.length);
       return connections;
+    },
+
+    async listConnectorAccessRequests(orgId: string) {
+      try {
+        return await listAllConnectorRequests(cursor => requestJson<unknown>(baseUrls,
+          `/v1/mcp-connections/access-requests${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
+          { method: "GET", token, organizationId: orgId }));
+      } catch (error) {
+        if (error instanceof DenApiError && error.status === 404) return null;
+        throw error;
+      }
+    },
+
+    async requestConnectorAccess(orgId: string, input: { presetId: string; name: string }) {
+      const result = await requestJson<unknown>(baseUrls, "/v1/mcp-connections/access-requests", {
+        method: "POST", token, organizationId: orgId, body: input,
+      });
+      return connectorAccessRequestResponseSchema.parse(result).item;
     },
 
     async listMcpConnectionPresets(orgId: string): Promise<DenExternalMcpPreset[]> {

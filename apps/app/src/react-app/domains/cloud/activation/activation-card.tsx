@@ -10,24 +10,34 @@ import { denDashboardUrl } from "@/app/lib/den-dashboard-links";
 import { readDenSettings } from "@/app/lib/den";
 import { cn } from "@/lib/utils";
 import { usePlatform } from "../../../kernel/platform";
+import { useOrgFeature } from "../use-org-feature";
 import { activationCardModel, type ActivationRow, type ActivationRowAction } from "./activation-model";
 import { useActivation } from "./use-activation";
 
-export function ActivationCard(props: { onOpenExtensions: () => void }) {
+export function ActivationCard({ onOpenExtensions, onOpenArtifacts, onOpenAutomations }: {
+  onOpenExtensions: () => void;
+  onOpenArtifacts?: () => void;
+  onOpenAutomations?: () => void;
+}) {
   const { state, hidden, hide } = useActivation();
-  const model = activationCardModel(state, { hidden });
+  const onboardingImprovement = useOrgFeature("onboardingImprovement");
+  const model = activationCardModel(state, { hidden, onboardingImprovement });
   const navigate = useNavigate();
   const platform = usePlatform();
   const [open, setOpen] = useState(false);
   if (model.presentation === "hidden") return null;
 
+  const openDestination = (onOpen: () => void) => {
+    setOpen(false);
+    onOpen();
+  };
+
   const act = (action: ActivationRowAction) => {
     setOpen(false);
-    const denBaseUrl = readDenSettings().baseUrl;
-    if (action === "invite") platform.openLink(denDashboardUrl(denBaseUrl, "members"));
+    if (action === "invite") platform.openLink(denDashboardUrl(readDenSettings().baseUrl, "members"));
     else if (action === "gateway") navigate("/settings/ai?share=1");
     else if (action === "provider") navigate("/settings/ai");
-    else props.onOpenExtensions();
+    else onOpenExtensions();
   };
 
   const label = model.presentation === "next" && model.next ? `Get set up, next: ${model.next}` : `Get set up, ${model.done} of ${model.total}`;
@@ -52,7 +62,7 @@ export function ActivationCard(props: { onOpenExtensions: () => void }) {
                 <ProgressIndicator className="rounded-full" />
               </ProgressTrack>
             </ProgressPrimitive.Root>
-            {model.next ? <span className="truncate text-xs leading-4 text-muted-foreground">Next: {model.next}</span> : null}
+            {!onboardingImprovement && model.next ? <span className="truncate text-xs leading-4 text-muted-foreground">Next: {model.next}</span> : null}
           </>
         ) : (
           <span className="truncate text-xs leading-4 text-muted-foreground">Next: {model.next}</span>
@@ -74,6 +84,13 @@ export function ActivationCard(props: { onOpenExtensions: () => void }) {
         <ol className="flex flex-col">
           {model.rows.map((row) => <ActivationStepRow key={row.id} row={row} onAction={act} />)}
         </ol>
+        {onboardingImprovement && (onOpenArtifacts || onOpenAutomations) ? (
+          <div aria-label="Optional destinations" role="group" className="flex flex-wrap items-center gap-x-1 border-t border-border px-2 pt-1">
+            <span className="mr-1 text-xs text-muted-foreground">Optional</span>
+            {onOpenArtifacts ? <Button variant="ghost" size="xs" onClick={() => openDestination(onOpenArtifacts)}>Artifacts</Button> : null}
+            {onOpenAutomations ? <Button variant="ghost" size="xs" onClick={() => openDestination(onOpenAutomations)}>Automations</Button> : null}
+          </div>
+        ) : null}
       </PopoverContent>
     </Popover>
   );
