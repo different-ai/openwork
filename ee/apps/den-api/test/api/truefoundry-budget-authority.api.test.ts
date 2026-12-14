@@ -6,31 +6,50 @@ import { bootDen, field, list, startFakeHttpServer, summary, text } from "./harn
 import { gatewayFixtureEnv, memberGatewayKey } from "./gateway-fixture.js"
 
 const adminKey = "tfy_vat_fixture"
-const memberKey = "tfy_pat_fixture"
+const rotatedAdminKey = "tfy_vat_rotated_fixture"
+const nonAdminKey = "tfy_vat_non_admin_fixture"
 const direct = "private/model"
 const route = "routes/auto"
 const publicTarget = "azure/deployment"
 const inventory = [{ id: direct }, { id: route, owned_by: "virtual-model" }]
 const calls: string[] = []
-let tokenName: string | undefined
+const users = new Set<string>()
+const tokens = new Map<string, { id: string, name: string, email: string }>()
+const probeKeys: string[] = []
+const registrations: unknown[] = []
 const upstream = await startFakeHttpServer((req, raw, res) => {
   const url = new URL(req.url ?? "/", "http://localhost")
   const json = (body: unknown, status = 200) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(body)) }
-  const authorization = req.headers.authorization
-  const admin = authorization === `Bearer ${adminKey}`
-  const member = authorization === `Bearer ${memberKey}`
+  const key = req.headers.authorization?.replace(/^Bearer /, "") ?? ""
+  const admin = key === adminKey || key === rotatedAdminKey
+  const member = tokens.get(key)
   calls.push(`${req.method} ${url.pathname}`)
   switch (calls.at(-1)) {
     case "POST /api/svc/v1/users/register":
-      return admin && JSON.parse(raw).dryRun ? json({}) : json({}, 403)
-    case "GET /api/svc/v1/users":
-      return admin ? json({ data: [{ id: "fixture-user", email: url.searchParams.get("query") }] }) : json({}, 403)
-    case "POST /api/svc/v1/personal-access-tokens/for-user":
       if (!admin) return json({}, 403)
-      tokenName = JSON.parse(raw).name
-      return json({ token: memberKey })
+      registrations.push(JSON.parse(raw))
+      return json({ message: "Your current plan supports adding 5 users." }, 402)
+    case "GET /api/svc/v1/users": {
+      if (!admin && key !== nonAdminKey) return json({}, 403)
+      const email = url.searchParams.get("query") ?? users.values().next().value
+      return json({ data: email && users.has(email) ? [{ id: `user-${email}`, email, active: true }] : [] })
+    }
+    case "GET /api/svc/v1/personal-access-tokens/for-user":
+      probeKeys.push(key)
+      if (!admin) return json({}, 403)
+      if (!users.has(url.searchParams.get("userEmail") ?? "")) return json({}, 404)
+      return json({ data: [], pagination: { total: 0 } })
+    case "POST /api/svc/v1/personal-access-tokens/for-user": {
+      if (!admin) return json({}, 403)
+      const { name, userEmail } = JSON.parse(raw)
+      if (!users.has(userEmail)) return json({}, 404)
+      const id = `fixture-token-${tokens.size + 1}`
+      const token = `tfy_pat_${id}`
+      tokens.set(token, { id, name, email: userEmail })
+      return json({ token })
+    }
     case "GET /api/svc/v1/personal-access-tokens":
-      return member ? json({ data: [{ id: "fixture-token", name: tokenName }] }) : json({}, 403)
+      return member ? json({ data: [{ id: member.id, name: member.name }] }) : json({}, 403)
     case "GET /api/llm/models":
       return admin || member ? json({ data: inventory }) : json({}, 403)
     case "GET /api/svc/v1/provider-integrations":
@@ -71,6 +90,7 @@ function assertNoPricingInternals(value: unknown) {
 test("default hard limits, explicit budget delegation, and private settlement stay separate", async () => {
   const { orgId, owner } = await den.createOrg(await den.signUp("Fixture Owner"), "Fixture workspace")
   const caller = await den.newMember(owner, orgId, "Fixture Member")
+  users.add(caller.email)
   const admin = den.as(owner, orgId)
   const member = den.as(caller, orgId)
   const created = await admin("POST", "/v1/inference-providers/truefoundry", {
@@ -80,7 +100,7 @@ test("default hard limits, explicit budget delegation, and private settlement st
   const id = text(field(created.body, "inferenceProvider", "id"), "provider ID")
   const path = `/v1/inference-providers/${id}`
   assert.equal(field(created.body, "inferenceProvider", "truefoundry", "budgetAuthority"), "openwork")
-  assert.ok(tokenName)
+  assert.equal(field(created.body, "sync", "tokensCreated"), 1)
   assertNoPricingInternals(created.body)
   const [rows] = await client.execute("SELECT settings FROM gateway_providers WHERE id = ?", [id]) as unknown as [Array<{ settings: unknown }>]
   const saved = list(field(rows[0]?.settings, "truefoundry", "upstream"))
@@ -193,4 +213,85 @@ test("default hard limits, explicit budget delegation, and private settlement st
   await blockedAgain.text()
   for (let pass = 0; pass < 50 && completedLogs <= completedBefore; pass++) await new Promise((resolve) => setTimeout(resolve, 10))
   assert.ok(completedLogs > completedBefore)
+})
+
+test("a full tenant can create, sync and rotate a provider for an existing member", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("Seat Fixture Owner"), "Seat fixture workspace")
+  const existing = await den.newMember(owner, orgId, "Existing Member")
+  users.add(existing.email)
+  const admin = den.as(owner, orgId)
+  const createPath = "/v1/inference-providers/truefoundry"
+  const input = { controlPlaneUrl: upstream.url, apiKey: adminKey, trackUsageCosts: true, memberIds: [existing.memberId] }
+  const beforeRegistration = registrations.length
+
+  for (const createMissingUsers of [false, true]) {
+    const created = await admin("POST", createPath, { ...input, createMissingUsers, name: `Seat fixture ${createMissingUsers}` })
+    assert.equal(created.status, 201, summary(created))
+    assert.equal(field(created.body, "sync", "tokensCreated"), 1)
+    assert.equal(field(created.body, "sync", "errors"), 0)
+    const id = text(field(created.body, "inferenceProvider", "id"), "provider ID")
+    const path = `/v1/inference-providers/${id}/truefoundry`
+
+    const synced = await admin("POST", `${path}/sync`)
+    assert.equal(synced.status, 200, summary(synced))
+    assert.equal(field(synced.body, "sync", "people"), 1)
+    assert.equal(field(synced.body, "sync", "tokensCreated"), 0)
+    assert.equal(field(synced.body, "sync", "errors"), 0)
+
+    const beforeRotation = probeKeys.length
+    const rotated = await admin("PATCH", path, { apiKey: rotatedAdminKey })
+    assert.equal(rotated.status, 200, summary(rotated))
+    assert.equal(field(rotated.body, "sync", "tokensCreated"), 0)
+    assert.equal(field(rotated.body, "sync", "errors"), 0)
+    const rotationProbes = probeKeys.slice(beforeRotation)
+    assert.ok(rotationProbes.length > 0)
+    assert.ok(rotationProbes.every((key) => key === rotatedAdminKey))
+
+    const beforeDenied = calls.length
+    const denied = await admin("PATCH", path, { apiKey: nonAdminKey })
+    assert.equal(denied.status, 409, summary(denied))
+    assert.equal(field(denied.body, "error"), "truefoundry_not_admin")
+    assert.deepEqual(calls.slice(beforeDenied), ["GET /api/svc/v1/users", "GET /api/svc/v1/personal-access-tokens/for-user"])
+    const afterDenied = await admin("POST", `${path}/sync`)
+    assert.equal(afterDenied.status, 200, summary(afterDenied))
+    assert.equal(probeKeys.at(-1), rotatedAdminKey)
+  }
+  const beforeDenied = calls.length
+  const denied = await admin("POST", createPath, { ...input, apiKey: nonAdminKey })
+  assert.equal(denied.status, 409, summary(denied))
+  assert.equal(field(denied.body, "error"), "truefoundry_not_admin")
+  assert.deepEqual(calls.slice(beforeDenied), ["GET /api/svc/v1/users", "GET /api/svc/v1/personal-access-tokens/for-user"])
+  assert.equal(registrations.length, beforeRegistration)
+})
+
+test("a full tenant provisions existing members and reports missing members separately", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("Mixed Seat Owner"), "Mixed seat fixture workspace")
+  const existing = await den.newMember(owner, orgId, "Mixed Existing Member")
+  const missing = await den.newMember(owner, orgId, "Missing Member")
+  users.add(existing.email)
+  const admin = den.as(owner, orgId)
+  const createPath = "/v1/inference-providers/truefoundry"
+  const input = { controlPlaneUrl: upstream.url, apiKey: adminKey, trackUsageCosts: true }
+  const beforeRegistration = registrations.length
+
+  const skipped = await admin("POST", createPath, { ...input, createMissingUsers: false, memberIds: [missing.memberId] })
+  assert.equal(skipped.status, 201, summary(skipped))
+  assert.equal(field(skipped.body, "sync", "notInTrueFoundry"), 1)
+  assert.equal(field(skipped.body, "sync", "tokensCreated"), 0)
+  assert.equal(field(skipped.body, "sync", "errors"), 0)
+  assert.equal(registrations.length, beforeRegistration)
+
+  const mixed = await admin("POST", createPath, { ...input, createMissingUsers: true, memberIds: [existing.memberId, missing.memberId], name: "Mixed seat fixture" })
+  assert.equal(mixed.status, 201, summary(mixed))
+  assert.equal(field(mixed.body, "sync", "people"), 1)
+  assert.equal(field(mixed.body, "sync", "tokensCreated"), 1)
+  assert.equal(field(mixed.body, "sync", "usersCreated"), 0)
+  assert.equal(field(mixed.body, "sync", "errors"), 1)
+  assert.equal([...tokens.values()].filter((token) => token.email === existing.email).length, 1)
+  assert.ok(![...tokens.values()].some((token) => token.email === missing.email))
+  const attention = list(field(mixed.body, "inferenceProvider", "truefoundry", "attention"))
+  const failure = attention.find((entry) => entry.memberId === missing.memberId)
+  assert.equal(failure?.reason, "error")
+  assert.equal(failure?.message, "TrueFoundry has reached its user limit. Free a seat or upgrade your TrueFoundry plan, then sync again.")
+  assert.deepEqual(registrations.slice(beforeRegistration), [{ email: missing.email, sendInviteEmail: false, skipIfUserExists: true }])
 })

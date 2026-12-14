@@ -60,8 +60,20 @@ async function startTrueFoundryTenant(stack: AsyncDisposableStack) {
       }
       if (url.pathname === "/api/svc/v1/users" && request.method === "GET") {
         if (!admin) return json(403, { message: "Forbidden" });
-        const email = url.searchParams.get("query") ?? "";
-        return json(200, { data: email ? [{ id: `user-${email}`, email, active: true }] : [] });
+        const email = url.searchParams.get("query") ?? "member@example.invalid"
+        return json(200, { data: email ? [{ id: `user-${email}`, email, active: true }] : [] })
+      }
+      if (url.pathname === "/api/svc/v1/personal-access-tokens/for-user" && request.method === "GET") {
+        if (!admin) return json(403, { message: "Forbidden" })
+        const email = url.searchParams.get("userEmail")
+        const query = url.searchParams.get("nameSearchQuery") ?? ""
+        const matches = [...tokens.values()].filter((entry) => entry.email === email && entry.name.includes(query))
+        const limit = Number(url.searchParams.get("limit") ?? "100")
+        const offset = Number(url.searchParams.get("offset") ?? "0")
+        return json(200, {
+          data: matches.slice(offset, offset + limit).map(({ id, name, createdAt }) => ({ id, createdAt, manifest: { name } })),
+          pagination: { total: matches.length },
+        })
       }
       if (url.pathname === "/api/svc/v1/personal-access-tokens/for-user" && request.method === "POST") {
         if (!admin) return json(400, { message: "A personal access token can't create tokens for other users." });

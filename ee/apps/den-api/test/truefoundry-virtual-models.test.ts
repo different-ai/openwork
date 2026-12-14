@@ -37,7 +37,8 @@ function fixture(models: unknown[], integrations: unknown[], integrationStatus: 
   const client = createTrueFoundryClient({ controlPlaneUrl, gatewayBaseUrl }, async (input, init) => {
     const url = String(input)
     calls.push([url, new Headers(init?.headers).get("authorization")])
-    if (url === `${controlPlaneUrl}/api/svc/v1/users/register`) return Response.json({})
+    if (url === `${controlPlaneUrl}/api/svc/v1/users?limit=1&offset=0`) return Response.json({ data: [{ id: "fixture-user", email: "member@example.invalid" }] })
+    if (url.startsWith(`${controlPlaneUrl}/api/svc/v1/personal-access-tokens/for-user?`)) return Response.json({ data: [], pagination: { total: 0 } })
     if (url === `${gatewayBaseUrl}/models`) return Response.json({ data: models })
     if (url === `${controlPlaneUrl}/api/svc/v1/provider-integrations?type=model&limit=1000`) {
       if (integrationStatus === "timeout") throw new DOMException("fixture timeout", "TimeoutError")
@@ -288,7 +289,7 @@ test("requests integration metadata even without virtual owner markers", async (
   const [model] = await planTrueFoundryCatalog(client, "admin-test-key", loadCatalog)
   assert.deepEqual(model?.config.limit, limit)
   assert.deepEqual(model?.config.cost, cost)
-  assert.equal(calls.length, 3)
+  assert.equal(calls.length, 4)
 })
 
 test("virtual routes keep tool calls available unless a matching model explicitly rules them out", async () => {

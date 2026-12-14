@@ -85,7 +85,7 @@ This is everything OpenWork does with the admin key. Tenant Admin covers every p
 
 | What OpenWork does | TrueFoundry API | When | Needs |
 | --- | --- | --- | --- |
-| Check the key can manage users | `POST /api/svc/v1/users/register` with `dryRun: true` (changes nothing) | Adding the provider, replacing the key | Add users |
+| Verify the tenant admin key without making changes | `GET /api/svc/v1/users?limit=1&offset=0`, then `GET /api/svc/v1/personal-access-tokens/for-user` for an existing active user | Adding the provider, every sync, replacing the key | Read users and list another user's tokens as Tenant Admin |
 | List the chat models | `GET <gateway>/models` | Adding the provider, every sync | Access to every model people should get |
 | Read virtual model routing configurations | `GET /api/svc/v1/provider-integrations?type=model` | When the gateway lists virtual models | Read model integrations (optional; aliases still work without it) |
 | Find a person by email | `GET /api/svc/v1/users?query=<email>` | Creating a person's key | Read users |
@@ -94,7 +94,9 @@ This is everything OpenWork does with the admin key. Tenant Admin covers every p
 
 People's own keys do the rest. With their own token, OpenWork lists the models that person can use (`GET <gateway>/models`), looks up the token's ID (`GET /api/svc/v1/personal-access-tokens`) and, when the person loses access or the provider is removed, deletes the token (`DELETE /api/svc/v1/personal-access-tokens/{id}`). TrueFoundry doesn't let an admin delete another user's tokens, so the admin key is never used for that.
 
-OpenWork never uses the admin key to call models, change roles or teams, deactivate or delete users, or read or rotate other tokens.
+The admin check does not create a user or use a seat. It requests at most one token metadata record filtered by the name `openwork-admin-check`. The listing does not return token secrets, and an empty list is enough to verify access. OpenWork does not store the metadata from this check.
+
+OpenWork never uses the admin key to call models, change roles or teams, or deactivate or delete users.
 
 To limit the risk of a tenant admin key:
 
@@ -138,6 +140,9 @@ If TrueFoundry can't be read, OpenWork keeps the last synced models and shows th
 | "This TrueFoundry key can't manage users" | The virtual account doesn't have the Tenant Admin role | Give it the Tenant Admin role in TrueFoundry, then try again |
 | "TrueFoundry lists no chat models for this key" | The tenant has no chat models, or the key can't see them | Add a model in TrueFoundry, then try again |
 | A person is under **Needs attention**: Not in TrueFoundry | No TrueFoundry user has their OpenWork email | Add them in TrueFoundry, or turn on **Create missing users in TrueFoundry** |
+| “TrueFoundry has reached its user limit” | A missing user couldn't be added because the tenant is out of seats. Existing users can still sync | Free a seat or upgrade your TrueFoundry plan, then **Sync** |
+| “OpenWork couldn't verify the TrueFoundry tenant admin key” | The token-listing endpoint is unavailable, or the selected user no longer exists | Check that your TrueFoundry version supports listing tokens for another user and that the user still exists, then try again |
+| HTTP 402 while verifying the tenant admin key | TrueFoundry blocked a read-only check | Check your TrueFoundry plan and permissions, then try again |
 | A person is under **Needs attention**: No models yet | Their TrueFoundry access reaches none of the synced models, for example a user OpenWork just added | Give them access in TrueFoundry, then **Sync** |
 | A person is under **Needs attention**: Too many tokens | They already hold the most personal access tokens TrueFoundry allows | Raise **Maximum Personal Access Token (PAT) Per User** in TrueFoundry, or use **Reset tokens**. See [Too many tokens](/ai-gateway/truefoundry-too-many-tokens) |
 | A model you just added in TrueFoundry is missing after **Sync** | TrueFoundry's gateway can take several minutes to give the admin key a newly added model | Wait a few minutes, then **Sync** again |
