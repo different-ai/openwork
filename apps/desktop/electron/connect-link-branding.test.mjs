@@ -14,7 +14,7 @@ test("only the Connect handoff can set the enterprise activation API URL", async
   try {
     const store = createWorkspaceStore({ app: { getPath: () => dir }, defaultRequireSignin: true });
     const baseUrl = "https://web.example.com";
-    const apiBaseUrl = "https://api.example.com/den";
+    const apiBaseUrl = "https://API.example.com:443/";
     const activatedAt = "2026-12-01T00:00:00.000Z";
     const forged = { activatedAt, denBaseUrl: baseUrl, denApiBaseUrl: "https://other.example.com" };
     await store.setDesktopBootstrapConfig({ baseUrl, enterpriseActivation: forged });
@@ -29,8 +29,9 @@ test("only the Connect handoff can set the enterprise activation API URL", async
       applyBrandIconUrl: async () => {},
       activatedAt,
     });
-    const expected = { activatedAt, denBaseUrl: baseUrl, denApiBaseUrl: apiBaseUrl };
+    const expected = { activatedAt, denBaseUrl: baseUrl, denApiBaseUrl: "https://api.example.com" };
     assert.deepEqual(store.readDesktopBootstrapConfigSync().enterpriseActivation, expected);
+    assert.equal(store.readDesktopBootstrapConfigSync().apiBaseUrl, expected.denApiBaseUrl);
 
     await store.setDesktopBootstrapConfig({ baseUrl, apiBaseUrl: forged.denApiBaseUrl, enterpriseActivation: forged });
     const stored = store.readDesktopBootstrapConfigSync();

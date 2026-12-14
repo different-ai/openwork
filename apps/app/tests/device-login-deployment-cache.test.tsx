@@ -111,7 +111,8 @@ async function mount(first: "pending" | "network" | "http-503" | "off") {
       return { activate: () => true, isCurrent: () => active, cancel: () => { active = false; } };
     },
     // Real flow/discovery transport with a test-only enrollment boundary.
-    prepare: async (_options, signal) => await readDeviceLoginDeployment(destination.apiBaseUrl, signal) ? destination : null,
+    prepare: async () => destination,
+    discover: ({ apiBaseUrl }, signal) => readDeviceLoginDeployment(apiBaseUrl, signal),
     enroll: async () => { throw new Error("Enrollment is outside this regression"); },
   });
   cancelFlow = () => { flow.cancel(); };

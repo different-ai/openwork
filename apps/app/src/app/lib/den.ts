@@ -11,6 +11,7 @@ import {
   type RemoteSessionTailResponse,
 } from "@openwork/types/den/remote-sessions";
 import { memberSandboxStatusSchema } from "@openwork/types/den/sandbox-organizations";
+import { DenActivationError } from "./enterprise-activation";
 import { builtMcpAppCatalogSchema, type BuiltMcpAppCatalogEntry } from "./built-mcp-app-catalog";
 import {
   normalizeDesktopConfig,
@@ -136,6 +137,7 @@ import {
   getDesktopBootstrapConfig as getDesktopBootstrapConfigFromShell,
   readDesktopDistributionInfo,
   readInitialDesktopBootstrapConfig,
+  resolveEnterpriseActivationTarget,
   setDesktopBootstrapConfig as setDesktopBootstrapConfigInShell,
   type DesktopBootstrapConfig as ShellDesktopBootstrapConfig,
 } from "./desktop";
@@ -274,6 +276,7 @@ export type DenBootstrapPrepared = DenBootstrapOrgSkill & {
 export type DenEnterpriseActivation = {
   activatedAt: string;
   denBaseUrl: string;
+  denApiBaseUrl?: string | null;
 };
 
 export type DenBootstrapConfig = DenBaseUrls & {
@@ -922,6 +925,10 @@ export function resolveCloudMcpResourceUrl(resource: string | null | undefined):
   }
 }
 
+function isEnterpriseDesktop(): boolean {
+  return isDesktopRuntime() && readDesktopDistributionInfo().flavor === "enterprise";
+}
+
 function resolveDenBootstrapConfig(
   input: {
     baseUrl: string;
@@ -939,8 +946,10 @@ function resolveDenBootstrapConfig(
     enterpriseActivation?: DenEnterpriseActivation | null;
   },
 ): DenBootstrapConfig {
+  const boundApiBaseUrl = isEnterpriseDesktop() ? input.enterpriseActivation?.denApiBaseUrl : null;
   return {
     ...resolveDenBaseUrls(input),
+    ...(boundApiBaseUrl ? { apiBaseUrl: normalizeDenBaseUrl(boundApiBaseUrl) ?? boundApiBaseUrl } : {}),
     source: input.source === "file" || input.fromFile === true ? "file" : "default",
     requireSignin: input.requireSignin === true,
     ...(typeof input.requireActivation === "boolean"
@@ -1004,7 +1013,7 @@ async function resolveDenBootstrapConfigWithRuntimeApi(
   input: Parameters<typeof resolveDenBootstrapConfig>[0],
 ): Promise<DenBootstrapConfig> {
   const resolved = resolveDenBootstrapConfig(input);
-  if (!isDesktopRuntime()) {
+  if (!isDesktopRuntime() || isEnterpriseDesktop()) {
     return resolved;
   }
 
@@ -1033,8 +1042,27 @@ async function resolveBootBootstrapConfig(
 }
 
 export async function resolveDenBaseUrlsForDestination(
-  input: { baseUrl: string; apiBaseUrl?: string | null },
-): Promise<DenBaseUrls> {
+  input: { baseUrl: string; apiBaseUrl?: string | null; allowPrompt?: boolean },
+): Promise<DenBaseUrls & { approvalToken?: string }> {
+  if (isEnterpriseDesktop()) {
+    const result = await resolveEnterpriseActivationTarget({
+      baseUrl: input.baseUrl,
+      ...(input.allowPrompt !== undefined ? { allowPrompt: input.allowPrompt } : {}),
+    });
+    if (result.status === "confirmation_required") {
+      throw new DenActivationError(result.reason, result.message);
+    }
+    if (result.status === "approved") {
+      return { baseUrl: result.webOrigin, apiBaseUrl: result.apiOrigin, approvalToken: result.approvalToken };
+    }
+    if (result.status === "declined") {
+      throw new DenActivationError("activation_declined", "Linking was cancelled.");
+    }
+    if (result.status === "invalid") {
+      throw new DenActivationError("activation_invalid", result.message ?? "Enter a valid OpenWork server address.");
+    }
+    throw new DenActivationError("activation_unavailable", result.message ?? "Open OpenWork and try again.");
+  }
   const resolved = resolveDenBaseUrls(input);
   if (input.apiBaseUrl || !isDesktopRuntime()) {
     return resolved;
@@ -1265,7 +1293,7 @@ export async function refreshDenBootstrapConfigFromShell(): Promise<DenBootstrap
 }
 
 export async function setDenBootstrapConfig(
-  next: ShellDesktopBootstrapConfig,
+  next: ShellDesktopBootstrapConfig & { enterpriseApprovalToken?: string },
   options?: { dispatchSettingsChanged?: boolean },
 ): Promise<DenBootstrapConfig> {
   const previous = readDenBootstrapConfig();
@@ -1280,6 +1308,7 @@ export async function setDenBootstrapConfig(
   if (isDesktopRuntime()) {
     desktopBootstrapGeneration += 1;
     const persisted = await setDesktopBootstrapConfigInShell({
+      ...(next.enterpriseApprovalToken ? { enterpriseApprovalToken: next.enterpriseApprovalToken } : {}),
       baseUrl: normalized.baseUrl,
       apiBaseUrl: normalized.apiBaseUrl,
       requireSignin: normalized.requireSignin,
@@ -1293,7 +1322,7 @@ export async function setDenBootstrapConfig(
       ...(normalized.prepared ? { prepared: normalized.prepared } : {}),
       ...(normalized.enterpriseActivation ? { enterpriseActivation: normalized.enterpriseActivation } : {}),
     });
-    
+
     applyDesktopBootstrapConfig(await resolveDenBootstrapConfigWithRuntimeApi({ ...persisted, source: "file" }));
   } else {
     applyDesktopBootstrapConfig(normalized);

@@ -85,7 +85,8 @@ import { resolveAppIdentifier, resolveUserDataPath } from "./dev-profile.mjs";
 import { fetchAgentContextDiagnosticsResponse } from "./agent-context-diagnostics-fetch.mjs";
 import { fetchFiniteDesktopHttp } from "./finite-http-fetch.mjs";
 import { createDesktopBootstrapSetter } from "./desktop-bootstrap-ipc.mjs";
-import { createEnterpriseActivationConfirm } from "./enterprise-activation-confirm.mjs";
+import { ACTIVATION_CONFIRM_UNAVAILABLE_MESSAGE, createEnterpriseActivationConfirm } from "./enterprise-activation-confirm.mjs";
+import { createEnterpriseActivationConfirmWindow } from "./enterprise-activation-confirm-window.mjs";
 import { createDesktopTransferRegistry } from "./binary-transfer.mjs";
 import {
   createLinuxDesktopIntegration,
@@ -1594,7 +1595,7 @@ async function onDesktopActivated() {
 }
 
 const confirmActivation = createEnterpriseActivationConfirm({
-  showMessageBox: (window, options) => dialog.showMessageBox(window, options),
+  showConfirmationDialog: createEnterpriseActivationConfirmWindow({ BrowserWindow, ipcMain, nativeTheme }),
   getWindow: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow : null,
   env: process.env,
 });
@@ -1617,7 +1618,10 @@ const setDesktopBootstrapFromIpc = createDesktopBootstrapSetter({
  * @returns {Promise<ConnectLinkAcceptResult>}
  */
 async function persistConnectLinkClaims(verified) {
-  return setDesktopBootstrapFromIpc.runExclusive(() => persistConnectLinkClaimsInner(verified));
+  return setDesktopBootstrapFromIpc.runExclusive(() => {
+    setDesktopBootstrapFromIpc.clearPreApprovals();
+    return persistConnectLinkClaimsInner(verified);
+  });
 }
 
 /**
@@ -1635,12 +1639,22 @@ async function persistConnectLinkClaimsInner({ claims, transport }) {
     const origin = new URL(claims.den.baseUrl).origin;
     const activation = enterpriseActivationComplete(previous) ? previous.enterpriseActivation : null;
     const previousOrigin = activation ? new URL(activation.denBaseUrl).origin : null;
-    const previousApiOrigin = activation?.denApiBaseUrl ? URL.parse(activation.denApiBaseUrl)?.origin ?? null : null;
-    const claimedApiOrigin = claims.den.apiBaseUrl ? new URL(claims.den.apiBaseUrl).origin : null;
-    const apiOrigin = claimedApiOrigin && claimedApiOrigin !== origin ? claimedApiOrigin : null;
-    const trustChanges = origin !== previousOrigin || (apiOrigin !== null && apiOrigin !== previousApiOrigin);
-    if (trustChanges && !await confirmActivation({ origin, apiOrigin, previousOrigin })) {
-      return { ok: false, code: "activation_declined", message: "Activation was cancelled." };
+    const previousApi = activation?.denApiBaseUrl ? URL.parse(activation.denApiBaseUrl)?.origin ?? null : null;
+    const claimedApiOrigin = new URL(claims.den.apiBaseUrl || claims.den.baseUrl).origin;
+    const apiOrigin = claimedApiOrigin === origin ? null : claimedApiOrigin;
+    const trustChanges = origin !== previousOrigin || claimedApiOrigin !== previousApi;
+    if (trustChanges) {
+      const confirmation = await confirmActivation({
+        origin, apiOrigin, previousOrigin, previousApiOrigin: previousApi === previousOrigin ? null : previousApi,
+        reason: !previousOrigin ? "initial" : origin !== previousOrigin ? "server_switch"
+          : !previousApi ? "api_backfill" : "api_change",
+      });
+      if (confirmation.status !== "approved") {
+        if (confirmation.status === "declined") {
+          return { ok: false, code: "activation_declined", message: "Activation was cancelled." };
+        }
+        throw new Error(ACTIVATION_CONFIRM_UNAVAILABLE_MESSAGE);
+      }
     }
   }
 
@@ -2621,7 +2635,14 @@ const desktopCommandHandlers = {
   },
   "clearDesktopBootstrapConfig": async (event) => {
       assertDesktopBootstrapSender(event);
-      return setDesktopBootstrapFromIpc.runExclusive(() => workspaceStore.clearDesktopBootstrapConfig());
+      return setDesktopBootstrapFromIpc.runExclusive(() => {
+        setDesktopBootstrapFromIpc.clearPreApprovals();
+        return workspaceStore.clearDesktopBootstrapConfig();
+      });
+  },
+  "resolveEnterpriseActivationTarget": async (event, ...args) => {
+      assertDesktopBootstrapSender(event);
+      return setDesktopBootstrapFromIpc.resolveEnterpriseActivationTarget(args[0] ?? {});
   },
   "setDesktopBootstrapConfig": async (event, ...args) => {
       assertDesktopBootstrapSender(event);
@@ -2657,6 +2678,7 @@ const desktopCommandHandlers = {
       });
   },
   "nukeOpenworkAndOpencodeConfigAndExit": async (event, ...args) => {
+      setDesktopBootstrapFromIpc.clearPreApprovals();
       analyticsDestination = null;
       desktopAnalytics?.configure(null, "");
       return executeNukeFreshStart({
@@ -2806,7 +2828,10 @@ const desktopCommandHandlers = {
       );
   },
   "resetOpenworkState": async (event, ...args) => {
-      return setDesktopBootstrapFromIpc.runExclusive(() => workspaceStore.resetOpenworkState());
+      return setDesktopBootstrapFromIpc.runExclusive(() => {
+        setDesktopBootstrapFromIpc.clearPreApprovals();
+        return workspaceStore.resetOpenworkState();
+      });
   },
   "opencodeMcpAuth": async (event, ...args) => {
       return runtimeManager.opencodeMcpAuth(String(args[0] ?? "").trim(), String(args[1] ?? "").trim());
@@ -3083,12 +3108,13 @@ async function handleDesktopInvoke(event, command, ...args) {
   try {
     return await handler(event, ...args);
   } catch (error) {
-    const message = desktopErrorMessageWithCauses(error);
     // Electron only carries the message of an invoke rejection to the renderer.
-    const prefix = command === "setDesktopBootstrapConfig" && error?.code === "activation_declined"
-      ? "activation_declined: "
-      : "";
-    throw new Error(prefix + message, { cause: error });
+    // Send the typed recovery copy, without any internal cause details.
+    if (command === "setDesktopBootstrapConfig"
+      && ["activation_declined", "activation_invalid", "activation_unavailable"].includes(error?.code)) {
+      throw new Error(`${error.code}: ${error.message}`);
+    }
+    throw new Error(desktopErrorMessageWithCauses(error), { cause: error });
   }
 }
 
