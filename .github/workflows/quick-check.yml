@@ -25,6 +25,19 @@ permissions:
   pull-requests: read
 
 jobs:
+  verify-local-runner:
+    runs-on: blacksmith-16vcpu-ubuntu-2204
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: |
+          docker info >/dev/null
+          echo "refs/heads/topic $(git rev-parse HEAD) refs/heads/topic $(git rev-parse HEAD^1)" | node scripts/pre-push-smoke.mjs
   quick-select:
     name: Select quick checks
     runs-on: ubuntu-latest
