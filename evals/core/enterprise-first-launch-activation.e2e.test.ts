@@ -38,6 +38,7 @@ test("a fresh Enterprise desktop activates against HTTPS Den and opens the singl
     expect(world.den.exchanges()).toBe(1);
     expect(await world.diskActivation()).toEqual({
       denBaseUrl: world.den.origin,
+      denApiBaseUrl: world.den.origin,
       activatedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
     });
   });
