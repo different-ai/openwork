@@ -31,7 +31,7 @@ async function startActivationDen(cert: Awaited<ReturnType<typeof issueLoopbackC
   const server = createServer({ key: cert.key, cert: cert.cert }, (request, response) => {
     const serve = async () => {
       const path = (request.url ?? "").split("?", 1)[0];
-      if (path === "/api/runtime-config") return sendJson(response, 200, {});
+      if (path === "/api/runtime-config") return sendJson(response, 200, { denApiUrl: origin });
       if (path === "/api/den/v1/app-version") return sendJson(response, 200, { minAppVersion: "0.0.0", latestAppVersion: "0.0.0" });
       if (path === "/api/den/v1/auth/desktop-handoff/exchange" && request.method === "POST") {
         const body: unknown = JSON.parse(await readBody(request));
