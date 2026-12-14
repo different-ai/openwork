@@ -11,7 +11,6 @@ async function renderConfirmation() {
     term.textContent = label;
     address.textContent = value;
     if (muted) address.classList.add("muted");
-    if (value.length > 50) address.tabIndex = 0;
     row.append(term, address);
     rows.append(row);
   }
