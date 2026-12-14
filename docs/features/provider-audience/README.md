@@ -26,10 +26,13 @@ Select a provider and a test model. Pasting a key does not submit it. Test conne
 
 ## Choose access after the test
 
-- **Add and open Den** saves an encrypted organization credential with no grants and opens that provider's editor. Pick models and grant access to people or teams there. Until then it won't appear in members' usable providers.
-- **Add for everyone** explicitly grants all current and future organization members access to the provider's supported models. The provider account pays for usage. The success notification links to the same editor to change models and access.
+The desktop reuses Library sharing's **Add team** and **Add person** menus. Nobody is selected initially, including the owner. Team grants follow future membership. **Everyone in the organization** is a separate, explicit choice, off by default.
 
-![Choose models and people or add for everyone](access.png)
+Only the tested model is selected initially. Search **Models they can use** to change the selection, or opt in to all current and future supported models. Saving requires an audience and at least one model. Den stores the encrypted credential and grants together. The confirmation names the recipients and models without opening a browser. The provider account pays for usage.
+
+![Choose a team directly in OpenWork](access.png)
+
+![Select specific models](models.png)
 
 The settings list separates personal connections from organization providers. A provider's menu includes Manage models and access for managers. Existing personal credentials do not change. Turning off the flag restores the previous interface without changing stored keys or grants. Revoke grants in AI Gateway.
 

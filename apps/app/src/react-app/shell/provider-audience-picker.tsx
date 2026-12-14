@@ -2,9 +2,13 @@ import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ChevronRight, CircleCheck, Lock, UserRound, Users } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Switch } from "@/components/ui/switch";
+import { AudienceRecipients } from "../domains/settings/pages/library-share-page";
+import { emptyLibraryAudience, libraryAudienceName } from "../domains/settings/library-sharing";
+import { providerAccess, type ModelSelection } from "../domains/settings/provider-share/provider-access";
+import { ProviderModelPicker } from "../domains/settings/provider-share/provider-model-picker";
 import { createDenClient, DenApiError, isDenSessionSnapshotCurrent, readDenSettings } from "@/app/lib/den";
-import { denDashboardUrl, denProviderAccessUrl } from "@/app/lib/den-dashboard-links";
+import { denDashboardUrl } from "@/app/lib/den-dashboard-links";
 import { usePlatform } from "@/react-app/kernel/platform";
 import { useDenAuth } from "@/react-app/kernel/den-auth-context";
 import { Button } from "@/components/ui/button";
@@ -275,9 +279,11 @@ function TeamProviderForm({
   const platform = usePlatform();
   const field = useRef<SecretFieldHandle>(null);
   const testedKey = useRef<string | null>(null);
-  const [testedModel, setTestedModel] = useState("");
+  const [testedModel, setTestedModel] = useState<{ id: string; name: string } | null>(null);
   const [selectedModel, setSelectedModel] = useState("");
-  const [access, setAccess] = useState<"everyone" | "none">("none");
+  const [audience, setAudience] = useState(emptyLibraryAudience);
+  const [selection, setSelection] = useState<ModelSelection>([]);
+  const auth = useDenAuth();
   const [uncertain, setUncertain] = useState(false);
   const client = useMemo(
     () => createDenClient({ baseUrl: initial.baseUrl, apiBaseUrl: initial.apiBaseUrl, token: initial.authToken }),
@@ -290,12 +296,21 @@ function TeamProviderForm({
     retry: false,
     refetchOnWindowFocus: false,
   });
+  const directory = useQuery({
+    queryKey: ["den", "provider-directory", initial.baseUrl, initial.apiBaseUrl, orgId, auth.user?.id],
+    queryFn: () => client.getLibraryOrgDirectory(orgId),
+    enabled: !!testedModel,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const access = providerAccess(audience, selection, directory.isError ? undefined : directory.data);
   const models = catalog.data ?? [];
   const model = selectedModel ? models.find((entry) => entry.id === selectedModel) : models[0];
   const reset = () => {
     testedKey.current = null;
-    setAccess("none");
-    setTestedModel("");
+    setAudience(emptyLibraryAudience);
+    setSelection([]);
+    setTestedModel(null);
     setError("");
   };
   const submit = async (step: "test" | "save") => {
@@ -319,28 +334,27 @@ function TeamProviderForm({
           return;
         }
         testedKey.current = key;
-        setTestedModel(model.name);
+        setTestedModel(model);
+        setSelection([model.id]);
         return;
       }
-      const created = await client.addTeamProvider(orgId, provider, key, access);
+      if (!access) return;
+      const created = await client.addTeamProvider(orgId, provider, key, access.grants);
       testedKey.current = null;
       void cache.invalidateQueries({ queryKey: ["den", "device-share-options"] });
       void cache.invalidateQueries({ queryKey: ["den", "team-provider-catalog"], refetchType: "none" });
       if (!isDenSessionSnapshotCurrent(initial)) return;
       onClose();
-      const manageUrl = denProviderAccessUrl(initial.baseUrl, created.inferenceProviderId);
+      const modelLabel =
+        selection === "all"
+          ? "All supported models"
+          : selection.length === 1
+            ? (models.find((item) => item.id === selection[0])?.name ?? "1 model")
+            : `${selection.length} models`;
       toast.success(`${provider.name} added`, {
-        description:
-          access === "none"
-            ? "No one has access yet. Choose models and people in Den."
-            : `Everyone at ${org} has access. You can change who can use which models in Den.`,
-        action: { label: "Manage access", onClick: () => platform.openLink(manageUrl) },
-        duration: 10_000,
+        description: `${modelLabel} shared with ${audience.orgWide ? `everyone at ${org}` : libraryAudienceName(audience)}.`,
       });
-      if (access === "none") {
-        void platform.openLink(manageUrl);
-        return;
-      }
+      if (!access.includesMe) return;
       const pending = () => {
         if (isDenSessionSnapshotCurrent(initial))
           toast.info("Provider added. Sync your organization’s providers to check availability on this device.");
@@ -417,35 +431,50 @@ function TeamProviderForm({
             <>
               <p className="flex items-center gap-2 text-sm" role="status">
                 <CircleCheck className="size-4 shrink-0 text-green-11" />
-                {testedModel} responded. Nothing has been saved yet.
+                {testedModel.name} responded. Nothing has been saved yet.
               </p>
               <h3 id="provider-access" className="mb-2 mt-5 font-medium">
                 Who can use {provider.name} at {org}?
               </h3>
-              <RadioGroup
-                aria-labelledby="provider-access"
-                value={access}
+              <div className="flex items-center justify-between gap-3 border-b border-border py-2.5">
+                <label htmlFor="provider-everyone">Everyone in the organization</label>
+                <Switch
+                  id="provider-everyone"
+                  aria-label="Everyone in the organization"
+                  checked={audience.orgWide}
+                  disabled={busy}
+                  onCheckedChange={(orgWide) => setAudience((current) => ({ ...current, orgWide }))}
+                />
+              </div>
+              {audience.orgWide ? (
+                <p className="mt-2 text-xs text-muted-foreground">Includes all current and future members of {org}.</p>
+              ) : directory.isError ? (
+                <div role="alert" className="mt-2">
+                  Couldn’t load teams and people.{" "}
+                  <Button variant="link" onClick={() => void directory.refetch()}>
+                    Try again
+                  </Button>
+                </div>
+              ) : !directory.data ? (
+                <p role="status" className="mt-3 text-muted-foreground">
+                  Loading teams and people…
+                </p>
+              ) : (
+                <AudienceRecipients
+                  directory={directory.data}
+                  audience={audience}
+                  setAudience={setAudience}
+                  busy={busy}
+                  includeSelf
+                />
+              )}
+              <ProviderModelPicker
+                tested={testedModel}
+                models={models}
+                selection={selection}
+                onChange={setSelection}
                 disabled={busy}
-                onValueChange={(value) => setAccess(value === "everyone" ? "everyone" : "none")}
-                className="gap-0 divide-y divide-border rounded-xl border border-border"
-              >
-                <label className="flex cursor-pointer items-start gap-3 p-3">
-                  <RadioGroupItem className="mt-0.5" value="none" />
-                  <span>
-                    Choose models and people in Den
-                    <span className="block text-muted-foreground">No one gets access until you grant it.</span>
-                  </span>
-                </label>
-                <label className="flex cursor-pointer items-start gap-3 p-3">
-                  <RadioGroupItem className="mt-0.5" value="everyone" aria-label="My entire organization" />
-                  <span>
-                    My entire organization
-                    <span className="block text-muted-foreground">
-                      All current and future members get all supported models. Only {testedModel} was tested.
-                    </span>
-                  </span>
-                </label>
-              </RadioGroup>
+              />
               <p className="mt-3 text-pretty text-muted-foreground">
                 AI Gateway stores the key encrypted. Members can’t see it. {provider.name} bills usage to the account that
                 owns the key.
@@ -513,8 +542,22 @@ function TeamProviderForm({
               Cancel
             </Button>
             {testedModel ? (
-              <Button key="save" disabled={busy} onClick={() => void submit("save")}>
-                {busy ? "Adding…" : access === "everyone" ? "Add for everyone" : "Add and open Den"}
+              <Button
+                key="save"
+                className="min-w-0 shrink"
+                data-testid="add-organization-provider"
+                disabled={busy || !access}
+                onClick={() => void submit("save")}
+              >
+                <span className="truncate">
+                  {busy
+                    ? "Adding…"
+                    : audience.orgWide
+                      ? "Add for everyone"
+                      : access
+                        ? `Add for ${libraryAudienceName(audience)}`
+                        : "Add provider"}
+                </span>
               </Button>
             ) : (
               <Button key="test" disabled={!hasKey || !model || busy || catalog.isError} onClick={() => void submit("test")}>

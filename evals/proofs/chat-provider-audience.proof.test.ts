@@ -91,9 +91,9 @@ test("an owner can add personal and team providers without leaving the chat mode
     await user.see({ label: "Test model" }, wait);
     await user.type({ label: "OpenAI API key" }, world.key, { sensitive: true });
     await user.click({ role: "button", label: "Test connection" });
-    await user.see({ role: "radio", label: "My entire organization" }, wait);
+    await user.see({ role: "switch", label: "Everyone in the organization" }, wait);
     expect(await world.shared()).toBe(0);
-    await user.click({ role: "radio", label: "My entire organization" });
+    await user.click({ role: "switch", label: "Everyone in the organization" });
     await user.click({ role: "button", label: "Add for everyone" });
     await user.see(models, wait);
     const count = await world.shared();

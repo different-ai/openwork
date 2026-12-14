@@ -42,6 +42,26 @@ test("only compatible text models are offered, newest first", async () => {
   } finally { request.mockRestore(); }
 });
 
+test("saving selected teams and people uses exact grants and cannot silently expand an empty model list", async () => {
+  const request = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ inferenceProvider: { id: "ipr_example" } }));
+  const provider = { id: "fixture", name: "Example" };
+  const access = { allMembers: false, memberIds: ["member-a"], teamIds: ["team-b"], modelIds: ["one", "two"] };
+  try {
+    await expect(client().addTeamProvider("org-a", provider, "synthetic", { ...access, modelIds: [] })).rejects.toThrow();
+    await expect(client().addTeamProvider("org-a", provider, "synthetic", { ...access, teamIds: [], memberIds: [] })).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+    await client().addTeamProvider("org-a", provider, "synthetic", access);
+    const body = JSON.parse(String(request.mock.calls[0]?.[1]?.body));
+    expect(body).toMatchObject(access);
+    expect(body).not.toHaveProperty("shareFromDevice");
+    await client().addTeamProvider("org-a", provider, "synthetic", { ...access, allMembers: true, modelIds: "all" });
+    const everyone = JSON.parse(String(request.mock.calls[1]?.[1]?.body));
+    expect(everyone).toMatchObject({ allMembers: true, modelIds: [], shareFromDevice: true });
+    expect(everyone).not.toHaveProperty("teamIds");
+    expect(everyone).not.toHaveProperty("memberIds");
+  } finally { request.mockRestore(); }
+});
+
 test("Manage access points to the new provider's editor on this Den deployment", () => {
   expect(denProviderAccessUrl(baseUrl, "ipr_example")).toBe(`${baseUrl}/dashboard/ai-gateway/providers/ipr_example`);
 });

@@ -3482,12 +3482,19 @@ export function createDenClient(options: {
       }
     },
 
-    async addTeamProvider(orgId: string, provider: { id: string; name: string }, key: string, access: "everyone" | "none") {
+    async addTeamProvider(orgId: string, provider: { id: string; name: string }, key: string, access: {
+      allMembers: boolean; teamIds: string[]; memberIds: string[]; modelIds: string[] | "all";
+    }) {
+      if (access.modelIds.length === 0 || (!access.allMembers && !access.teamIds.length && !access.memberIds.length)) {
+        throw new DenApiError(400, "selection_required", "Choose who can use this provider and at least one model.");
+      }
       const response = await requestJson<unknown>(baseUrls, "/v1/inference-providers", {
         method: "POST", token, organizationId: orgId,
         body: {
           providerId: provider.id, name: provider.name, credential: { kind: "api_key", secret: key },
-          ...(access === "everyone" ? { allMembers: true, shareFromDevice: true } : { allMembers: false }),
+          modelIds: access.modelIds === "all" ? [] : access.modelIds,
+          ...(access.allMembers ? { allMembers: true, shareFromDevice: true }
+            : { allMembers: false, teamIds: access.teamIds, memberIds: access.memberIds }),
         },
       });
       const created = isRecord(response) ? response.inferenceProvider : null;

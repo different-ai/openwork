@@ -1448,6 +1448,7 @@ export default {
   "extensions.share_owner_hint": "Peut le modifier et le supprimer",
   "extensions.share_owner_role": "Propriétaire",
   "extensions.share_team_hint": "{count} personnes, et toute personne qui rejoindra {team} plus tard",
+  "extensions.share_team_hint_one": "1 personne, et toute personne qui rejoindra {team} plus tard",
   "extensions.share_person_hint": "Peut l'utiliser",
   "extensions.share_remove": "Retirer {name}",
   "extensions.share_remove_short": "Retirer",

@@ -55,6 +55,14 @@ export async function providerAudience(seed: Seed) {
       body: JSON.stringify({ enabled: true }),
     });
     if (!rollout.response.ok) throw new Error(`Test deployment rollout: HTTP ${rollout.response.status}`);
+    const org = record((await seed.api(den.admin, "/v1/org")).body);
+    const ownerId = text(record(org.currentMember).id);
+    const createdTeam = await seed.api(den.admin, "/v1/teams", {
+      method: "POST",
+      body: JSON.stringify({ name: "Design", memberIds: [ownerId] }),
+    });
+    const teamId = text(record(record(createdTeam.body).team).id);
+    if (!createdTeam.response.ok || !teamId) throw new Error(`Creating Design failed: HTTP ${createdTeam.response.status}`);
     const options = (name: string) => {
       const hostToken = crypto.randomUUID();
       return {
@@ -94,7 +102,11 @@ export async function providerAudience(seed: Seed) {
         if (!response.response.ok) throw new Error(`Provider inventory: HTTP ${response.response.status}`);
         return rows(record(response.body).inferenceProviders).map((provider) => ({
           id: provider.providerId,
-          grants: Array.isArray(provider.accessGrants) ? provider.accessGrants.length : -1,
+          grants: rows(provider.accessGrants).map((grant) => {
+            const target = record(grant.audience);
+            return target.type === "team" && target.teamId === teamId ? "Design" : text(target.type);
+          }),
+          models: Array.isArray(provider.modelIds) ? provider.modelIds.length : -1,
         }));
       },
       async shared() {

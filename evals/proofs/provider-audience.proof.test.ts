@@ -106,7 +106,7 @@ test("an owner chooses who can use a provider and a member cannot add one for ev
   await step("a passing test offers access choices without granting anything", async () => {
     await user.type({ label: "OpenAI API key" }, world.key, { sensitive: true });
     await user.click({ role: "button", label: "Test connection" });
-    await user.see({ role: "button", label: "Add and open Den" }, wait);
+    await user.see({ role: "button", label: "Add team" }, wait);
     const count = await world.shared();
     expect(world.tests[1]).toEqual({ provider: "openai", accepted: true });
     evidence.recordAssertionEvidence(
@@ -120,10 +120,10 @@ test("an owner chooses who can use a provider and a member cannot add one for ev
   await step("changing the tested key requires a new test", async () => {
     await user.click({ role: "button", label: "Change key or model" });
     await user.see({ role: "button", label: "Test connection" });
-    await user.notSee({ role: "button", label: "Add and open Den" });
+    await user.notSee({ role: "button", label: "Add team" });
     await user.type({ label: "OpenAI API key" }, world.key, { sensitive: true });
     await user.click({ role: "button", label: "Test connection" });
-    await user.see({ role: "button", label: "Add and open Den" }, wait);
+    await user.see({ role: "button", label: "Add team" }, wait);
     const count = await world.shared();
     evidence.recordAssertionEvidence(
       "Retesting still grants no access",
@@ -135,9 +135,9 @@ test("an owner chooses who can use a provider and a member cannot add one for ev
     await user.screenshot();
   });
   await step("after: confirming once adds one organization provider", async () => {
-    await user.click({ role: "radio", label: "My entire organization" });
+    await user.click({ role: "switch", label: "Everyone in the organization" });
     await user.click({ role: "button", label: "Add for everyone" });
-    await user.see({ role: "button", label: "Manage access" }, wait);
+    await user.see({ text: /shared with everyone at Example Studio/ }, wait);
     await user.see({ text: "OpenAI" }, wait);
     await probe.eventually(() => probe.dom('[data-provider-scope="organization"]'), {
       label: "OpenAI appears under the team",
@@ -154,7 +154,7 @@ test("an owner chooses who can use a provider and a member cannot add one for ev
     await user.see({ text: "OpenAI" }, wait);
     await user.screenshot();
   });
-  await step("a second provider can be saved without granting any access", async () => {
+  await step("the owner chooses Design, adds and removes a person, and reviews the tested model", async () => {
     await user.click(add);
     await user.click(team);
     await user.see({ role: "option", label: "Anthropic" }, wait);
@@ -162,19 +162,53 @@ test("an owner chooses who can use a provider and a member cannot add one for ev
     await user.see({ label: "Test model" }, wait);
     await user.type({ label: "Anthropic API key" }, world.key, { sensitive: true });
     await user.click({ role: "button", label: "Test connection" });
-    await user.see({ role: "button", label: "Add and open Den" }, wait);
-    await user.click({ role: "button", label: "Add and open Den" });
-    await user.see({ text: /No one has access yet/ }, wait);
-    const providers = await world.inventory();
-    const restricted = providers.find((p) => p.id === "anthropic")?.grants;
-    const everyone = providers.find((p) => p.id === "openai")?.grants;
+    await user.see({ role: "button", label: "Add team" }, wait);
+    await probe.eventually(() => probe.has("OpenAI added"), {
+      label: "The earlier success notice clears",
+      within: 15_000,
+      until: (visible) => !visible,
+    });
+    await user.click({ role: "button", label: "Add team" });
+    await user.click({ role: "menuitem", label: "Design" });
+    await user.click({ role: "button", label: "Add person" });
+    await user.click({ role: "menuitem", label: "Studio Member" });
+    await user.click({ role: "button", label: "Remove Studio Member" });
+    await user.see({ role: "button", label: "Remove Design" });
+    const count = await world.shared();
     evidence.recordAssertionEvidence(
-      "Den has one shared provider and one with no grants",
-      `OpenAI grants: ${everyone}; Anthropic grants: ${restricted}`,
-      restricted === 0 && everyone === 1,
+      "Choosing a team does not save the second key",
+      `${count} provider so far`,
+      count === 1,
     );
-    expect(restricted).toBe(0);
-    expect(everyone).toBe(1);
+    expect(count).toBe(1);
+    await user.screenshot();
+  });
+  await step("the owner chooses models without opening Den", async () => {
+    await user.click({ role: "button", label: /Models they can use/ });
+    await user.see({ role: "switch", label: "All supported models" });
+    const checked = (await probe.dom("[role=checkbox][aria-checked=true]")).elements.length;
+    evidence.recordAssertionEvidence("Only the tested model starts selected", `${checked} model selected`, checked === 1);
+    expect(checked).toBe(1);
+    const nextModel = (await probe.dom("label:has([role=checkbox][aria-checked=false])")).elements[0]?.text.trim();
+    if (!nextModel) throw new Error("Expected another model in the provider catalog");
+    await user.click({ text: nextModel });
+    expect((await probe.dom("[role=checkbox][aria-checked=true]")).elements).toHaveLength(2);
+    await user.screenshot();
+    await user.press("Escape");
+  });
+  await step("saving grants two models to Design and nobody else", async () => {
+    await user.click({ testId: "add-organization-provider" });
+    await user.see({ text: /shared with Design/ }, wait);
+    const providers = await world.inventory();
+    const restricted = providers.find((p) => p.id === "anthropic");
+    const everyone = providers.find((p) => p.id === "openai");
+    evidence.recordAssertionEvidence(
+      "Only Design gets the two selected models",
+      `Anthropic: ${restricted?.grants}, ${restricted?.models} models; OpenAI: ${everyone?.grants}`,
+      restricted?.models === 2 && restricted.grants.join() === "Design" && everyone?.grants.join() === "organization",
+    );
+    expect(restricted).toMatchObject({ grants: ["Design"], models: 2 });
+    expect(everyone?.grants).toEqual(["organization"]);
     await user.screenshot();
   });
   await step("a member can see the provider but cannot add another for the team", async () => {
