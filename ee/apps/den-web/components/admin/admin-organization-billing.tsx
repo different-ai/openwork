@@ -68,7 +68,7 @@ export function AdminOrganizationBilling({ organization, onSaved, onAccessFailur
   const users = Number(draft.users);
   const usersValid = Number.isInteger(users) && users >= FREE_USERS && users <= 100_000;
   const paidInStripe = plan.paidBy !== "none";
-  const teamStillBilled = plan.paidBy === "stripe_team" && draft.tier === "enterprise";
+  const teamStillBilled = plan.paidBy === "stripe" && draft.tier !== plan.tier;
   const joined = organization.people?.joined ?? plan.users;
   const invited = organization.people?.invited ?? 0;
   const limit = plan.userLimit;
@@ -171,7 +171,7 @@ export function AdminOrganizationBilling({ organization, onSaved, onAccessFailur
         {!usersValid ? <p className="text-xs text-[color:var(--dls-text-secondary)]">Users allowed is a whole number, at least {FREE_USERS}.</p> : null}
         {teamStillBilled ? (
           <p role="status" data-testid="admin-billing-team-still-billed" className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-900">
-            This workspace still pays for Team by card. Saving Enterprise does not change Stripe: the card keeps being charged and the users allowed are not enforced until you cancel the Team subscription in Stripe.
+            This workspace still pays for {planName(plan.tier)} by card. Saving {planName(draft.tier)} does not change Stripe: the card keeps being charged and the users allowed are not enforced until you cancel the {planName(plan.tier)} subscription in Stripe.
           </p>
         ) : null}
         <div className="flex items-center gap-2">

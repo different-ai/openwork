@@ -59,7 +59,7 @@ export function readStoredPlanDetails(metadata: MetadataRecord) {
 }
 
 export function planPaidBy(input: { seat: { status: string } | null }): PlanPaidBy {
-  return input.seat && SEAT_PLAN_PAID_STATUSES.has(input.seat.status) ? "stripe_team" : "none"
+  return input.seat && SEAT_PLAN_PAID_STATUSES.has(input.seat.status) ? "stripe" : "none"
 }
 
 export type OrganizationPlanInput = {

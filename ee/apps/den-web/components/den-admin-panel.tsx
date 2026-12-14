@@ -165,7 +165,7 @@ type AdminOrganization = {
   userLimit: number | null;
   endsAt: string | null;
   ended: boolean;
-  paidBy: "none" | "stripe_team";
+  paidBy: "none" | "stripe";
   features: AdminOrganizationFeatures | null;
   openworkWebAccess: AdminOpenWorkWebAccess;
 };
@@ -460,7 +460,7 @@ function parseAdminPayload(payload: unknown): AdminPayload | null {
           userLimit: typeof value.userLimit === "number" ? value.userLimit : null,
           endsAt: toStringValue(value.endsAt),
           ended: value.ended === true,
-          paidBy: value.paidBy === "stripe_team" ? value.paidBy : "none",
+          paidBy: value.paidBy === "stripe" ? value.paidBy : "none",
           features: isRecord(value.featureStates) || isRecord(value.capabilities)
             ? parseAdminOrganizationFeatures(value.featureStates, value.capabilities)
             : null,

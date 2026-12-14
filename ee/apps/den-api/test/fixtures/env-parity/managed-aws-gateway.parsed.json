@@ -246,6 +246,7 @@
     "webhookSecret": "<undefined>",
     "inferencePriceId": "<undefined>",
     "seatPriceId": "<undefined>",
+    "enterprisePriceId": "<undefined>",
     "openworkWebPriceId": "<undefined>",
     "billingSuccessUrl": "<undefined>",
     "billingCancelUrl": "<undefined>"

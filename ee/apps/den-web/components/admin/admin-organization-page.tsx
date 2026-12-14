@@ -46,7 +46,7 @@ function Coverage({ totals }: { totals: AdminOrganizationUsageTotals }) {
 function planSummary(organization: Organization) {
   const plan = organization.plan;
   if (!plan) return planName(isBillingPlanTier(organization.planTier) ? organization.planTier : "free");
-  if (plan.paidBy !== "none") return `${planName("team")} · paid in Stripe`;
+  if (plan.paidBy !== "none") return `${planName(plan.tier)} · paid in Stripe`;
   if (plan.tier === "free") return "Free";
   return `${planName(plan.tier)} · ${plan.source === "grandfathered" ? "grandfathered" : "set by admin"}`;
 }

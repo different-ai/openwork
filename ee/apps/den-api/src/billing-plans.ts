@@ -27,6 +27,18 @@ export function planTierFromSubscriptionMetadata(metadata: StripeMetadata): Plan
   return isPlanCheckoutTier(tier) ? tier : "team"
 }
 
+export type PlanPriceIds = { team: string | undefined; enterprise: string | undefined }
+
+export function planTierForSubscription(input: { priceId: string | null; prices: PlanPriceIds; metadata: StripeMetadata }): PlanCheckoutTier {
+  if (input.priceId && input.priceId === input.prices.enterprise) return "enterprise"
+  if (input.priceId && input.priceId === input.prices.team) return "team"
+  return planTierFromSubscriptionMetadata(input.metadata)
+}
+
+export function planPriceId(plan: PlanCheckoutTier, prices: PlanPriceIds): string | undefined {
+  return plan === "enterprise" ? prices.enterprise : prices.team
+}
+
 export function isPerPersonPlanMetadata(metadata: StripeMetadata): boolean {
   return metadata?.pricing_model?.trim() === PER_PERSON_PRICING_MODEL
 }

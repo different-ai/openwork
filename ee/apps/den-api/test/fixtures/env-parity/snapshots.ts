@@ -75,6 +75,7 @@ const openworkCloud: EnvInput = {
   STRIPE_WEBHOOK_SECRET: "placeholder-stripe-webhook-secret",
   STRIPE_INFERENCE_PRICE_ID: "price_placeholder_inference",
   STRIPE_SEAT_PRICE_ID: "price_placeholder_seat",
+  STRIPE_ENTERPRISE_PRICE_ID: "price_placeholder_enterprise",
   STRIPE_OPENWORK_WEB_PRICE_ID: "price_placeholder_web",
   STRIPE_BILLING_SUCCESS_URL: "https://app.openworklabs.com/dashboard/billing/stripe/checking?session_id={CHECKOUT_SESSION_ID}",
   STRIPE_BILLING_CANCEL_URL: "https://app.openworklabs.com/dashboard/billing",

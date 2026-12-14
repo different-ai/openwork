@@ -30,6 +30,7 @@ export type OrganizationEntitlements = Record<EntitlementKey, boolean>
 export type EnterprisePlanRequiredError = {
   error: "enterprise_plan_required"
   feature: EntitlementKey
+  plan: BillingPlanTier
   message: string
 }
 
@@ -46,6 +47,7 @@ type MetadataInput = Record<string, unknown> | string | null | undefined
 
 type EntitlementOptions = {
   gatingEnabled?: boolean
+  enterpriseSoldByCard?: boolean
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -142,16 +144,22 @@ export function checkEntitlement(
     return { ok: true }
   }
 
+  const plan = lowestPlanWith(key) ?? "enterprise"
+  const enterpriseSoldByCard = options.enterpriseSoldByCard ?? Boolean(env.stripe.secretKey && env.stripe.enterprisePriceId)
+  const label = ENTITLEMENT_FEATURE_LABELS[key]
   return {
     ok: false,
     status: 402,
     response: {
       error: "enterprise_plan_required",
       feature: key,
+      plan,
       message:
-        lowestPlanWith(key) === "team"
-          ? `${ENTITLEMENT_FEATURE_LABELS[key]} requires a Team or Enterprise plan. Upgrade at openworklabs.com/pricing.`
-          : `${ENTITLEMENT_FEATURE_LABELS[key]} requires an Enterprise plan. Talk to us at openworklabs.com/enterprise.`,
+        plan === "team"
+          ? `${label} requires a Team or Enterprise plan. Upgrade at openworklabs.com/pricing.`
+          : enterpriseSoldByCard
+            ? `${label} requires an Enterprise plan. Upgrade at openworklabs.com/pricing.`
+            : `${label} requires an Enterprise plan. Talk to us at openworklabs.com/enterprise.`,
     },
   }
 }
