@@ -128,6 +128,66 @@ jobs:
           include-hidden-files: true
           retention-days: 7
 
+  den-resumable-migrations:
+    name: Den MySQL upgrade & migration recovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      # This fixture must not share the default development database or port.
+      - name: Start disposable MySQL 8.4
+        run: |
+          docker run -d --name openwork-den-resumable-mysql \
+            --tmpfs /var/lib/mysql:rw \
+            -p 127.0.0.1:3307:3306 \
+            -e MYSQL_ROOT_PASSWORD=password \
+            mysql:8.4 \
+            --default-time-zone=+00:00 \
+            --innodb-flush-log-at-trx-commit=0 \
+            --innodb-doublewrite=OFF \
+            --innodb-flush-method=nosync \
+            --sync-binlog=0 --skip-log-bin
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-tests
+        with:
+          engine: "false"
+          evals: "false"
+      - name: Build Den DB and its workspace dependencies
+        run: |
+          pnpm --filter @openwork/types build
+          pnpm --filter @openwork-ee/den-db build
+      - name: Wait for MySQL 8.4 on the isolated port
+        timeout-minutes: 3
+        run: |
+          for attempt in {1..30}; do
+            if pnpm --filter @openwork-ee/den-db exec node --input-type=module -e '
+              import mysql from "mysql2/promise";
+              const connection = await mysql.createConnection({ host: "127.0.0.1", port: 3307, user: "root", password: "password", connectTimeout: 1000 });
+              try {
+                const [[server]] = await connection.query({ sql: "SELECT VERSION() AS version, @@session.time_zone AS tz", timeout: 1000 });
+                if (!server.version.startsWith("8.4.") || server.tz !== "+00:00") throw new Error("Expected MySQL 8.4 in UTC");
+              } finally { await connection.end(); }
+            '; then
+              exit 0
+            fi
+            echo "Waiting for MySQL (attempt $attempt/30)"
+            sleep 2
+          done
+          docker logs openwork-den-resumable-mysql
+          echo "::error::MySQL 8.4 did not become ready on 127.0.0.1:3307 in UTC"
+          exit 1
+      - name: Run the full MySQL upgrade and recovery suite
+        env:
+          OPENWORK_MIGRATION_TEST_MYSQL_URL: mysql://root:password@127.0.0.1:3307/exp_den_nightly
+        run: pnpm --filter @openwork-ee/den-db exec node --import tsx --test test/resumable-migrate.mysql.test.ts
+      - name: Remove disposable MySQL
+        if: always()
+        run: |
+          if docker container inspect openwork-den-resumable-mysql > /dev/null 2>&1; then
+            docker rm -fv openwork-den-resumable-mysql
+          fi
+
   validate-models-snapshot:
     runs-on: ubuntu-latest
     steps:
