@@ -38,6 +38,7 @@ import { registerUpdaterIpc, resolveAppVersion } from "./updater.mjs";
 import { createUiControlServer } from "./ui-control-server.mjs";
 import { createPrivateTextFilter } from "./private-text-filter.mjs";
 import { createApplicationMenu } from "./app-menu.mjs";
+import { setMenuLanguage } from "./menu-language.mjs";
 import { createNativeContextMenus } from "./context-menu.mjs";
 import { createNativeDictation, createSpeechDictation } from "./native-dictation.mjs";
 import { applyBrandAppName } from "./brand-app-name.mjs";
@@ -3376,6 +3377,10 @@ registerSessionPins({
   isTrusted: event => Boolean(mainWindow && event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame),
 });
 
+ipcMain.on("openwork:menu-language", (event, language) => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return;
+  if (setMenuLanguage(language)) applicationMenu.install();
+});
 ipcMain.on("openwork:desktop-bootstrap-sync", (event) => {
   event.returnValue = workspaceStore.readDesktopBootstrapConfigSync();
 });

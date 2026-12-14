@@ -50,7 +50,7 @@ import type {
   WorkspaceDisplay,
   WorkspaceSessionGroup,
 } from "@/app/types";
-import { currentLocale, t, setLocale, type Language } from "@/i18n";
+import { currentLocale, t, setLocale } from "@/i18n";
 import { useModelPicker } from "@/react-app/domains/session/modals/use-model-picker";
 import { GatewayModelAccessProvider } from "@/react-app/domains/connections/provider-auth/gateway-model-access";
 import {
@@ -502,6 +502,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const restrictionNotice = useRestrictionNotice();
   const desktopConfig = useDesktopConfig();
   const reloadCoordinator = useReloadCoordinator();
+  const [language, setLanguage] = useState(currentLocale);
   const [embeddedPath, setEmbeddedPath] = useState(props.initialPath ?? "general");
   const route = props.embedded
     ? parseSettingsPath(`/settings/${embeddedPath}`)
@@ -2709,8 +2710,11 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             busy={busy}
             themeMode={themeMode}
             setThemeMode={setThemeModeState}
-            language={currentLocale() as Language}
-            setLanguage={setLocale}
+            language={language}
+            setLanguage={(next) => {
+              setLocale(next);
+              setLanguage(next);
+            }}
             hideTitlebar={hideTitlebar}
             toggleHideTitlebar={() => setHideTitlebar((current) => !current)}
           />

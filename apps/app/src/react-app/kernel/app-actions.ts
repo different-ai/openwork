@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 import { z } from "zod";
 import { create } from "zustand";
 
@@ -57,18 +58,18 @@ export type AppActionDefinition = {
 };
 
 export const APP_ACTIONS: readonly AppActionDefinition[] = [
-  { id: "command-palette.toggle", label: "Command palette", keywords: ["cmd k", "search actions"], defaultKeys: "Mod+K" },
-  { id: "session.new", label: "New session", keywords: ["new chat", "new task"], defaultKeys: "Mod+N" },
-  { id: "session-search.open", label: "Search sessions", keywords: ["find sessions", "history"], defaultKeys: "Mod+Shift+F" },
-  { id: "session.archive.toggle", label: "Archive session", keywords: ["archive", "unarchive", "done"], defaultKeys: "Mod+Shift+E" },
-  { id: "terminal.toggle", label: "Show or hide terminal", keywords: ["terminal", "shell", "console"], defaultKeys: "Mod+J" },
-  { id: "sidebar.toggle", label: "Show or hide left sidebar", keywords: ["sidebar", "left panel", "sessions list"], defaultKeys: null, fixedKeys: { chord: "Mod+B", source: "App menu" } },
-  { id: "panel.toggle", label: "Show or hide right panel", keywords: ["right panel", "side panel", "files", "browser", "library"], defaultKeys: null },
-  { id: "browser.open", label: "Open browser", keywords: ["browser", "web", "new tab", "website"], defaultKeys: null },
-  { id: "dictation.toggle", label: "Start or stop dictation", keywords: ["microphone", "mic", "voice", "dictate", "speech", "talk"], defaultKeys: null },
-  { id: "dictation.hold", label: "Hold to dictate", keywords: ["push to talk", "ptt", "hold", "microphone", "mic", "voice", "dictate", "speech"], defaultKeys: null, mode: "hold" },
-  { id: "settings.computer", label: "Computer use settings", keywords: ["computer use", "control apps", "accessibility"], defaultKeys: null },
-  { id: "app.refresh", label: "Refresh OpenWork", keywords: ["refetch", "reload", "sync", "refresh data", "update"], defaultKeys: null },
+  { id: "command-palette.toggle", get label() { return t("settings.shortcuts.palette"); }, keywords: ["cmd k", "search actions"], defaultKeys: "Mod+K" },
+  { id: "session.new", get label() { return t("session.default_title"); }, keywords: ["new chat", "new task"], defaultKeys: "Mod+N" },
+  { id: "session-search.open", get label() { return t("workspace_list.search_sessions"); }, keywords: ["find sessions", "history"], defaultKeys: "Mod+Shift+F" },
+  { id: "session.archive.toggle", get label() { return t("session_management.archive_session"); }, keywords: ["archive", "unarchive", "done"], defaultKeys: "Mod+Shift+E" },
+  { id: "terminal.toggle", get label() { return t("settings.shortcuts.terminal"); }, keywords: ["terminal", "shell", "console"], defaultKeys: "Mod+J" },
+  { id: "sidebar.toggle", get label() { return t("settings.shortcuts.sidebar"); }, keywords: ["sidebar", "left panel", "sessions list"], defaultKeys: null, fixedKeys: { chord: "Mod+B", get source() { return t("settings.shortcuts.menu"); } } },
+  { id: "panel.toggle", get label() { return t("settings.shortcuts.panel"); }, keywords: ["right panel", "side panel", "files", "browser", "library"], defaultKeys: null },
+  { id: "browser.open", get label() { return t("settings.shortcuts.browser"); }, keywords: ["browser", "web", "new tab", "website"], defaultKeys: null },
+  { id: "dictation.toggle", get label() { return t("settings.shortcuts.dictation"); }, keywords: ["microphone", "mic", "voice", "dictate", "speech", "talk"], defaultKeys: null },
+  { id: "dictation.hold", get label() { return t("settings.shortcuts.hold"); }, keywords: ["push to talk", "ptt", "hold", "microphone", "mic", "voice", "dictate", "speech"], defaultKeys: null, mode: "hold" },
+  { id: "settings.computer", get label() { return t("settings.shortcuts.computer"); }, keywords: ["computer use", "control apps", "accessibility"], defaultKeys: null },
+  { id: "app.refresh", get label() { return t("settings.shortcuts.refresh"); }, keywords: ["refetch", "reload", "sync", "refresh data", "update"], defaultKeys: null },
 ];
 
 export function appActionDefinition(id: AppActionId): AppActionDefinition {

@@ -39,13 +39,13 @@ const target: SessionComputerTarget = {
 };
 
 const origins = [
-  { local: true, connected: true, origin: "local", icon: ".lucide-laptop", label: "Runs on this computer · Connected" },
-  { local: false, connected: false, origin: "remote", icon: ".lucide-cloud", label: "Runs remotely · Not connected" },
+  { local: true, connected: true, origin: "local", icon: ".lucide-laptop", label: "Runs on this computer · Connected", zh: "在这台电脑上运行 · 已连接" },
+  { local: false, connected: false, origin: "remote", icon: ".lucide-cloud", label: "Runs remotely · Not connected", zh: "远程运行 · 未连接" },
 ];
 
 const originCases = LANGUAGES.flatMap(locale => origins.map(origin => ({ ...origin, locale })));
 
-test.each(originCases)("the $origin origin and its unchanged tooltip show only without a picker ($locale)", async (fixture) => {
+test.each(originCases)("the $origin origin and its localized tooltip show only without a picker ($locale)", async (fixture) => {
   const { local, connected, origin, icon, label, locale } = fixture;
   const previousLocale = currentLocale();
   const host = document.body.appendChild(document.createElement("div"));
@@ -74,7 +74,7 @@ test.each(originCases)("the $origin origin and its unchanged tooltip show only w
     await act(async () => {
       trigger.dispatchEvent(new MouseEvent("mouseenter"));
     });
-    expect(document.querySelector('[data-slot="tooltip-content"]')?.textContent).toBe(label);
+    expect(document.querySelector('[data-slot="tooltip-content"]')?.textContent).toBe(locale === "zh" ? fixture.zh : label);
     expect(picker()).toBeNull();
 
     await render(true);

@@ -219,8 +219,8 @@ export function CommandPalette(props: CommandPaletteProps) {
       ? [{
           id: "open-in-split-view",
           title: `${t("session_management.open_in_split_view")}…`,
-          detail: "Choose any session, including one from another workspace",
-          meta: "Workbench",
+          detail: t("palette.choose_session"),
+          meta: t("palette.workbench"),
           searchText: "side chat split view side by side session workspace",
           group: ACTIONS_GROUP,
           action: () => {
@@ -232,9 +232,9 @@ export function CommandPalette(props: CommandPaletteProps) {
       ? [{
           id: "new-split",
           title: t("session_management.new_split"),
-          detail: props.newSplitDisabledReason ?? "Start an empty session beside this one",
+          detail: props.newSplitDisabledReason ?? t("palette.new_split"),
           disabled: Boolean(props.newSplitDisabledReason),
-          meta: "Workbench",
+          meta: t("palette.workbench"),
           searchText: "new side chat new split empty session side by side pane",
           action: () => {
             if (props.newSplitDisabledReason) return;
@@ -244,23 +244,23 @@ export function CommandPalette(props: CommandPaletteProps) {
         }]
       : []),
     ...(props.onCloseSplitSession ? [{
-      id: "close-split", title: t("session_management.close_split_view"), meta: "Workbench",
+      id: "close-split", title: t("session_management.close_split_view"), meta: t("palette.workbench"),
       searchText: "close side chat split view pane keep conversation",
       action: () => { props.onClose(); props.onCloseSplitSession?.(); },
     }] : []),
-    ...(hasNestedModelPicker || props.onNextPinnedModel ? [{ id: "models.next-pinned", title: "Next pinned model", shortcut: formatChord(shortcutOs === "macos" ? "Ctrl+Shift+M" : "Mod+Shift+M", shortcutOs), group: ACTIONS_GROUP,
-      detail: modelControls.nextPinnedOption ? [currentModelTitle, modelTitle(modelControls.nextPinnedOption)].filter(Boolean).join(" → ") : "No alternative pinned model",
+    ...(hasNestedModelPicker || props.onNextPinnedModel ? [{ id: "models.next-pinned", title: t("palette.next_model"), shortcut: formatChord(shortcutOs === "macos" ? "Ctrl+Shift+M" : "Mod+Shift+M", shortcutOs), group: ACTIONS_GROUP,
+      detail: modelControls.nextPinnedOption ? [currentModelTitle, modelTitle(modelControls.nextPinnedOption)].filter(Boolean).join(" → ") : t("palette.no_pinned"),
       disabled: !modelControls.nextPinnedOption,
       action: () => { (props.onNextPinnedModel ?? modelControls.onNextPinnedModel)(); props.onClose(); } }] : []),
-    ...(hasNestedModelPicker || props.onCycleModelSource ? [{ id: "models.next-source", title: "Cycle model source", shortcut: formatChord(shortcutOs === "macos" ? "Ctrl+Alt+M" : "Mod+Alt+M", shortcutOs), group: ACTIONS_GROUP,
-      detail: modelControls.sourceCycleDetail || "No accessible model sources", disabled: !modelControls.nextSourceOption,
+    ...(hasNestedModelPicker || props.onCycleModelSource ? [{ id: "models.next-source", title: t("palette.cycle_source"), shortcut: formatChord(shortcutOs === "macos" ? "Ctrl+Alt+M" : "Mod+Alt+M", shortcutOs), group: ACTIONS_GROUP,
+      detail: modelControls.sourceCycleDetail || t("palette.no_sources"), disabled: !modelControls.nextSourceOption,
       action: () => { (props.onCycleModelSource ?? modelControls.onCycleModelSource)(); props.onClose(); } }] : []),
     ...(hasNestedModelPicker || props.onOpenModelPicker
       ? [{
           id: "models",
-          title: "Models",
+          title: t("models.title"),
           meta: currentModelTitle,
-          detail: "Choose the LLM that runs your next prompts",
+          detail: t("palette.choose_model"),
           searchText: "model models llm provider openai anthropic claude gpt gemini switch pick select default",
           group: ACTIONS_GROUP,
           action: () => {
@@ -293,7 +293,7 @@ export function CommandPalette(props: CommandPaletteProps) {
           id: "move-to-group",
           title: t("session_management.move_to_group"),
           detail: props.currentSessionForGroupMove?.title,
-          meta: sessionGroupCount > 0 ? `${sessionGroupCount.toLocaleString()} groups` : "No groups",
+          meta: sessionGroupCount > 0 ? t("palette.groups", { count: sessionGroupCount.toLocaleString() }) : t("palette.no_groups"),
           searchText: "move to group add task session folder organize",
           group: ACTIONS_GROUP,
           action: () => {
@@ -303,11 +303,11 @@ export function CommandPalette(props: CommandPaletteProps) {
       : []),
     {
       id: "accessible-items",
-      title: "Accessible items",
+      title: t("palette.accessible"),
       detail: accessibleTargetCount > 0
-        ? `Open ${accessibleTargetCount.toLocaleString()} servers and artifacts detected in this session`
-        : "No servers or artifacts detected in this session yet",
-      meta: "Session",
+        ? t("palette.open_items", { count: accessibleTargetCount.toLocaleString() })
+        : t("palette.no_items"),
+      meta: t("palette.session"),
       keywords: ["servers", "artifacts", "files", "urls", "open"],
       group: ACTIONS_GROUP,
       action: () => {
@@ -366,7 +366,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     ...(props.onToggleSidebar
       ? [{
           id: "sidebar.toggle",
-          title: "Toggle sidebar",
+          title: t("palette.toggle_sidebar"),
           keywords: ["hide", "show", "sidebar", "collapse", "expand"],
           group: ACTIONS_GROUP,
           action: () => {
@@ -378,7 +378,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     ...(props.onOpenAutomations
       ? [{
           id: "automations.open",
-          title: "Automations",
+          title: t("palette.automations"),
           keywords: ["schedule", "scheduled", "recurring", "cron", "daily", "weekly"],
           group: ACTIONS_GROUP,
           action: () => {
@@ -390,7 +390,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     ...(props.onOpenDashboard
       ? [{
           id: "dashboard.open",
-          title: props.dashboardLabel ?? "Dashboard",
+          title: props.dashboardLabel ?? t("palette.dashboard"),
           keywords: ["home", "overview", "apps", "artifacts", "dashboard"],
           group: ACTIONS_GROUP,
           action: () => {
@@ -402,7 +402,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     ...(props.onCreateWorkspace
       ? [{
           id: "workspace.create",
-          title: "New workspace…",
+          title: t("palette.workspace"),
           keywords: ["open folder", "add project", "directory"],
           group: ACTIONS_GROUP,
           action: () => {
@@ -413,7 +413,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       : []),
     {
       id: "cloud.sign_in",
-      title: "Sign in to OpenWork Cloud",
+      title: t("den.signin_title"),
       keywords: ["login", "account", "organization", "org", "den", "cloud"],
       group: ACTIONS_GROUP,
       action: () => {
@@ -444,7 +444,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       id: `split-session:${item.workspaceId}:${item.sessionId}`,
       title: item.title,
       detail: item.workspaceTitle,
-      meta: item.isActive ? t("session.cmd_current_workspace") : "Other workspace",
+      meta: item.isActive ? t("session.cmd_current_workspace") : t("palette.other_workspace"),
       searchText: `${item.searchText} split side by side`,
       action: () => {
         props.onOpenSessionInSplit?.(item.workspaceId, item.sessionId);
@@ -461,7 +461,7 @@ export function CommandPalette(props: CommandPaletteProps) {
         id: `accessible:${target.id}`,
         title: target.name || target.value,
         detail: target.value,
-        meta: target.kind === "url" ? "Server" : "Artifact",
+        meta: target.kind === "url" ? t("den.server_label") : t("extensions.badge_app"),
         searchText: `${target.name} ${target.value} ${target.preview}`.toLowerCase(),
         action: () => {
           props.onClose();
@@ -472,7 +472,7 @@ export function CommandPalette(props: CommandPaletteProps) {
         id: `accessible-hide:${target.id}`,
         title: `Stop tracking ${target.name || target.value}`,
         detail: target.value,
-        meta: "Hide",
+        meta: t("common.hide"),
         searchText: `stop tracking hide ${target.name} ${target.value} ${target.preview}`.toLowerCase(),
         action: () => {
           props.onClose();
@@ -603,13 +603,13 @@ export function CommandPalette(props: CommandPaletteProps) {
           {mode === "split-sessions"
               ? t("session_management.open_in_split_view")
             : mode === "accessible-items"
-              ? "Accessible items"
+              ? t("palette.accessible")
               : mode === "agents"
                 ? t("session.cmd_agents_title")
                 : mode === "groups"
-                  ? "Move to Group"
+                  ? t("palette.move")
                   : mode === "models"
-                    ? "Models"
+                    ? t("models.title")
                   : t("session.palette_title_actions")
           }
         </CommandDialogTitle>
@@ -654,22 +654,22 @@ export function CommandPalette(props: CommandPaletteProps) {
                 className="w-full"
                 placeholder={
                   mode === "root"
-                    ? "Search actions and settings…"
+                    ? t("palette.search")
                     : mode === "split-sessions"
-                      ? "Search sessions and workspaces..."
+                      ? t("palette.search_sessions")
                     : mode === "accessible-items"
-                      ? "Search servers and artifacts..."
+                      ? t("palette.search_items")
                       : mode === "agents"
                         ? t("session.palette_placeholder_agents")
                         : mode === "groups"
-                          ? "Search groups..."
+                          ? t("palette.search_groups")
                           : t("session.palette_placeholder_actions")
                 }
                 onKeyDown={handleBackspace}
               />
             </CommandHeader>
             <CommandPanel>
-              <CommandEmpty>{mode === "root" ? "No matches. Try a different word, or type > for actions only." : mode === "accessible-items" ? "No accessible items found for this session." : mode === "groups" ? "No groups found for this workspace." : t("session.palette_no_matches")}</CommandEmpty>
+              <CommandEmpty>{mode === "root" ? t("palette.no_matches") : mode === "accessible-items" ? t("palette.empty_accessible") : mode === "groups" ? t("palette.empty_groups") : t("session.palette_no_matches")}</CommandEmpty>
               <CommandList>
                 {mode === "root"
                   ? (group: PaletteResultGroup) => (

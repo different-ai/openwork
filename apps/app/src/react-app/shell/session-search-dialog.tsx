@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { t } from "@/i18n";
 import { useEffect, useMemo, useState } from "react";
 import { ClockIcon, TypeIcon } from "lucide-react";
 
@@ -66,7 +67,7 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
         kind: "recent" as const,
         session,
       }));
-      return recent.length > 0 ? [{ value: "Recent sessions", items: recent }] : [];
+      return recent.length > 0 ? [{ value: t("session.recent"), items: recent }] : [];
     }
 
     const titleItems = rankSearchableSessions(sessions, trimmedQuery, RESULT_LIMIT).map((session) => ({
@@ -74,7 +75,7 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
       kind: "title" as const,
       session,
     }));
-    return titleItems.length > 0 ? [{ value: "Sessions", items: titleItems }] : [];
+    return titleItems.length > 0 ? [{ value: t("session.search_group"), items: titleItems }] : [];
   }, [sessions, trimmedQuery]);
 
   const resultCount = useMemo(
@@ -82,10 +83,10 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
     [groups],
   );
 
-  const emptyText = trimmedQuery ? "No session titles match your search." : "No sessions yet.";
+  const emptyText = trimmedQuery ? t("session.search_empty") : t("session.search_none");
   const statusText = trimmedQuery
-    ? `${resultCount.toLocaleString()} ${resultCount === 1 ? "result" : "results"}`
-    : "Recent sessions";
+    ? t("session.search_results", { count: resultCount })
+    : t("session.recent");
 
   return (
     <CommandDialog
@@ -95,7 +96,7 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
       }}
     >
       <CommandDialogPopup>
-        <CommandDialogTitle>Search sessions</CommandDialogTitle>
+        <CommandDialogTitle>{t("workspace_list.search_sessions")}</CommandDialogTitle>
         <Command
           items={groups}
           filter={null}
@@ -103,7 +104,7 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
           onValueChange={setQuery}
         >
           <CommandHeader>
-            <CommandInput className="w-full" placeholder="Search session titles…" />
+            <CommandInput className="w-full" placeholder={t("session.search_hint")} />
           </CommandHeader>
           <CommandPanel>
             <CommandEmpty>{emptyText}</CommandEmpty>
@@ -149,7 +150,7 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
           </CommandPanel>
           <CommandFooter>
             <span>{statusText}</span>
-            <span>↑↓ to navigate · ↵ to open</span>
+            <span>{t("session.search_shortcuts")}</span>
           </CommandFooter>
         </Command>
       </CommandDialogPopup>

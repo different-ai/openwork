@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { t } from "@/i18n";
 import {
   createContext,
   useCallback,
@@ -73,14 +74,14 @@ const DEFAULT_STATE: BootStateSnapshot = {
   error: null,
 };
 
-const PHASE_MESSAGES: Record<BootPhaseId, string> = {
-  idle: "",
-  "bootstrapping-workspaces": "Loading your workspaces",
-  "starting-openwork-server": "Starting the OpenWork server",
-  "starting-engine": "Preparing workspace",
-  "activating-workspace": "Activating your workspace",
-  ready: "Ready",
-  error: "Something went wrong",
+const PHASE_MESSAGES: Record<BootPhaseId, () => string> = {
+  idle: () => "",
+  "bootstrapping-workspaces": () => t("startup.workspaces"),
+  "starting-openwork-server": () => t("startup.server"),
+  "starting-engine": () => t("session.preparing_workspace"),
+  "activating-workspace": () => t("startup.activating"),
+  ready: () => t("sandbox.ready"),
+  error: () => t("common.something_went_wrong"),
 };
 
 const BootStateContext = createContext<BootStateContextValue | null>(null);
@@ -117,7 +118,7 @@ export function BootStateProvider({ children }: { children: ReactNode }) {
       return {
         ...current,
         phase,
-        message: PHASE_MESSAGES[phase] ?? current.message,
+        message: PHASE_MESSAGES[phase](),
         detail: detail ?? null,
         startedAt: nextStartedAt,
         completedAt: phase === "ready" ? Date.now() : null,
@@ -135,7 +136,7 @@ export function BootStateProvider({ children }: { children: ReactNode }) {
       ...current,
       error: message,
       phase: message ? "error" : current.phase,
-      message: message ? PHASE_MESSAGES.error : current.message,
+      message: message ? PHASE_MESSAGES.error() : current.message,
     }));
   }, [recordPhase]);
 
@@ -145,7 +146,7 @@ export function BootStateProvider({ children }: { children: ReactNode }) {
     setSnapshot((current) => ({
       ...current,
       phase: "ready",
-      message: PHASE_MESSAGES.ready,
+      message: PHASE_MESSAGES.ready(),
       detail: null,
       completedAt: Date.now(),
       error: null,

@@ -69,7 +69,7 @@ function TechnicalDetails(props: { health: OpenworkCloudMcpHealth }) {
     <details className="group">
       <summary className="flex w-fit cursor-pointer items-center gap-1 text-xs text-muted-foreground">
         <ChevronRight className="size-3 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
-        Technical details
+        {t("text_activity.technical_details")}
       </summary>
       <div className="mt-3 grid gap-2">
         <DiagnosticRow label="Active workspace" value={`${health.workspace.id} (${health.workspace.directory ?? "no directory"})`} />
@@ -147,7 +147,7 @@ export function AdvancedDiagnosticsSection(props: AdvancedDiagnosticsSectionProp
     try {
       await props.onRefresh();
     } catch (error) {
-      setCheckError(error instanceof Error ? error.message : "Could not run the check.");
+      setCheckError(error instanceof Error ? error.message : t("settings.advanced.check_error"));
     } finally {
       setChecking(false);
     }
@@ -184,7 +184,7 @@ export function AdvancedDiagnosticsSection(props: AdvancedDiagnosticsSectionProp
   return (
     <LayoutSection id="advanced-agent-access">
       <LayoutSectionHeader>
-        <LayoutSectionTitle>Diagnostics</LayoutSectionTitle>
+        <LayoutSectionTitle>{t("settings.advanced.diagnostics")}</LayoutSectionTitle>
       </LayoutSectionHeader>
 
       <LayoutSectionItem>
@@ -204,17 +204,17 @@ export function AdvancedDiagnosticsSection(props: AdvancedDiagnosticsSectionProp
           </div>
           <div className="flex shrink-0 items-center gap-1">
             <RefreshButton busy={checking} disabled={checking || !props.canCheck} onRefresh={check}>
-              Check again
+              {t("settings.advanced.check_again")}
             </RefreshButton>
             <Button
               type="button"
               size="sm"
-              title="Copies a report to send to OpenWork support. Passwords and tokens are removed."
+              title={t("settings.advanced.copy_hint")}
               onClick={() => void copy()}
               disabled={copying}
             >
               <Copy size={14} />
-              Copy report
+              {t("connect.diagnostics_copy")}
             </Button>
           </div>
         </SettingsInset>

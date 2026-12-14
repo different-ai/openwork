@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import type { PlatformCapabilities } from "@/app/lib/platform-capabilities";
 import type { DesktopAppRestrictionChecker } from "@/app/cloud/desktop-app-restrictions";
@@ -30,13 +31,13 @@ const SETTINGS_KEYWORDS: Partial<Record<SettingsTab, string[]>> = {
   general: ["settings", "preferences", "options", "configure"],
 };
 
-const LIBRARY_SECTIONS = [
-  { slug: "skills", title: "Skills", detail: "Instructions that teach agents specialized workflows", keywords: ["skill", "instructions", "workflows"] },
-  { slug: "mcps", title: "MCP servers", detail: "Tools and services connected through MCP", keywords: ["mcp", "servers", "tools"] },
-  { slug: "connections", title: "Connections", detail: "Connected organization apps and services", keywords: ["apps", "services", "sign in"] },
-  { slug: "plugins", title: "Plugins", detail: "Extensions that add tools and behavior", keywords: ["extensions", "tools", "hooks"] },
-  { slug: "agents", title: "Agents", detail: "Specialized agents available in conversations", keywords: ["agent", "assistants", "modes"] },
-  { slug: "commands", title: "Commands", detail: "Slash commands available in the composer", keywords: ["command", "slash", "prompts"] },
+const librarySections = () => [
+  { slug: "skills", title: t("extensions.filter_skills"), detail: t("palette.skills_desc"), keywords: ["skill", "instructions", "workflows"] },
+  { slug: "mcps", title: t("palette.mcp"), detail: t("palette.mcp_desc"), keywords: ["mcp", "servers", "tools"] },
+  { slug: "connections", title: t("activity.filter_connections"), detail: t("palette.connections_desc"), keywords: ["apps", "services", "sign in"] },
+  { slug: "plugins", title: t("extensions.filter_plugins"), detail: t("palette.plugins_desc"), keywords: ["extensions", "tools", "hooks"] },
+  { slug: "agents", title: t("extensions.filter_agents"), detail: t("palette.agents_desc"), keywords: ["agent", "assistants", "modes"] },
+  { slug: "commands", title: t("extensions.filter_commands"), detail: t("palette.commands_desc"), keywords: ["command", "slash", "prompts"] },
 ] satisfies Array<{ slug: string; title: string; detail: string; keywords: string[] }>;
 
 export function buildCommandPaletteSettingsItems(input: {
@@ -57,10 +58,10 @@ export function buildCommandPaletteSettingsItems(input: {
 
   const tabItems = tabs.map((tab): PaletteItem => ({
     id: `settings:${tab}`,
-    title: tab === "advanced" ? "Advanced settings" : getSettingsTabLabel(tab),
+    title: tab === "advanced" ? t("mcp.advanced_settings") : getSettingsTabLabel(tab),
     detail: getSettingsTabDescription(tab),
     keywords: SETTINGS_KEYWORDS[tab],
-    breadcrumb: "Settings",
+    breadcrumb: t("settings.tab_general"),
     group: "settings",
     action: () => {
       if (tab === "extensions") {
@@ -71,12 +72,12 @@ export function buildCommandPaletteSettingsItems(input: {
     },
   }));
 
-  const libraryItems = LIBRARY_SECTIONS.map((section): PaletteItem => ({
+  const libraryItems = librarySections().map((section): PaletteItem => ({
     id: `settings:extensions/${section.slug}`,
     title: section.title,
     detail: section.detail,
     keywords: section.keywords,
-    breadcrumb: "Settings › Library",
+    breadcrumb: t("palette.library"),
     group: "settings",
     action: () => input.onOpenExtensions(section.slug),
   }));
@@ -86,7 +87,7 @@ export function buildCommandPaletteSettingsItems(input: {
         id: `settings:advanced/${section.id}`,
         title: section.title,
         keywords: section.keywords,
-        breadcrumb: "Settings › Advanced",
+        breadcrumb: t("palette.advanced"),
         group: "settings",
         action: () => input.onOpenSettings(`/settings/advanced/${section.id}`),
       }))

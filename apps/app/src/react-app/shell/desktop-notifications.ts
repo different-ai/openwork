@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 import { desktopNotificationShow } from "@/app/lib/desktop";
 import { isDesktopRuntime } from "@/app/utils";
 import {
@@ -65,26 +66,26 @@ function copyForEvent(event: DesktopNotificationEvent): NotificationCopy {
   switch (event.type) {
     case "task.completed":
       return {
-        title: "Task completed",
-        body: "The session finished running.",
+        title: t("notifications.task_finished"),
+        body: t("notifications.task_finished_body"),
         importance: "routine",
       };
     case "task.failed":
       return {
-        title: "Task failed",
-        body: event.errorText?.trim() || "The session stopped with an error.",
+        title: t("notifications.task_failed"),
+        body: event.errorText?.trim() || t("notifications.task_failed_body"),
         importance: "important",
       };
     case "permission.asked":
       return {
-        title: "Permission needed",
-        body: event.detail?.trim() || "A session is waiting for permission before it can continue.",
+        title: t("notifications.permission"),
+        body: event.detail?.trim() || t("notifications.permission_body"),
         importance: "important",
       };
     case "question.asked":
       return {
-        title: "Question needs your answer",
-        body: event.question?.trim() || "A session is waiting for your answer.",
+        title: t("notifications.question"),
+        body: event.question?.trim() || t("notifications.question_body"),
         importance: "important",
       };
     case "automation.failed":
