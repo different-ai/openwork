@@ -230,9 +230,10 @@ default_off() {
   no_workbot
 }
 
-legacy_values() {
+legacy_chart() {
+  local destination="$1"
   # Remove the chart defaults too, so coalescing cannot hide missing keys.
-  cp -R "$chart_dir" "$tmp_dir/legacy"
+  cp -R "$chart_dir" "$destination"
   awk '
     /^httpRoute:/ {exit}
     /^workbot:$/ {print "workbot: {}"}
@@ -242,7 +243,11 @@ legacy_values() {
     }
     /^[^ ]|^  [^ ]/ {skip = 0}
     !skip && !/^workbot:$/ {print}
-  ' "$chart_dir/values.yaml" > "$tmp_dir/legacy/values.yaml"
+  ' "$chart_dir/values.yaml" > "$destination/values.yaml"
+}
+
+legacy_values() {
+  legacy_chart "$tmp_dir/legacy"
   chart_dir="$tmp_dir/legacy" render_count 0 --set ingress.enabled=true
   count Ingress 1
   no_workbot
@@ -252,6 +257,25 @@ legacy_values() {
   chart_dir="$tmp_dir/legacy" render_count 1 "${no_den[@]}" "${parents[@]}" "${inference_route[@]}" --set inference.enabled=true
   backend openwork-ee-inference 8791 1
   chart_dir="$tmp_dir/legacy" render_count 1 "${no_den[@]}" "${parents[@]}" "${standard[@]}" "${workbot_on[@]}" "${workbot_route[@]}"
+  backend openwork-ee-workbot 3020 1
+}
+
+legacy_component_parents() {
+  local legacy="$tmp_dir/legacy-component-parents"
+  legacy_chart "$legacy"
+  if grep -q '^httpRoute:' "$legacy/values.yaml"
+  then
+    return 1
+  fi
+  chart_dir="$legacy" render_count 1 "${inference_route[@]}" --set inference.enabled=true \
+    --set-json 'inference.httpRoute.parentRefs=[{"name":"models"}]'
+  contains '  name: openwork-ee-inference'
+  contains '      name: models'
+  backend openwork-ee-inference 8791 1
+  chart_dir="$legacy" render_count 1 "${standard[@]}" "${workbot_on[@]}" "${workbot_route[@]}" \
+    --set-json 'workbot.httpRoute.parentRefs=[{"name":"events"}]'
+  contains '  name: openwork-ee-workbot'
+  contains '      name: events'
   backend openwork-ee-workbot 3020 1
 }
 
@@ -478,6 +502,8 @@ check gateway-route-parents-replace-shared component_parents inference.httpRoute
 check workbot-route-parents-replace-shared component_parents workbot.httpRoute "${standard[@]}" "${workbot_on[@]}" "${workbot_route[@]}"
 check den-master-with-only-gateway-route reject 'httpRoute[./]api[./]enabled' "${master[@]}" "${parents[@]}" \
   "${standard[@]}" "${inference_route[@]}" --set httpRoute.web.enabled=false --set httpRoute.api.enabled=false
+check den-master-with-only-workbot-route reject 'httpRoute[./]api[./]enabled' "${master[@]}" "${parents[@]}" \
+  "${standard[@]}" "${workbot_on[@]}" "${workbot_route[@]}" --set httpRoute.web.enabled=false --set httpRoute.api.enabled=false
 check gateway-route-disabled-service reject_verbatim "$inference_disabled" "${parents[@]}" "${inference_route[@]}"
 check gateway-route-canonical-disable-wins reject_verbatim "$inference_disabled" "${parents[@]}" "${inference_route[@]}" \
   --set inference.enabled=true --set gateway.enabled=false
@@ -533,6 +559,7 @@ do
 done
 
 check legacy-without-httproute-values legacy_values
+check legacy-component-parents-without-root-httproute legacy_component_parents
 check repo-and-published-schema published_schema
 
 printf 'HTTPRoute render matrix: %s passed, %s failed, 0 skipped\n' "$passed" "$failed"
