@@ -16,7 +16,7 @@ companies (managed deployment, skill development, MCP consulting).
 |---|---|---|
 | Free | $0 | Open-source desktop app, BYO keys; Cloud limited to 5 users |
 | Team | $10 / user / month | Unlimited users, SSO/SAML, API access, marketplace/plugin management, distributed keys |
-| Enterprise | Custom | Everything in Team, plus: SCIM, Desktop policies & version controls, enforced SSO (`requireSso`), analytics, audit log, managed deployment (self-hosted or hosted by us), custom skill development, MCP consulting, rollout support, custom commercial terms |
+| Enterprise | $25 / user / month by card, or an annual contract | Everything in Team, plus: SCIM, Desktop policies & version controls, enforced SSO (`requireSso`), analytics, audit log, managed deployment (self-hosted or hosted by us), custom skill development, MCP consulting, rollout support, custom commercial terms |
 
 The organization-wide **IT-managed updates** switch is available on every plan. It controls who delivers updates on OpenWork Desktop versions that support IT-managed updates. Older desktop versions keep updating themselves. Version pinning remains an Enterprise feature.
 
@@ -95,7 +95,7 @@ function getOrganizationEntitlements(org): Record<EntitlementKey, boolean>
 // tier === "enterprise" (any source) => all true; tier === "team" => sso only; otherwise all false.
 
 function requireEntitlement(org, key): void
-// throws HTTPException 402 { error: "enterprise_plan_required", feature: key }
+// throws HTTPException 402 { error: "enterprise_plan_required", feature: key, plan: lowestPlanWith(key) }
 ```
 
 Reuse the existing 402 pattern from seat gating
@@ -149,9 +149,12 @@ Rollout order (each step independently safe):
 ## UX when gated
 
 - **den-web dashboard** (`dashboard/sso/` and its `auth-security` tab, `dashboard/(admin)/desktop-policies/`,
-  org settings requireSso/version toggles): screens stay visible but show an
-  "Enterprise" badge and a "Talk to us" CTA (→ `openworklabs.com/enterprise#book`)
-  instead of the create/edit actions, driven by an `entitlements` object added
+  org settings requireSso/version toggles): screens stay visible but show a
+  plan notice instead of the create/edit actions. People who can manage billing
+  get "Upgrade to Enterprise" (→ Billing with Enterprise chosen, returning to the
+  screen afterwards) when `capabilities.enterpriseByCard` is true, with "Talk to
+  us" (→ `openworklabs.com/enterprise#book`) as the second option; otherwise
+  "Talk to us" is the only option. The notices are driven by an `entitlements` object added
   to the existing org payload in `org-dashboard-provider.tsx`. Handle the 402
   defensively as well.
 - **Desktop app**: no changes. `DesktopConfigProvider` and restriction notices
@@ -210,16 +213,29 @@ retired keys.
   deployment has Stripe seat billing set up (`STRIPE_SECRET_KEY` and
   `STRIPE_SEAT_PRICE_ID`). Paying sets `plan: { tier: "team", source:
   "stripe" }`; Stripe ending it returns a Stripe-set plan to Free.
-- **Enterprise:** set by a platform admin in `/admin` › organization ›
-  Billing (or `den_update_org_plan`): seats and an optional, display-only end
-  date. OpenWork invoices it outside OpenWork. It is never bought by card and
-  never linked to a Stripe subscription; the Stripe Enterprise subscription
-  routes, `STRIPE_ENTERPRISE_PRODUCT_ID`, `STRIPE_ENTERPRISE_PRICE_ID` and
-  `DEN_ENTERPRISE_UNIT_AMOUNT` are gone.
-- **Enterprise on a workspace that still pays for Team:** setting Enterprise
-  does not touch Stripe. The card keeps being charged and no user limit
-  applies while it pays, so `/admin` warns before saving; cancel the Team
+- **Enterprise by card:** bought the same way at $25 per person per month
+  when `STRIPE_ENTERPRISE_PRICE_ID` is also set; leave it empty to sell
+  Enterprise only as a contract. It uses the same plan subscription as Team
+  (one per organization), and paying sets `plan: { tier: "enterprise", source:
+  "stripe" }`. The subscription's price decides its plan, so a workspace
+  switches between Team and Enterprise in place: `GET /v1/billing/plan/change`
+  previews the prorated amount and `POST` applies it, charging or crediting
+  the difference now. A subscription on a price Den doesn't know (a custom
+  contract price) can't be switched this way.
+- **Enterprise by contract:** set by a platform admin in `/admin` ›
+  organization › Billing (or `den_update_org_plan`): seats and an optional,
+  display-only end date. OpenWork invoices it outside OpenWork. Its `manual` or
+  `grandfathered` source keeps it apart from card Enterprise: a card
+  subscription never lowers it, and only admin-set plans carry a user limit.
+- **Contract plan on a workspace that still pays by card:** setting a plan in
+  `/admin` does not touch Stripe. The card keeps being charged and no user
+  limit applies while it pays, so `/admin` warns before saving; cancel the
   subscription in Stripe.
+
+The 402 `enterprise_plan_required` response names the cheapest plan with the
+feature in `plan`. Its message points to `openworklabs.com/pricing` for Team
+features, and for Enterprise features when Enterprise is sold by card;
+otherwise to `openworklabs.com/enterprise`.
 
 A Stripe subscription tagged `subscription_type: enterprise` (none exist) is
 still stored under its own type so it is never mistaken for another product,
@@ -227,9 +243,6 @@ but it changes nothing.
 
 ## Open questions
 
-- Self-serve Enterprise: not sold. The planned path is one setting in
-  `/admin` for the Enterprise price per person (empty means not sold), with no
-  feature flag and no environment variable.
 - Stripe billing sets `plan: { tier: "team", source: "stripe" }` while an
   organization's Team plan (seat) subscription is active, trialing or past due,
   and returns it to Free when it ends. Migration

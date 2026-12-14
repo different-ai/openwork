@@ -139,7 +139,7 @@ export default async function ConnectPage() {
         tiers={[
           { name: "Solo", price: "Free", note: "Just you, every client you use." },
           { name: "Team", price: "$10 per user a month", note: "The Free plan covers up to 5 users." },
-          { name: "Enterprise", price: "Talk to us", note: "SCIM, audit and your own hosting." }
+          { name: "Enterprise", price: "$25 per user a month", note: "SCIM, audit and your own hosting." }
         ]}
       />
 

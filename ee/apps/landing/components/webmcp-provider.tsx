@@ -60,8 +60,8 @@ const pricingSummary = {
     {
       id: "enterprise",
       name: "Enterprise",
-      price: "custom",
-      cadence: "contact us",
+      price: "$25",
+      cadence: "per user / month",
       highlights: [
         "Everything in Team, including SSO",
         "SCIM provisioning",
@@ -71,7 +71,8 @@ const pricingSummary = {
         "Custom skill development and MCP consulting",
         "Enterprise rollout support and custom commercial terms",
       ],
-      cta: { label: "Talk to us", href: "/enterprise#book" },
+      cta: { label: "Start Enterprise plan", href: "https://app.openworklabs.com/dashboard/billing?plan=enterprise" },
+      contractCta: { label: "Talk to us about an annual contract", href: "/enterprise#book" },
     },
   ],
   notes: "Prices exclude taxes.",

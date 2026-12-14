@@ -87,7 +87,7 @@ const pricing = `# OpenWork pricing — free, team, and enterprise
 - Bring your own LLM keys, distributed to your team
 - CTA: [Start team plan](https://app.openworklabs.com/dashboard/billing)
 
-## Enterprise — Custom pricing
+## Enterprise — \\$25 / user / month
 
 - Everything in Team, including SSO
 - SCIM provisioning
@@ -97,7 +97,8 @@ const pricing = `# OpenWork pricing — free, team, and enterprise
 - Custom skill development and MCP consulting
 - Enterprise rollout support and custom commercial terms
 - Existing organizations already using SCIM or desktop policies keep full access (grandfathered)
-- CTA: [Talk to us](https://openworklabs.com/enterprise#book)
+- CTA: [Start Enterprise plan](https://app.openworklabs.com/dashboard/billing?plan=enterprise)
+- Annual contract or invoicing: [Talk to us](https://openworklabs.com/enterprise#book)
 
 Prices exclude taxes.
 `

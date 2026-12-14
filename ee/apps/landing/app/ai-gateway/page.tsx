@@ -190,7 +190,7 @@ export default async function AiGatewayPage() {
         id="ai-gateway-pricing-heading"
         tiers={[
           { name: "Team", price: "$10 per user a month", note: "Shared provider keys and model access rules." },
-          { name: "Enterprise", price: "Talk to us", note: "Spend observability, audit log and SCIM." },
+          { name: "Enterprise", price: "$25 per user a month", note: "Spend observability, audit log and SCIM." },
           { name: "OpenWork Models", price: "$10 per user a month", note: "Optional. Managed models with no keys to add." }
         ]}
         footnote="Your providers bill model usage. The same terms apply on OpenWork Cloud and self-hosted."

@@ -194,7 +194,7 @@ export default async function CloudPage() {
         tiers={[
           { name: "Free", price: "$0", note: "Up to 5 users, on Cloud or self-hosted." },
           { name: "Team", price: "$10 per user a month", note: "Unlimited users, SSO and cloud automations." },
-          { name: "Enterprise", price: "Talk to us", note: "SCIM, audit log and desktop policies." }
+          { name: "Enterprise", price: "$25 per user a month", note: "SCIM, audit log and desktop policies." }
         ]}
         footnote={
           <>
