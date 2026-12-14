@@ -29,12 +29,14 @@ function differentSite(origin, apiOrigin) {
 export function buildEnterpriseActivationConfirmationView({ origin, apiOrigin = null, previousOrigin = null, previousApiOrigin = null, reason = "initial" }) {
   const split = Boolean(apiOrigin && apiOrigin !== origin);
   const changingApi = reason === "api_change";
+  const switchingServer = reason === "server_switch";
   const trustingApi = reason === "api_backfill" && split;
   const heading = changingApi ? "Switch Enterprise API server"
-    : trustingApi ? "Trust Enterprise API server" : "Link OpenWork Enterprise";
-  const confirmLabel = changingApi ? "Switch server" : trustingApi ? "Trust server" : "Link";
+    : switchingServer ? "Switch Enterprise server"
+      : trustingApi ? "Trust Enterprise API server" : "Link OpenWork Enterprise";
+  const confirmLabel = changingApi || switchingServer ? "Switch server" : trustingApi ? "Trust server" : "Link";
   const rows = [];
-  if (reason === "server_switch" && previousOrigin) {
+  if (switchingServer && previousOrigin) {
     rows.push({ label: "Current", value: previousOrigin, muted: true });
   }
   rows.push({ label: "Web server", value: origin });
@@ -44,9 +46,13 @@ export function buildEnterpriseActivationConfirmationView({ origin, apiOrigin = 
   } else if (split) {
     rows.push({ label: "API server", value: apiOrigin });
   }
-  let consentLine = split || changingApi
-    ? "Sign-in and workspace connections use these servers. Continue only if your IT team manages them."
-    : "Continue only if your IT team manages this server.";
+  let consentLine = switchingServer
+    ? (split
+      ? "Sign-in and workspace connections will move to these servers. Continue only if your IT team manages them."
+      : "Sign-in and workspace connections will move to this server. Continue only if your IT team manages it.")
+    : split || changingApi
+      ? "Sign-in and workspace connections use these servers. Continue only if your IT team manages them."
+      : "Sign-in and workspace connections use this server. Continue only if your IT team manages it.";
   if (changingApi) consentLine += " You may need to sign in again.";
   const crossDomainWarning = apiOrigin && differentSite(origin, apiOrigin)
     ? "API server is on a different domain than the Web server." : null;

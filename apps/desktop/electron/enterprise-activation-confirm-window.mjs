@@ -22,12 +22,16 @@ export function createEnterpriseActivationConfirmWindow({ BrowserWindow, ipcMain
     let measure;
     const outcome = new Promise((resolve) => {
       finish = (status) => {
+        if (settled) return;
         settled = true;
         resolve({ status });
       };
     });
     const measured = new Promise((resolve) => { measure = resolve; });
+    const onParentClosed = () => finish("unavailable");
     try {
+      if (!window || window.isDestroyed?.()) return { status: "unavailable" };
+      window.once?.("closed", onParentClosed);
       const snapshot = Object.freeze({
         ...view,
         rows: Object.freeze(view.rows.map((row) => Object.freeze({ ...row }))),
@@ -67,7 +71,7 @@ export function createEnterpriseActivationConfirmWindow({ BrowserWindow, ipcMain
         }
       });
       contents.once("render-process-gone", () => finish("unavailable"));
-      sheet.once("closed", () => finish("declined"));
+      sheet.once("closed", () => finish(window.isDestroyed?.() ? "unavailable" : "declined"));
 
       const handleOnce = (action, accepts, run) => {
         const channel = `enterprise-activation-confirm:${id}:${action}`;
@@ -98,6 +102,10 @@ export function createEnterpriseActivationConfirmWindow({ BrowserWindow, ipcMain
       const loaded = sheet.loadFile(join(__dirname, "enterprise-activation-confirm.html"), { query: { id } });
       void Promise.all([loaded, measured]).then(([, height]) => {
         if (settled) return;
+        if (window.isDestroyed?.()) {
+          finish("unavailable");
+          return;
+        }
         const frameInset = process.platform === "darwin" ? MAC_SHEET_FRAME_INSET : 0;
         sheet.setContentSize(WIDTH, height + frameInset);
         shown = true;
@@ -110,6 +118,7 @@ export function createEnterpriseActivationConfirmWindow({ BrowserWindow, ipcMain
     } finally {
       settled = true;
       clearTimeout(timeout);
+      window?.removeListener?.("closed", onParentClosed);
       for (const channel of channels) ipcMain.removeHandler(channel);
       if (sheet && !sheet.isDestroyed()) sheet.destroy();
     }

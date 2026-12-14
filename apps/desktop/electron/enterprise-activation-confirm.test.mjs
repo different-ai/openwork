@@ -8,7 +8,7 @@ const other = "https://api.other-vendor.org";
 const webRow = { label: "Web server", value: origin };
 const apiRow = { label: "API server", value: apiOrigin };
 const splitConsent = "Sign-in and workspace connections use these servers. Continue only if your IT team manages them.";
-const sameConsent = "Continue only if your IT team manages this server.";
+const sameConsent = "Sign-in and workspace connections use this server. Continue only if your IT team manages it.";
 
 test("initial split lists both endpoints without a same-site warning", () => {
   assert.deepEqual(buildView({ origin, apiOrigin }), {
@@ -17,10 +17,16 @@ test("initial split lists both endpoints without a same-site warning", () => {
   });
 });
 
-test("server switch shows the muted current address before the new pair", () => {
+test("server switch shows switch copy and the muted current address before the new pair", () => {
   const view = buildView({ origin, apiOrigin, previousOrigin: other, reason: "server_switch" });
+  assert.equal(view.heading, "Switch Enterprise server");
   assert.deepEqual(view.rows, [{ label: "Current", value: other, muted: true }, webRow, apiRow]);
-  assert.equal(view.confirmLabel, "Link");
+  assert.equal(view.confirmLabel, "Switch server");
+  assert.equal(view.consentLine, "Sign-in and workspace connections will move to these servers. Continue only if your IT team manages them.");
+  const single = buildView({ origin, previousOrigin: other, reason: "server_switch" });
+  assert.equal(single.heading, "Switch Enterprise server");
+  assert.equal(single.confirmLabel, "Switch server");
+  assert.equal(single.consentLine, "Sign-in and workspace connections will move to this server. Continue only if your IT team manages it.");
 });
 
 test("split backfill confirms trust for the new API", () => {

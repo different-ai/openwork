@@ -42,7 +42,15 @@ function setup({ loadError = false, createError = false, dark = false } = {}) {
     isDestroyed() { return this.destroyed === true; }
     destroy() { this.destroyed = true; this.emit("closed"); }
   }
-  const parent = {};
+  const parent = Object.assign(new EventEmitter(), {
+    destroyed: false,
+    isDestroyed() { return this.destroyed === true; },
+    destroy({ closeChild = false } = {}) {
+      this.destroyed = true;
+      if (closeChild && sheet && !sheet.isDestroyed()) sheet.destroy();
+      this.emit("closed");
+    },
+  });
   const view = buildEnterpriseActivationConfirmationView({ origin: "https://portal.example.test", apiOrigin: "https://api-portal.example.test" });
   const outcome = createEnterpriseActivationConfirmWindow({ BrowserWindow, ipcMain, nativeTheme: { shouldUseDarkColors: dark } })(parent, view);
   const event = sheet && { sender: sheet.webContents, senderFrame: sheet.webContents.mainFrame };
@@ -55,6 +63,7 @@ function setup({ loadError = false, createError = false, dark = false } = {}) {
   };
   const cleaned = () => {
     assert.equal(handlers.size, 0);
+    assert.equal(parent.listenerCount("closed"), 0);
     if (sheet) assert.equal(sheet.isDestroyed(), true);
   };
   return { sheet, parent, view, event, invoke, outcome, open, cleaned };
@@ -148,3 +157,15 @@ test("closing before the view arrives declines and removes unused handlers", asy
   assert.deepEqual(await s.outcome, { status: "declined" });
   s.cleaned();
 });
+
+for (const [phase, openFirst] of [["before show", false], ["after show", true]]) {
+  for (const [label, closeChild] of [["child closes", true], ["child survives", false]]) {
+    test(`parent destruction ${phase} (${label}) reports unavailable and cleans up`, async () => {
+      const s = setup();
+      if (openFirst) await s.open();
+      s.parent.destroy({ closeChild });
+      assert.deepEqual(await s.outcome, { status: "unavailable" });
+      s.cleaned();
+    });
+  }
+}
