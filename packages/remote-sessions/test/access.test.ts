@@ -8,6 +8,7 @@ import {
   createSessionRunner, dismissRefusal, emptyJournal, parseAnswerInput, parseCommand, parseJournal, parseReadResult, parseRequest,
   RemoteSessionHttpError, SessionRunnerError, serializeJournal,
 } from "../src/index.ts"
+import { assertV01879JournalShape, assertV01880JournalShape, withoutReportRetirement } from "./journal-compatibility.ts"
 
 const signal = () => new AbortController().signal
 const local: Receipt = { sessionId: "ses_local", workspaceId: "workspace" }
@@ -34,9 +35,10 @@ const answer = (id: string, input: AnswerInput) => request(id, { action: "answer
 const remote = { commandId: "cmd_create", sessionId: "ses_remote", workspaceId: "workspace" }
 
 class MemoryStore implements JournalStore {
-  data: Journal = emptyJournal()
-  async load() { return structuredClone(this.data) }
-  async save(journal: Journal) { this.data = structuredClone(journal) }
+  bytes = serializeJournal(emptyJournal())
+  get data() { return parseJournal(JSON.parse(this.bytes)) }
+  async load() { return this.data }
+  async save(journal: Journal) { this.bytes = serializeJournal(journal) }
 }
 function fixture(options: { access?: SessionAccess; creation?: CreationMode; attach?: boolean } = {}) {
   const store = new MemoryStore()
@@ -188,25 +190,48 @@ test("a failed creation that kept its receipt no longer holds the session: it ca
   assert.deepEqual(f.calls.report.map(r => r.id), ["cmd_attach"])
 })
 
-test("a retired create no longer holds the native session and can be attached again", async () => {
-  const f = fixture({ access: "all" }); f.state.sessions.add("workspace\nses_remote")
+test("a retired create and its reattachment recover together, but v0.18.79 rejects their shared receipt", async () => {
+  const f = fixture({ access: "all" })
+  f.state.sessions.add("workspace\nses_remote")
   const runner = f.runner()
-  await runner.accept(creation(), signal())
-  assert.doesNotMatch(serializeJournal(await runner.inspect()), /"reportRetirement"/)
-  f.hooks.report = id => { if (id === "cmd_create") throw new RemoteSessionHttpError(404, { error: "command_not_found", message: "Missing" }) }
+  const created = await runner.accept(creation(), signal())
+  const followup = send("req_created", remote)
+  const outcome = await runner.execute(followup, signal())
+  assert.equal(outcome.status, "done")
+  assertV01879JournalShape(f.store.bytes)
+  f.hooks.report = id => { if (id === "cmd_create") throw new RemoteSessionHttpError(404, { error: "command_not_found" }) }
   await runner.reconcile(signal())
   const retired = entryOf(await runner.inspect(), "cmd_create")
   assert.equal(retired.reportRetirement, "command_not_found")
-  const cold = f.runner()
-  assert.deepEqual(await cold.accept(attachment({ sessionId: remote.sessionId }), signal()), {
-    status: "delivered", sessionId: remote.sessionId, workspaceId: remote.workspaceId,
-  })
-  const journal = await cold.inspect()
-  assert.deepEqual(parseJournal(JSON.parse(serializeJournal(journal))), journal)
+
+  const attach = attachment({ sessionId: remote.sessionId })
+  const attached = await f.runner().accept(attach, signal())
+  assert.deepEqual(attached, created)
+  assert.equal(attached.status, "delivered")
+  const bytes = f.store.bytes
+  assertV01880JournalShape(bytes)
+  assert.throws(() => assertV01879JournalShape(bytes), /Unknown journal fields: reportRetirement/)
+  assert.throws(() => assertV01879JournalShape(withoutReportRetirement(bytes)), /Duplicate live journal receipt/)
+
+  const journal = f.store.data
   assert.deepEqual(entryOf(journal, "cmd_create"), retired)
-  assert.equal(failed(await cold.execute(read("req_old", remote), signal())), "command_session_retired")
+  assert.deepEqual(entryOf(journal, attach.commandId).receipt, retired.receipt)
+  const { observe: observedBefore, report: reportsBefore, ...effectsBefore } = structuredClone(f.calls)
+  const cold = f.runner()
+  assert.deepEqual(await cold.inspect(), journal)
   await cold.reconcile(signal())
-  assert.deepEqual(f.calls.report.map(report => report.id), ["cmd_create", "cmd_attach"])
+  assert.deepEqual(await cold.accept(creation(), signal()), created)
+  assert.deepEqual(await cold.accept(attach, signal()), attached)
+  assert.deepEqual(await cold.execute(followup, signal()), outcome)
+  const { observe, report, ...effects } = f.calls
+  assert.deepEqual(effects, effectsBefore, "recovery must not repeat native effects or acknowledgements")
+  assert.deepEqual(observe.slice(observedBefore.length), [remote.sessionId])
+  assert.deepEqual(report.slice(reportsBefore.length).map(post => post.id), [attach.commandId])
+  const recovered = await cold.inspect()
+  assert.deepEqual(recovered.requests, journal.requests)
+  assert.deepEqual(entryOf(recovered, "cmd_create"), retired)
+  assert.deepEqual(entryOf(recovered, attach.commandId).completion, attached)
+  assert.equal(failed(await cold.execute(read("req_old", remote), signal())), "command_session_retired")
 })
 
 test("a new attach to an attached session supersedes the old command, which then controls nothing", async () => {

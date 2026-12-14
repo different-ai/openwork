@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import type { Command, Complete, CreateCommand, CreationMode, HarnessAdapter, Journal, JournalStore, Progress, Request, RequestComplete, SendReplayMode, Transport } from "../src/index.ts"
-import { createSessionRunner, emptyJournal, parseJournal, SessionRunnerError, stableMessageId, sessionIdForCommand, RemoteSessionHttpError } from "../src/index.ts"
+import { createSessionRunner, emptyJournal, parseJournal, SessionRunnerError, stableMessageId, sessionIdForCommand, RemoteSessionHttpError, serializeJournal } from "../src/index.ts"
+import { assertV01879JournalShape, assertV01880JournalShape, withoutReportRetirement } from "./journal-compatibility.ts"
 
 const signal = () => new AbortController().signal
 function assignment(overrides: Partial<CreateCommand> = {}): Command {
@@ -576,10 +577,9 @@ for (const [status, code] of [[404, "command_not_found"], [409, "command_session
     f.hooks.report = async () => { throw new TypeError("progress disconnected") }
     await assert.rejects(runner.reconcile(signal()), /disconnected/)
     const pending = structuredClone(f.store.data)
-    const legacy = JSON.parse(JSON.stringify(pending))
-    delete legacy.commands[0].reportRetirement
-    f.store.data = legacy
-    assert.equal((await f.runner().inspect()).commands[0]?.reportRetirement, null)
+    const unretiredBytes = serializeJournal(pending)
+    assertV01879JournalShape(unretiredBytes)
+    assert.equal(parseJournal(JSON.parse(unretiredBytes)).commands[0]?.reportRetirement, null)
     f.hooks.report = async () => { throw new RemoteSessionHttpError(status, { error: code }) }
     const savesBefore = f.store.saves
     const observations = f.calls.observe
@@ -587,10 +587,17 @@ for (const [status, code] of [[404, "command_not_found"], [409, "command_session
     await assert.rejects(polls.reconcile(signal()), /request ack disconnected/)
     assert.equal(f.store.saves, savesBefore + 1, "queued retirement replaces the journal exactly once")
     assert.deepEqual(f.store.data, { ...pending, commands: [{ ...pending.commands[0], progress: null, reportRetirement: code }] })
+    const bytes = serializeJournal(f.store.data)
+    assertV01880JournalShape(bytes)
+    assert.throws(() => assertV01879JournalShape(bytes), /Unknown journal fields: reportRetirement/)
+    assertV01879JournalShape(withoutReportRetirement(bytes))
     const posts = f.calls.report.length
+    const effects = { create: f.calls.create, send: [...f.calls.send], stop: [...f.calls.stop] }
     f.hooks.request = undefined
+    f.store.data = parseJournal(JSON.parse(bytes))
     const cold = f.runner()
     await cold.reconcile(signal())
+    assert.deepEqual({ create: f.calls.create, send: f.calls.send, stop: f.calls.stop }, effects)
     assert.equal(f.store.data.requests[0]?.completionAcknowledged, true, "pending result ack survives retirement")
     assert.deepEqual(f.calls.request.at(-1), pending.requests[0]?.completion)
     const settledSaves = f.store.saves
