@@ -39,7 +39,7 @@ import {
   type OrganizationContextVariables,
 } from "../../middleware/index.js"
 import type { AuthContextVariables } from "../../session.js"
-import { invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
+import { denTypeIdSchema, invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
 import { requireFeature } from "../../features.js"
 import { hasPermission } from "../org/shared.js"
 import { getAutomationSharing, replaceAutomationSharing, listSharedAutomations, SHARED_AUTOMATION_PAGE_MAX } from "../../automations/sharing.js"
@@ -58,6 +58,7 @@ const paginationSchema = z.object({
   cursor: z.string().min(1).max(160).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
 })
+const automationListQuerySchema = paginationSchema.extend({ cursor: denTypeIdSchema("automation").optional() })
 const runListSchema = z.object({ items: z.array(automationRunSchema), nextCursor: z.string().nullable() }).meta({ ref: "AutomationRunList" })
 const runResponseSchema = z.object({ run: automationRunSchema }).meta({ ref: "AutomationRunResponse" })
 const runnerClaimResponseSchema = z.object({ assignment: automationDesktopRunnerAssignmentSchema.nullable() })
@@ -447,9 +448,13 @@ export function registerAutomationRoutes<T extends { Variables: RouteVariables }
     describeMcpRoute({
       tags: ["Automations"], operationId: "listAutomations", "x-mcp": true,
       summary: "List Automations", description: routeDescription,
-      responses: { 200: jsonResponse("Automations returned.", automationListSchema), 401: jsonResponse("Sign-in required.", unauthorizedSchema) },
+      responses: {
+        200: jsonResponse("Automations returned.", automationListSchema),
+        400: jsonResponse("Invalid cursor or limit.", invalidRequestSchema),
+        401: jsonResponse("Sign-in required.", unauthorizedSchema),
+      },
     }),
-    orgMemberRoute(), queryValidator(paginationSchema),
+    orgMemberRoute(), queryValidator(automationListQuerySchema),
     async (c) => c.json(await service.list(scope(c), c.req.valid("query"))),
   )
 

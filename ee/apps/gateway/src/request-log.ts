@@ -167,7 +167,11 @@ function estimateCost(started: RequestLogStartInput, usage: RequestLogUsageInput
   }, pricing)
 }
 
-export function createRequestLogRecorder(dependencies: RequestLogRecorderDependencies): RequestLogRecorder {
+type RequestLogStartResult = "started" | "cancelled" | "failed"
+
+export function createRequestLogRecorder(dependencies: RequestLogRecorderDependencies): RequestLogRecorder & {
+  startResult(): Promise<RequestLogStartResult>
+} {
   const now = dependencies.now ?? (() => new Date())
   let started: RequestLogStartInput | null = null
   let startedAt: Date | null = null
@@ -175,7 +179,7 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
   let usage: RequestLogUsageInput | null = null
   let finished = false
   let pending: GatewayRequestLogRow | null = null
-  let startWrite: Promise<boolean> = Promise.resolve(false)
+  let startWrite: Promise<RequestLogStartResult> = Promise.resolve("failed")
   let finishWrite: Promise<void> | null = null
 
   function report(reason: string) {
@@ -198,15 +202,19 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
     return false
   }
 
-  async function persistStart(write: (signal: AbortSignal) => Promise<void>, clientSignal?: AbortSignal) {
+  async function persistStart(write: (signal: AbortSignal) => Promise<void>, clientSignal?: AbortSignal): Promise<RequestLogStartResult> {
     const deadline = AbortSignal.timeout(dependencies.startDeadlineMs ?? REQUEST_LOG_START_DEADLINE_MS)
     const signal = clientSignal ? AbortSignal.any([clientSignal, deadline]) : deadline
     for (let attempt = 0; ; attempt += 1) {
       const began = performance.now()
       try {
         await write(signal)
-        return true
+        return "started"
       } catch (error) {
+        if (clientSignal?.aborted && signal.reason === clientSignal.reason &&
+            (error === signal.reason || error instanceof UsageWriteAdmissionError && error.code === "usage_start_cancelled")) {
+          return "cancelled"
+        }
         console.warn("[gateway-usage]", {
           stage: "request_log_persist",
           attempt: attempt + 1,
@@ -220,7 +228,7 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
       if (signal.aborted) break
     }
     report("request_log_insert_failed")
-    return false
+    return "failed"
   }
 
   return {
@@ -263,7 +271,10 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
       const row = pending
       startWrite = persistStart((signal) => dependencies.insertRequestLog(row, { signal }), input.signal)
     },
-    whenStarted() {
+    async whenStarted() {
+      return await startWrite === "started"
+    },
+    startResult() {
       return startWrite
     },
     markFirstByte() {
@@ -367,7 +378,7 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
       }
       finishWrite = (async () => {
         try {
-          if (!await startWrite) return
+          if (await startWrite !== "started") return
           const saved = await persist(() => (dependencies.updateRequestLog ?? updateRequestLogInDb)(row), "request_log_update_failed")
           if (!saved) report("request_log_not_finalized")
         } finally { gatewayUsageWrites.releaseFailedSettlement(row.openwork_request_id) }
