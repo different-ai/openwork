@@ -30,6 +30,7 @@ mask an existing `inference.enabled: true`. An absent root (including old
 rejected. Supported structural overrides are
 `enabled`, `replicaCount`, `image`, `service`, `containerPort`, `env`,
 `podAnnotations`, `podLabels`, `resources`, `probes`, and `retention`.
+Configure public AI Gateway routing under `inference.ingress` and `inference.httpRoute`, not `gateway.ingress` or `gateway.httpRoute`.
 
 | Configuration | Service | `GATEWAY_ENABLED` in Den API / Gateway |
 | --- | --- | --- |
@@ -1907,7 +1908,8 @@ operator installs the Gateway API CRDs and controller, and owns the Gateway,
 its listeners, TLS certificates, and `allowedRoutes` policy. If the Gateway is
 in another namespace, set `parentRefs[].namespace` and allow routes from the
 release namespace on the listener. TLS is configured on the Gateway, not the
-HTTPRoute.
+HTTPRoute. For Envoy Gateway, start with the [example values](examples/values.gateway-api-envoy.yaml)
+and follow the [operator guide](../../../docs/kubernetes-gateway-api-envoy.md).
 
 Use `httpRoute.enabled: true` for Den Web and Den API. Den Web is on by default
 when that switch is set, and at least one Den route must be enabled. Use
@@ -2018,7 +2020,9 @@ or empty, even if the Den switch `httpRoute.enabled` is false. A non-empty
 `workbot.httpRoute` replaces the shared list for that route.
 
 Set hostnames explicitly on each enabled route and align them with application
-origins. Routing does not set `config.public.webOrigin`, `config.public.apiOrigin`,
+origins. Each enabled route takes 1 to 16 explicit DNS hostnames, with no fallback
+from `config.public.*` and no empty-list listener-wildcard mode.
+Routing does not set `config.public.webOrigin`, `config.public.apiOrigin`,
 `config.public.gatewayPublicBaseUrl`, or `workbot.publicUrl`. The primary rule
 defaults to `PathPrefix: /`, and extra rules use the same chart-managed Service.
 The chart rejects identical matches for a shared hostname on overlapping Gateway

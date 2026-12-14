@@ -10,6 +10,11 @@ simplest customer deployment, use EKS Auto Mode and Kubernetes
 the chart. Use an Ingress/ALB path later when you need one shared ALB, advanced
 HTTP routing, WAF rules, or an existing ingress platform.
 
+The chart also supports opt-in `gateway.networking.k8s.io/v1` `HTTPRoute`
+resources for clusters with a Gateway API controller. See the
+[Envoy Gateway operator guide](kubernetes-gateway-api-envoy.md) for a separate
+HTTPS routing option and a staging checklist.
+
 ## What this deploys
 
 - Den API on port `8788`
