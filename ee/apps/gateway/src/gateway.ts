@@ -385,7 +385,9 @@ function unsupportedGatewayPayload(body: JsonObject, family: ProtocolFamily, pro
   return null
 }
 
-async function prepareRequest(request: Request, upstream: ResolvedUpstream, providerId: string, rest: string): Promise<PreparedRequest | { error: Response; errorCode: string; requestedModel: string | null; stream: boolean }> {
+async function prepareRequest(request: Request, upstream: ResolvedUpstream, providerId: string, rest: string): Promise<
+  PreparedRequest | { cancelled: true } | { error: Response; errorCode: string; requestedModel: string | null; stream: boolean }
+> {
   const url = new URL(upstream.url)
   let requestedModel: string | null = null
   let stream = false
@@ -426,9 +428,9 @@ async function prepareRequest(request: Request, upstream: ResolvedUpstream, prov
   }
   let bytes: Uint8Array<ArrayBuffer>
   try { bytes = await readBoundedBody(request) } catch (error) {
-    const limited = error instanceof RequestBodyLimitError
-    const code = limited ? "request_too_large" : "request_body_failed"
-    return invalid(limited ? 413 : 400, code, "Could not read the request body within gateway limits.")
+    if (error instanceof RequestBodyLimitError) return invalid(413, "request_too_large", "Could not read the request body within gateway limits.")
+    if (request.signal.aborted) return { cancelled: true }
+    return invalid(400, "request_body_failed", "Could not read the request body within gateway limits.")
   }
   let json: unknown = null
   if (bytes.length && isJsonContentType(request.headers.get("content-type"))) {
@@ -975,7 +977,17 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       )
     }
 
+    const cancelBeforeDispatch = () => {
+      const failure = describeUpstreamFetchFailure(request.signal.reason, { clientAborted: true, timedOut: false, target: "the model provider" })
+      attribution.outcome = failure.outcome
+      attribution.errorCode = failure.code
+      void recorder.finish({ status: failure.status, outcome: failure.outcome, errorCode: failure.code })
+      const response = gatewayError(failure.status, failure.code, failure.message, { provider_id: provider.id })
+      response.headers.set("x-openwork-request-id", openworkRequestId)
+      return response
+    }
     const prepared = await prepareRequest(request, resolved, provider.provider_id, rest)
+    if ("cancelled" in prepared) return cancelBeforeDispatch()
     if ("error" in prepared) {
       startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
       return reject(prepared.error, prepared.errorCode, "Unsupported or invalid gateway request")
@@ -1176,11 +1188,14 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     if ("error" in authenticated) return reject(Response.json({ message: authenticated.error, error: { code: "bedrock_guardrail_unsupported", type: "invalid_request_error", message: authenticated.error } }, { status: 400 }), "bedrock_guardrail_unsupported", "Bedrock guardrail could not be applied")
     const { headers } = authenticated
 
-    if (await recorder.whenStarted?.() === false) {
+    const startResult = await recorder.startResult()
+    if (startResult === "failed") {
       return reject(gatewayError(503, "request_log_unavailable", REQUEST_LOG_UNAVAILABLE_MESSAGE), "request_log_unavailable", "Request log unavailable")
     }
+    if (startResult === "cancelled") return cancelBeforeDispatch()
 
     if (usageRejection) return reject(usageRejection, usageRejection.headers.get("x-openwork-error-code") ?? "openwork_gateway_accounting_unavailable", "Gateway usage admission rejected")
+    if (request.signal.aborted) return cancelBeforeDispatch()
 
     if (entraMode) {
       const currentProvider = await dependencies.loadGatewayProvider({ inferenceProviderId, organizationId: identity.organizationId, consistency: "primary" })
