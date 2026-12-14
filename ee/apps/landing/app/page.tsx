@@ -1,26 +1,22 @@
 import { LandingHome } from "../components/landing-home";
 import { getGithubData } from "../lib/github";
+import { isPhoneUserAgent } from "../lib/download-link-email";
 import { headers } from "next/headers";
 import { StructuredData } from "../components/structured-data";
-import { homeFaq } from "../lib/faq";
-import { baseOpenGraph } from "../lib/seo";
+import { faqSchema, homeFaq } from "../lib/faq";
+import { homeMetadata, withSocialMetadata } from "../lib/seo";
 
-export const metadata = {
-  alternates: {
-    canonical: "/"
-  },
-  openGraph: {
-    ...baseOpenGraph,
-    url: "https://openworklabs.com"
-  }
-};
+export const metadata = withSocialMetadata({
+  ...homeMetadata,
+  alternates: { canonical: "/" },
+  openGraph: { url: "https://openworklabs.com" }
+});
 
 const softwareApplicationSchema = {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   name: "OpenWork",
-  description:
-    "Open source Claude Cowork alternative. Desktop app that lets teams use 50+ LLMs, bring their own provider keys, and ship reusable agent setups with guardrails.",
+  description: homeFaq[0].answer,
   url: "https://openworklabs.com",
   applicationCategory: "BusinessApplication",
   operatingSystem: "macOS, Windows, Linux",
@@ -37,29 +33,15 @@ const softwareApplicationSchema = {
   }
 };
 
-const faqSchema = {
-  "@context": "https://schema.org",
-  "@type": "FAQPage",
-  mainEntity: homeFaq.map((entry) => ({
-    "@type": "Question",
-    name: entry.question,
-    acceptedAnswer: {
-      "@type": "Answer",
-      text: entry.answer
-    }
-  }))
-};
-
 export default async function Home() {
   const github = await getGithubData();
   const cal = process.env.NEXT_PUBLIC_CAL_URL || "/enterprise#book";
-  const userAgent = (await headers()).get("user-agent")?.toLowerCase() || "";
-  const isMobileVisitor = /android|iphone|ipad|ipod|mobile/.test(userAgent);
+  const isMobileVisitor = isPhoneUserAgent((await headers()).get("user-agent") ?? "");
 
   return (
     <>
       <StructuredData data={softwareApplicationSchema} />
-      <StructuredData data={faqSchema} />
+      <StructuredData data={faqSchema(homeFaq)} />
       <LandingHome
         stars={github.stars}
         downloadHref={github.downloads.macos}

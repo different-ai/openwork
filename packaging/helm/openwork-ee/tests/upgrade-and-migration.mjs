@@ -1,4 +1,4 @@
-// Offline Helm coalescing and bootstrap configuration checks. No database imports,
+// Offline Helm coalescing and bootstrap configuration checks. No database driver,
 // bootstrap entrypoint, network calls, or Kubernetes client are executed.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { parseMySqlConnectionConfig } from "../../../../ee/packages/den-db/src/mysql-config.ts";
 
 const chart = fileURLToPath(new URL("../", import.meta.url));
 const root = path.resolve(chart, "../../..");
@@ -65,20 +66,14 @@ function reusedChart(name, args, canonical = false) {
   return destination;
 }
 
-// Evaluate ONLY the two pure connection configuration functions from the actual
-// backend sources. Keep their bodies intact; strip their three TS annotations.
+// Isolate the environment reader from the bootstrap entrypoint. Use the complete
+// connection parser so the chart exercises the same TLS options as Den.
 const bootstrap = readFileSync(path.join(root, "ee/packages/den-db/scripts/bootstrap.ts"), "utf8");
 const configFunction = bootstrap.match(/^function mysqlConnectionConfigFromEnv\(\): ReturnType<typeof parseMySqlConnectionConfig> \{[\s\S]*?^\}/m)?.[0];
 assert.ok(configFunction, "Bootstrap configuration signature changed; update this isolated contract test");
-const mysqlSource = readFileSync(path.join(root, "ee/packages/den-db/src/mysql-config.ts"), "utf8");
-assert.ok(mysqlSource.includes("function readSslSettings(parsed: URL)"));
-assert.ok(mysqlSource.includes("export function parseMySqlConnectionConfig(databaseUrl: string): ParsedMySqlConfig"));
-const parser = mysqlSource.slice(mysqlSource.indexOf("function readSslSettings"))
-  .replace("(parsed: URL)", "(parsed)")
-  .replace("export function parseMySqlConnectionConfig(databaseUrl: string): ParsedMySqlConfig", "function parseMySqlConnectionConfig(databaseUrl)");
 function bootstrapConfig(env) {
-  return vm.runInNewContext(`${parser}\n${configFunction.replace(": ReturnType<typeof parseMySqlConnectionConfig>", "")}\nmysqlConnectionConfigFromEnv()`, {
-    URL,
+  return vm.runInNewContext(`${configFunction.replace(": ReturnType<typeof parseMySqlConnectionConfig>", "")}\nmysqlConnectionConfigFromEnv()`, {
+    parseMySqlConnectionConfig,
     process: { env },
   }, { timeout: 1000 });
 }
@@ -160,6 +155,7 @@ try {
       assert.equal(config.host, "mysql.example.internal");
       assert.equal(config.port, 3307);
       assert.equal(config.ssl.rejectUnauthorized, true);
+      assert.equal(config.ssl.verifyIdentity, true);
       assert.ok(!Object.hasOwn(env, "DATABASE_HOST"));
     });
     test(`migration-existing-secret-url-${mode}`, () => {
@@ -191,6 +187,27 @@ try {
   for (const value of ['"true"', '"false"', '"1"', "1", "{}", "[]"]) {
     test(`0097-acknowledgement-rejects-nonboolean-${value}`, () => render(chart, [...created, "--set-json", `migrations.writersStoppedFor0097=${value}`], "writersStoppedFor0097 must be a boolean"));
   }
+  test("utf8mb4 writer acknowledgement is opt-in and scoped to the migration Job", () => {
+    const key = "DEN_DB_UTF8MB4_WRITERS_STOPPED";
+    const value = "migrations.writersStoppedForUtf8mb4";
+    assert.ok(!render(chart, created).includes(key));
+    assert.ok(!render(chart, [...created, "--set", `${value}=false`]).includes(key));
+    const output = render(chart, ["--set", `${value}=true`]);
+    assert.equal(migrationEnv(output)[key], "1");
+    assert.equal(output.split(`- name: ${key}`).length, 2);
+    render(chart, [...created, "--set-string", `${value}=true`], "writersStoppedForUtf8mb4 must be a boolean");
+  });
+  test("folded text decoding is a separate, fenced opt-in scoped to the migration Job", () => {
+    const key = "DEN_DB_UTF8MB4_DECODE_FOLDED";
+    const flag = "migrations.decodeFoldedUtf8mb4";
+    const fenced = "migrations.writersStoppedForUtf8mb4=true";
+    assert.ok(!render(chart, [...created, "--set", fenced]).includes(key));
+    render(chart, [...created, "--set", `${flag}=true`], "requires migrations.writersStoppedForUtf8mb4=true");
+    render(chart, [...created, "--set", fenced, "--set-string", `${flag}=true`], "decodeFoldedUtf8mb4 must be a boolean");
+    const output = render(chart, ["--set", fenced, "--set", `${flag}=true`]);
+    assert.equal(migrationEnv(output)[key], "1");
+    assert.equal(output.split(`- name: ${key}`).length, 2);
+  });
   test("legacy-local-tcp-url-still-supported", () => {
     const output = render(chart, [...created, "--set-string", "secret.values.databaseUrl=mysql://fixture:fixture@127.0.0.1/local_db"]);
     assert.equal(bootstrapConfig(migrationEnv(output)).database, "local_db");

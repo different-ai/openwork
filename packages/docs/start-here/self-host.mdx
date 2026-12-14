@@ -11,16 +11,45 @@ Want hosted workspaces, team Collections, or shared providers without running in
   Want to try the self-hosted control plane before planning production infrastructure? Start the [pull-only Docker Compose evaluation stack](/self-host/evaluate-with-docker-compose). It uses published images and does not require cloning or building the repository.
 </Note>
 
+## Deployment options
+
+| Option | Best for | Guide |
+| --- | --- | --- |
+| Docker Compose | Evaluating on one machine | [Evaluate with Docker Compose](/self-host/evaluate-with-docker-compose) |
+| Helm on Amazon EKS | Production on AWS with Amazon RDS for MySQL | [Deploy on AWS](/self-host/deploy-to-your-cloud/aws) |
+| Helm on Azure AKS | Production on Azure with Azure Database for MySQL | [Deploy on Azure](/self-host/deploy-to-your-cloud/azure) |
+| Helm on Google GKE | Production on Google Cloud with Cloud SQL for MySQL | [Deploy on Google Cloud](/self-host/deploy-to-your-cloud/google-cloud) |
+| Terraform modules (beta) | Core Den web/API on ECS Fargate, Cloud Run, or Container Apps; all three modules on `dev` | [Terraform options and support](/self-host/deploy-to-your-cloud/overview#terraform-modules-beta) |
+| Another container platform | Teams maintaining their own infrastructure code | Use the published images and the service boundaries below |
+
+The published Helm chart on managed Kubernetes remains the production deployment
+path described in these guides. The repository also includes Terraform modules
+for AWS ECS Fargate, Google Cloud Run, and Azure Container Apps on `dev`.
+All three Terraform options are **beta**, not equivalent to full Helm feature
+coverage. Check [Deploy to your cloud](/self-host/deploy-to-your-cloud/overview#terraform-modules-beta)
+for source links, availability, support, and tested-scope limitations.
+
+If you maintain your own container deployment, use the published
+`openwork-den-web`, `openwork-den-api`, and optional `openwork-inference` images
+from GHCR: Den web on port `3005`, Den API on port `8788`, database migrations
+before Den API receives traffic, a MySQL 8-compatible database, and HTTPS in front
+of both hostnames. See the [Docker packaging](https://github.com/different-ai/openwork/tree/dev/packaging/docker)
+for image details.
+
 ## What you deploy
 
 OpenWork is split into normal services:
 
-- **OpenWork app**: the desktop or web client people use.
-- **Den web**: the web app for sign-in, worker launch, and connect links if you want a cloud-style setup.
-- **Den controller**: the control plane for auth, workers, and provisioning.
-- **OpenWork Gateway**: optional model-request routing and metering service from `ee/apps/gateway`, including the existing OpenWork Models proxy. This is not the separate `den-gateway` Web proxy.
+- **Den web**: the **OpenWork dashboard** for sign-in, organization settings, connectors, and SSO/SCIM.
+- **Den API**: the control plane for authentication, teams, access, and MCP traffic.
+- **OpenWork AI Gateway** (optional): model routing and usage metering.
+- **Headless runner and Workbot** (optional, Helm `v0.18.74+`): browser chat, connected MCP tools, and Cloud Automations; optionally pair with [sandboxes on your own server](/self-host/sandbox-link).
 
-If you only need one private remote workspace, deploy the worker runtime. If you want OpenWork Cloud-style accounts, teams, and organization management, deploy Den web, Den controller, and optionally OpenWork Gateway.
+Start with **Phase 1** (Den web, Den API, MySQL, AI Gateway, and the [Enterprise desktop app](/start-here/enterprise-desktop-deployment) for local files and workflows). When you are ready for browser chat, Cloud Automations, or self-hosted sandboxes, add [Workbot on Kubernetes](/self-host/workbot-kubernetes) or [talk to our team](/cloud/enterprise) about the setup that fits your infrastructure.
+
+<Note>
+  OpenWork Web is offered on OpenWork Cloud only and is not supported on self-hosted installations. Use [Workbot](/self-host/workbot-kubernetes) for self-hosted browser access.
+</Note>
 
 For Kubernetes installs, use the published Helm chart:
 
@@ -32,7 +61,7 @@ helm upgrade --install openwork-ee oci://ghcr.io/different-ai/charts/openwork-ee
 
 `--version` pins the chart. Inspect its `image.tag`, `appVersion`, and component image overrides to pin the intended images; older published charts can default to the floating tag `latest`. The images are `openwork-den-api`, `openwork-den-web`, and optional `openwork-inference` (the retained Gateway repository) on GHCR unless mirrored internally. A chart upgrade alone does not add Gateway support to older images.
 
-For Gateway opt-in, use the chart implementation introduced in `0.2.0` or later with matching Den API, Den Web, and Gateway images from the capability-version-1 release. The checkout's placeholder `appVersion` is not a compatible image recommendation. Follow [Enable OpenWork Gateway](/self-host/gateway) for explicit configuration and [Upgrade Gateway safely](/self-host/gateway-upgrade) for the quiesced database cutover before any existing installation rolls out these images. Legacy `inference.enabled: true` alone does not opt in, and OpenWork Models billing remains separate.
+For Gateway deployment configuration, use the chart implementation introduced in `0.2.0` or later with matching Den API, Den Web, and Gateway images from the capability-version-1 release. The checkout's placeholder `appVersion` is not a compatible image recommendation. Follow [Enable OpenWork Gateway](/self-host/gateway) for explicit configuration and [Upgrade Gateway safely](/self-host/gateway-upgrade) for the quiesced database cutover before any existing installation rolls out these images. Gateway is GA for admins in every organization when configured, without an organization flag or platform-admin grant. `GATEWAY_ENABLED` and `deploymentCapabilities.aiGateway` remain installation configuration checks: legacy `inference.enabled: true` alone does not enable Gateway management, and OpenWork Models billing remains separate.
 
 Choose a tested provider path in [Deploy to your cloud](/self-host/deploy-to-your-cloud/overview). The public guides cover AWS, Azure, and Google Cloud, including managed MySQL, ingress, DNS, TLS, migrations, and secure creation of the first administrator.
 
@@ -46,7 +75,7 @@ Use the dedicated Self-host planning pages instead of copying hostname, certific
 - [Certificate trust and proxies](/start-here/certificate-trust-and-proxies): desktop, sidecar, Den, and MySQL trust surfaces.
 - [Enterprise desktop deployment](/start-here/enterprise-desktop-deployment): the enterprise binary, MDM distribution, and the `desktop-bootstrap.json` reference.
 - [Installer delivery](/start-here/installer-delivery): GitHub redirect and mounted artifacts for organization install links.
-- [Network diagnostics](/start-here/network-diagnostics): Windows doctor, Cloud catalog diagnostic trust, and Den outbound checks.
+- [Network diagnostics](/start-here/network-diagnostics): Windows doctor and Cloud catalog diagnostic trust.
 
 If you want self-hosted repository imports and sync from GitHub, configure the [GitHub connector for Helm](/start-here/github-connector-helm) after the core Den web and Den controller hosts are reachable.
 
@@ -56,7 +85,7 @@ To keep organization names, wordmarks, and desktop icons inside your deployment,
 
 Our hosted deployment uses Render for long-running services and worker provisioning. Render gives us service deploys, env vars, health checks, logs, and worker builds without asking us to operate raw AWS services directly. If you want to run closer to AWS yourself, use the same service boundaries on ECS/Fargate, EC2, Kubernetes, or another container platform.
 
-In production, hosted OpenWork runs the Cloud app and Den controller as scaled Render services with at least two instances. Render load balances traffic across healthy instances, removes failing instances from routing, and restarts failed instances. Den controller application instances are stateless replicas; shared control-plane state is stored in PlanetScale.
+In production, hosted OpenWork runs the Cloud app and Den controller as scaled Render services with at least two instances. Render load balances traffic across healthy instances, removes failing instances from routing, and restarts failed instances. Shared control-plane state is stored in PlanetScale. For self-hosted Kubernetes deployments running multiple Den API replicas, connect Redis (`DATABASE_REDIS_URL`) before raising `denApi.replicaCount` (see [Add Redis and scale Den API on Kubernetes](/self-host/scale-kubernetes)).
 
 The production shape is straightforward:
 
@@ -115,7 +144,7 @@ For self-hosted deployments, configure the desktop `baseUrl` to the public Den w
 
 These three pieces cover most features, but do not include:
 
-- Remote code execution through sandboxes
+- Browser chat, Cloud Automations, and server-side sandboxes (add [Workbot](/self-host/workbot-kubernetes) and optional [self-hosted sandboxes](/self-host/sandbox-link) later)
 - Analytics
 - Telemetry through OpenTelemetry
 - Transactional email for invitations and lifecycle messages
@@ -125,10 +154,9 @@ These three pieces cover most features, but do not include:
 OpenWork does not require many third-party services for the core runtime. These are optional or deployment-specific:
 
 - Render: our current hosted service and worker deployment path.
-- Daytona: optional sandbox provider for cloud workers.
+- Daytona: sandbox provider used for hosted OpenWork Cloud workers (tested against hosted `daytona.io`); not required for self-hosted Den or Workbot.
 - Vercel: optional Den web hosting and worker DNS automation.
-- PostHog: optional analytics for public web surfaces. You can point it at self-hosted PostHog with `NEXT_PUBLIC_POSTHOG_HOST`, or remove/clear the key in your self-hosted web build if you do not want analytics.
-- Polar: optional billing/paywall for hosted cloud workers.
+- PostHog: optional analytics for public web surfaces. You can point it at self-hosted PostHog with `NEXT_PUBLIC_POSTHOG_HOST`, or remove/clear the key in your self-hosted web build if you do not want analytics. The Den API sends product events only when `POSTHOG_KEY` is set; leave it unset to send nothing.
 - Loops: optional user sync and lifecycle messaging.
 - GitHub/Google OAuth: optional social sign-in providers for Better Auth.
 - GitHub connector app: optional repository connector for importing and syncing plugins or marketplaces from GitHub. For Helm installs, use the [GitHub connector setup guide](/start-here/github-connector-helm).
@@ -137,7 +165,7 @@ OpenWork does not require many third-party services for the core runtime. These 
 
 Skip the server. [**OpenWork Cloud**](/cloud/get-started) runs hosted workers for your team.
 
-Cloud also gives you org-wide primitives you'd otherwise have to build: [Collections](/cloud/share-with-your-team/collections), [shared LLM providers](/cloud/share-with-your-team/managed-llm-provider), [RBAC](/cloud/members-and-rbac), and [OpenWork Web](/cloud/run-in-the-cloud/shared-workspace).
+Cloud also gives you org-wide primitives you'd otherwise have to operate yourself: [Collections](/cloud/share-with-your-team/collections), [shared LLM providers](/cloud/share-with-your-team/managed-llm-provider), [RBAC](/cloud/members-and-rbac), and hosted [OpenWork Web](/cloud/run-in-the-cloud/shared-workspace) (offered on OpenWork Cloud only).
 
 ## Looking for support for a larger rollout?
 
@@ -152,3 +180,27 @@ At that scale our customers typically want:
 - **Support and rollout help** from our team and custom deployment, not just in GitHub.
 
 You can check the [**Enterprise**](/cloud/enterprise) page or [book a 30-minute call](https://calendar.app.google/86QpCENvhfEzDFLu5).
+
+## FAQ
+
+<AccordionGroup>
+  <Accordion title="Can I self-host OpenWork for free?">
+    The desktop app is free and open source, and self-hosting the full platform is free for organizations with up to 5 users under the EE License; larger organizations need a plan. Shared keys, skills, and SSO need the Team plan, and SCIM and desktop policies need Enterprise; plans cost the same on Cloud and self-hosted. See [Pricing and licensing](/start-here/pricing-and-licensing).
+  </Accordion>
+  <Accordion title="Is there a Terraform module or an ECS deployment?">
+    Yes: the repository includes Terraform modules for AWS ECS Fargate,
+    Google Cloud Run, and Azure Container Apps on `dev`. All three are **beta**.
+    Check the [Terraform options](/self-host/deploy-to-your-cloud/overview#terraform-modules-beta)
+    for each cloud's availability, source, tested scenarios, and support limits.
+    Helm on EKS, AKS, or GKE remains the production path described in these guides.
+  </Accordion>
+  <Accordion title="Which database does self-hosted OpenWork need?">
+    A MySQL 8-compatible database, such as Amazon RDS for MySQL, Azure Database for MySQL, Cloud SQL for MySQL, or PlanetScale. Postgres is not required.
+  </Accordion>
+  <Accordion title="Can a self-hosted deployment use my own models or AI gateway?">
+    Yes. Members can connect providers in the desktop app, admins can share providers with the team, and you can enable [OpenWork Gateway](/self-host/gateway) for routing and metering. See [Add a custom LLM or AI gateway](/start-here/connect-your-stack/add-a-custom-llm).
+  </Accordion>
+  <Accordion title="Can I share skills and MCP servers from a self-hosted deployment?">
+    Yes. Plugins, connectors, and access rules live in the Den control plane. See [Share skills and MCP servers with your team](/start-here/do-work-with-it/share-your-setup).
+  </Accordion>
+</AccordionGroup>

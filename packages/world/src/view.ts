@@ -1,7 +1,7 @@
 import { styleText } from "node:util";
 import type { WorldEvent } from "./events.ts";
 import { formatOutputLines, type OutputMeta } from "./outputs.ts";
-import type { PreflightResult } from "./preflight.ts";
+import { preflightSymbol, type PreflightResult } from "./preflight.ts";
 
 export interface ViewSink {
   write(text: string): void;
@@ -17,6 +17,7 @@ export interface WorldView {
     receipt: string;
     log?: string;
     preflight?: PreflightResult[];
+    notes?: string[];
   }): void;
   apply(event: WorldEvent): void;
   ready(input: {
@@ -35,6 +36,7 @@ export interface WorldView {
     lastLog: string[];
     logPath: string;
     hint?: string;
+    hints?: string[];
   }): void;
   stop(): void;
 }
@@ -86,6 +88,7 @@ export function createWorldView(options: {
   let spinnerFrame = 0;
   let stopped = false;
   let terminalFrame: string[] | undefined;
+  let launchedAt: number | undefined;
 
   const paint = (style: Parameters<typeof styleText>[0], text: string): string => (
     options.color ? styleText(style, text) : text
@@ -95,12 +98,15 @@ export function createWorldView(options: {
   const waitingDetail = (step: StepRow): string | undefined => {
     const waiting = now() - step.updatedAt;
     if (step.status !== "start" || waiting < heartbeatMs) return undefined;
-    return `still waiting (${formatElapsed(waiting)})${step.log ? ` · log ${step.log}` : ""}`;
+    return `${step.detail ? `${step.detail} · ` : ""}still waiting (${formatElapsed(waiting)})${step.log ? ` · log ${step.log}` : ""}`;
   };
 
   const ttyLines = (): string[] => {
     if (terminalFrame) return terminalFrame;
     const lines = [...headerLines];
+    if (steps.length === 0 && launchedAt !== undefined) {
+      lines.push(`${paint("cyan", SPINNER[spinnerFrame % SPINNER.length])} Starting world… (${formatElapsed(now() - launchedAt)})`);
+    }
     for (const step of steps) {
       const elapsed = formatElapsed((step.status === "start" ? now() : step.updatedAt) - step.startedAt);
       if (step.status === "start") {
@@ -134,7 +140,7 @@ export function createWorldView(options: {
   };
 
   const spinner = setInterval(() => {
-    if (!steps.some((step) => step.status === "start")) return;
+    if (!steps.some((step) => step.status === "start") && !(steps.length === 0 && launchedAt !== undefined)) return;
     spinnerFrame += 1;
     redraw();
   }, spinnerMs);
@@ -172,14 +178,17 @@ export function createWorldView(options: {
         ...(input.log ? [`log  ${input.log}`] : []),
       ];
       if (input.preflight && input.preflight.length > 0) {
-        headerLines.push(`preflight  ${input.preflight.map((result) => (
-          `${result.label} ${paint(result.ok ? "green" : "yellow", result.ok ? "✔" : "✖")}`
-        )).join("  ")}`);
+        headerLines.push(`preflight  ${input.preflight.map((result) => {
+          const symbol = preflightSymbol(result);
+          return `${result.label} ${paint(symbol === "✔" ? "green" : "yellow", symbol)}`;
+        }).join("  ")}`);
         for (const result of input.preflight) {
-          if (result.ok) continue;
+          if (result.ok && !result.warning) continue;
           headerLines.push(`${paint("yellow", "⚠")} ${result.label}${result.detail ? ` ${result.detail}` : ""}${result.hint ? ` — ${result.hint}` : ""}`);
         }
       }
+      headerLines.push(...(input.notes ?? []));
+      launchedAt = now();
       if (options.mode === "plain") {
         for (const line of headerLines) writeLine(line);
       } else {
@@ -264,6 +273,7 @@ export function createWorldView(options: {
         `last ${input.lastLog.length} lines of ${input.logPath}:`,
         ...input.lastLog.map((line) => `  ${line}`),
         ...(input.hint ? [`hint: ${input.hint}`] : []),
+        ...(input.hints ?? []).map((hint) => `hint: ${hint}`),
       ];
       if (options.mode === "plain") {
         for (const line of lines) writeLine(line);

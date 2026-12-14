@@ -10,8 +10,14 @@ import {
   TeamTable,
 } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
+import { appendDomainChanges } from "./audit/domain/legacy.js"
+import { recordScimGroupTeamLink, scimGroupMappingUpdatedEvent } from "./audit/domain/scim.js"
+import type { AuditChangeCapture } from "./audit/request-capture.js"
 import { db } from "./db.js"
+import { linkScimTeams, ScimTeamLinkConflict, type ScimTeamLink } from "./scim-team-links.js"
 import { withOrganizationTeamMutation, withOrganizationMembershipUsageMutation, type TeamMutationTransaction } from "./organization-team-roles.js"
+import { archiveTeamPermissionSets } from "./permissions/team-set-archive.js"
+import { requireHeldInTransaction } from "./permissions/in-transaction.js"
 
 export const SCIM_GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group"
 export const SCIM_LIST_RESPONSE_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
@@ -245,6 +251,7 @@ async function ensureGroupTeam(tx: TeamMutationTransaction, provider: ScimProvid
     .set({ teamId, updatedAt: now })
     .where(and(eq(ScimGroupTable.id, group.id), isNull(ScimGroupTable.teamId)))
 
+  await recordScimGroupTeamLink(tx, provider.organizationId, group.id, teamId, name === group.displayName ? "created" : "created_with_suffix")
   return { ...group, teamId, updatedAt: now }
 }
 
@@ -309,8 +316,6 @@ async function detachOwnedTeamMembership(tx: TeamMutationTransaction, provider: 
   }
 }
 
-// All callers hold the organization lock and pass the same transaction through
-// source reads, projection writes, and ownership updates.
 async function replaceScimGroupMembers(tx: TeamMutationTransaction, input: {
   provider: ScimProvider
   group: ScimGroup
@@ -548,6 +553,7 @@ export async function deleteScimGroup(input: {
     if (group.teamId && normalizeMappingMode(provider.groupMappingMode) === "create_teams") {
       await tx.update(TeamTable).set({ grantsOrganizationAdmin: false })
         .where(and(eq(TeamTable.id, group.teamId), eq(TeamTable.organizationId, input.provider.organizationId)))
+      await archiveTeamPermissionSets(tx, { organizationId: input.provider.organizationId, teamIds: [group.teamId], actorMemberId: null, at: new Date() })
     }
     const members = await tx.select().from(ScimGroupMemberTable).where(eq(ScimGroupMemberTable.groupId, group.id))
     const teamMemberIds = members.flatMap((member) => provider.groupMappingMode === "create_teams" && member.teamMemberId ? [member.teamMemberId] : [])
@@ -561,8 +567,8 @@ export async function deleteScimGroup(input: {
   })
 }
 
-export async function serializeScimGroup(group: ScimGroup, baseUrl: string): Promise<ScimGroupResource> {
-  const members = await loadGroupMembers(group.id)
+export async function serializeScimGroup(group: ScimGroup, baseUrl: string, database: Pick<typeof db, "select"> = db): Promise<ScimGroupResource> {
+  const members = await loadGroupMembers(group.id, database)
   const resource: ScimGroupResource = {
     schemas: [SCIM_GROUP_SCHEMA],
     id: group.id,
@@ -589,10 +595,13 @@ export async function serializeScimGroup(group: ScimGroup, baseUrl: string): Pro
 export async function setScimGroupMappingMode(input: {
   provider: ScimProvider
   mode: ScimGroupMappingMode
-}) {
-  await withOrganizationMembershipUsageMutation(input.provider.organizationId, async (tx) => {
+  teamLinks?: readonly ScimTeamLink[]
+  actorMemberId?: typeof MemberTable.$inferSelect.id
+}, capture: AuditChangeCapture | null = null): Promise<string[]> {
+  return withOrganizationMembershipUsageMutation(input.provider.organizationId, async (tx) => {
+    if (input.actorMemberId) await requireHeldInTransaction(tx, { organizationId: input.provider.organizationId, memberId: input.actorMemberId, key: "scim.manage" })
     const provider = await loadScimProvider(tx, input.provider)
-    if (!provider) return
+    if (!provider) return []
     if (provider.groupMappingMode !== input.mode) {
       const groups = await tx.select({ teamId: ScimGroupTable.teamId }).from(ScimGroupTable)
         .where(and(eq(ScimGroupTable.providerId, input.provider.providerId), eq(ScimGroupTable.organizationId, input.provider.organizationId)))
@@ -600,12 +609,15 @@ export async function setScimGroupMappingMode(input: {
       if (teamIds.length > 0) {
         await tx.update(TeamTable).set({ grantsOrganizationAdmin: false })
           .where(and(eq(TeamTable.organizationId, input.provider.organizationId), inArray(TeamTable.id, teamIds)))
+        await archiveTeamPermissionSets(tx, { organizationId: input.provider.organizationId, teamIds, actorMemberId: null, at: new Date() })
         if (input.mode === "create_teams") {
-          // Re-enabling mapping hands membership back to the IdP, not to the
-          // manual edits made while the retained team was disconnected.
           await tx.delete(TeamMemberTable).where(inArray(TeamMemberTable.teamId, teamIds))
         }
       }
+    }
+    if (input.teamLinks?.length) {
+      if (input.mode !== "create_teams" || !input.actorMemberId) throw new ScimTeamLinkConflict()
+      await linkScimTeams(tx, provider, input.actorMemberId, input.teamLinks)
     }
     if (input.mode === "metadata_only" || provider.groupMappingMode !== input.mode) {
       await tx.update(ScimGroupMemberTable).set({ teamMemberId: null })
@@ -628,6 +640,7 @@ export async function setScimGroupMappingMode(input: {
         })
       }
     }
+    return appendDomainChanges(tx, capture, [scimGroupMappingUpdatedEvent(provider.organizationId, provider, input.mode)])
   }, async (tx) => scimUsageMembers(tx, input.provider, await listScimGroups(input.provider, tx)))
 }
 

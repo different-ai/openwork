@@ -1,0 +1,156 @@
+---
+title: "Agents"
+sidebarTitle: "Agents"
+description: "Add or remove one connector on an agent, give it a secret to use, and put it in a Slack channel, from the terminal."
+keywords: ["CLI", "openwork agents", "agents connectors", "agents secrets", "agents slack", "Slack channels"]
+---
+
+<Warning>
+**Alpha.** These commands are in alpha and are available to customers on request. Each one is off until OpenWork turns it on for your organization. Expect commands, flags and output to change or be removed without notice. To try one, ask your OpenWork contact.
+</Warning>
+
+The `openwork agents` commands create and run [agents](/agents/overview) from the terminal. Run the CLI and sign in as described in the [CLI overview](/cloud/cli).
+
+```sh
+openwork agents list
+openwork agents get "Accounting Bot"
+```
+
+Every agent command needs agents turned on for the organization. The commands below each need an alpha feature of their own as well.
+
+| Command | What it does | Ask for |
+| --- | --- | --- |
+| [`agents connectors`](#connectors) | Adds or removes one connector on an agent | Connector changes for agents |
+| [`agents secrets`](#secrets) | Gives an agent a stored API key to use without seeing it | Secrets |
+| [`agents slack`](#slack) | Sends the bot's mentions in a channel to an agent | Agents in Slack channels |
+
+A command whose feature is off stops with `feature_disabled` and changes nothing.
+
+---
+
+## connectors
+
+Change one connector on an agent without resending its other tool settings.
+
+```sh
+openwork agents connectors list "Accounting Bot"
+openwork agents connectors add "Accounting Bot" "Acme Tracker"
+openwork agents connectors remove "Accounting Bot" "Acme Tracker"
+```
+
+Name the agent and the connector by name or by id.
+
+### add
+
+Lets the agent use one more connector. It is refused when:
+
+- you cannot use the connector yourself,
+- the agent's owner cannot use it or has not connected it, or
+- your organization blocks that connector for agents.
+
+### remove
+
+Turns the connector off for the agent. The agent's rules for that connector's individual tools are kept, so adding it back restores them.
+
+### list
+
+Shows each connector and whether the agent can use it.
+
+### When the change applies
+
+| You are | What happens |
+| --- | --- |
+| The agent's owner | The change applies from the agent's next run. |
+| A manager of an agent shared with you | The change waits for the owner's approval. |
+| Anyone else | The command is refused. |
+
+---
+
+## secrets
+
+Give an agent a [secret](/cloud/cli/secrets) to use on its own. The agent names the secret; OpenWork puts the value where it is used, and the agent never gets it.
+
+```sh
+openwork secrets set billing-api --api api.example.com
+openwork agents secrets add "Accounting Bot" billing-api
+openwork agents secrets list "Accounting Bot"
+openwork agents secrets remove "Accounting Bot" billing-api
+```
+
+Only an admin can give or take away a secret.
+
+### add
+
+Lets the agent use the secret on its own, in its scheduled runs and in its chats. The agent does not need the OpenWork connector turned on for this.
+
+Anyone who can use the agent can have it use the secret, without having the secret themselves. Give a secret only to an agent whose people you would trust with it. A person an admin set to never for that secret is refused through the agent too.
+
+### remove
+
+Takes the secret away from the agent and deletes its rule. The secret itself stays.
+
+### list
+
+Shows each secret the agent has, what it is for, and whether the agent can use it on its own.
+
+### What an agent can do with a secret
+
+| Kind | For an agent today |
+| --- | --- |
+| API key | Sends a request to the key's one service. The key is added in OpenWork and replaced in the answer. |
+| Website login | Its cloud browser fills the password on the login's own site. The agent types the username and never gets the password. |
+| Program's key | Not available to agents yet. |
+
+Every use and every refusal is in `openwork secrets activity`.
+
+---
+
+## slack
+
+Put an agent in a Slack channel, so a mention of the OpenWork bot there goes to that agent instead of the speaker's own assistant. The agent replies in-thread under its own name, or any custom name you pass with `--as`.
+
+```sh
+openwork agents channel "Accounting Bot" "#accounting-help"
+openwork agents channel "Accounting Bot" "#accounting-help" --as "Close Bot"
+openwork agents slack add "Accounting Bot" --channel "#accounting-help" --as "Close Bot"
+openwork agents slack list "Accounting Bot"
+openwork agents slack remove "Accounting Bot" --channel "#accounting-help"
+```
+
+The organization needs [Slack connected](/slack/connect-slack). Invite the bot to the channel first with `/invite @openwork`.
+
+<Note>
+Looking up channels by `#name` needs `channels:read` and `groups:read`, and replying under a custom display name needs `chat:write.customize` on your Slack app. Existing Slack installs can reconnect once to grant those scopes; without `chat:write.customize`, replies still post as `@openwork` prefixed with the agent's name, and channel IDs (such as `C0123ABCD`) always work without channel lookup scopes.
+</Note>
+
+### add / channel
+
+| Flag | Description |
+| --- | --- |
+| `--channel <#name-or-id>` | The channel's `#name` (such as `#accounting-help`) or id (such as `C0123ABCD`). |
+| `--as <name>` | Optional Slack display name to post replies under. Defaults to the agent's own name. |
+
+A channel has one agent. An agent can be in several channels.
+
+### remove
+
+| Flag | Description |
+| --- | --- |
+| `--channel <#name-or-id>` | The channel to take the agent out of (by id or stored name). |
+| `--force` | Skip the confirmation. |
+
+After this, mentions in the channel go to each speaker's own assistant again. Archiving the agent or disconnecting Slack does the same.
+
+### Who the agent listens to
+
+Someone who mentions the bot in the channel is let through only when they can already use the agent:
+
+- its owner,
+- a person it is shared with, or
+- a member of a team or organization it is shared with.
+
+Everyone else gets one private line saying they have no access. No model or tool is called for them, and nothing is spent.
+
+### Who can change channels
+
+You need to be the agent's owner or a manager, hold the **Manage connections** permission, and have signed in recently.

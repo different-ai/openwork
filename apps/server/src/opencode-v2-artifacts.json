@@ -1,37 +1,37 @@
 {
-  "version": "0.0.0-beta-19086",
+  "version": "2.4.3",
   "platforms": {
     "linux-x64-baseline": {
-      "url": "https://registry.npmjs.org/@opencode-ai/cli-linux-x64-baseline/-/cli-linux-x64-baseline-0.0.0-beta-19086.tgz",
-      "integrity": "sha512-UZ0BQb+0LuqPj02jmX35JOSCIrwx/qt8m+aoFOEnwydCpn/zETLQcF+6Z1qkeC4Dgsj55hnc2oc/O1kkoTuzUg=="
+      "url": "https://registry.npmjs.org/@opencode/cli-linux-x64-baseline/-/cli-linux-x64-baseline-2.4.3.tgz",
+      "integrity": "sha512-iNfRrRPxHkOIITJkzM9zK3bvp0UtGVWKT45isOKAZdRN4ebNWKv6p68R/MyxfOguHQ+Vgq59VmuA2+EA4sp8LA=="
     },
     "linux-arm64": {
-      "url": "https://registry.npmjs.org/@opencode-ai/cli-linux-arm64/-/cli-linux-arm64-0.0.0-beta-19086.tgz",
-      "integrity": "sha512-bGVr6JkW5EfQf/KvsUEupV5HQoqBMXb0B5YahHclNk+lI0cjeIWdPMFD5L8qAtwwGaIsHS/0XduwR1CK+76OQw=="
+      "url": "https://registry.npmjs.org/@opencode/cli-linux-arm64/-/cli-linux-arm64-2.4.3.tgz",
+      "integrity": "sha512-oDzDRdet9y+pKrhpKpbLxBgijo21QmnrXyj5FpkZYCrnCa/vU1Jq9dVDJDpX1iggM4vn0TRbwUvE4CzlxwgcgA=="
     },
     "linux-x64-baseline-musl": {
-      "url": "https://registry.npmjs.org/@opencode-ai/cli-linux-x64-baseline-musl/-/cli-linux-x64-baseline-musl-0.0.0-beta-19086.tgz",
-      "integrity": "sha512-m9lpDXWdhk9LDSgLHtBV8Vsvm+dwwgQozjdzvbw5exNgqdwulj/SEYA2TIGmdzxWJMbHg25/ql4E0SbPl58BQQ=="
+      "url": "https://registry.npmjs.org/@opencode/cli-linux-x64-baseline-musl/-/cli-linux-x64-baseline-musl-2.4.3.tgz",
+      "integrity": "sha512-CLlRj+H7ym/efVte2WW4T65Fqjjf5VtbHMKpz3MO/DlXp/AI0bwSUNZk483imN/qjAFLIxI+iGBe4iVWEpN00Q=="
     },
     "linux-arm64-musl": {
-      "url": "https://registry.npmjs.org/@opencode-ai/cli-linux-arm64-musl/-/cli-linux-arm64-musl-0.0.0-beta-19086.tgz",
-      "integrity": "sha512-RF7yvA6L/i3JJC6cOKrUnLy313Jb5FIFTuU3+zAR1RkR+MbRj+p+eFy11y4ofi4FSTxZs8jZpi8lFXF57UNi0Q=="
+      "url": "https://registry.npmjs.org/@opencode/cli-linux-arm64-musl/-/cli-linux-arm64-musl-2.4.3.tgz",
+      "integrity": "sha512-+zbft2HKribcc5BJS61U3mBQ8aX7Vidax1DH2NLGD5Fz5ksrFjQpaJ1OloDsI1fcuU2n6Nle+tqoJRBiB8d43g=="
     },
     "darwin-x64-baseline": {
-      "url": "https://registry.npmjs.org/@opencode-ai/cli-darwin-x64-baseline/-/cli-darwin-x64-baseline-0.0.0-beta-19086.tgz",
-      "integrity": "sha512-erllsGf+M+5wf4KoN+r4DRGRxfFXC7f4Ob8o2W2VW0uRm+N+s+Hg0Sott++ZsKmYLtEI3YoNNWhkHd64yrKH8A=="
+      "url": "https://registry.npmjs.org/@opencode/cli-darwin-x64-baseline/-/cli-darwin-x64-baseline-2.4.3.tgz",
+      "integrity": "sha512-rnvrDAoCVC26Mai88O2q+BtZi3npBdXNwb9Om0g3SXa2kK+RWt91p1QxM44sZkprc5b1+9nL/W0TErq6dNzsuw=="
     },
     "darwin-arm64": {
-      "url": "https://registry.npmjs.org/@opencode-ai/cli-darwin-arm64/-/cli-darwin-arm64-0.0.0-beta-19086.tgz",
-      "integrity": "sha512-Pdhlr9KFpdTYw9YKsD2ztM6dMG5oi/cR1YiiDxikaUaqdXJnOKSRpHjRulilIYsnqaoOe0SKdORvwKRYik/SvA=="
+      "url": "https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.4.3.tgz",
+      "integrity": "sha512-KFNPhfu4arZQU2wbR0pSfXzzuMuwXHp0WyVnsxAk/RPiVtkDxFbtJFGmBa7+TREyvpCER3on0W/US7eqo4HZEw=="
     },
     "windows-x64-baseline": {
-      "url": "https://registry.npmjs.org/@opencode-ai/cli-windows-x64-baseline/-/cli-windows-x64-baseline-0.0.0-beta-19086.tgz",
-      "integrity": "sha512-ywVxQeIyT+Uzg0suZjiUJGZ0xQ03s9PcR+kFtUaoFO17rPr4Fh8V3RHC+zrAos01Mi9zjLM64aFKuhhxyetftQ=="
+      "url": "https://registry.npmjs.org/@opencode/cli-windows-x64-baseline/-/cli-windows-x64-baseline-2.4.3.tgz",
+      "integrity": "sha512-HysPImc4LY9Wt/1BkGB45drpQ+yLAIbdot8VNItDDr+aucagvBfGiiiK/GaEfP8H6I25f1/sktXLXsU0RgH2fA=="
     },
     "windows-arm64": {
-      "url": "https://registry.npmjs.org/@opencode-ai/cli-windows-arm64/-/cli-windows-arm64-0.0.0-beta-19086.tgz",
-      "integrity": "sha512-rO+CgxDwIdSCWKkCbgkJqupr1L1TsPjfMjJi/SJ8eEe5HrXdKD7ly+hFlheS9OsBYcdfavv/XIw5H2XktXFbfQ=="
+      "url": "https://registry.npmjs.org/@opencode/cli-windows-arm64/-/cli-windows-arm64-2.4.3.tgz",
+      "integrity": "sha512-n1hmCFEaHtZLwqSCSx4TJdIZkU1Vf3JcbUImxbKqz6XzB2LEzhpACxhBzWCy3EHotc9JhN95hE3c1VUETlbykQ=="
     }
   }
 }

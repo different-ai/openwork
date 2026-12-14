@@ -1,12 +1,14 @@
 import type {
+  BudgetAuthority,
+  GatewayAwsSsoSettings,
   InferenceProviderCredentialKind,
   InferenceProviderCredentialMode,
   InferenceProviderCredentialStatus,
   InferenceProviderStatus,
 } from "./inference.js";
+import type { GatewayCustomProviderStatus } from "./gateway-custom-providers.js";
+import type { GatewayLiteLlmSignInCheck } from "./gateway-litellm-sign-in.js";
 
-// Persisted enum values and secret formats are unchanged; Models billing stays
-// in den/inference. Gateway consumers should use these canonical exports.
 export {
   INFERENCE_PROVIDER_CREDENTIAL_KINDS as GATEWAY_PROVIDER_CREDENTIAL_KINDS,
   INFERENCE_PROVIDER_CREDENTIAL_MODES as GATEWAY_PROVIDER_CREDENTIAL_MODES,
@@ -19,6 +21,8 @@ export {
   INFERENCE_USAGE_SOURCES as GATEWAY_USAGE_SOURCES,
   inferenceApiKeyMapSecretSchema as gatewayApiKeyMapSecretSchema,
   inferenceAwsKeysSecretSchema as gatewayAwsKeysSecretSchema,
+  inferenceAwsSsoSecretSchema as gatewayAwsSsoSecretSchema,
+  gatewayAwsSsoSettingsSchema,
   inferenceGcpServiceAccountSecretSchema as gatewayGcpServiceAccountSecretSchema,
   inferenceOauthTokenSecretSchema as gatewayOauthTokenSecretSchema,
   parseInferenceProviderSecret as parseGatewayProviderSecret,
@@ -31,6 +35,7 @@ export type {
   InferenceProviderSecret as GatewayProviderSecret,
   InferenceApiKeyMapSecret as GatewayApiKeyMapSecret,
   InferenceAwsKeysSecret as GatewayAwsKeysSecret,
+  InferenceAwsSsoSecret as GatewayAwsSsoSecret,
   InferenceGcpServiceAccountSecret as GatewayGcpServiceAccountSecret,
   InferenceOauthTokenSecret as GatewayOauthTokenSecret,
   InferenceRequestOutcome as GatewayRequestOutcome,
@@ -39,6 +44,14 @@ export type {
   InferenceRollupGranularity as GatewayRollupGranularity,
   InferenceUsageSource as GatewayUsageSource,
 } from "./inference.js";
+
+/**
+ * Result of sending one test prompt to a provider configuration before it is
+ * saved. `message` is written for the admin and never contains the key.
+ */
+export type GatewayProviderTestResult =
+  | { ok: true; model: string; status: number; code: null; message: null }
+  | { ok: false; model: string; status: number | null; code: string; message: string };
 
 export const GATEWAY_KEY_STATUSES = ["active", "revoked"] as const;
 export type GatewayKeyStatus = (typeof GATEWAY_KEY_STATUSES)[number];
@@ -53,13 +66,21 @@ export type GatewayAudience =
   | { type: "team"; teamId: string }
   | { type: "member"; memberId: string };
 
-export interface GatewayModelGroupWrite {
-  name: string;
-  description?: string | null;
-  /** Explicit configured catalog model IDs, not row/wire IDs. Empty means no models. */
-  modelIds: string[];
-  status?: GatewayResourceStatus;
-}
+export type GatewayModelGroupWrite =
+  | {
+      name: string;
+      description?: string | null;
+      modelIds: string[];
+      allModels?: never;
+      status?: GatewayResourceStatus;
+    }
+  | {
+      name: string;
+      description?: string | null;
+      allModels: true;
+      modelIds?: never;
+      status?: GatewayResourceStatus;
+    };
 
 export interface GatewayModelGroup {
   id: string;
@@ -72,12 +93,12 @@ export interface GatewayModelGroup {
 export interface GatewayCredentialSetWrite {
   name: string;
   credentialMode: InferenceProviderCredentialMode;
-  /** Write-only; mutually exclusive with apiKeys. Omission retains encrypted material. */
   credential?: { kind: InferenceProviderCredentialKind; secret: string };
   apiKeys?: Record<string, string>;
-  /** Omit to retain; empty string explicitly clears OAuth client configuration. */
   oauthClientId?: string;
   oauthClientSecret?: string;
+  oauthTenantId?: string;
+  awsSso?: GatewayAwsSsoSettings | null;
   status?: GatewayResourceStatus;
 }
 
@@ -88,12 +109,12 @@ export interface GatewayCredentialSet {
   createdBy?: { id: string; name: string | null; email: string | null } | null;
   credentialMode: InferenceProviderCredentialMode;
   status: GatewayResourceStatus;
-  /** Set configuration exists; not a successful upstream probe or consent. */
   configured: boolean;
-  /** Readiness for this caller only; never evidence of another member's token. */
   credentialStatus: GatewayCredentialStatus;
   oauthClientId?: string | null;
   hasOauthClientSecret?: boolean;
+  oauthTenantId?: string | null;
+  awsSso?: GatewayAwsSsoSettings | null;
 }
 
 export interface GatewayAccessGrantWrite {
@@ -106,7 +127,13 @@ export interface GatewayAccessGrant extends GatewayAccessGrantWrite {
   id: string;
 }
 
-export type GatewayModelGroupPatch = Partial<GatewayModelGroupWrite>;
+export type GatewayModelGroupPatch = {
+  name?: string;
+  description?: string | null;
+  modelIds?: string[];
+  allModels?: true;
+  status?: GatewayResourceStatus;
+};
 export type GatewayCredentialSetPatch = Partial<GatewayCredentialSetWrite>;
 export type GatewayAccessGrantPatch = Partial<GatewayAccessGrantWrite>;
 
@@ -114,6 +141,7 @@ export interface GatewayAuthorizationRequest {
   credentialSetId: string;
   name: string;
   authUrl: string;
+  models?: GatewayUsableModel[];
 }
 
 /** Selection hints only. Reauthorize every referenced row on every request. */
@@ -124,7 +152,6 @@ export interface GatewaySelection {
 }
 
 export const GATEWAY_GRANT_HEADER = "x-openwork-gateway-grant-id";
-// Diagnostic request metadata only; never authorizes or selects an upstream.
 export const GATEWAY_REQUEST_MODEL_HEADER = "x-openwork-gateway-request-model";
 
 export interface GatewaySelectionConflict {
@@ -140,10 +167,8 @@ export interface GatewaySelectionConflict {
 }
 
 export interface GatewayUsableModel {
-  /** gwm_<gmg suffix>_<gcs suffix>_<ipm suffix>, never a raw upstream ID. */
   id: string;
   name: string;
-  /** config.id must equal id so SDK requests carry the selected combination. */
   config: Record<string, unknown> & { id: string };
   upstreamModelId: string;
   modelGroupId: string;
@@ -167,38 +192,126 @@ export interface GatewayProviderCredentialSummary {
   kind: InferenceProviderCredentialKind;
   status: InferenceProviderCredentialStatus;
   expiresAt: string | null;
+  externalId?: string;
 }
 
 export interface GatewayProviderSummary {
-  /** Persisted ipr_ provider identity; groups do not create desktop providers. */
   id: string;
   providerId: string;
   name: string;
   source: "openwork_gateway";
-  /** Aggregate compatibility hints only; individual sets are authoritative. */
   credentialMode: InferenceProviderCredentialMode;
   credentialStatus: GatewayCredentialStatus;
   authUrl: string | null;
   status: GatewayResourceStatus;
+  createdAt?: string;
   updatedAt: string;
   providerConfig: Record<string, unknown>;
-  /** Universe policy: [] follows all supported catalog models; nonempty restricts to these IDs. Never grants group membership. */
   modelIds: string[];
-  /** Display when catalog refresh is unavailable or compatibility excludes catalog models. */
   catalogWarning?: string;
   models: GatewayUsableModel[];
+  modelAssignmentsComplete: boolean;
+  pinnedModelIds: string[];
   authorizationRequests: GatewayAuthorizationRequest[];
   migration?: GatewayProviderMigration;
-  /** Legacy management hints. Never flatten these back into matrix writes. */
   access?: { allMembers: boolean; memberIds: string[]; teamIds: string[] };
   settings?: Record<string, unknown>;
   oauthClientId?: string | null;
   oauthCallbackUrl?: string;
   hasOauthClientSecret?: boolean;
   credentials?: GatewayProviderCredentialSummary[];
-  /** Only the caller's ow_gw_ key, in provider-scoped env slots. */
+  credentialCounts?: GatewayProviderCredentialCounts;
   apiKey?: string;
   apiKeys?: Record<string, string>;
+}
+
+/**
+ * LiteLLM provider state for management views. `org` uses one organization
+ * key and OpenWork spend tracking; `member` uses each person's own LiteLLM
+ * key (or, with keySource `entra`, their own Microsoft Entra sign-in), so
+ * LiteLLM owns budgets and OpenWork does not price or limit usage.
+ */
+export type GatewayLiteLlmAttentionReason = "not_in_litellm" | "no_key_to_mirror" | "no_models" | "error";
+
+export interface GatewayLiteLlmStatus {
+  mode: InferenceProviderCredentialMode;
+  keySource: "personal" | "issued" | "entra" | "oidc" | null;
+  issueStrategy: "per_team" | "mirror" | null;
+  mirrorFallback: "per_team" | "error" | null;
+  issuedMemberCount: number;
+  attentionCount: number;
+  attention: Array<{ memberId: string; name: string | null; email: string | null; reason: GatewayLiteLlmAttentionReason }>;
+  baseUrl: string | null;
+  spendTracking: boolean;
+  hasSyncKey: boolean;
+  lastSyncedAt: string | null;
+  lastSyncError: string | null;
+  modelCount: number;
+  teamCount: number;
+  connectedMemberCount: number;
+  entraScope?: string;
+  oidcIssuer?: string;
+  oidcScope?: string;
+  signInCheck?: GatewayLiteLlmSignInCheck | null;
+}
+
+export * from "./gateway-litellm-sign-in.js";
+
+export interface GatewayLiteLlmSyncResult {
+  modelCount: number;
+  groupCount: number;
+  teamCount: number;
+  members: { matched: number; rejected: number; unavailable: number; removed: number };
+  warnings: string[];
+  issued?: { people: number; keys: number; notInLiteLlm: number; noKeyToMirror: number; noModels: number; errors: number; removed: number };
+}
+
+/** Why OpenWork has no working TrueFoundry token for an allowed person yet. */
+export type GatewayTrueFoundryAttentionReason = "not_in_truefoundry" | "user_inactive" | "token_limit" | "no_models" | "error";
+
+/**
+ * TrueFoundry provider state for management views. Every person uses a
+ * personal access token OpenWork created for their TrueFoundry user, so
+ * TrueFoundry owns budgets. OpenWork prices and limits usage only when
+ * trackUsageCosts is on, for models with public pricing.
+ */
+export interface GatewayTrueFoundryStatus {
+  controlPlaneUrl: string | null;
+  gatewayBaseUrl: string | null;
+  createMissingUsers: boolean;
+  trackUsageCosts: boolean;
+  budgetAuthority: BudgetAuthority;
+  activeOpenWorkLimits: { provider: boolean; organization: boolean };
+  hasAdminKey: boolean;
+  lastSyncedAt: string | null;
+  lastSyncError: string | null;
+  discoveryWarning?: string | null;
+  modelCount: number;
+  availableModels: Array<{ id: string; name: string }>;
+  selectedModelIds: string[] | null;
+  activeMemberCount: number;
+  createdUserCount: number;
+  attentionCount: number;
+  attention: Array<{ memberId: string; name: string | null; email: string | null; reason: GatewayTrueFoundryAttentionReason; message: string | null }>;
+}
+
+export interface GatewayTrueFoundrySyncResult {
+  modelCount: number;
+  people: number;
+  tokensCreated: number;
+  usersCreated: number;
+  notInTrueFoundry: number;
+  noModels: number;
+  tokenLimit: number;
+  errors: number;
+  removed: number;
+}
+
+export interface GatewayProviderCredentialCounts {
+  total: number;
+  active: number;
+  revoked: number;
+  refreshFailed: number;
 }
 
 export interface GatewayProviderDetails extends GatewayProviderSummary {
@@ -206,6 +319,9 @@ export interface GatewayProviderDetails extends GatewayProviderSummary {
   modelGroups: GatewayModelGroup[];
   credentialSets: GatewayCredentialSet[];
   accessGrants: GatewayAccessGrant[];
+  litellm?: GatewayLiteLlmStatus;
+  truefoundry?: GatewayTrueFoundryStatus;
+  custom?: GatewayCustomProviderStatus;
 }
 
 export interface GatewayProviderListResponse {

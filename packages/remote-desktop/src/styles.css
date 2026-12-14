@@ -1,0 +1,93 @@
+:root {
+  --rd-bg: #fbfcfd;
+  --rd-surface: #ffffff;
+  --rd-bubble: #e9edf0;
+  --rd-chip: #f1f3f5;
+  --rd-text: #11181c;
+  --rd-muted: #687076;
+  --rd-ink: #011627;
+  --rd-on-ink: #eef2f6;
+  --rd-hairline: #0116270f;
+  --rd-ring: #01162717;
+  --rd-danger: #c4302b;
+  --rd-browser-success: #2b9a47;
+  --rd-browser-success-bg: #e7f7e9;
+  --rd-browser-working: #2589ed;
+  --rd-browser-working-bg: #e5f4fc;
+  --rd-card-shadow: 0 0 0 1px #0116270f;
+  --rd-panel-shadow: 0 0 0 1px #01162717;
+  --rd-focus: 0 0 0 1px #01162733, 0 0 0 4px #01162712;
+}
+
+.dark,
+[data-theme="dark"] {
+  --rd-bg: var(--background, #141413);
+  --rd-surface: var(--dls-surface, #1c1c1a);
+  --rd-bubble: var(--muted, #242422);
+  --rd-chip: var(--dls-hover, #2b2b28);
+  --rd-text: var(--foreground, #f2f4f5);
+  --rd-muted: var(--muted-foreground, #9ea4a9);
+  --rd-ink: var(--foreground, #f2f4f5);
+  --rd-on-ink: var(--background, #141413);
+  --rd-hairline: #ffffff14;
+  --rd-ring: #ffffff1f;
+  --rd-danger: #f26d68;
+  --rd-browser-success: #4cc38a;
+  --rd-browser-success-bg: #163022;
+  --rd-browser-working: #5eb1ef;
+  --rd-browser-working-bg: #152b3d;
+  --rd-card-shadow: 0 0 0 1px #ffffff14;
+  --rd-panel-shadow: 0 0 0 1px #ffffff24;
+  --rd-focus: 0 0 0 2px #68b7ff;
+}
+
+.workbot {
+  --rd-bg: var(--wb-bg);
+  --rd-surface: var(--wb-surface);
+  --rd-bubble: var(--wb-bubble);
+  --rd-chip: var(--wb-chip);
+  --rd-text: var(--wb-text);
+  --rd-muted: var(--wb-muted);
+  --rd-ink: var(--wb-ink);
+  --rd-on-ink: var(--wb-on-ink);
+  --rd-hairline: var(--wb-hairline);
+  --rd-ring: var(--wb-ring);
+  --rd-danger: var(--wb-danger);
+  --rd-browser-success: var(--wb-browser-success);
+  --rd-browser-success-bg: var(--wb-browser-success-bg);
+  --rd-browser-working: var(--wb-browser-working);
+  --rd-browser-working-bg: var(--wb-browser-working-bg);
+  --rd-card-shadow: var(--wb-card-shadow);
+  --rd-panel-shadow: var(--wb-panel-shadow);
+  --rd-focus: var(--wb-focus);
+}
+
+@keyframes rd-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes rd-presence {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.rd-fade-in {
+  animation: rd-fade-in 180ms ease-out both;
+}
+
+.rd-presence-dot {
+  background-color: var(--rd-browser-working);
+  animation: rd-presence 1.6s ease-in-out infinite;
+}
+
+.rd-glimpse {
+  box-shadow: 0 0 0 1px var(--rd-ring);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rd-fade-in,
+  .rd-presence-dot {
+    animation: none;
+  }
+}

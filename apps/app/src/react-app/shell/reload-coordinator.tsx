@@ -19,13 +19,9 @@ import {
 import { useSystemState } from "@/react-app/kernel/system-state";
 import { notifyAlert, notifyEvent } from "./notifications";
 
-/** Debounce before an auto-reload, so bursts (an agent writing several
- *  skills) collapse into one engine dispose. */
 const AUTO_RELOAD_DEBOUNCE_MS = 1500;
-/** Minimum spacing between consecutive auto-reloads. */
 const AUTO_RELOAD_COOLDOWN_MS = 5000;
 
-/** One coalesced center entry tracks the pending → applied lifecycle. */
 const RELOAD_DEDUPE_KEY = "engine-reload";
 const RELOAD_ERROR_DEDUPE_KEY = "engine-reload-error";
 
@@ -79,7 +75,6 @@ function describeTrigger(
   return "Config changed. Reload to apply.";
 }
 
-/** Past-tense copy for the "reload happened automatically" receipt. */
 function describeApplied(trigger: ReloadTrigger | null): string {
   if (!trigger) return "Latest configuration changes are now active.";
 
@@ -111,13 +106,6 @@ const LIVE_ACTIVITY_STATUSES: SessionActivityStatus[] = [
   "waiting",
 ];
 
-/**
- * Real-time "anything in flight?" signal across all workspaces. The route
- * session lists used for `activeSessions` refresh on a slower cadence, so
- * the SSE-fed activity store is the authoritative gate before disposing the
- * engine: it flips busy on task submit and also covers sessions waiting on
- * permission/question prompts (a dispose would orphan those).
- */
 function hasLiveSessionActivity(
   statusesByWorkspaceId: Record<string, Record<string, SessionActivityStatus>>,
 ): boolean {
@@ -129,6 +117,8 @@ function hasLiveSessionActivity(
 type ReloadSession = { id: string; title: string };
 
 export type WorkspaceReloadControls = {
+  workspaceId: string;
+  applyLiveChanges?: () => Promise<boolean>;
   canReloadWorkspaceEngine: () => boolean;
   reloadWorkspaceEngine: () => Promise<boolean>;
   activeSessions?: () => ReloadSession[];
@@ -140,6 +130,7 @@ type ReloadCoordinatorContextValue = {
   markReloadRequired: (reason: ReloadReason, trigger?: ReloadTrigger) => void;
   clearReloadRequired: () => void;
   reloadWorkspaceEngine: () => Promise<void>;
+  withEngineReady: <T>(workspaceId: string, send: () => Promise<T>) => Promise<T>;
   canReloadWorkspaceEngine: boolean;
   reloadPending: boolean;
   reloadBusy: boolean;
@@ -153,6 +144,9 @@ const ReloadCoordinatorContext = createContext<ReloadCoordinatorContextValue | n
 
 export function ReloadCoordinatorProvider({ children }: { children: ReactNode }) {
   const controlsRef = useRef<WorkspaceReloadControls | null>(null);
+  const inFlightReloadRef = useRef<{ workspaceId: string; promise: Promise<boolean> } | null>(null);
+  const pendingAdmissionsRef = useRef(0);
+  const [pendingAdmissions, setPendingAdmissions] = useState(0);
   const [activeSessions, setActiveSessions] = useState<ReloadSession[]>([]);
   const [allowsBusyReload, setAllowsBusyReload] = useState(false);
   const [orgOnboardingVisible, setOrgOnboardingVisible] = useState(false);
@@ -182,13 +176,29 @@ export function ReloadCoordinatorProvider({ children }: { children: ReactNode })
   const reloadWorkspaceEngine = useCallback(async () => {
     const controls = controlsRef.current;
     if (!controls?.reloadWorkspaceEngine) return false;
-    return controls.reloadWorkspaceEngine();
+    const pending = { workspaceId: controls.workspaceId, promise: controls.reloadWorkspaceEngine() };
+    inFlightReloadRef.current = pending;
+    try {
+      return await pending.promise;
+    } finally {
+      if (inFlightReloadRef.current === pending) inFlightReloadRef.current = null;
+    }
+  }, []);
+  const withEngineReady = useCallback(async function<T>(workspaceId: string, send: () => Promise<T>): Promise<T> {
+    pendingAdmissionsRef.current++;
+    setPendingAdmissions(pendingAdmissionsRef.current);
+    try {
+      while (inFlightReloadRef.current?.workspaceId === workspaceId) {
+        await inFlightReloadRef.current.promise;
+      }
+      return await send();
+    } finally {
+      pendingAdmissionsRef.current--;
+      setPendingAdmissions(pendingAdmissionsRef.current);
+    }
   }, []);
   const ignoreError = useCallback(() => {}, []);
 
-  // Receipt for a completed reload. Runs for auto and manual reloads alike,
-  // but only when changes were actually pending (settings' bare "Reload
-  // engine" button shouldn't generate noise).
   const handleReloadComplete = useCallback(() => {
     if (!hadPendingReloadRef.current) return;
     const trigger = pendingReloadTriggerRef.current;
@@ -215,6 +225,18 @@ export function ReloadCoordinatorProvider({ children }: { children: ReactNode })
   );
 
   const systemState = useSystemState(systemStateOptions);
+  const markReloadRequired = useCallback((reason: ReloadReason, trigger?: ReloadTrigger) => {
+    const controls = controlsRef.current;
+    if (controls?.applyLiveChanges && ["skills", "mcp", "config"].includes(reason)) {
+      void controls.applyLiveChanges().then(applied => {
+        if (!applied && controlsRef.current?.workspaceId === controls.workspaceId) systemState.markReloadRequired(reason, trigger);
+      }).catch(() => {
+        if (controlsRef.current?.workspaceId === controls.workspaceId) systemState.markReloadRequired(reason, trigger);
+      });
+      return;
+    }
+    systemState.markReloadRequired(reason, trigger);
+  }, [systemState.markReloadRequired]);
 
   useEffect(() => {
     const update = (event: Event) => {
@@ -231,15 +253,14 @@ export function ReloadCoordinatorProvider({ children }: { children: ReactNode })
   useEffect(() => {
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<{ reason?: ReloadReason; trigger?: ReloadTrigger }>).detail;
-      systemState.markReloadRequired(detail?.reason ?? "config", detail?.trigger);
+      markReloadRequired(detail?.reason ?? "config", detail?.trigger);
     };
 
     window.addEventListener("openwork-reload-required", handler);
 
     return () => window.removeEventListener("openwork-reload-required", handler);
-  }, [systemState.markReloadRequired]);
+  }, [markReloadRequired]);
 
-  // Track what is pending so the post-reload receipt can describe it.
   useEffect(() => {
     if (systemState.reload.reloadPending) {
       hadPendingReloadRef.current = true;
@@ -253,22 +274,14 @@ export function ReloadCoordinatorProvider({ children }: { children: ReactNode })
 
   const reloadIdle =
     systemState.reload.reloadPending &&
-    (allowsBusyReload || (activeSessions.length === 0 && !activityBlocked)) &&
+    activeSessions.length === 0 && !activityBlocked && pendingAdmissions === 0 &&
     !orgOnboardingVisible;
 
-  // Auto-reload when idle. Reloading is a cheap in-process engine rebuild
-  // (no window reload, drafts survive), so instead of nagging with a
-  // "Reload required" toast we just do it and drop a receipt in the
-  // notification center. Sessions that are running keep blocking, exactly
-  // like the old toast gating did.
   useEffect(() => {
     if (!reloadIdle) return;
     if (systemState.reload.reloadBusy) return;
 
     if (!systemState.canReloadWorkspaceEngine) {
-      // Reload controls unavailable (e.g. remote worker): surface the
-      // pending change quietly; auto-reload picks it up once controls
-      // register again.
       notifyEvent({
         kind: "reload",
         severity: "info",
@@ -279,8 +292,6 @@ export function ReloadCoordinatorProvider({ children }: { children: ReactNode })
       return;
     }
 
-    // A failed attempt parks the pending state for manual retry (from the
-    // alert toast or the center entry) instead of retry-looping.
     if (systemState.reload.reloadError) return;
 
     const delay = Math.max(
@@ -288,20 +299,15 @@ export function ReloadCoordinatorProvider({ children }: { children: ReactNode })
       lastAutoReloadAtRef.current + AUTO_RELOAD_COOLDOWN_MS - Date.now(),
     );
     const timer = window.setTimeout(() => {
-      // Re-check at fire time: a task may have started during the debounce
-      // window. The effect re-runs when activity ends and reschedules.
-      if (!allowsBusyReload && hasLiveSessionActivity(useSessionActivityStore.getState().statusesByWorkspaceId)) {
+      if (pendingAdmissionsRef.current > 0 || hasLiveSessionActivity(useSessionActivityStore.getState().statusesByWorkspaceId)) {
         return;
       }
       lastAutoReloadAtRef.current = Date.now();
       void systemState.reloadWorkspaceEngine();
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [allowsBusyReload, reloadIdle, systemState]);
+  }, [reloadIdle, systemState]);
 
-  // Changes pending while tasks are running: quiet center entry instead of
-  // a toast. The same dedupe key means the eventual "applied" receipt
-  // replaces it.
   useEffect(() => {
     if (!systemState.reload.reloadPending) return;
     if (allowsBusyReload) return;
@@ -315,8 +321,6 @@ export function ReloadCoordinatorProvider({ children }: { children: ReactNode })
     });
   }, [allowsBusyReload, systemState.reload.reloadPending, activeSessions.length, activityBlocked]);
 
-  // Reload failures are the one case that still warrants a toast (Alert
-  // class): transient toast with Retry + persistent center entry.
   useEffect(() => {
     const error = systemState.reload.reloadError;
     if (!error) {
@@ -346,9 +350,10 @@ export function ReloadCoordinatorProvider({ children }: { children: ReactNode })
 
   const value = useMemo<ReloadCoordinatorContextValue>(
     () => ({
-      markReloadRequired: systemState.markReloadRequired,
+      markReloadRequired,
       clearReloadRequired: systemState.clearReloadRequired,
       reloadWorkspaceEngine: systemState.reloadWorkspaceEngine,
+      withEngineReady,
       canReloadWorkspaceEngine: systemState.canReloadWorkspaceEngine,
       reloadPending: systemState.reload.reloadPending,
       reloadBusy: systemState.reload.reloadBusy,
@@ -357,9 +362,10 @@ export function ReloadCoordinatorProvider({ children }: { children: ReactNode })
     }),
     [
       registerWorkspaceReloadControls,
+      withEngineReady,
       systemState.canReloadWorkspaceEngine,
       systemState.clearReloadRequired,
-      systemState.markReloadRequired,
+      markReloadRequired,
       systemState.reload.reloadPending,
       systemState.reload.reloadBusy,
       systemState.reload.reloadError,

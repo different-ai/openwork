@@ -14,19 +14,26 @@ export async function applyDesktopBootstrapBrandIcon(config, applyBrandIconUrl) 
  * @param {import("@openwork/types/connect-link").ConnectLinkClaims} claims
  * @param {{
  *   persistBootstrap: (
- *     config: Partial<import("@openwork/types/desktop-ipc").DesktopBootstrapConfig>
+ *     config: Partial<import("@openwork/types/desktop-ipc").DesktopBootstrapConfig>,
+ *     activation: import("@openwork/types/desktop-ipc").DesktopBootstrapConfig["enterpriseActivation"],
  *   ) => Promise<import("@openwork/types/desktop-ipc").DesktopBootstrapConfig>,
  *   applyBrandIconUrl: (iconUrl: string) => Promise<unknown>,
- *   enterpriseActivation?: { activatedAt: string, denBaseUrl: string } | null,
+ *   activatedAt: string | null,
+ *   requireActivation?: boolean,
  * }} dependencies
  */
 export async function persistConnectLinkBranding(claims, dependencies) {
-  const config = await dependencies.persistBootstrap({
-    ...desktopBootstrapFromConnectClaims(claims),
-    ...(dependencies.enterpriseActivation
-      ? { enterpriseActivation: dependencies.enterpriseActivation }
-      : {}),
-  });
+  const bootstrap = desktopBootstrapFromConnectClaims(claims);
+  const config = await dependencies.persistBootstrap(
+    typeof dependencies.requireActivation === "boolean"
+      ? { ...bootstrap, requireActivation: dependencies.requireActivation }
+      : bootstrap,
+    dependencies.activatedAt ? {
+      activatedAt: dependencies.activatedAt,
+      denBaseUrl: claims.den.baseUrl,
+      ...(claims.den.apiBaseUrl ? { denApiBaseUrl: claims.den.apiBaseUrl } : {}),
+    } : null,
+  );
   await applyDesktopBootstrapBrandIcon(config, dependencies.applyBrandIconUrl);
   return config;
 }

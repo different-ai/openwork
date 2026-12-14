@@ -1,4 +1,4 @@
-import type { DesktopConfig, DesktopExecutionPolicy, DesktopPolicyKey } from "@openwork/types/den/desktop-policies";
+import type { DesktopConfig, DesktopExecutionPolicy } from "@openwork/types/den/desktop-policies";
 import { DESKTOP_POLICY_ENFORCEMENT_ENABLED } from "@openwork/types/den/desktop-policies-runtime";
 import { z } from "zod";
 
@@ -7,22 +7,6 @@ export const managedPolicyActionSchema = z.enum([
   "model", "webfetch", "websearch", "browser", "extensions", "settings", "provider", "workspace",
 ]);
 export type ManagedPolicyAction = z.infer<typeof managedPolicyActionSchema>;
-
-// Every existing Den control must have an explicit owner. Adding a key without
-// mapping it is a type error; UI-only fields cannot pretend to be tool rules.
-export const desktopPolicyTargets = {
-  allowCustomProviders: "provider", allowZenModel: "provider",
-  allowMultipleWorkspaces: "workspace", allowControlSettings: "settings",
-  allowManageExtensions: "extensions", allowBuiltInExtensions: "builtins",
-  allowAlphaUpdates: "app", showWelcomePage: "app",
-} satisfies Record<DesktopPolicyKey, string>;
-
-export const executionPolicyTargets = {
-  commands: ["engine.shell", "engine.proxy"],
-  blockedCommands: ["engine.shell", "engine.proxy"],
-  browserOrigins: ["engine.webfetch", "browser.request"],
-  blockBrowserUploads: ["browser.request"],
-} satisfies Record<keyof DesktopExecutionPolicy, readonly string[]>;
 
 export type EnginePermissionRule = { action: string; resource: string; effect: "allow" | "deny" };
 export function executionRules(policy: DesktopExecutionPolicy | undefined): EnginePermissionRule[] {
@@ -48,14 +32,11 @@ export function legacyExecutionPermissions(policy: DesktopExecutionPolicy | unde
       permissions.bash ??= {};
       permissions.bash[rule.resource] = rule.effect;
     } else if (rule.action === "webfetch" || rule.action === "websearch") {
-      // The pinned engine accepts only scalar actions for these two tools.
       permissions[rule.action] = rule.effect;
     }
   }
   return permissions;
 }
-// Glob matching without a regular expression: repeated wildcard patterns must
-// not create catastrophic backtracking on a long command.
 function matches(pattern: string, value: string): boolean {
   const rule = pattern.toLowerCase();
   const command = value.toLowerCase();
@@ -99,8 +80,6 @@ export function policyDenial(policy: DesktopConfig, action: ManagedPolicyAction,
   if ((action === "model" || action === "provider") && input.providerID === "opencode") {
     return policy.allowZenModel === false ? "Your organization has disabled this AI provider." : null;
   }
-  // Native fetch follows redirects inside the engine. Until it exposes a
-  // per-hop hook, approved-site browsing must use the intercepted browser.
   if ((action === "webfetch" || action === "websearch") && execution?.browserOrigins !== undefined) return "Use OpenWork's built-in browser to open approved websites.";
   if (action === "browser" || action === "webfetch") {
     if (action === "browser" && policy.allowBuiltInExtensions === false) return "Built-in extensions are disabled by your organization.";
@@ -129,7 +108,7 @@ export function policyRequestActions(method: string, path: string): ManagedPolic
   const actions: ManagedPolicyAction[] = [];
   if (/^\/workspaces\/(local|remote)$/.test(path)) actions.push("workspace");
   if (/^\/runtime-config\/providers$/.test(path)) actions.push("provider");
-  if (/^\/workspace\/[^/]+\/(?:cloud-plugins|claude-plugins|plugins|skills|commands|mcp)(?:\/|$)/.test(path)
+  if (/^\/workspace\/[^/]+\/(?:cloud-plugins|plugins|skills|commands|mcp)(?:\/|$)/.test(path)
     && !/\/mcp\/[^/]+\/(?:auth|managed\/connect)$/.test(path)) actions.push("extensions");
   if (/^\/workspace\/[^/]+\/(?:config|opencode-config|runtime-config|permissions|authorized-folders)(?:\/|$)/.test(path)) actions.push("settings");
   if (path === "/experimental/engine-v2-preview") actions.push("settings");

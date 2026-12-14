@@ -1,0 +1,27 @@
+{
+  "name": "@openwork-ee/cell-host",
+  "private": true,
+  "type": "module",
+  "description": "Runs the cell workers (headless runner, artifact storage) on workerd: config generation, local dev, cluster nodes, deploys, and moving cells between hosts.",
+  "engines": {
+    "node": ">=24.22.1 <25"
+  },
+  "bin": {
+    "cell-host": "./bin/cell-host.mjs",
+    "cell-transfer": "./bin/cell-transfer.mjs"
+  },
+  "exports": {
+    "./transfer": "./src/transfer/worker.ts",
+    "./identity": "./src/identity.mjs",
+    "./workerd-config": "./src/workerd-config.mjs"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test test/*.test.mjs",
+    "test:local": "node --test --test-concurrency=1 test/local/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.5.4"
+  }
+}

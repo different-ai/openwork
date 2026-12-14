@@ -96,12 +96,13 @@ export async function getSingleOrgEmailSignupPolicyViolation(email: string | nul
   })
 }
 
-// SSO sign-in creates users under the organization's identity-provider policy
-// (authorizeOrganizationSsoSignIn), not the self-service signup policy.
-const SSO_USER_CREATION_PATH_PREFIXES = ["/sso/", "/sign-in/sso"]
+// Identity-provider paths create users under their own authorization, not the
+// self-service signup policy: SSO sign-in through authorizeOrganizationSsoSignIn,
+// SCIM provisioning through the organization's SCIM bearer token.
+const IDENTITY_PROVIDER_USER_CREATION_PATH_PREFIXES = ["/sso/", "/sign-in/sso", "/scim/v2/"]
 
-export function isSsoUserCreationPath(path: string | null | undefined) {
-  return typeof path === "string" && SSO_USER_CREATION_PATH_PREFIXES.some((prefix) => path.startsWith(prefix))
+export function isIdentityProviderUserCreationPath(path: string | null | undefined) {
+  return typeof path === "string" && IDENTITY_PROVIDER_USER_CREATION_PATH_PREFIXES.some((prefix) => path.startsWith(prefix))
 }
 
 export type UserCreationSignupGuardInput = {
@@ -123,13 +124,13 @@ export type UserCreationSignupGuardInput = {
 export async function resolveUserCreationSignupPolicyViolation(
   input: UserCreationSignupGuardInput,
 ): Promise<SingleOrgEmailSignupPolicyViolation | null> {
-  // Programmatic creation (SCIM provisioning, seeds, admin tooling) carries no
-  // request path and is authorized by its own caller.
+  // Programmatic creation (seeds, admin tooling) carries no request path and is
+  // authorized by its own caller.
   if (!input.path) {
     return null
   }
 
-  if (isSsoUserCreationPath(input.path)) {
+  if (isIdentityProviderUserCreationPath(input.path)) {
     return null
   }
 

@@ -1,16 +1,22 @@
 import { randomBytes } from "node:crypto"
-import { and, desc, eq, gt, isNull } from "@openwork-ee/den-db/drizzle"
-import { AuthSessionTable, AuthUserTable, CloudRuntimeInstanceTable, DesktopHandoffGrantTable, WorkerTable } from "@openwork-ee/den-db/schema"
-import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
+import { and, desc, eq, gt, isNull, lt } from "@openwork-ee/den-db/drizzle"
+import { AuthSessionTable, AuthUserTable, CloudRuntimeInstanceTable, DesktopHandoffGrantTable, MemberTable, OrganizationTable, WorkerTable } from "@openwork-ee/den-db/schema"
+import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import type { Hono } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
-import { memberFacingMcpConnectionsEnabled } from "../../capability-sources/external-mcp-rollout.js"
-import { jsonValidator, publicRoute, userSessionRoute } from "../../middleware/index.js"
+import { cloudHostingAvailable } from "../../capability-sources/cloud-hosting.js"
+import { recordDesktopHandoffCreated, recordSessionHandedOff } from "../../audit/domain/sessions.js"
+import { attributeAuditRequest, auditSessionUserAttribution } from "../../audit/request-capture.js"
+import { createOrganizationSessionToken, createSessionToken, sessionTokenDigest, sessionTokenMatches } from "../../session-token.js"
+import { isPlatformAdminUserId, jsonValidator, publicRoute, userSessionRoute } from "../../middleware/index.js"
 import { db } from "../../db.js"
 import { env, type DenOrgMode } from "../../env.js"
 import { ensurePersonalOrganizationForUser, resolveUserOrganizations } from "../../orgs.js"
-import { denTypeIdSchema, invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
+import { findMemberOrganizationsApprovingWebOrigin, isWebOriginApprovedForOrganization } from "../../organization-web-origins.js"
+import { denTypeIdSchema, invalidRequestSchema, jsonResponse, notFoundSchema, ssoRequiredSchema, unauthorizedSchema } from "../../openapi.js"
+import { carrySessionSsoProofs, findSsoAccessBlock, ssoRequiredErrorBody } from "../../organization-sso-access.js"
+import { userSessionExpiresAt } from "../../session-security-lifetime.js"
 import type { AuthContextVariables } from "../../session.js"
 import { enforceRateLimit } from "../../utils/rate-limit.js"
 import { CLOUD_INSTANCE_BACKEND } from "../../workers/cloud-constants.js"
@@ -18,7 +24,8 @@ import { CLOUD_INSTANCE_BACKEND } from "../../workers/cloud-constants.js"
 const createGrantSchema = z.object({
   next: z.string().trim().max(128).optional().describe("Optional continuation hint for handoff clients."),
   desktopScheme: z.literal("openwork").optional().describe("The registered OpenWork desktop URL scheme."),
-  returnUrl: z.string().trim().max(2048).optional().describe("Optional HTTPS OpenWork Cloud web return URL. Accepted only for multi-organization Cloud instances after server-side origin validation."),
+  returnUrl: z.string().trim().max(2048).optional().describe("Optional HTTPS web return URL, validated server-side. Accepted in multi-organization mode, and on single-organization installs with OpenWork Web on for the configured gateway origin only."),
+  confirmed: z.boolean().optional().describe("True once the person confirmed signing in to a website their organization approved. Without it, such a return URL answers 409 confirmation_required and no grant is created."),
 }).meta({ ref: "DesktopHandoffGrantCreateBody" })
 
 const exchangeGrantSchema = z.object({
@@ -71,6 +78,21 @@ const invalidReturnUrlSchema = z.object({
 }).meta({ ref: "DesktopHandoffInvalidReturnUrlError" })
 
 const createGrantBadRequestSchema = z.union([invalidRequestSchema, invalidReturnUrlSchema]).meta({ ref: "DesktopHandoffCreateBadRequest" })
+
+const confirmationRequiredSchema = z.object({
+  error: z.literal("confirmation_required"),
+  message: z.string(),
+  returnHost: z.string(),
+  organizationName: z.string(),
+}).meta({ ref: "DesktopHandoffConfirmationRequiredError" })
+
+const organizationWebsiteRefusedSchema = z.object({
+  error: z.literal("forbidden"),
+  message: z.string(),
+}).meta({ ref: "DesktopHandoffOrganizationWebsiteRefusedError" })
+
+const HANDOFF_GRANT_RETENTION_MS = 24 * 60 * 60 * 1000
+const HANDOFF_GRANT_PURGE_BATCH = 200
 
 const HANDOFF_STATUS_RATE_LIMIT_WINDOW_MS = 60 * 1000
 const HANDOFF_STATUS_RATE_LIMIT_MAX = 240
@@ -125,8 +147,6 @@ function isWebAppHost(hostname: string) {
   return normalized === "app.openworklabs.com"
     || normalized === "app.openwork.software"
     || normalized.startsWith("app.")
-    // Cloud Run hostnames serve the den-web frontend, which only exposes the
-    // Den API behind its /api/den proxy path (see #1807).
     || normalized.endsWith(".run.app")
 }
 
@@ -156,7 +176,6 @@ export function resolveDesktopDenBaseUrl(request: Request) {
         return withDenProxyPath(originUrl.origin)
       }
     } catch {
-      // Ignore invalid origins.
     }
   }
 
@@ -179,7 +198,6 @@ export function resolveDesktopDenBaseUrl(request: Request) {
       return withDenProxyPath(url.origin)
     }
   } catch {
-    // Ignore invalid forwarded origins.
   }
 
   return origin
@@ -205,7 +223,6 @@ function hasPathTraversal(pathname: string) {
   try {
     candidates.push(decodeURIComponent(pathname).toLowerCase())
   } catch {
-    // Keep the original escaped path candidate.
   }
 
   return candidates.some((candidate) => candidate.split("/").some((segment) => segment === "." || segment === ".."))
@@ -214,8 +231,9 @@ function hasPathTraversal(pathname: string) {
 function resolveWebHandoffReturnUrlCandidate(input: {
   returnUrl: string
   orgMode: DenOrgMode
+  openworkWebEnabled?: boolean
 }): ApprovedWebHandoffReturnUrlCandidate | null {
-  if (input.orgMode !== "multi_org") {
+  if (!cloudHostingAvailable({ orgMode: input.orgMode, openworkWebEnabled: input.openworkWebEnabled === true })) {
     return null
   }
 
@@ -269,8 +287,6 @@ function isConfiguredGatewayOrigin(candidateOrigin: string, gatewayOrigin: strin
     return false
   }
 
-  // Exact-origin only. As with Daytona preview origins, suffix-based gateway
-  // matches would approve an attacker-controlled origin.
   return candidateOrigin === gateway.origin
 }
 
@@ -286,12 +302,6 @@ function isSignedPreviewOrigin(candidateOrigin: string, signedPreviewUrl: string
     return false
   }
 
-  // Exact-origin only. The Daytona preview proxy zone is shared by every
-  // Daytona customer, so any suffix-based match would approve an
-  // attacker-controlled sandbox origin and leak one-time session grants.
-  // If the preview URL was re-signed between opening the instance and
-  // signing in, this fails closed and the user reopens Cloud for a fresh
-  // URL.
   return candidateOrigin === signedPreview.origin
 }
 
@@ -299,6 +309,7 @@ export function approveWebHandoffReturnUrl(input: {
   returnUrl: string
   signedPreviewUrl: string
   orgMode: DenOrgMode
+  openworkWebEnabled?: boolean
   gatewayOrigin?: string | null
 }) {
   const candidate = resolveWebHandoffReturnUrlCandidate(input)
@@ -321,6 +332,7 @@ export function approveWebHandoffReturnUrlForSignedPreviews(input: {
   returnUrl: string
   signedPreviewUrls: string[]
   orgMode: DenOrgMode
+  openworkWebEnabled?: boolean
   gatewayOrigin?: string | null
 }) {
   const candidate = resolveWebHandoffReturnUrlCandidate(input)
@@ -356,38 +368,93 @@ async function getCloudSignedPreviewUrls(organizationId: WorkerOrgId) {
   return rows.map((row) => row.signedPreviewUrl)
 }
 
-export async function resolveApprovedWebHandoffReturnUrl(input: {
+type WebHandoffApproval = {
+  returnUrl: string
+  organizationId: WorkerOrgId | null
+}
+
+function normalizeOptionalOrganizationId(value: string | null | undefined): WorkerOrgId | null {
+  if (!value) return null
+  try {
+    return normalizeDenTypeId("organization", value)
+  } catch {
+    return null
+  }
+}
+
+function normalizeOptionalUserId(value: string | null | undefined) {
+  if (!value) return null
+  try {
+    return normalizeDenTypeId("user", value)
+  } catch {
+    return null
+  }
+}
+
+export async function resolveWebHandoffApproval(input: {
   returnUrl: string
   activeOrganizationId?: string | null
-}) {
+  userId?: string | null
+  loadSignedPreviewUrls?: (organizationId: WorkerOrgId) => Promise<string[]>
+}): Promise<WebHandoffApproval | null> {
   const gatewayReturnUrl = approveWebHandoffReturnUrlForSignedPreviews({
     returnUrl: input.returnUrl,
     signedPreviewUrls: [],
     orgMode: env.orgMode,
+    openworkWebEnabled: env.openworkWebEnabled,
     gatewayOrigin: env.gatewayOrigin,
   })
   if (gatewayReturnUrl) {
-    return gatewayReturnUrl
+    return { returnUrl: gatewayReturnUrl, organizationId: null }
   }
 
-  if (env.orgMode !== "multi_org" || !input.activeOrganizationId) {
+  if (env.orgMode !== "multi_org") {
     return null
   }
 
-  let organizationId: WorkerOrgId
-  try {
-    organizationId = normalizeDenTypeId("organization", input.activeOrganizationId)
-  } catch {
+  const candidate = resolveWebHandoffReturnUrlCandidate({ returnUrl: input.returnUrl, orgMode: env.orgMode })
+  if (!candidate) {
     return null
   }
 
-  const signedPreviewUrls = await getCloudSignedPreviewUrls(organizationId)
-  return approveWebHandoffReturnUrlForSignedPreviews({
+  const activeOrganizationId = normalizeOptionalOrganizationId(input.activeOrganizationId)
+  if (activeOrganizationId && await isWebOriginApprovedForOrganization(activeOrganizationId, candidate.origin)) {
+    return { returnUrl: candidate.returnUrl, organizationId: activeOrganizationId }
+  }
+
+  const userId = normalizeOptionalUserId(input.userId)
+  if (userId) {
+    const [approvingOrganizationId] = await findMemberOrganizationsApprovingWebOrigin(userId, candidate.origin)
+    if (approvingOrganizationId) {
+      return { returnUrl: candidate.returnUrl, organizationId: approvingOrganizationId }
+    }
+  }
+
+  if (!activeOrganizationId) {
+    return null
+  }
+
+  const signedPreviewUrls = await (input.loadSignedPreviewUrls ?? getCloudSignedPreviewUrls)(activeOrganizationId)
+  const previewReturnUrl = approveWebHandoffReturnUrlForSignedPreviews({
     returnUrl: input.returnUrl,
     signedPreviewUrls,
     orgMode: env.orgMode,
     gatewayOrigin: env.gatewayOrigin,
   })
+  return previewReturnUrl ? { returnUrl: previewReturnUrl, organizationId: null } : null
+}
+
+export async function resolveApprovedWebHandoffReturnUrl(input: Parameters<typeof resolveWebHandoffApproval>[0]) {
+  return (await resolveWebHandoffApproval(input))?.returnUrl ?? null
+}
+
+async function verifiedHandoffOrganization(userIdRaw: string, organizationIdRaw: string | null | undefined): Promise<{ organizationId: WorkerOrgId; memberId: string } | null> {
+  const organizationId = normalizeOptionalOrganizationId(organizationIdRaw)
+  const userId = normalizeOptionalUserId(userIdRaw)
+  if (!organizationId || !userId) return null
+  const [member] = await db.select({ id: MemberTable.id }).from(MemberTable)
+    .where(and(eq(MemberTable.organizationId, organizationId), eq(MemberTable.userId, userId), isNull(MemberTable.removedAt))).limit(1)
+  return member ? { organizationId, memberId: member.id } : null
 }
 
 export function registerDesktopAuthRoutes<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
@@ -398,11 +465,13 @@ export function registerDesktopAuthRoutes<T extends { Variables: AuthContextVari
       tags: ["Authentication"],
       security: [{ bearerAuth: [] }],
       summary: "Create desktop handoff grant",
-      description: "Creates a short-lived handoff grant for a signed-in web user. Desktop clients receive an OpenWork deep link; approved Cloud web clients also receive a validated return URL.",
+      description: "Creates a short-lived handoff grant for a signed-in web user. Desktop clients receive an OpenWork deep link; approved Cloud web clients also receive a validated return URL. A website an organization approved needs the person's confirmation first, and its grant exchanges for a session that works in that organization only.",
       responses: {
         200: jsonResponse("Desktop handoff grant created successfully.", desktopHandoffGrantResponseSchema),
         400: jsonResponse("The handoff request body or Cloud web return URL was invalid.", createGrantBadRequestSchema),
         401: jsonResponse("The caller must be signed in to create a desktop handoff grant.", unauthorizedSchema),
+        403: jsonResponse("The organization requires SSO and this session did not sign in through it, or a platform administrator asked to sign in to an organization's website.", z.union([ssoRequiredSchema, organizationWebsiteRefusedSchema])),
+        409: jsonResponse("The return URL is a website an organization approved, and the person has not confirmed signing in to it yet. No grant was created.", confirmationRequiredSchema),
       },
     }),
     userSessionRoute(),
@@ -416,17 +485,52 @@ export function registerDesktopAuthRoutes<T extends { Variables: AuthContextVari
 
     const input = c.req.valid("json")
     let approvedReturnUrl: string | null = null
+    let boundOrganizationId: WorkerOrgId | null = null
     if (input.returnUrl !== undefined) {
-      approvedReturnUrl = await resolveApprovedWebHandoffReturnUrl({
+      const approval = await resolveWebHandoffApproval({
         returnUrl: input.returnUrl,
         activeOrganizationId: session.activeOrganizationId,
+        userId: user.id,
       })
-      if (!approvedReturnUrl) {
+      if (!approval) {
         return c.json({
           error: "invalid_return_url",
           message: "The Cloud web handoff return URL is not approved for this organization.",
         }, 400)
       }
+      approvedReturnUrl = approval.returnUrl
+      boundOrganizationId = approval.organizationId
+    }
+
+    const ssoBlock = await findSsoAccessBlock({ sessionId: c.get("signInSessionId"), organizationId: boundOrganizationId ?? session.activeOrganizationId })
+    if (ssoBlock) {
+      return c.json(ssoRequiredErrorBody(ssoBlock), 403)
+    }
+
+    if (boundOrganizationId && approvedReturnUrl) {
+      if (await isPlatformAdminUserId(user.id)) {
+        return c.json({
+          error: "forbidden",
+          message: "Platform administrators cannot sign in to an organization's website with this account.",
+        }, 403)
+      }
+      if (input.confirmed !== true) {
+        const [organization] = await db.select({ name: OrganizationTable.name }).from(OrganizationTable)
+          .where(eq(OrganizationTable.id, boundOrganizationId)).limit(1)
+        return c.json({
+          error: "confirmation_required",
+          message: "Confirm signing in to this website.",
+          returnHost: new URL(approvedReturnUrl).host,
+          organizationName: organization?.name ?? "",
+        }, 409)
+      }
+    }
+
+    const handoffOrganizationId = await verifiedHandoffOrganization(user.id, boundOrganizationId ?? session.activeOrganizationId)
+    if (handoffOrganizationId) {
+      const attribution = auditSessionUserAttribution(user.id, handoffOrganizationId.memberId)
+      const audited = attribution ? await attributeAuditRequest(c, { organizationId: handoffOrganizationId.organizationId, ...attribution }) : { ok: true as const }
+      if (!audited.ok) return audited.response
     }
 
     const grant = randomBytes(24).toString("base64url")
@@ -434,10 +538,17 @@ export function registerDesktopAuthRoutes<T extends { Variables: AuthContextVari
     await db.insert(DesktopHandoffGrantTable).values({
       id: grant,
       user_id: normalizeDenTypeId("user", user.id),
-      session_token: session.token,
+      session_id: normalizeDenTypeId("session", session.id),
+      organization_id: boundOrganizationId,
       expires_at: expiresAt,
       consumed_at: null,
     })
+    await db.delete(DesktopHandoffGrantTable)
+      .where(lt(DesktopHandoffGrantTable.expires_at, new Date(Date.now() - HANDOFF_GRANT_RETENTION_MS)))
+      .limit(HANDOFF_GRANT_PURGE_BATCH)
+      .catch(() => undefined)
+
+    await recordDesktopHandoffCreated({ userId: user.id, sessionId: session.id, organizationId: handoffOrganizationId?.organizationId ?? null, expiresAt, returnUrlApproved: approvedReturnUrl !== null })
 
     const denBaseUrl = resolveDesktopDenBaseUrl(c.req.raw)
 
@@ -477,7 +588,7 @@ export function registerDesktopAuthRoutes<T extends { Variables: AuthContextVari
       }
 
       const input = c.req.valid("json")
-      const [grant] = await db
+      const [grant] = await db.$primary
         .select({ consumedAt: DesktopHandoffGrantTable.consumed_at, expiresAt: DesktopHandoffGrantTable.expires_at })
         .from(DesktopHandoffGrantTable)
         .where(eq(DesktopHandoffGrantTable.id, input.grant))
@@ -502,7 +613,7 @@ export function registerDesktopAuthRoutes<T extends { Variables: AuthContextVari
       tags: ["Authentication"],
       security: [],
       summary: "Exchange desktop handoff grant",
-      description: "Exchanges a one-time desktop handoff grant for the user's session token and basic profile so the desktop app can sign the user in.",
+      description: "Exchanges a one-time desktop handoff grant for a new session token and basic profile so the recipient can sign the user in. The session is the recipient's own, created from the signed-in session the grant names.",
       responses: {
         200: jsonResponse("Desktop handoff grant exchanged successfully.", desktopHandoffExchangeResponseSchema),
         400: jsonResponse("The handoff exchange request body was invalid.", invalidRequestSchema),
@@ -515,23 +626,44 @@ export function registerDesktopAuthRoutes<T extends { Variables: AuthContextVari
     const input = c.req.valid("json")
 
     const now = new Date()
+    const userAgent = c.req.header("user-agent")?.trim().slice(0, 512) || null
     const exchange = await db.transaction(async (tx) => {
-      const rows = await tx
+      const grants = await tx
         .select({
-          session: AuthSessionTable,
-          user: AuthUserTable,
+          sessionId: DesktopHandoffGrantTable.session_id,
+          legacySessionToken: DesktopHandoffGrantTable.session_token,
+          organizationId: DesktopHandoffGrantTable.organization_id,
+          userId: DesktopHandoffGrantTable.user_id,
         })
         .from(DesktopHandoffGrantTable)
-        .innerJoin(AuthSessionTable, eq(DesktopHandoffGrantTable.session_token, AuthSessionTable.token))
-        .innerJoin(AuthUserTable, eq(DesktopHandoffGrantTable.user_id, AuthUserTable.id))
         .where(
           and(
             eq(DesktopHandoffGrantTable.id, input.grant),
             isNull(DesktopHandoffGrantTable.consumed_at),
             gt(DesktopHandoffGrantTable.expires_at, now),
-            gt(AuthSessionTable.expiresAt, now),
           ),
         )
+        .limit(1)
+
+      const grant = grants[0]
+      if (!grant) {
+        return null
+      }
+
+      const createdFrom = grant.sessionId
+        ? eq(AuthSessionTable.id, grant.sessionId)
+        : grant.legacySessionToken ? sessionTokenMatches(grant.legacySessionToken) : null
+      if (!createdFrom) {
+        return null
+      }
+      const rows = await tx
+        .select({
+          session: AuthSessionTable,
+          user: AuthUserTable,
+        })
+        .from(AuthSessionTable)
+        .innerJoin(AuthUserTable, eq(AuthUserTable.id, AuthSessionTable.userId))
+        .where(and(createdFrom, eq(AuthSessionTable.userId, grant.userId), gt(AuthSessionTable.expiresAt, now)))
         .limit(1)
 
       const row = rows[0]
@@ -542,7 +674,7 @@ export function registerDesktopAuthRoutes<T extends { Variables: AuthContextVari
       const consumedAt = new Date()
       await tx
         .update(DesktopHandoffGrantTable)
-        .set({ consumed_at: consumedAt })
+        .set({ consumed_at: consumedAt, session_token: null })
         .where(
           and(
             eq(DesktopHandoffGrantTable.id, input.grant),
@@ -566,14 +698,33 @@ export function registerDesktopAuthRoutes<T extends { Variables: AuthContextVari
         return null
       }
 
+      const token = grant.organizationId ? createOrganizationSessionToken(grant.organizationId) : createSessionToken()
+      const sessionId = createDenTypeId("session")
+      const expiresAt = await userSessionExpiresAt(row.session.userId, now, row.session.createdAt)
+      const activeOrganizationId = grant.organizationId ?? row.session.activeOrganizationId
+      await tx.insert(AuthSessionTable).values({
+        id: sessionId,
+        userId: row.session.userId,
+        activeOrganizationId,
+        activeTeamId: grant.organizationId ? null : row.session.activeTeamId,
+        token: sessionTokenDigest(token),
+        expiresAt,
+        createdAt: row.session.createdAt,
+        ipAddress: null,
+        userAgent,
+      })
+
       return {
-        token: row.session.token,
+        token,
+        createdFromSessionId: row.session.id,
+        boundOrganizationId: grant.organizationId,
+        session: { id: sessionId, userId: row.session.userId, expiresAt },
         user: {
           id: row.user.id,
           email: row.user.email,
           name: row.user.name,
         },
-        activeOrganizationId: row.session.activeOrganizationId,
+        activeOrganizationId,
       }
     })
 
@@ -584,50 +735,39 @@ export function registerDesktopAuthRoutes<T extends { Variables: AuthContextVari
       }, 404)
     }
 
-    // Tell the desktop which organization this sign-in belongs to so the app
-    // never has to guess (or race /v1/me/orgs) right after a handoff. Falls
-    // back to null when the session has no resolvable organization; the app
-    // then repairs through its normal org-resolution path.
     let organization: { id: string; slug: string; name: string } | null = null
-    let organizationMetadata: string | null = null
     try {
       const userId = normalizeDenTypeId("user", exchange.user.id)
       let resolved = await resolveUserOrganizations({
         userId,
         activeOrganizationId: exchange.activeOrganizationId,
       })
-      // Bootstrap only an authenticated desktop handoff, not browser onboarding
-      // or membership in a managed single-org deployment.
       if (env.orgMode === "multi_org" && resolved.orgs.length === 0) {
         const organizationId = await ensurePersonalOrganizationForUser(userId)
         resolved = await resolveUserOrganizations({
           userId,
           activeOrganizationId: organizationId,
+          reader: db.$primary,
         })
       }
       const activeOrg = resolved.orgs.find((org) => org.id === resolved.activeOrgId) ?? null
-      organization = activeOrg ? { id: activeOrg.id, slug: activeOrg.slug, name: activeOrg.name } : null
-      organizationMetadata = activeOrg?.metadata ?? null
+      organization = activeOrg && (!exchange.boundOrganizationId || activeOrg.id === exchange.boundOrganizationId)
+        ? { id: activeOrg.id, slug: activeOrg.slug, name: activeOrg.name }
+        : null
     } catch {
       organization = null
     }
 
-    let connectEnabled: boolean | null = null
-    if (organization) {
-      try {
-        connectEnabled = memberFacingMcpConnectionsEnabled(organizationMetadata, {
-          gatingEnabled: env.mcpConnectionsGatingEnabled,
-        })
-      } catch {
-        connectEnabled = null
-      }
-    }
+    await carrySessionSsoProofs({ fromSessionId: exchange.createdFromSessionId, toSessionId: exchange.session.id, userId: exchange.session.userId })
+      .catch(() => undefined)
+
+    await recordSessionHandedOff({ ...exchange.session, activeOrganizationId: exchange.activeOrganizationId })
 
     return c.json({
       token: exchange.token,
       user: exchange.user,
       organization,
-      connectEnabled,
+      connectEnabled: organization ? true : null,
     })
     },
   )

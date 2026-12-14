@@ -1,10 +1,22 @@
 /** @jsxImportSource react */
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { buildFileActions } from "@/components/ui/file-actions/build-file-actions";
+import { FileActionMenu } from "@/components/ui/file-actions/file-action-menu";
+import type { FileEditorSaveState } from "@/components/ui/file-actions/types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Ellipsis, ExternalLink, FolderOpen, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
+import { Copy, Download, Ellipsis, ExternalLink, FolderOpen, PanelLeftClose, PanelLeftOpen, Printer, X } from "lucide-react";
+import { documentTitle } from "@openwork/artifacts/artifact";
+import { toast } from "sonner";
+import { featureAnalytics } from "@/app/lib/analytics";
+import { t } from "@/i18n";
 
-import type { OpenworkServerClient, OpenworkWorkspaceCatalogEntry } from "@/app/lib/openwork-server";
-import { openDesktopPath, revealDesktopItemInDir } from "@/app/lib/desktop";
+import { OpenworkServerError, type OpenworkServerClient, type OpenworkWorkspaceCatalogEntry } from "@/app/lib/openwork-server";
+import { useOfficeVisualReview, type OpenTargetFileActions, type OpenTargetOptions } from "@/lib/target-provider";
+import { officePreviewFormat } from "@/components/ui/file-actions/can-preview-in-panel";
+import { markFeatureUsed } from "@/app/lib/den";
+import { fileEditorStateKey, useFileEditorState, type FileEditorIdentity } from "./file-actions/file-editor-state";
+import { bindArtifactHeaderController } from "./file-actions/run-file-action";
+import { canPrintMarkdownDocument, printMarkdownDocument, renderedMarkdownText } from "./markdown-document-export";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -17,13 +29,19 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { usePlatform } from "@/react-app/kernel/platform";
 import { type ArtifactPanelTab, usePanelTabStore } from "../panel/panel-tab-store";
 import { isCollectibleArtifactTarget, openTargetFromWorkspaceFile, type BinaryData, type Data, type OpenTarget, type TextData } from "./open-target";
-import { HTMLPreview, ImagePreview, MarkdownPreview, PdfPreview, PlainText, PreviewError, PreviewLoading, PreviewUnavailable } from "./preview";
+import { HTMLPreview, ImagePreview, MarkdownPreview, OfficePreviewLoading, PdfPreview, PlainText, PreviewError, PreviewLoading, PreviewUnavailable } from "./preview";
 
 const ArtifactTextEditor = lazy(() =>
   import("./artifact-text-editor").then((module) => ({ default: module.ArtifactTextEditor })),
 );
 const ArtifactSpreadsheetEditor = lazy(() =>
   import("./artifact-spreadsheet-editor").then((module) => ({ default: module.ArtifactSpreadsheetEditor })),
+);
+const ArtifactOfficePreview = lazy(() =>
+  import("./artifact-office-preview").then((module) => ({ default: module.ArtifactOfficePreview })),
+);
+const OfficeVisualPreview = lazy(() =>
+  import("@openwork/artifacts/office-visual-preview").then((module) => ({ default: module.OfficeVisualPreview })),
 );
 const ArtifactCodeView = lazy(() =>
   import("./artifact-code-view").then((module) => ({ default: module.ArtifactCodeView })),
@@ -33,22 +51,24 @@ const WorkspaceFileTree = lazy(() =>
 );
 
 const EMPTY_TRANSCRIPT_TARGETS: OpenTarget[] = [];
-type ArtifactPanelProps = {
+type ArtifactPanelProps = OpenTargetFileActions & {
   sessionId: string;
   tab: ArtifactPanelTab;
   client: OpenworkServerClient | null;
   workspaceId: string | null;
   workspaceRoot: string;
-  isRemoteWorkspace?: boolean;
+  onOpenTarget?: (target: OpenTarget, options?: OpenTargetOptions) => void;
+  isLocalWorkspace?: boolean;
   onClose: () => void;
 };
 
-type ArtifactPanelViewProps = {
+type ArtifactPanelViewProps = OpenTargetFileActions & {
   sessionId: string;
   client: OpenworkServerClient;
   workspaceId: string;
   workspaceRoot: string;
-  isRemoteWorkspace?: boolean;
+  onOpenTarget?: (target: OpenTarget, options?: OpenTargetOptions) => void;
+  isLocalWorkspace?: boolean;
   target: OpenTarget;
   onClose: () => void;
 };
@@ -57,20 +77,13 @@ type ArtifactQueryState =
   | (TextData & { updatedAt: number | null })
   | (BinaryData & { contentType: string | null; updatedAt: number | null });
 
-type SaveArtifactInput = Data & { baseUpdatedAt: number | null };
-
-function absoluteWorkspacePath(root: string, path: string) {
-  const cleanRoot = root.trim().replace(/[/\\]+$/, "");
-  const cleanPath = path.trim().replace(/^\.\//, "");
-  
-  return cleanRoot ? `${cleanRoot}/${cleanPath}` : cleanPath;
-}
+type SaveArtifactInput = Data & { baseUpdatedAt: number | null; textEditor?: boolean };
 
 function isTextContent(target: OpenTarget): boolean {
   return ["markdown", "code", "text", "sheet", "html"].includes(target.preview) && !/\.(xlsx|xls|ods)$/i.test(target.value);
 }
 
-export function ArtifactPanel({ sessionId, tab, client, workspaceId, workspaceRoot, isRemoteWorkspace = false, onClose }: ArtifactPanelProps) {
+export function ArtifactPanel({ sessionId, tab, client, workspaceId, workspaceRoot, onOpenTarget, isLocalWorkspace, unifiedFileActionsEnabled, fileActionController, onClose }: ArtifactPanelProps) {
   const transcriptTargets = usePanelTabStore((state) => state.transcriptArtifactTargets[sessionId] ?? EMPTY_TRANSCRIPT_TARGETS);
   const artifactTargets = useMemo(() => transcriptTargets.filter(isCollectibleArtifactTarget), [transcriptTargets]);
   const target = tab.target ?? artifactTargets.find((item) => item.id === tab.id) ?? null;
@@ -81,34 +94,65 @@ export function ArtifactPanel({ sessionId, tab, client, workspaceId, workspaceRo
 
   return (
     <ArtifactPanelView
+      key={unifiedFileActionsEnabled ? JSON.stringify([fileActionController?.runtime.runtimeKey, workspaceId, sessionId, target.id, target.fileScope, target.value]) : undefined}
       sessionId={sessionId}
       client={client}
       workspaceId={workspaceId}
       workspaceRoot={workspaceRoot}
-      isRemoteWorkspace={isRemoteWorkspace}
+      onOpenTarget={onOpenTarget}
+      isLocalWorkspace={isLocalWorkspace}
+      unifiedFileActionsEnabled={unifiedFileActionsEnabled}
+      fileActionController={fileActionController}
       target={target}
       onClose={onClose}
     />
   );
 }
 
-function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, isRemoteWorkspace = false, target, onClose }: ArtifactPanelViewProps) {
-  const [failure, setFailure] = useState<{ owner: string; title: string; details: string } | null>(null);
+function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, target, onOpenTarget, isLocalWorkspace, unifiedFileActionsEnabled, fileActionController, onClose }: ArtifactPanelViewProps) {
+  const [failure, setFailure] = useState<{ owner: string; title: string; details: string; textSave: boolean } | null>(null);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
+  const controller = unifiedFileActionsEnabled ? fileActionController : undefined;
+  const { fileScope } = target;
+  const actionTarget = controller?.normalizeTarget(target);
+  const editorScope = fileScope ?? "workspace";
+  const editorIdentity: FileEditorIdentity | undefined = controller && target.kind === "file" ? {
+    runtimeKey: controller.runtime.runtimeKey, workspaceId, path: target.value, scope: editorScope,
+    conversationSessionId: sessionId,
+  } : undefined;
+  const headerController = controller && editorIdentity ? bindArtifactHeaderController(controller, client, target, editorIdentity, sessionId) : controller;
+  const editorKey = editorIdentity ? fileEditorStateKey(editorIdentity) : undefined;
+  const editorState = useFileEditorState((state) => editorKey ? state.entries.get(editorKey) : undefined);
+  const actions = controller && actionTarget ? buildFileActions({ target: actionTarget, runtime: controller.runtime, surface: "artifact-header", editorState }) : [];
   const owner = JSON.stringify([sessionId, workspaceId, target.id]);
-  const reportFailure = (title: string, error: unknown) => setFailure({ owner, title, details: error instanceof Error ? error.message : String(error) });
+  const reportFailure = (title: string, error: unknown, textSave = false) => setFailure({ owner, title, details: error instanceof Error ? error.message : String(error), textSave });
+  const clearTextSaveFailure = () => {
+    failedDraftRef.current = null;
+    setFailure((current) => current?.owner === owner && current.textSave ? null : current);
+  };
   const platform = usePlatform();
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState(false);
-  const [treeOpen, setTreeOpen] = useState(true);
+  const [treeOpen, setTreeOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const lastSyncedRef = useRef<string | null>(null);
   const failedDraftRef = useRef<string | null>(null);
+  const draftRef = useRef("");
+  const pendingTextSave = useRef<Promise<boolean> | null>(null);
+  const activeEditor = useRef(false);
+  const publishEditorState = (state: FileEditorSaveState | undefined) => {
+    if (editorIdentity && activeEditor.current) useFileEditorState.getState().setFileState(editorIdentity, state);
+  };
+  const officeVisualReview = useOfficeVisualReview();
+  const officeFormat = target.kind === "file" ? officePreviewFormat(target.preview, target.value, officeVisualReview) : null;
+  const hasOfficePreview = officeFormat !== null;
+  const visual = officeVisualReview && hasOfficePreview;
+  const usesObjectUrl = ["image", "pdf", "html"].includes(target.preview);
   const isMermaidArtifact = target.kind === "file" && /\.mmd$/i.test(target.value);
-  // Plain text opens directly in CodeMirror. Markdown and HTML default to
-  // their rendered previews and retain the existing Edit toggle.
   const isDirectTextEdit = isTextContent(target) && target.preview === "text";
   const isDirectCodeEdit = target.kind === "file" && target.preview === "code";
-  const canUseDesktopWorkspaceActions = !isRemoteWorkspace && platform.capabilities.revealInFileManager;
+  const canUseDesktopWorkspaceActions = Boolean(isLocalWorkspace && onOpenTarget && platform.capabilities.revealInFileManager);
   const canUseDesktopFileActions = target.kind === "file" && canUseDesktopWorkspaceActions;
   const workspaceName = workspaceRoot.split(/[/\\]/).filter(Boolean).pop() ?? "Workspace";
 
@@ -120,12 +164,13 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, isRe
       type: "artifact",
       label: nextTarget.name,
       preview: nextTarget.preview,
-      target: nextTarget,
+      target: controller ? { ...nextTarget, fileScope: "workspace" } : nextTarget,
     });
   };
 
+  const queryKey = ["artifact-panel", workspaceId, sessionId, fileScope ?? null, target.id, target.updatedAt ?? null];
   const { data, error, isError, isLoading } = useQuery<ArtifactQueryState>({
-    queryKey: ["artifact-panel", workspaceId, target.id, target.updatedAt ?? null] as const,
+    queryKey,
     queryFn: async () => {
       if (target.kind === "url") {
         throw new Error("URLs open in browser tabs.");
@@ -135,12 +180,12 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, isRe
       }
 
       if (isTextContent(target)) {
-        const result = await client.readWorkspaceFile(workspaceId, target.value);
+        const result = await client.readWorkspaceFile(workspaceId, target.value, { sessionId, fileScope });
 
         return { kind: "text", data: result.content, updatedAt: result.updatedAt ?? null };
       }
 
-      const result = await client.downloadWorkspaceFile(workspaceId, target.value);
+      const result = await client.downloadWorkspaceFile(workspaceId, target.value, { sessionId, fileScope });
 
       return { kind: "binary", data: result.data, contentType: result.contentType, updatedAt: target.updatedAt ?? null };
     },
@@ -150,10 +195,25 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, isRe
     gcTime: 0,
   });
 
+  const showVisual = visual && data?.kind === "binary" && !isError;
+  const previewedOwner = useRef<string | null>(null);
+  const reviewedOwner = useRef<string | null>(null);
+  const recordPreview = (node: HTMLDivElement | null) => {
+    if (!node || !data) return;
+    if (showVisual && reviewedOwner.current !== owner) {
+      reviewedOwner.current = owner;
+      markFeatureUsed("officeVisualReview");
+    }
+    if (previewedOwner.current === owner) return;
+    if (data.kind === "binary" && !hasOfficePreview && !["image", "pdf", "html", "sheet"].includes(target.preview)) return;
+    previewedOwner.current = owner;
+    featureAnalytics.filePreviewed(target.preview);
+  };
+
   const [binaryObjectUrl, setBinaryObjectUrl] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!data || data.kind !== "binary") {
+    if (!usesObjectUrl || data?.kind !== "binary") {
       setBinaryObjectUrl(null);
 
       return;
@@ -165,40 +225,52 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, isRe
     setBinaryObjectUrl(url);
 
     return () => URL.revokeObjectURL(url);
-  }, [data, target.preview]);
+  }, [data, target.preview, usesObjectUrl]);
 
   useEffect(() => {
     setEditing(false);
     setDraft("");
     lastSyncedRef.current = null;
     failedDraftRef.current = null;
-  }, [target.id, workspaceId]);
+    draftRef.current = "";
+    activeEditor.current = true;
+    return () => {
+      activeEditor.current = false;
+      if (editorIdentity) useFileEditorState.getState().setFileState(editorIdentity, undefined);
+    };
+  }, [target.id, workspaceId, editorKey]);
 
   useEffect(() => {
-    if (data?.kind === "text" && data.data !== lastSyncedRef.current) {
+    if (data?.kind === "text" && (data.data !== lastSyncedRef.current || (editorIdentity && failedDraftRef.current !== null))) {
       lastSyncedRef.current = data.data;
+      draftRef.current = data.data;
       setDraft(data.data);
+      if (editorIdentity && (editing || isDirectTextEdit || isDirectCodeEdit || failedDraftRef.current !== null)) {
+        clearTextSaveFailure();
+        publishEditorState({ editor: "text", status: "clean" });
+      }
     }
   }, [data]);
 
   const { mutate, mutateAsync, isPending: isSaving } = useMutation({
-    onMutate: () => ({ owner }),
+    onMutate: () => ({ owner, fileType: target.preview }),
     mutationFn: async (input: SaveArtifactInput) => {
       if (target.kind !== "file") {
         throw new Error("Cannot save non-file artifact.");
       }
 
       if (input.kind === "text") {
-        return client.writeWorkspaceFile(workspaceId, { path: target.value, content: input.data, baseUpdatedAt: input.baseUpdatedAt });
+        return client.writeWorkspaceFile(workspaceId, { path: target.value, content: input.data, baseUpdatedAt: input.baseUpdatedAt, sessionId, fileScope });
       }
 
-      return client.writeWorkspaceBinaryFile(workspaceId, { path: target.value, data: input.data, baseUpdatedAt: input.baseUpdatedAt });
+      return client.writeWorkspaceBinaryFile(workspaceId, { path: target.value, data: input.data, baseUpdatedAt: input.baseUpdatedAt, sessionId, fileScope });
     },
     onSuccess: (result, input, context) => {
+      featureAnalytics.fileEdited(context?.fileType ?? target.preview);
       if (context?.owner !== owner) return;
       setFailure((current) => current?.owner === owner ? null : current);
       queryClient.setQueryData<ArtifactQueryState>(
-        ["artifact-panel", workspaceId, target.id, target.updatedAt ?? null] as const,
+        queryKey,
         input.kind === "text"
           ? { kind: "text", data: input.data, updatedAt: result.updatedAt ?? null }
           : { kind: "binary", data: input.data, contentType: data?.kind === "binary" ? data.contentType : null, updatedAt: result.updatedAt ?? null },
@@ -211,47 +283,77 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, isRe
     },
     onError: (cause, input, context) => {
       if (context?.owner !== owner) return;
-      if (input.kind === "text") {
+      if (input.kind === "text" && (!controller || input.textEditor)) {
         failedDraftRef.current = input.data;
       }
 
-      reportFailure("Could not save changes. Check the file before saving again.", cause);
+      reportFailure("Could not save changes. Check the file before saving again.", cause, Boolean(input.textEditor));
     },
   });
 
+  function flushTextSave(): Promise<boolean> {
+    if (pendingTextSave.current) return pendingTextSave.current;
+    if (!activeEditor.current) return Promise.resolve(false);
+    if (draftRef.current === lastSyncedRef.current) {
+      clearTextSaveFailure();
+      publishTextDraftState();
+      return Promise.resolve(true);
+    }
+    const pending = Promise.resolve().then(async () => {
+      try {
+        while (activeEditor.current && draftRef.current !== lastSyncedRef.current) {
+          const latest = queryClient.getQueryData<ArtifactQueryState>(queryKey);
+          if (latest?.kind !== "text") return false;
+          await mutateAsync({ kind: "text", data: draftRef.current, baseUpdatedAt: latest.updatedAt, textEditor: true });
+        }
+        return activeEditor.current;
+      } catch {
+        return false;
+      } finally {
+        pendingTextSave.current = null;
+        if (failedDraftRef.current === draftRef.current) publishEditorState({ editor: "text", status: "save-failed" });
+        else publishTextDraftState();
+      }
+    });
+    pendingTextSave.current = pending;
+    publishEditorState({ editor: "text", status: "saving", flushSave: flushTextSave });
+    return pending;
+  }
+
+  function publishTextDraftState() {
+    if (pendingTextSave.current) return;
+    if (failedDraftRef.current === draftRef.current) publishEditorState({ editor: "text", status: "save-failed" });
+    else if (draftRef.current !== lastSyncedRef.current) publishEditorState({ editor: "text", status: "dirty", flushSave: flushTextSave });
+    else publishEditorState({ editor: "text", status: "clean" });
+  }
+
+  const changeDraft = (value: string) => {
+    draftRef.current = value;
+    setDraft(value);
+    if (editorIdentity) publishTextDraftState();
+  };
+
   const downloadFile = async (path: string, name: string) => {
-    const result = await client.downloadWorkspaceFile(workspaceId, path);
+    const result = await client.downloadWorkspaceFile(workspaceId, path, { sessionId, fileScope: path === target.value ? fileScope : "workspace" });
     const url = URL.createObjectURL(new Blob([result.data], { type: result.contentType ?? "application/octet-stream" }));
     const anchor = document.createElement("a");
 
     anchor.href = url;
     anchor.download = name;
     anchor.click();
+    featureAnalytics.fileDownloaded();
 
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const openFileExternally = async (path: string) => {
-    if (isRemoteWorkspace) {
-      await downloadFile(path, path.split(/[/\\]/).pop() ?? path).catch((error: unknown) => reportFailure("Could not download this file. Try again.", error));
-
-      return;
-    }
-
-    try {
-      await openDesktopPath(absoluteWorkspacePath(workspaceRoot, path));
-    } catch (cause) {
-      reportFailure("Could not open this file. Try opening it again.", cause);
-    }
+    const fileTarget = path === target.value ? target : openTargetFromWorkspaceFile(path);
+    if (fileTarget) onOpenTarget?.(fileTarget, { external: true });
   };
 
   const revealFile = async (path: string) => {
-    if (isRemoteWorkspace) return;
-    try {
-      await revealDesktopItemInDir(absoluteWorkspacePath(workspaceRoot, path));
-    } catch (cause) {
-      reportFailure("Could not show this file in your file manager.", cause);
-    }
+    const fileTarget = path === target.value ? target : openTargetFromWorkspaceFile(path);
+    if (fileTarget) onOpenTarget?.(fileTarget, { external: true, reveal: true });
   };
 
   const download = async () => {
@@ -280,6 +382,38 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, isRe
   const isTextEditing = data?.kind === "text" && (editing || isDirectTextEdit);
   const isEditingSurface = data?.kind === "text" && (editing || isDirectTextEdit || isDirectCodeEdit);
   const isDirty = data?.kind === "text" && draft !== data.data;
+  const markdownPreviewRef = useRef<HTMLDivElement>(null);
+  const isMarkdownDocument = officeVisualReview && target.kind === "file" && target.preview === "markdown" && !isMermaidArtifact;
+  const markdownContent = data?.kind === "text" ? data.data : undefined;
+  const headerTitle = useMemo(() => isMarkdownDocument && !editing ? documentTitle(target.name, markdownContent) : target.name,
+    [editing, isMarkdownDocument, markdownContent, target.name]);
+  const showMarkdownActions = isMarkdownDocument && !editing && !isError && Boolean(markdownContent?.trim());
+  const canCopyMarkdown = typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function";
+  const documentBody = () => markdownPreviewRef.current?.querySelector<HTMLElement>(".markdown-content");
+  const copyMarkdown = async () => {
+    const body = documentBody();
+    if (!body) return;
+    const text = renderedMarkdownText(body);
+    if (!text) {
+      toast.info("There is no text to copy.");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success("Copied document text");
+    } catch {
+      toast.error("Could not copy document text. Select the text to copy it.");
+    }
+  };
+  const printMarkdown = () => {
+    const body = documentBody();
+    if (!body) return;
+    try {
+      printMarkdownDocument(body, headerTitle);
+    } catch {
+      toast.error("Could not print this document. Try opening it in a browser that supports printing.");
+    }
+  };
 
   useEffect(() => {
     if (
@@ -294,11 +428,12 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, isRe
     }
 
     const timer = window.setTimeout(() => {
-      mutate({ kind: "text", data: draft, baseUpdatedAt: data.updatedAt });
+      if (editorIdentity) void flushTextSave();
+      else mutate({ kind: "text", data: draft, baseUpdatedAt: data.updatedAt });
     }, 600);
 
     return () => window.clearTimeout(timer);
-  }, [draft, data, editing, isDirectTextEdit, isDirectCodeEdit, isSaving, target.kind, mutate]);
+  }, [draft, data, editing, isDirectTextEdit, isDirectCodeEdit, isSaving, target.kind, mutate, editorKey]);
 
   const saveSpreadsheetContent = async (payload: Data) => {
     if (target.kind !== "file") {
@@ -311,10 +446,30 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, isRe
     });
   };
 
+  const renderPreview = showVisual ? (fallback: React.ReactNode) => (
+    <Suspense fallback={<OfficePreviewLoading visual />}>
+      <OfficeVisualPreview
+        key={owner}
+        bytes={data.data}
+        filename={target.value.split(/[/\\]/).pop() || target.name}
+        fallback={fallback}
+      />
+    </Suspense>
+  ) : undefined;
+  const originalPreview = officeFormat && officeFormat !== "xlsx" && data?.kind === "binary" ? (
+    <Suspense fallback={<OfficePreviewLoading />}>
+      <ArtifactOfficePreview format={officeFormat} bytes={data.data} />
+    </Suspense>
+  ) : null;
+
+  const retryTextSave = editorState?.editor === "text" && editorState.status === "save-failed"
+    ? <Button variant="ghost" size="xs" onClick={() => void flushTextSave()}>{t("file_actions.retry_save")}</Button>
+    : null;
+
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
+    <div ref={recordPreview} className="flex h-full min-h-0 flex-col bg-background">
       {failure?.owner === owner ? <div className="shrink-0 px-3 py-2"><TaskRecovery compact title={failure.title} technicalDetails={failure.details}
-        actions={<Button variant="ghost" size="xs" onClick={() => setFailure(null)}>Dismiss</Button>} /></div> : null}
+        actions={<>{retryTextSave}<Button variant="ghost" size="xs" onClick={() => setFailure(null)}>Dismiss</Button></>} /></div> : null}
       <div className="shrink-0 border-b border-border bg-background mac:bg-background/80 mac:backdrop-blur-2xl mac:backdrop-saturate-150">
         <div className="flex h-10 items-center gap-2 pe-2 ps-2">
           <Tooltip>
@@ -328,25 +483,62 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, isRe
             <TooltipContent>{treeOpen ? "Hide workspace files" : "Show workspace files"}</TooltipContent>
           </Tooltip>
           <div className="min-w-0 flex-1 flex items-center gap-1.5">
-            <h3 className="min-w-0 truncate text-sm font-medium text-foreground">
-              {target.name}
+            <h3 className="min-w-0 truncate text-sm font-medium text-foreground" title={headerTitle !== target.name ? target.name : undefined}>
+              {headerTitle}
             </h3>
             <span className="shrink-0 text-xs text-muted-foreground">
-              {target.exists === false ? "missing" : isEditingSurface ? (isSaving || isDirty ? "Saving\u2026" : "Saved") : ""}
+              {target.exists === false ? "missing" : retryTextSave ? t("file_actions.save_failed") : isEditingSurface ? (isSaving || isDirty ? "Saving\u2026" : "Saved") : ""}
             </span>
+            {failure?.owner !== owner ? retryTextSave : null}
           </div>
           <div className="flex shrink-0 items-center gap-1">
             {isTextContent(target) && data?.kind === "text" && !isDirectTextEdit && !isDirectCodeEdit ? (
               <Tooltip>
                 <TooltipTrigger
                   render={(
-                    <Button variant="ghost" size="sm" onClick={() => setEditing((value) => !value)}>{editing ? "Done" : "Edit"}</Button>
+                    <Button variant="ghost" size="sm" onClick={() => {
+                      if (editing && editorState?.editor === "text" && editorState.status === "dirty") void flushTextSave();
+                      setEditing((value) => !value);
+                    }}>{editing ? "Done" : "Edit"}</Button>
                   )}
                 />
                 <TooltipContent>{editing ? "Stop editing" : "Edit artifact"}</TooltipContent>
               </Tooltip>
             ) : null}
-            {target.kind === "file" || target.kind === "url" ? (
+            {showMarkdownActions && canCopyMarkdown ? (
+              <Tooltip>
+                <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Copy document text" onClick={() => void copyMarkdown()}><Copy /></Button>} />
+                <TooltipContent>Copy document text</TooltipContent>
+              </Tooltip>
+            ) : null}
+            {showMarkdownActions && canPrintMarkdownDocument(platform.platform) ? (
+              <Tooltip>
+                <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Print or save as PDF" onClick={printMarkdown}><Printer /></Button>} />
+                <TooltipContent>Print or save as PDF</TooltipContent>
+              </Tooltip>
+            ) : null}
+            {headerController && actionTarget && actions.length > 0 ? (
+              <FileActionMenu
+                open={actionsOpen}
+                onOpenChange={setActionsOpen}
+                controller={headerController}
+                target={actionTarget}
+                actions={actions}
+                contentProps={{ align: "end", anchor: menuTriggerRef, finalFocus: menuTriggerRef }}
+                trigger={<DropdownMenuTrigger render={<Button ref={menuTriggerRef} variant="ghost" size="icon-sm" aria-label={t("file_actions.actions_for_file", { name: target.name })}>
+                  <Ellipsis />
+                </Button>} onContextMenu={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setActionsOpen(true);
+                }} onKeyDown={(event) => {
+                  if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setActionsOpen(true);
+                }} />}
+              />
+            ) : !controller && (target.kind === "file" || target.kind === "url") ? (
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={(
@@ -394,9 +586,10 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, isRe
               client={client}
               workspaceId={workspaceId}
               workspaceName={workspaceName}
-              selectedPath={target.value}
+              selectedPath={controller && target.fileScope === "conversation" ? "" : target.value}
               onOpenFile={openWorkspaceFile}
-              fileActions={[
+              unifiedMenu={controller ? { controller, surface: "viewer-tree" } : undefined}
+              fileActions={controller ? undefined : [
                 { id: "download", label: "Download", run: (entry) => void downloadFile(entry.path, entry.path.split(/[/\\]/).pop() ?? entry.path) },
                 ...(canUseDesktopWorkspaceActions
                   ? [
@@ -409,14 +602,18 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, isRe
           </Suspense>
         ) : null}
         <div className="min-w-0 flex-1 overflow-hidden">
-          {isLoading || (data?.kind === "binary" && !binaryObjectUrl) ? (
-          <PreviewLoading />
+          {isLoading || (usesObjectUrl && data?.kind === "binary" && !binaryObjectUrl) ? (
+          hasOfficePreview ? <OfficePreviewLoading visual={visual} /> : <PreviewLoading />
         ) : isError ? (
-          <PreviewError message={error instanceof Error ? error.message : "Failed to load artifact" } />
+          <PreviewError message={hasOfficePreview
+            ? t(error instanceof OpenworkServerError && error.status === 413 ? "artifact.office_too_large" : "artifact.office_unreadable")
+            : error instanceof Error ? error.message : "Failed to load artifact"} />
+        ) : originalPreview ? (
+          renderPreview ? renderPreview(originalPreview) : originalPreview
         ) : data?.kind === "text" && (editing || isDirectTextEdit) ? (
-          <TextEditor value={draft} language={target.preview === "markdown" ? "markdown" : "text"} onChange={setDraft} />
+          <TextEditor value={draft} language={target.preview === "markdown" ? "markdown" : "text"} onChange={changeDraft} />
         ) : target.preview === "markdown" && data?.kind === "text" ? (
-          <MarkdownPreview content={data.data} mermaidSource={isMermaidArtifact} />
+          <MarkdownPreview ref={markdownPreviewRef} content={data.data} mermaidSource={isMermaidArtifact} />
         ) : target.preview === "code" && data?.kind === "text" ? (
           <Suspense fallback={<PreviewLoading />}>
             <ArtifactCodeView
@@ -424,15 +621,18 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, isRe
               path={target.value}
               content={data.data}
               editable={isDirectCodeEdit}
-              onChange={setDraft}
+              onChange={changeDraft}
             />
           </Suspense>
         ) : target.preview === "sheet" ? (
           <SheetEditor
+            key={owner}
+            renderPreview={renderPreview}
             name={target.name}
             content={data ?? { kind: "binary", data: new ArrayBuffer(0) }}
             saving={isSaving}
             onSave={saveSpreadsheetContent}
+            onSaveStateChange={editorIdentity ? publishEditorState : undefined}
           />
         ) : target.preview === "html" && data?.kind === "text" ? (
           <HTMLPreview type="text" title={target.name} content={data.data} />
@@ -467,17 +667,10 @@ function TextEditor({ value, language, onChange, ...props }: TextEditorProps) {
   );
 }
 
-interface SheetEditorProps extends React.ComponentProps<typeof ArtifactSpreadsheetEditor> {
-  
-}
-
-function SheetEditor({ className, ...props }: SheetEditorProps) {
+function SheetEditor(props: React.ComponentProps<typeof ArtifactSpreadsheetEditor>) {
   return (
     <Suspense fallback={<PreviewLoading />}>
-      <ArtifactSpreadsheetEditor
-        className={className}
-        {...props}
-      />
+      <ArtifactSpreadsheetEditor {...props} />
     </Suspense>
   );
 }

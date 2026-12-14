@@ -2,40 +2,55 @@ import {
   createCloudRuntimeOrchestrator,
   type CloudRuntimeOrchestrator,
   type CloudRuntimeOrchestratorConfig,
+  type ProvisionMachine,
   type RuntimeInstanceStore,
 } from "@openwork-ee/cloud-runtime/orchestrator"
-import type { ProviderEndpointKind, SandboxProvider } from "@openwork-ee/cloud-runtime/contract"
-import { createDaytonaProvider, DAYTONA_PROVIDER_ID } from "@openwork-ee/cloud-runtime-daytona"
+import type { ProviderEndpointKind, SandboxProvider } from "@openwork/sandbox"
+import { createDaytonaProvider, DAYTONA_PROVIDER_ID } from "@openwork/sandbox-daytona"
+import { COMPUTER_SIZES, type ComputerSize } from "@openwork/types/den/computer-sizes"
 import { env } from "../env.js"
 import { appLogger } from "../observability/logger.js"
 import { createDatabaseRuntimeInstanceStore } from "./cloud-runtime-store.js"
 
 export type CloudRuntimeProviderId = typeof env.provisionerMode
 
-/**
- * Providers that run OpenWork Cloud instances through the runtime contract.
- * `render` and `stub` predate the contract and keep their legacy paths in
- * `provisioner.ts`.
- * The member Cloud API already required hasDaytonaProvisioner before this
- * registry: leaving those legacy modes unregistered preserves its 404 boundary.
- * Generic Render/stub worker provisioning is separate and remains supported.
- */
+export type CloudComputerSizeMachines = Partial<Record<ComputerSize, ProvisionMachine>>
+
+function daytonaSizeMachines(): CloudComputerSizeMachines {
+  const machines: CloudComputerSizeMachines = {}
+  for (const size of COMPUTER_SIZES) {
+    const configured = env.daytona.sizes[size]
+    const resources = configured.cpu !== undefined && configured.memory !== undefined && configured.disk !== undefined
+      ? { cpu: configured.cpu, memoryGb: configured.memory, diskGb: configured.disk }
+      : undefined
+    if (configured.snapshot) {
+      machines[size] = { image: { id: configured.snapshot, version: configured.snapshot }, ...(resources ? { resources } : {}) }
+    } else if (!env.daytona.snapshot && resources) {
+      machines[size] = { resources }
+    }
+  }
+  return machines
+}
+
 const providers: Record<string, {
   credentialConfigured: () => boolean
-  /** The pinned image version new instances boot; configuration, not a credential. */
   imageVersion: () => string | null
+  sizeMachines: () => CloudComputerSizeMachines
   endpointKind: ProviderEndpointKind
   create: () => SandboxProvider
 }> = {
   [DAYTONA_PROVIDER_ID]: {
     credentialConfigured: () => Boolean(env.daytona.apiKey?.trim()),
     imageVersion: () => env.daytona.snapshot ?? null,
+    sizeMachines: daytonaSizeMachines,
     endpointKind: "signed-expiring",
     create: () => createDaytonaProvider({
       apiKey: env.daytona.apiKey ?? "",
       apiUrl: env.daytona.apiUrl,
       target: env.daytona.target,
       snapshot: env.daytona.snapshot ?? null,
+      ...(env.daytona.sandboxClass === "linux-vm" ? { platform: { os: "linux", isolation: "microvm" }, supportsPause: true } : {}),
+      ...(env.daytona.sandboxClass === "linux-vm" && env.daytona.autoDeleteInterval > 0 ? { idleRetentionMinutes: env.daytona.autoDeleteInterval } : {}),
       image: env.daytona.image,
       resources: {
         cpu: env.daytona.resources.cpu,
@@ -50,11 +65,9 @@ const providers: Record<string, {
 
 export type CloudRuntimeAvailabilityOptions = {
   provisionerMode?: CloudRuntimeProviderId
-  /** Test seam: overrides the configured provider credential presence. */
   daytonaApiKey?: string
 }
 
-/** A contract provider is selected, regardless of credentials. */
 export function cloudRuntimeConfigured(options: CloudRuntimeAvailabilityOptions = {}) {
   return (options.provisionerMode ?? env.provisionerMode) in providers
 }
@@ -63,7 +76,6 @@ export function isCloudRuntimeProviderId(providerId: string) {
   return providerId in providers
 }
 
-/** A contract provider is selected and its credentials are present. */
 export function cloudRuntimeAvailable(options: CloudRuntimeAvailabilityOptions = {}) {
   const providerId = options.provisionerMode ?? env.provisionerMode
   const entry = providers[providerId]
@@ -94,8 +106,9 @@ export function cloudRuntimeOrchestratorConfig(): CloudRuntimeOrchestratorConfig
     port: runtime.openworkPort,
     publicEndpoint: runtime.public,
     lifecycle: {
-      autoStopMinutes: runtime.autoStopInterval,
-      autoArchiveMinutes: runtime.autoArchiveInterval,
+      ...(runtime.sandboxClass === "linux-vm"
+        ? { autoStopMinutes: 0, autoPauseMinutes: runtime.autoPauseInterval }
+        : { autoStopMinutes: runtime.autoStopInterval, autoArchiveMinutes: runtime.autoArchiveInterval }),
       autoDeleteMinutes: runtime.autoDeleteInterval,
     },
     resources: {
@@ -112,6 +125,7 @@ export function cloudRuntimeOrchestratorConfig(): CloudRuntimeOrchestratorConfig
     pollIntervalMs: runtime.pollIntervalMs,
     activityHeartbeatUrl: workerActivityHeartbeatUrl,
     bootstrap: {
+      ...(runtime.sandboxClass === "linux-vm" ? { cloudComputerDisplay: ":99" } : {}),
       imageDescription: "Daytona runtime image",
       rebuildHint: "rebuild and republish the Daytona snapshot",
     },
@@ -121,24 +135,20 @@ export function cloudRuntimeOrchestratorConfig(): CloudRuntimeOrchestratorConfig
 let cachedStore: RuntimeInstanceStore | null = null
 let cachedRuntime: CloudRuntimeOrchestrator | null = null
 
-/** Instance records are readable even before a provider is selected. */
 export function cloudRuntimeStore(): RuntimeInstanceStore {
   cachedStore ??= createDatabaseRuntimeInstanceStore({ endpointKind: cloudRuntimeEndpointKind() })
   return cachedStore
 }
 
-/** How the selected provider's endpoints behave; clients use this instead of the provider name. */
 export function cloudRuntimeEndpointKind(): ProviderEndpointKind {
   return endpointKindForProvider(env.provisionerMode)
 }
 
-/** Endpoint behaviour recorded for an instance row, keyed by the provider that created it. */
 export function endpointKindForProvider(providerId: string): ProviderEndpointKind {
   const entry = providers[providerId]
   return entry ? entry.endpointKind : "stable"
 }
 
-/** The selected provider behind Den's lifecycle policy. Throws when no contract provider is configured. */
 export function getCloudRuntime(): CloudRuntimeOrchestrator {
   if (cachedRuntime) return cachedRuntime
   const entry = providers[env.provisionerMode]
@@ -157,8 +167,40 @@ export function getCloudRuntime(): CloudRuntimeOrchestrator {
   return cachedRuntime
 }
 
-/** The image version new instances boot, or `null` without a configured provider or pin. */
-export function currentCloudImageVersion(options: CloudRuntimeAvailabilityOptions = {}) {
+let sizeMachinesOverride: CloudComputerSizeMachines | null = null
+
+export function setCloudComputerSizeMachinesForTest(machines: CloudComputerSizeMachines | null) {
+  sizeMachinesOverride = machines
+}
+
+export function cloudComputerSizeMachines(options: CloudRuntimeAvailabilityOptions = {}): CloudComputerSizeMachines {
+  if (sizeMachinesOverride) return sizeMachinesOverride
   const entry = providers[options.provisionerMode ?? env.provisionerMode]
-  return entry ? entry.imageVersion() : null
+  return entry ? entry.sizeMachines() : {}
+}
+
+export class CloudComputerSizeUnavailableError extends Error {
+  readonly size: ComputerSize
+
+  constructor(size: ComputerSize) {
+    super(`Computer size ${size} is not configured on this deployment`)
+    this.name = "CloudComputerSizeUnavailableError"
+    this.size = size
+  }
+}
+
+export function cloudComputerSizeMachine(size: ComputerSize | null | undefined): ProvisionMachine | undefined {
+  if (!size) return undefined
+  const machine = cloudComputerSizeMachines()[size]
+  if (!machine) throw new CloudComputerSizeUnavailableError(size)
+  return machine
+}
+
+export function currentCloudImageVersion(options: CloudRuntimeAvailabilityOptions & { size?: ComputerSize | null } = {}) {
+  const entry = providers[options.provisionerMode ?? env.provisionerMode]
+  const deploymentVersion = entry ? entry.imageVersion() : null
+  if (!options.size) return deploymentVersion
+  const machine = cloudComputerSizeMachines(options)[options.size]
+  if (!machine) return null
+  return machine.image?.version ?? deploymentVersion
 }

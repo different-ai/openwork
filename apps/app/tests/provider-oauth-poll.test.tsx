@@ -1,0 +1,185 @@
+/** @jsxImportSource react */
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test";
+import { act } from "react";
+import type { Root } from "react-dom/client";
+import type { ProviderAuthModalProps } from "../src/react-app/domains/connections/provider-auth/provider-auth-modal";
+
+const ownedDom = !GlobalRegistrator.isRegistered;
+if (ownedDom) GlobalRegistrator.register({ url: "http://localhost:5173/" });
+const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+const { createRoot } = await import("react-dom/client");
+const { default: ProviderAuthModal } = await import("../src/react-app/domains/connections/provider-auth/provider-auth-modal");
+let root: Root | undefined;
+let host: HTMLDivElement | undefined;
+
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  root = undefined;
+  host?.remove();
+  host = undefined;
+  mock.restore();
+});
+afterAll(async () => {
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previousAct);
+  if (ownedDom) await GlobalRegistrator.unregister();
+});
+
+async function mountPollingModal() {
+  const ticks = new Map<number, () => void>();
+  let nextTimer = -1;
+  const setInterval = window.setInterval.bind(window);
+  const clearInterval = window.clearInterval.bind(window);
+  spyOn(window, "setInterval").mockImplementation((callback, delay, ...args) => {
+    if (delay !== 2000 || typeof callback !== "function") return setInterval(callback, delay, ...args);
+    const timer = nextTimer--;
+    ticks.set(timer, () => callback(...args));
+    return timer;
+  });
+  spyOn(window, "clearInterval").mockImplementation((timer) => {
+    if (timer !== undefined && timer < 0) ticks.delete(timer);
+    else clearInterval(timer);
+  });
+
+  const pending: (() => void)[] = [];
+  const onRefreshProviders = mock(() => new Promise<void>((resolve) => { pending.push(resolve); }));
+  const onClose = mock(() => {});
+  const props: ProviderAuthModalProps = {
+    open: true, loading: false, submitting: false, error: null,
+    preferredProviderId: "fixture", connectedProviderIds: [],
+    providers: [{ id: "fixture", name: "Fixture Provider", env: [] }],
+    authMethods: { fixture: [{ type: "oauth", methodIndex: 0, label: "OAuth" }] },
+    onSelect: async () => ({ methodIndex: 0, authorization: { method: "code", url: "", instructions: "Enter a code." } }),
+    onSubmitApiKey: async () => {},
+    onSubmitOAuth: async () => ({ connected: false }),
+    onRefreshProviders, onClose,
+  };
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  const render = async (next: Partial<ProviderAuthModalProps> = {}) => {
+    await act(async () => root?.render(<ProviderAuthModal {...props} {...next} />));
+  };
+  await render();
+  expect(ticks.size).toBe(1);
+  return {
+    onRefreshProviders, onClose, render,
+    tick: async () => { await act(async () => { for (const callback of ticks.values()) callback(); }); },
+    settle: async () => { await act(async () => pending.shift()?.()); },
+  };
+}
+
+test("OAuth connection checks skip ticks during a slow refresh and retry after it settles", async () => {
+  const modal = await mountPollingModal();
+  expect(modal.onRefreshProviders).toHaveBeenCalledTimes(1);
+  await modal.tick();
+  await modal.tick();
+  expect(modal.onRefreshProviders).toHaveBeenCalledTimes(1);
+
+  await modal.settle();
+  await modal.tick();
+  expect(modal.onRefreshProviders).toHaveBeenCalledTimes(2);
+  await modal.settle();
+  await modal.render({ connectedProviderIds: ["fixture"] });
+  expect(modal.onClose).toHaveBeenCalledTimes(1);
+  const callsAfterClose = modal.onRefreshProviders.mock.calls.length;
+  await modal.tick();
+  expect(modal.onRefreshProviders).toHaveBeenCalledTimes(callsAfterClose);
+  await modal.settle();
+});
+
+async function mountNativeModal(overrides: Partial<ProviderAuthModalProps> = {}) {
+  const cancel = mock(() => {});
+  const onClose = mock(() => {});
+  const props: ProviderAuthModalProps = {
+    open: true, loading: false, submitting: false, error: null,
+    preferredProviderId: "fixture", connectedProviderIds: ["fixture"],
+    providers: [{ id: "fixture", name: "Fixture Provider", env: [] }],
+    authMethods: { fixture: [{ type: "oauth", methodIndex: 0, methodID: "sign-in", label: "Sign in" }] },
+    onSelect: async () => ({
+      methodIndex: 0, attemptID: "con_fixture", paste: true, cancel,
+      authorization: { method: "auto", url: "", instructions: "Sign in in your browser." },
+    }),
+    onSubmitApiKey: async () => {},
+    onSubmitOAuth: async () => ({ connected: false, pending: true }),
+    onRefreshProviders: async () => {}, onClose, ...overrides,
+  };
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root?.render(<ProviderAuthModal {...props} />));
+  return { cancel, onClose };
+}
+
+test("native sign-in polls the current attempt and waits even if the provider is already connected", async () => {
+  let approve: (result: { connected: boolean }) => void = () => {};
+  const onSubmitOAuth = mock(() => new Promise<{ connected: boolean }>(resolve => { approve = resolve; }));
+  const modal = await mountNativeModal({ onSubmitOAuth });
+  expect(onSubmitOAuth).toHaveBeenCalledWith("fixture", 0, undefined, "con_fixture");
+  expect(modal.onClose).not.toHaveBeenCalled();
+  await act(async () => approve({ connected: true }));
+  expect(modal.onClose).toHaveBeenCalledTimes(1);
+  expect(modal.cancel).not.toHaveBeenCalled();
+});
+
+test("native sign-in sends the complete pasted callback, including state and client ID", async () => {
+  const onSubmitOAuth = mock(async (_provider: string, _index: number, code?: string) => ({ connected: Boolean(code) }));
+  const modal = await mountNativeModal({ onSubmitOAuth });
+  const input = document.querySelector<HTMLInputElement>('input[autocomplete="off"]')!;
+  const url = "http://127.0.0.1:6000/auth/callback?code=fixture&client_id=client&state=state";
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, url);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => { input.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  expect(onSubmitOAuth).toHaveBeenCalledWith("fixture", 0, url, "con_fixture");
+  expect(modal.onClose).toHaveBeenCalledTimes(1);
+});
+
+test("leaving a native sign-in cancels its listener and ignores a late poll result", async () => {
+  let finish: (result: { connected: boolean }) => void = () => {};
+  const modal = await mountNativeModal({ onSubmitOAuth: () => new Promise(resolve => { finish = resolve; }) });
+  const back = Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Back")!;
+  await act(async () => back.click());
+  expect(modal.cancel).toHaveBeenCalledTimes(1);
+  await act(async () => finish({ connected: true }));
+  expect(modal.onClose).not.toHaveBeenCalled();
+});
+
+test("provider sign-in collects the conditional enterprise address before it starts OAuth", async () => {
+  const onSelect = mock(async () => ({
+    methodIndex: 0, attemptID: "con_enterprise", authorization: { method: "code" as const, url: "", instructions: "Enter the code." },
+  }));
+  const onSubmitOAuth = mock(async () => ({ connected: true }));
+  await mountNativeModal({
+    connectedProviderIds: [], onSelect, onSubmitOAuth,
+    authMethods: { fixture: [{ type: "oauth", methodID: "signin", methodIndex: 0, label: "Sign in", form: [
+      { key: "deployment", type: "string", title: "Deployment", required: true, options: [
+        { value: "public", label: "Public" }, { value: "enterprise", label: "Enterprise" },
+      ] },
+      { key: "host", type: "string", title: "Enterprise address", required: true, when: [{ key: "deployment", op: "eq", value: "enterprise" }] },
+    ] }] },
+  });
+  const button = Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Continue to sign in")!;
+  expect(button.disabled).toBe(true);
+  const select = document.querySelector("select")!;
+  await act(async () => { select.value = "enterprise"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  const address = document.querySelector<HTMLInputElement>("form input")!;
+  expect(button.disabled).toBe(true);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(address, "example.test");
+    address.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(button.disabled).toBe(false);
+  await act(async () => button.click());
+  expect(onSelect).toHaveBeenCalledWith("fixture", 0, { deployment: "enterprise", host: "example.test" });
+  expect(onSubmitOAuth).not.toHaveBeenCalled();
+  const code = document.querySelector<HTMLInputElement>("form input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(code, "12345");
+    code.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => { code.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  expect(onSubmitOAuth).toHaveBeenCalledWith("fixture", 0, "12345", "con_enterprise");
+});

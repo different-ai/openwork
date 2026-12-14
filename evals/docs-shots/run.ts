@@ -15,7 +15,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { basename, dirname, resolve } from "node:path";
 import { docShotReceiptSchema } from "@openwork/review";
-import { emulateFocus, freezeMotion, paintBackdrop, setViewport } from "@openwork/cdp";
+import { captureElement, emulateFocus, freezeMotion, hideDevOverlays, paintBackdrop, setViewport } from "@openwork/cdp";
 import { Ctx } from "./ctx.ts";
 import { captureUntil } from "./loop.ts";
 import { shots } from "./shots/index.ts";
@@ -57,18 +57,29 @@ try {
   for (const shot of selected) {
     console.log(`\n[docs-shots] ${shot.id}`);
     try {
-      const surface = await shot.run(ctx);
+      const { surface, frame } = await shot.run(ctx);
       await setViewport(surface, shot.viewport ?? DEFAULT_VIEWPORT);
       // The capture window is never OS-focused; without focus emulation every
       // shot shows the app's blurred (dimmed) state.
       await emulateFocus(surface);
+      await hideDevOverlays(surface);
+      await frame();
       // The macOS vibrancy sidebar is a transparent renderer region (the OS
       // composites the tint outside the page, so a raw capture has alpha-0
       // pixels there). Paint the light vibrancy tone at the html level so the
       // capture reads like the real focused window.
-      if (surface.handle.kind === "electron") await paintBackdrop(surface, "#232326");
+      if (surface.handle.kind === "electron") {
+        // The backdrop tone is the dark vibrancy tint, so pin the renderer to
+        // the dark scheme; otherwise a light-mode host yields a light page
+        // beside an unreadable dark sidebar.
+        await surface.client.send("Emulation.setEmulatedMedia", {
+          features: [{ name: "prefers-color-scheme", value: "dark" }],
+        });
+        await paintBackdrop(surface, "#232326");
+      }
       await freezeMotion(surface);
-      const png = await captureUntil(surface, shot.gate);
+      const settled = await captureUntil(surface, shot.gate);
+      const png = shot.clip ? await captureElement(surface, shot.clip.selector, shot.clip.padding) : settled;
       const outPath = resolve(REPO_ROOT, shot.out);
       await mkdir(dirname(outPath), { recursive: true });
       await writeFile(outPath, png);

@@ -1,0 +1,64 @@
+---
+title: "Run sandboxes on your own server"
+description: "Set an organization sandbox link or a deployment default for your Differently server."
+---
+
+A sandbox link tells OpenWork which Differently server, project and template to use when it opens supported sandboxes for your organization. An organization can save one link. Den encrypts the saved project key and never returns it to a browser.
+
+## What can run there
+
+| Work | Runs on your server today? |
+| --- | --- |
+| Workbot computers (`workbot_computer`) | Yes, when `workbotDifferently` is on. |
+| Personal agent, Slack assistant and cloud Automation computers on the headless runner (`agent_computer`) | Yes, when `sandboxLink` is on. |
+| Den cloud computers and OpenWork Web workers, personal and shared (`cloud_computer`) | No. They stay on the built-in provider. The Differently adapter lacks mounted persistent workspace and data volumes (`volumes`), detached commands for startup (`detached_exec`), and configured auto-pause and archive (`lifecycle_auto_pause`). |
+| Tool calls on a registered cloud computer (`registered_tool`) | No. Tool calls follow that computer's provider and reference. They need Differently support for cloud computers (`cloud_computer`) and a Differently tool executor (`differently_executor`). |
+
+## Choose how to set the link
+
+You can set a link in three ways:
+
+1. **As an organization admin:** Open **Settings › Where sandboxes run** to enter the server address, project ID, template and project key. You can test the connection before saving. The Den API and `openwork sandbox-link show|set|test|remove` use the same organization setting.
+2. **In configuration files:** Apply the `settings.sandbox-link` area. Den shows the saved link as read-only and tells you to change it in the files.
+3. **As a deployment operator:** Set a default in the Den API environment, directly or through Helm. Den shows inherited values as read-only and says the deployment set them. Choose **Use your own server** to override them for your organization.
+
+Unsupported work stays on its existing provider. For supported work, the runner's legacy `HEADLESS_DIFFERENTLY_*` settings still take priority for Workbot computers in the runner's one configured organization. Next comes the organization's own link, whether an admin or a configuration file set it. If the organization has no link, the deployment default applies. With neither, OpenWork uses the built-in provider.
+
+Use an HTTPS address without credentials, a query or a fragment. When you save or test a link in Den, private and reserved addresses are refused unless the operator enables `DEN_ALLOW_PRIVATE_MCP_URLS`. With that setting on, Den also allows HTTP for loopback addresses only. In Helm, set `config.public.allowPrivateMcpUrls: "1"` to enable it.
+
+## Set a deployment default
+
+| Den API environment variable | Helm key under `config.sandboxLink` | Value |
+| --- | --- | --- |
+| `DEN_SANDBOX_LINK_URL` | `url` | Differently server address. Leave this blank in Helm to omit the link. |
+| `DEN_SANDBOX_LINK_PROJECT_ID` | `projectId` | Project ID for the key. |
+| `DEN_SANDBOX_LINK_TEMPLATE` | `template` | Template name. |
+| `DEN_SANDBOX_LINK_PORT_MODE` | `portMode` | `native` by default. Use `gateway` for Differently's browser gateway. |
+| `DEN_SANDBOX_LINK_CONTRACT_COMMIT` | `contractCommit` | Optional 40-digit hexadecimal commit for the Differently contract. |
+| `DEN_SANDBOX_LINK_API_KEY` | `apiKeySecret`, `apiKeyKey` | Project key. Helm requires the name of an existing Kubernetes Secret when the URL is set. Its key defaults to `DEN_SANDBOX_LINK_API_KEY`. |
+
+Create the `openwork-sandbox-link` Secret in the release namespace with your usual secret manager. Do not use the shared Den Secret. Put only the Secret name and the key name in your values file. Helm passes the project key by Secret reference to the Den API pod only.
+
+```yaml
+config:
+  sandboxLink:
+    url: https://differently.example
+    projectId: prj_example
+    template: workbot-desktop
+    portMode: native
+    apiKeySecret: openwork-sandbox-link
+    apiKeyKey: DEN_SANDBOX_LINK_API_KEY
+```
+
+## Manage the link in configuration files
+
+Use the `settings.sandbox-link` area in an [organization configuration export](/self-host/export-import-configuration#secrets). The `apiKey` field is a secret reference. Export writes `{ "$secret": "...", "set": true }`, not the value. Applying an unchanged export to the same organization leaves the link alone. A fresh organization needs the key.
+
+On a self-hosted deployment, replace the placeholder with `{ "$secret": "...", "env": "OPENWORK_IMPORT_SANDBOX_KEY" }`, keeping the original `$secret` path. Set `OPENWORK_IMPORT_SANDBOX_KEY` in the Den API environment and allow it in `DEN_CONFIG_BLOB_SECRET_ENV_ALLOWLIST`. Den reads it at apply time. You can also supply the key as a write-only input during import review.
+
+## Feature flags
+
+Both flags default to off on OpenWork Cloud and on self-hosted deployments. A platform admin can set an organization override in Den Admin. To enable a flag for the whole Helm deployment, set `config.features.sandboxLink` or `config.features.workbotDifferently` to `true`.
+
+- `sandboxLink` controls **Where sandboxes run**, the admin routes and the configuration area. With it off, agents, the Slack assistant and Automations do not open new sandboxes on the link. Den keeps the link and already opened sandboxes stay reachable.
+- `workbotDifferently` controls only new Workbot computers on Differently, including those using the legacy runner settings. With it off, already opened Workbot computers can still reopen and be removed. It does not hide or delete the organization setting.

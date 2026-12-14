@@ -1,5 +1,7 @@
 /** @jsxImportSource react */
+import { useNavigate } from "react-router";
 import { ArrowUpRight, Building2, Check, LogOut, Loader2 } from "lucide-react";
+import { markOrgSelectionPending } from "@/app/lib/den-sign-in-intent";
 
 import {
   formatDenOrgRoleLabel,
@@ -7,13 +9,25 @@ import {
 } from "../../../../app/lib/den";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  SettingsNotice,
-  SettingsSectionHeaderDescription,
-} from "../settings-section";
+import { SettingsStatusBadge, SettingsNotice } from "../settings-section";
 import { t } from "@/i18n";
 import { useCloudSession } from "./cloud-session-provider";
 import { useOrgListWindow } from "../../cloud/use-org-list-window";
+
+import { useControlPlaneDisplay } from "./control-plane-display";
+
+export function CloudAccountServerRow() {
+  const display = useControlPlaneDisplay();
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-xl border border-dls-border px-4 py-2 text-sm">
+      <span className="text-dls-secondary">{t("den.server_label")}</span>
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="truncate font-medium" data-testid="cloud-account-server-host" title={display.origin}>{display.host}</span>
+        {!display.isHosted ? <SettingsStatusBadge label={display.deploymentLabel === "Enterprise" ? t("den.deployment_enterprise") : t("den.deployment_self_hosted")} tone="neutral" /> : null}
+      </div>
+    </div>
+  );
+}
 
 export interface CloudAccountSectionProps {
   activeOrgId: string;
@@ -43,12 +57,21 @@ export function CloudAccountSection({
   onSignOut,
 }: CloudAccountSectionProps) {
   const { user } = useCloudSession();
+  const display = useControlPlaneDisplay();
+  const navigate = useNavigate();
   const activeOrg = orgs.find((org) => org.id === activeOrgId) ?? null;
   const controlsDisabled = authBusy || sessionBusy;
+  const showEmptyOrganizations = !activeOrgId && !orgsBusy && orgs.length === 0;
+  const switchOrganization = activeOrg && orgs.length > 1
+    ? () => {
+        markOrgSelectionPending(activeOrg);
+        navigate("/onboarding");
+      }
+    : undefined;
 
   return (
     <section className="flex flex-col gap-y-6">
-      {/* User identity */}
+      <CloudAccountServerRow />
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0 flex items-center gap-3">
           <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-dls-hover text-sm font-semibold text-dls-text">
@@ -67,10 +90,11 @@ export function CloudAccountSection({
           <Button
             variant="outline"
             size="sm"
+            title={display.origin}
             onClick={onOpenDashboard}
             disabled={controlsDisabled}
           >
-            {t("den.open_dashboard")}
+            {display.isHosted ? t("den.open_dashboard") : t("den.open_organization_dashboard")}
             <ArrowUpRight className="size-3.5" />
           </Button>
           <Button
@@ -85,8 +109,7 @@ export function CloudAccountSection({
         </div>
       </div>
 
-      {/* Org picker (stepper-style) or connected org display */}
-      {needsOrgSelection ? (
+      {needsOrgSelection || showEmptyOrganizations ? (
         <OrgPicker
           orgs={orgs}
           orgsBusy={orgsBusy}
@@ -95,11 +118,22 @@ export function CloudAccountSection({
           onRefresh={onRefreshOrgs}
         />
       ) : activeOrg ? (
-        <ConnectedOrg org={activeOrg} />
+        <ConnectedOrg
+          org={activeOrg}
+          onSwitchOrganization={switchOrganization}
+          disabled={controlsDisabled || orgsBusy}
+        />
       ) : orgsBusy ? (
         <div className="flex items-center gap-2 text-sm text-dls-secondary">
           <Loader2 size={14} className="animate-spin" />
           Loading organizations...
+        </div>
+      ) : !activeOrgId ? (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-dls-border bg-dls-surface px-4 py-3">
+          <span className="text-sm text-dls-secondary">No organization is connected.</span>
+          <Button variant="outline" size="sm" onClick={() => navigate("/onboarding")} disabled={controlsDisabled}>
+            Choose organization
+          </Button>
         </div>
       ) : null}
 
@@ -108,11 +142,11 @@ export function CloudAccountSection({
   );
 }
 
-/* ------------------------------------------------------------------ */
-/*  Connected org: read-only display                                   */
-/* ------------------------------------------------------------------ */
-
-function ConnectedOrg({ org }: { org: DenOrgSummary }) {
+function ConnectedOrg({ org, onSwitchOrganization, disabled }: {
+  org: DenOrgSummary;
+  onSwitchOrganization?: () => void;
+  disabled: boolean;
+}) {
   return (
     <div className="flex items-center gap-3 rounded-xl border border-dls-border bg-dls-surface px-4 py-3">
       <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-green-3 text-green-11">
@@ -124,14 +158,16 @@ function ConnectedOrg({ org }: { org: DenOrgSummary }) {
           {formatDenOrgRoleLabel(org.role)} &middot; Connected
         </div>
       </div>
-      <Check size={16} className="shrink-0 text-green-11" />
+      {onSwitchOrganization ? (
+        <Button variant="outline" size="sm" onClick={onSwitchOrganization} disabled={disabled}>
+          Switch organization
+        </Button>
+      ) : (
+        <Check size={16} className="shrink-0 text-green-11" />
+      )}
     </div>
   );
 }
-
-/* ------------------------------------------------------------------ */
-/*  Org picker: card-per-org selection                                 */
-/* ------------------------------------------------------------------ */
 
 function OrgPicker({
   orgs,
@@ -166,6 +202,7 @@ function OrgPicker({
           type="button"
           className="font-medium text-dls-text underline underline-offset-2"
           onClick={() => void onRefresh()}
+          disabled={disabled}
         >
           Refresh
         </button>
@@ -179,7 +216,7 @@ function OrgPicker({
         Select an organization
       </div>
       <div className="text-xs text-dls-secondary">
-        Choose the organization to use with this workspace. Sign out to switch later.
+        Choose the organization to use with this workspace.
       </div>
       {orgs.length > 10 ? (
         <Input

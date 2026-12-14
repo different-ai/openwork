@@ -2,6 +2,9 @@ import type { Context, Env, Hono, MiddlewareHandler } from "hono"
 import { HTTPException } from "hono/http-exception"
 import type { AppLogger } from "./logger.js"
 import { appLogger } from "./logger.js"
+import { countDbQueries } from "./db-query-count.js"
+import { withRequestReads } from "../request-reads.js"
+import { countOutcome, httpOutcome } from "./outcome-metrics.js"
 import { normalizedHonoRoute } from "./hono-route.js"
 import { attachRequestContext, getRuntimeState } from "./runtime.js"
 import { sanitizeExceptionForTelemetry, sanitizeText } from "./safe-fields.js"
@@ -43,6 +46,7 @@ export function createRequestAccessLogMiddleware(logger: AppLogger = appLogger.c
     }
 
     const startedAt = performance.now()
+    const queries = { count: 0 }
     let thrownError: unknown
     const requestId = c.get("requestId")
 
@@ -51,7 +55,7 @@ export function createRequestAccessLogMiddleware(logger: AppLogger = appLogger.c
     })
 
     try {
-      await next()
+      await countDbQueries(queries, () => withRequestReads(next))
     } catch (error) {
       thrownError = error
       throw error
@@ -63,12 +67,16 @@ export function createRequestAccessLogMiddleware(logger: AppLogger = appLogger.c
         http_route: route,
         http_status_code: status,
       })
+      const outcome = httpOutcome(status)
+      countOutcome("openwork.den.requests", { http_route: route, ...outcome })
       logger.info("request completed", {
+        ...outcome,
         request_id: typeof requestId === "string" ? requestId : undefined,
         http_method: c.req.method,
         http_route: route,
         http_status_code: status,
         duration_ms: Math.round((performance.now() - startedAt) * 100) / 100,
+        db_queries: queries.count,
       })
     }
   }
@@ -98,6 +106,15 @@ export function createTelemetryErrorSanitizerMiddleware(): MiddlewareHandler {
   }
 }
 
+const MYSQL_INCORRECT_STRING_VALUE = 1366
+const MAX_CAUSE_DEPTH = 5
+
+export function isUnsupportedCharacterError(error: unknown, depth = 0): boolean {
+  if (!(error instanceof Error) || depth > MAX_CAUSE_DEPTH) return false
+  if ("errno" in error && error.errno === MYSQL_INCORRECT_STRING_VALUE) return true
+  return isUnsupportedCharacterError(error.cause, depth + 1)
+}
+
 type ErrorResponseFactory<E extends Env> = (error: Error, c: Context<E>, requestId: string) => Response | undefined | Promise<Response | undefined>
 
 export function registerAppErrorHandler<E extends Env>(app: Hono<E>, responseForError?: ErrorResponseFactory<E>) {
@@ -107,12 +124,14 @@ export function registerAppErrorHandler<E extends Env>(app: Hono<E>, responseFor
     const safeError = sanitizeRequestError(error)
     const status = statusFromError(safeError)
     const requestId = c.get("requestId")
+    const unsupportedCharacters = isUnsupportedCharacterError(safeError)
     const fields = {
       request_id: typeof requestId === "string" ? requestId : undefined,
       http_method: c.req.method,
       http_route: normalizedHonoRoute(c),
       http_status_code: status,
       error: safeError,
+      ...(unsupportedCharacters ? { hint: "The database rejected characters such as emoji. Convert its tables to utf8mb4; information_schema.COLUMNS shows each column's character set." } : {}),
     }
 
     if (status >= 500) {
@@ -128,6 +147,10 @@ export function registerAppErrorHandler<E extends Env>(app: Hono<E>, responseFor
 
     if (safeError instanceof HTTPException) {
       return safeError.getResponse()
+    }
+
+    if (unsupportedCharacters) {
+      return c.json({ error: "unsupported_characters", message: "The database cannot store some characters in this request, such as emoji. Ask your administrator to convert the Den database to utf8mb4." }, 500)
     }
 
     return c.json({ error: "internal_server_error" }, 500)

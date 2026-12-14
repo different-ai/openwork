@@ -1,0 +1,139 @@
+{
+  "turns": [
+    {
+      "sessionId": "hs_wb_a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "messageId": "wb_synthetic0001",
+      "kind": "message",
+      "parentMessageId": null,
+      "state": "ended",
+      "classification": null,
+      "explanation": null,
+      "terminal": {
+        "status": "completed",
+        "errorCode": null,
+        "at": 1800000003000,
+        "recorded": true
+      },
+      "lastBoundary": {
+        "type": "turn.ended",
+        "step": null,
+        "attempt": null,
+        "callId": null,
+        "at": 1800000003000,
+        "seq": 3
+      },
+      "openBoundary": null,
+      "counts": {
+        "modelRequests": {
+          "started": 0,
+          "ok": 0,
+          "error": 0,
+          "timeout": 0,
+          "cancelled": 0,
+          "open": 0
+        },
+        "toolCalls": {
+          "dispatched": 0,
+          "returnedOk": 0,
+          "returnedError": 0,
+          "threw": 0,
+          "recovered": 0,
+          "unanswered": 0,
+          "open": 0
+        },
+        "steps": {
+          "attempted": 0,
+          "committed": 0,
+          "failed": 0,
+          "attemptsAbandoned": 0
+        }
+      },
+      "progress": {
+        "rawToolCalls": 0,
+        "verified": {
+          "stepsCommitted": 0,
+          "toolResultsOk": 0,
+          "lastCommittedAt": null
+        },
+        "durableOutputs": {
+          "known": false,
+          "files": null,
+          "fileBytes": null
+        }
+      },
+      "delivery": {
+        "state": "not_applicable",
+        "reportMessageId": null,
+        "at": null,
+        "reason": null
+      },
+      "noProgress": null,
+      "truncated": false,
+      "anomalies": []
+    },
+    {
+      "sessionId": "hs_wb_a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "messageId": "wb_synthetic0001.t1",
+      "kind": "task",
+      "parentMessageId": "wb_synthetic0001",
+      "state": "ended",
+      "classification": "cancelled",
+      "explanation": "The task was cancelled.",
+      "terminal": {
+        "status": "aborted",
+        "errorCode": null,
+        "at": 1800000008000,
+        "recorded": true
+      },
+      "lastBoundary": null,
+      "openBoundary": null,
+      "counts": {
+        "modelRequests": {
+          "started": 0,
+          "ok": 0,
+          "error": 0,
+          "timeout": 0,
+          "cancelled": 0,
+          "open": 0
+        },
+        "toolCalls": {
+          "dispatched": 0,
+          "returnedOk": 0,
+          "returnedError": 0,
+          "threw": 0,
+          "recovered": 0,
+          "unanswered": 0,
+          "open": 0
+        },
+        "steps": {
+          "attempted": 1,
+          "committed": 0,
+          "failed": 1,
+          "attemptsAbandoned": 0
+        }
+      },
+      "progress": {
+        "rawToolCalls": 0,
+        "verified": {
+          "stepsCommitted": 0,
+          "toolResultsOk": 0,
+          "lastCommittedAt": null
+        },
+        "durableOutputs": {
+          "known": false,
+          "files": null,
+          "fileBytes": null
+        }
+      },
+      "delivery": {
+        "state": "skipped",
+        "reportMessageId": null,
+        "at": 1800000009000,
+        "reason": "aborted"
+      },
+      "noProgress": null,
+      "truncated": false,
+      "anomalies": []
+    }
+  ]
+}

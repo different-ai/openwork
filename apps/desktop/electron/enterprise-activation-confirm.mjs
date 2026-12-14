@@ -1,0 +1,33 @@
+/**
+ * @param {{
+ *   showMessageBox: (window: import("electron").BrowserWindow, options: import("electron").MessageBoxOptions) => Promise<{ response: number }>,
+ *   getWindow: () => import("electron").BrowserWindow | null,
+ *   env: NodeJS.ProcessEnv,
+ * }} dependencies
+ */
+export function createEnterpriseActivationConfirm({ showMessageBox, getWindow, env }) {
+  /** @param {{ origin: string, apiOrigin?: string | null, previousOrigin?: string | null }} activation */
+  return async ({ origin, apiOrigin, previousOrigin }) => {
+    if (env.OPENWORK_ENTERPRISE_ACTIVATION_AUTO_CONFIRM === "1") return true;
+    const window = getWindow();
+    if (!window) return false;
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+
+    const warning = apiOrigin
+      ? `Its API server ${apiOrigin} will also be trusted. Continue only if your IT team gave you these addresses.`
+      : "Continue only if your IT team gave you this address.";
+    const { response } = await showMessageBox(window, {
+      type: "question",
+      title: "Link OpenWork Enterprise",
+      message: `Link OpenWork Enterprise to ${origin}?`,
+      detail: previousOrigin ? `OpenWork Enterprise is currently linked to ${previousOrigin}.\n\n${warning}` : warning,
+      buttons: ["Link", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    return response === 0;
+  };
+}

@@ -1,5 +1,6 @@
 "use client";
 
+import { brandAccentColorValues } from "@openwork/types/den/desktop-policies";
 import { ImageUp, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { getRequestError, requestJson } from "../../_lib/den-flow";
@@ -7,6 +8,7 @@ import {
   getOrgAccessFlags,
   getManagedBrandAssetFromMetadata,
   parseOrganizationMetadata,
+  permissionLockReason,
   type DenManagedBrandAsset,
 } from "../../_lib/den-org";
 import { DenButton } from "../../_components/ui/button";
@@ -161,9 +163,9 @@ export function BrandAppearanceScreen() {
   const access = getOrgAccessFlags(
     orgContext?.currentMember.role ?? "member",
     orgContext?.currentMember.isOwner ?? false,
-    orgContext?.roles,
+    orgContext?.currentMember.permissions,
   );
-  const canManageBrandAppearance = access.canManageSettings;
+  const canManageBrandAppearance = access.canManageBranding;
   const metadata = parseOrganizationMetadata(orgContext?.organization.metadata ?? null);
   const currentLogoUrl = typeof metadata?.brandLogoUrl === "string" ? metadata.brandLogoUrl : null;
   const currentIconUrl = typeof metadata?.brandIconUrl === "string" ? metadata.brandIconUrl : null;
@@ -233,7 +235,7 @@ export function BrandAppearanceScreen() {
     setPageSuccess(null);
 
     if (!canManageBrandAppearance) {
-      setPageError("Only workspace owners and super-admins can change brand appearance.");
+      setPageError("You don't have permission to change brand appearance.");
       return;
     }
 
@@ -293,7 +295,7 @@ export function BrandAppearanceScreen() {
                   <span className="text-[14px] font-medium text-gray-700">Accent color</span>
                   <select value={accentColorDraft} onChange={(event) => setAccentColorDraft(event.target.value)} disabled={!canManageBrandAppearance} className="h-11 rounded-xl border border-gray-200 bg-white px-4 text-[14px] text-gray-900 outline-hidden">
                     <option value="">Default (OpenWork)</option>
-                    {["blue", "violet", "purple", "indigo", "iris", "crimson", "red", "ruby", "pink", "plum", "orange", "tomato", "gold", "green", "grass", "jade", "teal", "cyan", "sky"].map((color) => (
+                    {brandAccentColorValues.map((color) => (
                       <option key={color} value={color}>{color[0].toUpperCase() + color.slice(1)}</option>
                     ))}
                   </select>
@@ -307,7 +309,7 @@ export function BrandAppearanceScreen() {
             </DenCard>
 
             <div className="flex items-center justify-between gap-3">
-              <p className="text-[13px] text-gray-500">{!canManageBrandAppearance ? "Admins can view brand appearance. Owners and super-admins can change it." : null}</p>
+              <p className="text-[13px] text-gray-500">{!canManageBrandAppearance ? `Read only. ${permissionLockReason("branding.update")}` : null}</p>
               <DenButton type="submit" loading={saveBusy} disabled={!canManageBrandAppearance}>Save brand appearance</DenButton>
             </div>
           </form>

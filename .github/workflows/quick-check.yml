@@ -1,0 +1,489 @@
+name: Quick check
+
+# The critical checks, in under two minutes (`openwork-tests-required`). They
+# run on every PR, where they gate the merge, and on every dev push, where the
+# alpha build and the release refuse a commit they did not pass
+# (.github/scripts/require-quick-check.mjs). Nothing else gates a merge or a
+# release. Core journeys and the wider regression run nightly; the packaged
+# desktop before each alpha release ("Packaged desktop smoke"). See
+# docs/ci-build-scopes.md for where each check runs.
+on:
+  pull_request:
+    branches:
+      - dev
+  push:
+    branches:
+      - dev
+  workflow_dispatch:
+
+concurrency:
+  group: quick-check-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  quick-select:
+    name: Select quick checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      den_quick: ${{ steps.classify.outputs.den_quick }}
+    steps:
+      # Classification reads only its scripts and the workspace manifests.
+      - name: Checkout build inputs
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            .github/scripts/
+            /apps/*/package.json
+            /packages/*/package.json
+            /ee/apps/*/package.json
+            /ee/packages/*/package.json
+          sparse-checkout-cone-mode: false
+          filter: blob:none
+      - name: Classify changed files
+        id: classify
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const { pathToFileURL } = require("node:url")
+            const scripts = pathToFileURL(`${process.env.GITHUB_WORKSPACE}/.github/scripts/`)
+            const { isBuildAffected } = await import(new URL("build-inputs.mjs", scripts))
+            const { classifyQuickChanges, pullRequestChanges } = await import(new URL("classify-ci-changes.mjs", scripts))
+            let files = null
+            let expectedCount = null
+            if (context.eventName === "pull_request") {
+              ;({ files, expectedCount } = await pullRequestChanges({
+                github, ...context.repo,
+                number: context.payload.pull_request.number,
+                head: context.payload.pull_request.head.sha,
+              }))
+              if (files === null) core.warning("A complete changed-file comparison is unavailable; selecting every quick check.")
+            }
+            const selection = classifyQuickChanges({ eventName: context.eventName, files, expectedCount }, isBuildAffected)
+            for (const [name, value] of Object.entries(selection)) core.setOutput(name, String(value))
+            core.info(`Selected quick checks: ${JSON.stringify(selection)}`)
+
+  # Source-only guards: CI selection and policy, outbound access, the feature
+  # registry with its Helm chart, and the imports production Node loads from
+  # TypeScript source. No workspace install.
+  quick-static:
+    name: Static CI, outbound access and feature registry
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24.22.1
+      - name: Test CI selection, fork policy, CodeQL scope and timing
+        run: >-
+          node --test
+          .github/scripts/alpha-macos.test.mjs
+          .github/scripts/desktop-helper-cache.test.mjs
+          apps/desktop/scripts/electron-build.test.mjs
+          .github/scripts/release-inputs.test.mjs
+          apps/desktop/scripts/prepare-opencode-v1.test.mjs
+          apps/desktop/scripts/prepare-runtime-node-modules.test.mjs
+          apps/desktop/scripts/prepare-packaged-sandbox-image.test.mjs
+          .github/scripts/alpha-windows.test.mjs
+          .github/scripts/contributor-pr.test.mjs
+          .github/scripts/contributor-screen.test.mjs
+          .github/scripts/evidence-presentation.test.mjs
+          .github/scripts/evidence-preview-card.test.mjs
+          .github/scripts/setup-browser.test.mjs
+          .github/scripts/pr-proof-review-build.test.mjs
+          .github/scripts/pr-proof-selection.test.mjs
+          .github/scripts/ci-time-to-green.test.mjs
+          evals/scripts/engine-parity-binaries.test.mjs
+          evals/scripts/run-parity-proof.test.mjs
+          .github/scripts/build-inputs.test.mjs
+          .github/scripts/classify-ci-changes.test.mjs
+          .github/scripts/require-quick-check.test.mjs
+          .github/scripts/production-deploy.test.mjs
+          .github/scripts/typecheck-shipped.test.mjs
+          .github/scripts/react-type-boundaries.test.mjs
+          .github/scripts/docs-validation.test.mjs
+          .github/scripts/ee-image-inputs.test.mjs
+          .github/scripts/managed-stable-release.test.mjs
+          .github/scripts/managed-stable-release-smoke.test.mjs
+          .github/scripts/render-build-filters.test.mjs
+          .github/scripts/celld-fleet-health.test.mjs
+          .github/scripts/runtime-scope.test.mjs
+          .github/scripts/build-boundaries-native.test.mjs
+          .github/scripts/build-boundaries-codeql.test.mjs
+          scripts/ci/enterprise-activation-gates.test.mjs
+          scripts/ci/codeql-config.test.mjs
+          scripts/ci/check-codeql-results.test.mjs
+          scripts/den-db-migrate-target.test.mjs
+          scripts/release/verify-macos-dmg.test.mjs
+          scripts/release/verify-macos-manifest-min-os.test.mjs
+          scripts/check.test.mjs
+      - name: Check desktop Electron main-process regressions
+        run: >-
+          node --test
+          apps/desktop/electron/media-permissions.test.mjs
+          apps/desktop/electron/floating-view-window.test.mjs
+          apps/desktop/electron/window-in-view.test.mjs
+          apps/desktop/electron/context-menu.test.mjs
+          apps/desktop/electron/client-certificates.test.mjs
+          apps/desktop/electron/desktop-analytics.test.mjs
+          apps/desktop/electron/computer-diagnostics.test.mjs
+          apps/desktop/electron/open-with-discovery.test.mjs
+          apps/desktop/electron/open-with-app-icons.test.mjs
+          apps/desktop/electron/finite-http-fetch.test.mjs
+      - name: Test Enterprise activation persistence
+        run: >-
+          node --test
+          apps/desktop/electron/enterprise-activation-confirm.test.mjs
+          apps/desktop/electron/desktop-distribution.test.mjs
+      - name: Check browser secret isolation, approval and redaction
+        run: >-
+          node --test
+          packages/computer-use/browser-secrets.test.mjs
+          packages/computer-use/site-login-seal.test.mjs
+          packages/computer-use/browser-task-secrets.test.mjs
+          packages/computer-use/browser-secrets.review.test.mjs
+          packages/computer-use/computer-control-secret-approval.test.mjs
+          packages/computer-use/value-command.test.mjs
+          packages/computer-use/browser-task-values.test.mjs
+          packages/computer-use/value-use.test.mjs
+          packages/computer-use/private-value-use.test.mjs
+          packages/computer-use/computer-control-value-approval.test.mjs
+          apps/desktop/test/ui-control-private-redact.test.mjs
+      - name: Test the openwork command
+        run: node --test packages/cli/test/*.test.ts
+      - name: Check outbound access manifest
+        run: node scripts/check-outbound-access.mjs
+      - name: Check Enterprise deployment docs parity
+        run: node scripts/check-enterprise-docs-parity.mjs
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 11.4.0
+      # pnpm's own record of verified lockfiles: an unchanged lockfile is not re-verified.
+      - name: Cache pnpm's lockfile policy check
+        uses: actions/cache@v5
+        continue-on-error: true
+        with:
+          path: ~/.cache/pnpm/lockfile-verified.jsonl
+          key: ${{ runner.os }}-pnpm-lockfile-verified-${{ hashFiles('pnpm-lock.yaml', 'evals/pnpm-lock.yaml', 'pnpm-workspace.yaml', 'evals/pnpm-workspace.yaml') }}
+      # The root's dependencies bring the TypeScript parser the import check reads source with.
+      - name: Install the feature registry's and the root's dependencies
+        run: pnpm install --frozen-lockfile --prefer-offline --filter "@openwork/features" --filter "@different-ai/openwork-workspace"
+      # Den API and the Gateway load workspace packages from TypeScript source
+      # in production Node, which resolves less than tsx, bundlers and the
+      # typecheck do. Without this, such an import first fails their deploy.
+      - name: Check the imports Node loads from source in production
+        run: |
+          node --test scripts/check-node-source-imports.test.mjs
+          node scripts/check-node-source-imports.mjs
+      # The app's layering and habits, frozen where they stand: no new
+      # wrong-direction imports, legacy-folder files, comments, effects, any,
+      # casts, non-null assertions, suppressions, console.log or AI-sounding docs.
+      - name: Check the app's structure and code habits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          node --test scripts/check-app-structure.test.mjs scripts/check-code-habits.test.mjs scripts/check-prose-habits.test.mjs
+          node scripts/check-app-structure.mjs
+          if [ -n "${BASE_SHA:-}" ]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            node scripts/check-code-habits.mjs --base "$BASE_SHA"
+            node scripts/check-prose-habits.mjs --base "$BASE_SHA"
+          else
+            node scripts/check-code-habits.mjs
+            node scripts/check-prose-habits.mjs
+          fi
+      # Workspace folders match their package names (scripts/check-package-names.mjs).
+      - name: Test Den skill presentation
+        run: node --test ee/apps/den-web/synced-skill-presentation.test.mjs
+      - name: Check workspace package names
+        run: |
+          node --test scripts/check-package-names.test.mjs
+          node scripts/check-package-names.mjs
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: Test the feature resolver
+        run: pnpm --filter @openwork/features test
+      - name: Check the feature registry, Helm chart and guard rules
+        run: pnpm features:check
+      # An isolated release must stay invisible to stable: its version order,
+      # manifest, ref triggers, migration history and chart image tag (Helm).
+      - name: Test the isolated release lane
+        run: >-
+          node --test
+          scripts/release/isolated/identity.test.mjs
+          scripts/release/isolated/desktop-ordering.test.mjs
+          scripts/release/isolated/manifest.test.mjs
+          scripts/release/isolated/triggers.test.mjs
+          scripts/release/isolated/migrations.test.mjs
+          scripts/release/isolated/selfhost.test.mjs
+          scripts/release/isolated/store.test.mjs
+          scripts/release/isolated/lane.test.mjs
+          scripts/release/isolated/cli.test.mjs
+
+  # Shipped code (tests left out) of every changed package and every package
+  # that depends on it, plus Electron main when the desktop is affected.
+  quick-typecheck:
+    name: Typecheck shipped code
+    runs-on: blacksmith-16vcpu-ubuntu-2204
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          # The PR merge commit and its base parent, or the pushed range's tip.
+          fetch-depth: 2
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-tests
+        with:
+          engine: "false"
+          evals: "false"
+      - name: Test Den Web Config downloads and export proxy
+        run: |
+          pnpm --dir ee/apps/den-api exec tsx --conditions=development --test \
+            ../den-web/app/api/browser/v1/config-export-proxy.test.ts \
+            '../den-web/app/(den)/dashboard/_components/config-blobs/config-download.test.ts'
+      - name: Typecheck changed packages and their dependents
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = pull_request ]; then
+            node .github/scripts/typecheck-shipped.mjs --base HEAD^1 --head HEAD
+          elif [ "$EVENT_NAME" = push ] && [ -n "${PUSH_BASE:-}" ] && ! [[ "$PUSH_BASE" =~ ^0+$ ]]; then
+            git fetch --no-tags --depth=1 origin "$PUSH_BASE" || true
+            node .github/scripts/typecheck-shipped.mjs --base "$PUSH_BASE" --head HEAD
+          else
+            node .github/scripts/typecheck-shipped.mjs --all
+          fi
+
+  # Security-critical Den API rules (roles, tenants, API keys, sessions, OAuth,
+  # audit secrets, feature rollouts) against the real app and MySQL, plus audit
+  # route coverage, Spectral API lint and Den DB migration hygiene when a PR
+  # changes Den API inputs and on every dev push.
+  den-quick:
+    name: Den API auth and permission tests
+    needs: quick-select
+    if: needs.quick-select.outputs.den_quick == 'true'
+    runs-on: blacksmith-16vcpu-ubuntu-2204
+    timeout-minutes: 10
+    env:
+      DATABASE_URL: mysql://root:password@127.0.0.1:3306/openwork_den
+      DEN_DB_ENCRYPTION_KEY: local-dev-db-encryption-key-please-change-1234567890
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      # MySQL boots while dependencies install; the tests wait for it below.
+      - name: Start MySQL
+        run: docker compose -p openwork-den-local -f packaging/docker/docker-compose.web-local.yml -f packaging/docker/docker-compose.ci-mysql.yml up -d mysql
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-tests
+        with:
+          engine: "false"
+          evals: "false"
+      - name: Lint Den DB migrations against the base commit
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000')
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          DEN_DB_MIGRATION_BASE="$BASE_SHA" pnpm --filter @openwork-ee/den-db migrations:lint
+      - name: Test Den DB migration hygiene tooling and database TLS settings
+        run: pnpm --filter @openwork-ee/den-db exec tsx --test 'test/migration-hygiene*.test.ts' test/mysql-config.test.ts
+      - name: Test the mail transports (EMAIL_URL, SMTP, Amazon SES)
+        run: pnpm --dir packages/email test
+      - name: Build Den DB and package the Den API
+        run: pnpm --filter @openwork-ee/den-api build
+      - name: Test the shipped Den DB codec and Den API startup fence
+        run: |
+          node --test ee/packages/den-db/test/supplementary-text.packaged.test.mjs
+          pnpm --filter @openwork-ee/den-db exec node --import tsx --test test/supplementary-text.test.ts test/supplementary-text-repair.test.ts test/supplementary-text-acquisition.test.ts
+          pnpm --filter @openwork-ee/den-api exec node --import tsx --test test/server-supplementary-text.test.ts
+      - name: Test Slack file uploads against a mocked Slack
+        run: pnpm --filter @openwork-ee/den-api test:slack-uploads
+      - name: Check Den installation settings against existing environments
+        run: pnpm --filter @openwork-ee/den-api test:env
+      - name: Test Den remote session report classification
+        run: pnpm --filter @openwork-ee/den-api test:remote-session-report
+      - name: Wait for MySQL
+        run: docker compose -p openwork-den-local -f packaging/docker/docker-compose.web-local.yml -f packaging/docker/docker-compose.ci-mysql.yml up -d --wait mysql
+      - name: Test the packaged Den API and legacy repair with restricted MySQL grants
+        env:
+          DEN_STARTUP_TEST_PACKAGED: "1"
+          OPENWORK_MIGRATION_TEST_RESTRICTED_ONLY: "1"
+        run: |
+          DEN_STARTUP_TEST_MYSQL_URL="$DATABASE_URL" pnpm --filter @openwork-ee/den-api exec node --import tsx --test test/server-entrypoint.mysql.test.ts
+          OPENWORK_MIGRATION_TEST_MYSQL_URL="${DATABASE_URL%/*}/exp_den_quick" pnpm --filter @openwork-ee/den-db exec node --import tsx --test test/resumable-migrate.mysql.test.ts
+      - name: Run the security tests, audit route coverage and Spectral lint
+        run: |
+          set -euo pipefail
+          # Route introspection and OpenAPI export import the app, whose Better
+          # Auth registry needs the schema; both run beside the tests on its own
+          # database.
+          (
+            pnpm --filter @openwork-ee/den-db exec node --import tsx ./node_modules/drizzle-kit/bin.cjs push --force > "$RUNNER_TEMP/den-schema-push.log" 2>&1
+            audit=0
+            pnpm --filter @openwork-ee/den-api audit:coverage > "$RUNNER_TEMP/audit-coverage.log" 2>&1 || audit=$?
+            spectral=0
+            (pnpm api:snapshot && pnpm api:lint) > "$RUNNER_TEMP/api-lint.log" 2>&1 || spectral=$?
+            printf '%s %s\n' "$audit" "$spectral" > "$RUNNER_TEMP/den-quick-side.status"
+          ) &
+          side=$!
+          tests=0
+          pnpm --filter @openwork-ee/den-api test:api:security || tests=$?
+          side_rc=0
+          wait "$side" || side_rc=$?
+          audit=1
+          spectral=1
+          if [ -f "$RUNNER_TEMP/den-quick-side.status" ]; then
+            read -r audit spectral < "$RUNNER_TEMP/den-quick-side.status"
+          fi
+          if [ "$side_rc" -ne 0 ]; then
+            echo "::group::Schema push"
+            cat "$RUNNER_TEMP/den-schema-push.log" 2>/dev/null || true
+            echo "::endgroup::"
+          fi
+          echo "::group::Audit route coverage"
+          cat "$RUNNER_TEMP/audit-coverage.log" 2>/dev/null || true
+          echo "::endgroup::"
+          echo "::group::API contract Spectral lint"
+          cat "$RUNNER_TEMP/api-lint.log" 2>/dev/null || true
+          echo "::endgroup::"
+          [ "$side_rc" -eq 0 ] || echo "::error::Den schema push failed"
+          [ "$audit" -eq 0 ] || echo "::error::Audit route coverage failed"
+          [ "$spectral" -eq 0 ] || echo "::error::API contract Spectral lint failed"
+          [ "$tests" -eq 0 ] && [ "$side_rc" -eq 0 ] && [ "$audit" -eq 0 ] && [ "$spectral" -eq 0 ]
+
+  # Packaged builds resolve server plugins differently from test source, and
+  # Electron main is typechecked against the IPC contract: both break the
+  # desktop release when wrong.
+  desktop-build:
+    name: Build the desktop app (Electron typecheck and server bundle)
+    runs-on: blacksmith-16vcpu-ubuntu-2204
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      # The server build bundles with Bun, which the engine setup installs.
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-tests
+        with:
+          evals: "false"
+      - name: Test Enterprise activation and organization sign-in
+        run: |
+          node --test apps/desktop/electron/connect-link-branding.test.mjs apps/desktop/electron/enterprise-activation-ipc.test.mjs apps/desktop/electron/enterprise-activation-regressions.test.mjs
+          pnpm --dir apps/app exec bun test --isolate tests/den-signin-routing.test.ts tests/den-org-session.test.ts tests/enterprise-activation-prefill.test.ts tests/control-plane-display.test.ts tests/activation-declined.test.ts tests/den-handoff-activation-origin.test.ts tests/enterprise-activation-validity.test.ts tests/enterprise-signin-activation-request.test.ts
+          pnpm --dir apps/server exec bun --conditions=development test --isolate test/enterprise-split-origin-app-host.test.ts
+      - name: Test Slack file upload approval and file confinement
+        run: |
+          pnpm --filter openwork-server test:slack-uploads
+          pnpm --dir apps/app exec bun test --isolate tests/permission-approval-panel.test.tsx tests/engine-tool-sentences.test.ts
+      - name: Bundle the server plugins the way packaged builds do
+        run: |
+          rm -rf packages/types/dist
+          pnpm --filter openwork-server build
+      - name: Test external workspace MCP Apps with the pinned engine
+        env:
+          OPENWORK_EXTENSIONS_PLUGIN_DIR: ${{ github.workspace }}/apps/server/dist/opencode-plugins
+        run: |
+          bun test --isolate --conditions=development apps/server/test/workspace-mcp-app-native.test.ts apps/server/test/mcp-app-launch-session.test.ts
+          pnpm --dir apps/app exec bun test tests/mcp-app-frame.test.ts -t 'MCP App resolution'
+      - name: Typecheck Electron main against the IPC contract
+        run: pnpm --filter @openwork/desktop typecheck:electron
+      - name: Test Electron remote session recovery and transcript reads
+        run: pnpm --dir apps/desktop test:session-runner
+      - name: Test macOS installer notarization and updater metadata
+        run: node --test apps/desktop/scripts/electron-notarize-dmg.test.mjs
+      - name: Test the renderer's Electron fetch transport
+        run: pnpm --dir apps/app exec bun test --isolate tests/desktop-fetch-binary.test.ts tests/opencode-archive-transport.test.ts
+      - name: Test transcript merge ordering and complexity
+        run: pnpm --dir apps/app exec bun test --isolate tests/message-merge.test.ts
+      - name: Test shared file actions and browser-panel menu occlusion
+        run: pnpm --dir apps/app exec bun test --isolate tests/file-action-parity.test.ts tests/file-action-surfaces.test.tsx tests/chat-file-context.test.tsx tests/chat-file-native-resolution.test.ts tests/browser-bounds-sync.test.ts
+      - name: Test computer picker logic, renderer and contract
+        run: |
+          pnpm --dir packages/computers test
+          pnpm --dir apps/app exec bun test --isolate tests/computer-picker-model.test.ts tests/computer-picker.test.tsx tests/use-session-computer.test.tsx tests/composer-computer-mentions.test.ts tests/composer-mention-suggestions.test.ts tests/remote-follow-up-computer.test.tsx tests/openwork-server-session-computer.test.ts tests/new-task-computer-handoff.test.ts tests/session-header-origin.test.tsx tests/session-computer-header.test.tsx tests/computer-picker-reported-state.test.tsx tests/computer-access.test.tsx tests/computer-setup-dialog.test.tsx
+          node --test packages/types/test/computer-picker.test.ts
+      - name: Test polling pauses while the desktop window is out of view
+        run: pnpm --dir apps/app exec bun test --isolate tests/window-in-view.test.tsx
+      - name: Test the desktop update policy contract
+        run: node --test packages/types/test/desktop-update-policy.test.ts
+      # The native quit-hook contract needs the lockfile-installed electron-updater.
+      - name: Test desktop update policy
+        run: |
+          pnpm --dir apps/desktop test:updater
+          pnpm --dir apps/server exec tsx --conditions=development --test test/desktop-update-mode-cache.test.ts
+          pnpm --dir apps/app exec bun test --isolate tests/electron-updater-managed.test.tsx tests/electron-updater-check-now.test.ts tests/electron-updater-install-policy.test.ts
+      # These need the workspace's own packages, so they run here and not with the static checks.
+      - name: Check private value rules, the card and the audit record
+        run: >-
+          node --conditions=development --test
+          apps/desktop/electron/private-values.test.mjs
+          apps/desktop/electron/private-value-standing.test.mjs
+          apps/desktop/electron/private-value-layers.test.mjs
+          packages/types/test/private-value-layers.test.ts
+          apps/desktop/electron/session-runner-computer-requests.test.mjs
+          apps/desktop/electron/computer-local-diagnostics.test.mjs
+
+  windows-registry-contract:
+    name: Native Windows update registry contract
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.22.1
+      - name: Check the real 64-bit reg.exe query contract
+        shell: cmd
+        run: node --test apps/desktop/electron/managed-updates.test.mjs
+
+  # Single stable context for branch rulesets to require. Every always-run
+  # quick check must succeed; the Den job must succeed when selected and be
+  # skipped otherwise. Classification failure never green-skips the Den tests.
+  openwork-tests-required:
+    needs: [quick-select, quick-static, quick-typecheck, desktop-build, den-quick]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Only the policy module is needed; the runner's preinstalled Node runs it.
+      - name: Checkout required-check policy
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: .github/scripts/classify-ci-changes.mjs
+          sparse-checkout-cone-mode: false
+          filter: blob:none
+      - name: Require every selected quick check to pass
+        env:
+          SELECT_RESULT: ${{ needs.quick-select.result }}
+          STATIC_RESULT: ${{ needs.quick-static.result }}
+          TYPECHECK_RESULT: ${{ needs.quick-typecheck.result }}
+          DESKTOP_BUILD_RESULT: ${{ needs.desktop-build.result }}
+          DEN_QUICK: ${{ needs.quick-select.outputs.den_quick }}
+          DEN_QUICK_RESULT: ${{ needs.den-quick.result }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { assertQuickChecks } from "./.github/scripts/classify-ci-changes.mjs"
+          const { env } = process
+          const checks = {
+            classification: env.SELECT_RESULT,
+            always: { static: env.STATIC_RESULT, typecheck: env.TYPECHECK_RESULT, desktop_build: env.DESKTOP_BUILD_RESULT },
+            selected: { den_quick: env.DEN_QUICK },
+            results: { den_quick: env.DEN_QUICK_RESULT },
+          }
+          console.log(JSON.stringify(checks, null, 2))
+          assertQuickChecks(checks)
+          NODE

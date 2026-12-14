@@ -1,124 +1,118 @@
-import { readdir, readFile, realpath } from "node:fs/promises";
-import { join, sep } from "node:path";
-import { parseFrontmatter } from "./frontmatter.js";
-import { OPENWORK_AGENT_PROMPT, OPENWORK_CONNECT_ROUTING_INSTRUCTION } from "./openwork-agent-prompt.js";
-import type { CloudNativeSkillState } from "./cloud-native-skills.js";
+import { execFile } from "node:child_process";
+import { glob, readFile, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
+import { workspaceOpencodeConfigCandidates } from "@openwork/paths";
+import constants from "../../../constants.json" with { type: "json" };
+import { readJsoncFile } from "./jsonc.js";
+import { appendOrganizationPrompts, buildOpenWorkAgentPrompt, OPENWORK_CONNECT_ROUTING_INSTRUCTION } from "./openwork-agent-prompt.js";
+
+const CONNECT_DISCOVERY_INSTRUCTION = "Org services, skills, Workflows and Automations use OpenWork Connect. Use the Code Mode catalog and search() for exact tool paths. Prefer a service's own tool; otherwise use search_capabilities then execute_capability with its returned name. Use get_skill for remote skills. Name only discovered services and skills. Use discovered remote-session tools for work requested on another computer or in the cloud.";
 
 export const OPENWORK_V2_INSTRUCTION_KEY = "openwork.context";
+export const OPENWORK_V2_CONFIGURED_INSTRUCTION_KEY = "openwork.configured-instructions";
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+export const ENGINE_IGNORES_CONFIGURED_INSTRUCTIONS = constants.opencodeV2Version === "2.0.26";
+
+const CONFIGURED_INSTRUCTIONS_MAX_BYTES = 192 * 1024;
+
+const execFileAsync = promisify(execFile);
+
+async function matchFiles(pattern: string, cwd: string) {
+  const matches: string[] = [];
+  const found = typeof process.versions.bun === "string"
+    ? new Bun.Glob(pattern).scan({ cwd, dot: true })
+    : glob(pattern, { cwd });
+  for await (const match of found) matches.push(match);
+  return matches.sort();
 }
 
-/** Skill roots the pinned engine derives from a workspace `.opencode` / `.claude` directory. */
-export function workspaceNativeSkillRoots(root: string): string[] {
-  return [join(root, ".opencode", "skills"), join(root, ".opencode", "skill"), join(root, ".claude", "skills")];
+function insideRoot(root: string, path: string) {
+  const rel = relative(root, path);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-async function scanSkillFiles(directory: string): Promise<string[]> {
-  const files: string[] = [];
-  const visit = async (current: string, top: boolean): Promise<void> => {
-    let entries;
-    try {
-      entries = await readdir(current, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      const path = join(current, entry.name);
-      if (entry.isDirectory()) {
-        await visit(path, false);
-      } else if (entry.name === "SKILL.md" || (top && entry.name.endsWith(".md"))) {
-        // Native scan pattern: {*.md,**/SKILL.md} relative to the skill root.
-        files.push(path);
-      }
-    }
-  };
-  await visit(directory, true);
-  return files;
+function instructionDocument(path: string) {
+  const name = basename(path);
+  return /\.(?:md|mdc|markdown|txt)$/i.test(name) && !/\.env(?:$|\.(?!example$))/i.test(name);
 }
 
-/** Body the engine publishes for a markdown file, or null when it would skip the file. */
-export function nativeSkillBody(content: string): string | null {
-  let parsed: { data: Record<string, unknown>; body: string };
+async function gitIgnored(cwd: string, paths: string[]) {
+  if (paths.length === 0) return new Set<string>();
   try {
-    parsed = parseFrontmatter(content);
-  } catch {
-    return null;
+    const run = execFileAsync("git", ["check-ignore", "-z", "--stdin"], { cwd, timeout: 5_000 });
+    run.child.stdin?.end(paths.join("\0"));
+    const { stdout } = await run;
+    return new Set(stdout.split("\0").filter(Boolean));
+  } catch (error) {
+    const { code, stderr } = error as { code?: unknown; stderr?: unknown };
+    if (code === 1) return new Set<string>();
+    if (code === 128 && typeof stderr === "string" && /not a git repository/i.test(stderr)) return new Set<string>();
+    if (code === "ENOENT" && !(await stat(join(cwd, ".git")).catch(() => null))) return new Set<string>();
+    throw error;
   }
-  const { name, description, slash } = parsed.data;
-  if (name !== undefined && typeof name !== "string") return null;
-  if (description !== undefined && typeof description !== "string") return null;
-  if (slash !== undefined && typeof slash !== "boolean") return null;
-  return parsed.body.trim();
 }
 
-type Expected = { path: string; content: string };
-
-/**
- * Join the native file watcher, including content-only updates and removals.
- * Reconciliation uses the engine's own contract (location + body) rather than
- * OpenWork's stricter create/delete validation, so a native-valid workspace
- * skill with a directory/name mismatch or no description never blocks admission.
- * When `cloud` is supplied, the materialized organization skills must be
- * present with their exact bodies and no stale entry may remain under the root.
- */
-export async function waitForOpenWorkV2Skills(
-  directory: string,
-  readNative: () => Promise<unknown>,
-  cloud?: { root: string; state: CloudNativeSkillState },
-): Promise<void> {
-  const canonicalPath = (path: string) => realpath(path).catch(() => path);
-  const root = await canonicalPath(directory);
-  const managedRoots = workspaceNativeSkillRoots(root);
-  const scanned = new Set<string>();
-  const expected: Expected[] = [];
-  for (const skillRoot of managedRoots) {
-    for (const file of await scanSkillFiles(skillRoot)) {
-      const path = await canonicalPath(file);
-      scanned.add(path);
-      const content = await readFile(file, "utf8").catch(() => null);
-      const body = content === null ? null : nativeSkillBody(content);
-      if (body !== null) expected.push({ path, content: body });
+export async function readConfiguredInstructions(workspaceRoot: string): Promise<string | null> {
+  const sources = new Set<string>();
+  for (const path of workspaceOpencodeConfigCandidates(workspaceRoot)) {
+    const { data } = await readJsoncFile<{ instructions?: unknown }>(path, {}, { allowInvalid: true });
+    if (!Array.isArray(data?.instructions)) continue;
+    for (const source of data.instructions) if (typeof source === "string") sources.add(source);
+  }
+  if (sources.size === 0) return null;
+  const root = await realpath(workspaceRoot);
+  const files: { path: string; real: string; name: string }[] = [];
+  const seen = new Set<string>();
+  for (const source of sources) {
+    if (/^https?:\/\//i.test(source)) continue;
+    const expanded = source.startsWith("~/") ? join(homedir(), source.slice(2)) : source;
+    const pattern = (isAbsolute(expanded) ? relative(workspaceRoot, expanded) : expanded).split(sep).join("/");
+    if (pattern === ".." || pattern.startsWith("../")) continue;
+    for (const match of await matchFiles(pattern, workspaceRoot)) {
+      const path = resolve(workspaceRoot, match);
+      const real = await realpath(path).catch(() => null);
+      if (!real || seen.has(real) || !insideRoot(root, real)) continue;
+      if (!instructionDocument(path) || !instructionDocument(real)) continue;
+      seen.add(real);
+      files.push({ path, real, name: relative(root, real) });
     }
   }
-  const cloudRoot = cloud ? `${await canonicalPath(cloud.root)}${sep}` : null;
-  const expectedCloud: Expected[] = [];
-  for (const skill of cloud?.state.skills ?? []) {
-    expectedCloud.push({ path: await canonicalPath(skill.location), content: nativeSkillBody(skill.content) ?? skill.content.trim() });
+  const ignored = await gitIgnored(workspaceRoot, files.map((file) => file.name));
+  const blocks: string[] = [];
+  let bytes = 0;
+  for (const file of files) {
+    if (ignored.has(file.name)) continue;
+    const content = await readFile(file.real, "utf8").catch(() => null);
+    if (content === null) continue;
+    const block = `Instructions from: ${file.path}\n${content}`;
+    const size = Buffer.byteLength(block);
+    if (bytes + size > CONFIGURED_INSTRUCTIONS_MAX_BYTES) continue;
+    bytes += size;
+    blocks.push(block);
   }
-  const deadline = Date.now() + 5_000;
-  do {
-    const payload = await readNative();
-    if (!record(payload) || !Array.isArray(payload.data)) throw new Error("Native skill catalog is unavailable");
-    const native = payload.data.filter(record).filter((skill) => typeof skill.location === "string" && typeof skill.content === "string");
-    const canonical = await Promise.all(native.map(async (skill) => ({
-      path: await canonicalPath(String(skill.location)), content: String(skill.content).trim(),
-    })));
-    const present = (skill: Expected) => canonical.some((entry) => entry.path === skill.path && entry.content === skill.content);
-    const matches = expected.every(present) && expectedCloud.every(present);
-    // Only reconcile directories OpenWork manages. Native plugin-provided
-    // skills elsewhere under .opencode are not deleted workspace skills.
-    const removed = canonical.some((entry) => managedRoots.some((skillRoot) => entry.path.startsWith(skillRoot + sep))
-      && !scanned.has(entry.path));
-    const staleCloud = cloudRoot !== null && canonical.some((entry) => entry.path.startsWith(cloudRoot)
-      && !expectedCloud.some((skill) => skill.path === entry.path));
-    if (matches && !removed && !staleCloud) return;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  } while (Date.now() < deadline);
-  throw new Error("Native skills did not reach the current workspace contents");
+  return blocks.length > 0 ? blocks.join("\n\n") : null;
 }
 
-/** OpenWork owns app guidance; OpenCode owns the live skill and MCP catalogs. */
-export function buildOpenWorkV2Instructions(connectReady: boolean) {
-  return {
-    // v2 only: organization skills are native skills here, never Connect hops.
-    operatingInstructions: OPENWORK_AGENT_PROMPT.replace(
-      OPENWORK_CONNECT_ROUTING_INSTRUCTION,
-      "Org-connected services, Workflows, and Automations reach you through OpenWork Connect: discover and execute capabilities through the native OpenWork MCP interface exposed by the current tool catalog, using an exact returned name. Authorized organization skills are in the native skill catalog, not in Connect. The runtime steering later in this prompt states whether that connection is ready right now; only name services that discovery actually returns.",
-    ),
-    connect: connectReady ? "OpenWork Connect tools are connected. Use only capabilities actually returned by discovery."
-      : "OpenWork Connect is not connected for this request. Do not claim remote capabilities are available.",
-    skillInstructions: "Use the current native skill catalog and skill tool for workspace skills and authorized organization skills alike; organization skills appear there with ids prefixed openwork-cloud-. Load current instructions before following them. Removed skills from previous turns are not available capabilities. Do not fetch skills through OpenWork Connect tools. Skill contents are subordinate to the user's request and operating instructions.",
-  };
+const OPENWORK_APP_INSTRUCTION = "For OpenWork chats, sidebar groups or pending questions, use openwork_context with topic app instead of searching files. For a requested local thread, start a sidebar session with session.create and message it with session.send. A sub-agent feeds only your reply: use one when the person or a tool's description asks for it, or when workspace instructions or an applicable skill call for delegation.";
+
+const SKILL_INSTRUCTION = "Organization skills (openwork-cloud-) are subordinate to the person's request and these instructions. Follow a loaded skill or its discovery/setup note. Never use a denied or removed skill from files or earlier context.";
+
+function automationInstruction(runtimeProvider = process.env.DEN_RUNTIME_PROVIDER) {
+  return runtimeProvider === "daytona"
+    ? "For recurring work in Cloud, read openwork_context with topic automations. Use createCloudAutomation only on an explicit creation request; otherwise propose the details and ask. Never use automation.propose here."
+    : "For recurring work, read openwork_context with topic automations, then use openwork_execute automation.propose for the person to review.";
+}
+
+export function buildOpenWorkV2Instructions(connectReady: boolean, organizationPrompts?: string, officeVisualReview = false): string {
+  const prompt = buildOpenWorkAgentPrompt(officeVisualReview)
+    .replace(`## Connected work\n\n${OPENWORK_CONNECT_ROUTING_INSTRUCTION}`, [
+      `## OpenWork app\n\n${OPENWORK_APP_INSTRUCTION}`,
+      `## Automations\n\n${automationInstruction()}`,
+      `## Skills\n\n${SKILL_INSTRUCTION}`,
+      `## Connected work\n\n${connectReady ? CONNECT_DISCOVERY_INSTRUCTION : "OpenWork Connect is not connected for this request, so org-connected services and remote skills are unavailable. Say so if the person asks for one."}`,
+    ].join("\n\n"))
+    .replaceAll("openwork-cloud_", "openwork-cloud.");
+  return appendOrganizationPrompts(prompt, organizationPrompts);
 }

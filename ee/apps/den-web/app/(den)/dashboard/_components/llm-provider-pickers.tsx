@@ -11,11 +11,6 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../
 import type { DenOrgContext } from "../../_lib/den-org";
 import { getProviderIconSlug, type DenModelsDevProviderSummary } from "./llm-provider-data";
 
-/**
- * Combobox options for the models.dev provider picker. Shared by the BYOK
- * editor and the gateway provider editor so companies always render as
- * icon + name with the same metadata line.
- */
 export function buildCatalogProviderOptions(
     catalogProviders: DenModelsDevProviderSummary[],
     describe?: (catalogProvider: DenModelsDevProviderSummary) => string,
@@ -39,7 +34,6 @@ export function buildCatalogProviderOptions(
 
 export type ProviderModelOption = { id: string; name: string };
 
-/** Searchable multi-select over a provider's models. */
 export function ProviderModelPicker({
     models,
     selectedModelIds,
@@ -153,10 +147,6 @@ export type ProviderAccessValue = {
     teamIds: string[];
 };
 
-/**
- * "Who can use it": everyone toggle plus tabbed team / people pickers. The
- * locked member (creator) always keeps direct access and cannot be removed.
- */
 export function ProviderAccessPicker({
     orgContext,
     value,
@@ -164,6 +154,7 @@ export function ProviderAccessPicker({
     lockedMemberId,
     testIdPrefix,
     singleAudience = false,
+    everyoneDescription,
 }: {
     orgContext: DenOrgContext | null;
     value: ProviderAccessValue;
@@ -171,6 +162,7 @@ export function ProviderAccessPicker({
     lockedMemberId: string | null;
     testIdPrefix: string;
     singleAudience?: boolean;
+    everyoneDescription?: string;
 }) {
     const [accessTab, setAccessTab] = useState<"teams" | "people">("teams");
     const [accessQuery, setAccessQuery] = useState("");
@@ -216,7 +208,7 @@ export function ProviderAccessPicker({
                     icon={Users}
                     testId={`${testIdPrefix}-all-members`}
                     title={`Everyone in ${orgContext?.organization.name ?? "this organization"}`}
-                    description={`All ${orgContext?.members.length ?? 0} current members — and anyone who joins later — can use these models.`}
+                    description={everyoneDescription ?? `All ${orgContext?.members.length ?? 0} current members — and anyone who joins later — can use these models.`}
                     checked={allMembers}
                     onChange={(checked) => onChange({ ...value, ...(singleAudience ? { memberIds: [], teamIds: [] } : {}), allMembers: checked })}
                 />

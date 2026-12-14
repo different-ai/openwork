@@ -1,0 +1,1 @@
+ALTER TABLE `worker` ADD `size` varchar(16);

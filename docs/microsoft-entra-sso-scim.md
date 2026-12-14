@@ -10,11 +10,11 @@ wraps them with organization-scoped OpenWork routes and policy:
 
 | Area | OpenWork surface | Runtime behavior |
 |---|---|---|
-| SSO management | `/dashboard/sso`, `/v1/sso`, `/v1/sso/saml`, `/v1/sso/oidc` | One SSO connection per organization. Owners and security admins can create or replace it. |
+| SSO management | `/dashboard/auth-security?tab=sso` (`/dashboard/sso` redirects there), `/v1/sso`, `/v1/sso/saml`, `/v1/sso/oidc`, `/v1/sso/connections` | One or more SSO connections per organization (`/v1/sso` manages the oldest). Owners and security admins can add, replace or remove them. |
 | SAML callback | `/api/auth/sso/saml2/sp/acs/openwork-sso-<org-id>` | Better Auth consumes the response after OpenWork validates SAML response policy. |
 | SAML metadata | `/api/auth/sso/saml2/sp/metadata?providerId=openwork-sso-<org-id>` | Generated after the SAML connection is saved in OpenWork. |
 | SSO sign-in | `/sso/<org-slug>` | Starts SP-initiated SSO for one organization and redirects to Entra. |
-| SCIM management | `/dashboard/scim`, `/v1/scim`, `/v1/scim/token` | Owners and security admins create or rotate an org-scoped SCIM bearer token. |
+| SCIM management | `/dashboard/auth-security?tab=scim` (`/dashboard/scim` redirects there), `/v1/scim`, `/v1/scim/token` | Owners and security admins create or rotate an org-scoped SCIM bearer token. |
 | SCIM provisioning | `/api/auth/scim/v2` | Supports SCIM user provisioning, updates, and deprovisioning. |
 
 OpenWork enforces these SAML security settings for organization SSO:
@@ -58,11 +58,11 @@ the Entra group object mapping disabled.
 For the OpenWork Labs test tenant, use:
 
 - **Tenant ID**: `2b853de0-b14b-4433-90be-cced1b963647`
-- **OpenWork SSO domain**: `omaropenworklabs.onmicrosoft.com`
-- **Test users**:
-  - `omar2@omaropenworklabs.onmicrosoft.com`
-  - `omar_openworklabs.com#EXT#@omaropenworklabs.onmicrosoft.com`
-- **OpenWork organization**: `Omar Azure Test`
+- **OpenWork SSO domain**: the tenant's `.onmicrosoft.com` domain, shown as
+  **Primary domain** on the Entra **Overview** page
+- **Test users**: the two users assigned to the **OpenWork Labs** enterprise
+  application
+- **OpenWork organization**: the Azure test organization in OpenWork Cloud
 
 As of July 7, 2026, both test users are assigned to the **OpenWork Labs**
 enterprise application in Entra, and the OpenWork Cloud org has the Enterprise
@@ -81,7 +81,8 @@ ACS URL before SAML can be fully tested.
    - **Login URL**. Use this as OpenWork **SAML Entry Point**.
    - **Certificate (Base64)**. Paste the PEM certificate into OpenWork
      **IdP Certificate**.
-3. In OpenWork, open **Dashboard** -> **SSO** and choose **SAML**.
+3. In OpenWork, open **Settings** -> **Auth & Security** -> **Single sign-on (SSO)**
+   (older versions: **Settings** -> **SSO**) and choose **SAML**.
 4. Fill the OpenWork fields:
    - **IdP Issuer URL**: the Entra **Microsoft Entra Identifier**. This is
      the IdP issuer, not the Entra app's Identifier / Entity ID.
@@ -123,7 +124,7 @@ For the OpenWork Labs test tenant, the OpenWork SAML fields are:
 
 - **IdP Issuer URL**:
   `https://sts.windows.net/2b853de0-b14b-4433-90be-cced1b963647/`
-- **Domain**: `omaropenworklabs.onmicrosoft.com`
+- **Domain**: the tenant's `.onmicrosoft.com` primary domain
 - **SAML Entry Point**:
   `https://login.microsoftonline.com/2b853de0-b14b-4433-90be-cced1b963647/saml2`
 - **Audience URL**: leave blank unless you also set a custom Entra Identifier.
@@ -133,7 +134,8 @@ For the OpenWork Labs test tenant, the OpenWork SAML fields are:
 
 ## Configure SCIM user and group provisioning
 
-1. In OpenWork, open **Dashboard** -> **SCIM**.
+1. In OpenWork, open **Settings** -> **Auth & Security** -> **User provisioning (SCIM)**
+   (older versions: **Settings** -> **SCIM**).
 2. Copy the **SCIM base URL**.
 3. Create or rotate the connector token and copy the bearer token immediately.
    OpenWork only shows it after creation or rotation.
@@ -148,6 +150,10 @@ For the OpenWork Labs test tenant, the OpenWork SAML fields are:
     - Enable group object provisioning when Entra groups should manage OpenWork teams.
     - Use a matching attribute that OpenWork can filter by, normally
       `userName` mapped from `userPrincipalName` or `mail`.
+    - A later change to `userName` renames the user's OpenWork email only when
+      the old and the new address are both on an email domain this organization
+      verified for SSO. Any other email change is refused with a SCIM
+      `mutability` error and the rest of that update is not applied.
 9. In OpenWork, enable **Create teams from SCIM groups** if provisioned groups
    should create and manage matching teams. Leave it off to retain group metadata
    without changing teams.

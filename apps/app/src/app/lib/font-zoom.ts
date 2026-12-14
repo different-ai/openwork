@@ -64,7 +64,6 @@ export function persistFontZoom(storage: Pick<Storage, "setItem">, value: number
   try {
     storage.setItem(FONT_ZOOM_STORAGE_KEY, String(value));
   } catch {
-    // ignore storage failures
   }
 }
 
@@ -72,11 +71,5 @@ export function applyFontZoom(rootStyle: Pick<CSSStyleDeclaration, "setProperty"
   const normalized = normalizeFontZoom(value);
   const px = FONT_ZOOM_BASE_PX * normalized;
   rootStyle.setProperty("--openwork-font-size", `${px}px`);
-  return normalized;
-}
-
-export async function applyWebviewZoom(target: FontZoomTarget, value: number): Promise<number> {
-  const normalized = normalizeFontZoom(value);
-  await target.setZoom(normalized);
   return normalized;
 }

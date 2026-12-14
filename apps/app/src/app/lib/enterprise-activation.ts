@@ -1,10 +1,18 @@
-import type { DenBootstrapConfig } from "./den";
 import { DESKTOP_POLICY_ENFORCEMENT_ENABLED } from "@openwork/types/den/desktop-policies";
+import { isHostedDenHost, type DenBootstrapConfig } from "./den";
 import type { DesktopDistributionInfo } from "./desktop";
+import { normalizeOrganizationServerInput } from "./organization-server-input";
 
 type ActivationBootstrap = Pick<DenBootstrapConfig, "requireActivation" | "enterpriseActivation">;
 
-/** Whether this install has to be activated at all, regardless of whether it already is. */
+export function resolvePrefilledEnterpriseServer(bootstrap: Pick<DenBootstrapConfig, "source" | "baseUrl">): string | null {
+  if (bootstrap.source !== "file") return null;
+  const origin = normalizeOrganizationServerInput(bootstrap.baseUrl);
+  if (!origin) return null;
+  if (isHostedDenHost(new URL(origin).hostname)) return null;
+  return origin;
+}
+
 function activationRequirement(distribution: DesktopDistributionInfo, bootstrap: ActivationBootstrap) {
   return distribution.flavor === "enterprise"
     ? distribution.requireActivation
@@ -13,24 +21,31 @@ function activationRequirement(distribution: DesktopDistributionInfo, bootstrap:
         : distribution.requireActivation);
 }
 
+function enterpriseActivationComplete(activation: ActivationBootstrap["enterpriseActivation"]): boolean {
+  if (
+    !activation
+    || typeof activation !== "object"
+    || typeof activation.activatedAt !== "string"
+    || !activation.activatedAt.trim()
+    || typeof activation.denBaseUrl !== "string"
+  ) return false;
+
+  try {
+    const { protocol } = new URL(activation.denBaseUrl.trim());
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export function enterpriseActivationRequired(
   distribution: DesktopDistributionInfo,
   bootstrap: ActivationBootstrap,
 ) {
   return activationRequirement(distribution, bootstrap)
-    && !(
-      bootstrap.enterpriseActivation?.activatedAt
-      && bootstrap.enterpriseActivation?.denBaseUrl
-    );
+    && !enterpriseActivationComplete(bootstrap.enterpriseActivation);
 }
 
-/**
- * Whether this install may reach hosts beyond its organization server: the
- * hosted runtime-config probe, product analytics, Cloud inventory. Installs
- * that never require activation always may. An activation-required install
- * may only once it is activated. Desktop-config readiness only participates
- * when desktop policy enforcement is enabled.
- */
 export function outboundEgressAllowed(
   distribution: DesktopDistributionInfo,
   bootstrap: ActivationBootstrap,
@@ -39,4 +54,8 @@ export function outboundEgressAllowed(
   if (!activationRequirement(distribution, bootstrap)) return true;
   return !enterpriseActivationRequired(distribution, bootstrap)
     && (!DESKTOP_POLICY_ENFORCEMENT_ENABLED || options.desktopConfigLoading !== true);
+}
+
+export function externalTelemetryAllowed(distribution: Pick<DesktopDistributionInfo, "flavor">): boolean {
+  return distribution.flavor !== "enterprise";
 }

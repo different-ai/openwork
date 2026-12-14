@@ -1,4 +1,5 @@
-import { and, asc, count, desc, eq, inArray, isNull, or } from "@openwork-ee/den-db/drizzle"
+import { deriveConnectionState } from "@openwork/types/den/connection-state"
+import { and, asc, count, desc, eq, inArray, isNull, notExists, or, sql, type SQL } from "@openwork-ee/den-db/drizzle"
 import {
   AuthUserTable,
   ConfigObjectAccessGrantTable,
@@ -11,6 +12,7 @@ import {
   ConnectorSourceBindingTable,
   ConnectorSourceTombstoneTable,
   ConnectorSyncEventTable,
+  ConnectorTargetReconcileTable,
   ConnectorTargetTable,
   ExternalMcpConnectionAccessGrantTable,
   ExternalMcpConnectionTable,
@@ -25,12 +27,13 @@ import {
   PluginTable,
   RemoteMcpAppTable,
   TeamTable,
+  TeamMemberTable,
 } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { hasSkillFrontmatterName, parseSkillMarkdown } from "@openwork-ee/utils"
+import { isAuthoredMcpAppVersion, redactMcpAppRevision } from "@openwork/types/mcp-app"
 import type { PluginArchActorContext, PluginArchResourceKind, PluginArchRole } from "./access.js"
-import { isPluginArchOrgAdmin, PluginArchAuthorizationError, pluginArchResourceHasExpandedAudience, requirePluginArchResourceRole, resolvePluginArchGrantRole, resolvePluginArchResourceRole } from "./access.js"
-import { CONTENT_EDIT_SESSION_MAX_AGE_MS } from "../shared.js"
+import { canManageAllPluginArchResources, PluginArchAuthorizationError, pluginArchHasPermission, requirePluginArchResourceRole, resolvePluginArchGrantRole, resolvePluginArchPluginRoles, resolvePluginArchResourceRole } from "./access.js"
 import { clampCodePoints, clampUtf8Bytes, PROJECTION_TEXT_MAX_BYTES, PROJECTION_TITLE_MAX_CHARS } from "./projection-text.js"
 import {
   AGENT_PLUGIN_V1_VERSION,
@@ -44,8 +47,8 @@ import {
   GithubConnectorRequestError,
   getGithubAppSummary,
   getGithubConnectorAppConfig,
-  getGithubInstallationAccessToken,
   getGithubRepositoryHeadSha,
+  getGithubRepositoryBlobBytes,
   getGithubRepositoryTextFile,
   getGithubRepositoryTree,
   getGithubInstallationSummary,
@@ -53,33 +56,58 @@ import {
   validateGithubInstallationTarget,
   verifyGithubInstallStateToken,
 } from "./github-app.js"
+import { approvedGithubInstallationOwner, githubAccountInstallationId, GithubInstallationApprovalError, requireApprovedGithubInstallation } from "./github-installation-policy.js"
 import {
   buildGithubRepoDiscovery,
+  githubSkillFolderFiles,
+  githubSkillFolderProblem,
+  githubSkillFolderRepositoryPath,
+  githubSkillFolderRevisionRef,
+  type GithubSkillFolderFile,
+  type GithubSkillFolderProblem,
   type GithubDiscoveredPlugin,
   type GithubDiscoveryClassification,
   type GithubMarketplaceInfo,
   type GithubDiscoveryTreeEntry,
 } from "./github-discovery.js"
 import { planConnectorImportedResourceCleanup, uniqueIds } from "./connector-cleanup.js"
+import { assignDefaultExternalKey, setExternalKey, type KeyedItem } from "./external-keys.js"
 import {
-  DEFAULT_ANTHROPIC_MARKETPLACE_DESCRIPTION,
-  DEFAULT_ANTHROPIC_MARKETPLACE_LOGO_URL,
-  DEFAULT_ANTHROPIC_MARKETPLACE_NAME,
-  DEFAULT_ANTHROPIC_STARTER_PLUGINS,
   DEFAULT_OPENWORK_MARKETPLACE_DESCRIPTION,
   DEFAULT_OPENWORK_MARKETPLACE_LOGO_URL,
   DEFAULT_OPENWORK_MARKETPLACE_NAME,
-  type DefaultMarketplacePluginEntry,
+  RETIRED_DEFAULT_OPENWORK_PLUGINS,
+  RETIRED_STARTER_MARKETPLACE_DESCRIPTION,
+  RETIRED_STARTER_MARKETPLACE_LOGO_URL,
+  RETIRED_STARTER_MARKETPLACE_NAME,
+  RETIRED_STARTER_PLUGIN_NAMES,
 } from "./default-marketplaces.js"
+import { cache, type CachedOrgMember } from "../../../cache.js"
 import { db } from "../../../db.js"
+import { withPrimaryReads } from "../../../read-routing.js"
+import { requestReadFor } from "../../../request-reads.js"
+import { latestConfigObjectVersions } from "../../../config-object-versions.js"
+import {
+  checkSkillFileEntries,
+  checkSkillFiles,
+  sameSkillFiles,
+  selectSkillFilesBySize,
+  skillFilesFromPayload,
+  skillFilesLeftOutMessage,
+  storedSkillFileList,
+  type SkillFileBody,
+  type SkillFileEntry,
+} from "../../../skill-files.js"
+import { storeInlineSkillFiles, storeSkillFileBodies, verifyStoredSkillFiles } from "../../../skill-file-blobs.js"
+import { keysetAfter, keysetPage, type KeysetCursor } from "../../../list-pagination.js"
 import { resolveOrganizationMemberAuthority } from "../../../organization-team-roles.js"
+import { resolveMemberPermissions, resolvePermissionsForMember } from "../../../permissions/resolve.js"
 import { env } from "../../../env.js"
 import { appLogger } from "../../../observability/logger.js"
 import { roleIncludesOwner } from "../../../orgs.js"
 import { redactWorkflowNormalizedPayloadAuthoringDetails } from "../../../workflow-projections.js"
-import { memberFacingMcpConnectionsEnabled } from "../../../capability-sources/external-mcp-rollout.js"
 import { comparablePluginMcpRequirementUrl, marketplaceMcpServerEntries, resolveMarketplacePluginCloudReadiness } from "../../../mcp/marketplace-capabilities.js"
-import { assertPublicUrl } from "../../../capability-sources/url-guard.js"
+import { assertPublicUrl, PrivateUrlError } from "../../../capability-sources/url-guard.js"
 import {
   createExternalMcpConnection,
   deleteExternalMcpConnection,
@@ -103,6 +131,7 @@ import {
   upsertPluginMcpRequirementBinding,
   type PluginMcpRequirementBindingRow,
 } from "../../../mcp/plugin-mcp-requirement-bindings.js"
+import { deleteMcpAppStorage } from "../../../mcp-app-storage/lifecycle.js"
 import { openworkYourConnectionsUrl } from "../../../mcp/connection-navigation.js"
 import {
   declaredPluginMcpAuthType,
@@ -111,7 +140,11 @@ import {
   resolveGithubPluginMcpImportAuthType,
   type PluginMcpAuthType,
 } from "../../../capability-sources/external-mcp-auth-policy.js"
+import { resolveImportedConnectorTarget } from "../../../capability-sources/claude-connector-aliases.js"
+import { NATIVE_OAUTH_PROVIDERS } from "../../../capability-sources/provider-registry.js"
 import type { MemberUsableConnectionFacts } from "../mcp-connections.js"
+import { getOrganizationFeatures } from "../../../features.js"
+import { captureConnectorAdded, captureProductEvent } from "../../../product-analytics.js"
 
 type OrganizationId = PluginArchActorContext["organizationContext"]["organization"]["id"]
 const logger = appLogger.child({ component: "plugin_system_store" })
@@ -176,6 +209,16 @@ type GithubDiscoveryImportPlan = {
   objectType: ConnectorMappingRow["objectType"]
   paths: string[]
   selector: string
+  skillFilesByPath?: Record<string, GithubSkillFolderFile[]>
+}
+
+type GithubSkippedSkill = { path: string; file: string | null; problem: string }
+
+type GithubImportPlanInput = {
+  fileShaByPath?: Record<string, string>
+  mapping: ReturnType<typeof serializeConnectorMapping>
+  paths: string[]
+  skillFilesByPath?: Record<string, GithubSkillFolderFile[]>
 }
 
 type GithubDiscoveryCacheEntry = {
@@ -242,14 +285,27 @@ type PluginMcpConnectionSetup = {
   oauthClient?: { clientId: string; clientSecret?: string }
 }
 
+type GithubPluginMcpImportMapping = {
+  displayName: string
+  kind: "native" | "preset"
+  providerId: string
+}
+
+type GithubPluginMcpImportReuse = {
+  connectionId: string
+  connectionName: string
+}
+
 type GithubPluginMcpImportServer = {
   authType: "oauth" | null
   connectionId: string | null
+  mapsTo: GithubPluginMcpImportMapping | null
   name: string
   pluginKey: string
   pluginName: string
+  reuse: GithubPluginMcpImportReuse | null
   serverKey: string
-  skippedReason: "headers_unsupported" | "invalid_config" | "invalid_url" | "local_unsupported" | "missing_url" | "unsupported_auth" | null
+  skippedReason: "headers_unsupported" | "invalid_config" | "invalid_url" | "local_unsupported" | "missing_url" | "native_connector" | "unsupported_auth" | null
   sourceSchemaVersion: string | null
   sourcePath: string
   supported: boolean
@@ -266,6 +322,8 @@ type GithubPluginMcpImportPlugin = {
 
 type GithubPluginSkillImportSkill = {
   description: string | null
+  files?: SkillFileBody[]
+  filesLeftOut?: string[]
   name: string
   pluginKey: string
   pluginName: string
@@ -275,6 +333,7 @@ type GithubPluginSkillImportSkill = {
   sourceSchemaVersion: string | null
   sourcePath: string
   supported: boolean
+  supportingFileCount?: number
 }
 
 type GithubPluginMcpImportPlan = {
@@ -283,11 +342,13 @@ type GithubPluginMcpImportPlan = {
   marketplace: GithubMarketplaceInfo | null
   plugins: GithubPluginMcpImportPlugin[]
   repositoryFullName: string
+  requiresSkillSelection: boolean
   rootPath: string
   servers: GithubPluginMcpImportServer[]
   skills: GithubPluginSkillImportSkill[]
   sourceSchemaVersion: string | null
   sourceRevisionRef: string
+  treeTruncated: boolean
   warnings: string[]
 }
 
@@ -354,7 +415,7 @@ type GrantTarget = ConfigObjectGrantTarget | MarketplaceGrantTarget | PluginGran
 
 export class PluginArchRouteFailure extends Error {
   constructor(
-    readonly status: 400 | 404 | 409 | 502,
+    readonly status: 400 | 404 | 409 | 413 | 502,
     readonly error: string,
     message: string,
     options?: ErrorOptions,
@@ -436,12 +497,27 @@ function parsePublicGithubPluginUrl(rawUrl: string): PublicGithubPluginTarget {
   }
 }
 
+function publicGithubApiBase() {
+  return (process.env.DEN_PUBLIC_GITHUB_API_BASE?.trim() || "https://api.github.com").replace(/\/+$/, "")
+}
+
+function publicGithubRawBase() {
+  return (process.env.DEN_PUBLIC_GITHUB_RAW_BASE?.trim() || "https://raw.githubusercontent.com").replace(/\/+$/, "")
+}
+
+function publicGithubAuthorization(): Record<string, string> {
+  const { clientId, clientSecret } = env.github
+  if (!clientId || !clientSecret) return {}
+  return { Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}` }
+}
+
 async function requestPublicGithubJson(input: { path: string; allowStatuses?: number[] }) {
-  const response = await fetch(`https://api.github.com${input.path}`, {
+  const response = await fetch(`${publicGithubApiBase()}${input.path}`, {
     headers: {
       Accept: "application/vnd.github+json",
       "User-Agent": "openwork-den-api",
       "X-GitHub-Api-Version": "2022-11-28",
+      ...publicGithubAuthorization(),
     },
   })
   const text = await response.text()
@@ -538,18 +614,50 @@ async function getPublicGithubRepositoryTree(target: PublicGithubPluginTarget): 
   }
 }
 
+const PUBLIC_GITHUB_FETCH_CONCURRENCY = 8
+
+async function mapPublicGithubConcurrently<T, R>(items: T[], mapper: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length)
+  let next = 0
+  const workers = Array.from({ length: Math.min(PUBLIC_GITHUB_FETCH_CONCURRENCY, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next
+      next += 1
+      results[index] = await mapper(items[index])
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
 async function getPublicGithubTextFile(input: { branch: string; discoveryPath: string; snapshot: PublicGithubTreeSnapshot }) {
   const fullPath = input.snapshot.fullPathByDiscoveryPath.get(input.discoveryPath) ?? input.discoveryPath
   const { owner, repo } = publicGithubRepoParts(input.snapshot.repositoryFullName)
-  const response = await requestPublicGithubJson({
-    allowStatuses: [404],
-    path: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${fullPath.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(input.branch)}`,
-  })
-  if (!response.ok) return null
-  if (!isRecord(response.body) || response.body.encoding !== "base64" || typeof response.body.content !== "string") {
-    throw new PluginArchRouteFailure(502, "github_response_incomplete", "GitHub file response was incomplete.")
+  const ref = input.snapshot.headSha || input.branch
+  const response = await fetch(
+    `${publicGithubRawBase()}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${ref.split("/").map(encodeURIComponent).join("/")}/${fullPath.split("/").map(encodeURIComponent).join("/")}`,
+    { headers: { "User-Agent": "openwork-den-api" } },
+  )
+  if (response.status === 404) return null
+  if (!response.ok) {
+    throw new PluginArchRouteFailure(502, "github_request_failed", `GitHub file download failed with status ${response.status}.`)
   }
-  return Buffer.from(response.body.content.replace(/\n/g, ""), "base64").toString("utf8")
+  return await response.text()
+}
+
+async function getPublicGithubFileBytes(input: { branch: string; discoveryPath: string; snapshot: PublicGithubTreeSnapshot }) {
+  const fullPath = input.snapshot.fullPathByDiscoveryPath.get(input.discoveryPath) ?? input.discoveryPath
+  const { owner, repo } = publicGithubRepoParts(input.snapshot.repositoryFullName)
+  const ref = input.snapshot.headSha || input.branch
+  const response = await fetch(
+    `${publicGithubRawBase()}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${ref.split("/").map(encodeURIComponent).join("/")}/${fullPath.split("/").map(encodeURIComponent).join("/")}`,
+    { headers: { "User-Agent": "openwork-den-api" } },
+  )
+  if (response.status === 404) return null
+  if (!response.ok) {
+    throw new PluginArchRouteFailure(502, "github_request_failed", `GitHub file download failed with status ${response.status}.`)
+  }
+  return new Uint8Array(await response.arrayBuffer())
 }
 
 async function getPublicGithubDiscoveryFileTexts(snapshot: PublicGithubTreeSnapshot) {
@@ -564,20 +672,52 @@ async function getPublicGithubDiscoveryFileTexts(snapshot: PublicGithubTreeSnaps
     }
   }
 
-  const fileTextByPath: Record<string, string | null> = {}
-  for (const path of interestingPaths) {
-    fileTextByPath[path] = await getPublicGithubTextFile({
-      branch: snapshot.branch,
-      discoveryPath: path,
-      snapshot,
-    })
+  const paths = [...interestingPaths]
+  const texts = await mapPublicGithubConcurrently(paths, (path) => getPublicGithubTextFile({
+    branch: snapshot.branch,
+    discoveryPath: path,
+    snapshot,
+  }))
+  return Object.fromEntries(paths.map((path, index) => [path, texts[index] ?? null]))
+}
+
+async function skillVersionPayload(input: { organizationId: string; previousPayload?: unknown; value: ConfigObjectInput; allowStoredFileRefs?: boolean }): Promise<Record<string, unknown> | null> {
+  const payload = input.value.normalizedPayloadJson
+  if (payload === undefined) {
+    const kept = await storeInlineSkillFiles(input.organizationId, skillFilesFromPayload(input.previousPayload))
+    return kept.length > 0 ? { files: storedSkillFileList(kept) } : null
   }
-  return fileTextByPath
+  const { files: rawFiles, ...rest } = payload
+  if (rawFiles === undefined) return Object.keys(rest).length > 0 ? rest : null
+  const checked = checkSkillFileEntries(rawFiles, { allowRefs: input.allowStoredFileRefs === true })
+  if ("problem" in checked) {
+    throw new PluginArchRouteFailure(
+      400,
+      "invalid_skill_files",
+      checked.problem.path ? `${checked.problem.message} (${checked.problem.path})` : checked.problem.message,
+    )
+  }
+  if (checked.refs.length > 0) {
+    const verified = await verifyStoredSkillFiles(input.organizationId, checked.refs)
+    if (!verified.ok) {
+      const sample = verified.missing.slice(0, 3).map((entry) => entry.path ?? entry.sha256.slice(0, 12)).join(", ")
+      throw new PluginArchRouteFailure(
+        400,
+        "missing_skill_files",
+        `Missing or damaged skill supporting file(s): ${sample}${verified.missing.length > 3 ? ` (+${verified.missing.length - 3} more)` : ""}.`,
+      )
+    }
+  }
+  if (checked.inline.length > 0) {
+    await storeSkillFileBodies(input.organizationId, checked.inline)
+  }
+  const next = checked.entries.length > 0 ? { ...rest, files: storedSkillFileList(checked.entries) } : rest
+  return Object.keys(next).length > 0 ? next : null
 }
 
 const STANDARD_SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
-function deriveSkillProjection(value: ConfigObjectInput) {
+export function deriveSkillProjection(value: ConfigObjectInput) {
   const rawSourceText = normalizeOptionalString(value.rawSourceText)
   if (!rawSourceText) {
     throw new PluginArchRouteFailure(
@@ -644,7 +784,21 @@ function deriveSkillProjection(value: ConfigObjectInput) {
   }
 }
 
+export const INTERNAL_MCP_APP_WRITE = Symbol("internal-mcp-app-write")
+
+function rejectAuthoredMcpAppWrite(value: Parameters<typeof isAuthoredMcpAppVersion>[0], internal?: typeof INTERNAL_MCP_APP_WRITE) {
+  if (isAuthoredMcpAppVersion(value) && internal !== INTERNAL_MCP_APP_WRITE) {
+    throw new PluginArchRouteFailure(400, "reserved_mcp_app_schema", "Authored MCP Apps must be compiled and published through create_app or update_app.")
+  }
+}
+
 function deriveProjection(input: { objectType: ConfigObjectRow["objectType"]; value: ConfigObjectInput }) {
+  if (input.objectType === "app" && isAuthoredMcpAppVersion(input.value)) {
+    const metadata = input.value.metadata ?? {}
+    const title = clampCodePoints(normalizeOptionalString(typeof metadata.title === "string" ? metadata.title : null) ?? "MCP App", PROJECTION_TITLE_MAX_CHARS)
+    const description = typeof metadata.description === "string" ? clampUtf8Bytes(metadata.description.trim(), PROJECTION_TEXT_MAX_BYTES) || null : null
+    return { title, description, searchText: clampUtf8Bytes([title, description].filter(Boolean).join("\n"), PROJECTION_TEXT_MAX_BYTES) }
+  }
   if (input.objectType === "skill") {
     return deriveSkillProjection(input.value)
   }
@@ -699,30 +853,12 @@ function pageItems<TItem extends { id: string }>(items: TItem[], cursor: string 
 }
 
 async function getLatestVersions(configObjectIds: ConfigObjectId[]) {
-  if (configObjectIds.length === 0) {
-    return new Map<string, ConfigObjectVersionRow>()
-  }
-
-  const rows = await db
-    .select()
-    .from(ConfigObjectVersionTable)
-    .where(inArray(ConfigObjectVersionTable.configObjectId, configObjectIds))
-    .orderBy(desc(ConfigObjectVersionTable.createdAt), desc(ConfigObjectVersionTable.id))
-
-  const latestByObjectId = new Map<string, ConfigObjectVersionRow>()
-  for (const row of rows) {
-    if (!latestByObjectId.has(row.configObjectId)) {
-      latestByObjectId.set(row.configObjectId, row)
-    }
-  }
-
-  return latestByObjectId
+  return latestConfigObjectVersions(configObjectIds)
 }
 
 function serializeVersion(row: ConfigObjectVersionRow) {
-  // Workflow authoring data belongs to the role-aware Workflow management API.
-  // Generic config-object reads must not bypass that boundary for viewers.
   const isCodemodeWorkflowVersion = row.schemaVersion === "codemode-script-v1"
+  const isAuthoredApp = isAuthoredMcpAppVersion(row)
   return {
     configObjectId: row.configObjectId,
     connectorSyncEventId: row.connectorSyncEventId,
@@ -731,10 +867,12 @@ function serializeVersion(row: ConfigObjectVersionRow) {
     createdVia: row.createdVia,
     id: row.id,
     isDeletedVersion: row.isDeletedVersion,
-    normalizedPayloadJson: isCodemodeWorkflowVersion
-      ? redactWorkflowNormalizedPayloadAuthoringDetails(row.normalizedPayloadJson)
-      : row.normalizedPayloadJson,
-    rawSourceText: isCodemodeWorkflowVersion ? null : row.rawSourceText,
+    normalizedPayloadJson: isAuthoredApp
+      ? redactMcpAppRevision(row)
+      : isCodemodeWorkflowVersion
+        ? redactWorkflowNormalizedPayloadAuthoringDetails(row.normalizedPayloadJson)
+        : row.normalizedPayloadJson,
+    rawSourceText: isCodemodeWorkflowVersion || isAuthoredApp ? null : row.rawSourceText,
     schemaVersion: row.schemaVersion,
     sourceRevisionRef: row.sourceRevisionRef,
   }
@@ -750,6 +888,7 @@ function serializeConfigObject(row: ConfigObjectRow, latestVersion: ConfigObject
     currentRelativePath: row.currentRelativePath,
     deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
     description: row.description,
+    externalKey: row.externalKey,
     id: row.id,
     latestVersion: latestVersion ? serializeVersion(latestVersion) : null,
     objectType: row.objectType,
@@ -767,95 +906,6 @@ type PluginMarketplaceSummary = {
   name: string
 }
 
-const DEFAULT_OPENWORK_EXTENSION_MANIFESTS = [
-  {
-    schemaVersion: 1,
-    id: "openwork-browser",
-    name: "OpenWork Browser",
-    description: "Automate the built-in browser panel that stays visible inside OpenWork.",
-    source: { format: "openwork-builtin", origin: "builtin", trusted: true },
-    icon: { src: "/openwork-mark.svg" },
-    composer: { prompt: "Use the OpenWork Browser extension to " },
-    setup: { instructions: "OpenWork Browser is ready by default in desktop workspaces." },
-    resources: [{ type: "opencode-plugin", id: "opencode-chrome-devtools", packageName: "opencode-chrome-devtools", required: true }],
-    contributions: [
-      { type: "settings-panel", ref: "openwork.browser.settings", location: "settings-detail" },
-      { type: "session-side-panel", ref: "openwork.browser.panel", location: "session-right-pane" },
-      { type: "composer-prompt", prompt: "Use the OpenWork Browser extension to ", location: "composer" },
-    ],
-    enablement: [{ type: "toggle-enabled", ref: "openwork-browser", label: "Enabled" }],
-    lifecycle: { reload: ["plugins", "agents"], detection: ["plugin:opencode-chrome-devtools"] },
-    defaultEnabled: true,
-  },
-  {
-    schemaVersion: 1,
-    id: "computer-use",
-    name: "Computer Use",
-    description: "Mac only: control Mac apps through semantic accessibility refs, screenshots, background-safe clicks, keyboard input, and strict mode.",
-    source: { format: "openwork-builtin", origin: "builtin", trusted: true },
-    icon: { src: "/openwork-mark.svg" },
-    composer: { prompt: "Use Computer Use to " },
-    setup: { instructions: "Computer Use is Mac only. Grant Accessibility and Screen Recording permissions, then connect the local MCP server in this workspace." },
-    resources: [
-      { type: "mcp", id: "computer-use-mcp", label: "Computer Use MCP", mcpServerName: "computer-use", command: ["npx", "-y", "@openwork/handsfree", "mcp"], localCommandRef: "openwork.computerUseMcp", required: true },
-      { type: "native-binary", id: "computer-use-native", label: "macOS accessibility runtime", packageName: "@openwork/handsfree", required: true },
-    ],
-    contributions: [
-      { type: "setup-instructions", ref: "openwork.computerUse.setup", location: "settings-detail" },
-      { type: "composer-prompt", prompt: "Use Computer Use to ", location: "composer" },
-    ],
-    enablement: [
-      { type: "mcp-connected", ref: "computer-use", label: "MCP server connected" },
-      { type: "permission-granted", ref: "accessibility", label: "Accessibility permission" },
-      { type: "permission-granted", ref: "screenRecording", label: "Screen Recording permission" },
-    ],
-    lifecycle: { reload: ["mcp"], detection: ["mcp:computer-use"] },
-    platform: ["darwin"],
-  },
-  {
-    schemaVersion: 1,
-    id: "openai-image-gen",
-    name: "OpenAI Image Gen",
-    description: "Generate image artifacts with gpt-image-2.",
-    source: { format: "openwork-builtin", origin: "builtin", trusted: true },
-    icon: { src: "/ext-openai.svg" },
-    composer: { prompt: "Use the OpenAI Image Gen extension to " },
-    setup: { instructions: "Add an OpenAI API key, then agents can generate image artifacts through OpenWork extension actions." },
-    resources: [
-      { type: "secret", id: "openai-api-key", envKey: "OPENAI_API_KEY", required: true },
-      { type: "local-service", id: "openai-image-generation-service", label: "OpenAI image generation", required: true },
-      { type: "tool", id: "openai-image-generate", label: "Image generation", required: true },
-    ],
-    contributions: [
-      { type: "settings-panel", ref: "openwork.imageGen.settings", location: "settings-detail" },
-      { type: "composer-prompt", prompt: "Use the OpenAI Image Gen extension to ", location: "composer" },
-    ],
-    enablement: [{ type: "env-set", ref: "OPENAI_API_KEY", label: "OpenAI API key" }],
-    lifecycle: { reload: ["config"], detection: ["env:OPENAI_API_KEY"] },
-  },
-  {
-    schemaVersion: 1,
-    id: "ollama",
-    name: "Ollama",
-    description: "Local model provider at http://localhost:11434.",
-    source: { format: "openwork-builtin", origin: "builtin", trusted: true },
-    icon: { src: "/ext-ollama.svg" },
-    composer: { prompt: "Use the Ollama extension to " },
-    setup: { instructions: "Run Ollama locally, choose or pull a model, then add it as an OpenCode provider." },
-    resources: [
-      { type: "local-service", id: "ollama-api", label: "Ollama API", description: "http://localhost:11434", required: true },
-      { type: "provider", id: "ollama", providerId: "ollama", packageName: "@ai-sdk/openai-compatible", required: true },
-    ],
-    contributions: [
-      { type: "settings-panel", ref: "openwork.ollama.settings", location: "settings-detail" },
-      { type: "composer-prompt", prompt: "Use the Ollama extension to ", location: "composer" },
-    ],
-    enablement: [{ type: "provider-connected", ref: "ollama", label: "Ollama provider" }],
-    lifecycle: { reload: ["config"], detection: ["provider:ollama"] },
-  },
-] as const
-
-// Render historical seeded records without re-seeding them or reviving local setup.
 const RETIRED_GOOGLE_WORKSPACE_MANIFEST = {
   schemaVersion: 1,
   id: "google-workspace",
@@ -869,10 +919,6 @@ const RETIRED_GOOGLE_WORKSPACE_MANIFEST = {
     { type: "setup-instructions", ref: "openwork.googleWorkspace.setup", location: "settings-detail" },
   ],
 } as const
-
-function defaultOpenWorkManifestForPlugin(row: PluginRow) {
-  return DEFAULT_OPENWORK_EXTENSION_MANIFESTS.find((manifest) => manifest.name === row.name && manifest.description === row.description) ?? null
-}
 
 function extensionResourceTypeForConfigObject(objectType: string) {
   switch (objectType) {
@@ -906,7 +952,7 @@ function serializedPluginSourceFormat(row: PluginRow) {
 function serializePluginExtension(row: PluginRow, componentCounts: Record<string, number>) {
   const builtInManifest = row.name === RETIRED_GOOGLE_WORKSPACE_MANIFEST.name && row.description === RETIRED_GOOGLE_WORKSPACE_MANIFEST.description
     ? RETIRED_GOOGLE_WORKSPACE_MANIFEST
-    : defaultOpenWorkManifestForPlugin(row)
+    : null
   if (builtInManifest) {
     return {
       description: builtInManifest.description,
@@ -971,6 +1017,7 @@ function serializePlugin(row: PluginRow, memberCount?: number, marketplaces: Plu
     createdByOrgMembershipId: row.createdByOrgMembershipId,
     deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
     description: row.description,
+    externalKey: row.externalKey,
     id: row.id,
     extension: serializePluginExtension(row, componentCounts),
     marketplaces,
@@ -1059,8 +1106,8 @@ function serializeConnectorAccount(row: ConnectorAccountRow, creatorName: string
   }
 }
 
-function resolveCreatorName(context: PluginArchActorContext, memberId: string) {
-  const member = context.organizationContext.members.find((entry) => entry.id === memberId)
+function resolveCreatorName(members: readonly CachedOrgMember[], memberId: string) {
+  const member = members.find((entry) => entry.id === memberId)
   if (!member) return null
   return member.user.name?.trim() || member.user.email || null
 }
@@ -1226,12 +1273,6 @@ async function getConnectorSyncEventRow(organizationId: OrganizationId, connecto
   return rows[0]?.event ?? null
 }
 
-// Verifies the target resource exists AND belongs to the caller's active
-// organization, returning 404 otherwise. This must run before any role check on
-// access-grant endpoints: resolvePluginArchResourceRole short-circuits to
-// "manager" for org admins without binding the resource to the org, so without
-// this guard an admin in org A could read/add/revoke grants on org B resources
-// by supplying a foreign resourceId.
 async function ensureResourceInOrganization(context: PluginArchActorContext, target: ResourceTarget) {
   const organizationId = context.organizationContext.organization.id
   if (target.resourceKind === "config_object") {
@@ -1257,9 +1298,6 @@ async function ensureResourceInOrganization(context: PluginArchActorContext, tar
   }
 }
 
-// Validates that a grant's target member/team belong to the caller's active
-// organization, so a manager cannot grant access to a foreign org's member or
-// team id by smuggling it through the request body.
 async function ensureGrantTargetsInOrganization(context: PluginArchActorContext, value: AccessGrantWrite) {
   const organizationId = context.organizationContext.organization.id
 
@@ -1295,20 +1333,13 @@ async function ensureVisibleConfigObject(context: PluginArchActorContext, config
   return row
 }
 
-async function ensureEditablePlugin(
-  context: PluginArchActorContext,
-  pluginId: PluginId,
-  requireFreshSession?: boolean,
-  sessionMaxAgeMs?: number,
-) {
+async function ensureEditablePlugin(context: PluginArchActorContext, pluginId: PluginId) {
   const row = await getPluginRow(context.organizationContext.organization.id, pluginId)
   if (!row) {
     throw new PluginArchRouteFailure(404, "plugin_not_found", "Plugin not found.")
   }
   await requirePluginArchResourceRole({
     context,
-    requireFreshSession,
-    sessionMaxAgeMs,
     resourceId: row.id,
     resourceKind: "plugin",
     role: "editor",
@@ -1370,7 +1401,7 @@ async function upsertGrant(input: ResourceTarget & {
   const organizationId = input.context.organizationContext.organization.id
 
   if (input.resourceKind === "config_object") {
-    const existing = await db
+    const existing = await db.$primary
       .select()
       .from(ConfigObjectAccessGrantTable)
       .where(and(
@@ -1414,7 +1445,7 @@ async function upsertGrant(input: ResourceTarget & {
   }
 
   if (input.resourceKind === "marketplace") {
-    const existing = await db
+    const existing = await db.$primary
       .select()
       .from(MarketplaceAccessGrantTable)
       .where(and(
@@ -1458,7 +1489,7 @@ async function upsertGrant(input: ResourceTarget & {
   }
 
   if (input.resourceKind === "plugin") {
-    const existing = await db
+    const existing = await db.$primary
       .select()
       .from(PluginAccessGrantTable)
       .where(and(
@@ -1501,7 +1532,7 @@ async function upsertGrant(input: ResourceTarget & {
     return serializeAccessGrant({ ...row, removedAt: null })
   }
 
-  const existing = await db
+  const existing = await db.$primary
     .select()
     .from(ConnectorInstanceAccessGrantTable)
     .where(and(
@@ -1653,30 +1684,34 @@ export async function getConfigObjectDetail(context: PluginArchActorContext, con
 
 export async function createConfigObject(input: {
   context: PluginArchActorContext
+  configImportOwnerId?: MemberId
+  allowStoredFileRefs?: boolean
+  externalKey?: string
+  id?: ConfigObjectId
   objectType: ConfigObjectRow["objectType"]
   pluginIds?: PluginId[]
-  requireFreshSession?: boolean
+  sourcePath?: string | null
   sourceMode: ConfigObjectRow["sourceMode"]
   value: ConfigObjectInput
-}) {
+}, internal?: typeof INTERNAL_MCP_APP_WRITE) {
+  rejectAuthoredMcpAppWrite(input.value, internal)
   if (input.sourceMode === "connector") {
     throw new PluginArchRouteFailure(400, "invalid_request", "Connector-managed config objects must be created through connector sync.")
   }
 
-  const targetExposure = await Promise.all((input.pluginIds ?? []).map((pluginId) =>
-    pluginArchResourceHasExpandedAudience({ context: input.context, resourceId: pluginId, resourceKind: "plugin" })))
-  const requireFreshSession = input.requireFreshSession ?? targetExposure.some(Boolean)
   for (const pluginId of input.pluginIds ?? []) {
-    await ensureEditablePlugin(input.context, pluginId, requireFreshSession,
-      input.objectType === "skill" ? CONTENT_EDIT_SESSION_MAX_AGE_MS : undefined)
+    await ensureEditablePlugin(input.context, pluginId)
   }
 
   const now = new Date()
   const projection = deriveProjection({ objectType: input.objectType, value: input.value })
   const organizationId = input.context.organizationContext.organization.id
-  const createdByOrgMembershipId = input.context.organizationContext.currentMember.id
-  const configObjectId = createDenTypeId("configObject")
+  const createdByOrgMembershipId = input.configImportOwnerId ?? input.context.organizationContext.currentMember.id
+  const configObjectId = input.id ?? createDenTypeId("configObject")
   const versionId = createDenTypeId("configObjectVersion")
+  const normalizedPayloadJson = input.objectType === "skill"
+    ? await skillVersionPayload({ organizationId, value: input.value, allowStoredFileRefs: input.allowStoredFileRefs })
+    : input.value.normalizedPayloadJson ?? null
 
   await db.transaction(async (tx) => {
     await tx.insert(ConfigObjectTable).values({
@@ -1684,7 +1719,7 @@ export async function createConfigObject(input: {
       createdByOrgMembershipId,
       currentFileExtension: null,
       currentFileName: null,
-      currentRelativePath: null,
+      currentRelativePath: input.sourcePath ?? null,
       deletedAt: null,
       description: projection.description,
       id: configObjectId,
@@ -1706,7 +1741,7 @@ export async function createConfigObject(input: {
         createdVia: input.sourceMode,
         id: versionId,
         isDeletedVersion: false,
-        normalizedPayloadJson: input.value.normalizedPayloadJson ?? null,
+        normalizedPayloadJson,
         organizationId,
         rawSourceText: normalizeOptionalString(input.value.rawSourceText),
       schemaVersion: normalizeOptionalString(input.value.schemaVersion),
@@ -1749,6 +1784,16 @@ export async function createConfigObject(input: {
     }
   })
 
+  await firstExternalKey({ kind: "config_object", organizationId, id: configObjectId }, projection.title, input.externalKey)
+
+  if (input.objectType === "skill") {
+    captureProductEvent({
+      event: "den_skill_created",
+      organizationId,
+      actor: { userId: input.context.organizationContext.currentMember.userId },
+      properties: { source: input.sourceMode },
+    })
+  }
   return getConfigObjectDetail(input.context, configObjectId)
 }
 
@@ -1794,19 +1839,50 @@ export async function getLatestConfigObjectVersion(input: { context: PluginArchA
   return serializeVersion(rows[0])
 }
 
-export async function createConfigObjectVersion(input: { context: PluginArchActorContext; configObjectId: ConfigObjectId; reason?: string; value: ConfigObjectInput }) {
+async function refuseSourceManagedEdit(row: ConfigObjectRow) {
+  if (row.sourceMode !== "connector" && row.connectorInstanceId === null) return
+  const [instance] = row.connectorInstanceId
+    ? await db.select({ name: ConnectorInstanceTable.name }).from(ConnectorInstanceTable).where(eq(ConnectorInstanceTable.id, row.connectorInstanceId)).limit(1)
+    : []
+  const source = instance?.name ? `"${instance.name}"` : "a connected source"
+  throw new PluginArchRouteFailure(
+    409,
+    "source_managed",
+    `"${row.title}" is synced from ${source} and is read-only here. Change it in the repository: the next sync brings the change to everyone.`,
+  )
+}
+
+export async function createConfigObjectVersion(input: {
+  context: PluginArchActorContext
+  configObjectId: ConfigObjectId
+  allowStoredFileRefs?: boolean
+  reason?: string
+  value: ConfigObjectInput
+}) {
+  rejectAuthoredMcpAppWrite(input.value)
   const row = await getConfigObjectRow(input.context.organizationContext.organization.id, input.configObjectId)
   if (!row) {
     throw new PluginArchRouteFailure(404, "config_object_not_found", "Config object not found.")
   }
-  const requireFreshSession = await pluginArchResourceHasExpandedAudience({ context: input.context, resourceId: row.id, resourceKind: "config_object" })
-  await requirePluginArchResourceRole({
-    context: input.context, requireFreshSession, resourceId: row.id, resourceKind: "config_object", role: "editor",
-    sessionMaxAgeMs: row.objectType === "skill" ? CONTENT_EDIT_SESSION_MAX_AGE_MS : undefined,
-  })
+  if (row.objectType === "app") {
+    const latest = (await getLatestVersions([row.id])).get(row.id)
+    if (latest) rejectAuthoredMcpAppWrite(latest)
+  }
+  await requirePluginArchResourceRole({ context: input.context, resourceId: row.id, resourceKind: "config_object", role: "editor" })
+  await refuseSourceManagedEdit(row)
 
   const now = new Date()
   const projection = deriveProjection({ objectType: row.objectType, value: input.value })
+  const normalizedPayloadJson = row.objectType === "skill"
+    ? await skillVersionPayload({
+      organizationId: row.organizationId,
+      previousPayload: input.value.normalizedPayloadJson === undefined
+        ? (await getLatestVersions([row.id])).get(row.id)?.normalizedPayloadJson
+        : undefined,
+      value: input.value,
+      allowStoredFileRefs: input.allowStoredFileRefs,
+    })
+    : input.value.normalizedPayloadJson ?? null
   await db.transaction(async (tx) => {
     await tx.insert(ConfigObjectVersionTable).values({
       configObjectId: row.id,
@@ -1816,7 +1892,7 @@ export async function createConfigObjectVersion(input: { context: PluginArchActo
       createdVia: row.sourceMode === "connector" ? "connector" : row.sourceMode,
       id: createDenTypeId("configObjectVersion"),
       isDeletedVersion: false,
-      normalizedPayloadJson: input.value.normalizedPayloadJson ?? null,
+      normalizedPayloadJson,
       organizationId: row.organizationId,
       rawSourceText: normalizeOptionalString(input.value.rawSourceText),
       schemaVersion: normalizeOptionalString(input.value.schemaVersion),
@@ -1838,13 +1914,35 @@ export async function createConfigObjectVersion(input: { context: PluginArchActo
   return getConfigObjectDetail(input.context, row.id)
 }
 
+export async function setConfigObjectExternalKey(input: { context: PluginArchActorContext; configObjectId: ConfigObjectId; externalKey: string | null }) {
+  const row = await getConfigObjectRow(input.context.organizationContext.organization.id, input.configObjectId)
+  if (!row) {
+    throw new PluginArchRouteFailure(404, "config_object_not_found", "Config object not found.")
+  }
+  await requirePluginArchResourceRole({ context: input.context, resourceId: row.id, resourceKind: "config_object", role: "manager" })
+  if (input.externalKey !== row.externalKey) {
+    await changeExternalKey({ kind: "config_object", organizationId: row.organizationId, id: row.id }, input.externalKey)
+  }
+  return getConfigObjectDetail(input.context, row.id)
+}
+
+async function firstExternalKey(item: KeyedItem, name: string, wanted: string | undefined): Promise<string | null> {
+  if (wanted && await setExternalKey(item, wanted, { onlyWhenUnset: true })) return wanted
+  return assignDefaultExternalKey(item, name)
+}
+
+async function changeExternalKey(item: KeyedItem, key: string | null) {
+  if (!await setExternalKey(item, key)) {
+    throw new PluginArchRouteFailure(409, "external_key_taken", `Another ${item.kind === "plugin" ? "plugin" : "skill, agent or command"} in this organization already has the key "${key}".`)
+  }
+}
+
 export async function setConfigObjectLifecycle(input: { context: PluginArchActorContext; configObjectId: ConfigObjectId; action: "archive" | "delete" | "restore" }) {
   const row = await getConfigObjectRow(input.context.organizationContext.organization.id, input.configObjectId)
   if (!row) {
     throw new PluginArchRouteFailure(404, "config_object_not_found", "Config object not found.")
   }
-  const requireFreshSession = await pluginArchResourceHasExpandedAudience({ context: input.context, resourceId: row.id, resourceKind: "config_object" })
-  await requirePluginArchResourceRole({ context: input.context, requireFreshSession, resourceId: row.id, resourceKind: "config_object", role: "manager" })
+  await requirePluginArchResourceRole({ context: input.context, resourceId: row.id, resourceKind: "config_object", role: "manager" })
   const now = new Date()
   const patch = input.action === "archive"
     ? { deletedAt: null, status: "archived" as const, updatedAt: now }
@@ -1853,6 +1951,9 @@ export async function setConfigObjectLifecycle(input: { context: PluginArchActor
       : { deletedAt: null, status: "active" as const, updatedAt: now }
 
   await db.update(ConfigObjectTable).set(patch).where(eq(ConfigObjectTable.id, row.id))
+  if (input.action === "delete" && row.objectType === "app") {
+    await deleteMcpAppStorage({ organizationId: row.organizationId, appId: row.id })
+  }
   await syncPluginMcpRequirementAccessForResource({
     context: input.context,
     resourceId: row.id,
@@ -1882,10 +1983,9 @@ export async function listConfigObjectPlugins(input: { context: PluginArchActorC
 
 export async function attachConfigObjectToPlugin(input: { context: PluginArchActorContext; configObjectId: ConfigObjectId; membershipSource?: PluginMembershipRow["membershipSource"]; pluginId: PluginId }) {
   const configObject = await ensureVisibleConfigObject(input.context, input.configObjectId)
-  if (configObject.objectType === "workflow" || configObject.objectType === "script") {
-    // Adding a Workflow to a Plugin can expand its audience through Plugin and
-    // Marketplace grants, so only a Workflow manager may make that sharing
-    // decision. Other config-object membership behavior stays compatible.
+  const authoredApp = configObject.objectType === "app"
+    && isAuthoredMcpAppVersion((await getLatestVersions([configObject.id])).get(configObject.id) ?? {})
+  if (configObject.objectType === "workflow" || configObject.objectType === "script" || authoredApp) {
     await requirePluginArchResourceRole({
       context: input.context,
       resourceId: configObject.id,
@@ -1954,7 +2054,6 @@ export async function listResourceAccess(input: { context: PluginArchActorContex
   await ensureResourceInOrganization(input.context, input)
   await requirePluginArchResourceRole({
     context: input.context,
-    requireFreshSession: false,
     resourceId: input.resourceId,
     resourceKind: input.resourceKind,
     role: "manager",
@@ -2012,7 +2111,7 @@ export async function listTeamEffectivePluginAccess(input: { context: PluginArch
   if (!teams[0]) {
     throw new PluginArchRouteFailure(404, "team_not_found", "Team not found.")
   }
-  if (!isPluginArchOrgAdmin(input.context) && !input.context.memberTeams.some((team) => team.id === input.teamId)) {
+  if (!input.context.memberTeams.some((team) => team.id === input.teamId) && !(await pluginArchHasPermission(input.context, "teams.view"))) {
     throw new PluginArchAuthorizationError(403, "forbidden", "Only organization admins and team members can view this team's plugin access.")
   }
 
@@ -2200,8 +2299,13 @@ const mePluginAccessEdgeOrder: Record<MePluginAccessEdge["kind"], number> = {
   catalog: 5,
 }
 
-async function listMeEffectivePluginAccessWithComponentKinds(input: { context: PluginArchActorContext }) {
+function listMeEffectivePluginAccessWithComponentKinds(input: { context: PluginArchActorContext }) {
+  return requestReadFor(input.context, "me-effective-plugin-access", () => loadMeEffectivePluginAccessWithComponentKinds(input))
+}
+
+async function loadMeEffectivePluginAccessWithComponentKinds(input: { context: PluginArchActorContext }) {
   const organizationId = input.context.organizationContext.organization.id
+  await retireEmptyStarterPlugins(organizationId)
   const memberId = input.context.organizationContext.currentMember.id
   const teamIds = input.context.memberTeams.map((team) => team.id)
   const activePlugins = await db
@@ -2443,27 +2547,6 @@ export async function listMeLibraryPluginItems(input: { context: PluginArchActor
   }))
 }
 
-function memberConnectionState(connection: MemberUsableConnectionFacts) {
-  if (
-    connection.setupRequired
-    || connection.issuerReviewRequired
-    || connection.reconnectActionOwner === "organization_admin"
-    || connection.authPolicyConfirmed === false
-    || connection.authTypeMismatch
-    || (connection.oauthClientRequired && !connection.oauthClientConfigured)
-    || (connection.credentialMode === "shared" && !connection.connectedForMe)
-  ) {
-    return "needs_admin_setup"
-  }
-  if (connection.credentialMode === "per_member" && (!connection.connectedForMe || connection.needsReconnect)) {
-    return "needs_signin"
-  }
-  if (connection.connectedForMe || (connection.credentialMode === "shared" && connection.connected)) {
-    return "connected"
-  }
-  return "available"
-}
-
 export async function listMeLibraryConnectionItems(input: {
   connections: MemberUsableConnectionFacts[]
   context: PluginArchActorContext
@@ -2539,7 +2622,7 @@ export async function listMeLibraryConnectionItems(input: {
       description: null,
       transport: connection.nativeProviderKey !== null ? "native" : "mcp",
       provider: connection.nativeProviderKey,
-      state: memberConnectionState(connection),
+      state: deriveConnectionState(connection).member,
       connectedAt: connection.connectedAt,
       edges,
     }
@@ -2549,7 +2632,7 @@ export async function listMeLibraryConnectionItems(input: {
 export async function createResourceAccessGrant(input: { context: PluginArchActorContext; value: AccessGrantWrite } & ResourceTarget) {
   await ensureResourceInOrganization(input.context, input)
   await requirePluginArchResourceRole({ context: input.context, resourceId: input.resourceId, resourceKind: input.resourceKind, role: "manager" })
-  if (input.value.orgWide === true && !isPluginArchOrgAdmin(input.context)) {
+  if (input.value.orgWide === true && !(await pluginArchHasPermission(input.context, "sharing.share_org_wide"))) {
     throw new PluginArchAuthorizationError(403, "forbidden", "Only organization owners and admins can grant org-wide access.")
   }
   await ensureGrantTargetsInOrganization(input.context, input.value)
@@ -2594,41 +2677,151 @@ async function collectPluginMarketplaces(organizationId: PluginRow["organization
   return byPlugin
 }
 
-export async function listPlugins(input: { context: PluginArchActorContext; cursor?: string; limit?: number; q?: string; status?: PluginRow["status"] }) {
-  const rows = await db
-    .select()
-    .from(PluginTable)
-    .where(eq(PluginTable.organizationId, input.context.organizationContext.organization.id))
-    .orderBy(desc(PluginTable.updatedAt), desc(PluginTable.id))
-
-  const memberships = await db
-    .select({ pluginId: PluginConfigObjectTable.pluginId, count: PluginConfigObjectTable.id })
-    .from(PluginConfigObjectTable)
-    .where(isNull(PluginConfigObjectTable.removedAt))
-
-  const counts = memberships.reduce((accumulator, row) => {
-    accumulator.set(row.pluginId, (accumulator.get(row.pluginId) ?? 0) + 1)
-    return accumulator
-  }, new Map<string, number>())
-
-  const marketplaceMembers = await collectPluginMarketplaces(
-    input.context.organizationContext.organization.id,
-    rows.map((row) => row.id),
-  )
-
-  const visible: ReturnType<typeof serializePlugin>[] = []
-  for (const row of rows) {
-    const role = await resolvePluginArchResourceRole({ context: input.context, resourceId: row.id, resourceKind: "plugin" })
-    if (!role) continue
-    if (input.status && row.status !== input.status) continue
-    if (input.q) {
-      const haystack = `${row.name}\n${row.description ?? ""}`.toLowerCase()
-      if (!haystack.includes(input.q.toLowerCase())) continue
-    }
-    visible.push(serializePlugin(row, counts.get(row.id) ?? 0, marketplaceMembers.get(row.id) ?? []))
+async function countPluginMemberships(pluginIds: PluginId[]) {
+  const counts = new Map<PluginId, number>()
+  if (pluginIds.length === 0) {
+    return counts
   }
 
-  return pageItems(visible, input.cursor, input.limit)
+  const rows = await db
+    .select({ pluginId: PluginConfigObjectTable.pluginId, count: count() })
+    .from(PluginConfigObjectTable)
+    .where(and(inArray(PluginConfigObjectTable.pluginId, pluginIds), isNull(PluginConfigObjectTable.removedAt)))
+    .groupBy(PluginConfigObjectTable.pluginId)
+  for (const row of rows) counts.set(row.pluginId, row.count)
+  return counts
+}
+
+async function listActivePluginAccessGrants(organizationId: PluginRow["organizationId"], pluginIds: PluginId[]) {
+  const byPlugin = new Map<PluginId, ReturnType<typeof serializeAccessGrant>[]>()
+  if (pluginIds.length === 0) {
+    return byPlugin
+  }
+
+  const rows = await db
+    .select()
+    .from(PluginAccessGrantTable)
+    .where(and(
+      eq(PluginAccessGrantTable.organizationId, organizationId),
+      inArray(PluginAccessGrantTable.pluginId, pluginIds),
+      isNull(PluginAccessGrantTable.removedAt),
+    ))
+    .orderBy(desc(PluginAccessGrantTable.createdAt))
+  for (const row of rows) {
+    const existing = byPlugin.get(row.pluginId) ?? []
+    existing.push(serializeAccessGrant(row))
+    byPlugin.set(row.pluginId, existing)
+  }
+  return byPlugin
+}
+
+function pluginAudienceCondition(organizationId: OrganizationId, memberId?: MemberId, teamId?: TeamId | SQL): SQL {
+  const grantAudience = (orgWide: typeof PluginAccessGrantTable.orgWide | typeof MarketplaceAccessGrantTable.orgWide, grantMember: typeof PluginAccessGrantTable.orgMembershipId | typeof MarketplaceAccessGrantTable.orgMembershipId, grantTeam: typeof PluginAccessGrantTable.teamId | typeof MarketplaceAccessGrantTable.teamId) => {
+    if (memberId) {
+      return sql`(${orgWide} = true OR ${grantMember} = ${memberId} OR ${grantTeam} IN (
+        SELECT ${TeamMemberTable.teamId} FROM ${TeamMemberTable}
+        INNER JOIN ${TeamTable} ON ${TeamTable.id} = ${TeamMemberTable.teamId}
+        WHERE ${TeamMemberTable.orgMembershipId} = ${memberId} AND ${TeamTable.organizationId} = ${organizationId}
+      ))`
+    }
+    return sql`(${orgWide} = true OR ${grantTeam} = ${teamId})`
+  }
+  return sql`(
+    ${memberId ? sql`${PluginTable.createdByOrgMembershipId} = ${memberId} OR` : sql``}
+    EXISTS (SELECT 1 FROM ${PluginAccessGrantTable}
+      WHERE ${PluginAccessGrantTable.pluginId} = ${PluginTable.id}
+        AND ${PluginAccessGrantTable.organizationId} = ${organizationId}
+        AND ${PluginAccessGrantTable.removedAt} IS NULL
+        AND ${grantAudience(PluginAccessGrantTable.orgWide, PluginAccessGrantTable.orgMembershipId, PluginAccessGrantTable.teamId)})
+    OR EXISTS (SELECT 1 FROM ${MarketplacePluginTable}
+      INNER JOIN ${MarketplaceTable} ON ${MarketplaceTable.id} = ${MarketplacePluginTable.marketplaceId}
+      INNER JOIN ${MarketplaceAccessGrantTable} ON ${MarketplaceAccessGrantTable.marketplaceId} = ${MarketplacePluginTable.marketplaceId}
+      WHERE ${MarketplacePluginTable.pluginId} = ${PluginTable.id}
+        AND ${MarketplacePluginTable.organizationId} = ${organizationId}
+        AND ${MarketplacePluginTable.removedAt} IS NULL
+        AND ${MarketplaceTable.organizationId} = ${organizationId}
+        AND ${MarketplaceAccessGrantTable.organizationId} = ${organizationId}
+        AND ${MarketplaceAccessGrantTable.removedAt} IS NULL
+        AND ${grantAudience(MarketplaceAccessGrantTable.orgWide, MarketplaceAccessGrantTable.orgMembershipId, MarketplaceAccessGrantTable.teamId)})
+  )`
+}
+
+async function memberManagesAllSharedResources(input: { organizationId: OrganizationId; memberId: MemberId; role: string; joined: boolean }) {
+  if (roleIncludesOwner(input.role)) return true
+  const permissions = input.joined
+    ? await resolvePermissionsForMember({ organizationId: input.organizationId, memberId: input.memberId })
+    : await resolveMemberPermissions({
+      organizationId: input.organizationId,
+      memberId: input.memberId,
+      isOwner: false,
+      directRole: input.role,
+      adminTeamIds: [],
+      teamIds: [],
+    })
+  return permissions.has("sharing.manage_all")
+}
+
+export async function listPlugins(input: { context: PluginArchActorContext; cursor?: KeysetCursor; includeAccess?: boolean; includeTotal?: boolean; includeFacets?: boolean; limit?: number; q?: string; name?: string; status?: PluginRow["status"]; teamId?: TeamId; memberId?: MemberId; ownerId?: MemberId }) {
+  const organizationId = input.context.organizationContext.organization.id
+  await retireEmptyStarterPlugins(organizationId)
+  const limit = input.limit ?? 50
+  const [targetMember] = input.memberId ? await db.select({ role: MemberTable.role, userId: MemberTable.userId }).from(MemberTable).where(and(
+    eq(MemberTable.id, input.memberId), eq(MemberTable.organizationId, organizationId), isNull(MemberTable.removedAt),
+  )).limit(1) : []
+  const [targetTeam] = input.teamId ? await db.select({ id: TeamTable.id }).from(TeamTable).where(and(
+    eq(TeamTable.id, input.teamId), eq(TeamTable.organizationId, organizationId),
+  )).limit(1) : []
+  if ((input.memberId && !targetMember) || (input.teamId && !targetTeam)) return { items: [], nextCursor: null, ...(input.includeTotal ? { total: 0 } : {}) }
+  const adminAudience = input.memberId && targetMember
+    ? await memberManagesAllSharedResources({ organizationId, memberId: input.memberId, role: targetMember.role, joined: Boolean(targetMember.userId) })
+    : false
+  const audience = adminAudience ? undefined : input.memberId || input.teamId
+    ? pluginAudienceCondition(organizationId, input.memberId, input.teamId)
+    : undefined
+  const caller = await canManageAllPluginArchResources(input.context)
+    ? undefined
+    : pluginAudienceCondition(organizationId, input.context.organizationContext.currentMember.id)
+  const baseFilters = and(
+    eq(PluginTable.organizationId, organizationId),
+    input.status ? eq(PluginTable.status, input.status) : undefined,
+    input.q ? sql`(INSTR(LOWER(${PluginTable.name}), LOWER(${input.q})) > 0 OR INSTR(LOWER(COALESCE(${PluginTable.description}, '')), LOWER(${input.q})) > 0)` : undefined,
+    input.name ? sql`INSTR(LOWER(${PluginTable.name}), LOWER(${input.name})) > 0` : undefined,
+    caller,
+  )
+  const ownerFilter = input.ownerId ? eq(PluginTable.createdByOrgMembershipId, input.ownerId) : undefined
+  const filters = and(baseFilters, audience, ownerFilter)
+  const [rows, totalRows, teamCounts, ownerCounts] = await Promise.all([
+    db.select().from(PluginTable)
+      .where(and(filters, input.cursor ? keysetAfter({ at: PluginTable.updatedAt, id: PluginTable.id }, input.cursor) : undefined))
+      .orderBy(desc(PluginTable.updatedAt), desc(PluginTable.id))
+      .limit(limit + 1),
+    input.includeTotal ? db.select({ total: count() }).from(PluginTable).where(filters) : Promise.resolve([]),
+    input.includeFacets ? db.select({ id: TeamTable.id, count: count(PluginTable.id) }).from(TeamTable)
+      .leftJoin(PluginTable, and(baseFilters, ownerFilter, pluginAudienceCondition(organizationId, undefined, sql`${TeamTable.id}`)))
+      .where(eq(TeamTable.organizationId, organizationId)).groupBy(TeamTable.id) : Promise.resolve([]),
+    input.includeFacets ? db.select({ id: PluginTable.createdByOrgMembershipId, count: count() }).from(PluginTable)
+      .where(and(baseFilters, audience)).groupBy(PluginTable.createdByOrgMembershipId) : Promise.resolve([]),
+  ])
+  const page = keysetPage(rows, limit, (row) => ({ at: row.updatedAt, id: row.id }))
+  const pageIds = page.items.map((row) => row.id)
+  const roles = await resolvePluginArchPluginRoles(input.context, pageIds)
+  const managedIds = pageIds.filter((pluginId) => roles.get(pluginId) === "manager")
+
+  const [counts, marketplaceMembers, access] = await Promise.all([
+    countPluginMemberships(pageIds),
+    collectPluginMarketplaces(organizationId, pageIds),
+    input.includeAccess ? listActivePluginAccessGrants(organizationId, managedIds) : null,
+  ])
+
+  return {
+    items: page.items.map((row) => {
+      const plugin = serializePlugin(row, counts.get(row.id) ?? 0, marketplaceMembers.get(row.id) ?? [])
+      return access && roles.get(row.id) === "manager" ? { ...plugin, access: access.get(row.id) ?? [] } : plugin
+    }),
+    nextCursor: page.nextCursor,
+    ...(input.includeTotal ? { total: totalRows[0]?.total ?? 0 } : {}),
+    ...(input.includeFacets ? { teamCounts, ownerCounts } : {}),
+  }
 }
 
 export async function getPluginDetail(context: PluginArchActorContext, pluginId: PluginId) {
@@ -2640,12 +2833,16 @@ export async function getPluginDetail(context: PluginArchActorContext, pluginId:
 
 export async function createPlugin(input: {
   context: PluginArchActorContext
+  configImportOwnerId?: MemberId
   description?: string | null
+  externalKey?: string
+  id?: PluginId
   name: string
   sourceFormat?: string | null
   sourceRepositoryUrl?: string | null
   sourceSchemaVersion?: string | null
 }) {
+  const createdByOrgMembershipId = input.configImportOwnerId ?? input.context.organizationContext.currentMember.id
   const now = new Date()
   const name = input.name.trim()
   const existing = await db
@@ -2653,7 +2850,7 @@ export async function createPlugin(input: {
     .from(PluginTable)
     .where(and(
       eq(PluginTable.organizationId, input.context.organizationContext.organization.id),
-      eq(PluginTable.createdByOrgMembershipId, input.context.organizationContext.currentMember.id),
+      eq(PluginTable.createdByOrgMembershipId, createdByOrgMembershipId),
       eq(PluginTable.name, name),
       eq(PluginTable.status, "active"),
       isNull(PluginTable.deletedAt),
@@ -2667,10 +2864,11 @@ export async function createPlugin(input: {
 
   const row = {
     createdAt: now,
-    createdByOrgMembershipId: input.context.organizationContext.currentMember.id,
+    createdByOrgMembershipId,
     deletedAt: null,
     description: normalizeOptionalString(input.description ?? undefined),
-    id: createDenTypeId("plugin"),
+    externalKey: null,
+    id: input.id ?? createDenTypeId("plugin"),
     name,
     organizationId: input.context.organizationContext.organization.id,
     sourceFormat: normalizeOptionalString(input.sourceFormat ?? undefined),
@@ -2684,10 +2882,10 @@ export async function createPlugin(input: {
     await tx.insert(PluginTable).values(row)
     await tx.insert(PluginAccessGrantTable).values({
       createdAt: now,
-      createdByOrgMembershipId: input.context.organizationContext.currentMember.id,
+      createdByOrgMembershipId,
       id: createDenTypeId("pluginAccessGrant"),
       organizationId: input.context.organizationContext.organization.id,
-      orgMembershipId: input.context.organizationContext.currentMember.id,
+      orgMembershipId: createdByOrgMembershipId,
       orgWide: false,
       pluginId: row.id,
       role: "manager",
@@ -2695,7 +2893,7 @@ export async function createPlugin(input: {
     })
   })
 
-  return serializePlugin(row, 0)
+  return serializePlugin({ ...row, externalKey: await firstExternalKey({ kind: "plugin", organizationId: row.organizationId, id: row.id }, name, input.externalKey) }, 0)
 }
 
 function pluginMcpConnectionSetupInput(setup: PluginMcpConnectionSetup) {
@@ -2707,13 +2905,6 @@ function pluginMcpConnectionSetupInput(setup: PluginMcpConnectionSetup) {
   }
 }
 
-/**
- * A plugin whose inline MCP connection setup failed must not survive as an
- * active plugin with a half-configured server: the creator would see the
- * failure, fix the credentials, and then hit a duplicate-name conflict on
- * retry. Mirror the GitHub import path instead — drop the bindings and the
- * connections this attempt created, then archive the plugin.
- */
 async function rollbackPluginMcpConnectionSetup(input: { context: PluginArchActorContext; pluginId: PluginId }) {
   const organizationId = input.context.organizationContext.organization.id
   const bindings = await pluginMcpRequirementBindingsForResource({ organizationId, resourceId: input.pluginId, resourceKind: "plugin" }).catch(() => [])
@@ -2734,7 +2925,7 @@ export async function createPluginBundle(input: {
   orgWide?: boolean
   sourceRepositoryUrl?: string | null
 }) {
-  if (input.orgWide === true && !isPluginArchOrgAdmin(input.context)) {
+  if (input.orgWide === true && !(await pluginArchHasPermission(input.context, "sharing.share_org_wide"))) {
     throw new PluginArchAuthorizationError(403, "forbidden", "Only organization owners and admins can create org-wide plugins.")
   }
 
@@ -2745,10 +2936,8 @@ export async function createPluginBundle(input: {
     value: ConfigObjectInput
   }> = []
   for (const component of input.components ?? []) {
+    if (component.value) rejectAuthoredMcpAppWrite(component.value)
     if (component.connectionId !== undefined) {
-      if (!isPluginArchOrgAdmin(input.context)) {
-        throw new PluginArchAuthorizationError(403, "forbidden", "Only organization owners and admins can bind plugin MCP servers to organization connections.")
-      }
       if (component.type !== "mcp") {
         throw new PluginArchRouteFailure(400, "invalid_request", "connectionId is only allowed on mcp components.")
       }
@@ -2767,6 +2956,9 @@ export async function createPluginBundle(input: {
       })
       if (!connection || connection.kind !== "external_mcp") {
         throw new PluginArchRouteFailure(404, "mcp_connection_not_found", "That connector was not found in this organization.")
+      }
+      if (connection.createdByOrgMembershipId !== input.context.organizationContext.currentMember.id && !(await pluginArchHasPermission(input.context, "connections.manage"))) {
+        throw new PluginArchAuthorizationError(403, "forbidden", "Only organization owners and admins can bind plugin MCP servers to organization connections.")
       }
       const value: ConfigObjectInput = {
         normalizedPayloadJson: connectionBackedMcpPayload({
@@ -2793,7 +2985,7 @@ export async function createPluginBundle(input: {
     }
     deriveProjection({ objectType: component.type, value: component.value })
     if (component.connection) {
-      if (!isPluginArchOrgAdmin(input.context)) {
+      if (!(await pluginArchHasPermission(input.context, "connections.manage"))) {
         throw new PluginArchAuthorizationError(403, "forbidden", "Only organization owners and admins can configure plugin MCP connections.")
       }
       validatePluginMcpRequirementAuth(pluginMcpConnectionSetupInput(component.connection))
@@ -2802,7 +2994,6 @@ export async function createPluginBundle(input: {
   }
 
   if (input.marketplaceId) {
-    // Validate the publish target before creating anything so a bad marketplace cannot leave an orphan plugin.
     await ensureEditableMarketplace(input.context, input.marketplaceId)
   }
 
@@ -2815,7 +3006,6 @@ export async function createPluginBundle(input: {
       context: input.context,
       objectType: component.type,
       pluginIds: [plugin.id],
-      requireFreshSession: false,
       sourceMode: "cloud",
       value: component.value,
     })
@@ -2852,8 +3042,6 @@ export async function createPluginBundle(input: {
     await attachPluginToMarketplace({ context: input.context, marketplaceId: input.marketplaceId, pluginId: plugin.id })
   }
 
-  // Grants and the collection are in place, so the derived connection access
-  // is complete the moment each server is configured.
   try {
     for (const pending of pendingConnections) {
       for (const serverName of pending.serverNames) {
@@ -2887,9 +3075,11 @@ export async function createPluginBundle(input: {
   return getPluginDetail(input.context, plugin.id)
 }
 
-export async function updatePlugin(input: { context: PluginArchActorContext; description?: string | null; name?: string; pluginId: PluginId }) {
-  const requireFreshSession = await pluginArchResourceHasExpandedAudience({ context: input.context, resourceId: input.pluginId, resourceKind: "plugin" })
-  const row = await ensureEditablePlugin(input.context, input.pluginId, requireFreshSession, CONTENT_EDIT_SESSION_MAX_AGE_MS)
+export async function updatePlugin(input: { context: PluginArchActorContext; description?: string | null; externalKey?: string | null; name?: string; pluginId: PluginId }) {
+  const row = await ensureEditablePlugin(input.context, input.pluginId)
+  if (input.externalKey !== undefined && input.externalKey !== row.externalKey) {
+    await changeExternalKey({ kind: "plugin", organizationId: row.organizationId, id: row.id }, input.externalKey)
+  }
   const updatedAt = new Date()
   await db.update(PluginTable).set({
     description: input.description === undefined ? row.description : normalizeOptionalString(input.description ?? undefined),
@@ -2901,8 +3091,7 @@ export async function updatePlugin(input: { context: PluginArchActorContext; des
 
 export async function setPluginLifecycle(input: { action: "archive" | "restore"; context: PluginArchActorContext; pluginId: PluginId }) {
   const row = await ensureVisiblePlugin(input.context, input.pluginId)
-  const requireFreshSession = await pluginArchResourceHasExpandedAudience({ context: input.context, resourceId: row.id, resourceKind: "plugin" })
-  await requirePluginArchResourceRole({ context: input.context, requireFreshSession, resourceId: row.id, resourceKind: "plugin", role: "manager" })
+  await requirePluginArchResourceRole({ context: input.context, resourceId: row.id, resourceKind: "plugin", role: "manager" })
   const updatedAt = new Date()
   await db.update(PluginTable).set({
     deletedAt: input.action === "archive" ? row.deletedAt : null,
@@ -2923,10 +3112,44 @@ export async function listPluginMemberships(input: { context: PluginArchActorCon
     .select()
     .from(PluginConfigObjectTable)
     .where(input.onlyActive ? and(eq(PluginConfigObjectTable.pluginId, input.pluginId), isNull(PluginConfigObjectTable.removedAt)) : eq(PluginConfigObjectTable.pluginId, input.pluginId))
-    .orderBy(desc(PluginConfigObjectTable.createdAt))
+    .orderBy(desc(PluginConfigObjectTable.createdAt), desc(PluginConfigObjectTable.id))
 
+  return { items: await serializePluginMemberships(memberships, input), nextCursor: null }
+}
+
+export async function listResolvedPlugins(input: { context: PluginArchActorContext; pluginIds: PluginId[] }) {
+  const pluginIds = [...new Set(input.pluginIds)]
+  const roles = await resolvePluginArchPluginRoles(input.context, pluginIds)
+  const visibleIds = pluginIds.filter((pluginId) => roles.has(pluginId))
+  const hiddenIds = pluginIds.filter((pluginId) => !roles.has(pluginId))
+  const existingHiddenIds = new Set(hiddenIds.length === 0 ? [] : (await db
+    .select({ id: PluginTable.id })
+    .from(PluginTable)
+    .where(and(eq(PluginTable.organizationId, input.context.organizationContext.organization.id), inArray(PluginTable.id, hiddenIds))))
+    .map((row) => row.id))
+
+  const memberships = visibleIds.length === 0 ? [] : await db
+    .select()
+    .from(PluginConfigObjectTable)
+    .where(and(inArray(PluginConfigObjectTable.pluginId, visibleIds), isNull(PluginConfigObjectTable.removedAt)))
+    .orderBy(desc(PluginConfigObjectTable.createdAt), desc(PluginConfigObjectTable.id))
+  const items = await serializePluginMemberships(memberships, { includeConfigObjects: true, legacyWorkflowObjectType: true, onlyActive: true })
+
+  const plugins: Record<string, { items: typeof items; nextCursor: null }> = {}
+  for (const pluginId of visibleIds) plugins[pluginId] = { items: [], nextCursor: null }
+  for (const item of items) plugins[item.pluginId]?.items.push(item)
+  const failures: Record<string, { status: 403 | 404; error: string; message: string }> = {}
+  for (const pluginId of hiddenIds) {
+    failures[pluginId] = existingHiddenIds.has(pluginId)
+      ? { status: 403, error: "forbidden", message: "Missing viewer access for plugin." }
+      : { status: 404, error: "plugin_not_found", message: "Plugin not found." }
+  }
+  return { plugins, failures }
+}
+
+async function serializePluginMemberships(memberships: PluginMembershipRow[], input: { includeConfigObjects?: boolean; legacyWorkflowObjectType?: boolean; onlyActive?: boolean }) {
   if (!input.includeConfigObjects) {
-    return { items: memberships.map((membership) => serializeMembership(membership)), nextCursor: null }
+    return memberships.map((membership) => serializeMembership(membership))
   }
 
   const configObjects = await db.select().from(ConfigObjectTable).where(inArray(ConfigObjectTable.id, memberships.map((membership) => membership.configObjectId)))
@@ -2944,7 +3167,7 @@ export async function listPluginMemberships(input: { context: PluginArchActorCon
       ? { ...serialized, objectType: "script" }
       : serialized]
   }))
-  return { items: resolvedMemberships.map((membership) => serializeMembership(membership, byId.get(membership.configObjectId))), nextCursor: null }
+  return resolvedMemberships.map((membership) => serializeMembership(membership, byId.get(membership.configObjectId)))
 }
 
 export async function addPluginMembership(input: { configObjectId: ConfigObjectId; context: PluginArchActorContext; membershipSource?: PluginMembershipRow["membershipSource"]; pluginId: PluginId }) {
@@ -2956,8 +3179,11 @@ export async function removePluginMembership(input: { configObjectId: ConfigObje
 }
 
 export async function listMarketplaces(input: { context: PluginArchActorContext; cursor?: string; limit?: number; q?: string; status?: MarketplaceRow["status"] }) {
-  await ensureDefaultOpenWorkMarketplace(input.context)
+  if (await ensureDefaultOpenWorkMarketplace(input.context)) return withPrimaryReads(() => listSeededMarketplaces(input))
+  return listSeededMarketplaces(input)
+}
 
+async function listSeededMarketplaces(input: Parameters<typeof listMarketplaces>[0]) {
   const rows = await db
     .select()
     .from(MarketplaceTable)
@@ -2997,7 +3223,7 @@ export async function listMarketplaces(input: { context: PluginArchActorContext;
 async function ensureDefaultOpenWorkMarketplace(context: PluginArchActorContext) {
   const organizationId = context.organizationContext.organization.id
   if (await defaultOpenWorkMarketplaceSeedComplete(organizationId)) {
-    return
+    return false
   }
 
   await db.transaction(async (tx) => {
@@ -3010,23 +3236,10 @@ async function ensureDefaultOpenWorkMarketplace(context: PluginArchActorContext)
     if (!organization) throw new Error("Organization not found while provisioning default marketplaces.")
 
     const now = new Date()
-    const anthropicMarketplace = await ensureDefaultMarketplace({
-      context,
-      createdAt: now,
-      database: tx,
-      description: DEFAULT_ANTHROPIC_MARKETPLACE_DESCRIPTION,
-      logoUrl: DEFAULT_ANTHROPIC_MARKETPLACE_LOGO_URL,
-      name: DEFAULT_ANTHROPIC_MARKETPLACE_NAME,
-    })
-    await ensureDefaultMarketplacePlugins({
-      context,
-      createdAt: now,
-      database: tx,
-      entries: DEFAULT_ANTHROPIC_STARTER_PLUGINS,
-      marketplaceId: anthropicMarketplace.id,
-    })
+    await retireStarterPlaceholders({ database: tx, organizationId, retiredAt: now })
+    await retireDefaultOpenWorkPlugins({ database: tx, organizationId, retiredAt: now })
 
-    const marketplace = await ensureDefaultMarketplace({
+    await ensureDefaultMarketplace({
       context,
       createdAt: now,
       database: tx,
@@ -3034,40 +3247,34 @@ async function ensureDefaultOpenWorkMarketplace(context: PluginArchActorContext)
       logoUrl: DEFAULT_OPENWORK_MARKETPLACE_LOGO_URL,
       name: DEFAULT_OPENWORK_MARKETPLACE_NAME,
     })
-    await ensureDefaultMarketplacePlugins({
-      context,
-      createdAt: now,
-      database: tx,
-      entries: DEFAULT_OPENWORK_EXTENSION_MANIFESTS.map((manifest) => ({ description: manifest.description, name: manifest.name })),
-      marketplaceId: marketplace.id,
-    })
   })
+  return true
 }
 
 async function defaultOpenWorkMarketplaceSeedComplete(organizationId: OrganizationId) {
+  const retirable = await findRetirableStarterPlaceholders(db, organizationId)
+  if (retirable.memberships.length > 0 || retirable.emptyMarketplaceIds.length > 0) {
+    return false
+  }
+  if ((await findRetirableDefaultOpenWorkPluginIds(db, organizationId)).length > 0) {
+    return false
+  }
+
   const defaultMarketplaces = await db
     .select({ id: MarketplaceTable.id, logoUrl: MarketplaceTable.logoUrl, name: MarketplaceTable.name })
     .from(MarketplaceTable)
     .where(and(
       eq(MarketplaceTable.organizationId, organizationId),
-      inArray(MarketplaceTable.name, [DEFAULT_ANTHROPIC_MARKETPLACE_NAME, DEFAULT_OPENWORK_MARKETPLACE_NAME]),
+      eq(MarketplaceTable.name, DEFAULT_OPENWORK_MARKETPLACE_NAME),
       eq(MarketplaceTable.status, "active"),
       isNull(MarketplaceTable.deletedAt),
     ))
-  const marketplaceIdByName = new Map(defaultMarketplaces.map((marketplace) => [marketplace.name, marketplace.id]))
-  const anthropicMarketplaceId = marketplaceIdByName.get(DEFAULT_ANTHROPIC_MARKETPLACE_NAME)
-  const openWorkMarketplaceId = marketplaceIdByName.get(DEFAULT_OPENWORK_MARKETPLACE_NAME)
-  if (!anthropicMarketplaceId || !openWorkMarketplaceId) {
-    return false
-  }
-  if (!defaultMarketplaces.some((marketplace) => marketplace.name === DEFAULT_ANTHROPIC_MARKETPLACE_NAME && marketplace.logoUrl === DEFAULT_ANTHROPIC_MARKETPLACE_LOGO_URL)) {
-    return false
-  }
-  if (!defaultMarketplaces.some((marketplace) => marketplace.name === DEFAULT_OPENWORK_MARKETPLACE_NAME && marketplace.logoUrl === DEFAULT_OPENWORK_MARKETPLACE_LOGO_URL)) {
+  const openWorkMarketplaceId = defaultMarketplaces.find((marketplace) => marketplace.logoUrl === DEFAULT_OPENWORK_MARKETPLACE_LOGO_URL)?.id
+  if (!openWorkMarketplaceId) {
     return false
   }
 
-  const marketplaceIds = [anthropicMarketplaceId, openWorkMarketplaceId]
+  const marketplaceIds = [openWorkMarketplaceId]
   const marketplaceGrantRows = await db
     .select({ marketplaceId: MarketplaceAccessGrantTable.marketplaceId, role: MarketplaceAccessGrantTable.role })
     .from(MarketplaceAccessGrantTable)
@@ -3079,149 +3286,143 @@ async function defaultOpenWorkMarketplaceSeedComplete(organizationId: Organizati
       isNull(MarketplaceAccessGrantTable.removedAt),
     ))
   const marketplaceGrants = new Set(marketplaceGrantRows.map((grant) => grant.marketplaceId))
-  if (!marketplaceIds.every((marketplaceId) => marketplaceGrants.has(marketplaceId))) {
-    return false
+  return marketplaceIds.every((marketplaceId) => marketplaceGrants.has(marketplaceId))
+}
+
+async function retireEmptyStarterPlugins(organizationId: OrganizationId) {
+  const retirable = await findRetirableStarterPlaceholders(db, organizationId)
+  if (retirable.memberships.length === 0 && retirable.emptyMarketplaceIds.length === 0
+    && (await findRetirableDefaultOpenWorkPluginIds(db, organizationId)).length === 0) {
+    return
   }
 
-  const anthropicPluginEntries = DEFAULT_ANTHROPIC_STARTER_PLUGINS
-  const openWorkPluginEntries = DEFAULT_OPENWORK_EXTENSION_MANIFESTS.map((manifest) => ({ description: manifest.description, name: manifest.name }))
-  const defaultPluginEntries = [...anthropicPluginEntries, ...openWorkPluginEntries]
-  const defaultPluginRows = await db
-    .select({ id: PluginTable.id, name: PluginTable.name, description: PluginTable.description })
-    .from(PluginTable)
+  await db.transaction(async (tx) => {
+    await tx
+      .select({ id: OrganizationTable.id })
+      .from(OrganizationTable)
+      .where(eq(OrganizationTable.id, organizationId))
+      .limit(1)
+      .for("update")
+    const now = new Date()
+    await retireStarterPlaceholders({ database: tx, organizationId, retiredAt: now })
+    await retireDefaultOpenWorkPlugins({ database: tx, organizationId, retiredAt: now })
+  })
+}
+
+async function findRetirableStarterPlaceholders(database: typeof db | DbTransaction, organizationId: OrganizationId) {
+  const starterMarketplaces = await database
+    .select({ description: MarketplaceTable.description, id: MarketplaceTable.id, logoUrl: MarketplaceTable.logoUrl })
+    .from(MarketplaceTable)
     .where(and(
+      eq(MarketplaceTable.organizationId, organizationId),
+      eq(MarketplaceTable.name, RETIRED_STARTER_MARKETPLACE_NAME),
+      isNull(MarketplaceTable.deletedAt),
+    ))
+  if (starterMarketplaces.length === 0) {
+    return { emptyMarketplaceIds: [], memberships: [] }
+  }
+  const starterMarketplaceIds = starterMarketplaces.map((marketplace) => marketplace.id)
+
+  const memberships = await database
+    .select({ id: MarketplacePluginTable.id, pluginId: PluginTable.id })
+    .from(MarketplacePluginTable)
+    .innerJoin(PluginTable, eq(PluginTable.id, MarketplacePluginTable.pluginId))
+    .where(and(
+      eq(MarketplacePluginTable.organizationId, organizationId),
+      inArray(MarketplacePluginTable.marketplaceId, starterMarketplaceIds),
+      eq(MarketplacePluginTable.membershipSource, "system"),
+      isNull(MarketplacePluginTable.removedAt),
       eq(PluginTable.organizationId, organizationId),
-      inArray(PluginTable.name, defaultPluginEntries.map((entry) => entry.name)),
-      eq(PluginTable.status, "active"),
+      inArray(PluginTable.name, [...RETIRED_STARTER_PLUGIN_NAMES]),
+      isNull(PluginTable.sourceFormat),
+      isNull(PluginTable.sourceRepositoryUrl),
       isNull(PluginTable.deletedAt),
+      notExists(database
+        .select({ id: PluginConfigObjectTable.id })
+        .from(PluginConfigObjectTable)
+        .where(and(
+          eq(PluginConfigObjectTable.pluginId, PluginTable.id),
+          isNull(PluginConfigObjectTable.removedAt),
+        ))),
     ))
 
-  const pluginIdByEntry = new Map<string, PluginId>()
-  for (const entry of defaultPluginEntries) {
-    const plugin = defaultPluginRows.find((row) => row.name === entry.name && row.description === entry.description)
-    if (!plugin) {
-      return false
-    }
-    pluginIdByEntry.set(defaultMarketplacePluginEntryKey(entry), plugin.id)
+  const untouchedMarketplaceIds = starterMarketplaces
+    .filter((marketplace) => marketplace.logoUrl === RETIRED_STARTER_MARKETPLACE_LOGO_URL && marketplace.description === RETIRED_STARTER_MARKETPLACE_DESCRIPTION)
+    .map((marketplace) => marketplace.id)
+  if (untouchedMarketplaceIds.length === 0) {
+    return { emptyMarketplaceIds: [], memberships }
   }
-
-  const pluginIds = Array.from(pluginIdByEntry.values())
-  const pluginGrantRows = await db
-    .select({ pluginId: PluginAccessGrantTable.pluginId })
-    .from(PluginAccessGrantTable)
-    .where(and(
-      eq(PluginAccessGrantTable.organizationId, organizationId),
-      inArray(PluginAccessGrantTable.pluginId, pluginIds),
-      eq(PluginAccessGrantTable.orgWide, true),
-      eq(PluginAccessGrantTable.role, "viewer"),
-      isNull(PluginAccessGrantTable.removedAt),
-    ))
-  const pluginGrants = new Set(pluginGrantRows.map((grant) => grant.pluginId))
-  if (!pluginIds.every((pluginId) => pluginGrants.has(pluginId))) {
-    return false
-  }
-
-  const expectedMemberships = new Set<string>()
-  for (const entry of anthropicPluginEntries) {
-    const pluginId = pluginIdByEntry.get(defaultMarketplacePluginEntryKey(entry))
-    if (pluginId) expectedMemberships.add(defaultMarketplacePluginMembershipKey(anthropicMarketplaceId, pluginId))
-  }
-  for (const entry of openWorkPluginEntries) {
-    const pluginId = pluginIdByEntry.get(defaultMarketplacePluginEntryKey(entry))
-    if (pluginId) expectedMemberships.add(defaultMarketplacePluginMembershipKey(openWorkMarketplaceId, pluginId))
-  }
-
-  const membershipRows = await db
-    .select({ marketplaceId: MarketplacePluginTable.marketplaceId, pluginId: MarketplacePluginTable.pluginId })
+  const activeMemberships = await database
+    .select({ id: MarketplacePluginTable.id, marketplaceId: MarketplacePluginTable.marketplaceId })
     .from(MarketplacePluginTable)
     .where(and(
       eq(MarketplacePluginTable.organizationId, organizationId),
-      inArray(MarketplacePluginTable.marketplaceId, marketplaceIds),
+      inArray(MarketplacePluginTable.marketplaceId, untouchedMarketplaceIds),
+      isNull(MarketplacePluginTable.removedAt),
+    ))
+  const retiringMembershipIds = new Set(memberships.map((membership) => membership.id))
+  const keptMarketplaceIds = new Set(activeMemberships
+    .filter((membership) => !retiringMembershipIds.has(membership.id))
+    .map((membership) => membership.marketplaceId))
+  const emptyMarketplaceIds = untouchedMarketplaceIds.filter((marketplaceId) => !keptMarketplaceIds.has(marketplaceId))
+
+  return { emptyMarketplaceIds, memberships }
+}
+
+async function retireStarterPlaceholders(input: { database: DbTransaction; organizationId: OrganizationId; retiredAt: Date }) {
+  const { emptyMarketplaceIds, memberships } = await findRetirableStarterPlaceholders(input.database, input.organizationId)
+  if (memberships.length > 0) {
+    await input.database.update(MarketplacePluginTable)
+      .set({ removedAt: input.retiredAt })
+      .where(inArray(MarketplacePluginTable.id, memberships.map((membership) => membership.id)))
+    await input.database.update(PluginTable)
+      .set({ deletedAt: input.retiredAt, status: "deleted", updatedAt: input.retiredAt })
+      .where(inArray(PluginTable.id, uniqueIds(memberships.map((membership) => membership.pluginId))))
+  }
+  if (emptyMarketplaceIds.length > 0) {
+    await input.database.update(MarketplaceTable)
+      .set({ deletedAt: input.retiredAt, status: "deleted", updatedAt: input.retiredAt })
+      .where(inArray(MarketplaceTable.id, emptyMarketplaceIds))
+  }
+}
+
+async function findRetirableDefaultOpenWorkPluginIds(database: typeof db | DbTransaction, organizationId: OrganizationId) {
+  if (RETIRED_DEFAULT_OPENWORK_PLUGINS.length === 0) return []
+  const rows = await database
+    .select({ description: PluginTable.description, id: PluginTable.id, name: PluginTable.name })
+    .from(PluginTable)
+    .where(and(
+      eq(PluginTable.organizationId, organizationId),
+      inArray(PluginTable.name, RETIRED_DEFAULT_OPENWORK_PLUGINS.map((entry) => entry.name)),
+      isNull(PluginTable.sourceFormat),
+      isNull(PluginTable.sourceRepositoryUrl),
+      isNull(PluginTable.deletedAt),
+      notExists(database
+        .select({ id: PluginConfigObjectTable.id })
+        .from(PluginConfigObjectTable)
+        .where(and(
+          eq(PluginConfigObjectTable.pluginId, PluginTable.id),
+          isNull(PluginConfigObjectTable.removedAt),
+        ))),
+    ))
+  return rows
+    .filter((row) => RETIRED_DEFAULT_OPENWORK_PLUGINS.some((entry) => entry.name === row.name && entry.description === row.description))
+    .map((row) => row.id)
+}
+
+async function retireDefaultOpenWorkPlugins(input: { database: DbTransaction; organizationId: OrganizationId; retiredAt: Date }) {
+  const pluginIds = await findRetirableDefaultOpenWorkPluginIds(input.database, input.organizationId)
+  if (pluginIds.length === 0) return
+  await input.database.update(MarketplacePluginTable)
+    .set({ removedAt: input.retiredAt })
+    .where(and(
+      eq(MarketplacePluginTable.organizationId, input.organizationId),
       inArray(MarketplacePluginTable.pluginId, pluginIds),
       isNull(MarketplacePluginTable.removedAt),
     ))
-  const memberships = new Set(membershipRows.map((membership) => defaultMarketplacePluginMembershipKey(membership.marketplaceId, membership.pluginId)))
-  return Array.from(expectedMemberships).every((membership) => memberships.has(membership))
-}
-
-function defaultMarketplacePluginEntryKey(entry: DefaultMarketplacePluginEntry) {
-  return `${entry.name}\n${entry.description}`
-}
-
-function defaultMarketplacePluginMembershipKey(marketplaceId: MarketplaceId, pluginId: PluginId) {
-  return `${marketplaceId}:${pluginId}`
-}
-
-async function ensureDefaultMarketplacePlugins(input: {
-  context: PluginArchActorContext
-  createdAt: Date
-  database: DbTransaction
-  entries: DefaultMarketplacePluginEntry[]
-  marketplaceId: MarketplaceId
-}) {
-  const organizationId = input.context.organizationContext.organization.id
-  const createdByOrgMembershipId = input.context.organizationContext.currentMember.id
-
-  for (const entry of input.entries) {
-    let plugin = (await input.database
-      .select()
-      .from(PluginTable)
-      .where(and(
-        eq(PluginTable.organizationId, organizationId),
-        eq(PluginTable.name, entry.name),
-        eq(PluginTable.description, entry.description),
-        isNull(PluginTable.deletedAt),
-      ))
-      .limit(1))[0]
-
-    if (!plugin) {
-      const pluginRow = {
-        createdAt: input.createdAt,
-        createdByOrgMembershipId,
-        deletedAt: null,
-        description: entry.description,
-        id: createDenTypeId("plugin"),
-        name: entry.name,
-        organizationId,
-        sourceFormat: null,
-        sourceRepositoryUrl: null,
-        sourceSchemaVersion: null,
-        status: "active" as const,
-        updatedAt: input.createdAt,
-      }
-      await input.database.insert(PluginTable).values(pluginRow)
-      plugin = pluginRow
-    }
-
-    await ensureOrgWidePluginAccess({ context: input.context, database: input.database, pluginId: plugin.id, role: "viewer" })
-
-    const existingMembership = (await input.database
-      .select()
-      .from(MarketplacePluginTable)
-      .where(and(
-        eq(MarketplacePluginTable.marketplaceId, input.marketplaceId),
-        eq(MarketplacePluginTable.pluginId, plugin.id),
-      ))
-      .limit(1))[0]
-
-    if (existingMembership) {
-      if (existingMembership.removedAt) {
-        await input.database.update(MarketplacePluginTable).set({ membershipSource: "system", removedAt: null }).where(eq(MarketplacePluginTable.id, existingMembership.id))
-      }
-      continue
-    }
-
-    await input.database.insert(MarketplacePluginTable).values({
-      createdAt: input.createdAt,
-      createdByOrgMembershipId,
-      id: createDenTypeId("marketplacePlugin"),
-      marketplaceId: input.marketplaceId,
-      membershipSource: "system",
-      organizationId,
-      pluginId: plugin.id,
-      removedAt: null,
-    })
-  }
+  await input.database.update(PluginTable)
+    .set({ deletedAt: input.retiredAt, status: "deleted", updatedAt: input.retiredAt })
+    .where(inArray(PluginTable.id, pluginIds))
 }
 
 async function ensureDefaultMarketplace(input: {
@@ -3304,40 +3505,6 @@ async function ensureOrgWideMarketplaceAccess(input: {
   })
 }
 
-async function ensureOrgWidePluginAccess(input: {
-  context: PluginArchActorContext
-  database: DbTransaction
-  pluginId: PluginId
-  role: PluginArchRole
-}) {
-  const createdAt = new Date()
-  const createdByOrgMembershipId = input.context.organizationContext.currentMember.id
-  const organizationId = input.context.organizationContext.organization.id
-
-  const existing = (await input.database
-    .select()
-    .from(PluginAccessGrantTable)
-    .where(and(eq(PluginAccessGrantTable.pluginId, input.pluginId), eq(PluginAccessGrantTable.orgWide, true)))
-    .limit(1))[0]
-  if (existing) {
-    if (existing.removedAt || existing.role !== input.role) {
-      await input.database.update(PluginAccessGrantTable).set({ createdByOrgMembershipId, removedAt: null, role: input.role }).where(eq(PluginAccessGrantTable.id, existing.id))
-    }
-    return
-  }
-  await input.database.insert(PluginAccessGrantTable).values({
-    createdAt,
-    createdByOrgMembershipId,
-    id: createDenTypeId("pluginAccessGrant"),
-    organizationId,
-    orgMembershipId: null,
-    orgWide: true,
-    pluginId: input.pluginId,
-    role: input.role,
-    teamId: null,
-  })
-}
-
 export async function getMarketplaceDetail(context: PluginArchActorContext, marketplaceId: MarketplaceId) {
   const row = await ensureVisibleMarketplace(context, marketplaceId)
   const memberships = await db
@@ -3347,7 +3514,7 @@ export async function getMarketplaceDetail(context: PluginArchActorContext, mark
   return serializeMarketplace(row, memberships.length)
 }
 
-export async function createMarketplace(input: { context: PluginArchActorContext; description?: string | null; logoUrl?: string | null; name: string; externalKey?: string }) {
+export async function createMarketplace(input: { context: PluginArchActorContext; description?: string | null; logoUrl?: string | null; name: string; externalKey?: string; id?: MarketplaceId }) {
   const now = new Date()
   const row = {
     externalKey: input.externalKey ?? null,
@@ -3355,7 +3522,7 @@ export async function createMarketplace(input: { context: PluginArchActorContext
     createdByOrgMembershipId: input.context.organizationContext.currentMember.id,
     deletedAt: null,
     description: normalizeOptionalString(input.description ?? undefined),
-    id: createDenTypeId("marketplace"),
+    id: input.id ?? createDenTypeId("marketplace"),
     logoUrl: normalizeOptionalString(input.logoUrl ?? undefined),
     name: input.name.trim(),
     organizationId: input.context.organizationContext.organization.id,
@@ -3507,17 +3674,14 @@ export async function getMarketplaceResolved(input: { context: PluginArchActorCo
     counts.set(objectType, (counts.get(objectType) ?? 0) + 1)
   }
 
-  const cloudReadinessByPlugin = memberFacingMcpConnectionsEnabled(input.context.organizationContext.organization.metadata, { gatingEnabled: env.mcpConnectionsGatingEnabled })
-    ? await resolveMarketplacePluginCloudReadiness({
-        organizationId,
-        member: {
-          orgMembershipId: input.context.organizationContext.currentMember.id,
-          teamIds: input.context.memberTeams.map((team) => team.id),
-        },
-        pluginIds,
-        desktopManifestPluginIds: pluginRows.flatMap((row) => defaultOpenWorkManifestForPlugin(row) ? [row.id] : []),
-      })
-    : new Map<string, never>()
+  const cloudReadinessByPlugin = await resolveMarketplacePluginCloudReadiness({
+    organizationId,
+    member: {
+      orgMembershipId: input.context.organizationContext.currentMember.id,
+      teamIds: input.context.memberTeams.map((team) => team.id),
+    },
+    pluginIds,
+  })
 
   const plugins = pluginRows.map((row) => {
     const componentCounts = Object.fromEntries(componentCountsByPlugin.get(row.id) ?? new Map())
@@ -3639,17 +3803,18 @@ export async function listConnectorAccounts(input: { context: PluginArchActorCon
     .from(ConnectorAccountTable)
     .where(eq(ConnectorAccountTable.organizationId, input.context.organizationContext.organization.id))
     .orderBy(desc(ConnectorAccountTable.updatedAt), desc(ConnectorAccountTable.id))
+  const members = await cache.org.members(input.context.organizationContext.organization.id)
 
   const filtered = rows
     .filter((row) => !input.connectorType || row.connectorType === input.connectorType)
     .filter((row) => !input.status || row.status === input.status)
     .filter((row) => !input.q || `${row.displayName}\n${row.remoteId}\n${row.externalAccountRef ?? ""}`.toLowerCase().includes(input.q.toLowerCase()))
-    .map((row) => serializeConnectorAccount(row, resolveCreatorName(input.context, row.createdByOrgMembershipId)))
+    .map((row) => serializeConnectorAccount(row, resolveCreatorName(members, row.createdByOrgMembershipId)))
 
   return pageItems(filtered, input.cursor, input.limit)
 }
 
-export async function createConnectorAccount(input: { context: PluginArchActorContext; connectorType: ConnectorAccountRow["connectorType"]; displayName: string; externalAccountRef?: string | null; metadata?: Record<string, unknown>; remoteId: string }) {
+async function insertConnectorAccount(input: { context: PluginArchActorContext; connectorType: ConnectorAccountRow["connectorType"]; displayName: string; externalAccountRef?: string | null; metadata?: Record<string, unknown>; remoteId: string }) {
   const now = new Date()
   const row = {
     connectorType: input.connectorType,
@@ -3668,12 +3833,19 @@ export async function createConnectorAccount(input: { context: PluginArchActorCo
   return serializeConnectorAccount(row)
 }
 
+export async function createConnectorAccount(input: Parameters<typeof insertConnectorAccount>[0]) {
+  if (input.connectorType === "github") {
+    return upsertGithubConnectorAccountFromInstallation({ context: input.context, installationId: githubAccountInstallationId(input.remoteId) })
+  }
+  return insertConnectorAccount(input)
+}
+
 export async function getConnectorAccountDetail(context: PluginArchActorContext, connectorAccountId: ConnectorAccountId) {
   const row = await getConnectorAccountRow(context.organizationContext.organization.id, connectorAccountId)
   if (!row) {
     throw new PluginArchRouteFailure(404, "connector_account_not_found", "Connector account not found.")
   }
-  return serializeConnectorAccount(row, resolveCreatorName(context, row.createdByOrgMembershipId))
+  return serializeConnectorAccount(row, resolveCreatorName(await cache.org.members(context.organizationContext.organization.id), row.createdByOrgMembershipId))
 }
 
 export async function disconnectConnectorAccount(input: { connectorAccountId: ConnectorAccountId; context: PluginArchActorContext; reason?: string }) {
@@ -3704,13 +3876,11 @@ export async function disconnectConnectorAccount(input: { connectorAccountId: Co
   const configObjectRows = instanceIds.length === 0
     ? []
     : await db
-      .select({ id: ConfigObjectTable.id })
+      .select({ id: ConfigObjectTable.id, objectType: ConfigObjectTable.objectType })
       .from(ConfigObjectTable)
       .where(inArray(ConfigObjectTable.connectorInstanceId, instanceIds))
   const configObjectIds = configObjectRows.map((entry) => entry.id)
 
-  // Resolve every imported marketplace/plugin id to delete up front so the
-  // transaction below is a single pass of pure writes (no reads on the tx).
   const importedResourceCleanupPlan = await planConnectorImportedResourceCleanupIds({ organizationId, seedPluginIds: connectorPluginIds })
   const pluginMcpRequirementBindingIdsToDelete = await pluginMcpRequirementBindingIdsForHardDeletedResources({
     configObjectIds,
@@ -3747,6 +3917,10 @@ export async function disconnectConnectorAccount(input: { connectorAccountId: Co
     }
 
     if (instanceIds.length > 0) {
+      await tx.delete(ConnectorTargetReconcileTable).where(inArray(
+        ConnectorTargetReconcileTable.connectorTargetId,
+        tx.select({ id: ConnectorTargetTable.id }).from(ConnectorTargetTable).where(inArray(ConnectorTargetTable.connectorInstanceId, instanceIds)),
+      ))
       await tx.delete(ConnectorTargetTable).where(inArray(ConnectorTargetTable.connectorInstanceId, instanceIds))
       await tx.delete(ConnectorInstanceAccessGrantTable).where(inArray(ConnectorInstanceAccessGrantTable.connectorInstanceId, instanceIds))
       await tx.delete(ConnectorInstanceTable).where(inArray(ConnectorInstanceTable.id, instanceIds))
@@ -3756,6 +3930,10 @@ export async function disconnectConnectorAccount(input: { connectorAccountId: Co
 
     await tx.delete(ConnectorAccountTable).where(eq(ConnectorAccountTable.id, row.id))
   })
+
+  for (const row of configObjectRows) {
+    if (row.objectType === "app") await deleteMcpAppStorage({ organizationId, appId: row.id })
+  }
 
   return {
     deletedConfigObjectCount: configObjectIds.length,
@@ -3794,10 +3972,14 @@ export async function listConnectorInstances(input: { connectorAccountId?: Conne
   return pageItems(filtered, input.cursor, input.limit)
 }
 
-export async function createConnectorInstance(input: { connectorAccountId: ConnectorAccountId; connectorType: ConnectorInstanceRow["connectorType"]; config?: Record<string, unknown>; context: PluginArchActorContext; name: string; remoteId?: string | null }) {
+export async function createConnectorInstance(input: { connectorAccountId: ConnectorAccountId; connectorType: ConnectorInstanceRow["connectorType"]; config?: Record<string, unknown>; context: PluginArchActorContext; id?: ConnectorInstanceId; name: string; remoteId?: string | null }) {
   const account = await getConnectorAccountRow(input.context.organizationContext.organization.id, input.connectorAccountId)
   if (!account) {
     throw new PluginArchRouteFailure(404, "connector_account_not_found", "Connector account not found.")
+  }
+  if (input.connectorType === "github" || account.connectorType === "github") {
+    if (input.connectorType !== "github") throw new GithubInstallationApprovalError()
+    approvedGithubAccountInstallationId(account, input.config)
   }
   const now = new Date()
   const row = {
@@ -3805,7 +3987,7 @@ export async function createConnectorInstance(input: { connectorAccountId: Conne
     connectorType: input.connectorType,
     createdAt: now,
     createdByOrgMembershipId: input.context.organizationContext.currentMember.id,
-    id: createDenTypeId("connectorInstance"),
+    id: input.id ?? createDenTypeId("connectorInstance"),
     instanceConfigJson: input.config ?? null,
     lastSyncCursor: null,
     lastSyncStatus: null,
@@ -3840,6 +4022,9 @@ export async function getConnectorInstanceDetail(context: PluginArchActorContext
 
 export async function updateConnectorInstance(input: { connectorInstanceId: ConnectorInstanceId; config?: Record<string, unknown>; context: PluginArchActorContext; name?: string; remoteId?: string | null; status?: ConnectorInstanceRow["status"] }) {
   const row = await ensureEditableConnectorInstance(input.context, input.connectorInstanceId)
+  if (row.connectorType === "github" && (input.status === "active" || (input.config && "installationId" in input.config))) {
+    await approvedGithubInstanceInstallationId(row, input.config)
+  }
   await db.update(ConnectorInstanceTable).set({
     instanceConfigJson: input.config === undefined ? row.instanceConfigJson : input.config,
     name: input.name?.trim() || row.name,
@@ -3853,6 +4038,7 @@ export async function updateConnectorInstance(input: { connectorInstanceId: Conn
 export async function setConnectorInstanceLifecycle(input: { action: "archive" | "disable" | "enable"; connectorInstanceId: ConnectorInstanceId; context: PluginArchActorContext }) {
   const row = await ensureEditableConnectorInstance(input.context, input.connectorInstanceId)
   const status = input.action === "archive" ? "archived" : input.action === "disable" ? "disabled" : "active"
+  if (row.connectorType === "github" && status === "active") await approvedGithubInstanceInstallationId(row)
   await db.update(ConnectorInstanceTable).set({ status, updatedAt: new Date() }).where(eq(ConnectorInstanceTable.id, row.id))
   return getConnectorInstanceDetail(input.context, row.id)
 }
@@ -3973,8 +4159,6 @@ async function deletePluginMcpRequirementBindingsForHardDelete(input: {
   await input.tx.delete(PluginMcpRequirementBindingTable).where(inArray(PluginMcpRequirementBindingTable.id, bindingIds))
 }
 
-// Read-only planning pass. Runs outside of any transaction so that the
-// subsequent delete pass can execute as a single transaction of pure writes.
 async function planConnectorImportedResourceCleanupIds(input: { organizationId: OrganizationId; seedPluginIds: PluginId[] }): Promise<ConnectorImportedResourceCleanupPlan> {
   const uniqueSeedPluginIds = uniqueIds(input.seedPluginIds)
   if (uniqueSeedPluginIds.length === 0) {
@@ -4057,8 +4241,6 @@ async function planConnectorImportedResourceCleanupIds(input: { organizationId: 
   }
 }
 
-// Write-only delete pass. Must run inside a transaction. Contains no reads so it
-// is safe to run alongside the other deletes on the same Vitess connection.
 async function deleteConnectorImportedResources(input: {
   organizationId: OrganizationId
   plan: ConnectorImportedResourceCleanupPlan
@@ -4185,13 +4367,11 @@ export async function removeConnectorInstance(input: { connectorInstanceId: Conn
   const pluginIds = [...new Set(mappingRows.map((entry) => entry.pluginId).filter((value): value is PluginId => Boolean(value)))]
 
   const configObjectRows = await db
-    .select({ id: ConfigObjectTable.id })
+    .select({ id: ConfigObjectTable.id, objectType: ConfigObjectTable.objectType })
     .from(ConfigObjectTable)
     .where(eq(ConfigObjectTable.connectorInstanceId, instance.id))
   const configObjectIds = configObjectRows.map((entry) => entry.id)
 
-  // Resolve every imported marketplace/plugin id to delete up front so the
-  // transaction below is a single pass of pure writes (no reads on the tx).
   const importedResourceCleanupPlan = await planConnectorImportedResourceCleanupIds({ organizationId: instance.organizationId, seedPluginIds: pluginIds })
   const pluginMcpRequirementBindingIdsToDelete = await pluginMcpRequirementBindingIdsForHardDeletedResources({
     configObjectIds,
@@ -4225,12 +4405,20 @@ export async function removeConnectorInstance(input: { connectorInstanceId: Conn
       await tx.delete(ConnectorMappingTable).where(inArray(ConnectorMappingTable.id, mappingIds))
     }
 
+    await tx.delete(ConnectorTargetReconcileTable).where(inArray(
+      ConnectorTargetReconcileTable.connectorTargetId,
+      tx.select({ id: ConnectorTargetTable.id }).from(ConnectorTargetTable).where(eq(ConnectorTargetTable.connectorInstanceId, instance.id)),
+    ))
     await tx.delete(ConnectorTargetTable).where(eq(ConnectorTargetTable.connectorInstanceId, instance.id))
     await tx.delete(ConnectorInstanceAccessGrantTable).where(eq(ConnectorInstanceAccessGrantTable.connectorInstanceId, instance.id))
     await tx.delete(ConnectorInstanceTable).where(eq(ConnectorInstanceTable.id, instance.id))
 
     await deleteConnectorImportedResources({ organizationId: instance.organizationId, plan: importedResourceCleanupPlan, tx })
   })
+
+  for (const row of configObjectRows) {
+    if (row.objectType === "app") await deleteMcpAppStorage({ organizationId: instance.organizationId, appId: row.id })
+  }
 
   return {
     deletedConfigObjectCount: configObjectIds.length,
@@ -4297,6 +4485,9 @@ export async function queueConnectorTargetResync(input: { connectorTargetId: Con
   const target = await getConnectorTargetRow(input.context.organizationContext.organization.id, input.connectorTargetId)
   if (!target) throw new PluginArchRouteFailure(404, "connector_target_not_found", "Connector target not found.")
   const instance = await ensureEditableConnectorInstance(input.context, target.connectorInstanceId)
+  if (target.connectorType === "github" || instance.connectorType === "github") {
+    await requireApprovedGithubSyncTarget(instance, target)
+  }
   const eventId = createDenTypeId("connectorSyncEvent")
   await db.insert(ConnectorSyncEventTable).values({
     completedAt: null,
@@ -4422,7 +4613,11 @@ export async function getConnectorSyncEventDetail(context: PluginArchActorContex
 export async function retryConnectorSyncEvent(input: { connectorSyncEventId: ConnectorSyncEventId; context: PluginArchActorContext }) {
   const row = await getConnectorSyncEventRow(input.context.organizationContext.organization.id, input.connectorSyncEventId)
   if (!row) throw new PluginArchRouteFailure(404, "connector_sync_event_not_found", "Connector sync event not found.")
-  await ensureEditableConnectorInstance(input.context, row.connectorInstanceId)
+  const instance = await ensureEditableConnectorInstance(input.context, row.connectorInstanceId)
+  if (row.connectorType === "github" || instance.connectorType === "github") {
+    const target = row.connectorTargetId ? await getConnectorTargetRow(row.organizationId, row.connectorTargetId) : null
+    await requireApprovedGithubSyncTarget(instance, target)
+  }
   await db.update(ConnectorSyncEventTable).set({
     attemptCount: 0,
     completedAt: null,
@@ -4443,6 +4638,9 @@ export async function syncConnectorInstanceNow(input: { connectorInstanceId: Con
 
   let enqueuedCount = 0
   for (const target of targets) {
+    if (target.connectorType === "github" || instance.connectorType === "github") {
+      await requireApprovedGithubSyncTarget(instance, target)
+    }
     const activeEvents = await db
       .select({ id: ConnectorSyncEventTable.id })
       .from(ConnectorSyncEventTable)
@@ -4542,9 +4740,14 @@ function buildGithubDiscoveryImportPlans(input: { discoveredPlugins: GithubDisco
     discoveryMappingsForPlugin(plugin).map((mapping) => {
       const entries = importableGithubPathsForMapping({ mapping, treeEntries: input.treeEntries })
       const fileShaByPath: Record<string, string> = {}
+      const skillFilesByPath: Record<string, GithubSkillFolderFile[]> = {}
       for (const entry of entries) {
+        const skillFiles = mapping.objectType === "skill" ? githubSkillFolderFiles({ skillPath: entry.path, treeEntries: input.treeEntries }) : null
+        if (skillFiles) {
+          skillFilesByPath[entry.path] = skillFiles
+        }
         if (entry.sha) {
-          fileShaByPath[entry.path] = entry.sha
+          fileShaByPath[entry.path] = skillFiles ? githubSkillFolderRevisionRef({ skillSha: entry.sha, files: skillFiles }) : entry.sha
         }
       }
       return {
@@ -4552,6 +4755,7 @@ function buildGithubDiscoveryImportPlans(input: { discoveredPlugins: GithubDisco
         objectType: mapping.objectType,
         paths: entries.map((entry) => entry.path),
         selector: mapping.selector,
+        ...(mapping.objectType === "skill" ? { skillFilesByPath } : {}),
       } satisfies GithubDiscoveryImportPlan
     }),
   ])) satisfies Record<string, GithubDiscoveryImportPlan[]>
@@ -4578,11 +4782,26 @@ function githubPluginMcpServerKey(input: { name: string; pluginKey: string; sour
   return [input.pluginKey, input.sourcePath, input.name, input.url ?? ""].map(encodeURIComponent).join(":")
 }
 
-function githubPluginMcpImportServer(input: Omit<GithubPluginMcpImportServer, "serverKey">): GithubPluginMcpImportServer {
+function githubPluginMcpImportServer(input: Omit<GithubPluginMcpImportServer, "mapsTo" | "reuse" | "serverKey">): GithubPluginMcpImportServer {
   return {
     ...input,
+    mapsTo: null,
+    reuse: null,
     serverKey: githubPluginMcpServerKey(input),
   }
+}
+
+function withImportedConnectorTarget(server: GithubPluginMcpImportServer): GithubPluginMcpImportServer {
+  const target = resolveImportedConnectorTarget({ name: server.name, url: server.url })
+  if (!target) return server
+  const mapsTo = { displayName: target.displayName, kind: target.kind, providerId: target.providerId }
+  if (target.kind === "preset") {
+    return { ...server, mapsTo, url: server.supported ? target.url : server.url }
+  }
+  if (target.whenMissing === "skip" && (server.supported || server.skippedReason === "missing_url")) {
+    return { ...server, mapsTo, skippedReason: "native_connector", supported: false }
+  }
+  return { ...server, mapsTo }
 }
 
 function isLoopbackMcpHostname(hostname: string) {
@@ -4661,6 +4880,11 @@ export function mcpServerEntriesFromPayload(input: {
   }
 
   return [...invalidAgentEntries, ...fallbackEntries.map(([rawName, rawConfig]) => {
+    const server = mcpServerEntryFromConfig(rawName, rawConfig)
+    return isAgentPlugin ? server : withImportedConnectorTarget(server)
+  })]
+
+  function mcpServerEntryFromConfig(rawName: string, rawConfig: unknown): GithubPluginMcpImportServer {
     const config = isRecord(rawConfig) ? rawConfig : {}
     const name = rawName.trim() || input.plugin.displayName
     const url = typeof config.url === "string" ? config.url.trim() : ""
@@ -4766,7 +4990,7 @@ export function mcpServerEntriesFromPayload(input: {
       supported: true,
       url,
     })
-  })]
+  }
 }
 
 function githubPluginSkillKey(input: { pluginKey: string; sourcePath: string }) {
@@ -4860,57 +5084,164 @@ export function skillEntryFromSource(input: {
   }
 }
 
-async function computeGithubPluginMcpImportPlan(input: { githubUrl: string; includeSkillText?: boolean }): Promise<GithubPluginMcpImportPlan> {
+async function withExistingConnectionReuse(input: { organizationId: OrganizationId; servers: GithubPluginMcpImportServer[] }) {
+  const connections = await listExternalMcpConnections(input.organizationId)
+  const nativeByProvider = new Map<string, GithubPluginMcpImportReuse | null>()
+  const nativeConnection = async (providerId: string) => {
+    if (nativeByProvider.has(providerId)) return nativeByProvider.get(providerId) ?? null
+    const row = connections.find((connection) => connection.kind === "native_provider" && connection.nativeProviderKey === providerId)
+    const legacy = row ? null : await getOrgOAuthClient(input.organizationId, providerId)
+    const reuse = row
+      ? { connectionId: row.id, connectionName: row.name }
+      : legacy
+        ? { connectionId: providerId, connectionName: NATIVE_OAUTH_PROVIDERS[providerId]?.displayName ?? providerId }
+        : null
+    nativeByProvider.set(providerId, reuse)
+    return reuse
+  }
+  const result: GithubPluginMcpImportServer[] = []
+  for (const server of input.servers) {
+    if (server.mapsTo?.kind === "native") {
+      const reuse = await nativeConnection(server.mapsTo.providerId)
+      result.push(reuse && server.supported
+        ? { ...server, reuse, skippedReason: "native_connector", supported: false }
+        : { ...server, reuse })
+      continue
+    }
+    const serverUrl = server.url
+    const existing = server.supported && serverUrl
+      ? connections.find((connection) => connection.kind === "external_mcp" && comparablePluginMcpRequirementUrl(connection.url) === comparablePluginMcpRequirementUrl(serverUrl))
+      : undefined
+    result.push(existing ? { ...server, reuse: { connectionId: existing.id, connectionName: existing.name } } : server)
+  }
+  return result
+}
+
+function githubSkillFolderEntries(input: { sourcePath: string; treeEntries: GithubDiscoveryTreeEntry[] }) {
+  if (input.sourcePath === "SKILL.md") {
+    return input.treeEntries
+      .filter((entry) => entry.kind === "blob" && entry.path !== input.sourcePath)
+      .map((entry) => ({ discoveryPath: entry.path, path: entry.path, size: entry.size }))
+  }
+  if (!input.sourcePath.endsWith("/SKILL.md")) return []
+  const directory = input.sourcePath.slice(0, -"/SKILL.md".length)
+  return input.treeEntries
+    .filter((entry) => entry.kind === "blob" && entry.path.startsWith(`${directory}/`) && entry.path !== input.sourcePath)
+    .map((entry) => ({ discoveryPath: entry.path, path: entry.path.slice(directory.length + 1), size: entry.size }))
+}
+
+async function getPublicGithubSkillFiles(input: { snapshot: PublicGithubTreeSnapshot; sourcePath: string }): Promise<{ files: SkillFileBody[]; leftOut: string[] }> {
+  const entries = githubSkillFolderEntries({ sourcePath: input.sourcePath, treeEntries: input.snapshot.treeEntries })
+  const selection = selectSkillFilesBySize(entries)
+  const discoveryPathByPath = new Map(entries.map((entry) => [entry.path, entry.discoveryPath]))
+  const contents = await mapPublicGithubConcurrently(selection.included, (path) => getPublicGithubFileBytes({
+    branch: input.snapshot.branch,
+    discoveryPath: discoveryPathByPath.get(path) ?? path,
+    snapshot: input.snapshot,
+  }))
+  const files: SkillFileBody[] = []
+  const leftOut = [...selection.leftOut]
+  for (const [index, path] of selection.included.entries()) {
+    const bytes = contents[index]
+    if (bytes) files.push({ path, bytes })
+    else leftOut.push(path)
+  }
+  const checked = checkSkillFiles(files)
+  if ("files" in checked) return { files: checked.files, leftOut: leftOut.sort() }
+  return { files: [], leftOut: entries.map((entry) => entry.path).sort() }
+}
+
+async function computeGithubPluginMcpImportPlan(input: {
+  githubUrl: string
+  includeSkillText?: boolean
+  includeSkillFilesFor?: "all" | ReadonlySet<string>
+  organizationId?: OrganizationId
+}): Promise<GithubPluginMcpImportPlan> {
   const target = parsePublicGithubPluginUrl(input.githubUrl)
   const snapshot = await getPublicGithubRepositoryTree(target)
   const fileTextByPath = await getPublicGithubDiscoveryFileTexts(snapshot)
   const discovery = buildGithubRepoDiscovery({
     entries: snapshot.treeEntries,
     fileTextByPath,
+    skillFoldersPluginName: snapshot.rootPath.split("/").filter(Boolean).at(-1) || snapshot.repositoryFullName.split("/").at(-1) || "GitHub skills",
   })
   const importPlansByPluginKey = buildGithubDiscoveryImportPlans({
     discoveredPlugins: discovery.discoveredPlugins,
     treeEntries: snapshot.treeEntries,
   })
 
+  const jobs = discovery.discoveredPlugins
+    .filter((entry) => entry.supported)
+    .flatMap((plugin) => (importPlansByPluginKey[plugin.key] ?? [])
+      .filter((plan) => plan.objectType === "mcp" || plan.objectType === "skill")
+      .flatMap((plan) => plan.paths.map((path) => ({ kind: plan.objectType === "mcp" ? "mcp" as const : "skill" as const, path, plugin }))))
+  const texts = await mapPublicGithubConcurrently(jobs, (job) => getPublicGithubTextFile({
+    branch: snapshot.branch,
+    discoveryPath: job.path,
+    snapshot,
+  }))
+
   const servers: GithubPluginMcpImportServer[] = []
   const skills: GithubPluginSkillImportSkill[] = []
-  for (const plugin of discovery.discoveredPlugins.filter((entry) => entry.supported)) {
-    const componentPlans = importPlansByPluginKey[plugin.key] ?? []
-    for (const plan of componentPlans.filter((entry) => entry.objectType === "mcp")) {
-      for (const path of plan.paths) {
-        const rawSourceText = await getPublicGithubTextFile({
-          branch: snapshot.branch,
-          discoveryPath: path,
-          snapshot,
-        })
-        if (!rawSourceText) continue
-        servers.push(...mcpServerEntriesFromPayload({
-          plugin,
-          rawSourceText,
-          sourcePath: path,
-        }))
-      }
-    }
-    for (const plan of componentPlans.filter((entry) => entry.objectType === "skill")) {
-      for (const path of plan.paths) {
-        const rawSourceText = await getPublicGithubTextFile({
-          branch: snapshot.branch,
-          discoveryPath: path,
-          snapshot,
-        })
-        if (!rawSourceText) continue
+  for (const kind of ["mcp", "skill"] as const) {
+    for (const [index, job] of jobs.entries()) {
+      const rawSourceText = texts[index]
+      if (job.kind !== kind || !rawSourceText) continue
+      if (kind === "mcp") {
+        servers.push(...mcpServerEntriesFromPayload({ plugin: job.plugin, rawSourceText, sourcePath: job.path }))
+      } else {
         skills.push(skillEntryFromSource({
           includeRawSourceText: input.includeSkillText === true,
-          plugin,
+          plugin: job.plugin,
           rawSourceText,
-          sourcePath: path,
+          sourcePath: job.path,
         }))
       }
     }
   }
 
-  const plugins = discovery.discoveredPlugins
+  const skillFilesFor = input.includeSkillFilesFor
+  if (skillFilesFor) {
+    for (const skill of skills) {
+      if (!skill.supported || (skillFilesFor !== "all" && !skillFilesFor.has(skill.skillKey))) continue
+      const read = await getPublicGithubSkillFiles({ snapshot, sourcePath: skill.sourcePath })
+      skill.files = read.files
+      skill.filesLeftOut = read.leftOut
+    }
+  }
+
+  for (const skill of skills) {
+    skill.supportingFileCount = githubSkillFolderEntries({ sourcePath: skill.sourcePath, treeEntries: snapshot.treeEntries }).length
+  }
+
+  const skillFileWarnings = skills.flatMap((skill) => {
+    if (!skill.supported) return []
+    const entries = githubSkillFolderEntries({ sourcePath: skill.sourcePath, treeEntries: snapshot.treeEntries })
+    const leftOut = skill.filesLeftOut?.length ?? selectSkillFilesBySize(entries).leftOut.length
+    return leftOut > 0 ? [skillFilesLeftOutMessage({ skillName: skill.name, leftOut, total: entries.length })] : []
+  })
+
+  const egressByUrl = new Map<string, Promise<boolean>>()
+  const egressAllowed = (url: string) => {
+    let pending = egressByUrl.get(url)
+    if (!pending) {
+      pending = assertPublicUrl(url).then(() => true, (error: unknown) => {
+        if (error instanceof PrivateUrlError) return false
+        throw error
+      })
+      egressByUrl.set(url, pending)
+    }
+    return pending
+  }
+  for (const [index, server] of servers.entries()) {
+    if (env.allowPrivateMcpUrls || !server.supported || !server.url || await egressAllowed(server.url)) continue
+    servers[index] = { ...server, skippedReason: "invalid_url", supported: false }
+  }
+  if (input.organizationId) {
+    servers.splice(0, servers.length, ...await withExistingConnectionReuse({ organizationId: input.organizationId, servers }))
+  }
+
+  const countedPlugins = discovery.discoveredPlugins
     .filter((plugin) => plugin.supported)
     .map((plugin) => ({
       description: plugin.description,
@@ -4919,7 +5250,10 @@ async function computeGithubPluginMcpImportPlan(input: { githubUrl: string; incl
       name: plugin.displayName,
       skillCount: skills.filter((skill) => skill.pluginKey === plugin.key && skill.supported).length,
     } satisfies GithubPluginMcpImportPlugin))
-    .filter((plugin) => plugin.mcpCount > 0 || plugin.skillCount > 0)
+  const plugins = countedPlugins.filter((plugin) => plugin.mcpCount > 0 || plugin.skillCount > 0)
+  const emptyPluginWarnings = countedPlugins
+    .filter((plugin) => plugin.mcpCount === 0 && plugin.skillCount === 0)
+    .map((plugin) => `${plugin.name}: no skills or MCP servers that OpenWork can import were found.`)
   const sourceSchemaVersions = new Set(discovery.discoveredPlugins
     .filter((plugin) => plugin.supported && plugin.sourceKind === "agent_plugin_manifest")
     .flatMap((plugin) => plugin.sourceSchemaVersion ? [plugin.sourceSchemaVersion] : []))
@@ -4930,14 +5264,18 @@ async function computeGithubPluginMcpImportPlan(input: { githubUrl: string; incl
     marketplace: discovery.marketplace,
     plugins,
     repositoryFullName: snapshot.repositoryFullName,
+    requiresSkillSelection: discovery.classification === "skill_folders_repo",
     rootPath: snapshot.rootPath,
     servers,
     skills,
     sourceSchemaVersion: sourceSchemaVersions.size === 1 ? [...sourceSchemaVersions][0] ?? null : null,
     sourceRevisionRef: snapshot.headSha,
+    treeTruncated: snapshot.truncated,
     warnings: [
       ...discovery.warnings,
       ...(snapshot.truncated ? ["GitHub truncated the repository tree; some MCP files may be missing."] : []),
+      ...emptyPluginWarnings,
+      ...skillFileWarnings,
     ],
   }
 }
@@ -5179,7 +5517,7 @@ async function derivePluginMcpRequirementAccess(input: {
   }
 }
 
-async function syncPluginMcpRequirementBindingAccess(row: PluginMcpRequirementBindingRow) {
+export async function syncPluginMcpRequirementBindingAccess(row: PluginMcpRequirementBindingRow) {
   const access = await derivePluginMcpRequirementAccess({
     configObjectId: row.configObjectId,
     organizationId: row.organizationId,
@@ -5292,7 +5630,7 @@ function validatePluginMcpRequirementAuth(input: {
   authType: PluginMcpRequirementAuthType
   credentialMode: PluginMcpRequirementCredentialMode
   oauthClient?: { clientId: string; clientSecret?: string }
-}) {
+}, options: { awaitingKey?: boolean } = {}) {
   const apiKey = normalizedPluginMcpApiKey(input.apiKey)
   if (input.oauthClient && input.authType !== "oauth") {
     throw new PluginArchRouteFailure(400, "invalid_mcp_auth", "oauthClient is only allowed when authType is oauth.")
@@ -5303,7 +5641,7 @@ function validatePluginMcpRequirementAuth(input: {
   if (input.authType === "apikey" && input.credentialMode !== "shared") {
     throw new PluginArchRouteFailure(400, "invalid_mcp_auth", "authType apikey requires credentialMode shared.")
   }
-  if (input.authType === "apikey" && !apiKey) {
+  if (input.authType === "apikey" && !apiKey && !options.awaitingKey) {
     throw new PluginArchRouteFailure(400, "invalid_mcp_auth", "authType apikey requires apiKey.")
   }
   if (input.credentialMode === "per_member" && input.authType !== "oauth") {
@@ -5376,6 +5714,7 @@ async function createOrReusePluginMcpRequirementConnection(input: {
     organizationId,
     url: input.server.url,
   })
+  captureConnectorAdded({ connection: created, userId: input.context.organizationContext.currentMember.userId, source: "plugin" })
   return { connection: created, created: true }
 }
 
@@ -5406,12 +5745,17 @@ async function validateConfiguredPluginMcpConnection(input: {
       connectionId: input.connection.id,
       organizationId: input.connection.organizationId,
       connectionEndpoint: safeExternalMcpEndpointForLog(input.connection.url),
-      ...externalMcpDiagnosticForLog(error, input.connection.id, "MCP_INITIALIZE"),
+      category: diagnostic.category,
+      httpStatus: diagnostic.httpStatus ?? null,
+      referenceId: diagnostic.referenceId,
     })
+    if (diagnostic.httpStatus === 401 || diagnostic.httpStatus === 403) {
+      throw new PluginArchRouteFailure(400, "credential_rejected", `${input.connection.name} did not accept this key.`)
+    }
     throw new PluginArchRouteFailure(
       502,
       "connection_validation_failed",
-      `Could not validate "${input.connection.name}": ${diagnostic.message} Reference: ${diagnostic.referenceId}.`,
+      `Could not reach ${input.connection.name} to check it. Reference: ${diagnostic.referenceId}.`,
     )
   }
 
@@ -5452,16 +5796,25 @@ async function ensureImportedExternalMcpConnection(input: {
   }
   const serverUrl = input.server.url
 
-  await assertPublicUrl(serverUrl)
+  if (!env.allowPrivateMcpUrls) {
+    try {
+      await assertPublicUrl(serverUrl)
+    } catch (error) {
+      if (!(error instanceof PrivateUrlError)) throw error
+      throw new PluginArchRouteFailure(400, "invalid_mcp_import", `MCP server "${input.server.name}" cannot be imported: ${error.message}`)
+    }
+  }
   const organizationId = input.context.organizationContext.organization.id
   const existing = (await listExternalMcpConnections(organizationId))
     .find((connection) => connection.kind === "external_mcp" && comparablePluginMcpRequirementUrl(connection.url) === comparablePluginMcpRequirementUrl(serverUrl))
 
+  if (existing && input.server.mapsTo?.kind === "preset") {
+    return { connection: existing, ownedByImportedPlugin: false }
+  }
+
   if (existing) {
     const authType = resolveGithubPluginMcpImportAuthType({
       declaredAuthType: input.server.authType,
-      // Legacy none always used shared mode, regardless of the import's OAuth
-      // mode default. A shared PAT must not replace per-member OAuth.
       existingAuthType: existing.authType === "none" || existing.credentialMode === input.credentialMode ? existing.authType : undefined,
       requestedAuthType: input.authType,
       url: serverUrl,
@@ -5503,6 +5856,7 @@ async function ensureImportedExternalMcpConnection(input: {
       throw error
     }
   }
+  captureConnectorAdded({ connection: created, userId: input.context.organizationContext.currentMember.userId, source: "plugin" })
   return { connection: created, ownedByImportedPlugin: true }
 }
 
@@ -5516,6 +5870,7 @@ async function markImportedExternalMcpConnectionConnected(connectionId: typeof E
 function connectionBackedMcpPayload(input: {
   authType: PluginMcpAuthType
   connectionId: string
+  optional?: boolean
   ownedByPlugin: boolean
   server: { name: string; url: string | null }
 }) {
@@ -5530,6 +5885,7 @@ function connectionBackedMcpPayload(input: {
         externalMcpConnectionOwnedByPlugin: input.ownedByPlugin,
         requiredAuthType: input.authType,
         ...(input.authType === "oauth" ? { oauth: true } : {}),
+        ...(input.optional ? { optional: true } : {}),
       },
     },
     openworkManaged: "den_external_mcp",
@@ -5542,12 +5898,14 @@ function connectionBackedMcpPayload(input: {
 function importedConnectionBackedMcpPayload(input: {
   authType: PluginMcpAuthType
   connectionId: string
+  optional: boolean
   ownedByImportedPlugin: boolean
   server: GithubPluginMcpImportServer
 }) {
   return connectionBackedMcpPayload({
     authType: input.authType,
     connectionId: input.connectionId,
+    optional: input.optional,
     ownedByPlugin: input.ownedByImportedPlugin,
     server: input.server,
   })
@@ -5558,8 +5916,11 @@ function importedPluginName(plan: GithubPluginMcpImportPlan) {
   return plan.marketplace?.name?.trim() || plan.rootPath.split("/").filter(Boolean).at(-1) || plan.repositoryFullName.split("/").at(-1) || "GitHub MCP Plugin"
 }
 
-export async function previewGithubPluginMcpImport(input: { githubUrl: string }) {
-  return computeGithubPluginMcpImportPlan({ githubUrl: input.githubUrl })
+export async function previewGithubPluginMcpImport(input: { context: PluginArchActorContext; githubUrl: string }) {
+  return computeGithubPluginMcpImportPlan({
+    githubUrl: input.githubUrl,
+    organizationId: await pluginArchHasPermission(input.context, "plugins.import") ? input.context.organizationContext.organization.id : undefined,
+  })
 }
 
 export async function configureMarketplacePluginMcpRequirement(input: {
@@ -5571,8 +5932,10 @@ export async function configureMarketplacePluginMcpRequirement(input: {
   oauthClient?: { clientId: string; clientSecret?: string }
   pluginId: PluginId
   serverName: string
+  awaitKey?: boolean
 }) {
-  validatePluginMcpRequirementAuth(input)
+  const awaitingKey = input.awaitKey === true && input.authType === "apikey" && !normalizedPluginMcpApiKey(input.apiKey)
+  validatePluginMcpRequirementAuth(input, { awaitingKey })
   const organizationId = input.context.organizationContext.organization.id
   const requirement = await activePluginMcpRequirement({
     configObjectId: input.configObjectId,
@@ -5629,7 +5992,7 @@ export async function configureMarketplacePluginMcpRequirement(input: {
   const connection = connectionResult.connection
 
   try {
-    await validateConfiguredPluginMcpConnection({ authType: input.authType, connection })
+    if (!(awaitingKey && !connection.apiKey)) await validateConfiguredPluginMcpConnection({ authType: input.authType, connection })
   } catch (error) {
     if (connectionResult.created) {
       await deleteExternalMcpConnection({ connectionId: connection.id, organizationId })
@@ -5675,6 +6038,8 @@ export async function configureMarketplacePluginMcpRequirement(input: {
   const refreshedConnection = await getExternalMcpConnection({ connectionId: connection.id, organizationId })
 
   return {
+    awaitingKey: awaitingKey && !(refreshedConnection ?? connection).apiKey,
+    connectionRow: refreshedConnection ?? connection,
     binding: serializePluginMcpRequirementBinding(binding),
     connection: serializePluginMcpRequirementConnection(refreshedConnection ?? connection),
     links: {
@@ -5721,6 +6086,128 @@ async function grantImportAccessToPluginArchResource(input: {
   }
 }
 
+type ImportedGithubObject = {
+  files: SkillFileEntry[]
+  id: ConfigObjectId
+  mcpUrlKeys: string[]
+  objectType: "mcp" | "skill"
+  rawSourceText: string | null
+  sourcePath: string | null
+  title: string
+}
+
+function importedSkillKey(name: string) {
+  return `skill:${name.trim().toLowerCase()}`
+}
+
+function importedMcpKey(url: string) {
+  return `mcp:${comparablePluginMcpRequirementUrl(url)}`
+}
+
+function githubImportSourcePath(plan: Pick<GithubPluginMcpImportPlan, "rootPath">, sourcePath: string, serverName?: string) {
+  const path = `${plan.rootPath ? `${plan.rootPath}/` : ""}${sourcePath}${serverName === undefined ? "" : `#${serverName}`}`
+  return path.length <= 255 ? path : null
+}
+
+function isWithinGithubImportRoot(plan: Pick<GithubPluginMcpImportPlan, "rootPath">, path: string) {
+  return !plan.rootPath || path.startsWith(`${plan.rootPath}/`)
+}
+
+async function findPreviouslyImportedGithubPlugin(input: { context: PluginArchActorContext; name: string; sourceRepositoryUrl: string }) {
+  const rows = await db
+    .select({ id: PluginTable.id })
+    .from(PluginTable)
+    .where(and(
+      eq(PluginTable.organizationId, input.context.organizationContext.organization.id),
+      eq(PluginTable.createdByOrgMembershipId, input.context.organizationContext.currentMember.id),
+      eq(PluginTable.name, input.name.trim()),
+      eq(PluginTable.sourceRepositoryUrl, input.sourceRepositoryUrl),
+      eq(PluginTable.status, "active"),
+      isNull(PluginTable.deletedAt),
+    ))
+    .orderBy(asc(PluginTable.createdAt), asc(PluginTable.id))
+    .limit(1)
+  return rows[0] ?? null
+}
+
+async function importedGithubObjects(context: PluginArchActorContext, pluginId: PluginId): Promise<ImportedGithubObject[]> {
+  const organizationId = context.organizationContext.organization.id
+  const objects = await db
+    .select({
+      currentRelativePath: ConfigObjectTable.currentRelativePath,
+      id: ConfigObjectTable.id,
+      objectType: ConfigObjectTable.objectType,
+      sourceMode: ConfigObjectTable.sourceMode,
+      title: ConfigObjectTable.title,
+    })
+    .from(PluginConfigObjectTable)
+    .innerJoin(ConfigObjectTable, eq(ConfigObjectTable.id, PluginConfigObjectTable.configObjectId))
+    .where(and(
+      eq(PluginConfigObjectTable.organizationId, organizationId),
+      eq(PluginConfigObjectTable.pluginId, pluginId),
+      isNull(PluginConfigObjectTable.removedAt),
+      eq(ConfigObjectTable.status, "active"),
+      isNull(ConfigObjectTable.deletedAt),
+    ))
+  const versions = await getLatestVersions(objects.map((object) => object.id))
+  const result: ImportedGithubObject[] = []
+  for (const object of objects) {
+    if (object.objectType !== "skill" && object.objectType !== "mcp") continue
+    const version = versions.get(object.id)
+    const payload = version && isRecord(version.normalizedPayloadJson) ? version.normalizedPayloadJson : null
+    const servers = payload && isRecord(payload.mcpServers) ? Object.values(payload.mcpServers).filter(isRecord) : []
+    result.push({
+      id: object.id,
+      mcpUrlKeys: object.objectType === "mcp"
+        ? servers.flatMap((server) => typeof server.url === "string" ? [importedMcpKey(server.url)] : [])
+        : [],
+      files: object.objectType === "skill" ? skillFilesFromPayload(payload) : [],
+      objectType: object.objectType,
+      rawSourceText: object.objectType === "skill" ? version?.rawSourceText ?? null : null,
+      sourcePath: object.sourceMode === "import" ? object.currentRelativePath?.trim() || null : null,
+      title: object.title,
+    })
+  }
+  return result
+}
+
+async function recordGithubImportSourcePath(object: ImportedGithubObject, sourcePath: string | null) {
+  if (!sourcePath || object.sourcePath) return
+  await db.update(ConfigObjectTable).set({ currentRelativePath: sourcePath }).where(and(
+    eq(ConfigObjectTable.id, object.id),
+    eq(ConfigObjectTable.sourceMode, "import"),
+  ))
+}
+
+async function removeGithubImportedObject(input: { context: PluginArchActorContext; object: ImportedGithubObject; pluginId: PluginId }) {
+  const organizationId = input.context.organizationContext.organization.id
+  const ownedBindings = await db
+    .select({ connectionId: PluginMcpRequirementBindingTable.externalMcpConnectionId })
+    .from(PluginMcpRequirementBindingTable)
+    .where(and(
+      eq(PluginMcpRequirementBindingTable.organizationId, organizationId),
+      eq(PluginMcpRequirementBindingTable.pluginId, input.pluginId),
+      eq(PluginMcpRequirementBindingTable.configObjectId, input.object.id),
+      eq(PluginMcpRequirementBindingTable.connectionOwnedByPlugin, true),
+    ))
+  await removeConfigObjectFromPlugin({ configObjectId: input.object.id, context: input.context, pluginId: input.pluginId })
+  const otherMemberships = await db
+    .select({ id: PluginConfigObjectTable.id })
+    .from(PluginConfigObjectTable)
+    .where(and(
+      eq(PluginConfigObjectTable.organizationId, organizationId),
+      eq(PluginConfigObjectTable.configObjectId, input.object.id),
+      isNull(PluginConfigObjectTable.removedAt),
+    ))
+    .limit(1)
+  if (!otherMemberships[0]) {
+    await setConfigObjectLifecycle({ action: "archive", configObjectId: input.object.id, context: input.context })
+  }
+  for (const connectionId of new Set(ownedBindings.map((binding) => binding.connectionId))) {
+    await deleteExternalMcpConnectionIfUnreferenced({ connectionId, organizationId }).catch(() => undefined)
+  }
+}
+
 export async function importGithubPluginMcps(input: {
   access?: GithubPluginMcpImportAccess
   authType: "none" | "oauth"
@@ -5734,15 +6221,23 @@ export async function importGithubPluginMcps(input: {
   selectedServerKeys?: string[]
   selectedServerNames?: string[]
 }) {
-  if (!isPluginArchOrgAdmin(input.context)) {
+  if (!(await pluginArchHasPermission(input.context, "plugins.import"))) {
     throw new PluginArchAuthorizationError(403, "forbidden", "Only organization owners and admins can import plugins from GitHub.")
   }
 
   if (input.marketplaceId) {
     await ensureEditableMarketplace(input.context, input.marketplaceId)
   }
-  const plan = await computeGithubPluginMcpImportPlan({ githubUrl: input.githubUrl, includeSkillText: true })
   const selectedSkillKeys = new Set(input.selectedSkillKeys?.map((key) => key.trim()).filter(Boolean) ?? [])
+  const plan = await computeGithubPluginMcpImportPlan({
+    githubUrl: input.githubUrl,
+    includeSkillText: true,
+    includeSkillFilesFor: input.selectedSkillKeys === undefined ? "all" : selectedSkillKeys,
+    organizationId: input.context.organizationContext.organization.id,
+  })
+  if (plan.requiresSkillSelection && selectedSkillKeys.size === 0) {
+    throw new PluginArchRouteFailure(400, "skill_selection_required", "This repository has no plugin manifest. Choose the skills to import by listing their skillKey values in selectedSkillKeys.")
+  }
   const selectedServerKeys = new Set(input.selectedServerKeys?.map((key) => key.trim()).filter(Boolean) ?? [])
   const selectedServerNames = new Set(input.selectedServerNames?.map((name) => name.trim()).filter(Boolean) ?? [])
   const consideredServers = selectedServerKeys.size > 0
@@ -5750,9 +6245,9 @@ export async function importGithubPluginMcps(input: {
     : selectedServerNames.size > 0
     ? plan.servers.filter((server) => selectedServerNames.has(server.name))
     : plan.servers
-  const consideredSkills = selectedSkillKeys.size > 0
-    ? plan.skills.filter((skill) => selectedSkillKeys.has(skill.skillKey))
-    : []
+  const consideredSkills = input.selectedSkillKeys === undefined
+    ? plan.skills
+    : plan.skills.filter((skill) => selectedSkillKeys.has(skill.skillKey))
   const supportedServers = consideredServers.filter((server) => server.supported && server.url)
   const supportedSkills = consideredSkills.filter((skill) => skill.supported && skill.rawSourceText)
   if (supportedServers.length === 0 && supportedSkills.length === 0) {
@@ -5761,35 +6256,57 @@ export async function importGithubPluginMcps(input: {
 
   const access = input.access ?? {
     memberIds: [],
-    orgWide: true,
+    orgWide: false,
     teamIds: [],
   }
-  if (!access.orgWide && access.memberIds.length === 0 && access.teamIds.length === 0) {
-    throw new PluginArchRouteFailure(400, "missing_import_access", "Choose who can use the imported plugin.")
-  }
-  const plugin = await createPlugin({
+  const pluginName = input.name ?? importedPluginName(plan)
+  const sourceRepositoryUrl = `https://github.com/${plan.repositoryFullName}`
+  const previous = await findPreviouslyImportedGithubPlugin({ context: input.context, name: pluginName, sourceRepositoryUrl })
+  const plugin = previous ?? await createPlugin({
     context: input.context,
     description: input.description === undefined
       ? `Plugin components imported from ${plan.repositoryFullName}${plan.rootPath ? `/${plan.rootPath}` : ""}.`
       : input.description,
-    name: input.name ?? importedPluginName(plan),
+    name: pluginName,
     sourceFormat: plan.classification === "agent_plugin_repo" ? "agent-plugin" : "claude-plugin",
-    sourceRepositoryUrl: `https://github.com/${plan.repositoryFullName}`,
+    sourceRepositoryUrl,
     sourceSchemaVersion: plan.classification === "agent_plugin_repo" ? plan.sourceSchemaVersion : null,
   })
+  const existingObjects = previous ? await importedGithubObjects(input.context, previous.id) : []
+  const existingBySourcePath = new Map<string, ImportedGithubObject>()
+  const existingByKey = new Map<string, ImportedGithubObject>()
+  for (const object of existingObjects) {
+    if (object.sourcePath) existingBySourcePath.set(object.sourcePath, object)
+    if (object.objectType === "skill") existingByKey.set(importedSkillKey(object.title), object)
+    for (const key of object.mcpUrlKeys) existingByKey.set(key, object)
+  }
+  const matchedObjectIds = new Set<ConfigObjectId>()
 
   const importedOwnedConnectionIds = new Set<ExternalMcpConnectionRow["id"]>()
   try {
-    await grantImportAccessToPluginArchResource({
-    access,
-    context: input.context,
-    resourceId: plugin.id,
-    resourceKind: "plugin",
-  })
+    if (!previous) {
+      await grantImportAccessToPluginArchResource({
+        access,
+        context: input.context,
+        resourceId: plugin.id,
+        resourceKind: "plugin",
+      })
+    }
 
-  const imported: Array<{ connectionId: string; name: string; url: string }> = []
+  const imported: Array<{ connectionId: string; connectionName: string; existingConnection: boolean; name: string; url: string }> = []
   const importedSkills: Array<{ configObjectId: ConfigObjectId; name: string; sourcePath: string }> = []
+  const updatedSkills: Array<{ configObjectId: ConfigObjectId; name: string; sourcePath: string }> = []
+  const unchanged: Array<{ name: string; objectType: "mcp" | "skill" }> = []
+  const removed: Array<{ configObjectId: ConfigObjectId; name: string; objectType: "mcp" | "skill"; sourcePath: string }> = []
   for (const server of supportedServers) {
+    const sourcePath = githubImportSourcePath(plan, server.sourcePath, server.name)
+    const existingServer = server.url ? existingByKey.get(importedMcpKey(server.url)) : undefined
+    if (existingServer?.objectType === "mcp") {
+      matchedObjectIds.add(existingServer.id)
+      await recordGithubImportSourcePath(existingServer, sourcePath)
+      unchanged.push({ name: server.name, objectType: "mcp" })
+      continue
+    }
     const defaultAuthType = resolveGithubPluginMcpImportAuthType({
       declaredAuthType: server.authType,
       requestedAuthType: input.authType,
@@ -5808,6 +6325,7 @@ export async function importGithubPluginMcps(input: {
     const payload = importedConnectionBackedMcpPayload({
       authType,
       connectionId: connection.id,
+      optional: plan.classification !== "agent_plugin_repo",
       ownedByImportedPlugin: importedConnection.ownedByImportedPlugin,
       server,
     })
@@ -5816,6 +6334,7 @@ export async function importGithubPluginMcps(input: {
       objectType: "mcp",
       pluginIds: [plugin.id],
       sourceMode: "import",
+      sourcePath,
       value: {
         metadata: {
           description: `Den-hosted MCP connection imported from ${server.sourcePath}.`,
@@ -5850,7 +6369,13 @@ export async function importGithubPluginMcps(input: {
       resourceId: configObject.id,
       resourceKind: "config_object",
     })
-    imported.push({ connectionId: connection.id, name: server.name, url: server.url ?? "" })
+    imported.push({
+      connectionId: connection.id,
+      connectionName: connection.name,
+      existingConnection: !importedConnection.ownedByImportedPlugin,
+      name: server.name,
+      url: server.url ?? "",
+    })
   }
 
   for (const skill of supportedSkills) {
@@ -5858,12 +6383,34 @@ export async function importGithubPluginMcps(input: {
     if (!skillText) {
       throw new PluginArchRouteFailure(400, "invalid_skill_import", "Selected skill content was unavailable.")
     }
+    const skillFiles = skill.files ?? []
     const metadata = skillMetadataFromText(skillText)
+    const sourcePath = githubImportSourcePath(plan, skill.sourcePath)
+    const byPath = sourcePath ? existingBySourcePath.get(sourcePath) : undefined
+    const byName = existingByKey.get(importedSkillKey(metadata.title))
+    const existingSkill = byPath?.objectType === "skill" ? byPath : byName?.objectType === "skill" ? byName : undefined
+    if (existingSkill) {
+      matchedObjectIds.add(existingSkill.id)
+      await recordGithubImportSourcePath(existingSkill, sourcePath)
+      if (existingSkill.rawSourceText?.trim() === skillText.trim() && sameSkillFiles(existingSkill.files, skillFiles)) {
+        unchanged.push({ name: metadata.title, objectType: "skill" })
+        continue
+      }
+      await createConfigObjectVersion({
+        context: input.context,
+        configObjectId: existingSkill.id,
+        reason: `Re-imported from ${input.githubUrl}`,
+        value: { normalizedPayloadJson: { files: skillFiles }, rawSourceText: skillText },
+      })
+      updatedSkills.push({ configObjectId: existingSkill.id, name: metadata.title, sourcePath: skill.sourcePath })
+      continue
+    }
     const configObject = await createConfigObject({
       context: input.context,
       objectType: "skill",
       pluginIds: [plugin.id],
       sourceMode: "import",
+      sourcePath,
       value: {
         metadata: {
           description: metadata.description ?? `Skill imported from ${skill.sourcePath}.`,
@@ -5874,6 +6421,7 @@ export async function importGithubPluginMcps(input: {
           sourceSchemaVersion: skill.sourceSchemaVersion,
           sourcePath: skill.sourcePath,
         },
+        ...(skillFiles.length > 0 ? { normalizedPayloadJson: { files: skillFiles } } : {}),
         rawSourceText: skillText,
       },
     })
@@ -5886,7 +6434,23 @@ export async function importGithubPluginMcps(input: {
     importedSkills.push({ configObjectId: configObject.id, name: metadata.title, sourcePath: skill.sourcePath })
   }
 
-  if (input.marketplaceId) {
+  if (previous && !plan.treeTruncated) {
+    const upstreamSkillPaths = new Set(plan.skills.flatMap((skill) => githubImportSourcePath(plan, skill.sourcePath) ?? []))
+    const upstreamSkillKeys = new Set(plan.skills.map((skill) => importedSkillKey(skill.name)))
+    const upstreamMcpKeys = new Set(plan.servers.flatMap((server) => server.url ? [importedMcpKey(server.url)] : []))
+    for (const object of existingObjects) {
+      if (!object.sourcePath || matchedObjectIds.has(object.id) || !isWithinGithubImportRoot(plan, object.sourcePath)) continue
+      const stillUpstream = object.objectType === "skill"
+        ? upstreamSkillPaths.has(object.sourcePath) || upstreamSkillKeys.has(importedSkillKey(object.title))
+        : object.mcpUrlKeys.some((key) => upstreamMcpKeys.has(key))
+      if (stillUpstream) continue
+      await removeGithubImportedObject({ context: input.context, object, pluginId: plugin.id })
+      const name = object.objectType === "mcp" ? object.sourcePath.split("#").slice(1).join("#") || object.title : object.title
+      removed.push({ configObjectId: object.id, name, objectType: object.objectType, sourcePath: object.sourcePath })
+    }
+  }
+
+  if (input.marketplaceId && !previous) {
     await attachPluginToMarketplace({
       context: input.context,
       marketplaceId: input.marketplaceId,
@@ -5896,7 +6460,18 @@ export async function importGithubPluginMcps(input: {
   }
 
   const skipped = consideredServers.flatMap((server) =>
-    server.supported || !server.skippedReason ? [] : [{ name: server.name, reason: server.skippedReason }])
+    server.supported || !server.skippedReason ? [] : [{ mapsTo: server.mapsTo, name: server.name, reason: server.skippedReason, reuse: server.reuse }])
+  const skippedSkillFiles = supportedSkills.flatMap((skill) => {
+    const leftOut = skill.filesLeftOut ?? []
+    if (leftOut.length === 0) return []
+    return [{
+      count: leftOut.length,
+      message: skillFilesLeftOutMessage({ skillName: skill.name, leftOut: leftOut.length, total: leftOut.length + (skill.files?.length ?? 0), atImport: true }),
+      name: skill.name,
+      paths: leftOut.slice(0, 50),
+      sourcePath: skill.sourcePath,
+    }]
+  })
   const skippedSkills = consideredSkills.flatMap((skill) =>
     skill.supported || !skill.skippedReason ? [] : [{ name: skill.name, reason: skill.skippedReason, sourcePath: skill.sourcePath }])
 
@@ -5904,11 +6479,17 @@ export async function importGithubPluginMcps(input: {
     imported,
     importedSkills,
     marketplaceId: input.marketplaceId ?? null,
+    mode: previous ? "updated" as const : "created" as const,
     plugin: await getPluginDetail(input.context, plugin.id),
+    removed,
     skipped,
+    skippedSkillFiles,
     skippedSkills,
+    unchanged,
+    updatedSkills,
   }
   } catch (error) {
+    if (previous) throw error
     await deletePluginMcpRequirementBindingsForPlugin({
       organizationId: input.context.organizationContext.organization.id,
       pluginId: plugin.id,
@@ -5967,21 +6548,49 @@ function withGithubDiscoveryCache(config: Record<string, unknown>, cache: Github
   }
 }
 
+function approvedGithubAccountInstallationId(account: ConnectorAccountRow | null, instanceConfig?: unknown) {
+  if (!account || account.connectorType !== "github" || account.status !== "active") {
+    throw new GithubInstallationApprovalError()
+  }
+  const installationId = githubAccountInstallationId(account.remoteId, isRecord(instanceConfig) ? instanceConfig.installationId : undefined)
+  requireApprovedGithubInstallation(account.organizationId, installationId)
+  return installationId
+}
+
+async function approvedGithubInstanceInstallationId(
+  instance: Pick<ConnectorInstanceRow, "organizationId" | "connectorAccountId" | "connectorType" | "instanceConfigJson">,
+  config: unknown = instance.instanceConfigJson,
+) {
+  if (instance.connectorType !== "github") throw new GithubInstallationApprovalError()
+  const account = await withPrimaryReads(() => getConnectorAccountRow(instance.organizationId, instance.connectorAccountId))
+  return approvedGithubAccountInstallationId(account, config)
+}
+
+async function requireApprovedGithubSyncTarget(instance: ConnectorInstanceRow, target: ConnectorTargetRow | null) {
+  if (instance.status !== "active" || !target || target.connectorType !== "github"
+    || target.connectorInstanceId !== instance.id || target.organizationId !== instance.organizationId) {
+    throw new GithubInstallationApprovalError()
+  }
+  await approvedGithubInstanceInstallationId(instance)
+}
+
 async function getGithubDiscoveryContext(input: { connectorInstanceId: ConnectorInstanceId; context: PluginArchActorContext }) {
-  const connectorInstance = await ensureVisibleConnectorInstance(input.context, input.connectorInstanceId)
+  const connectorInstance = await withPrimaryReads(() => ensureVisibleConnectorInstance(input.context, input.connectorInstanceId))
   if (connectorInstance.connectorType !== "github") {
     throw new PluginArchRouteFailure(409, "github_connector_instance_required", "Connector instance is not a GitHub connector.")
   }
 
-  const connectorAccount = await getConnectorAccountRow(input.context.organizationContext.organization.id, connectorInstance.connectorAccountId)
-  if (!connectorAccount || connectorAccount.connectorType !== "github") {
-    throw new PluginArchRouteFailure(404, "connector_account_not_found", "GitHub connector account not found.")
-  }
+  if (connectorInstance.status !== "active") throw new GithubInstallationApprovalError()
+  const installationId = await approvedGithubInstanceInstallationId(connectorInstance)
 
   const targetRows = await db
     .select()
     .from(ConnectorTargetTable)
-    .where(eq(ConnectorTargetTable.connectorInstanceId, connectorInstance.id))
+    .where(and(
+      eq(ConnectorTargetTable.connectorInstanceId, connectorInstance.id),
+      eq(ConnectorTargetTable.organizationId, connectorInstance.organizationId),
+      eq(ConnectorTargetTable.connectorType, "github"),
+    ))
     .orderBy(asc(ConnectorTargetTable.createdAt), asc(ConnectorTargetTable.id))
     .limit(1)
   const connectorTarget = targetRows[0] ?? null
@@ -5995,11 +6604,7 @@ async function getGithubDiscoveryContext(input: { connectorInstanceId: Connector
   const repositoryFullName = typeof targetConfig.repositoryFullName === "string" ? targetConfig.repositoryFullName.trim() : connectorTarget.remoteId.trim()
   const branch = typeof targetConfig.branch === "string" ? targetConfig.branch.trim() : connectorTarget.externalTargetRef?.trim() ?? ""
   const ref = typeof targetConfig.ref === "string" ? targetConfig.ref.trim() : branch ? `refs/heads/${branch}` : ""
-  const installationId = typeof connectorInstance.instanceConfigJson === "object" && connectorInstance.instanceConfigJson && typeof (connectorInstance.instanceConfigJson as Record<string, unknown>).installationId === "number"
-    ? (connectorInstance.instanceConfigJson as Record<string, unknown>).installationId as number
-    : Number(connectorAccount.remoteId)
-
-  if (!repositoryFullName || !branch || !ref || !Number.isFinite(installationId) || installationId <= 0) {
+  if (!repositoryFullName || !branch || !ref) {
     throw new PluginArchRouteFailure(409, "invalid_github_connector_target", "GitHub connector target is missing repository, branch, or installation metadata.")
   }
 
@@ -6010,10 +6615,10 @@ async function getGithubDiscoveryContext(input: { connectorInstanceId: Connector
   return {
     autoImportNewPlugins: typeof autoImportSaved === "boolean" ? autoImportSaved : true,
     branch,
-    connectorAccount,
     connectorInstance,
     connectorTarget,
     installationId,
+    organizationId: connectorInstance.organizationId,
     ref,
     repositoryFullName,
   }
@@ -6041,9 +6646,16 @@ async function buildConnectorAutomationContext(input: { connectorInstance: Conne
   if (!member.userId) {
     throw new PluginArchRouteFailure(404, "member_not_joined", "Connector creator member has not joined the organization.")
   }
+  const features = await getOrganizationFeatures(organization.id, { userId: member.userId })
+
+  const memberPermissions = await resolvePermissionsForMember({
+    organizationId: organization.id,
+    memberId: member.id,
+  })
 
   return {
     automation: true,
+    memberPermissions,
     memberTeams: [],
     session: null,
     organizationContext: {
@@ -6056,9 +6668,8 @@ async function buildConnectorAutomationContext(input: { connectorInstance: Conne
         directRole: member.directRole,
         adminTeams: member.adminTeams,
         userId: member.userId,
+        openworkWeb: member.openworkWeb,
       },
-      invitations: [],
-      members: [],
       organization: {
         allowedEmailDomains: organization.allowedEmailDomains ?? null,
         createdAt: organization.createdAt,
@@ -6069,8 +6680,7 @@ async function buildConnectorAutomationContext(input: { connectorInstance: Conne
         slug: organization.slug,
         updatedAt: organization.updatedAt,
       },
-      roles: [],
-      teams: [],
+      features,
     },
   } satisfies PluginArchActorContext
 }
@@ -6083,11 +6693,8 @@ async function maybeAutoImportGithubConnectorInstance(input: {
   const instanceConfig = input.connectorInstance.instanceConfigJson && typeof input.connectorInstance.instanceConfigJson === "object"
     ? input.connectorInstance.instanceConfigJson as Record<string, unknown>
     : {}
-  // Treat an unset flag as enabled to match getGithubDiscoveryContext defaults: a repo the
-  // user has already configured should re-sync on push unless they explicitly opted out.
   const autoImportNewPlugins = instanceConfig.autoImportNewPlugins !== false
   if (!autoImportNewPlugins) {
-    // User explicitly disabled auto-import: do not run discovery or materialize any objects.
     return {
       autoImported: false as const,
       autoImportNewPlugins,
@@ -6098,14 +6705,12 @@ async function maybeAutoImportGithubConnectorInstance(input: {
       discoveredPluginCount: 0,
       materializedConfigObjectCount: 0,
       materializedConfigObjects: [],
+      skippedSkills: [],
       sourceRevisionRef: null,
     }
   }
 
   const context = await buildConnectorAutomationContext({ connectorInstance: input.connectorInstance })
-  // Force a fresh discovery so the latest head revision and file contents are fetched. Without
-  // this, the cached discovery snapshot keeps the previous sourceRevisionRef and the version
-  // guard in materializeGithubImportedObject would skip creating a new version on push.
   const discovery = await resolveGithubConnectorDiscovery({
     connectorInstanceId: input.connectorInstance.id,
     context,
@@ -6142,11 +6747,16 @@ async function maybeAutoImportGithubConnectorInstance(input: {
       title: object.title,
       versionId: object.latestVersion?.id ?? null,
     })),
+    skippedSkills: applied.skippedSkills,
     sourceRevisionRef: applied.sourceRevisionRef,
   }
 }
 
-export async function executeGithubConnectorSyncEvent(input: { connectorSyncEventId: ConnectorSyncEventId }) {
+export function executeGithubConnectorSyncEvent(input: { connectorSyncEventId: ConnectorSyncEventId }) {
+  return withPrimaryReads(() => executeGithubConnectorSyncEventOnPrimary(input))
+}
+
+async function executeGithubConnectorSyncEventOnPrimary(input: { connectorSyncEventId: ConnectorSyncEventId }) {
   const eventRows = await db
     .select()
     .from(ConnectorSyncEventTable)
@@ -6169,6 +6779,7 @@ export async function executeGithubConnectorSyncEvent(input: { connectorSyncEven
     throw new Error("GitHub connector target not found for sync event.")
   }
 
+  await requireApprovedGithubSyncTarget(connectorInstance, connectorTarget)
   const startedAt = new Date()
   const autoImportSummary = await maybeAutoImportGithubConnectorInstance({
     connectorInstance,
@@ -6178,7 +6789,7 @@ export async function executeGithubConnectorSyncEvent(input: { connectorSyncEven
   const completedAt = new Date()
   const eventStatus: ConnectorSyncEventRow["status"] = !autoImportSummary.autoImported
     ? "ignored"
-    : autoImportSummary.materializedConfigObjectCount > 0
+    : autoImportSummary.materializedConfigObjectCount > 0 && autoImportSummary.skippedSkills.length === 0
       ? "completed"
       : "partial"
   const summaryJson = {
@@ -6195,6 +6806,8 @@ export async function executeGithubConnectorSyncEvent(input: { connectorSyncEven
     createdPlugins: autoImportSummary.createdPlugins,
     materializedConfigObjectCount: autoImportSummary.materializedConfigObjectCount,
     materializedConfigObjects: autoImportSummary.materializedConfigObjects,
+    skippedCount: autoImportSummary.skippedSkills.length,
+    failures: autoImportSummary.skippedSkills,
     startedAt: startedAt.toISOString(),
     completedAt: completedAt.toISOString(),
     durationMs: completedAt.getTime() - startedAt.getTime(),
@@ -6214,11 +6827,11 @@ export async function executeGithubConnectorSyncEvent(input: { connectorSyncEven
 }
 
 async function getGithubDiscoveryFileTexts(input: {
-  branch: string
+  ref: string
   config: ReturnType<typeof githubConnectorAppConfig>
   installationId: number
+  organizationId: string
   repositoryFullName: string
-  token?: string
   treeEntries: GithubDiscoveryTreeEntry[]
 }) {
   const interestingPaths = new Set<string>()
@@ -6240,10 +6853,10 @@ async function getGithubDiscoveryFileTexts(input: {
       fileTextByPath[path] = await getGithubRepositoryTextFile({
         config: input.config,
         installationId: input.installationId,
+        organizationId: input.organizationId,
         path,
-        ref: input.branch,
+        ref: input.ref,
         repositoryFullName: input.repositoryFullName,
-        token: input.token,
       })
     } catch (error) {
       wrapGithubConnectorError(error)
@@ -6264,33 +6877,29 @@ function pagedGithubDiscoveryTree(input: { cursor?: string; entries: GithubDisco
 async function computeGithubDiscoverySnapshot(input: {
   branch: string
   installationId: number
+  organizationId: string
   ref: string
   repositoryFullName: string
-  token?: string
 }) {
-  const token = input.token ?? await getGithubInstallationAccessToken({
-    config: githubConnectorAppConfig(),
-    installationId: input.installationId,
-  })
   let treeSnapshot: Awaited<ReturnType<typeof getGithubRepositoryTree>>
   try {
     treeSnapshot = await getGithubRepositoryTree({
       branch: input.branch,
       config: githubConnectorAppConfig(),
       installationId: input.installationId,
+      organizationId: input.organizationId,
       repositoryFullName: input.repositoryFullName,
-      token,
     })
   } catch (error) {
     wrapGithubConnectorError(error)
   }
 
   const fileTextByPath = await getGithubDiscoveryFileTexts({
-    branch: input.branch,
+    ref: treeSnapshot.headSha || input.branch,
     config: githubConnectorAppConfig(),
     installationId: input.installationId,
+    organizationId: input.organizationId,
     repositoryFullName: input.repositoryFullName,
-    token,
     treeEntries: treeSnapshot.treeEntries,
   })
   const discovery = buildGithubRepoDiscovery({
@@ -6320,14 +6929,14 @@ async function computeGithubDiscoverySnapshot(input: {
   } satisfies GithubDiscoverySnapshot
 }
 
-async function computeGithubConnectorDiscovery(input: { connectorInstanceId: ConnectorInstanceId; context: PluginArchActorContext; token?: string }) {
+async function computeGithubConnectorDiscovery(input: { connectorInstanceId: ConnectorInstanceId; context: PluginArchActorContext }) {
   const discoveryContext = await getGithubDiscoveryContext(input)
   const snapshot = await computeGithubDiscoverySnapshot({
     branch: discoveryContext.branch,
     installationId: discoveryContext.installationId,
+    organizationId: discoveryContext.organizationId,
     ref: discoveryContext.ref,
     repositoryFullName: discoveryContext.repositoryFullName,
-    token: input.token,
   })
 
   return {
@@ -6359,6 +6968,12 @@ async function persistGithubConnectorDiscoveryCache(input: {
   })
 }
 
+function githubDiscoveryCacheListsSkillFiles(cache: GithubDiscoveryCacheEntry) {
+  return Object.values(cache.importPlansByPluginKey).every((plans) => plans.every((plan) => (
+    plan.objectType !== "skill" || plan.paths.length === 0 || plan.skillFilesByPath !== undefined
+  )))
+}
+
 async function resolveGithubConnectorDiscovery(input: { connectorInstanceId: ConnectorInstanceId; context: PluginArchActorContext; forceRefresh?: boolean }) {
   const discoveryContext = await getGithubDiscoveryContext(input)
   const targetConfig = discoveryContext.connectorTarget.targetConfigJson && typeof discoveryContext.connectorTarget.targetConfigJson === "object"
@@ -6369,18 +6984,21 @@ async function resolveGithubConnectorDiscovery(input: { connectorInstanceId: Con
     && cached
     && cached.branch === discoveryContext.branch
     && cached.ref === discoveryContext.ref
-    && cached.repositoryFullName === discoveryContext.repositoryFullName) {
-    // A matching branch/ref says nothing about content: compare the cached
-    // snapshot's commit SHA against the live head, otherwise the discovery
-    // UI stays permanently stuck on the old repository structure after a
-    // push (#1871). The probe is a single commits API call; if it fails
-    // (rate limit, network), prefer availability and serve the cache.
+    && cached.repositoryFullName === discoveryContext.repositoryFullName
+    && githubDiscoveryCacheListsSkillFiles(cached)) {
     const liveHeadSha = await getGithubRepositoryHeadSha({
       branch: discoveryContext.branch,
       config: githubConnectorAppConfig(),
       installationId: discoveryContext.installationId,
+      organizationId: discoveryContext.organizationId,
       repositoryFullName: discoveryContext.repositoryFullName,
-    }).catch(() => null)
+    }).catch((error: unknown) => {
+      if ((error instanceof GithubConnectorRequestError && (error.status === 429 || error.status >= 500))
+        || error instanceof TypeError || (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"))) {
+        return null
+      }
+      throw error
+    })
     if (liveHeadSha === null || liveHeadSha === cached.sourceRevisionRef) {
       return {
         autoImportNewPlugins: discoveryContext.autoImportNewPlugins,
@@ -6421,7 +7039,7 @@ function discoveryMappingsForPlugin(plugin: GithubDiscoveredPlugin) {
   return [
     ...plugin.componentPaths.skills.map((selector) => ({
       objectType: "skill" as const,
-      selector: plugin.sourceKind === "agent_plugin_manifest" ? selector : `${selector}/**`,
+      selector: plugin.sourceKind === "agent_plugin_manifest" || plugin.sourceKind === "skill_folder" ? selector : `${selector}/**`,
     })),
     ...plugin.componentPaths.commands.map((selector) => ({ objectType: "command" as const, selector: `${selector}/**` })),
     ...plugin.componentPaths.agents.map((selector) => ({ objectType: "agent" as const, selector: `${selector}/**` })),
@@ -6504,6 +7122,9 @@ function importedObjectMetadata(input: { objectType: ConnectorMappingRow["object
   const frontmatterName = frontmatter?.data.name ?? frontmatter?.data.title
   const frontmatterDescription = frontmatter?.data.description ?? frontmatter?.data.summary
 
+  const isJson = fileName.toLowerCase().endsWith(".json")
+  const normalizedPayloadJson = isJson ? parseJsonObject(input.rawSourceText) : undefined
+
   const metadata: Record<string, unknown> = {
     name: frontmatterName?.trim() || preferredName,
     relativePath: input.path,
@@ -6515,20 +7136,63 @@ function importedObjectMetadata(input: { objectType: ConnectorMappingRow["object
     metadata.frontmatter = frontmatter.data
   }
 
+  if (input.objectType === "mcp" && normalizedPayloadJson) {
+    const serverNames = importedMcpServerNames(normalizedPayloadJson)
+    metadata.name = importedMcpObjectName({
+      nameFromFile,
+      pathSegments,
+      payload: normalizedPayloadJson,
+      serverNames,
+    })
+    if (!readPayloadString(normalizedPayloadJson, "description")) {
+      metadata.description = serverNames.length > 1
+        ? `${serverNames.length} MCP servers imported from ${input.path}.`
+        : `MCP server imported from ${input.path}.`
+    }
+  } else if (isJson && !readPayloadString(normalizedPayloadJson, "description")) {
+    metadata.description = `Imported from ${input.path}.`
+  }
+
   return {
     metadata,
-    normalizedPayloadJson: (() => {
-      if (!fileName.endsWith(".json")) {
-        return undefined
-      }
-      try {
-        const parsed = JSON.parse(input.rawSourceText) as unknown
-        return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined
-      } catch {
-        return undefined
-      }
-    })(),
+    normalizedPayloadJson,
   }
+}
+
+function parseJsonObject(rawSourceText: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(rawSourceText)
+    return isRecord(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readPayloadString(payload: Record<string, unknown> | undefined, key: string) {
+  const value = payload?.[key]
+  return typeof value === "string" && value.trim() ? value.trim() : null
+}
+
+function importedMcpServerNames(payload: Record<string, unknown>) {
+  return [payload.mcpServers, payload.mcp].flatMap((container) => (
+    isRecord(container)
+      ? Object.entries(container).filter(([name, config]) => name.trim() && isRecord(config)).map(([name]) => name.trim())
+      : []
+  ))
+}
+
+function importedMcpObjectName(input: {
+  nameFromFile: string
+  pathSegments: string[]
+  payload: Record<string, unknown>
+  serverNames: string[]
+}) {
+  if (input.serverNames.length === 1) return input.serverNames[0]
+  const declaredName = readPayloadString(input.payload, "name") ?? readPayloadString(input.payload, "title")
+  if (declaredName) return declaredName
+  const parentName = input.pathSegments.length > 1 ? input.pathSegments[input.pathSegments.length - 2]?.trim() : ""
+  if (parentName && parentName !== ".claude-plugin") return parentName
+  return input.nameFromFile.replace(/^\.+/, "") || "mcp"
 }
 
 export function deriveGithubImportedObjectProjection(input: { objectType: ConnectorMappingRow["objectType"]; path: string; rawSourceText: string }) {
@@ -6537,9 +7201,6 @@ export function deriveGithubImportedObjectProjection(input: { objectType: Connec
     ? metadata.metadata.frontmatter as Record<string, unknown>
     : null
   const hasFrontmatter = frontmatterRecord && Object.keys(frontmatterRecord).length > 0
-  // Skill projections need the full SKILL.md: deriveSkillProjection parses and
-  // validates the frontmatter itself, so stripping it here made every GitHub
-  // connector skill import fail with invalid_skill_frontmatter.
   const projectionRawSource = input.objectType !== "skill" && hasFrontmatter
     ? parseMarkdownFrontmatter(input.rawSourceText).body
     : input.rawSourceText
@@ -6582,13 +7243,14 @@ async function materializeGithubImportedObject(input: {
   context: PluginArchActorContext
   externalLocator: string
   rawSourceText: string
+  skillFiles?: SkillFileBody[] | null
   sourceFileRevisionRef?: string | null
   sourceRevisionRef: string
 }) {
   const organizationId = input.context.organizationContext.organization.id
   const createdByOrgMembershipId = input.context.organizationContext.currentMember.id
   const now = new Date()
-  const { metadata, projection } = deriveGithubImportedObjectProjection({
+  const { metadata: derivedMetadata, projection } = deriveGithubImportedObjectProjection({
     objectType: input.connectorMapping.objectType,
     path: input.externalLocator,
     rawSourceText: input.rawSourceText,
@@ -6596,14 +7258,20 @@ async function materializeGithubImportedObject(input: {
   const fileName = input.externalLocator.split("/").filter(Boolean).at(-1) ?? input.externalLocator
   const fileExtension = fileName.includes(".") ? fileName.split(".").at(-1) ?? null : null
 
-  // Prefer the per-file blob sha when the tree snapshot provides one so an unchanged file can be
-  // skipped even when the head commit moved; fall back to the head revision otherwise.
   const bindingRevisionRef = input.sourceFileRevisionRef ?? input.sourceRevisionRef
   const existingBinding = await findActiveConnectorSourceBinding({
     connectorMappingId: input.connectorMapping.id,
     externalLocator: input.externalLocator,
     organizationId,
   })
+  const writesVersion = !existingBinding
+    || (existingBinding.lastSeenSourceRevisionRef !== bindingRevisionRef && existingBinding.lastSeenSourceRevisionRef !== input.sourceRevisionRef)
+  const storedSkillFiles = writesVersion && input.skillFiles && input.skillFiles.length > 0
+    ? storedSkillFileList(await storeSkillFileBodies(organizationId, input.skillFiles))
+    : []
+  const metadata = storedSkillFiles.length > 0
+    ? { ...derivedMetadata, normalizedPayloadJson: { ...(derivedMetadata.normalizedPayloadJson ?? {}), files: storedSkillFiles } }
+    : derivedMetadata
 
   if (!existingBinding) {
     const configObjectId = createDenTypeId("configObject")
@@ -6763,12 +7431,24 @@ async function materializeGithubImportedObject(input: {
   return getConfigObjectDetail(input.context, binding.configObjectId)
 }
 
+async function fetchGithubSkillFolderFiles(input: {
+  files: GithubSkillFolderFile[]
+  fetchBlob: (sha: string) => Promise<Uint8Array>
+}): Promise<{ files: SkillFileBody[] } | GithubSkillFolderProblem> {
+  const treeProblem = githubSkillFolderProblem(input.files)
+  if (treeProblem) return treeProblem
+  const bytes = await mapPublicGithubConcurrently(input.files, (file) => input.fetchBlob(file.sha))
+  const checked = checkSkillFiles(input.files.map((file, index) => ({ path: file.path, bytes: bytes[index] })))
+  if ("problem" in checked) return { file: githubSkillFolderRepositoryPath(input.files, checked.problem.path), problem: checked.problem.message }
+  return { files: checked.files }
+}
+
 async function materializeGithubImportPlans(input: {
   connectorInstance: ReturnType<typeof serializeConnectorInstance>
   connectorSyncEventId?: ConnectorSyncEventId
   connectorTarget: ReturnType<typeof serializeConnectorTarget>
   context: PluginArchActorContext
-  importPlans: Array<{ fileShaByPath?: Record<string, string>; mapping: ReturnType<typeof serializeConnectorMapping>; paths: string[] }>
+  importPlans: GithubImportPlanInput[]
   sourceRevisionRef: string
 }) {
   const config = githubConnectorAppConfig()
@@ -6776,22 +7456,21 @@ async function materializeGithubImportPlans(input: {
     ? input.connectorTarget.targetConfigJson as Record<string, unknown>
     : {}
   const branch = typeof targetConfig.branch === "string" ? targetConfig.branch : input.connectorTarget.externalTargetRef ?? ""
-  const installationId = typeof input.connectorInstance.instanceConfigJson === "object" && input.connectorInstance.instanceConfigJson && typeof (input.connectorInstance.instanceConfigJson as Record<string, unknown>).installationId === "number"
-    ? (input.connectorInstance.instanceConfigJson as Record<string, unknown>).installationId as number
-    : null
+  const organizationId = input.context.organizationContext.organization.id
+  const instance = await withPrimaryReads(() => getConnectorInstanceRow(organizationId, input.connectorInstance.id))
+  if (!instance || instance.status !== "active" || input.connectorTarget.connectorInstanceId !== instance.id) {
+    throw new GithubInstallationApprovalError()
+  }
+  const installationId = await approvedGithubInstanceInstallationId(instance)
   const repositoryFullName = typeof targetConfig.repositoryFullName === "string" ? targetConfig.repositoryFullName : input.connectorTarget.remoteId
   if (!installationId || !branch || !repositoryFullName) {
     throw new PluginArchRouteFailure(409, "invalid_github_materialization_context", "GitHub connector target is missing required materialization context.")
   }
 
-  const token = await getGithubInstallationAccessToken({
-    config,
-    installationId,
-  })
-  const organizationId = input.context.organizationContext.organization.id
   const plannedFiles = input.importPlans.flatMap((plan) => plan.paths.map((path) => ({
     mapping: plan.mapping,
     path,
+    skillFiles: plan.mapping.objectType === "skill" ? plan.skillFilesByPath?.[path] ?? null : null,
     sourceFileRevisionRef: plan.fileShaByPath?.[path] ?? null,
   })))
   const existingBindings = await Promise.all(plannedFiles.map((file) => findActiveConnectorSourceBinding({
@@ -6799,14 +7478,15 @@ async function materializeGithubImportPlans(input: {
     externalLocator: file.path,
     organizationId,
   })))
+  const ref = input.sourceRevisionRef || branch
   const fetchResults = await fetchGithubImportFilesWithRevisionGuard({
     fetchFile: (path) => getGithubRepositoryTextFile({
       config,
       installationId,
+      organizationId,
       path,
-      ref: branch,
+      ref,
       repositoryFullName,
-      token,
     }),
     files: plannedFiles.map((file, index) => ({
       lastSeenSourceRevisionRef: existingBindings[index]?.lastSeenSourceRevisionRef ?? null,
@@ -6817,6 +7497,7 @@ async function materializeGithubImportPlans(input: {
   })
 
   const materializedConfigObjects: ReturnType<typeof serializeConfigObject>[] = []
+  const skippedSkills: GithubSkippedSkill[] = []
   let firstFetchFailure: { error: unknown } | null = null
   for (const [index, file] of plannedFiles.entries()) {
     const result = fetchResults[index]
@@ -6825,7 +7506,6 @@ async function materializeGithubImportPlans(input: {
       continue
     }
     if (result.status === "skipped_unchanged") {
-      // The file content is already materialized at this revision: no fetch, no new version.
       const binding = existingBindings[index]
       if (binding) {
         materializedConfigObjects.push(await getConfigObjectDetail(input.context, binding.configObjectId))
@@ -6835,6 +7515,25 @@ async function materializeGithubImportPlans(input: {
     if (!result.rawSourceText) {
       continue
     }
+    let skillFiles: SkillFileBody[] | null = null
+    if (file.skillFiles) {
+      let folder: Awaited<ReturnType<typeof fetchGithubSkillFolderFiles>>
+      try {
+        folder = await fetchGithubSkillFolderFiles({
+          files: file.skillFiles,
+          fetchBlob: (sha) => getGithubRepositoryBlobBytes({ config, installationId, organizationId, repositoryFullName, sha }),
+        })
+      } catch (error) {
+        firstFetchFailure = firstFetchFailure ?? { error }
+        continue
+      }
+      if (!("files" in folder)) {
+        logger.warn("github skill not synced", { path: file.path, file: folder.file, problem: folder.problem })
+        skippedSkills.push({ path: file.path, file: folder.file, problem: folder.problem })
+        continue
+      }
+      skillFiles = folder.files
+    }
     materializedConfigObjects.push(await materializeGithubImportedObject({
       connectorInstance: input.connectorInstance,
       connectorMapping: file.mapping,
@@ -6843,6 +7542,7 @@ async function materializeGithubImportPlans(input: {
       context: input.context,
       externalLocator: file.path,
       rawSourceText: result.rawSourceText,
+      skillFiles,
       sourceFileRevisionRef: file.sourceFileRevisionRef,
       sourceRevisionRef: input.sourceRevisionRef,
     }))
@@ -6852,7 +7552,7 @@ async function materializeGithubImportPlans(input: {
     wrapGithubConnectorError(firstFetchFailure.error)
   }
 
-  return materializedConfigObjects
+  return { materializedConfigObjects, skippedSkills }
 }
 
 async function ensureDiscoveryPlugin(input: {
@@ -6964,33 +7664,23 @@ async function ensureDiscoveryMapping(input: {
   })
 }
 
-export async function createGithubConnectorAccount(input: { accountLogin: string; accountType: "Organization" | "User"; context: PluginArchActorContext; displayName: string; installationId: number }) {
-  return createConnectorAccount({
-    connectorType: "github",
-    context: input.context,
-    displayName: input.displayName,
-    metadata: {
-      accountLogin: input.accountLogin,
-      accountType: input.accountType,
-      repositories: [],
-      repositorySelection: "all",
-      settingsUrl: null,
-    },
-    remoteId: String(input.installationId),
-  })
+export async function createGithubConnectorAccount(input: { context: PluginArchActorContext; installationId: number }) {
+  return upsertGithubConnectorAccountFromInstallation(input)
 }
 
 async function upsertGithubConnectorAccountFromInstallation(input: { context: PluginArchActorContext; installationId: number }) {
+  const organizationId = input.context.organizationContext.organization.id
+  requireApprovedGithubInstallation(organizationId, input.installationId)
   let installation: Awaited<ReturnType<typeof getGithubInstallationSummary>>
   try {
     installation = await getGithubInstallationSummary({
       config: githubConnectorAppConfig(),
       installationId: input.installationId,
+      organizationId,
     })
   } catch (error) {
     wrapGithubConnectorError(error)
   }
-  const organizationId = input.context.organizationContext.organization.id
   const existingRows = await db
     .select()
     .from(ConnectorAccountTable)
@@ -7010,7 +7700,7 @@ async function upsertGithubConnectorAccountFromInstallation(input: { context: Pl
   }
 
   if (!existingRows[0]) {
-    return createConnectorAccount({
+    return insertConnectorAccount({
       connectorType: "github",
       context: input.context,
       displayName: installation.displayName,
@@ -7075,7 +7765,6 @@ export async function completeGithubConnectorInstall(input: { context: PluginArc
 
   return {
     connectorAccount,
-    // Keep install completion fast. The connected-account screen loads repositories next.
     repositories: [],
   }
 }
@@ -7110,7 +7799,7 @@ export async function getGithubConnectorDiscoveryTree(input: { connectorInstance
 }
 
 export async function applyGithubConnectorDiscovery(input: { autoImportNewPlugins: boolean; connectorInstanceId: ConnectorInstanceId; connectorSyncEventId?: ConnectorSyncEventId; context: PluginArchActorContext; forceRefresh?: boolean; selectedKeys: string[] }) {
-  if (!isPluginArchOrgAdmin(input.context)) {
+  if (!(await pluginArchHasPermission(input.context, "connectors.manage"))) {
     throw new PluginArchAuthorizationError(403, "forbidden", "Only organization owners and admins can apply connector discovery.")
   }
 
@@ -7141,7 +7830,7 @@ export async function applyGithubConnectorDiscovery(input: { autoImportNewPlugin
 
   const plugins = [] as Array<ReturnType<typeof serializePlugin>>
   const mappings = [] as Array<ReturnType<typeof serializeConnectorMapping>>
-  const importPlans = [] as Array<{ fileShaByPath?: Record<string, string>; mapping: ReturnType<typeof serializeConnectorMapping>; paths: string[] }>
+  const importPlans: GithubImportPlanInput[] = []
   for (const discoveredPlugin of selectedPlugins) {
     const plugin = await ensureDiscoveryPlugin({
       context: input.context,
@@ -7171,11 +7860,11 @@ export async function applyGithubConnectorDiscovery(input: { autoImportNewPlugin
         selector: plan.selector,
       })
       mappings.push(mapping)
-      importPlans.push({ fileShaByPath: plan.fileShaByPath, mapping, paths: plan.paths })
+      importPlans.push({ fileShaByPath: plan.fileShaByPath, mapping, paths: plan.paths, skillFilesByPath: plan.skillFilesByPath })
     }
   }
 
-  const materializedConfigObjects = await materializeGithubImportPlans({
+  const { materializedConfigObjects, skippedSkills } = await materializeGithubImportPlans({
     connectorInstance: discovery.connectorInstance,
     connectorSyncEventId: input.connectorSyncEventId,
     connectorTarget: discovery.connectorTarget,
@@ -7192,23 +7881,16 @@ export async function applyGithubConnectorDiscovery(input: { autoImportNewPlugin
     createdPlugins: plugins,
     createdMappings: mappings,
     materializedConfigObjects,
+    skippedSkills,
     sourceRevisionRef: discovery.cache.sourceRevisionRef,
   }
 }
 
 export async function listGithubRepositories(input: { connectorAccountId: ConnectorAccountId; context: PluginArchActorContext; cursor?: string; limit?: number; q?: string }) {
-  const account = await getConnectorAccountRow(input.context.organizationContext.organization.id, input.connectorAccountId)
-  if (!account) {
-    throw new PluginArchRouteFailure(404, "connector_account_not_found", "Connector account not found.")
-  }
-  if (account.connectorType !== "github") {
-    throw new PluginArchRouteFailure(409, "github_connector_account_required", "Connector account is not a GitHub account.")
-  }
-
-  const installationId = Number(account.remoteId)
-  if (!Number.isFinite(installationId) || installationId <= 0) {
-    throw new PluginArchRouteFailure(409, "invalid_github_installation_id", "Connector account does not have a valid GitHub installation id.")
-  }
+  const organizationId = input.context.organizationContext.organization.id
+  const account = await withPrimaryReads(() => getConnectorAccountRow(organizationId, input.connectorAccountId))
+  if (!account) throw new PluginArchRouteFailure(404, "connector_account_not_found", "Connector account not found.")
+  const installationId = approvedGithubAccountInstallationId(account)
 
   let repositories: RepositorySummary[]
   let installationSummary: Awaited<ReturnType<typeof getGithubInstallationSummary>>
@@ -7216,10 +7898,12 @@ export async function listGithubRepositories(input: { connectorAccountId: Connec
     repositories = await listGithubInstallationRepositories({
       config: githubConnectorAppConfig(),
       installationId,
+      organizationId,
     })
     installationSummary = await getGithubInstallationSummary({
       config: githubConnectorAppConfig(),
       installationId,
+      organizationId,
     })
   } catch (error) {
     wrapGithubConnectorError(error)
@@ -7268,10 +7952,10 @@ export async function validateGithubTarget(input: {
   branch: string
   config?: ReturnType<typeof githubConnectorAppConfig>
   installationId: number
+  organizationId: string
   ref: string
   repositoryFullName: string
   repositoryId: number
-  token?: string
 }) {
   try {
     return await validateGithubInstallationTarget({
@@ -7281,7 +7965,7 @@ export async function validateGithubTarget(input: {
       ref: input.ref,
       repositoryFullName: input.repositoryFullName,
       repositoryId: input.repositoryId,
-      token: input.token,
+      organizationId: input.organizationId,
     })
   } catch (error) {
     wrapGithubConnectorError(error)
@@ -7299,19 +7983,19 @@ export async function githubSetup(input: {
   repositoryFullName: string
   repositoryId: number
 }) {
-  const githubConfig = githubConnectorAppConfig()
-  const installationToken = await getGithubInstallationAccessToken({
-    config: githubConfig,
-    installationId: input.installationId,
-  })
+  const organizationId = input.context.organizationContext.organization.id
+  requireApprovedGithubInstallation(organizationId, input.installationId)
+  const account = input.connectorAccountId ? await getConnectorAccountRow(organizationId, input.connectorAccountId) : null
+  if (input.connectorAccountId && approvedGithubAccountInstallationId(account) !== input.installationId) {
+    throw new GithubInstallationApprovalError()
+  }
   const validation = await validateGithubTarget({
     branch: input.branch,
-    config: githubConfig,
     installationId: input.installationId,
     ref: input.ref,
     repositoryFullName: input.repositoryFullName,
     repositoryId: input.repositoryId,
-    token: installationToken,
+    organizationId,
   })
   if (!validation.repositoryAccessible) {
     throw new PluginArchRouteFailure(409, "github_repository_not_accessible", "GitHub repository is not accessible for this installation.")
@@ -7325,28 +8009,19 @@ export async function githubSetup(input: {
     installationId: input.installationId,
     ref: input.ref,
     repositoryFullName: input.repositoryFullName,
-    token: installationToken,
+    organizationId,
   })
 
-  let connectorAccountId = input.connectorAccountId as ConnectorAccountId | undefined
-  let connectorAccountDetail = connectorAccountId ? await getConnectorAccountDetail(input.context, connectorAccountId) : null
-  if (!connectorAccountId || !connectorAccountDetail) {
-    connectorAccountDetail = await createGithubConnectorAccount({
-      accountLogin: input.repositoryFullName.split("/")[0] ?? input.repositoryFullName,
-      accountType: "Organization",
-      context: input.context,
-      displayName: input.repositoryFullName,
-      installationId: input.installationId,
-    })
-    connectorAccountId = connectorAccountDetail.id
-  }
+  const connectorAccountDetail = account
+    ? await getConnectorAccountDetail(input.context, account.id)
+    : await upsertGithubConnectorAccountFromInstallation(input)
+  const connectorAccountId = connectorAccountDetail.id
 
   const connectorInstance = await createConnectorInstance({
     connectorAccountId,
     connectorType: "github",
     config: {
       autoImportNewPlugins: true,
-      installationId: input.installationId,
     },
     context: input.context,
     name: input.connectorInstanceName,
@@ -7406,6 +8081,8 @@ type GithubWebhookTargetRow = {
 }
 
 async function listActiveGithubWebhookTargets(installationId: number) {
+  const organizationId = approvedGithubInstallationOwner(installationId)
+  if (!organizationId) return []
   return db
     .select({ instance: ConnectorInstanceTable, target: ConnectorTargetTable })
     .from(ConnectorTargetTable)
@@ -7417,6 +8094,7 @@ async function listActiveGithubWebhookTargets(installationId: number) {
       eq(ConnectorAccountTable.organizationId, ConnectorInstanceTable.organizationId),
       eq(ConnectorAccountTable.connectorType, "github"),
       eq(ConnectorAccountTable.remoteId, String(installationId)),
+      eq(ConnectorAccountTable.organizationId, organizationId),
       eq(ConnectorAccountTable.status, "active"),
       eq(ConnectorInstanceTable.status, "active"),
     ))
@@ -7607,10 +8285,17 @@ export async function enqueueGithubWebhookSync(input: {
     return { accepted: false as const, reason: "missing installation id" }
   }
 
+  const organizationId = approvedGithubInstallationOwner(input.installationId)
+  if (!organizationId) return { accepted: false as const, reason: "installation not approved" }
+
   const accounts = await db
     .select()
     .from(ConnectorAccountTable)
-    .where(and(eq(ConnectorAccountTable.connectorType, "github"), eq(ConnectorAccountTable.remoteId, String(input.installationId))))
+    .where(and(
+      eq(ConnectorAccountTable.connectorType, "github"),
+      eq(ConnectorAccountTable.organizationId, organizationId),
+      eq(ConnectorAccountTable.remoteId, String(input.installationId)),
+    ))
 
   if (input.event !== "push") {
     if (input.event === "installation") {
@@ -7663,19 +8348,28 @@ export async function enqueueGithubWebhookSync(input: {
       eq(ConnectorAccountTable.organizationId, ConnectorInstanceTable.organizationId),
       eq(ConnectorAccountTable.connectorType, "github"),
       eq(ConnectorAccountTable.remoteId, String(input.installationId)),
+      eq(ConnectorAccountTable.organizationId, organizationId),
       eq(ConnectorAccountTable.status, "active"),
       eq(ConnectorInstanceTable.status, "active"),
     ))
 
   const queuedIds: string[] = []
   for (const row of instances) {
+    if (row.instance.connectorType !== "github") continue
+    const instanceConfig = row.instance.instanceConfigJson
+    try {
+      githubAccountInstallationId(String(input.installationId), instanceConfig?.installationId)
+    } catch (error) {
+      if (!(error instanceof GithubInstallationApprovalError)) throw error
+      continue
+    }
     const targetConfig = row.target.targetConfigJson ?? {}
     const targetRef = typeof targetConfig.ref === "string" ? targetConfig.ref : null
     if (targetRef && targetRef !== input.ref) {
       continue
     }
 
-    const existing = await db
+    const existing = await db.$primary
       .select({ id: ConnectorSyncEventTable.id })
       .from(ConnectorSyncEventTable)
       .where(and(

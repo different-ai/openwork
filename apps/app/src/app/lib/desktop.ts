@@ -1,3 +1,4 @@
+import type { DesktopAgentPermissionRule } from "@openwork/types/den/desktop-policies";
 import { nativeDeepLinkEvent } from "./deep-link-bridge";
 
 export type * from "./desktop-types";
@@ -11,6 +12,7 @@ export type {
   OpencodeCommandDraft,
   WorkspaceOpenworkConfig,
   AppBuildInfo,
+  DesktopStartupTimings,
   DesktopDistributionInfo,
   BrandIconApplyResult,
   BrandIconState,
@@ -38,93 +40,27 @@ import type {
   DesktopCommandInvokers,
   DesktopCommandName,
   DesktopCommandResult,
-  DesktopBinaryDownloadInput,
-  DesktopBinaryDownloadResult,
+  DesktopFetchInit,
   DesktopFetchResult,
-  DesktopMultipartUploadInput,
   EvalRelaunchResult,
   NukeManifestPreview,
   NukeOptions,
   NukeReceipt,
+  UpdaterEnvironment,
   WorkspaceList,
 } from "./desktop-types";
 import type {
+  AgentViewportKey,
   BrowserPanelOwnerPayload,
   BrowserPanelTab,
   BrowserStatePayload,
   OpenBrowserUrlResult,
 } from "@openwork/browser-tabs";
-import type { ImportableSite, ImportSourceAvailability } from "@openwork/browser-logins";
-
-export type BrowserLoginSite = ImportableSite;
-
-export type BrowserLoginSource = {
-  id: string;
-  browser: string;
-  label: string;
-  profile: string;
-};
-
-export type BrowserLoginSources = {
-  availability: ImportSourceAvailability[];
-  profiles: BrowserLoginSource[];
-};
-
-export type BrowserLoginPreview = {
-  previewId: string;
-  source: BrowserLoginSource;
-  sites: ImportableSite[];
-  cookieCount: number;
-  undecryptable: number;
-};
-
-export type BrowserLoginSyncStatus =
-  | "policy_off"
-  | "not_configured"
-  | "paused"
-  | "syncing"
-  | "synced"
-  | "error";
-
-/** Renderer-safe sync metadata. Browser cookie values never cross this bridge. */
-export type BrowserLoginSyncState = {
-  policyAllowed: boolean;
-  configured: boolean;
-  active: boolean;
-  source: BrowserLoginSource | null;
-  selectedSites: string[];
-  status: BrowserLoginSyncStatus;
-  lastSyncedAt: number | null;
-  errorCode: string | null;
-  managedCookieCount: number;
-};
-
-/** Value-free counts from a sync or removal operation. */
-export type BrowserLoginSyncResult = {
-  sites: Array<{ site: string; synced: number; failed: number; removed: number }>;
-};
-
-export type BrowserLoginSyncBridge = {
-  disableForManagedContext: () => Promise<BrowserLoginSyncState>;
-  sources: () => Promise<BrowserLoginSources>;
-  preview: (request: { sourceId: string }) => Promise<BrowserLoginPreview>;
-  configure: (request: { previewId: string; sites: string[] }) => Promise<BrowserLoginSyncResult>;
-  state: () => Promise<BrowserLoginSyncState>;
-  syncNow: () => Promise<BrowserLoginSyncResult>;
-  pause: () => Promise<BrowserLoginSyncState>;
-  resume: () => Promise<BrowserLoginSyncResult>;
-  stopSite: (site: string) => Promise<BrowserLoginSyncResult>;
-  disconnect: (request: { forgetSynced: boolean }) => Promise<BrowserLoginSyncResult>;
-  signedInSites: () => Promise<BrowserLoginSite[]>;
-  forgetSite: (site: string) => Promise<{ site: string; removed: number }>;
-  forgetAll: () => Promise<{ ok: boolean }>;
-  /** Eval seam (unpackaged builds only): write a Firefox-shaped store and list it as a source. */
-  writeTestStore?: (request: { path: string; cookies: unknown[] }) => Promise<BrowserLoginSource>;
-  /** Eval seam (unpackaged builds only): value-free login witness on Electron's host. */
-  testWitnessUrl?: () => Promise<string>;
-};
-
+import type { RemoteSessionAccessMode } from "@openwork/types/automations";
+import type { ComputerRequest } from "@openwork/types/desktop-ipc";
 export type { BrowserStatePayload } from "@openwork/browser-tabs";
+
+export type BrowserPresentationMode = "hidden" | "floating" | "side" | "fullscreen";
 
 export type BrowserProxyState = {
   proxy: { rules: string; authenticated: boolean } | null;
@@ -143,9 +79,21 @@ export type RecoveryActionResult = {
   reason?: string;
 };
 
-// ---------------------------------------------------------------------------
-// Electron bridge surface
-// ---------------------------------------------------------------------------
+export type RemoteSessionAccessState = {
+  mode: RemoteSessionAccessMode | null;
+  ceiling: RemoteSessionAccessMode | null;
+  effective: RemoteSessionAccessMode;
+  supported: boolean;
+  optIn: boolean;
+  connected: boolean;
+};
+
+export type SpeechDictationEvent =
+  | { id: string; type: "ready" | "end" }
+  | { id: string; type: "result"; segments: string[] }
+  | { id: string; type: "level"; level: number }
+  | { id: string; type: "status"; status: "installing"; progress?: number }
+  | { id: string; type: "error"; code: string };
 
 declare global {
   interface Window {
@@ -154,18 +102,46 @@ declare global {
       select: (id: string) => Promise<unknown>;
     };
     __OPENWORK_ELECTRON__?: {
+      analytics?: {
+        launchId: string | null;
+        configure: (config: { host: string; key: string; distinctId: string } | null) => void;
+        enqueue: (event: string, properties: Record<string, string | number | boolean | null>) => false | Promise<boolean>;
+        flush: () => void;
+      };
       invokeDesktop?: <C extends DesktopCommandName>(
         command: C,
         ...args: DesktopCommandArgs<C>
       ) => Promise<DesktopCommandResult<C>>;
+      windowInView?: {
+        get?: () => boolean;
+        onChange?: (callback: (inView: boolean) => void) => () => void;
+      };
+      sessionPins?: {
+        read: () => { ok: true; pins: string[] | null } | { ok: false; error: string };
+        update: (change: { previous: string[]; next: string[] }) => { ok: true; pins: string[] } | { ok: false; error: string };
+      };
+      computer?: {
+        onRequest?: (callback: (payload: { sessionId: string; request: ComputerRequest | null }) => void) => () => void;
+        onPrivateValues?: (callback: (payload: { sessionId: string }) => void) => () => void;
+      };
+      dictation?: {
+        onEvent?: (callback: (payload: SpeechDictationEvent) => void) => () => void;
+      };
       automationRunner?: {
-        onCredentialRejected?: (callback: () => void) => () => void;
+        onRunLifecycle?: (callback: (event: unknown) => void) => () => void;
+        onCredentialRejected?: (
+          callback: (rejection?: { reason: "computer_disconnected" | "credential_rejected" }) => void,
+        ) => () => void;
+      };
+      remoteSessionAccess?: {
+        get?: () => Promise<RemoteSessionAccessState>;
+        set?: (mode: RemoteSessionAccessMode) => Promise<RemoteSessionAccessState>;
       };
       fileSystem?: {
         getPathForFile?: (file: File) => string;
       };
       shell?: {
-        openExternal?: (url: string) => Promise<{ ok: boolean; error?: string } | void>;
+        openExternal?: (url: string) => Promise<{ ok: boolean; pending?: boolean; error?: string } | void>;
         relaunch?: () => Promise<void>;
       };
       system?: {
@@ -212,14 +188,26 @@ declare global {
           channel: "stable" | "alpha";
           feedUrl: string;
           currentVersion: string;
+          managed?: boolean;
+          pending?: boolean;
+          policySource?: "device" | "den" | null;
         }>;
         setChannel?: (channel: "stable" | "alpha") => Promise<{
           channel: "stable" | "alpha";
           feedUrl: string;
           currentVersion: string;
+          managed?: boolean;
+          pending?: boolean;
+          policySource?: "device" | "den" | null;
         }>;
         check?: (channel?: "stable" | "alpha", targetVersion?: string, options?: { preserveStaged?: boolean }) => Promise<{
           available: boolean;
+          unsupportedOs?: boolean;
+          minimumSystemVersion?: string | null;
+          minimumMacOSVersion?: string | null;
+          managed?: boolean;
+          pending?: boolean;
+          policySource?: "device" | "den" | null;
           currentVersion?: string;
           totalBytes?: number | null;
           stagedVersion?: string | null;
@@ -230,8 +218,8 @@ declare global {
           feedUrl?: string;
           reason?: string;
         }>;
-        download?: () => Promise<{ ok: boolean; reason?: string }>;
-        installAndRestart?: () => Promise<{ ok: boolean; reason?: string }>;
+        download?: () => Promise<{ ok: boolean; managed?: boolean; pending?: boolean; policySource?: UpdaterEnvironment["policySource"]; reason?: string; unsupportedOs?: boolean }>;
+        installAndRestart?: () => Promise<{ ok: boolean; managed?: boolean; pending?: boolean; policySource?: UpdaterEnvironment["policySource"]; reason?: string; unsupportedOs?: boolean }>;
       };
       recovery?: {
         recordHealthy?: () => Promise<unknown>;
@@ -244,14 +232,20 @@ declare global {
         use?: (id: string) => Promise<RecoveryActionResult>;
       };
       browser?: {
+        openLink?: (url: string, sessionId: string | null) => void;
+        chooseLinkDestination?: (id: string, destination: "openwork" | "external" | null) => Promise<boolean>;
+        onLinkOpenRequest?: (callback: (request: { id: string; url: string } | null) => void) => () => void;
         show?: (bounds: { x: number; y: number; width: number; height: number }, sessionId?: string | null) => Promise<boolean | void>;
         hide?: (options?: { preserveShortcutFocus?: boolean }) => Promise<void>;
         openUrl?: (
           url: string,
-          provider?: "auto" | "builtin" | "external",
+          provider?: "auto" | "builtin",
           options?: { sessionId?: string | null },
         ) => Promise<OpenBrowserUrlResult>;
         setVisibleSession?: (sessionId: string | null) => Promise<string | null>;
+        setPresentation?: (sessionId: string | null, mode: BrowserPresentationMode) => Promise<boolean>;
+        focusWindow?: () => Promise<boolean>;
+        claimDraftTabs?: (sessionId: string) => Promise<boolean>;
         navigate?: (url: string) => Promise<void>;
         back?: () => Promise<void>;
         forward?: () => Promise<void>;
@@ -267,21 +261,21 @@ declare global {
         closeSessionTabs?: (sessionId: string) => Promise<string[]>;
         selectTab?: (tabId: string) => Promise<string>;
         reorderTabs?: (tabIds: string[]) => Promise<BrowserPanelTab[]>;
-        approve?: (tabId: string, approvalId: string, allowed: boolean) => Promise<boolean>;
-        taskControl?: (tabId: string, action: "pause" | "resume") => Promise<void>;
         listTabs?: () => Promise<BrowserPanelTab[]>;
-        listWebMcpTools?: (args?: { tabId?: string }) => Promise<unknown>;
-        executeWebMcpTool?: (args: { toolId: string; input?: unknown }) => Promise<unknown>;
         setProxy?: (proxy?: string | null) => Promise<BrowserProxyState>;
         getProxy?: () => Promise<BrowserProxyState>;
         setControlEnabled?: (enabled: boolean) => Promise<boolean>;
+        setTabPageSize?: (tabId: string, key: AgentViewportKey) => Promise<boolean>;
+        startAgentTurn?: (sessionId: string) => Promise<boolean>;
+        endAgentTurn?: (sessionId: string) => Promise<boolean>;
+        setAgentPermissionRules?: (rules: DesktopAgentPermissionRule[] | null) => Promise<boolean>;
         showTabContextMenu?: (tabId: string, point?: { x: number; y: number }) => Promise<void>;
         destroy?: () => Promise<void>;
         onStateChange?: (callback: (state: BrowserStatePayload) => void) => () => void;
         onPanelOpened?: (callback: (payload?: BrowserPanelOwnerPayload) => void) => () => void;
         onPanelClosed?: (callback: (payload?: BrowserPanelOwnerPayload) => void) => () => void;
+        onPresentationExit?: (callback: (payload: { sessionId: string | null; tabId: string }) => void) => () => void;
       };
-      browserLogins?: BrowserLoginSyncBridge;
       terminal?: {
         create?: (options: { cwd: string; cols: number; rows: number }) => Promise<{ terminalId: string }>;
         write?: (terminalId: string, data: string) => Promise<void>;
@@ -295,6 +289,8 @@ declare global {
         distribution?: DesktopDistributionInfo;
         initialDeepLinks?: string[];
         platform?: "darwin" | "linux" | "windows";
+        arch?: string;
+        isPackaged?: boolean;
         version?: string;
         evalFatalBootstrapFailure?: string | null;
       };
@@ -302,16 +298,11 @@ declare global {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 export async function closeSessionBrowserTabs(sessionId: string): Promise<void> {
   if (typeof window === "undefined" || !sessionId.trim()) return;
   try {
     await window.__OPENWORK_ELECTRON__?.browser?.closeSessionTabs?.(sessionId);
   } catch {
-    // Cleanup is idempotent and must not undo a confirmed session deletion.
   }
 }
 
@@ -326,23 +317,11 @@ async function invokeElectronHelper<C extends DesktopCommandName>(
   return (await invokeDesktop(command, ...args)) as DesktopCommandResult<C>;
 }
 
-// Pure utility — resolves the selected workspace ID from a workspace list
-// payload, handling legacy fields.
 export function resolveWorkspaceListSelectedId(
   list: Pick<WorkspaceList, "selectedId" | "activeId"> | null | undefined,
 ): string {
   return list?.selectedId?.trim() || list?.activeId?.trim() || "";
 }
-
-// ---------------------------------------------------------------------------
-// Desktop bridge (Electron IPC proxy)
-// ---------------------------------------------------------------------------
-
-// All bridge methods are implemented via invokeDesktop IPC. The Proxy
-// automatically maps property access to `invokeDesktop(propertyName, ...args)`.
-// Per-command signatures come from the shared DesktopCommandMap contract
-// (packages/types/src/desktop-ipc.ts), so every destructured export below is
-// precisely typed against what the Electron main process implements.
 
 type DesktopBridge = DesktopCommandInvokers & {
   resolveWorkspaceListSelectedId: typeof resolveWorkspaceListSelectedId;
@@ -352,14 +331,10 @@ type DesktopBridgeFn = (...args: unknown[]) => Promise<unknown>;
 
 const electronBridge: Record<string, DesktopBridgeFn> = {};
 
-// The cast is inherent to the Proxy pattern: the target is an empty cache and
-// members are fabricated on access. The contract typing above is what keeps
-// it honest (command names + signatures are checked on both sides).
 export const desktopBridge = new Proxy(electronBridge, {
   get(target, prop) {
     if (typeof prop !== "string") return undefined;
 
-    // resolveWorkspaceListSelectedId is a pure function, not an IPC call
     if (prop === "resolveWorkspaceListSelectedId") {
       return resolveWorkspaceListSelectedId;
     }
@@ -372,9 +347,6 @@ export const desktopBridge = new Proxy(electronBridge, {
       if (!invokeDesktop) {
         throw new Error(`Electron desktop helper is unavailable: ${prop}`);
       }
-      // The Proxy is the one dynamic point in the bridge: `prop` is whatever
-      // property was accessed, already constrained by the DesktopBridge
-      // surface this Proxy is exported as.
       return invokeDesktop(
         prop as DesktopCommandName,
         ...(args as DesktopCommandArgs<DesktopCommandName>),
@@ -384,14 +356,6 @@ export const desktopBridge = new Proxy(electronBridge, {
     return fn;
   },
 }) as unknown as DesktopBridge;
-
-// ---------------------------------------------------------------------------
-// desktopFetch — proxies non-loopback requests through the Electron main
-// process. Loopback hosts (the local opencode/openwork server) use the
-// renderer's own fetch, which works against same-machine services. Cross-origin
-// requests that need CORS headers the target does not send (e.g. the Den API on
-// a different control plane) should instead use `desktopFetchViaMain` directly.
-// ---------------------------------------------------------------------------
 
 function isLoopbackUrl(input: RequestInfo | URL): boolean {
   const raw = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -435,50 +399,9 @@ async function runCancellableDesktopTransfer<T>(
   }
 }
 
-export function electronLocalPathForFile(file: File): string | null {
-  const getPathForFile = window.__OPENWORK_ELECTRON__?.fileSystem?.getPathForFile;
-  if (!getPathForFile) return null;
-  try {
-    return getPathForFile(file).trim() || null;
-  } catch {
-    return null;
-  }
-}
-
-export async function desktopUploadMultipart(
-  file: File,
-  input: Omit<DesktopMultipartUploadInput, "transferId" | "bytes" | "filename" | "size" | "contentType">,
-  signal?: AbortSignal,
-): Promise<DesktopFetchResult> {
-  const transferId = desktopTransferId();
-  // The renderer hands over the bytes it already holds for this File; the
-  // main process never reads renderer-chosen paths for uploads.
-  const payload: DesktopMultipartUploadInput = {
-    ...input,
-    transferId,
-    bytes: await file.arrayBuffer(),
-    filename: file.name,
-    size: file.size,
-    contentType: file.type || undefined,
-  };
-  return runCancellableDesktopTransfer(
-    transferId,
-    signal,
-    () => invokeElectronHelper("__uploadMultipart", payload),
-  );
-}
-
-export async function desktopDownloadBinary(
-  input: Omit<DesktopBinaryDownloadInput, "transferId">,
-  signal?: AbortSignal,
-): Promise<DesktopBinaryDownloadResult> {
-  const transferId = desktopTransferId();
-  return runCancellableDesktopTransfer(
-    transferId,
-    signal,
-    () => invokeElectronHelper("__downloadBinary", { ...input, transferId }),
-  );
-}
+export type DesktopFetchRequestInit = RequestInit & {
+  cancellable?: boolean;
+};
 
 type DesktopFetchMainOptions = {
   timeoutMs?: number;
@@ -487,49 +410,44 @@ type DesktopFetchMainOptions = {
 
 async function desktopFetchThroughMain(
   input: RequestInfo | URL,
-  init?: RequestInit,
+  init?: DesktopFetchRequestInit,
   options: DesktopFetchMainOptions = {},
 ): Promise<Response> {
-  // Extract method/headers/body from either a Request object or the (input, init)
-  // pair. The OpenCode SDK calls fetch(request) (no init), so reading these only
-  // from `init` would silently drop the Authorization header and the POST body
-  // — the remote would then reject every request with "Invalid bearer token".
-  let url: string;
-  let method: string | undefined;
-  let headers: Record<string, string> | undefined;
-  let body: string | undefined;
+  const request = input instanceof Request ? input : undefined;
+  const url = request?.url ?? input.toString();
+  const method = init?.method ?? request?.method;
+  const headersSource = init?.headers ?? request?.headers;
+  let headers = headersSource ? Object.fromEntries(new Headers(headersSource).entries()) : undefined;
+  let body: DesktopFetchInit["body"];
 
-  if (typeof Request !== "undefined" && input instanceof Request) {
-    url = input.url;
-    method = init?.method ?? input.method;
-    const headersSource = init?.headers ? new Headers(init.headers) : input.headers;
-    headers = Object.fromEntries(headersSource.entries());
-    if (typeof init?.body === "string") {
-      body = init.body;
-    } else if (input.body) {
-      // Request body is a stream — buffer to text so it survives the IPC hop
-      // to the Electron main process.
-      body = await input.clone().text();
+  if (typeof init?.body === "string") {
+    body = init.body;
+  } else if (init?.body != null) {
+    const requestWithEncodedBody = new Request(url, { method, body: init.body });
+    const generatedContentType = requestWithEncodedBody.headers.get("content-type");
+    if (headers?.["content-type"] === undefined && generatedContentType !== null) {
+      headers = { ...headers, "content-type": generatedContentType };
     }
-  } else {
-    url = typeof input === "string" ? input : input.toString();
-    method = init?.method;
-    headers = init?.headers ? Object.fromEntries(new Headers(init.headers).entries()) : undefined;
-    body = typeof init?.body === "string" ? init.body : undefined;
+    body = new Uint8Array(await requestWithEncodedBody.arrayBuffer());
+  } else if (request?.body) {
+    body = new Uint8Array(await request.clone().arrayBuffer());
   }
 
   const diagnosticsDeadlineAtMs = options.agentContextDiagnosticsDeadlineAtMs;
   const requestMethod = (method ?? "GET").toUpperCase();
-  // Stop must retain its transport deadline when archive uses IPC. Prompt and
-  // command POSTs keep their distinct admission/unknown-outcome contract.
   const cancellable = ["GET", "PATCH"].includes(requestMethod)
     || (requestMethod === "POST" && /\/session\/[^/]+\/abort$/.test(new URL(url).pathname))
-    || isPermissionReplyRequest(url, { method: requestMethod });
+    || isPermissionReplyRequest(url, { method: requestMethod })
+    || init?.cancellable === true;
   const signal = cancellable && diagnosticsDeadlineAtMs === undefined
-    ? init?.signal === undefined ? (input instanceof Request ? input.signal : undefined) : init.signal
+    ? init?.signal === undefined ? request?.signal : init.signal
     : undefined;
   const transferId = signal ? desktopTransferId() : undefined;
-  const fetchResponse = () => invokeElectronHelper("__fetch", url, {
+  const fetchInit: DesktopFetchInit = {
+    ...((init?.redirect ?? request?.redirect) === "error"
+      ? { redirect: "error" satisfies RequestRedirect }
+      : {}),
+    cancellable,
     transferId,
     method,
     headers,
@@ -538,7 +456,8 @@ async function desktopFetchThroughMain(
     agentContextDiagnostics: diagnosticsDeadlineAtMs === undefined
       ? undefined
       : { deadlineAtMs: diagnosticsDeadlineAtMs },
-  });
+  };
+  const fetchResponse = () => invokeElectronHelper("__fetch", url, fetchInit);
   let result: DesktopFetchResult;
   try {
     result = transferId && signal
@@ -550,8 +469,6 @@ async function desktopFetchThroughMain(
     throw error;
   }
 
-  // Response constructor rejects bodies for null-body status codes, so we
-  // must pass null instead of an empty string for those.
   const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
   const responseBody = NULL_BODY_STATUSES.has(result.status) ? null : result.body;
 
@@ -569,7 +486,7 @@ export const desktopFetch: typeof globalThis.fetch = async (input, init) => {
   return desktopFetchThroughMain(input, init);
 };
 
-export async function desktopFetchViaMain(input: RequestInfo | URL, init?: RequestInit, timeoutMs?: number): Promise<Response> {
+export async function desktopFetchViaMain(input: RequestInfo | URL, init?: DesktopFetchRequestInit, timeoutMs?: number): Promise<Response> {
   return desktopFetchThroughMain(input, init, { timeoutMs });
 }
 
@@ -586,10 +503,6 @@ export async function desktopFetchAgentContextDiagnostics(
   });
 }
 
-// ---------------------------------------------------------------------------
-// Convenience wrappers
-// ---------------------------------------------------------------------------
-
 export function assertDesktopWebUrl(url: string): string {
   let parsed: URL;
   try {
@@ -603,18 +516,35 @@ export function assertDesktopWebUrl(url: string): string {
   return parsed.toString();
 }
 
-export async function openDesktopUrl(url: string): Promise<void> {
+export type DesktopUrlOpenStatus = "opened" | "opening";
+
+export async function openDesktopUrlWithStatus(url: string): Promise<DesktopUrlOpenStatus> {
   const safeUrl = assertDesktopWebUrl(url);
   const openExternal = window.__OPENWORK_ELECTRON__?.shell?.openExternal;
   if (openExternal) {
     const result = await openExternal(safeUrl);
     if (result && result.ok === false) {
+      if (result.pending) return "opening";
       throw new Error(result.error ?? "Failed to open browser");
     }
-    return;
+    return "opened";
   }
   if (typeof window !== "undefined") {
     window.open(safeUrl, "_blank", "noopener,noreferrer");
+  }
+  return "opened";
+}
+
+export async function openDesktopUrl(url: string): Promise<void> {
+  await openDesktopUrlWithStatus(url);
+}
+
+export async function resolveDesktopChatFilePath(target: string): Promise<string | null> {
+  if (typeof window === "undefined" || !window.__OPENWORK_ELECTRON__?.invokeDesktop) return null;
+  try {
+    return await invokeElectronHelper("__resolveChatFilePath", target);
+  } catch {
+    return null;
   }
 }
 
@@ -625,13 +555,8 @@ export async function openDesktopPath(target: string): Promise<void> {
   }
 }
 
-/**
- * Open a chat-referenced workspace file with its default application. The desktop resolves
- * the path on disk and launches only a real file inside the real workspace; a path that
- * resolves outside (for example through a symlink) is revealed in its folder instead.
- */
-export async function openDesktopWorkspaceFile(workspaceRoot: string, target: string): Promise<"opened" | "revealed"> {
-  const result = await invokeElectronHelper("__openWorkspaceFile", workspaceRoot, target);
+export async function openDesktopWorkspaceFile(workspaceRoot: string, target: string, options?: { reveal?: boolean }): Promise<"opened" | "revealed" | "unavailable"> {
+  const result = await invokeElectronHelper("__openWorkspaceFile", workspaceRoot, target, options);
   if (!result || typeof result !== "object" || !("ok" in result)) {
     throw new Error("Could not open this file.");
   }
@@ -644,10 +569,6 @@ export async function revealDesktopItemInDir(target: string): Promise<void> {
   if (typeof result === "string" && result.trim()) {
     throw new Error(result);
   }
-}
-
-export async function getDesktopFileIcon(target: string, size?: "small" | "normal" | "large"): Promise<string | null> {
-  return invokeElectronHelper("__getFileIcon", target, size);
 }
 
 export async function applyBrandAppName(appName: string | null): Promise<string> {
@@ -699,6 +620,19 @@ export async function getDesktopHomeDir(): Promise<string> {
   return invokeElectronHelper("__homeDir");
 }
 
+let cachedHomeDir: Promise<string | null> | null = null;
+
+export function getCachedDesktopHomeDir(): Promise<string | null> {
+  if (typeof window === "undefined" || !window.__OPENWORK_ELECTRON__?.invokeDesktop) return Promise.resolve(null);
+  cachedHomeDir ??= getDesktopHomeDir()
+    .then((home) => (typeof home === "string" && home.trim() ? home : null))
+    .catch(() => {
+      cachedHomeDir = null;
+      return null;
+    });
+  return cachedHomeDir;
+}
+
 export async function joinDesktopPath(...parts: string[]): Promise<string> {
   return invokeElectronHelper("__joinPath", ...parts);
 }
@@ -745,31 +679,19 @@ export function readDesktopDistributionInfo(): DesktopDistributionInfo {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Re-export bridge methods as named functions (preserves existing import API)
-// ---------------------------------------------------------------------------
-
 const {
   engineStart,
   workspaceBootstrap,
   workspaceSetSelected,
   workspaceSetRuntimeActive,
   workspaceCreate,
-  workspaceCreateRemote,
-  workspaceUpdateRemote,
-  workspaceUpdateDisplayName,
   workspaceForget,
-  workspaceAddAuthorizedRoot,
-  workspaceExportConfig,
-  workspaceImportConfig,
   workspaceOpenworkRead,
   workspaceOpenworkWrite,
-  opencodeCommandList,
-  opencodeCommandWrite,
-  opencodeCommandDelete,
   engineStop,
   engineRestart,
   appBuildInfo,
+  startupTimings,
   getDesktopBootstrapConfig,
   debugDesktopBootstrapConfig,
   clearDesktopBootstrapConfig,
@@ -778,16 +700,13 @@ const {
   connectLinkAccept,
   nukeOpenworkAndOpencodeConfigPreview,
   nukeOpenworkAndOpencodeConfigAndExit,
-  sandboxCleanupOpenworkContainers,
   openworkServerInfo,
   openworkServerRestart,
   runtimeBootstrap,
+  runtimeStatus,
   engineInfo,
-  engineDoctor,
   pickDirectory,
   pickFile,
-  saveFile,
-  engineInstall,
   desktopNotificationShow,
   importSkill,
   installSkillTemplate,
@@ -799,9 +718,7 @@ const {
   readOpencodeConfig,
   writeOpencodeConfig,
   resetOpenworkState,
-  resetOpencodeCache,
   opencodeMcpAuth,
-  setWindowDecorations,
 } = desktopBridge;
 
 export {
@@ -810,21 +727,13 @@ export {
   workspaceSetSelected,
   workspaceSetRuntimeActive,
   workspaceCreate,
-  workspaceCreateRemote,
-  workspaceUpdateRemote,
-  workspaceUpdateDisplayName,
   workspaceForget,
-  workspaceAddAuthorizedRoot,
-  workspaceExportConfig,
-  workspaceImportConfig,
   workspaceOpenworkRead,
   workspaceOpenworkWrite,
-  opencodeCommandList,
-  opencodeCommandWrite,
-  opencodeCommandDelete,
   engineStop,
   engineRestart,
   appBuildInfo,
+  startupTimings,
   getDesktopBootstrapConfig,
   debugDesktopBootstrapConfig,
   clearDesktopBootstrapConfig,
@@ -833,16 +742,13 @@ export {
   connectLinkAccept,
   nukeOpenworkAndOpencodeConfigPreview,
   nukeOpenworkAndOpencodeConfigAndExit,
-  sandboxCleanupOpenworkContainers,
   openworkServerInfo,
   openworkServerRestart,
   runtimeBootstrap,
+  runtimeStatus,
   engineInfo,
-  engineDoctor,
   pickDirectory,
   pickFile,
-  saveFile,
-  engineInstall,
   desktopNotificationShow,
   importSkill,
   installSkillTemplate,
@@ -854,7 +760,5 @@ export {
   readOpencodeConfig,
   writeOpencodeConfig,
   resetOpenworkState,
-  resetOpencodeCache,
   opencodeMcpAuth,
-  setWindowDecorations,
 };

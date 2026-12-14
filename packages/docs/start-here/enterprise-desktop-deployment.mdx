@@ -11,7 +11,7 @@ OpenWork ships a dedicated enterprise distribution alongside the public one. Bot
 
 | Platform | Artifact |
 | --- | --- |
-| macOS (Apple Silicon / Intel) | `openwork-enterprise-mac-arm64-<version>.dmg`, `openwork-enterprise-mac-x64-<version>.dmg` |
+| macOS 13 or later (Apple Silicon / Intel) | `openwork-enterprise-mac-arm64-<version>.dmg`, `openwork-enterprise-mac-x64-<version>.dmg` |
 | Windows (x64 / ARM64) | `openwork-enterprise-win-x64-<version>.exe`, `openwork-enterprise-win-arm64-<version>.exe` |
 | Linux | `openwork-enterprise-linux-x86_64-<version>.AppImage`, `openwork-enterprise-linux-arm64-<version>.AppImage`, `.tar.gz` variants |
 
@@ -19,14 +19,18 @@ The enterprise distribution differs from the public build in ways that are baked
 
 - The product is named **OpenWork Enterprise**.
 - Sign-in is always required.
-- **Activation is always required**: before an administrator-provisioned activation completes, the app exposes only the minimal surface needed to accept a connect link and read or write its bootstrap configuration. Chat, tools, and workspace access stay locked.
+- **Activation is always required**: chat, tools, and workspace access stay locked until activation completes. Before OpenWork links to a Den server for the first time or changes the linked server, a system dialog names the destination and asks the user to confirm. This applies after browser sign-in, whether the browser returns to the app automatically or the user pastes a sign-in code, and when a Connect link creates or changes the server link.
 - Auto-update follows the `enterprise` release channel, so enterprise installs never pick up public-channel artifacts.
+
+After linking to a new Den server, checks that use the desktop activation record use the new Den web origin and, if configured, its API origin. Built-in and explicitly configured trust rules are unchanged.
+
+For test automation only, launch the app with `OPENWORK_ENTERPRISE_ACTIVATION_AUTO_CONFIRM=1` to skip the system confirmation dialog.
 
 A packaged public build can never be turned into an enterprise build with environment variables or configuration files; the distribution flavor is read only from immutable package metadata.
 
 ## Optional MDM push: `desktop-bootstrap.json`
 
-If you manage the fleet with MDM (Jamf, Intune, or similar), distribute the enterprise binary the way you distribute any other app, and optionally write one JSON file during provisioning so the first launch already knows your Den server:
+If you manage the fleet with MDM (Jamf, Intune, or similar), distribute the enterprise binary the way you distribute any other app, and optionally write `desktop-bootstrap.json` during provisioning. Its `baseUrl` pre-fills the first-launch screen with your Den server. Users still sign in through the browser and confirm the link in the system dialog.
 
 | OS | Canonical path |
 | --- | --- |
@@ -46,31 +50,213 @@ If you manage the fleet with MDM (Jamf, Intune, or similar), distribute the ente
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `baseUrl` | Yes | Your Den web origin. The desktop derives API and MCP paths through this origin's `/api/den` proxy. |
-| `apiBaseUrl` | No | Separate Den API base, only if you publish one. In a single-origin topology, omit it or use the `/api/den` proxy path. |
-| `requireSignin` | Yes | Whether the app requires organization sign-in before use. Enterprise builds enforce sign-in regardless of this value. |
-| `requireActivation` | No | Ignored by enterprise builds, which always require activation. Lets a public build opt into the activation gate. |
+| `apiBaseUrl` | No | Optional API base before activation. During Enterprise activation, Electron replaces the MDM value with the split API origin verified through `/api/runtime-config`. It must be `api.<web host>` with the same scheme and port as the web origin. For single-origin deployments, Electron omits the stored API URL and uses the web origin's `/api/den` proxy. |
+| `requireSignin` | Recommended | Whether the app requires organization sign-in before use. Enterprise builds enforce sign-in regardless of this value. |
+| `requireActivation` | No | Enterprise builds always require activation. This setting lets a public build opt in. Saving desktop settings keeps the stored boolean unless the request sets one. An explicit `false` cannot remove the activation requirement while the app is locked. |
 | `brandAppName`, `brandLogoUrl`, `brandIconUrl` | No | Organization branding shown in the app. |
-| `writtenAt` | Yes | ISO 8601 timestamp. When more than one bootstrap file exists, the valid configuration with the newest `writtenAt` wins. |
+| `writtenAt` | Recommended | ISO 8601 timestamp. If missing or invalid, OpenWork uses the file's modification time (`mtime`). |
 
 Deployment details worth knowing:
 
-- Older builds read a legacy `~/.config/openwork` path on every OS. Current builds still read it for compatibility; the newest `writtenAt` decides which file applies.
-- Clearing cloud configuration in the app removes bootstrap files entirely, so a fresh MDM-dropped config wins on the next launch.
-- `OPENWORK_DESKTOP_BOOTSTRAP_PATH` points a machine at an isolated bootstrap file for testing; legacy global configuration never crosses that boundary.
+`OPENWORK_DESKTOP_BOOTSTRAP_PATH`, when set, selects the only file OpenWork reads. Otherwise OpenWork checks the canonical and legacy `~/.config/openwork` locations. If both files are valid, the self-hosted origin wins over a hosted origin. Between two files of the same kind, the newest `writtenAt` or fallback `mtime` wins.
+
+### IT admin and macOS MDM notes
+
+MDM scripts often run as `root`, where `~` expands to `/var/root`. When provisioning for the signed-in user with the default config path, write `/Users/<consoleUser>/.config/openwork/desktop-bootstrap.json`. Make the file and any directories the script creates accessible to that user. Set ownership with `chown <user>:staff`, substituting the console user's short name.
+
+OpenWork does not read `desktop-bootstrap.json` from `~/Library/Application Support/com.differentai.openwork/`. The bootstrap file belongs to the user and helps the app find its server. It is not an administrator-only policy. Use the OS policy locations below to enforce update mode.
+
+## Managing desktop updates
+
+When IT distributes OpenWork updates, an organization admin can enable **IT-managed updates** in **Den → Settings → Desktop app**, next to **Allowed versions**. The default is in-app updates. This switch turns the in-app updater off; it does not select which versions IT distributes. It requires an OpenWork Desktop release with IT-managed updates support. Older desktop versions keep updating themselves.
+
+If there is no device override, OpenWork uses the last answer it received for that Den organization and account, including offline or after sign-out. A new or rotated session must verify a cached `in_app` answer with Den before using it. A cached `managed` answer remains enforced for the same Den origin and organization, even if Den is unreachable or an older Den omits the setting. Omission counts as `in_app` only if there is no prior answer for that scope. To lift a known restriction, return an explicit `in_app` answer or set a device override.
+
+- **New Enterprise installs** wait for their first Den answer before checking for, downloading, staging, or installing updates. Settings shows **Updates will be available after your organization is connected**.
+- **Pre-existing activated Enterprise installs** keep in-app updates until the first Den answer if they activated before this version was built and their activation matches the configured Den. A missing or invalid packaged build timestamp means no grace. Pre-release and internal builds may grant grace to testers who activated an earlier pre-release. OpenWork records the decision on first launch and preserves it through its data reset. Reinstalling, signing out, or resetting does not restart grace. Without a prior `enterpriseActivation` timestamp earlier than this build's build time and matching the configured Den origin, Enterprise waits for Den.
+- **Public and Cloud builds** continue to allow in-app updates when no answer is available. A local data reset clears the cached Den answer, including `managed`. Without device policy, public and cloud builds can update until they receive a new answer. Enterprise builds whose grace has ended wait for Den instead.
+
+On single-org Den running a release-versioned image, `GET /v1/app-version` reports the newest published desktop release no newer than the Den server version. If no such release is available, it reports the Den server version. This caps the releases shown in the dashboard's **Allowed versions** picker and the default in-app update version. An explicit allowlist can still be set through the API.
+
+**If update prompts or unscheduled updates are unacceptable, deploy `OpenWorkUpdateMode=managed` via device management before rolling out this version, and deliver updates through MDM.** This works signed out and with older self-hosted Den.
+
+### Optional: override Den with device policy
+
+Use an OS policy for devices that need a different setting or must be managed before their first Den connection. An explicit `managed` or `in_app` value takes precedence over Den, in both directions. Invalid values do not override Den. The examples below use `managed`; substitute `in_app` to explicitly enable in-app updates.
+
+Every platform uses the same key (`OpenWorkUpdateMode`) and string value (`managed`), stored in each operating system's standard administrator-only policy location. Unlike `desktop-bootstrap.json` (which lives in a user-writable profile directory for server discovery), this setting is never read from user-writable files or preferences so standard users cannot override or delete it.
+
+| OS | Administrator policy location | Key and value |
+| --- | --- | --- |
+| macOS | `/Library/Managed Preferences/com.differentai.openwork.plist` (device profile), `/Library/Managed Preferences/<username>/com.differentai.openwork.plist` (user profile), or `/Library/Preferences/com.differentai.openwork.plist` | `OpenWorkUpdateMode` = `managed` (`string`) |
+| Windows | `HKLM\SOFTWARE\Policies\OpenWork` (machine policy, wins) or `HKCU\SOFTWARE\Policies\OpenWork` (user policy) | `OpenWorkUpdateMode` = `managed` (`REG_SZ`) |
+| Linux | `/etc/openwork/policies.json` (must be owned by `root`, not writable by group or others) | `{"OpenWorkUpdateMode": "managed"}` |
+
+### macOS (Jamf Pro, Intune, Kandji, Mosyle, Fleet)
+
+**Standalone configuration profile.** Save the complete example below as `openwork-managed-updates.mobileconfig`. Upload it as a custom macOS configuration profile and deploy it to devices (System scope).
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadType</key>
+      <string>com.apple.ManagedClient.preferences</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>PayloadIdentifier</key>
+      <string>com.differentai.openwork.managed-updates.prefs</string>
+      <key>PayloadUUID</key>
+      <string>040067FB-7793-419F-97F8-E1B367F7C631</string>
+      <key>PayloadDisplayName</key>
+      <string>OpenWork update mode</string>
+      <key>PayloadContent</key>
+      <dict>
+        <key>com.differentai.openwork</key>
+        <dict>
+          <key>Forced</key>
+          <array>
+            <dict>
+              <key>mcx_preference_settings</key>
+              <dict>
+                <key>OpenWorkUpdateMode</key>
+                <string>managed</string>
+              </dict>
+            </dict>
+          </array>
+        </dict>
+      </dict>
+    </dict>
+  </array>
+  <key>PayloadDisplayName</key>
+  <string>OpenWork managed updates</string>
+  <key>PayloadIdentifier</key>
+  <string>com.differentai.openwork.managed-updates</string>
+  <key>PayloadScope</key>
+  <string>System</string>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadUUID</key>
+  <string>FDE24689-E9C8-4271-959D-A95DF40EFEAA</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+</dict>
+</plist>
+```
+
+**Jamf Pro Application & Custom Settings.** If your MDM builds the profile for you, set the preference domain to `com.differentai.openwork` and upload only this preference plist. It is not a standalone `.mobileconfig`.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>OpenWorkUpdateMode</key>
+  <string>managed</string>
+</dict>
+</plist>
+```
+
+OpenWork reads `/Library/Managed Preferences/com.differentai.openwork.plist`, then `/Library/Managed Preferences/<username>/com.differentai.openwork.plist`, then `/Library/Preferences/com.differentai.openwork.plist`. User-level preferences in `~/Library/Preferences/com.differentai.openwork.plist` are ignored.
+
+If you provision Macs with an MDM script instead of a configuration profile, write the machine-wide preference as root:
+
+```sh
+sudo defaults write /Library/Preferences/com.differentai.openwork OpenWorkUpdateMode -string managed
+```
+
+Verify the installed preference:
+
+```sh
+plutil -extract OpenWorkUpdateMode raw -o - "/Library/Managed Preferences/com.differentai.openwork.plist"
+```
+
+### Windows (Group Policy and Microsoft Intune)
+
+The current Windows NSIS package installs per user under `%LOCALAPPDATA%`. It does not provide a per-machine installer under Program Files. For Intune Win32 deployment, run the installer in the user context and detect the installation in that user's profile.
+
+Configure update policy separately. Use Group Policy or a 64-bit Intune script or Remediation running as SYSTEM to set the `REG_SZ` value `OpenWorkUpdateMode` to `managed` under `HKLM\SOFTWARE\Policies\OpenWork`. There is no built-in Intune Policy CSP OMA-URI for this custom registry value. Prefer `HKLM` for enforcement: it takes precedence over `HKCU\SOFTWARE\Policies\OpenWork`, which is user-scoped and should not be relied on as tamper-resistant.
+
+`OpenWorkUpdateMode` must be a `REG_SZ` string. `REG_EXPAND_SZ` and `REG_DWORD` values do not apply a device policy, so OpenWork follows Den or its normal update behavior instead.
+
+Example `.reg` file (for Group Policy Preferences or imaging):
+
+```reg
+Windows Registry Editor Version 5.00
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\OpenWork]
+"OpenWorkUpdateMode"="managed"
+```
+
+Example PowerShell snippet (run as SYSTEM in 64-bit PowerShell for Intune):
+
+```powershell
+New-Item -Path "HKLM:\SOFTWARE\Policies\OpenWork" -Force | Out-Null
+New-ItemProperty -Path "HKLM:\SOFTWARE\Policies\OpenWork" -Name "OpenWorkUpdateMode" -PropertyType String -Value "managed" -Force | Out-Null
+```
+
+Verify from an elevated or standard command prompt:
+
+```cmd
+reg query "HKLM\SOFTWARE\Policies\OpenWork" /v OpenWorkUpdateMode /reg:64
+```
+
+### Linux (MDM, Ansible, Puppet, or system packages)
+
+Write a root-owned JSON policy file at `/etc/openwork/policies.json`:
+
+```json
+{
+  "OpenWorkUpdateMode": "managed"
+}
+```
+
+Ensure both `/etc/openwork` and `/etc/openwork/policies.json` are owned by `root` and not writable by group or others. OpenWork logs a warning and ignores the file if it is a symlink, not owned by `root`, or writable by group or others:
+
+```sh
+sudo install -d -o root -g root -m 0755 /etc/openwork
+printf '{\n  "OpenWorkUpdateMode": "managed"\n}\n' | sudo tee /etc/openwork/policies.json >/dev/null
+sudo chown root:root /etc/openwork/policies.json
+sudo chmod 0644 /etc/openwork/policies.json
+```
+
+Den answers are accepted only from the configured trusted or activated Den origin (otherwise OpenWork’s default Den origin). Point self-hosted builds at the correct origin in desktop configuration. The local answer is stored in the user profile and is not a tamper-resistant policy; use device policy for that. After the desktop observes a change locally, the Settings UI may take until its next 30-second poll to show it. Background Den refreshes run on a separate 60-second interval. A desktop cannot enforce a Den change it has not yet received, so deploy OS device policy before rollout when enforcement must apply immediately.
+
+### Runtime behavior when managed
+
+- **Works before sign-in and offline.** The policy is read locally before sign-in and while offline. Neither Den organization settings nor in-app user settings can re-enable self-updates while `OpenWorkUpdateMode` is set to `managed`.
+- **No in-app update checks or installers.** OpenWork skips automatic and manual update checks, downloads, Squirrel/ShipIt staging on macOS, NSIS self-updates on Windows, AppImage and package self-updates on Linux, install-on-quit, and recovery installer launches. OpenWork disarms its pending install and attempts to clean stale staging files; it cannot guarantee recall of an update already handed to the operating system.
+- **Clear UI state.** **Settings > Updates** displays **Updates are managed by your IT team** and identifies the source instead of showing update controls. Before the first Den answer on Enterprise, it shows a waiting message instead.
+- **Returning to in-app updates.** Turn off **IT-managed updates** in Den. If a device policy is set, remove it to follow Den or set it to `in_app` to override Den. This cannot recall an installer already launched by the OS.
+
+### Delivering updates through MDM or software distribution
+
+1. Download the signed Enterprise release artifact for your platform from [GitHub Releases](https://github.com/different-ai/openwork/releases):
+   - macOS: `openwork-enterprise-mac-arm64-<version>.dmg` or `openwork-enterprise-mac-x64-<version>.dmg`
+   - Windows: `openwork-enterprise-win-x64-<version>.exe` or `openwork-enterprise-win-arm64-<version>.exe`
+   - Linux: `openwork-enterprise-linux-x86_64-<version>.AppImage`, `openwork-enterprise-linux-arm64-<version>.AppImage`, or `.tar.gz`
+2. Package or upload the unmodified signed artifact to your MDM or software distribution workflow.
+3. Roll out the new version through your normal deployment ring. Because IT controls which version is installed, you do not need to duplicate version pinning in Den's Allowed desktop versions setting unless you also support unmanaged installs.
 
 ## What you do not push through MDM
 
-- **Activation.** The app writes `enterpriseActivation` into `desktop-bootstrap.json` only after a signed activation claim verifies. Do not provision this record yourself; a hand-written entry is not proof of a provisioned tenant, and the app treats it as incomplete.
+- **Activation.** After browser sign-in (automatic return or pasted code) or when processing a Connect link, OpenWork asks for system dialog confirmation before writing a new or changed server link to `enterpriseActivation` (`activatedAt`, `denBaseUrl`, and optional `denApiBaseUrl`) in `desktop-bootstrap.json`. Do not hand-author this record through MDM: doing so bypasses the system confirmation and the main process's split-origin verification.
+- **Separate web and API origins.** During activation, Electron's main process verifies the API origin advertised by `/api/runtime-config` and records it in `denApiBaseUrl` when eligible. When an older activation lacks that field, the main process can verify and backfill it on a subsequent bootstrap write for the same Den origin. Same-origin installs do not need a separate API origin.
 - **Certificates.** The desktop builds its trust bundle from the OS trust stores — Windows machine and user Root/CA stores, and the macOS administrator-controlled System keychains. Deploy enterprise CAs the way you already do; no OpenWork-specific certificate file exists. See [Certificate trust and proxies](/start-here/certificate-trust-and-proxies).
-- **Desktop policies.** Version pinning and feature policies are delivered by your Den server after sign-in and enforced by the app automatically — no MDM scripting. Manage them in the organization dashboard.
+- **Allowed desktop versions.** An organization setting delivered by your Den server after sign-in; the app's updater only installs versions on the list — no MDM scripting. Manage it in the organization settings.
+- **Desktop policies.** Feature restrictions for the desktop app are temporarily not enforced while they are redesigned; they stay saved in Den.
 
 ## Choosing between install links and MDM
 
-| | Organization install links | Enterprise binary + MDM |
+| | Self-serve via `/install` | Enterprise binary + MDM |
 | --- | --- | --- |
 | Best for | Self-serve onboarding, no device management required | Managed fleets with existing software distribution |
-| Binary | Standard public installer, delivered by Den or GitHub ([Installer delivery](/start-here/installer-delivery)) | Enterprise artifacts, distributed by your MDM |
-| Server configuration | Browser deep-link handoff after install | `desktop-bootstrap.json` written at provisioning time |
-| First launch | User confirms the exact organization and server | App already targets your Den server |
+| Binary | `openwork-enterprise-*` on self-hosted Den or `openwork-cloud-*` on hosted Cloud ([Installer delivery](/start-here/installer-delivery)) | Enterprise artifacts distributed by your MDM |
+| Server configuration | User enters the workspace address and signs in through the browser | `desktop-bootstrap.json` pre-fills the server address |
+| Enterprise activation | For Enterprise downloads, the user confirms the server in a system dialog before linking. Cloud downloads require sign-in but not activation by default. | The user confirms the server in a system dialog before linking. |
 
 Both paths end at the same place: normal organization sign-in against your Den deployment. For fully isolated networks, combine this page with the [Air-gapped deployment](/start-here/air-gapped-deployment) checklist — with MDM distribution, installer bytes never need to transit Den at all.

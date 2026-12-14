@@ -60,6 +60,7 @@ const COMPONENT_TYPE_LABELS: Record<string, { singular: string; plural: string }
   lsp_server: { singular: "LSP server", plural: "LSP servers" },
   monitor: { singular: "monitor", plural: "monitors" },
   workflow: { singular: "Workflow", plural: "Workflows" },
+  app: { singular: "Artifact", plural: "Artifacts" },
   settings: { singular: "setting", plural: "settings" },
 };
 
@@ -101,18 +102,18 @@ export function MarketplaceDetailScreen({ marketplaceId }: { marketplaceId: stri
   const access = getOrgAccessFlags(
     orgContext?.currentMember.role ?? "member",
     orgContext?.currentMember.isOwner ?? false,
-    orgContext?.roles ?? [],
+    orgContext?.currentMember.permissions,
   );
   const configurationTargets = useMemo(() => (
     data?.plugins.flatMap((plugin) => (
       plugin.cloudReadiness?.connections
         .filter((connection) => (
           pluginRequirementNeedsAdminSetup(connection)
-          || pluginReadinessConnectionAction(connection, access.isAdmin) !== null
+          || pluginReadinessConnectionAction(connection, access.canManageConnections) !== null
         ))
         .map((connection) => ({ plugin, connection })) ?? []
     )) ?? []
-  ), [access.isAdmin, data]);
+  ), [access.canManageConnections, data]);
 
   useEffect(() => {
     if (!actionsOpen) return;
@@ -153,7 +154,6 @@ export function MarketplaceDetailScreen({ marketplaceId }: { marketplaceId: stri
       router.push(getMarketplacesRoute(orgSlug));
       router.refresh();
     } catch {
-      // The mutation error is rendered below the action.
     }
   }
   const tabs: readonly TabItem<MarketplaceDetailTab>[] = [
@@ -173,7 +173,7 @@ export function MarketplaceDetailScreen({ marketplaceId }: { marketplaceId: stri
           <ArrowLeft className="h-4 w-4" />
           Back
         </Link>
-        {access.isAdmin && marketplace.canDelete ? (
+        {access.canManageMarketplaces && marketplace.canDelete ? (
           <div ref={actionsRef} className="relative">
             <button
               type="button"
@@ -299,7 +299,7 @@ export function MarketplaceDetailScreen({ marketplaceId }: { marketplaceId: stri
                   </p>
                 </div>
                 <div className="flex items-center gap-3">
-                  {access.isAdmin ? (
+                  {access.canManageAllShared ? (
                     <Link
                       href={`${getNewPluginRoute(orgSlug)}?marketplaceId=${encodeURIComponent(marketplace.id)}`}
                       className={buttonVariants({ variant: "primary", size: "sm" })}
@@ -346,7 +346,7 @@ export function MarketplaceDetailScreen({ marketplaceId }: { marketplaceId: stri
             <MarketplaceConfigureSection
               targets={configurationTargets}
               presets={presets}
-              isAdmin={access.isAdmin}
+              canManageConnections={access.canManageConnections}
               connectingConnectionId={authorization.connectingConnectionId}
               connectError={authorization.error}
               pollingConnectionId={authorization.pollingConnectionId}
@@ -417,7 +417,6 @@ function EditMarketplaceDialog({
       });
       onSaved();
     } catch {
-      // The mutation error is rendered in the dialog.
     }
   }
 
@@ -629,7 +628,7 @@ function MarketplaceAccessSection({ marketplaceId }: { marketplaceId: string }) 
             <p className="mt-0.5 text-[12.5px] leading-[1.55] text-gray-500">
               {orgWideGrant
                 ? "All org members can see this collection."
-                : "Only admins and people you add below can see this collection."}
+                : "Only people you add below, and people who manage everything shared, can see this collection."}
             </p>
           </div>
           <div
@@ -880,7 +879,7 @@ function AccessAddPicker({
 function MarketplaceConfigureSection({
   connectError,
   connectingConnectionId,
-  isAdmin,
+  canManageConnections,
   onConnect,
   pollingConnectionId,
   targets,
@@ -889,7 +888,7 @@ function MarketplaceConfigureSection({
 }: {
   connectError: { connectionId: string; message: string } | null;
   connectingConnectionId: string | null;
-  isAdmin: boolean;
+  canManageConnections: boolean;
   onConnect: (connectionId: string) => void;
   pollingConnectionId: string | null;
   targets: PluginMcpSetupTarget[];
@@ -930,7 +929,7 @@ function MarketplaceConfigureSection({
           const needsAdminSetup = pluginRequirementNeedsAdminSetup(target.connection);
           const readinessAction = needsAdminSetup
             ? null
-            : pluginReadinessConnectionAction(target.connection, isAdmin);
+            : pluginReadinessConnectionAction(target.connection, canManageConnections);
 
           return (
             <div key={`${target.plugin.id}:${target.connection.configObjectId}:${target.connection.serverName}`} className="px-4 py-3.5">
@@ -946,7 +945,7 @@ function MarketplaceConfigureSection({
                   <p className="mt-0.5 truncate text-[11.5px] text-gray-500">Required by {target.plugin.name}</p>
                 </div>
                 {needsAdminSetup ? (
-                  isAdmin ? (
+                  canManageConnections ? (
                     <DenButton
                       variant="secondary"
                       size="sm"
@@ -1037,10 +1036,6 @@ function MarketplacePluginRow({
   );
 }
 
-/**
- * Every plugin on Den is cloud ready, so saying so is noise. The badge only
- * appears for the states an administrator or member has to act on.
- */
 function renderCloudReadinessBadge(readiness?: MarketplacePluginCloudReadiness) {
   if (!readiness || readiness.state === "ready" || readiness.state === "desktop_only") return undefined;
 
@@ -1137,7 +1132,6 @@ export function PluginMcpSetupDialog({
       setResult(configured);
     } catch {
       setApiKey("");
-      // The mutation error is rendered below.
     }
   }
 
@@ -1222,7 +1216,7 @@ export function PluginMcpSetupDialog({
                     kind="secret"
                     name="marketplace-mcp-api-key"
                     value={apiKey}
-                    onChange={(event) => setApiKey(event.target.value)}
+                    onChange={setApiKey}
                     placeholder="API key"
                   />
                   <p className="mt-1.5 text-[11.5px] leading-4 text-gray-500">
@@ -1270,7 +1264,7 @@ export function PluginMcpSetupDialog({
                         kind="secret"
                         name="marketplace-mcp-oauth-client-secret"
                         value={clientSecret}
-                        onChange={(event) => setClientSecret(event.target.value)}
+                        onChange={setClientSecret}
                         placeholder="Client secret"
                       />
                     </div>

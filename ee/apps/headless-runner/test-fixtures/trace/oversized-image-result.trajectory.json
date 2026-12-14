@@ -1,0 +1,150 @@
+[
+  {
+    "schema": "openwork.headless.trajectory",
+    "version": 1,
+    "provenance": {
+      "traceSchemaVersion": 1,
+      "builtFrom": "trace_events",
+      "runnerVersion": "synthetic.1",
+      "generatedBy": "headless-runner.trajectory.v1",
+      "eventCount": 24,
+      "firstSeq": 1,
+      "lastSeq": 24,
+      "truncated": false,
+      "anomalies": []
+    },
+    "episode": {
+      "episodeId": "hs_wb_a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1/wb_synthetic0001",
+      "sessionId": "hs_wb_a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "rootMessageId": "wb_synthetic0001"
+    },
+    "turns": [
+      {
+        "messageId": "wb_synthetic0001",
+        "kind": "message",
+        "parentMessageId": null,
+        "steps": [],
+        "terminal": {
+          "status": "completed",
+          "errorCode": null,
+          "outcome": "ok"
+        },
+        "delivery": {
+          "state": "not_applicable",
+          "reportMessageId": null,
+          "at": null,
+          "reason": null
+        }
+      },
+      {
+        "messageId": "wb_synthetic0001.t1",
+        "kind": "task",
+        "parentMessageId": "wb_synthetic0001",
+        "steps": [
+          {
+            "step": 0,
+            "attempts": [
+              {
+                "attempt": 1,
+                "observation": {
+                  "ref": {
+                    "store": "session_transcript",
+                    "sessionId": "hs_wb_a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                    "messageId": "wb_synthetic0001.t1",
+                    "step": 0,
+                    "callId": null,
+                    "access": "restricted"
+                  }
+                },
+                "action": {
+                  "kind": "model_answer",
+                  "toolCalls": 1,
+                  "textChars": 5,
+                  "model": "synthetic-model",
+                  "usage": {
+                    "inputTokens": 12,
+                    "cachedInputTokens": 2,
+                    "outputTokens": 8
+                  },
+                  "contentRef": {
+                    "store": "session_transcript",
+                    "sessionId": "hs_wb_a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                    "messageId": "wb_synthetic0001.t1",
+                    "step": 0,
+                    "callId": null,
+                    "access": "restricted"
+                  }
+                },
+                "toolResults": [
+                  {
+                    "callId": "call_0001",
+                    "tool": "synthetic_inspect",
+                    "toolSource": "computer",
+                    "outcome": "ok",
+                    "isError": false,
+                    "sizes": {
+                      "inputBytes": 16,
+                      "outputChars": 32,
+                      "imageCount": 1,
+                      "imageBytes": 8388608,
+                      "documentCount": 0,
+                      "documentBytes": 0
+                    },
+                    "durationMs": 1000,
+                    "contentRef": {
+                      "store": "session_transcript",
+                      "sessionId": "hs_wb_a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                      "messageId": "wb_synthetic0001.t1",
+                      "step": 0,
+                      "callId": "call_0001",
+                      "access": "restricted"
+                    }
+                  }
+                ],
+                "outcome": "ok"
+              }
+            ]
+          }
+        ],
+        "terminal": {
+          "status": "completed",
+          "errorCode": null,
+          "outcome": "ok"
+        },
+        "delivery": {
+          "state": "delivered",
+          "reportMessageId": "wb_synthetic0001.t1.r",
+          "at": 1800000024000,
+          "reason": null
+        }
+      },
+      {
+        "messageId": "wb_synthetic0001.t1.r",
+        "kind": "report",
+        "parentMessageId": "wb_synthetic0001.t1",
+        "steps": [],
+        "terminal": {
+          "status": "completed",
+          "errorCode": null,
+          "outcome": "ok"
+        },
+        "delivery": {
+          "state": "not_applicable",
+          "reportMessageId": null,
+          "at": null,
+          "reason": null
+        }
+      }
+    ],
+    "policy": {
+      "model": "synthetic-model",
+      "modelSource": "answered",
+      "runnerVersion": "synthetic.1",
+      "config": {
+        "execution": "steps"
+      }
+    },
+    "feedback": [],
+    "reward": null
+  }
+]

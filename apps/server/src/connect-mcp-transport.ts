@@ -1,6 +1,3 @@
-// Minimal Streamable-HTTP MCP client used to read discovery resources from an
-// openwork-cloud connection. Extracted from connect-skill-catalog so the skill
-// index and the Automation index speak to the same connection the same way.
 export type McpFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -39,7 +36,6 @@ export async function readMcpPayload(response: Response, requestId?: string | nu
       const chunk = await reader.read();
       if (chunk.done) return null;
       pending += decoder.decode(chunk.value, { stream: true });
-      // Parse lines incrementally: CR, LF and CRLF are legal, including across chunks.
       while (pending.length) {
         if (skipLf) {
           if (pending.startsWith("\n")) pending = pending.slice(1);
@@ -62,7 +58,6 @@ export async function readMcpPayload(response: Response, requestId?: string | nu
       }
     }
   } finally {
-    // A server may keep the stream open after the result. Never wait for EOF.
     void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
@@ -74,32 +69,32 @@ export function jsonRpcResult(payload: unknown): Record<string, unknown> | null 
   return record.result;
 }
 
+export const MCP_POST_TIMEOUT_MS = 15_000;
+
 export async function mcpPost(fetcher: McpFetch, url: string, headers: Record<string, string>, body: unknown) {
   const response = await fetcher(url, {
     method: "POST",
     headers: { accept: "application/json, text/event-stream", "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(5_000),
+    signal: AbortSignal.timeout(MCP_POST_TIMEOUT_MS),
   });
   const requestId = isRecord(body) && (typeof body.id === "string" || typeof body.id === "number") ? body.id : undefined;
   return { response, payload: await readMcpPayload(response, requestId) };
 }
 
 export type McpResourceReader = {
-  /** Resource text, or null when the read failed or returned no matching text. */
-  read(uri: string): Promise<string | null>;
+  read(uri: string, meta?: Record<string, unknown>): Promise<string | null>;
+  readContents(uri: string, meta?: Record<string, unknown>): Promise<{ texts: Map<string, string>; blobs: Map<string, string>; meta: Record<string, unknown> } | null>;
+  request(method: string, params: Record<string, unknown>, headers?: Record<string, string>): Promise<Record<string, unknown> | null>;
+  readonly serverCapabilities: Record<string, unknown>;
+  readonly broken: boolean;
 };
 
-/**
- * Opens one initialized Streamable HTTP session against an openwork-cloud
- * config. Returns null when the config is unusable (invalid URL, disabled, auth
- * rejected, transport or protocol error). The reader issues sequential
- * `resources/read` requests on that session.
- */
 export async function openMcpResourceReader(input: {
   config: Record<string, unknown>;
   fetcher: McpFetch;
   clientName: string;
+  capabilities?: Record<string, unknown>;
 }): Promise<McpResourceReader | null> {
   const url = typeof input.config.url === "string" ? input.config.url : "";
   if (!/^https?:\/\//.test(url) || input.config.enabled === false) return null;
@@ -109,17 +104,17 @@ export async function openMcpResourceReader(input: {
     jsonrpc: "2.0",
     method: "initialize",
     params: {
-      capabilities: {},
+      capabilities: input.capabilities ?? {},
       clientInfo: { name: input.clientName, version: "1.0.0" },
       protocolVersion: "2025-06-18",
     },
   });
   if (!initialized.response.ok) return null;
-  const protocolVersion = jsonRpcResult(initialized.payload)?.protocolVersion;
-  // These are the Streamable HTTP revisions supported by this discovery client.
+  const initializeResult = jsonRpcResult(initialized.payload);
+  const protocolVersion = initializeResult?.protocolVersion;
+  const serverCapabilities = isRecord(initializeResult?.capabilities) ? initializeResult.capabilities : {};
   if (protocolVersion !== "2025-06-18" && protocolVersion !== "2025-03-26") return null;
   const sessionId = initialized.response.headers.get("mcp-session-id");
-  // Normalize header names so configured casing cannot duplicate session headers.
   const sessionHeaders = {
     ...Object.fromEntries(new Headers(baseHeaders)),
     ...(sessionId ? { "mcp-session-id": sessionId } : {}),
@@ -128,28 +123,49 @@ export async function openMcpResourceReader(input: {
   const notification = await mcpPost(input.fetcher, url, sessionHeaders, { jsonrpc: "2.0", method: "notifications/initialized", params: {} });
   if (notification.response.status !== 202 || notification.payload !== null) return null;
   let nextId = 2;
+  let broken = false;
+  const readContents: McpResourceReader["readContents"] = async (uri, meta) => {
+    const resource = await mcpPost(input.fetcher, url, sessionHeaders, {
+      id: nextId++,
+      jsonrpc: "2.0",
+      method: "resources/read",
+      params: { uri, ...(meta ? { _meta: meta } : {}) },
+    }).catch(() => null);
+    if (!resource?.response.ok || resource.payload === null) {
+      broken = true;
+      return null;
+    }
+    const result = jsonRpcResult(resource.payload);
+    if (!result || !Array.isArray(result.contents)) return null;
+    const texts = new Map<string, string>();
+    const blobs = new Map<string, string>();
+    for (const item of result.contents) {
+      if (!isRecord(item) || typeof item.uri !== "string") continue;
+      if (typeof item.text === "string" && !texts.has(item.uri)) texts.set(item.uri, item.text);
+      else if (typeof item.blob === "string" && !blobs.has(item.uri)) blobs.set(item.uri, item.blob);
+    }
+    return { texts, blobs, meta: isRecord(result._meta) ? result._meta : {} };
+  };
   return {
-    async read(uri) {
-      const resource = await mcpPost(input.fetcher, url, sessionHeaders, {
-        id: nextId++,
-        jsonrpc: "2.0",
-        method: "resources/read",
-        params: { uri },
-      });
-      if (!resource.response.ok) return null;
-      const contents = jsonRpcResult(resource.payload)?.contents;
-      if (!Array.isArray(contents)) return null;
-      const text = contents.find((item) => isRecord(item) && item.uri === uri && typeof item.text === "string")?.text;
-      return typeof text === "string" ? text : null;
+    readContents,
+    serverCapabilities,
+    async request(method, params, headers) {
+      const reply = await mcpPost(input.fetcher, url, { ...sessionHeaders, ...headers }, { id: nextId++, jsonrpc: "2.0", method, params }).catch(() => null);
+      if (!reply?.response.ok || reply.payload === null) {
+        broken = true;
+        return null;
+      }
+      return jsonRpcResult(reply.payload);
+    },
+    async read(uri, meta) {
+      return (await readContents(uri, meta))?.texts.get(uri) ?? null;
+    },
+    get broken() {
+      return broken;
     },
   };
 }
 
-/**
- * Reads one JSON resource from an openwork-cloud config. Returns the resource
- * text, or null when the config is unusable (invalid URL, disabled, auth
- * rejected, transport or protocol error) so callers can try another candidate.
- */
 export async function readMcpResourceText(input: {
   config: Record<string, unknown>;
   uri: string;

@@ -137,11 +137,6 @@ function validateResolvedAddresses(hostname: string, addresses: LookupAddress[])
   }
 }
 
-/**
- * Resolves and validates the address inside the socket connector's lookup
- * callback. The exact validated answer is handed to net.connect, so a later
- * DNS answer cannot replace it between validation and connection.
- */
 export function createLocalManagedMcpPublicLookup(
   resolver: ResolveAddresses = resolveAddresses,
 ): LookupFunction {
@@ -189,14 +184,37 @@ export async function assertLocalManagedMcpUrl(rawUrl: string): Promise<void> {
 }
 
 type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Response>;
+export function isLoopbackHostname(hostname: string): boolean {
+  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]";
+}
+
+const loopbackDispatcher = new Agent({
+  connect: {
+    autoSelectFamily: true,
+    lookup(hostname, options, callback) {
+      if (hostname !== "localhost") return callback(new Error("Expected localhost."), []);
+      const loopback = [{ address: "::1", family: 6 }, { address: "127.0.0.1", family: 4 }];
+      const addresses = loopback.filter(entry => !options.family || entry.family === options.family);
+      if (options.all) return callback(null, addresses);
+      const first = addresses[0];
+      if (!first) return callback(new Error("Unsupported loopback address family."), []);
+      callback(null, first.address, first.family);
+    },
+  },
+});
+
+export function createDesktopLoopbackMcpFetch(endpoint: URL): FetchLike {
+  if (!isLoopbackHostname(endpoint.hostname)) throw new Error("Expected a desktop loopback MCP endpoint.");
+  return async (target, init) => {
+    if (new URL(String(target)).href !== endpoint.href) throw new Error("The desktop MCP transport changed its configured endpoint.");
+    return guardedTransportFetch(endpoint, { ...init, redirect: "error" }, loopbackDispatcher);
+  };
+}
+
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-const guardedDispatcher = new Agent({
+const publicDispatcher = new Agent({
   connect: {
     lookup: createLocalManagedMcpPublicLookup(),
-    // Node's 250 ms family-attempt default is too aggressive for otherwise
-    // healthy dual-stack MCP providers on some macOS networks. Keep fallback
-    // enabled, but give the first family enough time to establish TLS before
-    // trying the validated alternative address.
     autoSelectFamily: true,
     autoSelectFamilyAttemptTimeout: 1_000,
   },
@@ -225,9 +243,7 @@ function redirectedRequestInit(init: RequestInit | undefined, status: number, fr
   return { ...init, headers, redirect: "manual" };
 }
 
-async function guardedTransportFetch(input: string | URL, init?: RequestInit): Promise<Response> {
-  // DOM, Bun, and Undici publish structurally equivalent Fetch API types from
-  // different declarations. Keep the conversion isolated at this transport boundary.
+async function guardedTransportFetch(input: string | URL, init?: RequestInit, guardedDispatcher = publicDispatcher): Promise<Response> {
   const requestInit = { ...init, dispatcher: guardedDispatcher } as unknown as UndiciRequestInit;
   return await undiciFetch(input, requestInit) as unknown as Response;
 }

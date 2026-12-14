@@ -1,0 +1,10 @@
+{"action":null,"state":{"phase":"beforeDiscover","requestAborted":false,"streamAborted":false}}
+{"action":"Discover","state":{"phase":"discovering"}}
+{"action":"EnqueueCheck","state":{"checks":1}}
+{"action":"EnqueueCheck","state":{"checks":2}}
+{"action":"WriteSSE","state":{"active":1}}
+{"action":"WriteAccepted","state":{"active":0}}
+{"action":"WriteSSE","state":{"active":2}}
+{"action":"OnRequestAbort","state":{"requestAborted":true,"streamAborted":true}}
+{"action":"WriteReleasedByAbort","state":{"active":0}}
+{"action":"Finish","state":{"phase":"finished"}}

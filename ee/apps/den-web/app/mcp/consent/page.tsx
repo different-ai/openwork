@@ -1,82 +1,167 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { TemporaryAuthNotice } from "../../(den)/_components/temporary-auth-notice";
+import { X } from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
+import { OnboardingTexture } from "../../(den)/_components/onboarding-texture";
+import { SetupFrame } from "../../(den)/_components/setup-frame";
+import {
+  SetupErrorLine,
+  SetupFacts,
+  SetupPanelBody,
+  SetupPanelTitle,
+  SetupQuietButton,
+  SetupStatus,
+} from "../../(den)/_components/setup-frame-parts";
 import { denApiCredentials, denBrowserEndpoint } from "../../(den)/_lib/den-api-origin";
+import { describeMcpOAuthError } from "../../(den)/_lib/mcp-oauth-route";
 import { getRuntimeConfig } from "../../(den)/_lib/runtime-config";
-import { McpConsentPermissions } from "../consent-permissions";
+import { McpReturnLine, McpUnverifiedAppWarning, mcpIdentityFacts, useMcpRedirect } from "../client-identity";
+import { CHANGE_PERMISSIONS_ERROR, McpConsentPermissions, McpTechnicalDetails } from "../consent-permissions";
+import { McpStoryTiles, mcpStoryCopy } from "../mcp-story";
+import { useConsentScopeSelection } from "../use-consent-scope-selection";
+import { useLocationQuery } from "../use-location-query";
+import { useMcpClient } from "../use-mcp-client";
 
-function getErrorMessage(payload: unknown, fallback: string) {
-  if (payload && typeof payload === "object" && "message" in payload && typeof payload.message === "string") return payload.message;
-  if (payload && typeof payload === "object" && "error" in payload && typeof payload.error === "string") return payload.error;
-  return fallback;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
 }
 
-async function submitConsent(accept: boolean, oauthQuery: string, scope: string) {
+async function requestJson(path: string, init?: RequestInit) {
   await getRuntimeConfig();
-  const endpoint = denBrowserEndpoint("/api/auth/oauth2/consent");
+  const endpoint = denBrowserEndpoint(path);
   const response = await fetch(endpoint, {
-    method: "POST",
     credentials: denApiCredentials(endpoint),
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ accept, scope, oauth_query: oauthQuery }),
+    headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
+    ...init,
   });
-  const payload = await response.json().catch(() => null) as unknown;
+  const payload: unknown = await response.json().catch(() => null);
   return { response, payload };
 }
 
+function readActiveWorkspace(payload: unknown): { id: string | null; name: string | null } {
+  if (!isRecord(payload) || !Array.isArray(payload.orgs)) return { id: null, name: null };
+  const active = payload.orgs.find((org) => isRecord(org) && org.isActive === true) ?? payload.orgs[0];
+  if (!isRecord(active)) return { id: null, name: null };
+  return {
+    id: active.isActive === true && typeof active.id === "string" ? active.id : null,
+    name: typeof active.name === "string" && active.name.trim() ? active.name.trim() : null,
+  };
+}
+
+function readEmail(payload: unknown): string | null {
+  return isRecord(payload) && isRecord(payload.user) && typeof payload.user.email === "string" ? payload.user.email : null;
+}
+
 export default function McpConsentPage() {
-  const [status, setStatus] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const params = useMemo(() => {
-    if (typeof window === "undefined") return new URLSearchParams();
-    return new URLSearchParams(window.location.search);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<"accept" | "deny" | null>(null);
+  const [denied, setDenied] = useState(false);
+  const [workspace, setWorkspace] = useState<{ id: string | null; name: string | null }>({ id: null, name: null });
+  const workspaceName = workspace.name;
+  const [email, setEmail] = useState<string | null>(null);
+  const locationQuery = useLocationQuery();
+  const oauthQuery = locationQuery ?? "";
+  const selection = useConsentScopeSelection(locationQuery, workspace.id);
+  const client = useMcpClient(oauthQuery);
+  const redirect = useMcpRedirect(oauthQuery);
+  const story = mcpStoryCopy(client);
+  const actor = client.name ?? "This app";
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const [me, orgs] = await Promise.all([requestJson("/v1/me", { method: "GET" }), requestJson("/v1/me/orgs", { method: "GET" })]);
+      if (cancelled) return;
+      setEmail(me.response.ok ? readEmail(me.payload) : null);
+      setWorkspace(orgs.response.ok ? readActiveWorkspace(orgs.payload) : { id: null, name: null });
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
-  const oauthQuery = useMemo(() => {
-    if (typeof window === "undefined") return "";
-    return window.location.search.replace(/^\?/, "");
-  }, []);
-  const clientId = params.get("client_id") ?? "MCP client";
-  const scope = params.get("scope") ?? "openid profile email mcp:read";
 
   async function decide(accept: boolean) {
-    setBusy(true);
-    setStatus(accept ? "Authorizing MCP client..." : "Denying authorization...");
-    const result = await submitConsent(accept, oauthQuery, scope);
-    if (!result.response.ok) {
-      setBusy(false);
-      setStatus(getErrorMessage(result.payload, "Failed to submit consent."));
+    if (accept && selection.cannotApprove) return;
+    setBusy(accept ? "accept" : "deny");
+    setError(null);
+    const scope = accept ? await selection.scopeForApproval() : selection.requested;
+    if (scope === null) {
+      setBusy(null);
       return;
     }
-    if (result.payload && typeof result.payload === "object" && "url" in result.payload && typeof result.payload.url === "string") {
-      window.location.href = result.payload.url;
+    if (accept && !(await selection.applyNarrowedApproval(scope))) {
+      setBusy(null);
+      setError(CHANGE_PERMISSIONS_ERROR);
+      return;
+    }
+    const result = await requestJson("/api/auth/oauth2/consent", {
+      method: "POST",
+      body: JSON.stringify({ accept, scope, oauth_query: oauthQuery }),
+    });
+    const url = isRecord(result.payload) && typeof result.payload.url === "string" ? result.payload.url : null;
+    if (!result.response.ok) {
+      setBusy(null);
+      setError(describeMcpOAuthError(result.payload, accept ? `Could not authorize ${client.name ?? "this app"}. Try again.` : "Could not deny this request. Try again."));
+      return;
+    }
+    if (url) {
+      window.location.href = url;
+      return;
+    }
+    if (!accept) {
+      setDenied(true);
+      setBusy(null);
       return;
     }
     window.location.reload();
   }
 
-  return (
-    <main className="min-h-screen bg-slate-950 px-6 py-12 text-white">
-      <section className="mx-auto max-w-xl rounded-3xl border border-white/10 bg-white/10 p-8 shadow-2xl">
-        <p className="text-sm uppercase tracking-[0.3em] text-cyan-200">OpenWork MCP</p>
-        <h1 className="mt-3 text-3xl font-semibold">Authorize MCP access</h1>
-        <p className="mt-3 text-sm text-slate-300">`{clientId}` wants to access OpenWork through MCP.</p>
-        <div className="mt-6">
-          <TemporaryAuthNotice />
-        </div>
-        <div className="mt-6">
-          <McpConsentPermissions scope={scope} />
-        </div>
-        {status ? <p className="mt-4 text-sm text-slate-300">{status}</p> : null}
-        <div className="mt-6 grid gap-3 sm:grid-cols-2">
-          <button className="rounded-2xl border border-white/15 px-4 py-3 font-semibold text-white disabled:opacity-50" disabled={busy} onClick={() => void decide(false)}>
+  const frame = (children: ReactNode) => (
+    <SetupFrame
+      title={story.title}
+      description={story.description}
+      aside={<McpStoryTiles client={client} workspaceName={workspaceName} appHost={redirect?.host ?? null} />}
+      panelVisual={<OnboardingTexture />}
+    >
+      <div data-testid="mcp-consent">{children}</div>
+    </SetupFrame>
+  );
+
+  if (denied) {
+    return frame(<SetupStatus icon={<X className="size-5" strokeWidth={1.5} />} title="Nothing was authorized" line="You can close this tab." />);
+  }
+
+  const identity = mcpIdentityFacts(client, redirect);
+  const appName = client.name ?? "this app";
+
+  return frame(
+    <SetupPanelBody>
+      <SetupPanelTitle>{`Allow ${appName} to use ${workspaceName ?? "your workspace"}?`}</SetupPanelTitle>
+      <div data-testid="mcp-client-identity">
+        <SetupFacts
+          rows={[
+            identity.app,
+            { label: "Workspace", value: workspaceName ?? "…" },
+            identity.returnsTo,
+            { label: "Account", value: email ?? "…" },
+          ]}
+        />
+      </div>
+      <McpConsentPermissions selection={selection} actor={actor} busy={busy !== null} decline="deny" />
+      <div className="flex flex-col gap-3.5">
+        <McpUnverifiedAppWarning redirect={redirect} client={client} />
+        <McpReturnLine client={client} redirect={redirect} />
+        {error ? <SetupErrorLine>{error}</SetupErrorLine> : null}
+        <button type="button" className="den-button-primary w-full" disabled={busy !== null || selection.cannotApprove} aria-describedby={selection.hintId} onClick={() => void decide(true)}>
+          {busy === "accept" ? "Authorizing…" : client.name ? `Authorize ${client.name}` : "Authorize this app"}
+        </button>
+        <div className="flex items-start justify-between gap-4">
+          <McpTechnicalDetails scope={selection.requested} clientId={client.clientId} redirect={redirect} />
+          <SetupQuietButton onClick={() => void decide(false)} disabled={busy !== null}>
             Deny
-          </button>
-          <button className="rounded-2xl bg-cyan-300 px-4 py-3 font-semibold text-slate-950 disabled:opacity-50" disabled={busy} onClick={() => void decide(true)}>
-            Authorize
-          </button>
+          </SetupQuietButton>
         </div>
-      </section>
-    </main>
+      </div>
+    </SetupPanelBody>,
   );
 }

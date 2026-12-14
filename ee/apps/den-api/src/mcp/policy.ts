@@ -1,28 +1,4 @@
 const BLOCKED_TAGS = new Set(["Admin", "Authentication", "System", "Webhooks"])
-const SAFE_INCLUDED_TAGS = new Set([
-  "Users",
-  "Organizations",
-  "Invitations",
-  "API Keys",
-  "Members",
-  "Roles",
-  "Teams",
-  "Templates",
-  "LLM Providers",
-  "Workers",
-  "Worker Runtime",
-  "Worker Activity",
-  "Config Objects",
-  "Plugins",
-  "Marketplaces",
-  "Connectors",
-  "Desktop Policies",
-  "GitHub",
-  "Capability Sources",
-  "Automations",
-  "Codemode Runs",
-  "Workflows",
-])
 
 const BLOCKED_OPERATION_IDS = new Set([
   "postApiKeys",
@@ -32,8 +8,6 @@ const BLOCKED_OPERATION_IDS = new Set([
   "deleteOrg",
   "deleteV1Org",
   "deleteV1OrgsByOrgId",
-  "postWorkersByWorkerIdTokens",
-  "postV1WorkersByWorkerIdTokens",
   "postOauthProvidersByProviderIdDisconnect",
   "postV1OauthProvidersByProviderIdDisconnect",
   "mintAutomationRunnerToken",
@@ -55,8 +29,7 @@ export function isMcpOperationAllowed(input: {
   path: string
   operation: OpenApiOperation
 }) {
-  const explicit = input.operation["x-mcp"]
-  if (explicit === false || explicit === "false") {
+  if (input.operation["x-mcp"] !== true) {
     return false
   }
 
@@ -74,13 +47,26 @@ export function isMcpOperationAllowed(input: {
     return false
   }
 
-  if (explicit === true || explicit === "true") {
-    return true
-  }
-
-  return tags.some((tag) => SAFE_INCLUDED_TAGS.has(tag))
+  return true
 }
 
 export function requiredScopeForMethod(method: string) {
   return method.toUpperCase() === "GET" ? "mcp:read" : "mcp:write"
+}
+
+const OPENAPI_HTTP_METHODS = new Set(["get", "post", "put", "patch", "delete", "head", "options", "trace"])
+
+export function findDeadMcpSearchAliases(paths: Record<string, Record<string, OpenApiOperation>>): string[] {
+  const dead: string[] = []
+  for (const [path, item] of Object.entries(paths)) {
+    for (const [method, operation] of Object.entries(item)) {
+      if (!OPENAPI_HTTP_METHODS.has(method.toLowerCase())) continue
+      if (typeof operation !== "object" || operation === null) continue
+      if (operation["x-mcp-search-aliases"] === undefined) continue
+      if (!isMcpOperationAllowed({ method, path, operation })) {
+        dead.push(`${method.toUpperCase()} ${path}`)
+      }
+    }
+  }
+  return dead.sort()
 }

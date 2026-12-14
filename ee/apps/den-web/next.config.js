@@ -1,5 +1,6 @@
 const path = require("path");
 const { denApiRedirects } = require("./next-config-den-api-redirects.cjs");
+const { legacyConnectorRedirects } = require("./next-config-legacy-connector-redirects.cjs");
 const { withObservabilityNextConfig } = require("./observability/next-config-observability.cjs");
 
 // Baseline OWASP security headers (OWASP WSTG-CLNT-09 clickjacking, secure headers).
@@ -61,15 +62,21 @@ const nextConfig = {
     NEXT_PUBLIC_POSTHOG_HOST: posthogApiHost,
   },
   reactStrictMode: true,
+  skipProxyUrlNormalize: true,
   skipTrailingSlashRedirect: true,
   poweredByHeader: false,
-  transpilePackages: ["@openwork/ui", "@openwork-ee/utils", "@openwork-ee/telemetry-contracts"],
+  transpilePackages: ["@openwork/ui", "@openwork-ee/utils", "@openwork-ee/gateway-catalog", "@openwork-ee/den-sso", "@openwork-ee/telemetry-contracts"],
   outputFileTracingRoot: path.join(__dirname, "../../.."),
   async headers() {
     return [{ source: "/(.*)", headers: securityHeaders }];
   },
   async redirects() {
-    return denApiRedirects(process.env);
+    return [
+      ...legacyConnectorRedirects(),
+      // Settings › Services moved into Settings › Diagnostics › Installation.
+      { source: "/dashboard/services", destination: "/dashboard/diagnostics", permanent: false },
+      ...denApiRedirects(process.env),
+    ];
   },
   async rewrites() {
     return [
@@ -98,6 +105,14 @@ const allowedDevOrigins = (process.env.DEN_WEB_ALLOWED_DEV_ORIGINS || defaultAll
 
 if (allowedDevOrigins.length > 0) {
   nextConfig.allowedDevOrigins = allowedDevOrigins;
+}
+
+// Next sizes its build workers from the host CPU count, which inside a cgroup
+// limited sandbox (Daytona: 4 CPUs, 8 GB) spawns ~95 workers and gets OOM
+// killed while collecting page data. Sandboxes opt in to a fixed cap.
+const buildCpus = Number.parseInt(process.env.DEN_WEB_BUILD_CPUS ?? "", 10);
+if (Number.isInteger(buildCpus) && buildCpus > 0) {
+  nextConfig.experimental = { ...nextConfig.experimental, cpus: buildCpus };
 }
 
 module.exports = withObservabilityNextConfig(nextConfig);

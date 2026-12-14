@@ -1,4 +1,6 @@
 /** @jsxImportSource react */
+import { useControlPlaneDisplay } from "@/react-app/infra/control-plane-display";
+import type { Ref } from "react";
 import {
   ArrowUpRight,
   Cloud,
@@ -10,6 +12,7 @@ import { t } from "../../../i18n";
 import { resolveExtensionIconSrc } from "../../design-system/extension-icon-src";
 import { DEFAULT_DEN_BASE_URL } from "../../../app/lib/den";
 import { DitherBackdrop } from "@/components/dither-backdrop";
+import { PageTitlebarRegion } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { TextInput } from "../../design-system/text-input";
 import { OrganizationServerAffordance } from "../settings/cloud/organization-server-affordance";
@@ -18,6 +21,7 @@ import { SignInFallbackNotice } from "./signin-fallback-notice";
 export type DenSignInSurfaceVariant = "panel" | "fullscreen";
 
 export type DenSignInSurfaceProps = {
+  ref?: Ref<HTMLDivElement>;
   variant?: DenSignInSurfaceVariant;
   appName?: string;
   logoUrl?: string | null;
@@ -56,35 +60,22 @@ const softNoticeClass =
 const errorBannerClass =
   "rounded-xl border border-red-7/30 bg-red-1/40 px-3 py-2 text-xs text-red-11";
 
-/* ------------------------------------------------------------------ */
-/*  Main surface                                                      */
-/* ------------------------------------------------------------------ */
-
-/**
- * React port of the Solid `DenSignInSurface`
- * (`apps/app/src/app/cloud/den-signin-surface.tsx` on dev).
- *
- * Stateless presentation: all state + actions are driven by the parent
- * (ForcedSigninPage for the full-screen gate, or the Den settings panel
- * for the embedded "panel" variant). Matches the Solid contract 1:1 so
- * feature parity is obvious.
- */
 export function DenSignInSurface(props: DenSignInSurfaceProps) {
+  const display = useControlPlaneDisplay({ brandAppName: props.appName });
   const variant: DenSignInSurfaceVariant = props.variant ?? "panel";
   const appName = props.appName?.trim() || "OpenWork";
 
-  /* -- Panel content (reused by both variants) -- */
   const panelContent = (
     <div className={`${settingsPanelClass} space-y-4`}>
       <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
         <div className="space-y-2">
           <div className={headerBadgeClass}>
             <Cloud size={13} className="text-dls-secondary" />
-            {t("den.cloud_section_title")}
+            {display.isHosted ? t("den.cloud_section_title") : display.serviceName}
           </div>
           <div>
             <div className="text-sm font-medium text-dls-text">
-              {t("den.signin_title")}
+              {display.isHosted ? t("den.signin_title") : t("den.service_signin", { service: display.serviceName })}
             </div>
           </div>
         </div>
@@ -183,7 +174,7 @@ export function DenSignInSurface(props: DenSignInSurfaceProps) {
             }
             placeholder={t("den.signin_link_placeholder")}
             disabled={props.authBusy || props.sessionBusy}
-            hint={t("den.signin_link_hint")}
+            hint={t(display.isHosted ? "den.signin_link_hint" : "den.organization_signin_link_hint")}
           />
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -210,22 +201,14 @@ export function DenSignInSurface(props: DenSignInSurfaceProps) {
     </div>
   );
 
-  /* ---------------------------------------------------------------- */
-  /*  Fullscreen: two-column split layout                             */
-  /* ---------------------------------------------------------------- */
-
   if (variant === "fullscreen") {
-    // Paper first-load spec: same centered welcome card as WelcomePage.
-    // Forced sign-in only removes the "Use Without Cloud" option.
     return (
-      <div className="relative min-h-dvh bg-background text-foreground">
-        {/* Pixel-dither mosaic background (dark:invert keeps it visible in dark mode) */}
+      <div ref={props.ref} className="relative min-h-dvh bg-background text-foreground">
         <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden opacity-[0.1] dark:invert">
           <DitherBackdrop />
         </div>
 
-        {/* Titlebar drag region */}
-        <div className="absolute inset-x-0 top-0 z-20 h-10 mac:titlebar-drag" />
+        <PageTitlebarRegion />
 
         <div className="relative z-10 flex min-h-dvh items-center justify-center px-6 py-16">
           <div className="w-full max-w-[720px] rounded-3xl border border-border bg-background px-8 pb-12 pt-10 sm:px-16 sm:pb-16 sm:pt-14">
@@ -257,9 +240,6 @@ export function DenSignInSurface(props: DenSignInSurfaceProps) {
                 type="button"
                 size="lg"
                 className="h-12 w-full text-[15px] font-semibold"
-                // Opens on the sign-up tab (label stays "Sign in"): most
-                // people hitting this are new, and the web page's tabs let
-                // returning users switch to sign-in in one tap.
                 onClick={() => props.onOpenBrowserAuth("sign-up")}
                 disabled={props.authBusy || props.sessionBusy}
               >
@@ -288,7 +268,6 @@ export function DenSignInSurface(props: DenSignInSurfaceProps) {
                 <div className={errorBannerClass}>{props.authError}</div>
               ) : null}
 
-              {/* Paste code disclosure */}
               <div className="space-y-3">
                 <button
                   type="button"
@@ -316,7 +295,7 @@ export function DenSignInSurface(props: DenSignInSurfaceProps) {
                       }
                       placeholder={t("den.signin_link_placeholder")}
                       disabled={props.authBusy || props.sessionBusy}
-                      hint={t("den.signin_link_hint")}
+                      hint={t(display.isHosted ? "den.signin_link_hint" : "den.organization_signin_link_hint")}
                     />
                     <button
                       type="button"
@@ -336,7 +315,6 @@ export function DenSignInSurface(props: DenSignInSurfaceProps) {
                 ) : null}
               </div>
 
-              {/* Developer mode */}
               {props.developerMode ? (
                 <div className="space-y-3 rounded-xl border border-dls-border bg-dls-surface p-4">
                   <TextInput
@@ -384,10 +362,6 @@ export function DenSignInSurface(props: DenSignInSurfaceProps) {
       </div>
     );
   }
-
-  /* ---------------------------------------------------------------- */
-  /*  Panel variant (settings embed): unchanged                       */
-  /* ---------------------------------------------------------------- */
 
   return panelContent;
 }

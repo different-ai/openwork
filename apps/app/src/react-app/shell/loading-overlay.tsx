@@ -1,5 +1,6 @@
 /** @jsxImportSource react */
 import { useEffect, useState } from "react";
+import { useLocation } from "react-router";
 import type { RecoveryActionResult, RecoveryRelease } from "@/app/lib/desktop";
 import type { DenAppVersionMetadata, DenDesktopConfig } from "@/app/lib/den";
 import { readFreshDenAppVersionMetadata } from "@/app/lib/version-gate";
@@ -8,6 +9,7 @@ import { bootOverlayCanHide, useBootState, useBootOverlayVisible } from "./boot-
 import { useCloudWorkspaceStatus } from "./cloud-workspace-overlay";
 import { shouldSuppressBootOverlayForGateway } from "./cloud-workspace-status";
 import { OwDotTicker } from "./dot-ticker";
+import { useOrgOnboardingOnScreen } from "./org-onboarding-visibility";
 
 async function loadRecoveryPolicy(
   refreshDesktopConfig: () => Promise<DenDesktopConfig>,
@@ -21,15 +23,13 @@ async function loadRecoveryPolicy(
   ]);
 }
 
-/**
- * Quiet, opaque boot overlay. Solid surface fill so nothing bleeds through.
- * A minimal typographic beat plus a small dot ticker. Fades once both the
- * boot hook and the first route load are ready.
- */
 export function LoadingOverlay() {
+  const { pathname } = useLocation();
+  const permissionsOnScreen = /^(?:\/workspace\/[^/]+)?\/settings\/permissions(?:\/|$)/.test(pathname);
   const visible = useBootOverlayVisible();
-  const { phase, routeReady, message, error } = useBootState();
+  const { phase, routeReady, message, detail, error } = useBootState();
   const cloudWorkspace = useCloudWorkspaceStatus();
+  const orgOnboardingOnScreen = useOrgOnboardingOnScreen();
   const suppressForGateway = shouldSuppressBootOverlayForGateway({
     gatewayMode: cloudWorkspace.gatewayMode,
     signedIn: cloudWorkspace.visible,
@@ -39,6 +39,7 @@ export function LoadingOverlay() {
   const [releases, setReleases] = useState<RecoveryRelease[]>([]);
   const [showPicker, setShowPicker] = useState(false);
   const [actionState, setActionState] = useState<string | null>(null);
+  const engineTimedOut = error?.startsWith("Timeout waiting for OpenCode server after ");
 
   useEffect(() => {
     if (!error) return;
@@ -94,9 +95,11 @@ export function LoadingOverlay() {
 
   const useRelease = window.__OPENWORK_ELECTRON__?.recovery?.use;
 
-  if (!visible || (suppressForGateway && !error)) return null;
+  if (!visible || ((permissionsOnScreen || suppressForGateway || orgOnboardingOnScreen) && !error)) return null;
 
   const fading = bootOverlayCanHide(phase, routeReady);
+  const primary = "rounded-md bg-dls-accent px-3 py-2 font-medium text-[var(--dls-accent-fg)] disabled:opacity-50";
+  const secondary = "rounded-md border border-dls-border px-3 py-2 font-medium text-dls-primary disabled:opacity-50";
 
   return (
     <div
@@ -110,19 +113,25 @@ export function LoadingOverlay() {
       <div className="flex w-full max-w-[320px] flex-col items-center gap-4 px-6 text-center">
         {error ? (
           <div className="flex w-full flex-col gap-3 text-[12px] leading-5">
-            <div className="text-base font-medium text-dls-primary">OpenWork couldn't start</div>
-            <div className="text-dls-secondary">Reload to try again, or return to a version that works on this computer.</div>
+            <div className="text-base font-medium text-dls-primary">
+              {engineTimedOut ? "OpenWork couldn't start in time" : "OpenWork couldn't start"}
+            </div>
+            <div className="text-dls-secondary">
+              {engineTimedOut
+                ? "Your computer may be busy. Try opening the same workspace again."
+                : "Reload to try again, or return to a version that works on this computer."}
+            </div>
             <button
               type="button"
-              className="rounded-md border border-dls-border px-3 py-2 font-medium text-dls-primary"
+              className={engineTimedOut ? primary : secondary}
               onClick={() => window.location.reload()}
             >
-              Reload
+              {engineTimedOut ? "Try again" : "Reload"}
             </button>
             <button
               type="button"
               disabled={!releases.some((release) => release.marking === "previous")}
-              className="rounded-md bg-dls-accent px-3 py-2 font-medium text-[var(--dls-accent-fg)] disabled:opacity-50"
+              className={engineTimedOut ? secondary : primary}
               onClick={() => void runRecovery(window.__OPENWORK_ELECTRON__?.recovery?.restorePrevious)}
             >
               Restore previous version
@@ -163,14 +172,14 @@ export function LoadingOverlay() {
             {actionState ? <div className="text-dls-secondary">{actionState}</div> : null}
             <details className="text-left text-dls-secondary">
               <summary className="cursor-pointer">Technical details</summary>
-              <div className="mt-2 break-words">{error}</div>
+              <div className="mt-2 break-words" data-testid="boot-error-detail">{error}</div>
             </details>
           </div>
         ) : (
           <>
             <OwDotTicker size="md" />
             <div className="text-[12px] leading-5 text-dls-secondary">
-              {message || "Preparing workspace"}
+              {phase === "starting-engine" && detail ? detail : message || "Preparing workspace"}
             </div>
             <button
               type="button"

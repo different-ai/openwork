@@ -1,4 +1,5 @@
 import { createHash, webcrypto } from "node:crypto";
+import { withCloudCodingWorkerProof } from "./cloud-coding-worker-proof.js";
 import { readFile } from "node:fs/promises";
 import type { createOpencodeClient, McpStatus, ToolIds, ToolList } from "@opencode-ai/sdk/v2/client";
 import { ApiError } from "./errors.js";
@@ -35,11 +36,23 @@ export const OPENWORK_CLOUD_PLUGIN_CANARIES = [
 ] satisfies string[];
 
 const POLL_DELAYS_MS = [0, 250, 750, 1500, 3000];
+export const CLOUD_MCP_PROBE_TIMEOUT_MS = 15_000;
 function engineProbeTimeoutMs(): number {
-  return Number(process.env.OPENWORK_CLOUD_MCP_PROBE_TIMEOUT_MS ?? "") || 5_000;
+  return Number(process.env.OPENWORK_CLOUD_MCP_PROBE_TIMEOUT_MS ?? "") || CLOUD_MCP_PROBE_TIMEOUT_MS;
 }
 
 type WorkspaceOpencodeClient = ReturnType<typeof createOpencodeClient>;
+
+function legacyClient(client: WorkspaceOpencodeClient | undefined): WorkspaceOpencodeClient {
+  if (!client) throw new Error("No legacy OpenCode client is configured for this workspace");
+  return client;
+}
+
+export type CloudMcpNativeEngine = {
+  version: string;
+  request: (path: string, directory: string | null, method?: "GET" | "POST") => Promise<unknown>;
+};
+export type CloudMcpNativeEngineResolver = (workspace: WorkspaceInfo) => CloudMcpNativeEngine | undefined;
 
 export type CloudMcpProviderModelContext = {
   provider: string;
@@ -217,13 +230,7 @@ export type CloudMcpHealth = {
   usable: boolean;
   usableByCurrentModel: boolean | null;
   connectCatalogEnabled: boolean;
-  /**
-   * Workspace-private auth is locally provisioned for the effective trusted origin.
-   * False means missing, malformed, or origin-mismatched auth; null means ineligible or unreadable.
-   * This does not establish token validity, provider availability, or access.
-   */
   appHostAuthorizationReady: boolean | null;
-  /** Result of this reconciliation's private catalog discovery; absent when not attempted. */
   connectCatalogDiagnostic?: ConnectMcpCatalogDiagnostic;
   workspace: {
     id: string;
@@ -370,13 +377,6 @@ export type CloudMcpEngineServerStatus = {
   error?: string;
 };
 
-/**
- * The engine's own view of every MCP server it tracks, read over the OpenCode
- * SDK. Support triage needs the siblings: "everything failed" points at the
- * engine host's network path, "only openwork-cloud failed" points at the Cloud
- * endpoint or token, and an absent entry means the dynamic registration was
- * lost (e.g. after an engine state rebuild) and must be re-applied.
- */
 export type CloudMcpEngineInspection = {
   checked: boolean;
   cloudPresent?: boolean;
@@ -414,10 +414,20 @@ type DirectCloudToolsSnapshot = {
   failure?: CloudMcpFailure;
 };
 
+export const DIRECT_CLOUD_TOOLS_CACHE_TTL_MS = 3 * 60 * 1_000;
+const DIRECT_CLOUD_TOOLS_CACHE_MAX_ENTRIES = 64;
+
+type CachedDirectCloudToolsProbe = {
+  value: DirectCloudToolsSnapshot;
+  expiresAt: number;
+};
+
 const directCloudToolsProbeFlights = new Map<string, Promise<DirectCloudToolsSnapshot>>();
+const directCloudToolsProbeCache = new Map<string, CachedDirectCloudToolsProbe>();
 
 export function clearOpenworkCloudMcpProbeFlights(): void {
   directCloudToolsProbeFlights.clear();
+  directCloudToolsProbeCache.clear();
 }
 
 type ProviderProjectionSnapshot = {
@@ -713,22 +723,8 @@ function isLoopbackHostname(hostname: string): boolean {
   return normalized === "localhost" || normalized === "127.0.0.1" || normalized === "[::1]" || normalized === "::1";
 }
 
-/**
- * Whether a proposed openwork-cloud endpoint may be persisted as the
- * account-global desired config by a collaborator-scoped client.
- *
- * The desired config is global: one write reconfigures Connect for every
- * workspace this server hosts. Built-in OpenWork Cloud origins, the
- * administrator-activated enterprise Den origin, and loopback (local
- * development Dens) are trusted; anything else requires owner scope so a
- * collaborator on one shared workspace cannot silently redirect every other
- * workspace's Connect tools to an attacker-controlled endpoint.
- */
 export async function isTrustedCloudMcpEndpointForGlobalPersist(rawUrl: string): Promise<boolean> {
   const normalized = normalizeCloudEndpointUrl(rawUrl);
-  // An unnormalizable URL cannot be persisted at all: strict desired-config
-  // validation fails closed downstream, so scope enforcement is moot here and
-  // the caller keeps the richer stage-tagged validation error.
   if (!normalized) return true;
   let url: URL;
   try {
@@ -739,9 +735,8 @@ export async function isTrustedCloudMcpEndpointForGlobalPersist(rawUrl: string):
   if (isLoopbackHostname(url.hostname)) return true;
   if (url.protocol !== "https:") return false;
   if (BUILT_IN_CLOUD_MCP_ORIGINS.has(url.origin)) return true;
-  const { readActivatedEnterpriseDenOrigin } = await import("./enterprise-den-origin.js");
-  const enterpriseOrigin = await readActivatedEnterpriseDenOrigin();
-  return enterpriseOrigin !== null && url.origin === enterpriseOrigin;
+  const { isActivatedEnterpriseDenOrigin } = await import("./enterprise-den-origin.js");
+  return await isActivatedEnterpriseDenOrigin(url.origin);
 }
 
 function normalizeCloudMcpConfig(input: unknown): Record<string, unknown> {
@@ -893,8 +888,6 @@ function revisionValue(value: unknown): unknown {
   return output;
 }
 
-// Delivery state is process-local, so this process-local key keeps revisions
-// useful for equality without exposing a reusable fingerprint of bearer auth.
 const cloudMcpRevisionKey = webcrypto.subtle.generateKey(
   { name: "HMAC", hash: "SHA-256" },
   false,
@@ -967,10 +960,6 @@ export async function migrateOpenworkCloudMcpRuntimeConfig(
     const normalized = canonicalizeCloudMcpConfig(entry);
     const metadata = defaultDesiredMetadata(normalized, true);
     if (strictCloudMcpDesiredConfigProblem(normalized, metadata)) continue;
-    // Promotion escalates a workspace-scoped entry to account-global scope, so
-    // it must clear the same trust bar as a collaborator reconcile: a stale or
-    // planted workspace row pointing at an untrusted endpoint stays workspace-
-    // scoped (pre-migration blast radius) instead of becoming global.
     const url = typeof normalized.url === "string" ? normalized.url : "";
     if (!await isTrustedCloudMcpEndpointForGlobalPersist(url)) continue;
     legacyCandidates.push({ config: normalized, updatedAt: row.updatedAt, workspaceId: row.workspaceId });
@@ -1003,12 +992,6 @@ export async function migrateOpenworkCloudMcpRuntimeConfig(
   return { config: selected, changed };
 }
 
-/**
- * Removes the `openwork-cloud` entry everywhere, together with every directly
- * exposed connection entry: those carry the same member credential and have no
- * meaning once the member is signed out. Returns the runtime names removed so
- * the caller can disconnect them from the engine.
- */
 export async function removeOpenworkCloudMcpDesiredConfig(
   config: ServerConfig,
 ): Promise<{ changed: boolean; removedNames: string[] }> {
@@ -1343,9 +1326,6 @@ function toolsFromEngineAttestation(): ToolSnapshot {
   return { expected, present: [...expected], missing: [] };
 }
 
-// OpenCode collapses a failed remote connect to `Error.message` (often the bare
-// "fetch failed"), so the probe preserves the cause chain (code/errno/syscall)
-// — it is the only place the network-level cause survives for support.
 function describeTransportError(error: unknown): Record<string, unknown> {
   const chain: Array<Record<string, unknown>> = [];
   let current: unknown = error;
@@ -1365,6 +1345,14 @@ function describeTransportError(error: unknown): Record<string, unknown> {
   }
   const first = chain[0] ?? { message: "unknown transport error" };
   return { ...first, ...(chain.length > 1 ? { causes: chain.slice(1) } : {}) };
+}
+
+export function cloudMcpProbeHeaders(authorization: string): Record<string, string> {
+  return withCloudCodingWorkerProof({
+    accept: "application/json, text/event-stream",
+    authorization,
+    "content-type": "application/json",
+  });
 }
 
 async function readDirectCloudTools(config: Record<string, unknown>): Promise<DirectCloudToolsSnapshot> {
@@ -1414,11 +1402,7 @@ async function readDirectCloudTools(config: Record<string, unknown>): Promise<Di
     return { ...directToolsNotChecked(), checked: true, missing: expectedDirectToolNames(), trace: trace(), error: failureResult.details, failure: failureResult };
   }
 
-  const baseHeaders: Record<string, string> = {
-    accept: "application/json, text/event-stream",
-    authorization,
-    "content-type": "application/json",
-  };
+  const baseHeaders = cloudMcpProbeHeaders(authorization);
   try {
     const initialized = await timed({
       step: "initialize",
@@ -1509,9 +1493,6 @@ async function readDirectCloudTools(config: Record<string, unknown>): Promise<Di
     }
     return { ...directToolsFromNames(toolNames.names), trace: trace() };
   } catch (error) {
-    // Field incident (corporate Windows, TLS interception): a probe transport
-    // failure must never be reported as missing tools — the engine's own MCP
-    // connection uses a different network stack and is authoritative.
     const failureResult = failure({
       code: "probe_unreachable",
       stage: "tool_registration",
@@ -1533,24 +1514,65 @@ function successfulDirectCloudToolsProbe(value: DirectCloudToolsSnapshot): boole
     && value.trace.steps.every((step) => step.ok);
 }
 
-async function readDirectCloudToolsSingleFlight(input: {
+function directCloudToolsCacheKey(input: {
   serverConfig: ServerConfig;
   workspace: WorkspaceInfo;
   directory: string | null;
-  desiredConfig: Record<string, unknown>;
   desiredRevision: string;
-}): Promise<DirectCloudToolsSnapshot> {
-  const key = hashString(JSON.stringify({
+}): string {
+  return hashString(JSON.stringify({
     configPath: input.serverConfig.configPath,
     serverStartedAt: input.serverConfig.startedAt,
     workspaceId: input.workspace.id,
     directory: input.directory,
     desiredRevision: input.desiredRevision,
   }));
+}
+
+function readCachedDirectCloudTools(key: string): DirectCloudToolsSnapshot | null {
+  const cached = directCloudToolsProbeCache.get(key);
+  if (!cached) return null;
+  if (cached.expiresAt <= Date.now()) {
+    directCloudToolsProbeCache.delete(key);
+    return null;
+  }
+  return cached.value;
+}
+
+function writeCachedDirectCloudTools(key: string, value: DirectCloudToolsSnapshot): void {
+  if (!successfulDirectCloudToolsProbe(value)) return;
+  directCloudToolsProbeCache.delete(key);
+  directCloudToolsProbeCache.set(key, { value, expiresAt: Date.now() + DIRECT_CLOUD_TOOLS_CACHE_TTL_MS });
+  while (directCloudToolsProbeCache.size > DIRECT_CLOUD_TOOLS_CACHE_MAX_ENTRIES) {
+    const oldest = directCloudToolsProbeCache.keys().next().value;
+    if (oldest === undefined) break;
+    directCloudToolsProbeCache.delete(oldest);
+  }
+}
+
+async function readDirectCloudToolsSingleFlight(input: {
+  serverConfig: ServerConfig;
+  workspace: WorkspaceInfo;
+  directory: string | null;
+  desiredConfig: Record<string, unknown>;
+  desiredRevision: string;
+  bypassCache?: boolean;
+}): Promise<DirectCloudToolsSnapshot> {
+  const key = directCloudToolsCacheKey(input);
+  if (input.bypassCache) {
+    directCloudToolsProbeCache.delete(key);
+  } else {
+    const cached = readCachedDirectCloudTools(key);
+    if (cached) return cached;
+  }
   const active = directCloudToolsProbeFlights.get(key);
-  if (active) return active;
+  if (!input.bypassCache && active) return active;
 
   const value = readDirectCloudTools(input.desiredConfig)
+    .then((result) => {
+      writeCachedDirectCloudTools(key, result);
+      return result;
+    })
     .finally(() => {
       if (directCloudToolsProbeFlights.get(key) === value) directCloudToolsProbeFlights.delete(key);
     });
@@ -1559,15 +1581,33 @@ async function readDirectCloudToolsSingleFlight(input: {
 }
 
 async function readMcpStatus(
-  opencode: WorkspaceOpencodeClient,
+  opencode: WorkspaceOpencodeClient | undefined,
   directory: string | null,
+  nativeEngine?: CloudMcpNativeEngine,
 ): Promise<{ data?: Record<string, McpStatus>; failure?: CloudMcpFailure }> {
   try {
-    const result = await withEngineProbeTimeout(() => opencode.mcp.status(locationParams(directory)));
+    if (nativeEngine) {
+      const payload = await nativeEngine.request("/api/mcp", directory);
+      if (!isRecord(payload) || !Array.isArray(payload.data)) throw new Error("Invalid native MCP catalog");
+      const data: Record<string, McpStatus> = {};
+      for (const entry of payload.data) {
+        if (!isRecord(entry) || typeof entry.name !== "string" || !isRecord(entry.status)) throw new Error("Invalid native MCP status");
+        const status = entry.status.status;
+        if (entry.name === OPENWORK_CLOUD_MCP_NAME && status === "pending") {
+          return { failure: failure({ code: "cloud_connection_failed", stage: "engine_delivery", retryable: true,
+            recommendedAction: "Wait for OpenWork Connect to finish connecting", message: "OpenCode v2 is still connecting to OpenWork Connect." }) };
+        }
+        if (status === "connected" || status === "disabled" || status === "needs_auth") data[entry.name] = { status };
+        else if (status === "failed" || status === "needs_client_registration") data[entry.name] = { status, error: typeof entry.status.error === "string" ? entry.status.error : "MCP connection failed" };
+        else data[entry.name] = { status: "failed", error: status === "pending" ? "MCP connection is still starting. Retry shortly." : "Unknown native MCP status" };
+      }
+      return { data };
+    }
+    const result = await withEngineProbeTimeout(() => legacyClient(opencode).mcp.status(locationParams(directory)));
     if (result.data) return { data: result.data };
     return { failure: opencodeRequestFailure("engine_delivery", "/mcp", result.response, result.error) };
   } catch (error) {
-    return { failure: thrownOpencodeFailure("engine_delivery", "/mcp", error) };
+    return { failure: thrownOpencodeFailure("engine_delivery", nativeEngine ? "/api/mcp" : "/mcp", error) };
   }
 }
 
@@ -1588,11 +1628,8 @@ async function readProviderProjection(input: {
   opencode: WorkspaceOpencodeClient;
   directory: string | null;
   providerModel: CloudMcpProviderModelContext;
-  /** Kept for call-site compatibility; experimental MCP omissions always fall back. */
   experimentalToolIdsIncludeMcpTools: boolean | null;
 }): Promise<ProviderProjectionSnapshot> {
-  // experimentalToolIdsIncludeMcpTools is intentionally unused: a global IDs hit
-  // must not hard-fail when the per-model experimental list omits MCP tools.
   void input.experimentalToolIdsIncludeMcpTools;
   let experimentalSplit: ToolSnapshot | null = null;
   let experimentalError: unknown;
@@ -1621,10 +1658,6 @@ async function readProviderProjection(input: {
     experimentalError = thrownOpencodeFailure("provider_projection", "/experimental/tool", error).details;
   }
 
-  // OpenCode's /experimental/tool enumerates ToolRegistry tools and often omits
-  // MCP tools that prompts still attach at runtime. Always fall back to
-  // /provider tool-call capability when the per-model experimental list is
-  // incomplete — even if global /experimental/tool/ids includes MCP tools.
   return readProviderCapability({
     opencode: input.opencode,
     directory: input.directory,
@@ -1635,14 +1668,32 @@ async function readProviderProjection(input: {
 }
 
 async function readProviderCapability(input: {
-  opencode: WorkspaceOpencodeClient;
+  opencode?: WorkspaceOpencodeClient;
   directory: string | null;
   providerModel: CloudMcpProviderModelContext;
   experimentalSplit: ToolSnapshot | null;
   experimentalError: unknown;
+  nativeEngine?: CloudMcpNativeEngine;
 }): Promise<ProviderProjectionSnapshot> {
   try {
-    const result = await withEngineProbeTimeout(() => input.opencode.provider.list(locationParams(input.directory)));
+    if (input.nativeEngine) {
+      const payload = await input.nativeEngine.request("/api/model", input.directory);
+      if (!isRecord(payload) || !Array.isArray(payload.data)) throw new Error("Invalid native model catalog");
+      const model = payload.data.find((item) => isRecord(item) && item.providerID === input.providerModel.provider && item.id === input.providerModel.model);
+      const toolCalling = isRecord(model) && isRecord(model.capabilities) ? model.capabilities.tools === true : false;
+      return {
+        checked: true, ...input.providerModel, source: "provider_capability", modelExists: Boolean(model), toolCalling,
+        present: [], missing: expectedTools(),
+        limitation: "Using the active OpenCode v2 model catalog's native tool capability; v1 plugin canaries and experimental tool lists do not apply.",
+        ...(!toolCalling ? { failure: failure({
+          code: "provider_tool_projection_missing", stage: "provider_projection", retryable: false,
+          recommendedAction: "Choose a model that can use OpenWork Cloud tools",
+          message: model ? "The selected provider/model does not support tool calling." : "The selected provider/model was not found in the active OpenCode v2 model catalog.",
+          details: { ...input.providerModel, source: "native_v2_model", modelExists: Boolean(model), toolCalling },
+        }) } : {}),
+      };
+    }
+    const result = await withEngineProbeTimeout(() => legacyClient(input.opencode).provider.list(locationParams(input.directory)));
     if (!result.data) {
       const projectionFailure = opencodeRequestFailure("provider_projection", "/provider", result.response, result.error);
       return {
@@ -1694,7 +1745,7 @@ async function readProviderCapability(input: {
       ...(projectionFailure ? { failure: projectionFailure } : {}),
     };
   } catch (error) {
-    const projectionFailure = thrownOpencodeFailure("provider_projection", "/provider", error);
+    const projectionFailure = thrownOpencodeFailure("provider_projection", input.nativeEngine ? "/api/model" : "/provider", error);
     return {
       checked: true,
       provider: input.providerModel.provider,
@@ -1770,12 +1821,6 @@ function statusFailure(status: McpStatus | undefined): CloudMcpFailure {
 
 function inferFailedStatus(error: string): CloudMcpFailure {
   const lower = error.toLowerCase();
-  // Engines that preserve transport cause chains produce strings like
-  // "fetch failed; caused by: certificate has expired (CERT_HAS_EXPIRED)".
-  // Certificate/TLS wording ("expired", "authority", "revoked") must never be
-  // classified as a token or session problem — reconnecting cannot repair a
-  // broken transport, and richer engine errors must not change the verdict
-  // for what is still a connection-level failure.
   const certTransport =
     lower.includes("certificat") ||
     lower.includes("cert_") ||
@@ -1878,13 +1923,15 @@ async function readOpencodeVersion(opencode: WorkspaceOpencodeClient): Promise<C
 }
 
 async function inspectOpenworkCloud(input: {
-  opencode: WorkspaceOpencodeClient;
+  opencode?: WorkspaceOpencodeClient;
+  nativeEngine?: CloudMcpNativeEngine;
   config: ServerConfig;
   workspace: WorkspaceInfo;
   directory: string | null;
   desiredConfig: Record<string, unknown>;
   desiredRevision: string;
   directProbeReuse?: DirectProbeReuse;
+  bypassDirectProbeCache?: boolean;
   providerModel?: CloudMcpProviderModelContext;
   probe: boolean;
   refreshRegistrationFromLiveStatus?: CloudMcpLiveStatusObserver;
@@ -1892,11 +1939,13 @@ async function inspectOpenworkCloud(input: {
   const failures: CloudMcpFailure[] = [];
   const emptyTools = splitPresentMissing([], expectedTools());
   const emptyDirectTools = directToolsNotChecked();
-  const emptyCanaries = splitPresentMissing([], expectedCanaries());
+  const emptyCanaries = splitPresentMissing([], input.nativeEngine ? [] : expectedCanaries());
   const uncheckedExperimentalToolIds = experimentalToolIdsNotChecked();
   const uncheckedExperimentalProviderTools = experimentalProviderToolsFromProjection(providerProjectionNotChecked(input.providerModel));
-  const opencodeVersion = await readOpencodeVersion(input.opencode);
-  const statusResult = await readMcpStatus(input.opencode, input.directory);
+  const opencodeVersion: CloudMcpCompatibilitySnapshot["opencode"] = input.nativeEngine
+    ? { expectedVersion: input.nativeEngine.version, actualVersion: null, probe: "not_checked" }
+    : await readOpencodeVersion(legacyClient(input.opencode));
+  const statusResult = await readMcpStatus(input.opencode, input.directory, input.nativeEngine);
   if (statusResult.failure) {
     failures.push(statusResult.failure);
     return {
@@ -1915,7 +1964,7 @@ async function inspectOpenworkCloud(input: {
 
   const engineInspection = engineInspectionFromStatuses(statusResult.data ?? {});
   const cloudStatus = statusResult.data?.[OPENWORK_CLOUD_MCP_NAME];
-  if (cloudStatus) {
+  if (cloudStatus && !input.nativeEngine) {
     input.refreshRegistrationFromLiveStatus?.(
       input.config,
       input.workspace,
@@ -1942,7 +1991,7 @@ async function inspectOpenworkCloud(input: {
     };
   }
 
-  const idsResult = await readToolIds(input.opencode, input.directory);
+  const idsResult = input.nativeEngine ? { data: [] } : await readToolIds(legacyClient(input.opencode), input.directory);
   if (idsResult.failure) {
     failures.push(idsResult.failure);
     return {
@@ -1959,11 +2008,19 @@ async function inspectOpenworkCloud(input: {
     };
   }
   const ids = idsResult.data ?? [];
-  const experimentalToolIds = experimentalToolIdsFromSplit(splitPresentMissing(ids, expectedTools()));
-  const pluginCanaries = splitPresentMissing(ids, expectedCanaries());
+  const experimentalToolIds = input.nativeEngine ? experimentalToolIdsNotChecked() : experimentalToolIdsFromSplit(splitPresentMissing(ids, expectedTools()));
+  const pluginCanaries = splitPresentMissing(ids, input.nativeEngine ? [] : expectedCanaries());
   const reusableDirectTools = input.directProbeReuse?.desiredRevision === input.desiredRevision
     && successfulDirectCloudToolsProbe(input.directProbeReuse.value)
     ? input.directProbeReuse.value
+    : null;
+  const cachedDirectTools = !input.probe
+    ? readCachedDirectCloudTools(directCloudToolsCacheKey({
+      serverConfig: input.config,
+      workspace: input.workspace,
+      directory: input.directory,
+      desiredRevision: input.desiredRevision,
+    }))
     : null;
   const directTools = input.probe
     ? reusableDirectTools ?? await readDirectCloudToolsSingleFlight({
@@ -1972,21 +2029,22 @@ async function inspectOpenworkCloud(input: {
       directory: input.directory,
       desiredConfig: input.desiredConfig,
       desiredRevision: input.desiredRevision,
+      bypassCache: input.bypassDirectProbeCache,
     })
-    : emptyDirectTools;
+    : cachedDirectTools ?? emptyDirectTools;
   if (input.probe) {
-    // The engine is authoritative; a probe-only transport failure must stay diagnostic and not veto steering/delivery.
     if (directTools.failure && directTools.failure.code !== "probe_unreachable") {
       failures.push(directTools.failure);
     }
   }
-  // OpenCode >=1.17 reports MCP "connected" only after initial tools/list succeeds;
-  // the engine is the single source of truth unless an on-demand probe is requested.
   const tools = input.probe ? toolsFromDirectCloudTools(directTools) : toolsFromEngineAttestation();
 
   const providerProjection = input.providerModel
-    ? await readProviderProjection({
-        opencode: input.opencode,
+    ? input.nativeEngine ? await readProviderCapability({
+        opencode: input.opencode, directory: input.directory, providerModel: input.providerModel,
+        experimentalSplit: null, experimentalError: undefined, nativeEngine: input.nativeEngine,
+      }) : await readProviderProjection({
+        opencode: legacyClient(input.opencode),
         directory: input.directory,
         providerModel: input.providerModel,
         experimentalToolIdsIncludeMcpTools: experimentalToolIds.includesMcpTools,
@@ -2155,7 +2213,7 @@ async function compatibilitySnapshot(input: {
 }): Promise<CloudMcpCompatibilitySnapshot> {
   const opencode = {
     ...input.inspection.opencodeVersion,
-    expectedVersion: input.serverMetadata?.expectedOpencodeVersion ?? null,
+    expectedVersion: input.inspection.opencodeVersion.expectedVersion ?? input.serverMetadata?.expectedOpencodeVersion ?? null,
   };
   return {
     openwork: {
@@ -2167,7 +2225,7 @@ async function compatibilitySnapshot(input: {
     supportedFeatures: {
       dynamicMcp: true,
       directoryScoping: input.directory !== null,
-      toolIds: !input.inspection.failures.some((item) => item.code === "opencode_tool_ids_unsupported" || item.code === "opencode_tool_ids_unavailable"),
+      toolIds: input.inspection.experimentalToolIds.checked && !input.inspection.failures.some((item) => item.code === "opencode_tool_ids_unsupported" || item.code === "opencode_tool_ids_unavailable"),
       providerToolProjection: input.inspection.providerProjection.checked && !input.inspection.failures.some((item) => item.stage === "provider_projection" && item.code !== "provider_tool_projection_missing"),
       pluginCanaries: input.inspection.pluginCanaries.expected.length > 0,
     },
@@ -2184,6 +2242,7 @@ type ReadOpenworkCloudMcpHealthInput = {
   serverMetadata?: CloudMcpServerMetadata;
   probe?: boolean;
   createWorkspaceOpencodeClient: (config: ServerConfig, workspace: WorkspaceInfo) => WorkspaceOpencodeClient;
+  nativeEngineForWorkspace?: CloudMcpNativeEngineResolver;
   refreshRegistrationFromLiveStatus?: CloudMcpLiveStatusObserver;
 };
 
@@ -2193,11 +2252,13 @@ type DirectProbeReuse = {
 };
 
 async function readOpenworkCloudMcpHealthInternal(
-  input: ReadOpenworkCloudMcpHealthInput & { directProbeReuse?: DirectProbeReuse },
+  input: ReadOpenworkCloudMcpHealthInput & { directProbeReuse?: DirectProbeReuse; bypassDirectProbeCache?: boolean },
 ): Promise<CloudMcpHealth> {
   const checkedAt = new Date().toISOString();
   const startedAtMs = Date.now();
   const desired = await readDesiredState({ config: input.config, workspace: input.workspace, directory: input.directory });
+  const nativeEngine = input.nativeEngineForWorkspace?.(input.workspace);
+  const engineConfigured = Boolean(nativeEngine) || baseUrlConfigured(input.config, input.workspace);
   let appHostAuthorizationReady: boolean | null = null;
   if (desired.config && !desired.validationProblem) {
     try {
@@ -2231,11 +2292,11 @@ async function readOpenworkCloudMcpHealthInternal(
       code: "workspace_directory_ambiguous",
       stage: "prerequisites",
       retryable: false,
-      recommendedAction: "Set an explicit OpenCode directory for this remote workspace",
-      message: "Remote workspace has no exact OpenCode directory, so Cloud MCP readiness cannot be claimed.",
+      recommendedAction: "Set an explicit OpenCode directory for this workspace",
+      message: "Workspace has no exact OpenCode directory, so Cloud MCP readiness cannot be claimed.",
     }));
   }
-  if (desired.present && input.directory && !baseUrlConfigured(input.config, input.workspace)) {
+  if (desired.present && input.directory && !engineConfigured) {
     failures.push(failure({
       code: "opencode_unconfigured",
       stage: "prerequisites",
@@ -2259,15 +2320,17 @@ async function readOpenworkCloudMcpHealthInternal(
     opencodeVersion: { expectedVersion: input.serverMetadata?.expectedOpencodeVersion ?? null, actualVersion: null, probe: "not_checked" },
     failures: [],
   };
-  if (desired.present && desired.config && desired.revision && !desired.validationProblem && input.directory && baseUrlConfigured(input.config, input.workspace)) {
+  if (desired.present && desired.config && desired.revision && !desired.validationProblem && input.directory && engineConfigured) {
     inspection = await inspectOpenworkCloud({
-      opencode: input.createWorkspaceOpencodeClient(input.config, input.workspace),
+      opencode: nativeEngine ? undefined : input.createWorkspaceOpencodeClient(input.config, input.workspace),
+      nativeEngine,
       config: input.config,
       workspace: input.workspace,
       directory: input.directory,
       desiredConfig: desired.config,
       desiredRevision: desired.revision,
       directProbeReuse: input.directProbeReuse,
+      bypassDirectProbeCache: input.bypassDirectProbeCache,
       providerModel: input.providerModel,
       probe: input.probe === true,
       refreshRegistrationFromLiveStatus: input.refreshRegistrationFromLiveStatus,
@@ -2368,8 +2431,6 @@ async function persistDesiredConfig(config: ServerConfig, desiredConfig: Record<
       [OPENWORK_CLOUD_MCP_NAME]: desiredConfig,
     },
   }));
-  // Connect is server/account-scoped: keep a host-level copy for catalog + skill injection.
-  // Dynamic import avoids a connect-state <-> cloud-mcp-health cycle.
   const { writeConnectCloudMcp } = await import("./connect-state.js");
   await writeConnectCloudMcp(config, desiredConfig);
   return { changed: migrated.changed || written.changed };
@@ -2393,7 +2454,8 @@ async function wait(ms: number): Promise<void> {
 }
 
 async function pollConnected(input: {
-  opencode: WorkspaceOpencodeClient;
+  opencode?: WorkspaceOpencodeClient;
+  nativeEngine?: CloudMcpNativeEngine;
   config: ServerConfig;
   workspace: WorkspaceInfo;
   directory: string | null;
@@ -2403,13 +2465,13 @@ async function pollConnected(input: {
   let lastFailure: CloudMcpFailure | null = null;
   for (const delay of POLL_DELAYS_MS) {
     await wait(delay);
-    const statusResult = await readMcpStatus(input.opencode, input.directory);
+    const statusResult = await readMcpStatus(input.opencode, input.directory, input.nativeEngine);
     if (statusResult.failure) {
       lastFailure = statusResult.failure;
       continue;
     }
     const cloudStatus = statusResult.data?.[OPENWORK_CLOUD_MCP_NAME];
-    if (cloudStatus) {
+    if (cloudStatus && !input.nativeEngine) {
       input.refreshRegistrationFromLiveStatus?.(
         input.config,
         input.workspace,
@@ -2449,15 +2511,21 @@ async function reconcileConnectMcpCatalog(input: {
   directory: string;
   cloudMcp: Record<string, unknown>;
   appHostAuthorization?: string;
+  force?: boolean;
   createWorkspaceOpencodeClient: ReadOpenworkCloudMcpHealthInput["createWorkspaceOpencodeClient"];
+  nativeEngineForWorkspace?: CloudMcpNativeEngineResolver;
 }) {
   const { reconcileOpenWorkConnectMcpServers } = await import("./connect-mcp-server-catalog.js");
   const servers = await reconcileOpenWorkConnectMcpServers(input).catch((): {
     diagnostic: ConnectMcpCatalogDiagnostic; directNames: string[]; removedNames: string[];
   } => ({ diagnostic: "discovery_unavailable", directNames: [], removedNames: [] }));
-  const opencode = input.createWorkspaceOpencodeClient(input.config, input.workspace);
+  const nativeEngine = input.nativeEngineForWorkspace?.(input.workspace);
   for (const name of servers.removedNames) {
-    await opencode.mcp.disconnect({ name, ...locationParams(input.directory) }).catch(() => undefined);
+    if (nativeEngine) {
+      await nativeEngine.request(`/api/experimental/mcp/${encodeURIComponent(name)}/disconnect`, input.directory, "POST").catch(() => undefined);
+    } else {
+      await input.createWorkspaceOpencodeClient(input.config, input.workspace).mcp.disconnect({ name, ...locationParams(input.directory) }).catch(() => undefined);
+    }
   }
   return servers;
 }
@@ -2469,9 +2537,8 @@ export async function refreshOpenworkCloudMcpCatalog(input: ReadOpenworkCloudMcp
   if (input.config.readOnly || !input.directory || !health.usable || health.appHostAuthorizationReady !== true) return health;
   const cloudMcp = await readPersistedDesiredConfig(input.config, input.workspace.id);
   if (!cloudMcp || cloudMcp.enabled === false) return health;
-  const servers = await reconcileConnectMcpCatalog({ ...input, directory: input.directory, cloudMcp });
+  const servers = await reconcileConnectMcpCatalog({ ...input, directory: input.directory, cloudMcp, force: true });
   if (servers.directNames.length > 0) {
-    // Direct registration results and latency do not determine central Cloud health.
     void input.registerRuntimeMcp(input.config, input.workspace, servers.directNames, { throwOnFailure: false })
       .catch(() => undefined);
   }
@@ -2486,6 +2553,7 @@ export async function reconcileOpenworkCloudMcp(input: {
   providerModel?: CloudMcpProviderModelContext;
   serverMetadata?: CloudMcpServerMetadata;
   createWorkspaceOpencodeClient: (config: ServerConfig, workspace: WorkspaceInfo) => WorkspaceOpencodeClient;
+  nativeEngineForWorkspace?: CloudMcpNativeEngineResolver;
   registerRuntimeMcp: CloudMcpRuntimeRegistrar;
   refreshRegistrationFromLiveStatus?: CloudMcpLiveStatusObserver;
   fanoutGlobalDesired?: boolean;
@@ -2499,8 +2567,10 @@ export async function reconcileOpenworkCloudMcp(input: {
       providerModel: input.providerModel,
       serverMetadata: input.serverMetadata,
       createWorkspaceOpencodeClient: input.createWorkspaceOpencodeClient,
+      nativeEngineForWorkspace: input.nativeEngineForWorkspace,
       probe: true,
       directProbeReuse,
+      bypassDirectProbeCache: !directProbeReuse,
       refreshRegistrationFromLiveStatus: input.refreshRegistrationFromLiveStatus,
     }),
     ...(connectCatalogDiagnostic === undefined ? {} : { connectCatalogDiagnostic }),
@@ -2517,18 +2587,19 @@ export async function reconcileOpenworkCloudMcp(input: {
   const persisted = await persistDesiredConfig(input.config, desiredConfig);
   cloudMcpDeliveryState.markDesired(input.workspace, input.directory, desiredRevision, metadata);
 
-  // Re-deliver to other workspaces only when the global desired config actually
-  // changed: an unchanged reconcile must not bounce healthy connections elsewhere.
   if (persisted.changed && input.fanoutGlobalDesired !== false) {
     await Promise.all(input.config.workspaces
       .filter((workspace) => workspace.id !== input.workspace.id)
       .map(async (workspace) => {
-        const directory = workspace.workspaceType === "local" ? workspace.path : workspace.directory ?? null;
+        const directory = workspace.path || null;
         if (!directory) return;
-        await input.createWorkspaceOpencodeClient(input.config, workspace).mcp.disconnect({
-          name: OPENWORK_CLOUD_MCP_NAME,
-          ...locationParams(directory),
-        }).catch(() => undefined);
+        const nativeEngine = input.nativeEngineForWorkspace?.(workspace);
+        if (!nativeEngine) {
+          await input.createWorkspaceOpencodeClient(input.config, workspace).mcp.disconnect({
+            name: OPENWORK_CLOUD_MCP_NAME,
+            ...locationParams(directory),
+          }).catch(() => undefined);
+        }
         await input.registerRuntimeMcp(input.config, workspace, [OPENWORK_CLOUD_MCP_NAME], { throwOnFailure: false })
           .catch(() => undefined);
       }));
@@ -2539,14 +2610,15 @@ export async function reconcileOpenworkCloudMcp(input: {
       code: "workspace_directory_ambiguous",
       stage: "prerequisites",
       retryable: false,
-      recommendedAction: "Set an explicit OpenCode directory for this remote workspace",
-      message: "Remote workspace has no exact OpenCode directory, so Cloud MCP readiness cannot be claimed.",
+      recommendedAction: "Set an explicit OpenCode directory for this workspace",
+      message: "Workspace has no exact OpenCode directory, so Cloud MCP readiness cannot be claimed.",
     });
     cloudMcpDeliveryState.markFailed(input.workspace, input.directory, desiredRevision, directoryFailure);
     return healthWithFailure(await readHealth(), directoryFailure);
   }
 
-  if (!baseUrlConfigured(input.config, input.workspace)) {
+  const nativeEngine = input.nativeEngineForWorkspace?.(input.workspace);
+  if (!nativeEngine && !baseUrlConfigured(input.config, input.workspace)) {
     const unconfiguredFailure = failure({
       code: "opencode_unconfigured",
       stage: "prerequisites",
@@ -2558,19 +2630,16 @@ export async function reconcileOpenworkCloudMcp(input: {
     return healthWithFailure(await readHealth(), unconfiguredFailure);
   }
 
-  // Provider descriptors are private App-host state. Fetch them only after
-  // the normal engine prerequisites pass, then purge stale model-runtime
-  // entries before registration. Independent projection filters keep stale
-  // rows from ever reaching an engine while prerequisites are unavailable.
   const connectServers = await reconcileConnectMcpCatalog({
     ...input,
     directory: input.directory,
     cloudMcp: desiredConfig,
     appHostAuthorization: readString(input.body.appHostAuthorization) ?? undefined,
+    force: true,
   });
   connectCatalogDiagnostic = connectServers.diagnostic;
 
-  const opencode = input.createWorkspaceOpencodeClient(input.config, input.workspace);
+  const opencode = nativeEngine ? undefined : input.createWorkspaceOpencodeClient(input.config, input.workspace);
 
   cloudMcpDeliveryState.markRegistering(input.workspace, input.directory, desiredRevision);
   const registration = await input.registerRuntimeMcp(input.config, input.workspace, [OPENWORK_CLOUD_MCP_NAME], { throwOnFailure: false });
@@ -2579,8 +2648,6 @@ export async function reconcileOpenworkCloudMcp(input: {
     cloudMcpDeliveryState.markFailed(input.workspace, input.directory, desiredRevision, registrationError);
     return healthWithFailure(await readHealth(), registrationError);
   }
-  // Directly exposed connections ride the same credential but are separate
-  // servers: their registration results and latency must not gate central Cloud health.
   if (connectServers.directNames.length > 0) {
     void input.registerRuntimeMcp(input.config, input.workspace, connectServers.directNames, { throwOnFailure: false })
       .catch(() => undefined);
@@ -2588,6 +2655,7 @@ export async function reconcileOpenworkCloudMcp(input: {
 
   const connectedFailure = await pollConnected({
     opencode,
+    nativeEngine,
     config: input.config,
     workspace: input.workspace,
     directory: input.directory,
@@ -2618,6 +2686,7 @@ export async function reconcilePersistedOpenworkCloudMcp(input: {
   providerModel?: CloudMcpProviderModelContext;
   serverMetadata?: CloudMcpServerMetadata;
   createWorkspaceOpencodeClient: (config: ServerConfig, workspace: WorkspaceInfo) => WorkspaceOpencodeClient;
+  nativeEngineForWorkspace?: CloudMcpNativeEngineResolver;
   registerRuntimeMcp: CloudMcpRuntimeRegistrar;
   refreshRegistrationFromLiveStatus?: CloudMcpLiveStatusObserver;
   trigger?: string;
@@ -2663,11 +2732,6 @@ export type CloudMcpEngineRefreshResult = {
   health: CloudMcpHealth;
 };
 
-// OpenCode never retries a failed MCP connection on its own: a remote connect
-// failure is stored as {status:"failed"} and the client is dropped until
-// something external re-drives it. This refresh closes any wedged client
-// first (disconnect), then re-runs the persisted reconcile, which re-POSTs
-// /mcp — an unconditional fresh connect attempt on the engine side.
 export async function refreshOpenworkCloudMcpEngine(input: {
   config: ServerConfig;
   workspace: WorkspaceInfo;
@@ -2675,6 +2739,7 @@ export async function refreshOpenworkCloudMcpEngine(input: {
   providerModel?: CloudMcpProviderModelContext;
   serverMetadata?: CloudMcpServerMetadata;
   createWorkspaceOpencodeClient: (config: ServerConfig, workspace: WorkspaceInfo) => WorkspaceOpencodeClient;
+  nativeEngineForWorkspace?: CloudMcpNativeEngineResolver;
   registerRuntimeMcp: CloudMcpRuntimeRegistrar;
   refreshRegistrationFromLiveStatus?: CloudMcpLiveStatusObserver;
   trigger?: string;
@@ -2701,11 +2766,12 @@ export async function refreshOpenworkCloudMcpEngine(input: {
 
   const disconnectStarted = Date.now();
   try {
-    const opencode = input.createWorkspaceOpencodeClient(input.config, input.workspace);
-    const result = await withEngineProbeTimeout(() => opencode.mcp.disconnect({
-      name: OPENWORK_CLOUD_MCP_NAME,
-      ...locationParams(input.directory),
-    }));
+    const nativeEngine = input.nativeEngineForWorkspace?.(input.workspace);
+    const result = nativeEngine
+      ? await nativeEngine.request(`/api/experimental/mcp/${OPENWORK_CLOUD_MCP_NAME}/disconnect`, input.directory, "POST").then(() => ({ error: undefined, response: undefined }))
+      : await withEngineProbeTimeout(() => input.createWorkspaceOpencodeClient(input.config, input.workspace).mcp.disconnect({
+          name: OPENWORK_CLOUD_MCP_NAME, ...locationParams(input.directory),
+        }));
     steps.push({
       step: "engine_disconnect",
       ok: result.error === undefined,
@@ -2715,9 +2781,6 @@ export async function refreshOpenworkCloudMcpEngine(input: {
         : {}),
     });
   } catch (error) {
-    // A dynamically-registered entry can be gone after an engine state
-    // rebuild, and the engine itself can be down; the reapply below is the
-    // authoritative step either way.
     steps.push({
       step: "engine_disconnect",
       ok: false,
@@ -2734,6 +2797,7 @@ export async function refreshOpenworkCloudMcpEngine(input: {
     providerModel: input.providerModel,
     serverMetadata: input.serverMetadata,
     createWorkspaceOpencodeClient: input.createWorkspaceOpencodeClient,
+    nativeEngineForWorkspace: input.nativeEngineForWorkspace,
     registerRuntimeMcp: input.registerRuntimeMcp,
     refreshRegistrationFromLiveStatus: input.refreshRegistrationFromLiveStatus,
     trigger,

@@ -1,0 +1,478 @@
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
+import { GlobalRegistrator } from "@happy-dom/global-registrator"
+import { act, createElement, Fragment, type ComponentProps } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import type { UIMessage } from "ai"
+import { MemoryRouter } from "react-router"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+
+GlobalRegistrator.register({ url: "https://web.example/", settings: { enableIframePageLoading: true } })
+const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT")
+Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true)
+afterAll(() => {
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previousAct)
+  GlobalRegistrator.unregister()
+})
+
+const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform")
+const { MessageListProvider } = await import("../src/components/chat/message-list-provider")
+const { MessageList, ActivityLayoutContext } = await import("../src/components/chat/message-list")
+const { compactActivityLayout } = await import("../src/react-app/domains/session/surface/compact-activity")
+const { ComposerSubagentTracker, useComposerSubagentParts } = await import("../src/react-app/domains/session/surface/composer/composer-subagent-tracker")
+const { DenAuthProvider } = await import("../src/react-app/domains/cloud/den-auth-provider")
+const { DesktopConfigProvider } = await import("../src/react-app/domains/cloud/desktop-config-provider")
+const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })
+
+let mounted: { root: Root; container: HTMLElement } | null = null
+
+afterEach(async () => {
+  if (mounted) {
+    const { root, container } = mounted
+    await act(async () => root.unmount())
+    container.remove()
+    mounted = null
+  }
+})
+
+const answer = "I found the thread and will check available times."
+
+/** One OpenCode turn: steps, a short message, then more steps, still running. */
+const messages: UIMessage[] = [{
+  id: "msg_user",
+  role: "user",
+  parts: [{ type: "text", text: "Send them a booking link." }],
+  metadata: { opencode: { created: 1 } },
+}, {
+  id: "msg_turn",
+  role: "assistant",
+  parts: [
+    { type: "dynamic-tool", toolName: "bash", toolCallId: "call_before", state: "output-available", input: { command: "ls threads" }, output: "thread.txt" },
+    { type: "text", text: answer },
+    { type: "dynamic-tool", toolName: "bash", toolCallId: "call_after", state: "input-available", input: { command: "cat calendar" } },
+  ],
+  metadata: { opencode: { created: 2 } },
+}]
+
+const fixtureWorkspace = "workspace_fixture"
+
+type AgentControlsProps = Pick<ComponentProps<typeof MessageList>, "runningJobs"> & {
+  onStopSubagentSession?: ComponentProps<typeof MessageListProvider>["onStopSubagentSession"]
+  trackLocalAgents?: boolean
+}
+
+function AgentControls({ messages, status, runningJobs, trackLocalAgents = false, onStopSubagentSession }: AgentControlsProps & Pick<ComponentProps<typeof MessageList>, "messages" | "status">) {
+  const parts = useComposerSubagentParts(messages, fixtureWorkspace, { enabled: trackLocalAgents, keepEarlier: true, jobs: runningJobs })
+  const showLocal = parts.length > 0
+  return createElement(Fragment, null,
+    createElement(MessageList, { messages, status, activityStatus: status === "streaming" ? "responding" : "idle", runningJobs, hideBackgroundAgentsBanner: showLocal }),
+    showLocal ? createElement(ComposerSubagentTracker, {
+      messages, parts, jobs: runningJobs, workspaceId: fixtureWorkspace, parentActive: false, syncDegraded: false, onStopSubagentSession,
+    }) : null,
+  )
+}
+
+function liveTurnView(status: "streaming" | "ready", content: UIMessage[] = messages, controls?: AgentControlsProps, activityReceipts?: ComponentProps<typeof MessageList>["activityReceipts"]) {
+  return createElement(QueryClientProvider, { client: queryClient,
+    children: createElement(DenAuthProvider, { children: createElement(PlatformProvider, {
+      value: createDefaultPlatform(),
+      children: createElement(MemoryRouter, null, createElement(DesktopConfigProvider, null, createElement(MessageListProvider, {
+        workspaceId: fixtureWorkspace, sessionId: "session_fixture",
+        showThinking: false, developerMode: false, displaySuggestions: false, providerConnectedCount: 0,
+        dispatchAction: () => {}, setPrompt: () => {}, onRevertToUserMessage: () => {},
+        onForkAtMessage: () => {}, onEditUserMessage: () => {},
+        onMcpReconnect: async () => { throw new Error("Unexpected reconnect") },
+        onMcpReopenAuthorization: async () => {},
+        onStopSubagentSession: controls?.onStopSubagentSession,
+        children: controls ? createElement(AgentControls, { messages: content, status, ...controls })
+          : createElement(ActivityLayoutContext.Provider, { value: activityReceipts ? compactActivityLayout : null },
+            createElement(MessageList, { activityReceipts, messages: content, status, activityStatus: status === "streaming" ? "responding" : "idle" })),
+      }))),
+    }) }) })
+}
+
+async function renderLiveTurn(status: "streaming" | "ready" = "streaming") {
+  const container = document.createElement("div")
+  document.body.append(container)
+  const root = createRoot(container)
+  mounted = { root, container }
+  await act(async () => root.render(liveTurnView(status)))
+  return container
+}
+
+test("an empty assistant reply can stream its first text without remounting the chat", async () => {
+  const container = document.createElement("div")
+  document.body.append(container)
+  const root = createRoot(container)
+  mounted = { root, container }
+  const render = (parts: UIMessage["parts"]) => act(async () => {
+    root.render(liveTurnView("streaming", [messages[0]!, { ...messages[1]!, parts }]))
+  })
+
+  await render([])
+  expect(container.textContent).not.toContain(answer)
+  await render([{ type: "text", text: answer }])
+  expect(container.textContent).toContain(answer)
+})
+
+test("a running turn keeps its parts in arrival order, with no steps area to hold open", async () => {
+  const container = await renderLiveTurn()
+  // Nothing moves between a steps area and the answer while the turn runs.
+  expect(container.querySelector("[data-live-steps]")).toBeNull()
+  expect(container.textContent).toContain(answer)
+  // The room a shrinking turn gives up is kept at the end of the list, after the Working line.
+  const reserve = container.querySelector("[data-live-turn-reserve]")
+  const working = container.querySelector('[data-loading-message="working"]')
+  expect(reserve).not.toBeNull()
+  expect(working).not.toBeNull()
+  expect(reserve?.previousElementSibling?.contains(working ?? null) || reserve?.previousElementSibling === working).toBe(true)
+})
+
+test("turning compact chat off restores the original live and completed activity for the same turn", async () => {
+  const container = await renderLiveTurn()
+  const content: UIMessage[] = [{ id: "reply", role: "assistant", metadata: { opencode: { created: 1000, completed: 8000 } }, parts: [
+    { type: "dynamic-tool", toolName: "bash", toolCallId: "inspect", input: { command: "cat src/navigation.ts" }, state: "output-available", output: "ok" },
+    { type: "dynamic-tool", toolName: "bash", toolCallId: "check", input: { command: "pnpm check" }, state: "output-available", output: "ok" },
+    { type: "text", text: answer },
+  ] }]
+  for (const status of ["streaming", "ready"] as const) {
+    await act(async () => mounted?.root.render(liveTurnView(status, content, undefined, [])))
+    expect(container.querySelector("[data-activity-label]")?.textContent).toContain("Ran project checks")
+    await act(async () => mounted?.root.render(liveTurnView(status, content)))
+    expect(container.querySelector("[data-activity-label]")).toBeNull()
+    expect(container.textContent).toContain(answer)
+    if (status === "streaming") expect(container.querySelector("[data-text-group-summary]")?.textContent).toBe("Ran 2 commands")
+    else expect(container.querySelector('[data-testid="completed-work-rail"]')?.textContent).toBe("Worked for 7s")
+  }
+})
+
+test("the fold keeps its subject through inspection, checks, expansion and completion", async () => {
+  const container = await renderLiveTurn()
+  const commands = ["cat src/products.ts", "rg query src", "sed -n '1,20p;24,36p' src/navigation.ts", "rg word src"]
+  const render = async (phase: "inspect" | "check" | "done") => {
+    const parts: UIMessage["parts"] = commands.map((command, i) => ({ type: "dynamic-tool", toolName: "bash", toolCallId: `inspect${i}`, input: { command }, state: "output-available", output: "ok" }))
+    if (phase !== "inspect") {
+      parts.push({ type: "dynamic-tool", toolName: "edit", toolCallId: "edit", input: { filePath: "src/menu.ts" }, state: "output-available", output: "ok" })
+      const check = { type: "dynamic-tool" as const, toolName: "bash", toolCallId: "checks", input: { command: "pnpm check" } }
+      parts.push(phase === "check" ? { ...check, state: "input-available" } : { ...check, state: "output-available", output: "ok" })
+    }
+    parts.push({ type: "text", text: "Review the changes." })
+    await act(async () => mounted?.root.render(liveTurnView(phase === "done" ? "ready" : "streaming", [messages[0]!, { ...messages[1]!, parts }], undefined, [])))
+  }
+  await render("inspect")
+  const summary = container.querySelector("[data-activity-label]")
+  expect(summary?.textContent).toBe("Reviewed product pages and navigation, ran 2 code searches")
+  const button = summary?.closest("button")
+  await act(async () => button?.click())
+  expect(container.textContent).toContain("2 file inspections")
+  expect(container.textContent).toContain("2 code searches")
+  await render("check")
+  expect(summary?.textContent).toBe("Running project checks, edited menu.ts")
+  await render("done")
+  expect(container.querySelector("[data-activity-label]")).toBe(summary)
+  expect(summary?.textContent).toBe("Edited menu.ts, ran project checks")
+  expect(button?.getAttribute("aria-expanded")).toBe("true")
+  expect(container.textContent).toContain("Review the changes.")
+})
+
+test("compact activity folds routine work and receipts together without hiding prose or failures", async () => {
+  const container = await renderLiveTurn()
+  const receipt = { id: "use", sessionId: "session_fixture", at: 5, action: "run", secrets: ["EXAMPLE_KEY"], place: "node", state: "used", failed: true, by: { layer: "member", name: "You" }, decided: "You allowed once", automatic: false, offer: null, done: null } as const
+  const render = (content: UIMessage[]) => act(async () => mounted?.root.render(liveTurnView("streaming", content, undefined, [{ ...receipt, secrets: [...receipt.secrets] }])))
+  await render(messages)
+  const rail = container.querySelector<HTMLButtonElement>('[data-testid="live-work-rail"]')
+  expect(rail?.querySelector("[data-activity-label]")?.textContent).toBe("Reviewing the calendar, listed files")
+  expect(rail?.textContent).not.toContain("steps")
+  expect(rail?.textContent).not.toContain("Private values used")
+  expect(rail?.getAttribute("aria-label")).toContain("2 steps")
+  expect(container.querySelector("[data-activity-stats]")).toBeNull()
+  expect(rail?.textContent).toContain("1 unfinished")
+  expect(rail?.getAttribute("aria-expanded")).toBe("false")
+  expect(container.textContent).toContain(answer)
+  expect(container.textContent).not.toContain("EXAMPLE_KEY")
+  await act(async () => rail?.click())
+  expect(container.textContent).toContain("EXAMPLE_KEY")
+  const turn = messages[1]!
+  await render([messages[0]!, { ...turn, parts: [...turn.parts, { type: "dynamic-tool", toolName: "skill", toolCallId: "skill", state: "output-available", input: { id: "review" }, output: "ok" }] }])
+  expect(container.querySelector("[data-activity-stats]")?.textContent).toContain("3 steps")
+  expect(rail?.getAttribute("aria-expanded")).toBe("true")
+  expect(container.textContent).toContain("Used skill: Review")
+  expect(container.querySelector(".lucide-book-open-check")).toBeNull()
+  await render([messages[0]!, { ...turn, parts: [...turn.parts,
+    { type: "dynamic-tool", toolName: "openwork-cloud_slack_slack_search_public", toolCallId: "search", state: "input-available", input: { query: "private search" } },
+    { type: "dynamic-tool", toolName: "execute", toolCallId: "script", state: "output-available", input: {}, output: "ok", callProviderMetadata: { openwork: { codeMode: { calls: [{ tool: "opencode_models", status: "completed" }] } } } },
+  ] }])
+  expect(rail?.getAttribute("aria-expanded")).toBe("true")
+  expect(container.querySelector("[data-activity-stats]")?.textContent).toContain("4 steps")
+  expect(rail?.querySelector("[data-activity-label]")?.textContent).toMatch(/^Searching/)
+  expect(rail?.getAttribute("aria-label")).toMatch(/^Searching/)
+  expect(rail?.getAttribute("aria-label")).not.toContain("private search")
+  await render([messages[0]!, { ...turn, parts: [...turn.parts,
+    { type: "dynamic-tool", toolName: "use_private_values", toolCallId: "private", state: "output-available", input: {}, output: "ok" },
+    { type: "dynamic-tool", toolName: "bash", toolCallId: "failed", state: "output-error", input: { command: "ls" }, errorText: "Command failed" },
+  ] }])
+  expect(container.textContent).not.toContain("Used private values")
+  expect(container.querySelectorAll('[data-testid="session-private-value-receipt"]')).toHaveLength(1)
+  expect(container.querySelector("[data-activity-stats]")?.textContent).toContain("3 steps")
+  await act(async () => rail?.click())
+  expect(container.textContent).toContain(answer)
+  expect(container.querySelector("[data-live-steps]")?.textContent ?? container.textContent).toMatch(/fail|couldn.t/i)
+})
+
+test("computer replay stays separate while browser activity and agents fold, including after completion", async () => {
+  const container = await renderLiveTurn()
+  const activity = (toolName: string, id: string) => ({ type: "dynamic-tool" as const, toolName, toolCallId: id, state: "output-available" as const, input: {}, output: "ok" })
+  const turn: UIMessage = { ...messages[1]!, parts: [
+    activity("computer_observe", "capture"),
+    ...Array.from({ length: 37 }, (_, i) => activity("browser_observe", `page${i}`)),
+    ...Array.from({ length: 20 }, (_, i) => ({ ...activity("task", `agent${i}`), input: { description: `Review module ${i}`, subagent_type: "general" } })),
+    { type: "text", text: answer },
+  ] }
+  for (const status of ["streaming", "ready"] as const) {
+    await act(async () => mounted?.root.render(liveTurnView(status, [messages[0]!, turn], undefined, [])))
+    const trigger = container.querySelector<HTMLButtonElement>('[data-testid="live-work-rail"], [data-testid="completed-work-rail"]')
+    expect(container.querySelectorAll("[data-computer-session-history]")).toHaveLength(1)
+    expect(container.textContent).toContain(answer)
+    expect(container.querySelector("[data-activity-family]")).toBeNull()
+    await act(async () => trigger?.click())
+    expect(container.textContent).toContain("37 browser actions")
+    expect(container.textContent).toContain("20 agent calls")
+    expect(container.textContent).not.toContain("Review module 17")
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-activity-family="agent calls"] button')?.click())
+    expect(container.textContent).toContain("Review module 17")
+    await act(async () => trigger?.click())
+  }
+})
+
+for (const compact of [true, false]) test(`inline app stays connected and above the activity disclosure through completion, compact=${compact}`, async () => {
+  const frames = await import("../src/components/chat/mcp-app-frame")
+  const stub = spyOn(frames, "McpAppFrame").mockImplementation(({ part }) => createElement("iframe", { title: part.toolCallId }))
+  const container = await renderLiveTurn()
+  const detached: string[] = []
+  const observer = new MutationObserver(records => {
+    for (const record of records) for (const node of record.removedNodes) {
+      if (node instanceof HTMLElement && (node.matches("iframe") || node.querySelector("iframe"))) detached.push(node.tagName)
+    }
+  })
+  try {
+    const app: UIMessage["parts"][number] = {
+      type: "dynamic-tool", toolCallId: "shortlist", toolName: "show_shortlist", state: "output-available", input: {}, output: "Ready",
+      callProviderMetadata: { openwork: { mcpResult: { content: [{ type: "text", text: "Choose a project" }] } } },
+    }
+    const render = async (status: "streaming" | "ready", count: number) => {
+      const tools = Array.from({ length: count }, (_, i) => ({ type: "dynamic-tool" as const, toolName: "bash", toolCallId: `job${i}`, state: "output-available" as const, input: {}, output: "done" }))
+      const turn: UIMessage = { ...messages[1]!, parts: [...tools.slice(0, 2), app, ...tools.slice(2), { type: "text", text: answer }] }
+      await act(async () => mounted?.root.render(liveTurnView(status, [messages[0]!, turn], undefined, compact ? [] : undefined)))
+    }
+    await render("streaming", 3)
+    const frame = container.querySelector('iframe[title="shortlist"]')
+    expect(frame).not.toBeNull()
+    observer.observe(container, { childList: true, subtree: true })
+    await render("streaming", 121)
+    await render("ready", 121)
+    const toggle = container.querySelector<HTMLButtonElement>('[data-testid="completed-work-rail"]')
+    expect(toggle).not.toBeNull()
+    if (!frame || !toggle) throw new Error("Missing app or disclosure")
+    expect(frame.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    for (const expanded of [true, false]) {
+      await act(async () => toggle?.click())
+      expect(toggle?.getAttribute("aria-expanded")).toBe(String(expanded))
+      expect(container.querySelectorAll("iframe")).toHaveLength(1)
+      expect(container.querySelector("iframe")).toBe(frame)
+      expect(frame?.closest('[hidden], [inert], [data-slot="collapsible-content"]')).toBeNull()
+    }
+    expect(detached).toEqual([])
+  } finally {
+    observer.disconnect()
+    stub.mockRestore()
+  }
+})
+
+for (const compact of [true, false]) test(`a second inline app follows its own introduction without replacing the first, compact=${compact}`, async () => {
+  const frames = await import("../src/components/chat/mcp-app-frame")
+  const stub = spyOn(frames, "McpAppFrame").mockImplementation(({ part }) => createElement("iframe", { title: part.toolCallId }))
+  const container = await renderLiveTurn()
+  const app = (toolCallId: string): UIMessage["parts"][number] => ({
+    type: "dynamic-tool", toolCallId, toolName: "open_picker", input: {}, state: "output-available", output: "ok",
+    callProviderMetadata: { openwork: { mcpResult: { content: [], _meta: { "openwork/mcpApp": { toolName: "pick", resourceUri: "ui://fixture/picker", arguments: {} } } } } },
+  })
+  const render = (ready: boolean, second: boolean) => {
+    const turn: UIMessage = { ...messages[1]!, parts: [
+      { type: "text", text: "Choose a team." }, app("teams"),
+      { type: "text", text: "Now choose a date." }, ...(second ? [app("dates")] : []),
+    ] }
+    return act(async () => mounted?.root.render(liveTurnView(ready ? "ready" : "streaming", [messages[0]!, turn], undefined, compact ? [] : undefined)))
+  }
+  try {
+    await render(false, false)
+    const teams = container.querySelector('iframe[title="teams"]')
+    expect(teams).not.toBeNull()
+    await render(false, true)
+    const dates = container.querySelector('iframe[title="dates"]')
+    await render(true, true)
+    expect(container.querySelector('iframe[title="teams"]')).toBe(teams)
+    expect(container.querySelector('iframe[title="dates"]')).toBe(dates)
+    const visible = [...container.querySelectorAll('[data-message-role="assistant"] .prose, iframe')].map(node => node.getAttribute("title") || node.textContent?.trim())
+    expect(visible).toEqual(["Choose a team.", "teams", "Now choose a date.", "dates"])
+    expect(container.querySelector('[data-capability-call="open_picker"]')).toBeNull()
+  } finally { stub.mockRestore() }
+})
+
+test("an Automation review stays mounted outside activity when the turn folds", async () => {
+  const content: UIMessage[] = [messages[0]!, {
+    id: "msg_automation",
+    role: "assistant",
+    metadata: { opencode: { created: 2, completed: 3_002 } },
+    parts: [
+      ...[1, 2, 3, 4].map((step) => ({ type: "dynamic-tool" as const, toolName: "bash", toolCallId: `step${step}`, state: "output-available" as const, input: {}, output: "Done" })),
+      { type: "dynamic-tool", toolName: "openwork_execute", toolCallId: "proposal", state: "output-available", input: {}, output: JSON.stringify({
+        ok: true, id: "automation.propose", result: { kind: "automation-proposal", created: false, proposal: {
+          name: "Morning summary", instructions: "Summarize my inbox.", schedule: { kind: "daily", timezone: "UTC", hour: 9, minute: 0 },
+        } },
+      }) },
+      { type: "text", text: "Review the Automation below." },
+    ],
+  }]
+  const container = document.createElement("div")
+  document.body.append(container)
+  const root = createRoot(container)
+  mounted = { root, container }
+  const render = (status: "streaming" | "ready") => act(async () => {
+    root.render(liveTurnView(status, content))
+  })
+  await render("streaming")
+  const selector = "[data-openwork-automation-proposal]"
+  const card = container.querySelector(selector)
+  expect(card).not.toBeNull()
+  expect(card?.closest("[data-live-steps]")).toBeNull()
+  await render("ready")
+  expect(container.querySelector('[aria-label*="Show steps"]')).not.toBeNull()
+  expect(container.querySelectorAll(selector)).toHaveLength(1)
+  expect(container.querySelector(selector)).toBe(card)
+  expect(container.textContent?.indexOf("Review the Automation below.")).toBeLessThan(container.textContent!.indexOf("Morning summary"))
+})
+
+test("a finished turn splits its steps from the answer as before", async () => {
+  const container = await renderLiveTurn("ready")
+  expect(container.textContent).toContain(answer)
+  expect(container.querySelector("[data-live-turn-reserve]")?.getAttribute("style") ?? "").not.toContain("height")
+})
+
+test("paginated subagents have one stop surface, with a complete MessageList fallback when the tracker is off", async () => {
+  const childIds = ["ses_visible_a", "ses_visible_b", "ses_older_a", "ses_older_b", "ses_older_c"]
+  const runningJobs = childIds.map((childSessionId) => ({
+    id: `job_${childSessionId}`, childSessionId, kind: "subagent" as const, agent: "general", label: "Review", startedAt: 1,
+  }))
+  const tail: UIMessage[] = [messages[0]!, {
+    id: "assistant_tail",
+    role: "assistant",
+    parts: childIds.slice(0, 2).map((childSessionId) => ({
+      type: "dynamic-tool", toolName: "task", toolCallId: `call_${childSessionId}`, state: "output-available",
+      input: { description: "Review", prompt: "Review", subagent_type: "general" }, output: "Started in background",
+      callProviderMetadata: { openwork: { childSessionId } },
+    })),
+  }]
+  const stopped: string[] = []
+  const onStopSubagentSession = (id: string) => { stopped.push(id) }
+  const container = document.createElement("div")
+  document.body.append(container)
+  const root = createRoot(container)
+  mounted = { root, container }
+  const render = (trackLocalAgents: boolean) => act(async () => root.render(liveTurnView("ready", tail, {
+    runningJobs, trackLocalAgents, onStopSubagentSession,
+  })))
+  await render(true)
+  expect(container.querySelector("[data-subagent-tracker]:not([hidden]) [data-subagent-tracker-summary]")?.textContent).toBe("5 working")
+  expect(container.querySelector("[data-background-agents]")).toBeNull()
+  await act(async () => container.querySelector<HTMLButtonElement>("[data-subagent-tracker-stop-all]")?.click())
+  expect(stopped.splice(0)).toEqual(childIds)
+
+  await render(false)
+  expect(container.querySelector("[data-subagent-tracker]")).toBeNull()
+  const banner = container.querySelector("[data-background-agents]")
+  expect(banner?.querySelector("span")?.textContent).toBe("5 agents running")
+  const stop = banner?.querySelector("button")
+  expect(stop?.textContent).toBe("Stop all")
+  await act(async () => stop?.click())
+  expect(stopped).toEqual(childIds)
+})
+
+/** Lays out each group and the reserve as a real list would, and drives the reserve's ResizeObserver. */
+async function measuredLiveTurn(viewHeight: number) {
+  const heights: Record<string, number> = { msg_user: 50, msg_turn: 900 }
+  const observed: { callback: ResizeObserverCallback; targets: Element[]; self: ResizeObserver }[] = []
+  const previousObserver = globalThis.ResizeObserver
+  Reflect.set(globalThis, "ResizeObserver", class {
+    entry: (typeof observed)[number]
+    constructor(callback: ResizeObserverCallback) { this.entry = { callback, targets: [], self: this as unknown as ResizeObserver }; observed.push(this.entry) }
+    observe(target: Element) { this.entry.targets.push(target) }
+    unobserve() {}
+    disconnect() { this.entry.targets = [] }
+  })
+  const bottomOf = (list: Element | null) => {
+    let top = 0
+    for (const group of list?.querySelectorAll(":scope > [data-thread-group]") ?? []) top += (heights[group.getAttribute("data-thread-group") ?? ""] ?? 0) + 8
+    return top
+  }
+  const measure = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.hasAttribute("data-live-turn-reserve")) return new DOMRect(0, bottomOf(this.parentElement), 600, Number.parseFloat(this.style.height) || 0)
+    const key = this.getAttribute("data-thread-group")
+    if (!key) return new DOMRect(0, 0, 600, 0)
+    let top = 0
+    for (const group of this.parentElement?.querySelectorAll(":scope > [data-thread-group]") ?? []) {
+      if (group === this) break
+      top += (heights[group.getAttribute("data-thread-group") ?? ""] ?? 0) + 8
+    }
+    return new DOMRect(0, top, 600, heights[key] ?? 0)
+  })
+  const container = await renderLiveTurn()
+  container.setAttribute("data-thread-scroll", "")
+  Object.defineProperty(container, "clientHeight", { configurable: true, get: () => viewHeight })
+  const reserve = () => container.querySelector<HTMLElement>("[data-live-turn-reserve]")
+  const resize = async () => {
+    await act(async () => {
+      for (const entry of observed) if (entry.targets.some(target => target.contains(reserve()))) entry.callback([], entry.self)
+    })
+  }
+  return {
+    heights, container, reserve, resize,
+    restore() { measure.mockRestore(); Reflect.set(globalThis, "ResizeObserver", previousObserver) },
+  }
+}
+
+test("a message sent mid-run lands at the bottom instead of inheriting the room held for the earlier turn", async () => {
+  const view = await measuredLiveTurn(2000)
+  try {
+    await view.resize()
+    expect(view.reserve()?.style.height).toBe("")
+    // A step folds while the turn runs: its room moves to the end of the list.
+    view.heights.msg_turn = 100
+    await view.resize()
+    expect(view.reserve()?.style.height).toBe("800px")
+    // The person sends a follow-up: their message is the new last group and
+    // must not sit on top of the 800px held for the turn above it.
+    view.heights.msg_follow = 50
+    const root = mounted?.root
+    if (!root) throw new Error("Missing live turn root")
+    await act(async () => root.render(liveTurnView("streaming", [...messages, {
+      id: "msg_follow", role: "user", parts: [{ type: "text", text: "Use next week instead." }], metadata: { opencode: { created: 3 } },
+    }])))
+    await view.resize()
+    expect(view.container.textContent).toContain("Use next week instead.")
+    expect(view.reserve()?.style.height).toBe("")
+  } finally {
+    view.restore()
+  }
+})
+
+test("a turn that shrinks by more than the view holds at most half of it open", async () => {
+  const view = await measuredLiveTurn(600)
+  try {
+    await view.resize()
+    view.heights.msg_turn = 100
+    await view.resize()
+    // 800px of blank space would leave the screen empty; the turn's end stays in view.
+    expect(view.reserve()?.style.height).toBe("300px")
+  } finally {
+    view.restore()
+  }
+})

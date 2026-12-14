@@ -1,7 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
-import { ArrowUpRight, ShieldAlert } from "lucide-react"
+import { useEffect, useMemo, useRef, useState } from "react"
 
 import {
   Collapsible,
@@ -17,8 +16,9 @@ import { t } from "@/i18n"
 import { useSessionActivityStore } from "@/react-app/domains/session/status/session-activity-store"
 import { hasNoNewActivity } from "@/react-app/domains/session/status/session-progress"
 import { statusKey } from "@/react-app/domains/session/sync/session-sync"
-import { useQueryCacheState } from "@/react-app/infra/query-cache-state"
+import { useQueryCacheSelection, useQueryCacheState } from "@/react-app/infra/query-cache-state"
 import type { SessionStatus } from "@opencode-ai/sdk/v2/client"
+import { NO_RUNNING_JOBS, type RunningJob } from "@/app/lib/background-shell-tasks"
 
 type SubagentRunLineProps = {
   part: TaskToolPart
@@ -38,8 +38,6 @@ export function subagentRunActivity(input: {
   inFlight: boolean
   failed: boolean
 }): "waiting-permission" | "waiting-question" | "waiting-result" | "waiting-start" | "retrying" | "no-new-activity" | "reconnecting" | "shimmer" | "failed" | "completed" {
-  // A pending ask is the actionable state and does not depend on the stream
-  // ticking; a lost connection only downgrades the live "Working" treatment.
   if (input.permissionPending) return "waiting-permission"
   if (input.questionPending) return "waiting-question"
   if (input.inFlight && input.retrying) return "retrying"
@@ -52,7 +50,7 @@ export function subagentRunActivity(input: {
   return "completed"
 }
 
-function agentName(slug: string): string {
+export function agentName(slug: string): string {
   const words = slug.split(/[-_.\s]+/).filter(Boolean)
   if (words.length === 0) return "Agent"
   return words
@@ -60,17 +58,34 @@ function agentName(slug: string): string {
     .join(" ")
 }
 
-/**
- * Running sub-agent task cards use a quiet text shimmer for activity.
- * Line 1 = task title + agent name; line 2 = live status verb or
- * "Completed". The card is the doorway into the sub-agent's own session:
- * when the engine reports the child session id, clicking it opens that
- * session in the main chat surface. Without that route, details stay limited
- * to safe task/output labels, never raw prompts or payloads.
- */
-export function SubagentRunLine({ part, className, parentActive = true }: SubagentRunLineProps) {
-  const [open, setOpen] = useState(false)
-  const { onOpenSubagentSession, syncDegraded, workspaceId } = useMessageList()
+export function isStoppedTaskError(errorText: string | undefined): boolean {
+  return /abort|interrupt|cancel/i.test(errorText ?? "")
+}
+
+export function subagentChildRunning(runActive: boolean | undefined, status: SessionStatus | null | undefined): boolean {
+  return runActive === true || status?.type === "busy" || status?.type === "retry"
+}
+
+export function useRunningSubagentIds(
+  workspaceId: string,
+  childSessionIds: readonly string[],
+  jobs: readonly RunningJob[] = NO_RUNNING_JOBS,
+): string[] {
+  const jobChildIds = useMemo(() => new Set(jobs.flatMap((job) => job.kind === "subagent" ? [job.childSessionId] : [])), [jobs])
+  const runningByRecord = useSessionActivityStore((state) => {
+    const records = state.recordsByWorkspaceId[workspaceId]
+    return childSessionIds.filter((id) => records?.[id]?.runActive).join("\n")
+  })
+  const runningByEngineStatus = useQueryCacheSelection((queryClient) => childSessionIds
+    .filter((id) => subagentChildRunning(false, queryClient.getQueryData<SessionStatus>(statusKey(workspaceId, id))))
+    .join("\n"), "")
+  return useMemo(() => {
+    const running = new Set([...runningByRecord.split("\n"), ...runningByEngineStatus.split("\n")])
+    return [...new Set([...childSessionIds, ...jobChildIds])].filter((id) => jobChildIds.has(id) || running.has(id))
+  }, [runningByRecord, runningByEngineStatus, childSessionIds, jobChildIds])
+}
+
+export function useSubagentRunState(part: TaskToolPart, parentActive: boolean, workspaceId: string, syncDegraded: boolean, jobStartedAt?: number) {
   const childSessionId = taskChildSessionId(part)
   const child = useSessionActivityStore((state) => (
     childSessionId
@@ -82,12 +97,10 @@ export function SubagentRunLine({ part, className, parentActive = true }: Subage
   )
   const permissionPending = (child?.waitingPermissionIds.length ?? 0) > 0
   const questionPending = (child?.waitingQuestionIds.length ?? 0) > 0
-  const inFlight = isToolPartInFlight(part)
+  const childRunning = jobStartedAt !== undefined || subagentChildRunning(child?.runActive, childStatus)
+  const inFlight = isToolPartInFlight(part) || childRunning
   const isFailed = part.state === "output-error"
-  const duration = trackToolCallDuration(part)
-  const [elapsedSeconds, setElapsedSeconds] = useState(0)
-  // Native start time survives reload; optimistic timing survives remounts.
-  const startedAt = getToolCallStartedAt(part)
+  const startedAt = childRunning && child && child.runStartedAt > 0 ? child.runStartedAt : jobStartedAt ?? getToolCallStartedAt(part)
   const lastProgressAt = child?.lastProgressAt || startedAt || 0
   const noNewActivity = hasNoNewActivity({
     active: inFlight, lastProgressAt, now: Date.now(),
@@ -96,27 +109,50 @@ export function SubagentRunLine({ part, className, parentActive = true }: Subage
     permissionPending, questionPending, retrying: childStatus?.type === "retry" || child?.retrying, noNewActivity,
     timingUnknown: startedAt === null,
     syncDegraded, inFlight, failed: isFailed,
-    childFailed: inFlight && child?.errorActive,
-    resultPending: Boolean(child && !child.runActive && child.runStatusAt > 0) || (!parentActive && !child?.runActive),
+    childFailed: child?.errorActive,
+    resultPending: !childRunning && (Boolean(child && !child.runActive && child.runStatusAt > 0) || !parentActive),
   })
+  const errorText = part.state === "output-error" ? part.errorText : undefined
+  return {
+    childSessionId, child, childRunning, inFlight, isFailed, permissionPending, questionPending,
+    startedAt, activity, stoppedByError: isFailed && isStoppedTaskError(errorText),
+  }
+}
+
+export function useElapsedSeconds(active: boolean, startedAt: number | null, syncDegraded: boolean, key?: string): number {
+  const [elapsedSeconds, setElapsedSeconds] = useState(0)
   useEffect(() => {
-    // While run liveness is unconfirmed the counter must not tick; the
-    // module-scoped anchor resumes the true elapsed time on recovery.
-    if (!inFlight || startedAt === null || syncDegraded) return
+    if (!active || startedAt === null || syncDegraded) return
     const update = () => {
       setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)))
     }
     update()
     const interval = window.setInterval(update, 1000)
     return () => window.clearInterval(interval)
-  }, [inFlight, startedAt, part.toolCallId, syncDegraded])
+  }, [active, startedAt, key, syncDegraded])
+  return elapsedSeconds
+}
+
+export function SubagentRunLine({ part, className, parentActive = true }: SubagentRunLineProps) {
+  const [open, setOpen] = useState(false)
+  const { onOpenSubagentSession, onStopSubagentSession, composerSubagentToolCallIds, syncDegraded, workspaceId } = useMessageList()
+  const [stopping, setStopping] = useState(false)
+  const [stopError, setStopError] = useState<string | null>(null)
+  const stoppedByPerson = useRef(false)
+  const {
+    childSessionId, child, childRunning, inFlight, isFailed, permissionPending, questionPending,
+    startedAt, activity, stoppedByError,
+  } = useSubagentRunState(part, parentActive, workspaceId, syncDegraded)
+  const duration = trackToolCallDuration(part)
+  const elapsedSeconds = useElapsedSeconds(inFlight, startedAt, syncDegraded, part.toolCallId)
   const title = part.input?.description?.trim().slice(0, 160) || "Sub-agent task"
+  const stopped = stoppedByPerson.current || stoppedByError
   const agent = agentName(part.input?.subagent_type ?? "")
-  const status = permissionPending
+  const status = stopping ? "Stopping…" : stopError ? "Could not stop — retry" : stopped && !childRunning ? "Stopped" : permissionPending
     ? t("session.subagent_permission_needed")
     : questionPending ? t("session.subagent_question_pending")
     : activity === "retrying" ? "Retrying"
-    : activity === "failed" ? "Task reported an error"
+    : activity === "failed" ? (stopped ? "Stopped" : "Task reported an error")
     : activity === "waiting-result" ? "Waiting for task result"
     : activity === "waiting-start" ? "Waiting for task update"
     : activity === "no-new-activity" ? "Still working — waiting for updates"
@@ -128,34 +164,18 @@ export function SubagentRunLine({ part, className, parentActive = true }: Subage
       ? "Task failed"
       : "Completed"
 
+  const latest = inFlight && child?.latestActivity
+    ? `${child.latestActivity}${child.lastProgressAt > 0 ? ` · ${formatElapsedSeconds(Math.max(0, Math.floor((Date.now() - child.lastProgressAt) / 1000)))} ago` : ""}`
+    : null
+  const summary = `${status}${!inFlight && !isFailed && duration ? ` · ${duration}` : ""}`
+  const details = [`${agent} agent`, title, summary, latest].filter(Boolean).join(" · ")
+  const rowClass = "group flex w-full min-w-0 cursor-pointer items-baseline gap-3 text-start text-sm text-muted-foreground transition-colors hover:text-foreground"
   const lines = (
     <>
-      <span className="flex min-w-0 items-center gap-2">
-        <span className={cn("min-w-0 truncate", activity === "shimmer" && "ow-text-shimmer")}>
-          {title}
-          <span className="text-muted-foreground/70"> · {agent} agent</span>
-        </span>
-        {permissionPending ? (
-          <ShieldAlert
-            data-subagent-permission-icon
-            aria-label={t("session.subagent_permission_needed")}
-            className="size-3.5 shrink-0 text-amber-10"
-          />
-        ) : null}
-        {childSessionId && onOpenSubagentSession ? (
-          <ArrowUpRight
-            aria-hidden="true"
-            className="size-3.5 shrink-0 text-muted-foreground/70 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
-          />
-        ) : null}
+      <span className="min-w-0 truncate">{title}</span>
+      <span role={stopError ? "alert" : undefined} className={cn("max-w-[55%] text-end tabular-nums", status === "Completed" && "sr-only", (permissionPending || questionPending) && "font-medium text-amber-11", activity === "shimmer" && "ow-text-shimmer")}>
+        {summary}
       </span>
-      <span className={cn("min-w-0 truncate text-xs", permissionPending ? "font-medium text-amber-11" : "text-muted-foreground/70")}>
-        {status}
-        {!inFlight && !isFailed && duration ? ` · ${duration}` : ""}
-      </span>
-      {inFlight && child?.latestActivity ? (
-        <span className="text-xs text-muted-foreground/70">Last activity: {child.latestActivity}{child.lastProgressAt > 0 ? ` · ${formatElapsedSeconds(Math.max(0, Math.floor((Date.now() - child.lastProgressAt) / 1000)))} ago` : ""}</span>
-      ) : null}
     </>
   )
 
@@ -166,16 +186,34 @@ export function SubagentRunLine({ part, className, parentActive = true }: Subage
         data-subagent-session-id={childSessionId}
         data-subagent-activity={activity}
         data-subagent-permission={permissionPending ? "pending" : undefined}
-        className={cn("min-w-0 max-w-full", className)}
+        className={cn("flex min-w-0 max-w-full items-start gap-2", className)}
       >
         <button
           type="button"
-          className="group flex min-w-0 max-w-full cursor-pointer flex-col gap-0.5 text-start text-sm text-muted-foreground transition-colors hover:text-foreground"
+          className={rowClass} title={details} aria-description={details}
           aria-label={`${title}. Open sub-agent chat`}
           onClick={() => onOpenSubagentSession(childSessionId)}
         >
           {lines}
         </button>
+        {childRunning && onStopSubagentSession && !composerSubagentToolCallIds.has(part.toolCallId) ? (
+          <button
+            type="button"
+            data-subagent-stop=""
+            disabled={stopping}
+            aria-label={stopping ? `${title}. Stopping sub-agent` : `${title}. Stop sub-agent`}
+            className="mt-0.5 shrink-0 cursor-pointer rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-default disabled:opacity-50"
+            onClick={() => {
+              setStopError(null)
+              setStopping(true)
+              void Promise.resolve().then(() => onStopSubagentSession(childSessionId)).then(() => { stoppedByPerson.current = true }, error => {
+                setStopError(error instanceof Error ? error.message : "Could not stop")
+              }).finally(() => setStopping(false))
+            }}
+          >
+            {t("text_activity.stop")}
+          </button>
+        ) : null}
       </div>
     )
   }
@@ -190,7 +228,7 @@ export function SubagentRunLine({ part, className, parentActive = true }: Subage
       className={cn("min-w-0 max-w-full", className)}
     >
       <CollapsibleTrigger
-        className="group flex min-w-0 max-w-full cursor-pointer flex-col gap-0.5 text-start text-sm text-muted-foreground transition-colors hover:text-foreground"
+        className={rowClass} title={details} aria-description={details}
         aria-label={open ? `${title}. Hide details` : `${title}. Show details`}
       >
         {lines}

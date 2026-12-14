@@ -1,6 +1,11 @@
 extends: ./electron-builder.base.yml
 appId: com.differentai.openwork
 productName: OpenWork
+publish:
+  - provider: github
+    owner: different-ai
+    repo: openwork
+    releaseType: release
 protocols:
   - name: OpenWork
     schemes:

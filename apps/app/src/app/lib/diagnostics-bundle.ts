@@ -1,9 +1,12 @@
+import { isHostedDenHost, readDenBootstrapConfig, readDenSettings } from "./den";
 import { readDevLogs, type DevLogRecord } from "./dev-log";
 import { connectionDiagnosticHistory } from "./connection-diagnostic-history";
 import {
   appBuildInfo,
   engineInfo,
   openworkServerInfo,
+  readDesktopDistributionInfo,
+  runtimeStatus,
   type AppBuildInfo,
   type EngineInfo,
   type OpencodeExecutionSnapshot,
@@ -36,6 +39,7 @@ export type DiagnosticsBundleInputs = {
   capturedAt: string;
   desktopRuntime: boolean;
   appInfo: AppBuildInfo | null;
+  desktopStartupLog?: unknown;
   engineInfo: EngineInfo | null;
   openworkServerSettings: OpenworkServerSettings;
   hostInfo: OpenworkServerInfo | null;
@@ -103,18 +107,14 @@ function pickHostInfo(info: OpenworkServerInfo | null) {
   if (!info) return null;
   return {
     running: Boolean(info.running),
-    remoteAccessEnabled: info.remoteAccessEnabled,
     baseUrl: info.baseUrl ?? null,
-    connectUrl: info.connectUrl ?? null,
-    mdnsUrl: info.mdnsUrl ?? null,
-    lanUrl: info.lanUrl ?? null,
     lastStdout: info.lastStdout ?? null,
     lastStderr: info.lastStderr ?? null,
   };
 }
 
 function defaultHostConnectUrl(hostInfo: OpenworkServerInfo | null) {
-  return hostInfo?.connectUrl ?? hostInfo?.mdnsUrl ?? hostInfo?.lanUrl ?? hostInfo?.baseUrl ?? "";
+  return hostInfo?.baseUrl ?? "";
 }
 
 function addSecretValue(secrets: string[], value: string | null | undefined) {
@@ -125,6 +125,7 @@ function addSecretValue(secrets: string[], value: string | null | undefined) {
 
 function collectSecretValues(input: DiagnosticsBundleInputs) {
   const secrets: string[] = [];
+  addSecretValue(secrets, readDenSettings().authToken);
   addSecretValue(secrets, input.openworkServerSettings.token);
   addSecretValue(secrets, input.openworkServerSettings.hostToken);
   addSecretValue(secrets, input.hostInfo?.clientToken);
@@ -142,7 +143,20 @@ function scrubKnownSecretValues(value: string, secrets: string[]) {
   return output;
 }
 
+function diagnosticDenUrl(value: string) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 export function composeDiagnosticsBundleJson(input: DiagnosticsBundleInputs): string {
+  const bootstrap = readDenBootstrapConfig();
+  const distribution = readDesktopDistributionInfo();
+  const baseUrl = diagnosticDenUrl(bootstrap.baseUrl);
+  const apiUrl = diagnosticDenUrl(bootstrap.apiBaseUrl);
   const context = input.context;
   const urlOverride = input.openworkServerSettings.urlOverride?.trim() ?? "";
   const token = input.openworkServerSettings.token?.trim() ?? "";
@@ -153,6 +167,7 @@ export function composeDiagnosticsBundleJson(input: DiagnosticsBundleInputs): st
     capturedAt: input.capturedAt,
     connectionHistory: connectionDiagnosticHistory.read(),
     app: pickAppInfo(input.appInfo),
+    desktopStartupLog: input.desktopStartupLog ?? null,
     opencodeEngine: pickEngineInfo(input.engineInfo),
     runtime: {
       tauri: input.desktopRuntime,
@@ -171,6 +186,14 @@ export function composeDiagnosticsBundleJson(input: DiagnosticsBundleInputs): st
         tokenPresent: Boolean(token),
       },
       host: pickHostInfo(input.hostInfo),
+    },
+    controlPlane: {
+      baseUrl: baseUrl?.origin ?? null,
+      apiBaseUrl: apiUrl?.pathname.replace(/\/+$/, "").endsWith("/api/den") ? `${apiUrl.origin}/api/den` : apiUrl?.origin ?? null,
+      isHosted: Boolean(baseUrl && isHostedDenHost(baseUrl.hostname)),
+      source: bootstrap.source,
+      distributionFlavor: distribution.flavor,
+      enterpriseActivated: Boolean(bootstrap.enterpriseActivation?.activatedAt && bootstrap.enterpriseActivation.denBaseUrl),
     },
     cloudMcp: sanitizeCloudMcpHealthDiagnostic(input.cloudMcpHealth ?? context?.cloudMcpHealth ?? null),
     reload: {
@@ -219,6 +242,16 @@ async function readHostInfo(desktopRuntime: boolean) {
   }
 }
 
+async function readDesktopStartupLog(desktopRuntime: boolean) {
+  if (!desktopRuntime) return null;
+  try {
+    const status = await runtimeStatus();
+    return status && typeof status === "object" && "desktopStartupLog" in status ? status.desktopStartupLog : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function buildDiagnosticsBundleJson(context?: DiagnosticsBundleContext): Promise<string> {
   const desktopRuntime = isDesktopRuntime();
   const hasContextHostInfo = context !== undefined && "hostInfo" in context;
@@ -230,6 +263,7 @@ export async function buildDiagnosticsBundleJson(context?: DiagnosticsBundleCont
     capturedAt: new Date().toISOString(),
     desktopRuntime,
     appInfo,
+    desktopStartupLog: await readDesktopStartupLog(desktopRuntime),
     engineInfo: engine,
     openworkServerSettings: readOpenworkServerSettings(),
     hostInfo,

@@ -1,0 +1,94 @@
+---
+title: "Automations"
+description: "Have OpenWork do a task for you on a schedule, on your computer or in the cloud, and see how each run went."
+keywords: ["automations", "scheduled tasks", "schedule", "recurring tasks", "cron", "My Automations", "Desktop Automations", "Cloud Automations", "every few hours", "around my meetings", "run history"]
+---
+
+An Automation is a task OpenWork runs for you on a schedule, such as triaging your inbox every morning or sending a sales digest every Monday. Each run is a normal OpenWork chat you can open afterwards.
+
+## Desktop and Cloud Automations
+
+Choose where an Automation runs when you create it:
+
+| | Created in | Runs on | Good for |
+| --- | --- | --- | --- |
+| **Desktop Automation** | The OpenWork desktop app | Your computer, in the app's current workspace, with your files and apps | Work that needs your local files |
+| **Cloud Automation** | The OpenWork desktop app or [OpenWork Web](/cloud/run-in-the-cloud/open-cloud-in-browser) | Your deployment's headless runner (connected accounts only) or your OpenWork cloud computer, even when your computer is off | Work that only needs your connected apps |
+
+To move an Automation from one to the other, create a new one with the other placement.
+
+<Note>
+A Desktop Automation only runs while the desktop app is open and signed in. If no desktop picks up a scheduled run in time, the run is marked **Missed — desktop runner unavailable**, and **Run now** says **No desktop runner is online**.
+</Note>
+
+## Create an Automation
+
+Sign in to OpenWork in **Settings › Account** first, and click **Switch organization** there if you belong to more than one organization.
+
+1. In the OpenWork desktop app or in OpenWork Web, open **Automations**.
+2. Click **New Automation**.
+3. Enter a name and write what OpenWork should do.
+4. Choose the **Schedule**:
+   - **Once**, at a set date and time.
+   - **Daily**, at a set time.
+   - **Weekly**, on the days and at the time you pick.
+   - **Every few hours**, between a start and end time on the days you pick, for example every 3 hours from 9:00 to 18:00 on weekdays.
+   - **Around my meetings**, a set time before or after each meeting you accepted on your Google Calendar. You can limit it to **Only meetings with people outside my organization**. This one is for Cloud Automations only and needs Google Calendar connected.
+5. Under **What it can use**, choose where the Automation runs when more than one option is available, such as **Desktop: Connected accounts and files on this computer** or **Cloud: Only connected accounts**. Choose the **Model** when the picker is shown. Cloud Automations using **Cloud: Only connected accounts** use your organization's cloud default model automatically.
+6. Click **Create and activate**.
+
+From the Automation's page you can **Run now**, change it, **Deactivate** it (and **Activate** it again), or archive it.
+
+## Automations is missing from Desktop
+
+OpenWork Desktop hides **Automations** from the sidebar when the active organization or deployment does not allow any Automation type for your signed-in session. Check these gates in order:
+
+1. **Check your sign-in and active organization.** Open **Settings › Account** in the desktop app, confirm you are signed in to the right OpenWork server and account, and click **Switch organization** if you belong to more than one organization. Automations belong to the active organization.
+2. **Check the organization switches.** Ask an organization admin to open **Settings › General** in your OpenWork dashboard and inspect **Where Automations can run**. Desktop hides **Automations** if **Desktop Automations** is off and **Cloud Automations** is unavailable, for example because it is off for the organization or the deployment has no headless runner.
+3. **Check the deployment flags.** Ask your deployment administrator to confirm Automations are not turned off for the whole installation. In the Helm chart, `config.public.automationsEnabled` and `config.public.automationsRuntimeEnabled` must both be `"true"` for Desktop to show **Automations** and run schedules. Setting `automationsEnabled` to `"false"` hides **Automations** in Desktop even if organization toggles look enabled, and the shipped cloud starter values files override both keys to `"false"`. See [Automations settings](https://github.com/different-ai/openwork/blob/dev/packaging/helm/openwork-ee/README.md#automations-settings) in the Helm chart reference for defaults, precedence and raw environment variables.
+
+If **Automations** opens in Desktop but **Cloud: Only connected accounts** does not appear under **What it can use**, the deployment's headless runner is not configured or **Cloud Automations** is turned off in **Settings › General**.
+
+## Run an Automation on your self-hosted runner
+
+On a self-hosted Kubernetes deployment, you can run Cloud Automations on the private headless runner without enabling the browser Workbot app or OpenWork Web.
+
+1. **Install the private runner only.** Follow the runner prerequisites and [Enable the private runner](/self-host/workbot-kubernetes#enable-the-private-runner) in the Kubernetes guide (matching release images, AI Gateway provider and member grants, `headlessRunner.model.alias` and `headlessRunner.model.protocol`, the `runner-runtime` Secret, and `ReadWriteOnce` storage). Keep `workbot.enabled: false`. Do not enable Workbot and do not provision the `workbot-runtime` Secret, a Workbot hostname, Workbot Ingress, or a Workbot TLS Secret. Confirm the `-headless-runner` Deployment is ready and **Services** (`/admin/services`) shows the runner as **Ready**.
+2. **Confirm deployment and organization gates.** Make sure your Helm release has both `config.public.automationsEnabled: "true"` and `config.public.automationsRuntimeEnabled: "true"` (not overridden to `"false"` by a starter values file). See [Automations settings](https://github.com/different-ai/openwork/blob/dev/packaging/helm/openwork-ee/README.md#automations-settings) for flag details. Then, as an organization admin, open **Settings › General** in your dashboard and confirm **Cloud Automations** is on under **Where Automations can run**.
+3. **Verify a granted Gateway default model.** The runner's Helm startup model (`headlessRunner.model.alias`) is separate from the model Cloud Automations run with, and it does not grant model access to members. Cloud Automations on the headless runner use the organization's cloud default model from AI Gateway, checked against each Automation owner's own Gateway grant and provider credentials. Even without browser Workbot enabled, that default is configured in the admin settings named **Workbot**:
+   - Open **Organization › Teams › Everyone** and select the **Workbot** tab (or open **Manage › Workbot** if your role shows it in the sidebar).
+   - Under **Default model**, choose a Gateway model granted to the intended members (and click **Save model** when shown). On **Manage › Workbot**, **Check availability** refreshes the model list and **Test model** runs a quick admin check that may use paid inference (it does not verify another member's grant).
+   - Confirm the member who will own the Automation has a Gateway grant for that model, and has connected their provider account if the provider uses per-member credentials.
+4. **Create and test one harmless run in Desktop.** Sign in to your self-hosted deployment in the OpenWork desktop app and select the target organization in **Settings › Account** (**Switch organization** if needed). Open **Automations**, click **New Automation**, and enter a name and a harmless prompt that needs no local files or sensitive data, such as `Reply with the words Cloud Automation is ready.` Under **What it can use**, select **Cloud: Only connected accounts**. Choose a schedule and click **Create and activate**.
+5. **Verify the run.** Open the new Automation and click **Run now**. Confirm the run completes in **Run history** and inspect its **Result** (or open **My Automations** in your dashboard to check its **Run receipt**). Deactivate or archive the test Automation afterwards if you do not want it to keep running.
+
+## See your Automations in OpenWork Cloud
+
+**My Automations** in [OpenWork Cloud](https://app.openworklabs.com/) shows every Automation OpenWork is running or has scheduled for you, Desktop and Cloud alike. Click **My Automations** in the sidebar, under **Work**.
+
+Automations are grouped by what needs your attention first: **Running now**, **Needs attention**, **Scheduled** and **Paused**. Open one to see:
+
+- its schedule and where it runs,
+- its **Run history**, and each run's **Run receipt** and result,
+- **Cancel run** for a run that's still going.
+
+My Automations is for keeping an eye on things. To create or change an Automation, use the OpenWork desktop app, or open **Manage in OpenWork Web** when your deployment uses OpenWork Web.
+
+## For admins: where Automations can run
+
+Owners, and others with **Edit organization settings**, choose which kinds of Automation the organization allows in **Settings › General**, under **Where Automations can run**:
+
+- **Desktop Automations**: members schedule work that runs on their own signed-in OpenWork desktop.
+- **Cloud Automations**: members and agents schedule work that runs in OpenWork Cloud, even when every computer is off. On a self-hosted deployment this needs the headless runner.
+
+Both are on unless you turn them off. Turning a kind off stops new ones from being created and skips their scheduled runs. Existing Automations and their history are kept, and they resume when you turn it back on.
+
+Cloud Automations that use the cloud default run on the model chosen in **Organization › Teams › Everyone › Workbot** (or [Manage › Workbot](/workbot/overview#default-model)), even when browser Workbot is not enabled. On a self-hosted deployment, see [Automations settings](https://github.com/different-ai/openwork/blob/dev/packaging/helm/openwork-ee/README.md#automations-settings) for the deployment-level Helm flags.
+
+## Related
+
+- [Enable the private runner on Kubernetes](/self-host/workbot-kubernetes#enable-the-private-runner)
+- [Helm Automations settings reference](https://github.com/different-ai/openwork/blob/dev/packaging/helm/openwork-ee/README.md#automations-settings)
+- [Open OpenWork Web in your browser](/cloud/run-in-the-cloud/open-cloud-in-browser)
+- [Connect your services](/start-here/connect-your-stack/connect-services)
+- [What uses tokens](/start-here/do-work-with-it/what-uses-tokens)

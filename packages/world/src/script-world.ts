@@ -6,41 +6,21 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { EVENTS_ENV, eventsPath } from "./events.ts";
 import { LEDGER_ENV, ledgerPath } from "./ledger.ts";
-import { formatOutputLines, type OutputMeta } from "./outputs.ts";
+import { isRecord, parseOutputMeta } from "./output-meta.ts";
+import { formatOutputLines } from "./outputs.ts";
 import { receiptName } from "./stage.ts";
 import { assertWorldName } from "./store.ts";
 import type { ScriptWorldSnapshot } from "./hold.ts";
+import { OS_ENV, isWorldOs } from "./target.ts";
+import { SOURCES_ENV } from "./source.ts";
+import { SEEDS_ENV } from "./seed.ts";
 
 const DEFAULT_START_TIMEOUT_MS = 10 * 60 * 1_000;
 const DOWN_TIMEOUT_MS = 60 * 1_000;
 const POLL_INTERVAL_MS = 500;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isStringRecord(value: unknown): value is Record<string, string> {
   return isRecord(value) && Object.values(value).every((entry) => typeof entry === "string");
-}
-
-function parseOutputMeta(value: unknown): Record<string, OutputMeta> | false {
-  if (!isRecord(value)) return false;
-  const outputMeta: Record<string, OutputMeta> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (
-      !isRecord(entry)
-      || Object.keys(entry).some((name) => name !== "secret" && name !== "group" && name !== "note")
-      || (entry.secret !== undefined && typeof entry.secret !== "boolean")
-      || (entry.group !== undefined && typeof entry.group !== "string")
-      || (entry.note !== undefined && typeof entry.note !== "string")
-    ) return false;
-    outputMeta[key] = {
-      ...(typeof entry.secret === "boolean" ? { secret: entry.secret } : {}),
-      ...(typeof entry.group === "string" ? { group: entry.group } : {}),
-      ...(typeof entry.note === "string" ? { note: entry.note } : {}),
-    };
-  }
-  return outputMeta;
 }
 
 function recordedPid(text: string): number | undefined {
@@ -72,6 +52,7 @@ export function parseScriptWorldSnapshot(text: string): ScriptWorldSnapshot {
     || (value.version === 2 && "recipeHash" in value && value.recipeHash !== undefined && typeof value.recipeHash !== "string")
     || (value.invocationHash !== undefined && (value.version !== 2 || typeof value.invocationHash !== "string"))
     || (value.version === 2 && "place" in value && value.place !== undefined && typeof value.place !== "string")
+    || (value.version === 2 && "os" in value && value.os !== undefined && !isWorldOs(value.os))
   ) {
     throw new Error("The file is not a valid script world snapshot.");
   }
@@ -88,6 +69,7 @@ export function parseScriptWorldSnapshot(text: string): ScriptWorldSnapshot {
     ...(value.version === 2 && typeof value.recipeHash === "string" ? { recipeHash: value.recipeHash } : {}),
     ...(value.version === 2 && typeof value.invocationHash === "string" ? { invocationHash: value.invocationHash } : {}),
     ...(value.version === 2 && typeof value.place === "string" ? { place: value.place } : {}),
+    ...(value.version === 2 && typeof value.os === "string" ? { os: value.os } : {}),
   };
 }
 
@@ -124,7 +106,8 @@ export async function computeLocalSourceHash(cwd: string): Promise<string | unde
   const names = (await git(["ls-files", "--others", "--exclude-standard", "--full-name", "-z"])).split("\0").filter(Boolean).sort();
   for (const name of names) {
     hash.update(JSON.stringify(name));
-    hash.update(createHash("sha256").update(await readFile(join(root, name))).digest());
+    if (name.endsWith("/")) hash.update(JSON.stringify(await computeLocalSourceHash(join(root, name)) ?? null));
+    else hash.update(createHash("sha256").update(await readFile(join(root, name))).digest());
   }
   return `sha256:${hash.digest("hex")}`;
 }
@@ -261,9 +244,12 @@ export interface LaunchScriptWorldOptions {
   recipeHash?: string;
   invocationHash?: string;
   env?: NodeJS.ProcessEnv;
+  selectedEnvKeys?: readonly string[];
   place?: string;
+  os?: string;
   print: (line: string) => void;
   foregroundLog?: boolean;
+  quietReady?: boolean;
   onSpawn?: (pid: number) => void;
 }
 
@@ -276,7 +262,7 @@ export async function launchScriptWorld(options: LaunchScriptWorldOptions): Prom
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     ...options.env,
-    OPENWORK_WORLD_SELECTED_ENV_KEYS: JSON.stringify(Object.keys(options.env ?? {}).sort()),
+    OPENWORK_WORLD_SELECTED_ENV_KEYS: JSON.stringify([...(options.selectedEnvKeys ?? Object.keys(options.env ?? {}))].sort()),
     OPENWORK_WORLD_SNAPSHOT_DIR: options.snapshotDirectory,
     [LEDGER_ENV]: ledgerPath(options.snapshotDirectory, stagedName),
     [EVENTS_ENV]: eventPath,
@@ -289,6 +275,10 @@ export async function launchScriptWorld(options: LaunchScriptWorldOptions): Prom
   else env.OPENWORK_WORLD_INVOCATION_HASH = options.invocationHash;
   if (options.place === undefined) delete env.OPENWORK_WORLD_PLACE;
   else env.OPENWORK_WORLD_PLACE = options.place;
+  if (options.os === undefined) delete env[OS_ENV];
+  else env[OS_ENV] = options.os;
+  if (options.env?.[SOURCES_ENV] === undefined) delete env[SOURCES_ENV];
+  if (options.env?.[SEEDS_ENV] === undefined) delete env[SEEDS_ENV];
   await assertNoRunningSnapshot(snapshotPath, stagedName);
   await rm(eventPath, { force: true });
 
@@ -325,11 +315,13 @@ export async function launchScriptWorld(options: LaunchScriptWorldOptions): Prom
     if (spawnError) throw spawnError;
     const snapshot = await readScriptWorldSnapshot(snapshotPath);
     if (snapshot) {
-      for (const line of formatOutputLines(snapshot.outputs, snapshot.outputMeta ?? {}, { reveal: false })) {
-        options.print(line);
+      if (!options.quietReady) {
+        for (const line of formatOutputLines(snapshot.outputs, snapshot.outputMeta ?? {}, { reveal: false })) {
+          options.print(line);
+        }
+        options.print(`snapshot  ${snapshotPath}`);
+        options.print(`log  ${logPath}`);
       }
-      options.print(`snapshot  ${snapshotPath}`);
-      options.print(`log  ${logPath}`);
       return 0;
     }
     if (child.exitCode !== null || child.signalCode !== null) {

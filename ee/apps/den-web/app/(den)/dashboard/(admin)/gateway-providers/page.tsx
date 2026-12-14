@@ -1,5 +1,6 @@
-import { InferenceProvidersScreen } from "../../_components/inference-providers-screen";
+import { redirect } from "next/navigation";
+import { getAiGatewayProvidersRoute } from "../../../_lib/den-org";
 
 export default function GatewayProvidersPage() {
-  return <InferenceProvidersScreen />;
+  redirect(getAiGatewayProvidersRoute());
 }

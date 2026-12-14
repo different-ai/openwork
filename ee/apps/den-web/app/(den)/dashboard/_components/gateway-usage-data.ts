@@ -39,19 +39,19 @@ const usageResponseSchema: z.ZodType<GatewayUsageResponse> = z.object({
   }),
 });
 
-export function useGatewayUsage(orgId: string, groupBy: GatewayUsageGroupBy, filterIds: string[]) {
+export function useGatewayUsage(orgId: string, groupBy: GatewayUsageGroupBy, filterIds: string[], memberId?: string) {
   return useQuery<GatewayUsageResponse["usage"]>({
-    queryKey: ["gateway-usage", orgId, groupBy, [...filterIds].sort()],
+    queryKey: ["gateway-usage", orgId, groupBy, [...filterIds].sort(), memberId ?? null],
     gcTime: 0,
     staleTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
-    // Only filter options use this placeholder, never counts or chart data.
     placeholderData: (previous, previousQuery) =>
       previousQuery?.queryKey[1] === orgId && previous?.groupBy === groupBy ? previous : undefined,
     queryFn: async ({ signal }) => {
       const params = new URLSearchParams({ groupBy, days: "31" });
       if (filterIds.length) params.set("filterIds", [...filterIds].sort().join(","));
+      if (memberId) params.set("memberId", memberId);
       const controller = new AbortController();
       const abort = () => controller.abort();
       if (signal.aborted) abort();
@@ -73,7 +73,6 @@ export function useGatewayUsage(orgId: string, groupBy: GatewayUsageGroupBy, fil
       const seriesIds = new Set(usage.series.map((series) => series.id));
       const from = Date.parse(`${usage.from}T00:00:00Z`);
       const daily = [...usage.daily].sort((a, b) => a.date.localeCompare(b.date));
-      // Reject incomplete days or mismatched stacks rather than inventing zeros or totals.
       if (usage.groupBy !== groupBy || usage.days !== 31 || daily.length !== usage.days
         || (usage.requestCount !== undefined && (
           (usage.unreportedRequests !== null && usage.unreportedRequests > usage.requestCount)
@@ -100,4 +99,29 @@ export function useGatewayUsage(orgId: string, groupBy: GatewayUsageGroupBy, fil
       return { ...usage, daily };
     },
   });
+}
+
+export type GatewayUsageTotal = { id: string; label: string; costMicroUsd: number; tokens: number; unpriced: boolean };
+
+export function gatewayUsageTotals(usage: GatewayUsageResponse["usage"]): GatewayUsageTotal[] {
+  return usage.series.map((series) => {
+    let costMicroUsd = 0;
+    let tokens = 0;
+    let unpriced = false;
+    for (const day of usage.daily) {
+      tokens += day.values[series.id] ?? 0;
+      const cost = day.costValues[series.id];
+      if (cost === null) unpriced = true;
+      else costMicroUsd += cost ?? 0;
+    }
+    return { id: series.id, label: series.label, costMicroUsd, tokens, unpriced };
+  }).filter((total) => total.costMicroUsd > 0 || total.tokens > 0)
+    .sort((a, b) => b.costMicroUsd - a.costMicroUsd || b.tokens - a.tokens || a.label.localeCompare(b.label));
+}
+
+export function gatewayUsageModelFamily(seriesId: string): string | null {
+  const [kind, familyHex] = seriesId.split(":");
+  if (kind !== "model" || !familyHex || !/^[0-9A-Fa-f]*$/.test(familyHex) || familyHex.length % 2) return null;
+  const bytes = familyHex.match(/../g)?.map((pair) => Number.parseInt(pair, 16)) ?? [];
+  return new TextDecoder().decode(new Uint8Array(bytes)) || null;
 }

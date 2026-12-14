@@ -1,4 +1,5 @@
 import { appLogger } from "./observability/logger.js"
+import { captureException } from "./observability/runtime.js"
 
 export type LinearConfig = {
   apiKey?: string
@@ -99,6 +100,14 @@ function parseLinearIssue(value: unknown): LinearIssue | null {
   }
 }
 
+function graphqlRequest(apiKey: string, query: string, variables: Record<string, unknown>) {
+  return {
+    method: "POST",
+    headers: { Authorization: apiKey, "Content-Type": "application/json" },
+    body: JSON.stringify({ query, variables }),
+  }
+}
+
 async function linearGraphql(config: LinearConfig, query: string, variables: Record<string, unknown>) {
   const apiKey = config.apiKey?.trim()
   if (!apiKey) {
@@ -110,14 +119,7 @@ async function linearGraphql(config: LinearConfig, query: string, variables: Rec
     throw new Error("LINEAR_API_BASE is empty")
   }
 
-  const response = await fetch(apiBase, {
-    method: "POST",
-    headers: {
-      Authorization: apiKey,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ query, variables }),
-  })
+  const response = await fetch(apiBase, graphqlRequest(apiKey, query, variables))
   const text = await response.text()
   const payload = parseJson(text)
 
@@ -153,7 +155,7 @@ async function createLinearIssueStrict(input: CreateLinearIssueInput & { teamId:
   const data = recordField(isRecord(payload) ? payload : null, "data")
   const issueCreate = recordField(data, "issueCreate")
   if (issueCreate?.success !== true) {
-    return null
+    throw new Error("Linear did not create the issue")
   }
   return parseLinearIssue(issueCreate.issue)
 }
@@ -177,7 +179,8 @@ export async function createLinearIssue(input: CreateLinearIssueInput, config: L
   try {
     return await createLinearIssueStrict({ ...input, teamId }, config)
   } catch (error) {
-    logger.warn("failed to create Linear issue", { error })
+    logger.error("failed to create Linear issue", { error })
+    captureException(error, { component: "linear" })
     return null
   }
 }

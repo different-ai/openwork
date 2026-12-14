@@ -1,0 +1,37 @@
+import { spec } from "@openwork/testkit";
+import { expect } from "vitest";
+import { claudeAgentMissing } from "../worlds/claude-agent-provider.ts";
+
+const test = spec.world(claudeAgentMissing, {
+  timeout: 240_000,
+  resources: { surfaces: ["appWeb"], services: ["mock"] },
+  needs: { commands: ["bun"] },
+});
+
+test("a workspace owner can choose how to connect OpenAI on this device", async ({ world, user, probe, step, evidence }) => {
+  await user.resizeViewport({ width: 1280, height: 900, deviceScaleFactor: 1 });
+  const openai = { text: /^OpenAI$/ };
+
+  await step("before: the owner can find OpenAI in the device provider list", async () => {
+    await user.navigate(world.settingsUrl);
+    const connect = { role: "button", label: "Connect a provider" } as const;
+    await user.see(connect, { timeoutMs: 45_000 });
+    await user.click(connect);
+    await user.see(openai, { timeoutMs: 45_000 });
+    const row = (await probe.dom('button[data-provider-id="openai"]')).elements[0]?.text ?? "";
+    evidence.recordAssertionEvidence("OpenAI is available to connect", row, row.includes("OpenAI"));
+    expect(row).toContain("OpenAI");
+    await user.screenshot();
+  });
+
+  await step("after: the owner can choose an API key or ChatGPT sign-in", async () => {
+    await user.click(openai);
+    await user.see({ text: "Choose how you'd like to connect." });
+    const buttons = (await probe.dom('[role="dialog"] button')).elements.map(button => button.text);
+    const key = buttons.some(label => /API key/i.test(label));
+    const chatgpt = buttons.some(label => /ChatGPT/i.test(label));
+    evidence.recordAssertionEvidence("OpenAI offers both ways to connect", buttons.filter(label => /API key|ChatGPT/i.test(label)).join(" · "), key && chatgpt);
+    expect(key && chatgpt).toBe(true);
+    await user.screenshot();
+  });
+});

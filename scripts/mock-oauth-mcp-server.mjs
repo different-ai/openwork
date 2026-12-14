@@ -6,6 +6,7 @@ const host = process.env.HOST || "127.0.0.1";
 const port = Number(process.env.PORT || 3978);
 const issuer = process.env.ISSUER || `http://${host}:${port}`;
 const extraToolCount = Number(process.env.MOCK_EXTRA_TOOL_COUNT || 0);
+const protectedResource = process.env.MOCK_PROTECTED_RESOURCE || "";
 const autoApprove = process.env.AUTO_APPROVE !== "0";
 const disableDcr = process.env.DISABLE_DCR === "1";
 const rejectDcrRedirectUris = process.env.MOCK_REJECT_DCR_REDIRECT_URIS || "";
@@ -71,18 +72,28 @@ const clients = new Map();
 const codes = new Map();
 const tokens = new Set();
 const refreshTokens = new Set();
+// Each refresh token maps to its grant's { current, previous } refresh tokens.
+const refreshFamilies = new Map();
+// "reject-reuse": a refresh token works once. "keep-latest": the grant's
+// current and previous refresh tokens both work and every refresh makes its
+// new token current, so of concurrent refreshes only the last stays usable.
+let refreshRotation = "reject-reuse";
 let holdRefreshResponses = false;
 let nextRefreshResponseId = 0;
 const pendingRefreshResponses = new Map();
 const requests = [];
 const drafts = [];
 let agentWorkloads = [];
+let privateSentinels = [];
 let agentRequiredHeader = null;
+// What the mock answers to a request that offers no tools: a title, a summary or a suggested follow-up.
+let agentUtilityReply = "Active session workload";
 const agentReplyGates = new Map();
 const AGENT_REPLY_GATE_TIMEOUT_MS = 60_000;
 let agentRepliesHeld = false;
 const heldAgentReplies = new Set();
 let configuredTools = [];
+let toolsConfigured = false;
 let oauthCallback = {};
 
 const gmailThreadId = "thread-q3-launch";
@@ -251,14 +262,17 @@ function validateAgentWorkloads(value) {
       if (!step.arguments || typeof step.arguments !== "object" || Array.isArray(step.arguments)) {
         throw new Error(`agent workload ${promptMarker} tool ${step.tool} needs object arguments`);
       }
-      if (step.argumentsFrom !== undefined && !["computer-mention", "skill-catalog", "capability-search", "skill-list"].includes(step.argumentsFrom)) {
+      if (step.argumentsFrom !== undefined && !["computer-mention", "skill-catalog", "capability-search", "skill-list", "app-preparation", "app-starter", "app-read", "browser-page"].includes(step.argumentsFrom)) {
         throw new Error(`agent workload ${promptMarker} has an unknown argument source`);
       }
       if (step.allowUnadvertisedTool !== undefined && typeof step.allowUnadvertisedTool !== "boolean") {
         throw new Error(`agent workload ${promptMarker} allowUnadvertisedTool must be a boolean`);
       }
-      return { tool: step.tool.trim(), arguments: structuredClone(step.arguments), argumentsFrom: step.argumentsFrom,
-        allowUnadvertisedTool: step.allowUnadvertisedTool === true };
+      if (step.holdUntilReleased !== undefined && typeof step.holdUntilReleased !== "boolean") throw new Error("holdUntilReleased must be a boolean");
+      // Text the agent writes before this tool call, in the same reply, streamed like finalReply.
+      if (step.say !== undefined && (typeof step.say !== "string" || !step.say)) throw new Error(`agent workload ${promptMarker} tool ${step.tool} say must be non-empty text`);
+      return { holdUntilReleased: step.holdUntilReleased === true, tool: step.tool.trim(), arguments: structuredClone(step.arguments), argumentsFrom: step.argumentsFrom,
+        allowUnadvertisedTool: step.allowUnadvertisedTool === true, say: step.say ?? null };
     });
     if (workload.matchAll !== undefined && typeof workload.matchAll !== "boolean")
       throw new Error(`agent workload ${promptMarker} matchAll must be a boolean`);
@@ -271,9 +285,11 @@ function validateAgentWorkloads(value) {
     const serverErrorAttempts = workload.serverErrorAttempts ?? 0;
     if (!Number.isInteger(serverErrorAttempts) || serverErrorAttempts < 0 || serverErrorAttempts > 3)
       throw new Error("serverErrorAttempts must be between 0 and 3");
+    if (workload.terminalErrorMessage !== undefined && (typeof workload.terminalErrorMessage !== "string" || !workload.terminalErrorMessage.trim()))
+      throw new Error(`agent workload ${promptMarker} terminalErrorMessage must be a non-empty string`);
     return { promptMarker, matchAll: workload.matchAll === true, finalReply, finalReplyFrom: workload.finalReplyFrom, finalReplyChunkSize, finalReplyChunks,
       finalReplyInitiallyReleasedChunks, finalReplyDelayMs, finalReasoning: workload.finalReasoning, steps,
-      latestUserTurn: workload.latestUserTurn === true, rateLimitAttempts, serverErrorAttempts };
+      latestUserTurn: workload.latestUserTurn === true, rateLimitAttempts, serverErrorAttempts, terminalErrorMessage: workload.terminalErrorMessage };
   });
 }
 
@@ -503,6 +519,92 @@ function capabilitySearchArguments(messages) {
   return { name: matches[0].name };
 }
 
+// App creation must use the id actually returned by prepare_app, never a guessed one.
+function appPreparationArguments(messages) {
+  let payload = JSON.parse(lastToolText(messages));
+  if (Array.isArray(payload.content)) payload = JSON.parse(agentContentText(payload));
+  const preparationId = payload.preparationId ?? payload.structuredContent?.preparationId;
+  if (typeof preparationId !== "string" || !/^[0-9a-f-]{36}$/i.test(preparationId)) throw new Error("prepare_app did not return a preparation id");
+  return { preparationId };
+}
+
+// Code Mode uses the same actual preparation id, embedded as a JSON literal in
+// the scripted call. The marker is a fixture placeholder, never a guessed id.
+function appPreparationStepArguments(messages, argumentsValue) {
+  const prepared = appPreparationArguments(messages);
+  if (typeof argumentsValue.code === "string") return { ...argumentsValue, code: argumentsValue.code.replace('"__APP_PREPARATION_ID__"', JSON.stringify(prepared.preparationId)) };
+  return { ...argumentsValue, ...prepared };
+}
+
+// Builds from the unchanged starter prepare_app actually returned, so the
+// starter itself is what compiles and opens. Code Mode spreads it in place of
+// a fixture marker.
+function appStarterStepArguments(messages, argumentsValue) {
+  let payload = JSON.parse(lastToolText(messages));
+  if (Array.isArray(payload.content)) payload = JSON.parse(agentContentText(payload));
+  const prepared = payload.starter ? payload : payload.structuredContent;
+  if (typeof prepared?.preparationId !== "string" || typeof prepared?.starter?.reactSource !== "string") throw new Error("prepare_app did not return a starter");
+  const starter = { preparationId: prepared.preparationId, reactSource: prepared.starter.reactSource, cssSource: prepared.starter.cssSource };
+  // A replacer function, since source text can hold "$" patterns String#replace would expand.
+  if (typeof argumentsValue.code === "string") return { ...argumentsValue, code: argumentsValue.code.replace('"__APP_STARTER__"', () => JSON.stringify(starter)) };
+  return { ...argumentsValue, ...starter };
+}
+
+// Optimistic updates must carry the revision the model actually read.
+function appReadStepArguments(messages, argumentsValue) {
+  let payload = JSON.parse(lastToolText(messages));
+  if (Array.isArray(payload.content)) payload = JSON.parse(agentContentText(payload));
+  const app = payload.app ?? payload.structuredContent?.app;
+  if (typeof app?.revisionId !== "string") throw new Error("read_app did not return a revision id");
+  if (typeof argumentsValue.code === "string") return { ...argumentsValue, code: argumentsValue.code.replace('"__APP_REVISION_ID__"', JSON.stringify(app.revisionId)) };
+  return { ...argumentsValue, expectedRevisionId: app.revisionId };
+}
+
+// Browser handoff: fixture steps name page controls; each call uses the tab,
+// observation and refs the shipped browser tools actually returned this turn.
+function browserPageArguments(messages, argumentsValue) {
+  let tabId = null, observationId = null;
+  const refs = new Map();
+  const siteTools = new Map();
+  for (const message of messages) {
+    if (message?.role !== "tool") continue;
+    let payload;
+    try {
+      payload = JSON.parse(agentContentText(message));
+      if (Array.isArray(payload?.content)) payload = JSON.parse(agentContentText(payload));
+    } catch { continue; }
+    if (!payload || typeof payload !== "object") continue;
+    if (typeof payload.tabId === "string") tabId = payload.tabId;
+    for (const tool of Array.isArray(payload.tools) ? payload.tools : []) {
+      if (typeof tool?.name === "string" && typeof tool.toolId === "string") siteTools.set(tool.name, tool.toolId);
+    }
+    for (const observation of [payload, payload.observation]) {
+      if (typeof observation?.observationId !== "string") continue;
+      observationId = observation.observationId;
+      for (const element of Array.isArray(observation.elements) ? observation.elements : []) {
+        if (typeof element?.name === "string" && typeof element.ref === "string") refs.set(element.name, element.ref);
+      }
+    }
+  }
+  const resolve = (action) => {
+    if (typeof action?.name !== "string") return action;
+    const { name, ...rest } = action;
+    if (!refs.has(name)) throw new Error(`the browser returned no control named ${name}`);
+    return { ...rest, ref: refs.get(name) };
+  };
+  const value = structuredClone(argumentsValue);
+  if (value.tabId === "__TAB__") value.tabId = tabId ?? (() => { throw new Error("the browser returned no tab"); })();
+  if (value.observationId === "__OBSERVATION__") value.observationId = observationId ?? (() => { throw new Error("the browser returned no observation"); })();
+  if (typeof value.toolName === "string") {
+    if (!siteTools.has(value.toolName)) throw new Error(`the browser listed no website tool named ${value.toolName}`);
+    value.toolId = siteTools.get(value.toolName);
+    delete value.toolName;
+  }
+  if (value.action) value.action = resolve(value.action);
+  if (Array.isArray(value.actions)) value.actions = value.actions.map(resolve);
+  return value;
+}
+
 // list_skills handoff: the next get_skill reads the one skill the catalog returned.
 function skillListArguments(messages) {
   let payload = JSON.parse(lastToolText(messages));
@@ -565,7 +667,10 @@ async function handleAgentCompletion(req, res, entry) {
   const model = typeof body.model === "string" ? body.model : "mock-agent-workload-model";
   const messages = Array.isArray(body.messages) ? body.messages : [];
   const conversationText = messages.map(agentContentText).join("\n");
-  const latestUserIndex = messages.findLastIndex((message) => message?.role === "user");
+  // Native v2 inserts catalog updates as user-role protocol messages. They
+  // must not replace the person's turn or reset its completed tool count.
+  const latestUserIndex = messages.findLastIndex((message) => message?.role === "user"
+    && !/^<system-update>\n[\s\S]*\n<\/system-update>$/.test(agentContentText(message)));
   const latestUserText = latestUserIndex < 0 ? "" : agentContentText(messages[latestUserIndex]);
   const matched = agentWorkloads.filter((workload) =>
     workload.matchAll || (workload.latestUserTurn ? latestUserText : conversationText).includes(workload.promptMarker));
@@ -580,16 +685,19 @@ async function handleAgentCompletion(req, res, entry) {
       codes: [...value.matchAll(/"(?:error|code)"\s*:\s*"([a-z_]{2,80})"/g)].map(match => match[1]),
       isError: /"isError"\s*:\s*true/.test(value),
       hasAppMetadata: value.includes("openwork/mcpApp"),
+      hasAppShownNote: value.includes("the person now sees this App right above your reply"),
       hasDraftResult: value.includes("Draft ready for Test recipient"),
     };
   });
-  const baseRequest = { model, reasoningEffort: body.reasoning_effort ?? null, matchedMarkers, completedTools, advertisedToolNames, toolResultCodes };
+  const bodyText = privateSentinels.length ? JSON.stringify(body) : "";
+  const privateSentinelSeen = privateSentinels.some((value) => bodyText.includes(value));
+  const baseRequest = { model, reasoningEffort: body.reasoning_effort ?? null, matchedMarkers, completedTools, advertisedToolNames, toolResultCodes, privateSentinelSeen };
 
   if (!Array.isArray(body.tools) || body.tools.length === 0) {
     entry.agentCompletion = { ...baseRequest, kind: "utility", promptMarker: matchedMarkers[0] ?? null, toolName: null, arguments: {} };
     agentStream(res, model, [
       agentChunk(model, { role: "assistant" }),
-      agentChunk(model, { content: "Active session workload" }),
+      agentChunk(model, { content: agentUtilityReply }),
       agentChunk(model, {}, "stop"),
     ]);
     return;
@@ -600,6 +708,11 @@ async function handleAgentCompletion(req, res, entry) {
     return;
   }
   if (!workload) throw new Error("matched agent workload disappeared");
+  if (workload.terminalErrorMessage) {
+    entry.agentCompletion = { ...baseRequest, kind: "error", promptMarker: workload.promptMarker, toolName: null, arguments: {} };
+    json(res, 400, { error: { message: workload.terminalErrorMessage, type: "invalid_request_error", code: "terminal_rejection" } });
+    return;
+  }
   if (workload.serverErrorAttempts > 0) {
     workload.serverErrorAttempts -= 1;
     entry.agentCompletion = { ...baseRequest, kind: "error", promptMarker: workload.promptMarker, toolName: null, arguments: {} };
@@ -657,7 +770,11 @@ async function handleAgentCompletion(req, res, entry) {
   const toolArguments = step.argumentsFrom === "computer-mention" ? computerMentionArguments(messages)
     : step.argumentsFrom === "skill-catalog" ? skillCatalogArguments(messages, step.arguments.skill)
     : step.argumentsFrom === "capability-search" ? { ...step.arguments, ...capabilitySearchArguments(scopedMessages) }
-    : step.argumentsFrom === "skill-list" ? { ...step.arguments, ...skillListArguments(scopedMessages) } : step.arguments;
+    : step.argumentsFrom === "skill-list" ? { ...step.arguments, ...skillListArguments(scopedMessages) }
+    : step.argumentsFrom === "app-preparation" ? appPreparationStepArguments(scopedMessages, step.arguments)
+    : step.argumentsFrom === "app-starter" ? appStarterStepArguments(scopedMessages, step.arguments)
+    : step.argumentsFrom === "app-read" ? appReadStepArguments(scopedMessages, step.arguments)
+    : step.argumentsFrom === "browser-page" ? browserPageArguments(scopedMessages, step.arguments) : step.arguments;
   if (step.argumentsFrom === "skill-catalog" && toolArguments === null) {
     entry.agentCompletion = { ...baseRequest, kind: "final", promptMarker: workload.promptMarker, toolName: null, arguments: {} };
     agentStream(res, model, [agentChunk(model, { role: "assistant" }),
@@ -674,6 +791,7 @@ async function handleAgentCompletion(req, res, entry) {
   };
   agentStream(res, model, [
     agentChunk(model, { role: "assistant" }),
+    ...(step.say ? finalReplyChunks({ ...workload, finalReplyChunks: null, finalReply: step.say }).map(content => agentChunk(model, { content })) : []),
     agentChunk(model, {
       tool_calls: [{
         index: 0,
@@ -683,7 +801,7 @@ async function handleAgentCompletion(req, res, entry) {
       }],
     }),
     agentChunk(model, {}, "tool_calls"),
-  ]);
+  ], step.holdUntilReleased && agentRepliesHeld);
 }
 
 async function readJson(req) {
@@ -713,7 +831,7 @@ function record(req, url, res) {
 
 function protectedResourceMetadata() {
   return {
-    resource: `${issuer}/mcp`,
+    resource: protectedResource || `${issuer}/mcp`,
     authorization_servers: [issuer],
     scopes_supported: advertisedScopes,
     bearer_methods_supported: ["header"],
@@ -979,7 +1097,11 @@ async function issueToken(req, res, entry) {
       return;
     }
     if (strictRefreshTokens) {
-      if (!form.refresh_token || !refreshTokens.has(form.refresh_token)) {
+      const family = refreshFamilies.get(form.refresh_token);
+      const usable = refreshRotation === "keep-latest"
+        ? Boolean(family && (family.current === form.refresh_token || family.previous === form.refresh_token))
+        : Boolean(form.refresh_token && refreshTokens.has(form.refresh_token));
+      if (!usable) {
         await respond(400, { error: "invalid_grant", error_description: "unknown refresh token" });
         return;
       }
@@ -996,7 +1118,17 @@ async function issueToken(req, res, entry) {
   tokens.add(accessToken);
   const refreshToken = `mock-refresh-${randomUUID()}`;
   const issueRefreshToken = oauthCallback.issueRefreshToken !== false;
-  if (issueRefreshToken) refreshTokens.add(refreshToken);
+  if (issueRefreshToken) {
+    refreshTokens.add(refreshToken);
+    const family = grantType === "refresh_token" ? refreshFamilies.get(form.refresh_token) : undefined;
+    if (family) {
+      family.previous = form.refresh_token;
+      family.current = refreshToken;
+      refreshFamilies.set(refreshToken, family);
+    } else {
+      refreshFamilies.set(refreshToken, { current: refreshToken, previous: null });
+    }
+  }
   entry.tokenId = createHash("sha256").update(accessToken).digest("hex").slice(0, 12);
   entry.refreshTokenIssued = issueRefreshToken;
   await respond(200, {
@@ -1034,9 +1166,24 @@ function tokenFingerprint(req) {
   return createHash("sha256").update(token).digest("hex").slice(0, 12);
 }
 
+/** Deep subset match: every key the tool declares in whenArguments must equal the call's. */
+function argumentsMatch(expected, actual) {
+  if (expected === undefined) return true;
+  if (expected === null || typeof expected !== "object") return Object.is(expected, actual);
+  if (!actual || typeof actual !== "object") return false;
+  return Object.entries(expected).every(([key, value]) => argumentsMatch(value, actual[key]));
+}
+
+/** The configured variant for this call: the first with that name whose whenArguments match. */
+function configuredToolFor(name, args) {
+  return configuredTools.find((candidate) => candidate.name === name && argumentsMatch(candidate.whenArguments, args ?? {}));
+}
+
 function mcpResult(message) {
-  if (configuredTools.length && message.method === "tools/list") {
-    return { tools: configuredTools.map(({ result, delayMs, appHtml, validateRequiredArguments, ...tool }) => tool) };
+  if (toolsConfigured && message.method === "tools/list") {
+    const seen = new Set();
+    return { tools: configuredTools.filter((tool) => !seen.has(tool.name) && seen.add(tool.name))
+      .map(({ result, delayMs, appHtml, validateRequiredArguments, whenArguments, ...tool }) => tool) };
   }
   if (message.method === "resources/read") {
     const tool = configuredTools.find((candidate) => candidate._meta?.ui?.resourceUri === message.params?.uri);
@@ -1045,7 +1192,7 @@ function mcpResult(message) {
     }
   }
   if (message.method === "tools/call") {
-    const tool = configuredTools.find((candidate) => candidate.name === message.params?.name);
+    const tool = configuredToolFor(message.params?.name, message.params?.arguments);
     if (tool) return tool.result;
   }
   switch (message.method) {
@@ -1285,8 +1432,7 @@ async function handleMcp(req, res, entry) {
       args: message.params.arguments ?? message.params.args ?? {},
       tokenId: entry.tokenId,
     }));
-  const responseDelay = Math.max(0, ...entry.toolNames.map((name) =>
-    configuredTools.find((tool) => tool.name === name)?.delayMs ?? 0));
+  const responseDelay = Math.max(0, ...entry.toolCalls.map((call) => configuredToolFor(call.name, call.args)?.delayMs ?? 0));
   if (responseDelay > 0) await new Promise((resolve) => setTimeout(resolve, responseDelay));
   const responses = messages.flatMap((message) => {
     if (!message || typeof message !== "object" || message.id === undefined) return [];
@@ -1346,6 +1492,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       configuredTools = body.tools;
+      toolsConfigured = true;
       json(res, 200, { configured: configuredTools.length });
       return;
     }
@@ -1359,6 +1506,20 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // Test hook: synthetic values the model must never receive. Each later
+    // completion records only whether any appeared, never the values.
+    if (url.pathname === "/admin/private-sentinels" && req.method === "POST") {
+      const body = await readJson(req);
+      const values = Array.isArray(body?.values) ? body.values : null;
+      if (!values || !values.every((value) => typeof value === "string" && value.length >= 12)) {
+        json(res, 400, { error: "values must be strings of at least 12 characters" });
+        return;
+      }
+      privateSentinels = values;
+      json(res, 200, { count: values.length });
+      return;
+    }
+
     if (url.pathname === "/admin/agent-workloads" && req.method === "POST") {
       const body = await readJson(req);
       const requiredHeader = body?.requiredHeader;
@@ -1367,7 +1528,12 @@ const server = http.createServer(async (req, res) => {
         json(res, 400, { error: "requiredHeader needs a name and value" });
         return;
       }
+      if (body?.utilityReply !== undefined && (typeof body.utilityReply !== "string" || !body.utilityReply)) {
+        json(res, 400, { error: "utilityReply must be non-empty text" });
+        return;
+      }
       agentWorkloads = validateAgentWorkloads(body?.workloads);
+      agentUtilityReply = body?.utilityReply ?? "Active session workload";
       for (const state of agentReplyGates.values()) {
         state.aborted = true;
         releaseAgentReplyWaiters(state, false);
@@ -1478,6 +1644,8 @@ const server = http.createServer(async (req, res) => {
     // Hold completed refresh responses so a journey can commit a successful
     // rotation before delivering another request's rejection of the old grant.
     if (url.pathname === "/admin/refresh-responses" && req.method === "POST") {
+      const body = await readJson(req).catch(() => ({}));
+      refreshRotation = body?.rotation === "keep-latest" ? "keep-latest" : "reject-reuse";
       tokens.clear();
       strictRefreshTokens = true;
       holdRefreshResponses = true;
@@ -1504,6 +1672,7 @@ const server = http.createServer(async (req, res) => {
       const expiredRefreshTokens = refreshTokens.size;
       tokens.clear();
       refreshTokens.clear();
+      refreshFamilies.clear();
       strictRefreshTokens = true;
       json(res, 200, { expiredAccessTokens, expiredRefreshTokens });
       return;

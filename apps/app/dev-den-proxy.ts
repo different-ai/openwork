@@ -5,7 +5,8 @@ interface DevDenProxyOptions {
 }
 
 export function devDenProxy(env: NodeJS.ProcessEnv): Record<string, DevDenProxyOptions> {
-  const target = env.OPENWORK_DEV_HEADLESS_DEN_TARGET?.trim();
+  const apiTarget = env.OPENWORK_DEV_HEADLESS_DEN_API_TARGET?.trim();
+  const target = apiTarget || env.OPENWORK_DEV_HEADLESS_DEN_TARGET?.trim();
   if (!target) return {};
   let hosted = false;
   try {
@@ -17,7 +18,7 @@ export function devDenProxy(env: NodeJS.ProcessEnv): Record<string, DevDenProxyO
     "/api/den": {
       target: hosted ? "https://api.openworklabs.com" : target,
       changeOrigin: true,
-      ...(hosted ? { rewrite: (path: string) => path.replace(/^\/api\/den(?=\/|\?|$)/, "") || "/" } : {}),
+      ...(hosted || apiTarget ? { rewrite: (path: string) => path.replace(/^\/api\/den(?=\/|\?|$)/, "") || "/" } : {}),
     },
   };
 }

@@ -1,5 +1,6 @@
 import { appendFile, chmod, mkdir, readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { isRecord, parseOutputMeta } from "./output-meta.ts";
 import type { OutputMeta } from "./outputs.ts";
 
 export const EVENTS_ENV = "OPENWORK_WORLD_EVENTS";
@@ -26,6 +27,7 @@ export interface StepHandle {
   ok(detail?: string): Promise<void>;
   fail(detail?: string): Promise<void>;
   note(detail: string): Promise<void>;
+  progress(detail: string): Promise<void>;
 }
 
 export interface Progress {
@@ -33,33 +35,9 @@ export interface Progress {
   note(text: string): Promise<void>;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function optionalString(value: Record<string, unknown>, key: string): string | undefined | false {
   const entry = value[key];
   return entry === undefined || typeof entry === "string" ? entry : false;
-}
-
-function parseOutputMeta(value: unknown): Record<string, OutputMeta> | false {
-  if (!isRecord(value)) return false;
-  const outputMeta: Record<string, OutputMeta> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (
-      !isRecord(entry)
-      || Object.keys(entry).some((name) => name !== "secret" && name !== "group" && name !== "note")
-      || (entry.secret !== undefined && typeof entry.secret !== "boolean")
-      || (entry.group !== undefined && typeof entry.group !== "string")
-      || (entry.note !== undefined && typeof entry.note !== "string")
-    ) return false;
-    outputMeta[key] = {
-      ...(typeof entry.secret === "boolean" ? { secret: entry.secret } : {}),
-      ...(typeof entry.group === "string" ? { group: entry.group } : {}),
-      ...(typeof entry.note === "string" ? { note: entry.note } : {}),
-    };
-  }
-  return outputMeta;
 }
 
 function parseEvent(line: string): WorldEvent | undefined {
@@ -223,6 +201,7 @@ function noOpStep(): StepHandle {
     ok: () => Promise.resolve(),
     fail: () => Promise.resolve(),
     note: () => Promise.resolve(),
+    progress: () => Promise.resolve(),
   };
 }
 
@@ -267,6 +246,15 @@ export function progress(): Progress {
           ...(options.log === undefined ? {} : { log: options.log }),
         }),
         note: (detail) => emit({ t: timestamp(), type: "note", text: detail }),
+        progress: (detail) => emit({
+          t: timestamp(),
+          type: "step",
+          id,
+          label,
+          status: "start",
+          detail,
+          ...(options.log === undefined ? {} : { log: options.log }),
+        }),
       };
     },
     note: (text) => emit({ t: timestamp(), type: "note", text }),

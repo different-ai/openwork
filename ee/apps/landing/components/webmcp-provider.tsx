@@ -2,6 +2,8 @@
 
 import { useEffect } from "react"
 
+import { TRUST_CENTER_URL } from "../lib/trust-center"
+
 type ModelContext = {
   provideContext: (context: { tools: Tool[] }) => void | Promise<void>
 }
@@ -15,37 +17,41 @@ type Tool = {
 
 const destinations: Record<string, string> = {
   home: "/",
-  download: "https://app.openworklabs.com?mode=sign-up",
+  download: "/download",
+  workbot: "https://chat.openworklabs.com/",
+  connect: "/connect#setup",
+  "ai-gateway": "/ai-gateway",
   pricing: "/pricing",
   enterprise: "/enterprise",
   cloud: "https://app.openworklabs.com",
   docs: "/docs",
-  trust: "/trust",
+  trust: TRUST_CENTER_URL,
   feedback: "/feedback",
 }
 
 const pricingSummary = {
   plans: [
     {
-      id: "solo",
-      name: "Solo",
+      id: "free",
+      name: "Free",
       price: "Free",
       cadence: "free forever",
       highlights: [
         "Open-source desktop app",
-        "macOS and Linux downloads",
+        "macOS, Windows, and Linux downloads",
         "Bring your own provider keys",
       ],
       cta: { label: "Get Started for free", href: "https://app.openworklabs.com?mode=sign-up" },
     },
     {
-      id: "team-starter",
-      name: "Team Starter",
+      id: "team",
+      name: "Team",
       price: "$10",
-      cadence: "per seat / month",
+      cadence: "per user / month",
       highlights: [
-        "First 5 seats free",
+        "Unlimited users (the Free plan is limited to 5)",
         "API access",
+        "SSO / SAML",
         "Extension Marketplace",
         "Bring your own LLM keys, distributed to your team",
       ],
@@ -57,8 +63,8 @@ const pricingSummary = {
       price: "custom",
       cadence: "contact us",
       highlights: [
-        "Everything in Team Starter",
-        "SSO / SAML and SCIM provisioning",
+        "Everything in Team, including SSO",
+        "SCIM provisioning",
         "Bring your own inference — self-hosted or private models",
         "Desktop policies and version controls",
         "Managed deployment, self-hosted or hosted",
@@ -72,19 +78,19 @@ const pricingSummary = {
 }
 
 const downloadLinks = {
-  page: "https://app.openworklabs.com?mode=sign-up",
+  page: "https://openworklabs.com/download",
   platforms: {
     macos: {
-      page: "https://app.openworklabs.com?mode=sign-up",
-      note: "Sign up for OpenWork Cloud first, then use the guided desktop app access flow.",
+      page: "https://openworklabs.com/download",
+      note: "Choose the installer for your operating system. No OpenWork account is required for local file work.",
     },
     windows: {
-      page: "https://app.openworklabs.com?mode=sign-up",
-      note: "Sign up for OpenWork Cloud first, then use the guided desktop app access flow.",
+      page: "https://openworklabs.com/download",
+      note: "Choose the installer for your operating system. No OpenWork account is required for local file work.",
     },
     linux: {
-      page: "https://app.openworklabs.com?mode=sign-up",
-      note: "Sign up for OpenWork Cloud first, then use the guided desktop app access flow.",
+      page: "https://openworklabs.com/download",
+      note: "Choose the installer for your operating system. No OpenWork account is required for local file work.",
     },
   },
 }
@@ -93,7 +99,7 @@ const tools: Tool[] = [
   {
     name: "navigate_to",
     description:
-      "Navigate the current tab to a key section of openworklabs.com. Use this when the user expresses intent to view pricing, download, enterprise, cloud, docs, trust, or feedback.",
+      "Navigate the current tab to a key section of openworklabs.com. Use this when the user expresses intent to view pricing, download, Workbot, Connect, AI Gateway, enterprise, cloud, docs, trust, or feedback.",
     inputSchema: {
       type: "object",
       properties: {
@@ -148,7 +154,7 @@ const tools: Tool[] = [
   {
     name: "get_download_links",
     description:
-      "Return the canonical cloud signup URL users should visit before getting desktop app access. Read-only; does not navigate.",
+      "Return the official desktop download page and supported platforms. Read-only; does not navigate.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -170,7 +176,6 @@ export function WebMcpProvider() {
         ;(result as Promise<unknown>).catch(() => {})
       }
     } catch {
-      // Silently ignore: WebMCP is best-effort.
     }
   }, [])
 

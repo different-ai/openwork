@@ -3,6 +3,20 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./sandbox-trial-notice": {
+      "types": "./src/react/sandbox-trial-notice.tsx",
+      "default": "./src/react/sandbox-trial-notice.tsx"
+    },
+    "./provider-icon": {
+      "types": "./src/react/provider-icon.tsx",
+      "development": "./src/react/provider-icon.tsx",
+      "default": "./src/react/provider-icon.tsx"
+    },
+    "./secret-input": {
+      "types": "./src/react/secret-input.ts",
+      "development": "./src/react/secret-input.ts",
+      "default": "./src/react/secret-input.ts"
+    },
     "./react": {
       "types": "./src/react/index.ts",
       "development": "./src/react/index.ts",
@@ -15,7 +29,8 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsup --config tsup.config.react.ts"
+    "build": "tsup --config tsup.config.react.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.react.json"
   },
   "dependencies": {
     "@paper-design/shaders": "0.0.72",

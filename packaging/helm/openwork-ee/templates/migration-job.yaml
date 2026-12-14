@@ -4,6 +4,15 @@
 {{- if and (hasKey .Values.migrations "writersStoppedFor0097") (not (kindIs "bool" .Values.migrations.writersStoppedFor0097)) }}
 {{- fail "migrations.writersStoppedFor0097 must be a boolean acknowledgement of externally stopped writers" }}
 {{- end }}
+{{- if and (hasKey .Values.migrations "writersStoppedForUtf8mb4") (not (kindIs "bool" .Values.migrations.writersStoppedForUtf8mb4)) }}
+{{- fail "migrations.writersStoppedForUtf8mb4 must be a boolean acknowledgement of externally stopped writers" }}
+{{- end }}
+{{- if and (hasKey .Values.migrations "decodeFoldedUtf8mb4") (not (kindIs "bool" .Values.migrations.decodeFoldedUtf8mb4)) }}
+{{- fail "migrations.decodeFoldedUtf8mb4 must be a boolean opt-in to decoding legacy folded text" }}
+{{- end }}
+{{- if and .Values.migrations.decodeFoldedUtf8mb4 (not .Values.migrations.writersStoppedForUtf8mb4) }}
+{{- fail "migrations.decodeFoldedUtf8mb4 requires migrations.writersStoppedForUtf8mb4=true after all writers are stopped" }}
+{{- end }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -41,7 +50,7 @@ spec:
       {{- end }}
       containers:
         - name: migrate
-          image: "{{ .Values.denApi.image.repository }}:{{ include "openwork-ee.imageTag" (dict "root" . "componentTag" .Values.denApi.image.tag) }}"
+          image: {{ include "openwork-ee.image" (dict "root" . "image" .Values.denApi.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- if .Values.customCa.enabled }}
           volumeMounts:
@@ -52,8 +61,36 @@ spec:
           args:
             {{- toYaml .Values.migrations.args | nindent 12 }}
           env:
+            - name: DEN_DEPLOYMENT
+              value: {{ .Values.config.deployment | quote }}
+            {{- range $key, $value := .Values.config.features }}
+            {{- if ne (toString $value) "" }}
+            - name: DEN_FEATURE_{{ $key | snakecase | upper }}
+              value: {{ toString $value | quote }}
+            {{- end }}
+            {{- end }}
+            - name: DEN_ADMINISTRATOR_RECOVERY_MODE
+              value: {{ .Values.config.administratorRecovery.mode | quote }}
+            - name: DEN_ADMINISTRATOR_RECOVERY_ORGANIZATION
+              value: {{ .Values.config.administratorRecovery.organization | quote }}
+            - name: DEN_ADMINISTRATOR_RECOVERY_TEAM
+              value: {{ .Values.config.administratorRecovery.team | quote }}
+            - name: DEN_ADMINISTRATOR_RECOVERY_TEAMS
+              value: {{ .Values.config.administratorRecovery.teams | toJson | quote }}
+            {{- if ne .Values.config.administratorRecovery.expectedMembers nil }}
+            - name: DEN_ADMINISTRATOR_RECOVERY_EXPECTED_MEMBERS
+              value: {{ .Values.config.administratorRecovery.expectedMembers | quote }}
+            {{- end }}
             {{- if .Values.migrations.writersStoppedFor0097 }}
             - name: DEN_DB_0097_WRITERS_STOPPED
+              value: "1"
+            {{- end }}
+            {{- if .Values.migrations.writersStoppedForUtf8mb4 }}
+            - name: DEN_DB_UTF8MB4_WRITERS_STOPPED
+              value: "1"
+            {{- end }}
+            {{- if .Values.migrations.decodeFoldedUtf8mb4 }}
+            - name: DEN_DB_UTF8MB4_DECODE_FOLDED
               value: "1"
             {{- end }}
             - name: DB_MODE

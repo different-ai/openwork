@@ -1,6 +1,18 @@
+import { cloudComputerCall, cloudComputerFor, cloudComputerJson, startCloudComputerBridge } from "./cloud-computer.js";
+import { invalidateOpenWorkConnectSkillCatalogCache } from "./connect-skill-catalog.js";
+import { createV2SessionHomes, nativeSession, nativeSessionDirectory } from "./opencode-v2-session-home.js";
+import { createNativeCloudMcpResolver, createRoutedCloudMcpRegistrar } from "./cloud-mcp-v2.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
+import { privateValueEventReportSchema, privateValueFillReportSchema } from "@openwork/types/den/private-value-fills";
+import { openworkCloudV1RegistrationConfig } from "./cloud-coding-worker-proof.js";
+import { createFileSendApprovals, markFileSendApproved, type FileSendApprovals } from "./file-send-approval.js";
+import { runtimeStorageDir } from "./runtime-db.js";
+import { readHostResponse } from "./host-response.js";
 import { createTaskRecovery, setTaskRecovery } from "./task-recovery.js";
 import { managedPolicyActionSchema } from "./managed-policy-rules.js";
+import { enterEngineMutation, withEngineSwitchFence } from "./engine-switch-fence.js";
+import { originalHistoryUsesV2 } from "./opencode-history.js";
+import { beginOpencodeStop, opencodeSessionIsStopping } from "./opencode-stop-fence.js";
 import { readFile, realpath, writeFile, rm, stat } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -9,6 +21,7 @@ import { resolveGlobalOpencodeConfigPath } from "@openwork/paths";
 import type { ApprovalRequest, Capabilities, ServerConfig, WorkspaceInfo, Actor, ReloadReason, ReloadTrigger, TokenScope } from "./types.js";
 import { agentContextDiagnosticsRequestSchema } from "./agent-context-diagnostics-schema.js";
 import { ApprovalService } from "./approvals.js";
+import { attachApprovedDriveUpload, createDriveUploadPreflight, type PreparedDriveUploadFile } from "./extensions/approved-drive-upload.js";
 import {
   BoundedSseFrameBuffer,
   EnginePool,
@@ -16,6 +29,7 @@ import {
   isEngineConnectionFailure,
   setEnginePoolForConfig,
   type EnginePoolConnection,
+  type EnginePoolStandby,
   type EngineEventProxyLease,
   type EngineSpawnTemplate,
   rolloverOutcomeApplied,
@@ -33,11 +47,17 @@ import {
 import { shouldDeferInPlaceEngineReload } from "./engine-reload-defer.js";
 import { LatestTrailingWorkQueue } from "./latest-trailing-work-queue.js";
 import { buildEngineAuthProbeHeader } from "./engine-registry.js";
+import { warmEngineFolder, type EngineFolderWarmupResult } from "./engine-folder-warmup.js";
 import { addPlugin, listPlugins, normalizePluginSpec, removePlugin } from "./plugins.js";
 import { sanitizePortableOpencodeConfig } from "./portable-opencode.js";
 import { addMcp, listMcp, removeMcp, setMcpEnabled } from "./mcp.js";
-import { buildOpenWorkV2Instructions, waitForOpenWorkV2Skills, OPENWORK_V2_INSTRUCTION_KEY } from "./opencode-v2-instructions.js";
-import { CLOUD_NATIVE_SKILL_ID_PREFIX, CloudNativeSkillSyncError } from "./cloud-native-skills.js";
+import {
+  buildOpenWorkV2Instructions,
+  ENGINE_IGNORES_CONFIGURED_INSTRUCTIONS,
+  OPENWORK_V2_CONFIGURED_INSTRUCTION_KEY,
+  OPENWORK_V2_INSTRUCTION_KEY,
+  readConfiguredInstructions,
+} from "./opencode-v2-instructions.js";
 import {
   callMcpAppTool,
   listMcpAppCatalog,
@@ -50,15 +70,18 @@ import {
 } from "./mcp-app-host.js";
 import { CONNECT_MCP_SERVER_NAME_PREFIX } from "./connect-mcp-server-catalog.js";
 import {
-  buildMcpAppSandboxCsp,
   MCP_APP_SANDBOX_PROXY_CSS,
   MCP_APP_SANDBOX_PROXY_HTML,
   MCP_APP_SANDBOX_PROXY_SCRIPT,
-  parseMcpAppSandboxCsp,
+  mcpAppSandboxPageHeaders,
 } from "./mcp-app-sandbox.js";
 import { deleteSkill, listSkills, renderSkillContentForResponse, upsertSkill } from "./skills.js";
 import { deleteCommand, listCommands, repairCommands, upsertCommand } from "./commands.js";
 import { ApiError, formatError } from "./errors.js";
+import { unexpectedApiError, watchDiskSpace } from "./disk-space.js";
+import { createClaudeCodeLogin } from "./claude-code-login.js";
+import { inheritedEngineEnv } from "./managed-opencode-v2.js";
+import { opencodeConfigApiError } from "./opencode-config-error.js";
 import { readJsoncFile, updateJsoncTopLevel, writeJsoncFile } from "./jsonc.js";
 import { recordAudit, readAuditEntries, readLastAudit } from "./audit.js";
 import { ReloadEventStore } from "./events.js";
@@ -73,7 +96,7 @@ import {
 import { opencodeConfigPath, openworkConfigPath, projectCommandsDir, projectSkillsDir } from "./workspace-files.js";
 import { ensureDir, exists, hashToken, shortId } from "./utils.js";
 import { defaultWorkspaceOpenworkConfig, ensureWorkspaceFiles, readRawOpencodeConfig } from "./workspace-init.js";
-import { sanitizeCommandName, validateMcpName, validateUserMcpName } from "./validators.js";
+import { sanitizeCommandName, validateMcpName, validateUserMcpName, validateUserOpencodeConfigText, validateUserProviderUpdate } from "./validators.js";
 import { TokenService } from "./tokens.js";
 import { resetManagedProviderAuthCache, syncManagedProviderAuth } from "./managed-provider-auth.js";
 import { EnvService } from "./env-file.js";
@@ -83,8 +106,8 @@ import {
   readWorkspaceCloudImports,
   syncDesktopCloudResources,
 } from "./desktop-cloud-sync.js";
-import { installCloudPlugin, readCloudPluginResolved, readInstalledCloudPlugins, removeCloudPlugin } from "./cloud-plugins.js";
-import { resolveClaudePluginBundle } from "./claude-plugin-bundle.js";
+import { readInstalledCloudPlugins, removeCloudPlugin } from "./cloud-plugins.js";
+import { AnonymousInferenceService } from "./anonymous-inference.js";
 import { resolveWorkspaceOpencodeConnection } from "./opencode-connection.js";
 import { listPortableFiles } from "./portable-files.js";
 import {
@@ -95,12 +118,26 @@ import {
 } from "./workspace-export-safety.js";
 import { serve, type ServeResult } from "./serve-node.js";
 import { serveStaticUi } from "./static-ui.js";
+import { withSseHeartbeat } from "./sse-heartbeat.js";
+import { isAllowedHost } from "./allowed-hosts.js";
 import { externalFetch, loopbackFetch, transferResponseBody } from "./server-fetch.js";
 import { registerCoreRoutes } from "./routes/core.js";
+import { sandboxPolicyPending } from "./sandbox-engine-transition.js";
+import { readAppliedSandboxSettings, readSandboxSettings, sandboxSettingsUpdateSchema, updateSandboxSettings } from "./sandbox-settings-store.js";
+import { closeLocalSandboxRuntime, localSandboxRuntime } from "./local-sandbox-runtime.js";
+import { closeComputerSharing, computerSharing } from "./computers/sharing.js";
+import { registerComputerSharingRoutes } from "./routes/computer-sharing.js";
+import { registerSessionComputerRoutes } from "./routes/session-computer.js";
+import { registerSandboxStatusRoutes } from "./routes/sandbox-status.js";
+import { runtimeDbPath } from "./runtime-db.js";
 import { registerFileRoutes } from "./routes/files.js";
+import { analyzeAttachment } from "./media-analysis.js";
 import { registerOperationRoutes } from "./routes/operations.js";
 import { addRoute, matchRoute, type AuthMode, type RequestContext, type Route } from "./routes/registry.js";
 import { registerSessionGroupRoutes } from "./routes/session-groups.js";
+import { registerWorkspaceDefaultModelRoutes } from "./routes/workspace-default-model.js";
+import { createNativeClaudeImportEngine, registerClaudeImportRoutes } from "./routes/claude-import.js";
+import { registerOpencodeConnectionsImportRoutes } from "./routes/opencode-connections-import.js";
 import { registerUiControlRoutes } from "./routes/ui-control.js";
 import { registerWorkspaceRoutes } from "./routes/workspaces.js";
 import { registerCloudMcpRoutes } from "./routes/cloud-mcp.js";
@@ -153,10 +190,14 @@ import {
   writeOpenworkWorkspaceConfig,
 } from "./openwork-workspace-config-store.js";
 import { buildOpenworkRuntimeConfigObject, openworkRuntimeConfigFilePath, writeOpenworkRuntimeConfigFile } from "./openwork-runtime-config.js";
-import { findManagedEngineWorkspace } from "./workspaces.js";
+import { findManagedEngineWorkspace, hasExternalOpencode, managedEngineRootWorkspace } from "./workspaces.js";
 import { startThreadApprovalReplayer, type ThreadApprovalReplayer } from "./thread-approvals.js";
 import { CloudProviderSync, parseCloudProviderDenSession } from "./cloud-provider-sync.js";
-import { createEngineV2Preview, type EngineV2Preview } from "./engine-v2-preview.js";
+import { shareDeviceProvider } from "./device-provider-share.js";
+import { readLocalProviderApiKeys } from "./opencode-v2-local-auth.js";
+import { createEngineV2Preview, shouldSyncLiveProviderOwnerTransition, type EngineV2Preview } from "./engine-v2-preview.js";
+import { MACHINE_PROVIDER_TEMPLATE_OWNERSHIP, providerConfigFingerprint } from "./provider-config-templates.js";
+import { hasReadyFileBackedProviderEndpoint } from "./file-backed-provider-endpoint.js";
 import pkg from "../package.json" with { type: "json" };
 import constants from "../../../constants.json" with { type: "json" };
 
@@ -231,8 +272,6 @@ function reserveAgentDiagnosticsRun(
   const key = agentDiagnosticsActorWorkspaceKey(actor, workspaceId);
   const inFlight = agentDiagnosticsInFlightByServer.get(config) ?? new Set<string>();
   agentDiagnosticsInFlightByServer.set(config, inFlight);
-  // Preserve the existing cooldown response for ordinary repeated attempts.
-  // A zero/expired cooldown still cannot bypass the in-flight reservation.
   requireAgentDiagnosticsRateLimit(config, actor, workspaceId);
   if (inFlight.has(key)) {
     throw new ApiError(429, "agent_diagnostics_in_progress", "Agent diagnostics are already in progress");
@@ -241,8 +280,6 @@ function reserveAgentDiagnosticsRun(
     throw new ApiError(429, "agent_diagnostics_busy", "Agent diagnostics are temporarily busy");
   }
 
-  // The cooldown charge and reservation are synchronous, so no second request
-  // for this actor/workspace can slip in between them.
   inFlight.add(key);
   let released = false;
   return () => {
@@ -303,10 +340,10 @@ function parseRuntimeProviderPatchPayload(body: Record<string, unknown>): Record
 
 function resolveEngineRuntimeWorkspace(config: ServerConfig): WorkspaceInfo {
   const workspace = findManagedEngineWorkspace(config.workspaces) ?? config.workspaces[0];
-  if (!workspace) {
-    throw new ApiError(400, "workspace_missing", "At least one workspace is required for engine runtime config");
-  }
-  return workspace;
+  if (workspace) return workspace;
+  const pool = enginePoolForConfig(config);
+  if (pool) return managedEngineRootWorkspace(pool.cwd());
+  throw new ApiError(400, "workspace_missing", "At least one workspace is required for engine runtime config");
 }
 
 function redactBearerTokens(value: string): string {
@@ -376,7 +413,6 @@ const reloadBaselineRefreshers = new WeakMap<
   (workspaceId: string, reasons?: ReloadReason[]) => Promise<void>
 >();
 
-/** The env store owned by a running server, for code that only holds its config. */
 const envServicesByConfig = new WeakMap<ServerConfig, EnvService>();
 
 export function envServiceForConfig(config: ServerConfig): EnvService | null {
@@ -393,7 +429,6 @@ type ServerLogger = {
 
 type ServerLogWriter = (line: string) => void;
 
-/** Adapt the server logger to the warn/error shape helpers expect. */
 function toManagedProviderAuthLogger(logger: ServerLogger) {
   return {
     warn: (message: string, attributes?: Record<string, unknown>) =>
@@ -415,8 +450,6 @@ function toUnixNano(): string {
 
 function isUnavailableLogOutputError(error: unknown): boolean {
   if (!isRecord(error)) return false;
-  // Redirected stdout can run out of space just like the optional file sink.
-  // Logging must not turn an otherwise successful request into a server crash.
   return error.code === "EPIPE" || error.code === "ERR_STREAM_DESTROYED"
     || error.code === "ENOSPC" || error.code === "EDQUOT" || error.code === "EIO";
 }
@@ -491,8 +524,6 @@ export function createServerLogger(
       attributes: merged,
       resource,
     };
-    // The file sink is structured regardless of the stdout format: it exists
-    // so rollover reasons and reload triggers survive a packaged app.
     if (fileSink) {
       const secrets = [
         config.token,
@@ -600,6 +631,13 @@ function parseWorkspaceOpencodeV2Mount(pathname: string): { workspaceId: string;
   return { workspaceId: decodeURIComponent(workspaceId), restPath };
 }
 
+function needsV2ProviderCatalog(method: string, restPath: string): boolean {
+  let path = restPath;
+  try { path = decodeURIComponent(restPath); } catch {}
+  if (method === "GET" || method === "HEAD") return /^\/opencode2\/api\/(?:model|provider)(?:\/|$)/.test(path);
+  return method === "POST" && /^\/opencode2\/api\/session\/[^/]+\/model\/?$/.test(path);
+}
+
 function normalizeOpencodeProxyPath(proxyPath: string): string {
   const raw = (proxyPath ?? "").trim() || "/";
   const withoutPrefix = raw.startsWith("/opencode") ? raw.slice("/opencode".length) : raw;
@@ -615,7 +653,6 @@ function proxiedSessionReadId(method: string, proxyPath: string): string | null 
   try {
     sessionId = decodeURIComponent(sessionId);
   } catch {
-    // Let OpenCode answer malformed identifiers without weakening the gate for valid IDs.
   }
   return sessionId === "status" ? null : sessionId;
 }
@@ -642,6 +679,8 @@ async function assertWorkspaceOwnsProxiedSessionRead(
     if (result.response?.status === 404) {
       throw new ApiError(404, "session_not_found", "Session not found");
     }
+    const configError = opencodeConfigApiError(result.error, `/session/${encodeURIComponent(sessionId)}`);
+    if (configError) throw configError;
     throw new ApiError(502, "opencode_request_failed", "OpenCode request failed", {
       ...(result.response ? { status: result.response.status } : {}),
       body: result.error,
@@ -656,6 +695,7 @@ async function assertWorkspaceOwnsProxiedSessionRead(
         realpath(sessionDirectory).catch(() => sessionDirectory),
       ])
     : [directory, sessionDirectory];
+  signal?.throwIfAborted();
   if (!actualDirectory || actualDirectory !== expectedDirectory) {
     throw new ApiError(404, "session_not_found", "Session not found");
   }
@@ -664,16 +704,8 @@ async function assertWorkspaceOwnsProxiedSessionRead(
   }
 }
 
-/**
- * Session-scoped reads prove workspace ownership through a separate metadata
- * read. Running that proof beside the requested read, rather than ahead of it,
- * removes one serialized engine round trip from every conversation open. The
- * upstream response is released only after the proof passes; a failed proof
- * rejects immediately and discards whatever the engine eventually returns.
- */
 async function sendWithOwnershipProof(proof: Promise<void>, send: () => Promise<Response>): Promise<Response> {
   const sending = send();
-  // Observe rejection while ownership is pending; return the original promise below.
   void sending.catch(() => undefined);
   try {
     await proof;
@@ -692,13 +724,6 @@ export function assertOpencodeProxyAllowed(actor: Actor, method: string, proxyPa
     throw new ApiError(403, "forbidden", "Viewer tokens are read-only");
   }
 
-  // Prevent viewers from self-approving OpenCode permission requests via the
-  // proxy. OpenCode uses /permission/:requestId/reply (and historically also
-  // a session-scoped variant). Collaborators must be allowed: the SPA's only
-  // credential is the collaborator-scoped client token (OPENWORK_TOKEN), so
-  // an owner-only gate made every interactive permission dialog un-answerable
-  // (403 "Only owner tokens can reply") and left tool calls stuck in
-  // "running" forever (#1918).
   if (scope === "viewer" && m !== "GET" && m !== "HEAD") {
     const normalized = normalizeOpencodeProxyPath(proxyPath);
     if (/\/permission\/[^/]+\/reply$/.test(normalized)) {
@@ -748,12 +773,15 @@ function admitSessionCommand(
   return "accepted";
 }
 
+const STARTUP_PROVIDER_AUTH_RETRY_DELAYS_MS = [2_000, 10_000, 30_000, 120_000];
+
 export async function startServer(
   config: ServerConfig,
-  // Callers that spawn a managed engine after binding must complete startup
-  // once its primary is registered; ordinary attached servers stay ready.
   options: { deferManagedEngineStartup?: boolean } = {},
-): Promise<ServeResult & { completeManagedEngineStartup: () => Promise<void> }> {
+): Promise<ServeResult & {
+  completeManagedEngineStartup: () => Promise<void>;
+  setEngineForcePolicy: EngineV2Preview["setForcePolicy"];
+}> {
   let managedEngineReady = options.deferManagedEngineStartup !== true;
   let stopped = false;
   let taskRecovery: Awaited<ReturnType<typeof createTaskRecovery>> | undefined;
@@ -764,6 +792,7 @@ export async function startServer(
   const env = new EnvService();
   envServicesByConfig.set(config, env);
   const logger = createServerLogger(config);
+  watchDiskSpace(runtimeStorageDir(config));
   try {
     await reconcileLocalManagedMcpRuntimeEntries(config);
   } catch (error) {
@@ -771,19 +800,13 @@ export async function startServer(
       error: error instanceof Error ? error.message : "unknown",
     });
   }
-  let watcherHandle = startReloadWatchers({ config, reloadEvents, logger });
+  const watcherHandle = startReloadWatchers({ config, reloadEvents, logger });
   const refreshWorkspaceReloadBaseline = (workspaceId: string, reasons?: ReloadReason[]) =>
     watcherHandle.refreshWorkspace(workspaceId, reasons);
   reloadBaselineRefreshers.set(config, refreshWorkspaceReloadBaseline);
-  const restartReloadWatchers = () => {
-    watcherHandle.close();
-    watcherHandle = startReloadWatchers({ config, reloadEvents, logger });
-  };
+  const syncReloadWatchers = () => watcherHandle.sync();
   const engineMcpServerState = beginEngineMcpServerState(config);
   const engineInstanceReaper = new EngineInstanceReaper({
-    // Only the managed engine is swept: the pool exists exactly when this
-    // server owns the engine process. An attached engine may serve other
-    // clients, so its per-directory instances are not ours to trim.
     engineBaseUrl: () => enginePoolForConfig(config)?.primaryUrl() ?? null,
     activeDirectory: () => {
       const active = config.workspaces[0];
@@ -794,16 +817,41 @@ export async function startServer(
     logger,
   });
   setEngineInstanceReaperForConfig(config, engineInstanceReaper);
+  const fileSendApprovals = createFileSendApprovals({
+    policy: () => managedDesktopPolicy(config).fileSendPolicy(),
+    storageDir: join(runtimeStorageDir(config), "file-send-grants"),
+  });
+  const hostReadRequest = async (path: string, init?: RequestInit, approvedDriveFile?: PreparedDriveUploadFile, approvedInChat?: boolean) => {
+    const request = new Request(`http://127.0.0.1${path}`, {
+      ...init, headers: { Authorization: `Bearer ${config.token}`, "Content-Type": "application/json" },
+    });
+    if (approvedDriveFile) attachApprovedDriveUpload(request, approvedDriveFile);
+    if (approvedInChat) markFileSendApproved(request);
+    const response = await serverOptions.fetch(request);
+    return readHostResponse(response);
+  };
+  const engineV2Preview: EngineV2Preview = createEngineV2Preview({ config, env, deferStart: true,
+    autoUpgradeIdle: async () => (await describeV1EngineActivity(config)).verdict === "idle",
+    autoUpgradeError: (error) => logger.log("warn", "Automatic engine upgrade failed; keeping v1", { error }),
+    providerSession: () => cloudProviderSync.providerBridgeSession(),
+    hostReadRequest,
+    prepareDriveUpload: createDriveUploadPreflight(config, hostReadRequest),
+    fileSends: { approvals: fileSendApprovals, approvedRequest: (path, init) => hostReadRequest(path, init, undefined, true) },
+  });
   const cloudProviderSync = new CloudProviderSync({
     config,
     env,
-    reloadEngine: () => reloadOpencodeEngine(
-      config,
-      resolveEngineRuntimeWorkspace(config),
-      engineMcpServerState,
-      { forceStandby: true, reason: "cloud_provider_sync" },
-    ),
+    liveProviderSync: async () => engineV2Preview.status().liveProviderSync,
+    reloadEngine: async () => {
+      if (engineV2Preview.status().chatRouting) {
+        await engineV2Preview.refreshProviders();
+        return { action: "updated_live" };
+      }
+      return reloadOpencodeEngine(config, resolveEngineRuntimeWorkspace(config), engineMcpServerState,
+        { forceStandby: true, reason: "cloud_provider_sync" });
+    },
     engineBusy: () => {
+      if (engineV2Preview.status().chatRouting) return Promise.resolve(false);
       const pool = enginePoolForConfig(config);
       return pool
         ? Promise.resolve(pool.hasDrainingGeneration())
@@ -811,23 +859,32 @@ export async function startServer(
     },
     logger: toManagedProviderAuthLogger(logger),
   });
-  managedDesktopPolicy(config).onChange = () => {
-    // Sign-in can precede the first workspace. Its future engine reads the
-    // persisted policy at startup; there is no running workspace to reload.
-    if (config.workspaces.length > 0) cloudProviderSync.markReloadPending();
+  const anonymousInference = new AnonymousInferenceService(config, logger);
+  anonymousInference.onEngineConfigChanged = () => { if (config.workspaces.length > 0 || enginePoolForConfig(config)) cloudProviderSync.markReloadPending(); };
+  managedDesktopPolicy(config).onV2OnlyChange = (enabled) => {
+    void engineV2Preview.setV2Only(enabled).catch(() => undefined);
   };
-  const engineV2Preview = createEngineV2Preview({ config, env, deferStart: true });
+  managedDesktopPolicy(config).onIdentityDelivered = () => { computerSharing(config).refreshIdentity(); };
+  managedDesktopPolicy(config).onChange = () => {
+    void anonymousInference.initialize(config.port).then((changed) => {
+      if (changed && config.workspaces.length > 0) cloudProviderSync.markReloadPending();
+    }).catch(() => undefined);
+    if (config.workspaces.length > 0 || enginePoolForConfig(config)) cloudProviderSync.markReloadPending();
+  };
+  const stopCloudComputer = await startCloudComputerBridge(config);
   const routes = createRoutes(
     config,
     approvals,
     tokens,
     env,
-    restartReloadWatchers,
+    syncReloadWatchers,
     engineMcpServerState,
     logger,
     cloudProviderSync,
     engineV2Preview,
     () => managedEngineReady,
+    anonymousInference,
+    fileSendApprovals,
   );
 
   const serverOptions: {
@@ -862,8 +919,8 @@ export async function startServer(
         errorCause = error instanceof Error ? error.message : String(error);
       };
 
-      const finalize = (response: Response) => {
-        const wrapped = withCors(response, request, config);
+      const finalize = (response: Response, options: { cors?: boolean } = {}) => {
+        const wrapped = options.cors === false ? response : withCors(response, request, config);
         if (config.logRequests) {
             logRequest({
               logger,
@@ -883,9 +940,6 @@ export async function startServer(
       };
 
       const finalizeProxyResponse = (response: Response) => {
-        // A read can be cancelled while asynchronous ownership checks finish.
-        // Do not rewrap its cancelled body in withCors, or turn it into a 500.
-        // Writes retain their existing admission/completion semantics.
         if (request.method === "GET" || request.method === "HEAD") {
           request.signal.throwIfAborted();
         }
@@ -897,17 +951,30 @@ export async function startServer(
         try {
           const actor = await requireClient(request, config, tokens);
           assertOpencodeProxyAllowed(actor, request.method, mount.restPath);
-          await validateEngineRequestBody(request);
+          const requestBody = await validateEngineRequestBody(request);
+          await assertSandboxSendReady(config, request.method, mount.restPath);
           await managedDesktopPolicy(config).assertRequest(request, mount.restPath, true);
+          await anonymousInference.assertTaskAccess(request, mount.restPath);
           const workspace = await resolveWorkspaceWithoutBootstrap(config, mount.workspaceId);
           const ownership = assertWorkspaceOwnsProxiedSessionRead(config, workspace, request.method, mount.restPath, false,
-            request.method === "GET" ? request.signal : undefined);
+            request.method === "GET" || request.method === "HEAD" ? request.signal : undefined);
           proxyService = "opencode";
           proxyBaseUrl = workspace.baseUrl?.trim() || undefined;
-          const send = () => proxyOpencodeRequest({ config, request, url, workspace, proxyPath: mount.restPath,
+          const send = () => proxyOpencodeRequest({ config, request, url, workspace, proxyPath: mount.restPath, requestBody,
             recoverySignal: taskRecovery?.owns(request) ? request.signal : undefined });
           const response = await sendWithOwnershipProof(ownership,
             () => taskRecovery ? taskRecovery.forward(workspace, "v1", mount.restPath, request, send) : send());
+          if (response.ok && engineV2Preview.status().chatRouting
+            && ((["PUT", "DELETE"].includes(request.method) && /^\/opencode\/auth\/[^/]+$/.test(mount.restPath))
+              || (request.method === "POST" && /^\/opencode\/provider\/[^/]+\/oauth\/callback$/.test(mount.restPath)))) {
+            await engineV2Preview.refreshProviders();
+            if (!await engineHasActiveSessions(config, workspace)) {
+              await reloadOpencodeEngineInPlace(config, workspace, engineMcpServerState, { awaitPostRefreshSync: false })
+                .catch((error) => logger.log("warn", "Could not refresh OpenCode v1 providers after a provider change.", {
+                  error: error instanceof Error ? error.message : String(error),
+                }));
+            }
+          }
           return finalizeProxyResponse(response);
         } catch (error) {
           const requestCanceled = isExpectedRequestCancellation(error, request.signal);
@@ -919,7 +986,7 @@ export async function startServer(
             ? error
             : requestCanceled
               ? new ApiError(499, "request_aborted", "Request was canceled")
-              : new ApiError(500, "internal_error", "Unexpected server error");
+              : unexpectedApiError(error);
           recordApiError(apiError);
           return finalize(jsonResponse(formatError(apiError), apiError.status));
         }
@@ -931,22 +998,27 @@ export async function startServer(
           const actor = await requireClient(request, config, tokens);
           assertOpencodeProxyAllowed(actor, request.method, mount.restPath);
           await validateEngineRequestBody(request);
-          await managedDesktopPolicy(config).assertRequest(request, mount.restPath, true);
           const workspace = await resolveWorkspaceWithoutBootstrap(config, mount.workspaceId);
+          const currentTaskAccess = isV2CurrentTaskRequest(request.method, mount.restPath);
+          if (request.method === "POST" && /^\/opencode2\/api\/session\/[^/]+\/command\/?$/.test(mount.restPath)) {
+            await engineV2Preview.assertProjectConfigReady();
+          }
+          await managedDesktopPolicy(config).assertRequest(request, mount.restPath, true);
+          await anonymousInference.assertTaskAccess(request, mount.restPath);
+          if (!currentTaskAccess) await engineV2Preview.ensureProjectIsolation();
+          if (request.method === "POST" && /\/(?:prompt|generate|compact)\/?$/.test(mount.restPath)) {
+            await engineV2Preview.assertSandboxReady(workspace.path);
+          }
           const connection = engineV2Preview.connection();
           if (!connection) {
-            return finalize(jsonResponse({ error: "engine_v2_preview_not_running" }, 503));
+            throw new ApiError(503, "engine_v2_preview_not_running", "The engine is restarting. Try again in a moment.");
           }
           proxyService = "opencode";
           proxyBaseUrl = connection.url;
-          const isSessionBrowseRead = request.method === "GET"
-            && (mount.restPath === "/opencode2/api/session"
-              || /^\/opencode2\/api\/session\/ses_[A-Za-z0-9_-]+(?:\/message(?:\/msg_[A-Za-z0-9_-]+)?)?$/.test(mount.restPath));
-          if (!isSessionBrowseRead) {
+          if (!currentTaskAccess) await engineV2Preview.assertProjectConfigReady();
+          if (!currentTaskAccess) engineV2Preview.warmWorkspace(workspace.id, workspace.path);
+          if (needsV2ProviderCatalog(request.method, mount.restPath)) {
             await engineV2Preview.ensureWorkspaceReady(workspace.path);
-            // Reconcile through v2's runtime MCP API before execution admission.
-            // The ordinary connection routes remain authoritative.
-            await engineV2Preview.syncWorkspaceMcp(workspace.id, workspace.path);
           }
           const send = () => proxyOpencodeV2Request({
             config,
@@ -955,7 +1027,15 @@ export async function startServer(
             workspace,
             proxyPath: mount.restPath,
             connection,
-            syncCloudSkills: engineV2Preview.syncCloudSkills,
+            resolveConnection: () => engineV2Preview.connection(),
+            currentTaskAccess,
+            assertAdmission: currentTaskAccess ? undefined : () => engineV2Preview.assertProjectConfigReady(),
+            logWarning: (message, attributes) => logger.log("warn", message, attributes),
+            prepareExecution: async (directory) => {
+              engineV2Preview.warmWorkspace(workspace.id, directory);
+              await engineV2Preview.ensureWorkspaceReady(directory);
+            },
+            reconnectMcp: (directory, name) => engineV2Preview.syncWorkspaceMcp(workspace.id, directory, { reconnect: [name] }),
             actor,
             recoverySignal: taskRecovery?.owns(request) ? request.signal : undefined,
           });
@@ -971,11 +1051,18 @@ export async function startServer(
             ? error
             : requestCanceled
               ? new ApiError(499, "request_aborted", "Request was canceled")
-              : new ApiError(500, "internal_error", "Unexpected server error");
+              : unexpectedApiError(error);
           recordApiError(apiError);
           return finalize(jsonResponse(formatError(apiError), apiError.status));
         }
       };
+
+      if (!isAllowedHost(request, config)) {
+        const apiError = new ApiError(403, "host_not_allowed",
+          "This server does not answer to this host name. Add it with --allowed-hosts or OPENWORK_ALLOWED_HOSTS.");
+        recordApiError(apiError);
+        return finalize(jsonResponse(formatError(apiError), apiError.status));
+      }
 
       if (request.method === "OPTIONS") {
         return finalize(new Response(null, { status: 204 }));
@@ -996,13 +1083,6 @@ export async function startServer(
         return proxyWorkspaceOpencodeMount(mount);
       }
 
-      // Allow clients to use a mounted base URL (e.g. http://host:8787/w/<id>) while
-      // still calling the existing /workspace/:id/* API surface.
-      // Example: baseUrl + "/workspace/<id>/plugins" => "/w/<id>/workspace/<id>/plugins".
-      // We strip the mount prefix and route-match on the rest path.
-      //
-      // Important: when using a mounted base URL, enforce that the nested /workspace/:id
-      // matches the mount workspace id to preserve the "single-workspace" mental model.
       if (mount && mount.restPath.startsWith("/workspace/")) {
         const match = mount.restPath.match(/^\/workspace\/([^/]+)/);
         const nestedId = match?.[1] ? decodeURIComponent(match[1]) : null;
@@ -1019,15 +1099,17 @@ export async function startServer(
         try {
           const actor = await requireClient(request, config, tokens);
           assertOpencodeProxyAllowed(actor, request.method, url.pathname);
-          await validateEngineRequestBody(request);
+          const requestBody = await validateEngineRequestBody(request);
+          await assertSandboxSendReady(config, request.method, url.pathname);
           await managedDesktopPolicy(config).assertRequest(request, url.pathname, true);
+          await anonymousInference.assertTaskAccess(request, url.pathname);
           proxyService = "opencode";
           const workspace = config.workspaces[0];
           const ownership = workspace
             ? assertWorkspaceOwnsProxiedSessionRead(config, workspace, request.method, url.pathname, false,
-              request.method === "GET" ? request.signal : undefined)
+              request.method === "GET" || request.method === "HEAD" ? request.signal : undefined)
             : Promise.resolve();
-          const send = () => proxyOpencodeRequest({ config, request, url, workspace });
+          const send = () => proxyOpencodeRequest({ config, request, url, workspace, requestBody });
           const response = await sendWithOwnershipProof(ownership,
             () => taskRecovery && workspace ? taskRecovery.forward(workspace, "v1", url.pathname, request, send) : send());
           return finalizeProxyResponse(response);
@@ -1041,7 +1123,7 @@ export async function startServer(
             ? error
             : requestCanceled
               ? new ApiError(499, "request_aborted", "Request was canceled")
-              : new ApiError(500, "internal_error", "Unexpected server error");
+              : unexpectedApiError(error);
           recordApiError(apiError);
           return finalize(jsonResponse(formatError(apiError), apiError.status));
         }
@@ -1050,7 +1132,7 @@ export async function startServer(
       const route = matchRoute(routes, request.method, url.pathname);
       if (!route) {
         const staticUiResponse = await serveStaticUi(request, config);
-        if (staticUiResponse) return finalize(staticUiResponse);
+        if (staticUiResponse) return finalize(staticUiResponse, { cors: false });
         errorMessage = "not_found";
         return finalize(jsonResponse({ code: "not_found", message: "Not found" }, 404));
       }
@@ -1088,16 +1170,12 @@ export async function startServer(
           ? error
           : requestCanceled
             ? new ApiError(499, "request_aborted", "Request was canceled")
-            : new ApiError(500, "internal_error", "Unexpected server error");
+            : unexpectedApiError(error);
         recordApiError(apiError);
         const response = jsonResponse(formatError(apiError), apiError.status);
         const isAgentDiagnosticsRequest =
           request.method === "POST" && /^\/workspace\/[^/]+\/diagnostics\/agent-context$/.test(url.pathname);
         if (isAgentDiagnosticsRequest) {
-          // Every diagnostics error closes the connection because failures such
-          // as cooldown or in-flight rejection happen before body consumption.
-          // Abort after a short flush window so the stable JSON error reaches the
-          // client before unread bytes and drip streams are actively terminated.
           response.headers.set("Connection", "close");
           const requestBody = request.body;
           if (requestBody) {
@@ -1115,7 +1193,8 @@ export async function startServer(
   try {
     if (config.resumeInterruptedTasks && !config.readOnly) {
       taskRecovery = await createTaskRecovery(config, async (request) => serverOptions.fetch(request),
-        () => managedDesktopPolicy(config).assert("sync"));
+        () => managedDesktopPolicy(config).assert("sync"),
+        { engineAvailable: (engine) => engine === "v1" || engineV2Preview.connection() !== undefined });
       setTaskRecovery(config, taskRecovery);
     }
     server = await serve({
@@ -1125,8 +1204,10 @@ export async function startServer(
   } catch (error) {
     await taskRecovery?.stop().catch(() => undefined);
     captureServerException(error, { method: "START", route: "startServer" });
+    anonymousInference.stop();
     cloudProviderSync.stop();
     await engineV2Preview.stop().catch(() => undefined);
+    await stopCloudComputer();
     engineInstanceReaper.close();
     clearEngineInstanceReaperForConfig(config);
     invalidateEngineMcpServerState(config, engineMcpServerState);
@@ -1145,16 +1226,16 @@ export async function startServer(
       });
     }
   }
-  // Policy hooks must receive the listener that actually bound, including
-  // ephemeral ports and retries after a port collision.
+  try {
+    if (await anonymousInference.initialize(server.port)) await writeOpenworkRuntimeConfigFile(config);
+  } catch {
+    anonymousInference.stop();
+    logger.log("warn", "Desktop free access could not be initialized.");
+  }
   engineV2Preview.start();
+  const sandboxWorkspace = findManagedEngineWorkspace(config.workspaces);
+  if (sandboxWorkspace) void localSandboxRuntime(config).prepare(sandboxWorkspace.path, "startup");
 
-  // Deliver server-managed provider credentials to the engine on startup. The
-  // engine process receives a fixed env allowlist, so credentials materialized
-  // into the env store only reach it through the engine's auth API. A delivered
-  // credential also invalidates any SDK client the engine cached before auth
-  // arrived; the sync coordinator lands that reload without interrupting a
-  // live session.
   resetManagedProviderAuthCache();
   if (!options.deferManagedEngineStartup) {
     void syncManagedProviderAuth({ config, env, logger: toManagedProviderAuthLogger(logger) })
@@ -1168,8 +1249,28 @@ export async function startServer(
 
   engineInstanceReaper.start();
 
+  let startupAuthRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleStartupProviderAuthRetry = (attempt: number) => {
+    const delayMs = STARTUP_PROVIDER_AUTH_RETRY_DELAYS_MS[attempt];
+    if (stopped || delayMs === undefined) return;
+    startupAuthRetryTimer = setTimeout(() => {
+      startupAuthRetryTimer = undefined;
+      if (stopped) return;
+      void syncManagedProviderAuth({ config, env, logger: toManagedProviderAuthLogger(logger) })
+        .then((result) => {
+          if (result.delivered.length > 0 || result.removed.length > 0) {
+            cloudProviderSync.markReloadPending();
+          }
+          if (result.failed.length > 0) scheduleStartupProviderAuthRetry(attempt + 1);
+        })
+        .catch(() => scheduleStartupProviderAuthRetry(attempt + 1));
+    }, delayMs);
+    startupAuthRetryTimer.unref?.();
+  };
+
   return {
     ...server,
+    setEngineForcePolicy: (policy) => engineV2Preview.setForcePolicy(policy),
     completeManagedEngineStartup: async () => {
       if (managedEngineReady) return;
       const pool = enginePoolForConfig(config);
@@ -1177,23 +1278,33 @@ export async function startServer(
       if (stopped || !pool || !primary || !pool.primaryProcess()?.isAlive()) {
         throw new Error("Managed engine startup requires a live registered primary");
       }
-      // Seed the fresh primary before readiness, so there are no serving SDK
-      // clients to invalidate and no startup-only rollover to schedule.
-      const result = await syncManagedProviderAuth({ config, env, logger: toManagedProviderAuthLogger(logger) });
-      if (result.failed.length > 0) {
-        throw new Error("Managed provider auth delivery failed during startup");
+      const result = await syncManagedProviderAuth({ config, env, logger: toManagedProviderAuthLogger(logger) })
+        .catch((error: unknown) => {
+          logger.log("warn", "Managed provider credentials could not be synced during startup.", {
+            "error.message": error instanceof Error ? error.message : String(error),
+          });
+          return null;
+        });
+      if (!result || result.failed.length > 0) {
+        logger.log("warn", "Starting without some managed provider credentials; retrying in the background.", {
+          "provider.auth.failed": result?.failed.map((entry) => entry.providerId).join(",") ?? "sync_error",
+        });
+        scheduleStartupProviderAuthRetry(0);
       }
       if (stopped || enginePoolForConfig(config) !== pool || !pool.primaryProcess()?.isAlive()
         || pool.connections().find((connection) => connection.role === "primary")?.generationId !== primary.generationId) {
         throw new Error("Managed engine primary changed during startup");
       }
       managedEngineReady = true;
+      void warmActiveEngineFolder(config, logger, "startup");
     },
     stop: async () => {
       stopped = true;
+      if (startupAuthRetryTimer) clearTimeout(startupAuthRetryTimer);
       let recoveryError: unknown;
       try { await taskRecovery?.stop(); } catch (error) { recoveryError = error; }
       managedDesktopPolicy(config).onChange = undefined;
+      anonymousInference.stop();
       cloudProviderSync.stop();
       await engineV2Preview.stop().catch(() => undefined);
       engineInstanceReaper.close();
@@ -1201,7 +1312,10 @@ export async function startServer(
       invalidateEngineMcpServerState(config, engineMcpServerState);
       watcherHandle.close();
       reloadBaselineRefreshers.delete(config);
+      await stopCloudComputer();
       await server.stop();
+      await closeComputerSharing(config).catch(() => console.warn("[openwork:computers] shutdown cleanup failed"));
+      await closeLocalSandboxRuntime(config).catch(() => console.warn("[openwork:sandbox] shutdown cleanup failed"));
       if (recoveryError) throw recoveryError;
     },
   };
@@ -1215,7 +1329,70 @@ function buildOpencodeProxyUrl(baseUrl: string, path: string, search: string) {
   return target.toString();
 }
 
-export async function proxyOpencodeV2Request(input: {
+async function resolveV2SessionExecutionDirectory(
+  config: ServerConfig,
+  engineV2Preview: EngineV2Preview,
+  workspace: WorkspaceInfo,
+  sessionId: string,
+): Promise<string | null> {
+  if (!sessionId.startsWith("ses_")) return null;
+  const connection = engineV2Preview.connection();
+  if (!connection) return null;
+  const authorization = `Basic ${Buffer.from(`opencode:${connection.password}`).toString("base64")}`;
+  const readNative = async (path: string): Promise<unknown> => {
+    const url = new URL(path, connection.url);
+    url.searchParams.set("location[directory]", workspace.path);
+    const result = await loopbackFetch(url.toString(), { headers: { authorization }, signal: AbortSignal.timeout(10_000) });
+    if (!result.ok) throw new ApiError(result.status, "session_unavailable", "Conversation could not be read");
+    return result.json();
+  };
+  try {
+    const homes = createV2SessionHomes(config, readNative);
+    const session = await readNative(`/api/session/${encodeURIComponent(sessionId)}`);
+    if (await homes.resolve(session) !== await homes.canonical(workspace.path)) return null;
+    return nativeSessionDirectory(session);
+  } catch {
+    return null;
+  }
+}
+
+async function assertSandboxSendReady(config: ServerConfig, method: string, path: string): Promise<void> {
+  const route = decodeURIComponent(path).replace(/^\/opencode2?(?=\/|$)/, "").replace(/\/+$/, "");
+  if (method !== "POST" || !/^\/(?:api\/)?session(?:\/[^/]+\/(?:prompt(?:_async)?|message|command|generate))?$/.test(route)) return;
+  const [desired, applied] = await Promise.all([readSandboxSettings(config), readAppliedSandboxSettings(config)]);
+  if (desired.forceSandbox !== applied.forceSandbox || managedDesktopPolicy(config).projectIsolationTransition()) throw sandboxPolicyPending();
+}
+
+function isV2CurrentTaskRequest(method: string, path: string): boolean {
+  const nativePath = decodeURIComponent(path).replace(/^\/opencode2/, "");
+  if (["GET", "HEAD"].includes(method.toUpperCase())) {
+    return /^\/api\/(?:session\/active|experimental\/job)\/?$/.test(nativePath)
+      || /^\/api\/session\/ses_[A-Za-z0-9_-]+(?:\/message(?:\/msg_[A-Za-z0-9_-]+)?)?\/?$/.test(nativePath);
+  }
+  return method.toUpperCase() === "POST" && /^\/api\/session\/ses_[A-Za-z0-9_-]+\/interrupt\/?$/.test(nativePath);
+}
+
+export async function proxyOpencodeV2Request(input: Parameters<typeof forwardOpencodeV2Request>[0]) {
+  const current = () => {
+    if (!input.resolveConnection) return input;
+    const connection = input.resolveConnection();
+    if (!connection) throw new ApiError(503, "engine_v2_preview_not_running", "The engine is restarting. Retry this request.");
+    return { ...input, connection };
+  };
+  if (["GET", "HEAD"].includes(input.request.method.toUpperCase())) {
+    await input.assertAdmission?.();
+    return forwardOpencodeV2Request(current());
+  }
+  const release = await enterEngineMutation(input.config, "v2", input.request.signal);
+  try {
+    await input.assertAdmission?.();
+    return await forwardOpencodeV2Request(current());
+  } finally { await release(); }
+}
+
+const SESSION_LIST_HOME_CONCURRENCY = 8;
+
+async function forwardOpencodeV2Request(input: {
   actor: Actor;
   config: ServerConfig;
   request: Request;
@@ -1223,25 +1400,51 @@ export async function proxyOpencodeV2Request(input: {
   workspace: WorkspaceInfo;
   proxyPath: string;
   connection: { url: string; username: string; password: string };
-  syncCloudSkills: EngineV2Preview["syncCloudSkills"];
+  resolveConnection?: () => { url: string; username: string; password: string } | undefined;
+  currentTaskAccess?: boolean;
+  assertAdmission?: () => Promise<void>;
+  prepareExecution?: (directory: string) => Promise<void>;
+  reconnectMcp?: (directory: string, name: string) => Promise<void>;
   recoverySignal?: AbortSignal;
+  logWarning?: (message: string, attributes: Record<string, string | null>) => void;
 }): Promise<Response> {
   const method = input.request.method.toUpperCase();
-  const signal = method === "GET"
+  const currentTaskAccess = input.currentTaskAccess === true && isV2CurrentTaskRequest(method, input.proxyPath);
+  const readRequest = method === "GET" || method === "HEAD";
+  const signal = readRequest
     ? input.recoverySignal ? AbortSignal.any([input.request.signal, input.recoverySignal]) : input.request.signal
     : input.recoverySignal;
-  if (method === "GET") signal?.throwIfAborted();
+  if (readRequest) signal?.throwIfAborted();
   if (method !== "GET" && method !== "HEAD") ensureWritable(input.config);
 
   const withoutPrefix = input.proxyPath.slice("/opencode2".length);
   const forwardedPath = withoutPrefix || "/";
-  // Runtime provider configuration contains server-owned credentials. The
-  // renderer uses the catalog/status APIs; it must not read or mutate this file.
-  if (/^\/api\/config(?:\/|$)/.test(decodeURIComponent(forwardedPath))) {
+  const decodedPath = decodeURIComponent(forwardedPath);
+  const disconnectIntegration = method === "DELETE" ? /^\/api\/integration\/([^/]+)\/connections$/.exec(decodedPath)?.[1] : undefined;
+  if (disconnectIntegration && input.actor.type !== "host" && input.actor.scope !== "owner") {
+    throw new ApiError(403, "forbidden", "Only a workspace owner can remove provider credentials");
+  }
+  const credentialDelete = method === "DELETE" ? /^\/api\/credential\/([^/]+)$/.exec(decodedPath) : null;
+  if (/^\/api\/(?:experimental\/)?credential(?:\/|$)/.test(decodedPath) && !credentialDelete) {
+    throw new ApiError(403, "engine_credentials_private", "Provider credentials are private");
+  }
+  if (!readRequest && /^\/api\/integration\/claude-agent(?:\/|$)/.test(decodedPath)) {
+    const body: unknown = await input.request.clone().json().catch(() => null);
+    if (method !== "POST" || decodedPath !== "/api/integration/claude-agent/connect/external"
+      || !isRecord(body) || body.methodID !== "claude-login" || Object.keys(body).length !== 1) {
+      throw new ApiError(400, "invalid_provider_connection", "Use the Claude Code login to connect Claude Agent");
+    }
+  }
+  if (/^\/api\/(?:experimental\/)?config(?:\/|$)/.test(decodeURIComponent(forwardedPath))) {
     throw new ApiError(403, "engine_config_private", "Engine configuration is private");
   }
-  if (method !== "GET" && method !== "HEAD" && /^\/api\/mcp(?:\/|$)/.test(decodeURIComponent(forwardedPath))) {
+  if (method !== "GET" && method !== "HEAD" && /^\/api\/(?:experimental\/)?mcp(?:\/|$)/.test(decodeURIComponent(forwardedPath))) {
     throw new ApiError(403, "engine_mcp_managed", "Manage connections through OpenWork");
+  }
+  const v1Connect = method === "POST" ? /^\/mcp\/([^/]+)\/connect$/.exec(forwardedPath) : null;
+  if (v1Connect?.[1] && input.reconnectMcp) {
+    await input.reconnectMcp(input.workspace.path, decodeURIComponent(v1Connect[1]));
+    return Response.json(true);
   }
   const target = new URL(input.connection.url);
   target.pathname = forwardedPath;
@@ -1250,7 +1453,7 @@ export async function proxyOpencodeV2Request(input: {
     for (const key of [...target.searchParams.keys()]) {
       if (key === "location" || key.startsWith("location[")) target.searchParams.delete(key);
     }
-    target.searchParams.set("location[directory]", input.workspace.path);
+    if (!currentTaskAccess) target.searchParams.set("location[directory]", input.workspace.path);
   }
 
   const headers = new Headers(input.request.headers);
@@ -1259,85 +1462,112 @@ export async function proxyOpencodeV2Request(input: {
   headers.delete("x-openwork-client-id");
   headers.delete("host");
   headers.delete("origin");
+  headers.delete("transfer-encoding");
   headers.set("authorization", `Basic ${Buffer.from(`opencode:${input.connection.password}`).toString("base64")}`);
 
-  // The v2 daemon has a global session namespace: a location query does not
-  // prevent reading a session owned by another workspace. Match the v1 mount's
-  // ownership boundary before forwarding session reads or mutations.
-  const sessionMatch = forwardedPath.match(/^\/api\/session\/([^/]+)(?:\/|$)/);
-  const sessionId = sessionMatch?.[1] ? decodeURIComponent(sessionMatch[1]) : null;
-  if (sessionId?.startsWith("ses_")) {
-    const sessionUrl = new URL(target);
-    sessionUrl.pathname = `/api/session/${encodeURIComponent(sessionId)}`;
-    sessionUrl.search = "";
-    sessionUrl.searchParams.set("location[directory]", input.workspace.path);
-    const sessionHeaders = new Headers(headers);
-    sessionHeaders.delete("content-length");
-    sessionHeaders.delete("transfer-encoding");
-    const sessionResponse = await loopbackFetch(sessionUrl.toString(), {
-      headers: sessionHeaders,
-      signal: method === "GET"
-        ? AbortSignal.any([input.request.signal, AbortSignal.timeout(10_000)])
-        : AbortSignal.timeout(10_000),
+  const engineFetch = async (...args: Parameters<typeof loopbackFetch>): Promise<Response> => {
+    try {
+      return await loopbackFetch(...args);
+    } catch (error) {
+      if (isExpectedRequestCancellation(error, signal)) throw error;
+      if (isEngineConnectionFailure(error)) throw opencodeUnreachableError(error, input.proxyPath);
+      throw error;
+    }
+  };
+
+  const readNative = async (path: string): Promise<unknown> => {
+    const url = new URL(path, input.connection.url);
+    if (!currentTaskAccess) url.searchParams.set("location[directory]", input.workspace.path);
+    const result = await engineFetch(url.toString(), {
+      headers: { authorization: headers.get("authorization") ?? "" },
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
     });
-    if (!sessionResponse.ok) return sanitizeProxyResponse(sessionResponse);
-    const payload: unknown = await sessionResponse.json();
-    const data = isRecord(payload) && isRecord(payload.data) ? payload.data : payload;
-    const session = isRecord(data) && isRecord(data.info) ? data.info : data;
-    const location = isRecord(session) && isRecord(session.location) ? session.location : null;
-    const directory = location && typeof location.directory === "string" ? location.directory : null;
-    const [expected, actual] = await Promise.all([
-      realpath(input.workspace.path).catch(() => input.workspace.path),
-      directory ? realpath(directory).catch(() => directory) : null,
-    ]);
-    if (!actual || actual !== expected) {
+    if (!result.ok && path.startsWith("/api/integration/")) {
+      throw new ApiError(result.status, "provider_unavailable", "Provider connections could not be read");
+    }
+    if (!result.ok) throw new ApiError(result.status, "session_unavailable", "Conversation could not be read");
+    return result.json();
+  };
+  if (disconnectIntegration) {
+    const payload = await readNative(`/api/integration/${encodeURIComponent(disconnectIntegration)}`);
+    const integration = isRecord(payload) && isRecord(payload.data) ? payload.data : null;
+    if (integration?.id !== disconnectIntegration || !Array.isArray(integration.connections)) {
+      throw new ApiError(502, "invalid_engine_response", "The engine did not return the requested provider connections");
+    }
+    for (const connection of integration.connections) {
+      if (!isRecord(connection) || connection.type !== "credential" || (connection.method !== "key" && connection.method !== "oauth")) continue;
+      if (typeof connection.id !== "string" || !connection.id || connection.id === "." || connection.id === "..") {
+        throw new ApiError(502, "invalid_engine_response", "The engine returned an invalid provider credential reference");
+      }
+      const credential = new URL(target);
+      credential.pathname = `/api/credential/${encodeURIComponent(connection.id)}`;
+      const result = await engineFetch(credential.toString(), {
+        method: "DELETE", headers: { authorization: headers.get("authorization") ?? "" }, signal,
+      });
+      if (!result.ok && result.status !== 404) {
+        throw new ApiError(result.status, "provider_disconnect_failed", "The engine could not remove this provider credential");
+      }
+    }
+    return new Response(null, { status: 204 });
+  }
+  if (credentialDelete) {
+    const integration = await readNative("/api/integration/claude-agent");
+    const claude = isRecord(integration) && isRecord(integration.data) ? integration.data : null;
+    const connections = claude?.id === "claude-agent" && Array.isArray(claude.connections) ? claude.connections : [];
+    const owned = connections.some((connection) => isRecord(connection) && connection.type === "credential"
+      && connection.method === "external" && connection.id === credentialDelete[1]);
+    if (!owned) throw new ApiError(403, "engine_credentials_private", "Only Claude Code connection references can be removed here");
+  }
+  const homes = createV2SessionHomes(input.config, readNative);
+  const expectedHome = await homes.canonical(input.workspace.path);
+  const sessionMatch = forwardedPath.match(/^\/api\/(?:experimental\/)?session\/([^/]+)(?:\/|$)/);
+  const sessionId = sessionMatch?.[1] ? decodeURIComponent(sessionMatch[1]) : null;
+  let executionDirectory = input.workspace.path;
+  if (sessionId?.startsWith("ses_")) {
+    const session = await readNative(`/api/session/${encodeURIComponent(sessionId)}`);
+    if (await homes.resolve(session) !== expectedHome) {
       throw new ApiError(404, "session_not_found", "Session not found");
     }
+    executionDirectory = nativeSessionDirectory(session) ?? input.workspace.path;
+    if (!currentTaskAccess) target.searchParams.set("location[directory]", executionDirectory);
   }
 
-  if (method !== "GET" && method !== "HEAD"
-    && decodeURIComponent(forwardedPath).endsWith(`/instructions/entries/${OPENWORK_V2_INSTRUCTION_KEY}`)) {
+  if (method !== "GET" && method !== "HEAD" && [OPENWORK_V2_INSTRUCTION_KEY, OPENWORK_V2_CONFIGURED_INSTRUCTION_KEY]
+    .some((key) => decodeURIComponent(forwardedPath).endsWith(`/instructions/entries/${key}`))) {
     throw new ApiError(403, "engine_instructions_managed", "OpenWork instructions are managed by the server");
   }
 
   if (method === "POST" && sessionId && /^\/api\/session\/[^/]+\/(?:prompt|command|generate)$/.test(forwardedPath)) {
-    // Session ownership was verified above. Replace one native instruction
-    // entry immediately before admission; never append to conversation text.
+    await input.prepareExecution?.(executionDirectory);
     const mcpUrl = new URL(target);
     mcpUrl.pathname = "/api/mcp";
     const internalHeaders = new Headers({ authorization: headers.get("authorization") ?? "", "content-type": "application/json" });
-    const mcpResponse = await loopbackFetch(mcpUrl.toString(), { headers: internalHeaders, signal: AbortSignal.timeout(10_000) });
+    const mcpResponse = await engineFetch(mcpUrl.toString(), { headers: internalHeaders, signal: AbortSignal.timeout(10_000) });
     const mcpPayload: unknown = mcpResponse.ok ? await mcpResponse.json() : null;
     const connectReady = isRecord(mcpPayload) && Array.isArray(mcpPayload.data) && mcpPayload.data.some((entry) =>
       isRecord(entry) && entry.name === "openwork-cloud" && isRecord(entry.status) && entry.status.status === "connected");
-    // Authorized organization skills are materialized fresh as native skills
-    // on every admission. Skills fail closed, the conversation does not: any
-    // Cloud auth/transport failure has already cleared and unregistered the
-    // materialized root, so the prompt is admitted without Cloud skills and the
-    // waiter below confirms none remain in the native registry.
-    let cloudSkills: Awaited<ReturnType<EngineV2Preview["syncCloudSkills"]>>;
-    try {
-      cloudSkills = await input.syncCloudSkills();
-    } catch (error) {
-      if (error instanceof CloudNativeSkillSyncError) throw new ApiError(502, error.code, error.message);
-      throw new ApiError(502, "cloud_skill_sync_failed", "OpenWork Cloud skills could not be synchronized");
-    }
-    if (cloudSkills.failure) {
-      console.warn(`[openwork-server] Cloud skills unavailable for this turn (${cloudSkills.failure}); admitting without Cloud skills`);
-    }
-    const skillUrl = new URL(target);
-    skillUrl.pathname = "/api/skill";
-    await waitForOpenWorkV2Skills(input.workspace.path, async () => {
-      const response = await loopbackFetch(skillUrl.toString(), { headers: internalHeaders, signal: AbortSignal.timeout(5_000) });
-      if (!response.ok) throw new ApiError(502, "engine_skill_sync_failed", "Native skills are unavailable");
-      return response.json();
-    }, cloudSkills);
-    const value = buildOpenWorkV2Instructions(connectReady);
-    const instructionUrl = new URL(target);
-    instructionUrl.pathname = `/api/session/${encodeURIComponent(sessionId)}/instructions/entries/${OPENWORK_V2_INSTRUCTION_KEY}`;
-    const synced = await loopbackFetch(instructionUrl.toString(), {
-      method: "PUT", headers: internalHeaders, body: JSON.stringify({ value }), signal: AbortSignal.timeout(15_000),
-    });
+    const [runtimeConfig, officeVisualReview] = await Promise.all([
+      readGlobalRuntimeOpencodeConfig(input.config),
+      managedDesktopPolicy(input.config).officeVisualReviewEnabled(),
+    ]);
+    const value = buildOpenWorkV2Instructions(connectReady, runtimeConfig.managedPrompt, officeVisualReview);
+    const configured = ENGINE_IGNORES_CONFIGURED_INSTRUCTIONS
+      ? await readConfiguredInstructions(input.workspace.path).catch(() => undefined)
+      : null;
+    const entryUrl = (key: string) => {
+      const url = new URL(target);
+      url.pathname = `/api/experimental/session/${encodeURIComponent(sessionId)}/instructions/entries/${key}`;
+      return url.toString();
+    };
+    const [synced] = await Promise.all([
+      engineFetch(entryUrl(OPENWORK_V2_INSTRUCTION_KEY), {
+        method: "PUT", headers: internalHeaders, body: JSON.stringify({ value }), signal: AbortSignal.timeout(15_000),
+      }),
+      configured !== undefined && engineFetch(entryUrl(OPENWORK_V2_CONFIGURED_INSTRUCTION_KEY), configured === null
+        ? { method: "DELETE", headers: internalHeaders, signal: AbortSignal.timeout(15_000) }
+        : { method: "PUT", headers: internalHeaders, body: JSON.stringify({ value: configured }), signal: AbortSignal.timeout(15_000) })
+        .catch(() => null),
+    ]);
     if (!synced.ok) throw new ApiError(502, "engine_instruction_sync_failed", "OpenWork instructions could not be updated");
   }
 
@@ -1355,32 +1585,25 @@ export async function proxyOpencodeV2Request(input: {
       }
     }
     if (!isRecord(sessionInput)) throw new ApiError(400, "invalid_body", "Expected a JSON object");
-    // Unlike reads, v2 session creation binds its location from the body.
     body = JSON.stringify({ ...sessionInput, location: { directory: input.workspace.path } });
     headers.delete("content-length");
     headers.set("content-type", "application/json");
   }
-  const response = await loopbackFetch(target.toString(), { method, headers, body, signal });
+  const response = await engineFetch(target.toString(), { method, headers, body, signal });
   if (method === "GET" && /^\/api\/skill(?:\/|$)/.test(decodeURIComponent(forwardedPath))
     && input.actor.scope !== "owner" && response.ok) {
-    // A shared client token is not authorization to bulk-read the owner's Cloud
-    // instructions. Keep metadata for selection, just like the Connect catalog;
-    // bodies and private materialization paths stay on the owner/engine side.
-    // Internal watcher/admission reads above deliberately do not use this projection.
     const payload: unknown = await response.json();
     const raw = isRecord(payload) && "data" in payload ? payload.data : payload;
     const publicSkill = (value: unknown) => {
       if (!isRecord(value) || typeof value.id !== "string") {
         throw new ApiError(502, "invalid_engine_response", "Invalid skill metadata");
       }
-      if (!value.id.startsWith(CLOUD_NATIVE_SKILL_ID_PREFIX)) return value;
+      if (!value.id.startsWith("openwork-cloud-")) return value;
       return Object.fromEntries(Object.entries(value).filter(([key]) => ["id", "name", "description", "slash"].includes(key)));
     };
     return jsonResponse({ data: Array.isArray(raw) ? raw.map(publicSkill) : publicSkill(raw) });
   }
   if (method === "GET" && /^\/api\/provider(?:\/|$)/.test(decodeURIComponent(forwardedPath)) && response.ok) {
-    // Provider.Info includes request settings/headers, which may contain the
-    // mirrored server-owned key. Clients only need public catalog metadata.
     const payload: unknown = await response.json();
     const raw = isRecord(payload) && "data" in payload ? payload.data : payload;
     const publicProvider = (value: unknown) => {
@@ -1393,8 +1616,6 @@ export async function proxyOpencodeV2Request(input: {
     return jsonResponse({ data });
   }
   if (method === "GET" && /^\/api\/model(?:\/|$)/.test(decodeURIComponent(forwardedPath)) && response.ok) {
-    // Model overrides and variants can carry credentials too. Keep only the
-    // metadata needed for selection; request settings remain inside the engine.
     const payload: unknown = await response.json();
     const raw = isRecord(payload) && "data" in payload ? payload.data : payload;
     const publicModel = (value: unknown) => {
@@ -1406,7 +1627,6 @@ export async function proxyOpencodeV2Request(input: {
         "id", "modelID", "providerID", "canonical", "family", "name", "package",
         "capabilities", "time", "cost", "status", "enabled", "limit",
       ].includes(key)));
-      // The picker needs opaque variant IDs, never their provider settings.
       const variants = (Array.isArray(value.variants) ? value.variants : []).flatMap((variant) =>
         isRecord(variant) && typeof variant.id === "string" ? [{ id: variant.id }] : []);
       return { ...metadata, variants };
@@ -1414,7 +1634,6 @@ export async function proxyOpencodeV2Request(input: {
     return jsonResponse({ data: Array.isArray(raw) ? raw.map(publicModel) : publicModel(raw) });
   }
   if (method === "GET" && /^\/api\/event\/*$/.test(decodeURIComponent(forwardedPath)) && response.ok && response.body) {
-    const expected = await realpath(input.workspace.path);
     const frames = new BoundedSseFrameBuffer();
     const encoder = new TextEncoder();
     const scopedBody = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
@@ -1430,30 +1649,35 @@ export async function proxyOpencodeV2Request(input: {
           if (typeof payload === "string") {
             try { payload = JSON.parse(payload); } catch { continue; }
           }
-          // v2 execution lifecycle events omit location. Resolve their session
-          // through the daemon before forwarding; the event's session ID alone
-          // is not proof of workspace ownership.
-          if (isRecord(payload) && payload.location === undefined
-            && typeof payload.type === "string"
-            && /^session\.execution\.(started|succeeded|failed|interrupted)$/.test(payload.type)
-            && isRecord(payload.data) && typeof payload.data.sessionID === "string"
-            && payload.data.sessionID.startsWith("ses_")) {
-            const sessionUrl = new URL(input.connection.url);
-            sessionUrl.pathname = `/api/session/${encodeURIComponent(payload.data.sessionID)}`;
-            const ownedSession: unknown = await loopbackFetch(sessionUrl.toString(), {
-              headers: { authorization: `Basic ${Buffer.from(`opencode:${input.connection.password}`).toString("base64")}` },
-              signal: AbortSignal.any([input.request.signal, AbortSignal.timeout(5_000)]),
-            }).then(async (result) => result.ok ? result.json() : null).catch(() => null);
-            const data = isRecord(ownedSession) && isRecord(ownedSession.data) ? ownedSession.data : ownedSession;
-            const session = isRecord(data) && isRecord(data.info) ? data.info : data;
-            if (isRecord(session) && isRecord(session.location)) {
-              payload = { ...payload, location: session.location };
-              scopedFrame = `data: ${JSON.stringify(payload)}`;
+          const eventData = isRecord(payload) && isRecord(payload.data) ? payload.data : null;
+          const eventOwner = isRecord(payload) && payload.type === "form.created" && isRecord(eventData?.form)
+            ? eventData.form : eventData;
+          const eventSessionId = eventOwner && typeof eventOwner.sessionID === "string" ? eventOwner.sessionID : null;
+          if (isRecord(payload) && eventSessionId?.startsWith("ses_")) {
+            let home = await homes.stored(eventSessionId);
+            if (payload.type === "session.created" && eventData && isRecord(eventData.location)
+              && typeof eventData.location.directory === "string") {
+              const parent = typeof eventData.parentID === "string"
+                ? await homes.resolve(await readNative(`/api/session/${encodeURIComponent(eventData.parentID)}`)) : null;
+              home = await homes.created(eventSessionId, parent ?? eventData.location.directory);
             }
+            if (!home && payload.type !== "session.deleted") {
+              try { home = await homes.resolve(await readNative(`/api/session/${encodeURIComponent(eventSessionId)}`)); }
+              catch (error) {
+                if (error instanceof ApiError && error.status === 404) continue;
+                throw error;
+              }
+            }
+            if (home !== expectedHome) continue;
+            payload = { ...payload, data: { ...eventData, openworkHomeDirectory: home },
+              openworkWorkingLocation: payload.location,
+              location: { directory: input.workspace.path } };
+            scopedFrame = `data: ${JSON.stringify(payload)}`;
+          } else {
+            const location = isRecord(payload) && isRecord(payload.location) ? payload.location : null;
+            const directory = location && typeof location.directory === "string" ? location.directory : null;
+            if (!directory || await homes.canonical(directory) !== expectedHome) continue;
           }
-          const location = isRecord(payload) && isRecord(payload.location) ? payload.location : null;
-          const directory = location && typeof location.directory === "string" ? location.directory : null;
-          if (!directory || await realpath(directory).catch(() => null) !== expected) continue;
           controller.enqueue(encoder.encode(`${scopedFrame}\n\n`));
         }
       },
@@ -1461,38 +1685,127 @@ export async function proxyOpencodeV2Request(input: {
     const responseHeaders = new Headers(response.headers);
     responseHeaders.delete("content-length");
     responseHeaders.delete("content-encoding");
-    return sanitizeProxyResponse(new Response(scopedBody, { status: response.status, headers: responseHeaders }));
+    const liveBody = withSseHeartbeat(scopedBody, engineEventStreamHeartbeatIntervalMs());
+    return sanitizeProxyResponse(new Response(liveBody, { status: response.status, headers: responseHeaders }));
+  }
+  const pendingKind = /^\/api\/form\/?$/.test(forwardedPath) ? "form"
+    : /^\/api\/permission\/request\/?$/.test(forwardedPath) ? "permission" : undefined;
+  if (method === "GET" && pendingKind && response.ok) {
+    const payload: unknown = await response.json();
+    if (!isRecord(payload) || !Array.isArray(payload.data)) {
+      throw new ApiError(502, "invalid_engine_response", "Invalid pending request list");
+    }
+    const owned = new Set<string>();
+    const moved = new Set<string>();
+    const cursors = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const query = new URLSearchParams({ limit: "200", ...(cursor ? { cursor } : {}) });
+      const page = await readNative(`/api/session?${query}`);
+      if (!isRecord(page) || !Array.isArray(page.data)) {
+        throw new ApiError(502, "invalid_engine_response", "Invalid session list response");
+      }
+      for (const value of page.data) {
+        const session = nativeSession(value);
+        if (typeof session?.id !== "string") continue;
+        let home: string | null;
+        try { home = await homes.resolve(value); }
+        catch (error) {
+          if (signal?.aborted) throw error;
+          continue;
+        }
+        if (home !== expectedHome) continue;
+        owned.add(session.id);
+        const directory = nativeSessionDirectory(value);
+        if (directory && await homes.canonical(directory) !== expectedHome) moved.add(session.id);
+      }
+      const next = isRecord(page.cursor) ? page.cursor.next : undefined;
+      if (!page.data.length || next === undefined || next === null) break;
+      if (typeof next !== "string" || cursors.has(next)) {
+        throw new ApiError(502, "invalid_engine_response", "Invalid session list cursor");
+      }
+      cursors.add(next);
+      cursor = next;
+    } while (cursor);
+    const pending = new Map<string, unknown>();
+    const include = (items: unknown[], sessionId?: string) => {
+      for (const item of items) {
+        if (!isRecord(item) || typeof item.id !== "string" || typeof item.sessionID !== "string") continue;
+        if (sessionId ? item.sessionID !== sessionId : item.sessionID !== "global" && !owned.has(item.sessionID)) continue;
+        pending.set(item.id, item);
+      }
+    };
+    include(payload.data);
+    for (const id of moved) {
+      let result: unknown;
+      try { result = await readNative(`/api/session/${encodeURIComponent(id)}/${pendingKind}`); }
+      catch (error) {
+        if (signal?.aborted) throw error;
+        if (error instanceof ApiError) continue;
+        throw error;
+      }
+      if (!isRecord(result) || !Array.isArray(result.data)) {
+        throw new ApiError(502, "invalid_engine_response", "Invalid session pending requests");
+      }
+      include(result.data, id);
+    }
+    return jsonResponse({ ...payload, data: [...pending.values()] });
   }
   if (method === "GET" && forwardedPath === "/api/session" && response.ok) {
     const payload: unknown = await response.json();
     const data = isRecord(payload) && "data" in payload ? payload.data : payload;
     const items = Array.isArray(data) ? data : isRecord(data) && Array.isArray(data.items) ? data.items : null;
     if (!items) throw new ApiError(502, "invalid_engine_response", "Invalid session list response");
-    const directories = new Map<string, Promise<string>>();
-    const resolveDirectory = (directory: string) => {
-      let resolved = directories.get(directory);
-      if (!resolved) {
-        resolved = realpath(directory).catch(() => directory);
-        directories.set(directory, resolved);
+    const results: unknown[] = new Array(items.length).fill(null);
+    let nextIndex = 0;
+    const resolveNext = async (): Promise<void> => {
+      while (nextIndex < items.length) {
+        const index = nextIndex++;
+        const item: unknown = items[index];
+        try {
+          results[index] = await homes.resolve(item) === expectedHome ? await homes.project(item) : null;
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          const session = nativeSession(item);
+          input.logWarning?.("Left an unreadable chat out of the v2 session list", {
+            sessionId: typeof session?.id === "string" ? session.id : null,
+            workspaceId: input.workspace.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
-      return resolved;
     };
-    const expected = await resolveDirectory(input.workspace.path);
-    const scoped = (await Promise.all(items.map(async (item: unknown) => {
-      const session = isRecord(item) && isRecord(item.info) ? item.info : item;
-      const location = isRecord(session) && isRecord(session.location) ? session.location : null;
-      const directory = location && typeof location.directory === "string" ? location.directory : null;
-      if (!directory) return null;
-      const actual = await resolveDirectory(directory);
-      return actual === expected ? item : null;
-    }))).filter((item) => item !== null);
+    await Promise.all(Array.from({ length: Math.min(SESSION_LIST_HOME_CONCURRENCY, items.length) }, resolveNext));
     signal?.throwIfAborted();
+    const scoped = results.filter((item) => item !== null);
     const scopedData = isRecord(data) ? { ...data, items: scoped } : scoped;
     const scopedPayload = isRecord(payload) && "data" in payload ? { ...payload, data: scopedData } : scopedData;
     const responseHeaders = new Headers(response.headers);
     responseHeaders.delete("content-length");
     responseHeaders.delete("content-encoding");
     return sanitizeProxyResponse(new Response(JSON.stringify(scopedPayload), { status: response.status, headers: responseHeaders }));
+  }
+  if (response.ok && method === "GET" && forwardedPath === "/api/session/active") {
+    const payload: unknown = await response.json();
+    const data = isRecord(payload) && isRecord(payload.data) ? payload.data : {};
+    const entries = await Promise.all(Object.entries(data).map(async ([id, status]) => {
+      try {
+        const home = await homes.stored(id) ?? await homes.resolve(await readNative(`/api/session/${encodeURIComponent(id)}`));
+        return home === expectedHome ? [id, status] : null;
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        return null;
+      }
+    }));
+    return jsonResponse({ data: Object.fromEntries(entries.filter(entry => entry !== null)) });
+  }
+  if (response.ok && ((method === "GET" && forwardedPath === `/api/session/${sessionId}`)
+    || (method === "POST" && (forwardedPath === "/api/session" || forwardedPath.endsWith("/fork"))))) {
+    const payload: unknown = await response.json();
+    const session = nativeSession(payload);
+    if (method === "POST" && typeof session?.id === "string") await homes.created(session.id, expectedHome);
+    const data = isRecord(payload) && "data" in payload ? payload.data : payload;
+    return jsonResponse({ data: await homes.project(data) });
   }
   return sanitizeProxyResponse(response);
 }
@@ -1557,7 +1870,7 @@ export function createWorkspaceOpencodeClient(
   workspace: WorkspaceInfo,
   options?: { boundedDiagnosticsReads?: boolean; sessionId?: string },
 ) {
-  const poolRoute = workspace.workspaceType === "remote" || !options?.sessionId
+  const poolRoute = !options?.sessionId
     ? null
     : enginePoolForConfig(config)?.routeRequest("GET", `/session/${encodeURIComponent(options.sessionId)}`) ?? null;
   const connection = poolRoute
@@ -1574,16 +1887,22 @@ export function createWorkspaceOpencodeClient(
     });
   }
   const directory = resolveOpencodeDirectory(workspace);
-  touchEngineWorkspaceInstance(config, workspace, baseUrl);
   const baseFetch = directory ? createOpencodeDirectoryFetch(directory) : globalThis.fetch;
   const clientFetch = options?.boundedDiagnosticsReads
     ? createAgentDiagnosticsEngineFetch(baseFetch)
     : directory ? baseFetch : undefined;
 
+  const transport = clientFetch ?? globalThis.fetch;
+  const guardedFetch: typeof fetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const policy = managedDesktopPolicy(config);
+    if (await policy.requiresSandbox()) await policy.assertHostExecution();
+    touchEngineWorkspaceInstance(config, workspace, baseUrl);
+    return transport(input, init);
+  }, { preconnect: transport.preconnect });
   return createOpencodeClient({
     baseUrl,
     ...(directory ? { directory } : {}),
-    ...(clientFetch ? { fetch: clientFetch } : {}),
+    fetch: guardedFetch,
     ...(connection.authHeader ? { headers: { Authorization: connection.authHeader } } : {}),
   });
 }
@@ -1592,6 +1911,7 @@ export function unwrapOpencodeResult<T, E>(result: OpencodeClientResult<T, E>, p
   if (result.data != null) {
     return result.data;
   }
+  if (result.error instanceof ApiError) throw result.error;
   if (result.error === undefined) {
     throw new ApiError(502, "opencode_empty_response", "OpenCode returned an empty response", { path });
   }
@@ -1601,6 +1921,8 @@ export function unwrapOpencodeResult<T, E>(result: OpencodeClientResult<T, E>, p
       path,
     });
   }
+  const configError = opencodeConfigApiError(result.error, path);
+  if (configError) throw configError;
   throw new ApiError(502, "opencode_request_failed", "OpenCode request failed", {
     status: result.response.status,
     body: result.error,
@@ -1608,36 +1930,84 @@ export function unwrapOpencodeResult<T, E>(result: OpencodeClientResult<T, E>, p
   });
 }
 
-async function validateEngineRequestBody(request: Request): Promise<void> {
+async function validateEngineRequestBody(request: Request): Promise<unknown> {
   if (["GET", "HEAD", "OPTIONS"].includes(request.method) || !request.body) return;
   const text = await request.clone().text();
   if (!text.trim()) return;
-  try { JSON.parse(text); }
+  try { return JSON.parse(text); }
   catch { throw new ApiError(400, "invalid_request", "Expected a JSON request body."); }
 }
 
-export async function proxyOpencodeRequest(input: {
+async function refreshV1FileBackedProvider(
+  config: ServerConfig,
+  workspace: WorkspaceInfo,
+  model: unknown,
+): Promise<void> {
+  if (workspace.workspaceType !== "local" || hasExternalOpencode(config)) return;
+  if (!isRecord(model) || typeof model.providerID !== "string" || typeof model.modelID !== "string") return;
+  const { providerID, modelID } = model;
+  const directory = resolveOpencodeDirectory(workspace);
+  if (!directory || !await hasReadyFileBackedProviderEndpoint(directory, providerID)) return;
+  await withEngineDirectoryFence(config, workspace, async () => {
+    const client = createWorkspaceOpencodeClient(config, workspace);
+    const result = await client.config.providers({}, { signal: AbortSignal.timeout(3_000) }).catch(() => null);
+    const current = result?.data?.providers.find(provider => provider.id === providerID);
+    if (!current || current.options?.baseURL !== "" || !Object.hasOwn(current.models, modelID)) return;
+    const outcome = await reloadOpencodeEngine(config, workspace, undefined, {
+      manual: true, reason: "file_backed_provider_endpoint", awaitPostRefreshSync: false,
+    });
+    if (!rolloverOutcomeApplied(outcome)) {
+      throw new ApiError(503, "provider_config_reload_pending", "OpenCode is still applying this provider’s endpoint. Try sending again in a moment.");
+    }
+  });
+}
+
+export async function proxyOpencodeRequest(input: Parameters<typeof forwardOpencodeRequest>[0] & { requestBody?: unknown }) {
+  const path = decodeURIComponent(input.proxyPath ?? input.url.pathname);
+  const assertSendReady = () => assertSandboxSendReady(input.config, input.request.method, path);
+  await assertSendReady();
+  await managedDesktopPolicy(input.config).assertLegacyExecutionRequest(input.request, path);
+  if (["GET", "HEAD"].includes(input.request.method.toUpperCase())) return forwardOpencodeRequest(input);
+  const release = await enterEngineMutation(input.config, "v1", input.request.signal);
+  try {
+    await assertSendReady();
+    const chatMutation = /\/(?:session|experimental\/session)(?:\/|$)/.test(path)
+      && !/\/session\/[^/]+\/abort\/?$/.test(path);
+    if (chatMutation && !hasExternalOpencode(input.config) && await originalHistoryUsesV2(input.config)) {
+      throw new ApiError(409, "engine_v1_history_adopted", "This history is owned by OpenCode v2. Continue the chat on v2 so new messages stay readable.");
+    }
+    if (input.workspace && input.request.method === "POST" && isRecord(input.requestBody)
+      && /^\/session\/[^/]+\/(?:message|prompt_async)$/.test(normalizeOpencodeProxyPath(path))) {
+      ensureWritable(input.config);
+      await refreshV1FileBackedProvider(input.config, input.workspace, input.requestBody.model);
+    }
+    return await forwardOpencodeRequest(input, async () => {
+      await assertSendReady();
+      await managedDesktopPolicy(input.config).assertLegacyExecutionRequest(input.request, path);
+    });
+  } finally { await release(); }
+}
+
+async function forwardOpencodeRequest(input: {
   config: ServerConfig;
   request: Request;
   url: URL;
   workspace?: WorkspaceInfo;
   proxyPath?: string;
   recoverySignal?: AbortSignal;
-}) {
+}, beforeForward?: () => Promise<void>) {
   const workspace = input.workspace;
   const proxyPath = input.proxyPath ?? input.url.pathname;
   const method = input.request.method.toUpperCase();
-  const signal = method === "GET"
+  const readRequest = method === "GET" || method === "HEAD";
+  const signal = readRequest
     ? input.recoverySignal ? AbortSignal.any([input.request.signal, input.recoverySignal]) : input.request.signal
     : input.recoverySignal;
-  if (method === "GET") signal?.throwIfAborted();
-  // The wrapper routes enforced the server read-only mode via ensureWritable;
-  // native proxy writes must honor the same guard so a read-only server never
-  // forwards mutations to the engine.
+  if (readRequest) signal?.throwIfAborted();
   if (method !== "GET" && method !== "HEAD") {
     ensureWritable(input.config);
   }
-  const pool = workspace?.workspaceType === "remote" ? null : enginePoolForConfig(input.config);
+  const pool = enginePoolForConfig(input.config);
   const route = pool?.routeRequest(method, proxyPath) ?? null;
   const baseUrl = route?.target.baseUrl ??
     (workspace ? resolveWorkspaceOpencodeConnection(input.config, workspace).baseUrl?.trim() ?? "" : "");
@@ -1651,6 +2021,7 @@ export async function proxyOpencodeRequest(input: {
   headers.delete("x-openwork-client-id");
   headers.delete("host");
   headers.delete("origin");
+  headers.delete("transfer-encoding");
 
   const directory = workspace ? resolveOpencodeDirectory(workspace) : null;
   let search = input.url.search;
@@ -1669,17 +2040,12 @@ export async function proxyOpencodeRequest(input: {
 
   if (workspace) touchEngineWorkspaceInstance(input.config, workspace, baseUrl);
 
-  // Buffer the request body so it can be forwarded reliably across Node.js
-  // stream boundaries (Readable.toWeb streams from the HTTP adapter aren't
-  // always accepted directly by Node's global fetch as a body).
   const body = method === "GET" || method === "HEAD"
     ? undefined
     : await input.request.arrayBuffer().then((buf) => (buf.byteLength > 0 ? buf : undefined));
+  if (beforeForward) await beforeForward();
   if (pool && method === "GET" && isEngineEventPath(proxyPath)) {
-    // An open engine event stream means this workspace is visible somewhere in
-    // the UI; hold its instance so the idle reaper leaves it alone until the
-    // stream's client goes away.
-    const releaseStreamHold = workspace && workspace.workspaceType !== "remote" && directory
+    const releaseStreamHold = workspace && directory
       ? engineInstanceReaperForConfig(input.config)?.holdStream({
           directory,
           workspaceId: workspace.id,
@@ -1699,8 +2065,6 @@ export async function proxyOpencodeRequest(input: {
         headers,
         clientSignal: input.request.signal,
       });
-      // A non-stream response completes immediately; holding it would leak
-      // across every client retry.
       if (releaseStreamHold && (!response.ok || !response.body)) releaseStreamHold();
       return response;
     } catch (error) {
@@ -1719,7 +2083,6 @@ export async function proxyOpencodeRequest(input: {
     });
   }
   const targetUrl = buildOpencodeProxyUrl(baseUrl, proxyPath, search);
-  // Managed OpenCode proxy traffic is loopback/engine I/O; keep streaming on Node fetch.
   if (isSessionCommandProxyRequest(method, proxyPath)) {
     const commandAdmission = commandAdmissionFromBody(body);
     if (commandAdmission) {
@@ -1745,7 +2108,6 @@ export async function proxyOpencodeRequest(input: {
       enginePoolForConfig(input.config)?.reportRequestSuccess(baseUrl);
     }).catch((error: unknown) => {
       if (workspace) enginePoolForConfig(input.config)?.reportRequestFailure(baseUrl, error, workspace);
-      // Command failures are surfaced through the OpenCode event stream.
     });
     return jsonResponse({ ok: true, accepted: true });
   }
@@ -1755,7 +2117,7 @@ export async function proxyOpencodeRequest(input: {
       response = await loopbackFetch(targetUrl, { method, headers, body, signal });
       enginePoolForConfig(input.config)?.reportRequestSuccess(baseUrl);
     } catch (error) {
-      if (method === "GET" && isExpectedRequestCancellation(error, signal)) throw error;
+      if (readRequest && isExpectedRequestCancellation(error, signal)) throw error;
       if (workspace) enginePoolForConfig(input.config)?.reportRequestFailure(baseUrl, error, workspace);
       if (isEngineConnectionFailure(error)) throw opencodeUnreachableError(error, proxyPath);
       throw error;
@@ -1770,7 +2132,7 @@ export async function proxyOpencodeRequest(input: {
           { method, headers: fallbackHeaders, body, signal },
         );
       } catch (error) {
-        if (method === "GET" && isExpectedRequestCancellation(error, signal)) throw error;
+        if (readRequest && isExpectedRequestCancellation(error, signal)) throw error;
         if (workspace) enginePoolForConfig(input.config)?.reportRequestFailure(route.fallback.baseUrl, error, workspace);
         if (isEngineConnectionFailure(error)) throw opencodeUnreachableError(error, proxyPath);
         throw error;
@@ -1781,7 +2143,14 @@ export async function proxyOpencodeRequest(input: {
     return sanitizeProxyResponse(response);
   };
 
-  return forward();
+  const stoppedSession = method === "POST" ? /^\/session\/([^/]+)\/abort$/.exec(normalizeOpencodeProxyPath(proxyPath))?.[1] : undefined;
+  const releaseStop = directory && stoppedSession
+    ? beginOpencodeStop(input.config, directory, decodeURIComponent(stoppedSession)) : undefined;
+  try {
+    return await forward();
+  } finally {
+    releaseStop?.();
+  }
 }
 
 function isEngineEventPath(proxyPath: string): boolean {
@@ -1854,6 +2223,12 @@ async function proxyEngineAggregateRead(input: {
       if (isRecord(result.payload)) Object.assign(merged, result.payload);
     }
     return jsonResponse(merged);
+  }
+
+  const path = normalizeOpencodeProxyPath(input.proxyPath);
+  if ((path === "/question" || path === "/permission") && settled.some((entry) =>
+    entry.status === "rejected" || !entry.value.response.ok || !Array.isArray(entry.value.payload))) {
+    throw new ApiError(502, "opencode_unreachable", "Could not read pending requests from every OpenCode engine");
   }
 
   for (const result of results) {
@@ -1932,8 +2307,6 @@ function mergedEventBody(input: {
             if (chunk.done) break;
             const parsed = frameBuffer.push(chunk.value);
             if (parsed.frames.length > 0) {
-              // Parsing every event on the main event loop competes with the
-              // history reads it also serves; only a rollover needs the payload.
               const mode = input.pool.eventForwardMode(entry.connection.generationId);
               for (const frame of parsed.frames) {
                 const forward = mode === "forward"
@@ -1942,27 +2315,17 @@ function mergedEventBody(input: {
               }
             }
             if (parsed.overflow) {
-              // A frame that never terminates would buffer without bound;
-              // drop this connection and let the client reconnect.
               await entry.reader.cancel(new Error("SSE frame exceeded the size limit")).catch(() => undefined);
               break;
             }
           }
         } catch {
-          // A generation flip intentionally aborts these readers. The client
-          // reconnects and the next stream fans in every live generation.
         } finally {
           entry.reader.releaseLock();
           finish();
         }
       };
       for (const entry of readers) void pump(entry);
-      // A data-bearing heartbeat, not an SSE comment: SSE parsers only yield
-      // frames with data lines, so a `: ping` comment can keep middleboxes
-      // happy but is invisible to the client's stream-staleness tracking. The
-      // heartbeat lets a quiet-but-healthy stream attest liveness instead of
-      // being aborted as stale, and makes a silent half-open socket
-      // detectable within one stale window.
       pingTimer = setInterval(() => {
         if (!closed && !cancelled) controller.enqueue(encoder.encode(`data: {"type":"server.heartbeat"}\n\n`));
       }, engineEventStreamHeartbeatIntervalMs());
@@ -1979,16 +2342,11 @@ function mergedEventBody(input: {
   });
 }
 
-// Read lazily so tests can shrink the deadline at runtime. Matches the 5s
-// bound proxyEngineAggregateRead puts on its per-connection fan-out.
 function engineEventStreamEstablishTimeoutMs(): number {
   const parsed = Number(process.env.OPENWORK_ENGINE_EVENT_ESTABLISH_TIMEOUT_MS ?? "5000");
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 5_000;
 }
 
-// 15s keeps two heartbeats inside the renderer's 30s stale-stream window, so
-// one lost beat never churns a healthy connection. Read lazily so tests can
-// shrink the interval at runtime.
 function engineEventStreamHeartbeatIntervalMs(): number {
   const parsed = Number(process.env.OPENWORK_ENGINE_EVENT_HEARTBEAT_MS ?? "15000");
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 15_000;
@@ -2004,11 +2362,6 @@ async function proxyEngineEventStreams(input: {
 }): Promise<Response> {
   const lease = input.pool.openEventProxy(input.clientSignal);
   const settled = await Promise.allSettled(input.connections.map(async (connection) => {
-    // Bound establishment (headers) only: a connection that accepts the
-    // socket but never answers must not stall the whole fan-out. The timer is
-    // cleared as soon as the response resolves so the long-lived body stream
-    // itself is never put on a deadline; lease aborts tear the body down
-    // through the merged-stream reader cancellation instead.
     const establish = new AbortController();
     const onLeaseAbort = () => establish.abort(lease.signal.reason);
     lease.signal.addEventListener("abort", onLeaseAbort, { once: true });
@@ -2034,8 +2387,6 @@ async function proxyEngineEventStreams(input: {
     .filter((entry): entry is PromiseFulfilledResult<{ connection: EnginePoolConnection; response: Response }> =>
       entry.status === "fulfilled")
     .map((entry) => entry.value);
-  // Established fetches are no longer tied to any abort signal, so bodies the
-  // merged stream will not own must be cancelled here instead of leaking.
   const discard = (entries: Array<{ response: Response }>) => {
     for (const entry of entries) void entry.response.body?.cancel().catch(() => undefined);
   };
@@ -2068,13 +2419,6 @@ async function proxyEngineEventStreams(input: {
   });
 }
 
-/**
- * Strip hop-by-hop and transport-level headers that Bun's native fetch keeps
- * in the upstream response even after it has already decoded the body for us.
- * Without this the browser sees `content-encoding: gzip` on a plain-text
- * payload and bails out with ERR_CONTENT_DECODING_FAILED, breaking any UI
- * code that reaches through /opencode/* (including session.create).
- */
 function sanitizeProxyResponse(response: Response): Response {
   const headers = new Headers(response.headers);
   headers.delete("content-encoding");
@@ -2238,16 +2582,9 @@ function resolveInboxMaxBytes(): number {
   if (Number.isFinite(parsed) && parsed > 0) {
     return Math.trunc(parsed);
   }
-  // Generous default: the composer no longer caps attachment sizes, so large
-  // uploads should be bounded here (memory: formData buffers the body) and by
-  // downstream provider/tool limits rather than an arbitrary small cap.
-  return 250_000_000;
+  return 10_000_000_000;
 }
 
-// Dev-only log sink target. When OPENWORK_DEV_LOG_FILE is set to a path, the
-// /dev/log endpoint accepts JSON payloads and appends them to that file so an
-// operator can `tail -f` the file to see live browser activity. Returning null
-// disables the endpoint entirely.
 function resolveDevLogPath(): string | null {
   const raw = (process.env.OPENWORK_DEV_LOG_FILE ?? "").trim();
   return raw.length > 0 ? raw : null;
@@ -2255,6 +2592,7 @@ function resolveDevLogPath(): string | null {
 
 function resolveBrowserProvider(): Capabilities["toolProviders"]["browser"] {
   const raw = (process.env.OPENWORK_BROWSER_PROVIDER ?? "").trim().toLowerCase();
+  if (raw === "sandbox-interactive") return { enabled: true, placement: "in-sandbox", mode: "interactive" };
   if (raw === "sandbox-headless") {
     return { enabled: true, placement: "in-sandbox", mode: "headless" };
   }
@@ -2432,33 +2770,66 @@ function createRoutes(
   cloudProviderSync: CloudProviderSync,
   engineV2Preview: EngineV2Preview,
   isReady: () => boolean,
+  anonymousInference: AnonymousInferenceService,
+  fileSendApprovals: FileSendApprovals,
 ): Route[] {
   const routes: Route[] = [];
-  // A rollover-capable pool can apply this immediately without disposing
-  // the generation that owns live sessions. Legacy/external engines keep
-  // the established busy deferral.
+  const claudeCodeLogin = createClaudeCodeLogin({ env: inheritedEngineEnv(undefined) });
+  addRoute(routes, "GET", "/anonymous-inference/status", "client", async () =>
+    jsonResponse(await anonymousInference.status()));
+  for (const action of ["preflight", "refresh"]) {
+    addRoute(routes, "POST", `/anonymous-inference/${action}`, "client", async (ctx) => {
+      requireClientScope(ctx, "collaborator");
+      return jsonResponse(await anonymousInference.preflight());
+    });
+  }
+  addRoute(routes, "GET", "/anonymous-inference/v1/models", "none", (ctx) =>
+    anonymousInference.handle(ctx.request, "models"));
+  addRoute(routes, "POST", "/anonymous-inference/v1/chat/completions", "none", (ctx) =>
+    anonymousInference.handle(ctx.request, "chat/completions"));
+  addRoute(routes, "POST", "/anonymous-inference/v1/responses", "none", (ctx) =>
+    anonymousInference.handle(ctx.request, "responses"));
   const applyManagedProviderReload = async (workspace: WorkspaceInfo): Promise<"reloaded" | "deferred"> => {
     const reloadDeferred = await shouldDeferInPlaceEngineReload(config, workspace, engineHasActiveSessions);
     if (reloadDeferred) {
       cloudProviderSync.markReloadPending();
       return "deferred";
     }
-    // A key-only rotation through this route never shows in the pool's
-    // config fingerprint, so an unforced request would be skipped and the
-    // engine would keep serving the previous credential while the route
-    // answered "reloaded". Force the standby path, mirroring cloud sync, and
-    // only report "reloaded" once the engine actually read the change.
     const outcome = await reloadOpencodeEngine(config, workspace, engineMcpServerState, {
       reason: "managed_provider_reload",
       forceStandby: true,
     });
     if (rolloverOutcomeApplied(outcome)) return "reloaded";
-    // Parked or skipped inside the pool: keep it owed so the sync retry
-    // path lands it instead of the caller believing it is done.
     cloudProviderSync.markReloadPending();
     return "deferred";
   };
+  const privateProviderResponse = (value: unknown) => {
+    const response = jsonResponse(value);
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  };
+  addRoute(routes, "GET", "/anonymous-inference/preferences", "host-token", async () =>
+    privateProviderResponse(await anonymousInference.preferences()));
+  addRoute(routes, "PUT", "/anonymous-inference/preferences", "host-token", async (ctx) => {
+    ensureWritable(config);
+    const body = await readJsonBody(ctx.request);
+    if (typeof body.enabled !== "boolean" || Object.keys(body).some((key) => key !== "enabled")) {
+      throw new ApiError(400, "invalid_payload", "Only enabled is accepted.");
+    }
+    const preferences = await anonymousInference.setEnabled(body.enabled);
+    const refresh = await applyManagedProviderReload(resolveEngineRuntimeWorkspace(config));
+    return jsonResponse({ ...preferences, refresh });
+  });
+  addRoute(routes, "PUT", "/anonymous-inference/analytics", "host-token", async (ctx) => {
+    const body = await readJsonBody(ctx.request);
+    if (typeof body.enabled !== "boolean" || Object.keys(body).some((key) => key !== "enabled")) {
+      throw new ApiError(400, "invalid_payload", "Only enabled is accepted.");
+    }
+    return privateProviderResponse(await anonymousInference.setAnalyticsEnabled(body.enabled));
+  });
+  const nativeEngineForWorkspace = createNativeCloudMcpResolver(engineV2Preview);
   registerCoreRoutes({
+    nativeEngineForWorkspace,
     routes,
     config,
     tokens,
@@ -2516,7 +2887,69 @@ function createRoutes(
     resolveWorkspaceWithoutBootstrap,
   });
 
+  registerWorkspaceDefaultModelRoutes({
+    routes,
+    config,
+    jsonResponse,
+    readJsonBody,
+    ensureWritable,
+    requireClientScope,
+    resolveWorkspaceWithoutBootstrap,
+  });
+
+  registerSandboxStatusRoutes({ routes, config, requireClientScope, resolveWorkspaceWithoutBootstrap });
+  registerComputerSharingRoutes(routes, config);
+  registerSessionComputerRoutes(routes, config, undefined, { engineV2Preview, resolveWorkspaceWithoutBootstrap, ensureWritable, requireClientScope });
+
+  registerClaudeImportRoutes({
+    routes,
+    config,
+    engineForWorkspace: () => createNativeClaudeImportEngine(engineV2Preview),
+    jsonResponse,
+    readJsonBody,
+    ensureWritable,
+    requireClientScope,
+    resolveWorkspaceWithoutBootstrap,
+  });
+
+  registerOpencodeConnectionsImportRoutes({
+    routes,
+    config,
+    jsonResponse,
+    readJsonBody,
+    ensureWritable,
+    requireClientScope,
+    resolveWorkspace,
+    requireApproval: (ctx, workspace, names) => requireApproval(ctx, {
+      workspaceId: workspace.id,
+      action: "mcp.add",
+      summary: `Import ${names.length} MCP${names.length === 1 ? "" : "s"} from OpenCode`,
+      paths: [openworkConfigPath(workspace.path)],
+    }),
+    targetFor: (ctx, workspace) => ({
+      existingNames: async () => new Set(Object.keys(runtimeMcpMap(await readEffectiveRuntimeOpencodeConfig(config, workspace.id)))),
+      checkPolicy: (name) => managedDesktopPolicy(config).assertAgentPermission("mcp", name),
+      add: async (name, connection) => {
+        validateUserMcpName(name);
+        const result = await addMcp(config, workspace.id, name, connection);
+        await syncRuntimeMcpToOpencodeEngine(config, workspace, [name], undefined, engineMcpServerState).catch(() => undefined);
+        await recordAudit(workspace.path, {
+          id: shortId(),
+          workspaceId: workspace.id,
+          actor: ctx.actor ?? { type: "remote" },
+          action: "mcp.add",
+          target: openworkConfigPath(workspace.path),
+          summary: `Imported MCP ${name} from OpenCode`,
+          timestamp: Date.now(),
+        });
+        await engineV2Preview.settleWorkspaceMcp(workspace.id, workspace.path, name);
+        emitReloadEvent(ctx.reloadEvents, workspace, "mcp", { type: "mcp", name, action: result.action });
+      },
+    }),
+  });
+
   registerCloudMcpRoutes({
+    nativeEngineForWorkspace,
     routes,
     config,
     jsonResponse,
@@ -2527,30 +2960,20 @@ function createRoutes(
     resolveOpencodeDirectory,
     createWorkspaceOpencodeClient,
     refreshRegistrationFromLiveStatus: refreshEngineMcpRegistrationFromLiveStatus,
-    registerRuntimeMcp: (routeConfig, workspace, onlyNames, options) =>
+    registerRuntimeMcp: createRoutedCloudMcpRegistrar(engineV2Preview, (routeConfig, workspace, onlyNames, options) =>
       syncRuntimeMcpToOpencodeEngine(
         routeConfig,
         workspace,
         onlyNames,
         options,
         engineMcpServerState,
-      ),
+      )),
     serverMetadata: { serverVersion: SERVER_VERSION, expectedOpencodeVersion: OPENCODE_VERSION },
   });
 
   addRoute(routes, "POST", "/workspace/:id/diagnostics/agent-context", "client", async (ctx) => {
     requireClientScope(ctx, "collaborator");
     const workspace = await resolveWorkspaceForInspection(config, ctx.params.id);
-    if (workspace.workspaceType === "remote") {
-      throw new ApiError(
-        400,
-        "agent_diagnostics_workspace_unsupported",
-        "Agent diagnostics must run on the OpenWork server that owns a local workspace",
-      );
-    }
-    // Reserve before consuming untrusted bytes and hold the reservation through
-    // report completion. The cooldown remains charged for invalid, oversized,
-    // timed-out, and otherwise unsuccessful attempts.
     const releaseReservation = reserveAgentDiagnosticsRun(config, ctx.actor, workspace.id);
     try {
       const parsed = agentContextDiagnosticsRequestSchema.safeParse(await readAgentDiagnosticsJsonBody(ctx.request));
@@ -2604,9 +3027,6 @@ function createRoutes(
   addRoute(routes, "GET", "/workspace/:id/config", "client", async (ctx) => {
     const workspace = await resolveWorkspace(config, ctx.params.id);
     const openwork = await readOpenworkConfigForWorkspace(config, workspace);
-    // Effective runtime view (ENGINE_GLOBAL ⊕ workspace row): providers,
-    // plugins, and authorized folders live in the global row now, and the UI
-    // must keep seeing them after migration.
     const opencode = mergeOpencodeConfigs(
       await readOpencodeConfig(workspace.path),
       await readEffectiveRuntimeOpencodeConfig(config, workspace.id),
@@ -2639,9 +3059,6 @@ function createRoutes(
         providers: readWorkspaceCloudImports(openwork).providers,
       };
       const next = syncDesktopCloudResources({ openwork: { ...openwork, cloudImports }, snapshot });
-      // The plugin DB owns plugins/marketplaces, but provider import baselines live in
-      // the workspace config. Writing the merged cloudImports back erased providers
-      // and drove the provider-sync dispose/create loop.
       await writeOpenworkWorkspaceConfig(config, workspace.id, (current) => ({
         ...current,
         desktopCloudSync: next.state,
@@ -2664,137 +3081,6 @@ function createRoutes(
     const workspace = await resolveWorkspace(config, ctx.params.id);
     const cloudImports = await readInstalledCloudPlugins(config, workspace.id);
     return jsonResponse({ marketplaces: cloudImports.marketplaces, plugins: cloudImports.plugins });
-  });
-
-  addRoute(routes, "POST", "/workspace/:id/cloud-plugins", "client", async (ctx) => {
-    ensureWritable(config);
-    requireClientScope(ctx, "collaborator");
-    const workspace = await resolveWorkspace(config, ctx.params.id);
-    const body = await readJsonBody(ctx.request);
-    const resolved = readCloudPluginResolved(body.resolved);
-    const marketplace = body.marketplace && typeof body.marketplace === "object" && !Array.isArray(body.marketplace)
-      ? Object.fromEntries(Object.entries(body.marketplace))
-      : null;
-    const marketplaceId = typeof body.marketplaceId === "string" && body.marketplaceId.trim()
-      ? body.marketplaceId.trim()
-      : null;
-
-    await requireApproval(ctx, {
-      workspaceId: workspace.id,
-      action: "cloud_plugins.install",
-      summary: `Install cloud plugin ${resolved.plugin.name}`,
-      paths: [openworkConfigPath(workspace.path), join(workspace.path, ".opencode")],
-    });
-
-    const result = await installCloudPlugin({
-      serverConfig: config,
-      workspaceId: workspace.id,
-      workspaceRoot: workspace.path,
-      marketplaceId,
-      marketplace: marketplaceId
-        ? {
-            id: marketplaceId,
-            name: typeof marketplace?.name === "string" ? marketplace.name : marketplaceId,
-            updatedAt: typeof marketplace?.updatedAt === "string" ? marketplace.updatedAt : null,
-          }
-        : null,
-      resolved,
-    });
-    const imported = result.item;
-
-    await recordAudit(workspace.path, {
-      id: shortId(),
-      workspaceId: workspace.id,
-      actor: ctx.actor ?? { type: "remote" },
-      action: "cloud_plugins.install",
-      target: openworkConfigPath(workspace.path),
-      summary: `Installed cloud plugin ${resolved.plugin.name}`,
-      timestamp: Date.now(),
-    });
-
-    for (const file of imported.files) {
-      emitReloadEvent(ctx.reloadEvents, workspace, file.objectType === "mcp" ? "mcp" : file.objectType === "skill" ? "skills" : file.objectType === "agent" ? "agents" : file.objectType === "command" ? "commands" : "config", {
-        type: file.objectType === "skill" || file.objectType === "agent" || file.objectType === "command" || file.objectType === "mcp" ? file.objectType : "config",
-        name: file.title,
-        action: "added",
-      });
-    }
-
-    // Hot-register any bundled MCP servers with the running engine.
-    await syncRuntimeMcpToOpencodeEngine(
-      config,
-      workspace,
-      undefined,
-      undefined,
-      engineMcpServerState,
-    ).catch(() => undefined);
-
-    return jsonResponse({ item: imported, warnings: result.warnings });
-  });
-
-  // Claude Code plugin bundles (MCP + skills + commands + agents) installed
-  // straight from a GitHub repo. `dryRun: true` returns the "Will install"
-  // preview without writing anything; install reuses the cloud-plugin
-  // machinery, so uninstall goes through DELETE /cloud-plugins/:pluginId.
-  addRoute(routes, "POST", "/workspace/:id/claude-plugins", "client", async (ctx) => {
-    const workspace = await resolveWorkspace(config, ctx.params.id);
-    const body = await readJsonBody(ctx.request);
-    const url = typeof body.url === "string" ? body.url.trim() : "";
-    if (!url) throw new ApiError(400, "invalid_payload", "GitHub URL is required");
-    const ref = typeof body.ref === "string" && body.ref.trim() ? body.ref.trim() : undefined;
-    const dryRun = body.dryRun === true;
-
-    const bundle = await resolveClaudePluginBundle({ url, ref });
-    if (dryRun) {
-      return jsonResponse({ preview: bundle.preview });
-    }
-
-    ensureWritable(config);
-    requireClientScope(ctx, "collaborator");
-    await requireApproval(ctx, {
-      workspaceId: workspace.id,
-      action: "cloud_plugins.install",
-      summary: `Install Claude plugin ${bundle.resolved.plugin.name} from ${bundle.preview.source.owner}/${bundle.preview.source.repo}`,
-      paths: [openworkConfigPath(workspace.path), join(workspace.path, ".opencode")],
-    });
-
-    const result = await installCloudPlugin({
-      serverConfig: config,
-      workspaceId: workspace.id,
-      workspaceRoot: workspace.path,
-      marketplaceId: null,
-      resolved: bundle.resolved,
-    });
-    const imported = result.item;
-
-    await recordAudit(workspace.path, {
-      id: shortId(),
-      workspaceId: workspace.id,
-      actor: ctx.actor ?? { type: "remote" },
-      action: "cloud_plugins.install",
-      target: openworkConfigPath(workspace.path),
-      summary: `Installed Claude plugin ${bundle.resolved.plugin.name} from ${url}`,
-      timestamp: Date.now(),
-    });
-
-    for (const file of imported.files) {
-      emitReloadEvent(ctx.reloadEvents, workspace, file.objectType === "mcp" ? "mcp" : file.objectType === "skill" ? "skills" : file.objectType === "agent" ? "agents" : file.objectType === "command" ? "commands" : "config", {
-        type: file.objectType === "skill" || file.objectType === "agent" || file.objectType === "command" || file.objectType === "mcp" ? file.objectType : "config",
-        name: file.title,
-        action: "added",
-      });
-    }
-
-    // Hot-register any bundled MCP servers with the running engine.
-    await syncRuntimeMcpToOpencodeEngine(
-      config,
-      workspace,
-      undefined,
-      undefined,
-      engineMcpServerState,
-    ).catch(() => undefined);
-
-    return jsonResponse({ item: imported, preview: bundle.preview, warnings: result.warnings });
   });
 
   addRoute(routes, "DELETE", "/workspace/:id/cloud-plugins/:pluginId", "client", async (ctx) => {
@@ -2834,6 +3120,9 @@ function createRoutes(
         action: "removed",
       });
     }
+    if (removed.files.some((file) => file.objectType === "skill")) {
+      await engineV2Preview.settleWorkspaceSkills(workspace.path);
+    }
 
     return jsonResponse({ item: removed, warnings: [] });
   });
@@ -2844,7 +3133,7 @@ function createRoutes(
     if (engineV2Preview.status().chatRouting) {
       return { ...state, supported: false, reason: "Workspace run modes are unavailable while OpenCode v2 chat routing is enabled." };
     }
-    if (workspace.workspaceType === "remote" || resolve(resolveOpencodeDirectory(workspace) ?? workspace.path) !== resolve(workspace.path)) {
+    if (resolve(resolveOpencodeDirectory(workspace) ?? workspace.path) !== resolve(workspace.path)) {
       return { ...state, supported: false, reason: "Workspace run modes require an engine using this local workspace directory." };
     }
     return state;
@@ -2878,7 +3167,6 @@ function createRoutes(
       paths: [initial.path],
     });
     return withEngineDirectoryFence(config, workspace, async () => {
-      // Approval can wait while another session starts or the runtime changes.
       const current = await runModeState(workspace);
       if (!current.supported) throw new ApiError(409, "workspace_run_mode_unsupported", current.reason);
       await requireWorkspaceRunModeIdle(config, workspace);
@@ -2902,8 +3190,6 @@ function createRoutes(
         try {
           if (engineV2Preview.status().chatRouting) throw new Error("OpenCode v2 chat routing is enabled");
           await requireWorkspaceRunModeIdle(config, workspace);
-          // Directory-scoped disposal leaves other workspaces alone. The
-          // detached MCP sync uses the same fence, so do not await it here.
           await reloadOpencodeEngineInPlace(config, workspace, engineMcpServerState, { awaitPostRefreshSync: false });
           const opencode = createWorkspaceOpencodeClient(config, workspace, { boundedDiagnosticsReads: true });
           const [configResult, agentResult] = await Promise.all([opencode.config.get({}), opencode.app.agents({})]);
@@ -2915,8 +3201,6 @@ function createRoutes(
           pendingRunModeRefresh.delete(current.path);
           refresh = "reloaded";
         } catch {
-          // The file is saved, not necessarily applied. Keep the event and
-          // retry on a subsequent PUT even when the requested mode is unchanged.
         }
       }
       return jsonResponse({
@@ -2931,8 +3215,6 @@ function createRoutes(
 
   addRoute(routes, "GET", "/workspace/:id/permissions/effective", "client", async (ctx) => {
     const workspace = await resolveWorkspace(config, ctx.params.id);
-    // The engine's own evaluated ruleset decides; OpenWork only names the
-    // layer each winning rule came from.
     const opencode = createWorkspaceOpencodeClient(config, workspace, { boundedDiagnosticsReads: true });
     const [configResult, agentResult] = await Promise.all([opencode.config.get({}), opencode.app.agents({})]);
     const snapshot = validateEffectiveEngineSnapshot({
@@ -2964,17 +3246,90 @@ function createRoutes(
     });
   });
 
+  function settingsTiming() {
+    let started = performance.now();
+    const phases: string[] = [];
+    return {
+      mark(name: "workspace" | "db" | "policy" | "process") {
+        const now = performance.now();
+        phases.push(`${name};dur=${(now - started).toFixed(2)}`);
+        started = now;
+      },
+      respond(body: unknown) {
+        const response = jsonResponse(body);
+        response.headers.set("Server-Timing", phases.join(", "));
+        return response;
+      },
+    };
+  }
+  async function sandboxSettingsResponse(timing: ReturnType<typeof settingsTiming>) {
+    const policy = managedDesktopPolicy(config);
+    const [local, applied] = await Promise.all([readSandboxSettings(config), readAppliedSandboxSettings(config)]);
+    timing.mark("db");
+    const settings = policy.sandboxSettingsSnapshot(local, applied);
+    timing.mark("policy");
+    const processPolicy = await engineV2Preview.projectIsolationStatus();
+    timing.mark("process");
+    const effectiveForceSandbox = settings.effectiveForceSandbox || !processPolicy.effectiveAllowHostExecution;
+    return timing.respond({
+      ...settings, pending: processPolicy.pending, effectiveForceSandbox,
+      effectiveUseSandbox: effectiveForceSandbox || settings.effectiveUseSandbox,
+      effectiveAllowHostExecution: !effectiveForceSandbox,
+    });
+  }
+
+  addRoute(routes, "GET", "/workspace/:id/sandbox-settings", "client", async (ctx) => {
+    const timing = settingsTiming();
+    await resolveWorkspaceWithoutBootstrap(config, ctx.params.id);
+    timing.mark("workspace");
+    managedDesktopPolicy(config).refreshSandboxSettingsInBackground();
+    return sandboxSettingsResponse(timing);
+  });
+  addRoute(routes, "PUT", "/workspace/:id/sandbox-settings", "client", async (ctx) => {
+    const timing = settingsTiming();
+    ensureWritable(config);
+    requireClientScope(ctx, "collaborator");
+    const workspace = await resolveWorkspaceWithoutBootstrap(config, ctx.params.id);
+    timing.mark("workspace");
+    const parsed = sandboxSettingsUpdateSchema.safeParse(await readJsonBody(ctx.request));
+    if (!parsed.success) throw new ApiError(400, "invalid_payload", "Choose whether to use or require the sandbox.");
+    await requireApproval(ctx, {
+      workspaceId: workspace.id, action: "config.sandbox_settings.write", summary: "Update sandbox settings", paths: [runtimeDbPath(config)],
+    });
+    const { previous, settings: { useSandbox, forceSandbox } } = await updateSandboxSettings(config, parsed.data);
+    await recordAudit(workspace.path, {
+      id: shortId(), workspaceId: workspace.id, actor: ctx.actor ?? { type: "remote" },
+      action: "config.sandbox_settings.write", summary: "Updated sandbox settings", target: runtimeDbPath(config), timestamp: Date.now(),
+    });
+    const response = await sandboxSettingsResponse(timing);
+    const runtime = localSandboxRuntime(config);
+    const policy = managedDesktopPolicy(config);
+    const applied = await readAppliedSandboxSettings(config);
+    const snapshot = policy.sandboxSettingsSnapshot({ useSandbox, forceSandbox }, applied);
+    runtime.setMode(workspace.path, snapshot.effectiveForceSandbox ? "force" : snapshot.effectiveUseSandbox ? "use" : "off");
+    if ((useSandbox && !previous.useSandbox) || (forceSandbox && !previous.forceSandbox)) {
+      void runtime.prepare(workspace.path, "setting-enabled");
+    }
+    void policy.localSandboxAccess().catch(() => undefined);
+    if (forceSandbox !== previous.forceSandbox) {
+      void engineV2Preview.ensureProjectIsolation({ deferBusy: true }).catch(error => console.warn("[openwork:sandbox] Couldn't apply the saved setting", error));
+    }
+    return response;
+  });
+
   addRoute(routes, "GET", "/workspace/:id/authorized-folders", "client", async (ctx) => {
-    const workspace = await resolveWorkspace(config, ctx.params.id);
+    const timing = settingsTiming();
+    const workspace = await resolveWorkspaceWithoutBootstrap(config, ctx.params.id);
+    timing.mark("workspace");
     const opencode = mergeOpencodeConfigs(
       await readOpencodeConfig(workspace.path),
-      // Global-first: authorized folders live in the ENGINE_GLOBAL row; the
-      // effective read also surfaces legacy per-workspace entries until the
-      // startup migration folds them in.
       await readEffectiveRuntimeOpencodeConfig(config, workspace.id),
     );
+    timing.mark("db");
     const foldersConfig = readAuthorizedFoldersFromOpencodeConfig(opencode, workspace.path);
-    return jsonResponse(buildAuthorizedFoldersResponse(workspace, foldersConfig));
+    timing.mark("policy");
+    timing.mark("process");
+    return timing.respond(buildAuthorizedFoldersResponse(workspace, foldersConfig));
   });
 
   addRoute(routes, "PUT", "/workspace/:id/authorized-folders", "client", async (ctx) => {
@@ -3001,10 +3356,6 @@ function createRoutes(
       existingFoldersConfig.hiddenEntries,
     );
 
-    // Authorized folders are engine-global: the injected engine config file is
-    // rendered from the ENGINE_GLOBAL row only. Any legacy per-workspace
-    // entries were folded into the effective read above, so clear them from
-    // the workspace row or removals could never take effect.
     await writeGlobalRuntimeOpencodeConfig(config, (current) => ({
       ...current,
       permission: {
@@ -3014,7 +3365,6 @@ function createRoutes(
     }));
     await writeRuntimeOpencodeConfig(config, workspace.id, (current) => {
       const { permission, ...rest } = current;
-      // Strip only the migrated external_directory; other permission keys stay.
       const { external_directory: _legacyExternalDirectory, ...permissionRest } = ensurePlainObject(permission);
       return {
         ...rest,
@@ -3047,14 +3397,18 @@ function createRoutes(
     return jsonResponse(response);
   });
 
+  addRoute(routes, "GET", "/workspace/:id/runtime-config/disabled-providers", "client", async (ctx) => {
+    await resolveWorkspace(config, ctx.params.id);
+    const runtime = await readGlobalRuntimeOpencodeConfig(config);
+    return jsonResponse({ ok: true, disabledProviders: runtimeDisabledProviderList(runtime) });
+  });
+
   addRoute(routes, "POST", "/workspace/:id/runtime-config/disabled-providers", "client", async (ctx) => {
     ensureWritable(config);
     requireClientScope(ctx, "collaborator");
     const workspace = await resolveWorkspace(config, ctx.params.id);
     const body = await readJsonBody(ctx.request);
     const providers = parseDisabledProvidersPayload(body.providers);
-    // Disabled providers are engine-global: the injected engine config file is
-    // rendered from the ENGINE_GLOBAL row only.
     const result = await writeGlobalRuntimeOpencodeConfig(config, (current) => ({
       ...current,
       disabled_providers: providers,
@@ -3075,8 +3429,23 @@ function createRoutes(
     return jsonResponse({ provider: runtimeProviderMap(runtime) });
   });
 
-  // The host that owns this instance's lifecycle asks before stopping or
-  // restarting it. Counts only; no session content leaves the instance.
+  const claudeCodeLoginStatus = (state: ReturnType<typeof claudeCodeLogin.state>) => {
+    const response = jsonResponse({ ...state, installed: claudeCodeLogin.installed() });
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  };
+  addRoute(routes, "GET", "/claude-code/sign-in", "host-token", async () => claudeCodeLoginStatus(claudeCodeLogin.state()));
+  addRoute(routes, "POST", "/claude-code/sign-in", "host-token", async (ctx) => {
+    ensureWritable(config);
+    const body = await readJsonBody(ctx.request);
+    if (!isRecord(body) || (body.force !== undefined && typeof body.force !== "boolean") || Object.keys(body).some((key) => key !== "force")) {
+      throw new ApiError(400, "invalid_payload", "Only force is accepted");
+    }
+    await managedDesktopPolicy(config).assert("provider", { providerID: "claude-agent" });
+    return claudeCodeLoginStatus(claudeCodeLogin.start({ force: body.force === true }));
+  });
+  addRoute(routes, "DELETE", "/claude-code/sign-in", "host-token", async () => claudeCodeLoginStatus(claudeCodeLogin.cancel()));
+
   addRoute(routes, "GET", "/runtime/activity", "host-token", async () => {
     const response = jsonResponse(await describeRuntimeActivity(config));
     response.headers.set("Cache-Control", "no-store");
@@ -3087,7 +3456,8 @@ function createRoutes(
     ensureWritable(config);
     const session = parseCloudProviderDenSession(await readJsonBody(ctx.request));
     if (!session) throw new ApiError(400, "invalid_payload", "baseUrl, token, and orgId are required");
-    const suspended = cloudProviderSync.suspend();
+    anonymousInference.setMemberSession(session);
+    const suspended = cloudProviderSync.suspendForSession(session);
     try {
       await managedDesktopPolicy(config).setSession(session);
     } finally {
@@ -3100,16 +3470,36 @@ function createRoutes(
     ensureWritable(config);
     const session = parseCloudProviderDenSession(await readJsonBody(ctx.request));
     if (!session) throw new ApiError(400, "invalid_payload", "baseUrl, token, and orgId are required");
-    await managedDesktopPolicy(config).setSession(session);
+    anonymousInference.setMemberSession(session);
+    const suspended = cloudProviderSync.suspendForSession(session);
+    try {
+      await managedDesktopPolicy(config).setSession(session);
+    } finally {
+      await suspended;
+    }
     await cloudProviderSync.setSession(session);
     return new Response(null, { status: 204 });
   });
 
   addRoute(routes, "DELETE", "/den-session", "host-token", async () => {
     ensureWritable(config);
-    await managedDesktopPolicy(config).clearSession();
-    await cloudProviderSync.clearSession();
+    anonymousInference.setMemberSession(null);
+    const clearing = cloudProviderSync.clearSession();
+    try {
+      await managedDesktopPolicy(config).clearSession();
+    } finally {
+      await clearing;
+    }
+    await engineV2Preview.setV2Only(false);
+    await anonymousInference.initialize(config.port);
     return new Response(null, { status: 204 });
+  });
+
+  addRoute(routes, "POST", "/cloud-provider-sync/gateway/refresh", "host-token", async () => {
+    ensureWritable(config);
+    invalidateOpenWorkConnectSkillCatalogCache();
+    engineV2Preview.refreshGatewayInventory();
+    return jsonResponse({ ok: true });
   });
 
   addRoute(routes, "POST", "/cloud-provider-sync/run", "host-token", async (ctx) => {
@@ -3137,8 +3527,114 @@ function createRoutes(
     return jsonResponse(await cloudProviderSync.startProviderOAuth(ctx.params.id, body.orgId, body.credentialSetId));
   });
 
+  addRoute(routes, "POST", "/cloud-provider-sync/device-providers/:id/share", "host-token", async (ctx) => {
+    ensureWritable(config);
+    const origin = ctx.request.headers.get("origin");
+    if (origin && origin !== new URL(ctx.request.url).origin && !config.corsOrigins.includes("*") && !config.corsOrigins.includes(origin)) {
+      throw new ApiError(403, "invalid_origin", "This origin cannot share a provider");
+    }
+    if (ctx.request.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") {
+      throw new ApiError(415, "invalid_content_type", "A JSON request is required");
+    }
+    const body = await readJsonBody(ctx.request);
+    if (typeof body.orgId !== "string" || (body.token !== undefined && (typeof body.token !== "string" || !body.token.trim())) || Object.keys(body).some((key) => key !== "orgId" && key !== "token")) {
+      throw new ApiError(400, "invalid_payload", "Only the active orgId and an optional freshly verified token are accepted");
+    }
+    const session = cloudProviderSync.currentSession();
+    if (!session) throw new ApiError(401, "no_session", "Sign in to OpenWork first");
+    if (session.orgId !== body.orgId) throw new ApiError(403, "organization_mismatch", "The active organization changed");
+    return jsonResponse(await shareDeviceProvider({
+      session,
+      verifiedToken: typeof body.token === "string" ? body.token.trim() : undefined,
+      providerId: ctx.params.id,
+      isCurrentSession: () => {
+        const current = cloudProviderSync.currentSession();
+        return current?.baseUrl === session.baseUrl && current.orgId === session.orgId && current.token === session.token;
+      },
+      readApiKey: async (providerId) => (await readLocalProviderApiKeys()).get(providerId) ?? null,
+    }));
+  });
+
+  addRoute(routes, "POST", "/experimental/session-stop-fence/check", "client", async (ctx) => {
+    const body = await readJsonBody(ctx.request);
+    if (typeof body.directory !== "string" || !body.directory || typeof body.sessionID !== "string" || !body.sessionID) {
+      throw new ApiError(400, "invalid_payload", "A conversation and its workspace are required");
+    }
+    if (opencodeSessionIsStopping(config, body)) throw new ApiError(409, "session_stopping", "This task was stopped.");
+    return jsonResponse({ allowed: true });
+  });
+
+  addRoute(routes, "GET", "/managed-policy/desktop-update-mode", "client", async (ctx) => {
+    const query = new URL(ctx.request.url).searchParams;
+    const response = jsonResponse(await managedDesktopPolicy(config).desktopUpdateMode(query.get("origin"), query.get("refresh") === "1"));
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  });
   addRoute(routes, "GET", "/managed-policy", "client", async () =>
     jsonResponse({ policy: await managedDesktopPolicy(config).current() }));
+  addRoute(routes, "GET", "/cloud-computer/status", "client", async (ctx) => {
+    requireClientScope(ctx, "collaborator");
+    return cloudComputerJson(await cloudComputerCall(() => cloudComputerFor(config).snapshot()));
+  });
+  addRoute(routes, "GET", "/cloud-computer/frame", "client", async (ctx) => {
+    requireClientScope(ctx, "collaborator");
+    return cloudComputerJson(await cloudComputerCall(() => cloudComputerFor(config).frame()));
+  });
+  addRoute(routes, "POST", "/cloud-computer/interact", "client", async (ctx) => {
+    requireClientScope(ctx, "collaborator");
+    ensureWritable(config);
+    if (ctx.request.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") throw new ApiError(415, "invalid_content_type", "A JSON request is required");
+    const body = await readJsonBody(ctx.request);
+    return cloudComputerJson(await cloudComputerCall(() => cloudComputerFor(config).interact(body)));
+  });
+  for (const [method, path] of [["GET", "/cloud-computer/secrets"], ["POST", "/cloud-computer/secrets"],
+    ["DELETE", "/cloud-computer/secrets"], ["GET", "/cloud-computer/request"], ["POST", "/cloud-computer/request"]] as const) {
+    addRoute(routes, method, path, "client", async (ctx) => {
+      requireClientScope(ctx, "collaborator");
+      throw new ApiError(404, "feature_disabled", "Secrets for the cloud browser are not available yet.");
+    });
+  }
+  addRoute(routes, "GET", "/managed-policy/remote-computers", "client", async () =>
+    jsonResponse({ enabled: true }));
+  addRoute(routes, "GET", "/managed-policy/browser-secret-handles", "client", async () =>
+    jsonResponse({ enabled: true }));
+  addRoute(routes, "GET", "/managed-policy/personal-agents", "client", async () => {
+    const response = jsonResponse({ enabled: await managedDesktopPolicy(config).personalAgentsEnabled() });
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  });
+  addRoute(routes, "GET", "/managed-policy/private-values", "client", async () =>
+    jsonResponse(await managedDesktopPolicy(config).privateValuePolicy()));
+  addRoute(routes, "POST", "/managed-policy/private-values/record", "client", async (ctx) => {
+    const report = privateValueFillReportSchema.safeParse(await ctx.request.json().catch(() => null));
+    if (!report.success) return jsonResponse({ ok: false, code: "invalid_report" }, 400);
+    return jsonResponse(await managedDesktopPolicy(config).recordPrivateValueFill(report.data));
+  });
+  addRoute(routes, "POST", "/managed-policy/private-values/event", "client", async (ctx) => {
+    const report = privateValueEventReportSchema.safeParse(await ctx.request.json().catch(() => null));
+    if (!report.success) return jsonResponse({ ok: false, code: "invalid_report" }, 400);
+    return jsonResponse(await managedDesktopPolicy(config).recordPrivateValueEvent(report.data));
+  });
+  addRoute(routes, "GET", "/managed-policy/website-rules", "client", async () =>
+    jsonResponse({ rules: await managedDesktopPolicy(config).websiteRules() }));
+  addRoute(routes, "GET", "/managed-policy/browser-upload-permissions", "client", async () =>
+    jsonResponse(await managedDesktopPolicy(config).browserUploadPolicy()));
+  addRoute(routes, "POST", "/experimental/file-send/remember", "client", async (ctx) => {
+    requireClientScope(ctx, "collaborator");
+    const body = await readJsonBody(ctx.request);
+    if (typeof body.requestId !== "string" || !fileSendApprovals.chooseAlways(body.requestId)) {
+      throw new ApiError(409, "file_send_not_open", "That approval is no longer open, so nothing was remembered.");
+    }
+    return jsonResponse({ ok: true });
+  });
+  addRoute(routes, "GET", "/experimental/file-send/grants", "client", async () =>
+    jsonResponse(await fileSendApprovals.grants()));
+  addRoute(routes, "DELETE", "/experimental/file-send/grants/:id", "client", async (ctx) => {
+    requireClientScope(ctx, "collaborator");
+    return jsonResponse(await fileSendApprovals.revoke(ctx.params.id ?? ""));
+  });
+  addRoute(routes, "GET", "/managed-policy/computer-rules", "client", async () =>
+    jsonResponse({ rules: await managedDesktopPolicy(config).computerRules() }));
   addRoute(routes, "POST", "/managed-policy/evaluate", "policy", async (ctx) => {
     const body = await readJsonBody(ctx.request);
     const action = managedPolicyActionSchema.safeParse(body.action);
@@ -3155,6 +3651,22 @@ function createRoutes(
     return jsonResponse(engineV2Preview.status());
   });
 
+  addRoute(routes, "GET", "/experimental/engine-v2-preview/activity", "client", async () => {
+    const response = jsonResponse(await describeEngineActivity(config, engineV2Preview));
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  });
+
+  addRoute(routes, "POST", "/experimental/engine-v2-preview/force", "host-token", async (ctx) => {
+    ensureWritable(config);
+    const body = await readJsonBody(ctx.request);
+    if (!isRecord(body) || typeof body.upgrade !== "boolean"
+      || Object.keys(body).some(key => key !== "upgrade")) {
+      throw new ApiError(400, "invalid_payload", "upgrade must be a boolean");
+    }
+    return jsonResponse(engineV2Preview.setForcePolicy({ upgrade: body.upgrade }));
+  });
+
   addRoute(routes, "PUT", "/experimental/engine-v2-preview", "client", async (ctx) => {
     ensureWritable(config);
     requireClientScope(ctx, "collaborator");
@@ -3169,8 +3681,24 @@ function createRoutes(
       throw new ApiError(400, "invalid_payload", "chatRouting must be a boolean");
     }
     let status = engineV2Preview.status();
-    if (typeof body.enabled === "boolean") status = await engineV2Preview.setEnabled(body.enabled);
-    if (typeof body.chatRouting === "boolean") status = await engineV2Preview.setChatRouting(body.chatRouting);
+    const previouslyLiveProviderSync = status.liveProviderSync;
+    const apply = async () => {
+      if (body.chatRouting === false) status = await engineV2Preview.setChatRouting(false);
+      if (body.chatRouting === true) status = await engineV2Preview.setChatRouting(true);
+      if (typeof body.enabled === "boolean") status = await engineV2Preview.setEnabled(body.enabled);
+    };
+    if (!status.chatRouting && (body.chatRouting === true || body.enabled === true)) {
+      await withEngineSwitchFence(config, { from: "v1", to: "v2", operation: async () => {
+        const activity = await describeV1EngineActivity(config);
+        if (activity.verdict !== "idle") {
+          throw new ApiError(409, "engine_active_sessions", "Wait for OpenCode v1 tasks and requests to finish before starting v2.");
+        }
+        await apply();
+      } });
+    } else await apply();
+    if (shouldSyncLiveProviderOwnerTransition(previouslyLiveProviderSync, status.liveProviderSync)) {
+      void cloudProviderSync.run("engine_routing_changed");
+    }
     return jsonResponse(status);
   });
 
@@ -3179,21 +3707,31 @@ function createRoutes(
     const workspace = resolveEngineRuntimeWorkspace(config);
     const body = await readJsonBody(ctx.request);
     const providerPatch = parseRuntimeProviderPatchPayload(body);
+    validateUserProviderUpdate(providerPatch);
     const result = await writeGlobalRuntimeOpencodeConfig(config, (current) => ({
       ...current,
       provider: mergeRuntimeProviderUpdate(current.provider, providerPatch),
     }));
 
+    const previousOwnership = await readOpenworkWorkspaceConfig(config, MACHINE_PROVIDER_TEMPLATE_OWNERSHIP);
+    const providers = runtimeProviderMap(result.config);
+    const ownership = await writeOpenworkWorkspaceConfig(config, MACHINE_PROVIDER_TEMPLATE_OWNERSHIP, current => {
+      const next = new Map(Object.entries(current));
+      for (const id of Object.keys(providerPatch)) {
+        if (providers[id]) next.set(id, providerConfigFingerprint(providers[id]));
+        else next.delete(id);
+      }
+      return Object.fromEntries(next);
+    });
+    const templateOwnershipChanged = providerConfigFingerprint(previousOwnership) !== providerConfigFingerprint(ownership);
     const fileResult = await writeOpenworkRuntimeConfigFile(config);
-    // Auth must land before the reload so the replacement provider instance is
-    // constructed with its credential. This also refreshes SDK clients after
-    // a key rotation even when provider config itself did not change.
     const authResult = await syncManagedProviderAuth({
       config,
       env,
       logger: toManagedProviderAuthLogger(logger),
     });
     const shouldReload = result.changed
+      || templateOwnershipChanged
       || fileResult.changed
       || authResult.delivered.length > 0
       || authResult.removed.length > 0;
@@ -3217,8 +3755,6 @@ function createRoutes(
     const rawGlobalOpencode = await readRawOpencodeConfig(globalOpencodePath);
     const emptyGlobalOpencode: Record<string, unknown> = {};
     const globalOpencode = (await readJsoncFile(globalOpencodePath, emptyGlobalOpencode, { allowInvalid: true })).data;
-    // The injected file is rendered from the ENGINE_GLOBAL row only; the
-    // workspace runtime row reaches the engine via the dynamic MCP push.
     const effectiveRuntime = await buildOpenworkRuntimeConfigObject(config);
     const managedFile = await readManagedRuntimeConfigDebug(config);
 
@@ -3276,6 +3812,7 @@ function createRoutes(
       throw new ApiError(400, "invalid_payload", "content must be a string");
     }
 
+    validateUserOpencodeConfigText(content);
     const configPath = resolveOpencodeConfigFilePath(scope, workspace.path);
     await requireApproval(ctx, {
       workspaceId: workspace.id,
@@ -3335,6 +3872,14 @@ function createRoutes(
     if (!opencode && !openwork) {
       throw new ApiError(400, "invalid_payload", "opencode or openwork updates required");
     }
+    if (isRecord(opencode?.mcp)) {
+      const saved = runtimeMcpMap(await readRuntimeOpencodeConfig(config, workspace.id));
+      for (const [name, server] of Object.entries(opencode.mcp)) {
+        if (server === null || JSON.stringify(server) === JSON.stringify(saved[name])) continue;
+        validateUserMcpName(name);
+        await managedDesktopPolicy(config).assertAgentPermission("mcp", name);
+      }
+    }
 
     await requireApproval(ctx, {
       workspaceId: workspace.id,
@@ -3349,25 +3894,24 @@ function createRoutes(
       const { permission, provider, ...topLevelUpdates } = nextOpencode;
       const logicalUpdates: Record<string, unknown> = { ...topLevelUpdates };
 
-      // Per-provider merge: record values upsert, explicit `null` deletes
-      // (mergeRuntimeProviderUpdate) — so clients can remove runtime-managed
-      // providers (e.g. cloud imports) without read-modify-write races.
-      // Providers are engine-global: the injected engine config file is
-      // rendered from the ENGINE_GLOBAL row only, so a workspace-row write
-      // would never reach the engine.
       const providerUpdate = isRecord(provider) ? provider : {};
-      if (Object.keys(providerUpdate).length) await managedDesktopPolicy(config).assert("provider");
+      const mergeProviderModels = new Set(Array.isArray(body.mergeProviderModels)
+        ? body.mergeProviderModels.filter((id): id is string => typeof id === "string")
+        : []);
+      validateUserProviderUpdate(providerUpdate);
+      if (Object.keys(providerUpdate).length) await managedDesktopPolicy(config).assert("provider", {
+        providerIDs: Object.entries(providerUpdate).filter(([, value]) => value !== null).map(([id]) => id),
+      });
       if (Object.keys(providerUpdate).length) {
         const providerResult = await writeGlobalRuntimeOpencodeConfig(config, (current) => ({
           ...current,
-          provider: mergeRuntimeProviderUpdate(current.provider, providerUpdate),
+          provider: mergeRuntimeProviderUpdate(current.provider, providerUpdate, mergeProviderModels),
         }));
         runtimeChanged = providerResult.changed || runtimeChanged;
       }
 
       const permissionUpdate = ensurePlainObject(permission);
       if (Object.prototype.hasOwnProperty.call(permissionUpdate, "external_directory")) {
-        // Authorized folders are engine-global for the same reason as providers.
         const nextExternalDirectory = permissionUpdate.external_directory;
         const permissionResult = await writeGlobalRuntimeOpencodeConfig(config, (current) => {
           const existingPermission = ensurePlainObject(current.permission);
@@ -3416,8 +3960,6 @@ function createRoutes(
       timestamp: Date.now(),
     });
 
-    // A no-op provider patch (for example cloud sync reconciling an identical
-    // block) must not force an engine reload; that caused a dispose/create loop.
     if (opencode && runtimeChanged) {
       emitReloadEvent(ctx.reloadEvents, workspace, "config", buildConfigTrigger(openworkConfigPath(workspace.path)));
     }
@@ -3433,13 +3975,38 @@ function createRoutes(
     requireClientScope,
     resolveWorkspace,
     reloadOpencodeEngine: async (routeConfig, workspace) => {
-      // Explicit reloads also follow provider credential writes, which are not
-      // part of the runtime-config fingerprint used by background syncs.
+      const { enabled, chatRouting } = engineV2Preview.status();
+      if (enabled && chatRouting) {
+        ensureWritable(routeConfig);
+        await engineV2Preview.reloadConfig(opencodeDisposeTimeoutMs());
+        return;
+      }
       await reloadOpencodeEngine(routeConfig, workspace, engineMcpServerState, { reason: "operation_route", manual: true });
     },
   });
 
-  registerUiControlRoutes({ routes, jsonResponse, readJsonBody, requireClientScope });
+  registerUiControlRoutes({
+    routes, jsonResponse, readJsonBody, requireClientScope,
+    cachedPersonalAgentsEnabled: () => managedDesktopPolicy(config).cachedPersonalAgentsEnabled(),
+  });
+
+  const activeRecordings = new Set<string>();
+  addRoute(routes, "POST", "/workspace/:id/media/analyze", "client", async (ctx) => {
+    requireClientScope(ctx, "collaborator");
+    if (ctx.actor?.tokenHash !== hashToken(config.token)) requireClientScope(ctx, "owner");
+    ensureWritable(config);
+    if (!resolveInboxEnabled()) throw new ApiError(404, "inbox_disabled", "Workspace inbox is disabled");
+    const workspace = await resolveWorkspace(config, ctx.params.id);
+    if (activeRecordings.has(workspace.id)) throw new ApiError(429, "media_busy", "Another recording is being analyzed. Try again shortly.");
+    activeRecordings.add(workspace.id);
+    try {
+      const result = await analyzeAttachment({ workspace: workspace.path, body: await readJsonBody(ctx.request),
+        signal: ctx.request.signal, currentSession: () => cloudProviderSync.currentSession() });
+      const response = jsonResponse(result);
+      response.headers.set("Cache-Control", "no-store");
+      return response;
+    } finally { activeRecordings.delete(workspace.id); }
+  });
 
   registerFileRoutes({
     routes,
@@ -3454,6 +4021,7 @@ function createRoutes(
     resolveOutboxEnabled,
     resolveInboxMaxBytes,
     scopeRank,
+    resolveSessionDirectory: (workspace, sessionId) => resolveV2SessionExecutionDirectory(config, engineV2Preview, workspace, sessionId),
   });
 
   addRoute(routes, "GET", "/workspace/:id/plugins", "client", async (ctx) => {
@@ -3560,6 +4128,7 @@ function createRoutes(
     const workspace = await resolveWorkspace(config, ctx.params.id);
     const body = await readJsonBody(ctx.request);
     const name = String(body.name ?? "");
+    await managedDesktopPolicy(config).assertAgentPermission("skill", name);
     const content = String(body.content ?? "");
     const description = body.description ? String(body.description) : undefined;
     await requireApproval(ctx, {
@@ -3584,6 +4153,7 @@ function createRoutes(
       action: result.action,
       path: result.path,
     });
+    await engineV2Preview.settleWorkspaceSkills(workspace.path);
     return jsonResponse({ name, path: result.path, description: description ?? "", scope: "project" });
   });
 
@@ -3617,6 +4187,7 @@ function createRoutes(
       action: "removed",
       path: result.path,
     });
+    await engineV2Preview.settleWorkspaceSkills(workspace.path);
     return jsonResponse({ ok: true, name, path: result.path });
   });
 
@@ -3633,13 +4204,7 @@ function createRoutes(
   });
 
   addRoute(routes, "GET", "/mcp-apps/sandbox.html", "none", async (ctx) => new Response(MCP_APP_SANDBOX_PROXY_HTML, {
-    headers: {
-      "Content-Type": "text/html; charset=utf-8",
-      "Content-Security-Policy": buildMcpAppSandboxCsp(parseMcpAppSandboxCsp(ctx.url.searchParams.get("csp"))),
-      "Cache-Control": "no-store",
-      "Referrer-Policy": "strict-origin",
-      "X-Content-Type-Options": "nosniff",
-    },
+    headers: mcpAppSandboxPageHeaders(ctx.url.searchParams),
   }));
   addRoute(routes, "GET", "/mcp-apps/sandbox.js", "none", async () => new Response(MCP_APP_SANDBOX_PROXY_SCRIPT, {
     headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
@@ -3715,6 +4280,7 @@ function createRoutes(
             workspaceRoot: workspace.path,
             projectedToolName,
           });
+      if (ctx.request.signal.aborted && app?.launchId) releaseMcpAppLaunch(config, workspace.id, app.launchId);
       return jsonResponse({ app });
     } catch (error) {
       rethrowMcpAppHostError(error);
@@ -3736,6 +4302,8 @@ function createRoutes(
       ? body.arguments as Record<string, unknown>
       : {};
     const approved = body.approved === true;
+    const checkOnly = body.checkOnly === true;
+    if (checkOnly && approved) throw new ApiError(400, "invalid_payload", "A check-only call cannot be approved.");
     const launchId = typeof body.launchId === "string" ? body.launchId : undefined;
     const sessionId = typeof body.sessionId === "string" || body.sessionId === null ? body.sessionId : undefined;
     if (body.engine !== undefined && body.engine !== "v1" && body.engine !== "v2") throw new ApiError(400, "invalid_launch_context", "Unknown App session engine.");
@@ -3756,6 +4324,7 @@ function createRoutes(
         expectedResourceDigest,
         arguments: args,
         approved,
+        checkOnly,
         assertSessionActive: async () => {
           if (!sessionId) return;
           if (engine === "v2") {
@@ -3803,6 +4372,7 @@ function createRoutes(
     const body = await readJsonBody(ctx.request);
     const name = String(body.name ?? "").trim();
     validateUserMcpName(name);
+    await managedDesktopPolicy(config).assertAgentPermission("mcp", name);
     const serverUrl = typeof body.url === "string" ? body.url.trim() : "";
     const oauth = body.oauth && typeof body.oauth === "object" && !Array.isArray(body.oauth)
       ? body.oauth as Record<string, unknown>
@@ -3838,9 +4408,6 @@ function createRoutes(
       try {
         return await startLocalManagedMcpAuthorization(config, workspace.id, name);
       } catch (error) {
-        // Creation writes the encrypted connection and runtime facade before
-        // OAuth discovery starts. If that first handshake fails, roll both back
-        // so the failed Add request cannot leave a ghost connection behind.
         await deleteLocalManagedMcp(config, workspace.id, name).catch(() => undefined);
         if (error instanceof ApiError) throw error;
         const cause = (error instanceof Error ? error.message : String(error)).trim().slice(0, 300);
@@ -3914,6 +4481,7 @@ function createRoutes(
     const body = await readJsonBody(ctx.request);
     const name = String(body.name ?? "");
     validateUserMcpName(name);
+    await managedDesktopPolicy(config).assertAgentPermission("mcp", name);
     const configPayload = body.config as Record<string, unknown> | undefined;
     if (!configPayload) {
       throw new ApiError(400, "invalid_payload", "MCP config is required");
@@ -3925,8 +4493,6 @@ function createRoutes(
       paths: [openworkConfigPath(workspace.path)],
     });
     const result = await addMcp(config, workspace.id, name, configPayload);
-    // Hot-add into the running engine so connect/auth works immediately,
-    // without waiting for an engine instance rebuild.
     await syncRuntimeMcpToOpencodeEngine(
       config,
       workspace,
@@ -3943,6 +4509,7 @@ function createRoutes(
       summary: `Added MCP ${name}`,
       timestamp: Date.now(),
     });
+    await engineV2Preview.settleWorkspaceMcp(workspace.id, workspace.path, name);
     emitReloadEvent(ctx.reloadEvents, workspace, "mcp", {
       type: "mcp",
       name,
@@ -3988,6 +4555,7 @@ function createRoutes(
         for (const removedName of removedNames) {
           deleteEngineMcpRegistration(config, engineMcpServerState, affectedWorkspace, removedName);
           await disconnectMcpFromOpencodeEngine(config, affectedWorkspace, removedName).catch(() => undefined);
+          await engineV2Preview.settleWorkspaceMcp(affectedWorkspace.id, affectedWorkspace.path, removedName);
         }
       }));
       emitReloadEvent(ctx.reloadEvents, workspace, "mcp", {
@@ -4000,8 +4568,6 @@ function createRoutes(
     return jsonResponse({ items });
   });
 
-  // Toggle `enabled` on a workspace MCP. Strict body validation — `Boolean(body.enabled)`
-  // would silently disable on `{}` or coerce `"false"` to true.
   addRoute(routes, "POST", "/workspace/:id/mcp/:name/enabled", "client", async (ctx) => {
     ensureWritable(config);
     requireClientScope(ctx, "collaborator");
@@ -4041,7 +4607,7 @@ function createRoutes(
       summary: `${enabled ? "Enabled" : "Disabled"} MCP ${name}`,
       timestamp: Date.now(),
     });
-    // ReloadTrigger.action only allows added/removed/updated, so toggle => "updated".
+    await engineV2Preview.settleWorkspaceMcp(workspace.id, workspace.path, name);
     emitReloadEvent(ctx.reloadEvents, workspace, "mcp", {
       type: "mcp",
       name,
@@ -4081,19 +4647,16 @@ function createRoutes(
       paths: [authStorePath],
     });
 
-    // Best-effort disconnect so any active connection is torn down.
     try {
       const opencode = createWorkspaceOpencodeClient(config, workspace);
       unwrapOpencodeResult(await opencode.mcp.disconnect({ name }), `/mcp/${encodeURIComponent(name)}/disconnect`);
     } catch {
-      // ignore
     }
 
     try {
       const opencode = createWorkspaceOpencodeClient(config, workspace);
       unwrapOpencodeResult(await opencode.mcp.auth.remove({ name }), `/mcp/${encodeURIComponent(name)}/auth`);
     } catch (error) {
-      // Treat missing credentials as a successful logout (idempotent).
       if (
         error instanceof ApiError &&
         error.code === "opencode_request_failed" &&
@@ -4102,7 +4665,6 @@ function createRoutes(
         "status" in (error.details as Record<string, unknown>) &&
         (error.details as { status?: unknown }).status === 404
       ) {
-        // ok
       } else {
         throw error;
       }
@@ -4215,15 +4777,9 @@ function createRoutes(
 
 async function resolveWorkspaceForInspection(config: ServerConfig, id: string): Promise<WorkspaceInfo> {
   const workspaceId = id.trim();
-  const aliasWorkspaceId = workspaceId.startsWith("rem_") ? workspaceId.slice("rem_".length) : "";
-  const workspace =
-    config.workspaces.find((entry) => entry.id === workspaceId) ??
-    (aliasWorkspaceId ? config.workspaces.find((entry) => entry.id === aliasWorkspaceId) : undefined);
+  const workspace = config.workspaces.find((entry) => entry.id === workspaceId);
   if (!workspace) {
     throw new ApiError(404, "workspace_not_found", "Workspace not found");
-  }
-  if (workspace.workspaceType === "remote") {
-    return { ...workspace };
   }
   const resolvedWorkspace = resolve(workspace.path);
   const authorized = await isAuthorizedRoot(resolvedWorkspace, config.authorizedRoots);
@@ -4235,10 +4791,7 @@ async function resolveWorkspaceForInspection(config: ServerConfig, id: string): 
 
 async function resolveWorkspaceWithoutBootstrap(config: ServerConfig, id: string): Promise<WorkspaceInfo> {
   const workspaceId = id.trim();
-  const aliasWorkspaceId = workspaceId.startsWith("rem_") ? workspaceId.slice("rem_".length) : "";
-  const configuredWorkspace =
-    config.workspaces.find((entry) => entry.id === workspaceId) ??
-    (aliasWorkspaceId ? config.workspaces.find((entry) => entry.id === aliasWorkspaceId) : undefined);
+  const configuredWorkspace = config.workspaces.find((entry) => entry.id === workspaceId);
   if (!configuredWorkspace) {
     throw new ApiError(404, "workspace_not_found", "Workspace not found");
   }
@@ -4254,7 +4807,7 @@ async function resolveWorkspaceWithoutBootstrap(config: ServerConfig, id: string
 async function resolveWorkspace(config: ServerConfig, id: string): Promise<WorkspaceInfo> {
   const workspace = await resolveWorkspaceWithoutBootstrap(config, id);
   const resolvedWorkspace = workspace.path;
-  if (!config.readOnly) {
+  if (!config.readOnly && !await managedDesktopPolicy(config).requiresSandbox()) {
     const ensured = await ensureWorkspaceFiles(resolvedWorkspace, workspace.preset ?? "starter");
     const bootstrapReloadReasons = new Set<ReloadReason>(ensured.reloadReasons);
     if (await repairCommands(resolvedWorkspace)) {
@@ -4360,8 +4913,6 @@ async function readAgentDiagnosticsJsonBody(request: Request): Promise<unknown> 
   });
   try {
     while (true) {
-      // Race every read against the same promise. Incoming drips do not reset
-      // the absolute request-body lifetime.
       activeRead = reader.read();
       const next = await Promise.race([activeRead, deadline]);
       activeRead = undefined;
@@ -4388,16 +4939,8 @@ async function readAgentDiagnosticsJsonBody(request: Request): Promise<unknown> 
           reader.releaseLock();
           released = true;
         } catch {
-          // Cancellation owns the lock until the adapter finishes settling it.
         }
       };
-      // Returning the 408 with Connection: close lets the adapter flush the
-      // stable safe error before this active stream cancellation tears down the
-      // underlying request socket. The absolute deadline is not extended.
-      // Keep the reader locked until cancellation even if another drip settles
-      // the specific read that lost the deadline race. Otherwise that drip
-      // could leave the remainder of the body unbounded. Wait for both the
-      // cancellation and outstanding read before releasing the lock.
       setTimeout(() => {
         void (async () => {
           await reader.cancel(new Error("Agent diagnostics request body timed out")).catch(() => undefined);
@@ -4532,15 +5075,6 @@ async function readOpenworkConfigForStatus(workspaceRoot: string): Promise<{
   }
 }
 
-/**
- * Resolve the effective per-workspace openwork config from the runtime DB,
- * migrating a legacy `.opencode/openwork.json` file into the DB on first read.
- *
- * The DB is the source of truth. The file is only consulted to seed the DB
- * once (back-compat for workspaces created before the file->DB migration), and
- * is never written afterwards. Returns the merged view ({...file, ...db}) so a
- * partially-migrated install still surfaces every key.
- */
 async function readOpenworkConfigForWorkspace(
   config: ServerConfig,
   workspace: WorkspaceInfo,
@@ -4551,7 +5085,7 @@ async function readOpenworkConfigForWorkspace(
   }
   const legacy = await readOpenworkConfigForStatus(workspace.path);
   if (Object.keys(legacy.data).length === 0) {
-    if (workspace.workspaceType !== "remote" && workspace.path.trim()) {
+    if (workspace.path.trim()) {
       return seedOpenworkWorkspaceConfigIfEmpty(
         config,
         workspace.id,
@@ -4560,15 +5094,10 @@ async function readOpenworkConfigForWorkspace(
     }
     return {};
   }
-  // Migrate-on-read: copy the legacy file contents into the DB once.
   await seedOpenworkWorkspaceConfigIfEmpty(config, workspace.id, legacy.data);
   return mergeOpenworkWorkspaceConfigs(legacy.data, await readOpenworkWorkspaceConfig(config, workspace.id));
 }
 
-/**
- * Persist a full openwork config document for a workspace to the runtime DB.
- * Replaces the legacy file write path; the file is no longer written.
- */
 async function writeOpenworkConfigForWorkspace(
   config: ServerConfig,
   workspace: WorkspaceInfo,
@@ -4591,10 +5120,6 @@ export function normalizeOpencodeDirectory(
   directory: string,
   platform: NodeJS.Platform = process.platform,
 ): string {
-  // OpenCode stores/list-filters Windows sessions by regular drive paths
-  // (`C:\Users\...`). Electron can persist local workspaces as extended-length
-  // paths (`\\?\C:\Users\...`); passing those through as the directory query
-  // makes OpenCode return an empty session list even though the sessions exist.
   if (platform === "win32") {
     return directory.replace(/^\\\\\?\\/, "").replace(/^\/\/\?\//, "");
   }
@@ -4625,21 +5150,11 @@ function parseOpencodeErrorBody(input: string): unknown {
   }
 }
 
-// Bounded so a dispose wedged on live-session teardown can never freeze the
-// caller (CloudProviderSync serializes passes on one queue; an unbounded
-// dispose froze every later pass and the status it reports). Overridable for
-// tests.
 function opencodeDisposeTimeoutMs(): number {
   const configured = Number(process.env.OPENWORK_ENGINE_DISPOSE_TIMEOUT_MS ?? "");
   return Number.isFinite(configured) && configured > 0 ? configured : 30_000;
 }
 
-/**
- * One workspace's live engine activity: non-idle sessions plus unanswered
- * permission and question requests across every engine connection, including
- * draining generations. `unknown` means a probe failed or was unreadable, so a
- * caller that wants to interrupt the workspace must treat it as not idle.
- */
 export type WorkspaceActivityProbe = {
   verdict: "idle" | "busy" | "unknown";
   busySessions: number;
@@ -4651,8 +5166,6 @@ async function probeWorkspaceActivity(config: ServerConfig, workspace: Workspace
   const connection = resolveWorkspaceOpencodeConnection(config, workspace);
   const connections = new Map<string, string | undefined>();
   if (connection.baseUrl) connections.set(connection.baseUrl, connection.authHeader);
-  // Include draining generations: a waiting permission can belong to an older
-  // engine even when the primary reports no active sessions.
   for (const entry of enginePoolForConfig(config)?.connections() ?? []) {
     connections.set(entry.baseUrl, buildEngineAuthProbeHeader(entry.username, entry.password));
   }
@@ -4691,7 +5204,6 @@ async function probeWorkspaceActivity(config: ServerConfig, workspace: Workspace
     else if (result.kind === "requests") probe.waitingRequests += result.waiting;
     else probe.unknownReason ??= result.reason;
   }
-  // A definite busy answer is authoritative even when another probe failed.
   if (probe.busySessions > 0 || probe.waitingRequests > 0) probe.verdict = "busy";
   else if (probe.unknownReason) probe.verdict = "unknown";
   return probe;
@@ -4709,11 +5221,6 @@ async function requireWorkspaceRunModeIdle(config: ServerConfig, workspace: Work
   }
 }
 
-/**
- * The whole instance's activity, for a host (Den) deciding whether it may stop
- * or restart this sandbox. Busy wins over unknown, unknown wins over idle, so
- * a caller that fails closed never reads a half-answered probe as idle.
- */
 export async function describeRuntimeActivity(config: ServerConfig): Promise<{
   ok: true;
   verdict: "idle" | "busy" | "unknown";
@@ -4740,12 +5247,72 @@ export async function describeRuntimeActivity(config: ServerConfig): Promise<{
   };
 }
 
-/**
- * True when the managed engine reports any non-idle session (subagent child
- * sessions carry their own ids and statuses, so they count too). Unknown
- * activity reports false: a reload against a dead engine fails loudly on its
- * own, and "unknown" must never park reloads forever.
- */
+export type EngineActivityCount = {
+  verdict: "idle" | "busy" | "unknown";
+  busySessions: number;
+  waitingRequests: number;
+};
+
+async function describeV1EngineActivity(config: ServerConfig): Promise<EngineActivityCount> {
+  const local = config.workspaces.filter((workspace) => workspace.workspaceType === "local");
+  const probes = await Promise.all(local.map((workspace) => probeWorkspaceActivity(config, workspace)));
+  const busySessions = probes.reduce((total, probe) => total + probe.busySessions, 0);
+  const waitingRequests = probes.reduce((total, probe) => total + probe.waitingRequests, 0);
+  const verdict = busySessions > 0 || waitingRequests > 0
+    ? "busy"
+    : probes.some((probe) => probe.verdict === "unknown") ? "unknown" : "idle";
+  return { verdict, busySessions, waitingRequests };
+}
+
+async function describeV2EngineActivity(
+  config: ServerConfig,
+  connection: { url: string; username: string; password: string } | undefined,
+): Promise<EngineActivityCount | null> {
+  if (!connection) return null;
+  const authorization = buildEngineAuthProbeHeader(connection.username, connection.password);
+  const running = new Set<string>();
+  let unknown = false;
+  const local = config.workspaces.filter((workspace) => workspace.workspaceType === "local");
+  await Promise.all(local.map(async (workspace) => {
+    try {
+      const url = new URL("/api/session/active", connection.url);
+      url.searchParams.set("location[directory]", workspace.path);
+      const response = await loopbackFetch(url.toString(), {
+        headers: { Authorization: authorization },
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!response.ok) throw new Error(`Activity probe failed with status ${response.status}`);
+      const payload: unknown = await response.json();
+      const data = isRecord(payload) && isRecord(payload.data) ? payload.data : null;
+      if (!data) {
+        unknown = true;
+        return;
+      }
+      for (const [id, status] of Object.entries(data)) {
+        if (isRecord(status) && ["running", "busy", "retry"].includes(String(status.type))) running.add(id);
+      }
+    } catch {
+      unknown = true;
+    }
+  }));
+  return {
+    verdict: running.size > 0 ? "busy" : unknown ? "unknown" : "idle",
+    busySessions: running.size,
+    waitingRequests: 0,
+  };
+}
+
+export async function describeEngineActivity(
+  config: ServerConfig,
+  engineV2Preview: Pick<EngineV2Preview, "connection">,
+): Promise<{ v1: EngineActivityCount; v2: EngineActivityCount | null; checkedAt: string }> {
+  const [v1, v2] = await Promise.all([
+    describeV1EngineActivity(config),
+    describeV2EngineActivity(config, engineV2Preview.connection()),
+  ]);
+  return { v1, v2, checkedAt: new Date().toISOString() };
+}
+
 async function engineHasActiveSessions(config: ServerConfig, workspace: WorkspaceInfo): Promise<boolean> {
   try {
     const opencode = createWorkspaceOpencodeClient(config, workspace);
@@ -4761,12 +5328,6 @@ function primaryManagedEngineConnection(config: ServerConfig): EnginePoolConnect
   return enginePoolForConfig(config)?.connections().find((entry) => entry.role === "primary") ?? null;
 }
 
-/**
- * Whether a tracked engine instance still reports a non-idle session. Probed
- * directly against the managed engine (never through the workspace client) so
- * the reaper's own probe cannot refresh the instance's last-used time.
- * Throws on an unreadable status: unknown activity must never evict.
- */
 async function engineInstanceHasActiveSessions(
   config: ServerConfig,
   instance: TrackedEngineInstance,
@@ -4785,13 +5346,6 @@ async function engineInstanceHasActiveSessions(
   return Object.values(payload).some((status) => isRecord(status) && status.type !== "idle");
 }
 
-/**
- * Dispose one idle per-directory engine instance without the reload path's
- * post-refresh sync: re-materializing the instance here would defeat the
- * eviction. The workspace's MCP registration evidence is invalidated first so
- * nothing claims the fresh instance already holds the runtime-DB MCPs; the
- * reaper marks the workspace and the next traffic re-attaches that state.
- */
 async function disposeIdleEngineInstance(
   config: ServerConfig,
   serverState: EngineMcpServerState,
@@ -4811,14 +5365,7 @@ async function disposeIdleEngineInstance(
   if (!response.ok) throw new Error(`OpenCode instance dispose failed with status ${response.status}`);
 }
 
-/**
- * Record engine traffic for a local workspace's directory instance. When this
- * is the first traffic after that instance was evicted, re-attach the state a
- * fresh instance cannot recover from disk (the runtime-DB MCP push), detached
- * from the request that triggered it.
- */
 function touchEngineWorkspaceInstance(config: ServerConfig, workspace: WorkspaceInfo, engineBaseUrl: string): void {
-  if (workspace.workspaceType === "remote") return;
   const reaper = engineInstanceReaperForConfig(config);
   if (!reaper) return;
   const directory = resolveOpencodeDirectory(workspace);
@@ -4833,24 +5380,15 @@ function touchEngineWorkspaceInstance(config: ServerConfig, workspace: Workspace
   });
 }
 
-/**
- * Bring the engine onto current config.
- *
- * Managed engines always reload through the rollover pool: an idle engine
- * still reloads in place, a busy one rolls over to a standby so live runs are
- * not aborted. Attached engines have no pool, so this falls back to the
- * in-place dispose and callers keep their own defer-while-busy handling.
- */
 async function reloadOpencodeEngine(
   config: ServerConfig,
   workspace: WorkspaceInfo,
   serverState?: EngineMcpServerState,
   options?: { awaitPostRefreshSync?: boolean; forceStandby?: boolean; reason?: RolloverReason; manual?: boolean },
 ): Promise<RolloverOutcome> {
+  await managedDesktopPolicy(config).assertHostExecution();
   const pool = enginePoolForConfig(config);
   if (pool) {
-    // The outcome is the caller's proof: only an applied action means the
-    // engine now reads the requested config and credentials.
     return pool.requestRollover({
       reason: options?.reason ?? "engine_reload",
       workspace,
@@ -4869,6 +5407,7 @@ async function reloadOpencodeEngineInPlace(
   serverState?: EngineMcpServerState,
   options?: { awaitPostRefreshSync?: boolean },
 ): Promise<void> {
+  await managedDesktopPolicy(config).assertHostExecution();
   const activeState = activeEngineMcpServerState(config, serverState);
   if (activeState) invalidateEngineMcpWorkspace(activeState, workspace.id);
   const connection = resolveWorkspaceOpencodeConnection(config, workspace);
@@ -4885,9 +5424,6 @@ async function reloadOpencodeEngineInPlace(
 
   let response: Response;
   try {
-    // OpenCode reload targets the managed loopback engine; CA trust is irrelevant.
-    // The engine answers /instance/dispose only AFTER teardown completes, so a
-    // dispose wedged on live-session teardown would otherwise hang forever.
     response = await loopbackFetch(targetUrl, {
       method: "POST",
       headers,
@@ -4895,9 +5431,6 @@ async function reloadOpencodeEngineInPlace(
     });
   } catch (error) {
     if (error instanceof Error && error.name === "TimeoutError") {
-      // Deliberately NOT opencode_engine_unreachable: the app escalates that
-      // code to a full desktop engine restart, which would kill the very
-      // sessions the wedged dispose is still tearing down.
       throw new ApiError(
         504,
         "opencode_reload_timeout",
@@ -4920,10 +5453,7 @@ async function reloadOpencodeEngineInPlace(
     });
   }
 
-  // The reload rebuilt this directory's instance and the post-refresh sync
-  // below re-attaches its runtime state, so any pending post-eviction mark is
-  // satisfied here rather than by the next request.
-  if (directory && workspace.workspaceType !== "remote") {
+  if (directory) {
     engineInstanceReaperForConfig(config)?.noteUsed({ directory, workspaceId: workspace.id, engineBaseUrl: baseUrl });
   }
 
@@ -4937,13 +5467,6 @@ async function reloadOpencodeEngineInPlace(
   await postRefreshSync;
 }
 
-/**
- * Re-attach engine state that a fresh instance cannot recover from disk.
- *
- * Runs after any engine refresh — an in-place dispose or a rollover flip —
- * because both leave the serving engine without the runtime-DB MCPs that only
- * reach it through the dynamic push.
- */
 async function postEngineRefreshSync(
   config: ServerConfig,
   workspace: WorkspaceInfo,
@@ -4977,10 +5500,6 @@ function enqueueWorkspaceMcpRefreshSync(request: WorkspaceMcpRefreshRequest): Pr
 async function runWorkspaceMcpRefreshSync(input: WorkspaceMcpRefreshRequest): Promise<void> {
   const { config, workspace, trigger } = input;
   const directory = resolveOpencodeDirectory(workspace);
-  // Re-register runtime-DB MCPs: a rebuilt instance reads disk configs
-  // (including the server-managed runtime config file for the primary
-  // workspace), but other workspaces' runtime MCPs only reach the engine
-  // through this dynamic push.
   try {
     await syncRuntimeMcpToOpencodeEngine(
       config,
@@ -5014,24 +5533,14 @@ async function runWorkspaceMcpRefreshSync(input: WorkspaceMcpRefreshRequest): Pr
   } catch (error) {
     logPersistedCloudMcpReconcileError({ config, workspace, trigger, error });
   }
-  // The reconcile above may write the ENGINE_GLOBAL runtime row; refresh the
-  // engine-visible file synchronously so the next provider-sync pass compares
-  // against post-reload state instead of racing the async fresh-keeper and
-  // reporting a phantom "changed" (which would schedule yet another reload).
   try {
     if (trigger === "engine_reload") {
       await writeOpenworkRuntimeConfigFile(config);
     }
   } catch {
-    // Best-effort: the fresh-keeper listener still converges eventually.
   }
 }
 
-// Push runtime-DB MCP entries into the running OpenCode engine via its dynamic
-// add endpoint, so adds/toggles take effect without waiting for an engine
-// instance rebuild. Best-effort: callers treat engine sync as advisory and
-// swallow failures; outcomes are recorded per workspace (engineMcpSyncState)
-// and logged so failures aren't silent.
 async function syncRuntimeMcpToOpencodeEngine(
   config: ServerConfig,
   workspace: WorkspaceInfo,
@@ -5106,9 +5615,6 @@ async function runRuntimeMcpSyncToOpencodeEngine(
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (connection.authHeader) headers.Authorization = connection.authHeader;
 
-  // Keep going past per-entry failures: one dead or invalid MCP must not
-  // block re-registration of every entry after it (e.g. openwork-ui) on
-  // each engine reload.
   const failures: EngineMcpSyncFailure[] = [];
   const registrations: EngineMcpRegistrationResult[] = [];
   for (const [name, mcpConfig] of entries) {
@@ -5129,8 +5635,6 @@ async function runRuntimeMcpSyncToOpencodeEngine(
       entries,
       registrations,
       failures,
-      // A full sync covered every runtime entry, so its result replaces any
-      // previously recorded failures (e.g. for since-removed MCPs).
       replace: !onlyNames,
     },
   );
@@ -5187,8 +5691,6 @@ async function withEngineMcpRegistrationLock<Result>(
   }
 }
 
-// Reuse verified clients and defer replacements while tasks are observed busy.
-// A health observation alone is not proof of config delivery.
 async function registerRuntimeMcpEntry(
   config: ServerConfig,
   workspace: WorkspaceInfo,
@@ -5197,7 +5699,6 @@ async function registerRuntimeMcpEntry(
   name: string,
   mcpConfig: Record<string, unknown>,
 ): Promise<EngineMcpRegistrationResult> {
-  // Explicit disabling still takes effect immediately.
   if (mcpConfig.enabled === false) return postMcpEntryWithRetry(config, workspace, url, headers, name, mcpConfig);
   try {
     const response = await loopbackFetch(url, { headers, signal: AbortSignal.timeout(5_000) });
@@ -5209,8 +5710,6 @@ async function registerRuntimeMcpEntry(
       const recorded = inspectEngineMcpRegistrationDetails(config, workspace, name, mcpConfig);
       const receipt = activeEngineMcpServerState(config)?.registrationByWorkspace.get(workspace.id)?.get(name);
       if (recorded.status === "connected" && receipt?.configDelivered) {
-        // OpenCode's add endpoint replaces and closes even an unchanged client.
-        // Keep the client already captured by a model turn or in-flight tool.
         return { name, status: "connected", source: "engine_status", errorSummary: null, failure: null };
       }
       const activityUrl = new URL(url);
@@ -5220,8 +5719,6 @@ async function registerRuntimeMcpEntry(
       const sessions: unknown = JSON.parse(await readBoundedEngineMcpRegistrationResponse(activity));
       if (!isRecord(sessions)) throw new Error("Invalid session activity response");
       if (Object.values(sessions).some((session) => !isRecord(session) || session.type !== "idle")) {
-        // Prompt admission does not take the maintenance fence: this activity
-        // check is not atomic with replacement, and a new task can start after it.
         return {
           name, status: "failed", source: "transport_failure", errorSummary: null,
           failure: { name, status: 503, deferredForActivity: true, message: "MCP replacement deferred until active tasks finish" },
@@ -5229,8 +5726,6 @@ async function registerRuntimeMcpEntry(
       }
     }
   } catch {
-    // Unknown liveness must not turn a background refresh into a destructive
-    // replacement. Let the existing deferred-sync path retry the probe.
     return {
       name, status: "failed", source: "transport_failure", errorSummary: null,
       failure: { name, status: 503, message: "Could not verify MCP connection activity before registration" },
@@ -5239,7 +5734,6 @@ async function registerRuntimeMcpEntry(
   return postMcpEntryWithRetry(config, workspace, url, headers, name, mcpConfig);
 }
 
-// POST one MCP entry to the engine, retrying once on 5xx/network errors.
 async function postMcpEntryWithRetry(
   config: ServerConfig,
   workspace: WorkspaceInfo,
@@ -5252,20 +5746,14 @@ async function postMcpEntryWithRetry(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, engineMcpSyncRetryDelayMs()));
     try {
-      // Runtime MCP registration targets the managed loopback engine.
       const response = await loopbackFetch(url, {
         method: "POST",
         headers,
-        body: JSON.stringify({ name, config: mcpConfig }),
+        body: JSON.stringify({ name, config: openworkCloudV1RegistrationConfig(name, mcpConfig) }),
         signal: AbortSignal.timeout(15_000),
       });
       enginePoolForConfig(config)?.reportRequestSuccess(url.origin);
       if (response.ok) {
-        // OpenCode's dynamic registration endpoint historically treats every
-        // 2xx response as accepted delivery and Cloud readiness verifies the
-        // actual state by polling GET /mcp. Parse the response only as optional
-        // diagnostics evidence: an absent or malformed status must fail closed
-        // to `not-recorded` without turning accepted delivery into a failure.
         const registration = await parseEngineMcpRegistrationStatus(response, name);
         return {
           name,
@@ -5427,7 +5915,6 @@ async function readBoundedEngineMcpRegistrationResponse(response: Response): Pro
   }
 }
 
-// Read lazily so tests can shrink the delay at runtime.
 function engineMcpSyncRetryDelayMs(): number {
   const parsed = Number(process.env.OPENWORK_MCP_SYNC_RETRY_DELAY_MS ?? "750");
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 750;
@@ -5541,9 +6028,6 @@ type EngineMcpServerState = {
 };
 
 const ENGINE_MCP_REGISTRATION_MAX_AGE_MS = 15 * 60_000;
-// Registration status is point-in-time evidence from a dynamic POST /mcp,
-// not a durable statement about a later engine process. Scope it to one
-// OpenWork server generation and expire it even when the endpoint is stable.
 const engineMcpServerStateByConfig = new WeakMap<ServerConfig, EngineMcpServerState>();
 const trustedOpencodeProcessByConfig = new WeakMap<ServerConfig, TrustedOpencodeProcessIdentity>();
 let nextEngineMcpServerGeneration = 0;
@@ -5569,13 +6053,6 @@ function clearEngineMcpServerEvidence(state: EngineMcpServerState): void {
   state.deferredSyncByWorkspace.clear();
 }
 
-/**
- * Bind diagnostics evidence to one OpenCode process generation owned by this
- * OpenWork server. The opaque identity is hashed immediately and never
- * reported. External engines without a trusted per-boot identity still hot
- * sync normally, but their cached registration result cannot authorize a
- * credentialed diagnostics probe.
- */
 export function registerTrustedOpencodeProcess(
   config: ServerConfig,
   input: { baseUrl: string; identity: string; isAlive: () => boolean },
@@ -5603,13 +6080,34 @@ export function registerTrustedOpencodeProcess(
   trustedOpencodeProcessByConfig.set(config, next);
 }
 
-/**
- * Build the engine pool for a config and register it.
- *
- * Lives here so the pool can reuse server-private helpers (in-place reload,
- * busy probe, post-refresh MCP sync) without exporting them; the startup path
- * only supplies what it already knows about the spawn.
- */
+export async function warmActiveEngineFolder(
+  config: ServerConfig,
+  logger: Pick<ServerLogger, "log">,
+  reason: "startup" | "rollover" | "reload",
+  standby?: Pick<EnginePoolStandby, "baseUrl" | "username" | "password" | "generationId">,
+): Promise<EngineFolderWarmupResult | null> {
+  const workspace = findManagedEngineWorkspace(config.workspaces);
+  const directory = workspace ? resolveOpencodeDirectory(workspace) : null;
+  if (!workspace || !directory) return null;
+  const connection = standby
+    ? { baseUrl: standby.baseUrl, authHeader: buildEngineAuthProbeHeader(standby.username, standby.password) }
+    : resolveWorkspaceOpencodeConnection(config, workspace);
+  if (!connection.baseUrl) return null;
+  const result = await warmEngineFolder({
+    target: { baseUrl: connection.baseUrl, ...(connection.authHeader ? { authHeader: connection.authHeader } : {}) },
+    directory,
+  });
+  logger.log(result.ok ? "info" : "warn", result.ok ? "Engine folder warmed." : "Engine folder warm-up failed.", {
+    "engine.warmup.reason": reason,
+    "engine.warmup.duration_ms": result.durationMs,
+    "workspace.id": workspace.id,
+    ...(standby ? { "engine.rollover.generation": standby.generationId } : {}),
+    ...(!result.ok && result.status ? { "http.status": result.status } : {}),
+    ...(!result.ok && result.error ? { "engine.warmup.error": result.error } : {}),
+  });
+  return result;
+}
+
 export function createEnginePoolForConfig(input: {
   config: ServerConfig;
   template: EngineSpawnTemplate;
@@ -5620,8 +6118,6 @@ export function createEnginePoolForConfig(input: {
 }): EnginePool {
   const { config } = input;
   const logger = createServerLogger(config);
-  // Thread approvals live in OpenWork because the engine forgets an "always"
-  // reply whenever this pool rebuilds an instance or rolls over.
   let threadApprovals: ThreadApprovalReplayer | null = null;
   const pool = new EnginePool({
     config,
@@ -5632,6 +6128,7 @@ export function createEnginePoolForConfig(input: {
         reloadOpencodeEngineInPlace(poolConfig, workspace, undefined, options),
       engineBusy: (poolConfig, workspace) => engineHasActiveSessions(poolConfig, workspace),
       postRefreshSync: async (poolConfig, workspace) => {
+        void warmActiveEngineFolder(poolConfig, logger, "reload");
         await postEngineRefreshSync(poolConfig, workspace, activeEngineMcpServerState(poolConfig));
         await syncAllWorkspacesRuntimeMcpToEngine(poolConfig);
       },
@@ -5650,13 +6147,12 @@ export function createEnginePoolForConfig(input: {
           "provider.auth.skipped": result.skipped.length,
           "provider.auth.failed": result.failed.length,
         });
-        // A generation missing even one managed credential must not be
-        // promoted: the pool keeps the live engine and the caller retries.
         if (result.failed.length > 0) {
           throw new Error(
             `Managed provider credential seed failed for ${result.failed.map((entry) => entry.providerId).join(", ")}`,
           );
         }
+        await warmActiveEngineFolder(poolConfig, logger, "rollover", standby);
       },
       writeRuntimeConfigFile: (poolConfig) => writeOpenworkRuntimeConfigFile(poolConfig),
       registerTrusted: (poolConfig, generation) => registerTrustedOpencodeProcess(poolConfig, generation),
@@ -5674,8 +6170,6 @@ export function createEnginePoolForConfig(input: {
   threadApprovals = startThreadApprovalReplayer({
     config,
     primary: () => pool.connections().find((entry) => entry.role === "primary") ?? null,
-    // The engine reports an instance by its canonical path (macOS resolves
-    // /tmp and /var through /private), so compare canonical forms.
     workspaceIdForDirectory: async (directory) => {
       const reported = await realpath(normalizeOpencodeDirectory(directory)).catch(() => normalizeOpencodeDirectory(directory));
       for (const workspace of config.workspaces) {
@@ -5908,14 +6402,10 @@ function recordEngineMcpSyncResult(
   }
   reconcileEngineMcpWorkspaceIdentity(state, workspace.id, connectionIdentity);
   const currentRegistrationIdentity = engineMcpRegistrationIdentity(config, workspace);
-  // The liveness check above can revoke trust and clear the state. Restore the
-  // transport identity before recording the non-sensitive sync outcome.
   reconcileEngineMcpWorkspaceIdentity(state, workspace.id, connectionIdentity);
   const workspaceId = workspace.id;
   const syncedNames = result.entries.map(([name]) => name);
   const previous = state.syncStateByWorkspace.get(workspaceId);
-  // Partial syncs (onlyNames) shouldn't clear recorded failures for entries
-  // they didn't touch; merge by name instead.
   const remaining = result.replace
     ? []
     : (previous?.failures ?? []).filter((failure) => !syncedNames.includes(failure.name));
@@ -6065,8 +6555,6 @@ export function refreshEngineMcpRegistrationFromLiveStatus(
   const previous = registrations.get(name);
   registrations.set(name, {
     fingerprint,
-    // A health probe observes status, not the engine's effective credentials.
-    // It must not manufacture a delivery receipt for a changed desired config.
     configDelivered: previous?.configDelivered === true
       && previous.fingerprint === fingerprint
       && previous.registrationIdentity === registrationIdentity
@@ -6171,10 +6659,6 @@ function logPersistedCloudMcpReconcileError(input: {
   );
 }
 
-// Re-push every workspace's runtime-DB MCPs into the engine. Used at startup:
-// the runtime config file injected via OPENCODE_CONFIG covers workspaces[0]
-// only, so other workspaces' runtime MCPs are invisible to the engine until
-// something re-syncs them. Best-effort.
 export async function syncAllWorkspacesRuntimeMcpToEngine(config: ServerConfig): Promise<void> {
   await migrateOpenworkCloudMcpRuntimeConfig(config);
   await migrateWorkspaceRuntimeConfigToEngineGlobal(config);
@@ -6184,9 +6668,6 @@ export async function syncAllWorkspacesRuntimeMcpToEngine(config: ServerConfig):
   }
 }
 
-// Counterpart of syncRuntimeMcpToOpencodeEngine for removals: tell the engine
-// to drop the MCP's client so deleted MCPs stop serving tools immediately
-// instead of lingering until the next engine restart. Best-effort.
 async function disconnectMcpFromOpencodeEngine(
   config: ServerConfig,
   workspace: WorkspaceInfo,
@@ -6204,7 +6685,6 @@ async function disconnectMcpFromOpencodeEngine(
   const headers: Record<string, string> = {};
   if (connection.authHeader) headers.Authorization = connection.authHeader;
 
-  // MCP disconnect targets the managed loopback engine.
   const response = await loopbackFetch(url, { method: "POST", headers, signal: AbortSignal.timeout(15_000) });
   if (!response.ok) {
     const body = parseOpencodeErrorBody(await response.text());
