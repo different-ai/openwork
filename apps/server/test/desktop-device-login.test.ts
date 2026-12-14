@@ -15,7 +15,7 @@ async function fixture(options: {
   terminal?: string; unavailable?: boolean; unsafe?: boolean; nonlocal?: boolean;
   missingDiscovery?: boolean; unreachable?: boolean; nodeAdapter?: boolean; userCode?: string; verificationUri?: string;
   verificationUriComplete?: string; email?: string; orgName?: string;
-  dropStart?: boolean; interruptAt?: "preflight" | "status"; historicalUnsupported?: boolean;
+  dropStart?: boolean; hangStart?: boolean; interruptAt?: "preflight" | "status"; historicalUnsupported?: boolean;
   discoveryDelay?: number; actionsDelay?: number; missingAction?: "start" | "status";
   hangActions?: boolean; unauthorized?: boolean; symlinkDiscovery?: boolean;
   networkFailureAt?: "start" | "status"; networkHost?: string; explicitOff?: boolean; localUnsupported?: boolean;
@@ -52,6 +52,11 @@ async function fixture(options: {
     if (input.id === "auth.device-login.start") {
       started = true;
       if (options.dropStart) { response.destroy(); return; }
+      if (options.hangStart) {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.flushHeaders();
+        return;
+      }
       result = { userCode: options.userCode ?? "ABCDEFGH", verificationUri: options.verificationUri ?? "https://den.example.test/device", verificationUriComplete: options.verificationUriComplete, expiresAt: Date.now() + 60_000, token: secret, deviceCode };
     } else if (input.id === "auth.device-login.cancel") result = {};
     else result = { state: started ? options.terminal ?? "signed_in" : options.historicalUnsupported ? "unsupported" : "pending", email: options.email ?? "person@example.test", org: { id: "org-b", name: options.orgName ?? "Organization B" }, token: secret, deviceCode };
@@ -239,6 +244,20 @@ for (const interruptAt of ["preflight", "status"] satisfies ("preflight" | "stat
   });
 }
 
+test("a stalled start receipt times out after 25 seconds and cancels the owned request", { timeout: 32_000 }, async () => {
+  await using world = await fixture({ hangStart: true, nodeAdapter: true, interruptAfter: 29_000 });
+  const began = performance.now();
+  const result = await world.run();
+  assert.equal(result.code, 1);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "Device sign-in failed. Try again or use the sign-in link instead.\n");
+  const elapsed = performance.now() - began;
+  assert.ok(elapsed >= 24_500 && elapsed < 29_000, `Startup watchdog elapsed: ${elapsed} ms`);
+  assert.deepEqual(world.calls, ["auth.device-login.start", "auth.device-login.cancel"]);
+  assert.equal((world.inputs[0] as { args: { requestId: string } }).args.requestId,
+    (world.inputs[1] as { args: { requestId: string } }).args.requestId);
+});
+
 test("unavailable actions expire with update advice, not Den unsupported", async () => {
   await using world = await fixture({ unavailable: true });
   const began = Date.now();
@@ -414,6 +433,15 @@ for (const [phase, message] of [
     assert.equal(result.stderr, `${message}\n`);
   });
 }
+
+test("CLI with --force still exits without browser instructions when Enterprise confirmation is required", async () => {
+  const message = "OpenWork Enterprise needs to trust this server before remote sign-in. Open OpenWork on that computer, confirm the server addresses, then run `openwork login` again.";
+  await using world = await fixture({ activationFailure: { phase: "start", message } });
+  const result = await world.run(["--force", "--base-url", "https://den.example.test"]);
+  assert.deepEqual(result, { code: 1, stdout: "", stderr: `${message}\n` });
+  assert.equal((world.inputs[0] as { args: { force: boolean } }).args.force, true);
+  assert.ok(!world.calls.includes("auth.device-login.status"));
+});
 
 test("device login CLI does not echo arbitrary messages marked as activation recovery", async () => {
   await using world = await fixture({ activationFailure: { phase: "start", message: `https://den.example.test/path?token=${secret} sent server settings OpenWork can't use. Contact your IT team.` } });

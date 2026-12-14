@@ -106,7 +106,7 @@ export const denDeviceLogin = createDesktopDeviceLogin({
     const sameOrigin = denOriginComparisonKey(stored.baseUrl) === denOriginComparisonKey(baseUrl);
     const destination = await resolveDenBaseUrlsForDestination({
       baseUrl,
-      ...(!enterprise ? { apiBaseUrl: options.apiBaseUrl ?? (sameOrigin ? stored.apiBaseUrl : undefined) } : {}),
+      ...(enterprise ? { allowPrompt: false } : { apiBaseUrl: options.apiBaseUrl ?? (sameOrigin ? stored.apiBaseUrl : undefined) }),
     });
     signal.throwIfAborted();
     assertDeviceLoginUrl(destination.baseUrl);

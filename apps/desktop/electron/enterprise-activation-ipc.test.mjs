@@ -106,7 +106,61 @@ for (const status of ["declined", "unavailable"]) {
   });
 }
 
-for (const [minutes, succeeds] of [[10, true], [16, false]]) {
+const confirmationRequired = "OpenWork Enterprise needs to trust this server before remote sign-in. Open OpenWork on that computer, confirm the server addresses, then run `openwork login` again.";
+
+for (const [name, boundApi, runtime] of [
+  ["split", API, () => Response.json({ denApiUrl: API })],
+  ["same-origin", WEB, () => Response.json({ denApiUrl: WEB })],
+  ["offline", API, () => new Response(null, { status: 503 })],
+  ["invalid discovery", API, () => Response.json({ denApiUrl: "https://169.254.169.254" })],
+]) {
+  test(`read-only resolution approves the already-bound pair: ${name}`, async () => {
+    const s = setup({ previous: { enterpriseActivation: { ...EXISTING, denApiBaseUrl: boundApi } }, runtime });
+    assert.deepEqual(await s.resolve({ baseUrl: `${WEB}/setup`, allowPrompt: false }), {
+      status: "approved", webOrigin: WEB, apiOrigin: boundApi, alreadyBound: true,
+    });
+    assert.deepEqual(s.confirmations, []);
+    assert.deepEqual(s.writes, []);
+    assert.deepEqual(s.activated, []);
+    assert.equal(s.requests.length, 1);
+    assert.equal(s.requests[0].url, `${WEB}/api/runtime-config`);
+    assert.equal(s.requests[0].init.redirect, "error");
+    assert.equal(s.requests[0].init.credentials, "omit");
+  });
+}
+
+for (const [reason, web, activation] of [
+  ["initial", WEB, undefined],
+  ["server_switch", OTHER, { ...EXISTING, denApiBaseUrl: API }],
+  ["api_change", WEB, { ...EXISTING, denApiBaseUrl: OTHER }],
+  ["api_backfill", WEB, EXISTING],
+]) {
+  test(`read-only resolution never confirms or records a decline: ${reason}`, async () => {
+    const s = setup({ previous: { enterpriseActivation: activation } });
+    assert.deepEqual(await s.resolve({ baseUrl: web, allowPrompt: false }), {
+      status: "confirmation_required", reason: "desktop_confirmation_required", webOrigin: web,
+      apiOrigin: API, message: confirmationRequired,
+    });
+    assert.deepEqual(s.confirmations, []);
+    assert.deepEqual(s.writes, []);
+    assert.deepEqual(s.activated, []);
+    assert.equal(s.requests[0].url, `${web}/api/runtime-config`);
+    // A silently recorded decline would suppress this later Desktop prompt.
+    assert.match((await s.resolve({ baseUrl: web, allowPrompt: true })).approvalToken, /^[0-9a-f-]{36}$/);
+    assert.equal(s.confirmations.length, 1);
+    assert.equal(s.confirmations[0].reason, reason);
+  });
+}
+
+test("read-only resolution neither clears a UI approval nor opens a second prompt", async () => {
+  const s = setup();
+  const approved = await s.resolve({ baseUrl: WEB });
+  assert.equal((await s.resolve({ baseUrl: WEB, allowPrompt: false })).status, "confirmation_required");
+  assert.equal((await s.set(request(WEB, API, approved.approvalToken))).enterpriseActivation.denApiBaseUrl, API);
+  assert.equal(s.confirmations.length, 1);
+});
+
+for (const [minutes, succeeds] of [[15.99, true], [16, false]]) {
   test(`pre-approval ${succeeds ? "still works" : "expires"} at ${minutes} minutes`, async () => {
     let clock = Date.parse(NOW);
     const s = setup({ now: () => new Date(clock) });

@@ -36,10 +36,14 @@ export function createEnterpriseActivationConfirm({ showMessageBox, getWindow, e
         ? `Sign-in and workspace connections will also use ${apiOrigin}. Continue only if your IT team manages these servers.`
         : "Continue only if your IT team manages this server.";
       if (reason === "api_backfill") {
-        title = "Trust Enterprise API server";
-        message = `Trust ${target} for ${origin}?`;
-        detail = `${origin} routes sign-in and workspace connections through ${target}. Continue only if your IT team manages these servers.`;
-        buttons = ["Trust server", "Cancel"];
+        if (apiOrigin && apiOrigin !== origin) {
+          title = "Trust Enterprise API server";
+          message = `Trust ${target} for ${origin}?`;
+          detail = `${origin} routes sign-in and workspace connections through ${target}. Continue only if your IT team manages these servers.`;
+          buttons = ["Trust server", "Cancel"];
+        } else {
+          detail = "Continue only if your IT team gave you this address.";
+        }
       } else if (reason === "api_change") {
         title = "Confirm new Enterprise API server";
         message = `Switch ${origin} to ${target}?`;

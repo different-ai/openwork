@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { BlockList, isIP } from "node:net";
 import { ACTIVATION_CONFIRM_UNAVAILABLE_MESSAGE } from "./enterprise-activation-confirm.mjs";
 
-// Match the maximum device login lifetime in device-login-flow.ts.
-const APPROVAL_TTL_MS = 15 * 60_000;
+// Leave a minute of margin above the 15-minute sign-in lifetime.
+const APPROVAL_TTL_MS = 16 * 60_000;
+const DESKTOP_CONFIRMATION_REQUIRED_MESSAGE = "OpenWork Enterprise needs to trust this server before remote sign-in. Open OpenWork on that computer, confirm the server addresses, then run `openwork login` again.";
 const MAX_RUNTIME_CONFIG_BYTES = 64 * 1024;
 const loopback = new BlockList();
 loopback.addSubnet("127.0.0.0", 8, "ipv4");
@@ -156,10 +157,10 @@ export function createDesktopBootstrapSetter({
     return store.setDesktopBootstrapConfig(config, ...activation);
   }
 
-  /** @param {{ baseUrl?: string }} input */
-  function resolveEnterpriseActivationTarget({ baseUrl } = {}) {
+  /** @param {{ baseUrl?: string, allowPrompt?: boolean }} input */
+  function resolveEnterpriseActivationTarget({ baseUrl, allowPrompt = true } = {}) {
     return runExclusive(async () => {
-      clearPreApprovals();
+      if (allowPrompt) clearPreApprovals();
       const web = parseActivationUrl(baseUrl, isDevMode);
       if (!web) return failure("invalid", "invalid_web_origin");
       const previous = store.readDesktopBootstrapConfigSync();
@@ -184,6 +185,10 @@ export function createDesktopBootstrapSetter({
       const apiOrigin = discovery.status === "split" ? discovery.origin : web.origin;
       if (existingApiOrigin === apiOrigin) {
         return { status: "approved", webOrigin: web.origin, apiOrigin, alreadyBound: true };
+      }
+      if (!allowPrompt) {
+        return { status: "confirmation_required", reason: "desktop_confirmation_required", webOrigin: web.origin,
+          apiOrigin, message: DESKTOP_CONFIRMATION_REQUIRED_MESSAGE };
       }
       const result = await confirmTarget(previous, web.origin, apiOrigin);
       if (result.status === "declined") return { status: "declined", webOrigin: web.origin, apiOrigin };

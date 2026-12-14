@@ -64,6 +64,17 @@ test("same-origin initial and API change copy names the server", async () => {
   assert.equal(s.options().message, `Switch ${origin} to ${origin}?`);
   assert.ok(s.options().detail.includes(previousApiOrigin));
 });
+for (const backfillApi of [null, origin]) {
+  test(`legacy same-origin backfill uses the one-address Link copy (${backfillApi})`, async () => {
+    const s = setup();
+    await s.confirm({ origin, apiOrigin: backfillApi, previousOrigin: origin, reason: "api_backfill" });
+    const { title, message, detail, buttons } = s.options();
+    assert.deepEqual({ title, message, detail, buttons }, {
+      title: "Link OpenWork Enterprise", message: `Link OpenWork Enterprise to ${origin}?`,
+      detail: "Continue only if your IT team gave you this address.", buttons: ["Link", "Cancel"],
+    });
+  });
+}
 for (const response of [1, 2, -1]) {
   test(`response ${response} is an explicit decline`, async () => {
     assert.deepEqual(await setup({ response }).confirm({ origin }), { status: "declined" });

@@ -1,4 +1,4 @@
-export type DenActivationErrorCode = "activation_declined" | "activation_invalid" | "activation_unavailable";
+export type DenActivationErrorCode = "activation_declined" | "activation_invalid" | "activation_unavailable" | "desktop_confirmation_required";
 
 export class DenActivationError extends Error {
   constructor(readonly code: DenActivationErrorCode, message: string) {

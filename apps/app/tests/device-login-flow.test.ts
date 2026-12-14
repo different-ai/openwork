@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, mock, spyOn, test } from "bun:test";
 import { createDesktopDeviceLogin, DESKTOP_DEVICE_CLIENT_ID, DEVICE_LOGIN_UNSUPPORTED, deviceRetryAfterMs } from "../src/app/lib/device-login-flow";
 
 const destination = { baseUrl: "https://den.example.test", apiBaseUrl: "https://api.example.test" };
@@ -45,6 +45,57 @@ function harness(input: { enabled?: boolean; signedIn?: boolean; start?: Respons
 }
 
 describe("desktop-owned device sign-in", () => {
+  test.each(["deadline", "cancellation"])("%s settles a stalled preparation and drops its late result", async (cause) => {
+    const budget = new AbortController();
+    const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(budget.signal);
+    const h = harness();
+    let complete!: (value: typeof destination) => void;
+    h.prepare.mockReturnValue(new Promise((resolve) => { complete = resolve; }));
+    try {
+      const started = h.flow.start({ requestId: "preparation" });
+      expect(timeout).toHaveBeenCalledWith(10_000);
+      if (cause === "deadline") budget.abort();
+      else h.flow.cancel("preparation");
+      expect(await started).toHaveProperty("ok", false);
+      expect(h.flow.status("preparation").state).toBe("failed");
+      complete(destination);
+      await settle();
+      expect(h.flow.admittedAt()).toBeNull();
+      expect(h.requests).toEqual([]);
+      expect(timeout).toHaveBeenCalledTimes(1);
+    } finally {
+      complete(destination);
+      timeout.mockRestore();
+      h.flow.cancel();
+    }
+  });
+
+  test("code issuance has a fresh 10-second startup budget after preparation", async () => {
+    const prepareBudget = new AbortController();
+    const networkBudget = new AbortController();
+    const timeout = spyOn(AbortSignal, "timeout").mockReturnValueOnce(prepareBudget.signal).mockReturnValueOnce(networkBudget.signal);
+    let complete!: (value: Response) => void;
+    const h = harness({ start: new Promise((resolve) => { complete = resolve; }) });
+    try {
+      const started = h.flow.start();
+      await settle();
+      expect(h.requests).toHaveLength(1);
+      expect(timeout.mock.calls).toEqual([[10_000], [10_000]]);
+      prepareBudget.abort();
+      expect(h.flow.status().state).toBe("pending");
+      networkBudget.abort();
+      expect(await started).toHaveProperty("ok", false);
+      complete(Response.json(authorization));
+      await settle();
+      expect(h.flow.status().state).toBe("failed");
+      expect(h.waits).toEqual([]);
+    } finally {
+      complete(Response.json(authorization));
+      timeout.mockRestore();
+      h.flow.cancel();
+    }
+  });
+
   test("flag off fails closed without requesting a device code", async () => {
     const h = harness({ enabled: false });
     expect(await h.flow.start()).toEqual({ state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED });

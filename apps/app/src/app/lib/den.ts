@@ -1044,10 +1044,16 @@ async function resolveBootBootstrapConfig(
 }
 
 export async function resolveDenBaseUrlsForDestination(
-  input: { baseUrl: string; apiBaseUrl?: string | null },
+  input: { baseUrl: string; apiBaseUrl?: string | null; allowPrompt?: boolean },
 ): Promise<DenBaseUrls & { approvalToken?: string }> {
   if (isEnterpriseDesktop()) {
-    const result = await resolveEnterpriseActivationTarget({ baseUrl: input.baseUrl });
+    const result = await resolveEnterpriseActivationTarget({
+      baseUrl: input.baseUrl,
+      ...(input.allowPrompt !== undefined ? { allowPrompt: input.allowPrompt } : {}),
+    });
+    if (result.status === "confirmation_required") {
+      throw new DenActivationError(result.reason, result.message);
+    }
     if (result.status === "approved") {
       return { baseUrl: result.webOrigin, apiBaseUrl: result.apiOrigin, approvalToken: result.approvalToken };
     }

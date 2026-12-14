@@ -623,10 +623,11 @@ export type DesktopCommandMap = {
   debugDesktopBootstrapConfig: { args: []; result: unknown };
   clearDesktopBootstrapConfig: { args: []; result: unknown };
   resolveEnterpriseActivationTarget: {
-    args: [input: { baseUrl: string }];
+    args: [input: { baseUrl: string; allowPrompt?: boolean }];
     result:
       | { status: "approved"; webOrigin: string; apiOrigin: string; approvalToken?: string; alreadyBound?: boolean }
       | { status: "declined"; webOrigin: string; apiOrigin: string }
+      | { status: "confirmation_required"; reason: "desktop_confirmation_required"; webOrigin: string; apiOrigin: string; message: string }
       | { status: "unavailable" | "invalid"; reason?: string; message?: string; webOrigin?: string; apiOrigin?: string };
   };
   setDesktopBootstrapConfig: {

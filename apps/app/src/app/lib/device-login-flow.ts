@@ -80,6 +80,22 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+async function withinStartupBudget<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  // An Electron IPC invocation cannot be aborted by the renderer. Stop waiting
+  // even if a dependency doesn't observe the signal, and discard late results.
+  let abort: () => void = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    return await Promise.race([run(), aborted]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 export function createDesktopDeviceLogin(deps: Dependencies) {
   const now = deps.now ?? Date.now;
   const wait = deps.sleep ?? sleep;
@@ -131,12 +147,12 @@ export function createDesktopDeviceLogin(deps: Dependencies) {
       return { response, payload };
     }
     try {
-      const destination = await deps.prepare(options, flow.controller.signal);
+      const prepareSignal = AbortSignal.any([flow.controller.signal, AbortSignal.timeout(NETWORK_TIMEOUT_MS)]);
+      const destination = await withinStartupBudget(prepareSignal, () => deps.prepare(options, prepareSignal));
       if (!live()) throw new Error("superseded");
-      // The native confirmation is interactive. Only discovery and code issuance
-      // share the startup network budget.
+      prepareSignal.throwIfAborted();
       const startupSignal = AbortSignal.any([flow.controller.signal, AbortSignal.timeout(NETWORK_TIMEOUT_MS)]);
-      const supported = await deps.discover(destination, startupSignal);
+      const supported = await withinStartupBudget(startupSignal, () => deps.discover(destination, startupSignal));
       if (!live()) throw new Error("superseded");
       startupSignal.throwIfAborted();
       if (!supported) {
@@ -145,7 +161,8 @@ export function createDesktopDeviceLogin(deps: Dependencies) {
       }
       admittedAt = now();
       if (!flow.attempt.activate()) throw new Error("superseded");
-      const started = await request(destination, "/api/auth/device/code", { client_id: DESKTOP_DEVICE_CLIENT_ID }, startupSignal);
+      const started = await withinStartupBudget(startupSignal, () =>
+        request(destination, "/api/auth/device/code", { client_id: DESKTOP_DEVICE_CLIENT_ID }, startupSignal));
       if (!live()) throw new Error("superseded");
       const body = started.payload;
       if (started.response.status === 404 || (record(body) && body.error === "invalid_client") || deviceUnavailable(body)) {

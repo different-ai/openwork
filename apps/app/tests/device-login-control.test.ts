@@ -97,7 +97,8 @@ describe("device control deployment observations", () => {
   test("a cached OFF flag does not hide a device activation recovery message", async () => {
     const h = harness();
     await h.control.start();
-    const failure = { state: "failed", reason: "activation_recovery", message: "Linking was cancelled." } as const;
+    const failure = { state: "failed", reason: "activation_recovery",
+      message: "OpenWork Enterprise needs to trust this server before remote sign-in. Open OpenWork on that computer, confirm the server addresses, then run `openwork login` again." } as const;
     h.state(failure);
     h.enable(false);
     expect(h.control.status()).toEqual(failure);
