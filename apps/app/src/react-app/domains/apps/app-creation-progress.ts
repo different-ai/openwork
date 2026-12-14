@@ -278,11 +278,11 @@ export function appCreationProgress(run: AppCreationRun, active: boolean) {
   };
 }
 
-export function appBuildInProgress(messages: UIMessage[]): boolean {
+export function appBuildInProgress(messages: UIMessage[], options?: { runningOnly?: boolean }): boolean {
   const turn = messages.slice(Math.max(0, messages.findLastIndex((message) => message.role === "user")));
   return appCreationRuns(turn, true).some(run => {
     const progress = appCreationProgress(run, true);
-    return !progress.app && !progress.builtUnrecorded;
+    return options?.runningOnly ? progress.running : !progress.app && !progress.builtUnrecorded;
   });
 }
 
