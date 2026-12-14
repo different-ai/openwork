@@ -1,13 +1,29 @@
-import { getDomain } from "tldts";
-
 export const ACTIVATION_CONFIRM_UNAVAILABLE_MESSAGE = "Open OpenWork and try again.";
 
+const MULTI_LABEL_PUBLIC_SUFFIXES = new Set([
+  "ac.uk", "co.il", "co.in", "co.jp", "co.kr", "co.nz", "co.uk", "co.za",
+  "com.au", "com.br", "com.cn", "com.hk", "com.mx", "com.sg", "com.tr", "com.tw",
+  "edu.au", "gov.au", "gov.uk", "ne.jp", "net.au", "or.jp", "org.au", "org.uk",
+  "amazonaws.com", "appspot.com", "azurewebsites.net", "cloudfront.net",
+  "firebaseapp.com", "fly.dev", "github.io", "gitlab.io", "herokuapp.com",
+  "netlify.app", "onrender.com", "pages.dev", "run.app", "vercel.app",
+  "web.app", "workers.dev",
+]);
+
+function registrableSite(value) {
+  const host = new URL(value).hostname.toLowerCase().replace(/\.$/, "");
+  if (!host || host.includes(":") || /^\d+(?:\.\d+){3}$/.test(host)) return host;
+  const labels = host.split(".");
+  if (labels.length <= 2) return host;
+  const tail2 = labels.slice(-2).join(".");
+  if (MULTI_LABEL_PUBLIC_SUFFIXES.has(tail2)) {
+    return labels.slice(-3).join(".");
+  }
+  return tail2;
+}
+
 function differentSite(origin, apiOrigin) {
-  const site = (value) => {
-    const host = new URL(value).hostname;
-    return getDomain(host, { allowPrivateDomains: true }) ?? host;
-  };
-  return site(origin) !== site(apiOrigin);
+  return registrableSite(origin) !== registrableSite(apiOrigin);
 }
 
 /**
