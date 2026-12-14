@@ -20,6 +20,21 @@ web=("${master[@]}" "${parents[@]}" "${web_host[@]}")
 both=("${web[@]}" "${api_on[@]}" "${api_host[@]}")
 same_host=("${web[@]}" "${api_on[@]}" --set-json 'httpRoute.api.hostnames=["web.example.com"]')
 rewrite='[{"type":"URLRewrite","urlRewrite":{"path":{"type":"ReplacePrefixMatch","replacePrefixMatch":"/new"}}}]'
+no_den=(--set httpRoute.enabled=false)
+standard=(-f "$chart_dir/examples/values.standard.yaml")
+minimal=(-f "$chart_dir/examples/values.minimal.yaml")
+gateway_on=(--set gateway.enabled=true --set config.public.gatewayPublicBaseUrl=https://models.example.com
+  --set secret.create=false --set secret.existingSecret=gateway-test)
+workbot_on=(--set headlessRunner.enabled=true --set headlessRunner.persistence.enabled=true
+  --set headlessRunner.secret.existingSecret=runner-test --set headlessRunner.model.protocol=openai
+  --set headlessRunner.model.alias=gwm_00000000000000000000000000_00000000000000000000000001_00000000000000000000000002
+  --set workbot.enabled=true --set workbot.secret.existingSecret=workbot-test
+  --set workbot.publicUrl=https://bot.example.com)
+inference_route=(--set inference.httpRoute.enabled=true --set-json 'inference.httpRoute.hostnames=["models.example.com"]')
+workbot_route=(--set workbot.httpRoute.enabled=true --set-json 'workbot.httpRoute.hostnames=["bot.example.com"]')
+all_routes=("${both[@]}" "${standard[@]}" "${workbot_on[@]}" "${inference_route[@]}" "${workbot_route[@]}")
+inference_disabled='inference.httpRoute.enabled=true requires the inference Service: enable gateway.enabled or inference.enabled (gateway.enabled takes precedence)'
+workbot_disabled='workbot.httpRoute.enabled=true requires the workbot Service: enable workbot.enabled'
 
 render() {
   helm template openwork-ee "$chart_dir" --skip-tests "$@" > "$rendered" 2> "$errors"
@@ -53,8 +68,18 @@ reject() {
   then
     return 1
   fi
-  grep -Eq -- "$expected" "$errors"
-  ! grep -Eq 'nil pointer|error calling (len|range|int|eq|ge|gt)|can.t (evaluate field|iterate over)' "$errors"
+  grep -Eq -- "$expected" "$errors" &&
+    ! grep -Eq 'nil pointer|error calling (len|range|int|eq|ge|gt)|can.t (evaluate field|iterate over)' "$errors"
+}
+
+reject_verbatim() {
+  local expected="$1"
+  shift
+  if render "$@"
+  then
+    return 1
+  fi
+  sed -n 's/^Error: execution error at ([^)]*): //p' "$errors" | grep -Fxq -- "$expected"
 }
 
 check() {
@@ -196,18 +221,118 @@ case_sensitive_queries() {
   contains '        - name: FOO'
 }
 
+no_workbot() {
+  ! grep -Eq '^  name: .*-(workbot|headless-runner)$|^    app.kubernetes.io/component: (workbot|headless-runner)$' "$rendered"
+}
+
+default_off() {
+  render_count 0
+  no_workbot
+}
+
+legacy_chart() {
+  local destination="$1"
+  # Remove the chart defaults too, so coalescing cannot hide missing keys.
+  cp -R "$chart_dir" "$destination"
+  awk '
+    /^httpRoute:/ {exit}
+    /^workbot:$/ {print "workbot: {}"}
+    /^  httpRoute:$/ {
+      skip = 1
+      next
+    }
+    /^[^ ]|^  [^ ]/ {skip = 0}
+    !skip && !/^workbot:$/ {print}
+  ' "$chart_dir/values.yaml" > "$destination/values.yaml"
+}
+
 legacy_values() {
-  # Remove the chart default too, so coalescing cannot hide a missing key.
-  cp -R "$chart_dir" "$tmp_dir/legacy"
-  awk '/^httpRoute:/ {exit} {print}' "$chart_dir/values.yaml" > "$tmp_dir/legacy/values.yaml"
-  chart_dir="$tmp_dir/legacy" render -f "$tmp_dir/legacy/values.yaml" --set ingress.enabled=true
-  count HTTPRoute 0
+  legacy_chart "$tmp_dir/legacy"
+  chart_dir="$tmp_dir/legacy" render_count 0 --set ingress.enabled=true
   count Ingress 1
-  chart_dir="$tmp_dir/legacy" render "${web[@]}"
-  count HTTPRoute 1
+  no_workbot
+  chart_dir="$tmp_dir/legacy" render_count 1 "${web[@]}"
   contains '          value: /'
-  chart_dir="$tmp_dir/legacy" render "${web[@]}" --set httpRoute.web.enabled=null
-  count HTTPRoute 1
+  chart_dir="$tmp_dir/legacy" render_count 1 "${web[@]}" --set httpRoute.web.enabled=null
+  chart_dir="$tmp_dir/legacy" render_count 1 "${no_den[@]}" "${parents[@]}" "${inference_route[@]}" --set inference.enabled=true
+  backend openwork-ee-inference 8791 1
+  chart_dir="$tmp_dir/legacy" render_count 1 "${no_den[@]}" "${parents[@]}" "${standard[@]}" "${workbot_on[@]}" "${workbot_route[@]}"
+  backend openwork-ee-workbot 3020 1
+}
+
+legacy_component_parents() {
+  local legacy="$tmp_dir/legacy-component-parents"
+  legacy_chart "$legacy"
+  if grep -q '^httpRoute:' "$legacy/values.yaml"
+  then
+    return 1
+  fi
+  chart_dir="$legacy" render_count 1 "${inference_route[@]}" --set inference.enabled=true \
+    --set-json 'inference.httpRoute.parentRefs=[{"name":"models"}]'
+  contains '  name: openwork-ee-inference'
+  contains '      name: models'
+  backend openwork-ee-inference 8791 1
+  chart_dir="$legacy" render_count 1 "${standard[@]}" "${workbot_on[@]}" "${workbot_route[@]}" \
+    --set-json 'workbot.httpRoute.parentRefs=[{"name":"events"}]'
+  contains '  name: openwork-ee-workbot'
+  contains '      name: events'
+  backend openwork-ee-workbot 3020 1
+}
+
+component_only() {
+  local component="$1" port="$2"
+  shift 2
+  render_count 1 "${no_den[@]}" "$@"
+  contains "  name: openwork-ee-$component"
+  contains "    app.kubernetes.io/component: $component"
+  contains '      name: public'
+  backend "openwork-ee-$component" "$port" 1
+}
+
+component_parents() {
+  local route="$1"
+  shift
+  local override="$route.parentRefs=[{\"name\":\"private\",\"namespace\":\"edge\",\"sectionName\":\"https\"}]"
+  render_count 1 "${no_den[@]}" "$@" --set-json "$override"
+  contains '      name: private'
+  contains '      namespace: edge'
+  contains '      sectionName: https'
+  # An explicit component parent is sufficient and replaces any shared list.
+  render_count 1 "${no_den[@]}" "$@" --set-json "$override" "${parents[@]}"
+  contains '      name: private'
+  ! contains '      name: public'
+}
+
+all_components() {
+  render_count 4 "${all_routes[@]}" "$@"
+  diff -u <(cat <<'EOF'
+  name: openwork-ee-den-web
+    app.kubernetes.io/component: den-web
+        name: openwork-ee-den-web
+        port: 3005
+  name: openwork-ee-den-api
+    app.kubernetes.io/component: den-api
+        name: openwork-ee-den-api
+        port: 8788
+  name: openwork-ee-inference
+    app.kubernetes.io/component: inference
+        name: openwork-ee-inference
+        port: 8791
+  name: openwork-ee-workbot
+    app.kubernetes.io/component: workbot
+        name: openwork-ee-workbot
+        port: 3020
+EOF
+  ) <(grep -E '^  name:|^    app.kubernetes.io/component:|^        (name|port):' "$routes")
+}
+
+component_ingresses() {
+  render_count 2 "${no_den[@]}" "${standard[@]}" "${workbot_on[@]}" "${parents[@]}" \
+    "${inference_route[@]}" "${workbot_route[@]}" --set inference.ingress.enabled=true \
+    --set workbot.ingress.enabled=true --set workbot.ingress.tlsSecretName=workbot-tls
+  count Ingress 2
+  diff -u <(printf '%s\n' '  name: openwork-ee-inference' '  name: openwork-ee-workbot') \
+    <(awk '/^---$/{ingress=0} /^kind: Ingress$/{ingress=1} ingress && /^  name:/ {print}' "$rendered" | LC_ALL=C sort)
 }
 
 published_schema() {
@@ -217,6 +342,12 @@ published_schema() {
 const assert = require('node:assert/strict')
 const [repo, published] = process.argv.slice(2).map(require)
 assert.deepEqual(repo.properties.httpRoute, published.properties.httpRoute)
+for (const component of ['inference', 'workbot']) {
+  assert.deepEqual(repo.properties[component].properties.httpRoute, published.properties[component].properties.httpRoute)
+  assert.deepEqual(repo.properties[component].properties.httpRoute, { $ref: '#/definitions/httpRouteComponent' })
+}
+assert.deepEqual(repo.definitions.httpRouteComponent, repo.properties.httpRoute.properties.api)
+assert.deepEqual(repo.allOf, published.allOf)
 assert.deepEqual(repo.definitions, published.definitions)
 assert.deepEqual(Object.keys(repo.properties.httpRoute.properties), ['enabled', 'parentRefs', 'web', 'api'])
 assert.equal(repo.definitions.httpRouteParents.maxItems, 32)
@@ -225,12 +356,11 @@ assert.equal(repo.definitions.httpRouteFilters.maxItems, 16)
 assert.equal(repo.properties.httpRoute.properties.web.properties.extraRules.maxItems, 15)
 assert.equal(repo.properties.httpRoute.properties.api.properties.timeouts.additionalProperties, false)
 NODE
-  chart_dir="$tmp_dir/published" render "${both[@]}"
-  count HTTPRoute 2
+  chart_dir="$tmp_dir/published" all_components
   chart_dir="$tmp_dir/published" reject 'httpRoute[./]web[./]hostnames' "${master[@]}" "${parents[@]}"
 }
 
-check default-off render_count 0
+check default-off default_off
 check ingress-unchanged ingress_only
 check web-with-shared-parents web_only
 check api-only-with-custom-service-port api_only
@@ -361,7 +491,75 @@ for label in app.kubernetes.io/name app.kubernetes.io/instance app.kubernetes.io
 do
   check "reserved-label-$label" reject 'httpRoute[./]web[./]labels' "${web[@]}" --set-json "httpRoute.web.labels={\"$label\":\"override\"}"
 done
+check gateway-route-canonical-service-port component_only inference 9791 "${gateway_on[@]}" "${inference_route[@]}" "${parents[@]}" \
+  --set inference.service.port=9876 --set gateway.service.port=9791 \
+  --set config.internal.gatewayProxyBaseUrl=http://openwork-ee-inference:9791
+check gateway-route-legacy-service-port component_only inference 9876 "${inference_route[@]}" "${parents[@]}" \
+  --set inference.enabled=true --set inference.service.port=9876
+check gateway-route-standard-profile component_only inference 8791 "${standard[@]}" "${parents[@]}" "${inference_route[@]}"
+check workbot-route-with-den-off component_only workbot 3020 "${standard[@]}" "${workbot_on[@]}" "${parents[@]}" "${workbot_route[@]}"
+check gateway-route-parents-replace-shared component_parents inference.httpRoute "${standard[@]}" "${inference_route[@]}"
+check workbot-route-parents-replace-shared component_parents workbot.httpRoute "${standard[@]}" "${workbot_on[@]}" "${workbot_route[@]}"
+check den-master-with-only-gateway-route reject 'httpRoute[./]api[./]enabled' "${master[@]}" "${parents[@]}" \
+  "${standard[@]}" "${inference_route[@]}" --set httpRoute.web.enabled=false --set httpRoute.api.enabled=false
+check den-master-with-only-workbot-route reject 'httpRoute[./]api[./]enabled' "${master[@]}" "${parents[@]}" \
+  "${standard[@]}" "${workbot_on[@]}" "${workbot_route[@]}" --set httpRoute.web.enabled=false --set httpRoute.api.enabled=false
+check gateway-route-disabled-service reject_verbatim "$inference_disabled" "${parents[@]}" "${inference_route[@]}"
+check gateway-route-canonical-disable-wins reject_verbatim "$inference_disabled" "${parents[@]}" "${inference_route[@]}" \
+  --set inference.enabled=true --set gateway.enabled=false
+check gateway-route-minimal-profile reject_verbatim "$inference_disabled" "${minimal[@]}" "${parents[@]}" "${inference_route[@]}"
+check workbot-route-disabled-service reject_verbatim "$workbot_disabled" "${parents[@]}" "${workbot_route[@]}"
+check all-four-routes-order-labels-and-backends all_components
+check component-ingresses-and-httproutes component_ingresses
+
+route_paths=(httpRoute.web httpRoute.api inference.httpRoute workbot.httpRoute)
+shared_host='["shared.example.com"]'
+for ((i=0; i<${#route_paths[@]}; i++))
+do
+  first="${route_paths[i]}"
+  for ((j=i+1; j<${#route_paths[@]}; j++))
+  do
+    second="${route_paths[j]}"
+    check "collision-$first-$second" reject "$first and $second share an identical match" "${all_routes[@]}" \
+      --set-json "$first.hostnames=$shared_host" --set-json "$second.hostnames=$shared_host"
+  done
+done
+shared_components=("${all_routes[@]}" --set-json "inference.httpRoute.hostnames=$shared_host" --set-json "workbot.httpRoute.hostnames=$shared_host")
+check component-extra-rule-collision reject 'inference.httpRoute and workbot.httpRoute share an identical match' "${shared_components[@]}" \
+  --set 'workbot.httpRoute.matches[0].path.value=/events' \
+  --set-json 'inference.httpRoute.extraRules=[{"matches":[{"path":{"type":"PathPrefix","value":"/events"}}]}]'
+check components-with-distinct-listeners render_count 4 "${shared_components[@]}" \
+  --set-json 'inference.httpRoute.parentRefs=[{"name":"public","sectionName":"models"}]' \
+  --set-json 'workbot.httpRoute.parentRefs=[{"name":"public","sectionName":"events"}]'
+check components-with-distinct-gateway-namespaces render_count 4 "${shared_components[@]}" --namespace release-space \
+  --set-json 'workbot.httpRoute.parentRefs=[{"name":"public","namespace":"edge"}]'
+check components-with-distinct-prefixes render_count 4 "${shared_components[@]}" \
+  --set 'inference.httpRoute.matches[0].path.value=/models' --set 'workbot.httpRoute.matches[0].path.value=/events'
+
+for component in inference workbot
+do
+  route="$component.httpRoute"
+  path="$component[./]httpRoute"
+  options=("${no_den[@]}" "${standard[@]}" --set "$route.enabled=true")
+  if [[ "$component" == workbot ]]
+  then
+    options+=("${workbot_on[@]}")
+  fi
+  host=(--set-json "$route.hostnames=[\"$component.example.com\"]")
+  check "$component-missing-hostnames" reject "$path[./]hostnames" "${options[@]}" "${parents[@]}"
+  check "$component-missing-effective-parents" reject "$path[./]parentRefs" "${options[@]}" "${host[@]}"
+  options+=("${host[@]}" "${parents[@]}")
+  check "$component-reserved-label" reject "$path[./]labels" "${options[@]}" \
+    --set-json "$route.labels={\"app.kubernetes.io/version\":\"override\"}"
+  check "$component-invalid-timeout" reject "$path[./]timeouts[./]request" "${options[@]}" --set-string "$route.timeouts.request=1d"
+  check "$component-invalid-filter" reject "$path[./]filters" "${options[@]}" \
+    --set-json "$route.filters=[{\"type\":\"RequestRedirect\",\"requestRedirect\":{\"scheme\":\"https\"}}]"
+  check "$component-invalid-extra-rules" reject "$path[./]extraRules.*matches" "${options[@]}" \
+    --set-json "$route.extraRules=[{\"matches\":[]}]"
+done
+
 check legacy-without-httproute-values legacy_values
+check legacy-component-parents-without-root-httproute legacy_component_parents
 check repo-and-published-schema published_schema
 
 printf 'HTTPRoute render matrix: %s passed, %s failed, 0 skipped\n' "$passed" "$failed"

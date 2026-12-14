@@ -1,32 +1,59 @@
 {{- $routes := .Values.httpRoute | default dict -}}
+{{- $inference := .Values.inference | default dict -}}
+{{- $inferenceRoute := $inference.httpRoute | default dict -}}
+{{- $workbotValues := .Values.workbot | default dict -}}
+{{- $workbotRoute := $workbotValues.httpRoute | default dict -}}
+{{- $sharedParents := $routes.parentRefs -}}
+{{- $enabledRoutes := list -}}
 {{- if $routes.enabled -}}
-{{- $web := $routes.web | default dict -}}
-{{- $api := $routes.api | default dict -}}
-{{- $webEnabled := true -}}
-{{- if kindIs "bool" $web.enabled -}}{{- $webEnabled = $web.enabled -}}{{- end -}}
-{{- if not (or $webEnabled $api.enabled) -}}
-  {{- fail "httpRoute.enabled requires httpRoute.web.enabled or httpRoute.api.enabled" -}}
+  {{- $web := $routes.web | default dict -}}
+  {{- $api := $routes.api | default dict -}}
+  {{- $webEnabled := true -}}
+  {{- if kindIs "bool" $web.enabled -}}{{- $webEnabled = $web.enabled -}}{{- end -}}
+  {{- if not (or $webEnabled $api.enabled) -}}
+    {{- fail "httpRoute.enabled requires httpRoute.web.enabled or httpRoute.api.enabled" -}}
+  {{- end -}}
+  {{- if $webEnabled -}}
+    {{- $enabledRoutes = append $enabledRoutes (dict
+      "component" "den-web" "route" $web "routePath" "httpRoute.web"
+      "serviceName" (include "openwork-ee.denWebServiceName" .) "servicePort" .Values.denWeb.service.port) -}}
+  {{- end -}}
+  {{- if $api.enabled -}}
+    {{- $enabledRoutes = append $enabledRoutes (dict
+      "component" "den-api" "route" $api "routePath" "httpRoute.api"
+      "serviceName" (include "openwork-ee.denApiServiceName" .) "servicePort" .Values.denApi.service.port) -}}
+  {{- end -}}
+{{- end -}}
+{{- if $inferenceRoute.enabled -}}
+  {{- $gateway := include "openwork-ee.gateway" . | fromYaml -}}
+  {{- if not $gateway.enabled -}}
+    {{- fail "inference.httpRoute.enabled=true requires the inference Service: enable gateway.enabled or inference.enabled (gateway.enabled takes precedence)" -}}
+  {{- end -}}
+  {{- $enabledRoutes = append $enabledRoutes (dict
+    "component" "inference" "route" $inferenceRoute "routePath" "inference.httpRoute"
+    "serviceName" (include "openwork-ee.inferenceServiceName" .) "servicePort" $gateway.service.port) -}}
+{{- end -}}
+{{- if $workbotRoute.enabled -}}
+  {{- $workbot := include "openwork-ee.workbot" . | fromYaml -}}
+  {{- if not $workbot.enabled -}}
+    {{- fail "workbot.httpRoute.enabled=true requires the workbot Service: enable workbot.enabled" -}}
+  {{- end -}}
+  {{- $enabledRoutes = append $enabledRoutes (dict
+    "component" "workbot" "route" $workbotRoute "routePath" "workbot.httpRoute"
+    "serviceName" (printf "%s-workbot" (include "openwork-ee.fullname" .)) "servicePort" 3020) -}}
 {{- end -}}
 {{- $documents := list -}}
-{{- $webDocument := "" -}}
-{{- if $webEnabled -}}
-  {{- $webDocument = include "openwork-ee.httpRoute.render" (dict
-    "root" . "component" "den-web" "route" $web "routePath" "httpRoute.web"
-    "parentRefs" ($web.parentRefs | default $routes.parentRefs)
-    "serviceName" (include "openwork-ee.denWebServiceName" .) "servicePort" .Values.denWeb.service.port) -}}
-  {{- $documents = append $documents $webDocument -}}
-{{- end -}}
-{{- if $api.enabled -}}
-  {{- $apiDocument := include "openwork-ee.httpRoute.render" (dict
-    "root" . "component" "den-api" "route" $api "routePath" "httpRoute.api"
-    "parentRefs" ($api.parentRefs | default $routes.parentRefs)
-    "serviceName" (include "openwork-ee.denApiServiceName" .) "servicePort" .Values.denApi.service.port) -}}
-  {{- if $webEnabled -}}
+{{- $renderedRoutes := list -}}
+{{- range $enabledRoutes -}}
+  {{- $context := merge (dict "root" $ "parentRefs" (.route.parentRefs | default $sharedParents)) . -}}
+  {{- $document := include "openwork-ee.httpRoute.render" $context -}}
+  {{- $spec := ($document | fromYaml).spec -}}
+  {{- range $renderedRoutes -}}
     {{- include "openwork-ee.httpRoute.rejectCollision" (dict
-      "namespace" .Release.Namespace "firstPath" "httpRoute.web" "secondPath" "httpRoute.api"
-      "first" ($webDocument | fromYaml).spec "second" ($apiDocument | fromYaml).spec) -}}
+      "namespace" $.Release.Namespace "firstPath" .path "secondPath" $context.routePath
+      "first" .spec "second" $spec) -}}
   {{- end -}}
-  {{- $documents = append $documents $apiDocument -}}
+  {{- $renderedRoutes = append $renderedRoutes (dict "path" $context.routePath "spec" $spec) -}}
+  {{- $documents = append $documents $document -}}
 {{- end -}}
 {{ join "\n---\n" $documents }}
-{{- end -}}

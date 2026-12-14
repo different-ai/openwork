@@ -618,7 +618,8 @@ by your controller if needed, for example to allow 32 MiB request bodies for
 image-heavy requests. There is no portable Ingress annotation for this limit.
 The community [ingress-nginx controller retired in March 2026](https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/).
 The Kubernetes `networking.k8s.io/v1` Ingress API still works with maintained
-controllers. Gateway API `HTTPRoute` support is planned as a follow-up.
+controllers. To route AI Gateway traffic through a Gateway listener instead,
+see [Gateway API (`HTTPRoute`)](#gateway-api-httproute).
 
 Published self-host planning pages:
 
@@ -1901,12 +1902,21 @@ on different API replicas.
 
 ## Gateway API (`HTTPRoute`)
 
-Set `httpRoute.enabled: true` to use Kubernetes Gateway API for Den. The chart
-renders `gateway.networking.k8s.io/v1` HTTPRoutes only. The cluster operator
-installs the Gateway API CRDs and controller, and owns the Gateway, its
-listeners, TLS certificates, and `allowedRoutes` policy. If the Gateway is in
-another namespace, set `parentRefs[].namespace` and allow routes from the release
-namespace on the listener. TLS is configured on the Gateway, not the HTTPRoute.
+The chart renders `gateway.networking.k8s.io/v1` HTTPRoutes. The cluster
+operator installs the Gateway API CRDs and controller, and owns the Gateway,
+its listeners, TLS certificates, and `allowedRoutes` policy. If the Gateway is
+in another namespace, set `parentRefs[].namespace` and allow routes from the
+release namespace on the listener. TLS is configured on the Gateway, not the
+HTTPRoute.
+
+Use `httpRoute.enabled: true` for Den Web and Den API. Den Web is on by default
+when that switch is set, and at least one Den route must be enabled. Use
+`inference.httpRoute.enabled: true` for AI Gateway and
+`workbot.httpRoute.enabled: true` for Workbot. Each is an independent opt-in
+that works with `httpRoute.enabled: false` and requires its backing Service to
+be enabled separately. AI Gateway uses the same enablement and Service port
+as the installed Gateway, including `gateway` overrides to legacy `inference`
+settings. Workbot requires `workbot.enabled: true` and uses port `3020`.
 
 **Single origin:** Attach Den Web to the HTTPS listener. Den Web handles the
 public origin, so no direct public Den API route is needed.
@@ -1948,19 +1958,84 @@ httpRoute:
     timeouts: {request: 5m, backendRequest: 4m30s}
 ```
 
-A non-empty `web.parentRefs` or `api.parentRefs` replaces the shared list.
-Set hostnames explicitly on each enabled route. Align `config.public.webOrigin`
-and, for split origins, `config.public.apiOrigin` and any associated overrides
-separately. Routing settings do not change application origins. The primary
-rule defaults to `PathPrefix: /`, and extra rules use the same chart-managed
-Service. The chart does not set timeout defaults. Controller defaults and
-support for optional filters and timeouts vary.
+**All four services:** This example uses the standard installation profile
+and attaches all four routes to a shared HTTPS listener. Provision the
+referenced Secrets and replace the example model alias with one configured in
+AI Gateway. See [chart-managed companions](companions.md) for runner storage
+and Secret requirements.
 
-**Migrate from Ingress:** Keep `ingress.enabled: true` while enabling
-`httpRoute.enabled: true`. Check the HTTPRoute parent status for `Accepted=True`
-and `ResolvedRefs=True`. Test both application traffic and TLS through the
-Gateway before switching DNS. Once the cutover is verified, set
-`ingress.enabled: false`.
+```yaml
+installationProfile: standard
+secret:
+  create: false
+  existingSecret: openwork-runtime
+config:
+  tenancy:
+    ownerEmails: owner@example.com
+  public:
+    webOrigin: https://openwork.example.com
+    apiOrigin: https://api.openwork.example.com
+    gatewayPublicBaseUrl: https://models.example.com
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: public
+      namespace: gateway-system
+      sectionName: https
+  web:
+    hostnames: [openwork.example.com]
+  api:
+    enabled: true
+    hostnames: [api.openwork.example.com]
+inference:
+  httpRoute:
+    enabled: true
+    hostnames: [models.example.com]
+    timeouts: {request: 10m, backendRequest: 9m30s}
+headlessRunner:
+  enabled: true
+  persistence:
+    enabled: true
+  model:
+    protocol: openai
+    alias: gwm_00000000000000000000000000_00000000000000000000000001_00000000000000000000000002
+  secret:
+    existingSecret: openwork-runner
+workbot:
+  enabled: true
+  publicUrl: https://bot.example.com
+  secret:
+    existingSecret: openwork-workbot
+  httpRoute:
+    enabled: true
+    hostnames: [bot.example.com]
+    timeouts: {request: 0s, backendRequest: 0s}
+```
+
+All routes inherit `httpRoute.parentRefs` when their own `parentRefs` is omitted
+or empty, even if the Den switch `httpRoute.enabled` is false. A non-empty
+`parentRefs` under `httpRoute.web`, `httpRoute.api`, `inference.httpRoute`, or
+`workbot.httpRoute` replaces the shared list for that route.
+
+Set hostnames explicitly on each enabled route and align them with application
+origins. Routing does not set `config.public.webOrigin`, `config.public.apiOrigin`,
+`config.public.gatewayPublicBaseUrl`, or `workbot.publicUrl`. The primary rule
+defaults to `PathPrefix: /`, and extra rules use the same chart-managed Service.
+The chart rejects identical matches for a shared hostname on overlapping Gateway
+listeners. Use distinct hosts or paths if sharing a listener.
+
+The chart does not set timeout defaults. Set AI Gateway timeouts to accommodate
+streaming responses. Workbot uses server-sent events (SSE). The `0s` settings
+above request no per-route request or backend timeout for that stream. Verify
+how your controller handles filters and timeouts, and check idle timeouts and
+response buffering on every proxy in the path.
+
+**Run alongside Ingress:** `ingress.enabled`, `inference.ingress.enabled`, and
+`workbot.ingress.enabled` can stay on alongside their respective HTTPRoutes.
+Check the HTTPRoute parent status for `Accepted=True` and `ResolvedRefs=True`.
+Test application traffic, streaming, and TLS through the Gateway before switching
+DNS. After verifying the cutover, turn off only the Ingress routes you no longer
+need.
 
 ## Health Probes
 

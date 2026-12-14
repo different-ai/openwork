@@ -20,10 +20,23 @@ image:
 imagePullSecrets: []
 
 # Optional chart-managed companions. Independent opt-ins, both OFF by default.
-# Sparse maps keep upgrades from older saved values default-off. See
-# companions.md for the complete interface and staged lifecycle.
+# Older saved values also keep both companions default-off. See companions.md
+# for the complete interface and staged lifecycle.
 headlessRunner: {}
-workbot: {}
+workbot:
+  httpRoute:
+    enabled: false
+    parentRefs: []
+    hostnames: []
+    annotations: {}
+    labels: {}
+    matches:
+      - path:
+          type: PathPrefix
+          value: /
+    filters: []
+    timeouts: {}
+    extraRules: []
 
 config:
   databaseMode: mysql
@@ -444,6 +457,19 @@ inference:
     path: /
     pathType: Prefix
     tls: []
+  httpRoute:
+    enabled: false
+    parentRefs: []
+    hostnames: []
+    annotations: {}
+    labels: {}
+    matches:
+      - path:
+          type: PathPrefix
+          value: /
+    filters: []
+    timeouts: {}
+    extraRules: []
   containerPort: 8791
   env: {}
   podAnnotations: {}
