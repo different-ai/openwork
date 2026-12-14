@@ -1,9 +1,22 @@
 // CI selection policy only; build inputs live in build-inputs.mjs. Keep the
 // classifier pure so its fail-open and required-check behavior can be tested
 // without GitHub, package installs, or a desktop build.
-// Quick-check selection: on a PR the Den API auth and permission tests run
-// when Den API inputs change. Everything else always runs.
-export const QUICK_CHECKS = ["den_quick"];
+export const QUICK_CHECKS = ["den_quick", "packaged_smoke"];
+
+// Shared by pre-push and the PR gate. Keep ordinary chat and settings edits cheap.
+const bootInputs = [
+  /^apps\/desktop\/electron\/(main\.|preload\.|desktop-bootstrap|desktop-distribution|enterprise-activation|workspace-store\.|connect-link)/,
+  /^apps\/desktop\/(electron-builder.*\.yml|package\.json|scripts\/(electron-build|packaged-smoke|prepare-runtime-node-modules)\.)/,
+  /^apps\/app\/(index\.html|src\/(index\.react\.|app\/lib\/(den\.|den-handoff|den-device-login|enterprise-activation|desktop\.)|react-app\/(shell\/(app-root\.|[^/]*(boot|startup))|domains\/cloud\/(activation\/|enterprise-|organization-server))))/,
+  /^packages\/types\/src\/desktop-ipc\./,
+  /^ee\/apps\/den-web\/app\/api\/runtime-config\//,
+  /^evals\/(core|worlds)\/(app-smoke|packaged-first-launch|enterprise-first-launch-activation)\./,
+  /^\.github\/(workflows\/packaged-smoke\.yml|scripts\/classify-ci-changes\.mjs)$/,
+  /^(\.githooks\/pre-push|scripts\/pre-push-smoke\.mjs|scripts\/packaged-smoke\.Dockerfile)$/,
+];
+export function touchesDesktopBoot(paths) {
+  return paths.some(path => bootInputs.some(pattern => pattern.test(path)));
+}
 const STATUSES = new Set(["added", "modified", "removed", "renamed", "copied", "changed", "unchanged"]);
 const objectId = (value) => typeof value === "string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(value) && !/^0+$/.test(value);
 const safePath = (value) => typeof value === "string" && value.length > 0
@@ -28,19 +41,18 @@ function changesFrom(files) {
 
 /** PR quick check: which conditional quick jobs run. Unknown or incomplete diffs select them. */
 export function classifyQuickChanges({ eventName, files, expectedCount }, isAffected) {
-  // Only PRs are narrowed. A dev push runs everything: its result is what the
-  // alpha build and the release require of that commit.
-  if (eventName !== "pull_request") return { den_quick: true };
+  // The alpha workflow already owns the packaged gate on dev pushes.
+  if (eventName !== "pull_request") return { den_quick: true, packaged_smoke: false };
   const changes = changesFrom(files);
   if (!changes || !Number.isSafeInteger(expectedCount) || expectedCount < 0 || expectedCount > 3000
-    || expectedCount !== changes.length || changes.some((file) => !STATUSES.has(file.status))) return { den_quick: true };
+    || expectedCount !== changes.length || changes.some((file) => !STATUSES.has(file.status))) return { den_quick: true, packaged_smoke: true };
   const paths = [...new Set(changes.flatMap((file) => [file.filename, file.previous_filename].filter(Boolean)))];
   try {
     const result = isAffected("den-api-tests", paths);
     if (typeof result !== "boolean") throw new Error("Invalid input selection for den-api-tests");
-    return { den_quick: result };
+    return { den_quick: result, packaged_smoke: touchesDesktopBoot(paths) };
   } catch {
-    return { den_quick: true };
+    return { den_quick: true, packaged_smoke: true };
   }
 }
 

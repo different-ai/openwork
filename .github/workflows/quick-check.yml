@@ -1,6 +1,6 @@
 name: Quick check
 
-# The critical checks, in under two minutes (`openwork-tests-required`). They
+# The critical checks (`openwork-tests-required`). They
 # run on every PR, where they gate the merge, and on every dev push, where the
 # alpha build and the release refuse a commit they did not pass
 # (.github/scripts/require-quick-check.mjs). Nothing else gates a merge or a
@@ -31,6 +31,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       den_quick: ${{ steps.classify.outputs.den_quick }}
+      packaged_smoke: ${{ steps.classify.outputs.packaged_smoke }}
     steps:
       # Classification reads only its scripts and the workspace manifests.
       - name: Checkout build inputs
@@ -456,8 +457,15 @@ jobs:
   # Single stable context for branch rulesets to require. Every always-run
   # quick check must succeed; the Den job must succeed when selected and be
   # skipped otherwise. Classification failure never green-skips the Den tests.
+  packaged-smoke:
+    needs: quick-select
+    if: needs.quick-select.outputs.packaged_smoke == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/packaged-smoke.yml
+
   openwork-tests-required:
-    needs: [quick-select, quick-static, quick-typecheck, desktop-build, den-quick]
+    needs: [quick-select, quick-static, quick-typecheck, desktop-build, den-quick, packaged-smoke]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -477,6 +485,8 @@ jobs:
           DESKTOP_BUILD_RESULT: ${{ needs.desktop-build.result }}
           DEN_QUICK: ${{ needs.quick-select.outputs.den_quick }}
           DEN_QUICK_RESULT: ${{ needs.den-quick.result }}
+          PACKAGED_SMOKE: ${{ needs.quick-select.outputs.packaged_smoke }}
+          PACKAGED_SMOKE_RESULT: ${{ needs.packaged-smoke.result }}
         run: |
           node --input-type=module <<'NODE'
           import { assertQuickChecks } from "./.github/scripts/classify-ci-changes.mjs"
@@ -484,8 +494,8 @@ jobs:
           const checks = {
             classification: env.SELECT_RESULT,
             always: { static: env.STATIC_RESULT, typecheck: env.TYPECHECK_RESULT, desktop_build: env.DESKTOP_BUILD_RESULT },
-            selected: { den_quick: env.DEN_QUICK },
-            results: { den_quick: env.DEN_QUICK_RESULT },
+            selected: { den_quick: env.DEN_QUICK, packaged_smoke: env.PACKAGED_SMOKE },
+            results: { den_quick: env.DEN_QUICK_RESULT, packaged_smoke: env.PACKAGED_SMOKE_RESULT },
           }
           console.log(JSON.stringify(checks, null, 2))
           assertQuickChecks(checks)
