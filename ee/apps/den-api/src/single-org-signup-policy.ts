@@ -95,3 +95,45 @@ export async function getSingleOrgEmailSignupPolicyViolation(email: string | nul
     getSingletonOrganization,
   })
 }
+
+const IDENTITY_PROVIDER_USER_CREATION_PATH_PREFIXES = ["/sso/", "/sign-in/sso", "/scim/v2/"]
+
+export function isIdentityProviderUserCreationPath(path: string | null | undefined) {
+  return typeof path === "string" && IDENTITY_PROVIDER_USER_CREATION_PATH_PREFIXES.some((prefix) => path.startsWith(prefix))
+}
+
+export type UserCreationSignupGuardInput = {
+  path: string | null | undefined
+  email: string | null
+  hasVerifiedBootstrapGrant: boolean
+  hasPendingInvitation: (email: string) => Promise<boolean>
+  getViolation: (email: string | null) => Promise<SingleOrgEmailSignupPolicyViolation | null>
+}
+
+export async function resolveUserCreationSignupPolicyViolation(
+  input: UserCreationSignupGuardInput,
+): Promise<SingleOrgEmailSignupPolicyViolation | null> {
+  const programmaticCreation = !input.path
+  if (programmaticCreation) {
+    return null
+  }
+
+  if (isIdentityProviderUserCreationPath(input.path)) {
+    return null
+  }
+
+  if (input.path === "/sign-up/email" && input.hasVerifiedBootstrapGrant) {
+    return null
+  }
+
+  const violation = await input.getViolation(input.email)
+  if (!violation) {
+    return null
+  }
+
+  if (input.email && (await input.hasPendingInvitation(input.email))) {
+    return null
+  }
+
+  return violation
+}

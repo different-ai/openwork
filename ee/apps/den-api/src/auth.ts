@@ -129,7 +129,7 @@ import {
   SSO_REQUIRED_MESSAGE,
 } from "./organization-sso-access.js";
 import { normalizeLoginEmail } from "./auth-login-options.js";
-import { getAuthBodyEmail, getSingleOrgEmailSignupPolicyViolation } from "./single-org-signup-policy.js";
+import { getAuthBodyEmail, getSingleOrgEmailSignupPolicyViolation, resolveUserCreationSignupPolicyViolation } from "./single-org-signup-policy.js";
 import { authorizeInitialAdminBootstrapSignup, readInitialAdminBootstrapGrantFromBody } from "./initial-admin-bootstrap.js";
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid";
 import * as schema from "@openwork-ee/den-db/schema";
@@ -547,6 +547,25 @@ async function hasPendingInvitationForEmail(input: { invitationIdOrToken: string
   return Boolean(invitation);
 }
 
+async function hasAnyPendingInvitationForEmail(email: string) {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) {
+    return false;
+  }
+
+  const [invitation] = await db
+    .select({ id: schema.InvitationTable.id })
+    .from(schema.InvitationTable)
+    .where(and(
+      eq(schema.InvitationTable.status, "pending"),
+      gt(schema.InvitationTable.expiresAt, new Date()),
+      sql`lower(${schema.InvitationTable.email}) = ${normalized}`,
+    ))
+    .limit(1);
+
+  return Boolean(invitation);
+}
+
 function readSignUpInvite(ctx: { request?: Request; query?: unknown; body?: unknown } | null | undefined) {
   if (!ctx) return null;
   return readRequestQueryParam(ctx.request, "invite") ?? readStringProperty(ctx.query, "invite") ?? readStringProperty(ctx.body, "invite");
@@ -904,6 +923,16 @@ export const auth = betterAuth({
           const passwordSignup = context?.path === "/sign-up/email";
           const verifiedByBootstrap = passwordSignup
             && Boolean(await authorizeInitialAdminBootstrapSignup({ body: context.body, email }));
+          const signupViolation = await resolveUserCreationSignupPolicyViolation({
+            path: context?.path ?? null,
+            email,
+            hasVerifiedBootstrapGrant: verifiedByBootstrap,
+            hasPendingInvitation: hasAnyPendingInvitationForEmail,
+            getViolation: getSingleOrgEmailSignupPolicyViolation,
+          });
+          if (signupViolation) {
+            throw new APIError("FORBIDDEN", { message: signupViolation.message });
+          }
           return {
             data: {
               ...user,
@@ -1628,7 +1657,7 @@ export const auth = betterAuth({
         await sendEmail({
           to: email,
           template: "verification",
-          props: { verificationCode: otp },
+          props: { verificationCode: otp, purpose: type },
         });
       },
     }),
