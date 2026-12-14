@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { assertRewrittenHeaders, opaqueResponse, representationHeaders } from "./fixtures/encoding-http.js"
+import { assertRewrittenHeaders, invalidGzipBodies, noTransformResponse, opaqueResponse, representationHeaders, withEncodingUpstream } from "./fixtures/encoding-http.js"
 import { Hono } from "hono"
 import { resolveFeature } from "@openwork/features/resolve"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
@@ -38,7 +38,7 @@ const credential: GatewayCredential = {
 
 type Sent = { url: string; headers: Headers; body: string }
 type PolicyFixture = "cloud" | "self-hosted default" | "self-hosted disabled"
-type Options = { policy?: PolicyFixture; policyUnavailable?: boolean; settings?: Record<string, unknown>; mantle?: boolean; credential?: GatewayCredential; respond?: (entry: Sent, attempt: number) => Response }
+type Options = { policy?: PolicyFixture; policyUnavailable?: boolean; settings?: Record<string, unknown>; mantle?: boolean; credential?: GatewayCredential; respond?: (entry: Sent, attempt: number) => Response | Promise<Response> }
 
 function guardrailPolicy(policy: PolicyFixture = "cloud") {
   return resolveFeature("bedrockGuardrails", {
@@ -518,6 +518,38 @@ for (const [operation, contentType] of [["converse", "application/json"], ["conv
     assert.deepEqual(new Uint8Array(await raw.arrayBuffer()), opaque.bytes)
   })
 }
+test("no-transform blocks Bedrock guardrail normalization but does not block unguarded passthrough", async () => {
+  for (const [operation, contentType] of [["converse", "application/json"], ["converse-stream", "application/vnd.amazon.eventstream"]]) {
+    const protectedBody = noTransformResponse("fixture", contentType)
+    const guarded = app({ respond: () => protectedBody.response })
+    const failure = await guarded.post(nativePath(operation), nativeBody(operation))
+    assert.equal(failure.status, 502)
+    assertRewrittenHeaders(failure)
+    assert.equal((await failure.json()).error.code, "upstream_error")
+    assert.equal(protectedBody.cancelled(), true)
+
+    const bytes = new Uint8Array([0, 255, 31, 139])
+    const headers = { ...representationHeaders, "content-type": contentType, "content-length": String(bytes.length), "cache-control": "no-transform" }
+    const unguarded = app({ policy: "self-hosted disabled", respond: () => new Response(bytes, { headers }) })
+    const raw = await unguarded.post(nativePath(operation), nativeBody(operation))
+    assert.equal(raw.status, 200)
+    for (const [name, value] of Object.entries(headers)) assert.equal(raw.headers.get(name), value, name)
+    assert.deepEqual(new Uint8Array(await raw.arrayBuffer()), bytes)
+  }
+})
+
+test("guarded Converse returns 502 when compressed JSON cannot be read", async () => {
+  for (const [label, wire] of invalidGzipBodies('{"stopReason":"end_turn"}')) {
+    await withEncodingUpstream((_req, res) => res.writeHead(200, { "content-type": "application/json", "content-encoding": "gzip" }).end(wire), async (origin, fetch) => {
+      const guarded = app({ respond: () => fetch(origin) })
+      const response = await guarded.post(nativePath("converse"), nativeBody("converse"))
+      assert.equal(response.status, 502, label)
+      assertRewrittenHeaders(response)
+      assert.ok(await response.json())
+    })
+  }
+})
+
 const phases: Array<"prompt" | "response"> = ["prompt", "response"]
 for (const phase of phases) {
   for (const stream of [false, true]) {

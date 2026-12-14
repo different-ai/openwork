@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { after, test } from "node:test"
 import { FreeAutoFailure, meterFreeResponse } from "../src/free/shared/meter.js"
 import type { FreeAllowanceStore, FreeUsageReceipt } from "../src/free/shared/allowance.js"
-import { assertRewrittenHeaders, opaqueResponse, representationHeaders } from "./fixtures/encoding-http.js"
+import { assertRewrittenHeaders, noTransformResponse, opaqueResponse, representationHeaders } from "./fixtures/encoding-http.js"
 
 process.env.DATABASE_URL ??= "mysql://fixture:fixture@127.0.0.1:1/fixture"
 process.env.DEN_DB_ENCRYPTION_KEY ??= "fixture-encryption-key-0000000000000000"
@@ -42,6 +42,20 @@ test("Free Auto cancels opaque JSON and SSE before error inspection or metering"
     assertRewrittenHeaders(response)
     assert.deepEqual(charges, [null])
     assert.equal(opaque.cancelled(), true)
+  }
+})
+
+test("Free Auto does not meter or rewrite no-transform upstream responses", async () => {
+  const cases: [string, boolean, number][] = [["application/json", false, 200], ["text/event-stream", true, 200], ["application/json", false, 400]]
+  for (const [type, stream, status] of cases) {
+    const protectedBody = noTransformResponse("fixture", type, status)
+    const { response, charges } = await dispatch(protectedBody.response, stream)
+    assert.equal(response.status, 502)
+    assert.ok(response.headers.get("x-openwork-request-id"))
+    assertRewrittenHeaders(response)
+    assert.equal((await response.json()).error.code, "free_inference_upstream_error")
+    assert.deepEqual(charges, [null])
+    assert.equal(protectedBody.cancelled(), true)
   }
 })
 

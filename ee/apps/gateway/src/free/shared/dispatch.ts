@@ -10,7 +10,7 @@ import { freeError } from "./errors.js"
 import type { FreeProtocol } from "./request.js"
 import { REQUEST_LOG_UNAVAILABLE_MESSAGE, type RequestLogRecorder } from "../../request-log.js"
 import { gatewayLog } from "../../log.js"
-import { isIdentityContentEncoding } from "../../relay.js"
+import { hasNoTransformCacheControl, isIdentityContentEncoding } from "../../relay.js"
 
 const log = gatewayLog.child({ component: "free-auto" })
 const UPSTREAM_ERROR_BODY_BYTES = 16 * 1024
@@ -135,6 +135,17 @@ export async function dispatchFreeCompletion(input: {
   const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
   const upstreamRequestId = response.headers.get("x-request-id")?.slice(0, 128)
   attribution.upstreamStatus = response.status
+  if (hasNoTransformCacheControl(response.headers.get("cache-control"))) {
+    attribution.outcome = "upstream_error"
+    attribution.errorCode = "upstream_no_transform"
+    controller.abort()
+    await response.body?.cancel().catch(() => undefined)
+    if (admission.reserved) await charge(null, true)
+    await usageLog?.finish({ status: 502, outcome: "upstream_error", errorCode: attribution.errorCode, upstreamRequestId }).catch(() => undefined)
+    const failure = freeError(502, "free_inference_upstream_error", "Auto did not finish.")
+    failure.headers.set("x-openwork-request-id", requestId)
+    return failure
+  }
   if (!response.ok) {
     attribution.outcome = "upstream_error"
     if (admission.reserved) await charge(null, true)

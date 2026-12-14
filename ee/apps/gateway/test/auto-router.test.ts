@@ -3,7 +3,7 @@ import { beforeEach, test } from "node:test"
 import { autoRouterIdFromModel, autoRouterModelId, autoRouterThinkingLevels, type AutoRouterThinkingLevel } from "@openwork/types/den/auto-router"
 import { anthropicJsonToChat, googleTranslator, anthropicStreamToChat, claudeTakesEffort, toAnthropicBody, createMemoryReasoningStore, injectRouteIntoChatStream, readAutoPrompt, toOpenAiChatBody, type AutoRouteInfo } from "@openwork-ee/gateway-protocols"
 import { annotateChatError, annotateChatStreamErrors, autoRouteNote, translateResponse } from "../src/auto-router/handler.js"
-import { assertRewrittenHeaders, opaqueResponse, representationHeaders } from "./fixtures/encoding-http.js"
+import { assertRewrittenHeaders, invalidGzipBodies, noTransformResponse, opaqueResponse, representationHeaders, withEncodingUpstream } from "./fixtures/encoding-http.js"
 import { clearAutoTurnChoices, decideAutoRoute, fallbackDecision, jevTasks, thinkingLevelFor, type AutoCandidate, type TurnChoice } from "../src/auto-router/decide.js"
 import { JEV_THINKING_KEY, jevRequestBody, readJevScores, type AskJev, type JevScores } from "../src/auto-router/jev.js"
 
@@ -40,9 +40,48 @@ test("response translation cancels opaque input rather than parsing it", async (
   }
 })
 
+test("no-transform prevents Smart JSON, SSE, error and array-to-SSE translation", async () => {
+  const cases: [string, string, boolean, number][] = [
+    ['{"candidates":[]}', "application/json", false, 200],
+    ['[{"candidates":[]}]', "application/json", true, 200],
+    ['data: {"candidates":[]}\n\n', "text/event-stream", true, 200],
+    ['{"error":{"message":"fixture refusal"}}', "text/plain", false, 400],
+  ]
+  for (const [body, contentType, stream, status] of cases) {
+    const { response, cancelled } = noTransformResponse(body, contentType, status)
+    response.headers.set("x-openwork-request-id", "fixture")
+    const result = await translateResponse(response, googleTranslator, { route, stream, remember() {} })
+    assert.equal(result.status, 502)
+    assert.equal(result.headers.get("x-openwork-request-id"), "fixture")
+    assertRewrittenHeaders(result)
+    assert.equal((await result.json()).error.code, "upstream_error")
+    assert.equal(cancelled(), true)
+  }
+})
+
+test("Smart JSON translation returns 502 for invalid JSON and failed decompression", async () => {
+  const translate = (response: Response) => translateResponse(response, googleTranslator, { route, stream: false, remember() {} })
+  const verify = async (response: Response) => {
+    const result = await translate(response)
+    assert.equal(result.status, 502)
+    assert.equal(result.headers.get("x-openwork-request-id"), "fixture")
+    assertRewrittenHeaders(result)
+    assert.equal((await result.json()).error.code, "upstream_error")
+  }
+  const headers = { "content-type": "application/json", "x-openwork-request-id": "fixture", etag: '"upstream"' }
+  await verify(new Response('{"candidates":', { headers }))
+  for (const [label, wire] of invalidGzipBodies('{"candidates":[]}')) {
+    await withEncodingUpstream((_req, res) => res.writeHead(200, { ...headers, "content-encoding": "gzip" }).end(wire), async (origin, fetch) => {
+      const response = await fetch(origin)
+      assert.equal(response.headers.get("content-encoding"), null, label)
+      await verify(response)
+    })
+  }
+})
+
 test("smart raw fallback adds route headers without rewriting bytes or representation metadata", async () => {
   const bytes = new Uint8Array([0, 255, 31, 139])
-  const headers = { ...representationHeaders, "content-type": "application/octet-stream", "content-encoding": "GZip", "content-length": "4" }
+  const headers = { ...representationHeaders, "content-type": "application/octet-stream", "content-encoding": "GZip", "content-length": "4", "cache-control": "no-transform" }
   const result = await translateResponse(new Response(bytes, { headers }), googleTranslator, { route, stream: false, remember() {} })
   for (const [name, value] of Object.entries(headers)) assert.equal(result.headers.get(name), value, name)
   assert.deepEqual(new Uint8Array(await result.arrayBuffer()), bytes)

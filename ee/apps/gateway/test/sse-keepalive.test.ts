@@ -716,9 +716,30 @@ test("identity coding lists allow keepalives", async () => {
   } finally { resolve() }
 })
 
-for (const coding of ["GZip", "x-custom"]) {
+test("no-transform SSE preserves the leading BOM and representation without keepalives", async () => {
+  const bytes = encoder.encode(`\ufeff${usageFrame}data: [DONE]\n\n`)
+  const headers = { ...representationHeaders, "content-type": "text/event-stream", "content-length": String(bytes.length), "cache-control": "no-transform" }
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const { api } = createGatewayTestApp({ relayKeepaliveMs: 10, fetch: async () => new Response(new ReadableStream({
+    async start(controller) {
+      await promise
+      controller.enqueue(bytes.slice(0, 2))
+      controller.enqueue(bytes.slice(2))
+      controller.close()
+    },
+  }), { headers }) })
+  const response = await requestEncodedStream(api)
+  const raw = response.arrayBuffer()
+  await sleep(60)
+  resolve()
+  assert.equal(response.status, 200)
+  for (const [name, value] of Object.entries(headers)) assert.equal(response.headers.get(name), value, name)
+  assert.deepEqual(new Uint8Array(await raw), bytes)
+})
+
+for (const coding of ["GZip", "x-custom", "no-transform"]) {
   for (const status of [200, 422]) {
-    test(`early SSE rejects opaque ${coding} at upstream HTTP ${status} without logging an abort`, async () => {
+    test(`early SSE rejects ${coding} at upstream HTTP ${status} without logging an abort`, async () => {
       const { promise, resolve } = Promise.withResolvers<Response>()
       let cancelled = false
       const { api, logs } = createGatewayTestApp({ responseStartMs: 10, fetch: async () => promise })
@@ -728,7 +749,10 @@ for (const coding of ["GZip", "x-custom"]) {
       resolve(new Response(new ReadableStream({
         start(controller) { controller.enqueue(encoder.encode("OPAQUE-SENTINEL")) },
         cancel() { cancelled = true },
-      }), { status, headers: { "content-type": "text/event-stream", "content-encoding": coding } }))
+      }), { status, headers: {
+        "content-type": "text/event-stream",
+        ...(coding === "no-transform" ? { "cache-control": coding } : { "content-encoding": coding }),
+      } }))
       const transcript = await text
       assert.ok(transcript.startsWith(": processing\n\n"))
       assert.ok(!transcript.includes("OPAQUE-SENTINEL"))
@@ -738,14 +762,18 @@ for (const coding of ["GZip", "x-custom"]) {
       assert.equal(cancelled, true)
       const log = await waitForCompletedLog(logs)
       assert.equal(log?.outcome, "upstream_error")
-      assert.equal(log?.error_code, "upstream_unsupported_encoding")
+      assert.equal(log?.error_code, coding === "no-transform" ? "upstream_no_transform" : "upstream_unsupported_encoding")
     })
   }
 }
 
-test("held SSE rejects an encoded response before the upstream-ready marker or error-body parsing", async () => {
+test("held SSE rejects encoded and no-transform responses before the upstream-ready marker or error-body parsing", async () => {
   const { respondBeforeUpstream } = await import("../src/early-response.js")
-  for (const status of [200, 422]) {
+  const cases: [number, Record<string, string>][] = [
+    [200, { "content-encoding": "x-custom" }], [422, { "content-encoding": "x-custom" }],
+    [200, { "cache-control": "no-transform" }], [422, { "cache-control": "no-transform" }],
+  ]
+  for (const [status, headers] of cases) {
     const { promise, resolve } = Promise.withResolvers<Response>()
     let failures = 0
     let cancelled = false
@@ -757,7 +785,7 @@ test("held SSE rejects an encoded response before the upstream-ready marker or e
     resolve(new Response(new ReadableStream({
       start(controller) { controller.enqueue(encoder.encode('{"error":{"message":"OPAQUE-SENTINEL"}}')) },
       cancel() { cancelled = true },
-    }), { status, headers: { "content-type": "text/event-stream", "content-encoding": "x-custom" } }))
+    }), { status, headers: { ...headers, "content-type": "text/event-stream" } }))
     const raw = await held.text()
     assert.ok(!raw.includes(GATEWAY_EARLY_UPSTREAM_READY))
     assert.ok(!raw.includes("OPAQUE-SENTINEL"))

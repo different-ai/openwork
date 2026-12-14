@@ -16,7 +16,7 @@ import { classifyProtocolFamily, type ProtocolFamily } from "@openwork-ee/gatewa
 import type { GatewayMemberAccessRow } from "../provider-access.js"
 import type { GatewayContext } from "../middleware/gateway-auth.js"
 import type { ProviderCatalog } from "@openwork-ee/gateway-catalog"
-import { isEventStreamContentType, isIdentityContentEncoding, isJsonContentType, rewrittenResponseHeaders } from "../relay.js"
+import { isEventStreamContentType, isJsonContentType, responseTransformationError, rewrittenResponseHeaders } from "../relay.js"
 import { isAwsEventStreamContentType, anthropicTranslator, bedrockTranslator, isJsonObject, openAiChatTranslator, readAutoPrompt, type AutoRouteInfo, type JsonObject, googleTranslator, openAiResponsesTranslator, chatToolCallIds, type AutoTranslator, type TranslateResponseInput } from "@openwork-ee/gateway-protocols"
 import type { ReasoningStore } from "@openwork-ee/gateway-protocols"
 import type { AutoRouterConfigModel, LoadAutoRouterConfig } from "./config.js"
@@ -212,10 +212,6 @@ export function annotateChatStreamErrors(body: ReadableStream<Uint8Array>, route
   }))
 }
 
-async function readJson(response: Response): Promise<unknown> {
-  return response.json().catch(() => null)
-}
-
 async function readErrorBodyOfAnyContentType(response: Response): Promise<unknown> {
   const text = await response.text().catch(() => "")
   const parse = (value: string): unknown => { try { return JSON.parse(value) } catch { return null } }
@@ -242,12 +238,16 @@ export async function translateResponse(response: Response, translator: AutoTran
   const translateStream = response.body && (isEventStreamContentType(contentType) || isAwsEventStreamContentType(contentType) || (input.stream && !isJsonContentType(contentType)))
     ? response.body : null
   if (response.ok && !translateStream && !isJsonContentType(contentType)) return passthrough()
-  if (!isIdentityContentEncoding(response.headers.get("content-encoding"))) {
-    await response.body?.cancel().catch(() => {})
-    const failure = autoError(502, "upstream_error", "The provider returned an unsupported response encoding.")
+  const fail = (message: string) => {
+    const failure = autoError(502, "upstream_error", message)
     const requestId = response.headers.get("x-openwork-request-id")
     if (requestId) failure.headers.set("x-openwork-request-id", requestId)
     return options.smart ? withRouteHeaders(failure, route, failure.body) : failure
+  }
+  const transformationError = responseTransformationError(response.headers)
+  if (transformationError) {
+    await response.body?.cancel().catch(() => {})
+    return fail(transformationError)
   }
   const error = (body: JsonObject) => options.smart ? annotateChatError(body, route) : body
   const stream = (body: ReadableStream<Uint8Array>) => options.smart ? annotateChatStreamErrors(body, route) : body
@@ -258,7 +258,12 @@ export async function translateResponse(response: Response, translator: AutoTran
   if (translateStream) {
     return rewritten(stream(translator.streamToChat(translateStream, input)), "text/event-stream; charset=utf-8")
   }
-  const body = await readJson(response)
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch {
+    return fail("The provider returned an unreadable JSON response.")
+  }
   if (input.stream && Array.isArray(body)) {
     return rewritten(stream(translator.streamToChat(new Response(`data: ${body.map((item) => JSON.stringify(item)).join("\n\ndata: ")}\n\n`).body ?? new ReadableStream(), input)), "text/event-stream; charset=utf-8")
   }

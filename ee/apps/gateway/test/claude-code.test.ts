@@ -2,7 +2,7 @@
 // /api/v1/claude-code, and every model answers as Anthropic Messages under a name a person can set.
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { assertRewrittenHeaders, opaqueResponse, representationHeaders } from "./fixtures/encoding-http.js"
+import { assertRewrittenHeaders, invalidGzipBodies, noTransformResponse, opaqueResponse, representationHeaders, withEncodingUpstream } from "./fixtures/encoding-http.js"
 import { Hono } from "hono"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { claudeCodeBaseUrl, claudeCodeModelName, claudeDesktopListsModel, parseClaudeCodeModelName } from "@openwork/types/den/gateway-cursor"
@@ -57,7 +57,7 @@ const CHAT_STREAM = [
   { id: "c1", object: "chat.completion.chunk", choices: [], usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 } },
 ].map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n"
 
-function app(rows: GatewayMemberAccessRow[], respond?: () => Response) {
+function app(rows: GatewayMemberAccessRow[], respond?: () => Response | Promise<Response>) {
   const sent: Request[] = []
   const api = new Hono<{ Variables: InferenceAuthVariables & OrganizationVariables }>()
   api.use("*", async (c, next) => {
@@ -218,6 +218,47 @@ test("opaque responses are cancelled for translation but preserved for native Me
   assert.equal(response.headers.get("content-encoding"), "GZip")
   assert.equal(response.headers.get("etag"), '"opaque"')
   assert.deepEqual(new Uint8Array(await response.arrayBuffer()), opaque.bytes)
+})
+
+test("no-transform rejects Messages conversions but preserves native Messages bytes and headers", async () => {
+  const translated = accessRow(deepseekId, { modelId: "fixture-chat", name: "Fixture Chat" })
+  const native = accessRow(anthropicId, { modelId: "fixture-messages", name: "Fixture Messages" })
+  const payload = { max_tokens: 512, messages: [{ role: "user", content: "hi" }] }
+  const cases: [string, number, boolean][] = [["application/json", 200, false], ["text/event-stream", 200, true], ["application/json", 422, false]]
+  for (const [contentType, status, stream] of cases) {
+    const { response, cancelled } = noTransformResponse("fixture", contentType, status)
+    const upstream = status === 200 ? response : new Response('{ "error": { "message": "fixture" } }', { status, headers: response.headers })
+    const failure = await app([translated], () => upstream).messages({ ...payload, model: name(translated), stream })
+    assert.equal(failure.status, 502)
+    assert.equal(failure.headers.get("x-openwork-request-id"), "owr_fixture")
+    assertRewrittenHeaders(failure)
+    assert.equal((await failure.json()).type, "error")
+    if (status === 200) assert.equal(cancelled(), true)
+  }
+  const nativeBodies: [number, string][] = [
+    [200, '{ "type": "message", "content": [] }'],
+    [422, '{ "type": "error", "error": { "type": "invalid_request_error", "message": "fixture" } }'],
+  ]
+  for (const [status, body] of nativeBodies) {
+    const headers = { ...representationHeaders, "content-type": "application/json", "content-length": String(body.length), "cache-control": "no-transform" }
+    const response = await app([native], () => new Response(body, { status, headers })).messages({ ...payload, model: name(native) })
+    assert.equal(response.status, status)
+    for (const [key, value] of Object.entries(headers)) assert.equal(response.headers.get(key), value, key)
+    assert.equal(await response.text(), body)
+  }
+})
+
+test("Messages translation returns 502 when compressed upstream JSON fails to decode", async () => {
+  const model = accessRow(deepseekId, { modelId: "fixture-chat", name: "Fixture Chat" })
+  for (const [label, wire] of invalidGzipBodies('{"choices":[]}')) {
+    await withEncodingUpstream((_req, res) => res.writeHead(200, { "content-type": "application/json", "content-encoding": "gzip" }).end(wire), async (origin, fetch) => {
+      const response = await app([model], () => fetch(origin)).messages({ model: name(model), max_tokens: 512, messages: [{ role: "user", content: "hi" }] })
+      assert.equal(response.status, 502, label)
+      assert.equal(response.headers.get("x-openwork-request-id"), "owr_fixture")
+      assertRewrittenHeaders(response)
+      assert.equal((await response.json()).type, "error")
+    })
+  }
 })
 
 test("a Claude Code conversation with tool results becomes the same chat conversation", () => {

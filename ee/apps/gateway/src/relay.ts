@@ -1,4 +1,13 @@
 import { randomUUID } from "node:crypto"
+import { hasNoTransformCacheControl } from "@openwork-ee/gateway-upstreams/egress"
+
+export { hasNoTransformCacheControl }
+
+export function responseTransformationError(headers: Headers): string | null {
+  if (hasNoTransformCacheControl(headers.get("cache-control"))) return "The provider does not allow the response to be transformed."
+  if (!isIdentityContentEncoding(headers.get("content-encoding"))) return "The provider returned an unsupported response encoding."
+  return null
+}
 
 export type StreamHooks = {
   chunk(value: Uint8Array): void

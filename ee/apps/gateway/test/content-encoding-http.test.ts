@@ -8,7 +8,7 @@ import { Hono } from "hono"
 import type { InferenceAuthVariables } from "../src/middleware/inference-auth.js"
 import type { OrganizationVariables } from "../src/middleware/org-context.js"
 import type { GatewayAccessRow } from "../src/provider-access.js"
-import { assertRewrittenHeaders, opaqueResponse, representationHeaders, withEncodingUpstream } from "./fixtures/encoding-http.js"
+import { assertRewrittenHeaders, noTransformResponse, opaqueResponse, representationHeaders, withEncodingUpstream } from "./fixtures/encoding-http.js"
 
 const previousDb = process.env.DATABASE_URL
 const previousKey = process.env.DEN_DB_ENCRYPTION_KEY
@@ -189,6 +189,41 @@ test("gateway HTTP normalizes encoded JSON, errors and live SSE without rewritin
   assert.ok(acceptedEncodings.every((encoding) => encoding === "identity"))
 })
 
+test("gateway HTTP preserves protected gzip and replaces unsafe protected errors", async () => {
+  const wire = gzipSync(JSON.stringify(json))
+  const protectedHeaders = { ...representationHeaders, "content-type": "application/json", "cache-control": "no-transform" }
+  const reserved = '{ "error": { "message": "upstream-only text", "source": "openwork_gateway" } }'
+  await withEncodingUpstream(async (req, res) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(chunk)
+    const mode = JSON.parse(Buffer.concat(chunks).toString()).messages[0].content
+    if (mode === "safe-gzip") res.writeHead(200, { ...protectedHeaders, "content-encoding": "gzip", "content-length": wire.length }).end(wire)
+    else if (mode === "opaque-error") res.writeHead(422, { ...protectedHeaders, "content-encoding": "gzip", "content-length": wire.length }).end(wire)
+    else res.writeHead(422, { ...protectedHeaders, "content-length": Buffer.byteLength(reserved) }).end(reserved)
+  }, async (origin, egress) => {
+    await withGateway(origin, egress, 1_000, async (url) => {
+      const original = await readWire(url, "safe-gzip")
+      assert.deepEqual(original.bytes, wire)
+      assert.equal(original.headers["content-encoding"], "gzip")
+      assert.equal(original.headers["content-length"], String(wire.length))
+      for (const name of ["etag", "content-md5", "content-digest", "repr-digest"]) {
+        assert.equal(original.headers[name], new Headers(protectedHeaders).get(name))
+      }
+      for (const mode of ["reserved-error", "opaque-error"]) {
+        const failure = await send(url, mode)
+        assert.equal(failure.status, 422)
+        assert.equal(failure.headers.get("x-openwork-request-id"), "owr_encoding_fixture")
+        for (const name of ["content-encoding", "etag", "content-md5", "content-digest", "repr-digest"]) assert.equal(failure.headers.get(name), null, name)
+        const body = await failure.text()
+        const length = failure.headers.get("content-length")
+        if (length !== null) assert.equal(length, String(Buffer.byteLength(body)))
+        assert.doesNotMatch(body, /upstream-only text/)
+        assert.equal(JSON.parse(body).error.code, "upstream_error")
+      }
+    })
+  })
+})
+
 test("managed proxy rejects opaque success bodies and skips encoded context-length inspection", async () => {
   const timestamps = { created_at: now, updated_at: now, revoked_at: null, status: "active" as const, key_prefix: null }
   const inferenceKey = {
@@ -224,6 +259,16 @@ test("managed proxy rejects opaque success bodies and skips encoded context-leng
     assertRewrittenHeaders(response)
     assert.equal((await response.json()).error.code, stream ? "upstream_malformed_stream" : "upstream_malformed_response")
     assert.equal(opaque.cancelled(), true)
+  }
+  const protectedCases: [string, boolean, number][] = [["application/json", false, 200], ["text/event-stream", true, 200], ["application/json", false, 400]]
+  for (const [type, stream, status] of protectedCases) {
+    const protectedBody = noTransformResponse("fixture", type, status)
+    upstream = protectedBody.response
+    const response = await post(stream)
+    assert.equal(response.status, 502)
+    assertRewrittenHeaders(response)
+    assert.equal((await response.json()).error.code, "upstream_no_transform")
+    assert.equal(protectedBody.cancelled(), true)
   }
   const refusal = { error: { code: "context_length_exceeded", message: "maximum context length" } }
   for (const [encoding, expected] of [["x-custom", "upstream_request_rejected"], ["identity", "context_length_exceeded"]]) {

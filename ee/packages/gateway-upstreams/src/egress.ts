@@ -8,6 +8,23 @@ import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib"
 
 const toWeb: (stream: Readable, options: { strategy: QueuingStrategy<Uint8Array> }) => ReturnType<typeof Readable.toWeb> = Readable.toWeb
 
+export function hasNoTransformCacheControl(header: string | null): boolean {
+  if (!header) return false
+  const directive = /^[\t ]*no-transform[\t ]*(?:=|$)/i
+  let start = 0
+  let quoted = false
+  for (let index = 0; index < header.length; index += 1) {
+    const char = header[index]
+    if (quoted && char === "\\") index += 1
+    else if (char === '"') quoted = !quoted
+    else if (!quoted && char === ",") {
+      if (directive.test(header.slice(start, index))) return true
+      start = index + 1
+    }
+  }
+  return directive.test(header.slice(start))
+}
+
 export class InferenceEgressError extends Error {
   constructor() { super("Inference egress destination is not permitted."); this.name = "InferenceEgressError" }
 }
@@ -164,7 +181,8 @@ export function createInferenceEgressFetch(options: { allowedOrigins?: ReadonlyS
           resolve(new Response(null, { status, headers: responseHeaders }))
           return
         }
-        const plan = responseDecodingPlan(responseHeaders.get("content-encoding"))
+        const plan = hasNoTransformCacheControl(responseHeaders.get("cache-control"))
+          ? null : responseDecodingPlan(responseHeaders.get("content-encoding"))
         let source: Readable = incoming
         if (plan?.length) {
           const decoders = plan.map((coding) => decoderFactories[coding]())

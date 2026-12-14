@@ -10,7 +10,7 @@ import type { GatewayContext } from "./middleware/gateway-auth.js"
 import { classifyProtocolFamily, type ProtocolFamily } from "@openwork-ee/gateway-upstreams"
 import type { GatewayMemberAccessRow } from "./provider-access.js"
 import type { ProviderCatalog } from "@openwork-ee/gateway-catalog"
-import { isEventStreamContentType, isIdentityContentEncoding, isJsonContentType, rewrittenResponseHeaders } from "./relay.js"
+import { isEventStreamContentType, isJsonContentType, responseTransformationError, rewrittenResponseHeaders } from "./relay.js"
 import { resolveSmartRouter, type SmartToolDependencies, type SmartToolRouter } from "./smart-tools.js"
 
 export const cursorPathPrefix = "/api/v1/cursor"
@@ -129,19 +129,28 @@ export async function asResponses(response: Response, model: string, tools?: Res
   const json = isJsonContentType(contentType)
   const eventStream = response.body && isEventStreamContentType(contentType) ? response.body : null
   if (!json && !eventStream) return response
-  if (!isIdentityContentEncoding(response.headers.get("content-encoding"))) {
-    await response.body?.cancel().catch(() => {})
-    const failure = cursorError(502, "upstream_error", "The provider returned an unsupported response encoding.")
+  const fail = (message: string) => {
+    const failure = cursorError(502, "upstream_error", message)
     const requestId = response.headers.get("x-openwork-request-id")
     if (requestId) failure.headers.set("x-openwork-request-id", requestId)
     return failure
+  }
+  const transformationError = responseTransformationError(response.headers)
+  if (transformationError) {
+    await response.body?.cancel().catch(() => {})
+    return fail(transformationError)
   }
   const headers = rewrittenResponseHeaders(response.headers)
   if (eventStream) {
     headers.set("content-type", "text/event-stream; charset=utf-8")
     return new Response(chatStreamToResponses(eventStream, model, tools), { status: response.status, headers })
   }
-  const body: unknown = await response.json().catch(() => null)
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch {
+    return fail("The provider returned an unreadable JSON response.")
+  }
   headers.set("content-type", "application/json")
   return new Response(JSON.stringify(chatToResponses(body, model, tools)), { status: response.status, headers })
 }

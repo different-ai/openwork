@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { createServer, type RequestListener } from "node:http"
 import type { AddressInfo } from "node:net"
+import { gzipSync } from "node:zlib"
 import { createInferenceEgressFetch } from "@openwork-ee/gateway-upstreams"
 
 export const representationHeaders = {
@@ -24,6 +25,20 @@ export function opaqueResponse(contentType: string, status = 200) {
     cancel() { cancelled = true },
   }), { status, headers: { ...representationHeaders, "content-type": contentType, "content-encoding": "x-custom" } })
   return { bytes, response, cancelled: () => cancelled }
+}
+
+export function noTransformResponse(body: string, contentType: string, status = 200) {
+  const bytes = new TextEncoder().encode(body)
+  let cancelled = false
+  const response = new Response(new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(bytes) },
+    cancel() { cancelled = true },
+  }), { status, headers: { ...representationHeaders, "content-type": contentType, "cache-control": "private, No-Transform" } })
+  return { response, cancelled: () => cancelled }
+}
+
+export function invalidGzipBodies(json: string): [string, Buffer][] {
+  return [["corrupt gzip", Buffer.from("not gzip")], ["truncated gzip", gzipSync(json).subarray(0, -4)]]
 }
 
 export async function withEncodingUpstream(handler: RequestListener, run: (origin: string, fetch: typeof globalThis.fetch) => Promise<void>) {

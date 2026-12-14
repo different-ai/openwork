@@ -1,6 +1,6 @@
 import { PROVIDER_BUDGET_ERROR_CODE, GATEWAY_EARLY_BUDGET_HEADER, GATEWAY_EARLY_UPSTREAM_READY } from "@openwork/types/den/inference"
 import type { GatewayRequestProtocol } from "@openwork/types/den/gateway"
-import { isEventStreamContentType, isIdentityContentEncoding, readBoundedBody } from "./relay.js"
+import { isEventStreamContentType, readBoundedBody, responseTransformationError } from "./relay.js"
 
 export type EarlyStreamProtocol = Extract<GatewayRequestProtocol, "openai_chat" | "openai_responses" | "anthropic_messages" | "google_generate_content">
 
@@ -61,8 +61,8 @@ function heldStream(options: EarlyResponseOptions): ReadableStream<Uint8Array> {
         return
       }
       try {
-        const identityEncoding = isIdentityContentEncoding(response?.headers.get("content-encoding") ?? null)
-        if (response?.ok && response.body && identityEncoding && isEventStreamContentType(response.headers.get("content-type"))) {
+        const canTransform = response !== null && !responseTransformationError(response.headers)
+        if (response?.ok && response.body && canTransform && isEventStreamContentType(response.headers.get("content-type"))) {
           if (options.headers[GATEWAY_EARLY_BUDGET_HEADER] === "1") controller.enqueue(encoder.encode(`${GATEWAY_EARLY_UPSTREAM_READY}\n\n`))
           reader = response.body.getReader()
           return
@@ -71,10 +71,10 @@ function heldStream(options: EarlyResponseOptions): ReadableStream<Uint8Array> {
         const status = response === null ? 502 : response.ok ? 502 : response.status
         let payload: unknown = null
         if (response?.body) {
-          if (response.ok || !identityEncoding) await response.body.cancel().catch(() => {})
+          if (response.ok || !canTransform) await response.body.cancel().catch(() => {})
           else payload = await readErrorPayload(response)
         }
-        const providerBudgetDenial = identityEncoding && response?.headers.get("x-openwork-error-code") === PROVIDER_BUDGET_ERROR_CODE
+        const providerBudgetDenial = canTransform && response?.headers.get("x-openwork-error-code") === PROVIDER_BUDGET_ERROR_CODE
           && response.headers.get("x-openwork-usage-state") === "blocked"
         controller.enqueue(encoder.encode(providerBudgetDenial
           ? earlyBudgetErrorEvent(options.protocol, payload)

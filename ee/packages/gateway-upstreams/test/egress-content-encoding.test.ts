@@ -27,6 +27,28 @@ async function withUpstream(run: (fetch: typeof globalThis.fetch, origin: string
   }
 }
 
+const cacheControls: [string, boolean][] = [
+  ["no-transform", true],
+  ["private, No-Transform", true],
+  ['ext="quoted \\" value, no-transform", private', false],
+  ['ext="quoted \\" value", NO-TRANSFORM', true],
+  ["private, x-no-transform", false],
+  ['ext="no-transform"', false],
+]
+
+for (const [cacheControl, preserved] of cacheControls) {
+  test(`egress handles gzip with Cache-Control: ${cacheControl}`, async () => {
+    const wire = gzipSync(payload)
+    await withUpstream(async (fetch, origin) => {
+      const response = await fetch(origin)
+      assert.equal(response.headers.get("cache-control"), cacheControl)
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), preserved ? wire : payload)
+      const headers = { ...representation, "content-length": String(wire.length), "content-encoding": "gzip" }
+      for (const [name, value] of Object.entries(headers)) assert.equal(response.headers.get(name), preserved ? value : null, name)
+    }, (_req, res) => res.writeHead(200, { ...representation, "cache-control": cacheControl, "content-encoding": "gzip", "content-length": wire.length }).end(wire))
+  })
+}
+
 const supported: [string | string[], Buffer][] = [
   ...["gzip", "GZip", "GZIP", "x-gzip", "X-GZip"].map((coding): [string, Buffer] => [coding, gzipSync(payload)]),
   ["br", brotliCompressSync(payload)],

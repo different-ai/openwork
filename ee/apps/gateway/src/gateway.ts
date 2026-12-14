@@ -31,7 +31,7 @@ import { loadProviderCatalogFromFile } from "./provider-catalog.js"
 import type { ProviderCatalog } from "@openwork-ee/gateway-catalog"
 import { loadProviderCredentialFromDb, resolveUpstreamCredential } from "./provider-credentials.js"
 import type { GatewayCredential, GatewayProvider, LoadProviderCredential } from "./provider-credentials.js"
-import { isEventStreamContentType, isIdentityContentEncoding, isJsonContentType, rewrittenResponseHeaders, trackStream, readBoundedBody, RequestBodyLimitError, upstreamLifetime, describeUpstreamFetchFailure } from "./relay.js"
+import { hasNoTransformCacheControl, isEventStreamContentType, isIdentityContentEncoding, isJsonContentType, responseTransformationError, rewrittenResponseHeaders, trackStream, readBoundedBody, RequestBodyLimitError, upstreamLifetime, describeUpstreamFetchFailure } from "./relay.js"
 import { env } from "./env.js"
 import { gatewayLog } from "./log.js"
 import { respondBeforeUpstream } from "./early-response.js"
@@ -509,9 +509,10 @@ function buildUpstreamHeaders(request: Request, family: ProtocolFamily, provider
 }
 
 function relayHeaders(upstream: Response, openworkRequestId: string) {
+  const noTransform = hasNoTransformCacheControl(upstream.headers.get("cache-control"))
   const headers = new Headers()
   upstream.headers.forEach((value, name) => {
-    if (!droppedResponseHeaders.has(name.toLowerCase()) && !name.toLowerCase().startsWith("x-openwork-")) headers.append(name, value)
+    if ((!droppedResponseHeaders.has(name) || (name === "content-length" && noTransform)) && !name.startsWith("x-openwork-")) headers.append(name, value)
   })
   headers.set("x-openwork-request-id", openworkRequestId)
   if (isEventStreamContentType(upstream.headers.get("content-type"))) {
@@ -534,26 +535,31 @@ function trueFoundryBudgetExceeded(body: unknown, headers: Headers): boolean {
   return isJsonObject(rules) && isJsonObject(rules.budget_limiting) && rules.budget_limiting.violated === true
 }
 
-async function discardEncodedResponse(
+function upstreamTransformationErrorCode(upstream: Response) {
+  return hasNoTransformCacheControl(upstream.headers.get("cache-control")) ? "upstream_no_transform" : "upstream_unsupported_encoding"
+}
+
+async function discardUpstreamResponse(
   upstream: Response,
   status: number,
   recorder: RequestLogRecorder,
   lifetime: ReturnType<typeof upstreamLifetime>,
+  errorCode: string,
 ) {
-  void recorder.finish({ status, outcome: "upstream_error", errorCode: "upstream_unsupported_encoding", upstreamRequestId: upstreamRequestId(upstream.headers) })
+  void recorder.finish({ status, outcome: "upstream_error", errorCode, upstreamRequestId: upstreamRequestId(upstream.headers) })
   lifetime.dispose()
   await upstream.body?.cancel().catch(() => {})
 }
 
-async function rejectEncodedResponse(
+async function rejectUntransformableResponse(
   upstream: Response,
   status: number,
   requestId: string | null,
   recorder: RequestLogRecorder,
   lifetime: ReturnType<typeof upstreamLifetime>,
 ) {
-  await discardEncodedResponse(upstream, status, recorder, lifetime)
-  const message = upstream.ok ? "The provider returned an unsupported response encoding." : "The provider rejected this request."
+  await discardUpstreamResponse(upstream, status, recorder, lifetime, upstreamTransformationErrorCode(upstream))
+  const message = upstream.ok ? responseTransformationError(upstream.headers) ?? "The provider returned an unreadable response." : "The provider rejected this request."
   const response = gatewayError(status, "upstream_error", message)
   if (requestId) response.headers.set("x-openwork-request-id", requestId)
   const retryAfter = upstream.headers.get("retry-after")
@@ -563,9 +569,23 @@ async function rejectEncodedResponse(
   return response
 }
 
+async function rejectUnreadableResponse(upstream: Response, requestId: string, recorder: RequestLogRecorder, lifetime: ReturnType<typeof upstreamLifetime>) {
+  await discardUpstreamResponse(upstream, 502, recorder, lifetime, "upstream_error_body_unavailable")
+  const response = gatewayError(502, "upstream_error", "The provider returned an unreadable response.")
+  response.headers.set("x-openwork-request-id", requestId)
+  return response
+}
+
 async function relayErrorResponse(upstream: Response, protocol: GatewayRequestProtocol, headers: Headers, recorder: RequestLogRecorder, lifetime: ReturnType<typeof upstreamLifetime>, trueFoundry: boolean) {
   if (!isIdentityContentEncoding(upstream.headers.get("content-encoding"))) {
-    return rejectEncodedResponse(upstream, upstream.status, headers.get("x-openwork-request-id"), recorder, lifetime)
+    return rejectUntransformableResponse(upstream, upstream.status, headers.get("x-openwork-request-id"), recorder, lifetime)
+  }
+  const noTransform = hasNoTransformCacheControl(upstream.headers.get("cache-control"))
+  const freshError = () => {
+    const response = gatewayError(upstream.status, "upstream_error", "The provider rejected this request.")
+    const requestId = headers.get("x-openwork-request-id")
+    if (requestId) response.headers.set("x-openwork-request-id", requestId)
+    return response
   }
   try {
     const bytes = await readBoundedBody({ body: upstream.body, signal: lifetime.signal }, 1_048_576)
@@ -577,7 +597,7 @@ async function relayErrorResponse(upstream: Response, protocol: GatewayRequestPr
     } catch { body = null }
     const usage = parseJsonUsage(protocol, body, trueFoundry)
     const resolvedModel = trueFoundry ? upstream.headers.get("x-tfy-resolved-model")?.trim() ?? null : null
-    if (trueFoundry && upstream.status === 429 && trueFoundryBudgetExceeded(body, upstream.headers)) {
+    if (!noTransform && trueFoundry && upstream.status === 429 && trueFoundryBudgetExceeded(body, upstream.headers)) {
       const code = PROVIDER_BUDGET_ERROR_CODE
       if (usage) recordUsage(recorder, usage, "json")
       void recorder.finish({ status: 429, outcome: "upstream_error", errorCode: code, resolvedModel, reportedCostOnly: true, upstreamRequestId: upstreamRequestId(upstream.headers), responseBytes: bytes.length })
@@ -593,18 +613,30 @@ async function relayErrorResponse(upstream: Response, protocol: GatewayRequestPr
     const pending: unknown[] = [body]
     while (pending.length) {
       const value = pending.pop()
-      if (Array.isArray(value)) { pending.push(...value); continue }
+      if (Array.isArray(value)) {
+        for (const child of value) pending.push(child)
+        continue
+      }
       if (!isJsonObject(value)) continue
-      if (value.source === "openwork_gateway") delete value.source
-      if (typeof value.code === "string" && (value.code.startsWith("openwork_gateway_") || value.code === PROVIDER_BUDGET_ERROR_CODE)) value.code = "upstream_error"
-      if (value.type === "usage_limit_error" || value.type === "accounting_unavailable_error") value.type = "upstream_error"
+      const reservedSource = value.source === "openwork_gateway"
+      const reservedCode = typeof value.code === "string" && (value.code.startsWith("openwork_gateway_") || value.code === PROVIDER_BUDGET_ERROR_CODE)
+      const reservedType = value.type === "usage_limit_error" || value.type === "accounting_unavailable_error"
+      if (noTransform && (reservedSource || reservedCode || reservedType)) {
+        void recorder.finish({ status: upstream.status, outcome: "upstream_error", errorCode: "upstream_no_transform", upstreamRequestId: upstreamRequestId(upstream.headers), responseBytes: bytes.length })
+        return freshError()
+      }
+      if (reservedSource) delete value.source
+      if (reservedCode) value.code = "upstream_error"
+      if (reservedType) value.type = "upstream_error"
       for (const child of Object.values(value)) if (typeof child === "object" && child !== null) pending.push(child)
     }
     void recorder.finish({ status: upstream.status, outcome: "upstream_error", upstreamRequestId: upstreamRequestId(upstream.headers), responseBytes: bytes.length })
-    return new Response(parsed ? JSON.stringify(body) : bytes, { status: upstream.status, headers: parsed ? rewrittenResponseHeaders(headers) : headers })
+    const rewrite = parsed && !noTransform
+    return new Response(rewrite ? JSON.stringify(body) : upstream.body ? bytes : null, { status: upstream.status, statusText: upstream.statusText, headers: rewrite ? rewrittenResponseHeaders(headers) : headers })
   } catch {
     void recorder.finish({ status: upstream.status, outcome: "upstream_error", errorCode: "upstream_error_body_unavailable" })
-    return gatewayError(upstream.status, "upstream_error", "The provider rejected this request.")
+    void upstream.body?.cancel().catch(() => {})
+    return freshError()
   } finally { lifetime.dispose() }
 }
 
@@ -730,6 +762,7 @@ function relayStreamResponse(
     })
   }
   const plaintextEventStream = identityEncoding && isEventStreamContentType(contentType)
+    && !hasNoTransformCacheControl(upstream.headers.get("cache-control"))
   const body = trackStream(upstream.body, {
     chunk(value) {
       if (value.byteLength) recorder.markFirstByte()
@@ -1262,8 +1295,14 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         upstream = await dependencies.fetch(prepared.url, { method, headers, body: prepared.body, signal: lifetime.signal, redirect: "error" })
         const requestedCap = prepared.json ? requestedOutputCap(prepared.json, resolved.protocol) : null
         if (prepared.json && requestedCap !== null && (upstream.status === 400 || upstream.status === 422)
-          && isIdentityContentEncoding(upstream.headers.get("content-encoding"))) {
-          const refusal = await readBoundedBody({ body: upstream.body, signal: lifetime.signal }, 1_048_576).catch(() => new Uint8Array())
+          && !responseTransformationError(upstream.headers)) {
+          let refusal: Uint8Array<ArrayBuffer>
+          try {
+            refusal = await readBoundedBody({ body: upstream.body, signal: lifetime.signal }, 1_048_576)
+          } catch {
+            attribution.upstreamStatus = upstream.status
+            return rejectUnreadableResponse(upstream, openworkRequestId, recorder, lifetime)
+          }
           const rejection = rejectedOutputCap(upstream.status, new TextDecoder().decode(refusal), requestedCap)
           if (rejection && relaxOutputCap(prepared.json, resolved.protocol, rejection.limit)) {
             if (rejection.limit !== null && outputLimitKey) learnedOutputLimits.learn(outputLimitKey, rejection.limit, dependencies.now().getTime())
@@ -1317,13 +1356,14 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
 
       attribution.upstreamStatus = upstream.status
       const identityEncoding = isIdentityContentEncoding(upstream.headers.get("content-encoding"))
-      if (committedEarly && !identityEncoding) {
+      const transformationError = responseTransformationError(upstream.headers)
+      if (committedEarly && transformationError) {
         const status = upstream.ok ? 502 : upstream.status
-        await discardEncodedResponse(upstream, status, recorder, lifetime)
+        await discardUpstreamResponse(upstream, status, recorder, lifetime, upstreamTransformationErrorCode(upstream))
         return new Response(null, { status })
       }
-      if (guardrailApplied && upstream.ok && !identityEncoding) {
-        return rejectEncodedResponse(upstream, 502, openworkRequestId, recorder, lifetime)
+      if (guardrailApplied && upstream.ok && upstream.body && transformationError) {
+        return rejectUntransformableResponse(upstream, 502, openworkRequestId, recorder, lifetime)
       }
       if ((upstream.status === 401 || upstream.status === 403) && selection.row.credentialSet.credential_mode === "org"
         && await input.sponsoredTrialEnded?.(identity.organizationId, selection.row.credentialSet.id).catch(() => false)) {
@@ -1436,7 +1476,12 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       }
 
       if (guardrailApplied && upstream.ok) {
-        const normalized = await normalizeBedrockGuardrailResponse(upstream, prepared.url.pathname.split("/").at(-1) ?? "")
+        let normalized: Response
+        try {
+          normalized = await normalizeBedrockGuardrailResponse(upstream, prepared.url.pathname.split("/").at(-1) ?? "")
+        } catch {
+          return rejectUnreadableResponse(upstream, openworkRequestId, recorder, lifetime)
+        }
         if (normalized !== upstream) {
           upstream = new Response(normalized.body, {
             status: normalized.status,
