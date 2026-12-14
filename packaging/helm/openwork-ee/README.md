@@ -604,10 +604,14 @@ inference:
 ```
 
 `inference.ingress.host` overrides the hostname derived from
-`config.public.gatewayPublicBaseUrl`. Set it to a DNS hostname without a scheme,
-port or path. TLS uses the same `hosts` and `secretName` list as `ingress.tls`.
-Keep DNS, TLS hosts and the public URL aligned for clients. Routing defaults to
-`path: /` and `pathType: Prefix`, with no path rewrite configured by the chart.
+`config.public.gatewayPublicBaseUrl`. The public URL must be an HTTP(S) origin
+without a non-root path, query, or fragment. Set the override to a DNS hostname
+without a scheme, port or path. Hostnames are rendered in lowercase. TLS uses the
+same `hosts` and `secretName` list as `ingress.tls`. Keep DNS, TLS hosts and the
+public URL aligned for clients. Routing defaults to `path: /` and
+`pathType: Prefix`, with no path rewrite configured by the chart. Use a distinct
+hostname or path when sharing an Ingress controller with Den Web, Den API, or
+Workbot, or select a different controller class.
 
 `inference.ingress.annotations` is empty by default. Add annotations supported
 by your controller if needed, for example to allow 32 MiB request bodies for

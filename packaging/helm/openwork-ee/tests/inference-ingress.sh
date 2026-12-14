@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Render-only Ingress tests. Requires Helm 3, no cluster or credentials.
+# Render-only Ingress tests. No cluster or credentials.
+# --set-json requires Helm >= 3.10.
 set -euo pipefail
 chart_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp_dir="$(mktemp -d)"
@@ -132,11 +133,79 @@ standard_profile() {
   contains '                name: openwork-ee-inference'
 }
 
+disabled_with_fields() {
+  render "${legacy[@]}" --set ingress.enabled=true --set ingress.web.host=gateway.example.com \
+    --set inference.ingress.enabled=false --set inference.ingress.host=gateway.example.com \
+    --set ingress.className=shared --set inference.ingress.className=shared \
+    --set inference.ingress.path=/ --set inference.ingress.pathType=Prefix \
+    --set-string 'inference.ingress.annotations.example\.com/body-size=32m' \
+    --set 'inference.ingress.tls[0].hosts[0]=gateway.example.com' \
+    --set 'inference.ingress.tls[0].secretName=gateway-tls'
+  extract_ingresses
+  [[ "$(grep -c '^kind: Ingress$' "$ingresses")" == 1 ]]
+  contains '  name: openwork-ee'
+  ! contains '  name: openwork-ee-inference'
+}
+
+uppercase_host() {
+  render "${legacy[@]}" "${opt_in[@]}" --set-string 'inference.ingress.host= GW.Example.ORG '
+  extract_ingresses
+  contains '    - host: "gw.example.org"'
+}
+
+den_ingress() {
+  render "${legacy[@]}" "${opt_in[@]}" --set inference.ingress.host=gateway.example.com \
+    --set ingress.enabled=true --set ingress.web.host=web.example.com --set ingress.api.host=api.example.com
+  extract_ingresses
+  [[ "$(grep -c '^kind: Ingress$' "$ingresses")" == 2 ]]
+  contains '    - host: "gateway.example.com"'
+  contains '    - host: "web.example.com"'
+  contains '    - host: "api.example.com"'
+}
+
+collision() {
+  local target="$1"
+  shift
+  local shared=("${opt_in[@]}" --set inference.ingress.host=Gateway.Example.com "$@")
+  reject "inference.ingress duplicates the $target Ingress" "${shared[@]}"
+  render "${shared[@]}" --set inference.ingress.className=separate
+  extract_ingresses
+  [[ "$(grep -c '^kind: Ingress$' "$ingresses")" == 2 ]]
+  contains '  ingressClassName: "separate"'
+  render "${shared[@]}" --set inference.ingress.path=/api/v1
+  extract_ingresses
+  [[ "$(grep -c '^kind: Ingress$' "$ingresses")" == 2 ]]
+  contains '          - path: "/api/v1"'
+}
+
+collision_workbot() {
+  collision Workbot -f "$chart_dir/examples/values.standard.yaml" \
+    --set config.public.gatewayPublicBaseUrl=https://models.example.com \
+    --set headlessRunner.enabled=true --set headlessRunner.persistence.enabled=true \
+    --set headlessRunner.secret.existingSecret=runner-test \
+    --set headlessRunner.model.protocol=openai \
+    --set headlessRunner.model.alias=gwm_00000000000000000000000000_00000000000000000000000001_00000000000000000000000002 \
+    --set workbot.enabled=true --set workbot.secret.existingSecret=workbot-test \
+    --set workbot.publicUrl=https://gateway.example.com/ --set workbot.ingress.enabled=true \
+    --set workbot.ingress.tlsSecretName=workbot-tls
+}
+
 check default-off default_off
+check disabled-with-fields disabled_with_fields
 check derived-host-and-ingress-fields derived_host
 check explicit-host-and-path explicit_host
 check canonical-gateway canonical_gateway
 check standard-profile standard_profile
+check minimal-profile reject 'requires the inference Service' "${opt_in[@]}" \
+  -f "$chart_dir/examples/values.minimal.yaml" --set inference.ingress.host=gateway.example.com
+check distinct-den-ingress-hosts den_ingress
+check den-web-collision collision 'Den Web' "${legacy[@]}" \
+  --set ingress.enabled=true --set ingress.web.host=gateway.example.com
+check den-api-collision collision 'Den API' "${legacy[@]}" \
+  --set ingress.enabled=true --set ingress.api.host=gateway.example.com \
+  --set ingress.className=shared --set inference.ingress.className=shared
+check workbot-collision collision_workbot
+check explicit-uppercase-host uppercase_host
 check disabled-service reject 'requires the inference Service' "${opt_in[@]}" \
   --set inference.enabled=false --set inference.ingress.host=gateway.example.com
 check canonical-disable-wins reject 'requires the inference Service' "${legacy[@]}" "${opt_in[@]}" \
@@ -145,9 +214,16 @@ check missing-host-and-url reject 'requires inference.ingress.host or a valid DN
   "${legacy[@]}" "${opt_in[@]}"
 check unusable-url reject 'requires inference.ingress.host or a valid DNS hostname in config.public.gatewayPublicBaseUrl' \
   "${legacy[@]}" "${opt_in[@]}" --set config.public.gatewayPublicBaseUrl=https://192.0.2.1
-check malformed-url reject 'requires inference.ingress.host or a valid DNS hostname in config.public.gatewayPublicBaseUrl' \
-  "${legacy[@]}" "${opt_in[@]}" --set config.public.gatewayPublicBaseUrl=https:///gateway.example.com
-for host in https://gateway.example.com gateway.example.com/foo 'gateway .example.com' gateway.example.com:443
+for url in https:///gateway.example.com https://gateway.example.com:0 https://gateway.example.com:99999 \
+  https://gateway.example.com:port https://gateway.example.com/path 'https://gateway.example.com?query=1' \
+  'https://gateway.example.com/#fragment'
+do
+  check "invalid-url-$url" reject 'requires inference.ingress.host or a valid DNS hostname in config.public.gatewayPublicBaseUrl' \
+    "${legacy[@]}" "${opt_in[@]}" --set-string "config.public.gatewayPublicBaseUrl=$url"
+done
+oversized_label="$(printf '%064d' 0)"
+for host in https://gateway.example.com gateway.example.com/foo 'gateway .example.com' gateway.example.com:443 \
+  gateway_proxy.example.com gateway..example.com "$oversized_label.example.com"
 do
   check "invalid-host-$host" reject 'inference.ingress.host must be a valid DNS hostname' \
     "${legacy[@]}" "${opt_in[@]}" --set-string "inference.ingress.host=$host"
