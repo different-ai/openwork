@@ -159,8 +159,13 @@ function httpRouteSchema() {
   const keyValue = (maxLength, match = false) => object({
     name: key, value: string(maxLength), ...(match ? { type: { enum: ["Exact", "RegularExpression"] } } : {}),
   }, ["name", "value"])
+  // Draft-07 can reject identical entries. Templates also enforce uniqueness by name.
+  const namedEntries = (items, description) => ({ ...list(items, 16), uniqueItems: true, description })
+  const headerNames = "Header names must be unique within this list, ignoring case."
   const headerModifier = object({
-    add: list(keyValue(4096), 16), set: list(keyValue(4096), 16), remove: list({ type: "string" }, 16),
+    add: namedEntries(keyValue(4096), headerNames),
+    set: namedEntries(keyValue(4096), headerNames),
+    remove: namedEntries({ type: "string" }, headerNames),
   })
   const filterFields = {
     RequestHeaderModifier: ["requestHeaderModifier", ref("httpRouteHeaderModifier")],
@@ -213,7 +218,7 @@ function httpRouteSchema() {
         ...metadata,
         properties: Object.fromEntries([
           "app.kubernetes.io/name", "app.kubernetes.io/instance", "app.kubernetes.io/component",
-          "app.kubernetes.io/part-of", "app.kubernetes.io/managed-by", "helm.sh/chart",
+          "app.kubernetes.io/part-of", "app.kubernetes.io/managed-by", "app.kubernetes.io/version", "helm.sh/chart",
         ].map((label) => [label, false])),
       },
       ...ruleFields,
@@ -250,7 +255,7 @@ function httpRouteSchema() {
     },
     definitions: {
       httpRouteParents: { ...list(object({
-        name: string(253), namespace: dnsLabel, sectionName: dnsName,
+        name: dnsName, namespace: dnsLabel, sectionName: dnsName,
         group: { const: "gateway.networking.k8s.io" }, kind: { const: "Gateway" },
       }, ["name"]), 32), uniqueItems: true },
       httpRouteHostname: { ...dnsName, not: { pattern: `^${octet}(\\.${octet}){3}$` } },
@@ -263,7 +268,8 @@ function httpRouteSchema() {
           },
         }),
         method: { enum: ["GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH"] },
-        headers: list(keyValue(4096, true), 16), queryParams: list(keyValue(1024, true), 16),
+        headers: namedEntries(keyValue(4096, true), headerNames),
+        queryParams: namedEntries(keyValue(1024, true), "Query parameter names must be unique within this list and are case-sensitive."),
       }), 64, 1),
       httpRouteHeaderModifier: headerModifier,
       httpRouteFilters: list({

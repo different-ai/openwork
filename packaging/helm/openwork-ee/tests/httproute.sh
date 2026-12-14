@@ -179,10 +179,21 @@ extra_rules() {
 
 metadata() {
   render "${web[@]}" --set-json 'httpRoute.web.labels={"example.com/tier":"edge"}' \
-    --set-json 'httpRoute.web.annotations={"example.com/owner":"platform"}'
+    --set-json 'httpRoute.web.annotations={"example.com/owner":"platform","example.com/literal":"{{ .Release.Name }}"}'
   contains '    example.com/tier: edge'
   contains '    example.com/owner: platform'
+  contains "    example.com/literal: '{{ .Release.Name }}'"
   contains '    app.kubernetes.io/instance: openwork-ee'
+}
+
+case_sensitive_queries() {
+  render "${same_host[@]}" \
+    --set-json 'httpRoute.web.matches=[{"queryParams":[{"name":"foo","value":"one"},{"name":"Foo","value":"two"}]}]' \
+    --set-json 'httpRoute.api.matches=[{"queryParams":[{"name":"foo","value":"one"},{"name":"FOO","value":"two"}]}]'
+  count HTTPRoute 2
+  contains '        - name: foo'
+  contains '        - name: Foo'
+  contains '        - name: FOO'
 }
 
 legacy_values() {
@@ -239,6 +250,13 @@ check distinct-listener-parents render_count 1 "${web[@]}" --set-json 'httpRoute
 check excluded-parent-port reject 'httpRoute[./]parentRefs' "${web[@]}" --set-json 'httpRoute.parentRefs=[{"name":"public","port":443}]'
 check invalid-parent-kind reject 'httpRoute[./]parentRefs' "${web[@]}" --set-json 'httpRoute.parentRefs=[{"name":"public","kind":"Service"}]'
 check invalid-parent-namespace reject 'httpRoute[./]parentRefs' "${web[@]}" --set-json 'httpRoute.parentRefs=[{"name":"public","namespace":"not.a.label"}]'
+for gateway in 'Bad Gateway' Public-GW -bad bad- bad..gw bad. "$(printf '%064d' 0).gateway"
+do
+  check "invalid-parent-name-$gateway" reject 'httpRoute[./]parentRefs' "${web[@]}" --set-json "httpRoute.parentRefs=[{\"name\":\"$gateway\"}]"
+done
+check valid-dotted-parent-name render_count 1 "${web[@]}" --set-json 'httpRoute.parentRefs=[{"name":"public.gateway"}]'
+check no-octal-service-port reject 'httpRoute.web requires a decimal Service port without leading zeroes' "${web[@]}" --set-string denWeb.service.port=0100
+check canonical-string-service-port render_count 1 "${web[@]}" --set-string denWeb.service.port=100
 check missing-hostnames reject 'httpRoute[./]web[./]hostnames' "${master[@]}" "${parents[@]}" \
   --set config.public.webOrigin=https://web.example.com
 check empty-hostnames reject 'httpRoute[./]web[./]hostnames' "${web[@]}" --set-json 'httpRoute.web.hostnames=[]'
@@ -248,6 +266,10 @@ do
   check "invalid-host-$host" reject 'httpRoute[./]web[./]hostnames' "${web[@]}" --set-json "httpRoute.web.hostnames=[\"$host\"]"
 done
 check duplicate-hostnames reject 'httpRoute[./]web[./]hostnames' "${web[@]}" --set-json 'httpRoute.web.hostnames=["web.example.com","web.example.com"]'
+long_label="$(printf '%063d' 0)"
+long_host="$long_label.$long_label.$long_label.$(printf '%061d' 0)"
+check hostname-253-chars-allowed render_count 1 "${web[@]}" --set-json "httpRoute.web.hostnames=[\"$long_host\"]"
+check hostname-254-chars-rejected reject 'httpRoute[./]web[./]hostnames' "${web[@]}" --set-json "httpRoute.web.hostnames=[\"${long_host}0\"]"
 
 check same-gateway-host-and-default-root reject 'share an identical match' "${same_host[@]}"
 check trailing-slash-prefix-collision reject 'share an identical match' "${same_host[@]}" \
@@ -261,6 +283,15 @@ check same-effective-headers-and-query reject 'share an identical match' "${same
   --set-json 'httpRoute.web.matches=[{"method":"GET","headers":[{"name":"X-A","value":"1"},{"name":"X-B","value":"2"}],"queryParams":[{"name":"p","value":"on"}]}]' \
   --set-json 'httpRoute.api.matches=[{"method":"GET","headers":[{"name":"x-b","value":"2"},{"name":"x-a","type":"Exact","value":"1"}],"queryParams":[{"name":"p","type":"Exact","value":"on"}]}]'
 check same-host-distinct-prefixes render_count 2 "${same_host[@]}" --set 'httpRoute.api.matches[0].path.value=/api'
+check match-headers-duplicate-name reject 'httpRoute.web.matches\[0\].headers\[1\].name duplicates' "${web[@]}" \
+  --set-json 'httpRoute.web.matches=[{"headers":[{"name":"X-A","value":"one"},{"name":"X-A","value":"two"}]}]'
+check match-headers-case-equivalent-name reject 'httpRoute.web.matches\[0\].headers\[1\].name duplicates' "${web[@]}" \
+  --set-json 'httpRoute.web.matches=[{"headers":[{"name":"X-A","value":"one"},{"name":"x-a","value":"two"}]}]'
+check match-headers-identical-schema-entries reject 'httpRoute[./]web[./]matches.*headers' "${web[@]}" \
+  --set-json 'httpRoute.web.matches=[{"headers":[{"name":"X-A","value":"one"},{"name":"X-A","value":"one"}]}]'
+check match-query-params-duplicate-name reject 'httpRoute.web.matches\[0\].queryParams\[1\].name duplicates' "${web[@]}" \
+  --set-json 'httpRoute.web.matches=[{"queryParams":[{"name":"foo","value":"one"},{"name":"foo","value":"two"}]}]'
+check match-query-params-distinct-by-case case_sensitive_queries
 check same-host-distinct-methods render_count 2 "${same_host[@]}" \
   --set 'httpRoute.web.matches[0].method=GET' --set 'httpRoute.api.matches[0].method=POST'
 check same-host-distinct-exact-paths render_count 2 "${same_host[@]}" \
@@ -284,11 +315,37 @@ check longer-backend-timeout reject 'httpRoute.web.timeouts.backendRequest must 
 check longer-backend-timeout-ms reject 'httpRoute.web.timeouts.backendRequest must not exceed' "${web[@]}" \
   --set-json 'httpRoute.web.timeouts={"request":"500ms","backendRequest":"1s"}'
 check trailing-leading-zero-timeouts render_count 1 "${web[@]}" --set-json 'httpRoute.web.timeouts={"request":"01s","backendRequest":"0900ms"}'
+check repeated-duration-unit-equal-backend render_count 1 "${web[@]}" \
+  --set-json 'httpRoute.web.timeouts={"request":"1s2s","backendRequest":"3000ms"}'
+check repeated-duration-unit-longer-backend reject 'httpRoute.web.timeouts.backendRequest must not exceed' "${web[@]}" \
+  --set-json 'httpRoute.web.timeouts={"request":"1s2s","backendRequest":"3001ms"}'
 check empty-matches reject 'httpRoute[./]web[./]matches' "${web[@]}" --set-json 'httpRoute.web.matches=[]'
 check regex-path-not-supported reject 'httpRoute[./]web[./]matches' "${web[@]}" --set 'httpRoute.web.matches[0].path.type=RegularExpression'
 check request-redirect-not-supported reject 'httpRoute[./]web[./]filters' "${web[@]}" --set-json 'httpRoute.web.filters=[{"type":"RequestRedirect","requestRedirect":{"scheme":"https"}}]'
 check duplicate-singleton-filter reject 'duplicates the RequestHeaderModifier filter' "${web[@]}" \
   --set-json 'httpRoute.web.filters=[{"type":"RequestHeaderModifier","requestHeaderModifier":{}},{"type":"RequestHeaderModifier","requestHeaderModifier":{}}]'
+for modifier in requestHeaderModifier responseHeaderModifier
+do
+  if [[ "$modifier" == requestHeaderModifier ]]
+  then
+    filter_type=RequestHeaderModifier
+  else
+    filter_type=ResponseHeaderModifier
+  fi
+  for operation in set add remove
+  do
+    if [[ "$operation" == remove ]]
+    then
+      entries='["X-A","x-a"]'
+    else
+      entries='[{"name":"X-A","value":"one"},{"name":"x-a","value":"two"}]'
+    fi
+    check "duplicate-$modifier-$operation" reject "$modifier.$operation.*duplicates the name" "${web[@]}" \
+      --set-json "httpRoute.web.filters=[{\"type\":\"$filter_type\",\"$modifier\":{\"$operation\":$entries}}]"
+  done
+done
+check same-header-in-separate-modifier-operations render_count 1 "${web[@]}" \
+  --set-json 'httpRoute.web.filters=[{"type":"RequestHeaderModifier","requestHeaderModifier":{"set":[{"name":"X-A","value":"one"}],"add":[{"name":"x-a","value":"two"}],"remove":["X-A"]}}]'
 check rewrite-with-one-prefix render_count 1 "${web[@]}" --set-json "httpRoute.web.filters=$rewrite"
 check rewrite-with-multiple-matches reject 'httpRoute[./]web[./]matches' "${web[@]}" --set-json "httpRoute.web.filters=$rewrite" \
   --set-json 'httpRoute.web.matches=[{}, {"path":{"value":"/other"}}]'
@@ -300,7 +357,7 @@ check extra-rule-no-matches reject 'matches' "${web[@]}" --set-json 'httpRoute.w
 check extra-rule-request-redirect reject 'httpRoute[./]web[./]extraRules.*filters' "${web[@]}" \
   --set-json 'httpRoute.web.extraRules=[{"matches":[{}],"filters":[{"type":"RequestRedirect","requestRedirect":{}}]}]'
 check user-metadata-preserved metadata
-for label in app.kubernetes.io/name app.kubernetes.io/instance app.kubernetes.io/component app.kubernetes.io/part-of app.kubernetes.io/managed-by helm.sh/chart
+for label in app.kubernetes.io/name app.kubernetes.io/instance app.kubernetes.io/component app.kubernetes.io/part-of app.kubernetes.io/managed-by app.kubernetes.io/version helm.sh/chart
 do
   check "reserved-label-$label" reject 'httpRoute[./]web[./]labels' "${web[@]}" --set-json "httpRoute.web.labels={\"$label\":\"override\"}"
 done

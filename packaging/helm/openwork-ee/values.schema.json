@@ -213,6 +213,7 @@
                 "app.kubernetes.io/component": false,
                 "app.kubernetes.io/part-of": false,
                 "app.kubernetes.io/managed-by": false,
+                "app.kubernetes.io/version": false,
                 "helm.sh/chart": false
               }
             },
@@ -412,6 +413,7 @@
                 "app.kubernetes.io/component": false,
                 "app.kubernetes.io/part-of": false,
                 "app.kubernetes.io/managed-by": false,
+                "app.kubernetes.io/version": false,
                 "helm.sh/chart": false
               }
             },
@@ -780,7 +782,8 @@
           "name": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 253
+            "maxLength": 253,
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
           },
           "namespace": {
             "type": "string",
@@ -888,7 +891,9 @@
                 "value"
               ]
             },
-            "maxItems": 16
+            "maxItems": 16,
+            "uniqueItems": true,
+            "description": "Header names must be unique within this list, ignoring case."
           },
           "queryParams": {
             "type": "array",
@@ -919,7 +924,9 @@
                 "value"
               ]
             },
-            "maxItems": 16
+            "maxItems": 16,
+            "uniqueItems": true,
+            "description": "Query parameter names must be unique within this list and are case-sensitive."
           }
         }
       },
@@ -953,7 +960,9 @@
               "value"
             ]
           },
-          "maxItems": 16
+          "maxItems": 16,
+          "uniqueItems": true,
+          "description": "Header names must be unique within this list, ignoring case."
         },
         "set": {
           "type": "array",
@@ -978,14 +987,18 @@
               "value"
             ]
           },
-          "maxItems": 16
+          "maxItems": 16,
+          "uniqueItems": true,
+          "description": "Header names must be unique within this list, ignoring case."
         },
         "remove": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "maxItems": 16
+          "maxItems": 16,
+          "uniqueItems": true,
+          "description": "Header names must be unique within this list, ignoring case."
         }
       }
     },
