@@ -134,7 +134,7 @@ async function appHostAddressPolicy(url: URL, appHostOrigin?: string): Promise<A
 }
 
 function addressPolicyBypassed(policy: AddressPolicy): boolean {
-  return policy === "default" && allowPrivateUrls();
+  return policy !== "public" && allowPrivateUrls();
 }
 
 function validateRequestUrl(url: URL, policy: AddressPolicy): string {

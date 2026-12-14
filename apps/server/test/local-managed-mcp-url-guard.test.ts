@@ -111,11 +111,21 @@ test.each(privateAddresses)("allows activated Enterprise DNS address %s at prefl
   expect(checked).toEqual([{ address, family: isIP(address) }]);
 });
 
-test.each(forbiddenAddresses)("blocks activated Enterprise DNS address %s even with private URLs enabled", async (address) => {
-  process.env.OPENWORK_ALLOW_PRIVATE_MCP_URLS = "1";
+test.each(forbiddenAddresses)("blocks activated Enterprise DNS address %s under default policy", async (address) => {
   setAnswers(API, address);
   await expectBlockedAtBoth(API, API, true);
 });
+
+test.each(["OPENWORK_ALLOW_PRIVATE_MCP_URLS", "OPENWORK_DEV_MODE"] as const)(
+  "preserves %s loopback override for activated Enterprise origins",
+  async (envKey) => {
+    process.env[envKey] = "1";
+    setAnswers(API, "127.0.0.1");
+    await expect(assertLocalManagedMcpUrl(API, API)).resolves.toBeUndefined();
+    await expect(createLocalManagedMcpGuardedFetch(API)(API)).rejects.toMatchObject({ cause: fixtureChecked });
+    expect(checked).toEqual([{ address: "127.0.0.1", family: 4 }]);
+  },
+);
 
 test("rejects a mixed lookup after preflight passed", async () => {
   setAnswers(API, "10.10.1.10");
