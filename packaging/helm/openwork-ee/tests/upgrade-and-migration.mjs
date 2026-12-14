@@ -6,11 +6,9 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import vm from "node:vm";
-import { parseMySqlConnectionConfig } from "../../../../ee/packages/den-db/src/mysql-config.ts";
+import { mysqlConnectionConfigFromEnv as bootstrapConfig } from "../../../../ee/packages/den-db/src/mysql-config.ts";
 
 const chart = fileURLToPath(new URL("../", import.meta.url));
-const root = path.resolve(chart, "../../..");
 const scratch = mkdtempSync(path.join(tmpdir(), "openwork-helm-upgrade-"));
 let passed = 0;
 let failed = 0;
@@ -64,18 +62,6 @@ function reusedChart(name, args, canonical = false) {
   writeFileSync(path.join(destination, "values.yaml"), saved);
   if (!canonical) assert.ok(!/^gateway:/m.test(saved), "Old computed values must not acquire new gateway defaults");
   return destination;
-}
-
-// Isolate the environment reader from the bootstrap entrypoint. Use the complete
-// connection parser so the chart exercises the same TLS options as Den.
-const bootstrap = readFileSync(path.join(root, "ee/packages/den-db/scripts/bootstrap.ts"), "utf8");
-const configFunction = bootstrap.match(/^function mysqlConnectionConfigFromEnv\(\): ReturnType<typeof parseMySqlConnectionConfig> \{[\s\S]*?^\}/m)?.[0];
-assert.ok(configFunction, "Bootstrap configuration signature changed; update this isolated contract test");
-function bootstrapConfig(env) {
-  return vm.runInNewContext(`${configFunction.replace(": ReturnType<typeof parseMySqlConnectionConfig>", "")}\nmysqlConnectionConfigFromEnv()`, {
-    parseMySqlConnectionConfig,
-    process: { env },
-  }, { timeout: 1000 });
 }
 
 // The Job emits a simple env list of Helm-quoted strings or secretKeyRefs.
