@@ -33,6 +33,7 @@ export { default as managedOpencodeConfig } from "@openwork/features/flags/manag
 export { default as mediaUnderstanding } from "@openwork/features/flags/media-understanding"
 export { default as notify } from "@openwork/features/flags/notify"
 export { default as officeVisualReview } from "@openwork/features/flags/office-visual-review"
+export { default as onboardingImprovement } from "@openwork/features/flags/onboarding-improvement"
 export { default as opencodeV2Only } from "@openwork/features/flags/opencode-v2-only"
 export { default as orgGraph } from "@openwork/features/flags/org-graph"
 export { default as orgSecrets } from "@openwork/features/flags/org-secrets"

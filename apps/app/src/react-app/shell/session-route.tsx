@@ -4,6 +4,8 @@ import { cloudMcpModelContext } from "@/react-app/domains/connections/cloud-mcp-
 import { freeAutoSwitchedOff, modelForNewTask, openComposerModelPickerEvent } from "@/app/lib/inference-access";
 import { useAutoAccess, useObservedAutoAccessSnapshot } from "@/react-app/domains/cloud/auto-access-ui";
 import { newSessionDraftSlot, newSessionDraftOwnerKey, openNewSessionDraft } from "@/react-app/domains/session/chat/new-session-destination";
+import { canSeedConnectedAppDraft, connectedAppStarter, hasOrganizationStarterPrompts, isConnectedAppReturnCurrent, isReadyStarterConnection, readyConnectedAppStarters } from "@/react-app/domains/session/chat/connected-app-starters";
+import type { OrgMcpConnectionReady } from "@/react-app/domains/connections/use-org-mcp-connections";
 import { sideChatCreationDisabledReason } from "@/react-app/domains/session/chat/side-chat-creation";
 import { getSessionDraft, clearSessionDraft } from "@/react-app/domains/session/sync/draft-store";
 import { canCloseSideChatPane, closeSideChatPane, sidePaneOpenOptions } from "@/react-app/domains/session/chat/close-side-chat-pane";
@@ -122,6 +124,7 @@ import type { ActivityResource } from "@/react-app/kernel/activity-types";
 import { encodeConnectSkillToken } from "@/react-app/domains/session/surface/composer/connect-skill-token";
 import { TextComposer } from "@/react-app/domains/session/surface/composer/text-composer";
 import { AutomationsPage } from "@/react-app/domains/automations/automations-page";
+import { useDesktopRunSessions } from "@/react-app/domains/automations/use-desktop-run-sessions";
 import { useAutomationsDenContext } from "@/react-app/domains/automations/use-automations";
 import { agentPromptNoteParts } from "@/react-app/domains/agents/agent-prompt-note";
 import { assertWorkspaceChat } from "@/react-app/domains/agents/agent-chat-mode";
@@ -147,8 +150,11 @@ import { isRemoteSessionRouteId, remoteSessionRouteId, remoteThreadKeyFromRouteI
 import { AppsPage } from "@/react-app/domains/apps/apps-page";
 import { DashboardPage } from "@/react-app/domains/dashboard/dashboard-page";
 import { useDashboardDeploymentAvailability } from "@/react-app/domains/dashboard/dashboard-availability";
+import { AnswerTableAction } from "@/components/chat/message-list-provider";
+import { TrackerFromAnswer } from "@/react-app/domains/dashboard/answer-tracker-action";
 import { useAutomationDeploymentEnabled } from "@/react-app/domains/automations/automation-availability";
 import { automationsStateChangedEvent } from "@/react-app/domains/automations/automation-events";
+import { automationAttentionHint } from "@/react-app/domains/automations/automation-format";
 import {
   MOVE_NEW_TASK_DRAFT_EVENT,
   type NewTaskComposerContext,
@@ -531,7 +537,9 @@ export function SessionRoute() {
   const cloudChatRoute = Boolean(cloudChatScope && requestedRemoteKey && remoteHelperOrigin(requestedRemoteKey, cloudChatScope)?.start.cloudChat);
   const pendingConversations = usePendingConversationStore((state) => state.conversations);
   const requestedPendingId = cloudChatRoute ? null : new URLSearchParams(location.search).get("pendingConversation");
-  const [automationsNeedAttention, setAutomationsNeedAttention] = useState(false);
+  const [automationAlert, setAutomationAlert] = useState<{ scope: string; hint: string } | null>(null);
+  const automationScope = JSON.stringify([denSettings.baseUrl, denSettings.activeOrgId, denAuth.verifiedIdentity?.principalId]);
+  const automationNotice = automationAlert?.scope === automationScope ? automationAlert.hint : undefined;
   useEffect(() => {
     if (activityRouteRequested && !shellConfig.notifications) navigate("/", { replace: true });
   }, [activityRouteRequested, navigate, shellConfig.notifications]);
@@ -547,7 +555,7 @@ export function SessionRoute() {
     const authToken = denSettings.authToken?.trim();
     const organizationId = denSettings.activeOrgId?.trim();
     if (!automationsEnabled || !denAuth.isSignedIn || !authToken || !organizationId) {
-      setAutomationsNeedAttention(false);
+      setAutomationAlert(null);
       return;
     }
     let cancelled = false;
@@ -556,11 +564,12 @@ export function SessionRoute() {
       void client.listAutomations(organizationId, { limit: 100 })
         .then((result) => {
           if (cancelled) return;
-          setAutomationsNeedAttention(result.items.some((item) => item.automation.state === "needs_attention"));
+          const hint = automationAttentionHint(result.items);
+          setAutomationAlert(hint ? { scope: automationScope, hint } : null);
         })
         .catch(() => {
           if (cancelled) return;
-          setAutomationsNeedAttention(false);
+          setAutomationAlert(null);
         });
     };
     refreshAutomationState();
@@ -573,6 +582,7 @@ export function SessionRoute() {
     };
   }, [
     automationsEnabled,
+    automationScope,
     denAuth.isSignedIn,
     denAuth.status,
     denSettings.activeOrgId,
@@ -581,7 +591,8 @@ export function SessionRoute() {
   ]);
   const reloadCoordinator = useReloadCoordinator();
   const checkDesktopRestriction = useCheckDesktopRestriction();
-  const orgConfiguredDefaultModel = useOrgRestrictions().defaultModel;
+  const orgRestrictions = useOrgRestrictions();
+  const orgConfiguredDefaultModel = orgRestrictions.defaultModel;
   const restrictionNotice = useRestrictionNotice();
   const [activeOrganizationRole, setActiveOrganizationRole] = useState<DenOrgRole | null>(null);
   const [openworkServerHostInfoState, setOpenworkServerHostInfoState] = useState<OpenworkServerInfo | null>(null);
@@ -975,7 +986,27 @@ export function SessionRoute() {
   }, [seedWorkspaceActivitySessions, workspaceSessionGroups]);
 
   const attentionLocale = currentLocale();
-  const providerAudience = useDesktopFeature("providerAudience");
+  const onboardingImprovement = useDesktopFeature("onboardingImprovement");
+  const starterIdentity = denAuth.isSignedIn && denAuth.verifiedIdentity?.organizationId === agentsDen.organizationId
+    ? denAuth.verifiedIdentity : null;
+  const starterQueryKey = ["den", "connected-app-starters", denSettings.baseUrl,
+    starterIdentity?.organizationId, starterIdentity?.principalId] as const;
+  const showConnectedAppStarters = onboardingImprovement && Boolean(starterIdentity) && !hasOrganizationStarterPrompts(orgRestrictions.onboardingPrompts);
+  const [recentStarter, setRecentStarter] = useState<{ scope: string; id: string } | null>(null);
+  const starterScope = JSON.stringify(starterQueryKey);
+  const { data: connectedAppSuggestions } = useQuery({
+    queryKey: starterQueryKey,
+    queryFn: async () => {
+      if (!agentsDen.client || !starterIdentity) return [];
+      return agentsDen.client.listMcpConnections(starterIdentity.organizationId, "usable");
+    },
+    select: connections => readyConnectedAppStarters(connections, recentStarter?.scope === starterScope ? recentStarter.id : undefined),
+    enabled: showConnectedAppStarters && agentsDen.ready && !requestedPendingId && !selectedSessionId
+      && (location.pathname === "/session" || location.pathname === workspaceSessionRoute(selectedWorkspaceId)),
+    retry: false,
+  });
+  const desktopRuns = useDesktopRunSessions(workspaceSessionGroups, onboardingImprovement && automationsEnabled);
+  const providerAudience = useDesktopFeature("providerAudience") || onboardingImprovement;
   const remoteSessionLiveSyncEnabled = useDesktopFeature("remoteSessionLiveSync");
   setRemoteSessionLiveSync(remoteSessionLiveSyncEnabled);
   const remoteAttentionKey = useRemoteThreadAttentionKey();
@@ -1828,7 +1859,7 @@ export function SessionRoute() {
     navigate(target, { state: { workspaceId, sessionId } });
   }, [navigate, connectSessionId, sidebarActiveWorkspaceId]);
 
-  const handleOpenExtensions = useCallback((path = "", workspaceId = sidebarActiveWorkspaceId) => {
+  const handleOpenExtensions = useCallback((path = "", workspaceId = sidebarActiveWorkspaceId, add?: "connection" | "skill") => {
     const sessionId = workspaceId === sidebarActiveWorkspaceId ? selectedSessionId : null;
     const extensionPath = path
       .replace(/^\/settings\/extensions\/?/, "")
@@ -1839,10 +1870,61 @@ export function SessionRoute() {
       ? workspaceExtensionsRoute(workspaceId, extensionPath)
       : globalExtensionsRoute(extensionPath);
     writeActiveWorkspaceId(workspaceId || null);
-    navigate(target, { state: { workspaceId, sessionId } });
-  }, [navigate, selectedSessionId, sidebarActiveWorkspaceId]);
+    const connectorFromNewSession = !selectedSessionId && Boolean(workspaceId) && workspaceId === selectedWorkspaceId
+      && (location.pathname === "/session" || location.pathname === workspaceSessionRoute(workspaceId));
+    const connectorDraftGroup = connectorFromNewSession ? new URLSearchParams(location.search).get("draftGroup") : null;
+    navigate(add ? `${target}?add=${add}` : target, { state: { workspaceId, sessionId, connectorFromNewSession, connectorDraftGroup } });
+  }, [location.pathname, location.search, navigate, selectedSessionId, selectedWorkspaceId, sidebarActiveWorkspaceId]);
 
   const extensionsMainOpen = /^\/(?:workspace\/[^/]+\/)?extensions(?:\/|$)/.test(location.pathname);
+  const connectedAppReturnRef = useRef({ attempt: 0, enabled: false, mayPrefill: false });
+  connectedAppReturnRef.current.enabled = onboardingImprovement && Boolean(starterIdentity);
+  connectedAppReturnRef.current.mayPrefill = showConnectedAppStarters;
+  const beginConnectedAppReturn = (): OrgMcpConnectionReady | undefined => {
+    if (!extensionsMainOpen || !onboardingImprovement || !starterIdentity || !selectedWorkspaceId) return;
+    const origin = selectedConversationRef.current;
+    const attempt = { sequence: ++connectedAppReturnRef.current.attempt, navigation: origin.navigationGeneration, workspaceId: origin.workspaceId };
+    const group = location.state?.connectorDraftGroup;
+    const destination = { workspaceId: selectedWorkspaceId, groupId: typeof group === "string" && group ? group : undefined };
+    const sameAccount = () => {
+      const settings = readDenSettings();
+      return connectedAppReturnRef.current.enabled && selectedConversationRef.current.draftScope === origin.draftScope
+        && settings.baseUrl === denSettings.baseUrl && settings.authToken === denSettings.authToken
+        && settings.activeOrgId?.trim() === starterIdentity.organizationId;
+    };
+    const isCurrent = () => {
+      const current = selectedConversationRef.current;
+      return sameAccount() && isConnectedAppReturnCurrent(attempt, {
+        sequence: connectedAppReturnRef.current.attempt, navigation: current.navigationGeneration, workspaceId: current.workspaceId,
+      });
+    };
+    return {
+      isCurrent,
+      complete: connection => {
+        if (!isReadyStarterConnection(connection) || !sameAccount()) return;
+        void getReactQueryClient().invalidateQueries({ queryKey: starterQueryKey, exact: true });
+        void getReactQueryClient().invalidateQueries({ queryKey: ["den-activation"] });
+        if (!isCurrent()) return;
+        connectedAppReturnRef.current.attempt += 1;
+        setRecentStarter({ scope: starterScope, id: connection.id });
+        const composer = useComposerStateStore.getState();
+        const slot = newSessionDraftSlot(destination);
+        const ownerKey = newSessionDraftOwnerKey(origin.draftScope, destination);
+        const live = ownerKey ? composer.sessions[ownerKey] : undefined;
+        const saved = getSessionDraft(origin.draftScope, destination.workspaceId, slot);
+        if (connectedAppReturnRef.current.mayPrefill && ownerKey && canSeedConnectedAppDraft({
+          liveText: live?.draft, savedText: saved?.text, attachments: live?.attachments, pasteParts: live?.pasteParts, queued: saved?.queued,
+        })) {
+          const { prompt } = connectedAppStarter(connection);
+          const result = saveSessionDraft(origin.draftScope, destination.workspaceId, slot, { text: prompt, mode: "prompt" });
+          if (result.status !== "conflict") composer.setDraft(ownerKey, prompt);
+        }
+        const fromNewSession = location.state?.connectorFromNewSession === true
+          && new URLSearchParams(location.search).get("add") === "connection";
+        openNewSessionDraft(destination, path => fromNewSession ? navigate(-1) : navigate(path, { replace: true }));
+      },
+    };
+  };
   const [libraryHeaderActionsTarget, setLibraryHeaderActionsTarget] = useState<HTMLDivElement | null>(null);
   const [dashboardHeaderActionsTarget, setDashboardHeaderActionsTarget] = useState<HTMLDivElement | null>(null);
   const [automationsHeaderActionsTarget, setAutomationsHeaderActionsTarget] = useState<HTMLDivElement | null>(null);
@@ -4270,6 +4352,7 @@ export function SessionRoute() {
     <ConnectionCardResolverProvider value={cloudCodingSlots.resolveCard}>
     <SessionExtensionsProvider value={sessionExtensions}>
     <ComputerAccessBridge>
+    <AnswerTableAction.Provider value={onboardingImprovement && mcpAppsDashboardEnabled ? TrackerFromAnswer : null}>
     <SessionPage
       sandboxTrialNotice={<SandboxTrialNotice />}
       ref={composerImpressionRef}
@@ -4327,6 +4410,11 @@ export function SessionRoute() {
       }}
       onOpenSettings={() => handleOpenSettings("/settings/general")}
       onOpenExtensions={() => handleOpenExtensions()}
+      onLibraryStart={onboardingImprovement && denAuth.isSignedIn ? (kind) => {
+        markFeatureUsed("onboardingImprovement");
+        handleOpenExtensions("", selectedWorkspaceId || sidebarActiveWorkspaceId, kind);
+      } : undefined}
+      connectedAppSuggestions={showConnectedAppStarters ? connectedAppSuggestions : undefined}
       onOpenProviderAuth={handleOpenProviderAuth}
       onChatFirstTask={handleChatFirstTask}
       chatFirstBusy={createWorkspaceBusy}
@@ -4428,6 +4516,7 @@ export function SessionRoute() {
         </WorkspaceProvider>
       ) : automationsRouteActive ? (
         <AutomationsPage
+          groupDesktop={onboardingImprovement}
           providerCatalog={automationCatalog}
           executionTranscriptEnabled={personalAgentsEnabled}
           agentNames={agentNames}
@@ -4469,6 +4558,7 @@ export function SessionRoute() {
       runtimeSessionStatusById={runtimeRunAttention.statusById}
       sidebar={{
         workspaceSessionGroups,
+        desktopRuns,
         selectedWorkspaceId,
         selectedSessionId,
         developerMode: false,
@@ -4483,7 +4573,8 @@ export function SessionRoute() {
         sidebarHydratedFromCache: Object.values(sessionsByWorkspaceId).some((list) => list.length > 0),
         startupPhase: effectiveLoading ? "nativeInit" : "ready",
         automationsActive: automationsRouteActive,
-        automationsNeedAttention,
+        automationsNeedAttention: Boolean(automationNotice),
+        automationNotice: onboardingImprovement ? automationNotice : undefined,
         onOpenAutomations: automationsSurfaceAvailable
           ? () => {
               navigate(automationsRoute());
@@ -4629,6 +4720,7 @@ export function SessionRoute() {
           <SettingsSurface
             standaloneExtensions
             libraryHeaderActionsTarget={libraryHeaderActionsTarget}
+            beginConnectedAppReturn={beginConnectedAppReturn}
             workspaceId={selectedWorkspaceId || undefined}
           />
         ) : standingChatSlot ? null : workspaceTakeover
@@ -4642,6 +4734,7 @@ export function SessionRoute() {
       extensionsActive={extensionsMainOpen}
       onAccessibleTargetsChange={setPaletteAccessibleTargets}
     />
+    </AnswerTableAction.Provider>
     </ComputerAccessBridge>
     </SessionExtensionsProvider>
     </ConnectionCardResolverProvider>

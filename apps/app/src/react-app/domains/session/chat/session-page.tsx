@@ -86,7 +86,7 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
-import { SessionEmptyHero } from "./session-empty-hero";
+import { SessionEmptyHero, type SessionEmptyHeroProps } from "./session-empty-hero";
 import type { NewTaskComposerContext, NewTaskComposerHandoff } from "./new-task-composer";
 import type { SessionCloudMcpMaintenanceState } from "../../connections/use-session-mcp-maintenance";
 import { OwDotTicker } from "../../../shell/dot-ticker";
@@ -110,6 +110,7 @@ import { SidePanel } from "../panel/side-panel";
 import { getSidePanelSessionKey } from "../panel/side-panel-session";
 import { PanelSessionProvider } from "@/react-app/kernel/panel-session-context";
 import { useSessionExtensions } from "@/react-app/kernel/session-extensions";
+
 import { isFilesRailActive, openFileTabId, type EmptyPanelView } from "../panel/files-rail";
 import { useCreateTab, useOpenBrowserRailPane } from "../panel/use-side-panel-tabs";
 import { useBrowserPresentationController } from "../panel/use-browser-presentation";
@@ -191,6 +192,7 @@ export type SessionPageHistoryControls = {
 
 export type SessionPageSidebarProps = {
   workspaceSessionGroups: WorkspaceSessionGroup[];
+  desktopRuns: ReadonlyMap<string, ReadonlySet<string>>;
   selectedWorkspaceId: string;
   selectedSessionId: string | null;
   developerMode: boolean;
@@ -222,6 +224,7 @@ export type SessionPageSidebarProps = {
   onOpenCreateWorkspace: () => void;
   automationsActive?: boolean;
   automationsNeedAttention?: boolean;
+  automationNotice?: string;
   onOpenAutomations?: () => void;
   dashboardActive?: boolean;
   dashboardLabel?: string;
@@ -302,6 +305,8 @@ export type SessionPageProps = {
   onSendFeedback: () => void;
   onOpenSettings: () => void;
   onOpenExtensions: () => void;
+  onLibraryStart?: (kind: "connection" | "skill") => void;
+  connectedAppSuggestions?: SessionEmptyHeroProps["connectedAppSuggestions"];
   sidebar: SessionPageSidebarProps;
   runtimeSessionStatusById: Record<string, string>;
   surface?: SessionPageSurfaceProps | null;
@@ -451,10 +456,14 @@ function controlStringArg(args: unknown, key: string) {
 export function SessionPage(props: SessionPageProps) {
   const extensions = useSessionExtensions();
   const hiddenSidebarSessionIds = extensions.hiddenSidebarSessionIds;
-  const sidebarSessionGroups = useMemo(() => hiddenSidebarSessionIds.size === 0
+  const desktopRuns = props.sidebar.desktopRuns;
+  const sidebarSessionGroups = useMemo(() => hiddenSidebarSessionIds.size === 0 && desktopRuns.size === 0
     ? props.sidebar.workspaceSessionGroups
-    : props.sidebar.workspaceSessionGroups.map((group) => ({ ...group, sessions: group.sessions.filter((session) => !hiddenSidebarSessionIds.has(session.id)) })),
-  [hiddenSidebarSessionIds, props.sidebar.workspaceSessionGroups]);
+    : props.sidebar.workspaceSessionGroups.map((group) => {
+      const runs = desktopRuns.get(group.workspace.id);
+      return { ...group, sessions: group.sessions.filter((session) => !hiddenSidebarSessionIds.has(session.id) && !runs?.has(session.id)) };
+    }),
+  [desktopRuns, hiddenSidebarSessionIds, props.sidebar.workspaceSessionGroups]);
   const archivedInWorkspace = (workspaceId: string, sessionId: string | null) => {
     const session = props.sidebar.workspaceSessionGroups.find(group => group.workspace.id === workspaceId)
       ?.sessions.find(session => session.id === sessionId);
@@ -2061,6 +2070,7 @@ export function SessionPage(props: SessionPageProps) {
           onOpenSessionSearch={props.sidebar.onOpenSessionSearch}
           automationsActive={props.sidebar.automationsActive}
           automationsNeedAttention={props.sidebar.automationsNeedAttention}
+          automationNotice={props.sidebar.automationNotice}
           onOpenAutomations={props.sidebar.onOpenAutomations}
           dashboardActive={props.sidebar.dashboardActive}
           dashboardLabel={props.sidebar.dashboardLabel}
@@ -2305,6 +2315,8 @@ export function SessionPage(props: SessionPageProps) {
                     </div>
                   ) : showWorkspaceSetupEmptyState ? (
                     <SessionEmptyHero
+                      onLibraryStart={props.onLibraryStart}
+                      connectedAppSuggestions={props.connectedAppSuggestions}
                       providerCount={providerCount}
                       busy={props.chatFirstBusy}
                       onRunTask={(prompt, attachments, handoff) => props.onChatFirstTask?.(prompt, attachments, handoff)}
@@ -2325,6 +2337,8 @@ export function SessionPage(props: SessionPageProps) {
                   ) : (
                     <div className="flex flex-1 items-center justify-center py-16 max-lg:h-full max-lg:min-h-0 max-lg:py-0">
                       <SessionEmptyHero
+                        onLibraryStart={props.onLibraryStart}
+                        connectedAppSuggestions={props.connectedAppSuggestions}
                         key={props.newTaskComposer?.draftOwnerKey}
                         providerCount={providerCount}
                         onRunTask={(prompt, attachments, handoff) =>

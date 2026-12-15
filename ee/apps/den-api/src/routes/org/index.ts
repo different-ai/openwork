@@ -48,6 +48,7 @@ import { registerOrgRemoteDeviceRoutes } from "./remote-devices.js"
 import { registerOrgLlmProviderRoutes } from "./llm-providers.js"
 import { registerOrgMemberRoutes } from "./members.js"
 import { registerOrgPermissionRoutes } from "./permissions.js"
+import { registerConnectorAccessRequestRoutes } from "./connector-access-requests.js"
 import { registerMcpConnectionRoutes } from "./mcp-connections.js"
 import { registerMicrosoft365Routes } from "./microsoft-365.js"
 import { registerSlackUploadRoutes } from "./slack-uploads.js"
@@ -143,6 +144,7 @@ export function registerOrgRoutes<T extends { Variables: OrgRouteVariables & Req
   registerGoogleWorkspaceRoutes(app)
   registerMicrosoft365Routes(app)
   registerSlackUploadRoutes(app)
+  registerConnectorAccessRequestRoutes(app)
   registerMcpConnectionRoutes(app)
   registerPluginArchRoutes(app)
   registerOrgResourceRoutes(app)

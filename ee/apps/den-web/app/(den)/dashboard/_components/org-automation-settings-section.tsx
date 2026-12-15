@@ -25,8 +25,9 @@ const kinds: { key: keyof OrganizationAutomationSettings; title: string; descrip
   { key: "cloud", title: "Cloud Automations", description: "Members and agents schedule work that runs in OpenWork Cloud, even when every computer is off." },
 ];
 
-export function OrgAutomationSettingsSection({ canManage, placement, onSaved }: {
+export function OrgAutomationSettingsSection({ canManage, placement, onSaved, focused = false }: {
   canManage: boolean;
+  focused?: boolean;
   placement?: keyof OrganizationAutomationSettings;
   onSaved?: (settings: OrganizationAutomationSettings) => void;
 }) {
@@ -90,11 +91,11 @@ export function OrgAutomationSettingsSection({ canManage, placement, onSaved }: 
             <div key={kind.key} className="flex min-h-12 items-start justify-between gap-4 border-b border-[var(--den-list-line)] py-3" data-testid={`org-automation-${kind.key}`}>
               <div className="grid min-w-0 flex-1 gap-1">
                 <p className="text-[13px] font-medium text-[var(--dls-text-primary)]">{kind.title}</p>
-                <p className="text-[12px] text-[var(--dls-text-secondary)]">{kind.description}</p>
+                <p className="text-[12px] text-[var(--dls-text-secondary)]">{focused ? kind.key === "desktop" ? "Runs on a member’s computer while OpenWork is open and signed in." : "Runs in the cloud, even when the member’s computer is off." : kind.description}</p>
                 {needsRunner ? (
                   <p className="flex items-center gap-1.5 text-[12px] text-[var(--dls-text-secondary)]" data-testid="org-automation-cloud-locked">
                     <Lock size={12} aria-hidden="true" />
-                    Needs OpenWork&apos;s headless runner on this installation. Ask your OpenWork operator to set it up.
+                    {focused ? "Ask your administrator to set up cloud execution." : "Needs OpenWork’s headless runner on this installation. Ask your OpenWork operator to set it up."}
                   </p>
                 ) : null}
                 {!canManage ? <p className="text-[12px] text-gray-500">{permissionLockReason("organization.update")}</p> : null}
@@ -110,7 +111,7 @@ export function OrgAutomationSettingsSection({ canManage, placement, onSaved }: 
           );
         })}
       </div>
-      <p className="pt-2 text-[12px] text-[var(--dls-text-secondary)]">Turning one off skips its scheduled runs; existing Automations and their history are kept.</p>
+      <p className="pt-2 text-[12px] text-[var(--dls-text-secondary)]">{focused ? "Turning off a location skips scheduled runs there. Tasks and history are kept." : "Turning one off skips its scheduled runs; existing Automations and their history are kept."}</p>
     </ItemSection>
   );
 }

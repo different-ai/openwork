@@ -76,7 +76,7 @@ import {
 } from "@/react-app/shell/route-refresh-control";
 import { createConnectionsStore, useConnectionsStoreSnapshot } from "@/react-app/domains/connections/store";
 import { cleanupOpenworkCloudMcpAfterSignOut } from "@/react-app/domains/connections/cloud-mcp-reconciler";
-import { useOrgMcpConnections } from "@/react-app/domains/connections/use-org-mcp-connections";
+import { useOrgMcpConnections, type OrgMcpConnectionReady } from "@/react-app/domains/connections/use-org-mcp-connections";
 import { createOpenworkServerStore, useOpenworkServerStoreSnapshot } from "@/react-app/domains/connections/openwork-server-store";
 import {
   connectGatewayProvider,
@@ -120,7 +120,6 @@ import { PrivateValues, RememberedFileSends, RememberedFileSharing } from "@/rea
 import { DevicesView } from "@/react-app/domains/settings/pages/devices-view";
 import { ComputerSharingSection } from "@/react-app/domains/devices/computer-sharing-section";
 import { useOrgFeature, useOrgFeatureState } from "@/react-app/domains/cloud/use-org-feature";
-import { useDenAuth } from "@/react-app/kernel/den-auth-context";
 import { isOpencodeV2Client } from "@/app/lib/opencode-v2-adapter";
 import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
 import { CloudAccountView, DenSignedOutPanel } from "@/react-app/domains/settings/pages/cloud-account-view";
@@ -470,6 +469,7 @@ export type SettingsSurfaceProps = {
   embedded?: boolean;
   standaloneExtensions?: boolean;
   libraryHeaderActionsTarget?: HTMLDivElement | null;
+  beginConnectedAppReturn?: () => OrgMcpConnectionReady | undefined;
   initialPath?: string;
   workspaceId?: string;
   onClose?: () => void;
@@ -514,6 +514,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       : parseSettingsPath(location.pathname);
   const navigationWorkspaceId = readNavigationWorkspaceId(location.state);
   const navigationSessionId = readNavigationSessionId(location.state);
+  const onboardingImprovement = useDesktopFeature("onboardingImprovement");
+  const requestedAdd = props.standaloneExtensions ? new URLSearchParams(location.search).get("add") : null;
 
   const permissionsTabRef = useRef(route.tab === "permissions");
   permissionsTabRef.current = route.tab === "permissions";
@@ -527,7 +529,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const [workspaceConnectionOverrides, setWorkspaceConnectionOverrides] = useState<Record<string, WorkspaceConnectionState>>({});
   const [legacySelectedWorkspaceId, setLegacySelectedWorkspaceId] = useState(() => navigationWorkspaceId ?? readActiveWorkspaceId() ?? "");
   const selectedWorkspaceId = routeWorkspaceId || legacySelectedWorkspaceId;
-  const providerAudience = useDesktopFeature("providerAudience");
+  const providerAudience = useDesktopFeature("providerAudience") || onboardingImprovement;
   const [returnToModels, setReturnToModels] = useState(false);
   const settingsTabBlocked = !props.standaloneExtensions
     && !isSettingsTabAllowed({ tab: route.tab, checkRestriction: checkDesktopRestriction });
@@ -872,6 +874,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const connectionsSnapshot = useConnectionsStoreSnapshot(connectionsStore);
   const providerAuthSnapshot = useProviderAuthStoreSnapshot(providerAuthStore);
   const cloudSession = useCloudSession();
+  const libraryAdd = onboardingImprovement && cloudSession.isSignedIn && cloudSession.hasActiveOrg
+    && (requestedAdd === "connection" || requestedAdd === "skill") ? requestedAdd : undefined;
   const liveGatewayProviders = cloudSession.isSignedIn ? providerAuthSnapshot.liveGatewayProviders : null;
   const settingsImportedCloudProviders = useMemo(
     () => liveGatewayProviders === null
@@ -2611,6 +2615,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
                 removeCloudPlugin={(pluginId) => { void extensionsStore.removeCloudOrgPlugin(pluginId); }}
                 hasLocalPluginCopy={(pluginId) => Boolean(extensionsSnapshot.importedCloudPlugins[pluginId])}
                 orgMcpConnectingId={orgMcpConnections.connectingId}
+                beginConnectedAppReturn={props.beginConnectedAppReturn}
                 connectOrgMcp={(connectionId, options) => { void orgMcpConnections.connect(connectionId, options); }}
                 reconnectOrgMcp={(connectionId, options) => { void orgMcpConnections.connect(connectionId, { ...options, forceFreshAuthorization: true }); }}
                 orgMcpDisconnectingId={orgMcpConnections.disconnectingId}
@@ -2618,6 +2623,9 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
                 readSkill={readLibrarySkill}
                 createLibraryItem={(kind, input) => extensionsStore.createLibraryItem(kind, input)}
                 onLibraryListsRefresh={loadLibraryLists}
+                key={libraryAdd ?? "inventory"}
+                initialAdd={libraryAdd}
+                guidedConnectors={onboardingImprovement}
                 initialFilter={initialFilter}
                 onFilterChange={onFilterChange}
                 initialState={initialState}

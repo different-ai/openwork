@@ -213,14 +213,14 @@ function DefaultModelPicker({ scope, label, canManage, settings, saved, inherit,
 
 const SCOPED_ROW_LABEL = "New desktop chats start on";
 
-export function OrgDefaultModelSection({ canManage, embedded = false }: { canManage: boolean; embedded?: boolean }) {
+export function OrgDefaultModelSection({ canManage, embedded = false, focused = false }: { canManage: boolean; embedded?: boolean; focused?: boolean }) {
   const orgId = useOrgDashboard().orgId ?? "";
   const settings = useDefaultModelSettings(orgId, true);
   return (
     <section className={embedded ? "grid gap-3" : "mt-6 grid gap-3"} aria-label="Default model" data-testid="org-default-model-section">
       <DefaultModelPicker
         scope={EVERYONE_SCOPE}
-        label={embedded ? SCOPED_ROW_LABEL : "Default model"}
+        label={focused ? "Default model for new desktop chats" : embedded ? SCOPED_ROW_LABEL : "Default model"}
         canManage={canManage && (settings.data?.canEdit ?? true)}
         settings={settings.data}
         saved={settings.data?.everyone ?? null}
