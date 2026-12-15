@@ -531,7 +531,6 @@ export function sentryTransportProtocol(url: string): "http:" | "https:" | undef
     const { protocol } = new URL(url)
     if (protocol === "http:" || protocol === "https:") return protocol
   } catch {
-    // Leave invalid URLs to the SDK, unchanged.
   }
 }
 
@@ -547,7 +546,6 @@ function classifySentryEncoding(options: unknown): SentrySizeBucket {
     const headers = options.headers
     if (!isPlainObject(headers)) return "unknown"
     if (!("content-encoding" in headers)) return "<=32KiB"
-    // The SDK tests serialized request.body.length > 32768 (JS length for strings), not compressed bytes.
     return headers["content-encoding"] === "gzip" ? ">32KiB" : "unknown"
   } catch {
     return "unknown"
@@ -621,7 +619,6 @@ function classifySentryFailure(reason: unknown): [SentryErrorCode, SentryErrorSy
       else if (code.startsWith("ERR_SSL_")) errorCode = "ERR_SSL_OTHER"
     }
   } catch {
-    // A rejection may be a primitive or a Proxy with throwing traps.
   }
   try {
     const descriptor = Object.getOwnPropertyDescriptor(reason, "syscall")
@@ -630,7 +627,6 @@ function classifySentryFailure(reason: unknown): [SentryErrorCode, SentryErrorSy
       syscall = value === "connect" || value === "read" || value === "write" || value === "getaddrinfo" ? value : "other"
     }
   } catch {
-    // Read independently so a bad code descriptor cannot hide a valid syscall.
   }
   return [errorCode, syscall]
 }
@@ -668,7 +664,6 @@ export function createSentryDelivery({ service, revision: rawRevision, now, writ
       const value = now()
       if (Number.isFinite(value) && value >= lastTime) lastTime = value
     } catch {
-      // Keep the last good monotonic time.
     }
     return lastTime
   }
@@ -686,7 +681,6 @@ export function createSentryDelivery({ service, revision: rawRevision, now, writ
     try {
       write(JSON.stringify(row))
     } catch {
-      // Losing telemetry must not change delivery.
     } finally {
       writing = false
     }
@@ -759,7 +753,6 @@ export function createSentryDelivery({ service, revision: rawRevision, now, writ
         shutting_down: shuttingDownAtSettlement,
       })
     } catch {
-      // An observer failure must not change the SDK response or thrown reason.
     }
   }
 

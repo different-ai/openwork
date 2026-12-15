@@ -123,7 +123,6 @@ if (dsn && delivery) {
   })
 }
 
-// The --import preload and server import resolve to the same ESM URL and share delivery state.
 export async function flushSentryForShutdown(timeoutMs: number): Promise<boolean> {
   if (!delivery) return flush(timeoutMs)
   return delivery.observeShutdown("flush", timeoutMs, () => flush(timeoutMs))
