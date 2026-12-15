@@ -144,6 +144,7 @@ import { automationProviderCatalog } from "@/react-app/domains/automations/autom
 import { remoteThreadAttentionBySession, setRemoteSessionLiveSync, useRemoteThreadAttentionKey, useRemoteThreadWorkingSessionIds } from "@/react-app/domains/session/remote-threads/remote-thread-store";
 import { CreatedSkillSharingProvider } from "./created-skill-sharing-provider";
 import { ComputerAccessBridge } from "./computer-access-bridge";
+import { CloudWorkspaceRunControls } from "@/react-app/domains/session/remote-threads/cloud-workspace-run-controls";
 import { RemoteSessionHeader, RemoteSessionSurface } from "@/react-app/domains/session/remote-threads/remote-session-surface";
 import { remoteHelperOrigin } from "@/react-app/domains/session/remote-threads/remote-helper-navigation";
 import { useRemoteHelperScope } from "@/react-app/domains/session/remote-threads/use-remote-helper-scope";
@@ -1965,6 +1966,7 @@ export function SessionRoute() {
     openRemoteTask(threadKey);
   }, [navigationGeneration, selectedWorkspaceId, sessionDraftScope, cloudChatScope, openRemoteTask]);
 
+  const cloudOrganizationId = denSettings.activeOrgId?.trim() ?? "";
   const surfaceProps = useMemo(() => {
     if ((!client && !cloudEngine) || !selectedWorkspaceId || !selectedSessionId || !opencodeBaseUrl || !token || !opencodeClient) {
       return null;
@@ -2192,6 +2194,14 @@ export function SessionRoute() {
       },
       attachmentsEnabled: !cloudEngine,
       attachmentsDisabledReason: cloudEngine ? CLOUD_ATTACHMENTS_UNAVAILABLE : null,
+      ...(cloudEngine && cloudOrganizationId ? {
+        permissionScope: "once" as const,
+        cloudRunModeControl: <CloudWorkspaceRunControls
+          workspaceId={selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId}
+          sessionId={selectedSessionId}
+          organizationId={cloudOrganizationId}
+        />,
+      } : {}),
       modelVariantLabel,
       modelVariant: modelVariantValue,
       modelBehaviorOptions,
@@ -2289,6 +2299,8 @@ export function SessionRoute() {
   }, [
     client,
     cloudEngine,
+    cloudOrganizationId,
+    selectedWorkspaceEndpoint?.workspaceId,
     modelPicker.options,
     modelPicker.compactOpen,
     mediaAnalysisModelFor,
