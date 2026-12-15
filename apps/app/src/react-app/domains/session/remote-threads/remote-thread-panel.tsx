@@ -3,7 +3,7 @@ import { ComputerHeaderProvider, SessionHeaderComputerSlot } from "../surface/co
 import { Maximize2, X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Skeleton } from "@/components/ui/skeleton"
+import { SessionHistoryLoading } from "../surface/session-history"
 import { t } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { useLocal } from "@/react-app/kernel/local-provider"
@@ -178,11 +178,7 @@ export function RemoteThreadTranscriptBody({ entry, conversation, className }: {
           />
         </CloudFileRenderer.Provider>
         {view.started && !page && !readError ? (
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-2 md:px-10" aria-hidden="true" data-remote-thread-loading="">
-            <Skeleton className="h-4 w-1/2" />
-            <Skeleton className="h-4 w-11/12" />
-            <Skeleton className="h-4 w-3/4" />
-          </div>
+          <div data-remote-thread-loading=""><SessionHistoryLoading /></div>
         ) : null}
         {readError ? (
           <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-2 text-xs text-muted-foreground md:px-10" role="status">

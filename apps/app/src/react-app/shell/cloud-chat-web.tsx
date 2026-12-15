@@ -1,7 +1,7 @@
 import { useCallback, useId, useMemo, useRef, useState, type ReactNode } from "react"
 import { ComputerHeaderProvider, SessionHeaderComputerSlot } from "../domains/session/surface/composer/session-computer-header"
 import { useMutation, useQuery } from "@tanstack/react-query"
-import { LockKeyhole, SquarePen, X } from "lucide-react"
+import { LockKeyhole, SquarePen } from "lucide-react"
 import { useSearchParams } from "react-router"
 import { cloudChatSchema, memberSessionSchema } from "@openwork/types/den/remote-sessions"
 
@@ -13,10 +13,12 @@ import { parseManualAuthInput } from "@/app/lib/manual-auth-input"
 import { isDesktopRuntime } from "@/app/lib/runtime-env"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Sidebar, SidebarContent, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar"
-import { Skeleton } from "@/components/ui/skeleton"
-import { OpenWorkMark } from "@/react-app/design-system/provider-icon"
-import { remoteSessionRouteId } from "@/lib/remote-session-route"
+import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar"
+import { SessionHistoryLoading } from "../domains/session/surface/session-history"
+import { OwDotTicker } from "./dot-ticker"
+import { CloudChatSidebar } from "../domains/session/sidebar/cloud-chat-sidebar"
+import { SidebarToggle } from "../domains/session/sidebar/sidebar-chrome"
+import { isMacPlatform } from "@/app/utils"
 import { remoteThreadKey, type RemoteThreadStart } from "@/lib/remote-session-thread"
 import { useDenAuth } from "@/react-app/kernel/den-auth-context"
 import { usePlatform } from "@/react-app/kernel/platform"
@@ -31,7 +33,8 @@ import { currentCloudChat, peekCloudChat, type CloudChatAddress } from "../domai
 import { RemoteSessionHeader, RemoteSessionSurface } from "../domains/session/remote-threads/remote-session-surface"
 import { useFollowRemoteThread, useRemoteThreadStore } from "../domains/session/remote-threads/remote-thread-store"
 import { useRemoteHelperScope } from "../domains/session/remote-threads/use-remote-helper-scope"
-import { CloudChats } from "../domains/session/sidebar/cloud-chats"
+import { useCommandPaletteShortcut } from "./use-shell-shortcuts"
+import { ShellConfigProvider } from "./shell-config"
 import { useComposerStateStore } from "../domains/session/surface/composer-state-store"
 
 const CLOUD_CHATS_PATH = "/cloud-chats"
@@ -62,15 +65,9 @@ function CloudChatNotice({ children }: { children: ReactNode }) {
   )
 }
 
-function ChatLoading({ label = "Loading Cloud chats" }: { label?: string }) {
-  return (
-    <div role="status" className="flex w-full flex-col gap-3 py-5">
-      <span className="sr-only">{label}</span>
-      <Skeleton className="h-4 w-1/2 motion-reduce:animate-none" />
-      <Skeleton className="h-4 w-3/4 motion-reduce:animate-none" />
-      <Skeleton className="h-4 w-2/3 motion-reduce:animate-none" />
-    </div>
-  )
+function ChatLoading({ label }: { label?: string }) {
+  if (label) return <SessionHistoryLoading label={label} />
+  return <div className="mx-auto" role="status" aria-label="Loading Cloud chats"><OwDotTicker size="md" /></div>
 }
 
 function CloudChatSignIn() {
@@ -212,7 +209,7 @@ function CloudChatWebAccess({ org, scope, client, signOut }: { org: string; scop
   )
   return (
     <SidebarProvider className="h-dvh min-h-0 overflow-hidden max-lg:fixed max-lg:inset-x-0 max-lg:top-[var(--chat-viewport-top,0px)] max-lg:h-[var(--chat-viewport-height,100dvh)]">
-      <CloudChatLayout org={org} scope={scope} client={client} />
+      <ShellConfigProvider><CloudChatLayout org={org} scope={scope} client={client} signOut={signOut} /></ShellConfigProvider>
     </SidebarProvider>
   )
 }
@@ -285,7 +282,8 @@ async function readCommandStart(client: DenClient, org: string, commandId: strin
   }
 }
 
-function CloudChatLayout({ org, scope, client }: { org: string; scope: string; client: DenClient }) {
+function CloudChatLayout({ org, scope, client, signOut }: { org: string; scope: string; client: DenClient; signOut: () => void }) {
+  const { commandPaletteOpen, setCommandPaletteOpen } = useCommandPaletteShortcut()
   const [params, setParams] = useSearchParams()
   const { isMobile, open, setOpenMobile } = useSidebar()
   const taskParam = params.get("task")
@@ -357,35 +355,25 @@ function CloudChatLayout({ org, scope, client }: { org: string; scope: string; c
 
   return (
     <ComputerHeaderProvider slot={slot}>
-      <Sidebar className="h-dvh">
-        <SidebarHeader className="mt-0 shrink-0 gap-2 pt-2">
-          <div className="flex h-8 items-center gap-2 px-2.5 text-sm font-semibold max-lg:h-11">
-            <OpenWorkMark className="shrink-0" />
-            <span className="flex-1 truncate">OpenWork</span>
-            {isMobile ? <Button variant="ghost" size="icon-sm" aria-label="Close chats" className="size-11" onClick={() => setOpenMobile(false)}><X strokeWidth={1.5} /></Button> : null}
-          </div>
-          <SidebarMenu>
-            <SidebarMenuItem>
-              <SidebarMenuButton type="button" className="max-lg:h-11" isActive={selected === null} aria-current={selected === null ? "page" : undefined} onClick={newChat}>
-                <SquarePen strokeWidth={1.5} aria-hidden="true" />
-                <span>New chat</span>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          </SidebarMenu>
-        </SidebarHeader>
-        <SidebarContent>
-          <nav aria-label="Chat history" className="pb-2">
-            <CloudChats standalone activeId={threadKey ? remoteSessionRouteId(threadKey) : null} onOpen={openChat} />
-          </nav>
-        </SidebarContent>
-      </Sidebar>
-      <SidebarInset className="min-h-0 min-w-0 overflow-hidden pt-[env(safe-area-inset-top)]">
+      <CloudChatSidebar scope={scope} threadKey={threadKey} onNew={newChat} onOpen={openChat} signOut={signOut}
+        searchOpen={commandPaletteOpen} setSearchOpen={setCommandPaletteOpen} />
+      <SidebarInset className="min-h-0 min-w-0 overflow-hidden pt-[env(safe-area-inset-top)]" onKeyDown={event => {
+        if (event.defaultPrevented || event.repeat || event.altKey || !(isMacPlatform() ? event.metaKey : event.ctrlKey)) return
+        if (event.shiftKey && event.key.toLowerCase() === "f") {
+          event.preventDefault()
+          if (isMobile) setOpenMobile(true)
+          setCommandPaletteOpen(true)
+        } else if (!event.shiftKey && event.key.toLowerCase() === "n") {
+          event.preventDefault()
+          newChat()
+        }
+      }}>
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 sm:px-4">
-          <SidebarTrigger aria-label="Toggle Cloud chats sidebar" className="shrink-0" />
+          {isMobile || !open ? <SidebarToggle surface="main" /> : null}
           {opened ? <RemoteSessionHeader key={opened} threadKey={opened} navigation={navigation} />
             : selected === null ? <span className="min-w-0 flex-1 truncate text-sm font-medium">New chat</span>
               : unavailable || failed ? <h1 className="min-w-0 flex-1 truncate text-sm font-medium">{commandRoute ? "Remote task" : "Cloud chat"}</h1>
-                : <Skeleton className="h-4 w-40 max-w-1/2 motion-reduce:animate-none" />}
+                : <span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">{commandRoute ? "Remote task" : "Cloud chat"}</span>}
           <SessionHeaderComputerSlot slot={slot} />
           {selected !== null && (isMobile || !open) ? (
             <Button variant="ghost" size="icon-sm" className="ms-auto shrink-0 max-lg:size-11" aria-label="New chat" onClick={newChat}>

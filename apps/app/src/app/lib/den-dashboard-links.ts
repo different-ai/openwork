@@ -5,6 +5,9 @@ export const DEN_DASHBOARD_LINKS = {
   gatewayLimits: "/dashboard/ai-gateway?tab=limits",
   billing: "/dashboard/billing",
   myUsage: "/dashboard/my-usage",
+  library: "/dashboard/library",
+  automations: "/dashboard/automations",
+  computers: "/dashboard/my-computers",
 } as const;
 
 export type DenDashboardLink = keyof typeof DEN_DASHBOARD_LINKS;

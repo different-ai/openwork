@@ -40,7 +40,7 @@ function body(result, action) {
 }
 
 async function seedChat({ request }, label) {
-  const title = `Timing chat ${label}`
+  const title = process.argv.includes('--sidebar') ? (label === 'A' ? 'Quarterly planning' : 'Customer interview notes') : `Timing chat ${label}`
   const sessionId = id('ses')
   const messageId = id('msg')
   const marker = `BenchReply${label}${randomUUID().replaceAll('-', '').slice(0, 12)}`
@@ -92,7 +92,7 @@ async function readFixtureReceipt(runDirectory, webOrigin) {
 }
 
 async function runFixture() {
-  requireThat((process.argv.length === 2 || (process.argv.length === 3 && process.argv[2] === '--computers')) && process.cwd().endsWith('/apps/server'), 'Run the fixture launcher from the checkout’s apps/server directory.')
+  requireThat((process.argv.length === 2 || (process.argv.length === 3 && ['--computers', '--sidebar'].includes(process.argv[2]))) && process.cwd().endsWith('/apps/server'), 'Run the fixture launcher from the checkout’s apps/server directory.')
   requireThat(!process.env.OPENWORK_CHAT_MODEL_URL?.trim() && !process.env.OPENWORK_CHAT_MODEL_ID?.trim(),
     'Unset external model overrides to use the offline test model.')
   const repo = resolve(process.cwd(), '../..')
@@ -296,6 +296,13 @@ async function runBrowser() {
         .some((button) => button.title === title && button.getClientRects().length > 0))
     }, signIn.web, chats.map((chat) => chat.title)).catch(() => false))
     const chromeVersion = (await client.send('Browser.getVersion')).product
+    if (process.argv.includes('--sidebar')) {
+      stage = 'verify shared session sidebar'
+      const { checkSidebar } = await import('./bench-sidebar.mjs')
+      const input = await import(join(cdp, 'input.ts'))
+      await checkSidebar({ surface, chats, probe, input, waitFor, dispatch, requireThat, evidenceDir })
+      return
+    }
     if (computers.length) {
       stage = 'verify selected machines from the top bar'
       const { checkComputers } = await import('./bench-computers.mjs')

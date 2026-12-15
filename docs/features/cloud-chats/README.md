@@ -42,6 +42,10 @@ On the Computer you want to use, open **Settings → Devices**, turn on **Comput
 
 ![Two approved reads of the same path on different computers. The header shows the second computer.](./registered-computers.png)
 
+The Web sidebar uses the Desktop search dialog, navigation controls, account menu and conversation rows. The row menu and right-click menu share actions. Pins and unread marks are local to this device and account; copying a chat link does not grant another person access. Cloud chats have no workspace or group menu. A cold open uses the Desktop conversation loader after 150 ms; a verified warm transcript stays visible during refresh.
+
+![Cloud chat sidebar and session actions](./sidebar-actions.png)
+
 Approval appears inside the composer. The request names the Computer and path, with **Deny** and **Allow once**. The decision applies only to the current request.
 
 ![A one-time read in the Cloud composer](./read-approval.png)

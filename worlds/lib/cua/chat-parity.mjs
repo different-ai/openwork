@@ -145,7 +145,7 @@ export async function preparePair(stack) {
         return model?.providerID === providerID && model?.modelID === modelID
       }, [workspaceId, provider, modelId]), { awaitPromise: true })
       if (!saved) throw new Error('The offline model was not saved for remote tasks on the test workspace')
-      const web = await startLocalCloudWeb({ denUrl: den.ref.apiUrl, webOrigin: settings.trustedOrigin, root: base, orgId: org, production: true, prebuilt: true })
+      const web = await startLocalCloudWeb({ denUrl: den.ref.apiUrl, denWebUrl: den.ref.webUrl, webOrigin: settings.trustedOrigin, root: base, orgId: org, production: true, prebuilt: true })
       stack.defer(() => web.close())
       const { chromium } = await import('/usr/local/lib/node_modules/playwright/index.mjs')
       const browser = await chromium.launch({ headless: false, executablePath: '/usr/local/bin/chromium', args: ['--window-position=1280,0', '--window-size=1276,1040', '--disable-dev-shm-usage'] })

@@ -24,14 +24,16 @@ async function sidebar(
 ) {
   const { CloudChatSection } = await import("../src/react-app/domains/session/sidebar/cloud-chats")
   const { SidebarProvider } = await import("../src/components/ui/sidebar")
+  const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform")
+  const platform = createDefaultPlatform()
   const cache = new QueryClient()
   const el = document.createElement("div")
   document.body.append(el)
   const root = (await import("react-dom/client")).createRoot(el)
   const opened: string[] = []
-  const render = async (activeId: string | null) => act(async () => root.render(<QueryClientProvider client={cache}><SidebarProvider>
+  const render = async (activeId: string | null) => act(async () => root.render(<QueryClientProvider client={cache}><PlatformProvider value={platform}><SidebarProvider>
     <CloudChatSection client={client} {...address} activeId={activeId} standalone={standalone} onOpen={key => opened.push(key)} />
-  </SidebarProvider></QueryClientProvider>))
+  </SidebarProvider></PlatformProvider></QueryClientProvider>))
   await render(initialActiveId)
   const button = (label: string) => Array.from(el.querySelectorAll("button")).find(b => b.textContent?.trim() === label || b.ariaLabel === label || b.getAttribute("aria-label") === label)
   const settle = async () => act(async () => { await new Promise(resolve => setTimeout(resolve, 15)) })
@@ -205,14 +207,15 @@ test("search keeps older pages reachable, and clearing restores the current chat
   expect(document.activeElement?.getAttribute("aria-label")).toBe("Search chats")
 })
 
-test("the initial list shows row skeletons before the empty state invites creation", async () => {
+test("the initial list shows the Desktop activity indicator before the empty state invites creation", async () => {
   const page = Promise.withResolvers<Awaited<ReturnType<DenClient["listCloudChats"]>>>()
   await using ui = await sidebar({
     listCloudChats: () => page.promise,
     async createCloudChat() { throw new Error("Unexpected create") },
   }, true)
-  expect(ui.el.querySelector('[aria-label="Loading chats"]')?.getAttribute("aria-busy")).toBe("true")
-  expect(ui.el.querySelectorAll('[data-sidebar="menu-skeleton"]')).toHaveLength(3)
+  expect(ui.el.querySelector('[data-sidebar="menu"][aria-label="Loading chats"]')?.getAttribute("aria-busy")).toBe("true")
+  expect(ui.el.querySelectorAll('[data-session-loading-indicator]')).toHaveLength(1)
+  expect(ui.el.querySelector('[data-sidebar="menu-skeleton"]')).toBeNull()
   expect(ui.el.textContent).not.toContain("No Cloud chats yet.")
   page.resolve({ chats: [], nextCursor: null })
   await ui.settle()

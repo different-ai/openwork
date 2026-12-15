@@ -86,7 +86,7 @@ function loopbackOrigin(value) {
   return url
 }
 
-function handoffPlugin(origin, orgId) {
+function handoffPlugin(origin, orgId, dashboard) {
   const script = signInScript(orgId)
   return {
     name: "openwork-local-cloud-handoff",
@@ -94,6 +94,10 @@ function handoffPlugin(origin, orgId) {
       server.middlewares.use((req, res, next) => {
         if (req.headers.host !== origin.host) return void res.writeHead(421).end()
         const url = new URL(req.url, origin)
+        if (dashboard && req.method === 'GET' && url.pathname.startsWith('/dashboard/')) {
+          res.writeHead(302, { location: new URL(url.pathname + url.search, dashboard).href, 'cache-control': 'no-store' })
+          return res.end()
+        }
         const isPage = url.pathname === signInPath || (url.pathname === "/" && url.searchParams.get("desktopAuth") === "1")
         const isScript = url.pathname === scriptPath
         if (!isPage && !isScript) return next()
@@ -133,12 +137,12 @@ export async function buildLocalCloudWeb({ webOrigin, root }) {
   await build(release)
 }
 
-export async function startLocalCloudWeb({ denUrl, webOrigin, root, orgId, production = false, prebuilt = false }) {
+export async function startLocalCloudWeb({ denUrl, denWebUrl, webOrigin, root, orgId, production = false, prebuilt = false }) {
   const origin = loopbackOrigin(webOrigin)
   const target = loopbackOrigin(denUrl).origin
   process.env.OPENWORK_DEV_HEADLESS_DEN_API_TARGET = target
   const { build, createServer, preview, release, options } = await prepareWeb(root, origin)
-  const handoff = handoffPlugin(origin, orgId)
+  const handoff = handoffPlugin(origin, orgId, denWebUrl ? loopbackOrigin(denWebUrl) : null)
   const addresses = { url: origin.origin, cloudChatsUrl: new URL(chatPath, origin).href, signInUrl: new URL(signInPath, origin).href }
   if (production) {
     if (!prebuilt) await build(release)
