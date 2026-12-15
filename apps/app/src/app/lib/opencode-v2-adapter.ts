@@ -317,6 +317,7 @@ export type V2MappedMessage = {
       completed?: number;
     };
     error?: UnknownError | ApiError;
+    stopped?: true;
     model?: ModelBinding & { variant?: string };
     modelID?: string;
     providerID?: string;
@@ -1110,6 +1111,7 @@ function mapV2Message(
       ...(role === "assistant" && error
         ? { error: mapV2SessionError(error) }
         : {}),
+      ...(role === "assistant" && rawError && !error ? { stopped: true as const } : {}),
     },
     parts,
   };

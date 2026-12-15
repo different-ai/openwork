@@ -353,6 +353,54 @@ test("background updates inside a turn fold into its one activity row instead of
   expect(container.querySelector("[data-background-task-notice]")?.textContent).toContain("set -o pipefail bash ./run.sh")
 })
 
+test("a turn that reports between phases shows each phase's row where the work happened", async () => {
+  const container = await renderLiveTurn()
+  const ranTests = { type: "dynamic-tool", toolName: "bash", toolCallId: "tests-done", input: { command: "pnpm test" }, state: "output-available", output: "ok" } as const
+  const phases: UIMessage[] = [
+    messages[0]!,
+    { ...messages[1]!, id: "look", parts: [listedFiles] },
+    { ...messages[1]!, id: "change", parts: [{ type: "text", text: "The menu is defined in one file; updating it now." }, editedMenu] }, taskEnded,
+    { ...messages[1]!, id: "verify", parts: [{ type: "text", text: "Updated. Checking it still works." }, ranTests] },
+  ]
+  const outline = () => [...container.querySelectorAll("[data-activity-label], .markdown-content")].map(node => node.textContent)
+  await act(async () => mounted?.root.render(liveTurnView("streaming", phases, undefined, [])))
+  expect(outline()).toEqual(["Listed files", "The menu is defined in one file; updating it now.", "Edited menu.ts", "Updated. Checking it still works.", "Ran tests"])
+  expect(container.querySelectorAll("[data-compact-live]")).toHaveLength(1)
+  expect(container.querySelector("[data-compact-live] [data-activity-label]")?.textContent).toBe("Ran tests")
+  const rows = () => [...container.querySelectorAll<HTMLElement>("[data-activity-label]")].map(label => label.closest("button"))
+  await act(async () => rows()[1]?.click())
+  expect(container.querySelector('[data-background-task-notice="finished"]')?.textContent).toBe("Background task finished")
+  const done = [...phases, { ...messages[1]!, id: "reply", parts: [{ type: "text" as const, text: "The menu is updated and the tests pass." }] }]
+  await act(async () => mounted?.root.render(liveTurnView("ready", done, undefined, [])))
+  expect(outline()).toEqual(["Listed files", "The menu is defined in one file; updating it now.", "Edited menu.ts", "Updated. Checking it still works.", "Ran tests", "The menu is updated and the tests pass."])
+  expect(rows()[1]?.getAttribute("aria-expanded")).toBe("true")
+  expect(container.querySelector("[data-compact-live]")).toBeNull()
+})
+
+test("connected-service steps read as plain sentences in the row", async () => {
+  const script = (toolCallId: string, tool: string): UIMessage["parts"][number] => ({
+    type: "dynamic-tool", toolName: "execute", toolCallId, state: "output-available", input: {}, output: "ok",
+    callProviderMetadata: { openwork: { codeMode: { calls: [{ tool, status: "completed" }] } } },
+  })
+  const scripted = { type: "dynamic-tool", toolName: "computer_run", toolCallId: "scripted", state: "output-available", input: { surface: "browser", code: "return 1" }, output: "ok" } as const
+  const opened = { type: "dynamic-tool", toolName: "browser_open", toolCallId: "opened", state: "output-available", input: { url: "https://www.example.com/pricing" }, output: "ok" } as const
+  const { label, container } = await renderCompact([script("data", "openwork-cloud.write_app_data"), opened, scripted], { status: "ready" })
+  expect(label).toBe("Used the browser on example.com (2 actions), updated an artifact")
+  expect(container.querySelector("[data-activity-label]")?.textContent).not.toContain(" · ")
+})
+
+test("a stopped turn says so under the work it got through", async () => {
+  const container = await renderLiveTurn()
+  const stopped = [messages[0]!, { ...messages[1]!, parts: [listedFiles], metadata: { opencode: { created: 2, completed: 3, stopped: true } } }]
+  await act(async () => mounted?.root.render(liveTurnView("streaming", stopped, undefined, [])))
+  expect(container.querySelector("[data-turn-stopped]")).toBeNull()
+  await act(async () => mounted?.root.render(liveTurnView("ready", stopped, undefined, [])))
+  expect(container.querySelector("[data-activity-label]")?.textContent).toBe("Listed files")
+  expect(container.querySelector("[data-turn-stopped]")?.textContent).toBe("Stopped before it finished")
+  await act(async () => mounted?.root.render(liveTurnView("ready", stopped)))
+  expect(container.querySelector("[data-turn-stopped]")).toBeNull()
+})
+
 test("an update after the last reply joins the turn only while it is still running", async () => {
   const container = await renderLiveTurn()
   const render = (status: "streaming" | "ready") => act(async () => mounted?.root.render(liveTurnView(status, [messages[0]!, { ...messages[1]!, parts: [listedFiles] }, taskEnded], undefined, [])))

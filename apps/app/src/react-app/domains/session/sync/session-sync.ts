@@ -6,7 +6,7 @@ import { getReactQueryClient } from "../../../infra/query-client";
 import { readGatewayUsageScope } from "@/app/lib/gateway-usage-scope";
 import { refreshGatewayUsageAfterCompletion } from "../../cloud/gateway-usage-refresh";
 import { gatewayUsageQueryPrefix } from "../../cloud/gateway-usage-state";
-import { mergeReplyMetadata, replyModelFromInfo } from "./reply-model";
+import { mergeReplyMetadata, replyModelFromInfo, replyStoppedFromInfo } from "./reply-model";
 import { providerCredentialScope, useProviderCredentialHealth } from "../../connections/provider-auth/credential-health";
 import { isProviderCredentialRejection } from "./session-error";
 import { closeSessionBrowserTabs } from "@/app/lib/desktop";
@@ -1600,6 +1600,7 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
         ...(typeof completed === "number" ? { completed } : {}),
         ...(typeof info.parentID === "string" ? { parentID: info.parentID } : {}),
         ...(replyModelFromInfo(info) ? { replyModel: replyModelFromInfo(info) } : {}),
+        ...(replyStoppedFromInfo(info) ? { stopped: true } : {}),
       } },
       parts: [],
     } satisfies UIMessage;

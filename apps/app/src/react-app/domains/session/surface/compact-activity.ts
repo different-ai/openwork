@@ -10,7 +10,7 @@ import { PrivateValueReceiptList } from "../computer/private-value-receipts"
 
 const describeCommand = (command: string) => commandIntent({ command }, false)
 
-export const compactActivityLayout = { receiptsByTurn, compactLiveSteps, latestThought, commandGroup, describeCommand, ReceiptList: PrivateValueReceiptList }
+export const compactActivityLayout = { receiptsByTurn, compactLiveSteps, turnSegments, latestThought, commandGroup, describeCommand, ReceiptList: PrivateValueReceiptList }
 
 export function needsAttention(receipt: PrivateValueReceipt) {
   return receipt.state === "blocked" || receipt.state === "declined" || Boolean(receipt.done) || receipt.offer === "request_access"
@@ -39,6 +39,20 @@ export function receiptsByTurn(items: ReturnType<typeof groupMessages>, receipts
     turns.set(id, group)
   }
   return { turns, unassigned }
+}
+
+export function turnSegments(items: UIMessageWithIndex[]) {
+  const segments: UIMessageWithIndex[][] = [[]]
+  let worked = false
+  for (const item of items) {
+    if (worked && item.message.parts.some(part => part.type === "text" && part.text.trim().length > 0)) {
+      segments.push([])
+      worked = false
+    }
+    segments.at(-1)?.push(item)
+    worked ||= item.message.parts.some(isToolUIPart)
+  }
+  return segments
 }
 
 export function latestThought(items: UIMessageWithIndex[]) {
@@ -77,6 +91,6 @@ export function compactLiveSteps(items: UIMessageWithIndex[], tracked: ReadonlyS
   const hasReceipt = (part: AnyToolPart) => part.type === "dynamic-tool" && part.toolName === "use_private_values" && part.state === "output-available"
   const steps = receiptCount && calls.filter(hasReceipt).length === receiptCount ? calls.filter(part => !hasReceipt(part)) : calls
   const done = calls.filter(part => !failed(part))
-  const label = turnRecap(done, describe) ?? (calls.length ? `${calls.length} ${calls.length === 1 ? "step" : "steps"}` : undefined)
+  const label = turnRecap(done, describe) ?? (calls.length ? `${calls.length} ${calls.length === 1 ? "step" : "steps"} failed` : undefined)
   return { steps, visible, count: calls.length, label, current: currentActionLabel(calls, describe) }
 }

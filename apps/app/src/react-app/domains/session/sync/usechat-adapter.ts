@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import type { UIMessage } from "ai";
-import { replyModelFromInfo } from "./reply-model";
+import { replyModelFromInfo, replyStoppedFromInfo } from "./reply-model";
 import { readGatewayUsageScope } from "@/app/lib/gateway-usage-scope";
 import type { FilePart, Part, TextPart, ToolPart } from "@opencode-ai/sdk/v2/client";
 
@@ -191,6 +191,7 @@ export function snapshotToUIMessages(snapshot: Pick<OpenworkSessionSnapshot, "me
         ...(typeof completed === "number" ? { completed } : {}),
         ...(typeof parentID === "string" ? { parentID } : {}),
         ...(replyModel ? { replyModel } : {}),
+        ...(replyStoppedFromInfo(message.info) ? { stopped: true } : {}),
       } },
       parts: message.parts.flatMap<UIMessage["parts"][number]>((part) => {
         if (part.type === "text") {

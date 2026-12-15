@@ -169,7 +169,7 @@ import { faviconUrlForHref } from "@/lib/favicon"
 import { useOpenArtifactPath } from "@/lib/artifacts"
 import { cn } from "@/lib/utils"
 import { DevProfiler } from "@/react-app/shell/dev-profiler"
-import { groupMessages, isMessageGroup, getLastTextPart, getAggregateOnlyParts, getAssistantRenderGroups, getFileTitle, getMediaBadge, getMessageCompleted, getMessageCreated, getRunStartedAt, getWaitedMs, formatMessageTimestamp, splitTurnAtAnswer, type UIMessageWithIndex, getMessagesText, getSafeFileDownloadUrl, getSafeFileRevealPath } from "./utils"
+import { groupMessages, isMessageGroup, getLastTextPart, getAggregateOnlyParts, getAssistantRenderGroups, getFileTitle, getMediaBadge, getMessageCompleted, getMessageCreated, getMessageStopped, getRunStartedAt, getWaitedMs, formatMessageTimestamp, splitTurnAtAnswer, type UIMessageWithIndex, getMessagesText, getSafeFileDownloadUrl, getSafeFileRevealPath } from "./utils"
 import { isAggregatableToolPart, type AnyToolPart } from "@/lib/tool-aggregate"
 import { collectComputerSessionHistory, isComputerToolName, withoutComputerHistory, type ComputerSessionHistory as ComputerHistory } from "@/lib/computer-session-history"
 import { ComputerSessionHistory, desktopSavedFileActions } from "./computer-session-history"
@@ -182,6 +182,8 @@ const SEARCH_HIGHLIGHT_MARK_CLASS = "rounded px-0.5 bg-amber-4/70 text-current"
 const COLLAPSED_STEP_RUN_MIN_ROWS = 1
 export const NO_RECEIPTS: readonly PrivateValueReceipt[] = []
 const NO_NOTICES: UIMessageWithIndex[] = []
+const NO_SEGMENTS: UIMessageWithIndex[][] = []
+const NO_EARLIER: { key: string; bundle: { steps: AnyToolPart[]; visible: UIMessageWithIndex[]; count: number; label: string | undefined }; notices: UIMessageWithIndex[] }[] = []
 export const ActivityLayoutContext = React.createContext<{
   commandGroup: (input: unknown) => string | null
   receiptsByTurn: (items: ReturnType<typeof groupMessages>, receipts: readonly PrivateValueReceipt[]) => {
@@ -190,6 +192,7 @@ export const ActivityLayoutContext = React.createContext<{
   compactLiveSteps: (items: UIMessageWithIndex[], tracked: ReadonlySet<string>, canFold: (part: AnyToolPart) => boolean, receiptCount: number, describe: (part: AnyToolPart) => string, failed: (part: AnyToolPart) => boolean) => {
     steps: AnyToolPart[]; visible: UIMessageWithIndex[]; count: number; label: string | undefined; current: string | undefined
   }
+  turnSegments: (items: UIMessageWithIndex[]) => UIMessageWithIndex[][]
   latestThought: (items: UIMessageWithIndex[]) => string | undefined
   describeCommand: (command: string) => string | null
   ReceiptList: React.ComponentType<{ sessionId: string; receipts: readonly PrivateValueReceipt[] }>
@@ -1590,18 +1593,32 @@ function liveStepLabel(part: AnyToolPart, connectors: Parameters<typeof resolveC
     const current = running && calls.findLast(isToolPartInFlight)
     if (current) return liveStepLabel(current, connectors)
     const serviceName = (call: DynamicToolUIPart) => resolveConnectorToolIdentity(call, connectors)?.name ?? getCapabilityCallSentence(call).service
-    return codeModeSummary(running ? [] : calls, { running, failed: false, serviceName })
+    return plainStepLabel(codeModeSummary(running ? [] : calls, { running, failed: false, serviceName }), running)
   }
   const sentence = openWorkNativeSentence(part, { includeQuery: false }) ?? getCapabilityCallSentence(part, { includeQuery: false, connectionName: resolveConnectorToolIdentity(part, connectors)?.name })
-  return running ? sentence.present : sentence.past
+  return plainStepLabel(running ? sentence.present : sentence.past, running)
 }
 
-function StepRun({ label: recap, current, thought, progress, count, duration, children, compact = false, live = false, standaloneTask, receipts = NO_RECEIPTS, sessionId }: {
+function plainStepLabel(label: string, running: boolean): string {
+  const artifact = /^(\w+)(?: write)? app(?: data)? · /.exec(label)?.[1]
+  if (artifact) return /^Read/.test(artifact) ? `${running ? "Reading" : "Read"} an artifact` : `${running ? "Updating" : "Updated"} an artifact`
+  const service = / · (.+)$/.exec(label)?.[1]
+  if (service) return `${running ? "Using" : "Used"} ${service}`
+  const looked = /^(?:Looking up|Looked up) (?!information|models|people|available)(.+)$/.exec(label)?.[1]
+  return looked ? `${running ? "Checking" : "Checked"} ${looked}` : label
+}
+
+function StepRun({ label: recap, current, thought, progress, count, duration, children, compact = false, live = false, standaloneTask, receipts = NO_RECEIPTS, sessionId, opened }: {
   label: string; current?: string; thought?: string; progress?: string; count?: string | null; duration?: string | null; children: React.ReactNode; compact?: boolean; live?: boolean
-  standaloneTask?: boolean; receipts?: readonly PrivateValueReceipt[]; sessionId: string
+  standaloneTask?: boolean; receipts?: readonly PrivateValueReceipt[]; sessionId: string; opened?: { key: string; rows: Set<string> }
 }) {
   const ReceiptList = React.useContext(ActivityLayoutContext)?.ReceiptList
-  const [open, setOpen] = React.useState(false)
+  const [open, setOpenState] = React.useState(() => Boolean(opened?.rows.has(opened.key)))
+  const setOpen = (next: boolean) => {
+    if (next) opened?.rows.add(opened.key)
+    else opened?.rows.delete(opened.key)
+    setOpenState(next)
+  }
   if (compact && live && !count && !receipts.length) return null
   const clock = compact && live && !standaloneTask ? React.use(LiveClockContext) : null
   const label = compact && live ? current ?? (clock ? thought ?? progress ?? "Working" : recap) : recap
@@ -1719,6 +1736,7 @@ function MessageGroup({
 }: AssistantMessageGroupProps) {
   const { onForkAtMessage, forkingMessageId, showThinking, readOnly, getConnectionDecision, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName, sessionId, renderAgentProposal, portableReplyCopy } = useMessageList()
   const [renderedProse] = React.useState(() => new Map<HTMLElement, string>())
+  const [openedRows] = React.useState(() => new Set<string>())
   const connectionCardParts = React.useMemo(() => connectionCardPartIds(items, getConnectionDecision), [items, getConnectionDecision])
   const newestAppCalls = React.useMemo(() => new Set(newestAppCallIds.split("\n")), [newestAppCallIds])
   const lastItem = items[items.length - 1]
@@ -1787,17 +1805,33 @@ function MessageGroup({
   const resolvedReplyModel = replyModelMessage ? replyModelLabel(replyModelMessage, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName) : null
   const replyModelProviderId = replyModelMessage ? replyModelProvider(replyModelMessage, autoRoutes) : undefined
   const latestStep = layout ? items.flatMap(({ message }) => message.parts).findLast(part => isToolUIPart(part) || (part.type === "text" && part.text.trim().length > 0)) : undefined
+  const segments = layout && activityReceipts ? layout.turnSegments(items) : NO_SEGMENTS
+  const current = segments.at(-1) ?? items
+  const folds = (live: boolean) => (part: AnyToolPart) => {
+    if (computerHistory?.toolCallIds.has(part.toolCallId) || creationParts.has(part.toolCallId)) return false
+    if (connectionCardParts.has(part.toolCallId) || isQuestionToolPart(part)) return false
+    if (isToolPartInFlight(part) && (!live || resolveLifecycle(part.toolCallId, true) !== "running")) return false
+    if (part.type !== "dynamic-tool") return false
+    const passed = part !== latestStep
+    if (isComputerToolName(part.toolName) || needsLiveRow(part, passed)) return false
+    const nested = codeModeCallsWithResults(part)
+    return !nested || ((passed || !codeModeScriptError(part)) && !nested.some(call => needsLiveRow(call, passed)))
+  }
+  const describeStep = (part: AnyToolPart) => liveStepLabel(part, connectorIdentities)
+  const earlier = layout && activityReceipts ? segments.slice(0, -1).map((segment, index) => {
+    const from = segment[0]?.index ?? 0
+    const until = segments[index + 1]?.[0]?.index ?? Infinity
+    return {
+      key: segment[0]?.message.id ?? String(index),
+      bundle: layout.compactLiveSteps(segment, composerSubagentToolCallIds, folds(false), 0, describeStep, failedStep),
+      notices: notices.filter(notice => notice.index > from && notice.index < until),
+    }
+  }) : NO_EARLIER
+  const rowOpened = layout && activityReceipts ? { key: current[0]?.message.id ?? "activity", rows: openedRows } : undefined
+  const currentFrom = current[0]?.index ?? 0
+  const currentNotices = earlier.length ? notices.filter(notice => notice.index > currentFrom) : notices
   const liveBundle = layout && activityReceipts
-    ? layout.compactLiveSteps(items, composerSubagentToolCallIds, part => {
-        if (computerHistory?.toolCallIds.has(part.toolCallId) || creationParts.has(part.toolCallId)) return false
-        if (connectionCardParts.has(part.toolCallId) || isQuestionToolPart(part)) return false
-        if (isToolPartInFlight(part) && (!isLiveGroup || resolveLifecycle(part.toolCallId, true) !== "running")) return false
-        if (part.type !== "dynamic-tool") return false
-        const passed = part !== latestStep
-        if (isComputerToolName(part.toolName) || needsLiveRow(part, passed)) return false
-        const nested = codeModeCallsWithResults(part)
-        return !nested || ((passed || !codeModeScriptError(part)) && !nested.some(call => needsLiveRow(call, passed)))
-      }, activityReceipts.filter(receipt => receipt.action !== "fill").length, part => liveStepLabel(part, connectorIdentities), failedStep) : null
+    ? layout.compactLiveSteps(current, composerSubagentToolCallIds, folds(isLiveGroup), activityReceipts.filter(receipt => receipt.action !== "fill").length, describeStep, failedStep) : null
   const transcript = liveBundle?.visible ?? items
   const standaloneTask = Boolean(liveBundle && isLiveGroup && transcript.some(({ message }) => message.parts.some(part =>
     isToolUIPart(part) && isTaskToolPart(part) && isToolPartInFlight(part) && resolveLifecycle(part.toolCallId, true) === "running")))
@@ -1948,13 +1982,13 @@ function MessageGroup({
   const completedActivity = collapseSteps ? (
     <StepRun
       key="activity"
-      sessionId={sessionId} compact={Boolean(activityReceipts)} receipts={activityReceipts}
+      sessionId={sessionId} compact={Boolean(activityReceipts)} receipts={activityReceipts} opened={rowOpened}
       label={liveBundle?.label ?? (resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel}
       duration={liveBundle?.label ? replyWorkedLabel : null}
       count={liveBundle?.label || ((resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel).startsWith("Worked for") ? stepCountLabel : null}
     >
       <div className="flex flex-col gap-2">
-        {liveBundle && (liveBundle.steps.length > 0 || notices.length > 0) && <RoutineHistory steps={liveBundle.steps} notices={notices} />}
+        {liveBundle && (liveBundle.steps.length > 0 || currentNotices.length > 0) && <RoutineHistory steps={liveBundle.steps} notices={currentNotices} />}
         {renderItems(stepItems, 0)}
         {foldedReasoning}
       </div>
@@ -1990,6 +2024,17 @@ function MessageGroup({
         )}
       >
       {mcpAppParts.filter(part => !inlineResults.has(part.toolCallId)).map(appFrame)}
+      {earlier.map(({ key, bundle, notices: updates }) => {
+        const steps = bundle.count ? `${bundle.count} ${bundle.count === 1 ? "step" : "steps"}` : updates.length ? noticeUpdates(updates.length) : null
+        return <React.Fragment key={key}>
+          {renderItems(bundle.visible, 0, true)}
+          {!bundle.count && updates.length > 0 && updates.length < 3
+            ? <div className="mx-auto flex w-full max-w-3xl flex-col px-2 md:px-10"><ActivityNotices notices={updates} /></div>
+            : steps && <StepRun compact sessionId={sessionId} opened={{ key, rows: openedRows }} label={bundle.label ?? steps} count={steps}>
+              <RoutineHistory steps={bundle.steps} notices={updates} />
+            </StepRun>}
+        </React.Fragment>
+      })}
       {!trailingActivity && (completedActivity ?? replyDuration)}
       {!collapseSteps && stepItems.length > 0 && stepRowCount > 0 ? (
         <div data-live-steps="" className="flex flex-col gap-2">
@@ -2009,16 +2054,22 @@ function MessageGroup({
       ))}
       {renderItems(proseItems, stepItems.length, collapseSteps || panelLive, !isLiveGroup)}
       {trailingActivity && (completedActivity ?? replyDuration)}
-      {!collapseSteps && liveBundle && (isLiveGroup || liveBundle.count || activityReceipts?.length || notices.length) ? (
+      {!collapseSteps && liveBundle && (isLiveGroup || liveBundle.count || activityReceipts?.length || currentNotices.length) ? (
         <StepRun
           key="activity"
           compact live={isLiveGroup} standaloneTask={standaloneTask} sessionId={sessionId} receipts={activityReceipts}
-          label={liveBundle.label ?? (notices.length ? noticeUpdates(notices.length) : "Private value activity")}
-          current={liveBundle.current} thought={isLiveGroup ? layout?.latestThought(items) : undefined} progress={liveBundle.label}
-          count={liveBundle.count ? `${liveBundle.count} ${liveBundle.count === 1 ? "step" : "steps"}` : notices.length ? noticeUpdates(notices.length) : null}
+          opened={rowOpened}
+          label={liveBundle.label ?? (currentNotices.length ? noticeUpdates(currentNotices.length) : "Private value activity")}
+          current={liveBundle.current} thought={isLiveGroup ? layout?.latestThought(current) : undefined} progress={liveBundle.label}
+          count={liveBundle.count ? `${liveBundle.count} ${liveBundle.count === 1 ? "step" : "steps"}` : currentNotices.length ? noticeUpdates(currentNotices.length) : null}
         >
-          {(liveBundle.steps.length > 0 || notices.length > 0) && <RoutineHistory steps={liveBundle.steps} notices={notices} />}
+          {(liveBundle.steps.length > 0 || currentNotices.length > 0) && <RoutineHistory steps={liveBundle.steps} notices={currentNotices} />}
         </StepRun>
+      ) : null}
+      {layout && !isLiveGroup && getMessageStopped(lastItem.message) ? (
+        <div data-turn-stopped="" className="mx-auto flex w-full max-w-3xl select-none px-2 md:px-10">
+          <div className="flex min-h-6 items-center text-xs text-muted-foreground">Stopped before it finished</div>
+        </div>
       ) : null}
       {pinnedProposals.map((part) => (
         <Message key={`automation-proposal-${part.toolCallId}`} className="mx-auto flex w-full max-w-3xl flex-col px-2 md:px-10">

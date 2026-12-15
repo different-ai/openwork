@@ -3,7 +3,7 @@ import { getToolFamily, type AnyToolPart } from "@/lib/tool-aggregate"
 import { isToolPartInFlight } from "@/lib/tool-activity"
 import { fileActivityLabel } from "./file-activity-label"
 import { commandIntent } from "./command-intent"
-import { browserActivityLabel } from "./browser-activity-label"
+import { browserActivityLabel, isBrowserStep } from "./browser-activity-label"
 
 const subjects = [
   [/\bproducts?\b/, "product pages"], [/\b(nav|navigation|menu|navbar)\b/, "navigation"],
@@ -57,7 +57,7 @@ export function foldedActivity(parts: readonly AnyToolPart[], describe: Describe
 function together(clauses: Clause[], total?: number) {
   const first = clauses[0]
   if (!first) return
-  const next = clauses.find(({ label }) => label !== first.label && !/^(?:Ran|Running) (?:a command|\d+ commands)$|^Private value activity$/.test(label))
+  const next = clauses.find(({ label }) => label !== first.label && !/^(?:Ran|Running) (?:a command|\d+ commands)$|^Private value activity$|^Used private values$/.test(label))
   const second = next && first.label.length + next.label.length <= 86 ? next : undefined
   const label = second ? `${first.label}, ${second.label.charAt(0).toLowerCase()}${second.label.slice(1)}` : first.label
   const more = total === undefined ? 0 : total - first.count - (second?.count ?? 0)
@@ -71,7 +71,7 @@ function rankedClauses(parts: readonly AnyToolPart[], describe: Describe, mode: 
   for (const part of parts) {
     const name = getToolName(part)
     const tool = name === "search" && mode !== "folded" ? "capability-search" : name
-    const kind = getToolFamily(part) ?? (name.startsWith("browser_") ? "browser" : tool)
+    const kind = getToolFamily(part) ?? (isBrowserStep(part) ? "browser" : tool)
     const group = buckets.get(kind) ?? []
     group.push(part)
     buckets.set(kind, group)
@@ -126,7 +126,7 @@ function rankedClauses(parts: readonly AnyToolPart[], describe: Describe, mode: 
         if (!intents.size) add(`${active ? "Running" : "Ran"} ${n === 1 ? "a command" : `${n} commands`}`, 1, false)
         break
       }
-      case "use_private_values": add(mode === "live" ? "Using private values" : "Private value activity", 3); break
+      case "use_private_values": add(mode === "live" ? "Using private values" : mode === "recap" ? "Used private values" : "Private value activity", 3); break
       case "skill": add(n === 1 ? describe(last) : `Used ${n} skills`, 10); break
       default: add(describe(last), 68, Boolean(active), 1)
     }

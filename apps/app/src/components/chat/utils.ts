@@ -112,6 +112,11 @@ export function getMessageCompleted(message: UIMessage): number | null {
   return typeof completed === "number" ? completed : null
 }
 
+export function getMessageStopped(message: UIMessage): boolean {
+  const opencode = getMessageOpencodeMetadata(message)
+  return Boolean(opencode && "stopped" in opencode && opencode.stopped === true)
+}
+
 export function getRunStartedAt(messages: UIMessage[]): number | null {
   const newestReply = messages.findLast((message) => message.role === "assistant")
   let startedAt: number | null = null

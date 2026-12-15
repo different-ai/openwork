@@ -12,6 +12,10 @@ function field(value: unknown, key: string): unknown {
 }
 function text(value: unknown) { return typeof value === "string" && value.trim() ? value.trim() : undefined; }
 
+export function replyStoppedFromInfo(info: unknown) {
+  return field(info, "role") === "assistant" && field(info, "stopped") === true;
+}
+
 export function replyModelFromInfo(info: unknown) {
   if (field(info, "role") !== "assistant") return undefined;
   const resolved = field(info, "resolvedModel");
