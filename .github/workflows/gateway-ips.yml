@@ -1,0 +1,31 @@
+name: Gateway IP list
+on:
+  schedule:
+    - cron: '17 15 * * *'
+  pull_request:
+    paths:
+      - 'ee/apps/landing/public/ips.json'
+      - 'packages/docs/start-here/outbound-network-access.mdx'
+      - 'scripts/gateway-ips*.mjs'
+      - '.github/workflows/gateway-ips.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - run: node --test scripts/gateway-ips.test.mjs
+      - run: node scripts/gateway-ips.mjs
+      - name: Compare live outbound addresses and published JSON
+        if: github.event_name == 'schedule' && github.repository == 'different-ai/openwork'
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: node scripts/gateway-ips.mjs --live

@@ -63,6 +63,7 @@ import { registerOrgSandboxLinkRoutes } from "./sandbox-link.js"
 import { registerOrgWorkbotReadinessRoutes } from "./workbot-readiness.js"
 import { registerOrgWorkbotSettingsRoutes } from "./workbot-settings.js"
 import { registerOrgWorkbotTeamSettingsRoutes } from "./workbot-team-settings.js"
+import { registerGatewayIpNotifications } from "./gateway-ip-notifications.js"
 import { registerOrgAutomationSettingsRoutes } from "./automation-settings.js"
 import { registerOrgRemoteSessionSettingsRoutes } from "./remote-session-settings.js"
 import { registerOrgGatewayApiKeyRoutes } from "./gateway-api-keys.js"
@@ -153,6 +154,7 @@ export function registerOrgRoutes<T extends { Variables: OrgRouteVariables & Req
   registerOrgWorkbotSettingsRoutes(app)
   registerOrgSandboxLinkRoutes(app)
   registerOrgWorkbotTeamSettingsRoutes(app)
+  registerGatewayIpNotifications(app)
   registerOrgAutomationSettingsRoutes(app)
   registerOrgRemoteSessionSettingsRoutes(app)
   registerOrgWorkbotReadinessRoutes(app)
