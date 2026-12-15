@@ -98,6 +98,7 @@ type PromptPart = {
   source?: unknown;
   url?: unknown;
   mime?: unknown;
+  path?: unknown;
 };
 
 function selectedSkill(part: PromptPart): Record<string, unknown> | null {
@@ -178,6 +179,7 @@ function externalPromptFiles(parts: readonly PromptPart[]): V2ExternalPromptFile
       filename: typeof part.filename === "string" ? part.filename : "",
       mime: typeof part.mime === "string" ? part.mime : "",
       url: typeof part.url === "string" ? part.url : "",
+      ...(typeof part.path === "string" ? { path: part.path } : {}),
     }];
   });
 }
@@ -2390,7 +2392,7 @@ export type V2ExternalCreateInput = {
   signal?: AbortSignal;
 };
 
-export type V2ExternalPromptFile = { filename: string; mime: string; url: string };
+export type V2ExternalPromptFile = { filename: string; mime: string; url: string; path?: string };
 
 export type V2ExternalPromptInput = {
   sessionID: string;

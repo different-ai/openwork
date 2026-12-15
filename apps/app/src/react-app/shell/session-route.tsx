@@ -148,7 +148,11 @@ import { CloudWorkspaceRunControls } from "@/react-app/domains/session/remote-th
 import { RemoteSessionHeader, RemoteSessionSurface } from "@/react-app/domains/session/remote-threads/remote-session-surface";
 import { remoteHelperOrigin } from "@/react-app/domains/session/remote-threads/remote-helper-navigation";
 import { useRemoteHelperScope } from "@/react-app/domains/session/remote-threads/use-remote-helper-scope";
+import { CloudFileChip } from "@/react-app/domains/session/remote-threads/cloud-file-chip";
 import { useCloudFileService } from "@/react-app/domains/session/remote-threads/cloud-file-service";
+import { cloudInlineAttachments } from "@/react-app/domains/session/chat/cloud-draft";
+import { useCloudFolderReview } from "@/react-app/domains/session/chat/cloud-folder";
+import { CloudFileRenderer } from "@/components/chat/message-list";
 import { isRemoteSessionRouteId, remoteSessionRouteId, remoteThreadKeyFromRouteId } from "@/lib/remote-session-route";
 import { AppsPage } from "@/react-app/domains/apps/apps-page";
 import { DashboardPage } from "@/react-app/domains/dashboard/dashboard-page";
@@ -461,10 +465,9 @@ function personalAgentsOrganizationIdNow(snapshot: { scope: AgentScope; token: s
   return features?.status === "success" && features.data?.personalAgents === true ? scope : null;
 }
 
-const CLOUD_ATTACHMENTS_UNAVAILABLE = "Attachments aren’t available in Cloud sessions yet.";
-
 function attachmentEndpoint(endpoint: ResolvedWorkspaceEndpoint | null) {
-  return hasServerClient(endpoint) ? { client: endpoint.client, workspaceId: endpoint.workspaceId } : null;
+  if (hasServerClient(endpoint)) return { client: endpoint.client, workspaceId: endpoint.workspaceId };
+  return endpoint ? cloudInlineAttachments : null;
 }
 
 function applyCreatedConversationComputer({ session, endpoint }: Awaited<ReturnType<typeof createRouteSessionOnEngine>>, draftKey: string) {
@@ -1969,6 +1972,7 @@ export function SessionRoute() {
 
   const cloudOrganizationId = denSettings.activeOrgId?.trim() ?? "";
   const cloudFiles = useCloudFileService(cloudEngine ? selectedSessionId : null, cloudOrganizationId);
+  const cloudFolder = useCloudFolderReview();
   const surfaceProps = useMemo(() => {
     if ((!client && !cloudEngine) || !selectedWorkspaceId || !selectedSessionId || !opencodeBaseUrl || !token || !opencodeClient) {
       return null;
@@ -2194,8 +2198,9 @@ export function SessionRoute() {
       onOpenConnect: () => handleOpenExtensions(),
       onDraftChange: () => {
       },
-      attachmentsEnabled: !cloudEngine,
-      attachmentsDisabledReason: cloudEngine ? CLOUD_ATTACHMENTS_UNAVAILABLE : null,
+      attachmentsEnabled: true,
+      attachmentsDisabledReason: null,
+      folderAttachments: cloudEngine ? cloudFolder.review : undefined,
       ...(cloudEngine && cloudOrganizationId ? {
         permissionScope: "once" as const,
         cloudRunModeControl: <CloudWorkspaceRunControls
@@ -2301,6 +2306,7 @@ export function SessionRoute() {
   }, [
     client,
     cloudEngine,
+    cloudFolder.review,
     cloudOrganizationId,
     selectedWorkspaceEndpoint?.workspaceId,
     modelPicker.options,
@@ -2404,6 +2410,7 @@ export function SessionRoute() {
       ...surfaceProps,
       workspaceRoot,
       modelRecoveryScope: JSON.stringify([sessionDraftScope, endpoint.opencodeBaseUrl, workspace.id]),
+      folderAttachments: hasServerClient(endpoint) ? undefined : cloudFolder.review,
       modelUnavailable: false,
       modelUnavailableMessage: null,
       resolveModelAvailability: undefined,
@@ -4379,6 +4386,8 @@ export function SessionRoute() {
     <ConnectionCardResolverProvider value={cloudCodingSlots.resolveCard}>
     <SessionExtensionsProvider value={sessionExtensions}>
     <ComputerAccessBridge>
+    {cloudEngine ? cloudFolder.dialog : null}
+    <CloudFileRenderer.Provider value={cloudEngine ? CloudFileChip : null}>
     <SessionPage
       sandboxTrialNotice={<SandboxTrialNotice />}
       ref={composerImpressionRef}
@@ -4764,6 +4773,7 @@ export function SessionRoute() {
       extensionsActive={extensionsMainOpen}
       onAccessibleTargetsChange={setPaletteAccessibleTargets}
     />
+    </CloudFileRenderer.Provider>
     </ComputerAccessBridge>
     </SessionExtensionsProvider>
     </ConnectionCardResolverProvider>

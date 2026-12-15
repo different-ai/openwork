@@ -47,6 +47,13 @@ export function assertCloudFileLimits(sizes: readonly number[]) {
   }
 }
 
+export function assertCloudFilePaths(files: readonly Pick<CloudChatFileInfo, "path">[]) {
+  const paths = files.flatMap(({ path }) => path ? [path] : [])
+  if (new Set(paths).size !== paths.length) {
+    throw new Error("Two attachments have the same folder path. Remove one and try again.")
+  }
+}
+
 export function cloudTurnPrompt(text: string, fileCount: number): string {
   const hasText = Boolean(text.trim())
   if (!hasText && !fileCount) throw new Error("Write a message or attach a file before sending.")
