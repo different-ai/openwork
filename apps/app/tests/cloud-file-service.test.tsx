@@ -11,6 +11,7 @@ afterAll(async () => {
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previousAct)
   if (ownsDom) await GlobalRegistrator.unregister()
 })
+const { buildZip, utf8Bytes } = await import("@openwork/workbook")
 const { createRoot } = await import("react-dom/client")
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query")
 const { DenApiError } = await import("../src/app/lib/den")
@@ -39,18 +40,31 @@ const shared = async (path: string) => {
   return { path: `/shared/${path}`, content }
 }
 
-async function mount(path: string, read: (path: string) => Promise<{ path: string; content: string }>, bound = true, surface = true) {
+type Bytes = (path: string) => Promise<{ data: ArrayBuffer; contentType: string }>
+const noBytes: Bytes = async () => { throw new DenApiError(409, "file_bytes_unsupported", "This file type can’t be opened from this computer yet.") }
+
+async function mount(path: string, read: (path: string) => Promise<{ path: string; content: string }>, bound = true, surface = true,
+  sandbox: { bytes: Bytes; refreshed?: { computerId: string; revision: string } } | null = null) {
   const host = document.body.appendChild(document.createElement("div"))
   const root = createRoot(host)
   const calls: { path: string; revision: string }[] = []
-  const client = { async readCloudChatFile(org: string, sessionId: string, input: { path: string; revision: string }) {
-    expect([org, sessionId]).toEqual(["org", "ses_planning"])
-    calls.push(input)
-    return read(input.path)
-  } }
+  const byteCalls: { path: string; revision: string }[] = []
+  const client = {
+    async readCloudChatFile(org: string, sessionId: string, input: { path: string; revision: string }) {
+      expect([org, sessionId]).toEqual(["org", "ses_planning"])
+      calls.push(input)
+      return read(input.path)
+    },
+    async readCloudChatFileBytes(org: string, sessionId: string, input: { path: string; revision: string }) {
+      expect([org, sessionId]).toEqual(["org", "ses_planning"])
+      byteCalls.push(input)
+      return (sandbox?.bytes ?? noBytes)(input.path)
+    },
+  }
   const sourceFor = (revision: string | null) => ({
     target: { client, org: "org", sessionId: "ses_planning" },
-    binding: { data: revision ? { computerId: "studio", revision } : { computerId: null, revision: null } },
+    binding: { data: revision ? { computerId: sandbox ? "managed" : "studio", revision } : { computerId: null, revision: null } },
+    ...(sandbox?.refreshed ? { refreshBinding: async () => ({ data: sandbox.refreshed }) } : {}),
   })
   const service = cloudFileService(sourceFor(bound ? "rev_one" : null))
   const target = openTargetFromLocalPath(path)
@@ -77,7 +91,7 @@ async function mount(path: string, read: (path: string) => Promise<{ path: strin
   const buttons = () => [...host.querySelectorAll("button")].map(button => button.getAttribute("aria-label") ?? button.textContent)
   const press = (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)?.click())
   const source = () => host.querySelector("diffs-container")?.shadowRoot?.textContent ?? ""
-  return { host, service, calls, settle, press, source, choose: show, eventually, buttons, closed: () => closed, unmount: () => act(async () => { root.unmount(); host.remove() }) }
+  return { host, service, calls, byteCalls, settle, press, source, choose: show, eventually, buttons, closed: () => closed, unmount: () => act(async () => { root.unmount(); host.remove() }) }
 }
 
 test("the Cloud chat file pane runs a page from a computer with its own stylesheet and script in the shared file panel", async () => {
@@ -195,15 +209,16 @@ test("the adapter hands text back in the shape the file panel reads, and refuses
   const saved = await view.service.downloadWorkspaceFile("member", "notes.txt")
   expect([new TextDecoder().decode(saved.data), saved.contentType, saved.filename]).toEqual(["plain notes", "text/plain;charset=utf-8", "notes.txt"])
   const asked = view.calls.length
-  await expect(view.service.downloadWorkspaceFile("member", "photo.png")).rejects.toThrow("This file type can’t be opened from a computer yet.")
+  await expect(view.service.downloadWorkspaceFile("member", "photo.png")).rejects.toThrow("This file type can’t be opened from this computer yet.")
   await expect(view.service.writeWorkspaceFile("member", { path: "notes.txt", content: "changed" })).rejects.toThrow("Files on a computer can’t be changed from here yet.")
   await expect(view.service.writeWorkspaceBinaryFile("member", { path: "notes.txt", data: new ArrayBuffer(1) })).rejects.toThrow("Files on a computer can’t be changed from here yet.")
   expect(view.calls.length).toBe(asked)
   expect(view.service.listWorkspaceFiles).toBeUndefined()
   await view.unmount()
   const image = await mount("photo.png", async () => { throw new Error("must not be called") })
-  await image.eventually(() => expect(image.host.textContent).toContain("This file type can’t be opened from a computer yet."))
+  await image.eventually(() => expect(image.host.textContent).toContain("This file type can’t be opened from this computer yet."))
   expect(image.calls).toEqual([])
+  expect(image.byteCalls).toEqual([])
   await image.unmount()
 })
 
@@ -226,4 +241,90 @@ test("a missing file and a chat with no Computer say what to do instead of showi
   await unbound.choose("rev_two")
   await unbound.eventually(() => expect(unbound.calls).toEqual([{ path: "notes.txt", revision: "rev_one" }, { path: "notes.txt", revision: "rev_two" }]))
   await unbound.unmount()
+})
+
+const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4,
+  0x89, 0, 0, 0, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0, 1, 0, 0, 5, 0, 1, 0x0d, 0x0a, 0x2d, 0xb4, 0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82])
+const pptxType = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+const ns = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+const deck = async () => new Uint8Array(await buildZip([
+  { name: "ppt/presentation.xml", data: utf8Bytes(`<p:presentation ${ns}><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>`) },
+  { name: "ppt/_rels/presentation.xml.rels", data: utf8Bytes('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="slides/slide1.xml"/></Relationships>') },
+  { name: "ppt/slides/slide1.xml", data: utf8Bytes(`<p:sld ${ns}><p:cSld><p:spTree>
+    <p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+      <p:spPr><a:xfrm><a:off x="762000" y="762000"/><a:ext cx="9000000" cy="900000"/></a:xfrm></p:spPr>
+      <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="4000" b="1"/><a:t>Quarterly review</a:t></a:r></a:p></p:txBody></p:sp>
+    <p:sp><p:nvSpPr><p:cNvPr id="3" name="Body"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr><a:xfrm><a:off x="762000" y="2400000"/><a:ext cx="6000000" cy="1800000"/></a:xfrm><a:prstGeom prst="roundRect"/></p:spPr>
+      <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="2000"/><a:t>Made in the Cloud sandbox</a:t></a:r></a:p></p:txBody></p:sp>
+  </p:spTree></p:cSld></p:sld>`) },
+]))
+const sandboxFiles = async (): Promise<Bytes> => {
+  const stored: Record<string, { data: Uint8Array; contentType: string }> = {
+    "deck/q3.pptx": { data: await deck(), contentType: pptxType },
+    "chart.png": { data: png, contentType: "image/png" },
+    "notes.txt": { data: new TextEncoder().encode("sandbox notes"), contentType: "text/plain" },
+    "blob.txt": { data: new Uint8Array([0xff, 0xfe, 0x00]), contentType: "text/plain" },
+    "long.txt": { data: new Uint8Array(1024 * 1024 + 1).fill(97), contentType: "text/plain" },
+  }
+  return async (path) => {
+    const file = stored[path]
+    if (!file) throw new DenApiError(409, "file_not_found", "That file is not in the Cloud sandbox.")
+    return { data: new Uint8Array(file.data).buffer, contentType: file.contentType }
+  }
+}
+const never = async () => { throw new Error("the text route must not be used for the Cloud sandbox") }
+
+test("the adapter maps Cloud sandbox bytes to downloadWorkspaceFile for any file type and reads text from the same bytes", async () => {
+  const view = await mount("notes.txt", never, true, true, { bytes: await sandboxFiles() })
+  await view.eventually(() => expect(view.host.querySelector("pre")?.textContent).toBe("sandbox notes"))
+  const saved = await view.service.downloadWorkspaceFile("member", "deck/q3.pptx")
+  expect([new Uint8Array(saved.data), saved.contentType, saved.filename]).toEqual([await deck(), pptxType, "q3.pptx"])
+  const image = await view.service.downloadWorkspaceFile("member", "chart.png")
+  expect([new Uint8Array(image.data), image.contentType, image.filename]).toEqual([png, "image/png", "chart.png"])
+  const read = await view.service.readWorkspaceFile("member", "notes.txt")
+  expect({ path: read.path, content: read.content, bytes: read.bytes }).toEqual({ path: "notes.txt", content: "sandbox notes", bytes: 13 })
+  await expect(view.service.readWorkspaceFile("member", "blob.txt")).rejects.toThrow("This file isn’t text, so it can’t be shown here. Download it instead.")
+  await expect(view.service.readWorkspaceFile("member", "long.txt")).rejects.toThrow("This file is too large to show here. Download it instead.")
+  expect((await view.service.downloadWorkspaceFile("member", "long.txt")).data.byteLength).toBe(1024 * 1024 + 1)
+  await expect(view.service.downloadWorkspaceFile("member", "gone.pdf")).rejects.toThrow("That file is not in the Cloud sandbox.")
+  await expect(view.service.writeWorkspaceBinaryFile("member", { path: "deck/q3.pptx", data: new ArrayBuffer(1) })).rejects.toThrow("Files on a computer can’t be changed from here yet.")
+  expect(view.calls).toEqual([])
+  expect(view.byteCalls.every(call => call.revision === "rev_one")).toBe(true)
+  await view.unmount()
+})
+
+test("the shared panel renders a PowerPoint file and an image from the Cloud sandbox view-only through the Cloud adapter", async () => {
+  const bytes = await sandboxFiles()
+  const view = await mount("deck/q3.pptx", never, true, true, { bytes })
+  await view.eventually(() => expect(view.host.querySelector('[data-pptx-slide="1"]')?.textContent).toContain("Quarterly review"))
+  expect(view.host.textContent).toContain("Made in the Cloud sandbox")
+  expect(view.byteCalls).toEqual([{ path: "deck/q3.pptx", revision: "rev_one" }])
+  expect(view.calls).toEqual([])
+  expect(view.buttons()).not.toContain("Edit")
+  expect(view.buttons()).toContain("Reload file")
+  expect(view.host.querySelector("textarea, [contenteditable='true']")).toBeNull()
+  expect(view.host.querySelector('section[data-cloud-file-pane="deck/q3.pptx"]')?.getAttribute("aria-label")).toBe("Preview of q3.pptx")
+  await view.unmount()
+  const image = await mount("chart.png", never, true, true, { bytes })
+  await image.eventually(() => expect(image.host.querySelector("img")?.getAttribute("src")).toMatch(/^blob:/))
+  expect(image.byteCalls).toEqual([{ path: "chart.png", revision: "rev_one" }])
+  await image.unmount()
+  const large = await mount("huge.pptx", never, true, true, { bytes: async () => { throw new DenApiError(409, "file_too_large", "This file is too large to open here. Files up to 12 MB can be opened.") } })
+  await large.eventually(() => expect(large.host.textContent).toContain("This file is too large to open here. Files up to 12 MB can be opened."))
+  expect(large.host.textContent).not.toContain("file_too_large")
+  await large.unmount()
+})
+
+test("a file opened right after the chat defaulted to the Cloud sandbox uses the refreshed selection, and other computers still refuse bytes", async () => {
+  const bytes = await sandboxFiles()
+  const view = await mount("chart.png", never, false, true, { bytes, refreshed: { computerId: "managed", revision: "rev_default" } })
+  await view.eventually(() => expect(view.host.querySelector("img")?.getAttribute("src")).toMatch(/^blob:/))
+  expect(view.byteCalls).toEqual([{ path: "chart.png", revision: "rev_default" }])
+  await view.unmount()
+  const studio = await mount("notes.txt", shared)
+  await studio.eventually(() => expect(studio.host.querySelector("pre")?.textContent).toBe("plain notes"))
+  await expect(studio.service.downloadWorkspaceFile("member", "deck/q3.pptx")).rejects.toThrow("This file type can’t be opened from this computer yet.")
+  expect(studio.byteCalls).toEqual([])
+  await studio.unmount()
 })

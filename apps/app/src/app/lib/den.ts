@@ -2811,6 +2811,7 @@ type DenRequestOptions = {
   browserUploadPermissionsCapable?: boolean;
   signal?: AbortSignal;
   unobserved?: boolean;
+  explainFailure?: boolean;
 };
 
 async function fetchWithTimeout(fetchImpl: FetchLike, url: string, init: RequestInit, timeoutMs: number, onTimeout?: () => void) {
@@ -2970,12 +2971,16 @@ async function requestBinary(
     headers[ORG_SCOPE_HEADER] = organizationId;
     headers[ORG_PROXY_HEADER] = organizationId;
   }
+  if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
   const send = async (onTimeout?: () => void) => fetchWithTimeout(
     resolveFetch(url),
     url,
     {
       method: options.method ?? "GET",
       headers,
+      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
       credentials: "include",
       cache: "no-store",
       ...(options.redirect ? { redirect: options.redirect } : {}),
@@ -2986,7 +2991,9 @@ async function requestBinary(
   );
   const response = options.unobserved ? await send() : await observeDenRequest(send);
   if (!response.ok) {
-    throw new DenApiError(response.status, "request_failed", `Request failed with ${response.status}.`);
+    const payload: unknown = options.explainFailure ? await response.json().catch(() => null) : null;
+    const code = isRecord(payload) && typeof payload.error === "string" ? payload.error : "request_failed";
+    throw new DenApiError(response.status, code, getErrorMessage(payload, `Request failed with ${response.status}.`));
   }
   return response;
 }
@@ -4184,6 +4191,17 @@ export function createDenClient(options: {
         method: "POST", token, organizationId: orgId, body: input, signal,
       });
       return cloudChatSharedFileSchema.parse(payload);
+    },
+
+    async readCloudChatFileBytes(orgId: string, sessionId: string, input: { path: string; revision: string }, signal?: AbortSignal) {
+      signal?.throwIfAborted();
+      const response = await requestBinary(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/computer/file/bytes`, {
+        method: "POST", token, organizationId: orgId, body: input, signal, redirect: "error", explainFailure: true,
+        timeoutMs: CLOUD_CHAT_FILE_TRANSFER_TIMEOUT_MS,
+      });
+      const data = await response.arrayBuffer();
+      signal?.throwIfAborted();
+      return { data, contentType: response.headers.get("content-type") ?? "application/octet-stream" };
     },
 
     async setCloudChatBinding(orgId: string, sessionId: string, input: { computerId: string | null; revision: string | null; approval?: "auto" | "ask" }, signal?: AbortSignal) {

@@ -150,6 +150,19 @@ export function createRunStore(storage, owner) {
     })
   }
 
+  async function assign(sessionId, { computerId, label, revision, folder }) {
+    if ([computerId, label, revision, folder].some(value => typeof value !== "string")) return
+    const sessionPrefix = prefix(sessionId)
+    await storage.transaction(async tx => {
+      const pending = await tx.list({ prefix: `${sessionPrefix}unsettled:`, limit: maxUnsettled })
+      for (const key of pending.values()) {
+        const entry = await tx.get(key)
+        if (!entry || entry.run.computerId !== null || entry.run.bindingRevision !== null) continue
+        await tx.put(key, { ...entry, run: { ...entry.run, computerId, computerLabel: label, bindingRevision: revision, folder } })
+      }
+    })
+  }
+
   async function beginDispatch(sessionId, messageId) {
     const key = messageKey(prefix(sessionId), messageId)
     return storage.transaction(async tx => {
@@ -177,5 +190,5 @@ export function createRunStore(storage, owner) {
     })
   }
 
-  return { admit, get, list, unsettled, active, reconcileAll, transition, beginDispatch, recoverIdle }
+  return { admit, assign, get, list, unsettled, active, reconcileAll, transition, beginDispatch, recoverIdle }
 }

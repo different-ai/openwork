@@ -22,14 +22,16 @@ const hook = registerHooks({ resolve(specifier, context, nextResolve) {
 const { computerPlugin } = await import("./tools.mjs").finally(() => hook.deregister())
 const context = { sessionID: "ses_unit", agent: "build", messageID: "msg_unit", id: "call_unit", signal: new AbortController().signal }
 
-async function setup({ approve, label = "Desk: /shared machine", approval = "ask" } = {}) {
+async function setup({ approve, label = "Desk: /shared machine", approval = "ask", target, assigned = [] } = {}) {
   const tools = new Map(), approvals = [], runs = []
   let evaluate, inject
+  const bound = { computerId: "cmp_unit", revision: "rev_unit", label }
   await computerPlugin({
-    async get() { return { computerId: "cmp_unit", revision: "rev_unit", label } },
+    async get() { return target?.binding ?? bound },
+    async target() { return target ?? { binding: bound, adopted: false } },
     async approval() { return approval },
     async run(_root, _revision, call) { runs.push(call); return "done" },
-  }).setup({
+  }, { async assign(sessionId, binding) { assigned.push([sessionId, binding]) } }).setup({
     session: {
       async get({ sessionID }) { return { id: sessionID } },
       async hook(name, callback) { assert.equal(name, "context"); inject = callback },
@@ -121,4 +123,22 @@ test("context hook still appends only Cloud prompt context to user content", asy
   assert.deepEqual(messages[0].content, [...content, { type: "text", text: metadata.openworkPromptContext }])
   assert.equal(messages[1].content, content)
   assert.equal(messages[2].content, content)
+})
+
+test("a tool call uses the Cloud sandbox a chat defaulted to and records it on the turn; no target means no call", async () => {
+  const sandbox = { computerId: "managed", revision: "rev_default", label: "Cloud sandbox", folder: "/shared", automatic: true }
+  const assigned = []
+  const adopted = await setup({ approval: "auto", target: { binding: sandbox, adopted: true }, assigned })
+  await adopted.tools.get("read").execute({ path: "/shared/notes.txt" }, context)
+  assert.deepEqual(adopted.runs, [{ tool: "read", input: { path: "/shared/notes.txt" } }])
+  assert.deepEqual(assigned, [["ses_unit", sandbox]])
+  const later = await setup({ approval: "auto", target: { binding: sandbox, adopted: false }, assigned })
+  await later.tools.get("read").execute({ path: "/shared/notes.txt" }, context)
+  assert.equal(assigned.length, 1)
+  for (const binding of [{ computerId: null, revision: null }, { computerId: null, revision: "rev_none" }]) {
+    const none = await setup({ approval: "auto", target: { binding, adopted: false }, assigned })
+    await assert.rejects(none.tools.get("read").execute({ path: "/shared/notes.txt" }, context), /No computer selected for this chat\./)
+    assert.deepEqual(none.runs, [])
+  }
+  assert.equal(assigned.length, 1)
 })

@@ -4,22 +4,11 @@ import { mkdtemp, readFile, readdir, realpath } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { setTimeout as delay } from "node:timers/promises"
 import { startLocalCloud } from "./local.mjs"
+import { chats, managedChats, requireStatus } from "./managed-chat.mjs"
 
-const chats = "/v1/cloud/chats"
-const remote = "/v1/remote-sessions"
 const notePath = "/shared/notes.txt"
 const managedEntry = { id: "managed", label: "Cloud sandbox", online: true, folder: "/shared", kind: "cloud_sandbox" }
-
-function requireStatus(result, status, operation) {
-  assert.equal(result.status, status, `${operation}: ${result.body?.error ?? "unexpected HTTP status"}`)
-  return result.body
-}
-
-function newId(prefix) {
-  return `${prefix}_${randomUUID().replaceAll("-", "")}`
-}
 
 test("the managed Cloud sandbox starts on demand and its files outlive the guest", { timeout: 300_000 }, async t => {
   assert.ok(!process.env.OPENWORK_CHAT_MODEL_URL?.trim() && !process.env.OPENWORK_CHAT_MODEL_ID?.trim(),
@@ -31,40 +20,7 @@ test("the managed Cloud sandbox starts on demand and its files outlive the guest
   const guests = () => provider.list({ labels: { "openwork.sandbox.scope": scope } })
   const request = den.as(owner, orgId)
 
-  function chat(as, title) {
-    const sessionId = newId("ses")
-    const reference = { cloudChat: true, sessionId }
-    const bindingPath = `${chats}/${sessionId}/computer`
-    const load = async () => requireStatus(await as("POST", `${remote}/read`, { ...reference, limit: 60 }), 200, "read the chat")
-    const tools = snapshot => snapshot.messages.flatMap(message => message.parts ?? []).filter(part => part.type === "tool")
-    return {
-      sessionId, bindingPath, load, tools,
-      create: async () => requireStatus(await as("POST", chats, { sessionId, title }), 200, "create the chat"),
-      binding: async () => requireStatus(await as("GET", bindingPath), 200, "get the selection"),
-      select: async revision => requireStatus(await as("PUT", bindingPath, { computerId: "managed", revision }), 200, "select the Cloud sandbox"),
-      file: (path, revision) => as("POST", `${bindingPath}/file`, { path, revision }),
-      async turn(prompt, revision) {
-        const messageId = newId("msg")
-        const started = performance.now()
-        requireStatus(await as("POST", `${remote}/send`, { ...reference, messageId, prompt, expectedBindingRevision: revision }), 200, `send "${prompt}"`)
-        for (let attempt = 0; attempt < 600; attempt++) {
-          t.signal.throwIfAborted()
-          const snapshot = await load()
-          assert.ok(!(snapshot.pendingItems ?? []).length && !snapshot.pending, "Auto must not ask before an ordinary call in the Cloud sandbox")
-          const start = snapshot.messages.findIndex(message => message.id === messageId && message.role === "user")
-          const reply = start < 0 ? [] : snapshot.messages.slice(start + 1)
-          const { runs } = requireStatus(await as("GET", `${chats}/${sessionId}/runs`), 200, "get run history")
-          const run = runs.find(candidate => candidate.messageId === messageId)
-          if (snapshot.status === "idle" && reply.length && run && ["completed", "failed", "cancelled"].includes(run.status)) {
-            assert.equal(run.status, "completed", `The turn "${prompt}" did not complete: ${JSON.stringify(snapshot.terminalError ?? reply)}`)
-            return { reply, run, ms: Math.round(performance.now() - started), calls: reply.flatMap(message => message.parts ?? []).filter(part => part.type === "tool") }
-          }
-          await delay(100, undefined, { signal: t.signal })
-        }
-        assert.fail(`The turn "${prompt}" did not settle`)
-      },
-    }
-  }
+  const chat = managedChats(t)
 
   const first = chat(request, "Managed sandbox proof")
   await first.create()

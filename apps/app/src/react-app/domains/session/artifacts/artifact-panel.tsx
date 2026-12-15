@@ -654,7 +654,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
           {isLoading || (usesObjectUrl && data?.kind === "binary" && !binaryObjectUrl) ? (
           hasOfficePreview ? <OfficePreviewLoading visual={visual} /> : <PreviewLoading />
         ) : isError ? (
-          <PreviewError message={hasOfficePreview
+          <PreviewError message={hasOfficePreview && !client.plainErrors
             ? t(error instanceof OpenworkServerError && error.status === 413 ? "artifact.office_too_large" : "artifact.office_unreadable")
             : error instanceof Error ? error.message : "Failed to load artifact"} />
         ) : originalPreview ? (
