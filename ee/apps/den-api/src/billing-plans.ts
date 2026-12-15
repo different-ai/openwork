@@ -2,6 +2,7 @@ import {
   BILLING_RETURN_DESKTOP,
   isPlanCheckoutTier,
   planTierRank,
+  planUnitAmount,
   withReturnParams,
   type BillingCheckoutReturnKind,
   type BillingReturnTo,
@@ -37,6 +38,11 @@ export function planTierForSubscription(input: { priceId: string | null; prices:
 
 export function planPriceId(plan: PlanCheckoutTier, prices: PlanPriceIds): string | undefined {
   return plan === "enterprise" ? prices.enterprise : prices.team
+}
+
+export function seatPlanPricing(activePriceId: string | null, prices: PlanPriceIds) {
+  const tier = planTierForSubscription({ priceId: activePriceId, prices, metadata: null })
+  return { priceId: activePriceId ?? prices.team ?? null, unitAmount: planUnitAmount(tier) }
 }
 
 export function isPerPersonPlanMetadata(metadata: StripeMetadata): boolean {

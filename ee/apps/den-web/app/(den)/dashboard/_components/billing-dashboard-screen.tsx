@@ -28,6 +28,7 @@ import {
   startCheckout,
   type BillingPlans,
   type BillingPlanSummary,
+  type PlanChangePreview,
   type PlanCheckoutTier,
 } from "../../_lib/billing-checkout";
 import { BillingPlanCard } from "./billing-plan-card";
@@ -380,14 +381,17 @@ export function BillingDashboardScreen() {
     setSwitchPlan(plan);
   }
 
-  async function confirmPlanSwitch(plan: PlanCheckoutTier) {
+  async function confirmPlanSwitch(preview: PlanChangePreview) {
+    const { plan } = preview;
     try {
       await runReauthableAction("plan-switch", async () => {
         setStripeActionBusy("plan-switch");
-        const result = await changePlan(plan);
+        const result = await changePlan(preview);
         setSwitchPlan(null);
         if (result.pendingPayment) {
           setStripeError(`Stripe needs another payment step before ${planName(plan)} starts. Open Manage plan to finish it.`);
+        } else if (result.plan !== plan) {
+          setStripeError(`Your current plan is ${planName(result.plan)}. Refresh Billing to check the switch to ${planName(plan)} before trying again.`);
         } else if (requestedReturnTo) {
           router.push(requestedReturnTo);
           return;
@@ -569,7 +573,7 @@ export function BillingDashboardScreen() {
         <BillingPlanSwitchDialog
           plan={switchPlan}
           onCancel={() => setSwitchPlan(null)}
-          onConfirm={() => confirmPlanSwitch(switchPlan)}
+          onConfirm={confirmPlanSwitch}
         />
       ) : null}
 

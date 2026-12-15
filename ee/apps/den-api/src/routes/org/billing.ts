@@ -7,6 +7,7 @@ import {
   billingNotConfiguredMessage,
   checkoutStartResponseSchema,
   parseBillingReturnTo,
+  planChangeConfirmationSchema,
   planChangePreviewSchema,
   planChangeRequestSchema,
   planChangeResultSchema,
@@ -28,11 +29,11 @@ import {
   getOrgBillingSummary,
   listOrganizationInvoices,
   changePlan,
-  PlanChangeError,
   PlanSubscriptionExistsError,
   previewPlanChange,
   syncStripeCheckoutSession,
 } from "../../stripe-billing.js"
+import { PlanChangeError } from "../../stripe-plan-change.js"
 import {
   BILLING_INVOICES_DEFAULT_PAGE_SIZE,
   billingInvoicesQuerySchema,
@@ -55,7 +56,7 @@ const stripeCheckoutResponseSchema = checkoutStartResponseSchema.meta({ ref: "Or
 const billingNotConfiguredSchema = billingNotConfiguredErrorSchema.meta({ ref: "BillingNotConfiguredError" })
 const subscriptionExistsSchema = z.object({ error: z.literal("stripe_subscription_exists"), message: z.string() }).meta({ ref: "StripeSubscriptionExistsError" })
 const planChangeRefusedSchema = z.object({
-  error: z.enum(["no_plan_subscription", "payment_pending", "same_plan", "unknown_plan_price"]),
+  error: z.enum(["no_plan_subscription", "payment_pending", "same_plan", "unknown_plan_price", "no_paid_seats", "preview_changed"]),
   message: z.string(),
 }).meta({ ref: "PlanChangeRefusedError" })
 
@@ -64,6 +65,8 @@ const PLAN_CHANGE_MESSAGES: Record<PlanChangeError["reason"], string> = {
   payment_pending: "Stripe is still collecting this organization's last plan payment. Update the payment method from Billing.",
   same_plan: "This organization is already on that plan.",
   unknown_plan_price: "This organization's plan has a custom price. Contact OpenWork to change it.",
+  no_paid_seats: "This subscription has no paid seats. Contact OpenWork to change plans.",
+  preview_changed: "The price preview has changed or expired. Close this dialog and review the new price before switching.",
 }
 const stripeCheckoutSyncRequestSchema = z.object({ sessionId: z.string().trim().min(1) })
 const stripeCheckoutSyncResponseSchema = z.object({ synced: z.boolean() }).meta({ ref: "OrgStripeCheckoutSyncResponse" })
@@ -444,7 +447,7 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
       tags: ["Organizations"],
       hide: true,
       summary: "Preview switching the card plan",
-      description: "Shows what switching a workspace that pays by card between Team and Enterprise costs: the new monthly total for the same people, and `amountDueNow`, which Stripe charges (or credits, when negative) for the rest of the billing period.",
+      description: "Shows the monthly total, amount due after balances, and new account credit. Confirm within five minutes using the preview's plan, people, prorationDate, amountDueNow and creditAmount.",
       responses: {
         200: jsonResponse("What the switch costs.", planChangePreviewSchema),
         400: jsonResponse("The plan was missing or unknown.", z.object({ error: z.literal("invalid_request") }).passthrough()),
@@ -474,10 +477,10 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
       tags: ["Organizations"],
       hide: true,
       summary: "Switch the card plan",
-      description: "Switches a workspace that pays by card between Team and Enterprise on its existing subscription, charging or crediting the difference now. When the charge needs another payment step, the switch waits for it and `pendingPayment` is true.",
+      description: "Confirms the preview on the existing subscription. A changed or expired quote requires another preview. When the charge needs another payment step, the switch waits for it and `pendingPayment` is true.",
       responses: {
         200: jsonResponse("The plan after the switch.", planChangeResultSchema),
-        400: jsonResponse("The plan was missing or unknown.", z.object({ error: z.literal("invalid_request") }).passthrough()),
+        400: jsonResponse("The plan confirmation was missing or invalid.", z.object({ error: z.literal("invalid_request") }).passthrough()),
         401: jsonResponse("The caller must be signed in to manage billing.", unauthorizedSchema),
         409: jsonResponse("The workspace cannot switch plans by card now.", planChangeRefusedSchema),
         503: jsonResponse("This deployment does not sell the plan by card.", billingNotConfiguredSchema),
@@ -485,12 +488,12 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
     }),
     orgPermissionRoute("billing.manage"),
     async (c) => {
-      const parsed = planChangeRequestSchema.safeParse(await c.req.json().catch(() => ({})))
+      const parsed = planChangeConfirmationSchema.safeParse(await c.req.json().catch(() => ({})))
       if (!parsed.success) {
-        return c.json({ error: "invalid_request", message: "Choose the plan to switch to: team or enterprise." }, 400)
+        return c.json({ error: "invalid_request", message: "Review the price before confirming this plan change." }, 400)
       }
       const payload = c.get("organizationContext")
-      const result = await changePlan({ organizationId: payload.organization.id, plan: parsed.data.plan })
+      const result = await changePlan({ organizationId: payload.organization.id, ...parsed.data })
         .catch((error: unknown) => planChangeFailure(error, parsed.data.plan))
       if ("refused" in result) return c.json(result.refused, 409)
       if ("notConfigured" in result) return c.json(billingNotConfiguredResponse(result.notConfigured), 503)

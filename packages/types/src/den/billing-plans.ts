@@ -258,19 +258,19 @@ export const planChangeRequestSchema = z.object({
 });
 export type PlanChangeRequest = z.infer<typeof planChangeRequestSchema>;
 
-/**
- * What switching a paid workspace between card plans costs: the new monthly
- * total for the same people, and what Stripe charges (or credits, when
- * negative) now for the rest of the billing period.
- */
-export const planChangePreviewSchema = z.object({
+export const planChangeConfirmationSchema = planChangeRequestSchema.extend({
+  prorationDate: z.number().int().positive(),
+  people: z.number().int().positive(),
+  amountDueNow: z.number().int().nonnegative(),
+  creditAmount: z.number().int().nonnegative(),
+});
+export type PlanChangeConfirmation = z.infer<typeof planChangeConfirmationSchema>;
+
+export const planChangePreviewSchema = planChangeConfirmationSchema.extend({
   from: z.enum(PLAN_CHECKOUT_TIERS),
-  plan: z.enum(PLAN_CHECKOUT_TIERS),
-  people: z.number().int().nonnegative(),
   unitAmount: z.number().int(),
   monthlyTotal: z.number().int(),
   previousMonthlyTotal: z.number().int(),
-  amountDueNow: z.number().int(),
   currency: z.string(),
   interval: z.string(),
   nextChargeAt: z.string().nullable(),

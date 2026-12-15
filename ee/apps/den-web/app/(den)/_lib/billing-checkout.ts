@@ -8,6 +8,7 @@ import {
   checkoutStartResponseSchema,
   isPlanCheckoutTier,
   parseBillingReturnTo,
+  planChangeConfirmationSchema,
   planChangePreviewSchema,
   planChangeResultSchema,
   planName,
@@ -139,8 +140,9 @@ export async function previewPlanChange(plan: PlanCheckoutTier, request: PlanCha
   return parsed.data;
 }
 
-export async function changePlan(plan: PlanCheckoutTier, request: PlanChangeRequester = requestJson): Promise<PlanChangeResult> {
-  const payload = await planChangeRequest("/v1/billing/plan/change", { method: "POST", body: JSON.stringify({ plan }) }, request);
+export async function changePlan(preview: PlanChangePreview, request: PlanChangeRequester = requestJson): Promise<PlanChangeResult> {
+  const confirmation = planChangeConfirmationSchema.parse(preview);
+  const payload = await planChangeRequest("/v1/billing/plan/change", { method: "POST", body: JSON.stringify(confirmation) }, request);
   const parsed = planChangeResultSchema.safeParse(payload);
   if (!parsed.success) throw new Error("The plan change response was incomplete.");
   return parsed.data;

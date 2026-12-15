@@ -219,9 +219,11 @@ retired keys.
   (one per organization), and paying sets `plan: { tier: "enterprise", source:
   "stripe" }`. The subscription's price decides its plan, so a workspace
   switches between Team and Enterprise in place: `GET /v1/billing/plan/change`
-  previews the prorated amount and `POST` applies it, charging or crediting
-  the difference now. A subscription on a price Den doesn't know (a custom
-  contract price) can't be switched this way.
+  previews the amount due after existing balances and any new credit. `POST`
+  sends back `plan`, `people`, `prorationDate`, `amountDueNow` and `creditAmount`.
+  Den rechecks the quote at the same timestamp and refuses changes in amount,
+  headcount or billing period, or previews older than five minutes. Zero-seat
+  subscriptions and unknown prices (such as custom contracts) cannot switch.
 - **Enterprise by contract:** set by a platform admin in `/admin` ›
   organization › Billing (or `den_update_org_plan`): seats and an optional,
   display-only end date. OpenWork invoices it outside OpenWork. Its `manual` or

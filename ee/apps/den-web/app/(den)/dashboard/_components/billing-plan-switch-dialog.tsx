@@ -10,9 +10,8 @@ import { previewPlanChange, type PlanChangePreview, type PlanCheckoutTier } from
 import { planName } from "../../_lib/plan-display";
 
 export function planSwitchDueLabel(preview: PlanChangePreview): string {
-  const amount = formatMoneyMinor(Math.abs(preview.amountDueNow), preview.currency);
-  if (preview.amountDueNow > 0) return `${amount} is charged now for the rest of this billing period.`;
-  if (preview.amountDueNow < 0) return `${amount} is credited to your next invoice for the rest of this billing period.`;
+  if (preview.amountDueNow > 0) return `${formatMoneyMinor(preview.amountDueNow, preview.currency)} is due now after applying your account balance.`;
+  if (preview.creditAmount > 0) return `${formatMoneyMinor(preview.creditAmount, preview.currency)} will be added to your account credit.`;
   return "Nothing is charged now.";
 }
 
@@ -30,7 +29,7 @@ export function BillingPlanSwitchDialog({
 }: {
   plan: PlanCheckoutTier;
   onCancel: () => void;
-  onConfirm: () => Promise<void>;
+  onConfirm: (preview: PlanChangePreview) => Promise<void>;
 }) {
   const [preview, setPreview] = useState<PlanChangePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -45,10 +44,11 @@ export function BillingPlanSwitchDialog({
   }, [plan]);
 
   async function confirm() {
+    if (!preview || preview.plan !== plan || busy) return;
     setBusy(true);
     setError(null);
     try {
-      await onConfirm();
+      await onConfirm(preview);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : `Could not switch to ${planName(plan)}.`);
       setBusy(false);

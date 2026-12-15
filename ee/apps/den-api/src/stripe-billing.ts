@@ -32,6 +32,7 @@ import {
   type BillingNotConfiguredProduct,
   type BillingPlans,
   type BillingPlanSummary,
+  type PlanChangeConfirmation,
   type PlanChangePreview,
   type PlanChangeResult,
   type PlanCheckoutTier,
@@ -43,8 +44,10 @@ import {
   planPriceId,
   planTierForSubscription,
   reconcileOrganizationPlan,
+  seatPlanPricing,
   type PlanPriceIds,
 } from "./billing-plans.js"
+import { applyCardSwitch, PlanChangeError, quoteCardSwitch } from "./stripe-plan-change.js"
 import { normalizeUserCount, OPENWORK_WEB_QUANTITY_DEFINITION, type OrganizationBillingQuantities } from "./billing-quantities.js"
 import { billingUserCondition, getOrganizationBillingQuantities } from "./billing-users.js"
 import { getOrganizationPlanState } from "./organization-plan-state.js"
@@ -1320,18 +1323,6 @@ export function billingPlanOffers(): BillingPlans {
   }
 }
 
-export type PlanChangeRefusal = "no_plan_subscription" | "payment_pending" | "same_plan" | "unknown_plan_price"
-
-export class PlanChangeError extends Error {
-  readonly reason: PlanChangeRefusal
-
-  constructor(reason: PlanChangeRefusal) {
-    super(`stripe_plan_change_${reason}`)
-    this.name = "PlanChangeError"
-    this.reason = reason
-  }
-}
-
 async function currentCardPlan(organizationId: OrgId) {
   const row = await findSeatSubscriptionByOrg(organizationId, db.$primary)
   if (!row?.stripe_subscription_id || !ONGOING_STATUSES.has(row.status)) throw new PlanChangeError("no_plan_subscription")
@@ -1353,47 +1344,37 @@ async function cardPlanChange(input: { organizationId: OrgId; plan: PlanCheckout
   const priceId = requirePlanPriceId(input.plan)
   const current = await currentCardPlan(input.organizationId)
   if (current.from === input.plan) throw new PlanChangeError("same_plan")
-  return { ...current, priceId }
+  const change = { customer: customerIdFromSubscription(current.subscription), subscription: current.subscription.id, item: current.item, priceId }
+  return { ...current, change }
 }
 
 export async function previewPlanChange(input: { organizationId: OrgId; plan: PlanCheckoutTier }): Promise<PlanChangePreview> {
-  const { subscription, item, from, priceId } = await cardPlanChange(input)
-  const people = item.quantity ?? 0
-  const invoice = await stripe().invoices.createPreview({
-    customer: customerIdFromSubscription(subscription),
-    subscription: subscription.id,
-    subscription_details: {
-      items: [{ id: item.id, price: priceId, quantity: people }],
-      proration_behavior: "always_invoice",
-    },
-  })
+  const { subscription, item, from, change } = await cardPlanChange(input)
+  const { amounts } = await quoteCardSwitch(stripe(), change)
+  const { people } = amounts
   const unitAmount = planUnitAmount(input.plan)
   const previousUnitAmount = item.price.unit_amount ?? planUnitAmount(from)
   const nextChargeAt = subscriptionPeriod(subscription, item).end
   return {
     from,
     plan: input.plan,
-    people,
+    ...amounts,
     unitAmount,
     monthlyTotal: people * unitAmount,
     previousMonthlyTotal: people * previousUnitAmount,
-    amountDueNow: invoice.total,
     currency: PLAN_CURRENCY,
     interval: PLAN_INTERVAL,
     nextChargeAt: nextChargeAt ? nextChargeAt.toISOString() : null,
   }
 }
 
-export async function changePlan(input: { organizationId: OrgId; plan: PlanCheckoutTier }): Promise<PlanChangeResult> {
-  const { subscription, item, priceId } = await cardPlanChange(input)
-  const updated = await stripe().subscriptions.update(subscription.id, {
-    items: [{ id: item.id, price: priceId, quantity: item.quantity ?? 0 }],
-    proration_behavior: "always_invoice",
-    payment_behavior: "pending_if_incomplete",
-  })
+export async function changePlan(input: PlanChangeConfirmation & { organizationId: OrgId }): Promise<PlanChangeResult> {
+  const { change } = await cardPlanChange(input)
+  const updated = await applyCardSwitch(stripe(), change, input)
   await upsertOrgSubscriptionFromStripe(updated)
-  const state = await getOrganizationPlanState(input.organizationId)
-  return { plan: state?.tier ?? "free", pendingPayment: Boolean(updated.pending_update) }
+  const [organization] = await db.$primary.select({ metadata: OrganizationTable.metadata })
+    .from(OrganizationTable).where(eq(OrganizationTable.id, input.organizationId)).limit(1)
+  return { plan: parseOrganizationPlan(organization?.metadata).tier, pendingPayment: Boolean(updated.pending_update) }
 }
 
 export async function getSeatPlanQuote(input: { organizationId: OrgId; currentCount: number }): Promise<SeatPlanQuote> {
@@ -1463,11 +1444,10 @@ export async function getOrgBillingSummary(input: {
       portalUrl,
       subscription: serializeSubscription(row),
       seats: {
-        configured: Boolean(env.stripe.secretKey && env.stripe.seatPriceId),
-        priceId: env.stripe.seatPriceId ?? null,
-        unitAmount: 1000,
-        currency: "usd",
-        interval: "month",
+        configured: isBillingProductConfigured(hasActiveSeatSubscription && seatRow?.stripe_price_id === env.stripe.enterprisePriceId ? "enterprise" : "team"),
+        ...seatPlanPricing(hasActiveSeatSubscription ? seatRow?.stripe_price_id ?? null : null, planPrices()),
+        currency: PLAN_CURRENCY,
+        interval: PLAN_INTERVAL,
         freeSeatCount: quantities.seats.free,
         seatsFreeAdditional: quantities.seats.additionalFree,
         billableSeatCount: quantities.seats.chargeable,

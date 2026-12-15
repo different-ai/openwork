@@ -123,7 +123,7 @@ export function BillingPlanCard({
   const currentOffer = plans[currentTier ?? "team"];
   const billedPeople = seatQuantity ?? plan.people;
   const adminSetUsage = planUsageLabel(plan);
-  const switchTarget: PlanCheckoutTier | null = paidByStripe
+  const switchTarget: PlanCheckoutTier | null = paidByStripe && billedPeople > 0
     ? currentTier === "team" && enterpriseSold ? "enterprise" : currentTier === "enterprise" && teamSold ? "team" : null
     : null;
   const enterprisePrimary = requestedPlan === "enterprise";

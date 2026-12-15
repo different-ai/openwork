@@ -62,6 +62,11 @@ test("Enterprise paid by card is billed at $25 and can switch back to Team", () 
   assert.match(html, /data-testid="billing-plan-switch-team"/);
 });
 
+test("a zero-seat subscription never offers a $0 switch", () => {
+  const html = card(summary({ tier: "team", source: "stripe" }), bothSold, 0);
+  assert.doesNotMatch(html, /billing-plan-switch/);
+});
+
 test("a contract Enterprise plan offers no card switch", () => {
   const html = card(summary({ tier: "enterprise", source: "manual", userLimit: 20 }));
   assert.doesNotMatch(html, /billing-plan-switch/);
@@ -77,9 +82,9 @@ test("upgrade links carry the plan and a dashboard path to come back to", () => 
 });
 
 test("the switch dialog says what is charged or credited now", () => {
-  const preview = { from: "team", plan: "enterprise", people: 6, unitAmount: 2500, monthlyTotal: 15000, previousMonthlyTotal: 6000, amountDueNow: 4500, currency: "usd", interval: "month", nextChargeAt: null } as const;
-  assert.equal(planSwitchDueLabel(preview), "$45.00 is charged now for the rest of this billing period.");
-  assert.equal(planSwitchDueLabel({ ...preview, amountDueNow: -4500 }), "$45.00 is credited to your next invoice for the rest of this billing period.");
+  const preview = { from: "team", plan: "enterprise", people: 6, unitAmount: 2500, monthlyTotal: 15000, previousMonthlyTotal: 6000, prorationDate: 1800000000, creditAmount: 0, amountDueNow: 4500, currency: "usd", interval: "month", nextChargeAt: null } as const;
+  assert.equal(planSwitchDueLabel(preview), "$45.00 is due now after applying your account balance.");
+  assert.equal(planSwitchDueLabel({ ...preview, amountDueNow: 0, creditAmount: 4500 }), "$45.00 will be added to your account credit.");
   assert.equal(planSwitchDueLabel({ ...preview, amountDueNow: 0 }), "Nothing is charged now.");
 });
 
@@ -89,12 +94,12 @@ test("plan switch calls preview with GET and switch with POST", async () => {
     calls.push({ path, method: init.method, body: init.body });
     return { response: new Response(null, { status: 200 }), payload };
   };
-  const preview = await previewPlanChange("enterprise", reply({ from: "team", plan: "enterprise", people: 2, unitAmount: 2500, monthlyTotal: 5000, previousMonthlyTotal: 2000, amountDueNow: 1500, currency: "usd", interval: "month", nextChargeAt: null }));
+  const preview = await previewPlanChange("enterprise", reply({ from: "team", plan: "enterprise", people: 2, unitAmount: 2500, monthlyTotal: 5000, previousMonthlyTotal: 2000, prorationDate: 1800000000, creditAmount: 0, amountDueNow: 1500, currency: "usd", interval: "month", nextChargeAt: null }));
   assert.equal(preview.amountDueNow, 1500);
-  const result = await changePlan("enterprise", reply({ plan: "enterprise", pendingPayment: false }));
+  const result = await changePlan(preview, reply({ plan: "enterprise", pendingPayment: false }));
   assert.equal(result.plan, "enterprise");
   assert.deepEqual(calls, [
     { path: "/v1/billing/plan/change?plan=enterprise", method: "GET", body: undefined },
-    { path: "/v1/billing/plan/change", method: "POST", body: JSON.stringify({ plan: "enterprise" }) },
+    { path: "/v1/billing/plan/change", method: "POST", body: JSON.stringify({ plan: "enterprise", prorationDate: 1800000000, people: 2, amountDueNow: 1500, creditAmount: 0 }) },
   ]);
 });
