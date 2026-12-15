@@ -41,7 +41,7 @@ Providers where each person signs in with their own account are never checked wi
 Installation administrators see each service and how long its check took:
 
 - **OpenWork server**: version, when it started and how long it took to start.
-- **Database**: a real query.
+- **Database**: a query that checks basic connectivity, not compatibility.
 - **AI Gateway**, **Headless runner**, **Workbot**: authenticated health checks. Resumable answers appear as a detail of the headless runner.
 - **Email**: OpenWork signs in to your SMTP server, or checks that your Resend key works and the `EMAIL_FROM` domain is verified. No message is sent.
 
@@ -53,11 +53,11 @@ Before digging into logs, note when the installation last worked and when sympto
 
 ### Check database compatibility
 
-`/ready` can return `200` even when the database is incompatible. Its database check runs `SELECT 1` to confirm basic connectivity, not engine, time zone or text compatibility.
+The OpenWork server's `/ready` can return `200` and the **Database** check above can pass even when the database is incompatible. Both run `SELECT 1` to confirm basic connectivity, not engine, time zone or text compatibility.
 
 Run the relevant read-only queries locally with the OpenWork database selected. For session settings, check the connection used by the OpenWork server. If you can only check a separate admin connection, treat the application's session settings as unknown.
 
-1. **Engine and version.** Check the engine that actually answers, such as MySQL or MariaDB, and compare its major and minor version with the requirements for your OpenWork release. Don't assume that engines labeled MySQL-compatible are interchangeable.
+1. **Engine and version.** Check the engine that actually answers, such as MySQL or MariaDB, and compare its major and minor version with the [self-host requirements](/start-here/self-host) and any migration requirements for your OpenWork release. Don't assume that engines labeled MySQL-compatible are interchangeable. For example, the [Gateway upgrade guide](/self-host/gateway-upgrade) describes a migration that doesn't accept MariaDB or TiDB.
 
    ```sql
    SELECT VERSION();
@@ -66,8 +66,11 @@ Run the relevant read-only queries locally with the OpenWork database selected. 
 2. **Session time zone.** Compare the session setting and `NOW()` with UTC. The database session can use a different time zone even when the OpenWork host uses UTC. That difference can affect time-sensitive queries, including token expiry checks. A matching clock reading now doesn't prove the session always uses UTC.
 
    ```sql
-   SELECT @@global.time_zone, @@session.time_zone, NOW(), UTC_TIMESTAMP();
+   SELECT @@global.time_zone, @@session.time_zone, @@system_time_zone,
+          NOW(), UTC_TIMESTAMP();
    ```
+
+   If the session setting is `SYSTEM`, the database server uses its operating system's time zone (`@@system_time_zone`).
 
 3. **Character set and collation.** Check that the database and connection use `utf8mb4`, then inspect the character sets and collations of existing columns. A default doesn't change existing columns: a legacy character set can reject four-byte Unicode characters even when `/ready` passes. Collation controls how text is compared, so columns using the same character set can still compare text differently.
 
@@ -81,7 +84,11 @@ Run the relevant read-only queries locally with the OpenWork database selected. 
    GROUP BY CHARACTER_SET_NAME, COLLATION_NAME;
    ```
 
+   `@@character_set_client`, `@@character_set_connection` and `@@collation_connection` describe the session that ran the query. Values from an admin session don't tell you what OpenWork's connection uses.
+
    Look for any group whose character set isn't `utf8mb4`. If your account can't inspect all relevant columns, report the check as incomplete, not passed.
+
+   You can also check the OpenWork server's startup logs without running SQL. The warning `database columns cannot store emoji; keeping emoji by folding them` means at least one column checked at startup doesn't use `utf8mb4`. Follow the database migration procedure for your release to convert those columns. No warning doesn't mean all columns were checked.
 
 If you share the database results with Support, share only the engine and version, time zone setting, and counts or check results. Don't share `DATABASE_URL`, credentials, hostnames, schema or column names, or table data.
 
