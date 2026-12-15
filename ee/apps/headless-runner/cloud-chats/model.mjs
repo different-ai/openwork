@@ -1,3 +1,5 @@
+import { callbackHeaders } from "./den-callback.mjs"
+
 const providerID = "openwork"
 const loopback = new Set(["127.0.0.1", "[::1]", "localhost"])
 
@@ -14,16 +16,9 @@ function modelRoute(env, owner) {
     return { baseURL: base.href.replace(/\/+$/, ""), headers: { authorization: `Bearer ${apiKey}` } }
   }
 
-  const token = env.OPENWORK_CHAT_DEN_TOKEN
-  const base = URL.parse(env.OPENWORK_CHAT_DEN_URL ?? "")
-  if (!base || !["http:", "https:"].includes(base.protocol) || base.hostname !== "127.0.0.1" || base.href !== `${base.origin}/` ||
-      !token || !/^[!-~]+$/.test(token) || !owner || !/^[a-zA-Z0-9_-]+:[a-zA-Z0-9_-]+$/.test(owner)) {
-    throw new Error("Cloud chat model configuration is incomplete")
-  }
-  return {
-    baseURL: `${base.origin}/v1/internal/cloud-chats`,
-    headers: { authorization: `Bearer ${token}`, "x-openwork-chat-owner": owner },
-  }
+  const headers = callbackHeaders(env, owner)
+  if (!headers) throw new Error("Cloud chat model configuration is incomplete")
+  return { baseURL: `${new URL(env.OPENWORK_CHAT_DEN_URL).origin}/v1/internal/cloud-chats`, headers }
 }
 
 export function modelOptions(env, owner) {

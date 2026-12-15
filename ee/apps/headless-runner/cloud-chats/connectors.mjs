@@ -1,9 +1,9 @@
 import { Plugin } from "@opencode/plugin"
+import { callbackHeaders } from "./den-callback.mjs"
 
 const permission = "openwork.cloud.connector"
 const namePattern = /^mcp:[\w-]{1,128}:[\w.-]{1,128}$/
 const digestPattern = /^sha256:[a-f0-9]{64}$/
-const ownerPattern = /^[\w-]{1,128}:[\w-]{1,128}$/
 const textResult = (text) => ({ content: [{ type: "text", text }] })
 const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
 
@@ -31,12 +31,11 @@ const callTool = {
 
 export function connectorPlugin(env, owner, fetcher = globalThis.fetch) {
   const base = URL.parse(env.OPENWORK_CHAT_DEN_URL ?? "")
-  const token = env.OPENWORK_CHAT_DEN_TOKEN
+  const headers = callbackHeaders(env, owner)
   return Plugin.define({
     id: "openwork-chat-connectors",
     async setup(ctx) {
-      if (!base || !["http:", "https:"].includes(base.protocol) || base.hostname !== "127.0.0.1" ||
-          base.href !== `${base.origin}/` || !token || !/^[!-~]+$/.test(token) || !ownerPattern.test(owner ?? "")) return
+      if (!base || !headers) return
       const endpoint = `${base.origin}/v1/internal/cloud-chats/mcp`
       await ctx.permission.hook("evaluate", (event) => {
         if (event.action === permission && event.effect === "allow") event.effect = "ask"
@@ -56,7 +55,7 @@ export function connectorPlugin(env, owner, fetcher = globalThis.fetch) {
         signal.throwIfAborted()
         const result = await fetcher(endpoint, {
           method: "POST", redirect: "manual", signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
-          headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "x-openwork-chat-owner": owner },
+          headers: { "content-type": "application/json", ...headers },
           body,
         }).then(async (response) => ({ ok: response.ok, data: await response.json() })).catch(() => null)
         signal.throwIfAborted()

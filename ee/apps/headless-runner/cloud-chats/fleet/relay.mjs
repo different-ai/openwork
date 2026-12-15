@@ -1,0 +1,46 @@
+import { createServer } from "node:http"
+import { Readable } from "node:stream"
+import { pipeline } from "node:stream/promises"
+
+const routes = new Set(["GET /computers", "POST /execute", "POST /chat/completions", "POST /mcp"])
+const prefix = "/v1/internal/cloud-chats"
+
+export function denOrigin(address) {
+  if (!/^api-private(?:-[a-z0-9]{4,12})?:10000$/.test(address ?? "")) throw new Error("Expected the private Den API address.")
+  return `http://${address}`
+}
+
+export function callbackRelay({ origin, token, org, request = fetch }) {
+  if (!/^org_[0-9a-z]{26}$/.test(org ?? "") || !/^[0-9a-f]{64}$/.test(token ?? "")) throw new Error("Invalid Cloud chat service configuration.")
+  return createServer({ maxHeaderSize: 8192 }, async (req, res) => {
+    const owner = req.headers["x-openwork-chat-owner"]
+    const path = req.url?.startsWith(prefix) ? req.url.slice(prefix.length) : ""
+    if (req.socket.remoteAddress !== "127.0.0.1" || !routes.has(`${req.method} ${path}`) ||
+        req.headers.origin || req.headers.cookie || req.headers.authorization || req.headers["x-openwork-chat-relay"] !== "1" ||
+        typeof owner !== "string" || !owner.startsWith(`${org}:`) || !/^org_[0-9a-z]{26}:usr_[0-9a-z]{26}$/.test(owner)) {
+      res.writeHead(403).end()
+      return
+    }
+    const controller = new AbortController()
+    res.once("close", () => controller.abort())
+    try {
+      const response = await request(`${origin}${prefix}${path}`, {
+        method: req.method, redirect: "manual", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]),
+        headers: { authorization: `Bearer ${token}`, "x-openwork-chat-owner": owner, "content-type": "application/json", accept: "application/json, text/event-stream" },
+        ...(req.method === "POST" ? { body: Readable.toWeb(req), duplex: "half" } : {}),
+      })
+      const type = response.headers.get("content-type")?.split(";", 1)[0]?.trim()
+      if ((response.status >= 300 && response.status < 400) || !["application/json", "text/event-stream"].includes(type)) {
+        await response.body?.cancel()
+        res.writeHead(502).end()
+        return
+      }
+      res.writeHead(response.status, { "content-type": type, "cache-control": "no-store" })
+      if (!response.body) return res.end()
+      await pipeline(Readable.fromWeb(response.body), res)
+    } catch {
+      if (!res.headersSent) res.writeHead(503).end()
+      else res.destroy()
+    }
+  })
+}
