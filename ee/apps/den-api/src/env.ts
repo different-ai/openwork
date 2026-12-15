@@ -674,6 +674,7 @@ export const env = {
   stripe: {
     secretKey: optionalString(parsed.STRIPE_SECRET_KEY),
     webhookSecret: optionalString(parsed.STRIPE_WEBHOOK_SECRET),
+    ...(parsed.STRIPE_ENTERPRISE_ALERT_SLACK_WEBHOOK ? { enterpriseAlertWebhook: optionalString(parsed.STRIPE_ENTERPRISE_ALERT_SLACK_WEBHOOK) } : {}),
     inferencePriceId: optionalString(parsed.STRIPE_INFERENCE_PRICE_ID),
     seatPriceId: optionalString(parsed.STRIPE_SEAT_PRICE_ID),
     enterprisePriceId: optionalString(parsed.STRIPE_ENTERPRISE_CARD_PRICE_ID),

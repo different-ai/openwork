@@ -1603,6 +1603,18 @@ export const cache = {
       } catch {}
     },
   },
+  billingAlerts: {
+    async claim(key: string) {
+      if (!activeRedisClient?.eval) throw new Error("billing_alert_cache_unavailable")
+      return await activeRedisClient.eval(
+        "if redis.call('set', KEYS[1], '1', 'EX', ARGV[1], 'NX') then return 1 else return 0 end",
+        1, `billing:failed-invoice:${key}`, 7 * 86400,
+      ) === 1
+    },
+    async release(key: string) {
+      await activeRedisClient?.del(`billing:failed-invoice:${key}`)
+    },
+  },
   skillZipTickets: {
     async claim(nonce: string, ttlSeconds: number): Promise<boolean> {
       if (!activeRedisClient?.eval || !/^[A-Za-z0-9_-]{24}$/.test(nonce)) return true
