@@ -18,6 +18,7 @@ import { useComposerStateStore } from "../src/react-app/domains/session/surface/
 import { t } from "../src/i18n"
 import { cloudSessionDraftScope } from "../src/react-app/domains/session/sync/draft-store"
 import { CloudChatWeb } from "../src/react-app/shell/cloud-chat-web"
+import { ShellConfigProvider } from "../src/react-app/shell/shell-config"
 
 const ownsDom = !GlobalRegistrator.isRegistered
 if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" })
@@ -111,7 +112,7 @@ function fixture() {
           <DenAuthContext.Provider value={{ verifiedIdentity: account, user: null, status: "signed_in", isSignedIn: true, error: null, refresh: async () => {} }}>
             <PlatformProvider value={createDefaultPlatform()}>
               <MemoryRouter key={routerKey} initialEntries={[path]}>
-                <DesktopConfigProvider><LocalProvider><TooltipProvider><CloudChatWeb /></TooltipProvider></LocalProvider></DesktopConfigProvider>
+                <DesktopConfigProvider><LocalProvider><ShellConfigProvider><TooltipProvider><CloudChatWeb /></TooltipProvider></ShellConfigProvider></LocalProvider></DesktopConfigProvider>
                 <TestLocation />
               </MemoryRouter>
             </PlatformProvider>

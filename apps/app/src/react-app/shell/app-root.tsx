@@ -61,7 +61,7 @@ import { OpenworkContextPublisher } from "./openwork-context-publisher";
 import { SessionRoute } from "./session-route";
 import { DesktopUpdaterProvider, useDesktopUpdater } from "../domains/settings/state/desktop-updater-provider";
 import { SettingsRoute } from "./settings-route";
-import { ShellConfigProvider } from "./shell-config";
+import { AppProviders, type AppRuntime } from "./providers";
 import { WelcomeRoute } from "./welcome-route";
 import { readOrgSelectionPending } from "../../app/lib/den-sign-in-intent";
 import { readSignInReturnTarget, resolvePostHandoffRoute, shouldHandleSignInReturnAttempt } from "../../app/lib/den-sign-in-return";
@@ -472,23 +472,30 @@ function DesktopSigninPage() {
 }
 
 export function AppRoot() {
+  const location = useLocation();
+  const cloud = cloudChatWebLocation(location);
+  if (cloud && location.pathname !== cloud.pathname) return <Navigate to={cloud} replace />;
+  const runtime: AppRuntime = cloud ? "durable" : "workspace";
+  return <AppProviders runtime={runtime}><AppViewport runtime={runtime} /></AppProviders>;
+}
+
+function AppViewport({ runtime }: { runtime: AppRuntime }) {
   useDesktopFontZoomBehavior();
   useVisualViewportInset();
-  const location = useLocation();
-  const cloudChats = cloudChatWebLocation(location);
-  if (cloudChats) {
-    if (location.pathname !== cloudChats.pathname) return <Navigate to={cloudChats} replace />;
-    return (
-      <OpenworkControlProvider>
-        <OpenworkRouteControlActions />
-        <DenAuthControlActions />
-        <EnterpriseActivationGate>
-          <CloudChatWeb />
-        </EnterpriseActivationGate>
-      </OpenworkControlProvider>
-    );
-  }
-  return <WorkspaceAppRoot />;
+  return runtime === "durable" ? <AppControls><CloudChatWeb /></AppControls> : <WorkspaceAppRoot />;
+}
+
+function AppControls({ children, workspace = false }: { children: ReactNode; workspace?: boolean }) {
+  return (
+    <OpenworkControlProvider>
+      <OpenworkRouteControlActions />
+      {workspace ? <ChatDeepLinkListener /> : null}
+      {workspace ? <OpenworkContextPublisher /> : null}
+      <DenAuthControlActions />
+      {workspace ? <BrandThemeControlActions /> : null}
+      <EnterpriseActivationGate>{children}</EnterpriseActivationGate>
+    </OpenworkControlProvider>
+  );
 }
 
 function WorkspaceAppRoot() {
@@ -518,15 +525,8 @@ function WorkspaceAppRoot() {
     <>
       <DevProfiler id="AppRoot">
         <DesktopUpdaterProvider>
-        <ShellConfigProvider>
         <AppMenuProvider>
-        <OpenworkControlProvider>
-          <OpenworkRouteControlActions />
-          <ChatDeepLinkListener />
-          <OpenworkContextPublisher />
-          <DenAuthControlActions />
-          <BrandThemeControlActions />
-          <EnterpriseActivationGate>
+          <AppControls workspace>
             <DenSigninGate>
               <OpenWorkWebAccessGate>
                 <CloudWorkspaceStatusProvider>
@@ -652,10 +652,8 @@ function WorkspaceAppRoot() {
                 </CloudWorkspaceStatusProvider>
               </OpenWorkWebAccessGate>
             </DenSigninGate>
-          </EnterpriseActivationGate>
-        </OpenworkControlProvider>
+          </AppControls>
         </AppMenuProvider>
-        </ShellConfigProvider>
         </DesktopUpdaterProvider>
       </DevProfiler>
       <NewProvidersListener />

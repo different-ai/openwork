@@ -35,7 +35,6 @@ import { RemoteSessionHeader, RemoteSessionSurface } from "../domains/session/re
 import { useFollowRemoteThread, useRemoteThreadStore } from "../domains/session/remote-threads/remote-thread-store"
 import { useRemoteHelperScope } from "../domains/session/remote-threads/use-remote-helper-scope"
 import { useCommandPaletteShortcut } from "./use-shell-shortcuts"
-import { ShellConfigProvider } from "./shell-config"
 import { useComposerStateStore } from "../domains/session/surface/composer-state-store"
 
 const CLOUD_CHATS_PATH = "/cloud-chats"
@@ -210,7 +209,7 @@ function CloudChatWebAccess({ org, scope, client, signOut }: { org: string; scop
   )
   return (
     <SidebarProvider className="h-dvh min-h-0 overflow-hidden max-lg:fixed max-lg:inset-x-0 max-lg:top-[var(--chat-viewport-top,0px)] max-lg:h-[var(--chat-viewport-height,100dvh)]">
-      <ShellConfigProvider><CloudChatLayout org={org} scope={scope} client={client} signOut={signOut} /></ShellConfigProvider>
+      <CloudChatLayout org={org} scope={scope} client={client} signOut={signOut} />
     </SidebarProvider>
   )
 }
