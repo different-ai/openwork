@@ -45,9 +45,15 @@ function ruleMode(value: unknown, now: number): z.infer<typeof budgetMode> | "in
 }
 
 function completeList(body: z.infer<typeof budgetList>, headers: Headers) {
-  if (headers.has("link") || headers.has("x-next-page") || headers.has("content-range")) return false
+  const pagingHeaders = [
+    "link", "content-range", "x-next-page", "x-next-cursor", "x-next-page-token", "x-next-token", "x-continuation-token",
+    "x-has-more", "x-pagination", "x-total-pages", "x-page", "x-page-size", "x-page-count", "x-page-token",
+  ]
+  if (pagingHeaders.some((name) => headers.has(name))) return false
   if (Object.keys(body).some((key) => key !== "data" && key !== "pagination")) return false
-  if (body.pagination === undefined) return true
+  const total = headers.get("x-total-count")
+  if (total !== null && (!/^\d+$/.test(total) || Number(total) !== body.data.length)) return false
+  if (body.pagination === undefined) return total !== null
   const parsed = page.safeParse(body.pagination)
   return parsed.success && parsed.data.total === body.data.length
 }

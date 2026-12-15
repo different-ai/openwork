@@ -125,7 +125,7 @@ export const trueFoundryPriceStatus = { priced: "Priced", unpriced: "No price", 
 export const trueFoundryPriceSource = { public_catalog: "Public list price", private_manifest: "TrueFoundry contract rate", mixed: "Public and contract rates", none: "" } satisfies Record<GatewayTrueFoundryModelPricing["source"], string>;
 export const trueFoundryPriceFreshness = { current: "Current", cached: "Last verified price", expired: "Price expired", unknown: "Not verified" } satisfies Record<GatewayTrueFoundryModelPricing["freshness"], string>;
 export const trueFoundryPriceReason = {
-  rate_missing: "No verified rate", private_unsupported: "Contract rate not supported", route_unverified: "Missing verified prices for routing",
+  rate_missing: "", private_unsupported: "Contract rate not supported", route_unverified: "Missing verified prices for routing",
   different_rates: "", cache_expired: "",
 } satisfies Record<NonNullable<GatewayTrueFoundryModelPricing["reason"]>, string>;
 

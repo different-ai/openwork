@@ -25,14 +25,13 @@ export function BudgetPresenceRow({ result, portalUrl }: { result: TrueFoundryBu
   const check = portalUrl ? <a href={portalUrl} target="_blank" rel="noreferrer" className="underline underline-offset-2">Check budgets in TrueFoundry</a> : "Check budgets in TrueFoundry";
   let summary: string;
   if (result.status === "unavailable") {
-    const reason = { denied: "access denied", timeout: "check timed out", key_missing: "admin key missing", invalid_response: "response not recognized", request_failed: "check failed" }[result.reason];
-    summary = result.reason === "key_missing" ? "Replace the admin key to check TrueFoundry budgets." : `TrueFoundry budgets not verified (${reason}).`;
+    summary = { denied: "TrueFoundry denied access to budget rules.", timeout: "The budget check timed out.", key_missing: "Replace the admin key to check budget rules.", invalid_response: "TrueFoundry returned an unrecognized budget response.", request_failed: "Could not check budget rules." }[result.reason];
   } else {
     const counts = [result.enforce ? `${result.enforce} enforcing` : "", result.soft_enforce ? `${result.soft_enforce} conditionally enforcing` : "", result.audit ? `${result.audit} monitoring only` : ""].filter(Boolean);
     const counted = counts.length ? `Rules found: ${counts.join(", ")}. ` : "";
     if (result.status === "partial") {
-      const unverified = result.unverified ? ` ${result.unverified} ${result.unverified === 1 ? "rule not verified" : "rules not verified"}.` : "";
-      summary = `${counted}${result.completeList ? "Not all rules were verified." : "The rule list is incomplete."}${unverified} A spending cap is not confirmed.`;
+      const unverified = result.unverified ? `${result.unverified} ${result.unverified === 1 ? "rule not verified" : "rules not verified"}. ` : "";
+      summary = `${counted}${result.completeList ? "" : "The rule list is incomplete. "}${unverified}A spending cap is not confirmed.`;
     } else if (!result.enforce && !result.soft_enforce) {
       summary = `${counted}No active rule enforces a budget. Switching off OpenWork limits will leave this connection without a spending cap.`;
     } else {

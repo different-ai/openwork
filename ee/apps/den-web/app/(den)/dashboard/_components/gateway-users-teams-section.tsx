@@ -71,7 +71,7 @@ export function DirectoryLimits({ policies, subject, providers, teams, each }: {
   const hasProviderScope = scopes.some(({ coverage, limit: scoped }) => coverage || scoped.windows.length);
   const summary = !limit.windows.length && hasProviderScope ? "No default OpenWork limit" : limitSummary(limit, each);
   return <>
-    <span className={`text-[color:var(--dls-text-primary)] ${summary === "No limit" ? MUTED : ""}`}>{summary}</span>
+    <span className={summary === "No limit" ? MUTED : "text-[color:var(--dls-text-primary)]"}>{summary}</span>
     {source ? <span className={`text-[12px] leading-4 ${MUTED}`}>{source}</span> : null}
     {scopes.map(({ provider, coverage, limit: scoped }) => {
       if (!coverage && !scoped.windows.length) return null;

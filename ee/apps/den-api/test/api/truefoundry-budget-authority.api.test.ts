@@ -253,7 +253,7 @@ test("delegation requires acknowledgement without policies and probes only on ad
   assert.equal((await member("POST", check)).status, 403)
   assert.equal(calls.slice(before).filter((call) => call.endsWith("/budgets")).length, 0)
   for (const modes of [[], ["audit"], ["enforce", "audit", "soft_enforce"]]) {
-    budgetResponse = { body: { data: modes.map((mode) => ({ active: true, manifest: { mode, limits: { cost_per_day: 5 } } })) } }
+    budgetResponse = { body: { data: modes.map((mode) => ({ active: true, manifest: { mode, limits: { cost_per_day: 5 } } })), pagination: { offset: 0, total: modes.length } } }
     const verified = await admin("POST", check)
     assert.equal(verified.status, 200, summary(verified))
     assert.deepEqual(verified.body, { status: "checked", enforce: Number(modes.includes("enforce")), audit: Number(modes.includes("audit")), soft_enforce: Number(modes.includes("soft_enforce")) })
@@ -350,6 +350,24 @@ test("admin priced status matches Gateway before traffic for wide, reordered, le
   }
   assert.equal(coverage[1]?.status, "target_dependent")
   assert.deepEqual(coverage.map(({ freshness }) => freshness), ["current", "current", "current", "current", "cached", "expired", "unknown"])
+})
+
+test("budget checks never verify zero on a header-paginated or unverified first page", async () => {
+  const { checkTrueFoundryBudgetPresence } = await import("../../src/llm/truefoundry-budget-check.js")
+  const checked = { status: "checked", enforce: 0, audit: 0, soft_enforce: 0 }
+  const partial = { ...checked, status: "partial", unverified: 0, completeList: false }
+  const firstPageHeaders: Record<string, string>[] = [
+    {}, { "X-Total-Count": "2", "X-Next-Cursor": "more" }, { "X-Total-Count": "2" },
+    { Link: "</api/svc/v1/llm-gateway/budgets?page=2>; rel=next" }, { "X-Next-Page": "2" },
+    { "X-Next-Cursor": "more" }, { "Content-Range": "items */2" }, { "X-Total-Count": "0, 2" },
+  ]
+  for (const headers of firstPageHeaders) {
+    assert.deepEqual(await checkTrueFoundryBudgetPresence(upstream.url, adminKey, async () => Response.json({ data: [] }, { headers })), partial)
+  }
+  const empty = { data: [], pagination: { total: 0, offset: 0, hasMore: false } }
+  assert.deepEqual(await checkTrueFoundryBudgetPresence(upstream.url, adminKey, async () => Response.json(empty, { headers: { "X-Total-Count": "2" } })), partial)
+  assert.deepEqual(await checkTrueFoundryBudgetPresence(upstream.url, adminKey, async () => Response.json(empty)), checked)
+  assert.deepEqual(await checkTrueFoundryBudgetPresence(upstream.url, adminKey, async () => Response.json({ data: [] }, { headers: { "X-Total-Count": "0" } })), checked)
 })
 
 test("budget checks do not treat a timeout as zero rules", async () => {
