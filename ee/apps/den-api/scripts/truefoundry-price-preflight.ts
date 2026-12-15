@@ -19,7 +19,6 @@ async function preflight(path: string | undefined) {
   const now = Date.now()
   const age = now - Date.parse(input.capturedAt)
   if (age < 0 || age >= 15 * 60_000) throw new Error("snapshot expired")
-  // The fetch implementation is closed over the input and has no network path.
   const controlPlaneUrl = "https://control.example.test"
   const gatewayBaseUrl = "https://gateway.example.test"
   const client = createTrueFoundryClient({ controlPlaneUrl, gatewayBaseUrl }, async (resource, init) => {
@@ -59,8 +58,8 @@ async function preflight(path: string | undefined) {
   }).length
   const unpriced = catalog.filter((entry) => !hasTrueFoundryUpfrontPrice(entry)).length
   const hold = lost > 0 || changed > 0 || unpriced > 0 || discoveryWarning !== null
-  console.log(JSON.stringify({ decision: hold ? "hold" : "review", planned: catalog.length, originallyPriced: originallyPriced.length,
-    lost, changed, unpriced, discoveryWarning: discoveryWarning !== null }))
+  process.stdout.write(`${JSON.stringify({ decision: hold ? "hold" : "review", planned: catalog.length, originallyPriced: originallyPriced.length,
+    lost, changed, unpriced, discoveryWarning: discoveryWarning !== null })}\n`)
   if (hold) process.exitCode = 2
 }
 

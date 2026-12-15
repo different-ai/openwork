@@ -121,8 +121,6 @@ async function fetchModelsDevCatalog() {
     providersById: new Map(providers.map((provider) => [provider.id, provider])),
   }
 
-  // An empty publication must not start the successful refresh TTL. Catalog
-  // browsing may still use unpriced models from this response.
   if (hasModelsDevPricing(providers)) modelsDevCache = nextCache
   return nextCache
 }

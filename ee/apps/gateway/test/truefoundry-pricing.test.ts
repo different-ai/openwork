@@ -6,7 +6,7 @@ import type { GatewayAccessRow } from "../src/provider-access.js"
 import type { InferenceAuthVariables } from "../src/middleware/inference-auth.js"
 import type { OrganizationVariables } from "../src/middleware/org-context.js"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
-import { TRUEFOUNDRY_MAX_TOKEN_COUNTER } from "@openwork-ee/gateway-catalog/truefoundry"
+import { TRUEFOUNDRY_MAX_TOKEN_COUNTER, TRUEFOUNDRY_ROUTE_TARIFF_CHECK_VERSION } from "@openwork-ee/gateway-catalog/truefoundry"
 import { isGatewayUsageAccountable } from "../src/usage-limits.js"
 import {
   createAnthropicMessagesSseUsageParser, createOpenAiResponsesSseUsageParser,
@@ -174,8 +174,20 @@ test("hard-limit preflight returns 503 with zero dispatches for unverified rates
   const priceConfig = (input: number) => ({ privatePricing: { cost: { input, output: 2 } } })
   const target = { target: "openai/model-a", ...listedCost,
     pricingIdentity: { provider: "openai", nativeId: "model-a", hint: "openai", account: "openai" } }
+  const legacyPrivateRoute = { pricingProvenance: "integration", pricingVerifiedAt: now.getTime() - 1000,
+    pricingTargets: [{ target: "openai/model-a", pricingSource: "provider_manifest", ...priceConfig(1) }] }
+  const legacyRows = [{ id: modelId, name: modelId, config: legacyPrivateRoute }]
+  const { planTrueFoundryCatalog } = await import("../../den-api/src/llm/truefoundry.js")
+  const { catalog: afterTimeout } = await planTrueFoundryCatalog({
+    requireAdmin: async () => {},
+    listChatModels: async () => [{ id: modelId, virtual: true }],
+    listModelIntegrations: async () => ({ status: "unavailable", reason: "timeout" }),
+  }, "fixture-admin", async () => [], legacyRows, () => now.getTime())
   const unpriced = [
-    undefined, [], [{ id: modelId, config: listedCost }],
+    undefined, [],
+    legacyRows, afterTimeout,
+    [{ id: modelId, config: { ...legacyPrivateRoute, pricingDegraded: true } }],
+    [{ id: modelId, config: { ...legacyPrivateRoute, routeTariffCheckVersion: 0 } }], [{ id: modelId, config: listedCost }],
     [{ id: modelId, config: { legacyPricingEvidence: listedCost } }],
     [{ id: modelId, config: { ...listedCost, pricingSource: "private_unsupported" } }],
     [{ id: modelId, config: priceConfig(1e16) }],
@@ -190,10 +202,12 @@ test("hard-limit preflight returns 503 with zero dispatches for unverified rates
     assert.equal(response.headers.get("x-openwork-error-code"), "openwork_gateway_accounting_unavailable")
     assert.equal(dispatches, 0)
   }
-  truefoundry.upstream = [{ id: modelId, config: priceConfig(1) }]
-  assert.equal((await send()).status, 200)
-  assert.equal(dispatches, 1)
-  assert.equal(admissions, unpriced.length + 1)
+  for (const config of [priceConfig(1), { ...legacyPrivateRoute, routeTariffCheckVersion: TRUEFOUNDRY_ROUTE_TARIFF_CHECK_VERSION }]) {
+    truefoundry.upstream = [{ id: modelId, config }]
+    assert.equal((await send()).status, 200)
+  }
+  assert.equal(dispatches, 2)
+  assert.equal(admissions, unpriced.length + 2)
 })
 
 test("private flat rate is safely representable at the accounting bounds", () => {
@@ -213,7 +227,8 @@ test("valid direct and uniform private tariffs settle in micro-USD; reported zer
   const privatePricing = { cost: { input: 5, output: 12, cache_read: 2, cache_write: 15 } }
   const row = { privatePricing, pricingSource: "provider_manifest" }
   const modelId = privateAccounting.modelId
-  for (const config of [row, { pricingTargets: [{ target: "one/model", ...row }, { target: "two/model", ...row }] }]) {
+  for (const config of [row, { routeTariffCheckVersion: TRUEFOUNDRY_ROUTE_TARIFF_CHECK_VERSION,
+    pricingTargets: [{ target: "one/model", ...row }, { target: "two/model", ...row }] }]) {
     const pricing = savedTrueFoundryPrice(modelId, config)
     assert.equal(isGatewayUsageAccountable(privateAccounting, pricing), true)
     // 880 uncached input × 5 + 200 output × 12 + 100 read × 2 + 20 write × 15.

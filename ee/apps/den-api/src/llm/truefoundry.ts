@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto"
-import { isFreshTrueFoundryPricing, isTrueFoundryAzure, splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
+import { hasUncheckedTrueFoundryPrivateRoutePricing, isFreshTrueFoundryPricing, isTrueFoundryAzure, splitTrueFoundryModelId, TRUEFOUNDRY_ROUTE_TARIFF_CHECK_VERSION } from "@openwork-ee/gateway-catalog/truefoundry"
 import { createInferenceEgressFetch, validateInferenceUrl } from "@openwork-ee/gateway-upstreams"
 import { isDeepStrictEqual } from "node:util"
 import { hasModelsDevPrice, hasModelsDevPricing, type ModelsDevProvider } from "./models-dev.js"
@@ -497,8 +497,6 @@ export async function planTrueFoundryCatalog(
     const privateEvidence = source ? { pricingSource: source.pricingSource, ...(source.aliases.size ? { pricingAliases: [...source.aliases], pricingIdentities: [...source.aliases] } : {}) } : {}
     const unpricedDirect = () => previousConfig ? withoutTrueFoundryPricing(previousConfig)
       : trueFoundryModelConfig(id, azureAccount ? null : matchTrueFoundryModel(id, catalog), false)
-    // Legacy rates have no verified timestamp or native join. Keep the old
-    // amount only as migration evidence until independently corroborated.
     const priorLegacy = previousConfig?.legacyPricingEvidence
     const legacyCost = !knownVirtual && !source && previousConfig && (previousConfig.pricingProvenance == null || previousConfig.pricingProvenance === "legacy_corroborated")
       ? isRecord(priorLegacy) ? priorLegacy.cost : hasModelsDevPrice(previousConfig.cost) ? previousConfig.cost : undefined
@@ -527,7 +525,7 @@ export async function planTrueFoundryCatalog(
     if (discovery.status === "unavailable") {
       const saved = cached?.config
       if (cached && saved?.pricingProvenance === "integration" && !routePricingUnsupported && isFreshTrueFoundryPricing(saved.pricingVerifiedAt, verifiedAt)) {
-        if (knownVirtual && Array.isArray(saved.pricingTargets)) {
+        if (knownVirtual && Array.isArray(saved.pricingTargets) && !hasUncheckedTrueFoundryPrivateRoutePricing(saved)) {
           const pricingTargets: unknown[] = saved.pricingTargets.map((entry: unknown) => {
             if (!isRecord(entry) || entry.cost == null || canReuseTrueFoundryPublicPrice(entry, publication)) return entry
             const { pricingIdentity: _identity, ...target } = entry
@@ -561,6 +559,7 @@ export async function planTrueFoundryCatalog(
         }
       }
       config = trueFoundryVirtualModelConfig(id, targets, catalog, routePricingUnsupported)
+      if (integration?.kind === "virtual" && !routePricingUnsupported) config.routeTariffCheckVersion = TRUEFOUNDRY_ROUTE_TARIFF_CHECK_VERSION
       if (cached) {
         const found = new Set(targets.map(({ target }) => target))
         const privateTargetHistory = trueFoundryPrivateTargetHistory(cached.config).filter(({ target }) => !found.has(target) && !verifiedPublicReplacement(target))

@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util"
 import type { GatewayRequestProtocol } from "@openwork/types/den/gateway"
-import { isFreshTrueFoundryPricing, isTrueFoundryAzure, isTrueFoundryProviderId, readTrueFoundryPrivateRates, readTrueFoundryPublicIdentity, splitTrueFoundryModelId, TRUEFOUNDRY_MAX_TOKEN_COUNTER } from "@openwork-ee/gateway-catalog/truefoundry"
+import { hasUncheckedTrueFoundryPrivateRoutePricing, isFreshTrueFoundryPricing, isTrueFoundryAzure, isTrueFoundryProviderId, readTrueFoundryPrivateRates, readTrueFoundryPublicIdentity, splitTrueFoundryModelId, TRUEFOUNDRY_MAX_TOKEN_COUNTER } from "@openwork-ee/gateway-catalog/truefoundry"
 import { withBedrockMantleProvider, withMicrosoftFoundryProvider } from "@openwork-ee/gateway-catalog"
 import { readProviderCatalog } from "./models/catalog.js"
 
@@ -133,8 +133,8 @@ export function trueFoundryRequestPricing(settings: unknown, modelId: string, co
   const upstream = provider?.upstream
   const model: unknown = Array.isArray(upstream) ? upstream.find((entry: unknown) => isRecord(entry) && entry.id === modelId) : null
   const saved = isRecord(model) && isRecord(model.config) ? model.config : null
-  // Once a provider has a persisted catalog, a stale grant is not pricing evidence.
   if ((!saved && (Array.isArray(upstream) || Array.isArray(provider?.catalog))) || saved?.routePricingUnsupported === true
+    || (saved && hasUncheckedTrueFoundryPrivateRoutePricing(saved))
     || (saved?.pricingDegraded === true && !isFreshTrueFoundryPricing(saved.pricingVerifiedAt, now))) return { getModelPrice: () => null }
   const requiresEvidence = Array.isArray(provider?.catalog) || saved?.pricingDegraded === true
   if (!saved || !("pricingTargets" in saved)) {

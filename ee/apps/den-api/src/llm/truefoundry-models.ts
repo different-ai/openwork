@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util"
-import { isTrueFoundryAzure, publicTrueFoundryModelConfig, readTrueFoundryPrivateRates, readTrueFoundryPublicIdentity, splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
+import { hasUncheckedTrueFoundryPrivateRoutePricing, isTrueFoundryAzure, publicTrueFoundryModelConfig, readTrueFoundryPrivateRates, readTrueFoundryPublicIdentity, splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
 import { hasModelsDevPrice, type ModelsDevModel, type ModelsDevProvider } from "./models-dev.js"
 
 type JsonRecord = Record<string, unknown>
@@ -193,10 +193,8 @@ export function matchTrueFoundryConcreteModel(
     const provider = byId.get(providerId)
     return provider?.models.filter((entry) => entry.id === nativeId).map((model) => ({ provider, model })) ?? []
   })
-  // Names and account prefixes alone do not establish serving identity.
   const exact = integration && (!azure || (integration.foundationModel && integration.foundationModel === nativeId))
     ? matches(hints) : []
-  // For a named foundation model, keep the ordered Azure/Foundry mapping.
   const match = exact.length === 1 || azure ? exact[0] ?? null : null
   const nativeCapabilities = !match && integration && nativeId && !/^arn:/i.test(nativeId) ? matchTrueFoundryModel(nativeId, providers) : null
   const capabilities = match ?? matches(order)[0] ?? nativeCapabilities ?? (integration && !azure ? matchTrueFoundryModel(id, providers) : null)
@@ -241,7 +239,6 @@ function publicPricingIdentity(match: NonNullable<ReturnType<typeof matchTrueFou
     foundationModel: integration.foundationModel, manifestModelId: integration.manifestModelId }
 }
 
-/** Revalidate the entire published rate, including cache and tier fields. */
 export function canReuseTrueFoundryPublicPrice(config: JsonRecord, catalog: readonly ModelsDevProvider[] | null): boolean {
   const identity = readTrueFoundryPublicIdentity(config.pricingIdentity)
   if (!identity || !hasModelsDevPrice(config.cost)) return false
@@ -264,7 +261,7 @@ export function hasTrueFoundryUpfrontPrice({ config }: { config: JsonRecord }): 
     if (Object.hasOwn(entry, "privatePricing")) return isRecord(entry.privatePricing) ? readTrueFoundryPrivateRates(entry.privatePricing.cost) : null
     return entry.pricingSource !== "provider_manifest" && hasModelsDevPrice(entry.cost) ? entry.cost : null
   }
-  if (config.routePricingUnsupported === true) return false
+  if (config.routePricingUnsupported === true || hasUncheckedTrueFoundryPrivateRoutePricing(config)) return false
   if (!Array.isArray(config.pricingTargets)) return price(config) != null
   const costs = config.pricingTargets.map(price)
   return costs[0] != null && costs.every((cost) => isDeepStrictEqual(cost, costs[0]))

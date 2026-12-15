@@ -67,8 +67,6 @@ export function trueFoundryBudgetAuthority(settings: unknown): BudgetAuthority {
 
 export const TRUEFOUNDRY_PRICING_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 
-// Request-log token counters are signed SQL INTs. Reserve arithmetic headroom
-// for all five billing categories (including disjoint cache and reasoning).
 export const TRUEFOUNDRY_MAX_TOKEN_COUNTER = 2 ** 31 - 1
 const MAX_PRIVATE_RATE_USD_PER_MILLION = Math.floor(Number.MAX_SAFE_INTEGER / (5 * TRUEFOUNDRY_MAX_TOKEN_COUNTER))
 
@@ -89,7 +87,6 @@ export function isTrueFoundryAzure(value: string | null): boolean {
   return value !== null && /(?:^|[-_/])(?:azure|foundry)(?:$|[-_/])/i.test(value)
 }
 
-/** An exact native catalog identity, never just an Azure deployment label. */
 export function readTrueFoundryPublicIdentity(value: unknown) {
   if (!isRecord(value) || typeof value.provider !== "string" || !value.provider
     || typeof value.hint !== "string" || !value.hint || typeof value.nativeId !== "string" || !value.nativeId || /^arn:/i.test(value.nativeId)) return null
@@ -98,7 +95,14 @@ export function readTrueFoundryPublicIdentity(value: unknown) {
   return { provider: value.provider, nativeId: value.nativeId }
 }
 
+export const TRUEFOUNDRY_ROUTE_TARIFF_CHECK_VERSION = 1
+
+export function hasUncheckedTrueFoundryPrivateRoutePricing(config: JsonRecord): boolean {
+  return config.routeTariffCheckVersion !== TRUEFOUNDRY_ROUTE_TARIFF_CHECK_VERSION && Array.isArray(config.pricingTargets)
+    && config.pricingTargets.some((target: unknown) => isRecord(target) && Object.hasOwn(target, "privatePricing"))
+}
+
 export function publicTrueFoundryModelConfig(config: JsonRecord): JsonRecord {
-  const { pricingTargets: _targets, pricingProvenance: _provenance, privatePricing: _private, pricingVerifiedAt: _verifiedAt, pricingDegraded: _degraded, pricingIdentities: _identities, pricingAliases: _aliases, pricingIdentity: _identity, pricingSource: _source, privateTargetHistory: _targetHistory, legacyPricingEvidence: _legacy, routePricingUnsupported: _routePricingUnsupported, ...publicConfig } = config
+  const { routeTariffCheckVersion: _tariffCheck, pricingTargets: _targets, pricingProvenance: _provenance, privatePricing: _private, pricingVerifiedAt: _verifiedAt, pricingDegraded: _degraded, pricingIdentities: _identities, pricingAliases: _aliases, pricingIdentity: _identity, pricingSource: _source, privateTargetHistory: _targetHistory, legacyPricingEvidence: _legacy, routePricingUnsupported: _routePricingUnsupported, ...publicConfig } = config
   return publicConfig
 }

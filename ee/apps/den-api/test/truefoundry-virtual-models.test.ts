@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import test from "node:test"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
+import { TRUEFOUNDRY_ROUTE_TARIFF_CHECK_VERSION } from "@openwork-ee/gateway-catalog/truefoundry"
 import { trueFoundryRequestPricing, type PricingCatalog } from "../../gateway/src/pricing.js"
 import { createRequestLogRecorder, type GatewayRequestLogRow } from "../../gateway/src/request-log.js"
 import { isGatewayUsageAccountable } from "../../gateway/src/usage-limits.js"
@@ -859,6 +860,58 @@ test("an explicit private route tariff suppresses the otherwise uniform public t
     const publicRoute = { ...route, manifest: { ...route.manifest, cost: { metric: "public_cost" } } }
     const recovered = await planTrueFoundryCatalog(fixture(inventory, [publicRoute, ...joins]).client, "admin-test-key", loadCatalog, partial.catalog)
     assert.equal(canAdmit(id, gatewayPricing(recovered, id, 1003)), true)
+  }
+})
+
+test("legacy private route targets stay unpriced before sync and through management failures until a live tariff check", async () => {
+  const id = "routes/legacy-private"
+  const target = "openai/model-a"
+  const route = integration("legacy-private", [{ target }])
+  const inventory = [virtualRow(id)]
+  const privateTarget = concrete("openai", "openai", { name: "model-a", model_id: "model-a",
+    cost: { metric: "per_1000_tokens", value: { input: 0.001, output: 0.002 } } })
+  const unsupportedRoute = { ...route, manifest: { ...route.manifest, cost: { metric: "per_million_tokens", value: { input: 7, output: 9 } } } }
+  const legacy = [{ id, name: id, config: { pricingProvenance: "integration", pricingVerifiedAt: 1000,
+    pricingTargets: [{ target, pricingSource: "provider_manifest", privatePricing: { cost: { input: 1, output: 2 } } }] } }]
+  const unavailableCatalog = async () => []
+
+  async function assertBlocked(rows: typeof legacy | Awaited<ReturnType<typeof planTrueFoundryCatalog>>, now: number) {
+    const pricing = gatewayPricing(rows, id, now)
+    assert.equal(canAdmit(id, pricing), false)
+    assert.deepEqual(await receipt(id, pricing, null, target), { cost: null, source: "unknown" })
+    assert.deepEqual(await receipt(id, pricing, 0, target), { cost: 0, source: "upstream" })
+  }
+
+  await assertBlocked(legacy, 1000)
+  for (const failure of ["timeout", 403] as const) {
+    const unavailable = fixture(inventory, [], failure).client
+    const afterFailure = await planTrueFoundryCatalog(unavailable, "admin-test-key", unavailableCatalog, reloadRows(legacy), () => 1001)
+    await assertBlocked(afterFailure, 1002)
+    assert.deepEqual(afterFailure[0]?.config.pricingTargets, [])
+    assert.deepEqual(afterFailure[0]?.config.privateTargetHistory, [{ target, aliases: [], pricingSource: "provider_manifest" }])
+    assert.equal(afterFailure[0]?.config.routeTariffCheckVersion, undefined)
+    assert.doesNotMatch(JSON.stringify(afterFailure), /privatePricing/)
+
+    const rejected = await planTrueFoundryCatalog(fixture(inventory, [unsupportedRoute, privateTarget]).client, "admin-test-key",
+      unavailableCatalog, reloadRows(afterFailure), () => 1003)
+    assert.equal(rejected[0]?.config.routePricingUnsupported, true)
+    assert.equal(rejected[0]?.config.routeTariffCheckVersion, undefined)
+    await assertBlocked(rejected, 1004)
+
+    const publicRoute = { ...route, manifest: { ...route.manifest, cost: { metric: "public_cost" } } }
+    const validated = await planTrueFoundryCatalog(fixture(inventory, [publicRoute, privateTarget]).client, "admin-test-key",
+      unavailableCatalog, reloadRows(rejected), () => 1005)
+    const model = validated[0]!
+    assert.equal(model.config.routeTariffCheckVersion, TRUEFOUNDRY_ROUTE_TARIFF_CHECK_VERSION)
+    assert.doesNotMatch(JSON.stringify(servedTrueFoundryModel(model, true)), /routeTariffCheckVersion|privatePricing|pricingTargets|"cost"/)
+    const checked = gatewayPricing(validated, id, 1005)
+    assert.equal(canAdmit(id, checked), true)
+    assert.deepEqual(await receipt(id, checked, null, target), { cost: 1400, source: "provider_manifest" })
+
+    const validatedCache = await planTrueFoundryCatalog(unavailable, "admin-test-key", unavailableCatalog, reloadRows(validated), () => 1006)
+    assert.equal(validatedCache[0]?.config.routeTariffCheckVersion, TRUEFOUNDRY_ROUTE_TARIFF_CHECK_VERSION)
+    assert.equal(validatedCache[0]?.config.pricingVerifiedAt, 1005)
+    assert.equal(canAdmit(id, gatewayPricing(validatedCache, id, 1007)), true)
   }
 })
 
