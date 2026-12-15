@@ -4,7 +4,6 @@ import { setTimeout as sleep } from "node:timers/promises"
 
 const ATTEMPT_TIMEOUT_MS = 15_000
 const AUTH_CONTEXT_TIMEOUT_MS = 15_000
-// Imports include CPU-heavy application code, even when the database is healthy.
 const MODULE_LOAD_TIMEOUT_MS = 120_000
 const RECOVERY_WARNING_MS = 15_000
 const RETRY_LOG_INTERVAL_MS = 60_000
@@ -73,7 +72,6 @@ function classify(error: unknown) {
   if (has("SUPPLEMENTARY_TEXT_REPAIR_INCOMPLETE")) return { reason: "repair_incomplete" }
   if (has("SUPPLEMENTARY_TEXT_REPAIR_STATE_UNKNOWN")) return { reason: "repair_state_unknown" }
   if (has("SUPPLEMENTARY_TEXT_METADATA_INCOMPLETE")) return { reason: "metadata_incomplete" }
-  // Match only known fields, never raw error names, messages, SQL or parameters.
   for (const { errorCode, errno } of chain) {
     const safeCode = errorCode && ACCESS_DENIED_CODES.has(errorCode) ? errorCode : undefined
     const safeErrno = errno !== undefined && ACCESS_DENIED_ERRNOS.has(errno) ? errno : undefined

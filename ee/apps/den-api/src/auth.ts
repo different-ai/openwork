@@ -2049,6 +2049,4 @@ export const auth = betterAuth({
   ],
 });
 
-// Better Auth starts plugin initialization at construction. Observe rejection
-// during import without replacing the original promise that startup awaits.
 void auth.$context.catch(() => {});

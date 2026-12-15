@@ -60,14 +60,12 @@ const shutdown = installGracefulShutdown(server, {
   afterStop: shutdownObservability,
   afterStopTimeoutMs: OBSERVABILITY_SHUTDOWN_TIMEOUT_MS,
   log: (message, details) => {
-    // Shutdown hooks may fail with provider errors; never log their raw messages.
     const { error, ...safeDetails } = details ?? {}
     appLogger.info(`shutdown: ${message}`, { component: "server", ...safeDetails })
   },
 })
 
 async function stopAfterStartupFailure() {
-  // Leave room for the shorter drain, listener close, and telemetry flush.
   startupFailed = true
   const deadline = setTimeout(() => process.exit(1), STARTUP_SHUTDOWN_TIMEOUT_MS)
   try {
