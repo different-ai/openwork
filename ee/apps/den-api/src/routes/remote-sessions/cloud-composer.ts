@@ -8,6 +8,7 @@ import { invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema 
 import { openWorkWebAccessRequiredPayload } from "../../openwork-web-access-error.js"
 import type { OpenWorkWebRuntimeAccessResolver } from "../../openwork-web-runtime-access.js"
 import { chatCellRequest } from "../../remote-sessions/chat-cell.js"
+import { cloudChatCatalog } from "../../remote-sessions/cloud-catalog.js"
 
 const describeMemberRoute = (options: DescribeRouteOptions & { "x-mcp": false }) => describeRoute(options)
 const fileParamsSchema = z.object({
@@ -34,7 +35,7 @@ export function registerCloudComposerRoutes<T extends { Variables: Partial<Organ
     "/v1/cloud/chats/composer",
     describeMemberRoute({
       tags: ["Cloud"], summary: "Read the Cloud chat composer options", "x-mcp": false,
-      description: "Returns the approved Cloud chat model ID and the supported Build and Plan modes for a signed-in member with Cloud chat access.",
+      description: "Returns the default model, available Cloud chat models, and supported Build and Plan modes for a signed-in member with Cloud chat access.",
       responses: {
         200: jsonResponse("The Cloud chat composer options.", cloudChatComposerSchema),
         ...accessResponses,
@@ -46,14 +47,18 @@ export function registerCloudComposerRoutes<T extends { Variables: Partial<Organ
     async (c) => {
       const context = c.get("organizationContext")
       if (!context) return c.json({ error: "organization_not_found" }, 404)
-      const access = await getOpenWorkWebAccess(context.organization.id, { userId: context.currentMember.userId })
+      const organizationId = context.organization.id
+      const userId = context.currentMember.userId
+      const access = await getOpenWorkWebAccess(organizationId, { userId })
       if (!access.hasAccess) return c.json(openWorkWebAccessRequiredPayload(), 403)
 
-      const options = cloudChatComposerSchema.safeParse({
-        modelId: process.env.OPENWORK_CHAT_MODEL_ID?.trim(),
+      const catalog = await cloudChatCatalog({ organizationId, userId }).catch(() => null)
+      const options = cloudChatComposerSchema.safeParse(catalog && {
+        modelId: catalog.modelId,
         agents: ["build", "plan"],
+        ...(catalog.modelId.startsWith("gwm_") ? { models: catalog.models } : {}),
       })
-      if (!options.success) return c.json({ error: "cloud_not_available", message: "Cloud chats are not configured on this deployment." }, 503)
+      if (!options.success) return c.json({ error: "cloud_not_available", message: "Cloud chat models are unavailable." }, 503)
       return c.json(options.data, 200)
     },
   )

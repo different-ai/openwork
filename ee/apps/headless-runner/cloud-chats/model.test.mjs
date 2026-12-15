@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { Server } from "node:http"
 import { Readable } from "node:stream"
 import test from "node:test"
-import { modelOptions } from "./model.mjs"
+import { loadModelCatalog, modelOptions, nativeModel } from "./model.mjs"
 import { startTestModel } from "./test-model.mjs"
 
 const env = {
@@ -82,6 +82,117 @@ test("managed model calls only the Den service as the configured owner", async t
   assert.throws(() => modelOptions({ ...managed, OPENWORK_CHAT_DEN_TOKEN: "" }, "org_owner:user_current"), /Cloud chat model/)
   assert.throws(() => modelOptions({ ...managed, OPENWORK_CHAT_MODEL_URL: "" }, "org_owner:user_current"), /Cloud chat model/)
   assert.equal(modelOptions({ ...managed, ...env }).config.providers.openwork.settings.baseURL, env.OPENWORK_CHAT_MODEL_URL.slice(0, -1))
+})
+
+const owner = "org_member:usr_member"
+const den = {
+  OPENWORK_CHAT_DEN_URL: "http://127.0.0.1:8789/",
+  OPENWORK_CHAT_CELL_DIGEST: "unit-scope",
+  OPENWORK_CHAT_CATALOG: "1",
+  OPENWORK_CHAT_MODEL_ID: "gwm_legacy",
+}
+const callback = `${den.OPENWORK_CHAT_DEN_URL}v1/internal/cloud-chats`
+const catalog = {
+  modelId: "gwm_responses",
+  models: [
+    { id: "gwm_chat", name: "Chat", protocol: "openai" },
+    { id: "gwm_chat_second", name: "Chat Second", protocol: "openai" },
+    { id: "gwm_responses", name: "Responses", provider: "OpenAI", protocol: "openai-responses" },
+    { id: "gwm_messages", name: "Messages", provider: "Anthropic", protocol: "anthropic" },
+  ],
+}
+
+test("loads only the configured owner's Den catalog and fails closed", async t => {
+  const outbound = t.mock.method(globalThis, "fetch", async (address, init) => {
+    assert.equal(address, `${callback}/catalog`)
+    assert.equal(init.method, "GET")
+    assert.equal(init.redirect, "manual")
+    assert.deepEqual(init.headers, {
+      "x-openwork-chat-owner": owner, "x-openwork-chat-relay": "1", accept: "application/json",
+    })
+    return Response.json({ ...catalog, unneeded: true, models: catalog.models.map(model => ({ ...model, baseURL: "https://untrusted.invalid" })) })
+  })
+  assert.equal(await loadModelCatalog({ ...den, OPENWORK_CHAT_CATALOG: "0" }, owner), undefined)
+  assert.equal(await loadModelCatalog({ ...den, ...env }, owner), undefined)
+  await assert.rejects(loadModelCatalog({ ...den, OPENWORK_CHAT_DEN_URL: "http://localhost:8789/" }, owner), /configuration is incomplete/)
+  await assert.rejects(loadModelCatalog(den, "invalid"), /configuration is incomplete/)
+  assert.throws(() => modelOptions(den, owner), /configuration is incomplete/)
+  assert.equal(outbound.mock.callCount(), 0)
+  assert.deepEqual(await loadModelCatalog(den, owner), catalog)
+  assert.equal(outbound.mock.callCount(), 1)
+
+  for (const failure of [
+    () => Response.redirect("https://untrusted.invalid/catalog", 307),
+    () => new Response(null, { status: 403 }),
+    () => new Response("invalid JSON"),
+    () => Response.json({ ...catalog, modelId: "gwm_not_granted" }),
+    () => Response.json({ ...catalog, models: [...catalog.models, { ...catalog.models[0], protocol: "anthropic" }] }),
+    () => Response.json({ ...catalog, models: [{ id: catalog.modelId, name: "Unsupported", protocol: "unknown" }] }),
+    () => Response.json({ modelId: "__proto__", models: [{ id: "__proto__", name: "Invalid", protocol: "openai" }] }),
+  ]) {
+    outbound.mock.mockImplementation(async () => failure())
+    await assert.rejects(loadModelCatalog(den, owner), /Cloud chat model catalog/)
+  }
+})
+
+test("registers authorized aliases behind three native provider transports", async t => {
+  const adapter = modelOptions(den, owner, catalog)
+  assert.deepEqual(adapter.config.model, { providerID: "openwork-responses", model: catalog.modelId })
+  assert.deepEqual(nativeModel(den, catalog), { providerID: "openwork-responses", id: catalog.modelId })
+  assert.deepEqual(nativeModel(den, catalog, "gwm_messages"), { providerID: "openwork-anthropic", id: "gwm_messages" })
+  assert.deepEqual(nativeModel(env), { providerID: "openwork", id: env.OPENWORK_CHAT_MODEL_ID })
+  for (const id of [null, "", "gwm_legacy", "openwork/gwm_chat", "https://untrusted.invalid", "toString"]) {
+    assert.throws(() => nativeModel(den, catalog, id), { status: 400 })
+  }
+  assert.throws(() => nativeModel(env, undefined, "gwm_chat"), { status: 400 })
+
+  const { providers, policies } = adapter.config
+  assert.deepEqual(Object.keys(providers), ["openwork", "openwork-responses", "openwork-anthropic"])
+  assert.deepEqual(policies, [
+    { action: "provider.use", resource: "*", effect: "deny" },
+    ...Object.keys(providers).map(resource => ({ action: "provider.use", resource, effect: "allow" })),
+  ])
+  assert.equal(providers.openwork.package, "@ai-sdk/openai-compatible")
+  assert.deepEqual(Object.keys(providers.openwork.models), ["gwm_chat", "gwm_chat_second"])
+  assert.equal(providers["openwork-responses"].package, "@ai-sdk/openai")
+  assert.equal(providers["openwork-responses"].models.gwm_responses.name, "Responses")
+  assert.equal(providers["openwork-anthropic"].package, "@ai-sdk/anthropic")
+  assert.equal(providers["openwork-anthropic"].models.gwm_messages.name, "Messages")
+
+  const routes = new Map([
+    ["gwm_chat", ["/chat/completions", { messages: [] }]],
+    ["gwm_chat_second", ["/chat/completions", { messages: [] }]],
+    ["gwm_responses", ["/responses", { input: [] }]],
+    ["gwm_messages", ["/messages", { messages: [], max_tokens: 1024 }]],
+  ])
+  const outbound = t.mock.method(globalThis, "fetch", async (address, options) => {
+    const body = JSON.parse(options.body)
+    const [path, params] = routes.get(body.model)
+    assert.equal(address, callback + path)
+    assert.deepEqual(body, { model: body.model, stream: true, ...params })
+    assert.deepEqual(options.headers, {
+      "x-openwork-chat-owner": owner, "x-openwork-chat-relay": "1",
+      "content-type": "application/json", accept: "text/event-stream, application/json",
+    })
+    assert.equal(options.method, "POST")
+    assert.equal(options.redirect, "manual")
+    return new Response(`data: ${body.model}\n\n`, { headers: { "content-type": "text/event-stream" } })
+  })
+  for (const [id, [path, params]] of routes) {
+    const request = input(id)
+    request.body = JSON.stringify({ model: id, stream: true, ...params })
+    request.headers["x-api-key"] = "untrusted"
+    request.headers["x-openwork-chat-owner"] = "org_other:usr_other"
+    request.headers["x-openwork-chat-relay"] = "untrusted"
+    for (const forbidden of ["/catalog", "/messages?beta=true", `${path}?x=1`, `${path}/`, "/responses/other", ...["/chat/completions", "/responses", "/messages"].filter(other => path !== other)]) {
+      assert.equal((await adapter.fetch(callback + forbidden, request)).status, 403)
+    }
+    const response = await adapter.fetch(callback + path, request)
+    assert.equal(response.headers.get("content-type"), "text/event-stream")
+    assert.equal(await response.text(), `data: ${id}\n\n`)
+  }
+  assert.equal((await adapter.fetch(`${callback}/responses`, input("gwm_legacy"))).status, 403)
+  assert.equal(outbound.mock.callCount(), routes.size)
 })
 
 test("test model emits deterministic SSE and relays the supplied read result", async t => {

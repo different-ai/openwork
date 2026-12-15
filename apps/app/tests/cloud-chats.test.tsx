@@ -13,7 +13,7 @@ beforeAll(() => {
 })
 afterAll(async () => { if (owned) await GlobalRegistrator.unregister() })
 
-async function sidebar(client: Pick<DenClient, "listCloudChats" | "createCloudChat">, standalone = false) {
+async function sidebar(client: Pick<DenClient, "listCloudChats" | "createCloudChat">, standalone = false, initialActiveId: string | null = null) {
   const { CloudChatSection } = await import("../src/react-app/domains/session/sidebar/cloud-chats")
   const { SidebarProvider } = await import("../src/components/ui/sidebar")
   const cache = new QueryClient()
@@ -21,9 +21,10 @@ async function sidebar(client: Pick<DenClient, "listCloudChats" | "createCloudCh
   document.body.append(el)
   const root = (await import("react-dom/client")).createRoot(el)
   const opened: string[] = []
-  await act(async () => root.render(<QueryClientProvider client={cache}><SidebarProvider>
-    <CloudChatSection client={client} scope="member-a" org="org" activeId="remote:cloud:ses_1" standalone={standalone} onOpen={key => opened.push(key)} />
+  const render = async (activeId: string | null) => act(async () => root.render(<QueryClientProvider client={cache}><SidebarProvider>
+    <CloudChatSection client={client} scope="member-a" org="org" activeId={activeId} standalone={standalone} onOpen={key => opened.push(key)} />
   </SidebarProvider></QueryClientProvider>))
+  await render(initialActiveId)
   const button = (label: string) => Array.from(el.querySelectorAll("button")).find(b => b.textContent?.trim() === label || b.ariaLabel === label || b.getAttribute("aria-label") === label)
   const settle = async () => act(async () => { await new Promise(resolve => setTimeout(resolve, 15)) })
   async function click(label: string) {
@@ -32,15 +33,19 @@ async function sidebar(client: Pick<DenClient, "listCloudChats" | "createCloudCh
     await act(async () => target.click())
     await settle()
   }
-  async function nameChat(title: string) {
-    await click("New Cloud chat")
-    const input = el.querySelector("input")!
+  async function type(label: string, value: string) {
+    const input = el.querySelector(`input[aria-label="${label}"]`)
+    if (!input) throw new Error(`Missing ${label}: ${el.textContent}`)
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, title)
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value)
       input.dispatchEvent(new Event("input", { bubbles: true }))
     })
   }
-  return { el, opened, click, button, nameChat, settle, async [Symbol.asyncDispose]() {
+  async function nameChat(title: string) {
+    await click("New Cloud chat")
+    await type("Cloud chat name", title)
+  }
+  return { el, opened, click, button, nameChat, render, settle, type, async [Symbol.asyncDispose]() {
     await act(async () => root.unmount()); cache.clear(); clearRemoteHelperOrigins(); el.remove()
   } }
 }
@@ -59,6 +64,7 @@ test("collapsed Desktop Cloud chats skip listing; pagination keeps one row per n
   })
   expect(cursors).toEqual([])
   await ui.click("Cloud chats")
+  await ui.render("remote:cloud:ses_1")
   expect(ui.button("Travel")?.getAttribute("aria-current")).toBe("page")
   await ui.click("Show older chats")
   expect(ui.button("Show older chats")).toBeUndefined()
@@ -105,6 +111,7 @@ test("a Web seat denial does not show stale chats even after a different create 
   expect(ui.el.textContent).toContain("Ask an admin")
   expect(ui.button("Private notes")).toBeUndefined()
   expect(ui.button("New Cloud chat")).toBeUndefined()
+  expect(ui.el.querySelector('input[aria-label="Search chats"]')).toBeNull()
 })
 
 test("manual retry after an uncertain creation keeps the same intent and opens only the returned session", async () => {
@@ -159,4 +166,50 @@ test("a confirmed creation shows up before the directory refresh finishes", asyn
   refresh.resolve({ chats: created ? [created, existing] : [existing], nextCursor: null })
   await ui.settle()
   expect(ui.el.textContent?.match(/Release plan/g)).toHaveLength(1)
+})
+
+test("search keeps older pages reachable, and clearing restores the current chat marker", async () => {
+  const cursors: Array<string | undefined> = []
+  await using ui = await sidebar({
+    async listCloudChats(_org, cursor) {
+      cursors.push(cursor)
+      return cursor
+        ? { chats: [{ sessionId: "ses_2", title: "Travel plans" }], nextCursor: null }
+        : { chats: [{ sessionId: "ses_1", title: "Release notes" }], nextCursor: "older" }
+    },
+    async createCloudChat() { throw new Error("Unexpected create") },
+  }, false, "remote:cloud:ses_1")
+  await ui.settle()
+  expect(ui.button("Cloud chats")?.getAttribute("aria-expanded")).toBe("true")
+  expect(ui.button("Release notes")?.getAttribute("aria-current")).toBe("page")
+  await ui.type("Search chats", "  PLANS   Travel ")
+  expect(ui.button("Release notes")).toBeUndefined()
+  expect(ui.el.textContent).toContain("No matches in loaded chats.")
+  expect(cursors).toEqual([undefined])
+  await ui.click("Search older chats")
+  expect(cursors).toEqual([undefined, "older"])
+  expect(ui.button("Travel plans")).toBeDefined()
+  await ui.type("Search chats", "not here")
+  expect(ui.el.textContent).toContain("No matching chats.")
+  await ui.click("Clear search")
+  expect(ui.button("Release notes")?.getAttribute("aria-current")).toBe("page")
+  expect(ui.button("Travel plans")).toBeDefined()
+  expect(document.activeElement?.getAttribute("aria-label")).toBe("Search chats")
+})
+
+test("the initial list shows row skeletons before the empty state invites creation", async () => {
+  const page = Promise.withResolvers<Awaited<ReturnType<DenClient["listCloudChats"]>>>()
+  await using ui = await sidebar({
+    listCloudChats: () => page.promise,
+    async createCloudChat() { throw new Error("Unexpected create") },
+  }, true)
+  expect(ui.el.querySelector('[aria-label="Loading chats"]')?.getAttribute("aria-busy")).toBe("true")
+  expect(ui.el.querySelectorAll('[data-sidebar="menu-skeleton"]')).toHaveLength(3)
+  expect(ui.el.textContent).not.toContain("No Cloud chats yet.")
+  page.resolve({ chats: [], nextCursor: null })
+  await ui.settle()
+  expect(ui.el.querySelector('[aria-label="Loading chats"]')).toBeNull()
+  expect(ui.el.textContent).toContain("No Cloud chats yet.")
+  await ui.click("Start a Cloud chat")
+  expect(ui.el.querySelector('input[aria-label="Cloud chat name"]')).not.toBeNull()
 })

@@ -16,6 +16,7 @@ export function fleetConfig({ OPENWORK_CHAT_ORG_ID: org, OPENWORK_CHAT_MODEL_ID:
     migrations: [{ tag: "v1", new_sqlite_classes: ["ChatCell"] }],
     vars: {
       OPENWORK_CHAT_ORG_ID: org,
+      OPENWORK_CHAT_CATALOG: "1",
       OPENWORK_CHAT_MODEL_ID: model,
       OPENWORK_CHAT_CELL_DIGEST: createHash("sha256").update(token).digest("hex"),
       OPENWORK_CHAT_DEN_URL: relayOrigin,

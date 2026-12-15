@@ -50,7 +50,7 @@ async function render(part: FileUIPart, verifiedIdentity: VerifiedDenIdentity | 
   ))
   const button = host.querySelector<HTMLButtonElement>("button[data-cloud-file-chip]")
   if (!button) throw new Error("Cloud attachment button is missing")
-  return { host, button }
+  return { host, root, button }
 }
 
 test("uses a normal attachment chip for images and downloads only after a deliberate click", async () => {
@@ -66,15 +66,37 @@ test("uses a normal attachment chip for images and downloads only after a delibe
   expect(host.querySelector("[data-attachment-chip]")?.textContent).toContain("diagram.png")
   expect(host.querySelector("img")).toBeNull()
   expect(button.getAttribute("aria-label")).toBe("Download diagram.png")
+  expect(host.querySelector('button[aria-label="Preview diagram.png"]')).not.toBeNull()
   expect(fetchFile).not.toHaveBeenCalled()
   await act(async () => button.click())
   expect(fetchFile).toHaveBeenCalledTimes(1)
   const [url, init] = fetchFile.mock.calls[0] ?? []
   expect(String(url)).toBe(`${readDenSettings().apiBaseUrl}/v1/cloud/chats/ses_fixture/messages/msg_fixture/files/0`)
-  expect(new Headers(init?.headers).get("x-openwork-org-id")).toBe(identity.organizationId)
+  const headers = new Headers(init?.headers)
+  expect(headers.get("x-openwork-org-id")).toBe(identity.organizationId)
+  expect(headers.get("authorization")).toBe("Bearer fixture-session")
   expect(createUrl).toHaveBeenCalledTimes(1)
   expect(downloads).toEqual(["diagram.png"])
+  expect(revokeUrl).not.toHaveBeenCalled()
+  await new Promise<void>(resolve => window.setTimeout(resolve, 1_000))
   expect(revokeUrl).toHaveBeenCalledWith("blob:https://web.example/fixture")
+})
+
+test("an explicit image preview fetches and decodes bytes without starting a download", async () => {
+  const fetchFile = spyOn(globalThis, "fetch").mockResolvedValue(new Response("test bytes"))
+  const createUrl = spyOn(URL, "createObjectURL")
+  const readImage = spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (this: FileReader) {
+    Object.defineProperty(this, "result", { value: "data:image/png;base64,AA==" })
+    this.onload?.(new Event("load") as ProgressEvent<FileReader>)
+  })
+  const { host } = await render(image, identity)
+  const preview = host.querySelector<HTMLButtonElement>('button[aria-label="Preview diagram.png"]')
+  expect(preview).not.toBeNull()
+  await act(async () => preview?.click())
+  expect(fetchFile).toHaveBeenCalledTimes(1)
+  expect(createUrl).not.toHaveBeenCalled()
+  expect(readImage).toHaveBeenCalledTimes(1)
+  expect(readImage.mock.calls[0]?.[0].type).toBe("image/png")
 })
 
 test.each([
@@ -84,10 +106,27 @@ test.each([
   ["openwork-cloud-file:ses_fixture/msg_fixture/20", identity],
 ])("does not fetch %s without a valid reference and matching verified identity", async (url, verified) => {
   const fetchFile = spyOn(globalThis, "fetch").mockResolvedValue(new Response("should not be requested"))
-  const { button } = await render({ ...image, url }, verified)
+  const { host, button } = await render({ ...image, url }, verified)
   expect(button.disabled).toBe(true)
+  expect(host.querySelector('button[aria-label="Preview diagram.png"]')).toBeNull()
+  expect(host.textContent).toContain(!verified ? "Sign in to download" : verified.organizationId !== identity.organizationId
+    ? "Switch to the original organization to download" : "Attachment unavailable")
   await act(async () => button.click())
   expect(fetchFile).not.toHaveBeenCalled()
+})
+
+test("unmounting the attachment cancels an active download", async () => {
+  const deferred = Promise.withResolvers<Response>()
+  const fetchFile = spyOn(globalThis, "fetch").mockReturnValue(deferred.promise)
+  const createUrl = spyOn(URL, "createObjectURL")
+  const { root, button } = await render(image, identity)
+  await act(async () => button.click())
+  const signal = fetchFile.mock.calls[0]?.[1]?.signal
+  expect(signal?.aborted).toBe(false)
+  await act(async () => root.render(null))
+  expect(signal?.aborted).toBe(true)
+  await act(async () => deferred.resolve(new Response("private bytes")))
+  expect(createUrl).not.toHaveBeenCalled()
 })
 
 test.each(["account", "credential"])("discards file bytes after a %s switch during download", async (change) => {
@@ -98,6 +137,7 @@ test.each(["account", "credential"])("discards file bytes after a %s switch duri
   await act(async () => { button.click(); button.click() })
   expect(fetchFile).toHaveBeenCalledTimes(1)
   expect(button.getAttribute("aria-busy")).toBe("true")
+  expect(button.getAttribute("aria-label")).toBe("Downloading notes.txt")
   await act(async () => {
     if (change === "account") {
       publishVerifiedDenIdentity({ ...identity, principalId: "member_other" })

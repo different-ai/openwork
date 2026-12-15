@@ -68,6 +68,140 @@ test("V2 create and list use the native path and the resolved owner, never legac
   assert.deepEqual(requests, [["org_fixture:user_one", "POST"], ["org_fixture:user_one", "POST"], ["org_fixture:user_two", "GET"]])
 })
 
+const managedId = "gwm_configured_model"
+const selectedId = "gwm_member_model"
+const turn = {
+  sessionId: chat.sessionId,
+  messageId: "msg_fixture",
+  prompt: "Plan the week",
+  expectedBindingRevision: null,
+  agent: "plan",
+  promptContext: "Existing context",
+}
+const turnWire = {
+  id: turn.messageId,
+  text: turn.prompt,
+  expectedBindingRevision: turn.expectedBindingRevision,
+  agent: turn.agent,
+  promptContext: turn.promptContext,
+}
+
+function mockPrompt(t, expected) {
+  return t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, `${env.OPENWORK_CHAT_CELL_URL}/api/session/${chat.sessionId}/prompt`)
+    assert.equal(init.method, "POST")
+    headers(init, "org_fixture:user_one")
+    assert.deepEqual(JSON.parse(init.body), expected)
+    return Response.json({ data: { id: turn.messageId, sessionID: chat.sessionId } })
+  })
+}
+
+test("managed native create uses the member default when only its alias is in the worker catalog", async t => {
+  configure(t, { OPENWORK_CHAT_MODEL_ID: managedId })
+  const selected = { providerID: "openwork", id: selectedId }
+  const loadCatalog = t.mock.fn(async actor => {
+    assert.deepEqual(actor, scope)
+    return { modelId: selectedId, models: [{ id: selectedId, name: "Member model", protocol: "anthropic" }] }
+  })
+  let available = true
+  const requests = []
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const endpoint = new URL(url)
+    assert.equal(endpoint.origin, env.OPENWORK_CHAT_CELL_URL)
+    headers(init, "org_fixture:user_one")
+    requests.push(`${init.method} ${endpoint.pathname}`)
+    if (endpoint.pathname === "/api/model") return Response.json({ data: available ? [selected] : [] })
+    assert.equal(endpoint.pathname, "/api/session")
+    assert.equal(init.method, "POST")
+    assert.deepEqual(JSON.parse(init.body), { id: chat.sessionId, title: chat.title, model: selected })
+    return Response.json({ data: { id: chat.sessionId, title: chat.title } })
+  })
+  const deps = chatCellDeps(legacy, loadCatalog)
+  assert.deepEqual(await cloudChatOperation(scope, { kind: "create", chat }, deps), { status: 200, payload: chat })
+  available = false
+  const refused = await cloudChatOperation(scope, { kind: "create", chat }, deps)
+  assert.equal(refused.status, 409)
+  assert.equal(refused.payload.error, "model_access_lost")
+  assert.equal(loadCatalog.mock.callCount(), 2)
+  assert.deepEqual(requests, ["GET /api/model", "POST /api/session", "GET /api/model"])
+})
+
+test("managed list, read and stop do not load the Den model catalog", async t => {
+  configure(t, { OPENWORK_CHAT_MODEL_ID: managedId })
+  const loadCatalog = t.mock.fn(async () => { throw new Error("catalog unavailable") })
+  const deps = chatCellDeps(legacy, loadCatalog)
+  const sessionPath = `/api/session/${chat.sessionId}`
+  const responses = {
+    "GET /api/session": [],
+    "GET /api/session/active": {},
+    [`GET ${sessionPath}`]: { id: chat.sessionId, title: chat.title },
+    [`GET ${sessionPath}/message`]: [],
+    [`POST ${sessionPath}/interrupt`]: { interrupted: true },
+  }
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const key = `${init.method} ${new URL(url).pathname}`
+    assert.ok(Object.hasOwn(responses, key), `Unexpected request: ${key}`)
+    headers(init, "org_fixture:user_one")
+    return Response.json({ data: responses[key] })
+  })
+  assert.equal((await cloudChatOperation(scope, { kind: "list" }, deps)).status, 200)
+  const resolved = await deps.resolveRuntime(scope)
+  assert.equal(resolved.ok, true)
+  const client = deps.createClient(resolved.runtime)
+  await client.getThreadSnapshot(chat.sessionId)
+  assert.equal((await client.abortThread(chat.sessionId)).accepted, true)
+  assert.equal(loadCatalog.mock.callCount(), 0)
+})
+
+test("managed explicit turns forward only current member-authorized model IDs", async t => {
+  configure(t, { OPENWORK_CHAT_MODEL_ID: managedId })
+  const downstream = mockPrompt(t, { ...turnWire, modelId: selectedId })
+  let authorized = true
+  const loadCatalog = t.mock.fn(async actor => {
+    assert.deepEqual(actor, scope)
+    return { modelId: managedId, models: authorized ? [{ id: selectedId, name: "Member model", protocol: "anthropic" }] : [] }
+  })
+  const deps = chatCellDeps(legacy, loadCatalog)
+  const model = { providerId: "openwork", modelId: selectedId }
+  assert.equal((await deps.sendCloudChatTurn(scope, { ...turn, model })).status, 200)
+  for (const invalid of [{ ...model, providerId: "openwork-anthropic" }, { ...model, variant: "high" }]) {
+    const result = await deps.sendCloudChatTurn(scope, { ...turn, model: invalid })
+    assert.equal(result.status, 409)
+    assert.equal((await result.json()).error, "model_not_available")
+  }
+  assert.equal(loadCatalog.mock.callCount(), 1)
+  for (const modelId of [managedId, "gwm_unknown_model"]) {
+    assert.equal((await deps.sendCloudChatTurn(scope, { ...turn, model: { ...model, modelId } })).status, 409)
+  }
+  authorized = false
+  assert.equal((await deps.sendCloudChatTurn(scope, { ...turn, model })).status, 409)
+  assert.equal(loadCatalog.mock.callCount(), 4)
+  assert.equal(downstream.mock.callCount(), 1)
+})
+
+test("managed explicit turns fail closed when the catalog cannot be loaded", async t => {
+  configure(t, { OPENWORK_CHAT_MODEL_ID: managedId })
+  const downstream = t.mock.method(globalThis, "fetch", async () => assert.fail("network was called"))
+  const deps = chatCellDeps(legacy, async () => { throw new Error("private catalog detail") })
+  const result = await deps.sendCloudChatTurn(scope, { ...turn, model: { providerId: "openwork", modelId: selectedId } })
+  assert.equal(result.status, 503)
+  assert.doesNotMatch(await result.text(), /private catalog detail/)
+  assert.equal(downstream.mock.callCount(), 0)
+})
+
+test("unspecified and local fixture models keep the original prompt wire", async t => {
+  configure(t)
+  const downstream = mockPrompt(t, turnWire)
+  const deps = chatCellDeps(legacy)
+  const model = { providerId: "openwork", modelId: env.OPENWORK_CHAT_MODEL_ID }
+  assert.equal((await deps.sendCloudChatTurn(scope, { ...turn, model })).status, 200)
+  assert.equal((await deps.sendCloudChatTurn(scope, { ...turn, model: { ...model, modelId: selectedId } })).status, 409)
+  assert.equal((await deps.sendCloudChatTurn(scope, turn)).status, 200)
+  process.env.OPENWORK_CHAT_MODEL_ID = managedId
+  assert.equal((await deps.sendCloudChatTurn(scope, turn)).status, 200)
+  assert.equal(downstream.mock.callCount(), 3)
+})
+
 test("computer requests forward only the service identity and reject unrelated paths", async (t) => {
   configure(t)
   const body = JSON.stringify({ computerId: null, revision: null })

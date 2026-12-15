@@ -107,7 +107,11 @@ export type NewTaskComposerProps = {
   computerScope?: Pick<NewTaskComposerContext, "client" | "workspaceId"> & { draftKey: string };
   cloudThread?: {
     draftKey: string;
-    computerControl: ReactNode;
+    scope?: string;
+    sessionId?: string | null;
+    sendPending?: boolean;
+    sendBlockedReason?: string | null;
+    computerControl: ReactNode | ((busy: boolean) => ReactNode);
     topAccessory?: ReactNode;
     inputHistory?: string[];
     workspaceFiles?: CloudWorkspaceFiles | null;
@@ -146,6 +150,7 @@ function emptyNewTaskComposerState(): ComposerSessionState {
 }
 
 const noop = () => {};
+const noCloudConnectors = () => false;
 const emptyAgents = async (): Promise<Agent[]> => [];
 const emptyCommands = async (): Promise<SlashCommandOption[]> => [];
 const emptyFiles = async (): Promise<string[]> => [];
@@ -156,6 +161,7 @@ export function NewTaskComposer(props: NewTaskComposerProps) {
 }
 
 const EMPTY_SESSION_REFERENCES: readonly SessionReferenceInventory[] = [];
+const EMPTY_RECENT_FILES: string[] = [];
 
 function NewTaskComposerBody(props: NewTaskComposerProps) {
   const pasteLinks = useDesktopFeature("composerPasteLinks");
@@ -219,7 +225,9 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   const cloudSelection = cloudChoice?.ownerKey === draftOwnerKey ? cloudChoice : null;
   const inCloud = Boolean(cloudThread || cloudSelection);
   const cloudScopeCurrent = cloudAvailable && cloudSelection?.scope === remoteHelperScope;
-  const cloudOptions = useCloudComposerOptions(inCloud && (!cloudSelection || cloudScopeCurrent), draftKey);
+  const threadScopeCurrent = cloudThread?.scope === undefined || cloudThread.scope === remoteHelperScope;
+  const cloudSettingsActive = inCloud && (cloudThread ? threadScopeCurrent : cloudScopeCurrent);
+  const cloudOptions = useCloudComposerOptions(cloudSettingsActive, draftKey, cloudThread?.sessionId);
   const cloud = useStartCloudRun({ onOpen: context?.onOpenCloudChat, draftKey });
   const submissionPreparing = props.busy || pendingSubmission !== null || failedSubmission !== null;
   const cloudRunning = cloudThread?.running ?? false;
@@ -466,15 +474,20 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
     updateDraft(continuationHolderRef.current.state.draft.replaceAll(`[attachment ${id}]`, ""));
   };
 
-  const cloudBlock = cloudSelection && !cloudScopeCurrent ? "Cloud runs aren’t available for this draft. Choose where to run it again."
+  const cloudBlock = cloudThread ? !threadScopeCurrent
+    ? "This chat belongs to another account. Switch back to send your message."
+    : cloudThread.sendBlockedReason ?? null
+    : cloudSelection && !cloudScopeCurrent ? "Cloud runs aren’t available for this draft. Choose where to run it again."
     : cloudSelection?.computer && !cloudComputersEnabled ? "Computer access changed. Choose where to run this task again."
     : null;
+  const cloudSendPending = Boolean(inCloud && !cloudBlock && (cloudThread?.sendPending || (!cloudOptions.ready && !cloudOptions.error)));
+  const cloudSendDisabled = inCloud && Boolean(cloudBlock || cloudSendPending || !cloudOptions.ready);
 
   const handleRunTask = async (confirmedKey?: string) => {
     const submissionHolder = continuationHolderRef.current;
     const originalDraft = submissionHolder.state.draft;
     if (submittingRef.current || controlsBusy || submissionHolder.frozen || (!originalDraft.trim() && !submissionHolder.state.attachments.length)) return;
-    if (inCloud && (cloudBlock || !cloudOptions.ready)) return;
+    if (cloudSendDisabled) return;
     const revision = draftRevisionRef.current;
     const submitted = snapshotComposerSessionState(submissionHolder.state);
     const resolved = resolvePastedTextPlaceholders(originalDraft, submitted.pasteParts);
@@ -631,6 +644,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       setCloudChoice({ ownerKey: draftOwnerKey, scope: remoteHelperScope, computer: null });
       if (context?.modelPickerOpen) context.onModelPickerOpenChange(false);
     } else {
+      cloudOptions.settings.onModelPickerOpenChange(false);
       setCloudChoice(null);
     }
     setDestinationError(null);
@@ -677,21 +691,26 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   const keepDraftUntilIdle = () => {
     if (cloudRunning) toast.info("Wait for this turn to finish before sending. Your draft is still here.");
   };
-  const statusError = destinationError ?? (inCloud ? cloudBlock ?? cloudOptions.error : null);
+  const statusError = destinationError ?? cloudBlock;
+  const threadComputerControl = !threadScopeCurrent ? null : typeof cloudThread?.computerControl === "function"
+    ? cloudThread.computerControl(controlsBusy)
+    : cloudThread?.computerControl;
   const composer = (
     <ReactSessionComposer
-      key={inCloud ? "cloud" : "device"}
+      key={inCloud ? JSON.stringify(["cloud", draftKey, remoteHelperScope]) : "device"}
       {...(inCloud ? cloudOptions.settings : localSettings)}
       cloudModelCatalog={inCloud}
-      topAccessory={cloudThread?.topAccessory}
-      inputHistory={cloudThread?.inputHistory}
+      cloudConnectorFilter={inCloud ? (cloudSettingsActive ? cloudOptions.settings.cloudConnectorFilter : noCloudConnectors) : undefined}
+      modelSelectionPending={inCloud && submissionPreparing ? true : undefined}
+      topAccessory={threadScopeCurrent ? cloudThread?.topAccessory : undefined}
+      inputHistory={threadScopeCurrent ? cloudThread?.inputHistory : undefined}
       computerMentions={!inCloud && computerTarget.visible && !computerTarget.lockedReason ? {
         computers: computerTarget.computers,
         selectedId: computerTarget.selectedId,
         onSelect: computerTarget.select,
       } : undefined}
       inlineSuggestions={inCloud || context?.inlineSuggestions}
-      contextControl={cloudThread ? cloudThread.computerControl : cloudSelection ? cloudScopeCurrent && cloudComputersEnabled && remoteHelperScope && cloudAccess.client && cloudAccess.organizationId ? (
+      contextControl={cloudThread ? threadComputerControl : cloudSelection ? cloudScopeCurrent && cloudComputersEnabled && remoteHelperScope && cloudAccess.client && cloudAccess.organizationId ? (
         <CloudRunComputerPicker
           client={cloudAccess.client}
           org={cloudAccess.organizationId}
@@ -739,8 +758,8 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       submissionPreparing={submissionPreparing}
       submissionPreparingLabel={failedSubmission ? "Restore the unsent message before sending" : "Send"}
       queuedCount={0}
-      disabled={cloudRunning ? submissionPreparing : inCloud ? Boolean(cloudBlock) || !cloudOptions.ready : Boolean(context?.modelUnavailable)}
-      disabledReasons={cloudBlock ? ["send_admission_unknown"] : cloudRunning ? ["send_submitting"] : ["send_model_unavailable"]}
+      disabled={cloudRunning ? submissionPreparing : inCloud ? cloudSendDisabled : Boolean(context?.modelUnavailable)}
+      disabledReasons={cloudRunning ? ["send_submitting"] : cloudBlock || cloudThread?.sendPending ? ["send_admission_unknown"] : ["send_model_unavailable"]}
       preparingReasons={failedSubmission ? ["send_restore_unsent"] : cloudThread ? ["send_submitting"] : ["send_creating_session"]}
       statusLabel=""
       attachments={attachments}
@@ -748,8 +767,8 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       onRemoveAttachment={handleRemoveAttachment}
       attachmentsEnabled
       attachmentsDisabledReason={null}
-      recentFiles={cloudThread?.recentFiles ?? []}
-      searchFiles={inCloud ? searchCloudFiles : localSettings.searchFiles}
+      recentFiles={threadScopeCurrent ? cloudThread?.recentFiles ?? EMPTY_RECENT_FILES : EMPTY_RECENT_FILES}
+      searchFiles={inCloud ? (cloudSettingsActive ? searchCloudFiles : emptyFiles) : localSettings.searchFiles}
       onInsertMention={handleInsertMention}
       pasteLinks={pasteLinks}
       onPasteText={handlePasteText}
@@ -763,12 +782,13 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   );
 
   return (
-    <div>
+    <div className={inCloud ? "min-w-0 [&_[data-composer-settings]]:flex-wrap" : undefined}>
       {fileReview && inCloud ? <ConfirmCloudFiles paths={fileReview.paths} close={() => setFileReview(null)} send={() => {
         setFileReview(null);
         void handleRunTask(fileReview.key);
       }} /> : null}
-      {statusError ? <div role="alert" className="mb-2 text-sm text-red-11">{statusError}</div> : null}
+      {inCloud ? <span role="status" className="sr-only">{cloudSendPending && !cloudRunning ? "You can keep drafting while Cloud connects." : ""}</span> : null}
+      {statusError ? <div role={destinationError ? "alert" : "status"} className={destinationError ? "mb-2 text-sm text-destructive" : "mb-2 text-sm text-muted-foreground"}>{statusError}</div> : null}
       {displayedSubmissionError ? <TaskRecovery title={isGatewayProviderAuthFailure ? displayedSubmissionError.title : displayedSubmissionError.kind === "generic" ? "Couldn’t send your message" : displayedSubmissionError.title}
         description={isGatewayProviderAuthFailure ? displayedSubmissionError.description : failedSubmission ? "Your unsent message is saved below." : "Your draft is still here. Try sending it again."}
         technicalDetails={displayedSubmissionError.technicalDetails} /> : null}

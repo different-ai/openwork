@@ -262,18 +262,24 @@ test("Native Cloud follow-up rejects unconfirmed sends, retries by turn content,
   }
 })
 
-test("Run history shows immutable turn labels and scopes its cache by member", async () => {
+test("Run history shows immutable turn labels and catalog names without exposing IDs", async () => {
   const host = document.body.appendChild(document.createElement("div"))
   const root = createRoot(host)
   const query = new QueryClient()
   const runs = [
-    { id: "run_old", conversationId: "conv_history", sessionId, messageId: "msg_old", requestedBy: identity.principalId, computerId: "old", computerLabel: "Laptop at submission", bindingRevision: "old-rev", folder: "/shared", status: "completed" as const, createdAt: new Date(2).toISOString() },
-    { id: "run_first", conversationId: "conv_history", sessionId, messageId: "msg_first", requestedBy: identity.principalId, computerId: null, computerLabel: null, bindingRevision: null, folder: null, status: "completed" as const, createdAt: new Date(1).toISOString() },
+    { id: "run_old", conversationId: "conv_history", sessionId, messageId: "msg_old", requestedBy: identity.principalId, computerId: "old", computerLabel: "Laptop at submission", bindingRevision: "old-rev", folder: "/shared", modelId: "gwm_known", status: "completed" as const, createdAt: new Date(2).toISOString() },
+    { id: "run_first", conversationId: "conv_history", sessionId, messageId: "msg_first", requestedBy: identity.principalId, computerId: null, computerLabel: null, bindingRevision: null, folder: null, modelId: "gwm_retired", status: "unknown" as const, createdAt: new Date(1).toISOString() },
   ]
   try {
-    await act(async () => root.render(<CloudRunHistoryList runs={runs} />))
-    expect(host.textContent).toContain("Laptop at submission")
-    expect(host.textContent).toContain("No computer")
+    await act(async () => root.render(<CloudRunHistoryList runs={runs} models={[{ id: "gwm_known", name: "Model One", protocol: "openai" }]} />))
+    const [known, unknown] = host.querySelectorAll("li")
+    expect(known?.textContent).toContain("Model One")
+    expect(known?.textContent).toContain("Laptop at submission")
+    expect(known?.querySelector("time")?.getAttribute("datetime")).toBe(runs[0]?.createdAt)
+    expect(unknown?.textContent).toContain("No computer")
+    expect(unknown?.textContent).toContain("Outcome unconfirmed")
+    expect(unknown?.textContent).not.toContain("Model One")
+    expect(host.textContent).not.toContain("gwm_")
     expect(host.textContent).not.toContain("/shared")
     query.setQueryData(cloudRunHistoryKey(identity.organizationId, identity.principalId, sessionId), runs)
     expect(query.getQueryData(cloudRunHistoryKey(identity.organizationId, "other-member", sessionId))).toBeUndefined()

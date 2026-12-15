@@ -8,6 +8,7 @@ import {
   cloudChatFileSchema,
   cloudChatFilesSchema,
   cloudChatTurnSchema,
+  cloudRunSchema,
 } from "@openwork/types/den/remote-sessions"
 
 const file = { name: "Résumé (final).txt", mime: "Text/Plain", data: "YWJj" }
@@ -67,4 +68,67 @@ test("Cloud chat turns preserve text-only prompts and allow only Cloud selection
   assert.equal(cloudChatTurnSchema.safeParse({ ...turn, model: { ...turn.model, variant: "extra" } }).success, false)
   assert.equal(cloudChatComposerSchema.safeParse({ modelId: turn.model.modelId, agents: ["build", "plan"] }).success, true)
   assert.equal(cloudChatComposerSchema.safeParse({ modelId: turn.model.modelId, agents: ["build", "plan", "custom"] }).success, false)
+})
+
+const legacyComposer = { modelId: "qwen3:4b", agents: ["build", "plan"] }
+const models = [
+  { id: "gwm_openai", name: "Chat Completions", protocol: "openai" },
+  { id: "gwm_responses", name: "Responses", provider: "OpenAI", protocol: "openai-responses" },
+  { id: "gwm_anthropic", name: "Messages", provider: "Anthropic", protocol: "anthropic" },
+]
+const composer = { ...legacyComposer, modelId: "gwm_responses", models }
+
+const legacyRun = {
+  id: "run_test",
+  conversationId: "conv_test",
+  sessionId: "ses_test",
+  messageId: "msg_test",
+  requestedBy: "user_test",
+  computerId: null,
+  computerLabel: null,
+  bindingRevision: null,
+  folder: null,
+  status: "completed",
+  createdAt: "2026-01-01T00:00:00Z",
+}
+
+test("Cloud chat catalogs preserve legacy responses and publish only model metadata", () => {
+  assert.deepEqual(cloudChatComposerSchema.parse(legacyComposer), legacyComposer)
+  assert.deepEqual(cloudChatComposerSchema.parse({ ...composer, models: [
+    { ...models[0], baseUrl: "https://example.test/v1", variant: "extra" }, ...models.slice(1),
+  ] }), composer)
+})
+
+test("Cloud chat catalogs require unique IDs, a listed default and usable model metadata", () => {
+  for (const invalid of [
+    { ...composer, models: [] },
+    { ...composer, models: [models[0]] },
+    { ...composer, models: [...models, { ...models[0], id: " gwm_openai ", protocol: "anthropic" }] },
+    { ...composer, models: [...models, { ...models[0], id: "gwm_unsupported", protocol: "local" }] },
+    { ...composer, models: [...models, { ...models[0], id: "gwm_missing_protocol", protocol: undefined }] },
+    { ...composer, models: [...models, { ...models[0], id: "gwm_blank_name", name: "  " }] },
+    { ...composer, models: [...models, { ...models[0], id: "gwm_bad_provider", provider: "Provider\n" }] },
+  ]) {
+    assert.equal(cloudChatComposerSchema.safeParse(invalid).success, false)
+  }
+})
+
+test("Cloud chat runs preserve legacy history and expose the selected model when present", () => {
+  assert.deepEqual(cloudRunSchema.parse(legacyRun), legacyRun)
+  const run = { ...legacyRun, modelId: "gwm_anthropic" }
+  assert.deepEqual(cloudRunSchema.parse(run), run)
+})
+
+test("Cloud chat uses the same safe model IDs in catalogs, turns and runs", () => {
+  for (const modelId of ["configured-model", " qwen3:4b ", "openai/model-v1.0:tag", "gwm_responses"]) {
+    assert.equal(cloudChatComposerSchema.parse({ ...legacyComposer, modelId }).modelId, modelId.trim())
+    assert.equal(cloudChatTurnSchema.parse({ prompt: "Hello", model: { providerId: "openwork", modelId } }).model?.modelId, modelId.trim())
+    assert.equal(cloudRunSchema.parse({ ...legacyRun, modelId }).modelId, modelId.trim())
+  }
+  for (const modelId of ["", " ", "../model", "/model", "prefix/../model", "a\\b", "gwm_foo\n", "m\u202eodel", "a".repeat(241), "https://example.test/model", "model#other", "model%2Fother", "__proto__", "constructor"]) {
+    assert.equal(cloudChatComposerSchema.safeParse({ ...legacyComposer, modelId }).success, false)
+    assert.equal(cloudChatComposerSchema.safeParse({ ...composer, models: [...models, { ...models[0], id: modelId }] }).success, false)
+    assert.equal(cloudChatTurnSchema.safeParse({ prompt: "Hello", model: { providerId: "openwork", modelId } }).success, false)
+    assert.equal(cloudRunSchema.safeParse({ ...legacyRun, modelId }).success, false)
+  }
 })

@@ -63,11 +63,42 @@ export const cloudChatFilesSchema = z.array(cloudChatFileSchema).max(CLOUD_CHAT_
 ), "Cloud chat attachments cannot exceed 20 MiB in total.")
 
 export const cloudChatAgentSchema = z.enum(["build", "plan"])
-const cloudChatModelIdSchema = z.string().trim().min(1)
+const cloudChatUnsafeText = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]/u
+
+export const cloudChatModelIdSchema = z.string()
+  .refine(id => !cloudChatUnsafeText.test(id), "Expected a model ID without control characters or line breaks.")
+  .trim()
+  .max(240)
+  .regex(/^(?:[a-z0-9_][a-z0-9_.+-]*\/)*[a-z0-9_][a-z0-9_.+-]*(?::[a-z0-9_][a-z0-9_.+-]*)?$/i, "Expected a model ID, not a URL or path.")
+  .refine(id => !Object.hasOwn(Object.prototype, id) && id !== "prototype", "Expected a usable model ID.")
+
+const cloudChatModelLabelSchema = z.string()
+  .refine(label => !cloudChatUnsafeText.test(label), "Expected a label without control characters or line breaks.")
+  .trim()
+  .min(1)
+  .max(240)
+
+export const cloudChatModelSchema = z.object({
+  id: cloudChatModelIdSchema,
+  name: cloudChatModelLabelSchema,
+  provider: cloudChatModelLabelSchema.optional(),
+  protocol: z.enum(["openai", "openai-responses", "anthropic"]),
+}).meta({ ref: "CloudChatModel" })
+export type CloudChatModel = z.infer<typeof cloudChatModelSchema>
 
 export const cloudChatComposerSchema = z.object({
   modelId: cloudChatModelIdSchema,
   agents: z.array(cloudChatAgentSchema).length(2).refine(agents => agents[0] === "build" && agents[1] === "plan"),
+  models: z.array(cloudChatModelSchema).min(1).optional(),
+}).superRefine(({ modelId, models }, ctx) => {
+  if (!models) return
+  const ids = new Set(models.map(model => model.id))
+  if (ids.size !== models.length) {
+    ctx.addIssue({ code: "custom", path: ["models"], message: "Expected unique Cloud chat model IDs." })
+  }
+  if (!ids.has(modelId)) {
+    ctx.addIssue({ code: "custom", path: ["modelId"], message: "Expected the default model to be in the catalog." })
+  }
 }).meta({ ref: "CloudChatComposer" })
 export type CloudChatComposer = z.infer<typeof cloudChatComposerSchema>
 
@@ -108,6 +139,7 @@ export const cloudRunSchema = z.object({
   computerLabel: z.string().nullable(),
   bindingRevision: cloudChatBindingRevisionSchema.nullable(),
   folder: z.string().nullable(),
+  modelId: cloudChatModelIdSchema.optional(),
   status: z.enum(["queued", "running", "waiting", "completed", "failed", "cancelled", "unknown"]),
   createdAt: z.iso.datetime(),
 }).meta({ ref: "CloudRun" })

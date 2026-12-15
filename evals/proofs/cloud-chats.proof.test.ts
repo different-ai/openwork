@@ -15,8 +15,18 @@ test("a signed-in member finds a Web chat and continues it without making a loca
     evidence.recordAssertionEvidence("No Cloud chat is selected", `${rows.elements.length} active rows`, rows.elements.length === 0);
     await user.screenshot();
   });
-  await step("after: opening the Web chat brings back the original answer", async () => {
+  await step("when the member searches for offsite, the unrelated chat drops out of the list", async () => {
     await user.click(open);
+    await user.see({ text: "Review launch notes" });
+    await user.type({ placeholder: "Search chats" }, "offsite");
+    await user.see({ role: "button", label: title });
+    await user.notSee({ text: "Review launch notes" });
+    const results = await probe.dom("[data-cloud-chats] [aria-label=Conversations] [data-sidebar=menu-item]");
+    evidence.recordAssertionEvidence("The search narrowed two private chats to one", `${results.elements.length} matching chat`, results.elements.length === 1);
+    expect(results.elements).toHaveLength(1);
+    await user.screenshot();
+  });
+  await step("after: opening the Web chat brings back the original answer", async () => {
     await user.click({ role: "button", label: title });
     await user.see({ text: answer });
     const url = decodeURIComponent(await probe.url());

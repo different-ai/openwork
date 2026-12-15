@@ -14,8 +14,8 @@ const prompt = "private fixture prompt 🧩"
 const binding = { computerId: "laptop", label: "Laptop", revision: "r1", folder: "/shared" }
 const input = { conversation, messageId, prompt, binding }
 
-function fixture() {
-  let records = new Map()
+function fixture(initialRecords) {
+  let records = new Map(initialRecords)
   let tail = Promise.resolve()
   const storage = {
     get: async key => structuredClone(records.get(key)),
@@ -77,6 +77,48 @@ test("text-only receipts keep their legacy digest", async () => {
   assert.equal(records().get(key).hash, legacyHash)
   assert.deepEqual(await open().admit(input), { run, duplicate: true })
   await assert.rejects(open().admit({ ...input, agent: "build" }), { status: 409, code: "cloud_run_message_conflict" })
+  await assert.rejects(open().admit({ ...input, modelId: "gwm_fixture" }), { status: 409, code: "cloud_run_message_conflict" })
+})
+
+test("model-free file, agent and prompt context receipts keep their historical digest", async () => {
+  const { store, open, records } = fixture()
+  const file = { name: "notes.txt", mime: "text/plain", data: "YWJj" }
+  const turn = { ...input, files: [file], agent: "plan", promptContext: "fixture context" }
+  const { run } = await store.admit(turn)
+  const key = `cloud-chat:run:${owner}:${sessionId}:message:${messageId}`
+  const digest = payload => createHash("sha256").update(JSON.stringify(payload)).digest("hex")
+  const contextKey = digest([key, turn.promptContext])
+  const fileHash = digest([file.name, file.mime, file.data])
+  assert.equal(records().get(key).hash, digest([contextKey, prompt, [fileHash], turn.agent]))
+  assert.ok(!Object.hasOwn(run, "modelId"))
+  assert.deepEqual(await open().admit(turn), { run, duplicate: true })
+})
+
+test("an explicit model is immutable across status transitions and message replays", async () => {
+  const { store, open } = fixture()
+  const first = { ...input, modelId: "gwm_fixture_a" }
+  const second = { ...input, messageId: "msg_second", agent: "plan", modelId: "gwm_fixture_b" }
+  for (const turn of [first, second]) {
+    const { run, duplicate } = await store.admit(turn)
+    assert.equal(duplicate, false)
+    assert.equal(run.modelId, turn.modelId)
+    assert.deepEqual(await open().admit(turn), { run, duplicate: true })
+    for (const modelId of [undefined, "gwm_fixture_other"]) {
+      await assert.rejects(open().admit({ ...turn, modelId }), { status: 409, code: "cloud_run_message_conflict" })
+    }
+    const completed = { ...run, status: "completed" }
+    assert.deepEqual(await open().transition(sessionId, turn.messageId, "completed"), completed)
+    assert.deepEqual(await open().admit(turn), { run: completed, duplicate: true })
+  }
+  assert.deepEqual((await open().list(sessionId)).runs.map(run => run.modelId), [second.modelId, first.modelId])
+})
+
+test("invalid explicit models are rejected before creating a receipt", async () => {
+  const { store } = fixture()
+  for (const modelId of [null, {}, 5, "", " "]) {
+    await assert.rejects(store.admit({ ...input, modelId }), { status: 400 })
+  }
+  assert.equal(await store.get(sessionId, messageId), null)
 })
 
 test("file and agent retries preserve the original receipt but reject changed payloads", async () => {
@@ -163,6 +205,70 @@ test("reconciliation is monotonic, and ambiguous receipts stay active without re
   assert.deepEqual(await mark("waiting"), completed)
   assert.equal(await open().active(sessionId), null)
   assert.deepEqual(await open().admit(input), { run: completed, duplicate: true })
+})
+
+for (const attempted of [false, true]) {
+  test(`recovering an idle ${attempted ? "dispatch attempt" : "prepared run"} preserves its receipt and releases the session`, async () => {
+    const { store, open, records } = fixture()
+    const turn = { ...input, modelId: "gwm_fixture" }
+    const { run } = await store.admit(turn)
+    assert.ok(!Object.hasOwn(run, "dispatchAttempted"))
+    if (attempted) {
+      const marks = await Promise.all([store, open(), open()].map(runs => runs.beginDispatch(sessionId, messageId)))
+      assert.equal(marks.filter(Boolean).length, 1)
+      assert.equal(await open().beginDispatch(sessionId, messageId), false)
+    }
+
+    const { store: reopened } = fixture(records())
+    assert.deepEqual(await reopened.active(sessionId), run)
+    const recovered = { ...run, status: attempted ? "unknown" : "failed" }
+    assert.deepEqual(await reopened.recoverIdle(sessionId, messageId), recovered)
+    assert.equal(await reopened.active(sessionId), null)
+    assert.deepEqual(await reopened.admit(turn), { run: recovered, duplicate: true })
+    await assert.rejects(reopened.admit({ ...turn, modelId: "gwm_other" }), { status: 409, code: "cloud_run_message_conflict" })
+    assert.equal(await reopened.beginDispatch(sessionId, messageId), false)
+
+    const nextId = "msg_next"
+    const next = await reopened.admit({ ...turn, messageId: nextId })
+    assert.equal(next.duplicate, false)
+    assert.equal(await reopened.beginDispatch(sessionId, nextId), true)
+    assert.deepEqual(await reopened.recoverIdle(sessionId, messageId), recovered)
+    assert.deepEqual(await reopened.active(sessionId), next.run)
+    assert.deepEqual(await reopened.list(sessionId), { runs: [next.run, recovered] })
+  })
+}
+
+test("legacy receipts cannot dispatch and idle recovery keeps them in history", async () => {
+  const { store, records } = fixture()
+  await store.admit(input)
+  const key = `cloud-chat:run:${owner}:${sessionId}:message:${messageId}`
+  const historical = records()
+  const { hash, order, run } = historical.get(key)
+  historical.set(key, { hash, order, run })
+  const { store: reopened } = fixture(historical)
+
+  assert.deepEqual(await reopened.active(sessionId), run)
+  assert.equal(await reopened.beginDispatch(sessionId, messageId), false)
+  const unknown = { ...run, status: "unknown" }
+  assert.deepEqual(await reopened.recoverIdle(sessionId, messageId), unknown)
+  assert.equal(await reopened.active(sessionId), null)
+  assert.deepEqual(await reopened.admit(input), { run: unknown, duplicate: true })
+  const completed = { ...unknown, status: "completed" }
+  assert.deepEqual(await reopened.transition(sessionId, messageId, "completed"), completed)
+  assert.deepEqual(await reopened.recoverIdle(sessionId, messageId), completed)
+  assert.deepEqual(await reopened.list(sessionId), { runs: [completed] })
+})
+
+test("idle recovery and dispatch do not alter missing or terminal receipts", async () => {
+  const { store } = fixture()
+  assert.equal(await store.beginDispatch(sessionId, messageId), false)
+  assert.equal(await store.recoverIdle(sessionId, messageId), null)
+  await store.admit(input)
+  const cancelled = await store.transition(sessionId, messageId, "cancelled")
+  assert.equal(await store.beginDispatch(sessionId, messageId), false)
+  assert.deepEqual(await store.recoverIdle(sessionId, messageId), cancelled)
+  assert.deepEqual(await store.admit(input), { run: cancelled, duplicate: true })
+  assert.equal(await store.active(sessionId), null)
 })
 
 test("history retains the newest 100 in admission order, while old receipts and active runs survive", async t => {

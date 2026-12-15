@@ -72,19 +72,22 @@ function memberLiteLlmModel(models: CloudAgentGatewayModel[], model: string): Cl
 
 export type CloudAgentGatewaySnapshot = { memberId: string; gatewayBaseUrl: string; summaries: CloudAgentGatewaySummary[]; memberModelAliases?: boolean }
 export type CloudAgentGatewayDeps = {
-  snapshot: (actor: CloudAgentGatewayActor) => Promise<CloudAgentGatewaySnapshot>
+  snapshot: (actor: CloudAgentGatewayActor, options?: { readOnly: true }) => Promise<CloudAgentGatewaySnapshot>
   memberKey: (actor: CloudAgentGatewayActor, memberId: string) => Promise<string>
   missingModelReason?: (actor: CloudAgentGatewayActor, memberId: string, model: string) => Promise<WorkbotAccessReason>
 }
 
 export function createCloudAgentGatewayModelService(deps: CloudAgentGatewayDeps) {
-  async function current(actor: CloudAgentGatewayActor) {
-    const snapshot = await deps.snapshot(actor)
+  async function current(actor: CloudAgentGatewayActor, options?: { readOnly: true }) {
+    const snapshot = await deps.snapshot(actor, options)
     return { ...snapshot, models: projectCloudAgentGatewayModels(snapshot.summaries, snapshot.gatewayBaseUrl) }
   }
   return {
     async catalog(actor: CloudAgentGatewayActor): Promise<HeadlessModelCatalog> {
       return cloudAgentGatewayCatalogProjection((await current(actor)).models)
+    },
+    async catalogModels(actor: CloudAgentGatewayActor): Promise<CloudAgentGatewayModel[]> {
+      return (await current(actor, { readOnly: true })).models
     },
     async access(actor: CloudAgentGatewayActor, model: string): Promise<CloudAgentGatewayAccess> {
       const snapshot = await current(actor)
@@ -104,7 +107,7 @@ export function createCloudAgentGatewayModelService(deps: CloudAgentGatewayDeps)
 }
 
 const databaseDeps: CloudAgentGatewayDeps = {
-  async snapshot(actor) {
+  async snapshot(actor, options) {
     const [{ and, asc, eq, isNull }, { AuthUserTable, GatewayProviderTable, MemberTable, OrganizationTable }, { normalizeDenTypeId }, { db }, { env }, { gatewaySummary }, { scheduleLiteLlmProvisioning }, { isLiteLlmProviderId, isTrueFoundryProviderId }, { scheduleTrueFoundryProvisioning }] = await Promise.all([
       import("@openwork-ee/den-db/drizzle"), import("@openwork-ee/den-db/schema"), import("@openwork-ee/utils/typeid"),
       import("../db.js"), import("../env.js"), import("../llm/gateway-matrix.js"), import("../llm/litellm-issued.js"), import("@openwork-ee/gateway-catalog"),
@@ -125,14 +128,13 @@ const databaseDeps: CloudAgentGatewayDeps = {
     const summaries: CloudAgentGatewaySummary[] = []
     for (const provider of providers) {
       const summary = await gatewaySummary(provider, member.id, env.gatewayPublicBaseUrl, false)
-      if (isLiteLlmProviderId(provider.provider_id) && (summary.models.length || summary.authorizationRequests.length)) {
-        scheduleLiteLlmProvisioning(provider, member.id)
-      }
-      if (isTrueFoundryProviderId(provider.provider_id) && (summary.models.length || summary.authorizationRequests.length)) {
-        scheduleTrueFoundryProvisioning(provider, member.id)
+      if (!options?.readOnly && (summary.models.length || summary.authorizationRequests.length)) {
+        if (isLiteLlmProviderId(provider.provider_id)) scheduleLiteLlmProvisioning(provider, member.id)
+        if (isTrueFoundryProviderId(provider.provider_id)) scheduleTrueFoundryProvisioning(provider, member.id)
       }
       summaries.push(summary)
     }
+    if (options?.readOnly) return { memberId: member.id, gatewayBaseUrl: env.gatewayPublicBaseUrl, summaries }
     const { organizationFeatureEnabled } = await import("../features.js")
     const memberModelAliases = await organizationFeatureEnabled(organizationId, "workbotLitellmMemberModel", { userId })
     return { memberId: member.id, gatewayBaseUrl: env.gatewayPublicBaseUrl, summaries, memberModelAliases }
@@ -168,4 +170,5 @@ const databaseDeps: CloudAgentGatewayDeps = {
 
 const service = createCloudAgentGatewayModelService(databaseDeps)
 export const cloudAgentGatewayCatalog = service.catalog
+export const cloudAgentGatewayCatalogModels = service.catalogModels
 export const cloudAgentGatewayAccess = service.access

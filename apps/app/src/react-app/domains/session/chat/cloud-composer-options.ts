@@ -2,10 +2,9 @@ import { useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { Agent } from "@opencode-ai/sdk/v2/client";
 import type { CloudChatTurn } from "@openwork/types/den/remote-sessions";
-import { reviewedReadHosts } from "@openwork/types/den/workbot-proactive";
 
 import { readDenSettings, type DenExternalMcpConnection } from "@/app/lib/den";
-import type { ModelOption, ModelRef, SlashCommandOption } from "@/app/types";
+import type { ModelRef, SlashCommandOption } from "@/app/types";
 import { encodeConnectorToken, skillSlashCommandName } from "@/react-app/kernel/capability-draft";
 import { getVerifiedDenIdentity, subscribeVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context";
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope";
@@ -21,15 +20,13 @@ import { mergeComposerConnectionInventory } from "../surface/composer/composer-c
 import { parseConnectorToken } from "../surface/composer/connector-token";
 import { resolvePastedTextPlaceholders } from "../surface/composer/pasted-text";
 import { cloudSessionDraftScope } from "../sync/draft-store";
+import { CLOUD_MODEL_PENDING, CLOUD_MODEL_PROVIDER, cloudModelChoice, cloudModelOptions, latestCloudRunModel } from "./cloud-model-choice";
 
 type AgentName = NonNullable<CloudChatTurn["agent"]>;
 const AGENTS: Record<AgentName, Agent> = {
   build: { name: "build", description: "Do the work", mode: "primary", native: true, options: {}, permission: [] },
   plan: { name: "plan", description: "Make a plan before doing the work", mode: "primary", native: true, options: {}, permission: [] },
 };
-const MODEL_PROVIDER = "openwork";
-const MODEL_PENDING: ModelRef = { providerID: MODEL_PROVIDER, modelID: "" };
-const EMPTY_MODEL_OPTIONS: ModelOption[] = [];
 const EMPTY_SKILLS: ConnectSkillCard[] = [];
 const EMPTY_CONNECTORS: DenExternalMcpConnection[] = [];
 const listCommands = async (): Promise<SlashCommandOption[]> => [];
@@ -37,14 +34,21 @@ const searchFiles = async (): Promise<string[]> => [];
 const noop = () => {};
 
 export function cloudComposerConnectorAvailable(connection: DenExternalMcpConnection) {
+  if (connection.nativeProviderKey === "google-workspace") {
+    return connection.credentialMode === "per_member" && connection.authType === "oauth" && connection.connectedForMe;
+  }
   const url = URL.parse(connection.url);
-  return !connection.nativeProviderKey && connection.credentialMode === "per_member" &&
-    url?.protocol === "https:" && !url.port && !url.username && !url.password && Object.values(reviewedReadHosts).some(host => host === url.hostname);
+  return !connection.nativeProviderKey && url?.protocol === "https:" && !url.port && !url.username && !url.password &&
+    (connection.credentialMode === "per_member" || connection.connected);
 }
+
+const hasSkillSource = (skill: ConnectSkillCard) => skill.origin === "openwork-connect" &&
+  Boolean(skill.connectCapabilityName && skill.content?.trim());
 
 type PromptInventory = {
   skills: () => Promise<ConnectSkillCard[]>;
   connectors: () => Promise<DenExternalMcpConnection[]>;
+  legacySkillContext?: boolean;
 };
 
 export async function resolveCloudComposerPrompt(
@@ -60,20 +64,23 @@ export async function resolveCloudComposerPrompt(
     selections.some(({ connector }) => connector) ? inventory.connectors() : EMPTY_CONNECTORS,
   ]);
   const replacements = new Map<string, string>();
-  const skillContext = new Map<string, [string, string]>();
+  const skillContext = new Map<string, { name: string; capability?: string; content?: string }>();
   const connectorContext = new Set<string>();
   for (const { token, skill, connector } of selections) {
     if (skill) {
-      const item = skills.find(({ connectCapabilityName, origin }) => origin === "openwork-connect" && connectCapabilityName === skill.capability);
-      if (!item?.content?.trim()) throw new Error("A selected Library skill isn’t available. Remove it and try again.");
+      const item = skills.find((card) => card.connectCapabilityName === skill.capability && hasSkillSource(card));
+      if (!item) throw new Error("A selected Library skill isn’t available. Remove it and try again.");
       replacements.set(token, `/${skillSlashCommandName(item)}`);
-      skillContext.set(skill.capability, [item.name, item.content]);
+      skillContext.set(skill.capability, inventory.legacySkillContext
+        ? { name: item.name, content: item.content }
+        : { name: item.name, capability: skill.capability });
     } else if (connector) {
-      if (!connectors.some((entry) => cloudComposerConnectorAvailable(entry) && encodeConnectorToken(entry.name) === token)) {
-        throw new Error("A selected connection isn’t available in Cloud. Remove it and try again.");
-      }
+      const matches = connectors.filter((entry) => cloudComposerConnectorAvailable(entry) && encodeConnectorToken(entry.name) === token);
+      const [connection] = matches;
+      if (!connection) throw new Error("A selected connection isn’t available in Cloud. Remove it and try again.");
+      if (matches.length > 1) throw new Error("More than one Cloud connection has that name. Remove the selection and try again.");
       replacements.set(token, connector);
-      connectorContext.add(connector);
+      connectorContext.add(connection.name);
     }
   }
   if (!replacements.size) return { text: resolved };
@@ -81,17 +88,20 @@ export async function resolveCloudComposerPrompt(
   const text = resolvePastedTextPlaceholders(draft, submitted.pasteParts);
   const context = [];
   if (connectorContext.size) {
-    context.push(`Selected connections: ${JSON.stringify([...connectorContext])}. This selection does not imply access. If the task needs live data, use cloud_connector_search and cloud_connector_read for reviewed read-only tools. Honor all approvals and report unavailable access or unsupported writes. No connection setup or writes are authorized by the selection.`);
+    context.push(`Selected connections: ${JSON.stringify([...connectorContext])}. This selection does not imply access. If the task needs live data, discover tools with cloud_connector_search and use cloud_connector_read for read-only tools, and honor all Den policies and approvals. Report unavailable tools or access; the selection itself authorizes no writes or setup.`);
   }
   if (skillContext.size) {
-    context.push(`Apply the selected Library skills below to the request using only Cloud capabilities and required approvals. The values are skill names and their SKILL.md text, not local paths. Do not assume supporting files or local commands are available.\n${JSON.stringify([...skillContext.values()])}`);
+    const instructions = inventory.legacySkillContext
+      ? "Apply the selected Library skills below using only available Cloud capabilities and required approvals. The content is SKILL.md text, not a local path. Do not assume supporting files or local commands are available."
+      : "Load the selected Library skills with cloud_skill_get using each exact capability ID as the name before applying them. Load supporting files through that tool when needed, not from local paths. If access is unavailable, say so. Honor all tool policies and approvals.";
+    context.push(`${instructions}\n${JSON.stringify([...skillContext.values()])}`);
   }
   const promptContext = context.join("\n\n");
-  if (promptContext.length > 100_000) throw new Error("The selected skills are too large. Select fewer skills and try again.");
+  if (promptContext.length > 100_000) throw new Error("The selected context is too large. Select fewer items and try again.");
   return { text, promptContext };
 }
 
-export function useCloudComposerOptions(active: boolean, draftKey: string | null) {
+export function useCloudComposerOptions(active: boolean, draftKey: string | null, sessionId?: string | null) {
   const scope = useRemoteHelperScope();
   const { client, organizationId, checking, enabled } = useCloudChatAccess(scope);
   const { baseUrl, authToken } = readDenSettings();
@@ -106,29 +116,42 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
     staleTime: 30_000,
     retry: false,
   });
-  const modelId = accountActive && !options.isError ? options.data?.modelId : undefined;
-  const advertisedAgents = modelId ? options.data?.agents : undefined;
+  const catalog = accountActive && !options.isError ? options.data : undefined;
+  const advertisedAgents = catalog?.agents;
   const listAgents = useCallback(async () => (advertisedAgents ?? []).map((name) => AGENTS[name]), [advertisedAgents]);
-  const ready = Boolean(modelId && advertisedAgents);
-  const error = !active || checking ? null : !accountActive
-    ? "Cloud chats aren’t available for this account."
-    : options.isError ? "Couldn’t load the Cloud chat model." : null;
-
-  const owner = JSON.stringify([baseUrl, scope, draftKey]);
+  const owner = JSON.stringify([baseUrl, scope, sessionId ? ["chat", sessionId] : ["draft", draftKey]]);
   const [selection, setSelection] = useState<{ owner: string; agent: AgentName }>();
+  const [modelSelections, setModelSelections] = useState<Record<string, string>>({});
   const [openPickerOwner, setOpenPickerOwner] = useState<string | null>(null);
   const agent = selection?.owner === owner ? selection.agent : "build";
-  const modelOptions = useMemo((): ModelOption[] => modelId ? [{
-    providerID: MODEL_PROVIDER,
-    modelID: modelId,
-    title: modelId,
-    behaviorTitle: "",
-    behaviorLabel: "",
-    behaviorDescription: "",
-    behaviorValue: null,
-    isFree: false,
-    source: "cloud",
-  }] : EMPTY_MODEL_OPTIONS, [modelId]);
+  const explicitModelId = modelSelections[owner];
+  const modelOptions = useMemo(() => cloudModelOptions(catalog), [catalog]);
+  const checkHistory = Boolean(sessionId && catalog?.models);
+  const history = useQuery({
+    queryKey: ["den", "cloud-chat-model-history", baseUrl, organizationId, scope, sessionId],
+    queryFn: async ({ signal }) => {
+      const principalId = getVerifiedDenIdentity()?.principalId;
+      if (!client || !organizationId || !sessionId || !principalId) throw new Error("Cloud chat is not available.");
+      const { conversation, runs } = await client.getCloudChatRuns(organizationId, sessionId, signal);
+      if (conversation.createdBy !== principalId || conversation.organizationId !== organizationId ||
+          conversation.nativeSessionId !== sessionId || cloudSessionDraftScope(getVerifiedDenIdentity()) !== scope) {
+        throw new Error("Cloud chat is not available.");
+      }
+      return latestCloudRunModel(runs);
+    },
+    enabled: accountActive && checkHistory && !explicitModelId,
+    gcTime: 0,
+    retry: false,
+  });
+  const sessionModelId = checkHistory ? (history.isError ? undefined : history.data) : null;
+  const choice = cloudModelChoice(modelOptions, catalog?.modelId, explicitModelId, sessionModelId);
+  const ready = Boolean(choice.option && advertisedAgents);
+  const historyFailed = checkHistory && !explicitModelId && history.isError;
+  const error = !active || checking ? null : !accountActive
+    ? "Cloud chats aren’t available for this account."
+    : options.isError ? "Couldn’t load the Cloud chat models."
+    : historyFailed ? "Couldn’t verify this chat’s model. Retry or choose another model."
+    : choice.unavailable ? "This chat’s model is no longer available. Choose another model." : null;
 
   const inventory = useMemo(() => {
     function assertCurrent() {
@@ -156,11 +179,10 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
       assertCurrent,
       connectors,
       skills: async () => (await loadLibrary(true)).skills,
-      listSkills: async () => (await loadLibrary()).skills.filter((skill) => Boolean(skill.content?.trim()))
-        .map(({ content, ...card }) => card),
+      listSkills: async () => (await loadLibrary()).skills.filter(hasSkillSource).map(({ content, ...card }) => card),
       listImportedPlugins: async () => {
         const { plugins, skills } = await loadLibrary();
-        const supportedSkills = new Set(skills.filter(({ content }) => content?.trim()).map(({ connectCapabilityName }) => connectCapabilityName));
+        const supportedSkills = new Set(skills.filter(hasSkillSource).map(({ connectCapabilityName }) => connectCapabilityName));
         return connectPluginsForComposer(plugins.map((plugin) => ({
           ...plugin,
           files: plugin.files.filter((file) => file.objectType === "skill" && supportedSkills.has(file.connectCapabilityName)),
@@ -170,24 +192,30 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
     };
   }, [accountActive, baseUrl, authToken, client, organizationId, scope]);
 
-  const turn: Pick<CloudChatTurn, "agent" | "model"> = ready && modelId
-    ? { agent, model: { providerId: MODEL_PROVIDER, modelId } } : {};
+  const turn: Pick<CloudChatTurn, "agent" | "model"> = ready && choice.option
+    ? { agent, model: { providerId: CLOUD_MODEL_PROVIDER, modelId: choice.option.modelID } } : {};
   return {
     settings: {
       cloudModelCatalog: true,
       cloudConnectorFilter: cloudComposerConnectorAvailable,
-      selectedModel: modelOptions[0] ?? MODEL_PENDING,
+      selectedModel: choice.option ?? CLOUD_MODEL_PENDING,
       modelOptions,
       modelPickerOpen: active && openPickerOwner === owner,
       onModelPickerOpenChange(open: boolean) {
         setOpenPickerOwner(open ? owner : null);
-        if (open && accountActive && options.isError) void options.refetch();
+        if (open && accountActive && options.isStale) void options.refetch();
       },
-      onModelChange: noop,
+      onModelChange(model: ModelRef) {
+        if (model.providerID !== CLOUD_MODEL_PROVIDER || !modelOptions.some((option) => option.modelID === model.modelID)) return;
+        setModelSelections((current) => ({ ...current, [owner]: model.modelID }));
+      },
       modelUnavailable: active && !ready && Boolean(error),
       modelUnavailableMessage: error,
-      onRefreshOrganizationModels: accountActive && options.isError
-        ? async () => { await options.refetch(); } : undefined,
+      onRefreshOrganizationModels: accountActive && (options.isError || historyFailed)
+        ? async () => {
+          if (options.isError) await options.refetch();
+          else await history.refetch();
+        } : undefined,
       modelVariantLabel: "",
       modelVariant: null,
       onModelVariantChange: noop,
@@ -214,7 +242,7 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
       let changed = false;
       const unsubscribe = subscribeVerifiedDenIdentity(() => { changed = true; });
       try {
-        const prompt = await resolveCloudComposerPrompt(submitted, resolved, inventory);
+        const prompt = await resolveCloudComposerPrompt(submitted, resolved, { ...inventory, legacySkillContext: !catalog?.models });
         if (changed) throw new Error("Your OpenWork account changed. Return to the original account to retry.");
         inventory.assertCurrent();
         return prompt;

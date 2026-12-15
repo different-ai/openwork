@@ -143,12 +143,12 @@ test("Cloud follow-ups render the native editor and stop action without a local 
   const draftKey = "cloud-thread:control-test";
   let stops = 0;
   let sends = 0;
-  const render = (busy: boolean) => act(async () => root.render(
+  const render = (busy: boolean, sendPending = false, running = true) => act(async () => root.render(
     <QueryClientProvider client={client}>
       <DenAuthContext.Provider value={{ status: "checking", isSignedIn: false, user: null, verifiedIdentity: null, error: null, refresh: async () => {} }}>
         <PlatformProvider value={platform}>
           <NewTaskComposer context={null} draft="Follow up" onDraftChange={() => {}} onRunTask={() => { throw new Error("Local send"); }} busy={busy}
-            cloudThread={{ draftKey, computerControl: <span>Cloud computer</span>, running: true, stopping: false, onStop: () => { stops += 1; }, send: async () => { sends += 1; } }} />
+            cloudThread={{ draftKey, sendPending, computerControl: <span>Cloud computer</span>, running, stopping: false, onStop: () => { stops += 1; }, send: async () => { sends += 1; } }} />
         </PlatformProvider>
       </DenAuthContext.Provider>
     </QueryClientProvider>,
@@ -166,10 +166,20 @@ test("Cloud follow-ups render the native editor and stop action without a local 
     await act(async () => stop()?.click());
     expect(stops).toBe(1);
     expect(sends).toBe(0);
-    await render(true);
+    await render(false, true);
+    expect(stop()?.disabled).toBe(false);
+    await act(async () => stop()?.click());
+    expect(stops).toBe(2);
+    await render(true, true);
     expect(stop()?.disabled).toBe(true);
     await act(async () => stop()?.click());
-    expect(stops).toBe(1);
+    expect(stops).toBe(2);
+    await render(false, true, false);
+    const send = host.querySelector<HTMLButtonElement>(`[data-composer-actions] button[aria-label="${t("composer.run_task")}"]`);
+    expect(send?.disabled).toBe(true);
+    expect(host.querySelector("[data-composer-editor]")).not.toBeNull();
+    await act(async () => send?.click());
+    expect(sends).toBe(0);
   } finally {
     await act(async () => root.unmount());
     client.clear();
