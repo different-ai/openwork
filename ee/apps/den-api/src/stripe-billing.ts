@@ -1,6 +1,7 @@
 import { recordFreeAutoPurchase } from "./free-auto-purchases.js"
 import { FREE_AUTO_CONVERSION_WINDOW_DAYS } from "@openwork-ee/den-db"
 import Stripe from "stripe"
+import { contractPortal } from "./contract-portal.js"
 import { preparePlanCheckout } from "./stripe-plan-checkout.js"
 import { and, eq, inArray, isNotNull, sql } from "@openwork-ee/den-db/drizzle"
 import { reconcileEnterpriseSeats } from "./enterprise-seats.js"
@@ -1253,7 +1254,14 @@ export async function createStripePortalSession(input: { organizationId: OrgId; 
   if (!stripeCustomerId) {
     throw new Error("stripe_customer_missing")
   }
+  const contract = await findOrgSubscriptionByType(input.organizationId, ENTERPRISE_SUBSCRIPTION_TYPE, db.$primary)
+  const configuration = contract && ONGOING_STATUSES.has(contract.status)
+    ? await contractPortal(stripe(), {
+      organizationId: input.organizationId, customer: stripeCustomerId, subscriptionId: contract.stripe_subscription_id,
+    }).catch(() => { throw new BillingNotConfiguredError("portal") })
+    : undefined
   return stripe().billingPortal.sessions.create({
+    ...(configuration ? { configuration } : {}),
     customer: stripeCustomerId,
     return_url: input.returnUrl,
   })
