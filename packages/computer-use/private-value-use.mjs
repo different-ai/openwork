@@ -39,7 +39,7 @@ const commandFailed = ({ exitCode, detail }) => `The command failed${Number.isIn
  * @param {{
  *   secrets: ReturnType<typeof import("./browser-secrets.mjs").createBrowserSecrets>,
  *   enabled: () => boolean | Promise<boolean>,
- *   approveValues: (sessionId: string, request: { use: ReturnType<typeof useTarget>, names: Array<string | null>, workspace?: string, fills: Array<{ field: string, command: string[], needs?: string } | { field: string, ask: string, kept?: true } | { unlock: string, program: string, ask: string, kept?: true }> }, signal: AbortSignal) => Promise<{ approved?: boolean, values?: Array<string | null>, keep?: boolean[], refused?: { code?: unknown, error?: unknown } } | null | undefined>,
+ *   approveValues: (sessionId: string, request: { use: ReturnType<typeof useTarget>, names: Array<string | null>, workspace?: string, checkExistingAuth?: boolean, fills: Array<{ field: string, command: string[], needs?: string } | { field: string, ask: string, kept?: true } | { unlock: string, program: string, ask: string, kept?: true }> }, signal: AbortSignal) => Promise<{ approved?: boolean, values?: Array<string | null>, keep?: boolean[], refused?: { code?: unknown, error?: unknown } } | null | undefined>,
  *   runValueCommand: (command: string[], signal: AbortSignal, unlock?: Record<string, string>) => Promise<import("./value-command.mjs").ValueCommandResult>,
  *   noteValueFill?: (sessionId: string, fill: { site: string, field: string, source: "command" | "paste" | "kept", program?: string, result: string }) => void,
  *   useWith?: { run: typeof runWithValues, request: typeof requestWithValues },
@@ -57,7 +57,7 @@ export function createPrivateValueUse({ secrets, enabled, approveValues, runValu
    * whole on one card before any command runs; each value is held for redaction as soon as it is in hand, and what
    * the program printed or the site answered comes back with every value replaced. A value is never returned.
    * @param {string} sessionId
-   * @param {{ values?: unknown, run?: unknown, request?: unknown, cwd?: unknown }} args
+   * @param {{ values?: unknown, run?: unknown, request?: unknown, cwd?: unknown, checkExistingAuth?: boolean }} args
    * @param {AbortSignal} signal
    */
   async function use(sessionId, args, signal) {
@@ -96,7 +96,9 @@ export function createPrivateValueUse({ secrets, enabled, approveValues, runValu
     });
     const keys = [...unlocks.values()];
     for (const key of keys) key.kept = secrets.kept({ sessionId, ...key.place }) !== null;
-    const answer = await approveValues(sessionId, { use: target, names: [...listed.map((fill) => fill.keptAs ?? fill.value.name), ...keys.map(() => null)], workspace: cwd, fills: [
+    const answer = await approveValues(sessionId, { use: target,
+      ...(args.checkExistingAuth === true ? { checkExistingAuth: true } : {}),
+      names: [...listed.map((fill) => fill.keptAs ?? fill.value.name), ...keys.map(() => null)], workspace: cwd, fills: [
       ...listed.map((fill) => fill.ask === undefined ? { field: fill.field, command: [...fill.command], ...(fill.key ? { needs: fill.key.env } : {}) }
         : { field: fill.field, ask: fill.ask, ...(fill.keptAs === undefined ? {} : { kept: /** @type {const} */ (true) }) }),
       ...keys.map((key) => ({ unlock: key.env, program: key.program, ask: key.ask, ...(key.kept ? { kept: /** @type {const} */ (true) } : {}) })),
@@ -188,7 +190,7 @@ export function createPrivateValueUse({ secrets, enabled, approveValues, runValu
   /**
    * The only way a result leaves: what a program printed, a site answered or an error said is redacted by what was
    * private when the use began as well as when it ends.
-   * @param {{ sessionId?: unknown, args?: { values?: unknown, run?: unknown, request?: unknown, cwd?: unknown } }} [input]
+   * @param {{ sessionId?: unknown, args?: { values?: unknown, run?: unknown, request?: unknown, cwd?: unknown, checkExistingAuth?: boolean } }} [input]
    * @param {{ signal?: AbortSignal }} [options]
    */
   async function request({ sessionId, args = {} } = {}, { signal } = {}) {

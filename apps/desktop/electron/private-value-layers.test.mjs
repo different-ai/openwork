@@ -115,6 +115,26 @@ test("a workspace-only Infisical project does not cost an approval from the wron
   assert.equal(state.cards.length, 3, "a different source does not inherit approval by token name");
 });
 
+test("a shell-wrapped lookup checks existing authentication before a card, not before an approved reuse", async (t) => {
+  const { use, state, values, team, dir } = await host(t);
+  state.scope = "chat";
+  await writeFile(path.join(dir, ".infisical.json"), "{}");
+  const request = { ...run(["node", "proof.mjs"], dir), fills: [{ field: "$DEPLOY_TOKEN", command: ["/bin/sh", "-c", "cd /project && vault-cli read deploy"] }] };
+  const check = () => use({ ...request, checkExistingAuth: true });
+  const first = await check();
+  assert.equal(first.refused?.code, "check_existing_auth");
+  assert.match(first.refused.error, /Infisical/);
+  assert.doesNotMatch(first.refused.error, /vault-cli|DEPLOY_TOKEN/);
+  assert.equal(state.cards.length, 0);
+  assert.deepEqual((await values.chat("chat")).receipts, []);
+  assert.equal((await use(request)).scope, "chat");
+  assert.equal((await check()).approved, true);
+  assert.equal(state.cards.length, 1);
+  team("blocked");
+  assert.equal((await check()).refused?.code, "value_run_blocked");
+  assert.equal(state.cards.length, 1);
+});
+
 test("standing program approvals are per workspace and account, distinct and individually removable", async (t) => {
   const { use, values, state, last } = await host(t);
   state.scope = "always";

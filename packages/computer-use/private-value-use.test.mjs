@@ -66,6 +66,14 @@ test("a program runs with a value from a command in its environment, after one c
   assert.deepEqual(notes, [{ sessionId: SESSION, site: "run gh api user", field: "$GH_TOKEN", source: "command", program: "op", result: "filled" }]);
 });
 
+test("an authentication check stops before any source or program runs", async () => {
+  const { calls, use } = world({ approve: async (request) => request.checkExistingAuth
+    ? { approved: false, refused: { code: "check_existing_auth", error: "No card shown." } } : true });
+  const result = await use({ checkExistingAuth: true, values: [{ name: "TOKEN", command: READ_TOKEN }], run: { command: ["node", "proof.mjs"] } });
+  assert.equal(result.code, "check_existing_auth");
+  assert.deepEqual(calls, ["approve"]);
+});
+
 test("a request carries a pasted value at its header place, and the card names the method and the URL without its query", async () => {
   const { calls, asked, notes, use } = world({ approve: async () => ({ approved: true, values: [PASTED], keep: [false] }) });
   const request = { method: "GET", url: "https://api.example.com/v1/me?x=1", headers: { Authorization: "Bearer {{TOKEN}}" } };

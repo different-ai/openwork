@@ -738,7 +738,7 @@ export function createPrivateValues({ readPolicy, switches, approveValues, grant
      * Resolves the current policy before using a grant, then checks it again after any card. A refusal
      * names the deciding layer without exposing a value, command line or request path.
      * @param {string} sessionId
-     * @param {{ site?: string, use?: PrivateValueUse, fills: PrivateValueFill[], workspace?: string, names?: Array<string | null> }} request
+     * @param {{ site?: string, use?: PrivateValueUse, fills: PrivateValueFill[], workspace?: string, checkExistingAuth?: boolean, names?: Array<string | null> }} request
      * @param {AbortSignal} signal
      * @returns {Promise<{ approved: boolean, values: Array<string | null>, keep: boolean[], scope?: PrivateValueApproval, refused?: { code: string, error: string } }>}
      */
@@ -776,6 +776,18 @@ export function createPrivateValues({ readPolicy, switches, approveValues, grant
         } };
       }
       if (signal.aborted || owner !== privateValueAccountKey(policy.scope)) return no;
+      if (request.checkExistingAuth && request.use?.kind === "run" && request.fills.some(fill => fill.command)) {
+        const project = request.workspace && path.isAbsolute(request.workspace) && await hasInfisicalProject(request.workspace);
+        return { ...no, refused: {
+          code: "check_existing_auth",
+          error: [
+            "Nothing ran and no card was shown. Check for an existing signed-in CLI, inherited environment or configured project runner first.",
+            project ? "This workspace has an Infisical project. Look for an existing project script using infisical run, not a command that prints a key." : "",
+            "Use a permitted route that keeps values private. Do not print credentials, broaden access, bypass a block or repeat a side effect to test authentication.",
+            "Only if injection is necessary, set programFallback to the reason you verified. Normal permission checks still apply.",
+          ].filter(Boolean).join(" "),
+        } };
+      }
       const fills = request.fills.map((fill) => fill.command && stored?.commands.some((e) => sameCommand(e.command, fill.command)) ? { ...fill, remembered: true } : fill);
       // The rules were just read again: what the chat shows about its keys and hands-off follows them before the card does.
       changed(sessionId);

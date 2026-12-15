@@ -264,6 +264,17 @@ that already gets its key from the environment or a configured secret runner
 doesn't need a second copy from OpenWork. A remembered source doesn't change
 that choice. Normal command permissions and terminal restrictions still apply.
 
+Before a command lookup would open a new program approval card, OpenWork
+returns `check_existing_auth` to the agent by default. This also covers a
+lookup wrapped in a shell. No program runs and no decision is recorded. A
+workspace with an Infisical project gets a hint to check its existing scripts.
+The agent must check for a permitted route without printing credentials or
+repeating a side effect. If the normal route reported missing input, no
+configured route fits, or the person explicitly chose the source, the agent
+can state that reason in `programFallback`. The reason is not permission:
+normal approvals still apply. Existing grants, denials, paste-only calls and
+HTTPS requests do not need this extra step.
+
 The agent calls `use_private_values` when OpenWork needs to supply a missing
 value or keep a secret from an HTTPS response out of the conversation. No
 browser is needed. The agent names up to six values, each by an UPPER_CASE
