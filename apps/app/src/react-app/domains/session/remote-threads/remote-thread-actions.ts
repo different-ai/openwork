@@ -12,11 +12,19 @@ import {
 } from "@/lib/remote-session-thread"
 import { parseRecord } from "@/lib/capability-call"
 import { remoteAnswerFailure, type RemoteAnswerFailure as Failure } from "@/lib/remote-session-answers"
+import { getVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context"
+import { cloudSessionDraftScope } from "../sync/draft-store"
+import { forgetCloudChat } from "./cloud-chat-snapshots"
 import { beginRemoteAnswer, refreshRemoteThreadStatus, settleRemoteAnswer, useRemoteThreadStore, type RemoteThreadEntry } from "./remote-thread-store"
 import { remoteThreadView } from "./remote-thread-view"
 
 const REQUEST_POLL_MS = 1_500
 const REQUEST_WAIT_MS = 40_000
+const CLOUD_CHAT_DENIAL_STATUSES = new Set([401, 403, 404, 410])
+const CLOUD_CHAT_DENIAL_CODES = new Set([
+  "unauthorized", "forbidden", "organization_not_found", "feature_disabled",
+  "openwork_web_access_required", "unknown_session", "session_access_denied",
+])
 
 export const REMOTE_THREAD_PAGE_SIZE = 30
 
@@ -50,13 +58,33 @@ async function call(entry: RemoteThreadEntry, action: "read" | "send" | "stop" |
   if (!den || (entry.start.cloudChat && den.organizationId !== entry.organizationId)) {
     throw new DenApiError(401, "unauthorized", "Sign in to OpenWork to follow this task.")
   }
-  let payload = await den.client.remoteSessionAction(den.organizationId, action, input, signal)
   if (entry.start.cloudChat) {
-    if (remotePendingRequestId(payload)) {
-      throw new DenApiError(503, "cloud_chat_unavailable", "Couldn’t reach this Cloud chat. Try again.")
+    const identity = getVerifiedDenIdentity()
+    const org = den.organizationId
+    const scope = identity?.organizationId === org ? cloudSessionDraftScope(identity) : null
+    const sessionId = entry.start.sessionId
+    const address = scope && sessionId ? { org, scope, sessionId } : null
+    const mutating = action !== "read"
+    const invalidate = () => { if (address) forgetCloudChat(address) }
+    if (mutating) invalidate()
+    try {
+      const payload = await den.client.remoteSessionAction(org, action, input, signal)
+      if (!mutating && address) {
+        const error = remoteActionError(payload)
+        if (error && !error.retryable && CLOUD_CHAT_DENIAL_CODES.has(error.code)) invalidate()
+      }
+      if (remotePendingRequestId(payload)) {
+        throw new DenApiError(503, "cloud_chat_unavailable", "Couldn’t reach this Cloud chat. Try again.")
+      }
+      return payload
+    } catch (error) {
+      if (!mutating && error instanceof DenApiError && (CLOUD_CHAT_DENIAL_STATUSES.has(error.status) || CLOUD_CHAT_DENIAL_CODES.has(error.code))) invalidate()
+      throw error
+    } finally {
+      if (mutating) invalidate()
     }
-    return payload
   }
+  let payload = await den.client.remoteSessionAction(den.organizationId, action, input, signal)
   const deadline = Date.now() + REQUEST_WAIT_MS
   for (let requestId = remotePendingRequestId(payload); requestId && Date.now() < deadline; requestId = remotePendingRequestId(payload)) {
     await new Promise((resolve) => setTimeout(resolve, REQUEST_POLL_MS))

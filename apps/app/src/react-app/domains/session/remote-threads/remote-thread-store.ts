@@ -1,4 +1,4 @@
-import { useEffect, useRef, useSyncExternalStore } from "react"
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react"
 import { denSettingsChangedEvent } from "@/app/lib/den-session-events"
 import type { DynamicToolUIPart } from "ai"
 import { create } from "zustand"
@@ -23,6 +23,7 @@ import {
 } from "@/lib/remote-session-thread"
 import type { RemoteAnswerFailure } from "@/lib/remote-session-answers"
 import { remoteThreadFollowUpsInPart } from "@/lib/remote-thread-starts"
+import { clearCloudChats } from "./cloud-chat-snapshots"
 import { clearRemoteHelperOrigins } from "./remote-helper-navigation"
 import { clearRemoteDraftMessageIds } from "./remote-draft-message-id"
 
@@ -39,6 +40,24 @@ const REVIVE_WINDOW_MS = 2 * 60_000
 export type RemoteThreadOwner = { workspaceId: string; sessionId: string }
 
 const ANSWER_GRACE_MS = 15_000
+
+const cloudViewWatches = new Map<string, { organizationId: string; viewers: number; stop: () => void }>()
+let cloudWatchGeneration = 0
+
+function shareCloudView(key: string, organizationId: string, watch: () => () => void) {
+  const existing = cloudViewWatches.get(key)
+  const shared = existing?.organizationId === organizationId ? existing : { organizationId, viewers: 0, stop: watch() }
+  cloudViewWatches.set(key, shared)
+  shared.viewers++
+  let released = false
+  return () => {
+    if (released || cloudViewWatches.get(key) !== shared) return
+    released = true
+    if (--shared.viewers > 0) return
+    cloudViewWatches.delete(key)
+    shared.stop()
+  }
+}
 
 export type RemoteAnswerAttempt = {
   answer: RemoteSessionAnswerInput
@@ -183,6 +202,11 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
   tailsByKey: {},
   liveHydratedOrgId: null,
   clearAll: () => {
+    clearCloudChats()
+    cloudWatchGeneration++
+    cloudViewWatches.clear()
+    cloudStatus.inflight?.controller.abort()
+    cloudStatus.wake?.()
     set({ threads: {}, tailsByKey: {}, liveHydratedOrgId: null })
   },
   setTail: (threadKey, page, updatedAt) => {
@@ -244,10 +268,13 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
     const owner = input.owner?.sessionId ? input.owner : null
     const ownerKey = owner ? `${owner.workspaceId}:${owner.sessionId}` : null
     const now = Date.now()
+    const generation = cloudWatchGeneration
+    let openedCloudView = false
     set((state) => {
       const current = state.threads[start.key]
       const sameOrg = current && current.organizationId === input.organizationId
         && (!start.cloudChat || current.start.cloudChat)
+      openedCloudView = start.cloudChat === true && (!sameOrg || current.viewers === 0)
       const owners = sameOrg
         ? owner && ownerKey ? { ...current.owners, [ownerKey]: owner } : current.owners
         : owner && ownerKey ? { [ownerKey]: owner } : {}
@@ -258,6 +285,7 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
             activeSince: input.startedAt !== null && (current.activeSince === null || input.startedAt > current.activeSince)
               ? input.startedAt
               : current.activeSince,
+            ...(openedCloudView ? { version: null } : {}),
             viewers: current.viewers + 1,
             lastViewedAt: now,
             owners,
@@ -280,14 +308,33 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
           }
       return { threads: { ...state.threads, [start.key]: entry } }
     })
-    if (start.cloudChat && legacyStatus.inflight?.keys.has(start.key)) legacyStatus.inflight.controller.abort()
-    scheduleStatusCheck()
+    if (start.cloudChat) {
+      if (legacyStatus.inflight?.keys.has(start.key)) legacyStatus.inflight.controller.abort()
+      if (openedCloudView) {
+        if (cloudStatus.inflight?.keys.has(start.key)) cloudStatus.inflight.controller.abort()
+        scheduleCloudStatusCheck(true)
+      }
+    } else {
+      scheduleStatusCheck()
+    }
+    let released = false
     return () => {
+      let closedCloudView = false
       set((state) => {
         const current = state.threads[start.key]
         if (!current) return state
-        return { threads: { ...state.threads, [start.key]: { ...current, viewers: Math.max(0, current.viewers - 1), lastViewedAt: Date.now() } } }
+        if (start.cloudChat && (released || generation !== cloudWatchGeneration || !current.start.cloudChat || current.organizationId !== input.organizationId)) return state
+        released = true
+        const viewers = Math.max(0, current.viewers - 1)
+        closedCloudView = start.cloudChat === true && viewers === 0
+        const next = { ...current, viewers, lastViewedAt: Date.now() }
+        if (closedCloudView && next.status?.state === "waiting") {
+          next.status = null
+          next.answerAttempt = undefined
+        }
+        return { threads: { ...state.threads, [start.key]: next } }
       })
+      if (closedCloudView) scheduleCloudStatusCheck()
     }
   },
   followedUp: (key) => {
@@ -318,7 +365,7 @@ export const useRemoteThreadStore = create<RemoteThreadState>()((set, get) => ({
       for (const thread of result.threads) {
         const key = byRef.get(thread.ref)
         const current = key ? threads[key] : undefined
-        if (!key || !current || (liveSyncEnabled && current.streamCovered && !current.start.cloudChat)) continue
+        if (!key || !current || (current.start.cloudChat ? current.viewers === 0 : liveSyncEnabled && current.streamCovered)) continue
         if (!thread.changed) {
           threads[key] = { ...current, version: thread.version, stale: thread.stale === true, lastAttemptedAt: checkedAt, checkedAt: thread.stale ? current.checkedAt : checkedAt }
           continue
@@ -637,6 +684,20 @@ function listen() {
 listen()
 
 let statusCheckScheduled = false
+let cloudStatusCheckScheduled = false
+let cloudStatusCheckImmediate = false
+
+function scheduleCloudStatusCheck(now = false) {
+  cloudStatusCheckImmediate ||= now
+  if (cloudStatusCheckScheduled) return
+  cloudStatusCheckScheduled = true
+  queueMicrotask(() => {
+    cloudStatusCheckScheduled = false
+    const immediate = cloudStatusCheckImmediate
+    cloudStatusCheckImmediate = false
+    kickStatus(cloudStatus, immediate)
+  })
+}
 
 function scheduleStatusCheck() {
   if (statusCheckScheduled) return
@@ -748,14 +809,12 @@ export function useFollowRemoteThread(start: RemoteThreadStart | null, owner: Re
   const workspaceId = owner?.workspaceId ?? ""
   const sessionId = owner?.sessionId ?? ""
   const organizationId = useRemoteThreadOrganization()
-  useEffect(() => {
-    const current = latest.current
-    if (!key || !current.start || !organizationId) return
-    return useRemoteThreadStore.getState().watch(current.start, {
-      owner: workspaceId && sessionId ? { workspaceId, sessionId } : null,
-      organizationId,
-      startedAt: current.startedAt,
-    })
+  useLayoutEffect(() => {
+    const { start, startedAt } = latest.current
+    if (!key || !start || !organizationId) return
+    const owner = workspaceId && sessionId ? { workspaceId, sessionId } : null
+    const watch = () => useRemoteThreadStore.getState().watch(start, { owner, organizationId, startedAt })
+    return cloudChat && !owner && startedAt === null ? shareCloudView(key, organizationId, watch) : watch()
   }, [key, cloudChat, workspaceId, sessionId, organizationId])
 }
 

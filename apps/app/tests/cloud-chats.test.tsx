@@ -1,10 +1,13 @@
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act } from "react"
+import * as den from "../src/app/lib/den"
 import type { DenClient } from "../src/app/lib/den"
 import type { CloudChat } from "@openwork/types/den/remote-sessions"
 import { clearRemoteHelperOrigins, remoteHelperOrigin } from "../src/react-app/domains/session/remote-threads/remote-helper-navigation"
+import { cloudSessionDraftScope } from "../src/react-app/domains/session/sync/draft-store"
+import { getVerifiedDenIdentity, publishVerifiedDenIdentity } from "../src/react-app/kernel/den-auth-context"
 
 const owned = !GlobalRegistrator.isRegistered && typeof document === "undefined"
 beforeAll(() => {
@@ -13,7 +16,12 @@ beforeAll(() => {
 })
 afterAll(async () => { if (owned) await GlobalRegistrator.unregister() })
 
-async function sidebar(client: Pick<DenClient, "listCloudChats" | "createCloudChat">, standalone = false, initialActiveId: string | null = null) {
+async function sidebar(
+  client: Pick<DenClient, "listCloudChats" | "createCloudChat"> & Partial<Pick<DenClient, "remoteSessionAction">>,
+  standalone = false,
+  initialActiveId: string | null = null,
+  address = { org: "org", scope: "member-a" },
+) {
   const { CloudChatSection } = await import("../src/react-app/domains/session/sidebar/cloud-chats")
   const { SidebarProvider } = await import("../src/components/ui/sidebar")
   const cache = new QueryClient()
@@ -22,7 +30,7 @@ async function sidebar(client: Pick<DenClient, "listCloudChats" | "createCloudCh
   const root = (await import("react-dom/client")).createRoot(el)
   const opened: string[] = []
   const render = async (activeId: string | null) => act(async () => root.render(<QueryClientProvider client={cache}><SidebarProvider>
-    <CloudChatSection client={client} scope="member-a" org="org" activeId={activeId} standalone={standalone} onOpen={key => opened.push(key)} />
+    <CloudChatSection client={client} {...address} activeId={activeId} standalone={standalone} onOpen={key => opened.push(key)} />
   </SidebarProvider></QueryClientProvider>))
   await render(initialActiveId)
   const button = (label: string) => Array.from(el.querySelectorAll("button")).find(b => b.textContent?.trim() === label || b.ariaLabel === label || b.getAttribute("aria-label") === label)
@@ -212,4 +220,95 @@ test("the initial list shows row skeletons before the empty state invites creati
   expect(ui.el.textContent).toContain("No Cloud chats yet.")
   await ui.click("Start a Cloud chat")
   expect(ui.el.querySelector('input[aria-label="Cloud chat name"]')).not.toBeNull()
+})
+
+function signedInDirectory() {
+  const org = "org_cloud_sidebar"
+  const identity = { organizationId: org, principalId: "member_cloud_sidebar" }
+  const scope = cloudSessionDraftScope(identity)
+  if (!scope) throw new Error("Missing verified Cloud chat scope")
+  const previousIdentity = getVerifiedDenIdentity()
+  const settings = spyOn(den, "readDenSettings").mockReturnValue({
+    ...den.readDenSettings(), baseUrl: "http://localhost", apiBaseUrl: "http://localhost", authToken: "test", activeOrgId: org,
+  })
+  publishVerifiedDenIdentity(identity)
+  const chats = [
+    { sessionId: "ses_hover_first", title: "First" },
+    { sessionId: "ses_hover_second", title: "Second" },
+    { sessionId: "ses_hover_third", title: "Third" },
+  ]
+  const reads: unknown[][] = []
+  const client: Pick<DenClient, "listCloudChats" | "createCloudChat" | "remoteSessionAction"> = {
+    async listCloudChats() { return { chats, nextCursor: null } },
+    async createCloudChat() { throw new Error("Unexpected create") },
+    async remoteSessionAction(requestOrg, action, input) {
+      reads.push([requestOrg, action, input])
+      const chat = chats.find(row => row.sessionId === input.sessionId)
+      if (!chat) throw new Error("Unexpected chat read")
+      return { target: "cloud", ...chat, messages: [] }
+    },
+  }
+  return {
+    reads,
+    mount: () => sidebar(client, true, null, { org, scope }),
+    read: (sessionId: string) => [org, "read", { sessionId, cloudChat: true, from: "end", limit: 30 }],
+    [Symbol.dispose]() {
+      settings.mockRestore()
+      publishVerifiedDenIdentity(previousIdentity)
+    },
+  }
+}
+
+function pointer(target: HTMLButtonElement, type: string) {
+  target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "mouse", button: 0, isPrimary: true }))
+}
+
+async function waitForHover() {
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 125)) })
+}
+
+test("idle rows do not preload and only a deliberate hover warms its Cloud chat", async () => {
+  using directory = signedInDirectory()
+  await using ui = await directory.mount()
+  await ui.settle()
+  const first = ui.button("First")
+  const second = ui.button("Second")
+  expect(ui.button("Third")).toBeDefined()
+  if (!first || !second) throw new Error("Missing Cloud chat rows")
+  await waitForHover()
+  expect(directory.reads).toEqual([])
+
+  await act(async () => {
+    pointer(first, "pointerover")
+    pointer(first, "pointerout")
+  })
+  await waitForHover()
+  expect(directory.reads).toEqual([])
+
+  await act(async () => pointer(second, "pointerover"))
+  const earlyReads = await new Promise(resolve => setTimeout(() => resolve(directory.reads.length), 30))
+  expect(earlyReads).toBe(0)
+  await waitForHover()
+  expect(directory.reads).toEqual([directory.read("ses_hover_second")])
+  expect(ui.opened).toEqual([])
+})
+
+test("keyboard focus and pointer down each warm a Cloud chat before click", async () => {
+  using directory = signedInDirectory()
+  await using ui = await directory.mount()
+  await ui.settle()
+  const first = ui.button("First")
+  const second = ui.button("Second")
+  if (!first || !second) throw new Error("Missing Cloud chat rows")
+
+  await act(async () => first.focus())
+  expect(directory.reads).toEqual([directory.read("ses_hover_first")])
+  expect(ui.opened).toEqual([])
+
+  await act(async () => pointer(second, "pointerdown"))
+  expect(directory.reads).toEqual([directory.read("ses_hover_first"), directory.read("ses_hover_second")])
+  expect(ui.opened).toEqual([])
+  await ui.click("Second")
+  expect(ui.opened).toEqual(["cloud:ses_hover_second"])
+  expect(directory.reads).toEqual([directory.read("ses_hover_first"), directory.read("ses_hover_second")])
 })

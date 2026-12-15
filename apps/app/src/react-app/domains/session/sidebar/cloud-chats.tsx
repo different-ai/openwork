@@ -2,7 +2,7 @@ import { useId, useRef, useState } from "react"
 import { type InfiniteData, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { Check, ChevronRight, Cloud, LoaderCircle, Lock, RefreshCw, Search, SquarePen, X } from "lucide-react"
 import type { CloudChat } from "@openwork/types/den/remote-sessions"
-import { DenApiError, type DenClient } from "@/app/lib/den"
+import { DenApiError, isDenSessionSnapshotCurrent, readDenSettings, type DenClient } from "@/app/lib/den"
 import { isOpenworkGatewayRuntime } from "@/app/lib/gateway-runtime"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -10,11 +10,14 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "
 import { SidebarGroup, SidebarGroupContent, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarMenuSkeleton } from "@/components/ui/sidebar"
 import { remoteSessionRouteId } from "@/lib/remote-session-route"
 import { useCloudChatAccess } from "../status/use-desktop-feature"
+import { warmCloudChat } from "../remote-threads/cloud-chat-open"
 import { rememberRemoteHelperOrigin } from "../remote-threads/remote-helper-navigation"
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope"
 
 type Props = { activeId?: string | null; onOpen: (threadKey: string) => void; standalone?: boolean }
 type Directory = InfiniteData<Awaited<ReturnType<DenClient["listCloudChats"]>>, string>
+type DirectoryClient = Pick<DenClient, "listCloudChats" | "createCloudChat"> & Partial<Pick<DenClient, "remoteSessionAction">>
+const HOVER_WARM_MS = 80
 
 export function CloudChats(props: Props) {
   const scope = useRemoteHelperScope()
@@ -28,12 +31,14 @@ function accessDenied(error: unknown) {
 }
 
 export function CloudChatSection({ client, org, scope, activeId, onOpen, standalone = false }: Props & {
-  client: Pick<DenClient, "listCloudChats" | "createCloudChat">; org: string; scope: string
+  client: DirectoryClient; org: string; scope: string
 }) {
   const [expanded, setExpanded] = useState(standalone || Boolean(activeId?.startsWith("remote:cloud:")))
   const [title, setTitle] = useState<string | null>(null)
   const [search, setSearch] = useState("")
   const searchInput = useRef<HTMLInputElement>(null)
+  const hoverWarm = useRef<{ button: HTMLButtonElement; timer: ReturnType<typeof setTimeout> } | null>(null)
+  const session = typeof client.remoteSessionAction === "function" ? readDenSettings() : null
   const contentId = useId()
   const searchId = useId()
   const queryClient = useQueryClient()
@@ -78,6 +83,28 @@ export function CloudChatSection({ client, org, scope, activeId, onOpen, standal
   }
   const error = create.error ?? list.error
   const locked = accessDenied(create.error) || accessDenied(list.error)
+  const cancelHoverWarm = (button?: HTMLButtonElement) => {
+    const pending = hoverWarm.current
+    if (!pending || (button && pending.button !== button)) return
+    clearTimeout(pending.timer)
+    hoverWarm.current = null
+  }
+  const warm = (sessionId: string) => {
+    cancelHoverWarm()
+    const action = client.remoteSessionAction
+    if (locked || typeof action !== "function" || !session || !isDenSessionSnapshotCurrent(session)
+      || accessDenied(queryClient.getQueryState(queryKey)?.error)) return
+    warmCloudChat({ remoteSessionAction: action.bind(client) }, { org, scope, sessionId })
+  }
+  const queueHoverWarm = (button: HTMLButtonElement, sessionId: string) => {
+    cancelHoverWarm()
+    if (!session) return
+    const timer = setTimeout(() => {
+      hoverWarm.current = null
+      if (button.isConnected) warm(sessionId)
+    }, HOVER_WARM_MS)
+    hoverWarm.current = { button, timer }
+  }
   const rows = [...new Map(list.data?.pages.flatMap(page => page.chats.map(chat => [chat.sessionId, chat] as const))).values()]
   const terms = search.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
   const searching = terms.length > 0
@@ -99,7 +126,7 @@ export function CloudChatSection({ client, org, scope, activeId, onOpen, standal
           aria-expanded={expanded}
           aria-controls={contentId}
           className="h-10 min-w-0 flex-1 gap-1.5 pe-1 font-medium"
-          onClick={() => setExpanded(value => !value)}
+          onClick={() => { cancelHoverWarm(); setExpanded(value => !value) }}
         >
           <Cloud aria-hidden="true" strokeWidth={1.5} className="text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate">Cloud chats</span>
@@ -168,7 +195,21 @@ export function CloudChatSection({ client, org, scope, activeId, onOpen, standal
             {matches.map(chat => {
               const selected = activeId === remoteSessionRouteId(`cloud:${chat.sessionId}`)
               return <SidebarMenuItem key={chat.sessionId}>
-                <SidebarMenuButton type="button" title={chat.title} isActive={selected} aria-current={selected ? "page" : undefined} className="h-10 data-active:font-semibold" onClick={() => open(chat)}>
+                <SidebarMenuButton
+                  type="button"
+                  title={chat.title}
+                  isActive={selected}
+                  aria-current={selected ? "page" : undefined}
+                  className="h-10 data-active:font-semibold"
+                  onPointerEnter={event => {
+                    if (event.pointerType !== "touch" && event.buttons === 0) queueHoverWarm(event.currentTarget, chat.sessionId)
+                  }}
+                  onPointerLeave={event => cancelHoverWarm(event.currentTarget)}
+                  onPointerCancel={event => cancelHoverWarm(event.currentTarget)}
+                  onFocus={() => warm(chat.sessionId)}
+                  onPointerDown={event => { if (event.button === 0) warm(chat.sessionId) }}
+                  onClick={() => { warm(chat.sessionId); open(chat) }}
+                >
                   <span className="min-w-0 flex-1 truncate">{chat.title}</span>
                   {selected ? <Check aria-hidden="true" strokeWidth={1.5} /> : null}
                 </SidebarMenuButton>

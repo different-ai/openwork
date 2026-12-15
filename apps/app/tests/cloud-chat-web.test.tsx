@@ -165,3 +165,73 @@ test("a transient refresh keeps the open chat, but a denial discards its verifie
     await view.cleanup()
   }
 })
+
+test("reopening a verified Cloud chat shows its transcript while refreshing and discards it on denial", async () => {
+  const view = fixture()
+  const firstText = "The draft schedule is ready."
+  const updatedText = "The final schedule is ready."
+  const transcript = (text: string) => ({
+    target: "cloud", sessionId, title, nextCursor: null,
+    messages: [{ id: "msg_schedule", role: "assistant", text, createdAt: 1, completedAt: 2 }],
+  })
+  const cold = Promise.withResolvers<ReturnType<typeof transcript>>()
+  const refresh = Promise.withResolvers<ReturnType<typeof transcript>>()
+  const denied = Promise.withResolvers<ReturnType<typeof transcript>>()
+  const surface = () => view.main()?.querySelector("[data-remote-session-surface]")
+  const skeleton = () => view.main()?.querySelector('[data-slot="skeleton"]')
+  try {
+    view.action.mockReturnValue(cold.promise)
+    await view.mount("/cloud-chats")
+    await settle(() => Boolean(view.host.querySelector('[aria-label="Chat history"]')?.textContent?.includes(title)))
+    await view.click(title)
+    expect(view.location()).toBe(chatPath)
+    expect(view.action).toHaveBeenCalled()
+    expect(view.main()?.textContent).toContain("Opening chat")
+    expect(skeleton()).not.toBeNull()
+    expect(surface()).toBeNull()
+    expect(view.main()?.textContent).not.toContain(firstText)
+
+    await act(async () => cold.resolve(transcript(firstText)))
+    await settle(() => Boolean(surface()?.textContent?.includes(firstText)))
+    await view.back()
+    expect(view.main()?.querySelector("[data-cloud-start-composer]")).not.toBeNull()
+    expect(view.main()?.textContent).not.toContain(firstText)
+
+    view.action.mockClear()
+    view.action.mockReturnValue(refresh.promise)
+    await view.click(title)
+    expect(view.location()).toBe(chatPath)
+    expect(surface()?.textContent ?? "").toContain(firstText)
+    expect(skeleton()).toBeNull()
+    await settle(() => view.action.mock.calls.length > 0)
+    expect(surface()?.textContent ?? "").toContain(firstText)
+    expect(surface()?.textContent).not.toContain(updatedText)
+    expect(skeleton()).toBeNull()
+
+    await act(async () => refresh.resolve(transcript(updatedText)))
+    await settle(() => Boolean(surface()?.textContent?.includes(updatedText)))
+    expect(surface()?.textContent).not.toContain(firstText)
+
+    await view.back()
+    view.action.mockClear()
+    view.action.mockReturnValue(denied.promise)
+    await view.click(title)
+    expect(surface()?.textContent ?? "").toContain(updatedText)
+    await settle(() => view.action.mock.calls.length > 0)
+    await act(async () => denied.reject(new den.DenApiError(403, "forbidden", "Internal details")))
+    await settle(() => Boolean(view.main()?.textContent?.includes("This chat isn’t available.")))
+    expect(surface()).toBeNull()
+    expect(view.main()?.textContent).not.toContain(updatedText)
+    expect(view.main()?.textContent).not.toContain("Internal details")
+
+    const reopen = Promise.withResolvers<ReturnType<typeof transcript>>()
+    view.action.mockReturnValue(reopen.promise)
+    await view.back()
+    await view.click(title)
+    expect(view.main()?.textContent).toContain("Opening chat")
+    expect(surface()).toBeNull()
+    expect(view.main()?.textContent).not.toContain(updatedText)
+  } finally {
+    await view.cleanup()
+  }
+})

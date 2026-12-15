@@ -92,6 +92,14 @@ node --conditions=development --import tsx --test --test-concurrency=1 "$C/integ
 
 `integration.mjs` uses a deterministic model and verifies restarts, retries, actor isolation, immutable history, different guest files at the same path, denial and revocation while waiting for approval. The registered test Computer uses a disposable runner identity and a real sandbox read through Den. `browser-proof.mjs --help` describes the separate two-profile test. Use `--native-composer --files` to send a file from Desktop, close that profile, send a second file from Web, reload and compare message IDs, run history and downloaded bytes. `attachments-integration.mjs` also checks text, CSV, Markdown and Word content in the model request, file isolation, changed-payload retries, large binary attachments and recovery after a workerd restart. This exercises the Desktop renderer in headless Chrome, not packaged Electron. The UI spec in `evals/proofs` uses fixture responses for Cloud chat calls.
 
+### Measure chat opening
+
+With the same local dependencies, run `node --conditions=development --import tsx "$C/bench-open.mjs"` from `apps/server`. Leave external model overrides unset. The benchmark builds the Web client in production mode, starts an isolated local Den and workerd, seeds two chats with an offline model, and uses a fresh headless Chrome profile. Set `BENCH_PRODUCTION=0` for the development renderer. It does not call a hosted model.
+
+Read `warm.visibleFrame` for click to visible assistant text. The next frame is reported separately as `afterPaintOpportunity`. Measurements start at the trusted click, not the first pointer movement. The first visit to each transcript is measured separately from 20 alternating returns. A title, a skeleton or text belonging to another chat is not a successful open. The test reports a target, not a network latency guarantee.
+
+A signed-in client can reuse up to eight recent transcripts in memory for 30 seconds. Only the latest page is eligible. Pending decisions and attachment bytes are not stored. Switching account, server or organization, losing access, or changing a chat invalidates the relevant copy. Opening a link still verifies the session and refreshes the conversation. No new feature switch is needed inside the existing Cloud chats pilot.
+
 ## Service boundaries and rollback
 
 The [private fleet](../../../ee/apps/headless-runner/cloud-chats/fleet/README.md) uses an isolated R2 prefix and a loopback relay to Den. The configured alias is the initial model. Managed inference uses the member's current gateway grant for Chat Completions, Responses, Anthropic Messages or Google GenerateContent. The worker never receives provider credentials. Stored model identifiers can reopen history when the catalog is unavailable; they do not authorize inference.

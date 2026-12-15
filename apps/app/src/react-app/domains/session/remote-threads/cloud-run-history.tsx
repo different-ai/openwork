@@ -7,8 +7,8 @@ import { readDenSettings } from "@/app/lib/den"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover"
 import { Skeleton } from "@/components/ui/skeleton"
-import { useDenAuth } from "@/react-app/kernel/den-auth-context"
 import { useCloudChatAccess } from "../status/use-desktop-feature"
+import { cloudRunsQuery } from "./cloud-runs-query"
 import { useRemoteHelperScope } from "./use-remote-helper-scope"
 import type { RemoteThreadEntry } from "./remote-thread-store"
 
@@ -23,49 +23,39 @@ const runStatus: Record<CloudRun["status"], string> = {
 }
 
 const emptyModels: readonly CloudChatModel[] = []
+const emptyRuns: readonly CloudRun[] = []
 const runTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" })
 
-export function cloudRunHistoryKey(org: string, scope: string, sessionId: string) {
-  return ["den", "cloud-chat-runs", org, scope, sessionId]
-}
+export { cloudRunHistoryKey } from "./cloud-runs-query"
 
 export function CloudRunHistory({ entry }: { entry: RemoteThreadEntry }) {
   const scope = useRemoteHelperScope()
-  const principalId = useDenAuth().verifiedIdentity?.principalId
   const sessionId = entry.start.cloudChat ? entry.start.sessionId : null
   const access = useCloudChatAccess(sessionId ? scope : null)
   const [open, setOpen] = useState(false)
-  const target = scope && principalId && sessionId && access.enabled && access.client && access.organizationId === entry.organizationId
-    ? { client: access.client, key: cloudRunHistoryKey(entry.organizationId, scope, sessionId), org: entry.organizationId, sessionId }
-    : null
+  const settings = readDenSettings()
+  const org = entry.organizationId
+  const client = access.enabled && access.organizationId === org ? access.client : null
+  const { available, options } = cloudRunsQuery({ client, org, scope, sessionId, settings })
   const history = useQuery({
-    queryKey: target?.key ?? ["den", "cloud-chat-runs", null],
-    queryFn: async ({ signal }) => {
-      if (!target || !principalId) throw new Error("Cloud chat is not available.")
-      const result = await target.client.getCloudChatRuns(target.org, target.sessionId, signal)
-      if (result.conversation.createdBy !== principalId || result.conversation.organizationId !== target.org
-        || result.conversation.nativeSessionId !== target.sessionId) throw new Error("Cloud chat is not available.")
-      return result
-    },
-    enabled: open && target !== null,
+    ...options,
+    enabled: open && available,
     refetchInterval: open ? 10_000 : false,
-    retry: false,
-    networkMode: "always",
-    gcTime: 0,
+    notifyOnChangeProps: open ? undefined : [],
   })
-  const runs = history.data?.runs ?? []
-  const { baseUrl } = readDenSettings()
+  const runs = history.data ?? emptyRuns
   const catalog = useQuery({
-    queryKey: ["den", "cloud-chat-composer", baseUrl, target?.org, scope],
+    queryKey: ["den", "cloud-chat-composer", settings.baseUrl, available ? org : null, scope],
     queryFn: ({ signal }) => {
-      if (!target) throw new Error("Cloud chat is not available.")
-      return target.client.getCloudChatComposer(target.org, signal)
+      if (!client) throw new Error("Cloud chat is not available.")
+      return client.getCloudChatComposer(org, signal)
     },
-    enabled: open && target !== null && runs.some((run) => Boolean(run.modelId)),
+    enabled: open && available && runs.some((run) => Boolean(run.modelId)),
     staleTime: 30_000,
     retry: false,
+    notifyOnChangeProps: open ? undefined : [],
   })
-  if (!target) return null
+  if (!available) return null
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger render={<Button variant="ghost" size="xs" className="shrink-0 text-muted-foreground titlebar-no-drag pointer-coarse:h-9" />}>
@@ -74,10 +64,10 @@ export function CloudRunHistory({ entry }: { entry: RemoteThreadEntry }) {
       </PopoverTrigger>
       <PopoverContent align="end" className="gap-2 rounded-xl" data-remote-run-history="">
         <PopoverTitle className="text-sm">Run history</PopoverTitle>
-        {history.isError ? (
+        {history.isError || history.data === null ? (
           <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
             <span role="status">{runs.length ? "Couldn’t refresh run history." : "Couldn’t load run history."}</span>
-            <Button variant="ghost" size="sm" className="pointer-coarse:h-11" onClick={() => void history.refetch()}>Retry</Button>
+            <Button variant="ghost" size="sm" className="pointer-coarse:h-11" onClick={() => void history.refetch({ cancelRefetch: false })}>Retry</Button>
           </div>
         ) : history.isPending ? (
           <div className="flex min-h-11 items-center justify-between gap-2" role="status" aria-label="Loading run history">
