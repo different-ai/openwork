@@ -13,10 +13,7 @@ import { markServerListening } from "./server-start.js"
 let runtime: typeof import("./guarded-startup.js") | undefined
 const startup = createSupplementaryTextStartup({
   probe: (signal) => probeSupplementaryTextStorage(client, signal),
-  async initializeAuth() {
-    const { auth } = await import("./auth.js")
-    await auth.$context
-  },
+  loadAuth: () => import("./auth.js"),
   async loadRuntime() {
     runtime = await import("./guarded-startup.js")
     return runtime

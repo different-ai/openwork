@@ -11,12 +11,13 @@ type Options = Parameters<typeof createSupplementaryTextStartup>[0]
 async function listen(probe: Options["probe"], options: Partial<Options> & { startBackgroundWork?: () => void } = {}) {
   const warnings: Record<string, unknown>[] = []
   const errors: Record<string, unknown>[] = []
+  const info: Record<string, unknown>[] = []
   let workers = 0
   let requests = 0
   const startup = createSupplementaryTextStartup({
     ...options, probe, version: "fixture",
-    logger: { info() {}, warn: (_, details) => warnings.push(details), error: (_, details) => errors.push(details) },
-    initializeAuth: options.initializeAuth ?? (async () => {}),
+    logger: { info: (_, details) => info.push(details), warn: (_, details) => warnings.push(details), error: (_, details) => errors.push(details) },
+    loadAuth: options.loadAuth ?? (async () => ({ auth: { $context: Promise.resolve() } })),
     loadRuntime: options.loadRuntime ?? (async () => ({
       fetch(request, bindings) {
         assert.equal(bindings.incoming.method, request.method)
@@ -34,7 +35,7 @@ async function listen(probe: Options["probe"], options: Partial<Options> & { sta
   const address = server.address()
   assert.ok(address && typeof address !== "string")
   return {
-    startup, warnings, errors,
+    startup, warnings, errors, info,
     workers: () => workers,
     requests: () => requests,
     async status(path: string, method = "GET") {
@@ -208,7 +209,7 @@ test("worker startup errors log safe metadata and keep the listener fenced", asy
     await server.startup.start()
     await assertFenced(server)
     assert.equal(server.errors[0]?.phase, "workers")
-    assert.doesNotMatch(JSON.stringify(server.errors), /private worker details/)
+    assert.doesNotMatch(JSON.stringify(server.errors), /private worker details|WORKER_INIT_FAILED/)
   } finally {
     await server.close()
   }
@@ -231,18 +232,21 @@ test("draining invalidates a still-pending startup", async () => {
 })
 
 
-test("selects the codec before awaiting auth and activates only after auth succeeds", async () => {
+test("selects the codec before awaiting auth and activates only after auth succeeds", { timeout: 5_000 }, async () => {
   const auth = Promise.withResolvers<void>()
-  const entered = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<boolean>()
   const server = await listen(async () => ["config_object.description"], {
-    initializeAuth() {
-      assert.equal(supplementaryTextFoldingEnabled(), true)
-      entered.resolve()
-      return auth.promise
+    async loadAuth() {
+      return { auth: {
+        get $context() {
+          entered.resolve(supplementaryTextFoldingEnabled())
+          return auth.promise
+        },
+      } }
     },
   })
   try {
-    await entered.promise
+    assert.equal(await Promise.race([entered.promise, server.startup.start()]), true)
     await assertFenced(server)
     auth.resolve()
     assert.equal(await server.startup.start(), "ready")
@@ -256,16 +260,66 @@ test("selects the codec before awaiting auth and activates only after auth succe
 test("auth timeout stays terminal even if auth later rejects", async () => {
   const auth = Promise.withResolvers<void>()
   const server = await listen(async () => [], {
-    initializeAuth: () => auth.promise,
-    initializationTimeoutMs: 30,
+    loadAuth: async () => ({ auth: { $context: auth.promise } }),
+    authContextTimeoutMs: 30,
   })
   try {
     assert.equal(await server.startup.start(), "failed")
     assert.equal(server.errors[0]?.phase, "auth")
     assert.equal(server.errors[0]?.reason, "timeout")
+    const { phase_elapsed_ms: phaseElapsed, elapsed_ms: totalElapsed } = server.errors[0]
+    assert.ok(typeof phaseElapsed === "number" && phaseElapsed >= 29)
+    assert.ok(typeof totalElapsed === "number" && totalElapsed >= phaseElapsed)
+    assert.equal(server.errors[0].auth_elapsed_ms, phaseElapsed)
     auth.reject(new Error("late private auth error"))
     await assertFenced(server)
     assert.equal(server.errors.length, 1)
+  } finally {
+    await server.close()
+  }
+})
+
+
+test("slow module loads do not consume the auth context budget", { timeout: 5_000 }, async () => {
+  const server = await listen(async () => [], {
+    authContextTimeoutMs: 20,
+    moduleLoadTimeoutMs: 2_000,
+    async loadAuth() {
+      await sleep(60)
+      return { auth: { $context: Promise.resolve() } }
+    },
+    async loadRuntime() {
+      await sleep(60)
+      return { fetch: () => new Response(null), startBackgroundWork() {} }
+    },
+  })
+  try {
+    assert.equal(await server.startup.start(), "ready")
+    const [{ elapsed_ms: total, storage_elapsed_ms: storage, auth_load_elapsed_ms: authLoad,
+      auth_elapsed_ms: auth, application_elapsed_ms: application, workers_elapsed_ms: workers }] = server.info
+    assert.ok(typeof authLoad === "number" && authLoad >= 59)
+    assert.ok(typeof application === "number" && application >= 59)
+    assert.ok(typeof total === "number" && total >= 118)
+    assert.equal(typeof storage, "number")
+    assert.equal(typeof auth, "number")
+    assert.equal(typeof workers, "number")
+    assert.deepEqual(server.errors, [])
+  } finally {
+    await server.close()
+  }
+})
+
+test("terminal query diagnostics keep a standard MySQL code and errno but no driver details", async () => {
+  const server = await listen(async () => {
+    const cause = Object.assign(new Error("private database name"), { code: "ER_BAD_DB_ERROR", errno: 1049 })
+    throw Object.assign(new Error("private driver details", { cause }), { code: "PRIVATE_SECRET_IN_CODE", errno: 5000 })
+  })
+  try {
+    assert.equal(await server.startup.start(), "failed")
+    assert.equal(server.errors[0]?.reason, "query_failed")
+    assert.equal(server.errors[0]?.errorCode, "ER_BAD_DB_ERROR")
+    assert.equal(server.errors[0]?.errno, 1049)
+    assert.doesNotMatch(JSON.stringify(server.errors), /private database name|private driver details|PRIVATE_SECRET_IN_CODE/)
   } finally {
     await server.close()
   }

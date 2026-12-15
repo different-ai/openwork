@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
 import { once } from "node:events"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, globSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { createServer as createHttpsServer } from "node:https"
 import { createServer, type Server, type Socket } from "node:net"
 import { tmpdir } from "node:os"
@@ -13,6 +13,22 @@ import { createSecureContext, TLSSocket } from "node:tls"
 // Run after the production build. Use the shipped start script, with no tsx or
 // development conditions in the child. All database traffic stays on loopback.
 const serviceDir = new URL("../", import.meta.url)
+const buildCommand = "pnpm --filter @openwork-ee/den-api build"
+const sourceDir = new URL("src/", serviceDir)
+const distDir = new URL("dist/", serviceDir)
+
+// The production build embeds the source in each map. Compare content rather
+// than timestamps, which can change on checkout or when restoring a build.
+for (const source of globSync(["**/*.ts", "**/*.tsx"], { cwd: sourceDir }).filter((path) => !path.endsWith(".d.ts"))) {
+  const artifact = source.replace(/\.tsx?$/, ".js")
+  const javascript = new URL(artifact, distDir)
+  const map = new URL(`${artifact}.map`, distDir)
+  assert.ok(existsSync(javascript) && existsSync(map), `Packaged Den API build is missing dist/${artifact} or its source map. Run ${buildCommand} before this test.`)
+  const { sourcesContent } = JSON.parse(readFileSync(map, "utf8"))
+  assert.ok(sourcesContent?.[0] === readFileSync(new URL(source, sourceDir), "utf8"),
+    `Packaged Den API build is stale for src/${source}. Run ${buildCommand} before this test.`)
+}
+
 const privateDetail = "mysql://fixture-user:fixture-password@localhost/private-schema"
 const checkpoints = (output: string) => output.split("\n").filter((line) => line.startsWith("checkpoint:")).map((line) => line.slice(11))
 
@@ -20,7 +36,7 @@ function logs(output: string) {
   return output.split("\n").slice(0, -1).filter((line) => line.startsWith("{")).map((line) => JSON.parse(line))
 }
 
-function preload(mode: "normal" | "worker_throw" | "worker_stop_hangs") {
+function preload(mode: "normal" | "worker_throw" | "worker_stop_hangs" | "worker_stop_signal") {
   // Observe module loading. Wrap the first worker and, in failure cases,
   // fault the second worker so the real stop ledger must clean up the first.
   return `import { registerHooks } from 'node:module';
@@ -39,7 +55,10 @@ function preload(mode: "normal" | "worker_throw" | "worker_stop_hangs") {
             return () => {
               process.stdout.write('checkpoint:worker-stop\\\\n');
               const result = stop();
-              return \${JSON.stringify(mode)} === 'worker_stop_hangs' ? new Promise(() => {}) : result;
+              const mode = \${JSON.stringify(mode)};
+              // Send a real signal on the next turn, once shutdown has stored its promise.
+              if (mode === 'worker_stop_signal') setImmediate(() => process.kill(process.pid, 'SIGTERM'));
+              return mode === 'worker_stop_hangs' || mode === 'worker_stop_signal' ? new Promise(() => {}) : result;
             };
           }
         \x60 };
@@ -107,12 +126,12 @@ async function eventually(api: Api, condition: () => unknown, timeoutMs = 10_000
   assert.fail(`Startup condition not reached:\n${api.output()}`)
 }
 
-async function assertExit(api: Api, code: number, reason: string) {
+async function assertExit(api: Api, code: number, reason: string, completedDrain = true) {
   assert.deepEqual(await api.exited, { code, signal: null }, api.output())
   const output = api.output()
   assert.doesNotMatch(output, /fixture-user|fixture-password|private-schema|mysql:\/\/|BEGIN CERTIFICATE|unhandled rejection|\n\s+at \S/i)
   assert.equal(logs(output).filter((line) => line.message === "shutdown: draining" && line.reason === reason).length, 1, output)
-  assert.equal(logs(output).filter((line) => line.message === "shutdown: stopped").length, 1, output)
+  assert.equal(logs(output).filter((line) => line.message === "shutdown: stopped").length, completedDrain ? 1 : 0, output)
 }
 
 async function terminal(api: Api, phase: string, reason: string, hint: RegExp) {
@@ -189,16 +208,6 @@ function mysql(t: TestContext, scenario = "normal", secureContext?: ReturnType<t
         const sequence = received[3]
         const payload = received.subarray(4, end)
         received = received.subarray(end)
-        if (!authenticated && secureContext && sequence === 1) {
-          // The initial SSLRequest is plain text; the credentials and queries follow over TLS.
-          socket.off("data", read)
-          if (received.length) socket.unshift(received)
-          received = Buffer.alloc(0)
-          stream = new TLSSocket(socket, { isServer: true, secureContext })
-          stream.on("error", () => {})
-          stream.on("data", read)
-          return
-        }
         const send = (parts: Buffer[]) => stream.write(Buffer.concat(parts.map((part, i) => packet(part, sequence + i + 1))))
         const deny = (code: number) => send([Buffer.concat([Buffer.from([0xff, code & 255, code >>> 8]), Buffer.from(`#HY000${privateDetail}`)])])
         if (!authenticated) {
@@ -234,7 +243,23 @@ function mysql(t: TestContext, scenario = "normal", secureContext?: ReturnType<t
         }
       }
     }
-    socket.on("data", read)
+    if (secureContext) {
+      // Read only the 32-byte SSLRequest and its packet header. Leave any
+      // coalesced ClientHello in the socket buffer for TLSSocket to consume.
+      const upgrade = () => {
+        const request = socket.read(36)
+        if (!request) return
+        socket.off("readable", upgrade)
+        assert.equal(request.readUIntLE(0, 3), 32)
+        assert.equal(request[3], 1)
+        stream = new TLSSocket(socket, { isServer: true, secureContext })
+        stream.on("error", () => {})
+        stream.on("data", read)
+      }
+      socket.on("readable", upgrade)
+    } else {
+      socket.on("data", read)
+    }
   })
   t.after(() => { for (const socket of sockets) socket.destroy() })
   return { server, queries, connections: () => connections }
@@ -268,6 +293,8 @@ for (const variant of ["untrusted CA", "wrong SAN", "no TLS"] as const) {
     const api = startApi(t, mysqlEnv(port, "verify-full", variant === "wrong SAN" ? material?.ca : undefined))
     const failure = await terminal(api, "storage", "tls_verification_failed", variant === "no TLS" ? /supports TLS/ : /certificate chain.*SAN/)
     assert.equal(failure.errorCode, variant === "no TLS" ? "HANDSHAKE_NO_SSL_SUPPORT" : "HANDSHAKE_SSL_ERROR")
+    if (variant !== "no TLS") assert.match(failure.hint, /endpoint or proxy completes TLS connections/)
+    assert.doesNotMatch(api.output(), /\blocalhost\b|wrong\.example\.test|\bDATABASE_URL\b|subjectaltname|fingerprint256|issuerCertificate|"(?:subject|issuer|valid_from|valid_to|fingerprint)"\s*:/i)
     assert.equal(fixture.connections(), 1)
     assert.deepEqual(fixture.queries, [])
     assert.deepEqual(checkpoints(api.stdout()), [])
@@ -284,10 +311,21 @@ for (const [scenario, reason, hint] of [
     const api = startApi(t, mysqlEnv(await bind(t, fixture.server)))
     const failure = await terminal(api, "storage", reason, hint)
     if (scenario === "access_denied") assert.equal(failure.errno, 1142)
+    if (scenario === "unknown_error") {
+      assert.equal(failure.errorCode, "ER_UNKNOWN_ERROR")
+      assert.equal(failure.errno, 1105)
+    }
     assert.equal(fixture.queries.length, 1)
     assert.match(fixture.queries[0], /FROM den_instance/)
     assert.deepEqual(checkpoints(api.stdout()), [])
   })
+}
+
+function assertStorageBeforeAuth(queries: string[]) {
+  const control = queries.findIndex((sql) => sql.includes("FROM den_instance"))
+  const metadata = queries.findLastIndex((sql) => sql.includes("FROM information_schema.COLUMNS"))
+  const firstAuth = queries.findIndex((sql) => sql.includes("`oauthResource`"))
+  assert.ok(control !== -1 && control < metadata && metadata < firstAuth, "Expected the storage check to finish before the first OAuth query")
 }
 
 for (const scenario of ["auth_reject", "auth_timeout"] as const) {
@@ -302,14 +340,13 @@ for (const scenario of ["auth_reject", "auth_timeout"] as const) {
     }
     await terminal(api, "auth", scenario === "auth_timeout" ? "timeout" : "initialization_failed", /authentication tables/)
     assert.equal(fixture.queries.filter((sql) => sql.includes("FROM den_instance")).length, 1)
-    const firstAuth = fixture.queries.findIndex((sql) => sql.includes("`oauthResource`"))
-    assert.equal(firstAuth, 4, fixture.queries.join("\n"))
+    assertStorageBeforeAuth(fixture.queries)
     assert.deepEqual(checkpoints(api.stdout()), ["auth-import"])
   })
 }
 
 for (const scenario of ["worker_throw", "worker_stop_hangs"] as const) {
-  test(`packaged API handles ${scenario} with one bounded shutdown`, { timeout: 15_000 }, async (t) => {
+  test(`packaged API handles ${scenario} with one bounded shutdown`, { timeout: 60_000 }, async (t) => {
     const fixture = mysql(t)
     const api = startApi(t, mysqlEnv(await bind(t, fixture.server)), scenario)
     await terminal(api, "workers", "initialization_failed", /service configuration/)
@@ -322,21 +359,29 @@ for (const scenario of ["worker_throw", "worker_stop_hangs"] as const) {
   })
 }
 
+test("SIGTERM during terminal startup shutdown preserves exit 1 without draining twice", { timeout: 60_000 }, async (t) => {
+  const fixture = mysql(t)
+  const api = startApi(t, mysqlEnv(await bind(t, fixture.server)), "worker_stop_signal")
+  await assertExit(api, 1, "startup_failure", false)
+  assert.deepEqual(checkpoints(api.stdout()).filter((line) => line.startsWith("worker-")), ["worker-start", "worker-stop"])
+  assert.equal(logs(api.stdout()).filter(({ message, signal }) => message === "shutdown: second signal, exiting now" && signal === "SIGTERM").length, 1)
+  assert.equal(logs(api.stdout()).filter(({ phase, reason }) => phase === "workers" && reason === "initialization_failed").length, 1)
+})
+
 for (const [mode, cert] of [["verify-full", "matching"], ["verify-ca", "wrong"]] as const) {
-  test(`packaged API accepts ${mode} with a trusted ${cert} certificate`, { timeout: 15_000 }, async (t) => {
+  test(`packaged API accepts ${mode} with a trusted ${cert} certificate`, { timeout: 60_000 }, async (t) => {
     const material = certificates()(cert)
     const fixture = mysql(t, "normal", createSecureContext(material))
     const api = startApi(t, mysqlEnv(await bind(t, fixture.server), mode, material.ca))
     await eventually(api, async () => await api.status("/ready") === 200)
-    assert.match(fixture.queries[0], /FROM den_instance/)
-    assert.ok(fixture.queries[4]?.includes("`oauthResource`"))
+    assertStorageBeforeAuth(fixture.queries)
     assert.equal(checkpoints(api.stdout()).filter((line) => line === "worker-start").length, 1)
     api.child.kill("SIGTERM")
     await assertExit(api, 0, "SIGTERM")
   })
 }
 
-test("plain MySQL recovers from a transient outage on the same packaged PID", { timeout: 15_000 }, async (t) => {
+test("plain MySQL recovers from a transient outage on the same packaged PID", { timeout: 60_000 }, async (t) => {
   const reservation = createServer()
   const port = await bind(t, reservation)
   await new Promise<void>((resolve) => reservation.close(() => resolve()))
@@ -351,8 +396,7 @@ test("plain MySQL recovers from a transient outage on the same packaged PID", { 
   await bind(t, fixture.server, port)
   await eventually(api, async () => await api.status("/ready") === 200)
   assert.equal(api.child.pid, pid)
-  assert.match(fixture.queries[0], /FROM den_instance/)
-  assert.ok(fixture.queries[4]?.includes("`oauthResource`"))
+  assertStorageBeforeAuth(fixture.queries)
   assert.equal(checkpoints(api.stdout()).filter((line) => line === "worker-start").length, 1)
   api.child.kill("SIGTERM")
   await assertExit(api, 0, "SIGTERM")
@@ -373,7 +417,7 @@ for (const scenario of ["pending_probe", "auth_timeout"] as const) {
   })
 }
 
-test("PlanetScale HTTP runs auth without a TCP storage control read", { timeout: 15_000 }, async (t) => {
+test("PlanetScale HTTP runs auth without a TCP storage control read", { timeout: 60_000 }, async (t) => {
   const material = certificates()("matching")
   const queries: string[] = []
   const server = createHttpsServer(material, async (request, response) => {

@@ -3,7 +3,9 @@ import { isTransientDbConnectionError, setSupplementaryTextFolding } from "@open
 import { setTimeout as sleep } from "node:timers/promises"
 
 const ATTEMPT_TIMEOUT_MS = 15_000
-const INITIALIZATION_TIMEOUT_MS = 15_000
+const AUTH_CONTEXT_TIMEOUT_MS = 15_000
+// Imports include CPU-heavy application code, even when the database is healthy.
+const MODULE_LOAD_TIMEOUT_MS = 120_000
 const RECOVERY_WARNING_MS = 15_000
 const RETRY_LOG_INTERVAL_MS = 60_000
 const STARTUP_RETRY_CODES = new Set([
@@ -34,6 +36,13 @@ type Probe = (signal: AbortSignal) => Promise<string[]>
 type ErrorDetails = { errorCode?: string; errno?: number }
 type DenFetch = (request: Request, bindings: HttpBindings | Http2Bindings) => Response | Promise<Response>
 type StartupRuntime = { fetch: DenFetch; startBackgroundWork: () => void }
+const initializationSteps = {
+  auth_load: "Authentication module loading",
+  auth: "Authentication initialization",
+  application: "Application loading",
+  workers: "Background worker startup",
+}
+type InitializationPhase = keyof typeof initializationSteps
 type StartupResult = "ready" | "failed" | "cancelled"
 type StorageDiagnostics = { component: string; attempt: number; elapsed_ms: number }
 type StorageResult = { status: "passed"; columns: string[]; details: StorageDiagnostics } | { status: "failed" }
@@ -71,13 +80,19 @@ function classify(error: unknown) {
     if (safeCode || safeErrno !== undefined) return { reason: "access_denied", errorCode: safeCode, errno: safeErrno }
   }
   const retryable = chain.find(({ errorCode }) => errorCode && (STARTUP_RETRY_CODES.has(errorCode) || isTransientDbConnectionError({ code: errorCode })))
-  return retryable ? { reason: "transient_db_error", errorCode: retryable.errorCode } : { reason: "query_failed" }
+  if (retryable) return { reason: "transient_db_error", errorCode: retryable.errorCode }
+  for (const { errorCode, errno } of chain) {
+    const safeCode = errorCode && /^ER_[A-Z0-9_]{1,60}$/.test(errorCode) ? errorCode : undefined
+    const safeErrno = errno !== undefined && errno >= 1000 && errno <= 4999 ? errno : undefined
+    if (safeCode || safeErrno !== undefined) return { reason: "query_failed", errorCode: safeCode, errno: safeErrno }
+  }
+  return { reason: "query_failed" }
 }
 
 function tlsHint(errorCode: string | undefined) {
   return errorCode === "HANDSHAKE_NO_SSL_SUPPORT"
     ? "Connect Den to a MySQL endpoint that supports TLS, then restart Den. Keep TLS verification enabled."
-    : "Check that Den trusts the MySQL certificate chain, the certificate is valid, and the configured database hostname matches a certificate SAN. Correct the TLS configuration and restart Den without weakening verification."
+    : "Check that Den trusts the MySQL certificate chain, the certificate is valid, and the configured database hostname matches a certificate SAN. If the certificate and hostname are correct, check that the database endpoint or proxy completes TLS connections from Den. Keep TLS verification enabled and restart Den after correcting the problem."
 }
 
 async function runWithin<T>(work: (signal: AbortSignal) => Promise<T>, timeoutMs: number, signal: AbortSignal) {
@@ -106,7 +121,7 @@ async function inspectStorage(probe: Probe, logger: StartupLogger, attemptTimeou
   const diagnostics = () => ({ component: "server", attempt, elapsed_ms: Math.round(performance.now() - started) })
   const warning = setTimeout(() => {
     if (signal.aborted) return
-    logger.error("database character set check is taking longer than expected; API and workers remain fenced while retries continue", {
+    logger.error("The database storage check is taking longer than expected. Den is not serving traffic yet; retries continue.", {
       ...diagnostics(), ...lastFailure, hint: "Check database availability and network access. Den will keep retrying.",
     })
     nextRetryLog = performance.now() + RETRY_LOG_INTERVAL_MS
@@ -152,13 +167,14 @@ async function inspectStorage(probe: Probe, logger: StartupLogger, attemptTimeou
 
 export function createSupplementaryTextStartup(options: {
   probe: Probe
-  initializeAuth: () => Promise<void>
+  loadAuth: () => Promise<{ auth: { $context: Promise<unknown> } }>
   loadRuntime: () => Promise<StartupRuntime>
   logger: StartupLogger
   version: string
   attemptTimeoutMs?: number
   recoveryWarningMs?: number
-  initializationTimeoutMs?: number
+  authContextTimeoutMs?: number
+  moduleLoadTimeoutMs?: number
 }) {
   const generation = new AbortController()
   let startup: Promise<StartupResult> | undefined
@@ -174,38 +190,61 @@ export function createSupplementaryTextStartup(options: {
     },
     start() {
       return startup ??= (async (): Promise<StartupResult> => {
+        const started = performance.now()
         const result = await inspectStorage(options.probe, options.logger, options.attemptTimeoutMs ?? ATTEMPT_TIMEOUT_MS,
           options.recoveryWarningMs ?? RECOVERY_WARNING_MS, generation.signal)
         if (!result || generation.signal.aborted) return "cancelled"
         if (result.status === "failed") return "failed"
         const folding = result.columns.length > 0
         setSupplementaryTextFolding(folding)
-        const timeoutMs = options.initializationTimeoutMs ?? INITIALIZATION_TIMEOUT_MS
-        let phase: "auth" | "application" | "workers" = "auth"
+        const moduleTimeoutMs = options.moduleLoadTimeoutMs ?? MODULE_LOAD_TIMEOUT_MS
+        const authTimeoutMs = options.authContextTimeoutMs ?? AUTH_CONTEXT_TIMEOUT_MS
+        let phase: InitializationPhase = "auth_load"
+        let phaseStarted = performance.now()
+        const timings: Partial<Record<`${InitializationPhase}_elapsed_ms`, number>> = {}
+        const recordPhase = () => {
+          const elapsed = Math.round(performance.now() - phaseStarted)
+          timings[`${phase}_elapsed_ms`] = elapsed
+          return elapsed
+        }
+        const enter = (next: InitializationPhase) => {
+          recordPhase()
+          phaseStarted = performance.now()
+          return next
+        }
+        const diagnostics = () => ({
+          ...result.details,
+          ...timings,
+          storage_elapsed_ms: result.details.elapsed_ms,
+          elapsed_ms: Math.round(performance.now() - started),
+        })
         try {
-          await runWithin(options.initializeAuth, timeoutMs, generation.signal)
-          phase = "application"
-          const runtime = await runWithin(options.loadRuntime, timeoutMs, generation.signal)
+          const { auth } = await runWithin(options.loadAuth, moduleTimeoutMs, generation.signal)
+          phase = enter("auth")
+          await runWithin(() => auth.$context, authTimeoutMs, generation.signal)
+          phase = enter("application")
+          const runtime = await runWithin(options.loadRuntime, moduleTimeoutMs, generation.signal)
           generation.signal.throwIfAborted()
-          phase = "workers"
+          phase = enter("workers")
           runtime.startBackgroundWork()
           activeRuntime = runtime
         } catch (error) {
           if (generation.signal.aborted) return "cancelled"
-          const failure = classify(error)
-          const tls = failure.reason === "tls_verification_failed"
-          const timedOut = failure.reason === "timeout"
-          const step = phase === "auth" ? "Authentication initialization" : phase === "application" ? "Application loading" : "Background worker startup"
-          options.logger.error(tls ? "MySQL TLS handshake failed; Den cannot start." : `${step} ${timedOut ? "timed out" : "failed"}; Den cannot start.`, {
-            ...result.details, phase, reason: tls || timedOut ? failure.reason : "initialization_failed",
-            ...(tls ? { errorCode: failure.errorCode } : {}),
-            hint: tls ? tlsHint(failure.errorCode) : phase === "auth"
+          const { reason, ...safeDetails } = classify(error)
+          const tls = reason === "tls_verification_failed"
+          const timedOut = reason === "timeout"
+          const phaseElapsed = recordPhase()
+          options.logger.error(tls ? "MySQL TLS handshake failed; Den cannot start." : `${initializationSteps[phase]} ${timedOut ? "timed out" : "failed"}; Den cannot start.`, {
+            ...diagnostics(), phase, phase_elapsed_ms: phaseElapsed, ...safeDetails,
+            reason: tls || timedOut ? reason : "initialization_failed",
+            hint: tls ? tlsHint(safeDetails.errorCode) : phase === "auth"
               ? "Check the authentication configuration, database availability, and access to the authentication tables, then restart Den."
               : "Check the Den image and service configuration, then restart Den.",
           })
           return "failed"
         }
-        options.logger.info("database startup check passed", { ...result.details, codec: folding ? "fold" : "native" })
+        recordPhase()
+        options.logger.info("database startup check passed", { ...diagnostics(), codec: folding ? "fold" : "native" })
         if (folding) {
           options.logger.warn("database columns cannot store emoji; keeping emoji by folding them", {
             component: "server", columns: result.columns, hint: "Run the den-db bootstrap to convert these columns to utf8mb4.",
