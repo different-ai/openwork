@@ -88,6 +88,8 @@ Approval appears inside the composer. The request names the Computer and path, w
 
 In a Cloud chat, the plus menu has **Add a folder** directly under **Attach a file**. Dropping a folder on the composer does the same. This is part of the `cloudChats` feature and is not offered in local or remote sessions.
 
+The same applies to the Cloud workspace on hosted Web, for a new session and for a follow-up. That workspace has no worker inbox, so attached files and folder files travel inline in the Cloud send with the same limits and messages. A workspace with a server still copies attachments to its inbox.
+
 Each file in the folder becomes its own attachment and keeps its path inside the folder, such as `site/css/style.css`. The model sees that path as the file name, and the transcript shows the same path after a reload. Remove a single file from the draft with its chip. Downloading a file from the transcript saves it under its own file name.
 
 Before anything is attached, a confirmation names the folder, the number of files and their total size. A copy is sent with the message. Later changes on the device are not synced, and nothing is written back to the device.

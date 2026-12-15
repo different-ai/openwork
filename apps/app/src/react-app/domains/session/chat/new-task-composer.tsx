@@ -1,5 +1,6 @@
 /** @jsxImportSource react */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { isCloudEngineScope } from "@/react-app/kernel/cloud-engine";
 import { useCloudFolderReview } from "./cloud-folder";
 import { attachWorkspaceCopies, ConfirmCloudFiles, workspaceMentions, type CloudWorkspaceFiles } from "./cloud-workspace-files";
 import type { Agent } from "@opencode-ai/sdk/v2/client";
@@ -472,6 +473,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   };
 
   const folderReview = useCloudFolderReview();
+  const foldersSupported = (inCloud || isCloudEngineScope(workspaceId)) && !registeredSession;
   const handleAttachFolder = (source: FolderSource) => {
     const holder = continuationHolderRef.current;
     void addFolder(source, {
@@ -790,7 +792,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       statusLabel=""
       attachments={attachments}
       onAttachFiles={handleAttachFiles}
-      onAttachFolder={inCloud && !registeredSession ? handleAttachFolder : undefined}
+      onAttachFolder={foldersSupported ? handleAttachFolder : undefined}
       onRemoveAttachment={handleRemoveAttachment}
       registeredSession={registeredSession}
       attachmentsEnabled={!registeredSession}
@@ -815,7 +817,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         setFileReview(null);
         void handleRunTask(fileReview.key);
       }} /> : null}
-      {inCloud ? folderReview.dialog : null}
+      {foldersSupported ? folderReview.dialog : null}
       {inCloud ? <span role="status" className="sr-only">{cloudSendPending && !cloudRunning ? "You can keep drafting while Cloud connects." : ""}</span> : null}
       {cloudSelection?.computer?.registered && !cloudThread ? <p role="status" className="mb-2 text-sm text-muted-foreground">Start a session on {cloudSelection.computer.label} using its default model. Text only.</p> : null}
       {statusError ? <div role={destinationError ? "alert" : "status"} className={destinationError ? "mb-2 text-sm text-destructive" : "mb-2 text-sm text-muted-foreground"}>{statusError}</div> : null}

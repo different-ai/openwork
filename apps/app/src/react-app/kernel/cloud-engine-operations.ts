@@ -5,6 +5,7 @@ import { createPromptMessageID } from "@/app/lib/opencode"
 import type { V2ExternalEngineOperations, V2ExternalPromptFile } from "@/app/lib/opencode-v2-adapter"
 import {
   assertCloudFileLimits,
+  assertCloudFilePaths,
   cloudChatSendFailure,
   cloudChatSendInput,
   cloudChatTitle,
@@ -30,10 +31,12 @@ function base64Bytes(data: string): number {
 export function cloudFilesFromParts(parts: readonly V2ExternalPromptFile[]): CloudChatFile[] {
   const sources = parts.filter((part) => !part.url.startsWith("file:")).map((part) => ({ part, data: part.url.match(DATA_URL)?.[1] }))
   assertCloudFileLimits(sources.map(({ data }) => data === undefined ? 0 : base64Bytes(data)))
-  return sources.map(({ part, data }) => {
+  const files = sources.map(({ part, data }) => {
     if (data === undefined) throw new Error("Attach these files from your device before sending to Cloud.")
-    return { ...cloudFileInfo(part.filename, part.mime), data }
+    return { ...cloudFileInfo(part.filename, part.mime, part.path), data }
   })
+  assertCloudFilePaths(files)
+  return files
 }
 
 export function createCloudEngineOperations(input: {
