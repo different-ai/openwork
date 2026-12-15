@@ -75,6 +75,7 @@ type SidePanelProps = OpenTargetFileActions & {
   workspaceRoot: string;
   onOpenTarget?: (target: OpenTarget, options?: OpenTargetOptions) => void;
   isLocalWorkspace?: boolean;
+  runPages?: boolean;
   onClose: () => void;
   onOpenExtensions?: () => void;
   emptyView: EmptyPanelView;
@@ -592,6 +593,7 @@ export function SidePanel({
   workspaceRoot,
   onOpenTarget,
   isLocalWorkspace,
+  runPages,
   unifiedFileActionsEnabled,
   fileActionController,
   onClose,
@@ -917,6 +919,7 @@ export function SidePanel({
               workspaceRoot={workspaceRoot}
               onOpenTarget={onOpenTarget}
               isLocalWorkspace={isLocalWorkspace}
+              runPages={runPages}
               unifiedFileActionsEnabled={unifiedFileActionsEnabled}
               fileActionController={fileActionController}
               onClose={onClose}
