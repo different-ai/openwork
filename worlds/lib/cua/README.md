@@ -22,6 +22,22 @@ Click the destination field inside noVNC and press **Cmd+V** on macOS or **Ctrl+
 
 To run the clipboard integration test, stream `.devcontainer/novnc/test-clipboard.mjs` to the provisioned guest as the unprivileged `world` user and run it with Node there. It launches separate X displays for the browser client and the target and validates consecutive pastes through noVNC, including a simulated Mac modifier. It does not target the live desktop.
 
+## Compare Desktop and Cloud chats
+
+`--chat-parity` requires `preview-full --seed workspace` and at least 35 GiB free on the Cua host's data volume. From the repo root, set `PARITY_SHA` to a trusted commit that includes the parity mode:
+
+```sh
+PARITY_SHA='replace-with-full-commit-sha'
+pnpm world up preview-full --place cua --source "sha:$PARITY_SHA" --stage chat-parity --seed workspace --detach -- --chat-parity
+pnpm world outputs preview-full --stage chat-parity
+```
+
+Open `preview`. The noVNC desktop shows signed-in Electron and Chromium side by side, using a disposable account, isolated Den and an offline model. In each window, open a new chat, find the Computer picker in the top bar and send `hi` without choosing a remote Computer. Expect `Echo: hi`; reload Web and check that the same reply remains in the same chat.
+
+The guest's `/run/world/chat-parity/state.json` reports the Desktop and Web checks separately as `passed` or `not verified`, and reports whether `/dev/kvm` was accessible. Neither a signed-in VM nor a passing echo check proves Computer execution. No KVM means the guest hardware check is blocked; KVM present means execution is still unverified. The World does not authorize the host's folders or test native remote-session routing. Use the [separate `--computers` proof](../../../docs/features/cloud-chats/README.md#verify-execution-on-two-computers) for approved shared-folder reads.
+
+When finished, run `pnpm world down preview-full --stage chat-parity` from the same checkout and with the same Cua host settings.
+
 ## World options
 
 | World | Source and options |

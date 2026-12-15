@@ -237,6 +237,7 @@ export const memberSessionComputerSchema = z.object({
   online: z.boolean(),
   lastSeenAt: timestampSchema.nullable(),
   supportsAccess: z.boolean(),
+  registered: z.boolean().optional(),
   access: remoteSessionAccessModeSchema,
   chosen: z.boolean().default(true),
   effectiveAccess: remoteSessionAccessModeSchema,

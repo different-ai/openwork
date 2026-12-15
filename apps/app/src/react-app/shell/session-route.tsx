@@ -1947,9 +1947,10 @@ export function SessionRoute() {
   const navigationGeneration = routeNavigationRef.current.generation;
   const openStartedCloudChat = useCallback((threadKey: string) => {
     const current = selectedConversationRef.current;
+    const start = cloudChatScope ? remoteHelperOrigin(threadKey, cloudChatScope)?.start : null;
     if (current.navigationGeneration !== navigationGeneration || current.workspaceId !== selectedWorkspaceId
-      || current.draftScope !== sessionDraftScope || current.sessionId || !cloudChatScope
-      || !remoteHelperOrigin(threadKey, cloudChatScope)?.start.cloudChat) return;
+      || current.draftScope !== sessionDraftScope || current.sessionId || !start
+      || !(start.cloudChat || (start.target === "desktop" && "commandId" in start.ref && threadKey === `command:${start.ref.commandId}`))) return;
     openRemoteTask(threadKey);
   }, [navigationGeneration, selectedWorkspaceId, sessionDraftScope, cloudChatScope, openRemoteTask]);
 

@@ -10,7 +10,7 @@ import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope"
 import { useCloudChatAccess } from "../status/use-desktop-feature"
 import { cloudSessionDraftScope } from "../sync/draft-store"
 
-type CloudRunInput = CloudChatTurn & { computerId: string | null }
+type CloudRunInput = CloudChatTurn & { computerId: string | null; registered?: boolean }
 type CloudRunClient = Pick<DenClient, "createCloudChat" | "getCloudChatBinding" | "setCloudChatBinding" | "remoteSessionAction">
 type CloudRunScope = { organizationId: string; scope: string; server?: string; draftKey?: string | null }
 type RunIntent = {
@@ -23,6 +23,7 @@ type RunIntent = {
 }
 
 const RETRY_WINDOW_MS = 30 * 60 * 1000
+const REGISTERED_RETRY_WINDOW_MS = 10 * 60 * 1000
 const accountChanged = () => new Error("Your OpenWork account changed. Return to the original account to retry.")
 const compactId = () => crypto.randomUUID().replaceAll("-", "")
 
@@ -124,7 +125,51 @@ export function createCloudRunStarter() {
   }
 }
 
+export function createRegisteredRunStarter() {
+  const retries = new Map<string, { idempotencyKey: string; expiresAt: number }>()
+  const activeDrafts = new Set<string>()
+
+  return async ({ client, organizationId, scope, server, draftKey, isCurrent, onOpen }: CloudRunScope & {
+    client: Pick<DenClient, "startRegisteredSession">
+    isCurrent: () => boolean
+    onOpen: (threadKey: string) => void
+  }, { prompt, computerId, files, agent, promptContext }: CloudRunInput) => {
+    if (!isCurrent()) throw accountChanged()
+    if (!computerId || computerId !== computerId.trim()) throw new Error("Choose a computer to run this task.")
+    if (!prompt.trim()) throw new Error("Enter a message to run on the selected computer.")
+    if (files?.length || promptContext !== undefined || agent === "plan") {
+      throw new Error("This computer only supports text messages in Build mode.")
+    }
+    const draft = JSON.stringify([server, scope, organizationId, draftKey ?? null])
+    if (activeDrafts.has(draft)) throw new Error("This message is already being sent. Wait for it to finish.")
+    activeDrafts.add(draft)
+    try {
+      const key = JSON.stringify([draft, computerId, await digest(prompt)])
+      if (!isCurrent()) throw accountChanged()
+      const now = Date.now()
+      for (const [id, retry] of retries) {
+        if (retry.expiresAt <= now) retries.delete(id)
+      }
+      const intent = retries.get(key) ?? { idempotencyKey: `run_${compactId()}`, expiresAt: now + REGISTERED_RETRY_WINDOW_MS }
+      retries.set(key, intent)
+      const { commandId, workspaceId } = await client.startRegisteredSession(organizationId, { computerId, prompt, idempotencyKey: intent.idempotencyKey })
+      if (!isCurrent()) throw accountChanged()
+      const threadKey = `command:${commandId}`
+      rememberRemoteHelperOrigin({
+        start: { key: threadKey, target: "desktop", sessionId: null, title: chatTitle(prompt), ref: { commandId },
+          toolCallId: threadKey, prompt, computerId, workspaceId },
+        owner: { sessionId: "", workspaceId: "" }, parentTitle: null,
+      }, scope)
+      onOpen(threadKey)
+      retries.delete(key)
+    } finally {
+      activeDrafts.delete(draft)
+    }
+  }
+}
+
 const startCloudRun = createCloudRunStarter()
+const startRegisteredRun = createRegisteredRunStarter()
 
 export function useStartCloudRun({ onOpen, draftKey }: { onOpen?: (threadKey: string) => void; draftKey?: string | null }) {
   const scope = useRemoteHelperScope()
@@ -144,7 +189,12 @@ export function useStartCloudRun({ onOpen, draftKey }: { onOpen?: (threadKey: st
       }
       const unsubscribe = subscribeVerifiedDenIdentity(() => { if (!isCurrent()) changed = true })
       try {
-        const { sessionId, title } = await startCloudRun({ client, organizationId, scope, draftKey, server: settings.baseUrl, isCurrent }, input)
+        const context = { client, organizationId, scope, draftKey, server: settings.baseUrl, isCurrent }
+        if (input.registered) {
+          await startRegisteredRun({ ...context, onOpen }, input)
+          return
+        }
+        const { sessionId, title } = await startCloudRun(context, input)
         if (!isCurrent()) throw accountChanged()
         const key = `cloud:${sessionId}`
         rememberRemoteHelperOrigin({

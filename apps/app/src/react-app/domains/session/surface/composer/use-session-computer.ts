@@ -133,10 +133,11 @@ export function useSessionComputer({
   const sandboxMode = shown?.sandboxMode ?? null;
   const serverLockedReason = shown?.lockedReason;
   const sandboxLocked = serverLockedReason != null && (shown?.lockedCode === "local_sandbox" || shown?.lockedCode === "local_sandbox_required");
-  const effectiveDraftChoice = sandboxLocked ? (sandboxMode === "only" ? LOCAL_SANDBOX_ID : THIS_COMPUTER_ID) : draftChoice;
   const selectedId = sessionId
     ? shown?.selectedId ?? null
-    : effectiveDraftChoice && computers.some((computer) => computer.id === effectiveDraftChoice) ? effectiveDraftChoice : THIS_COMPUTER_ID;
+    : sandboxLocked
+      ? (sandboxMode === "only" && computers.some((computer) => computer.id === LOCAL_SANDBOX_ID) ? LOCAL_SANDBOX_ID : THIS_COMPUTER_ID)
+      : draftChoice ?? THIS_COMPUTER_ID;
   const selectedName = computers.find((computer) => computer.id === selectedId)?.name
     ?? (selectedId === null || selectedId === THIS_COMPUTER_ID ? t("composer.computer_type_this_computer") : t("composer.computer_picker_other_computer"));
   const lockedCode = lastConfirmed

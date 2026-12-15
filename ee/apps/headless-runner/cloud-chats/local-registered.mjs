@@ -23,7 +23,7 @@ async function readyImage() {
   throw new IncomingSandboxUnavailable("The pinned local test sandbox image is unavailable. Nothing ran.")
 }
 
-export async function startRegisteredTestComputer({ root, denUrl, den, request, consent }) {
+export async function startRegisteredTestComputer({ root, denUrl, den, request, consent, name = label, note = registeredTestNote }) {
   const url = URL.parse(denUrl)
   if (consent !== true || process.env.OPENWORK_RUNTIME_DB?.trim()
     || !url || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || denUrl !== url.origin) {
@@ -33,7 +33,7 @@ export async function startRegisteredTestComputer({ root, denUrl, den, request, 
   const folder = join(directory, "shared")
   const runtime = join(directory, "runtime")
   await Promise.all([mkdir(folder, { mode: 0o700 }), mkdir(runtime, { mode: 0o700 })])
-  await writeFile(join(folder, "notes.txt"), `${registeredTestNote}\n`, { mode: 0o600, flag: "wx" })
+  await writeFile(join(folder, "notes.txt"), `${note}\n`, { mode: 0o600, flag: "wx" })
   const source = { kind: "computer", id: CLOUD_CHAT_SOURCE_ID }
   const settings = { enabled: true, sources: [source], folders: [{ path: folder, access: "read" }] }
   expectOk(await request("PATCH", "/v1/org/computer-rules", { runCode: true }), "Enable code on Computers in the test organization")
@@ -41,7 +41,7 @@ export async function startRegisteredTestComputer({ root, denUrl, den, request, 
   const platform = process.platform
   const appVersion = "1.7.0"
   const { device } = expectOk(await request("PUT", "/v1/remote-devices/this-computer", {
-    installId: runnerId, label, platform, appVersion,
+    installId: runnerId, label: name, platform, appVersion,
   }), "Register the test Computer")
   if (!device?.id?.startsWith("rdv_")) throw new Error("Den did not register the test Computer.")
   const { token } = expectOk(await request("POST", "/v1/session-runners/token", {

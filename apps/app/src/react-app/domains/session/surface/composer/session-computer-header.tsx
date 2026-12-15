@@ -57,6 +57,17 @@ export function useComputerHeaderFilled(slot: string): boolean {
   return useComputerHeaderStore((state) => state.filled.has(slot));
 }
 
+export function SessionHeaderComputerContent({ children }: { children: ReactNode }): ReactNode {
+  const header = useContext(ComputerHeaderContext);
+  const slot = header?.slot;
+  const node = useComputerHeaderStore(state => slot ? state.nodes.get(slot) : undefined);
+  const register = useCallback((element: HTMLSpanElement | null) => {
+    if (element && slot) return registerHeaderElement("filled", slot, element);
+  }, [slot]);
+  if (!node || !children) return null;
+  return createPortal(<span className="titlebar-no-drag inline-flex min-w-0" ref={register}>{children}</span>, node);
+}
+
 export function SessionHeaderComputerPicker(props: { target: SessionComputerTarget }): ReactNode {
   const header = useContext(ComputerHeaderContext);
   const node = useComputerHeaderStore((state) => header ? state.nodes.get(header.slot) : undefined);

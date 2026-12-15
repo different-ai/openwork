@@ -4068,6 +4068,22 @@ export function createDenClient(options: {
       return payload.run;
     },
 
+    async startRegisteredSession(
+      orgId: string,
+      { computerId, prompt, idempotencyKey }: { computerId: string; prompt: string; idempotencyKey: string },
+    ): Promise<{ commandId: string; computerId: string; workspaceId: string | null; target: "registered"; state: "queued" }> {
+      const receipt = await requestJson<unknown>(baseUrls, "/v1/remote-sessions/registered", {
+        method: "POST", token, organizationId: orgId, body: { computerId, prompt, idempotencyKey },
+        timeoutMs: 35_000, redirect: "error",
+      });
+      if (!isRecord(receipt) || receipt.target !== "registered" || receipt.state !== "queued" || receipt.computerId !== computerId
+        || typeof receipt.commandId !== "string" || !receipt.commandId || receipt.commandId !== receipt.commandId.trim()
+        || (receipt.workspaceId !== null && (typeof receipt.workspaceId !== "string" || !receipt.workspaceId || receipt.workspaceId !== receipt.workspaceId.trim()))) {
+        throw new DenApiError(502, "unconfirmed_registered_session", "Couldn’t confirm the task on the selected computer. Try again.");
+      }
+      return { commandId: receipt.commandId, computerId, workspaceId: receipt.workspaceId, target: receipt.target, state: receipt.state };
+    },
+
     async getRemoteSessionStatus(orgId: string, input: RemoteSessionStatusRequest & { cloudChat?: true }, options: { signal?: AbortSignal } = {}): Promise<RemoteSessionStatusResult> {
       const payload = await requestJson<unknown>(baseUrls, "/v1/remote-sessions/status", {
         method: "POST", token, organizationId: orgId, body: input, signal: options.signal,

@@ -32,11 +32,15 @@ Library discovery and reads recheck access, including the manifest of the select
 
 A private conversation has its own durable ID, creator, native session ID and a reserved, empty project field. Each turn records who requested it, the selected Computer, folder reference, selection revision, time and status. **Run history** shows the most recent 100 turns. Changing the selection affects the next turn only. A stale revision or a second simultaneous send is refused. Retrying an accepted message ID with the same text does not start a second run; different text conflicts. An uncertain submission stays blocked until native state confirms the outcome. This is not a shared project or a sync of local files.
 
-To allow a personal Computer, use **Settings → Devices** and explicitly allow **Cloud chats** in Computer sharing. Workbot access does not count. The grant is tied to the signed-in account, organization, server and runner. The directory exposes an opaque reference to the approved folder set. The first folder is addressed as `/shared`. Den dispatches through the existing Computer queue and checks the grant again at pickup. The incoming runner enforces the local settings and sandbox. A missing grant, changed folder, offline target, rejection or unknown outcome never redirects work elsewhere.
+Open the Computer picker in the top bar before sending. On a new chat, choose **Start a session on a computer** to send a text task to an online, registered computer that allows remote sessions. It uses that computer's active workspace and default model. This starts a separate session, not a Cloud chat. To keep the conversation in Cloud, choose a shared folder instead. In an existing Cloud chat, the picker changes only the next turn's shared-folder target. **Run history** shows which computer handled each turn. Offline and unavailable rows cannot run tasks.
+
+Native remote sessions run the conversation on a remote target. A Cloud chat stays in workerd and delegates only approved tool calls. Signing in to a VM or seeing it in the device list does not grant access to its files or make it a Cloud chat target. **No computer** does not fall back to **This device**.
+
+On the Computer you want to use, open **Settings → Devices**, turn on **Computer sharing**, add a folder and explicitly allow **Cloud chats**. Workbot access does not count. The grant is tied to the signed-in account, organization, server and runner. The directory exposes an opaque reference to the approved folder set. The first folder is addressed as `/shared`. Den dispatches through the existing Computer queue and checks the grant again at pickup. The incoming runner enforces the local settings and sandbox. A missing grant, changed folder, offline target, rejection or unknown outcome never redirects work elsewhere.
 
 **Laptop** and **Studio** in the local launcher are separate microsandboxes on one host, not physical devices. Each gets a separate editable test folder. The model can request read, write, edit, glob, grep and shell with one-time approval.
 
-![Choosing a Computer independently of where the chat is stored](./computer-picker.png)
+![Two approved reads of the same path on different computers. The header shows the second computer.](./registered-computers.png)
 
 Approval appears inside the composer. The request names the Computer and path, with **Deny** and **Allow once**. The decision applies only to the current request.
 
@@ -91,6 +95,18 @@ node --conditions=development --import tsx --test --test-concurrency=1 "$C/integ
 ```
 
 `integration.mjs` uses a deterministic model and verifies restarts, retries, actor isolation, immutable history, different guest files at the same path, denial and revocation while waiting for approval. The registered test Computer uses a disposable runner identity and a real sandbox read through Den. `browser-proof.mjs --help` describes the separate two-profile test. Use `--native-composer --files` to send a file from Desktop, close that profile, send a second file from Web, reload and compare message IDs, run history and downloaded bytes. `attachments-integration.mjs` also checks text, CSV, Markdown and Word content in the model request, file isolation, changed-payload retries, large binary attachments and recovery after a workerd restart. This exercises the Desktop renderer in headless Chrome, not packaged Electron. The UI spec in `evals/proofs` uses fixture responses for Cloud chat calls.
+
+### Verify execution on two Computers
+
+On a sandbox-capable Apple silicon Mac, use the local prerequisites above, including Google Chrome (or set `CHROME_BIN` to its absolute executable path). From `apps/server`, with model overrides unset, run:
+
+```sh
+node --conditions=development --import tsx ../../ee/apps/headless-runner/cloud-chats/bench-open.mjs --computers
+```
+
+The proof starts a disposable local profile and two read-only test runners, each with a different synthetic marker in `/shared/notes.txt`. It selects **Test notebook** in the Web top bar before the first turn, sends `Read /shared/notes.txt`, checks that the approval names the target and path, and clicks **Allow once**. It repeats on **Test workstation** in the same chat and checks for the second marker. A passing run prints `BENCH_COMPUTERS new chat, follow-up, switch and reload passed` after verifying both markers and the last selection survive reload. A picker row, an approval card or a missing sandbox is not proof that a read ran.
+
+This verifies Cloud chat reads through dedicated local test runners, not a live account, the Desktop sharing switch, or native remote sessions. The [Cua parity World](../../../worlds/lib/cua/README.md#compare-desktop-and-cloud-chats) is a separate Desktop and Web comparison.
 
 ### Measure chat opening
 

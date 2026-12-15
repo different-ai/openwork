@@ -1,10 +1,11 @@
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react"
+import { useCallback, useId, useMemo, useRef, useState, type ReactNode } from "react"
+import { ComputerHeaderProvider, SessionHeaderComputerSlot } from "../domains/session/surface/composer/session-computer-header"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { LockKeyhole, SquarePen, X } from "lucide-react"
 import { useSearchParams } from "react-router"
-import { cloudChatSchema } from "@openwork/types/den/remote-sessions"
+import { cloudChatSchema, memberSessionSchema } from "@openwork/types/den/remote-sessions"
 
-import { buildDenAuthUrl, clearDenSession, createDenClient, denOriginComparisonKey, readDenSettings, selectDenActiveOrganization, type DenClient, type DenOrgSummary } from "@/app/lib/den"
+import { buildDenAuthUrl, clearDenSession, createDenClient, DenApiError, denOriginComparisonKey, readDenSettings, selectDenActiveOrganization, type DenClient, type DenOrgSummary } from "@/app/lib/den"
 import { exchangeHandoffAndSignIn } from "@/app/lib/den-handoff"
 import { markDesktopSignInInitiated, readOrgSelectionPending } from "@/app/lib/den-sign-in-intent"
 import { readSignInReturnTarget, recordSignInReturnTarget } from "@/app/lib/den-sign-in-return"
@@ -16,7 +17,7 @@ import { Sidebar, SidebarContent, SidebarHeader, SidebarInset, SidebarMenu, Side
 import { Skeleton } from "@/components/ui/skeleton"
 import { OpenWorkMark } from "@/react-app/design-system/provider-icon"
 import { remoteSessionRouteId } from "@/lib/remote-session-route"
-import type { RemoteThreadStart } from "@/lib/remote-session-thread"
+import { remoteThreadKey, type RemoteThreadStart } from "@/lib/remote-session-thread"
 import { useDenAuth } from "@/react-app/kernel/den-auth-context"
 import { usePlatform } from "@/react-app/kernel/platform"
 import { ForcedSigninPage } from "../domains/cloud/forced-signin-page"
@@ -231,6 +232,9 @@ function NewWebChat({ org, scope, client, onOpen }: { org: string; scope: string
         <h1 id="cloud-new-task-title" className="px-2 text-center text-xl font-semibold tracking-tight text-foreground">What do you need done?</h1>
         <div className="min-h-5 flex-1 lg:grow-0" aria-hidden="true" />
         <div ref={dock} data-cloud-start-composer="">
+          {computer?.registered === true ? (
+            <p className="mb-2 px-2 text-xs text-muted-foreground">Runs a new session on {computer.label} with its default model. Text only.</p>
+          ) : null}
           <CloudTaskComposer draft={draft} onDraftChange={setDraft} context={null} busy={sending}
             onRunTask={() => { throw new Error("This chat needs a Cloud connection.") }}
             cloudThread={{
@@ -239,7 +243,7 @@ function NewWebChat({ org, scope, client, onOpen }: { org: string; scope: string
               async send(turn) {
                 if (computer && (!computers.resolved || !computers.enabled)) throw new Error("Couldn’t verify computer access. Try again.")
                 setSending(true)
-                try { await cloud.start({ ...turn, computerId: computer?.id ?? null }) }
+                try { await cloud.start({ ...turn, computerId: computer?.id ?? null, ...(computer?.registered === true ? { registered: true } : {}) }) }
                 finally { setSending(false) }
               },
             }} />
@@ -261,15 +265,44 @@ async function readCloudChatLink(client: DenClient, address: CloudChatAddress, c
   return { kind: "error" }
 }
 
+const commandIdSchema = memberSessionSchema.shape.commandId.unwrap().min(1).refine(id => id === id.trim())
+
+async function readCommandStart(client: DenClient, org: string, commandId: string, signal: AbortSignal): Promise<RemoteThreadStart | null> {
+  try {
+    const { sessions } = await client.listMemberSessions(org, signal)
+    signal.throwIfAborted()
+    const session = sessions.find(row => row.commandId === commandId)
+    if (!session) return null
+    const ref = { commandId }
+    const key = remoteThreadKey(ref)
+    return {
+      key, ref, target: "desktop", toolCallId: key, title: session.title?.trim() || "Task", prompt: null,
+      sessionId: session.sessionId, workspaceId: session.workspaceId, computerId: session.computerId,
+    }
+  } catch (error) {
+    if (error instanceof DenApiError && (error.status === 403 || error.status === 404)) return null
+    throw error
+  }
+}
+
 function CloudChatLayout({ org, scope, client }: { org: string; scope: string; client: DenClient }) {
   const [params, setParams] = useSearchParams()
   const { isMobile, open, setOpenMobile } = useSidebar()
-  const selected = params.get("chat")
-  const parsed = cloudChatSchema.shape.sessionId.safeParse(selected)
-  const sessionId = parsed.success ? parsed.data : null
-  const threadKey = sessionId ? `cloud:${sessionId}` : null
+  const taskParam = params.get("task")
+  const chatParam = params.get("chat")
+  const commandRoute = taskParam !== null
+  const selected = taskParam ?? chatParam
+  const sessionId = !commandRoute && chatParam !== null ? cloudChatSchema.shape.sessionId.safeParse(chatParam).data ?? null : null
+  const commandId = taskParam === null ? null : commandIdSchema.safeParse(taskParam).data ?? null
+  const threadKey = commandId ? remoteThreadKey({ commandId }) : sessionId ? remoteThreadKey({ sessionId }) : null
   const address = sessionId ? { org, scope, sessionId } : null
   const credential = useMemo(() => Symbol(), [client])
+  const commandCredential = useMemo(() => crypto.randomUUID(), [client])
+  const command = useQuery({
+    queryKey: ["den", "cloud-chat-web-task", scope, commandCredential, commandId],
+    queryFn: ({ signal }) => commandId ? readCommandStart(client, org, commandId, signal) : null,
+    enabled: Boolean(commandId), gcTime: 0, retry: false,
+  })
   const chat = useQuery({
     queryKey: ["den", "cloud-chat-link", scope, sessionId],
     queryFn: ({ signal }) => address ? readCloudChatLink(client, address, credential, signal) : null,
@@ -285,14 +318,15 @@ function CloudChatLayout({ org, scope, client }: { org: string; scope: string; c
   })
   const verifiedTitle = address && currentCloudChat(address) && chat.data?.kind === "verified" && chat.data.credential === credential
     ? chat.data.title?.trim() || "Cloud chat" : null
-  const start = useMemo<RemoteThreadStart | null>(() => sessionId && threadKey && verifiedTitle ? {
+  const cloudStart = useMemo<RemoteThreadStart | null>(() => sessionId && threadKey && verifiedTitle ? {
     cloudChat: true, key: threadKey, target: "cloud", sessionId, title: verifiedTitle, ref: { sessionId },
     toolCallId: threadKey, prompt: null, computerId: null, workspaceId: null,
   } : null, [sessionId, threadKey, verifiedTitle])
+  const start = commandRoute ? (command.isSuccess ? command.data : null) : cloudStart
   useFollowRemoteThread(start, null, null)
   const hasEntry = useRemoteThreadStore(state => {
     const entry = threadKey ? state.threads[threadKey] : null
-    return Boolean(entry?.start.cloudChat && entry.organizationId === org)
+    return entry?.organizationId === org && Boolean(entry.start.cloudChat) === !commandRoute
   })
   const opened = start && hasEntry ? start.key : null
   const newChat = useCallback(() => {
@@ -300,20 +334,29 @@ function CloudChatLayout({ org, scope, client }: { org: string; scope: string; c
     if (selected !== null) setParams({})
   }, [selected, setOpenMobile, setParams])
   const openChat = useCallback((key: string) => {
-    if (!key.startsWith("cloud:")) return
-    const id = cloudChatSchema.shape.sessionId.safeParse(key.slice("cloud:".length))
-    if (!id.success) return
-    setOpenMobile(false)
-    if (selected !== id.data) setParams({ chat: id.data })
-  }, [selected, setOpenMobile, setParams])
-  const navigation = useMemo(() => ({ scope, verifiedCloudChat: start, openParent: newChat }), [scope, start, newChat])
-  const unavailable = !sessionId || chat.data?.kind === "unavailable"
-  const paused = chat.fetchStatus === "paused"
-  const failed = chat.isError || chat.data?.kind === "error" || paused
-  const retry = () => void chat.refetch()
+    if (key.startsWith("command:")) {
+      const id = commandIdSchema.safeParse(key.slice("command:".length))
+      if (!id.success) return
+      setOpenMobile(false)
+      if (taskParam !== id.data || chatParam !== null) setParams({ task: id.data })
+    } else if (key.startsWith("cloud:")) {
+      const id = cloudChatSchema.shape.sessionId.safeParse(key.slice("cloud:".length))
+      if (!id.success) return
+      setOpenMobile(false)
+      if (chatParam !== id.data || taskParam !== null) setParams({ chat: id.data })
+    }
+  }, [chatParam, taskParam, setOpenMobile, setParams])
+  const navigation = useMemo(() => ({ scope, verifiedCloudChat: cloudStart, openParent: newChat }), [scope, cloudStart, newChat])
+  const unavailable = commandRoute ? !commandId || command.data === null : !sessionId || chat.data?.kind === "unavailable"
+  const selectedQuery = commandRoute ? command : chat
+  const paused = selectedQuery.fetchStatus === "paused"
+  const failed = selectedQuery.isError || (!commandRoute && chat.data?.kind === "error") || paused
+  const retry = () => void selectedQuery.refetch()
+  const selectedLabel = commandRoute ? "task" : "chat"
+  const slot = useId()
 
   return (
-    <>
+    <ComputerHeaderProvider slot={slot}>
       <Sidebar className="h-dvh">
         <SidebarHeader className="mt-0 shrink-0 gap-2 pt-2">
           <div className="flex h-8 items-center gap-2 px-2.5 text-sm font-semibold max-lg:h-11">
@@ -341,8 +384,9 @@ function CloudChatLayout({ org, scope, client }: { org: string; scope: string; c
           <SidebarTrigger aria-label="Toggle Cloud chats sidebar" className="shrink-0" />
           {opened ? <RemoteSessionHeader key={opened} threadKey={opened} navigation={navigation} />
             : selected === null ? <span className="min-w-0 flex-1 truncate text-sm font-medium">New chat</span>
-              : unavailable || failed ? <h1 className="min-w-0 flex-1 truncate text-sm font-medium">Cloud chat</h1>
+              : unavailable || failed ? <h1 className="min-w-0 flex-1 truncate text-sm font-medium">{commandRoute ? "Remote task" : "Cloud chat"}</h1>
                 : <Skeleton className="h-4 w-40 max-w-1/2 motion-reduce:animate-none" />}
+          <SessionHeaderComputerSlot slot={slot} />
           {selected !== null && (isMobile || !open) ? (
             <Button variant="ghost" size="icon-sm" className="ms-auto shrink-0 max-lg:size-11" aria-label="New chat" onClick={newChat}>
               <SquarePen strokeWidth={1.5} aria-hidden="true" />
@@ -354,8 +398,8 @@ function CloudChatLayout({ org, scope, client }: { org: string; scope: string; c
             : opened ? <>
               {failed ? <div className="shrink-0 border-b border-border px-3 sm:px-6">
                 <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 py-1">
-                  <p role="status" className="text-xs text-muted-foreground">Couldn’t refresh this chat. Last verified at {new Date(chat.dataUpdatedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}.</p>
-                  <Button size="sm" variant="ghost" disabled={paused || chat.isFetching} onClick={retry}>Retry</Button>
+                  <p role="status" className="text-xs text-muted-foreground">Couldn’t refresh this {selectedLabel}. Last verified at {new Date(selectedQuery.dataUpdatedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}.</p>
+                  <Button size="sm" variant="ghost" disabled={paused || selectedQuery.isFetching} onClick={retry}>Retry</Button>
                 </div>
               </div> : null}
               <div className="min-h-0 flex-1"><RemoteSessionSurface key={opened} threadKey={opened} navigation={navigation} /></div>
@@ -363,19 +407,19 @@ function CloudChatLayout({ org, scope, client }: { org: string; scope: string; c
             <div className="mx-auto w-full max-w-3xl overflow-y-auto px-3 py-8 sm:px-6">
               {unavailable ? (
                 <div className="flex flex-col items-start gap-3">
-                  <p role="status" className="text-sm text-muted-foreground">This chat isn’t available.</p>
+                  <p role="status" className="text-sm text-muted-foreground">This {selectedLabel} isn’t available.</p>
                   <Button size="sm" variant="outline" onClick={newChat}>Start a new chat</Button>
                 </div>
               ) : failed ? (
                 <div className="flex flex-col items-start gap-3">
-                  <p role="alert" className="text-sm text-muted-foreground">{paused ? "You’re offline. Reconnect to open this chat." : "Couldn’t open this chat."}</p>
-                  <Button size="sm" variant="outline" disabled={paused || chat.isFetching} onClick={retry}>Retry</Button>
+                  <p role="alert" className="text-sm text-muted-foreground">{paused ? `You’re offline. Reconnect to open this ${selectedLabel}.` : `Couldn’t open this ${selectedLabel}.`}</p>
+                  <Button size="sm" variant="outline" disabled={paused || selectedQuery.isFetching} onClick={retry}>Retry</Button>
                 </div>
-              ) : <ChatLoading label="Opening chat" />}
+              ) : <ChatLoading label={`Opening ${selectedLabel}`} />}
             </div>
           )}
         </div>
       </SidebarInset>
-    </>
+    </ComputerHeaderProvider>
   )
 }

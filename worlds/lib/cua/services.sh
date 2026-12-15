@@ -23,7 +23,9 @@ if [[ $1 != preview-desktop && $1 != *app-web ]]; then
   start redis redis-server --bind 127.0.0.1 --dir /run/world
   ready redis-cli ping
 fi
-start display Xvfb :99 -screen 0 1600x1000x24 -nolisten tcp -ac
+resolution=1600x1000x24
+if [[ ${2:-} == --chat-parity ]]; then resolution=2560x1080x24; fi
+start display Xvfb :99 -screen 0 "$resolution" -nolisten tcp -ac
 ready xdpyinfo
 start wm openbox
 start clipboard /usr/bin/python3 /usr/local/lib/openwork-clipboard-owner.py

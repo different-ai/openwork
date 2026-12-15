@@ -8,7 +8,7 @@ export const VM_NAME = /^[a-z][a-z0-9-]{0,19}-world-[0-9a-f]{16}$/;
 export const destination = () => process.env.OPENWORK_CUA_SSH?.trim() || "";
 const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 
-/** Only the Cua executable runs on the host. Commands and repository contents go into the guest. */
+/** The host runs Cua and a fixed disk preflight. Repository contents run only inside the guest. */
 export function hostCommand(
   args: string[],
   tunnel?: { local: number; remote: number },
@@ -32,6 +32,23 @@ export function hostCommand(
       `exec ~/.local/bin/cua ${args.map(quote).join(" ")}`,
     ],
   ];
+}
+
+export function requireParityHeadroom(output: string) {
+  const row = output.trim().split("\n").at(-1)?.trim().split(/\s+/);
+  const available = Number(row?.[3]);
+  if (!Number.isSafeInteger(available) || available < 35 * 1024 * 1024) {
+    throw new Error("The Cua host needs at least 35 GiB available on its data volume before starting chat parity.");
+  }
+}
+
+export async function checkParityHeadroom() {
+  const volume = "/System/Volumes/Data";
+  const [cmd, args] = hostCommand([]);
+  const result = cmd === "ssh"
+    ? await exec(cmd, [...args.slice(0, -1), `exec /bin/df -kP ${volume}`], { timeout: 15000 })
+    : await exec("/bin/df", ["-kP", volume]);
+  requireParityHeadroom(result.stdout);
 }
 
 export function start(args: string[], tunnel?: { local: number; remote: number }) {

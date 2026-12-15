@@ -1,24 +1,11 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ChevronDown, Lock, Monitor } from "lucide-react"
 import { DenApiError, type DenClient } from "@/app/lib/den"
-import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
-import { Skeleton } from "@/components/ui/skeleton"
-import { cn } from "@/lib/utils"
-import { COMPACT_MENU_CONTENT_CLASS } from "../sidebar/compact-menu-style"
 import { useCloudChatAccess, useDesktopFeature } from "../status/use-desktop-feature"
-import { ComputerKindIcon } from "../surface/composer/computer-picker"
+import { CloudComputerControl, type CloudDirectoryClient } from "../surface/composer/cloud-computer-control"
 import { useRemoteHelperScope } from "./use-remote-helper-scope"
 
 type PickerProps = { sessionId: string; busy: boolean; unreachable: boolean }
-type PickerClient = Pick<DenClient, "listCloudChatComputers" | "getCloudChatBinding" | "setCloudChatBinding">
+type PickerClient = CloudDirectoryClient & Pick<DenClient, "getCloudChatBinding" | "setCloudChatBinding">
 
 const bindingKeyFor = (org: string | null, scope: string | null, sessionId: string | null) => ["den", "cloud-chat-binding", org, scope, sessionId]
 const changeKeyFor = (org: string | null, scope: string | null, sessionId: string | null) => ["den", "cloud-chat-binding-change", org, scope, sessionId]
@@ -129,7 +116,7 @@ export function CloudChatComputerMenu({ client, org, scope, sessionId, binding, 
     : needsSelection ? "Shared folder changed"
     : selected?.computerId && !current && !loading ? "Unavailable"
     : null
-  const disabled = Boolean(blockedReason || queryError || loading || refreshing || change.isPending)
+  const disabled = Boolean(blockedReason || queryError || loading || change.isPending)
 
   function choose(value: string) {
     if (disabled || !selected) return
@@ -141,54 +128,12 @@ export function CloudChatComputerMenu({ client, org, scope, sessionId, binding, 
 
   return (
     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5">
-      <DropdownMenu onOpenChange={open => { if (open && !change.isPending) void refresh() }}>
-        <DropdownMenuTrigger render={<Button
-          variant="ghost"
-          size="xs"
-          aria-label="Choose computer"
-          aria-busy={loading || change.isPending || undefined}
-          aria-description={[label, status, blockedReason].filter(Boolean).join(". ")}
-          disabled={busy || unreachable || change.isPending}
-          title={blockedReason ?? undefined}
-          className="min-w-0 text-muted-foreground"
-        />}>
-          {locked ? <Lock aria-hidden="true" /> : <Monitor aria-hidden="true" />}
-          {loading && !queryError && !selected ? <Skeleton className="h-2.5 w-20" /> : <span className="max-w-40 truncate">{label}</span>}
-          {status ? <span className="shrink-0 text-xs">{status}</span> : null}
-          <ChevronDown aria-hidden="true" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent side="top" aria-label="Computer" className={cn(COMPACT_MENU_CONTENT_CLASS, "w-64 min-w-0 max-w-(--available-width)")}>
-          {queryError ? (
-            <>
-              <p role="alert" className="px-2 py-1.5 text-xs text-muted-foreground">{locked ? blockedReason : "Couldn’t verify the available computers."}</p>
-              <DropdownMenuItem closeOnClick={false} disabled={refreshing} onClick={() => void refresh()}>Refresh computers</DropdownMenuItem>
-            </>
-          ) : loading ? (
-            <div className="px-2 py-3" role="status">
-              <span className="sr-only">Loading computers</span>
-              <Skeleton className="h-2.5 w-24" />
-            </div>
-          ) : (
-            <DropdownMenuRadioGroup value={selected?.computerId ?? ""} onValueChange={choose}>
-              <DropdownMenuRadioItem value="" disabled={disabled} className="rounded-lg font-normal" closeOnClick>No computer</DropdownMenuRadioItem>
-              {computers.map(computer => (
-                <DropdownMenuRadioItem
-                  key={computer.id}
-                  value={computer.id}
-                  disabled={disabled || !computer.online}
-                  className="rounded-lg font-normal"
-                  closeOnClick
-                  onClick={computer.id === selected?.computerId && needsSelection ? () => choose(computer.id) : undefined}
-                >
-                  <ComputerKindIcon kind={computer.kind === "member_machine" ? "desktop" : "local_sandbox"} className="size-4 shrink-0" />
-                  <span className="min-w-0 flex-1 truncate" title={computer.label}>{computer.label}</span>
-                  <span className="max-w-[45%] shrink-0 truncate text-xs text-muted-foreground">{!computer.online ? "Offline" : computer.kind === "member_machine" ? "/shared" : computer.folder}</span>
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          )}
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <CloudComputerControl client={client} org={org} scope={scope} computers={queryError ? [] : computers}
+        label={label} status={status} selectedId={selected?.computerId ?? null} reselect={Boolean(needsSelection)}
+        pending={change.isPending || loading} loading={loading} lockedReason={blockedReason}
+        error={queryError ? "Couldn’t verify the available computers." : null}
+        refresh={() => { if (!change.isPending && !refreshing) void refresh() }}
+        onSelect={choose} clear={!queryError && selected ? () => choose("") : undefined} />
       {change.error ? <span role="alert" className="text-xs text-muted-foreground">{selectionError(change.error)}</span> : null}
     </div>
   )

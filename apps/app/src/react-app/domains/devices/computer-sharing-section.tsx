@@ -127,7 +127,11 @@ export function ComputerSharingSection({ scope, devices, organizationId, thisDev
               return <SourceRow key={device.id} label={device.label} status={desktopStatus(device)} allowed={allowed.has(sourceKey(source))} revoked={revoked.has(sourceKey(source))} editable={editable} onChange={checked => chooseSource(source, checked)} />
             })}
             <SourceRow label={t("settings.devices.sharing_workbot")} allowed={allowed.has("workbot")} revoked={revoked.has("workbot")} editable={editable} onChange={checked => chooseSource(workbot, checked)} />
-            {cloudChatsEnabled ? <SourceRow label="Cloud chats" allowed={Boolean(scopeKey) && allowed.has(cloudChatsKey)} revoked={revoked.has(cloudChatsKey)} editable={editable && Boolean(scopeKey)} onChange={checked => {
+            {cloudChatsEnabled ? <SourceRow label="Cloud chats" status={!scopeKey
+              ? grant ? "The connected computer and signed-in account don’t match. Reconnect this device to the same organization."
+                : state?.sync === "pending" ? "Verifying this computer…" : "Couldn’t verify this computer. Reconnect it to your organization and try again."
+              : folders.length === 0 ? "Add a shared folder before using this computer in Cloud chats." : undefined}
+              allowed={Boolean(scopeKey) && allowed.has(cloudChatsKey)} revoked={revoked.has(cloudChatsKey)} editable={editable && Boolean(scopeKey)} onChange={checked => {
               if (scopeKey) chooseSource(cloudChats, checked, scopeKey)
             }} /> : null}
             {candidates && settings?.sources.map(source => source.kind === "computer" && source.id !== CLOUD_CHAT_SOURCE_ID && !candidates.some(device => device.id === source.id) ? <li key={sourceKey(source)} className={rowClass}>

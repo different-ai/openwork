@@ -1,6 +1,7 @@
 import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import type { MemberSessionListResponse } from "@openwork/types/den/remote-sessions"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { MemoryRouter, useLocation, useNavigate } from "react-router"
@@ -11,7 +12,10 @@ import { DesktopConfigProvider } from "../src/react-app/domains/cloud/desktop-co
 import { DenAuthContext, publishVerifiedDenIdentity } from "../src/react-app/kernel/den-auth-context"
 import { LocalProvider } from "../src/react-app/kernel/local-provider"
 import { createDefaultPlatform, PlatformProvider } from "../src/react-app/kernel/platform"
-import { useRemoteThreadStore } from "../src/react-app/domains/session/remote-threads/remote-thread-store"
+import * as cloudRunControls from "../src/react-app/domains/session/chat/cloud-run-control"
+import { clearPersistedRemoteThreads } from "../src/react-app/domains/session/remote-threads/remote-thread-store"
+import { useComposerStateStore } from "../src/react-app/domains/session/surface/composer-state-store"
+import { t } from "../src/i18n"
 import { cloudSessionDraftScope } from "../src/react-app/domains/session/sync/draft-store"
 import { CloudChatWeb } from "../src/react-app/shell/cloud-chat-web"
 
@@ -22,7 +26,7 @@ Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true)
 
 afterEach(() => {
   publishVerifiedDenIdentity(null)
-  useRemoteThreadStore.getState().clearAll()
+  clearPersistedRemoteThreads()
   mock.restore()
 })
 afterAll(async () => {
@@ -36,6 +40,25 @@ const sessionId = "ses_examplechat0000000"
 const title = "Plan the launch"
 const chatPath = `/cloud-chats?chat=${sessionId}`
 const linkKey = ["den", "cloud-chat-link", scope, sessionId]
+const commandId = "cmd_registered_run"
+const commandKey = `command:${commandId}`
+const taskPath = `/cloud-chats?task=${commandId}`
+const registeredComputer = { id: "registered_tower", label: "Studio tower" }
+const taskTitle = "Summarize the meeting"
+const taskText = "The meeting summary is ready."
+const memberSessions: MemberSessionListResponse = {
+  ceiling: "created", optIn: true, computers: [],
+  sessions: [{
+    key: commandKey, commandId, origin: "remote", reach: "reachable", state: "idle",
+    computerId: registeredComputer.id, computerLabel: registeredComputer.label,
+    workspaceId: "ws_studio", workspaceName: "Shared", sessionId: "ses_registered_task", title: taskTitle,
+    waitingFor: null, pending: null, latestStep: null, updatedAt: null,
+  }],
+}
+const taskTranscript = {
+  target: "desktop", sessionId: "ses_registered_task", title: taskTitle, nextCursor: null,
+  messages: [{ id: "msg_task_summary", role: "assistant", text: taskText, createdAt: 1, completedAt: 2 }],
+}
 
 async function settle(condition: () => boolean) {
   for (let attempt = 0; attempt < 50 && !condition(); attempt++) {
@@ -53,8 +76,9 @@ function fixture() {
   spyOn(client, "getOrgFeatures").mockResolvedValue({ cloudChats: true, computers: false })
   spyOn(client, "getOpenWorkWebAccess").mockResolvedValue({ hasAccess: true, memberHasAccess: true, accessSource: "complimentary" })
   spyOn(client, "listCloudChats").mockResolvedValue({ chats: [{ sessionId, title }], nextCursor: null })
-  spyOn(client, "getCloudChatComposer").mockResolvedValue({ agents: ["build", "plan"], modelId: "model" })
-  spyOn(client, "getRemoteSessionStatus").mockResolvedValue({ threads: [], retryAfterMs: null })
+  const cloudComposer = spyOn(client, "getCloudChatComposer").mockResolvedValue({ agents: ["build", "plan"], modelId: "model" })
+  const status = spyOn(client, "getRemoteSessionStatus").mockResolvedValue({ threads: [], retryAfterMs: null })
+  const listSessions = spyOn(client, "listMemberSessions").mockResolvedValue({ ...memberSessions, sessions: [] })
   const action = spyOn(client, "remoteSessionAction").mockResolvedValue({ target: "cloud", sessionId, title, messages: [] })
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const host = document.createElement("div")
@@ -71,7 +95,7 @@ function fixture() {
   }
 
   return {
-    host, action, query,
+    host, client, action, status, listSessions, cloudComposer, query,
     location: () => host.querySelector("[data-test-location]")?.textContent,
     main: () => host.querySelector("main"),
     back: () => act(async () => back()),
@@ -80,18 +104,21 @@ function fixture() {
       expect(element).toBeDefined()
       element?.click()
     }),
-    mount: (path: string) => act(async () => root.render(
-      <QueryClientProvider client={query}>
-        <DenAuthContext.Provider value={{ verifiedIdentity: identity, user: null, status: "signed_in", isSignedIn: true, error: null, refresh: async () => {} }}>
-          <PlatformProvider value={createDefaultPlatform()}>
-            <MemoryRouter initialEntries={[path]}>
-              <DesktopConfigProvider><LocalProvider><TooltipProvider><CloudChatWeb /></TooltipProvider></LocalProvider></DesktopConfigProvider>
-              <TestLocation />
-            </MemoryRouter>
-          </PlatformProvider>
-        </DenAuthContext.Provider>
-      </QueryClientProvider>,
-    )),
+    mount: (path: string, account = identity, routerKey = "initial") => act(async () => {
+      publishVerifiedDenIdentity(account)
+      root.render(
+        <QueryClientProvider client={query}>
+          <DenAuthContext.Provider value={{ verifiedIdentity: account, user: null, status: "signed_in", isSignedIn: true, error: null, refresh: async () => {} }}>
+            <PlatformProvider value={createDefaultPlatform()}>
+              <MemoryRouter key={routerKey} initialEntries={[path]}>
+                <DesktopConfigProvider><LocalProvider><TooltipProvider><CloudChatWeb /></TooltipProvider></LocalProvider></DesktopConfigProvider>
+                <TestLocation />
+              </MemoryRouter>
+            </PlatformProvider>
+          </DenAuthContext.Provider>
+        </QueryClientProvider>,
+      )
+    }),
     async cleanup() {
       await act(async () => root.unmount())
       query.clear()
@@ -113,6 +140,106 @@ test("an invalid chat link makes no read and can recover to the new-chat compose
     await view.back()
     expect(view.location()).toBe("/cloud-chats?chat=invalid")
     expect(view.action).not.toHaveBeenCalled()
+  } finally {
+    await view.cleanup()
+  }
+})
+
+test("task deep links verify the command, open a remote thread, and survive back and reload", async () => {
+  const view = fixture()
+  try {
+    const directory = Promise.withResolvers<MemberSessionListResponse>()
+    view.listSessions.mockReturnValueOnce(directory.promise).mockResolvedValue(memberSessions)
+    view.action.mockResolvedValue(taskTranscript)
+    const surface = () => view.main()?.querySelector(`[data-remote-session-surface="${commandKey}"]`)
+    // An explicit task wins even if an old chat parameter is present.
+    await view.mount(`${taskPath}&chat=${sessionId}`)
+    await settle(() => view.listSessions.mock.calls.length === 1)
+    expect(view.listSessions.mock.calls[0]?.[0]).toBe(identity.organizationId)
+    expect(view.main()?.textContent).toContain("Opening task")
+    expect(surface()).toBeNull()
+    expect(view.action).not.toHaveBeenCalled()
+    await act(async () => directory.resolve(memberSessions))
+    await settle(() => Boolean(surface()?.textContent?.includes(taskText)))
+    expect(view.main()?.querySelector(`[data-remote-session-header="${commandKey}"] h1`)?.textContent).toBe(taskTitle)
+    expect(view.action.mock.calls[0]?.slice(0, 3)).toEqual([identity.organizationId, "read", expect.objectContaining({ sessionId: "ses_registered_task", workspaceId: "ws_studio" })])
+    expect(view.action.mock.calls.every(([, , input]) => input.cloudChat !== true && input.sessionId !== sessionId)).toBe(true)
+    expect(view.cloudComposer).not.toHaveBeenCalled()
+
+    await view.click("New chat")
+    expect(view.location()).toBe("/cloud-chats")
+    await view.back()
+    expect(view.location()).toBe(`${taskPath}&chat=${sessionId}`)
+    await settle(() => Boolean(surface()?.textContent?.includes(taskText)))
+
+    await act(async () => clearPersistedRemoteThreads())
+    await view.mount(taskPath, identity, "reloaded")
+    await settle(() => Boolean(surface()?.textContent?.includes(taskText)))
+    expect(view.listSessions.mock.calls.length).toBeGreaterThan(1)
+    expect(view.action.mock.calls.every(([, , input]) => input.cloudChat !== true && input.sessionId !== sessionId)).toBe(true)
+    expect(view.status.mock.calls.every(([, input]) => input.cloudChat !== true)).toBe(true)
+  } finally {
+    await view.cleanup()
+  }
+})
+
+test("starting on a registered computer explains its limits and opens a task instead of a Cloud chat", async () => {
+  const view = fixture()
+  const draftKey = JSON.stringify(["new-cloud-chat", scope])
+  const createChat = spyOn(view.client, "createCloudChat")
+  const start = spyOn(view.client, "startRegisteredSession").mockResolvedValue({
+    commandId, computerId: registeredComputer.id, workspaceId: "ws_studio", target: "registered", state: "queued",
+  })
+  spyOn(view.client, "getOrgFeatures").mockResolvedValue({ cloudChats: true, computers: true })
+  spyOn(cloudRunControls, "CloudRunComputerPicker").mockImplementation(({ onSelect }) => (
+    <button type="button" onClick={() => onSelect({ ...registeredComputer, registered: true })}>Choose Studio tower</button>
+  ))
+  view.listSessions.mockResolvedValue(memberSessions)
+  view.action.mockResolvedValue(taskTranscript)
+  useComposerStateStore.getState().setDraft(draftKey, taskTitle)
+  try {
+    await view.mount("/cloud-chats")
+    await settle(() => Boolean(view.main()?.querySelector("header")?.textContent?.includes("Choose Studio tower")))
+    await view.click("Choose Studio tower")
+    expect(view.main()?.querySelector("[data-cloud-start-composer]")?.textContent).toContain(
+      "Runs a new session on Studio tower with its default model. Text only.",
+    )
+    const sendLabel = t("composer.run_task")
+    await settle(() => Boolean(view.main()?.querySelector(`button[aria-label="${sendLabel}"]:not([disabled])`)))
+    await view.click(sendLabel)
+    await settle(() => view.location() === taskPath)
+    await settle(() => Boolean(view.main()?.querySelector(`[data-remote-session-surface="${commandKey}"]`)?.textContent?.includes(taskText)))
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(start).toHaveBeenCalledWith(identity.organizationId, expect.objectContaining({ computerId: registeredComputer.id, prompt: taskTitle }))
+    expect(createChat).not.toHaveBeenCalled()
+    await view.back()
+    expect(view.location()).toBe("/cloud-chats")
+  } finally {
+    await view.cleanup()
+    useComposerStateStore.getState().clearSession(draftKey)
+  }
+})
+
+test("an account switch hides the previous member’s task until the new membership is verified", async () => {
+  const view = fixture()
+  const directory = Promise.withResolvers<MemberSessionListResponse>()
+  try {
+    view.listSessions.mockResolvedValueOnce(memberSessions).mockReturnValue(directory.promise)
+    view.action.mockResolvedValue(taskTranscript)
+    await view.mount(taskPath)
+    await settle(() => Boolean(view.main()?.textContent?.includes(taskText)))
+    view.action.mockClear()
+
+    await view.mount(taskPath, { ...identity, principalId: "another_member" })
+    await settle(() => view.listSessions.mock.calls.length === 2)
+    expect(view.main()?.querySelector("[data-remote-session-surface]")).toBeNull()
+    expect(view.main()?.textContent).not.toContain(taskTitle)
+    expect(view.main()?.textContent).not.toContain(taskText)
+    await act(async () => directory.resolve({ ...memberSessions, sessions: [] }))
+    await settle(() => Boolean(view.main()?.textContent?.includes("This task isn’t available.")))
+    expect(view.action).not.toHaveBeenCalled()
+    await view.click("Start a new chat")
+    expect(view.location()).toBe("/cloud-chats")
   } finally {
     await view.cleanup()
   }

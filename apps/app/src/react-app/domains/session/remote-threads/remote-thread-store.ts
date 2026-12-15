@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react"
 import { denSettingsChangedEvent } from "@/app/lib/den-session-events"
+import { getVerifiedDenIdentity, subscribeVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context"
 import type { DynamicToolUIPart } from "ai"
 import { create } from "zustand"
 import { useShallow } from "zustand/react/shallow"
@@ -657,6 +658,15 @@ async function followStream() {
 function listen() {
   if (listening || typeof window === "undefined") return
   listening = true
+  let identity = getVerifiedDenIdentity()
+  subscribeVerifiedDenIdentity(() => {
+    const previous = identity
+    identity = getVerifiedDenIdentity()
+    if (!previous || previous === identity) return
+    abortStatusChecks()
+    streamController?.abort()
+    useRemoteThreadStore.getState().clearAll()
+  })
   const onChange = () => {
     if (!canCall()) {
       abortStatusChecks()

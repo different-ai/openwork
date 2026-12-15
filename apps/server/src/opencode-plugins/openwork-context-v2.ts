@@ -1,3 +1,4 @@
+import { LOCAL_SANDBOX_ID, LOCAL_SANDBOX_PROVIDER } from "@openwork/types/computer-picker";
 import { z } from "zod";
 import { OPENWORK_CONTEXT_TOPICS } from "../openwork-agent-prompt.js";
 import { approvalLoopbackFetch } from "./approval-loopback-fetch.js";
@@ -39,12 +40,12 @@ const mediaInput = z.object({
 type ModelRequest = { sessionID: string; system?: unknown; messages: unknown; tools: Record<string, unknown> };
 type Context = Omit<CloudSkillContext, "session"> & {
   session?: CloudSkillContext["session"] & {
-    get?(input: { sessionID: string }): Promise<{ readonly parentID?: string; readonly title?: string } | undefined>;
+    get?(input: { sessionID: string }): Promise<{ readonly parentID?: string; readonly title?: string; readonly location?: { readonly directory?: string } } | undefined>;
     hook?(name: "context", callback: (event: ModelRequest) => Promise<void>): Promise<{ dispose(): Promise<void> }>;
   };
   mcp?: { list(): Promise<unknown> };
   location?: { directory?: string };
-  options: { url: string; token: string; browser?: { url: string; token: string } };
+  options: { url: string; token: string; browser?: { url: string; token: string }; sandbox?: { url: string; token: string } };
   tool: {
     transform(callback: (editor: { add(tool: Tool): void; update?(id: string, edit: (tool: { description: string }) => void): void }) => void): Promise<{ dispose(): Promise<void> }>;
     reload?(): Promise<void>;
@@ -52,6 +53,7 @@ type Context = Omit<CloudSkillContext, "session"> & {
 };
 
 const CLOUD_CHECK_MS = 5_000;
+const GUI_BINDING_TIMEOUT_MS = 5_000;
 const MEDIA_STATUS_TIMEOUT_MS = 500;
 
 async function refusalReason(response: { json(): Promise<unknown> }): Promise<string> {
@@ -85,25 +87,45 @@ export default {
       if (!response.ok) throw new Error(`${failure}: ${text}`);
       return { content: [{ type: "text" as const, text }] };
     };
-    const browser = context.options.browser;
-    const roots = new Map<string, { rootSessionId: string; agentName?: string }>();
-    const rootOf = async (sessionID: string, agent?: string) => {
-      const known = roots.get(sessionID);
-      if (known) return known;
-      let id = sessionID;
+    const { browser, sandbox } = context.options;
+    const uncheckedComputer = () => new Error("OpenWork couldn't check where this chat runs. Nothing ran on this computer.");
+    const nativeChat = async (call: ToolCall) => {
+      let id = call.sessionID;
       let title: string | undefined;
-      for (let depth = 0; depth < 4; depth += 1) {
+      let directory = context.location?.directory;
+      const seen = new Set<string>();
+      for (;;) {
+        call.signal.throwIfAborted();
+        if (seen.has(id) || seen.size >= 32) throw uncheckedComputer();
+        seen.add(id);
         const session = await context.session?.get?.({ sessionID: id }).catch(() => undefined);
-        if (depth === 0 && typeof session?.title === "string") title = session.title.trim();
-        if (!session?.parentID) break;
+        if (!session && sandbox) throw uncheckedComputer();
+        if (id === call.sessionID && typeof session?.title === "string") title = session.title.trim();
+        if (!session?.parentID) {
+          directory = session?.location?.directory ?? directory;
+          break;
+        }
         id = session.parentID;
       }
-      if (id === sessionID) return undefined;
-      const agentName = title || agent?.trim();
-      const chat = { rootSessionId: id, ...(agentName ? { agentName: agentName.slice(0, 200) } : {}) };
-      if (roots.size >= 500) roots.delete(roots.keys().next().value!);
-      roots.set(sessionID, chat);
-      return chat;
+      if (sandbox) {
+        if (!directory) throw uncheckedComputer();
+        const resolved = await approvalLoopbackFetch(sandbox.url, {
+          method: "POST", redirect: "error", signal: AbortSignal.any([call.signal, AbortSignal.timeout(GUI_BINDING_TIMEOUT_MS)]),
+          headers: { Authorization: `Bearer ${sandbox.token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ operation: "computer-binding", directory, sessionId: id }),
+        }).then(response => response.ok ? response.json() : null).catch(() => null);
+        call.signal.throwIfAborted();
+        const parsed = z.object({ binding: z.object({ id: z.string().min(1), provider: z.string().optional() }).nullable() }).safeParse(resolved);
+        if (!parsed.success) throw uncheckedComputer();
+        const { binding } = parsed.data;
+        if (binding && (binding.id !== LOCAL_SANDBOX_ID || binding.provider !== LOCAL_SANDBOX_PROVIDER)) {
+          throw new Error("Desktop app tools aren't available on the selected computer. Nothing ran on this computer.");
+        }
+      }
+      call.signal.throwIfAborted();
+      if (id === call.sessionID) return undefined;
+      const agentName = title || call.agent?.trim();
+      return { rootSessionId: id, ...(agentName ? { agentName: agentName.slice(0, 200) } : {}) };
     };
     const browserDefinitions = browser ? (await browserTools()).tool : undefined;
     const computerDefinitions = browser ? (await computerTools()).tool : undefined;
@@ -227,7 +249,7 @@ export default {
           input: z.toJSONSchema(z.object(definition.args)),
           options: { codemode: false },
           async execute(input, call) {
-            const chat = name.startsWith("computer_") ? await rootOf(call.sessionID, call.agent) : undefined;
+            const chat = computerDefinitions && Object.hasOwn(computerDefinitions, name) ? await nativeChat(call) : undefined;
             const response = await approvalLoopbackFetch(browser.url, {
               method: "POST", redirect: "error", signal: call.signal,
               headers: { Authorization: `Bearer ${browser.token}`, "Content-Type": "application/json" },

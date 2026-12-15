@@ -277,8 +277,8 @@ async function submitFromNativeComposer(desktop, turnSpec, output) {
   const cloudNewComposer = `${composerRoot}:has(button[aria-label="Run in"][aria-description="Run in Cloud"])`
   assert.ok(await evaluate(desktop.client, browserScript((selector) => {
     const root = document.querySelector(selector)
-    const computer = root?.querySelector('button[aria-label="Choose computer"]')
-    return Boolean(root?.getClientRects().length && (!computer || computer.getAttribute('aria-description') === 'No computer'))
+    const computer = document.querySelector('[data-session-header-computer-slot] button[aria-label="Choose computer"]')
+    return Boolean(root?.getClientRects().length && !root.querySelector('[data-testid="composer-computer-picker"]') && computer?.getAttribute('aria-description') === 'No computer')
   }, [cloudNewComposer])), 'The new composer must be set to Run in Cloud with no computer selected')
   await prepareTurn(desktop, cloudNewComposer, turnSpec)
   await screenshot(desktop, output, '01-desktop-native-composer.png')

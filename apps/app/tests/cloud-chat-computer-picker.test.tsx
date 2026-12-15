@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import type { CloudChatBinding, CloudChatSelection } from "@openwork/types/den/remote-sessions"
+import type { RemoteDevice } from "@openwork/types/den/remote-devices"
 
 const ownsDom = !GlobalRegistrator.isRegistered
 if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" })
@@ -20,7 +21,7 @@ const emptyBinding = { computerId: null, revision: null, label: null, folder: nu
 const laptop = { id: "laptop", label: "Laptop", folder: "/shared", online: true }
 const studio = { id: "studio", label: "Studio", folder: "/shared", online: false }
 
-async function mount() {
+async function mount({ inventoryUnavailable = false } = {}) {
   const host = document.body.appendChild(document.createElement("div"))
   const root = createRoot(host)
   const cache = new QueryClient()
@@ -28,6 +29,27 @@ async function mount() {
   let binding: CloudChatBinding = emptyBinding
   let reachable = true
   const client = {
+    async listRemoteDevices() {
+      if (inventoryUnavailable) throw new Error("Device inventory unavailable")
+      const device: Omit<RemoteDevice, "id" | "label"> = {
+        kind: "desktop", source: "desktop_app", provider: "openwork_desktop", disconnectedAt: null,
+        access: "mine", lastSeenAt: null, platform: "darwin", availability: "online", state: "ready",
+        createdAt: "2026-01-01T00:00:00Z", statusDetail: null, appVersion: null, computerId: null,
+        workbotChat: null, workingSince: null, canRename: false, canRemove: false,
+        canDisconnect: false, remoteAccess: null,
+      }
+      return [
+        { ...device, id: "unshared", label: "Office Mac" },
+        { ...device, id: "unshared", label: "Duplicate Office Mac" },
+        { ...device, id: "shared", label: "Shared Mac", access: "shared" },
+        { ...device, id: "offline", label: "Offline Mac", availability: "offline" },
+        { ...device, id: "vm", label: "Linux VM", kind: "vm", source: "manual", provider: "freestyle", platform: "linux", availability: "paused" },
+        { ...device, id: "bot", label: "Workbot VM", kind: "vm", provider: "workbot", source: "workbot" },
+        { ...device, id: "laptop", computerId: "laptop-runner", label: "Inventory Laptop", availability: "offline" },
+        { ...device, id: "studio", computerId: "studio-runner", label: "Inventory Studio" },
+        { ...device, id: "gone", label: "Old Mac", disconnectedAt: "2026-01-01T00:00:00Z" },
+      ] satisfies RemoteDevice[]
+    },
     async listCloudChatComputers() {
       if (!reachable) throw new Error("Directory unavailable")
       return { computers: [laptop, studio] }
@@ -108,6 +130,35 @@ test("chooses an online executor and unbinds it with the current revision; offli
   ])
 })
 
+test("lists known devices without treating inventory as permission to run", async () => {
+  await using ui = await mount()
+  await ui.open()
+  for (const [name, status] of [
+    ["Office Mac", "Unavailable"], ["Shared Mac", "Unavailable"], ["Linux VM", "Unavailable"],
+    ["Offline Mac", "Offline"], ["Studio", "Offline"],
+  ] as const) {
+    const option = ui.option(name)
+    expect(option.getAttribute("aria-disabled")).toBe("true")
+    expect(option.textContent).toContain(status)
+    await ui.click(option)
+  }
+  expect(document.querySelectorAll('[data-computer-id="laptop"]')).toHaveLength(1)
+  expect(document.querySelectorAll('[data-computer-id="studio"]')).toHaveLength(1)
+  expect(document.querySelectorAll('[data-computer-id="unshared"]')).toHaveLength(1)
+  expect(document.querySelector('[data-computer-id="gone"], [data-computer-id="bot"]')).toBeNull()
+  expect(ui.option("Laptop").getAttribute("aria-disabled")).not.toBe("true")
+  expect(ui.attempts).toEqual([])
+  expect(ui.trigger.textContent).toBe("No computer")
+})
+
+test("allows a verified computer even when device inventory fails", async () => {
+  await using ui = await mount({ inventoryUnavailable: true })
+  await ui.open()
+  await ui.click(ui.option("Laptop"))
+  expect(ui.attempts).toEqual([{ computerId: "laptop", revision: null }])
+  expect(ui.trigger.textContent).toBe("Laptop")
+})
+
 test("reconciles a revision conflict without overwriting or automatically retrying another client's choice", async () => {
   await using ui = await mount()
   await ui.open()
@@ -125,9 +176,16 @@ test("reconciles a revision conflict without overwriting or automatically retryi
 test("locks a busy or unreachable chat and offers recovery for a failed directory read", async () => {
   await using ui = await mount()
   await ui.render(true)
-  expect(ui.trigger.disabled).toBe(true)
+  expect(ui.trigger.disabled).toBe(false)
+  expect(ui.trigger.dataset.testid).toBe("composer-computer-picker")
+  await ui.open()
+  expect(document.querySelector('[data-testid="composer-computer-lock"]')?.textContent).toContain("Wait for this turn")
+  expect(ui.option("Laptop").getAttribute("aria-disabled")).toBe("true")
+  await ui.click(ui.option("Laptop"))
+  expect(ui.attempts).toEqual([])
   await ui.render(false, true)
-  expect(ui.trigger.disabled).toBe(true)
+  expect(document.querySelector('[data-testid="composer-computer-lock"]')?.textContent).toContain("reach this chat")
+  await ui.click(ui.trigger)
   await ui.render()
   ui.setReachable(false)
   await ui.open()

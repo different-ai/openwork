@@ -9,7 +9,7 @@ import { LEDGER_ENV, readLedger, rewriteLedger, trackResource } from "../../../p
 import { secret, type WorldOutput } from "../../../packages/world/src/outputs.ts";
 import { seedsFromEnv } from "../../../packages/world/src/seed.ts";
 import { sourcesFromEnv } from "../../../packages/world/src/source.ts";
-import { destination, start, VM_NAME } from "./host.ts";
+import { checkParityHeadroom, destination, start, VM_NAME } from "./host.ts";
 import { syncSource } from "./source.ts";
 import { forward } from "./tunnel.ts";
 
@@ -32,7 +32,10 @@ export function options(name: string, args: string[], env = process.env) {
   if (flags && (!(name === "preview-full" || name === "preview-den") || !seed || seed.name === "fresh")) {
     throw new Error("--all-features requires preview-den or preview-full with a seeded org, e.g. --seed workspace");
   }
-  const pass = args.filter((arg) => arg !== "--all-features");
+  const parity = args.includes("--chat-parity");
+  if (parity && (name !== "preview-full" || seed?.name !== "workspace" || args.filter(arg => arg === "--chat-parity").length !== 1))
+    throw new Error("--chat-parity requires preview-full --seed workspace and a single --chat-parity option");
+  const pass = args.filter((arg) => arg !== "--all-features" && arg !== "--chat-parity");
   const i = pass.indexOf("--lifetime");
   const minutes = i < 0 ? 120 : Number(pass[i + 1]);
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440)
@@ -49,6 +52,7 @@ export function options(name: string, args: string[], env = process.env) {
     pass.splice(i, 2);
   return {
     flags,
+    ...(parity ? { parity: true } : {}),
     minutes,
     guestArgs: [...(seed ? ["--seed", seed.name] : []), ...(pass.length ? ["--", ...pass] : [])],
   };
@@ -85,7 +89,9 @@ async function remove(vm: string) {
 
 async function main() {
   const [name = "", ...args] = process.argv.slice(2);
-  const { flags, minutes, guestArgs } = options(name, args);
+  const { flags, minutes, guestArgs, parity } = options(name, args);
+  const parityArgs = parity ? ["--chat-parity"] : [];
+  if (parity) await checkParityHeadroom();
   const dev = name === "dev-app-web";
   const [source] = Object.values(sourcesFromEnv());
   const sha = dev
@@ -134,7 +140,7 @@ async function main() {
   await trackResource({ kind: "cua-vm", id: vm, match: destination() || "local", label: name });
   retainForDebug = process.env.OPENWORK_CUA_KEEP_ON_FAILURE === "1";
   console.log("Preparing Ubuntu, browser and Node…");
-  await run([...guest, "bash", "-se"], await file("bootstrap.sh"));
+  await run([...guest, "bash", "-se", "--", ...parityArgs], await file("bootstrap.sh"));
   const assets = "/usr/local/share/openwork-novnc";
   await run([...guest, "mkdir", "-p", assets]);
   for (const asset of ["clipboard.js", "clipboard-owner.py", "install-paste.sh"]) {
@@ -143,13 +149,13 @@ async function main() {
   await run([...guest, "bash", `${assets}/install-paste.sh`]);
   console.log("Copying source and building Linux dependencies…");
   await syncSource(vm, sha, dev);
-  await script("install.sh", name);
+  await script("install.sh", name, ...parityArgs);
   console.log(`Starting ${name} inside the VM…`);
-  await script("services.sh", name);
+  await script("services.sh", name, ...parityArgs);
   const [seed] = seedsFromEnv();
   if ((name === "preview-full" || name === "preview-den") && seed && seed.name !== "fresh") {
     await run([...user, "bash", "-ec", "cd /workspace && set -C && cat > worlds/cua-full.mjs"], await file("full.mjs"));
-    await script("launch.sh", name, "--seeded-den", seed.name, ...(flags ? ["--all-features"] : []));
+    await script("launch.sh", name, "--seeded-den", seed.name, ...(flags ? ["--all-features"] : []), ...parityArgs);
   } else {
     await script("launch.sh", name, ...guestArgs);
   }

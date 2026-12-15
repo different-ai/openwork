@@ -15,7 +15,7 @@ import { presentOpencodeSessionError, type OpencodeSessionErrorPresentation } fr
 import type { ComposerSettingsSection } from "@/react-app/domains/settings/library";
 import { THIS_COMPUTER_ID } from "@openwork/types/computer-picker";
 import { ReactSessionComposer } from "@/react-app/domains/session/surface/composer/composer";
-import { SessionHeaderComputerPicker } from "@/react-app/domains/session/surface/composer/session-computer-header";
+import { SessionHeaderComputerContent, SessionHeaderComputerPicker } from "@/react-app/domains/session/surface/composer/session-computer-header";
 import { usePendingComputerStore } from "@/react-app/domains/session/surface/composer/pending-computer-store";
 import { useSessionComputer } from "@/react-app/domains/session/surface/composer/use-session-computer";
 import { WorkspaceRunModeMenu } from "@/react-app/domains/session/surface/composer/workspace-run-mode-menu";
@@ -529,7 +529,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         if (continuationHolderRef.current !== submissionHolder || submissionHolder.frozen) return;
         sending = true;
         if (cloudThread) await cloudThread.send(turn);
-        else await cloud.start({ ...turn, computerId: cloudSelection?.computer?.id ?? null });
+        else await cloud.start({ ...turn, computerId: cloudSelection?.computer?.id ?? null, registered: cloudSelection?.computer?.registered });
         if (continuationHolderRef.current !== submissionHolder) return;
         if (submissionHolder.frozen && ownedDraftKey &&
           useComposerStateStore.getState().sessions[submissionHolder.ownerKey] !== submissionHolder.savedOnUnmount) return;
@@ -695,6 +695,22 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   const threadComputerControl = !threadScopeCurrent ? null : typeof cloudThread?.computerControl === "function"
     ? cloudThread.computerControl(controlsBusy)
     : cloudThread?.computerControl;
+  const cloudComputer = cloudThread ? threadComputerControl
+    : cloudSelection && cloudScopeCurrent && cloudComputersEnabled && remoteHelperScope && cloudAccess.client && cloudAccess.organizationId ? (
+      <CloudRunComputerPicker
+        client={cloudAccess.client}
+        org={cloudAccess.organizationId}
+        scope={remoteHelperScope}
+        selected={cloudSelection.computer}
+        busy={controlsBusy}
+        onSelect={computer => {
+          if (submittingRef.current) return;
+          setCloudChoice({ ...cloudSelection, computer });
+          setDestinationError(null);
+          setSubmissionError(null);
+        }}
+      />
+    ) : null;
   const composer = (
     <ReactSessionComposer
       key={inCloud ? JSON.stringify(["cloud", draftKey, remoteHelperScope]) : "device"}
@@ -710,21 +726,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         onSelect: computerTarget.select,
       } : undefined}
       inlineSuggestions={inCloud || context?.inlineSuggestions}
-      contextControl={cloudThread ? threadComputerControl : cloudSelection ? cloudScopeCurrent && cloudComputersEnabled && remoteHelperScope && cloudAccess.client && cloudAccess.organizationId ? (
-        <CloudRunComputerPicker
-          client={cloudAccess.client}
-          org={cloudAccess.organizationId}
-          scope={remoteHelperScope}
-          selected={cloudSelection.computer}
-          busy={controlsBusy}
-          onSelect={computer => {
-            if (submittingRef.current) return;
-            setCloudChoice({ ...cloudSelection, computer });
-            setDestinationError(null);
-            setSubmissionError(null);
-          }}
-        />
-      ) : null : context?.destination?.workspaceId && context.workspaceOptions ? <NewTaskDestinationMenu
+      contextControl={!inCloud && context?.destination?.workspaceId && context.workspaceOptions ? <NewTaskDestinationMenu
         destination={context.destination}
         workspaces={context.workspaceOptions}
         groupsByWorkspace={Object.fromEntries(context.workspaceOptions.map((workspace) => [workspace.id, groupsByWorkspace[workspace.id]?.groups ?? []]))}
@@ -788,6 +790,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         void handleRunTask(fileReview.key);
       }} /> : null}
       {inCloud ? <span role="status" className="sr-only">{cloudSendPending && !cloudRunning ? "You can keep drafting while Cloud connects." : ""}</span> : null}
+      {cloudSelection?.computer?.registered && !cloudThread ? <p role="status" className="mb-2 text-sm text-muted-foreground">Start a session on {cloudSelection.computer.label} using its default model. Text only.</p> : null}
       {statusError ? <div role={destinationError ? "alert" : "status"} className={destinationError ? "mb-2 text-sm text-destructive" : "mb-2 text-sm text-muted-foreground"}>{statusError}</div> : null}
       {displayedSubmissionError ? <TaskRecovery title={isGatewayProviderAuthFailure ? displayedSubmissionError.title : displayedSubmissionError.kind === "generic" ? "Couldn’t send your message" : displayedSubmissionError.title}
         description={isGatewayProviderAuthFailure ? displayedSubmissionError.description : failedSubmission ? "Your unsent message is saved below." : "Your draft is still here. Try sending it again."}
@@ -797,6 +800,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         setFailedSubmission(null);
       }}>Clear the current draft to restore the unsent message</button> : null}
       {inCloud ? <SessionReferenceProvider inventories={EMPTY_SESSION_REFERENCES} onOpenReference={noop}>
+        <SessionHeaderComputerContent>{cloudComputer}</SessionHeaderComputerContent>
         {composer}
       </SessionReferenceProvider> : <>
         <SessionHeaderComputerPicker key={draftKey} target={computerTarget} />

@@ -74,6 +74,20 @@ const tailParamsSchema = z.object({
   threadKey: z.string().trim().min(1).max(280),
 })
 
+const registeredSessionBodySchema = z.strictObject({
+  computerId: z.string().min(1).max(160).refine((id) => id === id.trim(), "Use the exact computer ID from the session list."),
+  prompt: z.string().min(1).max(100_000).refine((prompt) => prompt.trim().length > 0, "Enter a prompt."),
+  idempotencyKey: z.string().trim().min(1).max(160),
+}).meta({ ref: "RegisteredRemoteSessionRequest" })
+const registeredSessionReceiptSchema = z.object({
+  target: z.literal("registered"),
+  state: z.literal("queued"),
+  commandId: z.string(),
+  computerId: z.string(),
+  workspaceId: z.string().nullable(),
+  expiresAt: z.iso.datetime(),
+}).meta({ ref: "RegisteredRemoteSessionReceipt" })
+
 const remoteSessionResultSchema = z.object({}).passthrough().meta({ ref: "RemoteSessionResult" })
 const remoteSessionErrorSchema = z.object({
   error: z.string(),
@@ -175,6 +189,35 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
     if (cloudOnly && payload.error === OPENWORK_WEB_ACCESS_REQUIRED_CODE) return { payload, status: 403 as const }
     return { payload, status: httpStatus(payload) }
   }
+
+  app.post(
+    "/v1/remote-sessions/registered",
+    describeMemberRoute({
+      tags: ["Automations"],
+      summary: "Start a session on a registered computer",
+      description: "Queues the prompt on the selected registered computer from GET /v1/sessions. Requires OpenWork Web access; the organization's and computer's session access rules still apply. Follow the returned commandId through status. Reuse the same idempotency key and body only to retry the same start.",
+      "x-mcp": false,
+      responses: { 200: jsonResponse("The session start is queued.", registeredSessionReceiptSchema), ...cloudActionResponses },
+    }),
+    orgMemberRoute(),
+    requireFeature("cloudChats"),
+    requireFeature("computers"),
+    jsonValidator(registeredSessionBodySchema),
+    async (c) => {
+      const context = c.get("organizationContext")
+      if (!context) return c.json({ error: "organization_not_found" }, 404)
+      c.header("Cache-Control", "no-store")
+      if (!(await cloudDeps.getOpenWorkWebAccess(context.organization.id, { userId: context.currentMember.userId })).hasAccess) {
+        return c.json(openWorkWebAccessRequiredPayload(), 403)
+      }
+      const result = await run(context, c.req.raw.signal, "create", { ...c.req.valid("json"), target: "registered" })
+      if (result.status !== 200) return c.json(result.payload, result.status)
+      const { expiresAt } = result.payload
+      return c.json(registeredSessionReceiptSchema.parse({ ...result.payload,
+        expiresAt: typeof expiresAt === "number" ? new Date(expiresAt).toISOString() : expiresAt,
+      }), 200)
+    },
+  )
 
   app.post(
     "/v1/remote-sessions/status",

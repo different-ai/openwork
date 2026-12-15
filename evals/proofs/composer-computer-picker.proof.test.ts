@@ -27,8 +27,15 @@ test("a workspace member can choose which computer runs their chat from the head
   const visibleRows = async (selector: string) => (await probe.dom(selector)).elements.filter(({ rect }) => rect.width > 0 && rect.height > 0);
   const seeHeaderSelection = async (id: string, name: string) => {
     await user.see({ ...headerButton, role: "button", label: new RegExp(`Where this chat runs: ${name}`) }, { timeoutMs: 20_000 });
-    const buttons = await visibleRows(`${headerButtonSelector}[data-computer-selected="${id}"][aria-label^="Where this chat runs: ${name}"]`);
-    expect(buttons.map(button => button.text)).toEqual([""]);
+    const selectedButton = `${headerButtonSelector}[data-computer-selected="${id}"][aria-label^="Where this chat runs: ${name}"]`;
+    expect(await visibleRows(selectedButton)).toHaveLength(1);
+    const visibleNames = (await visibleRows(`${selectedButton} > span`))
+      // The DOM probe includes text from 1px screen-reader-only spans.
+      .filter(({ rect }) => rect.width > 1 && rect.height > 1)
+      .map(({ text }) => text)
+      .filter(Boolean);
+    expect(visibleNames).toEqual([name]);
+    return visibleNames[0];
   };
   const seeSelection = async (id: string, name: string) => {
     await seeHeaderSelection(id, name);
@@ -62,9 +69,9 @@ test("a workspace member can choose which computer runs their chat from the head
     expect(state.status, `Chat server returned HTTP ${state.httpStatus}: ${JSON.stringify({ status: state.status, selectedId: state.selectedId, lockedReason: state.lockedReason })}`).toBe("enabled");
     expect(state.selectedId).toBe(localId);
     expect(state.computers.find(computer => computer.id === localId)?.name).toBe(localName);
-    await seeHeaderSelection(localId, localName);
+    const visibleName = await seeHeaderSelection(localId, localName);
     const composerButtons = (await probe.dom(`[data-composer-root] ${buttonSelector}`)).elements.length;
-    evidence.recordAssertionEvidence("The icon-only header button names the current computer for screen readers", `${localName}; ${composerButtons} picker buttons in the message box.`, composerButtons === 0);
+    evidence.recordAssertionEvidence("The header shows the current computer by name and has an accessible label", `Visible in the header: ${visibleName}; ${composerButtons} picker buttons in the message box.`, visibleName === localName && composerButtons === 0);
     expect(composerButtons).toBe(0);
     await user.screenshot();
   });
