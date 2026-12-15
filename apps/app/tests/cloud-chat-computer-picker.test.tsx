@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import type { CloudChatBinding, CloudChatSelection } from "@openwork/types/den/remote-sessions"
+import type { CloudChatBinding, CloudChatComputers, CloudChatSelection } from "@openwork/types/den/remote-sessions"
 import type { RemoteDevice } from "@openwork/types/den/remote-devices"
 
 const ownsDom = !GlobalRegistrator.isRegistered
@@ -21,7 +21,7 @@ const emptyBinding = { computerId: null, revision: null, label: null, folder: nu
 const laptop = { id: "laptop", label: "Laptop", folder: "/shared", online: true }
 const studio = { id: "studio", label: "Studio", folder: "/shared", online: false }
 
-const sandbox = { id: "managed", label: "Cloud sandbox", folder: "/shared", online: true, kind: "cloud_sandbox" as const }
+const sandbox: CloudChatComputers["computers"][number] = { id: "managed", label: "Cloud sandbox", folder: "/shared", online: true, kind: "cloud_sandbox" }
 
 async function mount({ inventoryUnavailable = false, managed = false } = {}) {
   const host = document.body.appendChild(document.createElement("div"))
