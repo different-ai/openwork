@@ -10,6 +10,7 @@ import { remoteDeviceResponseSchema, type RemoteDeviceRegisterableProvider } fro
 import { z } from "zod";
 import { seededOrganizationId } from "./organization-capabilities.ts";
 import { denForAppWeb, signedInAppWeb } from "./signed-in-app-web.ts";
+import { configureProvider } from "./chat.ts";
 
 export async function composerComputerPickerWorld(seed: Seed) {
   const { den, webPort } = await denForAppWeb(seed, {
@@ -87,6 +88,9 @@ JS`, { timeoutMs: 30000, context: "set activity time on the disposable picker fi
   const { app, workspace } = await signedInAppWeb(seed, {
     den, webPort, as: "member", workspacePath: remote ? directory : await realpath(directory), name: "composer-computer-picker", engine: "v2", headless: true,
     env: { OPENWORK_TOKEN: clientToken, OPENWORK_HOST_TOKEN: hostToken, VITE_OPENWORK_HOST_TOKEN: hostToken, OPENWORK_DISABLE_FREE_INFERENCE: "1" },
+    mocks: { agent: seed.mock({ isolatedProcessEnv: true, agentWorkloads: [{
+      promptMarker: "Release notes", latestUserTurn: true, finalReply: "Release notes ready.", steps: [],
+    }] }) },
   });
 
   async function fixtureRequest(path: string, body?: object) {
@@ -102,6 +106,15 @@ JS`, { timeoutMs: 30000, context: "set activity time on the disposable picker fi
   }
   await fixtureRequest("/den-session", { baseUrl: den.ref.apiUrl, token: member.token, orgId });
   await fixtureRequest("/computers/runner", { baseUrl: den.ref.apiUrl, token: runner.token });
+  const agent = app.mocks.agent;
+  if (!agent) throw new Error("Picker fixture inference endpoint unavailable");
+  await configureProvider(seed, app, workspace.workspaceId, "picker", "local-test", {
+    model: "picker/local-test", small_model: "picker/local-test", enabled_providers: ["picker"],
+    provider: { picker: { npm: "@ai-sdk/openai-compatible", name: "Picker fixture",
+      options: { baseURL: `${agent.url}/v1`, apiKey: "offline" },
+      models: { "local-test": { name: "Offline test model", tool_call: true } },
+    } },
+  }, "v2");
   const chat = await seed.session(app, { title: "Release notes" });
 
   return {
