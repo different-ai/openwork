@@ -464,6 +464,18 @@ test("the fold keeps its heartbeat between calls and becomes a quiet recap on co
   expect(container.textContent).toContain("Review the changes.")
 })
 
+test("a declined private value stays in activity history, not below the conversation", async () => {
+  const container = await renderLiveTurn()
+  await act(async () => mounted?.root.render(liveTurnView("streaming", messages, undefined, [{
+    id: "decline", sessionId: "session_fixture", at: 5, action: "run", secrets: ["EXAMPLE_KEY"], place: "node", state: "declined",
+    by: { layer: "member", name: "You" }, decided: "You said no", automatic: false, offer: null, done: null,
+  }])))
+  expect(container.textContent).not.toContain("You said no")
+  const rail = container.querySelector<HTMLButtonElement>('[data-testid="live-work-rail"]')
+  await act(async () => rail?.click())
+  expect(container.textContent).toContain("You said no")
+})
+
 test("compact activity folds routine work and receipts together without hiding prose or failures", async () => {
   const container = await renderLiveTurn()
   const receipt = { id: "use", sessionId: "session_fixture", at: 5, action: "run", secrets: ["EXAMPLE_KEY"], place: "node", state: "used", failed: true, by: { layer: "member", name: "You" }, decided: "You allowed once", automatic: false, offer: null, done: null } as const

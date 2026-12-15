@@ -776,12 +776,13 @@ export function createPrivateValues({ readPolicy, switches, approveValues, grant
         } };
       }
       if (signal.aborted || owner !== privateValueAccountKey(policy.scope)) return no;
-      if (request.checkExistingAuth && request.use?.kind === "run" && request.fills.some(fill => fill.command)) {
+      if (request.checkExistingAuth && (request.use?.kind === "run" || request.use?.kind === "request") && request.fills.some(fill => fill.command)) {
         const project = request.workspace && path.isAbsolute(request.workspace) && await hasInfisicalProject(request.workspace);
         return { ...no, refused: {
           code: "check_existing_auth",
           error: [
-            "Nothing ran and no card was shown. Check for an existing signed-in CLI, inherited environment or configured project runner first.",
+            "Nothing ran and no card was shown. Check for an existing signed-in CLI, connected tool, inherited environment or configured project runner first.",
+            request.fills.some(fill => fill.command && privateValueProgramName(fill.command[0]) === "gh") ? "For GitHub pull requests, prefer the matching permitted gh pr command without fetching a token." : "",
             project ? "This workspace has an Infisical project. Look for an existing project script using infisical run, not a command that prints a key." : "",
             "Use a permitted route that keeps values private. Do not print credentials, broaden access, bypass a block or repeat a side effect to test authentication.",
             "Only if injection is necessary, set programFallback to the reason you verified. Normal permission checks still apply.",

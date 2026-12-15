@@ -115,6 +115,17 @@ test("a workspace-only Infisical project does not cost an approval from the wron
   assert.equal(state.cards.length, 3, "a different source does not inherit approval by token name");
 });
 
+test("a command-backed HTTPS request checks existing authentication before a new card", async (t) => {
+  const { use, state, values } = await host(t);
+  const request = send();
+  const first = await use({ ...request, checkExistingAuth: true });
+  assert.equal(first.refused?.code, "check_existing_auth");
+  assert.equal(state.cards.length, 0);
+  assert.deepEqual((await values.chat("chat")).receipts, []);
+  assert.equal((await use(request)).approved, true);
+  assert.equal(state.cards.length, 1);
+});
+
 test("a shell-wrapped lookup checks existing authentication before a card, not before an approved reuse", async (t) => {
   const { use, state, values, team, dir } = await host(t);
   state.scope = "chat";
