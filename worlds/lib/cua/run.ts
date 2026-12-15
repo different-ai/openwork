@@ -154,7 +154,11 @@ async function main() {
   await script("services.sh", name, ...parityArgs);
   const [seed] = seedsFromEnv();
   if ((name === "preview-full" || name === "preview-den") && seed && seed.name !== "fresh") {
-    await run([...user, "bash", "-ec", "cd /workspace && set -C && cat > worlds/cua-full.mjs"], await file("full.mjs"));
+    if (parity) {
+      await run([...user, "bash", "-ec", "cd /workspace && set -C && cat worlds/lib/cua/full.mjs > worlds/cua-full.mjs"]);
+    } else {
+      await run([...user, "bash", "-ec", "cd /workspace && set -C && cat > worlds/cua-full.mjs"], await file("full.mjs"));
+    }
     await script("launch.sh", name, "--seeded-den", seed.name, ...(flags ? ["--all-features"] : []), ...parityArgs);
   } else {
     await script("launch.sh", name, ...guestArgs);
@@ -162,6 +166,7 @@ async function main() {
   const data: Record<string, string> = JSON.parse(
     await run([...user, "node", "--input-type=module", "-", name], await file("guest.mjs"), true),
   );
+  if (parity && (!data.webUrl || !data.features || !data.cdp)) throw new Error("The paired Desktop and Cloud preview did not start.");
   const outputs: Record<string, WorldOutput> = {
     placement: "cua",
     sandboxId: vm,
