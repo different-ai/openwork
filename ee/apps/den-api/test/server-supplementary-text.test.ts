@@ -8,7 +8,7 @@ import { createSupplementaryTextStartup } from "../src/supplementary-text-startu
 
 type Options = Parameters<typeof createSupplementaryTextStartup>[0]
 
-async function listen(probe: Options["probe"], options: Partial<Pick<Options, "attemptTimeoutMs" | "recoveryWarningMs" | "startBackgroundWork">> = {}) {
+async function listen(probe: Options["probe"], options: Partial<Options> & { startBackgroundWork?: () => void } = {}) {
   const warnings: Record<string, unknown>[] = []
   const errors: Record<string, unknown>[] = []
   let workers = 0
@@ -16,15 +16,18 @@ async function listen(probe: Options["probe"], options: Partial<Pick<Options, "a
   const startup = createSupplementaryTextStartup({
     ...options, probe, version: "fixture",
     logger: { info() {}, warn: (_, details) => warnings.push(details), error: (_, details) => errors.push(details) },
-    fetch(request, bindings) {
-      assert.equal(bindings.incoming.method, request.method)
-      requests++
-      return Response.json({ ok: true })
-    },
-    startBackgroundWork() {
-      options.startBackgroundWork?.()
-      workers++
-    },
+    initializeAuth: options.initializeAuth ?? (async () => {}),
+    loadRuntime: options.loadRuntime ?? (async () => ({
+      fetch(request, bindings) {
+        assert.equal(bindings.incoming.method, request.method)
+        requests++
+        return Response.json({ ok: true })
+      },
+      startBackgroundWork() {
+        options.startBackgroundWork?.()
+        workers++
+      },
+    })),
   })
   const server = serveDenHttp({ fetch: startup.fetch, port: 0, hostname: "127.0.0.1" }, () => void startup.start())
   await once(server, "listening")
@@ -88,9 +91,9 @@ for (const [code, reason, errno] of [
   ["SUPPLEMENTARY_TEXT_REPAIR_INCOMPLETE", "repair_incomplete", undefined],
   ["SUPPLEMENTARY_TEXT_REPAIR_STATE_UNKNOWN", "repair_state_unknown", undefined],
   ["SUPPLEMENTARY_TEXT_METADATA_INCOMPLETE", "metadata_incomplete", undefined],
-  ["ER_TABLEACCESS_DENIED_ERROR", "query_failed", 1142],
+  ["ER_TABLEACCESS_DENIED_ERROR", "access_denied", 1142],
 ] as const) {
-  test(`${reason} never retries or admits traffic`, async () => {
+  test(`${reason} reports terminal failure once and never admits traffic`, async () => {
     let attempts = 0
     const server = await listen(async () => {
       attempts++
@@ -99,9 +102,11 @@ for (const [code, reason, errno] of [
       throw failure
     })
     try {
-      await server.startup.start()
+      assert.equal(await server.startup.start(), "failed")
+      assert.equal(await server.startup.start(), "failed")
       await assertFenced(server)
       assert.equal(attempts, 1)
+      assert.equal(server.errors.length, 1)
       assert.equal(server.errors[0]?.reason, reason)
       assert.equal(server.errors[0]?.errno, errno)
       assert.doesNotMatch(JSON.stringify(server.errors), /raw driver details|raw SQL/)
@@ -165,12 +170,31 @@ test("a timed-out attempt cannot overwrite the accepted codec on the same listen
 })
 
 test("a synchronous permanent probe error is fenced without an unhandled timer rejection", async () => {
-  const server = await listen(() => { throw new Error("private error") })
+  const server = await listen(() => { throw Object.assign(new Error("private error"), { code: "PRIVATE_SECRET_IN_CODE" }) })
   try {
     await server.startup.start()
     await assertFenced(server)
     assert.equal(server.errors[0]?.reason, "query_failed")
     assert.equal(server.errors[0]?.attempt, 1)
+    assert.doesNotMatch(JSON.stringify(server.errors), /private error|PRIVATE_SECRET_IN_CODE/)
+  } finally {
+    await server.close()
+  }
+})
+
+test("a wrapped invalid certificate is terminal even under a retryable transport code", async () => {
+  const server = await listen(async () => {
+    const cause = Object.assign(new Error("private certificate details"), { code: "CERT_HAS_EXPIRED" })
+    throw Object.assign(new Error("private transport details", { cause }), { code: "ECONNREFUSED" })
+  })
+  try {
+    assert.equal(await server.startup.start(), "failed")
+    assert.equal(server.warnings.length, 0)
+    assert.equal(server.errors.length, 1)
+    assert.equal(server.errors[0]?.reason, "tls_verification_failed")
+    assert.equal(server.errors[0]?.errorCode, "CERT_HAS_EXPIRED")
+    assert.doesNotMatch(JSON.stringify(server.errors), /private .* details/)
+    await assertFenced(server)
   } finally {
     await server.close()
   }
@@ -183,7 +207,7 @@ test("worker startup errors log safe metadata and keep the listener fenced", asy
   try {
     await server.startup.start()
     await assertFenced(server)
-    assert.equal(server.errors[0]?.errorCode, "WORKER_INIT_FAILED")
+    assert.equal(server.errors[0]?.phase, "workers")
     assert.doesNotMatch(JSON.stringify(server.errors), /private worker details/)
   } finally {
     await server.close()
@@ -197,10 +221,51 @@ test("draining invalidates a still-pending startup", async () => {
     await assertFenced(server)
     server.startup.invalidate()
     resolve(["config_object.description"])
-    await server.startup.start()
+    assert.equal(await server.startup.start(), "cancelled")
     await assertFenced(server)
     assert.equal(supplementaryTextFoldingEnabled(), false)
     assert.deepEqual(server.errors, [])
+  } finally {
+    await server.close()
+  }
+})
+
+
+test("selects the codec before awaiting auth and activates only after auth succeeds", async () => {
+  const auth = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const server = await listen(async () => ["config_object.description"], {
+    initializeAuth() {
+      assert.equal(supplementaryTextFoldingEnabled(), true)
+      entered.resolve()
+      return auth.promise
+    },
+  })
+  try {
+    await entered.promise
+    await assertFenced(server)
+    auth.resolve()
+    assert.equal(await server.startup.start(), "ready")
+    assert.equal(await server.status("/ready"), 200)
+    assert.equal(server.workers(), 1)
+  } finally {
+    await server.close()
+  }
+})
+
+test("auth timeout stays terminal even if auth later rejects", async () => {
+  const auth = Promise.withResolvers<void>()
+  const server = await listen(async () => [], {
+    initializeAuth: () => auth.promise,
+    initializationTimeoutMs: 30,
+  })
+  try {
+    assert.equal(await server.startup.start(), "failed")
+    assert.equal(server.errors[0]?.phase, "auth")
+    assert.equal(server.errors[0]?.reason, "timeout")
+    auth.reject(new Error("late private auth error"))
+    await assertFenced(server)
+    assert.equal(server.errors.length, 1)
   } finally {
     await server.close()
   }
