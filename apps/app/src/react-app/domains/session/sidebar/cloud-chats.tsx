@@ -56,7 +56,9 @@ export function CloudChatSection({ client, org, scope, activeId, onOpen, standal
     retry: (attempt, error) => attempt === 0 && error instanceof DenApiError && [502, 503, 504].includes(error.status),
   })
   const open = ({ sessionId, title }: CloudChat) => {
-    useSessionManagementStore.getState().clearUnread(cloudRowKey(scope, sessionId))
+    const store = useSessionManagementStore.getState()
+    const row = cloudRowKey(scope, sessionId)
+    if (store.unreadIds.includes(row)) store.clearUnread(row)
     const key = `cloud:${sessionId}`
     rememberRemoteHelperOrigin({
       start: { cloudChat: true, key, target: "cloud", sessionId, title, ref: { sessionId },

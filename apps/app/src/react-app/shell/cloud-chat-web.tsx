@@ -25,6 +25,7 @@ import { usePlatform } from "@/react-app/kernel/platform"
 import { ForcedSigninPage } from "../domains/cloud/forced-signin-page"
 import { denWebBillingUrl, OpenWorkWebAccessGateScreen } from "../domains/cloud/openwork-web-access-gate"
 import { useOrgFeatureState } from "../domains/cloud/use-org-feature"
+import { useAutomationDeploymentEnabled } from "../domains/automations/automation-availability"
 import { CloudRunComputerPicker, type CloudRunComputerChoice } from "../domains/session/chat/cloud-run-control"
 import { CloudTaskComposer } from "../domains/session/chat/cloud-task-composer"
 import { useStartCloudRun } from "../domains/session/chat/use-start-cloud-run"
@@ -284,6 +285,7 @@ async function readCommandStart(client: DenClient, org: string, commandId: strin
 
 function CloudChatLayout({ org, scope, client, signOut }: { org: string; scope: string; client: DenClient; signOut: () => void }) {
   const { commandPaletteOpen, setCommandPaletteOpen } = useCommandPaletteShortcut()
+  const automations = useAutomationDeploymentEnabled()
   const [params, setParams] = useSearchParams()
   const { isMobile, open, setOpenMobile } = useSidebar()
   const taskParam = params.get("task")
@@ -355,7 +357,7 @@ function CloudChatLayout({ org, scope, client, signOut }: { org: string; scope: 
 
   return (
     <ComputerHeaderProvider slot={slot}>
-      <CloudChatSidebar scope={scope} threadKey={threadKey} onNew={newChat} onOpen={openChat} signOut={signOut}
+      <CloudChatSidebar scope={scope} threadKey={threadKey} onNew={newChat} onOpen={openChat} signOut={signOut} automations={automations}
         searchOpen={commandPaletteOpen} setSearchOpen={setCommandPaletteOpen} />
       <SidebarInset className="min-h-0 min-w-0 overflow-hidden pt-[env(safe-area-inset-top)]" onKeyDown={event => {
         if (event.defaultPrevented || event.repeat || event.altKey || !(isMacPlatform() ? event.metaKey : event.ctrlKey)) return

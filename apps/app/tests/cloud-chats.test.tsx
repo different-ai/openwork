@@ -207,6 +207,32 @@ test("search keeps older pages reachable, and clearing restores the current chat
   expect(document.activeElement?.getAttribute("aria-label")).toBe("Search chats")
 })
 
+test("Cloud rows share Desktop pins and unread state without crossing accounts", async () => {
+  const { useSessionManagementStore } = await import("../src/react-app/domains/session/sidebar/session-management-store")
+  const { cloudRowKey } = await import("../src/react-app/domains/session/sidebar/cloud-chat-row")
+  const { getState } = useSessionManagementStore
+  const chats = [{ sessionId: "ses_first", title: "First" }, { sessionId: "ses_second", title: "Second" }]
+  const client = { listCloudChats: async () => ({ chats, nextCursor: null }), async createCloudChat() { throw new Error("Unexpected create") } }
+  await using first = await sidebar(client, true)
+  await using second = await sidebar(client, true, null, { org: "org", scope: "member-b" })
+  const key = cloudRowKey("member-a", "ses_second")
+  const titles = (host: HTMLElement) => [...host.querySelectorAll('[data-session-row-layout]')].map(node => node.getAttribute("title"))
+  await first.settle()
+  await second.settle()
+  try {
+    await act(async () => { getState().togglePin(key); getState().markUnread(key) })
+    expect(titles(first.el)).toEqual(["Second", "First"])
+    expect(titles(second.el)).toEqual(["First", "Second"])
+    expect(first.button("Second")?.querySelector("[data-session-attention-indicator]")).not.toBeNull()
+    expect(second.button("Second")?.querySelector("[data-session-attention-indicator]")).toBeNull()
+    await first.click("Second")
+    expect(getState().unreadIds).not.toContain(key)
+    expect(getState().pinnedIds).toContain(key)
+  } finally {
+    await act(async () => { if (getState().pinnedIds.includes(key)) getState().togglePin(key); getState().clearUnread(key) })
+  }
+})
+
 test("the initial list shows the Desktop activity indicator before the empty state invites creation", async () => {
   const page = Promise.withResolvers<Awaited<ReturnType<DenClient["listCloudChats"]>>>()
   await using ui = await sidebar({

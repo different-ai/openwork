@@ -7,7 +7,6 @@ import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, use
 import { remoteSessionRouteId } from "@/lib/remote-session-route"
 import { t } from "@/i18n"
 import { usePlatform } from "@/react-app/kernel/platform"
-import { useAutomationDeploymentEnabled } from "../../automations/automation-availability"
 import { canNavigateConversationHistory, createConversationTabHistory, navigateConversationTabHistory, syncConversationTabHistory } from "../chat/conversation-tab-history"
 import { CloudChats } from "./cloud-chats"
 import { SidebarActions, SidebarBrand, SidebarNewSession, SidebarTitlebar } from "./sidebar-chrome"
@@ -20,14 +19,14 @@ type Props = {
   onNew: () => void
   signOut: () => void
   searchOpen: boolean
+  automations: boolean
   setSearchOpen: (open: boolean) => void
 }
 
-export function CloudChatSidebar({ scope, threadKey, onOpen, onNew, signOut, searchOpen, setSearchOpen }: Props) {
+export function CloudChatSidebar({ scope, threadKey, onOpen, onNew, signOut, searchOpen, setSearchOpen, automations }: Props) {
   const { open, isMobile } = useSidebar()
   const platform = usePlatform()
   const settings = readDenSettings()
-  const automations = useAutomationDeploymentEnabled()
   const destination = (link: DenDashboardLink) => platform.openLink(denDashboardUrl(settings.baseUrl, link))
   const current = threadKey ?? "new"
   const [visited, setVisited] = useState(() => ({ current, history: createConversationTabHistory(scope, current) }))
