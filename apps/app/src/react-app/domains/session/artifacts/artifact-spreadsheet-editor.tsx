@@ -16,7 +16,7 @@ type ArtifactSpreadsheetEditorProps = {
   name: string;
   content: Data;
   saving?: boolean;
-  onSave: (payload: Data) => void | Promise<void>;
+  onSave?: (payload: Data) => void | Promise<void>;
   onSaveStateChange?: (state: FileEditorSaveState | undefined) => void;
 };
 
@@ -93,6 +93,7 @@ function useSpreadsheet({ name, content, onSave, onSaveStateChange }: ArtifactSp
 
   const { mutate, reset, error: saveError, isPending: isSaving } = useMutation({
     mutationFn: async (submittedRows: SpreadsheetRows) => {
+      if (!onSave) throw new Error("This sheet can only be viewed here.");
       const serialized = await serializeSpreadsheet(name, submittedRows);
 
       await onSave(serialized);
@@ -177,13 +178,15 @@ function SpreadsheetGrid(props: ArtifactSpreadsheetEditorProps & { sheet: Return
 
   return (
     <div className={cn("flex h-full min-h-0 flex-col", props.className)}>
-      <div className="flex shrink-0 items-center gap-2 px-3 py-2 border-b border-border">
-        <Button variant="ghost" size="xs" onClick={addRow} disabled={editsLocked}><Plus className="size-3" /> Row</Button>
-        <Button variant="ghost" size="xs" onClick={addColumn} disabled={editsLocked}><Plus className="size-3" /> Column</Button>
-        <div className="min-w-0 flex-1" />
-        <Button variant="ghost" size="xs" onClick={discard} disabled={!isDirty || saving}>Discard</Button>
-        <Button variant="default" size="xs" onClick={save} disabled={!isDirty || saving}>{saving ? "Saving" : "Save"}</Button>
-      </div>
+      {props.onSave ? (
+        <div className="flex shrink-0 items-center gap-2 px-3 py-2 border-b border-border">
+          <Button variant="ghost" size="xs" onClick={addRow} disabled={editsLocked}><Plus className="size-3" /> Row</Button>
+          <Button variant="ghost" size="xs" onClick={addColumn} disabled={editsLocked}><Plus className="size-3" /> Column</Button>
+          <div className="min-w-0 flex-1" />
+          <Button variant="ghost" size="xs" onClick={discard} disabled={!isDirty || saving}>Discard</Button>
+          <Button variant="default" size="xs" onClick={save} disabled={!isDirty || saving}>{saving ? "Saving" : "Save"}</Button>
+        </div>
+      ) : null}
       {props.onSaveStateChange && saveError ? <p role="alert" className="px-3 py-2 text-sm text-muted-foreground">{t("file_actions.save_failed")}</p> : null}
       <div className="min-h-0 flex-1 overflow-auto">
         <table className="w-full border-collapse text-xs">
@@ -196,6 +199,7 @@ function SpreadsheetGrid(props: ArtifactSpreadsheetEditorProps & { sheet: Return
                       className="h-8 w-full min-w-[120px] bg-transparent px-2 text-foreground outline-none focus:bg-muted/50"
                       value={cell}
                       disabled={editsLocked}
+                      readOnly={!props.onSave}
                       onChange={(event) => updateCell(rowIndex, columnIndex, event.target.value)}
                     />
                   </td>
