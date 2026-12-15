@@ -554,9 +554,15 @@ importers:
         specifier: ^4.6.6
         version: 4.6.6
     devDependencies:
+      '@hono/node-server':
+        specifier: 2.1.6
+        version: 2.1.6(hono@4.13.16)
       '@hyzyla/pdfium':
         specifier: 2.1.13
         version: 2.1.13
+      '@modelcontextprotocol/server':
+        specifier: ^2.3.1
+        version: 2.3.1
       '@openwork/paths':
         specifier: workspace:*
         version: link:../../packages/paths
