@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { GATEWAY_EARLY_BUDGET_HEADER, GATEWAY_QUOTA_ADAPTER, PROVIDER_BUDGET_ERROR_CODE, PROVIDER_BUDGET_ERROR_MESSAGE } from "@openwork/types/den/inference";
 import constants from "../../../constants.json" with { type: "json" };
 import { createV2ProviderSessionBridge } from "../src/opencode-v2-provider-session.js";
-import { verifyBudgetTransport } from "../src/opencode-plugins/openwork-gateway-quota-v2.js";
+import { verifyBudgetTransport } from "../src/provider-budget-transport.js";
 import { nativeProtocolResponse } from "./fixtures/native-provider-protocol-fixtures.js";
 
 const binary = process.env.OPENWORK_TEST_OPENCODE2 ?? "/Applications/OpenWork.app/Contents/Resources/sidecars/opencode2";
