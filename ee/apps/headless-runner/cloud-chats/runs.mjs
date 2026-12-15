@@ -1,8 +1,9 @@
 const ownerPattern = /^[a-zA-Z0-9_-]{1,128}:[a-zA-Z0-9_-]{1,128}$/
 const sessionPattern = /^ses_[a-zA-Z0-9]{1,236}$/
 const messagePattern = /^msg_[a-zA-Z0-9_-]{1,236}$/
-const unsettled = ["queued", "running", "waiting", "unknown"]
+const unsettledStatuses = ["queued", "running", "waiting", "unknown"]
 const settled = ["completed", "failed", "cancelled"]
+const maxUnsettled = 50
 const encoder = new TextEncoder()
 
 function validateId(pattern, id) {
@@ -12,7 +13,7 @@ function validateId(pattern, id) {
 }
 
 function canTransition(from, to) {
-  return unsettled.includes(from) && (settled.includes(to) || unsettled.indexOf(to) > unsettled.indexOf(from))
+  return unsettledStatuses.includes(from) && (settled.includes(to) || unsettledStatuses.indexOf(to) > unsettledStatuses.indexOf(from))
 }
 
 async function hashPayload(payload) {
@@ -20,7 +21,8 @@ async function hashPayload(payload) {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("")
 }
 
-async function hashRequest(key, prompt, files, agent, promptContext, modelId) {
+async function hashRequest(key, prompt, files, agent, promptContext, modelId, delivery) {
+  if (delivery === "steer") key = await hashPayload([key, "delivery", delivery])
   if (promptContext !== undefined) key = await hashPayload([key, promptContext])
   const model = modelId === undefined ? [] : [modelId]
   if (files === undefined && agent === undefined) return hashPayload([key, prompt, ...model])
@@ -53,7 +55,7 @@ export function createRunStore(storage, owner) {
     return `${sessionPrefix}message:${messageId}`
   }
 
-  async function admit({ conversation, messageId, prompt, binding, files, agent, promptContext, modelId }) {
+  async function admit({ conversation, messageId, prompt, binding, files, agent, promptContext, modelId, delivery = "queue" }) {
     if (conversation?.organizationId !== organizationId || conversation.createdBy !== userId ||
       conversation.visibility !== "private") {
       throw Object.assign(new Error("Cloud chat not found."), { status: 404 })
@@ -63,11 +65,12 @@ export function createRunStore(storage, owner) {
     const key = messageKey(sessionPrefix, messageId)
     const { computerId = null, label: computerLabel = null, revision: bindingRevision = null, folder = null } = binding ?? {}
     if (typeof prompt !== "string" || typeof conversationId !== "string" || !conversationId ||
+      (delivery !== "queue" && delivery !== "steer") ||
       (modelId !== undefined && (typeof modelId !== "string" || !modelId.trim())) ||
       [computerId, computerLabel, bindingRevision, folder].some(value => value !== null && typeof value !== "string")) {
       throw Object.assign(new Error("Invalid Cloud run request."), { status: 400 })
     }
-    const hash = await hashRequest(key, prompt, files, agent, promptContext, modelId)
+    const hash = await hashRequest(key, prompt, files, agent, promptContext, modelId, delivery)
     return storage.transaction(async tx => {
       const existing = await tx.get(key)
       if (existing) {
@@ -77,6 +80,12 @@ export function createRunStore(storage, owner) {
           })
         }
         return { run: existing.run, duplicate: true }
+      }
+      const pending = await tx.list({ prefix: `${sessionPrefix}unsettled:`, limit: maxUnsettled })
+      if (pending.size >= maxUnsettled) {
+        throw Object.assign(new Error("The Cloud chat queue is full. Wait for a turn to finish before sending another message."), {
+          status: 409, code: "cloud_run_queue_full",
+        })
       }
       const sequenceKey = `${sessionPrefix}sequence`
       const sequence = ((await tx.get(sequenceKey)) ?? 0) + 1
@@ -99,21 +108,32 @@ export function createRunStore(storage, owner) {
     return (await storage.get(messageKey(prefix(sessionId), messageId)))?.run ?? null
   }
 
-  async function recent(sessionId, index, limit) {
+  async function indexedRuns(sessionId, index, limit, reverse) {
     const indexPrefix = `${prefix(sessionId)}${index}:`
     return storage.transaction(async tx => {
-      const entries = await tx.list({ prefix: indexPrefix, reverse: true, limit })
+      const entries = await tx.list({ prefix: indexPrefix, reverse, limit })
       return Promise.all(Array.from(entries.values(), async key => (await tx.get(key)).run))
     })
   }
 
   async function list(sessionId) {
-    return { runs: await recent(sessionId, "history", 100) }
+    return { runs: await indexedRuns(sessionId, "history", 100, true) }
+  }
+
+  async function unsettled(sessionId) {
+    return indexedRuns(sessionId, "unsettled", maxUnsettled, false)
   }
 
   async function active(sessionId) {
-    const [run] = await recent(sessionId, "unsettled", 1)
-    return run ?? null
+    const runs = await unsettled(sessionId)
+    return runs.find(run => run.status !== "queued") ?? runs[0] ?? null
+  }
+
+  async function reconcileAll(sessionId, observe) {
+    for (const run of await unsettled(sessionId)) {
+      const status = await observe(run)
+      if (status !== null) await transition(sessionId, run.messageId, status)
+    }
   }
 
   async function transition(sessionId, messageId, status) {
@@ -157,5 +177,5 @@ export function createRunStore(storage, owner) {
     })
   }
 
-  return { admit, get, list, active, transition, beginDispatch, recoverIdle }
+  return { admit, get, list, unsettled, active, reconcileAll, transition, beginDispatch, recoverIdle }
 }

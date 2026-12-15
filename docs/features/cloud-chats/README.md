@@ -8,6 +8,24 @@
 
 Move shared behavior into the common session surface before adding another Web-specific component. The next boundary is the send and retry contract: one turn ID for creation, follow-up and recovery, with authorized file references and an optional target revision. A future default route change must preserve existing links and allow returning to the previous route without rewriting history.
 
+## The Desktop chat on the cloud engine
+
+An owned Cloud chat renders in `SessionSurface`, the same component a local Desktop session uses. `CloudNativeSurface` mounts it with no local OpenWork server and no workspace folder. The scope key `cloud:<orgId>` stands in where a local session passes a workspace ID. Nothing shows the member a Cloud workspace.
+
+The chat reads history, status, questions and approvals through Desktop's OpenCode V2 adapter. The adapter talks to the member's own engine at `/v1/cloud/chats/engine/opencode2`. Den checks membership, the `cloudChats` feature, Web access and a bearer token, then forwards to the member's cell and marks the request as coming from a member. For those requests the worker accepts only these native routes:
+
+| Purpose | Routes |
+| --- | --- |
+| Read | session, session list, messages, active status, inbox, permissions, forms, models, running jobs |
+| Live updates | `GET /api/event`. Only `session.*`, `permission.*`, `form.*` and `server.connected` events pass. Private prompt context is removed. At most eight streams per member, each closed after four minutes |
+| Change | rename and archive (`PATCH` title or archived only), fork, chat-only revert and restore, stop, question and one-time approval replies, model |
+
+Everything else returns 404, including config, credentials, plugins, terminals, shell and arbitrary metadata.
+
+Sending does not use the native prompt route. `useCloudSurfaceProps` sends each turn through the existing Cloud send action, so attachments, the selected Computer revision and the run journal behave as before. A second send while a turn runs is refused; the Desktop queue holds it until the chat is idle. Fork and revert are refused while a turn is running. Revert never undoes work a Computer already did.
+
+If the engine route is missing, for example an older server, the chat falls back to the read-only transcript viewer.
+
 ## One chat, optional Computer
 
 Open the same Cloud chat in both windows. A message sent in either window and its reply appear in the other window. Unsent drafts stay on the device where you type them. Local-only sessions stay local. The member status request stays open while the chat is visible, including when idle. Den signals accepted sends, answers and stops. The worker reports native completion and permission events through the private relay. A wake-up carries only the scoped chat reference; each viewer rereads the verified conversation. Bounded status checks still recover missed events. Visible clients also read a short-lived preview of the running assistant message. OpenCode text events are coalesced in memory on the owner's cell. The gateway forwards the authenticated cursor to Den, which checks membership, feature and Web access. This view contains only assistant text and its native message ID, never reasoning, tool arguments or credentials. The view is limited to 32,768 characters, expires after two idle minutes and clears on completion. A lost preview falls back to verified history. The durable transcript remains authoritative, including for longer answers.
@@ -48,7 +66,7 @@ Native remote sessions run the conversation on a remote target. A Cloud chat sta
 
 On the Computer you want to use, open **Settings → Devices**, turn on **Computer sharing**, add a folder and explicitly allow **Cloud chats**. Workbot access does not count. The grant is tied to the signed-in account, organization, server and runner. The directory exposes an opaque reference to the approved folder set. The first folder is addressed as `/shared`. Den dispatches through the existing Computer queue and checks the grant again at pickup. The incoming runner enforces the local settings and sandbox. A missing grant, changed folder, offline target, rejection or unknown outcome never redirects work elsewhere.
 
-**Laptop** and **Studio** in the local launcher are separate microsandboxes on one host, not physical devices. Each gets a separate editable test folder. The model can request read, write, edit, glob, grep and shell with one-time approval.
+**Laptop** and **Studio** in the local launcher are separate microsandboxes on one host, not physical devices. Each gets a separate editable test folder. The model can read, write, edit, glob, grep and run shell commands there.
 
 ![Two approved reads of the same path on different computers. The header shows the second computer.](./registered-computers.png)
 
@@ -56,7 +74,23 @@ The Web sidebar uses the Desktop search dialog, navigation controls, account men
 
 ![Cloud chat sidebar and session actions](./sidebar-actions.png)
 
+A chat with a Computer starts in **Auto**. Reads, edits and ordinary commands in the shared folder run without asking, because every call runs in a sandbox that mounts only the folders you shared and has no outbound network. A command that looks risky still pauses first: bulk deletes, discarding uncommitted work, pushing or publishing, administrator rights, sending data to another machine, running a downloaded script, broad permission changes, stopping programs and writing to a device. The pause says why it stopped and shows the whole command. The check is a pattern match on the command text, so it is a safety net and the sandbox is the boundary.
+
+The shield in the composer switches the chat to **Ask before actions**, which pauses before every read, edit and command. The choice belongs to the chat, survives restarts and does not change the Computer selection or its revision.
+
+![Auto and Ask before actions in the composer](./approval-modes.png)
+
+![A risky command pauses with its reason and the whole command](./risky-pause.png)
+
 Approval appears inside the composer. The request names the Computer and path, with **Deny** and **Allow once**. The decision applies only to the current request.
+
+### Open a file from the chat
+
+Click a file name in a reply to open it beside the chat. The file is read live from the selected Computer, so **Reload** shows what is on disk now. A web page opens running: its own stylesheets and scripts from the shared folder are inlined and the page runs in a sandboxed frame, with **Preview** and **Code** views. Markdown renders as a document and other text opens as code.
+
+Only the member who owns the chat can open files, only from the folder shared with that chat, and only as UTF-8 text up to 128 KB. A path outside the shared folder, a stale Computer selection and a missing file are refused with a plain message. Images, PDFs and Office files do not open from a Computer yet.
+
+![A landing page running beside the chat after its button was clicked](./file-preview.png)
 
 ![A one-time read in the Cloud composer](./read-approval.png)
 

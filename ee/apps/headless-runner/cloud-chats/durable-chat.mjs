@@ -27,10 +27,12 @@ async function hostCatalog(storage, env, owner) {
     // storage, not grants: Den checks current access on every inference request.
     const saved = await storage.get(key)
     if (!saved) throw cause
-    return { modelId: saved.modelId, models: saved.models.map(({ id, protocol }) => ({ id, name: id, protocol })) }
+    return { modelId: saved.modelId, models: saved.models.map(model => ({ ...model, name: model.name ?? model.id })) }
   }
   if (catalog) {
-    const snapshot = { modelId: catalog.modelId, models: catalog.models.map(({ id, protocol }) => ({ id, protocol })) }
+    const snapshot = JSON.stringify(catalog).length < 110_000
+      ? catalog
+      : { modelId: catalog.modelId, models: catalog.models.map(({ id, protocol }) => ({ id, protocol })) }
     if (JSON.stringify(snapshot).length < 110_000) await storage.put(key, snapshot)
   }
   return catalog

@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
+import { useQueryClient } from "@tanstack/react-query"
 import { ArrowLeft, Columns2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -7,10 +8,14 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { t } from "@/i18n"
 import { childOrigin, prepareChildReturn } from "@/lib/child-navigation"
 import { remoteSessionRouteId } from "@/lib/remote-session-route"
-import type { RemoteThreadStart } from "@/lib/remote-session-thread"
+import { remoteThreadKey, type RemoteThreadStart } from "@/lib/remote-session-thread"
 import { openRemoteThreadPanel } from "@/components/chat/remote-thread-run-line"
-import { useDenAuth } from "@/react-app/kernel/den-auth-context"
-import { remoteHelperOrigin, type RemoteHelperOrigin } from "./remote-helper-navigation"
+import { getVerifiedDenIdentity, useDenAuth } from "@/react-app/kernel/den-auth-context"
+import { useCloudEngine } from "@/react-app/kernel/cloud-engine-registration"
+import { applyCloudChatUpdate } from "../sidebar/cloud-chats"
+import { cloudSessionDraftScope } from "../sync/draft-store"
+import { rememberRemoteHelperOrigin, remoteHelperOrigin, type RemoteHelperOrigin } from "./remote-helper-navigation"
+import { CloudNativeSurface, useCloudNativeAvailability } from "./cloud-native-surface"
 import { useRemoteHelperScope } from "./use-remote-helper-scope"
 import { RemoteFollowUpComposer } from "./remote-follow-up-composer"
 import { RemoteThreadTranscriptBody } from "./remote-thread-panel"
@@ -35,6 +40,7 @@ export type RemoteHelperNavigation = {
   verifiedCloudChat?: RemoteThreadStart | null
   cloudFiles?: import("../chat/cloud-workspace-files").CloudWorkspaceFiles | null
   openParent: (sessionId: string) => void
+  openThread?: (threadKey: string) => void
   resolveParentTitle?: (sessionId: string) => string | null
 }
 
@@ -82,8 +88,17 @@ export function RemoteSessionHeader({ threadKey, navigation }: { threadKey: stri
   const { origin, entry, scope } = useRemoteHelper(threadKey, navigation)
   const returnToParent = useReturnToParent(threadKey, origin, navigation)
   const [stopping, setStopping] = useState(false)
-  if (!origin) return null
-  const view = remoteThreadView(origin.start, entry, Date.now())
+  const start = entry?.start.cloudChat ? entry.start : origin?.start
+  const view = start ? remoteThreadView(start, entry, Date.now()) : null
+  const chatTitle = start?.cloudChat ? view?.title : null
+  const setDocumentTitle = useCallback((header: HTMLDivElement | null) => {
+    if (!header || !chatTitle) return
+    const doc = header.ownerDocument
+    const previous = doc.title
+    doc.title = chatTitle
+    return () => { if (doc.title === chatTitle) doc.title = previous }
+  }, [chatTitle])
+  if (!origin || !view) return null
   const routeId = remoteSessionRouteId(threadKey)
   const rememberedParent = childOrigin(navigation.scope, routeId)
   const parentSessionId = rememberedParent?.parentId ?? origin.owner.sessionId
@@ -93,7 +108,7 @@ export function RemoteSessionHeader({ threadKey, navigation }: { threadKey: stri
     || t("session.remote_task_parent_fallback")
   const hasParent = Boolean(parentSessionId)
   return (
-    <div className="flex min-w-0 items-center gap-2 text-[13px]" data-remote-session-header={threadKey}>
+    <div ref={setDocumentTitle} className="flex min-w-0 items-center gap-2 text-[13px]" data-remote-session-header={threadKey}>
       {hasParent ? (
         <Tooltip>
           <TooltipTrigger
@@ -178,7 +193,36 @@ export function RemoteSessionSurface({ threadKey, navigation }: { threadKey: str
       </div>
     )
   }
-  return <RemoteSessionConversation key={entry.start.cloudChat ? JSON.stringify([scope, threadKey]) : threadKey} entry={entry} origin={origin} navigation={navigation} scope={scope} />
+  if (entry.start.cloudChat) return <CloudChatSurface key={JSON.stringify([scope, threadKey])} entry={entry} origin={origin} navigation={navigation} scope={scope} />
+  return <RemoteSessionConversation key={threadKey} entry={entry} origin={origin} navigation={navigation} scope={scope} />
+}
+
+function CloudChatSurface({ entry, origin, navigation, scope }: { entry: RemoteThreadEntry; origin: RemoteHelperOrigin; navigation: RemoteHelperNavigation; scope: string | null }) {
+  const availability = useCloudNativeAvailability(entry, scope)
+  const queryClient = useQueryClient()
+  const engine = useCloudEngine()
+  const { organizationId } = entry
+  const onSessionUpdated = useCallback((update: { sessionId: string; info: Record<string, unknown> }) => {
+    if (!engine || engine.orgId !== organizationId || !scope || scope !== cloudSessionDraftScope(getVerifiedDenIdentity())) return
+    applyCloudChatUpdate(queryClient, scope, engine, update.sessionId, update.info)
+  }, [engine, organizationId, queryClient, scope])
+  const { openThread } = navigation
+  if (availability === "checking") return <div data-remote-session-loading={entry.start.key}><SessionHistoryLoading /></div>
+  if (availability === "viewer") return <RemoteSessionConversation entry={entry} origin={origin} navigation={navigation} scope={scope} />
+  const openChat = openThread ? (sessionId: string) => {
+    const key = remoteThreadKey({ sessionId })
+    rememberRemoteHelperOrigin({
+      start: { cloudChat: true, key, target: "cloud", sessionId, title: entry.start.title, ref: { sessionId },
+        toolCallId: key, prompt: null, computerId: null, workspaceId: null },
+      owner: { sessionId: "", workspaceId: "" }, parentTitle: null,
+    }, scope)
+    openThread(key)
+  } : undefined
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-remote-session-surface={entry.start.key} data-cloud-native-session="">
+      <CloudNativeSurface entry={entry} scope={scope} navigation={navigation} onOpenChat={openChat} onSessionUpdated={onSessionUpdated} />
+    </div>
+  )
 }
 
 function RemoteSessionConversation({ entry, origin, navigation, scope }: { entry: RemoteThreadEntry; origin: RemoteHelperOrigin; navigation: RemoteHelperNavigation; scope: string | null }) {

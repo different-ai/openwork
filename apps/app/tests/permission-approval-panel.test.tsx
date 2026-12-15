@@ -107,4 +107,20 @@ describe("one approval card for every file sent to a connected account", () => {
     expect(visible).toContain("Allow once");
     for (const label of ["Allow for this chat", "Always allow", "Allow for session"]) expect(visible).not.toContain(label);
   });
+
+  test("a Cloud Computer pause says why it stopped, shows the whole command and never offers a lasting approval", () => {
+    const call = { tool: "shell", input: { cwd: "/shared", command: "rm -rf dist" } };
+    const request = (caution?: string): PendingPermission => ({ id: "per_cloud", sessionID: "ses_cloud", permission: "shell", patterns: [call.input.command], always: [],
+      metadata: { openworkChatComputer: true, computerId: "cmp_studio", computer: "Studio", path: "/shared", command: call.input.command,
+        description: `Computer action: ${JSON.stringify({ computer: "Studio", call })}`, ...(caution ? { caution } : {}) }, receivedAt: 1, protocol: "v2" });
+    const paused = renderToStaticMarkup(<PermissionApprovalPanel permission={request("delete files in bulk")} permissionScope="once" respondPermission={() => {}} />);
+    expect(paused).toContain("Run a shell command in shared on Studio?");
+    expect(paused).toContain("OpenWork paused because this can delete files in bulk. Your answer applies only to this request.");
+    expect(paused).toContain("rm -rf dist");
+    expect(paused).toContain("Allow once");
+    for (const label of ["Allow for this chat", "Always allow", "Allow for session"]) expect(paused).not.toContain(label);
+    const asked = renderToStaticMarkup(<PermissionApprovalPanel permission={request()} permissionScope="once" respondPermission={() => {}} />);
+    expect(asked).toContain("Cloud approvals apply only to this request.");
+    expect(asked).not.toContain("OpenWork paused");
+  });
 });

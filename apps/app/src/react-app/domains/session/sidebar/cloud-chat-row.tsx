@@ -12,13 +12,15 @@ import { buildSessionMenuActions } from "./session-menu-actions"
 import { SESSION_ROW_BUTTON_CLASS, SessionActionsDropdown, SessionStatusIndicator } from "./session-row-controls"
 import { SessionTitle } from "./session-title"
 import { isKeyboardFocus, type SessionTitleIntent } from "./session-title-marquee"
+import { formatSessionRelativeTime } from "./utils"
 
 export function cloudRowKey(scope: string, sessionId: string) {
   return JSON.stringify(["cloud-chat", scope, sessionId])
 }
 
-export function CloudChatRow({ chat, org, scope, selected, pinned, standalone, onOpen, warm, queueWarm, cancelWarm }: {
+export function CloudChatRow({ chat, org, scope, selected, pinned, standalone, archived = false, updatedAt, onRename, onArchive, onOpen, warm, queueWarm, cancelWarm }: {
   chat: CloudChat; org: string; scope: string; selected: boolean; pinned: boolean; standalone: boolean
+  archived?: boolean; updatedAt?: number; onRename?: () => void; onArchive?: () => void
   onOpen: (chat: CloudChat) => void; warm: (id: string) => void
   queueWarm: (node: HTMLElement, id: string) => void; cancelWarm: (node: HTMLElement) => void
 }) {
@@ -30,7 +32,8 @@ export function CloudChatRow({ chat, org, scope, selected, pinned, standalone, o
     const entry = store.threads[`cloud:${sessionId}`]
     return entry?.organizationId === org && entry.viewers > 0 ? entry.status?.state : undefined
   })
-  const actions = buildSessionMenuActions({ groups: null, isPinned: pinned, isArchived: false,
+  const relativeTime = formatSessionRelativeTime(updatedAt)
+  const actions = buildSessionMenuActions({ groups: null, isPinned: pinned, isArchived: archived, onRename, onArchive,
     onTogglePin: () => useSessionManagementStore.getState().togglePin(key) })
   actions.push({ type: "item", id: "read", label: unread ? "Mark as read" : "Mark as unread",
     icon: unread ? <MailOpen /> : <Mail />, onSelect: () => {
@@ -51,7 +54,7 @@ export function CloudChatRow({ chat, org, scope, selected, pinned, standalone, o
     <ActionContextMenu actions={actions} contentClassName={cn("w-56", COMPACT_MENU_CONTENT_CLASS)} render={<div className="relative min-w-0" />}>
       <SidebarMenuSubButton render={<button type="button" />} title={title} aria-label={title} isActive={selected}
         aria-current={selected ? "page" : undefined} data-session-tab-active={selected ? "true" : undefined}
-        data-session-row-layout="list" className={cn(SESSION_ROW_BUTTON_CLASS, "w-full pe-8 text-start pointer-coarse:min-h-11")}
+        data-session-row-layout="list" className={cn(SESSION_ROW_BUTTON_CLASS, "w-full text-start pointer-coarse:min-h-11", !relativeTime && "pe-8")}
         onPointerEnter={event => {
           if (event.pointerType !== "touch" && event.buttons === 0) {
             setIntent("hover")
@@ -67,6 +70,7 @@ export function CloudChatRow({ chat, org, scope, selected, pinned, standalone, o
         {pinned && !unread && (!status || status === "idle") ? <Pin className="size-3.5 text-muted-foreground" /> :
           <SessionStatusIndicator status={status} isUnread={unread} isStarting={status === "starting"} isActiveWork={status === "running"} />}
         <SessionTitle intent={intent} title={title} tooltip={title} />
+        {relativeTime ? <span data-session-activity-time className="min-w-[1.25rem] shrink-0 text-end text-[11px] tabular-nums text-muted-foreground/80 transition-opacity duration-75 group-hover/menu-sub-item:opacity-0 group-focus-within/menu-sub-item:opacity-0 group-has-data-popup-open/menu-sub-item:opacity-0 pointer-coarse:opacity-0">{relativeTime}</span> : null}
       </SidebarMenuSubButton>
       <SessionActionsDropdown actions={actions} sessionId={sessionId} compact className="absolute end-1.5 top-1/2 -translate-y-1/2 pointer-coarse:size-8" />
     </ActionContextMenu>

@@ -1931,6 +1931,7 @@ export function SessionRoute() {
   const remoteHelperNavigation = useMemo(() => ({
     scope: JSON.stringify([opencodeBaseUrl?.trim() ?? "", selectedWorkspaceEndpoint?.workspaceId || null, sessionDraftScope]),
     openParent: (sessionId: string) => navigateToWorkspaceSession(selectedWorkspaceId, sessionId),
+    openThread: (threadKey: string) => navigateToWorkspaceSession(selectedWorkspaceId, remoteSessionRouteId(threadKey)),
     resolveParentTitle: (sessionId: string) => {
       for (const group of workspaceSessionGroups) {
         const match = group.sessions.find((session) => session.id === sessionId);

@@ -2,6 +2,8 @@ import { callbackHeaders } from "./den-callback.mjs"
 
 const emptyBinding = Object.freeze({ computerId: null, revision: null, label: null, folder: null })
 const bindingKey = sessionId => `cloud-chat:binding:${sessionId}`
+const approvalKey = sessionId => `cloud-chat:approval:${sessionId}`
+const approvals = ["auto", "ask"]
 const receiptKey = (sessionId, callId) => `cloud-chat:receipt:${JSON.stringify([sessionId, callId])}`
 const isId = value => typeof value === "string" && value.trim().length > 0 && value.length <= 512
 const isRevision = value => value === null || isId(value)
@@ -148,7 +150,7 @@ export function createBindingStore(ctx, env, owner) {
     }
   }
 
-  async function run(sessionId, revision, call, signal, callId) {
+  async function run(sessionId, revision, call, signal, callId, keep = true) {
     if (!isId(sessionId) || !isRevision(revision) || !isId(callId) || !call || typeof call !== "object") {
       throw fail(400, "A valid chat ID, binding revision, and Computer call ID are required.")
     }
@@ -166,7 +168,7 @@ export function createBindingStore(ctx, env, owner) {
       }
       const hash = await fingerprint(binding.computerId, revision, call)
       const key = receiptKey(sessionId, callId)
-      const receipt = await storage.transaction(async tx => {
+      const receipt = keep && await storage.transaction(async tx => {
         const existing = await tx.get(key)
         if (existing) return existing
         if (signal?.aborted) throw fail(409, "The Computer call was canceled.")
@@ -189,7 +191,7 @@ export function createBindingStore(ctx, env, owner) {
           }), signal,
         })
       } catch (error) {
-        if (error.code !== "computer_outcome_unknown") {
+        if (keep && error.code !== "computer_outcome_unknown") {
           await storage.put(key, { hash, state: "failed", status: error.status, message: error.message, code: error.code })
         }
         throw error
@@ -197,6 +199,7 @@ export function createBindingStore(ctx, env, owner) {
       if (typeof result?.output !== "string" || (result.truncated !== undefined && typeof result.truncated !== "boolean")) {
         throw unknownOutcome()
       }
+      if (!keep) return { output: result.output, truncated: result.truncated === true }
       await storage.put(key, { hash, state: "done", output: result.output })
       return result.output
     } finally {
@@ -206,5 +209,19 @@ export function createBindingStore(ctx, env, owner) {
     }
   }
 
-  return { list: () => list(), get, set, run }
+  async function approval(sessionId) {
+    if (!isId(sessionId)) throw fail(400, "A valid chat ID is required.")
+    const saved = await storage.get(approvalKey(sessionId))
+    return approvals.includes(saved) ? saved : "auto"
+  }
+
+  async function setApproval(sessionId, mode) {
+    if (!isId(sessionId) || !approvals.includes(mode)) throw fail(400, "Choose Auto or Ask before actions.")
+    await storage.put(approvalKey(sessionId), mode)
+    return mode
+  }
+
+  const look = (sessionId, revision, call, signal) => run(sessionId, revision, call, signal, `look:${crypto.randomUUID()}`, false)
+
+  return { list: () => list(), get, set, run, look, approval, setApproval }
 }

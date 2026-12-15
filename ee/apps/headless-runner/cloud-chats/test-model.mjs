@@ -7,6 +7,7 @@ const path = "/shared/notes.txt"
 const readPrompt = /(?:^|\s)read\s+[`"']?\/shared\/notes\.txt(?=$|[\s`"']|[.,:;!?](?:\s|$))/i
 const maxBodyBytes = 1024 * 1024
 const paritySample = ["First sample", " arrives", " before", " the", " final sample."]
+const longParitySample = ["One", " two", " three", " four", " five", " six", " seven", " eight", " nine", " ten", " eleven", " twelve."]
 
 function text(content) {
   if (typeof content === "string") return content
@@ -26,6 +27,7 @@ function completion({ messages, tools }) {
 
   const prompt = text(messages[latestUser]?.content)
   if (prompt === "Stream the parity sample") return { chunks: paritySample, finish: "stop" }
+  if (prompt === "Stream the long parity sample") return { chunks: longParitySample, cadence: 800, finish: "stop" }
   const marker = /^echo exactly this marker:\s*(\S.*)$/is.exec(prompt.trim())
   if (marker) return { delta: { content: marker[1] }, finish: "stop" }
   if (!readPrompt.test(prompt)) return { delta: { content: `Echo: ${prompt}` }, finish: "stop" }
@@ -63,7 +65,7 @@ async function serve(request, response) {
   if (body?.model !== model) return error(response, 404, "Unknown test model")
   if (body.stream !== true || !Array.isArray(body.messages)) return error(response, 400, "Expected streaming chat messages")
 
-  const { delta, chunks, finish } = completion(body)
+  const { delta, chunks, cadence, finish } = completion(body)
   const frame = (part, reason) => `data: ${JSON.stringify({
     id: `chatcmpl-local-${body.messages.length}`,
     object: "chat.completion.chunk",
@@ -80,7 +82,7 @@ async function serve(request, response) {
     response.once("close", cancel)
     try {
       for (const [index, content] of chunks.entries()) {
-        await delay(index === 0 ? 350 : 650, undefined, { signal: controller.signal })
+        await delay(cadence ?? (index === 0 ? 350 : 650), undefined, { signal: controller.signal })
         if (response.destroyed) return
         response.write(frame({ content }, null))
       }

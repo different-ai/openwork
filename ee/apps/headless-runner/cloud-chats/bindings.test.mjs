@@ -91,6 +91,18 @@ test("an unbound chat never calls the bridge, and unbinding keeps a fresh revisi
   assert.deepEqual(operations.map(item => item.path), ["/computers"])
 })
 
+test("a chat starts in Auto, remembers Ask before actions across restarts and refuses unknown modes", async t => {
+  const { store, open, select } = fixture(t)
+  assert.equal(await store.approval(session), "auto")
+  const selected = await select()
+  assert.equal(await store.setApproval(session, "ask"), "ask")
+  assert.equal(await open().approval(session), "ask")
+  assert.deepEqual(await open().get(session), selected, "Changing the approval mode must not change the selection or its revision")
+  assert.equal(await open().approval("ses_other"), "auto")
+  for (const mode of ["always", "", null, undefined]) await assert.rejects(store.setApproval(session, mode), { status: 400 })
+  assert.equal(await store.approval(session), "ask")
+})
+
 test("exact revision CAS rejects a concurrent selection after it has checked the directory", async t => {
   const { select, store, open, bridge, operations } = fixture(t)
   const { promise: checked, resolve: markChecked } = Promise.withResolvers()

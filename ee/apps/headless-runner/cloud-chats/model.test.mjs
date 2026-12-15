@@ -196,6 +196,66 @@ test("registers authorized aliases behind four native provider transports", asyn
   assert.equal(outbound.mock.callCount(), routes.size)
 })
 
+test("registers catalog capabilities, limits, and provider-native variant settings", async t => {
+  const enriched = {
+    ...catalog,
+    models: catalog.models.map(model => ({
+      ...model,
+      limit: model.id === "gwm_chat_second" ? { output: 8_192 } : { context: 200_000, output: null },
+      capabilities: model.id === "gwm_chat_second" ? { attachment: false } : {
+        tools: false, temperature: false, attachment: true, reasoning: true, input: ["text", "pdf", "image"], output: ["text"],
+      },
+      variants: model.id === "gwm_chat_second" ? [] : [{ id: "high_effort", effort: "high" }],
+    })),
+  }
+  t.mock.method(globalThis, "fetch", async () => Response.json(enriched))
+  assert.deepEqual(await loadModelCatalog(den, owner), enriched)
+  const { providers } = modelOptions(den, owner, enriched).config
+  for (const [providerID, id, settings] of [
+    ["openwork", "gwm_chat", { reasoningEffort: "high" }],
+    ["openwork-responses", "gwm_responses", { reasoningEffort: "high", reasoningSummary: "auto", include: ["reasoning.encrypted_content"] }],
+    ["openwork-anthropic", "gwm_messages", { effort: "high", thinking: { type: "adaptive", display: "summarized" } }],
+    ["openwork-google", "gwm_gemini", { thinkingConfig: { includeThoughts: true, thinkingLevel: "high" } }],
+  ]) {
+    const model = providers[providerID].models[id]
+    assert.deepEqual(model.limit, { context: 200_000, output: 1_024 })
+    assert.deepEqual(model.capabilities, { tools: false, temperature: false, reasoning: { supported: true }, input: ["text", "pdf", "image"], output: ["text", "reasoning"] })
+    assert.deepEqual(model.variants, [{ id: "high_effort", settings }])
+  }
+  assert.deepEqual(providers.openwork.models.gwm_chat_second, {
+    name: "Chat Second", capabilities: { tools: true, input: ["text"] }, limit: { context: 32_000, output: 8_192 }, variants: [],
+  })
+  assert.deepEqual(modelOptions(den, owner, catalog).config.providers.openwork.models.gwm_chat, {
+    name: "Chat", capabilities: { tools: true }, limit: { context: 32_000, output: 1_024 },
+  })
+})
+
+test("validates new metadata without forwarding unexpected model or variant fields", async t => {
+  const model = catalog.models[0]
+  const payload = metadata => ({ modelId: model.id, models: [{ ...model, ...metadata }] })
+  const response = t.mock.method(globalThis, "fetch", async () => Response.json(payload({
+    limit: { context: 128_000, futureLimit: "unused" },
+    capabilities: { tools: true, unknown: "unused" },
+    variants: [{ id: "low", effort: "low", settings: { apiKey: "unused" }, body: { model: "unused" } }],
+  })))
+  assert.deepEqual(await loadModelCatalog(den, owner), payload({ limit: { context: 128_000 }, capabilities: { tools: true }, variants: [{ id: "low", effort: "low" }] }))
+  for (const metadata of [
+    { limit: [] }, { limit: { context: -1 } }, { limit: { output: 0 } }, { limit: { output: 1.5 } },
+    { limit: { context: 100_000_001 } }, { limit: { context: "128000" } },
+    { capabilities: { tools: 0 } }, { capabilities: [] },
+    { capabilities: { input: ["text", "url"] } }, { capabilities: { output: ["text", "text"] } },
+    { variants: {} }, { variants: [{ id: "bad/id", effort: "low" }] },
+    { variants: [{ id: "x".repeat(41), effort: "low" }] },
+    { variants: [{ id: "low", effort: "unsupported" }] },
+    { variants: [{ id: "low", effort: "low" }, { id: "low", effort: "high" }] },
+    { capabilities: { reasoning: false }, variants: [{ id: "low", effort: "low" }] },
+  ]) {
+    response.mock.mockImplementation(async () => Response.json(payload(metadata)))
+    await assert.rejects(loadModelCatalog(den, owner), /Invalid Cloud chat model catalog/)
+    assert.throws(() => modelOptions(den, owner, payload(metadata)), /Invalid Cloud chat model catalog/)
+  }
+})
+
 test("Gemini only wraps the authorized model URL for the private generation callback", async t => {
   const adapter = modelOptions(den, owner, catalog)
   const id = "gwm_gemini"

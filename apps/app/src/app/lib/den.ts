@@ -1,6 +1,7 @@
 import {
   boundRemoteSessionsResponseSchema,
   cloudChatBindingSchema,
+  cloudChatSharedFileSchema,
   cloudChatComposerSchema,
   cloudChatComputersSchema,
   cloudChatListSchema,
@@ -2784,7 +2785,7 @@ export function parseDenOpenWorkWebAccess(payload: unknown): DenOpenWorkWebAcces
   };
 }
 
-const resolveFetch = (url: string): FetchLike => {
+export const resolveFetch = (url: string): FetchLike => {
   if (!isDesktopRuntime()) return globalThis.fetch;
   try {
     if (typeof window !== "undefined" && new URL(url).origin === window.location.origin) {
@@ -4178,7 +4179,14 @@ export function createDenClient(options: {
       return cloudChatBindingSchema.parse(payload);
     },
 
-    async setCloudChatBinding(orgId: string, sessionId: string, input: { computerId: string | null; revision: string | null }, signal?: AbortSignal) {
+    async readCloudChatFile(orgId: string, sessionId: string, input: { path: string; revision: string }, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/computer/file`, {
+        method: "POST", token, organizationId: orgId, body: input, signal,
+      });
+      return cloudChatSharedFileSchema.parse(payload);
+    },
+
+    async setCloudChatBinding(orgId: string, sessionId: string, input: { computerId: string | null; revision: string | null; approval?: "auto" | "ask" }, signal?: AbortSignal) {
       const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/computer`, {
         method: "PUT", token, organizationId: orgId, body: input, signal,
       });

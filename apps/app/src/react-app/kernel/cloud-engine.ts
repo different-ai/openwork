@@ -1,0 +1,94 @@
+import { resolveDenBaseUrls, resolveFetch, type DenSettings } from "@/app/lib/den";
+import { desktopStreamFetch, hasDesktopStreamFetch } from "@/app/lib/desktop";
+import { setV2ExternalEngine } from "@/app/lib/opencode-v2-adapter";
+import { isDesktopRuntime } from "@/app/lib/runtime-env";
+
+export const CLOUD_ENGINE_PATH = "/v1/cloud/chats/engine/opencode2";
+
+const CLOUD_SCOPE_PREFIX = "cloud:";
+const engineFetches = new Map<string, { fetch: typeof fetch; abort: AbortController }>();
+
+export class CloudEngineStreamingUnavailableError extends Error {
+  constructor() {
+    super("Live Cloud chat events are not available over the Desktop Den connection.");
+    this.name = "CloudEngineStreamingUnavailableError";
+  }
+}
+
+function engineBase(baseUrl: string): URL | null {
+  try {
+    const url = new URL(baseUrl, typeof window === "undefined" ? undefined : window.location.href);
+    if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password || url.search || url.hash) {
+      return null;
+    }
+    url.pathname = url.pathname.replace(/\/+$/, "");
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+export function cloudEngineBaseUrl(settings: DenSettings): string {
+  return `${resolveDenBaseUrls(settings).apiBaseUrl}${CLOUD_ENGINE_PATH}`;
+}
+
+export function cloudEngineScope(orgId: string): string {
+  return `${CLOUD_SCOPE_PREFIX}${orgId}`;
+}
+
+export function isCloudEngineScope(value: unknown): value is `cloud:${string}` {
+  return typeof value === "string" && value.startsWith(CLOUD_SCOPE_PREFIX) && value.length > CLOUD_SCOPE_PREFIX.length;
+}
+
+export function isCloudEngineBaseUrl(baseUrl: string): boolean {
+  return engineBase(baseUrl)?.pathname.endsWith(CLOUD_ENGINE_PATH) ?? false;
+}
+
+export function registerCloudEngine(input: { baseUrl: string; orgId: string; token: string; isCurrent?: () => boolean }): () => void {
+  const base = engineBase(input.baseUrl);
+  if (!base?.pathname.endsWith(CLOUD_ENGINE_PATH)) throw new TypeError("Invalid cloud engine base URL.");
+  const key = base.href;
+  const { orgId, token, isCurrent } = input;
+  const abort = new AbortController();
+  const cloudFetch: typeof fetch = async (request, init) => {
+    if (engineFetches.get(key)?.fetch !== cloudFetch || isCurrent?.() === false) {
+      throw new TypeError("Cloud engine registration is no longer active.");
+    }
+    const source = request instanceof Request ? request : null;
+    const url = new URL(source?.url ?? String(request), typeof window === "undefined" ? undefined : window.location.href);
+    if (
+      url.origin !== base.origin || url.protocol !== base.protocol || url.username || url.password ||
+      !url.pathname.startsWith(`${base.pathname}/api/`) || /%2f|%5c/i.test(url.pathname)
+    ) {
+      throw new TypeError("Request is outside the cloud engine API.");
+    }
+    const headers = new Headers(init?.headers ?? source?.headers);
+    headers.set("Authorization", `Bearer ${token}`);
+    headers.set("x-openwork-org-id", orgId);
+    const options: RequestInit = { ...init, headers, credentials: "omit", redirect: "error", cache: "no-store" };
+    const acceptsEvents = headers.get("accept")?.split(",").some((mediaType) =>
+      mediaType.split(";", 1)[0]?.trim().toLowerCase() === "text/event-stream");
+    if (!acceptsEvents) return resolveFetch(url.href)(source ?? url.href, options);
+    const signal = init?.signal === undefined ? source?.signal : init.signal;
+    const streamOptions = { ...options, signal: signal ? AbortSignal.any([signal, abort.signal]) : abort.signal };
+    if (isDesktopRuntime()) {
+      if (hasDesktopStreamFetch()) return desktopStreamFetch(source ?? url.href, streamOptions);
+      if (url.origin !== window.location.origin) throw new CloudEngineStreamingUnavailableError();
+    }
+    return globalThis.fetch(source ?? url.href, streamOptions);
+  };
+  const previous = engineFetches.get(key);
+  engineFetches.set(key, { fetch: cloudFetch, abort });
+  previous?.abort.abort();
+  return () => {
+    if (engineFetches.get(key)?.fetch === cloudFetch) engineFetches.delete(key);
+    abort.abort();
+  };
+}
+
+export function cloudEngineFetchFor(baseUrl: string): typeof fetch | null {
+  const base = engineBase(baseUrl);
+  return base ? engineFetches.get(base.href)?.fetch ?? null : null;
+}
+
+setV2ExternalEngine({ matches: isCloudEngineBaseUrl, fetchFor: cloudEngineFetchFor });

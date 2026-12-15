@@ -9,6 +9,7 @@ import { isDesktopRuntime } from "@/app/utils";
 import { ConnectLinkProvider } from "@/react-app/domains/cloud/connect-link-provider";
 import { useOrgFeature } from "@/react-app/domains/cloud/use-org-feature";
 import { DenAuthProvider } from "@/react-app/domains/cloud/den-auth-provider";
+import { CloudEngineRegistration } from "@/react-app/kernel/cloud-engine-registration";
 import { AutoRejectedTurnRecoveryBridge } from "@/react-app/domains/cloud/auto-access-ui";
 import { FreeAutoAnalyticsBridge } from "@/react-app/domains/cloud/free-auto-analytics-bridge";
 import { AutomationRunnerBridge } from "@/react-app/domains/automations/automation-runner-bridge";
@@ -109,10 +110,13 @@ export function AppProviders({ children, runtime }: AppProvidersProps & { runtim
   const configured = <DesktopConfigProvider>{workspace ? (
     <BrandThemeProvider><RestrictionNoticeProvider>{app}</RestrictionNoticeProvider></BrandThemeProvider>
   ) : app}</DesktopConfigProvider>;
-  const member = <DenAuthProvider>{workspace ? <>
-    <DesktopRuntimeBoot />
-    <ConnectLinkProvider>{configured}</ConnectLinkProvider>
-  </> : configured}</DenAuthProvider>;
+  const member = <DenAuthProvider>
+    <CloudEngineRegistration />
+    {workspace ? <>
+      <DesktopRuntimeBoot />
+      <ConnectLinkProvider>{configured}</ConnectLinkProvider>
+    </> : configured}
+  </DenAuthProvider>;
   return <BootStateProvider>{workspace ? <WorkspaceAppProviders>{member}</WorkspaceAppProviders> : member}</BootStateProvider>;
 }
 

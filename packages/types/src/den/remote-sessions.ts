@@ -78,11 +78,14 @@ const cloudChatModelLabelSchema = z.string()
   .min(1)
   .max(240)
 
+export const cloudChatVariantIdSchema = z.string().regex(/^[a-z0-9_-]{1,40}$/)
+
 export const cloudChatModelSchema = z.object({
   id: cloudChatModelIdSchema,
   name: cloudChatModelLabelSchema,
   provider: cloudChatModelLabelSchema.optional(),
   protocol: z.enum(["openai", "openai-responses", "anthropic", "google"]),
+  variants: z.array(z.object({ id: cloudChatVariantIdSchema })).max(40).optional(),
 }).meta({ ref: "CloudChatModel" })
 export type CloudChatModel = z.infer<typeof cloudChatModelSchema>
 
@@ -173,9 +176,13 @@ export const cloudChatComputersSchema = z.object({
 }).meta({ ref: "CloudChatComputers" })
 export type CloudChatComputers = z.infer<typeof cloudChatComputersSchema>
 
+export const cloudChatApprovalSchema = z.enum(["auto", "ask"])
+export type CloudChatApproval = z.infer<typeof cloudChatApprovalSchema>
+
 export const cloudChatSelectionSchema = z.strictObject({
   computerId: cloudChatComputerIdSchema.nullable(),
   revision: cloudChatBindingRevisionSchema.nullable(),
+  approval: cloudChatApprovalSchema.optional(),
 }).meta({ ref: "CloudChatSelection" })
 export type CloudChatSelection = z.infer<typeof cloudChatSelectionSchema>
 
@@ -185,6 +192,18 @@ export const cloudChatBindingSchema = z.object({
   folder: z.string().nullable(),
 }).meta({ ref: "CloudChatBinding" })
 export type CloudChatBinding = z.infer<typeof cloudChatBindingSchema>
+
+export const cloudChatSharedFileRequestSchema = z.strictObject({
+  path: z.string().min(1).max(1024),
+  revision: cloudChatBindingRevisionSchema,
+}).meta({ ref: "CloudChatSharedFileRequest" })
+export type CloudChatSharedFileRequest = z.infer<typeof cloudChatSharedFileRequestSchema>
+
+export const cloudChatSharedFileSchema = z.object({
+  path: z.string().min(1).max(2048),
+  content: z.string().max(200_000),
+}).meta({ ref: "CloudChatSharedFile" })
+export type CloudChatSharedFile = z.infer<typeof cloudChatSharedFileSchema>
 
 /** Organization metadata key holding the ceiling. */
 export const ORGANIZATION_REMOTE_SESSION_SETTINGS_KEY = "remoteSessions"
