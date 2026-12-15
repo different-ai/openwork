@@ -259,6 +259,8 @@ jobs:
         with:
           engine: "false"
           evals: "false"
+      - name: Check Den HTTP keep-alive against the managed AWS load balancer
+        run: pnpm --dir ee/apps/den-api exec tsx --test test/http-server.test.ts
       - name: Test Den Web Config downloads and export proxy
         run: |
           pnpm --dir ee/apps/den-api exec tsx --conditions=development --test \
