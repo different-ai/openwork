@@ -18,7 +18,7 @@ import { useSessionInteractions } from "../sync/use-session-interactions"
 import { CloudChatApprovalMenu } from "./cloud-chat-approval-menu"
 import { CloudChatComputerPicker } from "./cloud-chat-computer-picker"
 import { CloudFileChip } from "./cloud-file-chip"
-import { cloudFileService } from "./cloud-file-service"
+import { cloudFileService, type CloudFileSource } from "./cloud-file-service"
 import { useRemoteHelperScope } from "./use-remote-helper-scope"
 import { useCloudSurfaceProps } from "./use-cloud-surface-props"
 
@@ -73,7 +73,7 @@ function ConnectedCloudSurface({ engine, sessionId, ...props }: CloudNativeSurfa
   const [openFile, setOpenFile] = useState<OpenTarget | null>(null)
   const openTarget = useCallback((target: OpenTarget) => {
     if (target.kind === "url") platform.openLink(target.value)
-    else if (target.kind === "file") setOpenFile(target.preview === "external" ? { ...target, preview: "code" } : target)
+    else if (target.kind === "file") setOpenFile(target)
   }, [platform])
   return (
     <div className="flex h-full min-h-0 min-w-0">
@@ -89,13 +89,26 @@ function ConnectedCloudSurface({ engine, sessionId, ...props }: CloudNativeSurfa
       </CloudFileRenderer.Provider>
     </div>
     {openFile ? (
-      <section aria-label={`Preview of ${openFile.name}`} data-cloud-file-pane={openFile.value} className="h-full min-h-0 w-full min-w-0 border-border md:w-1/2 md:max-w-[760px] md:border-s">
-        <TooltipProvider>
-          <ArtifactPanel key={openFile.id} readOnly client={cloudFileService(selection)} workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
-            tab={{ id: openFile.id, type: "artifact", label: openFile.name, preview: openFile.preview, target: openFile }} onClose={() => setOpenFile(null)} />
-        </TooltipProvider>
-      </section>
+      <CloudFilePanel files={selection} target={openFile} workspaceId={workspaceId} sessionId={sessionId} onClose={() => setOpenFile(null)} />
     ) : null}
     </div>
+  )
+}
+
+export function CloudFilePanel({ files, target, workspaceId, sessionId, onClose }: {
+  files: CloudFileSource
+  target: OpenTarget
+  workspaceId: string
+  sessionId: string
+  onClose: () => void
+}) {
+  const preview = target.preview === "external" ? "code" : target.preview
+  return (
+    <section aria-label={`Preview of ${target.name}`} data-cloud-file-pane={target.value} className="h-full min-h-0 w-full min-w-0 border-border md:w-1/2 md:max-w-[760px] md:border-s">
+      <TooltipProvider>
+        <ArtifactPanel key={target.id} readOnly runPages client={cloudFileService(files)} workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
+          tab={{ id: target.id, type: "artifact", label: target.name, preview, target: { ...target, preview } }} onClose={onClose} />
+      </TooltipProvider>
+    </section>
   )
 }

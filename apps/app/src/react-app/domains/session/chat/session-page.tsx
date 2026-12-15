@@ -120,7 +120,8 @@ import { BrowserPresentationSurfaces, BrowserRailButton } from "../panel/browser
 import { DebugRailProvider, DebugRailSlot } from "../panel/debug-rail-slot";
 import { SessionDebugPanel } from "../surface/debug-panel";
 import { FloatingSlotProvider, SessionFloatingLayer } from "../panel/floating-slot";
-import { useDesktopFeature } from "../status/use-desktop-feature";
+import { useCloudChatAccess, useDesktopFeature } from "../status/use-desktop-feature";
+import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope";
 import { SelectionSideChat } from "../links/selection-side-chat";
 import { SideQuestionPanel } from "../links/side-question-panel";
 import { showSideChatTab } from "../links/side-question-store";
@@ -1139,6 +1140,7 @@ export function SessionPage(props: SessionPageProps) {
   );
   const canRenderSplitSurface = Boolean(canRenderReactSurface && splitSession);
   const unifiedFileActionsEnabled = useDesktopFeature("unifiedFileActions");
+  const runPages = useCloudChatAccess(useRemoteHelperScope()).enabled;
   const fileActionController = useMemo(() => unifiedFileActionsEnabled ? createFileActionController({
     officeVisualReview,
     runtimeKey: fileActionRuntimeKey(props.openworkServerClient, props.selectedWorkspaceRoot),
@@ -1728,6 +1730,7 @@ export function SessionPage(props: SessionPageProps) {
       workspaceRoot={props.selectedWorkspaceRoot}
       onOpenTarget={openTarget}
       isLocalWorkspace={sessionRunsLocally}
+      runPages={runPages}
       unifiedFileActionsEnabled={unifiedFileActionsEnabled}
       fileActionController={fileActionController}
       onClose={closeRightPane}

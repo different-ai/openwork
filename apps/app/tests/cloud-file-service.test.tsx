@@ -19,6 +19,7 @@ const { PlatformProvider, createDefaultPlatform } = await import("../src/react-a
 const { ArtifactPanel } = await import("../src/react-app/domains/session/artifacts/artifact-panel")
 const { openTargetFromLocalPath } = await import("../src/react-app/domains/session/artifacts/resolve-open-target")
 const { cloudFileService } = await import("../src/react-app/domains/session/remote-threads/cloud-file-service")
+const { CloudFilePanel } = await import("../src/react-app/domains/session/remote-threads/cloud-native-surface")
 
 const page = `<!DOCTYPE html><html><head><title>Lumen</title>
 <link rel="stylesheet" href="style.css?v=2"><link rel="stylesheet" href="https://example.com/font.css"><link rel="icon" href="icon.png">
@@ -38,7 +39,7 @@ const shared = async (path: string) => {
   return { path: `/shared/${path}`, content }
 }
 
-async function mount(path: string, read: (path: string) => Promise<{ path: string; content: string }>, bound = true) {
+async function mount(path: string, read: (path: string) => Promise<{ path: string; content: string }>, bound = true, surface = true) {
   const host = document.body.appendChild(document.createElement("div"))
   const root = createRoot(host)
   const calls: { path: string; revision: string }[] = []
@@ -47,23 +48,23 @@ async function mount(path: string, read: (path: string) => Promise<{ path: strin
     calls.push(input)
     return read(input.path)
   } }
-  const serviceFor = (revision: string | null) => cloudFileService({
+  const sourceFor = (revision: string | null) => ({
     target: { client, org: "org", sessionId: "ses_planning" },
     binding: { data: revision ? { computerId: "studio", revision } : { computerId: null, revision: null } },
   })
-  const service = serviceFor(bound ? "rev_one" : null)
+  const service = cloudFileService(sourceFor(bound ? "rev_one" : null))
   const target = openTargetFromLocalPath(path)
   if (!target) throw new Error("no target")
-  const preview = target.preview === "external" ? "code" : target.preview
   let closed = 0
   const queries = new QueryClient()
-  const show = (files: ReturnType<typeof cloudFileService>) => act(async () => {
+  const show = (revision: string | null) => act(async () => {
     root.render(<QueryClientProvider client={queries}><PlatformProvider value={createDefaultPlatform()}><TooltipProvider>
-      <ArtifactPanel readOnly client={files} workspaceId="member" workspaceRoot="" sessionId="ses_planning" onClose={() => { closed++ }}
-        tab={{ id: target.id, type: "artifact", label: target.name, preview, target: { ...target, preview } }} />
+      {surface ? <CloudFilePanel files={sourceFor(revision)} target={target} workspaceId="member" sessionId="ses_planning" onClose={() => { closed++ }} />
+        : <ArtifactPanel readOnly client={cloudFileService(sourceFor(revision))} workspaceId="member" workspaceRoot="" sessionId="ses_planning" onClose={() => { closed++ }}
+          tab={{ id: target.id, type: "artifact", label: target.name, preview: target.preview, target }} />}
     </TooltipProvider></PlatformProvider></QueryClientProvider>)
   })
-  await show(service)
+  await show(bound ? "rev_one" : null)
   const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
   const eventually = async (check: () => void) => {
     for (let attempt = 0; ; attempt += 1) {
@@ -74,10 +75,10 @@ async function mount(path: string, read: (path: string) => Promise<{ path: strin
   }
   await settle()
   const buttons = () => [...host.querySelectorAll("button")].map(button => button.getAttribute("aria-label") ?? button.textContent)
-  return { host, service, calls, settle, choose: (revision: string | null) => show(serviceFor(revision)), eventually, buttons, closed: () => closed, unmount: () => act(async () => { root.unmount(); host.remove() }) }
+  return { host, service, calls, settle, choose: show, eventually, buttons, closed: () => closed, unmount: () => act(async () => { root.unmount(); host.remove() }) }
 }
 
-test("opening a page from a computer runs it with its own stylesheet and script in the shared file panel", async () => {
+test("the Cloud chat file pane runs a page from a computer with its own stylesheet and script in the shared file panel", async () => {
   const view = await mount("site/index.html", shared)
   await view.eventually(() => expect(view.host.querySelector("iframe")?.getAttribute("srcdoc")).toContain("rebeccapurple"))
   expect(view.calls).toEqual([
@@ -88,10 +89,19 @@ test("opening a page from a computer runs it with its own stylesheet and script 
   expect(frame?.getAttribute("srcdoc")).toContain('document.title = "<\\/script><b>ran"')
   expect(frame?.getAttribute("srcdoc")).not.toContain('href="style.css')
   expect(frame?.getAttribute("srcdoc")).toContain("https://example.com/font.css")
-  expect(view.host.textContent).toContain("index.html")
+  expect(view.host.querySelector('section[data-cloud-file-pane="site/index.html"]')?.getAttribute("aria-label")).toBe("Preview of index.html")
   expect(view.buttons()).toEqual(["Artifact actions", "Close artifact"])
   await act(async () => view.host.querySelector<HTMLButtonElement>('[aria-label="Close artifact"]')?.click())
   expect(view.closed()).toBe(1)
+  await view.unmount()
+})
+
+test("the shared panel without runPages shows the page from a computer exactly as written, with one read", async () => {
+  const view = await mount("site/index.html", shared, true, false)
+  await view.eventually(() => expect(view.host.querySelector("iframe")?.getAttribute("srcdoc")).toBe(page))
+  await view.settle()
+  expect(view.host.querySelector("iframe")?.getAttribute("sandbox")).toBe("allow-scripts")
+  expect(view.calls).toEqual([{ path: "site/index.html", revision: "rev_one" }])
   await view.unmount()
 })
 

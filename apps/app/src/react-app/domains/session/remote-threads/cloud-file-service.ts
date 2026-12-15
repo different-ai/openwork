@@ -3,7 +3,7 @@ import type { ArtifactFileService } from "../artifacts/artifact-file-service"
 import { isTextContent } from "../artifacts/artifact-panel"
 import { classifyOpenTarget } from "../artifacts/open-target"
 
-type CloudFileSource = {
+export type CloudFileSource = {
   target: { client: Pick<DenClient, "readCloudChatFile">; org: string; sessionId: string } | null
   binding: { data?: { computerId: string | null; revision: string | null } | null }
 }
