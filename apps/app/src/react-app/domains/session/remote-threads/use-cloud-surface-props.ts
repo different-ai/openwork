@@ -2,14 +2,15 @@ import { useCallback, useMemo, useRef, useState } from "react"
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { SessionStatus } from "@opencode-ai/sdk/v2/client"
 import type { UIMessage } from "ai"
-import { cloudChatTurnSchema, type CloudChatTurn } from "@openwork/types/den/remote-sessions"
+import type { CloudChatTurn } from "@openwork/types/den/remote-sessions"
 
 import { isDenSessionSnapshotCurrent, readDenSettings } from "@/app/lib/den"
-import { createPromptMessageID, PromptAdmissionUnknownError, unwrap } from "@/app/lib/opencode"
+import { createPromptMessageID, unwrap } from "@/app/lib/opencode"
 import type { ComposerDraft } from "@/app/types"
 import { toast } from "@/components/ui/sonner"
 import { t } from "@/i18n"
 import { remoteSessionRouteId } from "@/lib/remote-session-route"
+import { cloudSendError, cloudTurnAgent } from "@/react-app/kernel/cloud-chat-send"
 import { getVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context"
 import { useCloudComposerOptions } from "../chat/cloud-composer-options"
 import { prepareCloudDraft } from "../chat/cloud-draft"
@@ -46,7 +47,6 @@ type CloudSurfaceInput = {
 
 type FileReview = { paths: string[]; resolve: (confirmed: boolean) => void }
 
-const UNKNOWN_ADMISSION = new Set(["request_failed", "unconfirmed_send", "cloud_chat_unavailable", "cloud_run_outcome_unknown", "cloud_run_message_conflict", "desktop_request_pending"])
 const noop = () => undefined
 
 export function cloudComposerState(draft: ComposerDraft): ComposerSessionState {
@@ -84,9 +84,7 @@ export async function dispatchCloudSurfaceTurn(input: {
   const failure = await sendRemoteFollowUp(entry, turn.prompt, messageId, expectedBindingRevision, turn)
   if (!failure) return
   if (failure.code === "binding_changed") input.onBindingChanged?.()
-  const cause = new Error(failure.message)
-  if (failure.retryable || UNKNOWN_ADMISSION.has(failure.code)) throw new PromptAdmissionUnknownError({ cause, messageID: messageId })
-  throw cause
+  throw cloudSendError(failure, messageId)
 }
 
 export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, sessionId, baseUrl, client, onOpenChat }: CloudSurfaceInput) {
@@ -197,9 +195,7 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
       const model: CloudChatTurn["model"] = selected && settings.modelOptions.some(option => option.providerID === selected.providerID && option.modelID === selected.modelID)
         ? { providerId: "openwork", modelId: selected.modelID }
         : cloud.turn.model
-      const pickAgent = cloudChatTurnSchema.shape.agent.safeParse(agent ?? cloud.turn.agent)
-      if (!pickAgent.success) throw new Error("This agent isn’t available in Cloud. Choose another agent before sending.")
-      const turn = await prepareCloudSurfaceTurn(prepared, cloud.resolvePrompt, { agent: pickAgent.data, model })
+      const turn = await prepareCloudSurfaceTurn(prepared, cloud.resolvePrompt, { agent: cloudTurnAgent(agent ?? cloud.turn.agent), model })
       assertSendCurrent()
       const expectedRevision = latestSelection.current.expectedBindingRevision
       if (expectedRevision === undefined || expectedRevision !== selection.expectedBindingRevision) {

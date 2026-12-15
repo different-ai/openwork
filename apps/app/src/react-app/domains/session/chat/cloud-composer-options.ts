@@ -6,6 +6,7 @@ import type { CloudChatTurn } from "@openwork/types/den/remote-sessions";
 import { readDenSettings, type DenExternalMcpConnection } from "@/app/lib/den";
 import type { ModelRef, SlashCommandOption } from "@/app/types";
 import { encodeConnectorToken, skillSlashCommandName } from "@/react-app/kernel/capability-draft";
+import { cloudTurnContext } from "@/react-app/kernel/cloud-chat-send";
 import { getVerifiedDenIdentity, subscribeVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context";
 import { cloudRunsQuery } from "../remote-threads/cloud-runs-query";
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope";
@@ -99,9 +100,7 @@ export async function resolveCloudComposerPrompt(
       : "Load the selected Library skills with cloud_skill_get using each exact capability ID as the name before applying them. Load supporting files through that tool when needed, not from local paths. If access is unavailable, say so. Honor all tool policies and approvals.";
     context.push(`${instructions}\n${JSON.stringify([...skillContext.values()])}`);
   }
-  const promptContext = context.join("\n\n");
-  if (promptContext.length > 100_000) throw new Error("The selected context is too large. Select fewer items and try again.");
-  return { text, promptContext };
+  return { text, promptContext: cloudTurnContext(context.join("\n\n")) };
 }
 
 export function useCloudComposerOptions(active: boolean, draftKey: string | null, sessionId?: string | null) {

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { cloudEngineBaseUrl, cloudEngineFetchFor, cloudEngineScope, registerCloudEngine } from "./cloud-engine";
-import { isDenSessionSnapshotCurrent, readDenSettings } from "@/app/lib/den";
+import { createDenClient, isDenSessionSnapshotCurrent, readDenSettings } from "@/app/lib/den";
 import { denSessionUpdatedEvent, denSettingsChangedEvent } from "@/app/lib/den-session-events";
 import { getVerifiedDenIdentity, subscribeVerifiedDenIdentity, useDenAuth, type VerifiedDenIdentity } from "@/react-app/kernel/den-auth-context";
 
@@ -57,7 +57,8 @@ function subscribeRegistration() {
     const engine = { baseUrl, token, orgId, scope: cloudEngineScope(orgId) };
     const isCurrent = () => getVerifiedDenIdentity() === identity && isDenSessionSnapshotCurrent(account);
     if (!isCurrent()) return;
-    const dispose = registerCloudEngine({ ...engine, isCurrent });
+    const den = createDenClient({ baseUrl: account.baseUrl, apiBaseUrl: account.apiBaseUrl, token });
+    const dispose = registerCloudEngine({ ...engine, isCurrent, den });
     const fetch = cloudEngineFetchFor(baseUrl);
     if (fetch) setActiveEngine({ engine, identity, fetch, isCurrent, dispose });
     else dispose();

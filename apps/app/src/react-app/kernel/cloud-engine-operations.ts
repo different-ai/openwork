@@ -1,0 +1,94 @@
+import type { CloudChatFile, CloudChatTurn } from "@openwork/types/den/remote-sessions"
+
+import { DenApiError, type DenClient } from "@/app/lib/den"
+import { createPromptMessageID } from "@/app/lib/opencode"
+import type { V2ExternalEngineOperations, V2ExternalPromptFile } from "@/app/lib/opencode-v2-adapter"
+import {
+  assertCloudFileLimits,
+  cloudChatSendFailure,
+  cloudChatSendInput,
+  cloudChatTitle,
+  cloudFileInfo,
+  cloudSendError,
+  cloudTurnAgent,
+  cloudTurnContext,
+  cloudTurnModel,
+  cloudTurnPrompt,
+  denRequestFailure,
+} from "./cloud-chat-send"
+
+export type CloudEngineDen = Pick<DenClient, "createCloudChat" | "getCloudChatBinding" | "remoteSessionAction">
+
+const DATA_URL = /^data:[^,]*;base64,([A-Za-z0-9+/]*={0,2})$/
+const DEFAULT_CHAT_TITLE = "New chat"
+
+function base64Bytes(data: string): number {
+  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0
+  return Math.floor((data.length / 4) * 3) - padding
+}
+
+export function cloudFilesFromParts(parts: readonly V2ExternalPromptFile[]): CloudChatFile[] {
+  const sources = parts.map((part) => ({ part, data: part.url.match(DATA_URL)?.[1] }))
+  assertCloudFileLimits(sources.map(({ data }) => data === undefined ? 0 : base64Bytes(data)))
+  return sources.map(({ part, data }) => {
+    if (data === undefined) throw new Error("Attach these files from your device before sending to Cloud.")
+    return { ...cloudFileInfo(part.filename, part.mime), data }
+  })
+}
+
+export function createCloudEngineOperations(input: {
+  client: CloudEngineDen
+  orgId: string
+  assertActive: () => void
+}): V2ExternalEngineOperations {
+  const { client, orgId, assertActive } = input
+
+  async function bindingRevision(sessionId: string, signal?: AbortSignal): Promise<string | null> {
+    try {
+      return (await client.getCloudChatBinding(orgId, sessionId, signal)).revision
+    } catch (error) {
+      if (error instanceof DenApiError && error.code === "feature_disabled") return null
+      throw new Error("Couldn’t verify the computer selection. Check it before sending again.")
+    }
+  }
+
+  return {
+    async create({ title, signal }) {
+      assertActive()
+      const sessionId = `ses_${crypto.randomUUID().replaceAll("-", "")}`
+      const chat = await client.createCloudChat(orgId, { sessionId, title: cloudChatTitle(title ?? "") || DEFAULT_CHAT_TITLE }, signal)
+      assertActive()
+      if (chat.sessionId !== sessionId) throw new Error("Couldn’t confirm the Cloud chat. Try again.")
+      const created = Date.now()
+      return { id: chat.sessionId, title: chat.title, time: { created, updated: created } }
+    },
+
+    async prompt({ sessionID: sessionId, messageID, text, context, files: parts, agent, model, expectedBindingRevision, signal }) {
+      assertActive()
+      const files = cloudFilesFromParts(parts)
+      const pickedAgent = cloudTurnAgent(agent)
+      const pickedModel = cloudTurnModel(model)
+      const promptContext = cloudTurnContext(context)
+      const turn: CloudChatTurn = {
+        prompt: cloudTurnPrompt(text, files.length),
+        ...(files.length ? { files } : {}),
+        ...(pickedAgent ? { agent: pickedAgent } : {}),
+        ...(pickedModel ? { model: pickedModel } : {}),
+        ...(promptContext ? { promptContext } : {}),
+      }
+      const messageId = messageID ?? createPromptMessageID()
+      const revision = expectedBindingRevision === undefined ? await bindingRevision(sessionId, signal) : expectedBindingRevision
+      assertActive()
+      signal?.throwIfAborted()
+      let payload: unknown
+      try {
+        payload = await client.remoteSessionAction(orgId, "send",
+          cloudChatSendInput({ sessionId, messageId, expectedBindingRevision: revision, turn }), signal)
+      } catch (error) {
+        throw cloudSendError(denRequestFailure(error), messageId, error instanceof DenApiError ? error.status : undefined)
+      }
+      const failure = cloudChatSendFailure(payload, { sessionId, messageId })
+      if (failure) throw cloudSendError(failure, messageId)
+    },
+  }
+}

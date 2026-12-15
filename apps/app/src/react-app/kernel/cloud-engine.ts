@@ -1,12 +1,13 @@
 import { resolveDenBaseUrls, resolveFetch, type DenSettings } from "@/app/lib/den";
 import { desktopStreamFetch, hasDesktopStreamFetch } from "@/app/lib/desktop";
-import { setV2ExternalEngine } from "@/app/lib/opencode-v2-adapter";
+import { setV2ExternalEngine, type V2ExternalEngineOperations } from "@/app/lib/opencode-v2-adapter";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
+import { createCloudEngineOperations, type CloudEngineDen } from "./cloud-engine-operations";
 
 export const CLOUD_ENGINE_PATH = "/v1/cloud/chats/engine/opencode2";
 
 const CLOUD_SCOPE_PREFIX = "cloud:";
-const engineFetches = new Map<string, { fetch: typeof fetch; abort: AbortController }>();
+const engineFetches = new Map<string, { fetch: typeof fetch; abort: AbortController; operations: V2ExternalEngineOperations | null }>();
 
 export class CloudEngineStreamingUnavailableError extends Error {
   constructor() {
@@ -44,16 +45,25 @@ export function isCloudEngineBaseUrl(baseUrl: string): boolean {
   return engineBase(baseUrl)?.pathname.endsWith(CLOUD_ENGINE_PATH) ?? false;
 }
 
-export function registerCloudEngine(input: { baseUrl: string; orgId: string; token: string; isCurrent?: () => boolean }): () => void {
+export function registerCloudEngine(input: {
+  baseUrl: string;
+  orgId: string;
+  token: string;
+  isCurrent?: () => boolean;
+  den?: CloudEngineDen;
+}): () => void {
   const base = engineBase(input.baseUrl);
   if (!base?.pathname.endsWith(CLOUD_ENGINE_PATH)) throw new TypeError("Invalid cloud engine base URL.");
   const key = base.href;
-  const { orgId, token, isCurrent } = input;
+  const { orgId, token, isCurrent, den } = input;
   const abort = new AbortController();
-  const cloudFetch: typeof fetch = async (request, init) => {
+  const assertActive = () => {
     if (engineFetches.get(key)?.fetch !== cloudFetch || isCurrent?.() === false) {
       throw new TypeError("Cloud engine registration is no longer active.");
     }
+  };
+  const cloudFetch: typeof fetch = async (request, init) => {
+    assertActive();
     const source = request instanceof Request ? request : null;
     const url = new URL(source?.url ?? String(request), typeof window === "undefined" ? undefined : window.location.href);
     if (
@@ -78,7 +88,11 @@ export function registerCloudEngine(input: { baseUrl: string; orgId: string; tok
     return globalThis.fetch(source ?? url.href, streamOptions);
   };
   const previous = engineFetches.get(key);
-  engineFetches.set(key, { fetch: cloudFetch, abort });
+  engineFetches.set(key, {
+    fetch: cloudFetch,
+    abort,
+    operations: den ? createCloudEngineOperations({ client: den, orgId, assertActive }) : null,
+  });
   previous?.abort.abort();
   return () => {
     if (engineFetches.get(key)?.fetch === cloudFetch) engineFetches.delete(key);
@@ -91,4 +105,9 @@ export function cloudEngineFetchFor(baseUrl: string): typeof fetch | null {
   return base ? engineFetches.get(base.href)?.fetch ?? null : null;
 }
 
-setV2ExternalEngine({ matches: isCloudEngineBaseUrl, fetchFor: cloudEngineFetchFor });
+export function cloudEngineOperationsFor(baseUrl: string): V2ExternalEngineOperations | null {
+  const base = engineBase(baseUrl);
+  return base ? engineFetches.get(base.href)?.operations ?? null : null;
+}
+
+setV2ExternalEngine({ matches: isCloudEngineBaseUrl, fetchFor: cloudEngineFetchFor, operationsFor: cloudEngineOperationsFor });
