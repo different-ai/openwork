@@ -508,7 +508,18 @@ switch it once. Everything here is off until `CELL_TRANSFER_TOKEN` is set.
 |---|---|
 | `CELL_TRANSFER_TOKEN` | This host's own bearer (32+ characters) for `/cell-transfer/v1/…` and `/cell-move/v1/…`. Unset: both return `404` |
 | `CELL_MOVE_PEER_URL`, `CELL_MOVE_PEER_TOKEN` | The other host's private origin and its `CELL_TRANSFER_TOKEN` |
-| `CELL_MOVE_PULL=1` | Take a cell over the first time it's used here. Turn it on for **one** host only |
+| `CELL_MOVE_PULL=canary` | Destination only: forward unmarked cells to the source and serve explicitly pulled cells here |
+| `CELL_MOVE_PULL=1` | Take unmarked cells over on first use. Turn it on for **one** host only |
+
+Leave the source unset. Start the destination in `canary` before moving any cells; an unset host treats unknown
+cells as its own. Check a moved owner with an unmoved side chat before switching to `1`. A refused export that
+explicitly confirms the source kept ownership is relayed there; an uncertain handoff returns a retryable error.
+Retry an interrupted manual pull by ID at the same destination. The frozen source reconstructs the original alarm
+and verifies the original digest before returning the snapshot again.
+
+For rollback, switch the destination back to `canary`, let outstanding transfers settle, route callers back to the
+source, then pull the latest copies back by ID. Verify ownership on both hosts. An explicit move back overrides
+lazy pulling; to migrate that cell again use a manual pull. Never reactivate a stale frozen copy.
 
 Both hosts need the same `HEADLESS_API_TOKEN`, callback token, grant key and files bucket: a forwarded request keeps
 its caller's bearer, and saved files stay where they are.

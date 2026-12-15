@@ -29,7 +29,7 @@ export function readMoveMarker(value: unknown): MoveMarker | null {
 }
 
 export type MovePeer = { url: string; token: string }
-export type MoveSettings = { token: string | null; peer: MovePeer | null; pull: boolean }
+export type MoveSettings = { token: string | null; peer: MovePeer | null; pull: boolean | "canary" }
 
 const secret = (value: unknown) => (typeof value === "string" && value.length >= 32 ? value : null)
 
@@ -49,7 +49,7 @@ export function moveSettings(env: Record<string, unknown>): MoveSettings {
   const url = peerUrl(env.CELL_MOVE_PEER_URL)
   const peerToken = secret(env.CELL_MOVE_PEER_TOKEN)
   const peer = token && url && peerToken ? { url, token: peerToken } : null
-  return { token, peer, pull: peer !== null && env.CELL_MOVE_PULL === "1" }
+  return { token, peer, pull: env.CELL_MOVE_PULL === "canary" ? "canary" : peer !== null && env.CELL_MOVE_PULL === "1" }
 }
 
 const digestOf = (value: string) => createHash("sha256").update(value).digest()
@@ -83,9 +83,9 @@ export function forwardTarget(headers: Headers): { cell: string; path: string } 
 
 export type MoveStep = "serve" | "forward" | "pull" | "moving"
 
-export function moveStep(current: MoveMarker | null, pull: boolean, forwarded: boolean): MoveStep {
+export function moveStep(current: MoveMarker | null, pull: MoveSettings["pull"], forwarded: boolean): MoveStep {
   if (current?.state === "active") return "serve"
-  if (current?.state === "moved") return pull ? "pull" : forwarded ? "moving" : "forward"
+  if (current?.state === "moved" || pull === "canary") return forwarded ? "moving" : "forward"
   return pull ? "pull" : "serve"
 }
 

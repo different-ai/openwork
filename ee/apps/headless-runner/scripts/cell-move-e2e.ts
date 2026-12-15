@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFile, spawn, type ChildProcess } from "node:child_process"
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { createServer, type ServerResponse } from "node:http"
 import { createServer as createNetServer } from "node:net"
@@ -43,12 +43,17 @@ async function until(what: string, check: () => Promise<boolean> | boolean, ms =
 
 const held: ServerResponse[] = []
 let modelCalls = 0
+let sourceRetained = false
 const reply = (res: ServerResponse, delta: object, finish: string) =>
   res.writeHead(200, { "content-type": "text/event-stream" }).end(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: finish }], usage: { prompt_tokens: 10, completion_tokens: 5 } })}\n\ndata: [DONE]\n\n`)
 const model = createServer(async (req, res) => {
   const chunks: Buffer[] = []
   for await (const chunk of req) chunks.push(Buffer.from(chunk))
   const body = JSON.parse(Buffer.concat(chunks).toString() || "{}")
+  if (req.url?.endsWith("/release")) {
+    return void res.writeHead(422, { "content-type": "application/json" }).end(JSON.stringify({ error: "cell_too_large", retained: sourceRetained }))
+  }
+  if (req.url === "/cell-move/v1/forward") return void res.writeHead(200).end(JSON.stringify({ served: "source" }))
   if (req.url !== "/chat/completions") return void res.writeHead(404).end()
   modelCalls++
   const messages = z.array(z.object({ role: z.string(), content: z.unknown().optional() })).parse(body.messages)
@@ -190,6 +195,31 @@ try {
   assert.ok(JSON.stringify(await view(destUrl, side)).includes("side_2"))
   pass("canary: an owner and its side chat pulled by id; the open event stream ended, and requests still sent to the old host are served by the new one, memory included")
 
+  const transfer = `/cell-transfer/v1/cells/${slackId}`
+  const auth = { authorization: `Bearer ${sourceToken}` }
+  const exported = await fetch(`${sourceUrl}${transfer}/export`, { headers: auth })
+  assert.equal(exported.status, 200)
+  const lines = (await exported.text()).trimEnd().split("\n")
+  const alarmLine = lines.at(-2)
+  assert.ok(alarmLine)
+  assert.equal(JSON.parse(alarmLine).type, "alarm")
+  const wake = Date.now() + 600_000
+  const data = [...lines.slice(0, -2), JSON.stringify({ type: "alarm", at: wake })].join("\n") + "\n"
+  const digest = createHash("sha256").update(data).digest("hex")
+  const seeded = await fetch(`${sourceUrl}${transfer}/import?replace=1`, {
+    method: "PUT", headers: auth, body: data + JSON.stringify({ type: "end", digest }) + "\n",
+  })
+  assert.equal(seeded.status, 200, await seeded.text())
+  const alarm = async (url: string, token: string) => {
+    const manifest = await fetch(`${url}${transfer}/manifest`, { headers: { authorization: `Bearer ${token}` } })
+    return z.object({ alarm: z.number().nullable() }).parse(await manifest.json()).alarm
+  }
+  const lost = await control(sourceUrl, sourceToken, slackId, "release")
+  assert.equal(lost.status, 200)
+  const retried = await control(sourceUrl, sourceToken, slackId, "release")
+  assert.equal(retried.status, 200)
+  assert.deepEqual(Buffer.from(retried.body), Buffer.from(lost.body))
+  assert.equal(retried.headers.get("x-openwork-cell-move-digest"), lost.headers.get("x-openwork-cell-move-digest"))
   const repeat = await control(sourceUrl, sourceToken, ownerId, "release")
   assert.equal(repeat.status, 200)
   assert.equal(repeat.headers.get("x-openwork-cell-move-repeat"), "1")
@@ -197,7 +227,11 @@ try {
   pass("a repeated release hands out the same generation again and changes nothing")
 
   assert.equal((await marker(destUrl, destToken, slackId)), null)
+  assert.equal(await alarm(sourceUrl, sourceToken), null)
   assert.deepEqual(await view(destUrl, slack), before.slack)
+  assert.equal(await alarm(destUrl, destToken), wake)
+  assert.equal(await alarm(sourceUrl, sourceToken), null)
+  pass("lost release response: identical retry, only the destination holds the original alarm")
   assert.equal((await marker(destUrl, destToken, slackId)).state, "active")
   await turn(destUrl, slack, "slack_2")
   assert.ok(JSON.stringify(await view(sourceUrl, slack)).includes("slack_2"))
@@ -234,7 +268,37 @@ try {
   assert.deepEqual(await listed(destUrl, owner), before.list)
   assert.equal(await memory(destUrl, side), "shared note")
   await turn(destUrl, side, "side_3", "owner moved back")
-  pass("move back: the owner cell returns to the old host at generation 2; its side chat on the new host still reads shared memory across hosts")
+  assert.equal((await marker(destUrl, destToken, ownerId)).state, "moved")
+  assert.equal((await marker(sourceUrl, sourceToken, ownerId)).gen, 2)
+  pass("move back: cross-host reads and writes leave the owner on the old host at generation 2")
+
+  const canaryPort = await freePort()
+  const oldPort = await freePort()
+  const canary = `http://127.0.0.1:${canaryPort}`
+  const old = `http://127.0.0.1:${oldPort}`
+  await host(sourceKind, await bundle("old", { CELL_TRANSFER_TOKEN: sourceToken, CELL_MOVE_PEER_URL: canary, CELL_MOVE_PEER_TOKEN: destToken }), oldPort)
+  await host("workerd", await bundle("canary", { CELL_TRANSFER_TOKEN: destToken, CELL_MOVE_PEER_URL: old, CELL_MOVE_PEER_TOKEN: sourceToken, CELL_MOVE_PULL: "canary" }), canaryPort)
+  await ok(old, chatPath(main), { owner, method: "PUT", body: { title: "main" } }, 201)
+  await ok(old, chatPath(side), { owner, method: "PUT", body: { title: "side", memoryScope: "owner" } }, 201)
+  await turn(old, side, "canary_1", "remember [memory]")
+  const original = await view(old, side)
+  assert.equal((await control(canary, destToken, ownerId, "pull")).status, 200)
+  assert.deepEqual(await view(canary, side), original)
+  assert.equal(await memory(canary, side), "shared note")
+  await turn(canary, side, "canary_2")
+  assert.ok(JSON.stringify(await view(old, side)).includes("canary_2"))
+  assert.equal(await marker(canary, destToken, sideId), null)
+  assert.equal(await marker(old, sourceToken, sideId), null)
+  pass("manual canary: the owner moved; side chat history and new turns stay on the original host")
+
+  const refusalPort = await freePort()
+  const refusal = `http://127.0.0.1:${refusalPort}`
+  await host("workerd", await bundle("refusal", { CELL_TRANSFER_TOKEN: destToken, CELL_MOVE_PEER_URL: modelUrl, CELL_MOVE_PEER_TOKEN: sourceToken, CELL_MOVE_PULL: "1" }), refusalPort)
+  assert.equal((await call(refusal, chatPath(slack))).status, 503)
+  sourceRetained = true
+  assert.deepEqual(await ok(refusal, chatPath(slack)), { served: "source" })
+  assert.equal(await marker(refusal, destToken, slackId), null)
+  pass("rejected export: only relay when the source confirms it kept ownership")
 
   const forged = await fetch(`${sourceUrl}/v1/sessions/${slack.id}`, { headers: { ...headers(), "x-openwork-cell-move-forwarded": "1" } })
   assert.equal(forged.status, 200)
