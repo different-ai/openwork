@@ -120,7 +120,6 @@ function sourceFiles(dir, matches = (name) => SOURCE.test(name) && !name.endsWit
 }
 
 const bundledBridgeImports = {
-  "opencode-v2-background-questions.ts": ["openwork-agent-questions"],
   "opencode-v2-browser-bridge.ts": ["openwork-chrome-devtools", "openwork-computer-use"],
   "opencode-v2-context-bridge.ts": ["openwork-extensions-preview", "openwork-read-transport", "drive-file-tools", "openwork-session-groups", "openwork-agent-questions"],
   "opencode-v2-private-values-bridge.ts": ["openwork-ui-bridge"],
@@ -134,15 +133,42 @@ export function checkPackagedServerImports({ root = repoRoot, ts = loadTypeScrip
   const problems = []
   for (const file of sourceFiles(src, (name) => /\.[cm]?[jt]sx?$/.test(name)).sort()) {
     if (inPlugins(file)) continue
-    const grandfathered = new Set((bundledBridgeImports[path.relative(src, file)] ?? []).map((name) => `./opencode-plugins/${name}.js`))
-    const text = readFileSync(file, "utf8")
-    for (const { fileName, pos } of ts.preProcessFile(text, true, true).importedFiles) {
-      if (!/^\.\.?\//.test(fileName) || !inPlugins(path.resolve(path.dirname(file), fileName))) continue
-      if (grandfathered.delete(fileName)) continue
-      const line = text.slice(0, pos).split("\n").length
-      const location = path.relative(root, file).split(path.sep).join("/")
-      problems.push(`${location}:${line} imports "${fileName}". Desktop packages opencode-plugins outside app.asar; move shared code outside opencode-plugins.`)
+    const relativeFile = path.relative(src, file)
+    const grandfathered = new Set((bundledBridgeImports[relativeFile] ?? []).map((name) => `./opencode-plugins/${name}.js`))
+    const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true)
+    const fileUrl = pathToFileURL(file)
+    const location = path.relative(root, file).split(path.sep).join("/")
+    let allowQuestionTypes = relativeFile === "opencode-v2-background-questions.ts"
+    function check(specifier, clause, commonJs = false) {
+      if (!specifier || !ts.isStringLiteralLike(specifier) || !/^\.\.?\//.test(specifier.text)) return
+      const name = specifier.text
+      const target = commonJs ? path.resolve(path.dirname(file), name) : fileURLToPath(new URL(name, fileUrl))
+      if (!inPlugins(target)) return
+      if (clause) {
+        const bindings = clause.namedBindings
+        const typeOnly = clause.isTypeOnly || (!clause.name && bindings && ts.isNamedImports(bindings)
+          && bindings.elements.length > 0 && bindings.elements.every((element) => element.isTypeOnly))
+        if (allowQuestionTypes && typeOnly && name === "./opencode-plugins/openwork-agent-questions.js") {
+          allowQuestionTypes = false
+          return
+        }
+        if (!typeOnly && grandfathered.delete(name)) return
+      }
+      const line = source.getLineAndCharacterOfPosition(specifier.getStart(source)).line + 1
+      problems.push(`${location}:${line} imports "${name}". Desktop packages opencode-plugins outside app.asar; move shared code outside opencode-plugins.`)
     }
+    function visit(node) {
+      if (ts.isImportDeclaration(node)) check(node.moduleSpecifier, node.importClause)
+      else if (ts.isExportDeclaration(node)) check(node.moduleSpecifier)
+      else if (ts.isExternalModuleReference(node)) check(node.expression, undefined, true)
+      else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) check(node.argument.literal)
+      else if (ts.isCallExpression(node)) {
+        if (node.expression.kind === ts.SyntaxKind.ImportKeyword) check(node.arguments[0])
+        else if (ts.isIdentifier(node.expression) && node.expression.text === "require") check(node.arguments[0], undefined, true)
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(source)
   }
   return problems
 }
