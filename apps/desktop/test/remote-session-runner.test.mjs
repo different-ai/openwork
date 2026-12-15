@@ -108,6 +108,38 @@ function startRunner(journal, native, report, options = {}) {
   return { runner, counts, errors }
 }
 
+test("a duplicate access report does not block later opt-in or revocation", async t => {
+  const root = await mkdtemp(join(tmpdir(), "openwork-access-report-"))
+  const reports = []
+  const sessionAccess = { ceiling: "created", optIn: true }
+  const runner = createDesktopAutomationRunner({
+    getJournalRoot: () => root, getLocalRuntime, sessionReportMinIntervalMs: 0,
+    fetchImpl: async (url, init) => {
+      const path = new URL(url).pathname
+      if (path === "/v1/automation-runner/work") return json({ items: [], sessionAccess })
+      if (path === "/v1/session-runners/sessions") {
+        const { access, chosen } = JSON.parse(init.body)
+        reports.push([access, chosen])
+        return json({ sessionAccess })
+      }
+      return json({}, 404)
+    },
+  })
+  t.after(async () => { runner.stop(); await rm(root, { recursive: true, force: true }) })
+  const c = ["remote_session_recovery_v1", "remote_session_control_v1", "remote_session_access_v1", "remote_session_choice_v1"]
+  const fixture = Buffer.from(JSON.stringify({ v: 2, a: den, o: account.organizationId, m: account.memberId, r: account.runnerId, c })).toString("base64url") + ".fixture"
+  runner.configure({ baseUrl: den, runnerId: account.runnerId, token: fixture })
+  await until(() => reports.length === 1, "initial access")
+  await runner.setSessionAccess("off")
+  await until(() => reports.length === 2, "explicit off")
+  await runner.setSessionAccess("off")
+  await runner.setSessionAccess("created")
+  await until(() => reports.length === 3, "remote opt-in after a duplicate report")
+  await runner.setSessionAccess("off")
+  await until(() => reports.length === 4, "revocation after opt-in")
+  assert.deepEqual(reports, [["off", false], ["off", true], ["created", true], ["off", true]])
+})
+
 test("transport reads one bounded V2 message page, explicit read still reads all 12 pages", async (t) => {
   const native = nativeFixture()
   const adapter = createDesktopSessionAdapter({ getLocalRuntime, fetchImpl: native.fetch })
