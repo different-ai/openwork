@@ -135,6 +135,8 @@ jobs:
           scripts/release/verify-macos-dmg.test.mjs
           scripts/release/verify-macos-manifest-min-os.test.mjs
           scripts/check.test.mjs
+      - name: Check Node runtime pins before publication
+        run: node --test scripts/tests/node-runtime-baseline.test.mjs
       - name: Check desktop Electron main-process regressions
         run: >-
           node --test
