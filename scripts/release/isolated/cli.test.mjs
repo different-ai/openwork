@@ -50,7 +50,7 @@ function inventory(t) {
   const file = join(directory, "manifest.json");
   const components = requiredComponentIds().map((id) => {
     const group = componentGroup(id);
-    if (group === "runtime") return { id, pin: id === "runtime/opencode-v1" ? "v1.18.33" : "2.4.3" };
+    if (group === "runtime") return { id, pin: id === "runtime/opencode-v1" ? "v1.18.33" : "2.4.6" };
     if (group !== "managed/aws") return { id, notApplicable: "Not part of this test fixture." };
     const bytes = Buffer.from(`Synthetic artifact for ${id}\n`);
     const path = join(artifacts, id);
