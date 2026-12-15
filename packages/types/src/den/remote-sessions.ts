@@ -114,6 +114,17 @@ export const cloudChatTurnSchema = z.object({
 }).meta({ ref: "CloudChatTurn" })
 export type CloudChatTurn = z.infer<typeof cloudChatTurnSchema>
 
+const cloudChatMessageIdSchema = z.string().regex(/^msg_[a-zA-Z0-9_-]{1,236}$/)
+export const cloudChatLiveCursorSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/)
+export const cloudChatLiveReplySchema = z.strictObject({
+  cursor: cloudChatLiveCursorSchema,
+  reply: z.strictObject({
+    messageId: cloudChatMessageIdSchema,
+    text: z.string().max(32_768),
+  }).nullable(),
+}).meta({ ref: "CloudChatLiveReply" })
+export type CloudChatLiveReply = z.infer<typeof cloudChatLiveReplySchema>
+
 const cloudChatComputerIdSchema = z.string().min(1).max(160)
 const cloudChatBindingRevisionSchema = z.string().min(1).max(240)
 const cloudConversationIdSchema = z.string().startsWith("conv_").min(6)
@@ -133,7 +144,7 @@ export const cloudRunSchema = z.object({
   id: z.string().startsWith("run_").min(5),
   conversationId: cloudConversationIdSchema,
   sessionId: cloudChatSessionIdSchema,
-  messageId: z.string().regex(/^msg_[a-zA-Z0-9_-]{1,236}$/),
+  messageId: cloudChatMessageIdSchema,
   requestedBy: z.string().min(1),
   computerId: cloudChatComputerIdSchema.nullable(),
   computerLabel: z.string().nullable(),

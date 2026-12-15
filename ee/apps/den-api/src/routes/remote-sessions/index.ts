@@ -40,6 +40,7 @@ import { readRemoteSessionTail } from "../../remote-sessions/tails.js"
 import { createSignalWaiter, hasRemoteSessionSignalPubSub, onRemoteSessionUserUpdate, signalCloudChatChanged } from "../../remote-sessions/work-signal.js"
 import { registerCloudComposerRoutes } from "./cloud-composer.js"
 import { registerCloudComputerRoutes } from "./cloud-computers.js"
+import { registerCloudLiveRoutes } from "./cloud-live.js"
 import { registerCloudRunRoutes } from "./cloud-runs.js"
 import { registerCloudServices } from "./cloud-services.js"
 
@@ -126,6 +127,7 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
 
   registerCloudComputerRoutes(app)
   registerCloudRunRoutes(app, cloudDeps.getOpenWorkWebAccess)
+  registerCloudLiveRoutes(app, cloudDeps.getOpenWorkWebAccess)
   registerCloudComposerRoutes(app, cloudDeps.getOpenWorkWebAccess)
   registerCloudServices(app)
 

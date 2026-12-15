@@ -48,6 +48,7 @@ export const contentAuditRoutes: readonly AuditRouteDeclaration[] = [
   member("POST", "/v1/cloud/chats", "tenant_change", "cloud_chat.create", "remote_session.execution", "remote_session", null),
   member("GET", "/v1/cloud/chats/composer", "tenant_read", "cloud_chat.composer.read", "remote_session.execution", "remote_session", null),
   member("GET", "/v1/cloud/chats/:sessionId/runs", "tenant_access", "cloud_chat.runs.read", "remote_session.execution", "remote_session", "sessionId"),
+  member("GET", "/v1/cloud/chats/:sessionId/live", "tenant_signal", "cloud_chat.live.poll", "remote_session.execution", "remote_session", "sessionId", { notes: "Frequent, bounded read of the member's own in-progress Cloud chat reply. Never capture the cursor or text." }),
   member("GET", "/v1/cloud/chats/:sessionId/messages/:messageId/files/:index", "tenant_access", "cloud_chat.attachment.download", "remote_session.execution", "remote_session", "sessionId"),
   member("GET", "/v1/cloud/chats/computers", "tenant_read", "cloud_chat.computer.list", "computer.access", "remote_device", null),
   member("GET", "/v1/cloud/chats/:sessionId/computer", "tenant_read", "cloud_chat.computer.read", "computer.access", "remote_session", "sessionId"),

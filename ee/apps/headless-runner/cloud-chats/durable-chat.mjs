@@ -1,7 +1,7 @@
 import { OpenCodeWorkerd } from "@opencode/sdk/workerd"
 import { createBindingStore } from "./bindings.mjs"
 import { connectorPlugin } from "./connectors.mjs"
-import { chatChangePlugin } from "./changes.mjs"
+import { chatChangePlugin, createLiveReplies } from "./changes.mjs"
 import { createConversationStore } from "./conversations.mjs"
 import { durableContextPlugin } from "./durable-context.mjs"
 import { loadModelCatalog, modelOptions, nativeModel } from "./model.mjs"
@@ -89,12 +89,14 @@ export class DurableChat {
       const bindings = createBindingStore(this.ctx, this.env, resolved)
       const conversations = createConversationStore(storage, resolved)
       const runs = createRunStore(storage, resolved)
+      const live = createLiveReplies()
       const catalog = await hostCatalog(storage, this.env, resolved)
       const plugins = [computerPlugin(bindings)]
-      if (this.env.OPENWORK_CHAT_DEN_URL) plugins.push(connectorPlugin(this.env, resolved), chatChangePlugin(this.env, resolved))
+      if (this.env.OPENWORK_CHAT_DEN_URL) plugins.push(connectorPlugin(this.env, resolved))
+      plugins.push(chatChangePlugin(this.env, resolved, live))
       if (catalog) plugins.push(skillPlugin(this.env, resolved), durableContextPlugin())
       const host = await OpenCodeWorkerd.create({ ...modelOptions(this.env, resolved, catalog), storage, plugins })
-      return { owner: resolved, bindings, conversations, runs, host, catalog }
+      return { owner: resolved, bindings, conversations, runs, host, catalog, live }
     }).then(cell => {
       if (!cell) this.#ready = undefined
       return cell

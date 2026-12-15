@@ -25,7 +25,7 @@ const denToken = "fixture-den-token"
 function reply(request) {
   const event = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: "completion", object: "chat.completion.chunk",
     model: request.model, created: 1, choices: [{ index: 0, delta, finish_reason }] })}\n\n`
-  return event({ role: "assistant" }) + event({ content: "Fixture reply" }) + event({}, "stop") + "data: [DONE]\n\n"
+  return [event({ role: "assistant" }) + event({ content: "Fixture reply" }), event({}, "stop") + "data: [DONE]\n\n"]
 }
 
 async function publicJSON(response) {
@@ -35,7 +35,7 @@ async function publicJSON(response) {
   return JSON.parse(text)
 }
 
-test("cold managed chat settles its native model and keeps private turn context off public views across restart", {
+test("cold managed chat returns partial replies and keeps private context off public views across restart", {
   skip: !process.env.WORKERD_BIN || !process.env.NODE_PATH, timeout: 90_000,
 }, async t => {
   const root = await mkdtemp(join(tmpdir(), "ow-durable-chat-"))
@@ -46,6 +46,7 @@ test("cold managed chat settles its native model and keeps private turn context 
   let error
   const callbacks = []
   const modelRequests = []
+  const finishReply = Promise.withResolvers()
   const den = createServer(async (request, response) => {
     try {
       assert.equal(request.headers.authorization, `Bearer ${denToken}`)
@@ -63,12 +64,18 @@ test("cold managed chat settles its native model and keeps private turn context 
       } else if (route === "context") {
         if (redirectContext) response.writeHead(302, { location: `${callbackPrefix}unexpected` }).end()
         else response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ context: serverContext }))
+      } else if (route === "changed") {
+        request.resume()
+        response.writeHead(204).end()
       } else if (route === "chat/completions") {
         const chunks = []
         for await (const chunk of request) chunks.push(chunk)
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8"))
         modelRequests.push(body)
-        response.writeHead(200, { "content-type": "text/event-stream" }).end(reply(body))
+        const [partial, end] = reply(body)
+        response.writeHead(200, { "content-type": "text/event-stream" }).write(partial)
+        await finishReply.promise
+        response.end(end)
       } else {
         assert.fail("Unexpected outbound callback")
       }
@@ -136,6 +143,18 @@ test("cold managed chat settles its native model and keeps private turn context 
   assert.equal(callbacks.filter(route => route === "catalog").length, 3)
   assert.equal((await request(sessionPath, undefined, "org_fixture:usr_other")).status, 404)
 
+  const livePath = `/live/${sessionId}`
+  for (const [path, status, member] of [
+    [livePath, 404, "org_fixture:usr_other"],
+    ["/live/ses_missing", 404],
+    ["/api/event", 404],
+    ...["", "%20", "ok%0A", "x".repeat(81), "0&cursor=1"].map(cursor => [`${livePath}?cursor=${cursor}`, 400]),
+  ]) {
+    const response = await request(path, undefined, member)
+    assert.equal(response.status, status, path)
+    await response.body?.cancel()
+  }
+
   const turn = { id: messageId, text: "Fixture user message", promptContext: userContext }
   const denied = await request(`${sessionPath}/prompt`, turn)
   assert.equal(denied.status, 503)
@@ -144,10 +163,17 @@ test("cold managed chat settles its native model and keeps private turn context 
   assert.deepEqual(modelRequests, [])
 
   redirectContext = false
-  const receipts = await Promise.all([request(`${sessionPath}/prompt`, turn), request(`${sessionPath}/prompt`, turn)])
-  const sendResults = await Promise.all(receipts.map(publicJSON))
-  assert.equal(sendResults.filter(receipt => receipt.alreadyPresent === true).length, 1)
-  assert.ok(sendResults.some(receipt => receipt.data?.id === messageId))
+  try {
+    const receipts = await Promise.all([request(`${sessionPath}/prompt`, turn), request(`${sessionPath}/prompt`, turn)])
+    const sendResults = await Promise.all(receipts.map(publicJSON))
+    assert.equal(sendResults.filter(receipt => receipt.alreadyPresent === true).length, 1)
+    assert.ok(sendResults.some(receipt => receipt.data?.id === messageId))
+    const live = await request(livePath)
+    assert.equal(live.headers.get("cache-control"), "no-store")
+    assert.equal((await publicJSON(live)).reply?.text, "Fixture reply")
+  } finally {
+    finishReply.resolve()
+  }
   async function transcript() {
     const until = Date.now() + 15_000
     for (;;) {

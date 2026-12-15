@@ -1,6 +1,60 @@
 import { clickTarget, pressKey, typeText } from '../../../evals/packages/cdp/src/input.ts'
 import { waitFor } from '../../../evals/packages/behaviors/src/desktop.ts'
 
+async function checkStreaming(page, views, selector) {
+  const prompt = 'Stream the parity sample'
+  const final = 'First sample arrives before the final sample.'
+  const timeout = 15000
+  const measurements = {
+    desktop: { firstPartialMs: null, finalMs: null },
+    web: { firstPartialMs: null, finalMs: null },
+  }
+  const failed = reason => ({ status: 'not verified', reason, measurements })
+  const sendButtons = views.map(view => view.getByRole('button', { name: 'Run task', exact: true }))
+  try {
+    await page.bringToFront()
+    await views[1].locator('[data-composer-editor]:visible').first().click({ timeout })
+    await page.keyboard.insertText(prompt)
+  } catch {
+    return failed('Web composer unavailable')
+  }
+
+  const started = performance.now()
+  const observations = views.flatMap((view, index) => {
+    const timing = index === 0 ? measurements.desktop : measurements.web
+    return [
+      ['firstPartialMs', /^First sample$/],
+      ['finalMs', /^First sample arrives before the final sample\.$/],
+    ].map(async ([field, text]) => {
+      try {
+        await view.locator(`${selector}:visible`).filter({ hasText: text }).first().waitFor({ timeout })
+        timing[field] = Math.round(performance.now() - started)
+      } catch {
+        // Leave the missed observation null without losing the other window's timings.
+      }
+    })
+  })
+  const [sent] = await Promise.allSettled([sendButtons[1].click({ timeout }), ...observations])
+  if (sent.status === 'rejected') return failed('Web send failed')
+  for (const { firstPartialMs, finalMs } of Object.values(measurements)) {
+    if (finalMs === null) return failed('Final prose missing')
+    if (firstPartialMs === null || firstPartialMs >= finalMs) return failed('Partial prose not seen before final prose')
+  }
+
+  try {
+    await Promise.all(sendButtons.map(send => send.waitFor({ timeout })))
+    const ids = await Promise.all(views.map(view => view.locator(selector).evaluateAll((nodes, text) => {
+      const replies = nodes.filter(node => node.textContent.includes(text))
+      if (replies.length !== 1 || replies[0].textContent.trim() !== text) return null
+      return replies[0].closest('[data-message-role="assistant"][data-message-id]')?.dataset.messageId
+    }, final)))
+    if (!/^msg_[\w-]+$/.test(ids[0] ?? '') || ids[0] !== ids[1]) return failed('Final prose count or native ID mismatch')
+  } catch {
+    return failed('Final prose verification failed')
+  }
+  return { status: 'passed', measurements }
+}
+
 export async function checkPair(desktop, page) {
   const prompt = 'hi'
   const reply = 'Echo: hi'
@@ -82,7 +136,8 @@ export async function checkPair(desktop, page) {
       }
       measurements.push({ userMs, replyMs })
     }
-    return { local, cloud, sync: 'passed', measurements }
+    const streaming = await checkStreaming(page, views, selector)
+    return { local, cloud, sync: 'passed', measurements, streaming }
   } catch (error) {
     return { local, cloud, sync: 'not verified', reason: error.name }
   } finally {

@@ -4,9 +4,13 @@ import {
   cloudChatComposerSchema,
   cloudChatComputersSchema,
   cloudChatListSchema,
+  cloudChatLiveCursorSchema,
+  cloudChatLiveReplySchema,
   cloudChatRunsSchema,
   cloudChatSchema,
+  cloudChatSessionIdSchema,
   type CloudChat,
+  type CloudChatLiveReply,
   type CloudChatRuns,
   memberSessionListResponseSchema,
   remoteSessionStreamSnapshotEventSchema,
@@ -190,6 +194,7 @@ export const CLOUD_MCP_SYNC_MARKER_STORAGE_KEY = "openwork.den.mcp.sync";
 const ORG_PROXY_HEADER = "x-openwork-legacy-org-id";
 const ORG_SCOPE_HEADER = "x-openwork-org-id";
 const DEFAULT_DEN_TIMEOUT_MS = 12_000;
+const CLOUD_CHAT_LIVE_HOLD_MS = 5_000;
 const CLOUD_CHAT_FILE_TRANSFER_TIMEOUT_MS = 120_000;
 
 const BUILD_DEN_BASE_URL =
@@ -4152,6 +4157,18 @@ export function createDenClient(options: {
         method: "GET", token, organizationId: orgId, signal, cache: "no-store",
       });
       return cloudChatRunsSchema.parse(payload);
+    },
+
+    async getCloudChatLiveReply(orgId: string, sessionId: string, cursor: string, signal?: AbortSignal): Promise<CloudChatLiveReply> {
+      const id = cloudChatSessionIdSchema.parse(sessionId);
+      const position = cloudChatLiveCursorSchema.parse(cursor);
+      signal?.throwIfAborted();
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(id)}/live?cursor=${encodeURIComponent(position)}`, {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store", redirect: "error",
+        timeoutMs: CLOUD_CHAT_LIVE_HOLD_MS + DEFAULT_DEN_TIMEOUT_MS,
+      });
+      signal?.throwIfAborted();
+      return cloudChatLiveReplySchema.parse(payload);
     },
 
     async getCloudChatBinding(orgId: string, sessionId: string, signal?: AbortSignal) {

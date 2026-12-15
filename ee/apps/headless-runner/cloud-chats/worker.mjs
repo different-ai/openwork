@@ -5,6 +5,7 @@ import { nativeModel } from "./model.mjs"
 
 const sessionPattern = /^ses_[a-zA-Z0-9]{1,236}$/
 const messagePattern = /^msg_[a-zA-Z0-9_-]{1,236}$/
+const liveCursorPattern = /^[a-zA-Z0-9_-]{1,80}$/
 const encoder = new TextEncoder()
 const maxBodyBytes = 512 * 1024
 const maxPromptBodyBytes = 30 * 1024 * 1024
@@ -41,6 +42,8 @@ function routeFor(path, method) {
   }
   const runs = /^\/runs\/([^/]+)$/.exec(path)
   if (runs && sessionPattern.test(runs[1]) && method === "GET") return { kind: "runs", sessionId: runs[1] }
+  const live = /^\/live\/([^/]+)$/.exec(path)
+  if (live && sessionPattern.test(live[1]) && method === "GET") return { kind: "live", sessionId: live[1], query: ["cursor"] }
   const binding = /^\/binding\/([^/]+)$/.exec(path)
   if (binding && sessionPattern.test(binding[1]) && (method === "GET" || method === "PUT")) {
     return { kind: "binding", sessionId: binding[1] }
@@ -418,6 +421,8 @@ export class ChatCell {
       if (!route.query?.includes(key) || seen.has(key)) return error(400, "invalid_query", "Invalid Cloud chat query.")
       seen.add(key)
     }
+    const cursor = url.searchParams.get("cursor") ?? "0"
+    if (route.kind === "live" && !liveCursorPattern.test(cursor)) return error(400, "invalid_query", "Invalid Cloud chat query.")
 
     try {
       const cell = await this.#chat.get(owner)
@@ -426,9 +431,12 @@ export class ChatCell {
       const { kind, sessionId, view } = route
       if (view === "model") await this.#chat.ensureModels(cell)
       if (kind === "computers") return Response.json(await bindings.list())
-      if (["binding", "file", "runs"].includes(kind)) {
+      if (["binding", "file", "runs", "live"].includes(kind)) {
         const session = await nativeData(host, `/api/session/${sessionId}`, "record", true)
         if (session?.id !== sessionId || session.parentID != null) return notFound()
+      }
+      if (kind === "live") {
+        return Response.json(await cell.live.read(sessionId, cursor, request.signal), { headers: { "cache-control": "no-store" } })
       }
       if (kind === "file") return await readNativeAttachment(host, sessionId, route.messageId, route.index, this.ctx.storage)
       if (kind === "runs") {
