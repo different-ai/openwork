@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, realpath } from "node:fs/promises";
 import { denFetch } from "@openwork/behaviors";
+import { defaultDaytonaExec, execInSandbox } from "@openwork/hosts";
 import { queryDenDatabase, type Seed } from "@openwork/env";
 import { sessionComputerStateSchema } from "@openwork/types/computer-picker";
 import { COMPUTER_SHELL_RUNNER_CAPABILITY } from "@openwork/types/den/computers";
@@ -14,8 +15,7 @@ export async function composerComputerPickerWorld(seed: Seed) {
     env: { DEN_DEPLOYMENT: "cloud" },
     org: { name: "Picker Proof", admin: { name: "Organization owner" }, members: { member: { name: "Workspace member" } } },
   });
-  if (!den.database) throw new Error("The computer picker proof requires a disposable Den database.");
-  const database = den.database.url;
+  if (!den.database && den.placement?.kind !== "daytona") throw new Error("The computer picker proof requires a disposable Den database.");
   const orgId = await seededOrganizationId(seed, den.admin);
   if (!orgId) throw new Error("The world has no organization.");
   const member = den.members.member;
@@ -42,9 +42,24 @@ export async function composerComputerPickerWorld(seed: Seed) {
     await putDen("PUT", `/v1/computers/${device.id}/access`, choice === "allow"
       ? { choice, scope: "whole_vm", folders: ["/workspace"] }
       : { choice });
-    await queryDenDatabase(database,
-      "UPDATE remote_device SET last_seen_at = TIMESTAMPADD(MINUTE, ?, CAST(? AS DATETIME(3))) WHERE organization_id = ? AND id = ?",
-      [-minutesAgo, observedAtUtc, orgId, device.id]);
+    const sql = "UPDATE remote_device SET last_seen_at = TIMESTAMPADD(MINUTE, ?, CAST(? AS DATETIME(3))) WHERE organization_id = ? AND id = ?";
+    const values = [-minutesAgo, observedAtUtc, orgId, device.id];
+    if (den.database) await queryDenDatabase(den.database.url, sql, values);
+    else if (den.placement?.kind === "daytona") {
+      const args = Buffer.from(JSON.stringify(values)).toString("base64");
+      await execInSandbox(defaultDaytonaExec, den.placement.sandboxId, `cd /workspace && node --input-type=module - <<'JS'
+import { createRequire } from 'node:module'
+import { denEvalEnvironment } from './evals/packages/hosts/src/den-stack.ts'
+const mysql = createRequire('/workspace/ee/packages/den-db/package.json')('mysql2/promise')
+const url = new URL(denEvalEnvironment().DATABASE_URL)
+if (!['127.0.0.1', 'localhost'].includes(url.hostname) || url.pathname !== '/openwork_den') throw Error('Expected the isolated Den database')
+const db = await mysql.createConnection(url.href)
+try {
+  const [result] = await db.execute(${JSON.stringify(sql)}, JSON.parse(Buffer.from('${args}', 'base64')))
+  if (result.affectedRows !== 1) throw Error('Missing fixture device')
+} finally { await db.end() }
+JS`, { timeoutMs: 30000, context: "set activity time on the disposable picker fixture" });
+    }
     return device;
   }
   const observedAtUtc = new Date().toISOString().slice(0, 23).replace("T", " ");
