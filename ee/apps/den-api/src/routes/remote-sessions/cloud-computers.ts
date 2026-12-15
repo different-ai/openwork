@@ -1,6 +1,8 @@
 import {
   cloudChatBindingSchema,
   cloudChatComputersSchema,
+  cloudChatSharedFileRequestSchema,
+  cloudChatSharedFileSchema,
   cloudChatSelectionSchema,
   cloudChatSessionIdSchema,
 } from "@openwork/types/den/remote-sessions"
@@ -97,6 +99,22 @@ export function registerCloudComputerRoutes<T extends { Variables: Partial<Organ
     orgMemberRoute(), requireFeature("cloudChats"), requireFeature("computers"), paramValidator(paramsSchema), jsonValidator(cloudChatSelectionSchema),
     (c) => run(c.get("organizationContext"), `/binding/${encodeURIComponent(c.req.valid("param").sessionId)}`, cloudChatBindingSchema, {
       method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(c.req.valid("json")),
+      signal: c.req.raw.signal,
+    }),
+  )
+
+  app.post(
+    "/v1/cloud/chats/:sessionId/computer/file",
+    describeMemberRoute({
+      tags: ["Cloud"], summary: "Read a text file from the Cloud chat's selected Computer", "x-mcp": false,
+      description: "Returns a UTF-8 text file from the folder shared with this chat so the member can preview it. Pass the current selection’s revision.",
+      responses: { 200: jsonResponse("The file path and contents.", cloudChatSharedFileSchema), ...commonResponses },
+    }),
+    orgMemberRoute(), requireFeature("cloudChats"), requireFeature("computers"), paramValidator(paramsSchema), jsonValidator(cloudChatSharedFileRequestSchema),
+    (c) => run(c.get("organizationContext"), `/binding/${encodeURIComponent(c.req.valid("param").sessionId)}/file`, cloudChatSharedFileSchema, {
+      method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(c.req.valid("json")),
       signal: c.req.raw.signal,

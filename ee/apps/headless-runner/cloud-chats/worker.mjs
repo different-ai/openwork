@@ -4,6 +4,7 @@ import { DurableChat, isChatOwner } from "./durable-chat.mjs"
 import { nativeModel } from "./model.mjs"
 import { nativeRouteFor } from "./native-routes.mjs"
 import { publicEventStream } from "./event-stream.mjs"
+import { readSharedFile } from "./shared-file.mjs"
 
 const sessionPattern = /^ses_[a-zA-Z0-9]{1,236}$/
 const messagePattern = /^msg_[a-zA-Z0-9_-]{1,236}$/
@@ -54,6 +55,8 @@ function routeFor(path, method) {
   if (binding && sessionPattern.test(binding[1]) && (method === "GET" || method === "PUT")) {
     return { kind: "binding", sessionId: binding[1] }
   }
+  const shared = /^\/binding\/([^/]+)\/file$/.exec(path)
+  if (shared && sessionPattern.test(shared[1]) && method === "POST") return { kind: "sharedFile", sessionId: shared[1] }
   if (method === "GET" && ["/api/model", "/api/model/default"].includes(path)) return { kind: "native", view: "model" }
   if (method === "GET" && ["/api/info", "/api/session/active"].includes(path)) return { kind: "native" }
   if (path === "/api/session") {
@@ -534,7 +537,7 @@ export class ChatCell {
       if (!memberKinds.has(kind) && request.headers.get("x-openwork-chat-surface") === memberSurface) {
         return await this.#member(cell, route, request, url)
       }
-      if (["binding", "file", "runs", "live"].includes(kind)) {
+      if (["binding", "sharedFile", "file", "runs", "live"].includes(kind)) {
         const session = await nativeData(host, `/api/session/${sessionId}`, "record", true)
         if (session?.id !== sessionId || session.parentID != null) return notFound()
       }
@@ -548,6 +551,11 @@ export class ChatCell {
           await this.#reconcile(cell, sessionId)
           return Response.json({ conversation, ...await runs.list(sessionId) })
         })
+      }
+      if (kind === "sharedFile") {
+        const { path, revision } = await jsonBody(request, ["path", "revision"])
+        if (typeof path !== "string" || !isRevision(revision)) throw invalidBody()
+        return Response.json(await readSharedFile(bindings, sessionId, revision, path, request.signal), { headers: { "cache-control": "no-store" } })
       }
       if (kind === "binding") {
         if (method === "GET") return Response.json({ ...await bindings.get(sessionId), approval: await bindings.approval(sessionId) })

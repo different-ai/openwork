@@ -84,6 +84,14 @@ The shield in the composer switches the chat to **Ask before actions**, which pa
 
 Approval appears inside the composer. The request names the Computer and path, with **Deny** and **Allow once**. The decision applies only to the current request.
 
+### Open a file from the chat
+
+Click a file name in a reply to open it beside the chat. The file is read live from the selected Computer, so **Reload** shows what is on disk now. A web page opens running: its own stylesheets and scripts from the shared folder are inlined and the page runs in a sandboxed frame, with **Preview** and **Code** views. Markdown renders as a document and other text opens as code.
+
+Only the member who owns the chat can open files, only from the folder shared with that chat, and only as UTF-8 text up to 128 KB. A path outside the shared folder, a stale Computer selection and a missing file are refused with a plain message. Images, PDFs and Office files do not open from a Computer yet.
+
+![A landing page running beside the chat after its button was clicked](./file-preview.png)
+
 ![A one-time read in the Cloud composer](./read-approval.png)
 
 [Approval at phone width](./read-approval-mobile.png)

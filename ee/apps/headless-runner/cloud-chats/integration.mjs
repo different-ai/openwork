@@ -278,6 +278,19 @@ test("Den Cloud chat preserves private run history and immutable Computer select
   assert.deepEqual(requireStatus(await first("PUT", bindingPath, { computerId: "studio", revision: studio.revision, approval: "ask" }), 200, "switch back to Ask"), studio)
   t.diagnostic("In Auto, Studio read the shared note with no approval and the same selection revision; Ask before actions restored per-call approval.")
 
+  const filePath = `${bindingPath}/file`
+  assert.deepEqual(requireStatus(await first("POST", filePath, { path: "notes.txt", revision: studio.revision }), 200, "open a shared file by name"),
+    { path: notePath, content: (await second("POST", filePath, { path: notePath, revision: studio.revision })).body.content })
+  assert.ok(requireStatus(await first("POST", filePath, { path: notePath, revision: studio.revision }), 200, "open a shared file").content.includes(deniedMarker),
+    "The member must see the selected Computer's current file")
+  requireStatus(await first("POST", filePath, { path: "/etc/passwd", revision: studio.revision }), 403, "refuse a file outside the shared folder")
+  requireStatus(await first("POST", filePath, { path: "../notes.txt", revision: studio.revision }), 403, "refuse a path that leaves the shared folder")
+  requireStatus(await first("POST", filePath, { path: notePath, revision: laptop.revision }), 409, "refuse a stale selection")
+  requireStatus(await first("POST", filePath, { path: "missing.txt", revision: studio.revision }), 409, "report a missing file")
+  assert.deepEqual(await binding(), studio, "Opening files must not change the selection")
+  assert.ok(!((await load()).pendingItems ?? []).length, "Opening a file as the member must not create an approval")
+  t.diagnostic("The member opened the shared note from Studio; outside paths, a stale selection and a missing file were refused.")
+
   const revokedTurn = newId("msg")
   const revoked = await completeRead(revokedTurn, studio, "once", () => {
     assert.equal(bridge.setAllowed("studio", false), true)

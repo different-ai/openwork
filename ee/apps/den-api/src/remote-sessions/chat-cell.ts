@@ -87,7 +87,8 @@ export async function chatCellRequest(scope: Scope, path: string, init?: Request
   const download = method === "GET" && downloadPath?.[0] === path && Number(downloadPath[1]) < CLOUD_CHAT_MAX_FILES
   const bind = method === "PUT" && sessionPath?.[1] === "binding"
   const prompt = method === "POST" && /^\/api\/session\/ses_[a-zA-Z0-9]{1,236}\/prompt$/.test(path)
-  if (!read && !download && !bind && !prompt) {
+  const sharedFile = method === "POST" && /^\/binding\/ses_[a-zA-Z0-9]{1,236}\/file$/.test(path)
+  if (!read && !download && !bind && !prompt && !sharedFile) {
     return Response.json({ error: "invalid_cloud_chat_request" }, { status: 400 })
   }
   const config = cellConfig()

@@ -224,6 +224,24 @@ test("computer requests forward only the service identity and reject unrelated p
   assert.equal(downstream.mock.callCount(), 1)
 })
 
+test("a shared file read is forwarded only as a POST to the chat's own file path", async (t) => {
+  configure(t)
+  const body = JSON.stringify({ path: "index.html", revision: "rev_one" })
+  const downstream = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, `${env.OPENWORK_CHAT_CELL_URL}/binding/${chat.sessionId}/file`)
+    assert.equal(init.method, "POST")
+    assert.equal(init.body, body)
+    headers(init, "org_fixture:user_one")
+    return Response.json({ path: "/shared/index.html", content: "<h1>Hi</h1>" })
+  })
+  assert.equal((await chatCellRequest(scope, `/binding/${chat.sessionId}/file`, { method: "POST", body })).status, 200)
+  for (const [path, method] of [[`/binding/${chat.sessionId}/file`, "GET"], [`/binding/${chat.sessionId}/file`, "PUT"],
+    [`/binding/${chat.sessionId}/file/extra`, "POST"], [`/binding/${chat.sessionId}/file?path=/etc/passwd`, "POST"], [`/binding/${chat.sessionId}`, "POST"]]) {
+    assert.equal((await chatCellRequest(scope, path, { method, ...(method === "GET" ? {} : { body }) })).status, 400, `${method} ${path}`)
+  }
+  assert.equal(downstream.mock.callCount(), 1)
+})
+
 test("missing config and non-loopback config never contact a VM or another endpoint", async (t) => {
   configure(t, { OPENWORK_CHAT_CELL_URL: "http://192.0.2.1:8787", OPENWORK_CHAT_CELL_TOKEN: undefined })
   const downstream = t.mock.method(globalThis, "fetch", async () => assert.fail("network was called"))

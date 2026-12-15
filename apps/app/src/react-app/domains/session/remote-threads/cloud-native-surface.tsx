@@ -1,10 +1,12 @@
-import { useMemo } from "react"
+import { useCallback, useMemo, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 
 import { createClientV2 } from "@/app/lib/opencode-v2-adapter"
 import { CloudFileRenderer } from "@/components/chat/message-list"
 import { cloudEngineFetchFor } from "@/react-app/kernel/cloud-engine"
 import { useCloudEngine } from "@/react-app/kernel/cloud-engine-registration"
+import { usePlatform } from "@/react-app/kernel/platform"
+import type { OpenTarget } from "../artifacts/open-target"
 import { ConfirmCloudFiles } from "../chat/cloud-workspace-files"
 import { SessionHeaderComputerContent } from "../surface/composer/session-computer-header"
 import { sessionHistoryRuntimeOwner, useSessionHistoryRuntimeOwners } from "../surface/session-history"
@@ -14,6 +16,7 @@ import { useSessionInteractions } from "../sync/use-session-interactions"
 import { CloudChatApprovalMenu } from "./cloud-chat-approval-menu"
 import { CloudChatComputerPicker } from "./cloud-chat-computer-picker"
 import { CloudFileChip } from "./cloud-file-chip"
+import { CloudFilePane } from "./cloud-file-pane"
 import { useRemoteHelperScope } from "./use-remote-helper-scope"
 import { useCloudSurfaceProps } from "./use-cloud-surface-props"
 
@@ -64,8 +67,15 @@ function ConnectedCloudSurface({ engine, sessionId, ...props }: CloudNativeSurfa
   const historyOwner = sessionHistoryRuntimeOwner({ draftScope: props.scope, opencodeBaseUrl: baseUrl, runtimeWorkspaceId: workspaceId })
   useSessionHistoryRuntimeOwners(useMemo(() => [{ owner: historyOwner, authToken: token }], [historyOwner, token]))
   const { surface, selection, busy, unavailable, fileReview, finishReview, mount } = useCloudSurfaceProps({ ...props, workspaceId, baseUrl, sessionId, client })
+  const platform = usePlatform()
+  const [openFile, setOpenFile] = useState<OpenTarget | null>(null)
+  const openTarget = useCallback((target: OpenTarget) => {
+    if (target.kind === "url") platform.openLink(target.value)
+    else if (target.kind === "file") setOpenFile(target)
+  }, [platform])
   return (
-    <div ref={mount} className="flex h-full min-h-0 min-w-0 flex-col" data-cloud-native-surface={sessionId}>
+    <div className="flex h-full min-h-0 min-w-0">
+    <div ref={mount} className={openFile ? "hidden h-full min-h-0 min-w-0 flex-1 flex-col md:flex" : "flex h-full min-h-0 min-w-0 flex-1 flex-col"} data-cloud-native-surface={sessionId}>
       <CloudFileRenderer.Provider value={CloudFileChip}>
         <SessionHeaderComputerContent>
           <CloudChatComputerPicker selection={selection} busy={busy} unreachable={unavailable} />
@@ -73,8 +83,14 @@ function ConnectedCloudSurface({ engine, sessionId, ...props }: CloudNativeSurfa
         {fileReview ? <ConfirmCloudFiles paths={fileReview.paths} close={() => finishReview(false)} send={() => finishReview(true)} /> : null}
         <ReactSessionRuntime workspaceId={workspaceId} sessionId={sessionId} opencodeBaseUrl={baseUrl} openworkToken={token} onSessionUpdated={props.onSessionUpdated} />
         <SessionSurface client={null} permissionScope="once" cloudRunModeControl={<CloudChatApprovalMenu selection={selection} />} workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
-          opencodeBaseUrl={baseUrl} openworkToken={token} {...surface} {...interactions} />
+          opencodeBaseUrl={baseUrl} openworkToken={token} {...surface} {...interactions} onOpenTarget={openTarget} />
       </CloudFileRenderer.Provider>
+    </div>
+    {openFile ? (
+      <div className="h-full min-h-0 w-full min-w-0 border-border md:w-1/2 md:max-w-[760px] md:border-s">
+        <CloudFilePane key={openFile.id} selection={selection} target={openFile} onClose={() => setOpenFile(null)} />
+      </div>
+    ) : null}
     </div>
   )
 }

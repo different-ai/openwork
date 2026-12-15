@@ -193,6 +193,18 @@ export const cloudChatBindingSchema = z.object({
 }).meta({ ref: "CloudChatBinding" })
 export type CloudChatBinding = z.infer<typeof cloudChatBindingSchema>
 
+export const cloudChatSharedFileRequestSchema = z.strictObject({
+  path: z.string().min(1).max(1024),
+  revision: cloudChatBindingRevisionSchema,
+}).meta({ ref: "CloudChatSharedFileRequest" })
+export type CloudChatSharedFileRequest = z.infer<typeof cloudChatSharedFileRequestSchema>
+
+export const cloudChatSharedFileSchema = z.object({
+  path: z.string().min(1).max(2048),
+  content: z.string().max(200_000),
+}).meta({ ref: "CloudChatSharedFile" })
+export type CloudChatSharedFile = z.infer<typeof cloudChatSharedFileSchema>
+
 /** Organization metadata key holding the ceiling. */
 export const ORGANIZATION_REMOTE_SESSION_SETTINGS_KEY = "remoteSessions"
 
