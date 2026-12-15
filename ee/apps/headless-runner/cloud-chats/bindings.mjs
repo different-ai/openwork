@@ -1,3 +1,5 @@
+import { callbackHeaders } from "./den-callback.mjs"
+
 const emptyBinding = Object.freeze({ computerId: null, revision: null, label: null, folder: null })
 const bindingKey = sessionId => `cloud-chat:binding:${sessionId}`
 const receiptKey = (sessionId, callId) => `cloud-chat:receipt:${JSON.stringify([sessionId, callId])}`
@@ -38,17 +40,18 @@ export function createBindingStore(ctx, env, owner) {
   const changing = new Set()
 
   async function request(registered, path, { body, signal } = {}) {
-    const token = registered ? env.OPENWORK_CHAT_DEN_TOKEN : env.OPENWORK_CHAT_COMPUTER_TOKEN
+    const token = env.OPENWORK_CHAT_COMPUTER_TOKEN
+    const headers = registered ? callbackHeaders(env, owner) : isId(token) && isId(owner)
+      ? { authorization: `Bearer ${token}`, "x-openwork-chat-owner": owner } : null
     const address = registered ? env.OPENWORK_CHAT_DEN_URL : env.OPENWORK_CHAT_COMPUTER_URL
-    if (!isId(token) || !isId(owner)) throw fail(503, "The Computer service is not configured.")
+    if (!headers) throw fail(503, "The Computer service is not configured.")
     const url = new URL(registered ? `${denPath}${path}` : path, bridgeURL(address))
     let response, result
     try {
       response = await fetch(url, {
         method: body === undefined ? "GET" : "POST",
         headers: {
-          Authorization: `Bearer ${token}`,
-          "X-OpenWork-Chat-Owner": owner,
+          ...headers,
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
         },
         body,

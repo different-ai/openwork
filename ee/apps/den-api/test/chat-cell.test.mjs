@@ -109,6 +109,20 @@ test("missing config and non-loopback config never contact a VM or another endpo
   assert.equal(downstream.mock.callCount(), 0)
 })
 
+test("the private chat address is valid only inside Render on the chat service port", async t => {
+  configure(t, { RENDER: "true", OPENWORK_CHAT_CELL_URL: "http://chat-workerd-test:10000" })
+  const deps = chatCellDeps(legacy)
+  assert.equal(deps.cloudAvailable(), true)
+  for (const url of ["http://other-service:10000", "http://chat-workerd-test:7000", "http://chat-workerd-test.example.org:10000", "http://chat-workerd-test:10000/path"]) {
+    process.env.OPENWORK_CHAT_CELL_URL = url
+    assert.equal(deps.cloudAvailable(), false)
+  }
+  process.env.OPENWORK_CHAT_CELL_URL = "http://chat-workerd:10000"
+  assert.equal(deps.cloudAvailable(), true)
+  delete process.env.RENDER
+  assert.equal(deps.cloudAvailable(), false)
+})
+
 test("backend failures do not expose raw responses", async (t) => {
   configure(t)
   t.mock.method(globalThis, "fetch", async () => Response.json({ message: "private upstream detail" }, { status: 503 }))

@@ -55,8 +55,8 @@ function fixture(t, config = env) {
     const source = registered ? den : bridge
     const prefix = registered ? denPath : ""
     assert.equal(origin, registered ? denEnv.OPENWORK_CHAT_DEN_URL : env.OPENWORK_CHAT_COMPUTER_URL)
-    assert.equal(init.headers.Authorization, `Bearer ${registered ? denEnv.OPENWORK_CHAT_DEN_TOKEN : env.OPENWORK_CHAT_COMPUTER_TOKEN}`)
-    assert.equal(init.headers["X-OpenWork-Chat-Owner"], owner)
+    assert.equal(new Headers(init.headers).get("authorization"), `Bearer ${registered ? denEnv.OPENWORK_CHAT_DEN_TOKEN : env.OPENWORK_CHAT_COMPUTER_TOKEN}`)
+    assert.equal(new Headers(init.headers).get("x-openwork-chat-owner"), owner)
     assert.equal(init.redirect, "manual")
     operations.push({ path: pathname, method: init.method, body: init.body && JSON.parse(init.body), signal: init.signal })
     if (pathname === `${prefix}/computers`) return source.directory()

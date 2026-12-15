@@ -29,9 +29,13 @@ async function authorizedOwner(request, env) {
   const token = env.OPENWORK_CHAT_CELL_TOKEN
   const value = request.headers.get("authorization")
   const owner = request.headers.get("x-openwork-chat-owner")
-  if (!token || !value?.startsWith("Bearer ") || !ownerPattern.test(owner ?? "")) return null
-  const [received, expected] = await Promise.all([value.slice(7), token].map(input =>
-    crypto.subtle.digest("SHA-256", encoder.encode(input))))
+  if (!value?.startsWith("Bearer ") || !ownerPattern.test(owner ?? "")) return null
+  const digest = env.OPENWORK_CHAT_CELL_DIGEST
+  if (digest && (token || !/^[0-9a-f]{64}$/.test(digest) || !env.OPENWORK_CHAT_ORG_ID || owner.split(":")[0] !== env.OPENWORK_CHAT_ORG_ID)) return null
+  if (!digest && !token) return null
+  const received = await crypto.subtle.digest("SHA-256", encoder.encode(value.slice(7)))
+  const expected = digest ? Uint8Array.from(digest.match(/../g), byte => parseInt(byte, 16))
+    : await crypto.subtle.digest("SHA-256", encoder.encode(token))
   return crypto.subtle.timingSafeEqual(received, expected) ? owner : null
 }
 
