@@ -156,8 +156,59 @@ export const connectorsDiagnosticsSchema = z.strictObject({
 })
 export type ConnectorsDiagnostics = z.infer<typeof connectorsDiagnosticsSchema>
 
+export const databaseCompatibilityReasonSchema = z.enum([
+  "non_mysql_engine", "non_utc_session_timezone", "non_utf8mb4_encoding",
+])
+
+export const databaseCharsetSchema = z.enum([
+  "armscii8", "ascii", "big5", "binary", "cp1250", "cp1251", "cp1256", "cp1257",
+  "cp850", "cp852", "cp866", "cp932", "dec8", "eucjpms", "euckr", "gb18030", "gb2312", "gbk",
+  "geostd8", "greek", "hebrew", "hp8", "keybcs2", "koi8r", "koi8u", "latin1", "latin2",
+  "latin5", "latin7", "macce", "macroman", "sjis", "swe7", "tis620", "ucs2", "ujis",
+  "utf16", "utf16le", "utf32", "utf8", "utf8mb3", "utf8mb4",
+])
+export const databaseCollationSchema = z.enum([
+  "ascii_general_ci", "ascii_bin", "binary", "latin1_swedish_ci", "latin1_general_ci",
+  "latin1_general_cs", "latin1_bin", "utf8_general_ci", "utf8_unicode_ci", "utf8_bin",
+  "utf8mb3_general_ci", "utf8mb3_unicode_ci", "utf8mb3_unicode_520_ci", "utf8mb3_bin",
+  "utf8mb4_general_ci", "utf8mb4_unicode_ci", "utf8mb4_unicode_520_ci", "utf8mb4_bin",
+  "utf8mb4_0900_ai_ci", "utf8mb4_0900_as_ci", "utf8mb4_0900_as_cs", "utf8mb4_0900_bin",
+  "utf8mb4_uca1400_ai_ci", "utf8mb4_uca1400_ai_cs", "utf8mb4_uca1400_as_ci", "utf8mb4_uca1400_as_cs",
+  "uca1400_ai_ci", "uca1400_ai_cs", "uca1400_as_ci", "uca1400_as_cs",
+])
+
+export const databaseSessionTimeZoneSchema = z.string().max(40).refine((value) => {
+  if (value.trim() !== value) return false
+  if (value === "UTC" || value === "SYSTEM") return true
+  if (/^[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00)$/.test(value)) return true
+  if (!/^[A-Za-z]+(?:\/[A-Za-z0-9_+-]+)+$/.test(value)) return false
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: value })
+    return true
+  } catch {
+    return false
+  }
+})
+
+export const databaseCompatibilitySchema = z.strictObject({
+  engine: z.enum(["mysql", "mariadb", "other", "unknown"]),
+  version: z.string().regex(/^\d{1,3}\.\d{1,3}\.\d{1,3}$/).nullable(),
+  sessionTimeZone: databaseSessionTimeZoneSchema.nullable(),
+  isUtc: z.boolean().nullable(),
+  databaseCharset: databaseCharsetSchema.nullable(),
+  databaseCollation: databaseCollationSchema.nullable(),
+  connectionCharset: databaseCharsetSchema.nullable(),
+  nonUtf8mb4ColumnCount: z.number().int().nonnegative().nullable(),
+  status: z.enum(["ok", "warning", "unknown"]),
+  reasons: z.array(databaseCompatibilityReasonSchema).max(3),
+})
+export type DatabaseCompatibility = z.infer<typeof databaseCompatibilitySchema>
+
 export const installationDiagnosticsSchema = z.discriminatedUnion("access", [
-  z.strictObject({ access: z.literal("operator"), server: denServerFactsSchema, services: deploymentServiceReadinessSchema }),
+  z.strictObject({
+    access: z.literal("operator"), server: denServerFactsSchema, services: deploymentServiceReadinessSchema,
+    databaseCompatibility: databaseCompatibilitySchema.optional(),
+  }),
   z.strictObject({ access: z.literal("managed") }),
   z.strictObject({ access: z.literal("locked"), reason: z.literal("installation_admin_required") }),
 ])
@@ -168,6 +219,7 @@ export const diagnosticsAttentionCodeSchema = z.enum([
   "desktop_startup_failures",
   "connector_slack_token_rejected", "connector_slack_not_installed", "connector_google_api_disabled",
   "service_misconfigured", "service_unreachable",
+  ...databaseCompatibilityReasonSchema.options,
 ])
 export type DiagnosticsAttentionCode = z.infer<typeof diagnosticsAttentionCodeSchema>
 

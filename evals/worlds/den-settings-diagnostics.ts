@@ -16,6 +16,7 @@ function memberId(body: unknown): string {
 
 export function localSettingsDiagnostics(seed: Seed) { return settingsDiagnostics(seed, "self_hosted"); }
 export function cloudSettingsDiagnostics(seed: Seed) { return settingsDiagnostics(seed, "cloud"); }
+export function databaseCompatibilityDiagnostics(seed: Seed) { return settingsDiagnostics(seed, "self_hosted", true); }
 
 /** What real desktop apps send after launch: three connected launches and one that failed on the certificate. */
 export function desktopLaunches(now = Date.now()): DesktopStartupReport[] {
@@ -41,7 +42,7 @@ async function report(seed: Seed, session: DenSession, launch: DesktopStartupRep
 }
 
 /** Real sessions, membership, ownership transfer, reports and UI; only external service health is mocked. */
-async function settingsDiagnostics(seed: Seed, deployment: "cloud" | "self_hosted") {
+async function settingsDiagnostics(seed: Seed, deployment: "cloud" | "self_hosted", databaseCompatibility = false) {
   const stack = new AsyncDisposableStack();
   try {
     const fixture = stack.use(await healthFixture());
@@ -53,6 +54,7 @@ async function settingsDiagnostics(seed: Seed, deployment: "cloud" | "self_hoste
       },
       env: {
         DEN_DEPLOYMENT: deployment,
+        ...(databaseCompatibility ? { DEN_FEATURE_DATABASE_COMPATIBILITY_DIAGNOSTICS: "true" } : {}),
         GATEWAY_ENABLED: "false", GATEWAY_PROXY_BASE_URL: "", GATEWAY_PUBLIC_BASE_URL: "",
         DEN_HEADLESS_RUNNER_URL: fixture.url,
         DEN_HEADLESS_RUNNER_TOKEN: "readiness-fixture-service-token-not-production",

@@ -1,9 +1,10 @@
 "use client";
 
-import { Laptop, Lock, Plug, Waypoints } from "lucide-react";
+import { Database, Laptop, Lock, Plug, Waypoints } from "lucide-react";
 import type {
   ConnectorCheck,
   ConnectorsDiagnostics,
+  DatabaseCompatibility,
   DesktopDiagnostics,
   OrgDiagnostics,
   ProviderCheck,
@@ -28,6 +29,7 @@ import {
   CONNECTOR_REASON_COPY,
   CONNECTOR_STATE_LABELS,
   CONNECTOR_STATE_TONES,
+  DATABASE_COMPATIBILITY_COPY,
   DESKTOP_COPY,
   DESKTOP_REASON_BADGES,
   DESKTOP_REASON_DETAILS,
@@ -344,12 +346,37 @@ function ConnectorRows({ connectors, ...props }: { connectors: ConnectorsDiagnos
   );
 }
 
+function DatabaseCompatibilityRow({ summary }: { summary: DatabaseCompatibility }) {
+  const copy = DATABASE_COMPATIBILITY_COPY;
+  const code = (value: string | number | null) => value === null ? copy.unknown : <DiagnosticsCode>{value}</DiagnosticsCode>;
+  const engine = copy.engineLabels[summary.engine];
+  return (
+    <DiagnosticsRow
+      id={diagnosticsRowId("installation", "database-compatibility")}
+      testId="diagnostics-database-compatibility"
+      lead={<Icon icon={Database} />}
+      name={copy.title}
+      state={<DiagnosticsBadge tone={summary.status === "warning" ? "warning" : "neutral"}>{copy.status[summary.status]}</DiagnosticsBadge>}
+    >
+      <DiagnosticsFacts facts={[
+        { label: copy.engine, value: summary.version ? `${engine} ${summary.version}` : engine },
+        { label: copy.sessionTimeZone, value: code(summary.sessionTimeZone) },
+        { label: copy.databaseCharset, value: code(summary.databaseCharset) },
+        { label: copy.databaseCollation, value: code(summary.databaseCollation) },
+        { label: copy.connectionCharset, value: code(summary.connectionCharset) },
+        { label: copy.nonUtf8mb4ColumnCount, value: code(summary.nonUtf8mb4ColumnCount) },
+      ]} />
+    </DiagnosticsRow>
+  );
+}
+
 export function InstallationSection({ report, now }: SectionProps) {
   const installation = report.installation;
   if (installation.access === "operator") {
     return (
       <DiagnosticsSection id="diagnostics-installation" title={SECTION_TITLES.installation} scope={INSTALLATION_COPY.selfHosted} testId="diagnostics-installation">
         <InstallationRows readiness={installation.services} server={installation.server} now={now} />
+        {installation.databaseCompatibility ? <DatabaseCompatibilityRow summary={installation.databaseCompatibility} /> : null}
       </DiagnosticsSection>
     );
   }

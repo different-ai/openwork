@@ -67,6 +67,19 @@ export const INSTALLATION_COPY = {
   lockedSub: "Ask whoever set up OpenWork for your organization",
 } as const;
 
+export const DATABASE_COMPATIBILITY_COPY = {
+  title: "Database compatibility",
+  engine: "Database engine",
+  sessionTimeZone: "Session time zone",
+  databaseCharset: "Database character set",
+  databaseCollation: "Database collation",
+  connectionCharset: "Connection character set",
+  nonUtf8mb4ColumnCount: "Text columns not using utf8mb4",
+  unknown: "Unknown",
+  status: { ok: "Compatible", warning: "Needs attention", unknown: "Couldn’t verify" },
+  engineLabels: { mysql: "MySQL", mariadb: "MariaDB", other: "Other engine", unknown: "Unknown" },
+} as const;
+
 export function lockedSectionCopy(permission: string): { name: string; sub: string } {
   if (!isPermissionKey(permission)) return { name: "Requires an organization permission", sub: "Ask an organization owner or admin" };
   const label = getPermissionDefinition(permission).label;
@@ -371,6 +384,9 @@ const ATTENTION_COPY: Record<DiagnosticsAttentionCode, (item: DiagnosticsAttenti
   }),
   service_misconfigured: (item) => ({ text: `${item.subject} is misconfigured`, action: "See details" }),
   service_unreachable: (item) => ({ text: `Couldn't reach ${item.subject}`, action: "See details" }),
+  non_mysql_engine: () => ({ text: "The database engine is not MySQL", action: "See details" }),
+  non_utc_session_timezone: () => ({ text: "The database session is not set to UTC", action: "See details" }),
+  non_utf8mb4_encoding: () => ({ text: "Some database text settings or columns do not use utf8mb4", action: "See details" }),
 };
 
 export function attentionCopy(item: DiagnosticsAttention): AttentionCopy {
