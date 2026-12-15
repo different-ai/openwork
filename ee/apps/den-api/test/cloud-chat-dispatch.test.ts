@@ -2,7 +2,8 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import type { ComputerExecution, ComputerToolCall, ListedComputer } from "@openwork/types/den/computers"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
-import { createCloudChatDispatch } from "../src/computers/cloud-chat-dispatch.js"
+import { createCloudChatDispatch, managedWorkspace } from "../src/computers/cloud-chat-dispatch.js"
+import { ManagedSandboxFailure, type ManagedSandbox } from "../src/computers/managed-sandbox.js"
 import type { CloudActor } from "../src/remote-sessions/cloud-actor.js"
 
 const actor: CloudActor = {
@@ -103,4 +104,48 @@ test("unknown execution remains unknown and is never automatically followed or r
   await assert.rejects(dispatch.dispatchChatComputer(actor, { ...base, folder, call: readCall }), { code: "outcome_unknown" })
   assert.equal(calls.length, 1)
   assert.deepEqual(followed, [])
+})
+
+test("the managed sandbox is listed only when configured and runs in the member's own workspace", async () => {
+  const executed: Array<{ workspace: string; call: ComputerToolCall }> = []
+  const managed: ManagedSandbox = {
+    execute: async ({ workspace, call }) => {
+      executed.push({ workspace, call })
+      return { output: "managed output", truncated: false }
+    },
+  }
+  const services = {
+    cloudChatSource: (memberId: CloudActor["memberId"]) => ({ id: sourceId, computer: { id: sourceId, kind: "cloud_sandbox" as const, provider: "other" as const, label: "Cloud chats", ownerMemberId: memberId, availability: "online" as const } }),
+    listComputers: async () => ({ self: null, computers: [target()] }),
+    runComputerTool: async () => assert.fail("The managed sandbox must not use a registered Computer"),
+    followComputerCommand: async () => assert.fail("The managed sandbox must not use a registered Computer"),
+  }
+  const call = { sessionId: "ses_fixture", revision: "selection-1", callId: "call-1", computerId: "managed", folder: "/shared", call: readCall }
+
+  const off = createCloudChatDispatch(services)
+  assert.deepEqual((await off.listChatComputers(actor)).computers.map(({ id }) => id), [targetId])
+  await assert.rejects(off.dispatchChatComputer(actor, call), { status: 403, code: "computer_not_allowed" })
+  const unset = createCloudChatDispatch({ ...services, managedSandbox: () => null })
+  assert.deepEqual((await unset.listChatComputers(actor)).computers.map(({ id }) => id), [targetId])
+  await assert.rejects(unset.dispatchChatComputer(actor, call), { status: 403, code: "computer_not_allowed" })
+
+  const on = createCloudChatDispatch({ ...services, managedSandbox: () => managed })
+  const { computers } = await on.listChatComputers(actor)
+  assert.deepEqual(computers[0], { id: "managed", label: "Cloud sandbox", kind: "cloud_sandbox", online: true, folder: "/shared" })
+  assert.deepEqual(computers.map(({ id }) => id), ["managed", targetId])
+  assert.equal(executed.length, 0)
+  assert.deepEqual(await on.dispatchChatComputer(actor, call), { output: "managed output", truncated: false })
+  assert.deepEqual(executed, [{ workspace: `${actor.organizationId}/${actor.memberId}`, call: readCall }])
+  assert.equal(managedWorkspace({ ...actor, memberId: createDenTypeId("member") }) === managedWorkspace(actor), false)
+
+  await assert.rejects(on.dispatchChatComputer(actor, { ...call, call: { tool: "read", input: { path: "/etc/passwd" } } }), { status: 403, code: "folder_not_shared" })
+  await assert.rejects(on.dispatchChatComputer(actor, { ...call, call: { tool: "shell", input: { command: "ls", cwd: "/etc" } } }), { status: 403, code: "folder_not_shared" })
+  await assert.rejects(on.dispatchChatComputer(actor, { ...call, folder: `/shared/${"a".repeat(64)}` }), { status: 400 })
+  await assert.rejects(on.dispatchChatComputer(actor, { ...call, computerId: targetId }), { status: 400 })
+  assert.equal(executed.length, 1)
+
+  const failing = createCloudChatDispatch({ ...services, managedSandbox: () => ({
+    execute: async () => { throw new ManagedSandboxFailure(409, "workspace_too_large", "Too large.") },
+  }) })
+  await assert.rejects(failing.dispatchChatComputer(actor, call), { status: 409, code: "workspace_too_large", message: "Too large." })
 })

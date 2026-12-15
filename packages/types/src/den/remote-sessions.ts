@@ -171,7 +171,7 @@ export const cloudChatComputersSchema = z.object({
     label: z.string(),
     online: z.boolean(),
     folder: z.string(),
-    kind: z.enum(["member_machine", "local_sandbox"]).optional(),
+    kind: z.enum(["member_machine", "local_sandbox", "cloud_sandbox"]).optional(),
   })),
 }).meta({ ref: "CloudChatComputers" })
 export type CloudChatComputers = z.infer<typeof cloudChatComputersSchema>
