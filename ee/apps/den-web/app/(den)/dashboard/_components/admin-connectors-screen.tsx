@@ -18,7 +18,8 @@ import { LibraryCompactRow, LibraryCompactSection, LibraryCompactSkeleton, Libra
 import { DenButton } from "../../_components/ui/button";
 import { connectorNeedsFirstCheck, connectorReadinessState, connectorReadinessNote } from "./connector-readiness";
 import { useCheckMcpConnection, useRefreshUncheckedConnections } from "./mcp-connections-data";
-import { getOrgAccessFlags } from "../../_lib/den-org";
+import { getOrgAccessFlags, orgFeatureEnabled } from "../../_lib/den-org";
+import { ConnectorRequestInbox } from "./connector-request-inbox";
 import { connectorSetupUnfinished, finishSetupHref } from "./admin-connectors";
 import { type ExternalMcpConnection, isNativeProviderConnectionId, useDeleteMcpConnection, useMcpConnections } from "./mcp-connections-data";
 import { WrittenRulesCard } from "./tool-permissions/written-rules";
@@ -52,7 +53,8 @@ export function AdminConnectorsScreen() {
   const usable = useMcpConnections("usable");
   const deleteConnection = useDeleteMcpConnection();
   const checkConnection = useCheckMcpConnection();
-  const canCheck = orgContext ? getOrgAccessFlags(orgContext.currentMember.role, orgContext.currentMember.isOwner, orgContext.currentMember.permissions).canManageConnections : false;
+  const access = orgContext ? getOrgAccessFlags(orgContext.currentMember.role, orgContext.currentMember.isOwner, orgContext.currentMember.permissions) : null;
+  const canCheck = access?.canManageConnections === true;
   const prefetchCatalog = usePrefetchConnectorCatalog();
   const [query, setQuery] = useState("");
   const viewerId = orgContext?.currentMember.id ?? null;
@@ -170,6 +172,10 @@ export function AdminConnectorsScreen() {
           </div>
         )}
       </div>
+
+      {orgContext && canCheck && access?.canViewAllConnections && orgFeatureEnabled(orgContext, "onboardingImprovement") && (
+        <ConnectorRequestInbox key={`${orgContext.organization.id}:${orgContext.currentMember.id}`} context={orgContext} orgSlug={orgSlug} connections={connections.data ?? []} />
+      )}
 
       {connections.error ? (
         <p role="alert" className="border-y border-[var(--den-list-line)] py-4 text-[13px] text-[var(--ow-danger)]">

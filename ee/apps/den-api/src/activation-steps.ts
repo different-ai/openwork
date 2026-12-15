@@ -44,6 +44,7 @@ export function computeActivationState(facts: ActivationFacts): ActivationState 
         return {
           id,
           done,
+          applicable: canInvite,
           ...(done ? { detail: `${joined} joined, ${pending} invited` } : {}),
           ...(!done && !canInvite ? { lockedReason: `${owner(facts)} can invite people` } : {}),
           ...(optional ? { optional: true } : {}),
@@ -63,7 +64,12 @@ export function computeActivationState(facts: ActivationFacts): ActivationState 
               : !canConfigure
                 ? "Your team manages models"
                 : null
-        return { id, done, ...(detail ? { detail } : {}) }
+        return {
+          id,
+          done,
+          applicable: canConfigure || reportedOnDevice || addedProviderName !== null || orgProvided,
+          ...(detail ? { detail } : {}),
+        }
       }
       case "gateway_provider": {
         const done = facts.gateway.hasProvider

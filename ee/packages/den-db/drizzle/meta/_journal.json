@@ -1793,6 +1793,13 @@
       "when": 1796965265104,
       "tag": "0256_record_permissions",
       "breakpoints": true
+    },
+    {
+      "idx": 257,
+      "version": "5",
+      "when": 1797289224818,
+      "tag": "0257_connector_access_requests",
+      "breakpoints": true
     }
   ]
 }
