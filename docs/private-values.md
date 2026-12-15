@@ -162,10 +162,9 @@ longer approval is available, "Allow once" is the only approval button.
 Receipts record the last 50 decisions in this chat during this app session.
 They are not saved with the conversation. A receipt names what was used and
 where, or says the value was not used. A reported failure adds "(it did not
-finish)". The end of the transcript lists only the receipts that still need
-the member: a use under an admin rule, a block, a decline, or one whose action
-was taken. A use the member approved adds no line there; the keys pill counts
-it.
+finish)". Open the key beside the composer for recent decisions and their
+controls. Neither the transcript nor expanded steps show private input rows.
+The count is active access, not the number of requests or one-time inputs.
 
 | Decision | What the receipt says | Action |
 | --- | --- | --- |
@@ -183,7 +182,18 @@ switch is available only when the rules for programs allow at least a chat
 approval. Each use is checked again. Hands-off never covers a new website,
 hidden characters or a needed paste. It does not approve page fills or requests.
 
-![Receipts at the end of the transcript and the keys pill showing hands-off mode](private-values/receipts-and-keys.png)
+![Active access and recent private input activity under the composer key](private-values/input-pill.png)
+
+## Private input
+
+Use the ordinary signed-in command, project environment or connector when it
+can do the work without revealing a value. When a missing sensitive input
+would otherwise reach the model, supply it directly from a trusted CLI to
+the receiving program or website, subject to existing rules. Do not target
+`env` with private input. If the person needs to enter a value, a simple
+manual request uses it once and clears the masked field.
+
+![One-time verification code for a website](private-values/input-page.png)
 
 ## Pasting a value
 
@@ -198,7 +208,7 @@ choose "Paste it instead" on a command row. That command is not run.
   that needs a pasted value has one.
 - **The agent learns the outcome, not the value.** Its steps say `verified`
   or `failed` for each field, as with a command.
-- **Allow for this chat.** For a value asked for by name, this choice keeps
+- **Allow for this chat.** On an authorization card that offers it, this choice keeps
   the paste in memory. A page fill finds it under the same name on the same
   origin in this chat. If the use is still allowed, no card is needed. If a
   card does appear, "Paste a different one" replaces the kept value for this
