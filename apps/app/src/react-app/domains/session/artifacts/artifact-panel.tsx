@@ -65,6 +65,7 @@ type ArtifactPanelProps = OpenTargetFileActions & {
   isLocalWorkspace?: boolean;
   readOnly?: boolean;
   runPages?: boolean;
+  tabNamesFile?: boolean;
   onClose: () => void;
 };
 
@@ -77,6 +78,7 @@ type ArtifactPanelViewProps = OpenTargetFileActions & {
   isLocalWorkspace?: boolean;
   readOnly?: boolean;
   runPages?: boolean;
+  tabNamesFile?: boolean;
   target: OpenTarget;
   onClose: () => void;
 };
@@ -91,7 +93,7 @@ export function isTextContent(target: Pick<OpenTarget, "preview" | "value">): bo
   return ["markdown", "code", "text", "sheet", "html"].includes(target.preview) && !/\.(xlsx|xls|ods)$/i.test(target.value);
 }
 
-export function ArtifactPanel({ sessionId, tab, client, workspaceId, workspaceRoot, onOpenTarget, isLocalWorkspace, readOnly, runPages, unifiedFileActionsEnabled, fileActionController, onClose }: ArtifactPanelProps) {
+export function ArtifactPanel({ sessionId, tab, client, workspaceId, workspaceRoot, onOpenTarget, isLocalWorkspace, readOnly, runPages, tabNamesFile, unifiedFileActionsEnabled, fileActionController, onClose }: ArtifactPanelProps) {
   const transcriptTargets = usePanelTabStore((state) => state.transcriptArtifactTargets[sessionId] ?? EMPTY_TRANSCRIPT_TARGETS);
   const artifactTargets = useMemo(() => transcriptTargets.filter(isCollectibleArtifactTarget), [transcriptTargets]);
   const target = tab.target ?? artifactTargets.find((item) => item.id === tab.id) ?? null;
@@ -111,6 +113,7 @@ export function ArtifactPanel({ sessionId, tab, client, workspaceId, workspaceRo
       isLocalWorkspace={isLocalWorkspace}
       readOnly={readOnly}
       runPages={runPages}
+      tabNamesFile={tabNamesFile}
       unifiedFileActionsEnabled={unifiedFileActionsEnabled}
       fileActionController={fileActionController}
       target={target}
@@ -119,7 +122,7 @@ export function ArtifactPanel({ sessionId, tab, client, workspaceId, workspaceRo
   );
 }
 
-function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, target, onOpenTarget, isLocalWorkspace, readOnly = false, runPages = false, unifiedFileActionsEnabled, fileActionController, onClose }: ArtifactPanelViewProps) {
+function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, target, onOpenTarget, isLocalWorkspace, readOnly = false, runPages = false, tabNamesFile = false, unifiedFileActionsEnabled, fileActionController, onClose }: ArtifactPanelViewProps) {
   const [failure, setFailure] = useState<{ owner: string; title: string; details: string; textSave: boolean } | null>(null);
   const [actionsOpen, setActionsOpen] = useState(false);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
@@ -514,7 +517,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
             </Tooltip>
           ) : null}
           <div className="min-w-0 flex-1 flex items-center gap-1.5">
-            <h3 className="min-w-0 truncate text-sm font-medium text-foreground" title={headerTitle !== target.name ? target.name : undefined}>
+            <h3 className={tabNamesFile ? "sr-only" : "min-w-0 truncate text-sm font-medium text-foreground"} title={headerTitle !== target.name ? target.name : undefined}>
               {headerTitle}
             </h3>
             <span className="shrink-0 text-xs text-muted-foreground">

@@ -924,6 +924,7 @@ export function SidePanel({
               onOpenTarget={onOpenTarget}
               isLocalWorkspace={isLocalWorkspace}
               runPages={runPages}
+              tabNamesFile={Boolean(titlebar && fileService)}
               unifiedFileActionsEnabled={unifiedFileActionsEnabled}
               fileActionController={fileActionController}
               onClose={onClose}
