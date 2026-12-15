@@ -12,6 +12,12 @@ It carries the full migrated Den API route surface in a foldered Hono structure 
 pnpm --filter @openwork-ee/den-api dev:local
 ```
 
+## Installation settings
+
+For a single organization with MySQL, start with the [five installation inputs](env-reference.md), not the whole [example environment](.env.example). The reference lists owners, defaults, restart requirements and [settings outside the schema](env-reference.md#other-readers).
+
+When adding a setting, document it in [env-reference.json](env-reference.json) and run `pnpm --filter @openwork-ee/den-api env:reference:write`. Review the Markdown diff and run `pnpm --filter @openwork-ee/den-api test:env` to check the reference and existing installation behavior. Do not regenerate installation snapshots to fix a documentation mismatch.
+
 ## Local demo org seed
 
 With a local Den MySQL database running, seed a demo organization:
