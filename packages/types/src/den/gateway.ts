@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type {
   BudgetAuthority,
   GatewayAwsSsoSettings,
@@ -269,6 +270,21 @@ export interface GatewayLiteLlmSyncResult {
 /** Why OpenWork has no working TrueFoundry token for an allowed person yet. */
 export type GatewayTrueFoundryAttentionReason = "not_in_truefoundry" | "user_inactive" | "token_limit" | "no_models" | "error";
 
+export const trueFoundryBudgetPresenceSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("checked"), enforce: z.number().int().nonnegative(), audit: z.number().int().nonnegative(), soft_enforce: z.number().int().nonnegative() }),
+  z.object({ status: z.literal("unavailable"), reason: z.enum(["denied", "timeout", "request_failed", "invalid_response", "key_missing"]) }),
+]);
+export type TrueFoundryBudgetPresence = z.infer<typeof trueFoundryBudgetPresenceSchema>;
+
+export const gatewayTrueFoundryModelPricingSchema = z.object({
+  modelId: z.string().min(1),
+  status: z.enum(["priced", "target_dependent", "unpriced"]),
+  source: z.enum(["public_catalog", "private_manifest", "mixed", "none"]),
+  freshness: z.enum(["current", "cached", "expired", "unknown"]),
+  reason: z.enum(["rate_missing", "private_unsupported", "route_unverified", "different_rates", "cache_expired"]).nullable(),
+});
+export type GatewayTrueFoundryModelPricing = z.infer<typeof gatewayTrueFoundryModelPricingSchema>;
+
 /**
  * TrueFoundry provider state for management views. Every person uses a
  * personal access token OpenWork created for their TrueFoundry user, so
@@ -282,6 +298,7 @@ export interface GatewayTrueFoundryStatus {
   trackUsageCosts: boolean;
   budgetAuthority: BudgetAuthority;
   activeOpenWorkLimits: { provider: boolean; organization: boolean };
+  pricingCoverage?: GatewayTrueFoundryModelPricing[];
   hasAdminKey: boolean;
   lastSyncedAt: string | null;
   lastSyncError: string | null;

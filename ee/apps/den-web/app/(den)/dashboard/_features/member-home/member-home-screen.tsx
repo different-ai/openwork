@@ -31,7 +31,7 @@ import { workbotEntryHref } from "../../_lib/workbot-entry";
 import { useDenFlow } from "../../../_providers/den-flow-provider";
 import { useOrgDashboard } from "../../_providers/org-dashboard-provider";
 import { useMyComputers } from "../computers/my-computers-data";
-import { LimitRow } from "../my-usage/my-usage-screen";
+import { ExternalBudgetRows, LimitRow } from "../my-usage/my-usage-screen";
 import { useAskForMoreUsage, useMyGatewayLimits } from "../my-usage/my-usage-data";
 import { keyExpiresIn, memberHomeNeeds, memberHomeState, type MemberHomeNeed } from "./member-home";
 
@@ -224,12 +224,13 @@ function NeedRow({ need, onReplaceKey }: { need: MemberHomeNeed; onReplaceKey: (
   );
 }
 
-function Spend({ orgId, orgSlug }: { orgId: string; orgSlug: string | null }) {
+export function Spend({ orgId, orgSlug }: { orgId: string; orgSlug: string | null }) {
   const limits = useMyGatewayLimits(orgId);
   const ask = useAskForMoreUsage(orgId);
   const [askingId, setAskingId] = useState<string | null>(null);
   const groups = limits.data ? gatewayUsageLimitGroups(limits.data) : [];
-  const labelled = groups.some((group) => group.providerName !== null);
+  const external = limits.data?.externalBudgets ?? [];
+  const labelled = external.length > 0 || groups.some((group) => group.providerName !== null);
   return (
     <Section
       title="Your spend"
@@ -243,10 +244,9 @@ function Spend({ orgId, orgSlug }: { orgId: string; orgSlug: string | null }) {
           <DenNotice tone="error" message={limits.error.message} />
           <DenButton size="sm" variant="secondary" disabled={limits.isFetching} onClick={() => void limits.refetch()}>Try again</DenButton>
         </div>
-      ) : groups.length === 0 ? (
+      ) : groups.length === 0 && !external.length ? (
         <div className="flex min-h-12 flex-wrap items-center gap-3 py-2" data-testid="member-home-no-limit">
-          <span className={`text-[13px] font-medium ${INK}`}>No limit</span>
-          <span className={`text-[13px] ${MUTED}`}>Nothing pauses your models.</span>
+          <span className={`text-[13px] font-medium ${INK}`}>{limits.data?.externalBudgets ? "No limit" : "No OpenWork limit"}</span>
         </div>
       ) : groups.map((group) => (
         <div key={group.key}>
@@ -262,6 +262,7 @@ function Spend({ orgId, orgSlug }: { orgId: string; orgSlug: string | null }) {
           </ul>
         </div>
       ))}
+      {!limits.isError ? <div className="-mx-4"><ExternalBudgetRows budgets={external} /></div> : null}
     </Section>
   );
 }

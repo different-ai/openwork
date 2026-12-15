@@ -1,5 +1,5 @@
 import type { BudgetAuthority } from "@openwork/types/den/inference";
-import type { GatewayTrueFoundryAttentionReason, GatewayTrueFoundryStatus, GatewayTrueFoundrySyncResult } from "@openwork/types/den/gateway";
+import { trueFoundryBudgetPresenceSchema, type GatewayTrueFoundryAttentionReason, type GatewayTrueFoundryModelPricing, type GatewayTrueFoundryStatus, type GatewayTrueFoundrySyncResult, type TrueFoundryBudgetPresence } from "@openwork/types/den/gateway";
 import { auditOperationHeaders, type AuditOperationContext } from "@openwork/types/den/audit";
 import { z } from "zod";
 import { getRequestError, requestJson } from "../../_lib/den-flow";
@@ -14,11 +14,6 @@ export const CREATE_MISSING_USERS_LABEL = "Create missing users in TrueFoundry";
 export const CREATE_MISSING_USERS_DESCRIPTION = "If a user exists in OpenWork but not in TrueFoundry, create a new user in TrueFoundry and generate a new API key for them. Only default models will be available to the user until you configure their teams and access in TrueFoundry.";
 
 export const TRACK_USAGE_COSTS_LABEL = "Track usage costs in OpenWork";
-export const TRACK_USAGE_COSTS_DESCRIPTION = "Record costs reported by TrueFoundry or estimated from verified pricing.";
-
-export function trueFoundrySpendLabel(trackUsageCosts: boolean) {
-  return trackUsageCosts ? "OpenWork records known request costs" : "OpenWork does not record request costs";
-}
 
 export type TrueFoundryCreateInput = {
   name: string;
@@ -104,6 +99,34 @@ export async function updateTrueFoundryProvider(providerId: string, body: { apiK
   if (!response.ok) throw getRequestError(payload, response, `Could not update TrueFoundry (${response.status}).`);
   return readResult(payload, { nullableSync: true });
 }
+
+export async function readTrueFoundryBudgetPresence(providerId: string, signal: AbortSignal): Promise<TrueFoundryBudgetPresence> {
+  const request = new AbortController();
+  const cancel = () => request.abort();
+  const timeout = setTimeout(() => request.abort(new DOMException("Budget check timed out", "TimeoutError")), 7500);
+  signal.addEventListener("abort", cancel, { once: true });
+  if (signal.aborted) cancel();
+  try {
+    const { response, payload } = await requestJson(`/v1/inference-providers/${encodeURIComponent(providerId)}/truefoundry/budget-check`, {
+      method: "POST", signal: request.signal, cache: "no-store",
+    });
+    if (!response.ok) return { status: "unavailable", reason: response.status === 403 ? "denied" : "request_failed" };
+    const parsed = trueFoundryBudgetPresenceSchema.safeParse(payload);
+    return parsed.success ? parsed.data : { status: "unavailable", reason: "invalid_response" };
+  } catch {
+    return { status: "unavailable", reason: request.signal.aborted && !signal.aborted ? "timeout" : "request_failed" };
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
+export const trueFoundryPriceStatus = { priced: "Priced", unpriced: "Unpriced", target_dependent: "Target-dependent" } satisfies Record<GatewayTrueFoundryModelPricing["status"], string>;
+export const trueFoundryPriceSource = { public_catalog: "Public catalog", private_manifest: "Private manifest", mixed: "Mixed sources", none: "" } satisfies Record<GatewayTrueFoundryModelPricing["source"], string>;
+export const trueFoundryPriceReason = {
+  rate_missing: "No verified rate", private_unsupported: "Private rates not supported", route_unverified: "Missing verified prices for routing",
+  different_rates: "Routing prices differ", cache_expired: "Cached price expired",
+} satisfies Record<NonNullable<GatewayTrueFoundryModelPricing["reason"]>, string>;
 
 export async function updateTrueFoundryBudgetAuthority(providerId: string, budgetAuthority: BudgetAuthority, auditContext?: AuditOperationContext) {
   const { response, payload } = await requestJson(`/v1/inference-providers/${encodeURIComponent(providerId)}/truefoundry/budget-authority`, {

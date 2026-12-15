@@ -1,3 +1,4 @@
+import type { GatewayExternalBudget } from "@openwork/types/den/gateway-usage-limits";
 import type { GatewayAudience } from "@openwork/types/den/gateway";
 import {
   gatewayUsageTimeframes,
@@ -75,6 +76,21 @@ export function directoryAccess(providers: GatewayAccessProvider[], subject: Dir
       .filter(isSource);
     return sources.length ? [{ provider, sources: uniqueSources(sources) }] : [];
   });
+}
+
+export function directoryExternalMode(provider: GatewayAccessProvider, subject?: DirectorySubject): GatewayExternalBudget["mode"] | null {
+  if (provider.status !== "active") return null;
+  if (provider.truefoundry?.budgetAuthority === "provider") return "delegated";
+  if (provider.truefoundry?.trackUsageCosts === false) return "untracked";
+  if (!provider.litellm) return null;
+  const grants = provider.accessGrants.filter((grant) => usableGrant(provider, grant) && (!subject || audienceSource(subject, grant.audience)));
+  return grants.some((grant) => provider.credentialSets.some((set) => set.id === grant.credentialSetId && set.credentialMode === "member")) || (!subject && provider.litellm.mode === "member")
+    ? "untracked" : null;
+}
+
+export function directoryBudgetNote(providers: GatewayAccessProvider[], subject: DirectorySubject) {
+  const modes = new Set(providers.map((provider) => directoryExternalMode(provider, subject)));
+  return [modes.has("delegated") && "Provider-managed budgets", modes.has("untracked") && "Cost tracking off"].filter(Boolean).join(", ");
 }
 
 export function directoryLimit(policies: GatewayUsageLimitPolicy[], subject: DirectorySubject): DirectoryLimit {

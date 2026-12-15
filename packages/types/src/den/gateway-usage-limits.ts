@@ -171,7 +171,23 @@ export type GatewayProviderUsage = {
   state: Exclude<GatewayUsageState, "unlimited">
   buckets: GatewayUsageBucket[]
 }
+export const gatewayExternalBudgetSchema = z.object({
+  providerId: z.string().min(1),
+  providerName: z.string().min(1),
+  providerKind: z.enum(["truefoundry", "litellm"]),
+  mode: z.enum(["delegated", "untracked"]),
+  partial: z.literal(true).optional(),
+  portalUrl: z.url({ protocol: /^https?$/ }).optional(),
+})
+export type GatewayExternalBudget = z.infer<typeof gatewayExternalBudgetSchema>
+
+export function gatewayExternalBudgetLabel(budget: Pick<GatewayExternalBudget, "mode" | "providerKind" | "partial">) {
+  if (budget.mode === "untracked") return budget.partial ? "Cost tracking off for some requests" : "Cost tracking off"
+  return budget.providerKind === "truefoundry" ? "Budgets managed in TrueFoundry" : "Provider-managed budgets"
+}
+
 export type GatewayUsageStatus = {
+  externalBudgets?: GatewayExternalBudget[]
   serverTime: string
   organizationId: string
   memberId: string
@@ -311,6 +327,7 @@ export const gatewayUsageStatusSchema: z.ZodType<GatewayUsageStatus> = z.object(
   }),
   buckets: z.array(gatewayUsageBucketSchema),
   providers: z.array(gatewayProviderUsageSchema).optional(),
+  externalBudgets: z.array(gatewayExternalBudgetSchema).optional(),
 })
 export const gatewayUsageResetRequestSchema: z.ZodType<GatewayUsageResetRequest> = z.object({
   id: z.string(),

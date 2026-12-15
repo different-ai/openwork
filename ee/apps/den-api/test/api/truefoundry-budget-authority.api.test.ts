@@ -17,6 +17,7 @@ const users = new Set<string>()
 const tokens = new Map<string, { id: string, name: string, email: string }>()
 const probeKeys: string[] = []
 const registrations: unknown[] = []
+let budgetResponse: { status?: number; body: unknown } = { body: { data: [] } }
 const upstream = await startFakeHttpServer((req, raw, res) => {
   const url = new URL(req.url ?? "/", "http://localhost")
   const json = (body: unknown, status = 200) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(body)) }
@@ -29,6 +30,8 @@ const upstream = await startFakeHttpServer((req, raw, res) => {
       if (!admin) return json({}, 403)
       registrations.push(JSON.parse(raw))
       return json({ message: "Your current plan supports adding 5 users." }, 402)
+    case "GET /api/svc/v1/llm-gateway/budgets":
+      return admin ? json(budgetResponse.body, budgetResponse.status) : json({}, 403)
     case "GET /api/svc/v1/users": {
       if (!admin && key !== nonAdminKey) return json({}, 403)
       const email = url.searchParams.get("query") ?? users.values().next().value
@@ -84,7 +87,7 @@ const [{ client }, { registerProxyRoutes }, { updateRequestLogInDb }, gatewayDb,
 after(async () => { await gatewayDb.closeUsageWriteDatabase(); if ("end" in gatewayDb.client) await gatewayDb.client.end() })
 
 function assertNoPricingInternals(value: unknown) {
-  assert.doesNotMatch(JSON.stringify(value), /privatePricing|pricingVerifiedAt|pricingIdentity|pricingProvenance|pricingTargets|0\.0012345|1\.2345/)
+  assert.doesNotMatch(JSON.stringify(value), /privatePricing|pricingVerifiedAt|pricingIdentity|pricingProvenance|pricingTargets|pricingAliases|privateTargetHistory|manifestCost|0\.0012345|1\.2345/)
 }
 
 test("default hard limits, explicit budget delegation, and private settlement stay separate", async () => {
@@ -113,7 +116,17 @@ test("default hard limits, explicit budget delegation, and private settlement st
   for (const result of [usable, connect, models, usageBefore]) {
     assert.equal(result.status, 200, summary(result))
     assertNoPricingInternals(result.body)
+    assert.doesNotMatch(JSON.stringify(result.body), /pricingCoverage/)
   }
+  const detail = await admin("GET", path)
+  assert.equal(detail.status, 200, summary(detail))
+  assertNoPricingInternals(detail.body)
+  const coverage = list(field(detail.body, "inferenceProvider", "truefoundry", "pricingCoverage"))
+  assert.equal(field(coverage.find((row) => row.modelId === direct), "status"), "priced")
+  assert.equal(field(coverage.find((row) => row.modelId === direct), "source"), "private_manifest")
+  assert.equal(field(coverage.find((row) => row.modelId === route), "status"), "target_dependent")
+  const memberDetail = await member("GET", path)
+  assert.doesNotMatch(JSON.stringify(memberDetail.body), /pricingCoverage/)
   const usableModels = list(field(connect.body, "inferenceProvider", "models"))
   assert.equal(field(usableModels.find((entry) => entry.upstreamModelId === direct), "config", "cost"), undefined)
   const alias = (model: string) => text(usableModels.find((entry) => entry.upstreamModelId === model)?.id, model)
@@ -181,6 +194,11 @@ test("default hard limits, explicit budget delegation, and private settlement st
   const overview = gatewayMemberUsageResponseSchema.parse(usageAfter.body)
   assert.deepEqual(overview.providerManagedBudgets, [{ id, name: "TrueFoundry" }])
   assert.equal(overview.models.find((model) => model.upstreamModelId === direct)?.price, null)
+  const external = [{ providerId: id, providerName: "TrueFoundry", providerKind: "truefoundry", mode: "delegated", portalUrl: upstream.url }]
+  assert.deepEqual(overview.externalBudgets, external)
+  assert.deepEqual(field((await member("GET", "/v1/gateway/usage-limits/me")).body, "externalBudgets"), external)
+  assert.deepEqual(field((await admin("GET", `/v1/gateway/usage-limits/members/${caller.memberId}`)).body, "externalBudgets"), external)
+  assert.deepEqual(field((await admin("GET", "/v1/gateway/usage-limits/me")).body, "externalBudgets"), [])
   assert.equal(calls.length, beforeUsage, "member usage does not contact TrueFoundry")
   assert.equal((await admin("PATCH", policyPath, { budgetAuthority: "openwork" })).status, 200)
   const costPath = `${path}/truefoundry`
@@ -191,6 +209,7 @@ test("default hard limits, explicit budget delegation, and private settlement st
   assert.equal(disabled.status, 200, summary(disabled))
   assert.equal(field(disabled.body, "sync"), null)
   assert.equal(field(disabled.body, "inferenceProvider", "truefoundry", "trackUsageCosts"), false)
+  assert.deepEqual(field((await member("GET", "/v1/gateway/usage-limits/me")).body, "externalBudgets"), external.map((entry) => ({ ...entry, mode: "untracked" })))
   const reenabled = await admin("PATCH", costPath, { trackUsageCosts: true })
   assert.equal(reenabled.status, 200, summary(reenabled))
   assert.equal(field(reenabled.body, "sync"), null)
@@ -204,7 +223,7 @@ test("default hard limits, explicit budget delegation, and private settlement st
   assert.equal(field(acceptedDefault.body, "inferenceProvider", "truefoundry", "trackUsageCosts"), false)
   const createInput = { controlPlaneUrl: upstream.url, apiKey: adminKey, budgetAuthority: "provider", name: "Second fixture connection" }
   const refusedCreation = await admin("POST", "/v1/inference-providers/truefoundry", createInput)
-  assert.equal(refusedCreation.status, 409, summary(refusedCreation))
+  assert.equal(refusedCreation.status, 400, summary(refusedCreation))
   const acknowledged = await admin("POST", "/v1/inference-providers/truefoundry", { ...createInput, acknowledgeOpenWorkBypass: true })
   assert.equal(acknowledged.status, 201, summary(acknowledged))
   const completedBefore = completedLogs
@@ -213,6 +232,82 @@ test("default hard limits, explicit budget delegation, and private settlement st
   await blockedAgain.text()
   for (let pass = 0; pass < 50 && completedLogs <= completedBefore; pass++) await new Promise((resolve) => setTimeout(resolve, 10))
   assert.ok(completedLogs > completedBefore)
+})
+
+test("delegation requires acknowledgement without policies and probes only on admin request", async () => {
+  const { orgId, owner } = await den.createOrg(await den.signUp("Budget Owner"), "Budget fixture")
+  const caller = await den.newMember(owner, orgId, "Budget Member")
+  const admin = den.as(owner, orgId)
+  const member = den.as(caller, orgId)
+  const createPath = "/v1/inference-providers/truefoundry"
+  const input = { controlPlaneUrl: upstream.url, apiKey: adminKey, budgetAuthority: "provider", trackUsageCosts: true }
+  const before = calls.length
+  assert.equal((await admin("POST", createPath, input)).status, 400)
+  assert.equal((await member("POST", createPath, { ...input, acknowledgeOpenWorkBypass: true })).status, 403)
+  assert.equal(calls.length, before)
+  const created = await admin("POST", createPath, { ...input, acknowledgeOpenWorkBypass: true })
+  assert.equal(created.status, 201, summary(created))
+  const id = text(field(created.body, "inferenceProvider", "id"), "provider ID")
+  const path = `/v1/inference-providers/${id}/truefoundry`
+  const check = `${path}/budget-check`
+  assert.equal((await member("POST", check)).status, 403)
+  assert.equal(calls.slice(before).filter((call) => call.endsWith("/budgets")).length, 0)
+  for (const modes of [[], ["audit"], ["enforce", "audit", "soft_enforce"]]) {
+    budgetResponse = { body: { data: modes.map((mode) => ({ manifest: { mode, limits: { cost_per_day: 5 } } })) } }
+    const verified = await admin("POST", check)
+    assert.equal(verified.status, 200, summary(verified))
+    assert.deepEqual(verified.body, { status: "checked", enforce: Number(modes.includes("enforce")), audit: Number(modes.includes("audit")), soft_enforce: Number(modes.includes("soft_enforce")) })
+  }
+  budgetResponse = { status: 403, body: { message: "Private error" } }
+  assert.deepEqual((await admin("POST", check)).body, { status: "unavailable", reason: "denied" })
+  assert.deepEqual(calls.slice(before).filter((call) => call.endsWith("/budgets")), Array.from({ length: 4 }, () => "GET /api/svc/v1/llm-gateway/budgets"))
+  assert.equal((await admin("PATCH", `${path}/budget-authority`, { budgetAuthority: "openwork" })).status, 200)
+  const soft = await admin("POST", "/v1/gateway/usage-limit-policies", { name: "Warn daily", hardLimit: false, limits: [{ timeframe: "day", costUsd: "1" }] })
+  assert.equal(soft.status, 200, summary(soft))
+  assert.equal((await admin("POST", `/v1/gateway/usage-limit-policies/${text(field(soft.body, "id"), "policy ID")}/assignments`, { organization: true })).status, 200)
+  assert.equal((await admin("PATCH", path, { trackUsageCosts: false })).status, 409)
+})
+
+test("pricing coverage distinguishes free, cached, expired, unsupported and uniform without returning rates", async () => {
+  const { readTrueFoundrySettings, trueFoundryPricingCoverage } = await import("../../src/llm/truefoundry-settings.js")
+  const now = Date.parse("2026-12-14T23:00:00.000Z")
+  const rate = { input: 0, output: 0 }
+  const settings = readTrueFoundrySettings({ truefoundry: {
+    version: 1, controlPlaneUrl: upstream.url, credentialSetId: "fixture", groups: {}, catalog: [],
+    trackUsageCosts: false, lastSyncedAt: null, lastSyncError: null,
+    upstream: [
+      { id: "free", config: { cost: rate } },
+      { id: "cached", config: { cost: rate, pricingDegraded: true, pricingVerifiedAt: now - 100 } },
+      { id: "expired", config: { cost: rate, pricingDegraded: true, pricingVerifiedAt: now - 86_400_000 } },
+      { id: "unsupported", config: { pricingSource: "private_unsupported" } },
+      { id: "missing", config: {} },
+      { id: "uniform", config: { pricingTargets: [{ target: "private-one", privatePricing: { cost: rate } }, { target: "public-two", cost: rate }] } },
+      { id: "unverified", config: { pricingTargets: [{ target: "private-one" }, { target: "public-two", cost: rate }] } },
+    ].map((entry) => ({ ...entry, name: entry.id })),
+  } })
+  assert.ok(settings)
+  const coverage = trueFoundryPricingCoverage(settings, now)
+  assert.deepEqual(coverage.map(({ modelId, status, source, freshness, reason }) => [modelId, status, source, freshness, reason]), [
+    ["free", "priced", "public_catalog", "current", null],
+    ["cached", "priced", "public_catalog", "cached", null],
+    ["expired", "unpriced", "public_catalog", "expired", "cache_expired"],
+    ["unsupported", "unpriced", "none", "unknown", "private_unsupported"],
+    ["missing", "unpriced", "none", "unknown", "rate_missing"],
+    ["uniform", "priced", "mixed", "current", null],
+    ["unverified", "unpriced", "public_catalog", "current", "route_unverified"],
+  ])
+  assert.doesNotMatch(JSON.stringify(coverage), /private-one|public-two|pricingTargets|"cost"/)
+})
+
+test("budget checks do not treat a timeout as zero rules", async () => {
+  const { checkTrueFoundryBudgetPresence } = await import("../../src/llm/truefoundry-budget-check.js")
+  const signal = AbortSignal.abort(new DOMException("Timed out", "TimeoutError"))
+  const result = await checkTrueFoundryBudgetPresence(upstream.url, adminKey, async (_input, init) => {
+    assert.equal(init?.signal, signal)
+    init?.signal?.throwIfAborted()
+    throw new Error("Unexpected live request")
+  }, signal)
+  assert.deepEqual(result, { status: "unavailable", reason: "timeout" })
 })
 
 test("a full tenant can create, sync and rotate a provider for an existing member", async () => {

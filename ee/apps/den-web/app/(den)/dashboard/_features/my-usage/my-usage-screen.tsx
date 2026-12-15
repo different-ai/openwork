@@ -20,7 +20,7 @@ import {
   type GatewayListedPrice,
   type GatewayMemberUsageResponse,
 } from "@openwork/types/den/gateway-member-usage";
-import type { GatewayUsageBucket, GatewayUsageStatus } from "@openwork/types/den/gateway-usage-limits";
+import { gatewayExternalBudgetLabel, type GatewayExternalBudget, type GatewayUsageBucket, type GatewayUsageStatus } from "@openwork/types/den/gateway-usage-limits";
 import { DenBadge } from "../../../_components/ui/badge";
 import { DenButton } from "../../../_components/ui/button";
 import { AUTOMATION_CARD_CLASS, CARD_TITLE_CLASS, DASHBOARD_PAGE_CLASS, SECTION_TITLE_CLASS } from "../../../_components/ui/dashboard-styles";
@@ -55,7 +55,7 @@ function MyUsage({ orgId, toolActivityMemberId }: { orgId: string; toolActivityM
   return (
     <div className={`${DASHBOARD_PAGE_CLASS} grid gap-10`} data-testid="my-usage">
       <DenPageHeader size="compact" title="My Usage" state={period} />
-      <SpendLimits orgId={orgId} providerManagedBudgets={usage.data?.providerManagedBudgets} />
+      <SpendLimits orgId={orgId} />
       {toolActivityMemberId ? <ToolActivityHistory key={toolActivityMemberId} orgId={orgId} memberId={toolActivityMemberId} /> : null}
       <PastUsage query={usage} />
       <ModelCatalog query={usage} />
@@ -85,23 +85,35 @@ function ErrorRetry({ message, onRetry, busy }: { message: string; onRetry: () =
   );
 }
 
-function SpendLimits({ orgId, providerManagedBudgets }: { orgId: string; providerManagedBudgets?: GatewayMemberUsageResponse["providerManagedBudgets"] }) {
+export function ExternalBudgetRows({ budgets }: { budgets: GatewayExternalBudget[] }) {
+  if (!budgets.length) return null;
+  return <div className="border-t border-[var(--den-list-line)]" data-testid="external-budget-rows">
+    <p className="px-4 pt-2 text-[12px] font-medium">Excluded from OpenWork limits</p>
+    <ul>
+    {budgets.map((budget) => <li key={budget.providerId} className={`${ROW} flex min-h-10 flex-wrap items-center justify-between gap-2 px-4 py-2 text-[13px]`}>
+      {budget.portalUrl ? <a href={budget.portalUrl} target="_blank" rel="noreferrer" className="underline underline-offset-2">{budget.providerName}</a> : <span>{budget.providerName}</span>}
+      <span className={MUTED}>{gatewayExternalBudgetLabel(budget)}</span>
+    </li>)}
+    </ul>
+  </div>;
+}
+
+export function SpendLimits({ orgId }: { orgId: string }) {
   const limits = useMyGatewayLimits(orgId);
   const ask = useAskForMoreUsage(orgId);
   const [askingId, setAskingId] = useState<string | null>(null);
   const status = limits.data;
-  const groups = status ? gatewayUsageLimitGroups(status).filter((group) => !providerManagedBudgets?.some(({ id }) => id === group.key)) : [];
-  const labelled = groups.some((group) => group.providerName !== null);
+  const external = status?.externalBudgets ?? [];
+  const groups = status ? gatewayUsageLimitGroups(status) : [];
+  const labelled = external.length > 0 || groups.some((group) => group.providerName !== null);
   return (
-    <Section title="Spend limits" testId="my-usage-limits" detail={groups.length ? "Set by your organization" : undefined}>
-      {providerManagedBudgets?.length ? <DenNotice tone="info" className="mb-3" message={`Hard budgets for ${providerManagedBudgets.map(({ name }) => name).join(", ")} are managed by the provider, not OpenWork.`} /> : null}
+    <Section title="Spend limits" testId="my-usage-limits">
       <div className={`${AUTOMATION_CARD_CLASS} min-w-0`}>
         {limits.isPending ? <div role="status" aria-label="Loading spend limits" className="grid gap-3 p-4"><DenSkeleton className="h-4 w-40" /><DenSkeleton className="h-10 w-full" /></div>
           : limits.isError ? <ErrorRetry message={limits.error.message} busy={limits.isFetching} onRetry={() => void limits.refetch()} />
-            : !groups.length ? (
+            : !groups.length && !external.length ? (
               <div className="flex flex-wrap items-center gap-3 px-4 py-3" data-testid="my-usage-no-limit">
-                <span className={`text-[13px] font-medium ${INK}`}>{providerManagedBudgets?.length ? "No OpenWork limit" : "No limit"}</span>
-                <span className={`text-[13px] ${MUTED}`}>{providerManagedBudgets?.length ? "Provider budgets may still block requests." : "Nothing pauses your models."}</span>
+                <span className={`text-[13px] font-medium ${INK}`}>{status?.externalBudgets ? "No limit" : "No OpenWork limit"}</span>
               </div>
             ) : groups.map((group) => (
               <div key={group.key} className={ROW} data-testid={group.providerName === null ? "my-usage-default-limit" : "my-usage-provider-limit"}>
@@ -117,6 +129,7 @@ function SpendLimits({ orgId, providerManagedBudgets }: { orgId: string; provide
                 </ul>
               </div>
             ))}
+        {!limits.isError ? <ExternalBudgetRows budgets={external} /> : null}
         {status ? <LimitDetails status={status} /> : null}
       </div>
     </Section>
@@ -230,7 +243,7 @@ function PastUsage({ query }: { query: UsageQuery }) {
       {query.isError ? <div className={AUTOMATION_CARD_CLASS}><ErrorRetry message={query.error.message} busy={query.isFetching} onRetry={() => void query.refetch()} /></div> : (
         <div className="grid gap-4">
           <StatStrip label="Your usage in the past 30 days" columns="grid-cols-2 lg:grid-cols-4">
-            <StatCard title="Spend" value={value(metrics ? (metrics.spendMicroUsd === null ? "Unknown" : formatGatewaySpend(metrics.spendMicroUsd)) : null)}
+            <StatCard title="Recorded spend" value={value(metrics ? (metrics.spendMicroUsd === null ? "Unknown" : formatGatewaySpend(metrics.spendMicroUsd)) : null)}
               sub={metrics && metrics.unpricedRequests !== 0 ? (metrics.unpricedRequests === null ? "Some older requests may be missing a price" : `${metrics.unpricedRequests.toLocaleString()} without a price yet`) : "Approximate, at listed prices"} />
             <StatCard title="Requests" value={value(metrics?.requests == null ? null : metrics.requests.toLocaleString())} />
             <StatCard title="Tokens" value={value(metrics ? metrics.tokens.toLocaleString() : null)} sub="Reported by providers" />
@@ -258,7 +271,7 @@ function PastUsage({ query }: { query: UsageQuery }) {
                 valueLabel={isCost ? "Cost in USD" : "Reported tokens"} valueFormat={isCost ? "usd" : "tokens"}
                 emptyLabel={isCost ? (unknownCost ? "Cost estimates aren’t available for these requests yet." : "No recorded cost in the past 30 days.") : "No reported tokens in the past 30 days."} /> : null}
             {usage && !isCost ? <GatewayUsageCoverageNotice usage={usage} /> : null}
-            {isCost ? <p role="note" className={`mt-4 text-[12px] leading-5 ${MUTED}`}>Costs are approximate, from each model’s listed price when the request was recorded. <a href={COSTS_DOCS} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-[color:var(--dls-text-primary)]">How costs are calculated</a></p> : null}
+            {isCost ? <p role="note" className={`mt-4 text-[12px] leading-5 ${MUTED}`}>Recorded cost excludes requests without cost tracking. <a href={COSTS_DOCS} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-[color:var(--dls-text-primary)]">How costs are calculated</a></p> : null}
           </div>
 
           {totals.length ? (
@@ -269,7 +282,7 @@ function PastUsage({ query }: { query: UsageQuery }) {
                     <ModelMark seriesId={row.id} label={row.label} />
                     <span className={`min-w-0 flex-1 truncate text-[13px] font-medium ${INK}`}>{row.label}</span>
                     <span className={`hidden w-36 text-right text-[12px] tabular-nums sm:block ${MUTED}`}>{row.tokens.toLocaleString()} tokens</span>
-                    <ShareBar value={row.costMicroUsd} max={totals[0]?.costMicroUsd ?? 0} label={spendTotal > 0 ? `${Math.round((row.costMicroUsd / spendTotal) * 100)}% of your spend` : "No recorded cost"} />
+                    <ShareBar value={row.costMicroUsd} max={totals[0]?.costMicroUsd ?? 0} label={spendTotal > 0 ? `${Math.round((row.costMicroUsd / spendTotal) * 100)}% of recorded spend` : "No recorded cost"} />
                     <span className={`w-20 shrink-0 text-right text-[13px] font-medium tabular-nums ${INK}`}>{row.unpriced && !row.costMicroUsd ? "Unknown" : formatGatewaySpend(row.costMicroUsd)}</span>
                   </li>
                 ))}

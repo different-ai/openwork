@@ -16,13 +16,15 @@ async function mountedBudget(authority: BudgetAuthority, tracking: boolean) {
   const [{ createRoot }, { TrueFoundryBudgetSettings }] = await Promise.all([import("react-dom/client"), import("./truefoundry-budget-settings")]);
   const changed: BudgetAuthority[] = [];
   const trackingChanges: boolean[] = [];
+  const checks: AbortSignal[] = [];
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   await act(async () => root.render(<TrueFoundryBudgetSettings status={{ budgetAuthority: authority, trackUsageCosts: tracking,
     activeOpenWorkLimits: { provider: true, organization: true } }} disabled={false}
+    checkBudgets={async (signal) => { checks.push(signal); return { status: "checked", enforce: 0, audit: 2, soft_enforce: 0 }; }}
     onTrackCosts={(checked) => trackingChanges.push(checked)} onSetAuthority={(next) => changed.push(next)} />));
-  return { container, changed, trackingChanges, dispose: async () => { await act(async () => root.unmount()); container.remove(); } };
+  return { container, changed, trackingChanges, checks, dispose: async () => { await act(async () => root.unmount()); container.remove(); } };
 }
 
 function byText(scope: ParentNode, selector: string, text: string) {
@@ -41,18 +43,21 @@ test("provider delegation waits for explicit confirmation and names the OpenWork
   const screen = await mountedBudget("openwork", true);
   try {
     assert.match(screen.container.textContent ?? "", /Cost tracking & budget enforcement/);
+    assert.equal(screen.checks.length, 0);
     await chooseAuthority("Provider budgets (TrueFoundry)");
     assert.deepEqual(screen.changed, []);
     const dialog = document.querySelector('[role="alertdialog"]');
     assert.ok(dialog);
-    assert.match(dialog.textContent ?? "", /provider and organization spending limits will no longer block requests/);
-    assert.match(dialog.textContent ?? "", /Configured hard limits: provider and organization/);
-    assert.match(dialog.textContent ?? "", /OpenWork will continue recording known request costs/);
+    assert.match(dialog.textContent ?? "", /OpenWork limits stop applying/);
+    assert.match(dialog.textContent ?? "", /Existing limits affected: provider, default/);
+    assert.match(dialog.textContent ?? "", /No enforcing rules found, 2 audit-only/);
     await act(async () => byText(dialog, "button", "Cancel").click());
     assert.deepEqual(screen.changed, []);
     await chooseAuthority("Provider budgets (TrueFoundry)");
     await act(async () => byText(document, '[role="alertdialog"] button', "Use TrueFoundry budgets").click());
     assert.deepEqual(screen.changed, ["provider"]);
+    assert.equal(screen.checks.length, 2);
+    assert.ok(screen.checks.every((signal) => signal.aborted));
     assert.deepEqual(screen.trackingChanges, []);
   } finally { await screen.dispose(); }
 });
@@ -60,7 +65,7 @@ test("provider delegation waits for explicit confirmation and names the OpenWork
 test("delegated budgets have a status notice and OpenWork enforcement can be restored", async () => {
   const screen = await mountedBudget("provider", false);
   try {
-    assert.match(screen.container.textContent ?? "", /TrueFoundry manages hard budget enforcement/);
+    assert.match(screen.container.textContent ?? "", /Excluded from OpenWork limits/);
     await chooseAuthority("OpenWork limits");
     assert.deepEqual(screen.changed, []);
     await act(async () => byText(document, '[role="alertdialog"] button', "Use OpenWork limits").click());

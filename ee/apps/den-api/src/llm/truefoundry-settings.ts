@@ -1,9 +1,11 @@
+import { isDeepStrictEqual } from "node:util"
+import { readGatewayListedPrice } from "@openwork/types/den/gateway-member-usage"
 import { BUDGET_AUTHORITIES } from "@openwork/types/den/inference"
 import { z } from "zod"
 import { and, eq, inArray, isNull, or } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, GatewayProviderCredentialTable, GatewayProviderTable, GatewayTrueFoundryUserTable, GatewayUsageAssignmentTable, GatewayUsageLimitTable, GatewayUsagePolicyTable, MemberTable } from "@openwork-ee/den-db/schema"
-import { TRUEFOUNDRY_ADMIN_CREDENTIAL_SUBJECT, TRUEFOUNDRY_DOC_URL, TRUEFOUNDRY_ENV, TRUEFOUNDRY_NPM, TRUEFOUNDRY_PROVIDER_ID, TRUEFOUNDRY_PROVIDER_NAME, isTrueFoundryProviderId } from "@openwork-ee/gateway-catalog"
-import type { GatewayTrueFoundryAttentionReason, GatewayTrueFoundryStatus } from "@openwork/types/den/gateway"
+import { TRUEFOUNDRY_ADMIN_CREDENTIAL_SUBJECT, TRUEFOUNDRY_DOC_URL, TRUEFOUNDRY_ENV, TRUEFOUNDRY_NPM, TRUEFOUNDRY_PROVIDER_ID, TRUEFOUNDRY_PROVIDER_NAME, isFreshTrueFoundryPricing, isTrueFoundryProviderId } from "@openwork-ee/gateway-catalog"
+import type { GatewayTrueFoundryAttentionReason, GatewayTrueFoundryModelPricing, GatewayTrueFoundryStatus } from "@openwork/types/den/gateway"
 import { servedTrueFoundryModel } from "./truefoundry-models.js"
 import type { GatewayTx } from "./gateway-matrix.js"
 import { db } from "../db.js"
@@ -34,6 +36,52 @@ export function readTrueFoundrySettings(settings: Record<string, unknown>): True
 
 export function trueFoundryUpstreamModels(settings: Pick<TrueFoundrySettings, "catalog" | "upstream">): TrueFoundrySettings["catalog"] {
   return settings.upstream ?? settings.catalog
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function storedRate(config: Record<string, unknown>) {
+  const privateRate = Object.hasOwn(config, "privatePricing")
+  const raw = privateRate ? config.privatePricing : config
+  const rate = readGatewayListedPrice(raw)
+  if (!rate || !isRecord(raw) || !isRecord(raw.cost)) return null
+  const cost = raw.cost
+  const tiers: unknown[] = Array.isArray(cost.tiers) ? cost.tiers : []
+  const reasoning = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null
+  return {
+    rate: { ...rate, reasoning: reasoning(cost.reasoning), tierReasoning: tiers.flatMap((tier) =>
+      isRecord(tier) && isRecord(tier.tier) && tier.tier.type === "context"
+        ? [{ above: tier.tier.size, rate: reasoning(tier.reasoning ?? cost.reasoning) }] : []),
+      legacyReasoning: isRecord(cost.context_over_200k) ? reasoning(cost.context_over_200k.reasoning ?? cost.reasoning) : null },
+    source: privateRate ? "private_manifest" as const : "public_catalog" as const,
+  }
+}
+
+export function trueFoundryPricingCoverage(settings: TrueFoundrySettings, now = Date.now()): GatewayTrueFoundryModelPricing[] {
+  return trueFoundryUpstreamModels(settings).map(({ id: modelId, config }) => {
+    const route = Object.hasOwn(config, "pricingTargets")
+    const targets: unknown[] = Array.isArray(config.pricingTargets) ? config.pricingTargets : []
+    const entries = route ? targets.filter((target) => isRecord(target) && typeof target.target === "string" && target.target.length > 0).filter(isRecord) : [config]
+    const rates = entries.flatMap((entry) => {
+      const rate = storedRate(entry)
+      return rate ? [rate] : []
+    })
+    const first = rates[0]
+    const sources = new Set(rates.map(({ source }) => source))
+    const source = sources.size > 1 ? "mixed" : first?.source ?? "none"
+    const expired = config.pricingDegraded === true && !isFreshTrueFoundryPricing(config.pricingVerifiedAt, now)
+    const freshness = expired ? "expired" : config.pricingDegraded === true ? "cached" : rates.length ? "current" : "unknown"
+    const result = { modelId, source, freshness } satisfies Pick<GatewayTrueFoundryModelPricing, "modelId" | "source" | "freshness">
+    if (expired) return { ...result, status: "unpriced", reason: "cache_expired" }
+    if (first && rates.length === (route ? targets.length : 1)) {
+      if (rates.every(({ rate }) => isDeepStrictEqual(rate, first.rate))) return { ...result, status: "priced", reason: null }
+      return { ...result, status: "target_dependent", reason: "different_rates" }
+    }
+    const unsupported = config.pricingSource === "private_unsupported" || entries.some((entry) => entry.pricingSource === "private_unsupported")
+    return { ...result, status: "unpriced", reason: unsupported ? "private_unsupported" : route ? "route_unverified" : "rate_missing" }
+  })
 }
 
 export function selectTrueFoundryModels<T extends { id: string }>(upstream: readonly T[], selectedModelIds: readonly string[] | null): T[] {
@@ -85,12 +133,13 @@ export function trueFoundryAttentionMemberIds(
 
 type Provider = typeof GatewayProviderTable.$inferSelect
 
-export async function readTrueFoundryHardLimitScopes(reader: GatewayTx | typeof db | typeof db.$primary, organizationId: Provider["organization_id"], providerIds: Provider["id"][]) {
+export { readTrueFoundryLimitScopes as readTrueFoundryHardLimitScopes }
+export async function readTrueFoundryLimitScopes(reader: GatewayTx | typeof db | typeof db.$primary, organizationId: Provider["organization_id"], providerIds: Provider["id"][]) {
   const policy = GatewayUsagePolicyTable
   const rows = await reader.selectDistinct({ providerId: policy.inferenceProviderId }).from(policy)
     .innerJoin(GatewayUsageLimitTable, eq(GatewayUsageLimitTable.policyId, policy.id))
     .innerJoin(GatewayUsageAssignmentTable, eq(GatewayUsageAssignmentTable.policyId, policy.id))
-    .where(and(eq(policy.organizationId, organizationId), eq(policy.hardLimit, true), isNull(policy.archivedAt),
+    .where(and(eq(policy.organizationId, organizationId), isNull(policy.archivedAt),
       or(isNull(policy.inferenceProviderId), inArray(policy.inferenceProviderId, providerIds))))
   return new Set(rows.map(({ providerId }) => providerId))
 }
@@ -118,7 +167,7 @@ export async function trueFoundryStatus(
       ? await reader.select({ id: MemberTable.id, name: AuthUserTable.name, email: AuthUserTable.email }).from(MemberTable)
           .innerJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId)).where(inArray(MemberTable.id, attentionRows.slice(0, 50).map((row) => row.memberId)))
       : []
-  const limitScopes = preloaded?.activeOpenWorkLimits ? null : await readTrueFoundryHardLimitScopes(reader, provider.organization_id, [provider.id])
+  const limitScopes = preloaded?.activeOpenWorkLimits ? null : await readTrueFoundryLimitScopes(reader, provider.organization_id, [provider.id])
   return {
     controlPlaneUrl: settings.controlPlaneUrl,
     gatewayBaseUrl: typeof provider.settings.upstreamBaseUrl === "string" ? provider.settings.upstreamBaseUrl : null,

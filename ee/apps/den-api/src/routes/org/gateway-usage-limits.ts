@@ -17,6 +17,7 @@ import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import type { Context, Hono, MiddlewareHandler } from "hono"
 import { z } from "zod"
 import { db } from "../../db.js"
+import { readMemberExternalBudgets } from "./gateway-usage.js"
 import { gatewayManagementUnavailable } from "../../gateway-deployment.js"
 import {
   jsonValidator,
@@ -127,6 +128,12 @@ const limitsPermission = (
 
 const viewLimits = limitsPermission("gateway_limits.view")
 const manageLimits = limitsPermission("gateway_limits.manage")
+async function statusWithExternalBudgets(service: Service, scope: GatewayUsageScope, memberId?: GatewayUsageScope["memberId"]) {
+  const status = await service.getStatus(scope, memberId)
+  const externalBudgets = await readMemberExternalBudgets(scope.organizationId, memberId ?? scope.memberId)
+  return { ...status, externalBudgets }
+}
+
 export function registerOrgGatewayUsageLimitRoutes<T extends { Variables: OrgRouteVariables }>(
   app: Hono<T>,
   service: Service = createGatewayUsageLimits(db),
@@ -277,14 +284,14 @@ export function registerOrgGatewayUsageLimitRoutes<T extends { Variables: OrgRou
   )
   app.get(
     "/v1/gateway/usage-limits/me",
-    route("Read own Gateway usage limits", gatewayUsageStatusSchema, { "x-mcp": true }),
+    route("Read own Gateway usage limits and external budget coverage", gatewayUsageStatusSchema, { "x-mcp": true }),
     orgMemberRoute(),
     available,
-    (c) => respond(c, async () => service.getStatus(scope(c))),
+    (c) => respond(c, async () => statusWithExternalBudgets(service, scope(c))),
   )
   app.get(
     "/v1/gateway/usage-limits/members/:memberId",
-    route("Inspect member Gateway usage limits", gatewayUsageStatusSchema),
+    route("Inspect member Gateway usage limits and external budget coverage", gatewayUsageStatusSchema),
     orgMemberRoute(),
     available,
     viewLimits,
@@ -294,7 +301,7 @@ export function registerOrgGatewayUsageLimitRoutes<T extends { Variables: OrgRou
         const { memberId } = c.req.valid("param")
         if (!isDenTypeId("member", memberId))
           throw new GatewayUsageError("invalid_member", 400, "Invalid membership ID.")
-        return service.getStatus(scope(c), memberId)
+        return statusWithExternalBudgets(service, scope(c), memberId)
       }),
   )
   app.post(

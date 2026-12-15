@@ -1,4 +1,6 @@
-import { isTrueFoundryProviderId, trueFoundryBudgetAuthority } from "@openwork-ee/gateway-catalog/truefoundry"
+import { isTrueFoundryProviderId, trueFoundryBudgetAuthority, trueFoundryTracksUsageCosts, isLiteLlmProviderId, liteLlmSpendTrackingEnabled } from "@openwork-ee/gateway-catalog"
+import { gatewayExternalBudgetSchema, type GatewayExternalBudget } from "@openwork/types/den/gateway-usage-limits"
+import { readTrueFoundrySettings } from "../../llm/truefoundry-settings.js"
 import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, GatewayProviderModelTable, GatewayProviderTable, GatewayRequestLogTable, GatewayUsageRollupTable, MemberTable, OrganizationTable, TeamMemberTable, TeamTable } from "@openwork-ee/den-db/schema"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
@@ -581,19 +583,53 @@ async function readMemberTokenMix(organizationId: typeof GatewayProviderTable.$i
   return [...mixes.values()].filter((mix) => mix.measuredRequests > 0).sort((a, b) => a.seriesId.localeCompare(b.seriesId, "en"))
 }
 
-async function readMemberModelAccess(organizationId: typeof GatewayProviderTable.$inferSelect.organization_id, memberId: GatewayMemberId, baseUrl: string) {
+type Provider = typeof GatewayProviderTable.$inferSelect
+
+function externalBudget(provider: Provider, memberId: GatewayMemberId, reads: Awaited<ReturnType<typeof readGatewaySummaries>>): GatewayExternalBudget | null {
+  const grants = effectiveGatewaySummaryGrants(provider, memberId, reads)
+  if (!grants.length) return null
+  const identity = { providerId: provider.id, providerName: provider.name }
+  if (isTrueFoundryProviderId(provider.provider_id)) {
+    const mode = trueFoundryBudgetAuthority(provider.settings) === "provider" ? "delegated"
+      : trueFoundryTracksUsageCosts(provider.settings) ? null : "untracked"
+    if (!mode) return null
+    const parsed = gatewayExternalBudgetSchema.shape.portalUrl.safeParse(readTrueFoundrySettings(provider.settings)?.controlPlaneUrl)
+    return { ...identity, providerKind: "truefoundry", mode, portalUrl: parsed.data }
+  }
+  if (isLiteLlmProviderId(provider.provider_id)) {
+    const ids = new Set(grants.map(({ credential_set_id }) => credential_set_id))
+    const modes = reads.providers.get(provider.id)?.sets.filter((set) => ids.has(set.id)).map((set) => set.credential_mode) ?? []
+    if (modes.some((mode) => !liteLlmSpendTrackingEnabled(mode))) {
+      return { ...identity, providerKind: "litellm", mode: "untracked", ...(modes.some(liteLlmSpendTrackingEnabled) ? { partial: true } : {}) }
+    }
+  }
+  return null
+}
+
+export async function readMemberExternalBudgets(organizationId: Provider["organization_id"], memberId: GatewayMemberId) {
+  const providers = (await db.select().from(GatewayProviderTable).where(and(eq(GatewayProviderTable.organization_id, organizationId), eq(GatewayProviderTable.status, "active"))).orderBy(asc(GatewayProviderTable.name)))
+    .filter((provider) => isLiteLlmProviderId(provider.provider_id) || (isTrueFoundryProviderId(provider.provider_id) &&
+      (trueFoundryBudgetAuthority(provider.settings) === "provider" || !trueFoundryTracksUsageCosts(provider.settings))))
+  if (!providers.length) return []
+  const reads = await readGatewaySummaries({ identities: false, manage: false, memberId, organizationId, providers })
+  return providers.flatMap((provider) => {
+    const budget = externalBudget(provider, memberId, reads)
+    return budget ? [budget] : []
+  })
+}
+
+async function readMemberModelAccess(organizationId: Provider["organization_id"], memberId: GatewayMemberId, baseUrl: string) {
   const models: GatewayMemberModel[] = []
-  const providerManagedBudgets: NonNullable<GatewayMemberUsageResponse["providerManagedBudgets"]> = []
+  const externalBudgets: GatewayExternalBudget[] = []
   const providers = (await db.select().from(GatewayProviderTable).where(eq(GatewayProviderTable.organization_id, organizationId)).orderBy(asc(GatewayProviderTable.name)))
     .filter((provider) => provider.status === "active")
-  if (!providers.length) return { models, providerManagedBudgets }
+  if (!providers.length) return { models, externalBudgets }
   const reads = await readGatewaySummaries({ identities: false, manage: false, memberId, organizationId, providers })
   for (const provider of providers) {
     if (!effectiveGatewaySummaryGrants(provider, memberId, reads).length) continue
     const summary = await gatewaySummary(provider, memberId, baseUrl, false, {}, reads)
-    if (isTrueFoundryProviderId(provider.provider_id) && trueFoundryBudgetAuthority(provider.settings) === "provider") {
-      providerManagedBudgets.push({ id: provider.id, name: provider.name })
-    }
+    const budget = externalBudget(provider, memberId, reads)
+    if (budget) externalBudgets.push(budget)
     for (const model of summary.models) {
       models.push({
         id: model.id, name: model.name || model.upstreamModelId, providerName: provider.name, providerId: provider.provider_id,
@@ -602,19 +638,21 @@ async function readMemberModelAccess(organizationId: typeof GatewayProviderTable
       })
     }
   }
-  return { models, providerManagedBudgets }
+  return { models, externalBudgets }
 }
 
 export async function readMemberGatewayUsage(input: { organizationId: typeof GatewayProviderTable.$inferSelect.organization_id; memberId: GatewayMemberId; days: number; baseUrl: string }, now = new Date()): Promise<GatewayMemberUsageResponse> {
   const toMs = Math.floor(now.getTime() / DAY_MS) * DAY_MS
   const fromSeconds = (toMs - (input.days - 1) * DAY_MS) / 1000
   const endSeconds = (toMs + DAY_MS) / 1000
-  const [{ usage }, tokenMix, { models, providerManagedBudgets }] = await Promise.all([
+  const [{ usage }, tokenMix, { models, externalBudgets }] = await Promise.all([
     readGatewayUsage(input.organizationId, { groupBy: "model", days: input.days, filterIds: [], memberId: input.memberId }, now),
     readMemberTokenMix(input.organizationId, input.memberId, fromSeconds, endSeconds),
     readMemberModelAccess(input.organizationId, input.memberId, input.baseUrl),
   ])
-  return { usage: { ...usage, filterOptions: [] }, tokenMix, models, ...(providerManagedBudgets.length ? { providerManagedBudgets } : {}) }
+  const providerManagedBudgets = externalBudgets.filter((budget) => budget.mode === "delegated")
+    .map(({ providerId: id, providerName: name }) => ({ id, name }))
+  return { usage: { ...usage, filterOptions: [] }, tokenMix, models, externalBudgets, ...(providerManagedBudgets.length ? { providerManagedBudgets } : {}) }
 }
 
 export function registerOrgGatewayUsageRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {

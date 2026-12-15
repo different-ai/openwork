@@ -9,6 +9,8 @@ import { DenButton, buttonVariants } from "../../_components/ui/button";
 import { AUTOMATION_CARD_CLASS, SECTION_TITLE_CLASS } from "../../_components/ui/dashboard-styles";
 import { DenInput } from "../../_components/ui/input";
 import { DenNotice } from "../../_components/ui/notice";
+import { DenCheckbox } from "../../_components/ui/checkbox";
+import { DenSkeleton } from "../../_components/ui/skeleton";
 import { DenSelect } from "../../_components/ui/select";
 import { formatUsageCost, StackedDailyChart } from "../_features/analytics/stacked-daily-chart";
 import { useSeriesColors } from "../_features/analytics/use-series-colors";
@@ -40,7 +42,7 @@ export function GatewayUsageSection({ orgId }: { orgId: string }) {
   const unknownCost = isCost && coverage === "unknown";
   const partialCost = isCost && coverage === "partial";
   const valueLabel = isCost
-    ? (groupBy === "team" ? "Team cost · USD" : "Cost · USD")
+    ? (groupBy === "team" ? "Recorded team cost (USD)" : "Recorded cost (USD)")
     : (groupBy === "team" ? "Team-attributed tokens" : "Reported tokens");
   const chartSeries = usage
     ? usage.series.filter((series) => usage.daily.some((day) => isCost
@@ -60,15 +62,14 @@ export function GatewayUsageSection({ orgId }: { orgId: string }) {
     <section aria-labelledby={`${id}-heading`} className="mb-10 min-w-0" data-testid="gateway-usage">
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <h2 id={`${id}-heading`} className={SECTION_TITLE_CLASS}>Usage</h2>
-        <p className="text-[12px] text-[color:var(--dls-text-secondary)]">Last 31 days &middot; UTC</p>
+        <p className="text-[12px] text-[color:var(--dls-text-secondary)]">Last 31 days (UTC)</p>
       </div>
       <div className={`${AUTOMATION_CARD_CLASS} min-w-0 p-4`}>
         <div className="flex flex-wrap items-end justify-between gap-5">
           <div className="min-w-0">
             <p className="text-[12px] text-[color:var(--dls-text-secondary)]">{valueLabel}</p>
-            {usage ? <p className="mt-1 break-words text-3xl font-semibold tracking-tight text-[color:var(--dls-text-primary)] tabular-nums">{noTeams ? "—" : isCost ? (unknownCost ? "Unknown" : formatUsageCost(usage.totalCostMicroUsd)) : usage.totalTokens.toLocaleString()}{partialCost && !noTeams ? <DenBadge className="ml-2 align-middle">Partial</DenBadge> : null}</p>
-              : <p role="status" className="mt-2 text-[13px] text-[color:var(--dls-text-secondary)]">{loading ? "Loading usage..." : "Usage unavailable"}</p>}
-            <p className="mt-2 text-[12px] text-[color:var(--dls-text-secondary)]">All Gateway providers, including OpenWork Models.</p>
+            {usage ? <p className="mt-1 break-words text-3xl font-semibold tracking-tight text-[color:var(--dls-text-primary)] tabular-nums">{noTeams ? "Not available" : isCost ? (unknownCost ? "Unknown" : formatUsageCost(usage.totalCostMicroUsd)) : usage.totalTokens.toLocaleString()}{partialCost && !noTeams ? <DenBadge className="ml-2 align-middle">Partial</DenBadge> : null}</p>
+              : loading ? <DenSkeleton className="mt-1 h-8 w-28" aria-label="Loading usage" /> : <p role="status" className="mt-2 text-[13px] text-[color:var(--dls-text-secondary)]">Usage unavailable</p>}
             {partialCost && !noTeams ? <p data-testid="gateway-usage-partial-cost" className="mt-1 text-[12px] text-[color:var(--dls-text-secondary)]">{usage?.unpricedRequests ? `Leaves out ${usage.unpricedRequests.toLocaleString()} ${usage.unpricedRequests === 1 ? "request" : "requests"} without a price.` : "Leaves out requests without a price."}</p> : null}
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -112,13 +113,12 @@ export function GatewayUsageSection({ orgId }: { orgId: string }) {
                     <fieldset className="mt-3 max-h-64 overflow-y-auto">
                       <legend className="sr-only">Included {filterKind}</legend>
                       {matches?.map((option) => <label key={option.id} className="flex cursor-pointer items-start gap-3 rounded-lg px-2 py-2.5 text-sm hover:bg-gray-50">
-                        <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-blue-600" checked={filterIds.includes(option.id)} onChange={(event) => {
-                          const checked = event.target.checked;
+                        <DenCheckbox checked={filterIds.includes(option.id)} aria-label={option.label} onCheckedChange={(checked) => {
                           setFilterIds((current) => checked ? [...current, option.id] : current.filter((value) => value !== option.id));
                         }} />
                         <span className="min-w-0 break-words">{option.label}</span>
                       </label>)}
-                      {!options ? <p role="status" className="px-2 py-4 text-xs text-gray-500">{query.isError ? "Filter options unavailable. Retry usage below." : "Loading filter options..."}</p>
+                      {!options ? (query.isError ? <p role="status" className="px-2 py-4 text-xs text-gray-500">Filter options unavailable. Retry usage below.</p> : <DenSkeleton className="h-8 w-full" aria-label="Loading filters" />)
                         : matches?.length === 0 ? <p role="status" className="px-2 py-4 text-xs text-gray-500">{options.length ? `No ${filterKind} match your search.` : `No ${filterKind} available.`}</p> : null}
                     </fieldset>
                     <div className="mt-3 flex justify-end border-t border-gray-100 pt-3">
@@ -138,7 +138,7 @@ export function GatewayUsageSection({ orgId }: { orgId: string }) {
         {groupBy === "team" && !noTeams ? <p className="mt-2 max-w-3xl text-[12px] leading-5 text-[color:var(--dls-text-secondary)]">Usage is grouped by current team membership. People in multiple teams are counted in each, so team totals can exceed model or person totals.</p> : null}
 
         <div className="mt-6" aria-busy={loading}>
-          {loading ? <div role="status" className="flex min-h-64 items-center justify-center rounded-xl bg-[var(--dls-hover)] text-[13px] text-[color:var(--dls-text-secondary)]">Loading daily usage...</div>
+          {loading ? <DenSkeleton className="min-h-64 w-full" aria-label="Loading daily usage" />
             : query.isError ? <div className="grid min-h-64 content-center justify-items-start gap-4">
               <DenNotice tone="error" message={query.error.message} />
               <DenButton variant="secondary" size="sm" onClick={() => void query.refetch()}>Retry usage</DenButton>
@@ -151,7 +151,7 @@ export function GatewayUsageSection({ orgId }: { orgId: string }) {
         </div>
         {usage && !noTeams && !isCost ? <GatewayUsageCoverageNotice usage={usage} /> : null}
         {isCost ? <div role="note" className="mt-5 text-[12px] leading-5 text-[color:var(--dls-text-secondary)]">
-          <p>Costs are approximate based on publicly listed model prices when each request was recorded. <a href="https://openworklabs.com/docs/ai-gateway/token-costs" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-[color:var(--dls-text-primary)]">Click here to see how costs are calculated</a></p>
+          <p>Recorded cost excludes requests without cost tracking. <a href="https://openworklabs.com/docs/ai-gateway/token-costs" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-[color:var(--dls-text-primary)]">How costs are recorded</a></p>
         </div> : null}
       </div>
     </section>
