@@ -204,6 +204,7 @@ test("starting on a registered computer explains its limits and opens a task ins
     expect(view.main()?.querySelector("[data-cloud-start-composer]")?.textContent).toContain(
       "Runs a new session on Studio tower with its default model. Text only.",
     )
+    expect(view.main()?.querySelector('button[aria-label="Change model"]')).toBeNull()
     const sendLabel = t("composer.run_task")
     await settle(() => Boolean(view.main()?.querySelector(`button[aria-label="${sendLabel}"]:not([disabled])`)))
     await view.click(sendLabel)

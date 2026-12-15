@@ -106,6 +106,7 @@ export type NewTaskComposerProps = {
   sandboxModeControl?: ReactNode;
   computerScope?: Pick<NewTaskComposerContext, "client" | "workspaceId"> & { draftKey: string };
   cloudThread?: {
+    registered?: boolean;
     draftKey: string;
     scope?: string;
     sessionId?: string | null;
@@ -224,6 +225,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   const [cloudChoice, setCloudChoice] = useState<{ ownerKey: string; scope: string; computer: CloudRunComputerChoice | null } | null>(null);
   const cloudSelection = cloudChoice?.ownerKey === draftOwnerKey ? cloudChoice : null;
   const inCloud = Boolean(cloudThread || cloudSelection);
+  const registeredSession = Boolean(cloudThread ? cloudThread.registered : cloudSelection?.computer?.registered);
   const cloudScopeCurrent = cloudAvailable && cloudSelection?.scope === remoteHelperScope;
   const threadScopeCurrent = cloudThread?.scope === undefined || cloudThread.scope === remoteHelperScope;
   const cloudSettingsActive = inCloud && (cloudThread ? threadScopeCurrent : cloudScopeCurrent);
@@ -480,8 +482,9 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
     : cloudSelection && !cloudScopeCurrent ? "Cloud runs aren’t available for this draft. Choose where to run it again."
     : cloudSelection?.computer && !cloudComputersEnabled ? "Computer access changed. Choose where to run this task again."
     : null;
-  const cloudSendPending = Boolean(inCloud && !cloudBlock && (cloudThread?.sendPending || (!cloudOptions.ready && !cloudOptions.error)));
-  const cloudSendDisabled = inCloud && Boolean(cloudBlock || cloudSendPending || !cloudOptions.ready);
+  const needsCloudModel = !registeredSession && !cloudOptions.ready;
+  const cloudSendPending = Boolean(inCloud && !cloudBlock && (cloudThread?.sendPending || (needsCloudModel && !cloudOptions.error)));
+  const cloudSendDisabled = inCloud && Boolean(cloudBlock || cloudSendPending || needsCloudModel);
 
   const handleRunTask = async (confirmedKey?: string) => {
     const submissionHolder = continuationHolderRef.current;
@@ -492,6 +495,10 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
     const submitted = snapshotComposerSessionState(submissionHolder.state);
     const resolved = resolvePastedTextPlaceholders(originalDraft, submitted.pasteParts);
     const paths = inCloud ? workspaceMentions(submitted, cloudThread?.recentFiles ?? []) : [];
+    if (registeredSession && (paths.length || submitted.attachments.length || Object.keys(submitted.mentions).some(name => resolved.includes(name)))) {
+      setDestinationError("Remote sessions accept text only. Remove attachments and mentions or choose a Cloud chat.");
+      return;
+    }
     const reviewKey = JSON.stringify([draftOwnerKey, remoteHelperScope, workspaceFiles?.workspaceId, paths, revision]);
     if (confirmedKey && (!inCloud || confirmedKey !== reviewKey)) {
       setDestinationError("The draft or workspace changed. Review your files before sending.");
@@ -520,10 +527,10 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       try {
         const prepared = paths.length && workspaceFiles ? await attachWorkspaceCopies(submitted, paths, workspaceFiles) : submitted;
         const expanded = prepared === submitted ? resolved : resolvePastedTextPlaceholders(prepared.draft, prepared.pasteParts);
-        const { text, promptContext } = await cloudOptions.resolvePrompt(prepared, expanded);
+        const { text, promptContext } = registeredSession ? { text: expanded, promptContext: undefined } : await cloudOptions.resolvePrompt(prepared, expanded);
         const turn = {
           ...await prepareCloudDraft(prepared, text),
-          ...cloudOptions.turn,
+          ...(registeredSession ? {} : cloudOptions.turn),
           ...(promptContext ? { promptContext } : {}),
         };
         if (continuationHolderRef.current !== submissionHolder || submissionHolder.frozen) return;
@@ -767,8 +774,9 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       attachments={attachments}
       onAttachFiles={handleAttachFiles}
       onRemoveAttachment={handleRemoveAttachment}
-      attachmentsEnabled
-      attachmentsDisabledReason={null}
+      registeredSession={registeredSession}
+      attachmentsEnabled={!registeredSession}
+      attachmentsDisabledReason={registeredSession ? "Remote sessions accept text only." : null}
       recentFiles={threadScopeCurrent ? cloudThread?.recentFiles ?? EMPTY_RECENT_FILES : EMPTY_RECENT_FILES}
       searchFiles={inCloud ? (cloudSettingsActive ? searchCloudFiles : emptyFiles) : localSettings.searchFiles}
       onInsertMention={handleInsertMention}

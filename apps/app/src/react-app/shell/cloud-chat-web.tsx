@@ -238,7 +238,7 @@ function NewWebChat({ org, scope, client, onOpen }: { org: string; scope: string
           <CloudTaskComposer draft={draft} onDraftChange={setDraft} context={null} busy={sending}
             onRunTask={() => { throw new Error("This chat needs a Cloud connection.") }}
             cloudThread={{
-              draftKey, running: false, stopping: false, onStop: () => {},
+              draftKey, registered: computer?.registered, running: false, stopping: false, onStop: () => {},
               computerControl: computers.resolved && computers.enabled ? <CloudRunComputerPicker client={client} org={org} scope={scope} selected={computer} busy={sending} onSelect={setComputer} /> : null,
               async send(turn) {
                 if (computer && (!computers.resolved || !computers.enabled)) throw new Error("Couldn’t verify computer access. Try again.")
