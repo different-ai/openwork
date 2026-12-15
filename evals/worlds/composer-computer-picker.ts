@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, realpath } from "node:fs/promises";
 import { denFetch } from "@openwork/behaviors";
+import { browserScript } from "@openwork/cdp";
 import { defaultDaytonaExec, execInSandbox } from "@openwork/hosts";
 import { queryDenDatabase, type Seed } from "@openwork/env";
 import { sessionComputerStateSchema } from "@openwork/types/computer-picker";
@@ -78,37 +79,37 @@ JS`, { timeoutMs: 30000, context: "set activity time on the disposable picker fi
   }));
   await putDen("PUT", "/v1/session-runners/inventory", { computer, workspaces: [] }, runner.token);
 
-  const directory = seed.tmpPath("composer-computer-picker");
-  await mkdir(directory, { recursive: true });
+  const remote = den.placement?.kind === "daytona";
+  const directory = remote ? `/tmp/chooser-${randomUUID()}` : seed.tmpPath("composer-computer-picker");
+  if (!remote) await mkdir(directory, { recursive: true });
   const clientToken = randomUUID();
   const hostToken = randomUUID();
   const { app, workspace } = await signedInAppWeb(seed, {
-    den, webPort, as: "member", workspacePath: await realpath(directory), name: "composer-computer-picker", engine: "v2", headless: true,
+    den, webPort, as: "member", workspacePath: remote ? directory : await realpath(directory), name: "composer-computer-picker", engine: "v2", headless: true,
     env: { OPENWORK_TOKEN: clientToken, OPENWORK_HOST_TOKEN: hostToken, VITE_OPENWORK_HOST_TOKEN: hostToken, OPENWORK_DISABLE_FREE_INFERENCE: "1" },
   });
 
-  async function handoff(path: string, body: object) {
-    const response = await fetch(`${app.openworkUrl}${path}`, {
-      method: "PUT", signal: AbortSignal.timeout(30_000),
-      headers: { authorization: `Bearer ${clientToken}`, "x-openwork-host-token": hostToken, "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!response.ok) throw new Error(`PUT ${path}: HTTP ${response.status} ${(await response.text()).slice(0, 400)}`);
+  async function fixtureRequest(path: string, body?: object) {
+    const headers = { authorization: `Bearer ${clientToken}`, ...(body ? { "x-openwork-host-token": hostToken, "content-type": "application/json" } : {}) };
+    const result = await seed.evalIn(app, browserScript(async (origin, url, headers, body) => {
+      if (location.origin !== origin || new URL(url).hostname !== "127.0.0.1") throw new Error("Unexpected picker fixture origin");
+      const response = await fetch(url, { method: body ? "PUT" : "GET", headers, redirect: "error", signal: AbortSignal.timeout(30_000), body: body ?? undefined });
+      return { status: response.status, payload: response.ok && !body ? await response.json() : null };
+    }, [new URL(app.webUrl).origin, `${app.openworkUrl}${path}`, headers, body ? JSON.stringify(body) : null]), { awaitPromise: true, timeoutMs: 35_000 });
+    const reply = z.object({ status: z.number(), payload: z.unknown() }).parse(result);
+    if (reply.status < 200 || reply.status >= 300) throw new Error(`Fixture ${path}: HTTP ${reply.status}`);
+    return reply;
   }
-  await handoff("/den-session", { baseUrl: den.ref.apiUrl, token: member.token, orgId });
-  await handoff("/computers/runner", { baseUrl: den.ref.apiUrl, token: runner.token });
+  await fixtureRequest("/den-session", { baseUrl: den.ref.apiUrl, token: member.token, orgId });
+  await fixtureRequest("/computers/runner", { baseUrl: den.ref.apiUrl, token: runner.token });
   const chat = await seed.session(app, { title: "Release notes" });
 
   return {
     app, chat, build, duplicate, scratch, lab, unsupported,
     async computerState() {
       const path = `/workspace/${encodeURIComponent(workspace.workspaceId)}/computers?sessionId=${encodeURIComponent(chat.sessionId)}`;
-      const response = await fetch(`${app.openworkUrl}${path}`, {
-        headers: { authorization: `Bearer ${clientToken}` }, signal: AbortSignal.timeout(15_000),
-      });
-      const text = await response.text();
-      if (!response.ok) throw new Error(`GET ${path}: HTTP ${response.status} ${text.slice(0, 400)}`);
-      const state = sessionComputerStateSchema.parse(JSON.parse(text));
+      const response = await fixtureRequest(path);
+      const state = sessionComputerStateSchema.parse(response.payload);
       return { httpStatus: response.status, ...state };
     },
   };
