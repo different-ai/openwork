@@ -425,10 +425,7 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
   }
 
   async function resendVerificationCode() {
-    if (isSingleOrgMode) {
-      setAuthError("Email verification codes are not used for this single-organization deployment.");
-      return;
-    }
+    if (!verificationRequired) return;
 
     const trimmedEmail = email.trim();
     if (!trimmedEmail) {
@@ -467,16 +464,12 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
 
   async function submitVerificationCode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isSingleOrgMode) {
-      setVerificationRequired(false);
-      setAuthError("Email verification codes are not used for this single-organization deployment.");
-      return null;
-    }
+    if (!verificationRequired) return null;
 
     const trimmedEmail = email.trim();
     const otp = verificationCode.trim();
-    if (!trimmedEmail || !otp) {
-      setAuthError("Enter the verification code from your email.");
+    if (!trimmedEmail || !/^\d{6}$/.test(otp)) {
+      setAuthError("Enter the six-digit code from your email.");
       return null;
     }
 
@@ -837,8 +830,10 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
       }, { path, event: "den_auth_submitted", primaryCatch });
 
       if (!response.ok) {
-        if (response.status === 403 && !isSingleOrgMode && isEmailNotVerifiedError(payload)) {
-          openVerificationStep(trimmedEmail, `Enter the 6-digit code we sent to ${trimmedEmail} to finish verifying your email.`);
+        // The API decides whether this email needs verification, regardless of org mode.
+        if (response.status === 403 && isEmailNotVerifiedError(payload)) {
+          openVerificationStep(trimmedEmail, `We sent a verification code to ${trimmedEmail}.`);
+          return null;
         }
         const message = getErrorMessage(payload, `Authentication failed with ${response.status}.`);
         if (submitMode === "sign-up" && isSignupPasswordFeedback(payload)) {
@@ -858,7 +853,7 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
 
       if (submitMode === "sign-up" && !token) {
         setUser(null);
-        openVerificationStep(trimmedEmail, `We emailed a 6-digit verification code to ${trimmedEmail}. Enter it below to finish creating your account.`);
+        openVerificationStep(trimmedEmail, `We sent a verification code to ${trimmedEmail}.`);
         trackPosthogEvent("den_signup_verification_sent", {
           ...attempt,
           email_domain: getEmailDomain(trimmedEmail),

@@ -54,6 +54,8 @@ import { getAuthRequestEmail, getSingleOrgEmailSignupPolicyViolation, type Singl
 import { samlResponsePolicyMiddleware } from "../../sso-saml-response-middleware.js"
 import { authorizeOrganizationSsoCallback, failOrganizationSsoTestIntent } from "../../sso-test-lifecycle.js"
 import { getRequestSession, readSignedSessionCookieToken, requestHasOrganizationBoundSession, revokeBearerSession, type AuthContextVariables } from "../../session.js"
+import { resolveEmailTransport } from "@openwork/email"
+import { emailConfig } from "../../utils/email/send-email.js"
 import { checkRateLimit } from "../../utils/rate-limit.js"
 import { AUTH_RATE_LIMIT_POLICIES, authRateLimitedResponse, checkAuthRateLimit } from "../../auth-rate-limits.js"
 import { betterAuthRequest, requestClientIpKey, resolveRequestClientIp } from "../../request-client-ip.js"
@@ -744,6 +746,19 @@ function organizationBoundSessionMayCall(request: Request) {
   return (method === "GET" && path === "/get-session") || (method === "POST" && path === "/sign-out")
 }
 
+function verificationEmailUnavailable() {
+  const config = emailConfig()
+  const transport = resolveEmailTransport(config)
+  return transport.status !== "dev" && (transport.status !== "ready" || !config.from)
+}
+
+function verificationEmailUnavailableResponse() {
+  return Response.json({
+    code: "VERIFICATION_EMAIL_UNAVAILABLE",
+    message: "Email verification is required, but this installation cannot send verification codes. Ask your administrator to configure outgoing email, then try again.",
+  }, { status: 503, headers: { "cache-control": "no-store" } })
+}
+
 async function handleAuthRequest(c: Context) {
   const request = c.req.raw
   if (requestHasOrganizationBoundSession(c) && !organizationBoundSessionMayCall(request)) {
@@ -837,6 +852,15 @@ async function handleAuthRequest(c: Context) {
     return initialAdminBootstrapSignupRejectedResponse()
   }
 
+  const cannotSendVerification = env.requireEmailVerification && verificationEmailUnavailable()
+  if (cannotSendVerification && !initialAdminBootstrapAuthorization && isBetterAuthEmailSignupRequest(authRequest)) {
+    return verificationEmailUnavailableResponse()
+  }
+  if (cannotSendVerification && authRequest.method === "POST" && normalizedPath(authRequest) === "/api/auth/email-otp/send-verification-otp") {
+    const body: unknown = await authRequest.clone().json().catch(() => null)
+    if (isRecord(body) && body.type === "email-verification") return verificationEmailUnavailableResponse()
+  }
+
   if (isBetterAuthSignOutRequest(authRequest)) {
     const cookieToken = await readSignedSessionCookieToken(c)
     if (cookieToken) {
@@ -879,6 +903,10 @@ async function handleAuthRequest(c: Context) {
   }
   if (emailSignInAttempt) {
     await recordEmailSignInResult(emailSignInAttempt, response)
+    if (cannotSendVerification && response.status === 403) {
+      const body: unknown = await response.clone().json().catch(() => null)
+      if (isRecord(body) && body.code === "EMAIL_NOT_VERIFIED") return verificationEmailUnavailableResponse()
+    }
   }
   if (observabilityRequest) response = await normalizeRefreshGrantError(observabilityRequest, response)
   if (observabilityRequest && oauthTokenRateLimit) {
