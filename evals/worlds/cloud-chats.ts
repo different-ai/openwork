@@ -27,7 +27,7 @@ export async function cloudChatsWorld(seed: Seed) {
       const path = new URL(input instanceof Request ? input.url : String(input), location.href).pathname;
       if (!path.startsWith("/v1/cloud/chats") && !path.startsWith("/v1/remote-sessions/")) return original(input, init);
       const req = new Request(input instanceof Request ? input.clone() : input, init);
-      if (path === "/v1/cloud/chats" && req.method === "GET") return Response.json({ chats: [{ sessionId, title }], nextCursor: null });
+      if (path === "/v1/cloud/chats" && req.method === "GET") return Response.json({ chats: [{ sessionId, title }, { sessionId: "ses_notes", title: "Review launch notes" }], nextCursor: null });
       if (path === `/v1/cloud/chats/${sessionId}/computer` && req.method === "GET") return Response.json({ computerId: null, label: null, folder: null, revision: null });
       if (path === "/v1/cloud/chats/computers" && req.method === "GET") return Response.json({ computers: [] });
       if (path === "/v1/cloud/chats/composer" && req.method === "GET") return Response.json({ modelId: "local-test", agents: ["build", "plan"] });

@@ -6,10 +6,23 @@ import { describeRoute } from "hono-openapi"
 import { z } from "zod"
 import { cloudChatComputerCallSchema, dispatchChatComputer, listChatComputers } from "../../computers/cloud-chat-dispatch.js"
 import { authorizeCloudActor, type CloudActor } from "../../remote-sessions/cloud-actor.js"
+import { cloudChatCatalog } from "../../remote-sessions/cloud-catalog.js"
+import { cloudChatContext } from "../../remote-sessions/cloud-context.js"
 import { cloudChatMcp } from "../../remote-sessions/cloud-mcp.js"
 import { proxyChatModel } from "../../remote-sessions/cloud-model.js"
+import { cloudChatSkills } from "../../remote-sessions/cloud-skills.js"
 
 type CloudServiceEnv = { Variables: { cloudActor: CloudActor } }
+
+const prefix = "/v1/internal/cloud-chats"
+const modelBodyLimit = bodyLimit({
+  maxSize: 32 * 1024 * 1024,
+  onError: () => json({ error: "invalid_request", message: "The model request is too large." }, 413),
+})
+const skillBodyLimit = bodyLimit({
+  maxSize: 32 * 1024,
+  onError: () => json({ error: "invalid_request", message: "The skill request is too large." }, 413),
+})
 
 const computerFailureSchema = z.object({
   status: z.union([z.literal(400), z.literal(403), z.literal(404), z.literal(409), z.literal(503)]),
@@ -28,9 +41,12 @@ function unknownOutcome() {
   return json({ error: "outcome_unknown", message: "This call may have run. Check the selected Computer before trying again." }, 409)
 }
 
-function requireCloudActor(needsComputer = false): MiddlewareHandler<CloudServiceEnv> {
+function requireCloudActor(method: "GET" | "POST", path: string, needsComputer = false): MiddlewareHandler<CloudServiceEnv> {
   return async (c, next) => {
-    const result = await authorizeCloudActor(c.req.raw.headers, needsComputer).catch(() => null)
+    const request = c.req.raw
+    const url = new URL(request.url)
+    if (request.method !== method || url.href !== `${url.origin}${prefix}${path}`) return c.notFound()
+    const result = await authorizeCloudActor(request.headers, needsComputer).catch(() => null)
     if (!result) return unavailable()
     if (!("actor" in result)) return json(result.payload, result.status)
     const audited = await attributeAuditRequest(c, {
@@ -62,14 +78,14 @@ async function forward(actor: CloudActor, request: Request, handler: (actor: Clo
 
 export function registerCloudServices<T extends Env>(app: Hono<T>) {
   const internal = new Hono<CloudServiceEnv>()
-  internal.get("/computers", describeRoute({ hide: true }), requireCloudActor(true), async (c) => {
+  internal.get("/computers", describeRoute({ hide: true }), requireCloudActor("GET", "/computers", true), async (c) => {
     try {
       return json(await listChatComputers(c.get("cloudActor")))
     } catch {
       return unavailable()
     }
   })
-  internal.post("/execute", describeRoute({ hide: true }), requireCloudActor(true), bodyLimit({
+  internal.post("/execute", describeRoute({ hide: true }), requireCloudActor("POST", "/execute", true), bodyLimit({
     maxSize: COMPUTER_TOOL_CALL_MAX_BYTES + 4096,
     onError: () => json({ error: "invalid_request", message: "The Computer call is too large." }, 413),
   }), async (c) => {
@@ -83,7 +99,31 @@ export function registerCloudServices<T extends Env>(app: Hono<T>) {
       return json({ error: failure.data.code, message: "The selected Computer could not complete this call." }, failure.data.status)
     }
   })
-  internal.post("/chat/completions", describeRoute({ hide: true }), requireCloudActor(), (c) => forward(c.get("cloudActor"), c.req.raw, proxyChatModel))
-  internal.post("/mcp", describeRoute({ hide: true }), requireCloudActor(), (c) => forward(c.get("cloudActor"), c.req.raw, cloudChatMcp))
-  app.route("/v1/internal/cloud-chats", internal)
+  internal.get("/catalog", describeRoute({ hide: true }), requireCloudActor("GET", "/catalog"), async (c) => {
+    try {
+      return json(await cloudChatCatalog(c.get("cloudActor")))
+    } catch {
+      return unavailable()
+    }
+  })
+  internal.get("/context", describeRoute({ hide: true }), requireCloudActor("GET", "/context"), async (c) => {
+    try {
+      return json(await cloudChatContext(c.get("cloudActor")))
+    } catch {
+      return unavailable()
+    }
+  })
+  internal.post("/skills", describeRoute({ hide: true }), requireCloudActor("POST", "/skills"), skillBodyLimit,
+    (c) => forward(c.get("cloudActor"), c.req.raw, cloudChatSkills))
+  internal.post("/chat/completions", describeRoute({ hide: true }), requireCloudActor("POST", "/chat/completions"), modelBodyLimit,
+    (c) => forward(c.get("cloudActor"), c.req.raw, proxyChatModel))
+  internal.post("/responses", describeRoute({ hide: true }), requireCloudActor("POST", "/responses"), modelBodyLimit,
+    (c) => forward(c.get("cloudActor"), c.req.raw, proxyChatModel))
+  internal.post("/messages", describeRoute({ hide: true }), requireCloudActor("POST", "/messages"), modelBodyLimit,
+    (c) => forward(c.get("cloudActor"), c.req.raw, proxyChatModel))
+  internal.post("/generate", describeRoute({ hide: true }), requireCloudActor("POST", "/generate"), modelBodyLimit,
+    (c) => forward(c.get("cloudActor"), c.req.raw, proxyChatModel))
+  internal.post("/mcp", describeRoute({ hide: true }), requireCloudActor("POST", "/mcp"),
+    (c) => forward(c.get("cloudActor"), c.req.raw, cloudChatMcp))
+  app.route(prefix, internal)
 }

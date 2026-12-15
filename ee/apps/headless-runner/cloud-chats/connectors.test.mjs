@@ -56,6 +56,7 @@ test("native deny survives, an existing allow is downgraded, and rejection never
   assert.equal(deny.effect, "deny")
   await assert.rejects(tool.execute(args, context), /Denied by user/)
   await assert.rejects(tools.get("cloud_connector_search").execute({ query: "issues" }, context), /Denied by user/)
+  assert.deepEqual([...tools.keys()].sort(), ["cloud_connector_read", "cloud_connector_search"])
 })
 
 test("only the approved arguments reach Den; no redirect, credentials, or metadata in output", async () => {
@@ -82,4 +83,97 @@ test("does not dispatch when cancelled during approval", async () => {
   const controller = new AbortController()
   const { tools } = await setup(env, assert.fail, async () => controller.abort())
   await assert.rejects(tools.get("cloud_connector_read").execute(args, { ...context, signal: controller.signal }), { name: "AbortError" })
+})
+
+const nativeArgs = { ...args, name: "native:google-workspace:getCapabilitiesGoogleWorkspaceCalendarEvents", arguments: { timeMin: "2026-12-01T00:00:00Z", timeMax: "2026-12-02T00:00:00Z" } }
+
+function text(output) {
+  assert.equal(output.content.length, 1)
+  assert.equal(output.content[0].type, "text")
+  return output.content[0].text
+}
+
+test("discovery keeps explicitly read-only native and external tools without non-tool metadata", async () => {
+  const read = { name: args.name, schemaDigest: args.schemaDigest, summary: "List issues", argumentsSchema: { type: "object" } }
+  const native = { ...read, name: nativeArgs.name, summary: "List Google Calendar events", readOnly: true }
+  const write = { ...read, name: "mcp:emc_unit:create_issue", summary: "Create an issue", readOnly: false }
+  let request
+  const { tools } = await setup(env, async (_url, init) => {
+    request = JSON.parse(init.body)
+    return Response.json({ matches: [
+      { ...read, approvalUrl: "https://example.test/ignored" }, { ...read, readOnly: true }, { ...write, _meta: "ignored" },
+      { ...native, approvalUrl: "https://example.test/ignored" }, { ...native, kind: "mcp_app" },
+      { ...native, annotations: { destructiveHint: true } }, { ...native, schemaDigest: "invalid" },
+    ], context: "ignored" })
+  }, async () => {})
+  const output = await tools.get("cloud_connector_search").execute({ query: " issues " }, context)
+  assert.deepEqual(request, { action: "search", query: "issues" })
+  assert.deepEqual(JSON.parse(text(output)), { matches: [{ ...read, readOnly: true }, native] })
+})
+
+test("a native read uses the existing one-time approval showing the exact wire arguments", async () => {
+  const calls = []
+  const input = structuredClone(nativeArgs)
+  const { tools, evaluate } = await setup(env, async (_url, init) => {
+    calls.push(["fetch", JSON.parse(init.body), init.redirect, init.headers["x-openwork-chat-owner"]])
+    return Response.json({ text: "ok", truncated: true, structuredContent: { secret: "ignored" } })
+  }, async (assertion) => {
+    calls.push(["approve", assertion])
+    input.arguments.timeMax = "not approved"
+  })
+  const tool = tools.get("cloud_connector_read")
+  assert.equal(tool.options.codemode, false)
+  const evaluation = { action: tool.options.permission, effect: "allow" }
+  evaluate(evaluation)
+  assert.equal(evaluation.effect, "ask")
+  assert.equal(text(await tool.execute(input, context)), "ok\n[Connector result truncated.]")
+  assert.deepEqual(calls, [["approve", {
+    sessionID: context.sessionID, agent: context.agent,
+    source: { type: "tool", messageID: context.messageID, id: context.id },
+    action: tool.options.permission, resources: [nativeArgs.name],
+    metadata: { description: `Read from a connected account: ${nativeArgs.name}\nArguments: ${JSON.stringify(nativeArgs.arguments)}` },
+  }], ["fetch", { action: "call", ...nativeArgs }, "manual", owner]])
+})
+
+test("rejects invalid and unreviewable reads before approval", async () => {
+  const { tools } = await setup(env, assert.fail, assert.fail)
+  const tool = tools.get("cloud_connector_read")
+  await assert.rejects(tool.execute({ ...nativeArgs, arguments: [] }, context), /capability name/)
+  await assert.rejects(tool.execute({ ...nativeArgs, name: [nativeArgs.name] }, context), /capability name/)
+  await assert.rejects(tool.execute({ ...nativeArgs, name: "native:google-workspace:../events" }, context), /capability name/)
+  await assert.rejects(tool.execute({ ...nativeArgs, arguments: { range: "x".repeat(2_000) } }, context), /display in full/)
+})
+
+test("shows invisible formatting controls as JSON escapes without changing the dispatched arguments", async () => {
+  const input = { ...args, arguments: { query: "sample\u202Etext" } }
+  let approved, sent
+  const { tools } = await setup(env, async (_url, init) => {
+    sent = JSON.parse(init.body)
+    return Response.json({ text: "ok" })
+  }, async (request) => { approved = request.metadata.description })
+  await tools.get("cloud_connector_read").execute(input, context)
+  assert.ok(approved.endsWith('Arguments: {"query":"sample\\u202etext"}'))
+  assert.deepEqual(sent.arguments, input.arguments)
+})
+
+test("does not surface provider or approval payloads or retry failed, ambiguous, or unsafe results", async () => {
+  const cases = [
+    [() => Response.json({ error: "policy_blocked", message: "untrusted" }, { status: 403 }), /unavailable or blocked/],
+    [() => Response.json({ error: "needs_approval", approvalUrl: "https://example.test/untrusted", message: "untrusted" }, { status: 403 }), /separate approval/],
+    [() => Response.redirect("https://example.test/untrusted"), /temporarily unavailable/],
+    [() => { throw new Error("untrusted") }, /temporarily unavailable/],
+    [() => Response.json({ content: [{ type: "image", data: "untrusted" }] }), /invalid response/],
+    [() => Response.json({ text: "untrusted", isError: true }), /unavailable or blocked/],
+  ]
+  for (const [respond, expected] of cases) {
+    let count = 0
+    const { tools } = await setup(env, async () => { count++; return respond() }, async () => {})
+    await assert.rejects(tools.get("cloud_connector_read").execute(nativeArgs, context), (error) => {
+      assert.match(error.message, expected)
+      assert.match(error.message, /do not retry/i)
+      assert.doesNotMatch(error.message, /untrusted/)
+      return true
+    })
+    assert.equal(count, 1)
+  }
 })

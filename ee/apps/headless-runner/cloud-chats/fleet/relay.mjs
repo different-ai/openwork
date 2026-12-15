@@ -2,7 +2,11 @@ import { createServer } from "node:http"
 import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
 
-const routes = new Set(["GET /computers", "POST /execute", "POST /chat/completions", "POST /mcp"])
+const routes = new Set([
+  "GET /computers", "POST /execute",
+  "GET /catalog", "GET /context", "POST /skills", "POST /mcp",
+  "POST /chat/completions", "POST /responses", "POST /messages", "POST /generate",
+])
 const prefix = "/v1/internal/cloud-chats"
 
 export function denOrigin(address) {
@@ -16,7 +20,8 @@ export function callbackRelay({ origin, token, org, request = fetch }) {
     const owner = req.headers["x-openwork-chat-owner"]
     const path = req.url?.startsWith(prefix) ? req.url.slice(prefix.length) : ""
     if (req.socket.remoteAddress !== "127.0.0.1" || !routes.has(`${req.method} ${path}`) ||
-        req.headers.origin || req.headers.cookie || req.headers.authorization || req.headers["x-openwork-chat-relay"] !== "1" ||
+        req.headers.origin !== undefined || req.headers.cookie !== undefined || req.headers.authorization !== undefined ||
+        req.headers["x-openwork-chat-relay"] !== "1" ||
         typeof owner !== "string" || !owner.startsWith(`${org}:`) || !/^org_[0-9a-z]{26}:usr_[0-9a-z]{26}$/.test(owner)) {
       res.writeHead(403).end()
       return

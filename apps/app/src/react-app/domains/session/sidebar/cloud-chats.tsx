@@ -1,12 +1,13 @@
-import { useState } from "react"
+import { useId, useRef, useState } from "react"
 import { type InfiniteData, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query"
-import { ChevronRight, Cloud, Plus, RefreshCw } from "lucide-react"
+import { Check, ChevronRight, Cloud, LoaderCircle, Lock, RefreshCw, Search, SquarePen, X } from "lucide-react"
 import type { CloudChat } from "@openwork/types/den/remote-sessions"
 import { DenApiError, type DenClient } from "@/app/lib/den"
 import { isOpenworkGatewayRuntime } from "@/app/lib/gateway-runtime"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { SidebarGroup, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarMenuSkeleton } from "@/components/ui/sidebar"
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
+import { SidebarGroup, SidebarGroupContent, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarMenuSkeleton } from "@/components/ui/sidebar"
 import { remoteSessionRouteId } from "@/lib/remote-session-route"
 import { useCloudChatAccess } from "../status/use-desktop-feature"
 import { rememberRemoteHelperOrigin } from "../remote-threads/remote-helper-navigation"
@@ -29,8 +30,12 @@ function accessDenied(error: unknown) {
 export function CloudChatSection({ client, org, scope, activeId, onOpen, standalone = false }: Props & {
   client: Pick<DenClient, "listCloudChats" | "createCloudChat">; org: string; scope: string
 }) {
-  const [expanded, setExpanded] = useState(standalone)
+  const [expanded, setExpanded] = useState(standalone || Boolean(activeId?.startsWith("remote:cloud:")))
   const [title, setTitle] = useState<string | null>(null)
+  const [search, setSearch] = useState("")
+  const searchInput = useRef<HTMLInputElement>(null)
+  const contentId = useId()
+  const searchId = useId()
   const queryClient = useQueryClient()
   const queryKey = ["den", "cloud-chats", org, scope]
   const mutationKey = [...queryKey, "create"]
@@ -68,52 +73,121 @@ export function CloudChatSection({ client, org, scope, activeId, onOpen, standal
   })
   const onCreated = (chat: CloudChat) => {
     setTitle(null)
+    setSearch("")
     open(chat)
   }
   const error = create.error ?? list.error
   const locked = accessDenied(create.error) || accessDenied(list.error)
   const rows = [...new Map(list.data?.pages.flatMap(page => page.chats.map(chat => [chat.sessionId, chat] as const))).values()]
+  const terms = search.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
+  const searching = terms.length > 0
+  const matches = rows.flatMap(chat => {
+    const title = chat.title.trim() || "Untitled chat"
+    return terms.every(term => title.toLocaleLowerCase().includes(term)) ? [{ ...chat, title }] : []
+  })
+  const empty = list.isSuccess && !rows.length && !list.hasNextPage
+  const loading = list.isPending && !list.isPaused
+  const showSearch = loading || rows.length > 0 || list.hasNextPage || Boolean(search)
+  const pagingLabel = searching ? "Search older chats" : "Show older chats"
+
   return (
     <SidebarGroup data-cloud-chats="" className="pb-0 pt-3">
-      <div className="flex items-center gap-0.5 pe-1">
-        <SidebarMenuButton type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-          <Cloud className="size-4" /><span>Cloud chats</span>
-          <ChevronRight className={expanded ? "size-3.5 rotate-90" : "size-3.5"} />
+      <div className="flex min-w-0 items-center gap-1">
+        <SidebarMenuButton
+          type="button"
+          aria-label="Cloud chats"
+          aria-expanded={expanded}
+          aria-controls={contentId}
+          className="h-10 min-w-0 flex-1 gap-1.5 pe-1 font-medium"
+          onClick={() => setExpanded(value => !value)}
+        >
+          <Cloud aria-hidden="true" strokeWidth={1.5} className="text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate">Cloud chats</span>
+          <ChevronRight aria-hidden="true" strokeWidth={1.5} className={expanded ? "rotate-90 text-muted-foreground" : "rtl:rotate-180 text-muted-foreground"} />
         </SidebarMenuButton>
         {expanded && !locked ? <>
-          <Button variant="ghost" size="icon-xs" aria-label="Refresh Cloud chats" disabled={list.isFetching} onClick={() => void list.refetch()}><RefreshCw className="size-3.5" /></Button>
-          <Button variant="ghost" size="icon-xs" aria-label="New Cloud chat" disabled={create.isPending} onClick={() => setTitle(title ?? "")}><Plus className="size-4" /></Button>
+          {!showSearch && <Button type="button" variant="ghost" size="icon-xs" className="rounded-md text-muted-foreground hover:bg-sidebar-accent pointer-coarse:size-10" aria-label="Refresh Cloud chats" title="Refresh Cloud chats" disabled={list.isFetching} onClick={() => void list.refetch()}><RefreshCw aria-hidden="true" strokeWidth={1.5} /></Button>}
+          <Button type="button" variant="ghost" size="icon-sm" className="rounded-md text-muted-foreground hover:bg-sidebar-accent pointer-coarse:size-10" aria-label="New Cloud chat" title="New Cloud chat" disabled={create.isPending} onClick={() => setTitle(value => value ?? "")}><SquarePen aria-hidden="true" strokeWidth={1.5} /></Button>
         </> : null}
       </div>
-      {expanded ? <>
-        {title !== null && !locked ? <form className="flex flex-col gap-1 px-2 py-1" onSubmit={event => {
-          event.preventDefault()
-          if (!title.trim() || queryClient.isMutating({ mutationKey, exact: true })) return
-          const previous = create.isError ? create.variables : undefined
-          const intent = previous?.title === title.trim() ? previous : { title: title.trim(), sessionId: `ses_${crypto.randomUUID().replaceAll("-", "")}` }
-          create.mutate(intent, { onSuccess: onCreated })
-        }}>
-          <Input autoFocus aria-label="Cloud chat name" placeholder="Chat name" value={title} maxLength={120} disabled={create.isPending} onChange={event => setTitle(event.target.value)} />
-          <div className="flex justify-end gap-1">
-            <Button type="button" variant="ghost" size="xs" disabled={create.isPending} onClick={() => { create.reset(); setTitle(null) }}>Cancel</Button>
-            <Button type="submit" size="xs" disabled={create.isPending || !title.trim()}>{create.isPending ? "Opening…" : create.isError ? "Retry" : "Create"}</Button>
-          </div>
-        </form> : null}
-        {error ? <p role="alert" className="px-2.5 py-1 text-xs text-muted-foreground">{locked ? "Ask an admin for OpenWork Web access." : error instanceof DenApiError ? error.message : create.isError ? "Couldn’t confirm the new chat. Retry to open it." : "Couldn’t load Cloud chats. Try again."}</p> : null}
-        {!locked && list.isPending ? <SidebarMenu aria-busy="true" aria-label="Loading chats"><SidebarMenuItem><SidebarMenuSkeleton className="ps-8" /></SidebarMenuItem></SidebarMenu> : null}
-        {!error && !list.isPending && !rows.length && !list.hasNextPage && title === null ? <Button variant="ghost" size="sm" className="justify-start" onClick={() => setTitle("")}>Start a Cloud chat</Button> : null}
-        {!locked ? <SidebarMenu>
-          {rows.map(chat => {
-            const selected = activeId === remoteSessionRouteId(`cloud:${chat.sessionId}`)
-            return <SidebarMenuItem key={chat.sessionId}>
-              <SidebarMenuButton type="button" isActive={selected} aria-current={selected ? "page" : undefined} className="ps-8" onClick={() => open(chat)}>
-                <span className="truncate">{chat.title}</span>
+      <SidebarGroupContent id={contentId} hidden={!expanded}>
+        {expanded && locked ? (
+          <p role="alert" className="flex gap-2 px-2.5 py-2 text-sm text-muted-foreground">
+            <Lock aria-hidden="true" strokeWidth={1.5} className="mt-0.5 size-4 shrink-0" />Ask an admin for OpenWork Web access.
+          </p>
+        ) : expanded ? <>
+          {title !== null ? <form aria-label="New Cloud chat" className="flex flex-col gap-2 px-1 py-2" onSubmit={event => {
+            event.preventDefault()
+            if (!title.trim() || queryClient.isMutating({ mutationKey, exact: true })) return
+            const previous = create.isError ? create.variables : undefined
+            const intent = previous?.title === title.trim() ? previous : { title: title.trim(), sessionId: `ses_${crypto.randomUUID().replaceAll("-", "")}` }
+            create.mutate(intent, { onSuccess: onCreated })
+          }}>
+            <Input autoFocus aria-label="Cloud chat name" placeholder="Chat name" value={title} maxLength={120} disabled={create.isPending} onChange={event => setTitle(event.target.value)} />
+            <div className="flex flex-wrap justify-end gap-1">
+              <Button type="button" variant="ghost" size="sm" disabled={create.isPending} onClick={() => { create.reset(); setTitle(null) }}>Cancel</Button>
+              <Button type="submit" size="sm" disabled={create.isPending || !title.trim()}>{create.isPending ? "Opening…" : create.isError ? "Retry" : "Create"}</Button>
+            </div>
+          </form> : null}
+          {showSearch ? (
+            <div role="search" aria-label="Cloud chats" className="px-1 pb-2 pt-1">
+              <InputGroup className="h-10 rounded-md shadow-none">
+                <InputGroupAddon tabIndex={-1} aria-hidden="true" className="ps-2.5"><Search strokeWidth={1.5} /></InputGroupAddon>
+                <InputGroupInput
+                  ref={searchInput}
+                  type="search"
+                  aria-label="Search chats"
+                  aria-controls={searchId}
+                  placeholder="Search chats"
+                  value={search}
+                  onChange={event => setSearch(event.target.value)}
+                  className="min-w-0 before:shadow-none [&::-webkit-search-cancel-button]:hidden"
+                />
+                {search ? <InputGroupAddon align="inline-end" tabIndex={-1} className="pe-2">
+                  <InputGroupButton size="icon-xs" aria-label="Clear search" title="Clear search" onClick={() => { setSearch(""); searchInput.current?.focus() }}>
+                    <X aria-hidden="true" strokeWidth={1.5} />
+                  </InputGroupButton>
+                </InputGroupAddon> : <InputGroupAddon align="inline-end" tabIndex={-1} className="pe-2">
+                  <InputGroupButton size="icon-xs" aria-label="Refresh Cloud chats" title="Refresh Cloud chats" disabled={list.isFetching} onClick={() => void list.refetch()}>
+                    <RefreshCw aria-hidden="true" strokeWidth={1.5} />
+                  </InputGroupButton>
+                </InputGroupAddon>}
+              </InputGroup>
+            </div>
+          ) : null}
+          {error ? <p role="alert" className="px-2.5 py-2 text-sm text-muted-foreground">{error instanceof DenApiError ? error.message : create.isError ? "Couldn’t confirm the new chat. Retry to open it." : "Couldn’t load Cloud chats. Refresh to try again."}</p> : null}
+          {list.isPaused && !list.data ? <p role="status" className="px-2.5 py-2 text-sm text-muted-foreground">You’re offline. Reconnect to load your chats.</p> : null}
+          {empty && !error && title === null ? (
+            <div className="px-2.5 py-2">
+              <p role="status" className="text-sm text-muted-foreground">No Cloud chats yet.</p>
+              <Button type="button" variant="link" size="sm" className="mt-1 px-0" onClick={() => setTitle("")}>Start a Cloud chat</Button>
+            </div>
+          ) : null}
+          <SidebarMenu id={searchId} aria-label={loading ? "Loading chats" : "Conversations"} aria-busy={loading || list.isFetchingNextPage}>
+            {loading ? [0, 1, 2].map(index => <SidebarMenuItem key={index} aria-hidden="true"><SidebarMenuSkeleton className="h-10 px-2.5 motion-reduce:[&_[data-slot=skeleton]]:animate-none" /></SidebarMenuItem>) : null}
+            {matches.map(chat => {
+              const selected = activeId === remoteSessionRouteId(`cloud:${chat.sessionId}`)
+              return <SidebarMenuItem key={chat.sessionId}>
+                <SidebarMenuButton type="button" title={chat.title} isActive={selected} aria-current={selected ? "page" : undefined} className="h-10 data-active:font-semibold" onClick={() => open(chat)}>
+                  <span className="min-w-0 flex-1 truncate">{chat.title}</span>
+                  {selected ? <Check aria-hidden="true" strokeWidth={1.5} /> : null}
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            })}
+            {list.hasNextPage ? <SidebarMenuItem>
+              <SidebarMenuButton type="button" className="h-10 border-t border-sidebar-border text-muted-foreground" disabled={list.isFetching || list.isPaused} onClick={() => void list.fetchNextPage()}>
+                <span className="min-w-0 flex-1 truncate">{pagingLabel}</span>
+                {list.isFetchingNextPage ? <LoaderCircle aria-hidden="true" strokeWidth={1.5} className="motion-safe:animate-spin" /> : null}
               </SidebarMenuButton>
-            </SidebarMenuItem>
-          })}
-          {list.hasNextPage ? <SidebarMenuItem><SidebarMenuButton type="button" className="ps-8 text-muted-foreground" disabled={list.isFetching} onClick={() => void list.fetchNextPage()}>Show older chats</SidebarMenuButton></SidebarMenuItem> : null}
-        </SidebarMenu> : null}
-      </> : null}
+            </SidebarMenuItem> : null}
+          </SidebarMenu>
+          {searching && !matches.length && !loading && !list.isPaused && !list.isError && !list.isFetchingNextPage ? (
+            <p role="status" className="px-2.5 py-2 text-sm text-muted-foreground">
+              {list.hasNextPage ? "No matches in loaded chats." : "No matching chats."}
+            </p>
+          ) : null}
+        </> : null}
+      </SidebarGroupContent>
     </SidebarGroup>
   )
 }

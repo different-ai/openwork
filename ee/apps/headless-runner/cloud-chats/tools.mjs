@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { computerToolCallSchema } from "@openwork/types/den/computers"
+import { isNativeQuestionTool } from "./questions.mjs"
 
 const descriptions = {
   shell: "Run a shell command in an absolute working folder shared by this chat's selected computer.",
@@ -37,6 +38,13 @@ export function computerPlugin(bindings) {
   return Plugin.define({
     id: "openwork-chat-computer",
     async setup(ctx) {
+      // OpenCode synthesizes Code Mode after the tool editor has run, even
+      // with no Code Mode tools. A static deny also disables its execution path.
+      await ctx.agent?.transform(editor => {
+        for (const { id } of editor.list()) editor.update(id, agent => {
+          agent.permissions.push({ action: "execute", resource: "*", effect: "deny" })
+        })
+      })
       await ctx.session.hook("context", event => {
         for (const message of event.messages) {
           const text = message.metadata?.openworkPromptContext
@@ -48,7 +56,9 @@ export function computerPlugin(bindings) {
         if (event.metadata?.openworkChatComputer === true && event.effect === "allow") event.effect = "ask"
       })
       await ctx.tool.transform((editor) => {
-        for (const tool of editor.list()) editor.remove(tool.id)
+        for (const tool of editor.list()) {
+          if (!isNativeQuestionTool(tool)) editor.remove(tool.id)
+        }
         for (const [name, input] of inputs) {
           const action = name === "write" ? "edit" : name
           editor.add({
@@ -69,6 +79,12 @@ export function computerPlugin(bindings) {
               const { computerId, revision, label } = await bindings.get(rootID)
               if (!computerId || !revision) throw new Error("No computer selected for this chat.")
               const path = call.tool === "shell" ? call.input.cwd : call.input.path
+              const computer = typeof label === "string" && label.trim() ? label : computerId
+              const description = `Computer action: ${JSON.stringify({ computer, call })}`
+              // The status and transcript project at most 2,000 characters. Never ask for consent to a partial action.
+              if (description.length >= 2_000) {
+                throw new Error("This Computer action is too long to show in full for approval. Use a shorter action.")
+              }
               signal.throwIfAborted()
               await ctx.permission.assert({
                 sessionID,
@@ -76,8 +92,7 @@ export function computerPlugin(bindings) {
                 source: { type: "tool", messageID, id },
                 action,
                 resources: [call.tool === "shell" ? call.input.command : path],
-                metadata: { openworkChatComputer: true, computerId, computer: label ?? computerId, path,
-                  description: `${label ?? computerId}: ${path}`,
+                metadata: { openworkChatComputer: true, computerId, computer, path, description,
                   ...(call.tool === "shell" ? { command: call.input.command } : {}),
                 },
               })

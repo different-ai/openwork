@@ -20,9 +20,10 @@ async function hashPayload(payload) {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("")
 }
 
-async function hashRequest(key, prompt, files, agent, promptContext) {
+async function hashRequest(key, prompt, files, agent, promptContext, modelId) {
   if (promptContext !== undefined) key = await hashPayload([key, promptContext])
-  if (files === undefined && agent === undefined) return hashPayload([key, prompt])
+  const model = modelId === undefined ? [] : [modelId]
+  if (files === undefined && agent === undefined) return hashPayload([key, prompt, ...model])
   if ((files !== undefined && !Array.isArray(files)) ||
     (agent !== undefined && agent !== "build" && agent !== "plan")) {
     throw Object.assign(new Error("Invalid Cloud run request."), { status: 400 })
@@ -37,7 +38,7 @@ async function hashRequest(key, prompt, files, agent, promptContext) {
       fileHashes.push(await hashPayload([file.name, file.mime, file.data]))
     }
   }
-  return hashPayload([key, prompt, fileHashes, agent ?? null])
+  return hashPayload([key, prompt, fileHashes, agent ?? null, ...model])
 }
 
 export function createRunStore(storage, owner) {
@@ -52,7 +53,7 @@ export function createRunStore(storage, owner) {
     return `${sessionPrefix}message:${messageId}`
   }
 
-  async function admit({ conversation, messageId, prompt, binding, files, agent, promptContext }) {
+  async function admit({ conversation, messageId, prompt, binding, files, agent, promptContext, modelId }) {
     if (conversation?.organizationId !== organizationId || conversation.createdBy !== userId ||
       conversation.visibility !== "private") {
       throw Object.assign(new Error("Cloud chat not found."), { status: 404 })
@@ -62,10 +63,11 @@ export function createRunStore(storage, owner) {
     const key = messageKey(sessionPrefix, messageId)
     const { computerId = null, label: computerLabel = null, revision: bindingRevision = null, folder = null } = binding ?? {}
     if (typeof prompt !== "string" || typeof conversationId !== "string" || !conversationId ||
+      (modelId !== undefined && (typeof modelId !== "string" || !modelId.trim())) ||
       [computerId, computerLabel, bindingRevision, folder].some(value => value !== null && typeof value !== "string")) {
       throw Object.assign(new Error("Invalid Cloud run request."), { status: 400 })
     }
-    const hash = await hashRequest(key, prompt, files, agent, promptContext)
+    const hash = await hashRequest(key, prompt, files, agent, promptContext, modelId)
     return storage.transaction(async tx => {
       const existing = await tx.get(key)
       if (existing) {
@@ -82,10 +84,11 @@ export function createRunStore(storage, owner) {
       const run = {
         id: `run_${crypto.randomUUID()}`, conversationId, sessionId, messageId,
         requestedBy: userId, computerId, computerLabel, bindingRevision, folder,
+        ...(modelId === undefined ? {} : { modelId }),
         status: "queued", createdAt: Date.now(),
       }
       await tx.put(sequenceKey, sequence)
-      await tx.put(key, { hash, order, run })
+      await tx.put(key, { hash, order, run, dispatchAttempted: false })
       await tx.put(`${sessionPrefix}history:${order}`, key)
       await tx.put(`${sessionPrefix}unsettled:${order}`, key)
       return { run, duplicate: false }
@@ -127,5 +130,32 @@ export function createRunStore(storage, owner) {
     })
   }
 
-  return { admit, get, list, active, transition }
+  async function beginDispatch(sessionId, messageId) {
+    const key = messageKey(prefix(sessionId), messageId)
+    return storage.transaction(async tx => {
+      const entry = await tx.get(key)
+      // An absent bit is a legacy receipt: it may already have been forwarded.
+      if (entry?.dispatchAttempted !== false || entry.run.status !== "queued") return false
+      await tx.put(key, { ...entry, dispatchAttempted: true })
+      return true
+    })
+  }
+
+  // Call only under the session lock after native state shows no evidence of this turn.
+  async function recoverIdle(sessionId, messageId) {
+    const sessionPrefix = prefix(sessionId)
+    const key = messageKey(sessionPrefix, messageId)
+    return storage.transaction(async tx => {
+      const entry = await tx.get(key)
+      if (!entry) return null
+      if (settled.includes(entry.run.status)) return entry.run
+      const status = entry.dispatchAttempted === false ? "failed" : "unknown"
+      const run = { ...entry.run, status }
+      if (status !== entry.run.status) await tx.put(key, { ...entry, run })
+      await tx.delete(`${sessionPrefix}unsettled:${entry.order}`)
+      return run
+    })
+  }
+
+  return { admit, get, list, active, transition, beginDispatch, recoverIdle }
 }

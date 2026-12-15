@@ -56,6 +56,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/chat-sdk" --ignore-scripts --no-audit --no-fund --no-package-lock --workspaces=false --save-exact @opencode/sdk@2.4.3 @opencode/plugin@2.4.3
           NODE_PATH="$RUNNER_TEMP/chat-sdk/node_modules" node "$CHAT/bundle.mjs" build "$RUNNER_TEMP/chat-bundle"
           node --test "$CHAT/fleet.test.mjs"
+          WORKERD_BIN="$RUNNER_TEMP/bin/workerd" node "$CHAT/continuity.mjs" "$RUNNER_TEMP/chat-bundle"
       - name: Verify the real worker on two peers and recover on an empty disk
         if: inputs.action != 'connect' && inputs.action != 'status'
         env:

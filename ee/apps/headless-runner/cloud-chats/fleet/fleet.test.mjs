@@ -53,28 +53,76 @@ test("provision only a private two-node fleet in Den's environment, on its own s
   assert.throws(() => denOrigin("api-private.example.org:10000"))
 })
 
-test("relay forwards only the four chat callbacks and keeps member attribution and streaming", async t => {
+test("relay forwards only exact chat callbacks and injects its own credentials", async t => {
   const calls = []
-  const relay = callbackRelay({ origin: denOrigin(den.serviceDetails.url), org, token: env.OPENWORK_CHAT_DEN_TOKEN, request: async (url, init) => {
-    calls.push(url)
-    assert.equal(init.headers["x-openwork-chat-owner"], owner)
-    assert.ok(init.headers.authorization === `Bearer ${env.OPENWORK_CHAT_DEN_TOKEN}`)
+  const origin = denOrigin(den.serviceDetails.url)
+  const prefix = "/v1/internal/cloud-chats"
+  const relay = callbackRelay({ origin, org, token: env.OPENWORK_CHAT_DEN_TOKEN, request: async (url, init) => {
+    calls.push([init.method, url])
+    assert.deepEqual(init.headers, {
+      authorization: `Bearer ${env.OPENWORK_CHAT_DEN_TOKEN}`, "x-openwork-chat-owner": owner,
+      "content-type": "application/json", accept: "application/json, text/event-stream",
+    })
     assert.equal(init.redirect, "manual")
-    return new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream", "set-cookie": "test" } })
+    assert.equal(init.signal.aborted, false)
+    if (init.method === "POST") assert.equal(await new Response(init.body).text(), "{}")
+    else assert.equal(init.body, undefined)
+    return new Response("{}", { headers: { "content-type": "application/json", "set-cookie": "test" } })
   } })
   relay.listen(0, "127.0.0.1")
   await once(relay, "listening")
   t.after(() => relay.close())
-  const address = `http://127.0.0.1:${relay.address().port}/v1/internal/cloud-chats`
+  const address = `http://127.0.0.1:${relay.address().port}${prefix}`
   const headers = { "x-openwork-chat-owner": owner, "x-openwork-chat-relay": "1" }
-  for (const input of [{}, { origin: "https://example.org" }, { "x-openwork-chat-owner": "other" }, { authorization: "unexpected" }]) {
-    const result = await fetch(`${address}/computers`, { headers: Object.keys(input).length ? { ...headers, ...input } : {} })
-    assert.equal(result.status, 403)
+  for (const denied of [
+    {}, { ...headers, origin: "https://example.org" }, { ...headers, origin: "" }, { ...headers, cookie: "test=1" },
+    { ...headers, "x-openwork-chat-owner": owner.replace(org, `org_${"3".repeat(26)}`) },
+    { ...headers, "x-openwork-chat-owner": `${owner}:other` }, { ...headers, authorization: "unexpected" },
+    { ...headers, "x-openwork-chat-relay": "0" },
+  ]) assert.equal((await fetch(`${address}/catalog`, { headers: denied })).status, 403)
+  const callbacks = [
+    ["GET", "/computers"], ["POST", "/execute"], ["GET", "/catalog"], ["GET", "/context"],
+    ["POST", "/skills"], ["POST", "/mcp"], ["POST", "/chat/completions"], ["POST", "/responses"], ["POST", "/messages"], ["POST", "/generate"],
+  ]
+  for (const [method, path] of callbacks) {
+    const wrongMethod = method === "GET" ? "POST" : "GET"
+    for (const [url, deniedMethod] of [[path, wrongMethod], [path, "HEAD"], [`${path}?x=1`, method], [`${path}/`, method]]) {
+      assert.equal((await fetch(address + url, { method: deniedMethod, headers })).status, 403)
+    }
   }
-  for (const path of ["/computers?x=1", "/other", "/execute"]) assert.equal((await fetch(address + path, { headers })).status, 403)
+  assert.equal((await fetch(`${address}/other`, { headers })).status, 403)
   assert.equal(calls.length, 0)
-  const stream = await fetch(`${address}/chat/completions`, { method: "POST", headers, body: "{}" })
-  assert.equal(stream.headers.get("set-cookie"), null)
-  assert.equal(await stream.text(), "data: [DONE]\n\n")
-  assert.deepEqual(calls, ["http://api-private-test:10000/v1/internal/cloud-chats/chat/completions"])
+  for (const [method, path] of callbacks) {
+    const response = await fetch(address + path, { method, headers: { ...headers, "x-api-key": "ignored" }, body: method === "POST" ? "{}" : undefined })
+    assert.equal(response.headers.get("set-cookie"), null)
+    assert.equal(response.headers.get("cache-control"), "no-store")
+    assert.deepEqual(await response.json(), {})
+  }
+  assert.deepEqual(calls, callbacks.map(([method, path]) => [method, `${origin}${prefix}${path}`]))
+})
+
+test("relay flushes native model SSE before completion and aborts upstream on disconnect", { timeout: 5_000 }, async t => {
+  const event = "data: first\n\n"
+  const { promise: aborted, resolve: signalAborted } = Promise.withResolvers()
+  const relay = callbackRelay({ origin: denOrigin(den.serviceDetails.url), org, token: env.OPENWORK_CHAT_DEN_TOKEN, request: async (_url, init) => {
+    await new Response(init.body).text()
+    init.signal.addEventListener("abort", signalAborted, { once: true })
+    const body = new ReadableStream({ start(stream) { stream.enqueue(new TextEncoder().encode(event)) } })
+    return new Response(body, { headers: { "content-type": "text/event-stream; charset=utf-8" } })
+  } })
+  relay.listen(0, "127.0.0.1")
+  await once(relay, "listening")
+  t.after(() => {
+    relay.close()
+    relay.closeAllConnections()
+  })
+  const response = await fetch(`http://127.0.0.1:${relay.address().port}/v1/internal/cloud-chats/responses`, {
+    method: "POST", headers: { "x-openwork-chat-owner": owner, "x-openwork-chat-relay": "1" }, body: "{}",
+  })
+  assert.equal(response.headers.get("content-type"), "text/event-stream")
+  const reader = response.body.getReader()
+  const chunk = await reader.read()
+  assert.equal(new TextDecoder().decode(chunk.value), event)
+  await reader.cancel()
+  await aborted
 })

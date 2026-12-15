@@ -114,6 +114,14 @@
       "development": "./src/plugin-agents.ts",
       "default": "./src/plugin-agents.ts"
     },
+    "./openwork-agent-guidance": {
+      "types": {
+        "openwork-build": "./dist/types/src/openwork-agent-guidance.d.ts",
+        "default": "./src/openwork-agent-guidance.ts"
+      },
+      "development": "./src/openwork-agent-guidance.ts",
+      "default": "./src/openwork-agent-guidance.ts"
+    },
     "./openwork-context": {
       "types": {
         "openwork-build": "./dist/types/src/openwork-context.d.ts",

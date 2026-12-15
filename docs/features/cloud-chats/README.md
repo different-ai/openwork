@@ -10,7 +10,19 @@ In **New session**, choose **Run in Cloud** instead of **This device**. The same
 
 Attach files with the plus menu, paste or drop. Files stay in the draft until send. A workspace file picked with `@` needs confirmation before its contents leave the workspace. Typing a path in plain text grants no access. Each turn accepts up to 20 files totaling 20 MiB. Files belong to the private chat, not to a Computer. Click a file in the transcript to download the original after reopening the chat. Large files are stored in chunks and the model receives a bounded preview where available. Word, PowerPoint, Excel and text-based PDF previews are not full document editors. Binary and image understanding depends on the selected model.
 
-Cloud offers Build and read-only Plan, the configured Cloud model, selected Library skills and supported read-only connectors. The picker does not list local credentials, local commands or device-only agents. Only one turn can run at a time; there is no Cloud queue or steering while a turn is active.
+Cloud offers Build and read-only Plan. The model picker uses the member's gateway catalog. A follow-up restores the last explicit selection from run history. If that model is no longer available, choose another one. The picker does not import local provider keys, local commands or device-only agents. Only one turn can run at a time; there is no Cloud queue or steering while a turn is active.
+
+The Web sidebar is a flat private history. Search matches loaded titles; use **Search older chats** to load another page. There is no workspace or group to configure. A Computer is an optional, independently authorized tool target, not the owner of the chat.
+
+![A private Web chat reopened in a second browser, with searchable history and the same composer](./flat-history.png)
+
+## Shared server behavior
+
+Desktop and Cloud share the OpenWork identity and working rules in `packages/types/src/openwork-agent-guidance.ts`. Den builds the current member's organization instructions, UTC clock, connection inventory and skill index on a new turn. The worker adds this to the system context for that turn only. User selections and attachment previews remain user input. Neither context field is displayed in the public transcript.
+
+`DurableChat` in `ee/apps/headless-runner/cloud-chats/durable-chat.mjs` owns the OpenCode host lifecycle, serializes changes per session and reopens the same stores after a restart. The HTTP adapter does not own the conversation. Each message has an admission receipt and a separate dispatch marker. If a receipt survives without any native evidence, the server checks for pending questions, permissions, suspended work, inbox entries and transcript messages before releasing the chat. It never automatically resends a turn with an uncertain outcome.
+
+Library discovery and reads recheck access, including the manifest of the selected version for supporting files. A tool search or read needs one-time approval. Reconnecting the client keeps an outstanding decision; if workerd restarts during a tool call, the SDK can interrupt the action and expire the old approval. The model receives the interruption, not a successful result. A new request needs a new decision.
 
 ![Run in Cloud in the Desktop composer with no Computer selected](./cloud-chats.png)
 
@@ -82,6 +94,8 @@ node --conditions=development --import tsx --test --test-concurrency=1 "$C/integ
 
 ## Service boundaries and rollback
 
-The local launcher runs a development Den, a private workerd process and a local model. For managed inference the service adapter instead uses the member's gateway grant and one configured Chat Completions alias. The connector adapter permits only reviewed, read-only external MCP tools on per-member connections, with native approvals and Den policy checks. Both paths use a separate Den service credential and recheck membership and entitlement. Local tests substitute provider responses. No production model or connector is required.
+The [private fleet](../../../ee/apps/headless-runner/cloud-chats/fleet/README.md) uses an isolated R2 prefix and a loopback relay to Den. The configured alias is the initial model. Managed inference uses the member's current gateway grant for Chat Completions, Responses, Anthropic Messages or Google GenerateContent. The worker never receives provider credentials. Stored model identifiers can reopen history when the catalog is unavailable; they do not authorize inference.
 
-Disable `cloudChats` to hide Desktop entry points and refuse new Cloud chat requests without deleting history. Existing local chats and unmarked remote tasks are unchanged. Production hosting, recovery after losing a host, live gateway and connector validation, a second physical machine and packaged Electron verification remain outside this local MVP.
+External MCP reads require a current grant, matching schema, a read-only non-destructive tool, and applicable Den permissions. Eligible member Google accounts also support bounded Calendar and recent Gmail summaries. A chat approval is not a Connect write grant. Connector writes, arbitrary native account operations and Microsoft 365 reads are not enabled here. Local tests substitute provider responses.
+
+Run the fleet preflight and connector continuity check before rolling this build. Use the same script name, class and storage prefix for updates. Disable `cloudChats` to hide Desktop entry points and refuse new Cloud chat requests without deleting history. Existing local chats and unmarked remote tasks are unchanged.

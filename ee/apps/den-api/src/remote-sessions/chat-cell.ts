@@ -14,6 +14,10 @@ const UNAVAILABLE = {
   message: "Couldn’t reach Cloud chats on this deployment. Try again.",
   retryable: true,
 }
+const MODEL_NOT_AVAILABLE = {
+  error: "model_not_available",
+  message: "That model is not available for Cloud chats.",
+}
 const NOT_CONFIGURED = {
   error: "cloud_not_available",
   message: "Cloud chats are not configured on this deployment.",
@@ -78,13 +82,16 @@ export async function chatCellRequest(scope: Scope, path: string, init?: Request
   return requestCell(config, owner, path, init, download ? "*/*" : undefined)
 }
 
-function threadClient(config: CellConfig, owner: string): RemoteSessionThreadClient {
-  return createHeadlessThreadClient({
+type LoadCatalog = typeof import("./cloud-catalog.js").cloudChatCatalog
+
+function threadClient(config: CellConfig, owner: string, scope: Scope, loadCatalog: LoadCatalog): RemoteSessionThreadClient {
+  const managed = config.modelId.startsWith("gwm_")
+  const client = createHeadlessThreadClient({
     baseUrl: config.origin,
     workspaceId: WORKSPACE_ID,
     token: "",
     engine: "v2",
-    defaultModel: { providerId: "openwork", modelId: config.modelId },
+    ...(managed ? { requireModelAvailability: true } : { defaultModel: { providerId: "openwork", modelId: config.modelId } }),
     requestTimeoutMs: REQUEST_TIMEOUT_MS,
     fetch: (input, init) => {
       const url = URL.parse(input)
@@ -94,21 +101,56 @@ function threadClient(config: CellConfig, owner: string): RemoteSessionThreadCli
       return requestCell(config, owner, `${url.pathname.slice(ENGINE_PREFIX.length)}${url.search}`, init)
     },
   })
+  if (!managed) return client
+  return {
+    ...client,
+    async createThread(input) {
+      if (input.model) return client.createThread(input)
+      input.signal?.throwIfAborted()
+      const { modelId } = await loadCatalog(scope)
+      input.signal?.throwIfAborted()
+      return client.createThread({ ...input, model: { providerId: "openwork", modelId } })
+    },
+  }
 }
 
-export function chatCellDeps(deps: RemoteSessionExecuteDeps): RemoteSessionExecuteDeps {
+export function chatCellDeps(
+  deps: RemoteSessionExecuteDeps,
+  loadCatalog: LoadCatalog = async scope => (await import("./cloud-catalog.js")).cloudChatCatalog(scope),
+): RemoteSessionExecuteDeps {
   const clients = new WeakMap<RemoteSessionRuntime, RemoteSessionThreadClient>()
   return {
     ...deps,
     cloudAvailable: () => cellConfig() !== null,
     async sendCloudChatTurn(scope, { sessionId, messageId, prompt, expectedBindingRevision, model, files, agent, promptContext }) {
-      if (model && (model.providerId !== "openwork" || model.modelId !== cellConfig()?.modelId || model.variant !== undefined)) {
-        return Response.json({ error: "model_not_available", message: "That model is not available for Cloud chats." }, { status: 409 })
+      let modelId: string | undefined
+      if (model) {
+        const config = cellConfig()
+        if (model.providerId !== "openwork" || model.variant !== undefined) {
+          return Response.json(MODEL_NOT_AVAILABLE, { status: 409 })
+        }
+        if (config?.modelId.startsWith("gwm_")) {
+          if (!ownerKey(scope)) return Response.json(NOT_CONFIGURED, { status: 503 })
+          try {
+            scope.signal?.throwIfAborted()
+            const { models } = await loadCatalog({ organizationId: scope.organizationId, userId: scope.userId })
+            scope.signal?.throwIfAborted()
+            if (!models.some(entry => entry.id === model.modelId)) {
+              return Response.json(MODEL_NOT_AVAILABLE, { status: 409 })
+            }
+            modelId = model.modelId
+          } catch {
+            scope.signal?.throwIfAborted()
+            return Response.json(UNAVAILABLE, { status: 503 })
+          }
+        } else if (model.modelId !== config?.modelId) {
+          return Response.json(MODEL_NOT_AVAILABLE, { status: 409 })
+        }
       }
       const documentText = files?.length ? await cloudDocumentText(files, scope.signal) : undefined
       return chatCellRequest(scope, `/api/session/${sessionId}/prompt`, {
         method: "POST",
-        body: JSON.stringify({ id: messageId, text: prompt, expectedBindingRevision, files, agent, documentText, promptContext }),
+        body: JSON.stringify({ id: messageId, text: prompt, expectedBindingRevision, files, agent, documentText, promptContext, modelId }),
         signal: scope.signal,
       })
     },
@@ -123,7 +165,8 @@ export function chatCellDeps(deps: RemoteSessionExecuteDeps): RemoteSessionExecu
         clientToken: "",
         hostToken: "",
       }
-      clients.set(runtime, threadClient(config, owner))
+      const { organizationId, userId } = scope
+      clients.set(runtime, threadClient(config, owner, { organizationId, userId }, loadCatalog))
       return { ok: true, runtime }
     },
     createClient(runtime) {

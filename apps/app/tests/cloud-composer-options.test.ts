@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { DenExternalMcpConnection } from "../src/app/lib/den";
 import { cloudComposerConnectorAvailable, resolveCloudComposerPrompt } from "../src/react-app/domains/session/chat/cloud-composer-options";
+import { cloudModelChoice, cloudModelOptions, latestCloudRunModel } from "../src/react-app/domains/session/chat/cloud-model-choice";
 import type { ComposerSessionState } from "../src/react-app/domains/session/surface/composer-state-store";
 import type { ConnectSkillCard } from "../src/react-app/domains/session/surface/connect-capability-inventory";
 import { connectSkillDraft } from "../src/react-app/kernel/capability-draft";
@@ -27,9 +28,17 @@ describe("Cloud composer options", () => {
     const text = `${untrustedToken} make a checklist ${untrustedToken}`;
     const prompt = await resolveCloudComposerPrompt(draft(text), text, inventory);
     expect(prompt.text).toBe("/test-skill make a checklist /test-skill");
-    expect(prompt.promptContext?.match(/Produce a checklist\./g)).toHaveLength(1);
+    expect(prompt.promptContext).toContain("cloud_skill_get");
+    expect(prompt.promptContext?.match(/plugin:fixture:checklist/g)).toHaveLength(1);
+    expect(prompt.promptContext).not.toContain("Produce a checklist.");
     expect(prompt.promptContext).not.toContain("Incorrect title");
     expect(prompt.promptContext).not.toContain(skill.path);
+  });
+
+  test("keeps the usable skill text on legacy runtimes without Library tools", async () => {
+    const prompt = await resolveCloudComposerPrompt(draft(skillToken), skillToken, { ...inventory, legacySkillContext: true });
+    expect(prompt.promptContext).toContain("Produce a checklist.");
+    expect(prompt.promptContext).not.toContain("cloud_skill_get");
   });
 
   test("rejects stale selections even if another skill shares the same display name", async () => {
@@ -45,19 +54,80 @@ describe("Cloud composer options", () => {
     })).resolves.toEqual({ text });
   });
 
-  test("explicit connections use only Cloud read tools; unsupported and shared connections cannot be used", async () => {
+  test("allows ready shared and member connections without promising tool access", async () => {
     const text = "[connector Slack] find a thread";
-    const prompt = await resolveCloudComposerPrompt(draft(text), text, { ...inventory, skills: noLookup });
-    expect(prompt.text).toBe("Slack find a thread");
-    expect(prompt.promptContext).toContain("cloud_connector_search and cloud_connector_read");
-    expect(prompt.promptContext).toContain("does not imply access");
-    for (const unapproved of [{ ...connection, credentialMode: "shared" as const },
-      { ...connection, url: "https://mcp.slack.com.example.com/mcp" },
-      { ...connection, url: "http://mcp.slack.com/mcp" }]) {
-      expect(cloudComposerConnectorAvailable(unapproved)).toBe(false);
+    const shared: DenExternalMcpConnection = { ...connection, credentialMode: "shared", connected: true, url: "https://tools.example.com/mcp" };
+    for (const entry of [connection, shared]) {
+      expect(cloudComposerConnectorAvailable(entry)).toBe(true);
+      const prompt = await resolveCloudComposerPrompt(draft(text), text, { skills: noLookup, connectors: async () => [entry] });
+      expect(prompt.text).toBe("Slack find a thread");
+      expect(prompt.promptContext).toContain("cloud_connector_search");
+      expect(prompt.promptContext).toContain("cloud_connector_read");
+      expect(prompt.promptContext).not.toContain("cloud_connector_call");
+      expect(prompt.promptContext).toContain("does not imply access");
+      expect(prompt.promptContext).toContain("honor all Den policies and approvals");
+    }
+  });
+
+  test("offers supported Google reads only from a connected member account", () => {
+    const google = { ...connection, nativeProviderKey: "google-workspace", connectedForMe: true };
+    expect(cloudComposerConnectorAvailable(google)).toBe(true);
+    expect(cloudComposerConnectorAvailable({ ...google, connectedForMe: false })).toBe(false);
+    expect(cloudComposerConnectorAvailable({ ...google, credentialMode: "shared" })).toBe(false);
+  });
+
+  test("rejects unsupported native, unsafe URL and unconfigured shared references", async () => {
+    const text = "[connector Slack] find a thread";
+    for (const unsupported of [
+      { ...connection, credentialMode: "shared" as const },
+      { ...connection, nativeProviderKey: "slack" },
+      { ...connection, url: "http://mcp.slack.com/mcp" },
+      { ...connection, url: "https://mcp.slack.com:8080/mcp" },
+      { ...connection, url: "https://user:pass@mcp.slack.com/mcp" },
+    ]) {
+      expect(cloudComposerConnectorAvailable(unsupported)).toBe(false);
       await expect(resolveCloudComposerPrompt(draft(text), text, {
-        ...inventory, connectors: async () => [unapproved],
+        skills: noLookup, connectors: async () => [unsupported],
       })).rejects.toThrow("connection isn’t available in Cloud");
     }
+  });
+});
+
+describe("Cloud model choices", () => {
+  const catalog = {
+    modelId: "gwm_default",
+    agents: ["build", "plan"] as ["build", "plan"],
+    models: [
+      { id: "gwm_default", name: "Everyday Model", provider: "Example AI", protocol: "openai" as const },
+      { id: "gwm_alternative", name: "Reasoning Model", protocol: "anthropic" as const },
+    ],
+  };
+  const options = cloudModelOptions(catalog);
+
+  test("shows names while keeping the public provider and model refs stable", () => {
+    expect(options).toMatchObject([
+      { providerID: "openwork", modelID: "gwm_default", title: "Everyday Model", description: "Example AI" },
+      { providerID: "openwork", modelID: "gwm_alternative", title: "Reasoning Model" },
+    ]);
+    expect(cloudModelOptions({ modelId: "local-fixture", agents: catalog.agents })).toMatchObject([
+      { providerID: "openwork", modelID: "local-fixture", title: "OpenWork" },
+    ]);
+  });
+
+  test("uses a draft choice for the first turn and the latest explicit run model on reopen", () => {
+    const historicalModel = latestCloudRunModel([
+      { modelId: "gwm_default", createdAt: "2026-12-01T00:00:00Z" },
+      { modelId: "gwm_alternative", createdAt: "2026-12-01T00:00:01Z" },
+      { createdAt: "2026-12-01T00:00:02Z" },
+    ]);
+    expect(cloudModelChoice(options, catalog.modelId, undefined, null).option?.modelID).toBe("gwm_default");
+    expect(cloudModelChoice(options, catalog.modelId, "gwm_alternative", null).option?.modelID).toBe("gwm_alternative");
+    expect(cloudModelChoice(options, catalog.modelId, undefined, historicalModel).option?.modelID).toBe("gwm_alternative");
+    expect(cloudModelChoice(options, catalog.modelId, "gwm_default", historicalModel).option?.modelID).toBe("gwm_default");
+  });
+
+  test("does not silently substitute the default when history is unknown or a model is revoked", () => {
+    expect(cloudModelChoice(options, catalog.modelId, undefined, undefined)).toEqual({ option: undefined, unavailable: false });
+    expect(cloudModelChoice(options, catalog.modelId, undefined, "gwm_revoked")).toEqual({ option: undefined, unavailable: true });
   });
 });

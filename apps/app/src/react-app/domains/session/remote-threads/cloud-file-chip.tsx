@@ -1,4 +1,5 @@
-import { use, useRef, useState, type MouseEvent } from "react"
+import { use, useCallback, useRef, useState } from "react"
+import { Download, Expand, LoaderCircle, Lock } from "lucide-react"
 import type { FileUIPart } from "ai"
 import { CLOUD_CHAT_MAX_FILES, cloudChatSessionIdSchema, cloudRunSchema } from "@openwork/types/den/remote-sessions"
 
@@ -8,7 +9,6 @@ import { toast } from "@/components/ui/sonner"
 import { DenAuthContext, getVerifiedDenIdentity, subscribeVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context"
 import { AttachmentFileChip } from "@/components/chat/composer-pill"
 import { ImageLightbox } from "@/components/chat/image-lightbox"
-import { Expand } from "lucide-react"
 
 export const CLOUD_FILE_PREFIX = "openwork-cloud-file:"
 
@@ -34,29 +34,47 @@ function saveAttachment(blob: Blob, filename: string) {
     anchor.click()
   } finally {
     anchor.remove()
-    URL.revokeObjectURL(url)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
   }
 }
 
 export function CloudFileChip({ part }: { part: FileUIPart }) {
   const auth = use(DenAuthContext)
   const identity = auth?.isSignedIn ? auth.verifiedIdentity : null
+  const settings = readDenSettings()
+  const key = JSON.stringify([identity?.principalId, identity?.organizationId, settings.baseUrl, settings.apiBaseUrl, settings.activeOrgId, part.url])
+  return <ScopedCloudFileChip key={key} part={part} identity={identity} settings={settings} />
+}
+
+function ScopedCloudFileChip({ part, identity, settings }: {
+  part: FileUIPart
+  identity: ReturnType<typeof getVerifiedDenIdentity>
+  settings: ReturnType<typeof readDenSettings>
+}) {
   const reference = cloudFileReference(part.url)
   const filename = part.filename || "Attached file"
-  const settings = readDenSettings()
-  const canDownload = Boolean(reference && identity && settings.authToken?.trim()
-    && identity.organizationId === settings.activeOrgId?.trim())
+  const token = settings.authToken?.trim()
+  const unavailable = !reference ? "Attachment unavailable"
+    : !identity || !token ? "Sign in to download"
+    : identity.organizationId !== settings.activeOrgId?.trim() ? "Switch to the original organization to download" : null
   const request = useRef<AbortController | null>(null)
-  const [downloading, setDownloading] = useState(false)
+  const [pending, setPending] = useState<"download" | "preview" | null>(null)
 
   const image = ["image/png", "image/jpeg", "image/webp", "image/gif"].includes(part.mediaType)
-  const [preview, setPreview] = useState<string | null>(null)
+  const [preview, setPreview] = useState<{ src: string; reference: string; isCurrent: () => boolean } | null>(null)
+  const attachChip = useCallback((node: HTMLSpanElement | null) => {
+    if (!node) return
+    return () => request.current?.abort()
+  }, [])
+  const watchPreview = useCallback((node: HTMLSpanElement | null) => {
+    if (!node || !preview) return
+    return subscribeVerifiedDenIdentity(() => {
+      if (!preview.isCurrent()) setPreview(null)
+    })
+  }, [preview])
 
-  async function download(event: MouseEvent<HTMLButtonElement>, expand = false) {
-    const button = event.currentTarget
-    if (!canDownload || !identity || !reference || request.current) return
-    const token = settings.authToken?.trim()
-    if (!token) return
+  async function loadFile(button: HTMLButtonElement, action: "download" | "preview") {
+    if (unavailable || !identity || !reference || !token || request.current) return
     const isCurrent = () => {
       const current = getVerifiedDenIdentity()
       return current?.principalId === identity.principalId && current.organizationId === identity.organizationId
@@ -69,50 +87,76 @@ export function CloudFileChip({ part }: { part: FileUIPart }) {
     const unsubscribe = subscribeVerifiedDenIdentity(() => {
       if (!isCurrent()) controller.abort()
     })
-    setDownloading(true)
+    setPending(action)
+    const canUseBytes = () => button.isConnected && !controller.signal.aborted && isCurrent()
     try {
       const client = createDenClient({ ...settings, token })
       const blob = await client.downloadCloudChatFile(identity.organizationId, reference.sessionId, reference.messageId, reference.index, controller.signal)
-      if (!button.isConnected || controller.signal.aborted || !isCurrent()) return
-      if (!expand || !image) return saveAttachment(blob, filename)
-      const url = await new Promise<string>((resolve, reject) => {
+      if (!canUseBytes()) return
+      if (action === "download") return saveAttachment(blob, filename)
+      const src = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader()
         reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject()
         reader.onerror = () => reject(reader.error)
         reader.readAsDataURL(blob.slice(0, blob.size, part.mediaType))
       })
-      if (button.isConnected && !controller.signal.aborted && isCurrent()) setPreview(url)
+      if (canUseBytes()) setPreview({ src, reference: part.url, isCurrent })
     } catch {
-      if (button.isConnected && !controller.signal.aborted && isCurrent()) toast.error("Couldn’t download this file. Try again.")
+      if (canUseBytes()) toast.error(action === "download" ? "Couldn’t download this file. Try again." : "Couldn’t preview this image. Try again.")
     } finally {
       unsubscribe()
       request.current = null
-      if (button.isConnected) setDownloading(false)
+      if (button.isConnected) setPending(null)
     }
   }
 
-  const label = `Download ${filename}`
-  const chip = (
-    <Button
-      type="button"
-      variant="ghost"
-      className="h-auto min-w-0 max-w-full rounded-xl p-0 enabled:hover:opacity-80"
-      data-cloud-file-chip
-      disabled={!canDownload || downloading}
-      aria-busy={downloading || undefined}
-      aria-label={label}
-      title={!reference ? "Attachment unavailable" : !canDownload ? "Sign in to download this file" : label}
-      onClick={(event) => void download(event)}
-    >
-      <AttachmentFileChip filename={filename} mime={part.mediaType} />
-    </Button>
+  const downloadLabel = pending === "download" ? `Downloading ${filename}` : `Download ${filename}`
+  const previewLabel = pending === "preview" ? `Loading preview of ${filename}` : `Preview ${filename}`
+  const DownloadIcon = unavailable ? Lock : pending === "download" ? LoaderCircle : Download
+  const PreviewIcon = pending === "preview" ? LoaderCircle : Expand
+  return (
+    <span ref={attachChip} className="inline-flex min-w-0 max-w-full flex-col">
+      <span ref={watchPreview} className="flex min-w-0 items-center gap-1">
+        <Button
+          type="button"
+          variant="ghost"
+          className="h-auto min-w-0 max-w-full shrink rounded-xl p-0 enabled:hover:opacity-80"
+          data-cloud-file-chip
+          disabled={Boolean(unavailable || pending)}
+          focusableWhenDisabled={Boolean(!unavailable && pending)}
+          aria-busy={pending === "download" || undefined}
+          aria-label={unavailable ? `${filename}: ${unavailable}` : downloadLabel}
+          title={unavailable ?? downloadLabel}
+          onClick={(event) => void loadFile(event.currentTarget, "download")}
+        >
+          <AttachmentFileChip
+            filename={filename}
+            mime={part.mediaType}
+            className="max-w-[min(15rem,100%)] pr-2.5 pointer-coarse:h-11"
+            actions={<DownloadIcon aria-hidden="true" className={`size-4 text-muted-foreground ${pending === "download" ? "motion-safe:animate-spin" : ""}`} />}
+          />
+        </Button>
+        {image && !unavailable ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="rounded-xl text-muted-foreground pointer-coarse:size-11"
+            disabled={Boolean(pending)}
+            focusableWhenDisabled
+            aria-busy={pending === "preview" || undefined}
+            aria-label={previewLabel}
+            title={previewLabel}
+            onClick={(event) => void loadFile(event.currentTarget, "preview")}
+          >
+            <PreviewIcon aria-hidden="true" className={pending === "preview" ? "motion-safe:animate-spin" : undefined} />
+          </Button>
+        ) : null}
+      </span>
+      {unavailable ? <span className="mt-1 text-xs text-muted-foreground">{unavailable}</span> : null}
+      {preview && !unavailable && preview.reference === part.url && preview.isCurrent() ? (
+        <ImageLightbox src={preview.src} alt={filename} open onOpenChange={open => { if (!open) setPreview(null) }} />
+      ) : null}
+    </span>
   )
-  if (!image || !canDownload) return chip
-  return <span className="inline-flex min-w-0 items-center gap-1">
-    {chip}
-    <Button type="button" variant="ghost" size="icon-xs" disabled={downloading} aria-label={`Expand ${filename}`} onClick={event => void download(event, true)}>
-      <Expand aria-hidden="true" />
-    </Button>
-    {preview ? <ImageLightbox src={preview} alt={filename} open onOpenChange={open => { if (!open) setPreview(null) }} /> : null}
-  </span>
 }
