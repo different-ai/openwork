@@ -1,5 +1,5 @@
 import { useId, useMemo, useRef, useState } from "react"
-import { type InfiniteData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { type InfiniteData, type QueryClient, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Archive, ChevronRight, Cloud, Lock, RefreshCw, Search, SquarePen, X } from "lucide-react"
 import { z } from "zod"
 import { SessionSearchDialog } from "../../../shell/session-search-dialog"
@@ -11,7 +11,7 @@ import { cloudEngineFetchFor } from "@/react-app/kernel/cloud-engine"
 import { DenApiError, isDenSessionSnapshotCurrent, readDenSettings, type DenClient } from "@/app/lib/den"
 import { isOpenworkGatewayRuntime } from "@/app/lib/gateway-runtime"
 import { unwrap } from "@/app/lib/opencode"
-import { setSessionArchived } from "@/app/lib/opencode-session"
+import type { OpenworkSessionHistory } from "@/app/lib/openwork-server"
 import { createClientV2 } from "@/app/lib/opencode-v2-adapter"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -27,7 +27,9 @@ import { useCloudChatAccess } from "../status/use-desktop-feature"
 import { SidebarGlyphSlot, SIDEBAR_SECTION_LABEL } from "./sidebar-lanes"
 import { warmCloudChat } from "../remote-threads/cloud-chat-open"
 import { rememberRemoteHelperOrigin } from "../remote-threads/remote-helper-navigation"
+import { updateCloudThreadTitle } from "../remote-threads/remote-thread-store"
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope"
+import { snapshotKey } from "../sync/session-sync"
 
 type Props = { activeId?: string | null; onOpen: (threadKey: string) => void; standalone?: boolean; searchDialog?: { open: boolean; close: () => void } }
 type Directory = InfiniteData<Awaited<ReturnType<DenClient["listCloudChats"]>>, string>
@@ -41,6 +43,37 @@ const archivedPageSchema = z.object({
 type CloudRow = CloudChat & { updatedAt?: number }
 type ArchivedPage = { chats: CloudRow[]; nextCursor: string | null }
 type ChatEdit = { kind: "rename"; chat: CloudChat; title: string } | { kind: "archive"; chat: CloudChat; archived: boolean }
+type CloudEngine = NonNullable<ReturnType<typeof useCloudEngine>>
+type CloudSidebarAddress = { org: string; scope: string; baseUrl?: string }
+const cloudDirectoryKey = ({ org, scope }: CloudSidebarAddress) => ["den", "cloud-chats", org, scope]
+const cloudEngineSidebarKey = ({ org, scope, baseUrl }: CloudSidebarAddress) => ["cloud-engine", "sidebar", org, scope, baseUrl]
+export const cloudArchiveKey = (scope: string, baseUrl: string, sessionId: string) => ["cloud-chat-archive", scope, baseUrl, sessionId]
+const archiveTimeSchema = z.object({ archived: z.number().nullish(), updated: z.number().optional() })
+const archiveSessionSchema = z.object({ data: z.object({ id: z.string(), time: archiveTimeSchema }) })
+
+function cloudArchiveRequest(baseUrl: string, sessionId: string) {
+  const fetch = cloudEngineFetchFor(baseUrl)
+  if (!fetch) throw new Error("Cloud engine is not connected.")
+  return { fetch, url: `${baseUrl}/api/session/${encodeURIComponent(sessionId)}` }
+}
+
+export async function readCloudChatArchived(baseUrl: string, sessionId: string, signal?: AbortSignal) {
+  const { fetch, url } = cloudArchiveRequest(baseUrl, sessionId)
+  const response = await fetch(url, { signal })
+  if (!response.ok) throw new Error("Couldn’t check whether the chat is archived.")
+  const { data } = archiveSessionSchema.parse(await response.json())
+  if (data.id !== sessionId) throw new Error("Couldn’t verify the chat.")
+  return (data.time.archived ?? 0) > 0
+}
+
+export async function writeCloudChatArchived(baseUrl: string, sessionId: string, archived: boolean) {
+  const { fetch, url } = cloudArchiveRequest(baseUrl, sessionId)
+  const response = await fetch(new Request(url, {
+    method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ archived }),
+  }))
+  await response.body?.cancel()
+  if (!response.ok) throw new Error("Couldn’t change the chat’s archive state.")
+}
 
 async function listArchivedChats(baseUrl: string, cursor: string, signal: AbortSignal): Promise<ArchivedPage> {
   const fetch = cloudEngineFetchFor(baseUrl)
@@ -86,6 +119,35 @@ function updateDirectory<Row extends CloudChat>(directory: InfiniteData<{ chats:
   }) }
 }
 
+export function applyCloudChatUpdate(queryClient: QueryClient, scope: string, engine: Pick<CloudEngine, "orgId" | "baseUrl" | "scope">, sessionId: string, info: Record<string, unknown>) {
+  const address = { org: engine.orgId, scope, baseUrl: engine.baseUrl }
+  const directoryKey = cloudDirectoryKey(address)
+  const archivedKey = [...cloudEngineSidebarKey(address), "archived"]
+  const time = archiveTimeSchema.safeParse(info.time).data
+  const title = typeof info.title === "string" ? info.title.trim() : null
+  const archived = time?.archived !== undefined ? (time.archived ?? 0) > 0 : undefined
+  if (!title && archived === undefined) return
+  if (title) updateCloudThreadTitle(scope, engine.orgId, sessionId, title)
+  if (archived !== undefined) queryClient.setQueryData(cloudArchiveKey(scope, engine.baseUrl, sessionId), archived)
+  queryClient.setQueryData<OpenworkSessionHistory>(snapshotKey(engine.scope, sessionId), current => current && {
+    ...current, session: { ...current.session, ...(title ? { title } : {}),
+      time: archived === undefined ? current.session.time : { ...current.session.time, archived: time?.archived ?? 0 },
+    },
+  })
+  const active = queryClient.getQueryData<Directory>(directoryKey)
+  const inactive = queryClient.getQueryData<InfiniteData<ArchivedPage, string>>(archivedKey)
+  const activeRow = active?.pages.flatMap(page => page.chats).find(row => row.sessionId === sessionId)
+  const archivedRow = inactive?.pages.flatMap(page => page.chats).find(row => row.sessionId === sessionId)
+  const row = activeRow ?? archivedRow
+  if (!row) return
+  const chat = { sessionId, title: title || row.title }
+  queryClient.setQueryData<Directory>(directoryKey, data => updateDirectory(data, sessionId,
+    () => archived === true ? null : chat, archived === false && !activeRow ? chat : undefined))
+  const archivedChat = { ...chat, updatedAt: time?.updated ?? archivedRow?.updatedAt }
+  queryClient.setQueryData<InfiniteData<ArchivedPage, string>>(archivedKey, data => updateDirectory(data, sessionId,
+    () => archived === false ? null : archivedChat, archived === true && !archivedRow ? archivedChat : undefined))
+}
+
 export function CloudChats(props: Props) {
   const scope = useRemoteHelperScope()
   const context = useCloudChatAccess(props.standalone || !isOpenworkGatewayRuntime() ? scope : null)
@@ -113,10 +175,11 @@ export function CloudChatSection({ client, org, scope, engine = null, activeId, 
   const contentId = useId()
   const searchId = useId()
   const queryClient = useQueryClient()
-  const queryKey = ["den", "cloud-chats", org, scope]
+  const address = { org, scope, baseUrl: engine?.baseUrl }
+  const queryKey = cloudDirectoryKey(address)
   const mutationKey = [...queryKey, "create"]
   const editKey = [...queryKey, "edit"]
-  const engineKey = ["cloud-engine", "sidebar", org, scope, engine?.baseUrl]
+  const engineKey = cloudEngineSidebarKey(address)
   const archivedKey = [...engineKey, "archived"]
   const activityKey = [...engineKey, "activity"]
   const pins = usePinnedSessionIds()
@@ -146,27 +209,23 @@ export function CloudChatSection({ client, org, scope, engine = null, activeId, 
   const edit = useMutation({
     mutationKey: editKey,
     mutationFn: async (change: ChatEdit) => {
-      if (!native) throw new Error("Cloud engine is not connected.")
+      if (!native || !engine) throw new Error("Cloud engine is not connected.")
       const sessionID = change.chat.sessionId
-      return change.kind === "rename"
-        ? unwrap(await native.session.update({ sessionID, title: change.title }))
-        : setSessionArchived(native, sessionID, change.archived)
+      if (change.kind === "rename") {
+        const saved = unwrap(await native.session.update({ sessionID, title: change.title }))
+        return { title: saved.title, time: { updated: saved.time.updated } }
+      }
+      await writeCloudChatArchived(engine.baseUrl, sessionID, change.archived)
+      const updated = Date.now()
+      return { time: { updated, archived: change.archived ? updated : 0 } }
     },
     retry: false,
     onSuccess: async (saved, change) => {
-      const sessionId = change.chat.sessionId
+      if (!engine || (session && !isDenSessionSnapshotCurrent(session))) return
       await Promise.all([queryClient.cancelQueries({ queryKey, exact: true }), queryClient.cancelQueries({ queryKey: archivedKey })])
-      const chat = { sessionId, title: saved.title }
-      if (change.kind === "rename") {
-        queryClient.setQueryData<Directory>(queryKey, data => data && updateDirectory(data, sessionId, () => chat))
-        queryClient.setQueryData<InfiniteData<ArchivedPage, string>>(archivedKey, data =>
-          data && updateDirectory(data, sessionId, () => ({ ...chat, updatedAt: saved.time.updated })))
-        setRename(null)
-      } else {
-        queryClient.setQueryData<Directory>(queryKey, data => updateDirectory(data, sessionId, () => null, change.archived ? undefined : chat))
-        queryClient.setQueryData<InfiniteData<ArchivedPage, string>>(archivedKey, data =>
-          updateDirectory(data, sessionId, () => null, change.archived ? { ...chat, updatedAt: saved.time.updated } : undefined))
-      }
+      if (session && !isDenSessionSnapshotCurrent(session)) return
+      applyCloudChatUpdate(queryClient, scope, engine, change.chat.sessionId, saved)
+      if (change.kind === "rename") setRename(null)
       void queryClient.invalidateQueries({ queryKey, exact: true })
       void queryClient.invalidateQueries({ queryKey: engineKey })
     },

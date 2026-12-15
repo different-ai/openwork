@@ -16,7 +16,10 @@ import { useRemoteHelperScope } from "./use-remote-helper-scope"
 import { useCloudSurfaceProps } from "./use-cloud-surface-props"
 
 type CloudEngine = NonNullable<ReturnType<typeof useCloudEngine>>
-type CloudNativeSurfaceProps = Pick<Parameters<typeof useCloudSurfaceProps>[0], "entry" | "navigation" | "onOpenChat"> & { scope: string | null }
+type CloudNativeSurfaceProps = Pick<Parameters<typeof useCloudSurfaceProps>[0], "entry" | "navigation" | "onOpenChat"> & {
+  scope: string | null
+  onSessionUpdated?: Parameters<typeof ReactSessionRuntime>[0]["onSessionUpdated"]
+}
 
 export function useCloudNativeAvailability(entry: CloudNativeSurfaceProps["entry"], scope: string | null): "checking" | "native" | "viewer" {
   const engine = useCloudEngine()
@@ -64,7 +67,7 @@ function ConnectedCloudSurface({ engine, sessionId, ...props }: CloudNativeSurfa
           <CloudChatComputerPicker selection={selection} busy={busy} unreachable={unavailable} />
         </SessionHeaderComputerContent>
         {fileReview ? <ConfirmCloudFiles paths={fileReview.paths} close={() => finishReview(false)} send={() => finishReview(true)} /> : null}
-        <ReactSessionRuntime workspaceId={workspaceId} sessionId={sessionId} opencodeBaseUrl={baseUrl} openworkToken={token} />
+        <ReactSessionRuntime workspaceId={workspaceId} sessionId={sessionId} opencodeBaseUrl={baseUrl} openworkToken={token} onSessionUpdated={props.onSessionUpdated} />
         <SessionSurface client={null} permissionScope="once" workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
           opencodeBaseUrl={baseUrl} openworkToken={token} {...surface} {...interactions} />
       </CloudFileRenderer.Provider>

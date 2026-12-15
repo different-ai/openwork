@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react"
-import { skipToken, useQuery } from "@tanstack/react-query"
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { SessionStatus } from "@opencode-ai/sdk/v2/client"
 import type { UIMessage } from "ai"
 import { cloudChatTurnSchema, type CloudChatTurn } from "@openwork/types/den/remote-sessions"
@@ -14,6 +14,7 @@ import { getVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context"
 import { useCloudComposerOptions } from "../chat/cloud-composer-options"
 import { prepareCloudDraft } from "../chat/cloud-draft"
 import { attachWorkspaceCopies, workspaceMentions, type CloudWorkspaceFiles } from "../chat/cloud-workspace-files"
+import { applyCloudChatUpdate, cloudArchiveKey, readCloudChatArchived, writeCloudChatArchived } from "../sidebar/cloud-chats"
 import { resolvePastedTextPlaceholders } from "../surface/composer/pasted-text"
 import { getQueuedSendGeneration } from "../surface/queued-drain-machine"
 import { sendWithRevertRollback } from "../surface/safe-edit-resend"
@@ -118,6 +119,11 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
   }
   const { data: transcript } = useQuery<UIMessage[]>({ queryKey: transcriptKey(workspaceId, sessionId), queryFn: skipToken })
   const { data: status } = useQuery<SessionStatus>({ queryKey: statusKey(workspaceId, sessionId), queryFn: skipToken })
+  const queryClient = useQueryClient()
+  const { data: archived } = useQuery({
+    queryKey: cloudArchiveKey(scope, baseUrl, sessionId),
+    queryFn: ({ signal }) => readCloudChatArchived(baseUrl, sessionId, signal),
+  })
   const recentFiles = useMemo(() => [...new Set((transcript ?? []).flatMap(message => message.role === "user"
     ? message.parts.flatMap(part => part.type === "file" && part.filename ? [part.filename] : []) : []))].reverse(), [transcript])
   const workspaceFiles: CloudWorkspaceFiles | null = navigation.cloudFiles?.client && navigation.cloudFiles.workspaceId ? navigation.cloudFiles : null
@@ -199,7 +205,7 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
       if (expectedRevision === undefined || expectedRevision !== selection.expectedBindingRevision) {
         throw new Error("The computer selection changed. Check it before sending again.")
       }
-      if (unwrap(await client.session.get({ sessionID: sessionId })).time.archived) {
+      if (await readCloudChatArchived(baseUrl, sessionId)) {
         throw new Error("This session is archived. Restore it before sending.")
       }
       await sendWithRevertRollback({
@@ -252,10 +258,12 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
     searchFiles: workspaceFiles ? async (query: string) => (await workspaceFiles.searchFiles(query))
       .filter(path => !path.endsWith("/") && !recentFiles.includes(path)) : settings.searchFiles,
     sessionTitle: entry.status?.title && entry.status.title !== "Remote session" ? entry.status.title : entry.start.title,
+    archived,
     onRestoreSession: async () => {
       try {
         assertCurrent()
-        unwrap(await client.session.update({ sessionID: sessionId, time: { archived: 0 } }))
+        await writeCloudChatArchived(baseUrl, sessionId, false)
+        if (isCurrent()) applyCloudChatUpdate(queryClient, scope, { baseUrl, scope: workspaceId, orgId: entry.organizationId }, sessionId, { time: { archived: 0 } })
       } catch {
         if (isCurrent()) toast.error(t("session.restore_failed"))
       }

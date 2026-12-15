@@ -23,7 +23,7 @@ async function click(selector: string, label?: string) {
 }
 
 async function sidebar(connected = true) {
-  const { CloudChatSection } = await import("../src/react-app/domains/session/sidebar/cloud-chats")
+  const { CloudChatSection, applyCloudChatUpdate } = await import("../src/react-app/domains/session/sidebar/cloud-chats")
   const { SidebarProvider } = await import("../src/components/ui/sidebar")
   const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform")
   const { toast } = await import("../src/components/ui/sonner")
@@ -41,7 +41,7 @@ async function sidebar(connected = true) {
   const request = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input))
     expect(new Headers(init?.headers).get("x-openwork-org-id")).toBe(engine.orgId)
-    if (url.pathname.endsWith("/api/info")) return Response.json({ data: { version: "2.1.0" } })
+    if (url.pathname.endsWith("/api/info")) return Response.json({ data: { version: "unknown" } })
     if (url.pathname.endsWith("/api/session")) {
       const rows = [session, older].filter(chat => Boolean(chat.time.archived) === (url.searchParams.get("archived") === "true"))
       return Response.json({ data: [...rows, { id: "ses_extra", title: "Native-only subchat", parentID: session.id, time: { updated } }] })
@@ -82,6 +82,12 @@ async function sidebar(connected = true) {
   return {
     row, menus, patches, toastError, settle,
     reads: () => directoryReads,
+    async renameFromEngine(title: string) {
+      await act(async () => {
+        applyCloudChatUpdate(cache, "member", engine, session.id, { title })
+        await Bun.sleep(15)
+      })
+    },
     deferWrites: (gate: Promise<boolean> | undefined) => { responseGate = gate },
     async context(title: string, choose: string | null = null) {
       const node = row(title)
@@ -137,6 +143,38 @@ test("Cloud row menu and right-click offer Desktop actions without grouping; eng
   expect(ui.row("Summer trip")).toBeDefined()
   expect(ui.patches).toEqual([{ title: "Summer trip" }, { title: "Not saved" }])
   expect(ui.toastError).toHaveBeenCalledWith("Couldn’t rename session. Try again.")
+})
+
+test("a live engine title updates the directory, thread and remembered origin before another Den read", async () => {
+  await using ui = await sidebar()
+  const { useRemoteThreadStore } = await import("../src/react-app/domains/session/remote-threads/remote-thread-store")
+  const { remoteHelperOrigin } = await import("../src/react-app/domains/session/remote-threads/remote-helper-navigation")
+  const sessionId = "ses_travel"
+  const key = `cloud:${sessionId}`
+  await act(async () => ui.row("Travel")?.click())
+  const seed = remoteHelperOrigin(key, "member")
+  if (!seed) throw new Error("Missing remembered Cloud chat")
+  const status = {
+    ref: sessionId, changed: true, version: "v1", state: "idle", target: "cloud", sessionId, workspaceId: null,
+    waitingFor: null, title: "Travel", computerId: null, computerLabel: null, pending: null, observedAt: 1,
+    messageCount: null, preview: null, error: null,
+  } as const
+  const saved = useRemoteThreadStore.getState().threads
+  try {
+    await act(async () => useRemoteThreadStore.setState({ threads: { ...saved, [key]: {
+      start: seed.start, organizationId: "org", owners: {}, status, version: status.version, viewers: 1,
+      lastViewedAt: 1, firstSeenAt: 1, checkedAt: 1, activeSince: null, stale: false, followedUpAt: null, followUpVersion: null, revivedAt: null,
+    } } }))
+    await ui.renameFromEngine("Summer trip")
+    await act(async () => useRemoteThreadStore.getState().apply({ threads: [{ ...status, version: "v2" }], retryAfterMs: null }, [key], 2))
+    expect(ui.row("Summer trip")).toBeDefined()
+    expect(useRemoteThreadStore.getState().threads[key]?.start.title).toBe("Summer trip")
+    expect(useRemoteThreadStore.getState().threads[key]?.status?.title).toBe("Summer trip")
+    expect(remoteHelperOrigin(key, "member")?.start.title).toBe("Summer trip")
+    expect(ui.reads()).toBe(1)
+  } finally {
+    await act(async () => useRemoteThreadStore.setState({ threads: saved }))
+  }
 })
 
 test("archive waits for native confirmation and the archived disclosure can restore Den chats", async () => {

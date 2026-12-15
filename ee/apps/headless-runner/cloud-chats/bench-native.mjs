@@ -40,6 +40,7 @@ const SELECTORS = {
   find: ['input[aria-label="Find in conversation"]', 'apps/app/src/react-app/domains/session/surface/find-bar.tsx:273', 'apps/app/src/components/find-field.tsx:46'],
   findCount: ['span[aria-live="polite"]', 'apps/app/src/components/find-field.tsx:51', 'apps/app/src/react-app/domains/session/surface/find-bar.tsx:267'],
   archive: ['Archive session', 'apps/app/src/react-app/domains/session/sidebar/session-menu-actions.tsx:107', 'apps/app/src/i18n/locales/en.ts:2880'],
+  archivedSession: ['[data-testid="archived-session"]', 'apps/app/src/react-app/domains/session/surface/session-surface.tsx:3400'],
   signInForm: ['form button[value="web"]:enabled', 'ee/apps/headless-runner/cloud-chats/web-host.mjs:19'],
   signInOnly: ['input[type="password"], a#desktop[href^="openwork:"]', 'ee/apps/headless-runner/cloud-chats/web-host.mjs:18', 'ee/apps/headless-runner/cloud-chats/web-host.mjs:22', 'apps/app/src/react-app/shell/cloud-chat-web.tsx:112'],
 }
@@ -187,7 +188,7 @@ function currentChat({ chat, renderer }, expected) {
   return renderer && /^ses_[\w-]+$/.test(chat ?? '') && (!expected || chat === expected) ? chat : null
 }
 
-async function runJourney({ surface, input, probe, output, web, production }) {
+async function runJourney({ surface, input, probe, openPeer, output, web, production }) {
   const { client } = surface
   const { clickAt, clickTarget, hoverAt, pressKey, typeText } = input
   const readState = () => probe(pageState, S)
@@ -290,7 +291,7 @@ async function runJourney({ surface, input, probe, output, web, production }) {
     await client.send('Page.bringToFront')
     requireThat(await probe((web, s) => location.origin === new URL(web).origin && location.pathname === '/cloud-chats'
       && !new URLSearchParams(location.search).has('grant') && !document.querySelector(s.signInOnly)
-      && Boolean(document.querySelector(s.composer)), web, S), 'Refusing to capture outside a signed-in composer screen.')
+      && Boolean(document.querySelector(`${s.composer}, ${s.archivedSession}`)), web, S), 'Refusing to capture outside a signed-in chat screen.')
     const { data } = await client.send('Page.captureScreenshot', { format: 'png' }, { timeoutMs: 3_000 })
     requireThat(data, 'Chrome returned an empty screenshot.')
     await writeFile(join(output, file), Buffer.from(data, 'base64'), { mode: 0o600, flag: 'wx' })
@@ -514,16 +515,25 @@ async function runJourney({ surface, input, probe, output, web, production }) {
   })
 
   await run('h', 'renamed', async () => {
-    await openRowMenu()
-    await selectMenu(S.rename)
-    await click(textbox('Session name'), S.renameField)
-    await pressKey(surface, `${mod}+A`)
-    await typeText(surface, renameTo)
-    await pressKey(surface, 'Enter')
-    await waitFor('the new sidebar and header titles', () => probe((row, header, title) =>
-      document.querySelector(row)?.getAttribute('title') === title && [...document.querySelectorAll(header)]
-        .some(node => node.getClientRects().length && node.innerText.trim() === title), sidebarRow(report.sessionId), S.header, renameTo))
-    return `sidebar and header both show ${JSON.stringify(renameTo)}`
+    const original = await selected()
+    const peer = await openPeer(`${web}?chat=${encodeURIComponent(report.sessionId)}`)
+    const row = sidebarRow(report.sessionId)
+    const hasTitle = (row, header, title) => document.title === title && document.querySelector(row)?.getAttribute('title') === title
+      && [...document.querySelectorAll(header)].some(node => node.getClientRects().length && node.innerText.trim() === title)
+    try {
+      await waitFor('the existing title in the second tab', () => peer.probe(hasTitle, row, S.header, original.title).catch(() => false), 25_000)
+      await openRowMenu()
+      await selectMenu(S.rename)
+      await click(textbox('Session name'), S.renameField)
+      await pressKey(surface, `${mod}+A`)
+      await typeText(surface, renameTo)
+      await pressKey(surface, 'Enter')
+      await waitFor('the new sidebar, header and document titles in both tabs without reload', async () =>
+        await probe(hasTitle, row, S.header, renameTo) && await peer.probe(hasTitle, row, S.header, renameTo))
+    } finally {
+      await peer.close()
+    }
+    return `sidebar, header and document show ${JSON.stringify(renameTo)} in both tabs without reload`
   }, true)
 
   await run('i', 'find', async () => {
@@ -564,8 +574,18 @@ async function runJourney({ surface, input, probe, output, web, production }) {
     await selectMenu(S.archive)
     await waitFor('the archived chat to leave the active sidebar list', () => probe((list, row) =>
       Boolean(document.querySelector(list)) && !document.querySelector(row), activeList, sidebarRow(report.sessionId)))
-    return `${report.sessionId} left the sidebar list`
-  })
+    await waitFor('the read-only archived chat with no composer', () => probe((s, id) =>
+      new URLSearchParams(location.search).get('chat') === id
+        && Boolean(document.querySelector(`${s.native} ${s.archivedSession} button:enabled`))
+        && !document.querySelector(`${s.native} ${s.composer}`), S, report.sessionId))
+    await screenshot('k', 'archive')
+    await click(button(S.restore), `${S.archivedSession} button`)
+    await waitFor('the restored chat and active sidebar row', async () => {
+      const state = await readState()
+      return currentChat(state, report.sessionId) && state.idle && await probe(row => Boolean(document.querySelector(row)), sidebarRow(report.sessionId))
+    })
+    return `${report.sessionId} became read-only and left the active list; Restore brought both back`
+  }, true)
 
   try {
     const temporary = join(output, `native-proof-${stem}.json`)
@@ -588,9 +608,9 @@ async function runBrowser() {
   const { repo, chrome, runDirectory, webOrigin, production, output } = JSON.parse(payload)
   const signIn = await readFixtureReceipt(runDirectory, fixtureOrigin(webOrigin))
   const cdp = join(repo, 'evals/packages/cdp/src')
-  const [{ browserScript }, { evaluate }, input, { attachSurface }] = await Promise.all([
+  const [{ browserScript }, { connect, debuggerUrlFor, evaluate }, input, { attachSurface }, { targetById }] = await Promise.all([
     import(join(cdp, 'browser-script.ts')), import(join(cdp, 'cdp.ts')),
-    import(join(cdp, 'input.ts')), import(join(cdp, 'surface.ts')),
+    import(join(cdp, 'input.ts')), import(join(cdp, 'surface.ts')), import(join(cdp, 'targets.ts')),
   ])
   stage = 'launch fresh local Chrome'
   const profile = join(runDirectory, 'native-chrome')
@@ -637,8 +657,24 @@ async function runBrowser() {
     await input.clickTarget(surface, button('Open Cloud chats'))
     await waitFor('the signed-in Cloud chats sidebar', () => probe((web, sidebar) => location.href === web
       && Boolean(document.querySelector(sidebar)), signIn.web, S.sidebar).catch(() => false), 45_000)
+    const openPeer = async url => {
+      const { targetId } = await client.send('Target.createTarget', { url, background: true })
+      const closeTab = () => client.send('Target.closeTarget', { targetId }).catch(() => undefined)
+      try {
+        const endpoint = surface.handle.cdpUrl
+        const target = await targetById(endpoint, targetId, { timeoutMs: 5_000 })
+        const peer = await connect(debuggerUrlFor(endpoint, target))
+        return {
+          probe: (fn, ...args) => evaluate(peer, browserScript(fn, args), { timeoutMs: 2_000 }),
+          async close() { peer.close(); await closeTab() },
+        }
+      } catch (error) {
+        await closeTab()
+        throw error
+      }
+    }
     stage = 'measure native chat actions'
-    await runJourney({ surface, input, probe, output, web: signIn.web, production })
+    await runJourney({ surface, input, probe, openPeer, output, web: signIn.web, production })
   } finally {
     process.off('SIGINT', stop)
     process.off('SIGTERM', stop)
