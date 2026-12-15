@@ -4,7 +4,6 @@ import { appBuildActivity, appBuildInProgress, appCreationRuns } from "@/react-a
 import { BuiltAppPreviewSync } from "@/react-app/domains/apps/built-app-chat-preview"
 import { builtAppSummary } from "@/react-app/domains/apps/built-mcp-app-model"
 import { AppBuilderStep } from "./app-builder-step"
-import { AnswerTableAction } from "./message-list-provider"
 import * as React from "react"
 import { Link } from "react-router"
 import {
@@ -1675,9 +1674,7 @@ function MessageGroup({
   isStreaming,
   newestAppCallIds,
 }: AssistantMessageGroupProps) {
-  const { onForkAtMessage, forkingMessageId, showThinking, readOnly, getConnectionDecision, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName, sessionId, workspaceId: answerWorkspaceId, renderAgentProposal, portableReplyCopy } = useMessageList()
-  const TableAction = React.useContext(AnswerTableAction)
-  const trackerScope = TableAction && answerWorkspaceId
+  const { onForkAtMessage, forkingMessageId, showThinking, readOnly, getConnectionDecision, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName, sessionId, renderAgentProposal, portableReplyCopy } = useMessageList()
   const [renderedProse] = React.useState(() => new Map<HTMLElement, string>())
   const connectionCardParts = React.useMemo(() => connectionCardPartIds(items, getConnectionDecision), [items, getConnectionDecision])
   const newestAppCalls = React.useMemo(() => new Set(newestAppCallIds.split("\n")), [newestAppCallIds])
@@ -1730,12 +1727,6 @@ function MessageGroup({
 
   const renderableItems = getRenderableMessages(items)
   const lastTextMessage = items.findLast(item => getLastTextPart(item.message))
-  const finalAnswer = trackerScope && !readOnly && !isLiveGroup && !(isLastGroup && parentActive)
-    && lastItem === lastTextMessage && lastItem.message.role === "assistant" && !isSessionErrorMessage(lastItem.message)
-    && !lastItem.message.parts.some((part) => part.type === "text" && part.state === "streaming")
-    ? getAssistantRenderGroups(lastItem.message.parts, false).findLast((group) => group.kind !== "file" && group.kind !== "reasoning")
-    : null
-  const trackerText = finalAnswer?.kind === "text" && finalAnswer.text.includes("|") ? finalAnswer.text : null
   const replyText = getMessagesText(renderableItems.map((item) => item.message))
   const copyRequest = createReplyCopyRequest(items, replyText, Boolean(portableReplyCopy?.enabled), renderedProse, computerHistory, showThinking)
   const replyMenuActions: MenuAction[] = []
@@ -2005,8 +1996,6 @@ function MessageGroup({
       ) : null}
       {lastTextMessage && !isStreaming && (
         <div className="mx-auto flex w-full max-w-3xl select-none flex-wrap items-center gap-2 px-2 md:px-8">
-          {TableAction && answerWorkspaceId && trackerText ? <TableAction workspaceId={answerWorkspaceId}
-            origin={JSON.stringify([sessionId, lastItem.message.id])} markdown={trackerText} /> : null}
           <div className={cn("flex items-center gap-2 transition-opacity duration-150 ease-out motion-reduce:transition-none group-hover/message-group:opacity-100 group-focus-within/message-group:opacity-100 pointer-coarse:opacity-100", forkingMessageId && forkingMessageId === lastRealItem?.message.id ? "opacity-100" : "opacity-0")}>
           <MessageActions data-testid="reply-actions" className="flex gap-0">
             {portableReplyCopy ? portableReplyCopy.renderCopyButton(copyRequest) : <CopyMessageButton compact messages={renderableItems.map((item) => item.message)} />}
@@ -2215,7 +2204,7 @@ export function MessageList({ activityReceipts, messages, messageIdReplacements,
   )
   const createdSkills = useCreatedSkillsModel(messages, appRunActive && !syncDegraded)
 
-  const transcript = (
+  return (
     <CreatedSkillsContext.Provider value={createdSkills}>
     <RetryableSessionErrorId.Provider value={status === "ready" ? latestSessionErrorMessage(visibleMessages)?.id : undefined}>
     <ParentRunActiveContext.Provider value={appRunActive}>
@@ -2297,9 +2286,6 @@ export function MessageList({ activityReceipts, messages, messageIdReplacements,
     </RetryableSessionErrorId.Provider>
     </CreatedSkillsContext.Provider>
   )
-  return workspaceId && workspace?.workspaceId === workspaceId
-    ? transcript
-    : <AnswerTableAction.Provider value={null}>{transcript}</AnswerTableAction.Provider>
 }
 
 function sameCreatedSkills(left: CreatedSkillsModel, right: CreatedSkillsModel): boolean {

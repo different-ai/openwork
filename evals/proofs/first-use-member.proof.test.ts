@@ -28,7 +28,7 @@ const test = spec.world(async seed => {
 
 const button = (label: string) => ({ role: "button", label } as const);
 
-test("a member turns a first answer into a private tracker and requests a connector", async ({ user, world, probe, evidence, step }) => {
+test("a member sees a plain table and a live artifact suggestion after connecting an app", async ({ user, world, probe, evidence, step }) => {
   await user.resizeViewport({ width: 1240, height: 860, deviceScaleFactor: 1 });
   await step("before: the member starts with chat, not an admin checklist", async () => {
     await user.navigate(world.home);
@@ -39,11 +39,13 @@ test("a member turns a first answer into a private tracker and requests a connec
     expect(hidden).toBe(true);
     await user.screenshot();
   });
-  await step("after: a table can become a tracker and setup is optional", async () => {
+  await step("after: the completed table has no snapshot actions and setup is optional", async () => {
     await user.type("composer", prompt);
     await user.press("Enter");
-    await user.see(button("Make tracker"), wait);
+    await user.see({ text: "Review checkout" }, wait);
     await user.see({ testId: "activation-card" }, wait);
+    await user.notSee(button("Make tracker"));
+    await user.notSee({ role: "link", label: "Open tracker" });
     await user.click({ testId: "activation-card" });
     await user.see({ testId: "activation-popover" }, wait);
     const card = (await probe.dom('[data-testid="activation-popover"]')).elements[0]?.text ?? "";
@@ -52,26 +54,6 @@ test("a member turns a first answer into a private tracker and requests a connec
     expect(ok).toBe(true);
     await user.screenshot();
     await user.press("Escape");
-  });
-  await step("the member saves the answer and narrows the table to a blocker", async () => {
-    await user.click(button("Make tracker"));
-    await user.click({ role: "link", label: "Open tracker" });
-    await user.see({ text: "3 of 3 rows" }, wait);
-    await user.click({ label: "Filter Status" });
-    await user.click({ role: "option", label: "Blocked" });
-    await user.see({ text: "1 of 3 rows" }, wait);
-    const rows = (await probe.dom("[data-local-tracker] tbody tr")).elements;
-    evidence.recordAssertionEvidence("Only the checkout task is visible", `${rows.length} rows: ${rows[0]?.text}`, rows.length === 1 && rows[0]?.text.includes("Review checkout") === true);
-    expect(rows).toHaveLength(1);
-    await user.screenshot();
-  });
-  await step("the tracker reopens after a reload without another answer", async () => {
-    await user.reload();
-    await user.see({ text: "3 of 3 rows" }, wait);
-    const rows = (await probe.dom("[data-local-tracker] tbody tr")).elements;
-    evidence.recordAssertionEvidence("All original tasks remain on this device", `${rows.length} rows`, rows.length === 3);
-    expect(rows).toHaveLength(3);
-    await user.screenshot();
   });
   await step("a request goes to the admin without enabling a connector", async () => {
     await user.click(button("Library"));
@@ -91,15 +73,16 @@ test("a member turns a first answer into a private tracker and requests a connec
     await user.click({ text: "Connect an app" });
     await user.see(button("Add custom connector"), wait);
     await user.click(button("Add custom connector"));
-    await user.type({ placeholder: "e.g. Team wiki" }, "Linear");
+    await user.type({ placeholder: "e.g. Team wiki" }, "Notion");
     await user.type({ placeholder: "https://mcp.example.com/mcp" }, world.den.mocks.issues.mcpUrl);
     await user.click(button("Add and sign in"));
-    await user.see({ text: "Linear is ready to add" }, wait);
+    await user.see({ text: "Notion is ready to add" }, wait);
     await user.click(button("Continue"));
     const composer = await probe.eventually(() => probe.composer(), {
-      within: 25_000, label: "Linear question in a new draft", until: state => state.draftText.includes("Linear issues"),
+      within: 25_000, label: "Notion question in a new draft", until: state => state.draftText.includes("outreach in Notion"),
     });
-    const ok = composer.draftText.includes("Issue, Status, and Owner") && composer.userMessageCount === 0;
+    await user.see({ text: "Build a Notion outreach tracker" }, wait);
+    const ok = composer.draftText.includes("live artifact") && composer.userMessageCount === 0;
     evidence.recordAssertionEvidence("The question is ready, not sent", `Draft: ${composer.draftText}, sent: ${composer.userMessageCount}`, ok);
     expect(ok).toBe(true);
     await user.screenshot();
