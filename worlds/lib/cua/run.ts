@@ -183,6 +183,7 @@ async function main() {
     outputs.preview = `${url}/vnc.html?autoconnect=1&resize=scale&reconnect=1`;
   }
   for (const [key, value] of Object.entries(data)) {
+    if (parity && key === "webUrl") continue;
     if (key === "features" || key === "email") {
       outputs[key] = value;
       continue;
