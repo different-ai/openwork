@@ -55,6 +55,7 @@ export function cloudFileService({ target, binding, refreshBinding }: CloudFileS
   return {
     revision,
     retry: false,
+    plainErrors: true,
     readWorkspaceFile: async (_workspaceId, path) => {
       const chat = await selected()
       if (!chat.sandbox) {

@@ -4194,6 +4194,7 @@ export function createDenClient(options: {
     },
 
     async readCloudChatFileBytes(orgId: string, sessionId: string, input: { path: string; revision: string }, signal?: AbortSignal) {
+      signal?.throwIfAborted();
       const response = await requestBinary(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/computer/file/bytes`, {
         method: "POST", token, organizationId: orgId, body: input, signal, redirect: "error", explainFailure: true,
         timeoutMs: CLOUD_CHAT_FILE_TRANSFER_TIMEOUT_MS,
