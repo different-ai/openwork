@@ -1,5 +1,5 @@
 const cautions = [
-  ["delete files in bulk", /(?:^|[\s;&|(`])(?:rm\s+(?:-[a-zA-Z]*[rRfF][a-zA-Z]*\b|--(?:recursive|force)\b)|rmdir\b|shred\b|find\b[^|;&]*\s-delete\b|xargs\s+(?:-\S+\s+)*rm\b|git\s+clean\b)/],
+  ["delete files in bulk", /(?:^|[\s;&|(`])(?:rm\s+(?:(?:-[a-zA-Z]+|--[a-z-]+)\s+)*(?:-[a-zA-Z]*[rR][a-zA-Z]*\b|--recursive\b)|rm\b[^|;&]*[*?]|shred\b|find\b[^|;&]*\s-delete\b|xargs\s+(?:-\S+\s+)*rm\b|git\s+clean\b)/],
   ["discard uncommitted work", /(?:^|[\s;&|(`])git\s+(?:reset\s+--hard|checkout\s+(?:--\s+)?\.|restore\s+(?:--\S+\s+)*\.)/],
   ["publish or push your work", /(?:^|[\s;&|(`])(?:git\s+push\b|(?:npm|pnpm|yarn|bun|cargo|twine|gem)\s+(?:publish|upload|push)\b|gh\s+(?:release|pr\s+merge|repo\s+delete)\b)/],
   ["run with administrator rights", /(?:^|[\s;&|(`])(?:sudo|doas|su)\b/],
