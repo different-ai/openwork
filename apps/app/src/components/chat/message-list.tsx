@@ -1504,7 +1504,7 @@ function needsLiveRow(part: DynamicToolUIPart, passed = false) {
     || Boolean(skillShareRequest(part) || remoteThreadFromToolPart(part) || credentialPromptCall(part))
 }
 
-function RoutineHistory({ steps }: { steps: AnyToolPart[] }) {
+function RoutineHistory({ steps, notices }: { steps: AnyToolPart[]; notices: UIMessageWithIndex[] }) {
   const layout = React.useContext(ActivityLayoutContext)
   const groups = new Map<string, AnyToolPart[]>()
   const running: [string, AnyToolPart[]][] = []
@@ -1523,8 +1523,7 @@ function RoutineHistory({ steps }: { steps: AnyToolPart[] }) {
     group.push(part)
     groups.set(family, group)
   }
-  return <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-2 md:px-10">
-    {[...groups, ...running].map(([family, parts]) => {
+  const rows = (entries: [string, AnyToolPart[]][]) => entries.map(([family, parts]) => {
       const key = parts[0]?.toolCallId ?? family
       if (family === "workspace" || family === "file inspections" || family === "code searches") {
         const groupLabel = family === "workspace" ? undefined : `${parts.length} ${family}`
@@ -1533,7 +1532,9 @@ function RoutineHistory({ steps }: { steps: AnyToolPart[] }) {
       const rows = parts.map(part => <ToolMessage key={part.toolCallId} part={part} />)
       if (parts.length < 3) return <React.Fragment key={key}>{rows}</React.Fragment>
       return <HistoryFold key={family} family={family} label={`${parts.length} ${family}`}>{rows}</HistoryFold>
-    })}
+  })
+  return <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-2 md:px-10">
+    {[...rows([...groups]), notices.length > 0 && <ActivityNotices key="notices" notices={notices} />, ...rows(running)]}
   </div>
 }
 
@@ -1571,7 +1572,7 @@ function ActivityNotices({ notices }: { notices: UIMessageWithIndex[] }) {
     ["background tasks", `${tasks.length} background ${tasks.length === 1 ? "task" : "tasks"} ended`, tasks],
     ["agents", `${agents.length} ${agents.length === 1 ? "agent" : "agents"} reported back`, agents],
   ]
-  return <div data-activity-notices="" className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-2 md:px-10">
+  return <div data-activity-notices="" className="contents">
     {families.map(([family, label, rows]) => rows.length < 3
       ? <React.Fragment key={family}>{rows}</React.Fragment>
       : <HistoryFold key={family} family={family} label={label}>{rows}</HistoryFold>)}
@@ -1953,8 +1954,7 @@ function MessageGroup({
       count={liveBundle?.label || ((resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel).startsWith("Worked for") ? stepCountLabel : null}
     >
       <div className="flex flex-col gap-2">
-        {liveBundle && liveBundle.steps.length > 0 && <RoutineHistory steps={liveBundle.steps} />}
-        {notices.length > 0 && <ActivityNotices notices={notices} />}
+        {liveBundle && (liveBundle.steps.length > 0 || notices.length > 0) && <RoutineHistory steps={liveBundle.steps} notices={notices} />}
         {renderItems(stepItems, 0)}
         {foldedReasoning}
       </div>
@@ -2017,8 +2017,7 @@ function MessageGroup({
           current={liveBundle.current} thought={isLiveGroup ? layout?.latestThought(items) : undefined} progress={liveBundle.label}
           count={liveBundle.count ? `${liveBundle.count} ${liveBundle.count === 1 ? "step" : "steps"}` : notices.length ? noticeUpdates(notices.length) : null}
         >
-          {liveBundle.steps.length > 0 && <RoutineHistory steps={liveBundle.steps} />}
-          {notices.length > 0 && <ActivityNotices notices={notices} />}
+          {(liveBundle.steps.length > 0 || notices.length > 0) && <RoutineHistory steps={liveBundle.steps} notices={notices} />}
         </StepRun>
       ) : null}
       {pinnedProposals.map((part) => (

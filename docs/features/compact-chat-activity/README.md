@@ -4,7 +4,9 @@
 
 Turn this on to fold routine tool calls, including connector calls, into a single row.
 
-While the assistant works, the row shows a small moving indicator, the one thing it is doing now and the time elapsed. During a step that is the step itself ("Running tests"). Between steps it is the model's own short note about what it is thinking ("Checking the new label against the style guide"), or "Working" when the model gives none.
+While the assistant works, the row shows a small moving indicator, the one thing it is doing now and the time elapsed. During a step that is the step itself ("Running tests"). Between steps it is the model's own short note about what it is thinking ("Checking the new label against the style guide"); when the model gives none, it is the work so far ("Edited 2 files in src, ran tests"), and "Working" only before the first step.
+
+A turn keeps one row however long it runs. Background-task and agent updates that arrive during the turn are listed inside the row instead of starting a new one, and a step that failed moves inside once the assistant has carried on; the latest failure stays in view. A background update that arrives after the turn has ended still gets its own line, described in plain words ("Background task finished · Ran tests") with the command in its tooltip.
 
 To get that note, desktop chats ask the model for a short summary of its thinking on every turn while this is on, even when Settings › Show model reasoning is off. Only the one-line heading is shown; the full thinking stays hidden unless that setting is on. Summaries add a small number of billed output tokens per turn on models that charge for them. When the turn ends, the row becomes a short recap of what was done ("Edited 2 files in src, ran tests, and 6 more steps") with no indicator and no timer. While the assistant waits for you or reconnects, the row stays still and the waiting notice speaks instead.
 
@@ -23,6 +25,8 @@ Chat component with sample activity:
 ![Expanded while working](expanded-live.png)
 
 ![Expanded when finished](expanded.png)
+
+![One row for a turn with background updates, expanded](background-updates.png)
 
 ## Review the surrounding controls
 

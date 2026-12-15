@@ -61,6 +61,8 @@ function together(clauses: Clause[], total?: number) {
   const second = next && first.label.length + next.label.length <= 86 ? next : undefined
   const label = second ? `${first.label}, ${second.label.charAt(0).toLowerCase()}${second.label.slice(1)}` : first.label
   const more = total === undefined ? 0 : total - first.count - (second?.count ?? 0)
+  const last = second && clauses.find(clause => clause.label !== first.label && clause.label !== second.label)
+  if (last && last.count === more && label.length + last.label.length <= 86) return `${label}, ${last.label.charAt(0).toLowerCase()}${last.label.slice(1)}`
   return more ? `${label}${second ? "," : ""} and ${more} more ${more === 1 ? "step" : "steps"}` : label
 }
 
