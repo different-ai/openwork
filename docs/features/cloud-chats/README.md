@@ -140,12 +140,13 @@ From `apps/server`, set `NODE_PATH` to the isolated SDK's `node_modules`, `WORKE
 C=../../ee/apps/headless-runner/cloud-chats
 OPENWORK_CHAT_BRIDGE_LIVE=1 OPENWORK_CHAT_REGISTERED_LIVE=1 node --conditions=development --import tsx --test --test-concurrency=1 "$C"/*.test.mjs
 node --conditions=development --import tsx --test --test-concurrency=1 "$C/integration.mjs" "$C/attachments-integration.mjs"
+node --conditions=development --import tsx --test --test-concurrency=1 "$C/managed-integration.mjs"
 node --conditions=development --import tsx --test --test-concurrency=1 "$C/sync-integration.mjs" "$C/live-integration.mjs"
 ```
 
 `sync-integration.mjs` checks that idle viewers receive accepted turns and completed replies. `live-integration.mjs` checks growing text through Den and the Web gateway, including owner isolation. With the deterministic launcher and two Web profiles, run `browser-proof.mjs --stream` to reload the sender mid-answer. The peer's private draft must survive, and the partial and final answer must have the same ID in both profiles.
 
-`integration.mjs` uses a deterministic model and verifies restarts, retries, actor isolation, immutable history, different guest files at the same path, denial and revocation while waiting for approval. The registered test Computer uses a disposable runner identity and a real sandbox read through Den. `browser-proof.mjs --help` describes the separate two-profile test. Use `--native-composer --files` to send a file from Desktop, close that profile, send a second file from Web, reload and compare message IDs, run history and downloaded bytes. `attachments-integration.mjs` also checks text, CSV, Markdown and Word content in the model request, file isolation, changed-payload retries, large binary attachments and recovery after a workerd restart. This exercises the Desktop renderer in headless Chrome, not packaged Electron. The UI spec in `evals/proofs` uses fixture responses for Cloud chat calls.
+`managed-integration.mjs` covers the [managed sandbox](#managed-sandbox) and needs no host folder. `integration.mjs` uses a deterministic model and verifies restarts, retries, actor isolation, immutable history, different guest files at the same path, denial and revocation while waiting for approval. The registered test Computer uses a disposable runner identity and a real sandbox read through Den. `browser-proof.mjs --help` describes the separate two-profile test. Use `--native-composer --files` to send a file from Desktop, close that profile, send a second file from Web, reload and compare message IDs, run history and downloaded bytes. `attachments-integration.mjs` also checks text, CSV, Markdown and Word content in the model request, file isolation, changed-payload retries, large binary attachments and recovery after a workerd restart. This exercises the Desktop renderer in headless Chrome, not packaged Electron. The UI spec in `evals/proofs` uses fixture responses for Cloud chat calls.
 
 ### Verify execution on two Computers
 
@@ -166,6 +167,55 @@ With the same local dependencies, run `node --conditions=development --import ts
 Read `warm.visibleFrame` for click to visible assistant text. The next frame is reported separately as `afterPaintOpportunity`. Measurements start at the trusted click, not the first pointer movement. The first visit to each transcript is measured separately from 20 alternating returns. A title, a skeleton or text belonging to another chat is not a successful open. The test reports a target, not a network latency guarantee.
 
 A signed-in client can reuse up to eight recent transcripts in memory for 30 seconds. Only the latest page is eligible. Pending decisions and attachment bytes are not stored. Switching account, server or organization, losing access, or changing a chat invalidates the relevant copy. Opening a link still verifies the session and refreshes the conversation. No new feature switch is needed inside the existing Cloud chats pilot.
+
+## Managed sandbox
+
+A third Computer kind, **Cloud sandbox**, gives a Cloud chat a place to work with no machine of the member's own. It sits behind the existing `cloudChats` and `computers` checks, adds no feature flag, and is not enabled in any deployment by this change: Den lists it only after a host process calls `configureManagedSandbox`, and only the local launcher does.
+
+Three things stay separate:
+
+| Thing | Lives in | Lifetime |
+| --- | --- | --- |
+| Conversation | The member's chat cell | Durable |
+| Workspace files | Object storage, one archive and one manifest per workspace | Durable |
+| Guest | The sandbox provider | Disposable |
+
+Chatting, listing Computers, opening history and selecting **Cloud sandbox** never touch the provider. The first tool call that needs a guest creates it. The cell still makes only its two calls to Den, list and execute, with the same revision check, receipts, approval mode and risky-command pause as any other Computer. The directory entry is `managed`, label **Cloud sandbox**, folder `/shared`.
+
+`ee/apps/den-api/src/computers/managed-sandbox.ts` runs each call in Den:
+
+1. Read the workspace manifest from storage.
+2. Find, create or start the guest with `ensureRunning`. A guest stops itself after 15 idle minutes.
+3. Compare the generation written inside the guest with the stored one. If they differ, empty `/shared`, unpack the stored archive after checking its SHA-256, and write the generation.
+4. Run the tool through the sandbox tool host with `/shared` as the working folder. `/shared` is a real folder in the guest, so an absolute path in a shell command reaches the same file the read tool sees.
+5. After `write`, `edit` or `shell`, hash a tar of `/shared` in the guest. If it differs from the stored fingerprint, pack `/shared`, store the archive as the next generation, then store the manifest, and only then report success. A call that changes nothing stores nothing.
+
+The save is synchronous. There is no debounce and no dirty state to lose, so destroying the guest right after a successful write loses nothing. A save that fails reports the call as failed and says the change was not kept.
+
+Calls for one workspace run one at a time. The workspace key is a parameter of the executor. Den passes `<organization>/<member>`, so every Cloud chat of one member shares one personal workspace and no other member can reach it. Storage keys are `<workspace>/manifest.json` and `<workspace>/generation-<n>.tar.gz`. The manifest records the workspace, the generation, the archive size and hash, and the size and SHA-256 of every file. The previous archive is deleted after the next manifest is stored.
+
+Limits: 2,000 files and 64 MB per workspace, and the tool host's 128 KB per file read or written. A file name with a line break or a backslash cannot be saved. Over a limit, the command has already run in the guest but the save is refused with a plain message until files are removed.
+
+Each save uploads the whole archive, so a small edit in a 20 MB workspace costs about a second locally. The check for a command that changed nothing took about 150 ms at that size.
+
+### Try it locally
+
+```sh
+sh ee/apps/headless-runner/cloud-chats/run.sh --managed-sandbox
+```
+
+The guest is a microsandbox with no host folder mounted and no outbound network. Archives are files under `cloud-workspaces` in the profile directory. Stopping the launcher destroys its guests; the files stay.
+
+`managed-integration.mjs` proves the behavior on that stack: no guest for a chat-only turn or a selection, a guest on the first write, the same file from a new guest after the first is destroyed and workerd restarts, the same file from a second chat of the same member and not from another member, and a shell write by absolute path that the read tool sees.
+
+### What production still needs
+
+* A provider factory for the hosted sandbox service, with an image that has `tar`, `gzip`, `find`, `stat` and `sha256sum`.
+* An object storage implementation of `put`, `get` and `delete`. The S3 store in `ee/apps/headless-runner/src/blobs.ts` has this shape.
+* The sandbox tool host importable by Den. It lives in `apps/server/src/sandbox-tool-host.ts` today and is injected by the local launcher.
+* One owner per workspace when Den runs more than one instance. The queue that orders calls is in process memory.
+* A startup call to `configureManagedSandbox` behind deployment configuration, and removal of guests and stored files when a member leaves.
+* The client picker shows the entry as a desktop today. It should map kind `cloud_sandbox` to the Cloud sandbox row.
 
 ## Service boundaries and rollback
 
