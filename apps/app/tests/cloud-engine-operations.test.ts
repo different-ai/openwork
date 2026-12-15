@@ -134,6 +134,18 @@ test("a chat without the Computers feature sends with no binding, an unverified 
   expect(remoteSessionAction).toHaveBeenCalledTimes(1);
 });
 
+test("a path named in the message is sent as text, not refused as a missing device file", async () => {
+  const { client, remoteSessionAction } = cloud();
+  const sent = await client.session.promptAsync({ sessionID, model, parts: [
+    { type: "text", text: "write /shared/style.css with body { color: red }" },
+    { type: "file", mime: "text/plain", filename: "style.css", url: "file:///shared/style.css" },
+  ] });
+  expect(sent.error).toBeUndefined();
+  expect(remoteSessionAction).toHaveBeenCalledTimes(1);
+  expect(remoteSessionAction.mock.calls[0]?.[2]).toMatchObject({ prompt: "write /shared/style.css with body { color: red }" });
+  expect(remoteSessionAction.mock.calls[0]?.[2].files).toBeUndefined();
+});
+
 test("agents, models, files and empty messages Cloud cannot take fail before any request", async () => {
   const { client, getCloudChatBinding, remoteSessionAction, engineRequests } = cloud();
   const send = async (input: Omit<Parameters<typeof client.session.promptAsync>[0], "sessionID">) =>
@@ -148,7 +160,7 @@ test("agents, models, files and empty messages Cloud cannot take fail before any
   expect(await send({ parts: Array.from({ length: 21 }, () => textFile) })).toBe("Send up to 20 attachments at a time.");
   expect(await send({ parts: Array.from({ length: 11 }, (_, index) => ({ ...textFile, filename: `${index}.bin`, url: dataUrl("text/plain", megabyte.repeat(2)) })) }))
     .toBe("Attachments are over 20 MiB in total. Remove a file or choose a smaller one.");
-  expect(await send({ parts: [hello, { ...textFile, url: "file:///work/notes.txt" }] })).toBe("Attach these files from your device before sending to Cloud.");
+  expect(await send({ parts: [hello, { ...textFile, url: "blob:http://localhost/notes" }] })).toBe("Attach these files from your device before sending to Cloud.");
   expect(await send({ parts: [hello, { ...textFile, filename: "bad/name.txt" }] }))
     .toBe("An attachment has an unsupported file name or type. Rename or replace it and try again.");
   expect(await send({ parts: [hello, { type: "text", synthetic: true, text: "c".repeat(100_001) }] }))

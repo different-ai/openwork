@@ -28,7 +28,7 @@ function base64Bytes(data: string): number {
 }
 
 export function cloudFilesFromParts(parts: readonly V2ExternalPromptFile[]): CloudChatFile[] {
-  const sources = parts.map((part) => ({ part, data: part.url.match(DATA_URL)?.[1] }))
+  const sources = parts.filter((part) => !part.url.startsWith("file:")).map((part) => ({ part, data: part.url.match(DATA_URL)?.[1] }))
   assertCloudFileLimits(sources.map(({ data }) => data === undefined ? 0 : base64Bytes(data)))
   return sources.map(({ part, data }) => {
     if (data === undefined) throw new Error("Attach these files from your device before sending to Cloud.")

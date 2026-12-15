@@ -1,7 +1,9 @@
+import { useMemo } from "react"
 import { DenApiError, type DenClient } from "@/app/lib/den"
 import type { ArtifactFileService } from "../artifacts/artifact-file-service"
 import { isTextContent } from "../artifacts/artifact-panel"
 import { classifyOpenTarget } from "../artifacts/open-target"
+import { useCloudChatComputerSelection } from "./cloud-chat-computer-picker"
 
 export type CloudFileSource = {
   target: { client: Pick<DenClient, "readCloudChatFile">; org: string; sessionId: string } | null
@@ -16,6 +18,13 @@ const viewOnly = "Files on a computer can’t be changed from here yet."
 function opensAsText(path: string) {
   const preview = classifyOpenTarget(path, "file")
   return preview === "external" || isTextContent({ preview, value: path })
+}
+
+export function useCloudFileService(sessionId: string | null, organizationId: string) {
+  const { target, binding } = useCloudChatComputerSelection(sessionId, organizationId)
+  const computerId = binding.data?.computerId ?? null
+  const revision = binding.data?.revision ?? null
+  return useMemo(() => target ? cloudFileService({ target, binding: { data: { computerId, revision } } }) : null, [target, computerId, revision])
 }
 
 export function cloudFileService({ target, binding }: CloudFileSource): ArtifactFileService {

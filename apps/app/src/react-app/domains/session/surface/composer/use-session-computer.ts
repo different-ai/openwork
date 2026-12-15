@@ -250,9 +250,10 @@ export function useSessionComputer({
 
 export async function applyPendingSessionComputer({
   client, workspaceId, sessionId, draftKey,
-}: SessionComputerSession & { draftKey: string }): Promise<void> {
+}: Omit<SessionComputerSession, "client"> & { client: SessionComputerSession["client"] | null; draftKey: string }): Promise<void> {
   const choice = usePendingComputerStore.getState().choices[draftKey];
   if (typeof choice !== "string" || choice === THIS_COMPUTER_ID) return;
+  if (!client) throw new Error("This workspace can’t run sessions on another computer. Choose this computer and try again.");
 
   let result: SessionComputerSelectResponse;
   try {

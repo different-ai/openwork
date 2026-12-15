@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 
 import type { OpenworkSessionGroupState } from "@/app/lib/openwork-server";
-import type { ResolvedWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
+import type { ServerWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
 import {
   applySessionGroupServerState,
   beginSessionGroupServerSync,
@@ -18,7 +18,7 @@ const MIGRATION_PREFIX = "openwork.sessionGroups.migrated.v2";
 
 type UseSessionGroupSyncInput = {
   workspaces: RouteWorkspace[];
-  endpointForWorkspace: (workspace: RouteWorkspace | null | undefined) => ResolvedWorkspaceEndpoint | null;
+  endpointForWorkspace: (workspace: RouteWorkspace | null | undefined) => ServerWorkspaceEndpoint | null;
 };
 
 function hasGroupData(state: SessionGroupServerState | WorkspaceGroupState | undefined): boolean {
@@ -34,7 +34,7 @@ function serverStateFromWorkspaceState(state: WorkspaceGroupState): OpenworkSess
 
 function localGroupStateForWorkspace(
   workspace: RouteWorkspace,
-  endpoint: ResolvedWorkspaceEndpoint,
+  endpoint: ServerWorkspaceEndpoint,
 ): WorkspaceGroupState | undefined {
   const byWorkspace = useSessionManagementStore.getState().groupsByWorkspace;
   const ids = [workspace.id, endpoint.workspaceId];
@@ -45,7 +45,7 @@ function localGroupStateForWorkspace(
   return undefined;
 }
 
-function migrationKey(endpoint: ResolvedWorkspaceEndpoint): string {
+function migrationKey(endpoint: ServerWorkspaceEndpoint): string {
   return `${MIGRATION_PREFIX}:${endpoint.baseUrl}:${endpoint.workspaceId}`;
 }
 
@@ -67,7 +67,7 @@ function workspaceEndpointSyncKey(
     .join("|");
 }
 
-function readMigrationComplete(endpoint: ResolvedWorkspaceEndpoint): boolean {
+function readMigrationComplete(endpoint: ServerWorkspaceEndpoint): boolean {
   try {
     return window.localStorage.getItem(migrationKey(endpoint)) === "1";
   } catch {
@@ -75,7 +75,7 @@ function readMigrationComplete(endpoint: ResolvedWorkspaceEndpoint): boolean {
   }
 }
 
-function writeMigrationComplete(endpoint: ResolvedWorkspaceEndpoint): void {
+function writeMigrationComplete(endpoint: ServerWorkspaceEndpoint): void {
   try {
     window.localStorage.setItem(migrationKey(endpoint), "1");
   } catch {
