@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util"
-import { publicTrueFoundryModelConfig, splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
+import { publicTrueFoundryModelConfig, readTrueFoundryPrivateRates, splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
 import { hasModelsDevPrice, type ModelsDevModel, type ModelsDevProvider } from "./models-dev.js"
 
 type JsonRecord = Record<string, unknown>
@@ -220,10 +220,10 @@ function readPrivatePricing(schedule: unknown): JsonRecord | null {
   for (const key of keys) {
     const rate = rates[key]
     if (rate == null && key.startsWith("cache_")) continue
-    if (typeof rate !== "number" || rate < 0 || !Number.isFinite(rate * 1000)) return null
+    if (typeof rate !== "number") return null
     normalized[key] = rate * 1000
   }
-  return normalized
+  return readTrueFoundryPrivateRates(normalized)
 }
 
 function isRecord(value: unknown): value is JsonRecord {
@@ -238,7 +238,8 @@ function integrationPricing(config: JsonRecord, manifestCost: unknown): JsonReco
 }
 
 export function isPublicTrueFoundryPricing(schedule: unknown): boolean {
-  return schedule == null || (isRecord(schedule) && schedule.metric === "public_cost")
+  return schedule == null || (isRecord(schedule) && schedule.metric === "public_cost" && schedule.value == null
+    && Object.keys(schedule).every((key) => key === "metric" || key === "value"))
 }
 
 export function trueFoundryIntegratedModelConfig(id: string, providers: readonly ModelsDevProvider[], integration: TrueFoundryConcreteModel, aliases: readonly string[] = []): JsonRecord {
@@ -250,10 +251,13 @@ export function trueFoundryIntegratedModelConfig(id: string, providers: readonly
 }
 
 export function hasTrueFoundryUpfrontPrice({ config }: { config: JsonRecord }): boolean {
-  if (config.cost != null || config.privatePricing != null) return true
-  if (!Array.isArray(config.pricingTargets) || !config.pricingTargets.length) return false
-  const costs = config.pricingTargets.map((target: unknown) => !isRecord(target) ? null
-    : isRecord(target.privatePricing) ? target.privatePricing.cost : target.cost)
+  const price = (entry: unknown) => {
+    if (!isRecord(entry) || entry.pricingSource === "private_unsupported" || Object.hasOwn(entry, "legacyPricingEvidence")) return null
+    if (Object.hasOwn(entry, "privatePricing")) return isRecord(entry.privatePricing) ? readTrueFoundryPrivateRates(entry.privatePricing.cost) : null
+    return entry.pricingSource !== "provider_manifest" && hasModelsDevPrice(entry.cost) ? entry.cost : null
+  }
+  if (!Array.isArray(config.pricingTargets)) return price(config) != null
+  const costs = config.pricingTargets.map(price)
   return costs[0] != null && costs.every((cost) => isDeepStrictEqual(cost, costs[0]))
 }
 

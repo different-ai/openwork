@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util"
 import type { GatewayRequestProtocol } from "@openwork/types/den/gateway"
-import { isFreshTrueFoundryPricing, isTrueFoundryProviderId, splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
+import { isFreshTrueFoundryPricing, isTrueFoundryProviderId, readTrueFoundryPrivateRates, splitTrueFoundryModelId, TRUEFOUNDRY_MAX_TOKEN_COUNTER } from "@openwork-ee/gateway-catalog/truefoundry"
 import { withBedrockMantleProvider, withMicrosoftFoundryProvider } from "@openwork-ee/gateway-catalog"
 import { readProviderCatalog } from "./models/catalog.js"
 
@@ -120,18 +120,25 @@ function directQualifiers(id: string) {
 }
 
 function trueFoundryPrice(config: unknown): ModelPrice | null {
-  if (!isRecord(config) || !Object.hasOwn(config, "privatePricing")) return readModelPrice(config)
-  const price = readModelPrice(config.privatePricing)
-  return price ? { ...price, source: "provider_manifest" } : null
+  if (!isRecord(config) || config.pricingSource === "private_unsupported" || Object.hasOwn(config, "legacyPricingEvidence")) return null
+  if (!Object.hasOwn(config, "privatePricing")) return config.pricingSource === "provider_manifest" ? null : readModelPrice(config)
+  if (!isRecord(config.privatePricing)) return null
+  const rates = readTrueFoundryPrivateRates(config.privatePricing.cost)
+  return rates ? { input: rates.input, output: rates.output, cacheRead: rates.cache_read ?? null,
+    cacheWrite: rates.cache_write ?? null, reasoning: null, contextTiers: [], source: "provider_manifest" } : null
 }
 
 export function trueFoundryRequestPricing(settings: unknown, modelId: string, config: unknown, now = Date.now()): PricingCatalog {
-  const upstream = isRecord(settings) && isRecord(settings.truefoundry) ? settings.truefoundry.upstream : null
+  const provider = isRecord(settings) && isRecord(settings.truefoundry) ? settings.truefoundry : null
+  const upstream = provider?.upstream
   const model: unknown = Array.isArray(upstream) ? upstream.find((entry: unknown) => isRecord(entry) && entry.id === modelId) : null
   const saved = isRecord(model) && isRecord(model.config) ? model.config : null
-  if (saved?.pricingDegraded === true && !isFreshTrueFoundryPricing(saved.pricingVerifiedAt, now)) return { getModelPrice: () => null }
+  // Once a provider has a persisted catalog, a stale grant is not pricing evidence.
+  if ((!saved && (Array.isArray(upstream) || Array.isArray(provider?.catalog)))
+    || (saved?.pricingDegraded === true && !isFreshTrueFoundryPricing(saved.pricingVerifiedAt, now))) return { getModelPrice: () => null }
   if (!saved || !("pricingTargets" in saved)) {
-    const price = saved ? trueFoundryPrice(saved) : readModelPrice(config)
+    const unverifiedLegacy = saved && Array.isArray(provider?.catalog) && saved.pricingProvenance == null && !Object.hasOwn(saved, "privatePricing")
+    const price = unverifiedLegacy ? null : trueFoundryPrice(saved ?? config)
     const ids = [modelId, splitTrueFoundryModelId(modelId).model, ...(Array.isArray(saved?.pricingIdentities) ? saved.pricingIdentities.filter((entry): entry is string => typeof entry === "string") : [])]
     const identities = ids.map(directQualifiers)
     return {
@@ -224,6 +231,8 @@ export function estimateCostMicroUsd(input: CostEstimateInput, catalog: PricingC
   if (!basePrice) return null
   if (input.inputTokens === null || input.outputTokens === null
     || Object.values(input).some((value) => typeof value === "number" && (!Number.isFinite(value) || value < 0))) return null
+  if (basePrice.source === "provider_manifest" && [input.inputTokens, input.outputTokens, input.cacheReadTokens, input.cacheWriteTokens, input.reasoningTokens]
+    .some((count) => count !== null && (!Number.isSafeInteger(count) || count > TRUEFOUNDRY_MAX_TOKEN_COUNTER))) return null
   const disjointCache = input.protocol === "anthropic_messages" || input.protocol === "bedrock_converse"
     || (!input.protocol && (input.providerId === "anthropic" || input.providerId === "amazon-bedrock" || input.providerId === "google-vertex-anthropic" || input.providerId === "microsoft-foundry"))
   const cache = tokens(input.cacheReadTokens) + tokens(input.cacheWriteTokens)

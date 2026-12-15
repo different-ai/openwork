@@ -67,6 +67,20 @@ export function trueFoundryBudgetAuthority(settings: unknown): BudgetAuthority {
 
 export const TRUEFOUNDRY_PRICING_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 
+// Request-log token counters are signed SQL INTs. Reserve arithmetic headroom
+// for all five billing categories (including disjoint cache and reasoning).
+export const TRUEFOUNDRY_MAX_TOKEN_COUNTER = 2 ** 31 - 1
+const MAX_PRIVATE_RATE_USD_PER_MILLION = Math.floor(Number.MAX_SAFE_INTEGER / (5 * TRUEFOUNDRY_MAX_TOKEN_COUNTER))
+
+export function readTrueFoundryPrivateRates(cost: unknown) {
+  if (!isRecord(cost) || Object.keys(cost).some((key) => !["input", "output", "cache_read", "cache_write"].includes(key))) return null
+  const { input, output, cache_read, cache_write } = cost
+  const valid = (rate: unknown): rate is number => typeof rate === "number" && Number.isFinite(rate)
+    && rate >= 0 && rate <= MAX_PRIVATE_RATE_USD_PER_MILLION
+  if (!valid(input) || !valid(output) || (cache_read != null && !valid(cache_read)) || (cache_write != null && !valid(cache_write))) return null
+  return { input, output, ...(cache_read == null ? {} : { cache_read }), ...(cache_write == null ? {} : { cache_write }) }
+}
+
 export function isFreshTrueFoundryPricing(value: unknown, now: number): boolean {
   return typeof value === "number" && value <= now && now - value < TRUEFOUNDRY_PRICING_CACHE_TTL_MS
 }

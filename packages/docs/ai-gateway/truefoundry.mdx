@@ -52,7 +52,8 @@ Embedding, image and audio models are skipped. OpenWork uses TrueFoundry's integ
 
 ### Cost tracking and budget enforcement
 
-- **Track usage costs in OpenWork** records costs reported by TrueFoundry, or estimates them from verified pricing when an upstream cost is unavailable. OpenWork does not show private rate schedules to members. Requests without a usable cost are recorded as unpriced, not as zero spend.
+- **Track usage costs in OpenWork** records costs reported by TrueFoundry, including a reported zero. Otherwise, OpenWork estimates from verified pricing. Supported private estimates use flat USD rates per 1,000 tokens, with optional cache rates. Tiered schedules, unrecognized units, and rates outside the safe accounting range are unpriced; OpenWork does not substitute public rates for these private schedules or show private rates to members. Unpriced requests are not counted as zero spend.
+- If the public catalog is unavailable or has no usable prices, OpenWork warns on sync. Identical verified rates may be used for less than 24 hours from their original verification. Older rates without verification evidence are not used unless the available catalog corroborates the exact model and full rate.
 - **OpenWork limits** is the default. With cost tracking on, OpenWork checks its own spending limits before dispatch. If a hard limit applies and a route can select models at different prices, OpenWork blocks the request rather than guessing the cost.
 - **Provider budgets (TrueFoundry)** lets TrueFoundry handle enforcement for the connection. OpenWork provider and organization limits no longer block these requests, but cost tracking continues if it is on. This setting does not create or verify a TrueFoundry budget. A TrueFoundry budget denial is not retried.
 
@@ -87,7 +88,7 @@ This is everything OpenWork does with the admin key. Tenant Admin covers every p
 | --- | --- | --- | --- |
 | Verify the tenant admin key without making changes | `GET /api/svc/v1/users?limit=100&offset=…` until an active user is found, then `GET /api/svc/v1/personal-access-tokens/for-user` for that user | Adding the provider, every sync, replacing the key | Read users and list another user's tokens as Tenant Admin |
 | List the chat models | `GET <gateway>/models` | Adding the provider, every sync | Access to every model people should get |
-| Read virtual model routing configurations | `GET /api/svc/v1/provider-integrations?type=model` | When the gateway lists virtual models | Read model integrations (optional; aliases still work without it) |
+| Read model identities, pricing schedules and routing configurations | `GET /api/svc/v1/provider-integrations?type=model` | Adding the provider, every sync | Read model integrations (optional; some models may be unpriced without it) |
 | Find a person by email | `GET /api/svc/v1/users?query=<email>` | Creating a person's key | Read users |
 | Add a missing person | `POST /api/svc/v1/users/register` (member role, no invite email) | Only when **Create missing users in TrueFoundry** is on | Add users |
 | Create a person's key | `POST /api/svc/v1/personal-access-tokens/for-user` | Creating a person's key | Tenant Admin, from a virtual account |

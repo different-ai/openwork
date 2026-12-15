@@ -643,6 +643,84 @@ test("private manifest prices take precedence and never enter served model confi
   }
 })
 
+test("unsafe or undocumented private schedules never fall back to the exact public model", async () => {
+  const id = "openai/private"
+  const route = "routes/private"
+  const flat = (value: Record<string, unknown>) => ({ metric: "per_1000_tokens", value })
+  for (const schedule of [
+    flat({ input: 1e13, output: 0 }), flat({ input: Number.MAX_VALUE, output: 0 }),
+    flat({ input: 0, output: 1e10 }), flat({ input: 0, output: 0, cache_read: 1e10 }),
+    flat({ input: 0, output: 0, cache_write: 1e10 }), flat({ input: 0, output: -1 }),
+    flat({ input: 0, output: "0" }), flat({ input: 0, output: Number.NaN }),
+    flat({ input: 0, output: 1, input_tiers: [{ above: 1, input: 0 }] }),
+    ...["per_1m_tokens", "per_million_tokens", "unknown"].map((metric) => ({ metric, value: { input: 0, output: 1 } })),
+    { metric: "public_cost", value: { input: 1, output: 2 } },
+  ]) {
+    const { client } = fixture([{ id }, virtualRow(route)], [
+      concrete("openai", "openai", { name: "private", model_id: "model-a", cost: schedule }),
+      integration("private", [{ target: id }, { target: "openai/model-b" }]),
+    ])
+    const [direct, routed] = await planTrueFoundryCatalog(client, "admin-test-key", loadCatalog)
+    assert.equal(direct?.config.pricingSource, "private_unsupported")
+    for (const model of [direct, routed]) {
+      assert.equal(model?.config.cost, undefined)
+      assert.equal(model?.config.privatePricing, undefined)
+      assert.equal(model && servedTrueFoundryModel(model, true).config.cost, undefined)
+    }
+  }
+  const { client } = fixture([{ id }], [concrete("openai", "openai", { name: "private", model_id: "model-a", cost: flat({ input: 0, output: 0, input_tiers: [], cache_read: null }) })])
+  const [free] = await planTrueFoundryCatalog(client, "admin-test-key", loadCatalog)
+  assert.deepEqual(free?.config.privatePricing, { cost: { input: 0, output: 0 } })
+})
+
+const realCatalogV2: unknown = JSON.parse(readFileSync(new URL("../../gateway/src/models/base-v2.json", import.meta.url), "utf8"))
+function catalogField(value: unknown, ...keys: string[]): unknown {
+  let entry = value
+  for (const key of keys) entry = typeof entry === "object" && entry !== null ? Object.getOwnPropertyDescriptor(entry, key)?.value : undefined
+  return entry
+}
+
+for (const [nativeId, input, output] of [
+  ["mistral.devstral-2-123b", 0.40, 2.00],
+  ["minimax.minimax-m2.5", 0.30, 1.20],
+  ["qwen.qwen3-235b-a22b-2507-v1:0", 0.22, 0.88],
+  ["qwen.qwen3-32b-v1:0", 0.15, 0.60],
+  ["qwen.qwen3-vl-235b-a22b", 0.53, 2.66],
+] as const) {
+  test(`pins the exact public Bedrock input/output rate for ${nativeId}`, async () => {
+    const v1 = realCatalog["amazon-bedrock"]?.models[nativeId]?.cost
+    assert.equal(catalogField(v1, "input"), input)
+    assert.equal(catalogField(v1, "output"), output)
+    for (const [direction, rate] of [["input", input], ["output", output]] as const) {
+      assert.equal(catalogField(realCatalogV2, "amazon-bedrock", "models", nativeId, "cost", "text", direction, "price"), rate)
+    }
+    const model = "fixture/opaque-alias"
+    const target = "routes/pinned"
+    for (const [provider, native, expected] of [
+      ["aws-bedrock", nativeId, v1], ["aws-bedrock", `eu.${nativeId}`, undefined],
+      ["aws-bedrock", nativeId.toUpperCase(), undefined], ["openrouter", nativeId, undefined],
+    ] as const) {
+      const join = concrete("fixture", provider, { name: "opaque-alias", model_id: native })
+      const { client } = fixture([{ id: model }, virtualRow(target)], [join, integration("pinned", [{ target: model }])])
+      const planned = await planTrueFoundryCatalog(client, "admin-test-key", async () => realProviders)
+      for (const row of planned) assert.deepEqual(row.config.cost, expected, `${row.id}: ${provider}/${native}`)
+    }
+  })
+}
+
+test("unjoined opaque and Bedrock targets cannot borrow an OpenRouter collision", async () => {
+  const native = "qwen/qwen3-32b"
+  assert.deepEqual(realCatalog.openrouter?.models[native]?.cost, { input: 0.08, output: 0.28 })
+  const { client } = fixture([virtualRow("routes/pinned"), { id: "bedrock/qwen.qwen3-32b-v1:0" }], [
+    integration("pinned", [{ target: `tenant-opaque/${native}` }, { target: `aws-bedrock/${native}` }]),
+  ])
+  const planned = await planTrueFoundryCatalog(client, "admin-test-key", async () => realProviders)
+  assert.ok(planned.every(({ config }) => config.cost === undefined))
+  assert.deepEqual(planned[1]?.config.pricingTargets, [
+    { target: `tenant-opaque/${native}`, cost: null, sources: [] }, { target: `aws-bedrock/${native}`, cost: null, sources: [] },
+  ])
+})
+
 test("a public catalog outage only keeps recent pricing for an identical live Azure foundation join", async () => {
   const id = "azure/deployment"
   const clientFor = (foundation_model: string, model_id = "deployment") => fixture([{ id }], [
@@ -760,7 +838,7 @@ function fieldCost(value: unknown): unknown {
 
 test("harmless route metadata preserves pricing while unverified joined routes warn", async () => {
   const route = (name: string, overrides: Record<string, unknown>) => {
-    const row = integration(name, [{ target: "openai/model-a" }])
+    const row = integration(name, [{ target: "openai/model-a", name: "Primary", description: "Fixture target", tags: ["demo"], metadata: { note: "ignored" } }])
     return { ...row, manifest: { ...row.manifest, routing_config: { ...row.manifest.routing_config, ...overrides } } }
   }
   const { client } = fixture(["metadata", "override", "unknown"].map((name) => virtualRow(`routes/${name}`)), [
@@ -795,6 +873,31 @@ for (const status of [403, "timeout", 200] as const) {
   })
 }
 
+
+test("legacy evidence cannot supply stale cache rates or revive a known ambiguous alias", async () => {
+  const id = "openai/model-a"
+  const old = [{ id, name: id, config: { id, name: id, cost } }]
+  const changed = [{ ...catalog[0]!, models: [{ id: "model-a", name: id, config: { cost: { ...cost, cache_read: 0.5 } } }] }]
+  const missingJoin = fixture([{ id }], []).client
+  const noCacheMatch = await planTrueFoundryCatalog(missingJoin, "admin-test-key", async () => changed, old)
+  assert.equal(noCacheMatch[0]?.config.cost, undefined)
+  assert.deepEqual(fieldCost(noCacheMatch[0]?.config.legacyPricingEvidence), cost)
+  const duplicates = ["first", "second"].map((account) => {
+    const row = concrete(account, "openai", { name: "model-a", model_id: "model-a" })
+    return { ...row, manifest: { ...row.manifest, alias: [id] } }
+  })
+  const ambiguous = await planTrueFoundryCatalog(fixture([{ id }], duplicates).client, "admin-test-key", loadCatalog, old)
+  assert.equal(ambiguous[0]?.config.cost, undefined)
+  assert.deepEqual(fieldCost(ambiguous[0]?.config.legacyPricingEvidence), cost)
+  const later = await planTrueFoundryCatalog(missingJoin, "admin-test-key", loadCatalog, ambiguous)
+  assert.equal(later[0]?.config.cost, undefined)
+  const arn = "arn:aws:bedrock:us-east-1:000000000000:inference-profile/demo"
+  const arnId = `aws-bedrock/${arn}`
+  const arnCatalog = [{ ...catalog[0]!, id: "amazon-bedrock", models: [{ id: arn, name: arn, config: { cost } }] }]
+  const [unverified] = await planTrueFoundryCatalog(fixture([{ id: arnId }], []).client, "admin-test-key", async () => arnCatalog,
+    [{ id: arnId, name: arnId, config: { id: arnId, name: arnId, cost } }])
+  assert.equal(unverified?.config.cost, undefined)
+})
 
 for (const metric of ["per_1000_tokens", "unsupported"]) {
   test(`degraded discovery never replaces a formerly ${metric} schedule with public pricing`, async () => {
