@@ -9,7 +9,9 @@ import { engineAutoUpgradeRetry, waitForEngineIdle, type EngineAutoUpgradeRetry 
 import { createV2ContextBridge } from "./opencode-v2-context-bridge.js";
 import { createV2PrivateValuesBridge } from "./opencode-v2-private-values-bridge.js";
 import type { PrepareDriveUpload } from "./extensions/approved-drive-upload.js";
-import { createV2ProviderSessionBridge } from "./opencode-v2-provider-session.js";
+import { createV2ProviderSessionBridge, providerSessionIdentity } from "./opencode-v2-provider-session.js";
+import { verifyBudgetTransport } from "./opencode-plugins/openwork-gateway-quota-v2.js";
+import { loopbackFetch } from "./server-fetch.js";
 import type { CloudProviderDenSession } from "./cloud-provider-sync.js";
 import { ApiError } from "./errors.js";
 import { adoptOriginalHistory, opencodeV1DatabasePath, originalHistoryUsesV2, resolveOpencodeHistoryDatabase } from "./opencode-history.js";
@@ -20,7 +22,7 @@ import { waitForEngineSkillChanges } from "./opencode-v2-skill-settle.js";
 import { MCP_READINESS_RPC_ID } from "./opencode-v2-mcp-readiness.js";
 import { captureServerException } from "./telemetry.js";
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { withCloudCodingWorkerProof } from "./cloud-coding-worker-proof.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
@@ -133,10 +135,33 @@ export interface RuntimeProviderRecordLike {
   models?: Record<string, unknown>;
 }
 
+type VerifiedProviderBudgetTransport = { route: string; url: string; apiBaseUrl: string; organizationId: string };
+
+async function verifyV2BridgeBudgetTransport(
+  bridge: Pick<Awaited<ReturnType<typeof createV2ProviderSessionBridge>>, "url" | "token">,
+  session: CloudProviderDenSession,
+  sessionId: string,
+  receipt: unknown,
+  signal: AbortSignal,
+): Promise<VerifiedProviderBudgetTransport | null> {
+  try {
+    const response = await loopbackFetch(bridge.url, {
+      headers: { Authorization: `Bearer ${bridge.token}` }, redirect: "error",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
+    });
+    if (!response.ok) return null;
+    const binding: unknown = await response.json();
+    if (!isRecord(binding) || binding.identity !== providerSessionIdentity(session) || typeof binding.inferenceKey !== "string") return null;
+    const transport = verifyBudgetTransport(binding.inferenceKey, new URL(bridge.url).origin, sessionId, receipt);
+    return transport && { ...transport, apiBaseUrl: session.baseUrl, organizationId: session.orgId };
+  } catch { return null; }
+}
+
 export interface EngineV2Preview {
   start(): void;
   setForcePolicy(policy: { upgrade: boolean }): EngineV2PreviewStatus;
   status(): EngineV2PreviewStatus;
+  verifyProviderBudgetTransport(sessionId: string, input: unknown, signal: AbortSignal): Promise<VerifiedProviderBudgetTransport | null>;
   setEnabled(enabled: boolean): Promise<EngineV2PreviewStatus>;
   setChatRouting(chatRouting: boolean): Promise<EngineV2PreviewStatus>;
   connection(): { url: string; username: string; password: string } | undefined;
@@ -1571,6 +1596,21 @@ export function createEngineV2Preview(options: {
   }
   if (!options.deferStart) startWhenReady();
   return { start: startWhenReady, setForcePolicy, setV2Only, status, setEnabled, setChatRouting, connection, ensureWorkspaceReady, assertSandboxReady, assertProjectConfigReady, ensureProjectIsolation, projectIsolationStatus, reloadConfig, refreshProviders,
+    verifyProviderBudgetTransport: async (sessionId, input, signal) => {
+      const bridge = providerSessionBridge;
+      const session = options.providerSession?.();
+      if (!chatRouting || !running || !bridge || !session || !isRecord(input) || !isRecord(input.receipt)
+        || typeof input.receipt.mac !== "string" || !/^[a-f0-9]{64}$/.test(input.receipt.mac)
+        || typeof input.scopeProof !== "string" || !/^[a-f0-9]{64}$/.test(input.scopeProof)) return null;
+      // Match the renderer's current Den credential without transmitting it or
+      // returning a stable fingerprint. Bind the proof to this denial receipt.
+      const proof = createHmac("sha256", session.token).update(`provider-budget-scope:${input.receipt.mac}`).digest();
+      if (!timingSafeEqual(proof, Buffer.from(input.scopeProof, "hex"))) return null;
+      const verified = await verifyV2BridgeBudgetTransport(bridge, session, sessionId, input.receipt, signal);
+      const current = options.providerSession?.();
+      return !signal.aborted && chatRouting && running && bridge === providerSessionBridge && current
+        && providerSessionIdentity(current) === providerSessionIdentity(session) ? verified : null;
+    },
     refreshGatewayInventory: () => { providerSessionBridge?.invalidateInventory(); },
     syncWorkspaceMcp, settleWorkspaceMcp, warmWorkspace, settleWorkspaceSkills, stop };
 }
