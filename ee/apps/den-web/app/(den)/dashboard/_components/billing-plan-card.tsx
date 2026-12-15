@@ -118,7 +118,7 @@ export function BillingPlanCard({
   const sold = (tier: PlanCheckoutTier) => plans[tier].available && !notSold.includes(tier);
   const teamSold = sold("team");
   const enterpriseSold = sold("enterprise");
-  const paidByStripe = plan.source === "stripe" && isPlanCheckoutTier(plan.tier);
+  const paidByStripe = !plan.contracted && plan.source === "stripe" && isPlanCheckoutTier(plan.tier);
   const currentTier = isPlanCheckoutTier(plan.tier) ? plan.tier : null;
   const currentOffer = plans[currentTier ?? "team"];
   const billedPeople = seatQuantity ?? plan.people;
@@ -141,7 +141,9 @@ export function BillingPlanCard({
       />
 
       <div className="mt-4 border-t border-gray-200">
-        {plan.tier !== "free" ? (
+        {plan.contracted ? (
+          <DenLineItemRow title="Enterprise agreement" description="Billed under your contract" value="See invoices" />
+        ) : plan.tier !== "free" ? (
           <DenLineItemRow
             leading={<DenMarkTile label={`${billedPeople}x`} active />}
             title={planName(plan.tier)}

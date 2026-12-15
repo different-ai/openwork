@@ -11,6 +11,7 @@ import { DenSwitch } from "../../app/(den)/_components/ui/switch";
 import { countLabel, formatPlanDate, planName, type PlanTierName } from "../../app/(den)/_lib/plan-display";
 import type { AdminFeatureAccessFailure } from "./admin-organization-feature-controls";
 import { sendAdmin } from "./admin-request";
+import { EnterpriseAdoption } from "./enterprise-adoption";
 
 type Organization = AdminOrganizationDetail["organization"];
 type Draft = { tier: PlanTierName; users: string; endsAt: string };
@@ -144,7 +145,8 @@ export function AdminOrganizationBilling({ organization, onSaved, onAccessFailur
         ) : null}
       </div>
 
-      <form className="mt-4 grid max-w-xl gap-3" onSubmit={savePlan} data-testid="admin-billing-plan-form">
+      {plan.tier === "enterprise" && plan.source === "manual" && !paidInStripe ? <EnterpriseAdoption key={organization.id} path={organizationPath(organization.id)} onSaved={onSaved} /> : null}
+      {plan.contracted ? <p className="mt-3 text-[13px]">Enterprise agreement linked to Stripe.</p> : <form className="mt-4 grid max-w-xl gap-3" onSubmit={savePlan} data-testid="admin-billing-plan-form">
         <div className="grid gap-3 sm:grid-cols-3">
           <label className="grid min-w-0 gap-1.5 text-xs font-medium text-[color:var(--dls-text-secondary)]">
             Plan
@@ -179,7 +181,7 @@ export function AdminOrganizationBilling({ organization, onSaved, onAccessFailur
           {changed ? <DenButton type="button" size="sm" variant="ghost" disabled={saving} onClick={() => setDraft(saved)}>Discard</DenButton> : null}
         </div>
         {error ? <p role="alert" className="text-xs text-red-700">{error}</p> : null}
-      </form>
+      </form>}
 
       <div className="mt-6 max-w-xl">
         <Row label="Stripe" testId="admin-billing-stripe-row">{subscriptionLabel(organization)}</Row>

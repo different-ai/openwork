@@ -62,6 +62,12 @@ test("Enterprise paid by card is billed at $25 and can switch back to Team", () 
   assert.match(html, /data-testid="billing-plan-switch-team"/);
 });
 
+test("an adopted Enterprise agreement shows no self-serve price or switch", () => {
+  const html = card(summary({ tier: "enterprise", source: "stripe", contracted: true }), bothSold, 4);
+  assert.match(html, /Billed under your contract/);
+  assert.doesNotMatch(html, /\$100|\$25|Switch to Team/);
+});
+
 test("a zero-seat subscription never offers a $0 switch", () => {
   const html = card(summary({ tier: "team", source: "stripe" }), bothSold, 0);
   assert.doesNotMatch(html, /billing-plan-switch/);
