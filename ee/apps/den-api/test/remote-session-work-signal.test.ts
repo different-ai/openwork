@@ -2,6 +2,8 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import {
   createSignalWaiter,
+  onCloudChatChanged,
+  signalCloudChatChanged,
   onRemoteSessionCommandUpdated,
   onRemoteSessionRequestDone,
   onRemoteSessionUserUpdate,
@@ -39,6 +41,21 @@ test("remote session work, request-done, and command-updated signals wake listen
   assert.equal(workCalls, 1)
   assert.equal(requestCalls, 1)
   assert.equal(commandCalls, 1)
+})
+
+test("a Cloud chat wakes only viewers of that exact organization, user, and conversation", () => {
+  const owner = { organizationId: "org_one", userId: "usr_one" }
+  let calls = 0
+  const stop = onCloudChatChanged(owner, "ses_same", () => { calls++ })
+  signalCloudChatChanged({ ...owner, userId: "usr_two" }, "ses_same")
+  signalCloudChatChanged({ ...owner, organizationId: "org_two" }, "ses_same")
+  signalCloudChatChanged(owner, "ses_other")
+  assert.equal(calls, 0)
+  signalCloudChatChanged(owner, "ses_same")
+  assert.equal(calls, 1)
+  stop()
+  signalCloudChatChanged(owner, "ses_same")
+  assert.equal(calls, 1)
 })
 
 test("createSignalWaiter wakes immediately on signal, remembers pre-wait signals, and honors abort", async () => {

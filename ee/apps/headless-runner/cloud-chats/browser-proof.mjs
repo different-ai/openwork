@@ -465,13 +465,23 @@ async function run() {
       await openThread(web, title)
       assert.equal(await waitFor('the same chat to open on Web', () => currentChat(web)), sessionId)
 
+      stage = `keep a private draft in ${web.handle.name} while the other viewer sends`
+      await prepareTurn(web, threadComposer, secondTurn, { followUp: true })
+      const hasDraft = surface => evaluate(surface.client, browserScript((selector, marker) =>
+        [...document.querySelectorAll(selector)].some(node => node.textContent.includes(marker)),
+      [`${threadComposer} ${nativeEditor}`, secondTurn.marker]))
+      assert.equal(await hasDraft(desktop), false)
       stage = `send from ${desktop.handle.name} and verify both transcripts`
       assert.equal(await readTurn(web, firstTurn), null)
       await sendPrompt(desktop, firstTurn)
       fromFirst = await sharedTurn(desktop, web, firstTurn)
       stage = `send from ${web.handle.name} and verify both transcripts`
       assert.equal(await readTurn(desktop, secondTurn), null)
-      await sendPrompt(web, secondTurn)
+      assert.equal(await hasDraft(web), true, 'An incoming reply must not overwrite an unsent draft')
+      assert.equal(await hasDraft(desktop), false, 'The draft must remain on the originating client')
+      await waitFor('the second viewer to be ready to send its draft', () => evaluate(web.client, () =>
+        Boolean(document.querySelector('[data-cloud-thread-composer] button[aria-label="Run task"]:enabled'))))
+      await clickTarget(web, button('Run task'))
       fromSecond = await sharedTurn(desktop, web, secondTurn)
       await screenshot(desktop, output, `01-${desktop.handle.name}-live.png`)
     }
