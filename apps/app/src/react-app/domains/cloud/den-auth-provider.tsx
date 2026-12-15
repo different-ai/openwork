@@ -185,7 +185,7 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
     principalId: string;
     organizationId: string;
   } | null>(null);
-  const verifiedCredentialRef = useRef<{ token: string; organizationId: string } | null>(null);
+  const verifiedCredentialRef = useRef<{ token: string; organizationId: string; baseUrl: string; apiBaseUrl?: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const refreshTokenRef = useRef(0);
   const statusRef = useRef<DenAuthStatus>("checking");
@@ -231,6 +231,8 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
     if (
       !verifiedCredential
       || verifiedCredential.token !== token
+      || verifiedCredential.baseUrl !== settings.baseUrl
+      || verifiedCredential.apiBaseUrl !== settings.apiBaseUrl
       || verifiedCredential.organizationId !== organizationId
     ) {
       verifiedCredentialRef.current = null;
@@ -267,8 +269,9 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
       const confirmedToken = confirmedSettings.authToken?.trim() ?? "";
       const confirmedOrganizationId = confirmedSettings.activeOrgId?.trim() ?? "";
       const principalId = nextUser.id.trim();
-      if (confirmedToken === token && principalId && confirmedOrganizationId) {
-        verifiedCredentialRef.current = { token, organizationId: confirmedOrganizationId };
+      if (confirmedToken === token && principalId && confirmedOrganizationId
+        && settings.baseUrl === confirmedSettings.baseUrl && settings.apiBaseUrl === confirmedSettings.apiBaseUrl) {
+        verifiedCredentialRef.current = { token, organizationId: confirmedOrganizationId, baseUrl: settings.baseUrl, apiBaseUrl: settings.apiBaseUrl };
         updateVerifiedIdentity({ principalId, organizationId: confirmedOrganizationId });
       } else {
         verifiedCredentialRef.current = null;

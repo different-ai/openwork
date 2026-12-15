@@ -7,6 +7,7 @@ import { readDenSettings, type DenExternalMcpConnection } from "@/app/lib/den";
 import type { ModelRef, SlashCommandOption } from "@/app/types";
 import { encodeConnectorToken, skillSlashCommandName } from "@/react-app/kernel/capability-draft";
 import { getVerifiedDenIdentity, subscribeVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context";
+import { cloudRunsQuery } from "../remote-threads/cloud-runs-query";
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope";
 import { useCloudChatAccess } from "../status/use-desktop-feature";
 import type { ComposerSessionState } from "../surface/composer-state-store";
@@ -32,6 +33,8 @@ const EMPTY_CONNECTORS: DenExternalMcpConnection[] = [];
 const listCommands = async (): Promise<SlashCommandOption[]> => [];
 const searchFiles = async (): Promise<string[]> => [];
 const noop = () => {};
+const selectRunModel = (runs: Parameters<typeof latestCloudRunModel>[0] | null) =>
+  runs === null ? false : latestCloudRunModel(runs);
 
 export function cloudComposerConnectorAvailable(connection: DenExternalMcpConnection) {
   if (connection.nativeProviderKey === "google-workspace") {
@@ -104,7 +107,8 @@ export async function resolveCloudComposerPrompt(
 export function useCloudComposerOptions(active: boolean, draftKey: string | null, sessionId?: string | null) {
   const scope = useRemoteHelperScope();
   const { client, organizationId, checking, enabled } = useCloudChatAccess(scope);
-  const { baseUrl, authToken } = readDenSettings();
+  const denSettings = readDenSettings();
+  const { baseUrl, authToken } = denSettings;
   const accountActive = active && enabled && Boolean(client && organizationId && scope && authToken);
   const options = useQuery({
     queryKey: ["den", "cloud-chat-composer", baseUrl, organizationId, scope],
@@ -126,27 +130,18 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
   const agent = selection?.owner === owner ? selection.agent : "build";
   const explicitModelId = modelSelections[owner];
   const modelOptions = useMemo(() => cloudModelOptions(catalog), [catalog]);
-  const checkHistory = Boolean(sessionId && catalog?.models);
+  const checkHistory = Boolean(sessionId && catalog?.models && !explicitModelId);
+  const runQuery = cloudRunsQuery({ client: accountActive ? client : null, org: organizationId, scope, sessionId, settings: denSettings });
   const history = useQuery({
-    queryKey: ["den", "cloud-chat-model-history", baseUrl, organizationId, scope, sessionId],
-    queryFn: async ({ signal }) => {
-      const principalId = getVerifiedDenIdentity()?.principalId;
-      if (!client || !organizationId || !sessionId || !principalId) throw new Error("Cloud chat is not available.");
-      const { conversation, runs } = await client.getCloudChatRuns(organizationId, sessionId, signal);
-      if (conversation.createdBy !== principalId || conversation.organizationId !== organizationId ||
-          conversation.nativeSessionId !== sessionId || cloudSessionDraftScope(getVerifiedDenIdentity()) !== scope) {
-        throw new Error("Cloud chat is not available.");
-      }
-      return latestCloudRunModel(runs);
-    },
-    enabled: accountActive && checkHistory && !explicitModelId,
-    gcTime: 0,
-    retry: false,
+    ...runQuery.options,
+    enabled: checkHistory && runQuery.available,
+    select: selectRunModel,
+    notifyOnChangeProps: checkHistory ? ["data", "isError"] : [],
   });
-  const sessionModelId = checkHistory ? (history.isError ? undefined : history.data) : null;
+  const historyFailed = checkHistory && (!runQuery.available || history.isError || history.data === false);
+  const sessionModelId = !checkHistory ? null : history.isError || history.data === false ? undefined : history.data;
   const choice = cloudModelChoice(modelOptions, catalog?.modelId, explicitModelId, sessionModelId);
   const ready = Boolean(choice.option && advertisedAgents);
-  const historyFailed = checkHistory && !explicitModelId && history.isError;
   const error = !active || checking ? null : !accountActive
     ? "Cloud chats aren’t available for this account."
     : options.isError ? "Couldn’t load the Cloud chat models."
@@ -214,7 +209,7 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
       onRefreshOrganizationModels: accountActive && (options.isError || historyFailed)
         ? async () => {
           if (options.isError) await options.refetch();
-          else await history.refetch();
+          else await history.refetch({ cancelRefetch: false });
         } : undefined,
       modelVariantLabel: "",
       modelVariant: null,
@@ -245,6 +240,7 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
         const prompt = await resolveCloudComposerPrompt(submitted, resolved, { ...inventory, legacySkillContext: !catalog?.models });
         if (changed) throw new Error("Your OpenWork account changed. Return to the original account to retry.");
         inventory.assertCurrent();
+        if (checkHistory && !runQuery.isCurrent()) throw new Error("Couldn’t verify this chat’s model. Try again.");
         return prompt;
       } finally {
         unsubscribe();

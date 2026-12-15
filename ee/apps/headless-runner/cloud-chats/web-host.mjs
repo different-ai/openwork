@@ -110,12 +110,12 @@ function handoffPlugin(origin, orgId) {
   }
 }
 
-export async function startLocalCloudWeb({ denUrl, webOrigin, root, orgId }) {
+export async function startLocalCloudWeb({ denUrl, webOrigin, root, orgId, production = false }) {
   const origin = loopbackOrigin(webOrigin)
   const target = loopbackOrigin(denUrl).origin
   const resolveInApp = createRequire(join(app, "package.json"))
   const viteDirectory = dirname(resolveInApp.resolve("vite/package.json"))
-  const { createServer } = await import(pathToFileURL(join(viteDirectory, "dist/node/index.js")).href)
+  const { build, createServer, preview } = await import(pathToFileURL(join(viteDirectory, "dist/node/index.js")).href)
   Object.assign(process.env, {
     OPENWORK_DEV_HEADLESS_DEN_API_TARGET: target,
     VITE_DEN_BASE_URL: origin.origin,
@@ -126,12 +126,28 @@ export async function startLocalCloudWeb({ denUrl, webOrigin, root, orgId }) {
     VITE_OPENWORK_POSTHOG_KEY: "",
     VITE_OPENWORK_SENTRY_DSN: "",
   })
+  const options = { root: app, configFile: join(app, "vite.config.ts"), envFile: false, cacheDir: join(root, "vite-cache") }
+  const handoff = handoffPlugin(origin, orgId)
+  const addresses = { url: origin.origin, cloudChatsUrl: new URL(chatPath, origin).href, signInUrl: new URL(signInPath, origin).href }
+  if (production) {
+    const release = { ...options, logLevel: "error", build: { outDir: join(root, "built-web"), emptyOutDir: false } }
+    await build(release)
+    const server = await preview({
+      ...release,
+      plugins: [{ name: handoff.name, configurePreviewServer: handoff.configureServer }],
+      preview: {
+        host: origin.hostname, port: Number(origin.port), strictPort: true, cors: false,
+        proxy: {
+          "/api/auth": { target, changeOrigin: true },
+          "/api/den": { target, changeOrigin: true, rewrite: path => path.replace(/^\/api\/den(?=\/|\?|$)/, "") || "/" },
+        },
+      },
+    })
+    return { ...addresses, close: () => new Promise(resolve => server.httpServer.close(resolve)) }
+  }
   const server = await createServer({
-    root: app,
-    configFile: join(app, "vite.config.ts"),
-    envFile: false,
-    cacheDir: join(root, "vite-cache"),
-    plugins: [{ ...handoffPlugin(origin, orgId), enforce: "pre" }],
+    ...options,
+    plugins: [{ ...handoff, enforce: "pre" }],
     server: {
       host: origin.hostname,
       port: Number(origin.port),
@@ -150,10 +166,5 @@ export async function startLocalCloudWeb({ denUrl, webOrigin, root, orgId }) {
     await server.close().catch(() => undefined)
     throw error
   }
-  return {
-    url: origin.origin,
-    cloudChatsUrl: new URL(chatPath, origin).href,
-    signInUrl: new URL(signInPath, origin).href,
-    close: () => server.close(),
-  }
+  return { ...addresses, close: () => server.close() }
 }

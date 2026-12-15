@@ -72,7 +72,7 @@ test("Cloud conversation wakes on reconnect, probes idle status without rereadin
   let status = initialStatus
   let messages = [userMessage("msg_original")]
   const action = spyOn(client, "remoteSessionAction").mockImplementation(async (_org, name, body) => {
-    if (name === "read") return { messages }
+    if (name === "read") return { target: "cloud", sessionId, title: null, messages }
     if (name === "send") return { sessionId, state: "accepted", messageId: body.messageId }
     throw new Error("Unexpected action")
   })

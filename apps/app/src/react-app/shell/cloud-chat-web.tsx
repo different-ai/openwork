@@ -1,11 +1,10 @@
-import { useRef, useState, type ReactNode } from "react"
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { LockKeyhole, SquarePen, X } from "lucide-react"
 import { useSearchParams } from "react-router"
-import { z } from "zod"
 import { cloudChatSchema } from "@openwork/types/den/remote-sessions"
 
-import { buildDenAuthUrl, clearDenSession, createDenClient, DenApiError, denOriginComparisonKey, readDenSettings, selectDenActiveOrganization, type DenClient, type DenOrgSummary } from "@/app/lib/den"
+import { buildDenAuthUrl, clearDenSession, createDenClient, denOriginComparisonKey, readDenSettings, selectDenActiveOrganization, type DenClient, type DenOrgSummary } from "@/app/lib/den"
 import { exchangeHandoffAndSignIn } from "@/app/lib/den-handoff"
 import { markDesktopSignInInitiated, readOrgSelectionPending } from "@/app/lib/den-sign-in-intent"
 import { readSignInReturnTarget, recordSignInReturnTarget } from "@/app/lib/den-sign-in-return"
@@ -17,7 +16,7 @@ import { Sidebar, SidebarContent, SidebarHeader, SidebarInset, SidebarMenu, Side
 import { Skeleton } from "@/components/ui/skeleton"
 import { OpenWorkMark } from "@/react-app/design-system/provider-icon"
 import { remoteSessionRouteId } from "@/lib/remote-session-route"
-import { remoteActionError, type RemoteThreadStart } from "@/lib/remote-session-thread"
+import type { RemoteThreadStart } from "@/lib/remote-session-thread"
 import { useDenAuth } from "@/react-app/kernel/den-auth-context"
 import { usePlatform } from "@/react-app/kernel/platform"
 import { ForcedSigninPage } from "../domains/cloud/forced-signin-page"
@@ -26,8 +25,10 @@ import { useOrgFeatureState } from "../domains/cloud/use-org-feature"
 import { CloudRunComputerPicker, type CloudRunComputerChoice } from "../domains/session/chat/cloud-run-control"
 import { CloudTaskComposer } from "../domains/session/chat/cloud-task-composer"
 import { useStartCloudRun } from "../domains/session/chat/use-start-cloud-run"
+import { loadCloudChat } from "../domains/session/remote-threads/cloud-chat-open"
+import { currentCloudChat, peekCloudChat, type CloudChatAddress } from "../domains/session/remote-threads/cloud-chat-snapshots"
 import { RemoteSessionHeader, RemoteSessionSurface } from "../domains/session/remote-threads/remote-session-surface"
-import { useFollowRemoteThread, useRemoteThread } from "../domains/session/remote-threads/remote-thread-store"
+import { useFollowRemoteThread, useRemoteThreadStore } from "../domains/session/remote-threads/remote-thread-store"
 import { useRemoteHelperScope } from "../domains/session/remote-threads/use-remote-helper-scope"
 import { CloudChats } from "../domains/session/sidebar/cloud-chats"
 import { useComposerStateStore } from "../domains/session/surface/composer-state-store"
@@ -151,10 +152,10 @@ export function CloudChatWeb() {
   const scope = useRemoteHelperScope()
   const [params] = useSearchParams()
   const [returningFromSignIn] = useState(() => params.has("grant"))
-  const settings = readDenSettings()
-  const token = settings.authToken?.trim()
-  const client = token ? createDenClient({ ...settings, token }) : null
-  const org = settings.activeOrgId?.trim() || null
+  const { baseUrl, apiBaseUrl, authToken, activeOrgId } = readDenSettings()
+  const token = authToken?.trim()
+  const client = useMemo(() => token ? createDenClient({ baseUrl, apiBaseUrl, token }) : null, [baseUrl, apiBaseUrl, token])
+  const org = activeOrgId?.trim() || null
   const pendingOrganization = readOrgSelectionPending().pending
   if (auth.status === "checking") return <CloudChatNotice><ChatLoading /></CloudChatNotice>
   if (auth.status === "unavailable") return (
@@ -249,20 +250,15 @@ function NewWebChat({ org, scope, client, onOpen }: { org: string; scope: string
   )
 }
 
-async function readCloudChatLink(client: DenClient, org: string, sessionId: string, signal: AbortSignal) {
-  try {
-    const payload = await client.remoteSessionAction(org, "read", { sessionId, cloudChat: true, from: "end", limit: 1 }, signal)
-    if (remoteActionError(payload)?.code === "unknown_session") return { kind: "unavailable" } as const
-    const result = z.object({ target: z.literal("cloud"), sessionId: z.literal(sessionId), title: z.string().nullable() }).safeParse(payload)
-    if (!result.success || remoteActionError(payload)) return { kind: "error" } as const
-    return { kind: "verified", title: result.data.title } as const
-  } catch (error) {
-    signal.throwIfAborted()
-    if (!(error instanceof DenApiError)) throw error
-    if ([401, 403, 404, 410].includes(error.status)) return { kind: "unavailable" } as const
-    if ([408, 429, 500, 502, 503, 504].includes(error.status)) throw error
-    return { kind: "error" } as const
-  }
+type CloudChatLink = { kind: "verified"; title: string | null; credential: symbol } | { kind: "unavailable" } | { kind: "error" }
+
+async function readCloudChatLink(client: DenClient, address: CloudChatAddress, credential: symbol, signal: AbortSignal): Promise<CloudChatLink> {
+  const result = await loadCloudChat(client, address, signal)
+  signal.throwIfAborted()
+  if (result.kind === "page") return { kind: "verified", title: result.page.title, credential }
+  if (result.kind === "error" && result.code === "cloud_unavailable" && !result.retryable) return { kind: "unavailable" }
+  if (result.kind === "error" && result.retryable && result.code !== "invalid_cloud_read") throw new Error("Couldn’t refresh this chat.")
+  return { kind: "error" }
 }
 
 function CloudChatLayout({ org, scope, client }: { org: string; scope: string; client: DenClient }) {
@@ -272,33 +268,45 @@ function CloudChatLayout({ org, scope, client }: { org: string; scope: string; c
   const parsed = cloudChatSchema.shape.sessionId.safeParse(selected)
   const sessionId = parsed.success ? parsed.data : null
   const threadKey = sessionId ? `cloud:${sessionId}` : null
+  const address = sessionId ? { org, scope, sessionId } : null
+  const credential = useMemo(() => Symbol(), [client])
   const chat = useQuery({
     queryKey: ["den", "cloud-chat-link", scope, sessionId],
-    queryFn: ({ signal }) => sessionId ? readCloudChatLink(client, org, sessionId, signal) : null,
-    enabled: Boolean(sessionId),
+    queryFn: ({ signal }) => address ? readCloudChatLink(client, address, credential, signal) : null,
+    enabled: Boolean(address),
     gcTime: 0,
-    staleTime: 30_000,
+    staleTime: 0,
+    initialData: (): CloudChatLink | undefined => {
+      const snapshot = address && peekCloudChat(address)
+      return snapshot ? { kind: "verified", title: snapshot.page.title, credential } : undefined
+    },
+    initialDataUpdatedAt: () => (address && peekCloudChat(address))?.at,
     retry: false,
   })
-  const start: RemoteThreadStart | null = sessionId && threadKey && chat.data?.kind === "verified" ? {
-    cloudChat: true, key: threadKey, target: "cloud", sessionId, title: chat.data.title?.trim() || "Cloud chat", ref: { sessionId },
+  const verifiedTitle = address && currentCloudChat(address) && chat.data?.kind === "verified" && chat.data.credential === credential
+    ? chat.data.title?.trim() || "Cloud chat" : null
+  const start = useMemo<RemoteThreadStart | null>(() => sessionId && threadKey && verifiedTitle ? {
+    cloudChat: true, key: threadKey, target: "cloud", sessionId, title: verifiedTitle, ref: { sessionId },
     toolCallId: threadKey, prompt: null, computerId: null, workspaceId: null,
-  } : null
+  } : null, [sessionId, threadKey, verifiedTitle])
   useFollowRemoteThread(start, null, null)
-  const entry = useRemoteThread(threadKey)
-  const opened = start && entry?.start.cloudChat && entry.organizationId === org ? start.key : null
-  const newChat = () => {
+  const hasEntry = useRemoteThreadStore(state => {
+    const entry = threadKey ? state.threads[threadKey] : null
+    return Boolean(entry?.start.cloudChat && entry.organizationId === org)
+  })
+  const opened = start && hasEntry ? start.key : null
+  const newChat = useCallback(() => {
     setOpenMobile(false)
     if (selected !== null) setParams({})
-  }
-  const openChat = (key: string) => {
+  }, [selected, setOpenMobile, setParams])
+  const openChat = useCallback((key: string) => {
     if (!key.startsWith("cloud:")) return
     const id = cloudChatSchema.shape.sessionId.safeParse(key.slice("cloud:".length))
     if (!id.success) return
     setOpenMobile(false)
     if (selected !== id.data) setParams({ chat: id.data })
-  }
-  const navigation = { scope, verifiedCloudChat: start, openParent: newChat }
+  }, [selected, setOpenMobile, setParams])
+  const navigation = useMemo(() => ({ scope, verifiedCloudChat: start, openParent: newChat }), [scope, start, newChat])
   const unavailable = !sessionId || chat.data?.kind === "unavailable"
   const paused = chat.fetchStatus === "paused"
   const failed = chat.isError || chat.data?.kind === "error" || paused

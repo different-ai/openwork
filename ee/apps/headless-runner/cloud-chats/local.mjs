@@ -256,7 +256,7 @@ export async function startLocalCloud({ root, web = true, persistent = false, re
     let webHost = null
     if (webOrigin) {
       const { startLocalCloudWeb } = await import("./web-host.mjs")
-      webHost = await startLocalCloudWeb({ denUrl, webOrigin, root: runDirectory, orgId })
+      webHost = await startLocalCloudWeb({ denUrl, webOrigin, root: runDirectory, orgId, production: web === "production" })
       cleanups.push(() => webHost.close())
     }
 

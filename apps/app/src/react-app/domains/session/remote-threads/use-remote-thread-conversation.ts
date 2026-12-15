@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { UIMessage } from "ai"
 import type { CloudChatFileInfo, CloudChatTurn } from "@openwork/types/den/remote-sessions"
-import { readDenSettings } from "@/app/lib/den"
+import { createDenClient, readDenSettings } from "@/app/lib/den"
 import { t } from "@/i18n"
 
-import { latestUserMessageId, type RemoteTranscriptPage } from "@/lib/remote-session-thread"
+import { latestUserMessageId, type RemoteReadOutcome, type RemoteTranscriptPage } from "@/lib/remote-session-thread"
+import { CLOUD_OPEN_LIMIT, loadCloudChat } from "./cloud-chat-open"
+import { cloudChatEpoch, currentCloudChat, peekCloudChat, type CloudChatSnapshot } from "./cloud-chat-snapshots"
 import { remoteTranscriptToUIMessages } from "@/lib/remote-transcript-messages"
 import { readRemoteThread, REMOTE_THREAD_PAGE_SIZE, sendRemoteFollowUp, stopRemoteThread } from "./remote-thread-actions"
 import {
@@ -28,6 +30,9 @@ import {
 export { REMOTE_THREAD_PAGE_SIZE }
 export const REMOTE_THREAD_PAGE_MAX = 100
 const READ_GAP_MS = 3_000
+const RECENT_CLOUD_SNAPSHOT_MS = 1_000
+const CLOUD_UNAVAILABLE = { kind: "error", code: "cloud_unavailable", message: "This chat isn’t available.", retryable: false } satisfies RemoteReadOutcome
+const CLOUD_STATUS_DENIALS = new Set(["unknown_session", "session_access_denied", "openwork_web_access_required", "feature_disabled"])
 const LIVE_FALLBACK_POLL_MS = 10_000
 const CLOUD_IDLE_STATUS_POLL_MS = 15_000
 const RETRY_BASE_MS = 2_000
@@ -91,16 +96,28 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
     return current.authToken === renderedAccount.authToken && current.activeOrgId === renderedAccount.activeOrgId
       && current.baseUrl === renderedAccount.baseUrl && current.apiBaseUrl === renderedAccount.apiBaseUrl
   }
+  const cloudSessionId = cloudChat && entry.start.target === "cloud" ? entry.start.sessionId ?? undefined : undefined
+  const cloudAddress = cloudSessionId && draftScope ? { sessionId: cloudSessionId, scope: draftScope, org: entry.organizationId } : null
+  const [limit, setLimit] = useState(REMOTE_THREAD_PAGE_SIZE)
+  const [fetched, setFetched] = useState<(CloudChatSnapshot & { fromCache?: true }) | null>(() => {
+    const seed = cloudAddress && peekCloudChat(cloudAddress)
+    return seed ? { ...seed, fromCache: true } : null
+  })
+  const cached = cloudAddress && limit === CLOUD_OPEN_LIMIT && fetched?.fromCache ? peekCloudChat(cloudAddress) : null
+  if (cached && fetched && cached.page !== fetched.page && cached.at >= fetched.at) {
+    setFetched({ ...cached, fromCache: true })
+  }
+  const page = fetched?.page ?? null
+  const pageFetchedAt = fetched?.at ?? 0
+  const initialCloudRead = useRef(fetched ? { at: fetched.at, statusVersion: entry.status?.version, activeSince: entry.activeSince, count: fetched.page.messageCount } : null)
   const draftSessionId = remoteSessionRouteId(entry.start.key)
   const [now, setNow] = useState(() => Date.now())
   const [stoppedHere, setStoppedHere] = useState(false)
   const view = remoteThreadView(entry.start, entry, now, stoppedHere)
   const useTail = liveSyncEnabled || entry.answerAttempt?.failure?.code === "stale_request"
   const streamedTail = useRemoteThreadTail(useTail ? entry.start.key : null)
-  const [page, setPage] = useState<RemoteTranscriptPage | null>(null)
-  const [pageFetchedAt, setPageFetchedAt] = useState(0)
   const [readError, setReadError] = useState<string | null>(null)
-  const [limit, setLimit] = useState(REMOTE_THREAD_PAGE_SIZE)
+  const [readDenied, setReadDenied] = useState(false)
   const [sent, setSent] = useState<FollowUp[]>([])
   const { scopeKey, snapshot, save, clear } = useSessionDraftState(draftScope, REMOTE_DRAFT_WORKSPACE, draftSessionId)
   const [unsaved, setUnsaved] = useState<{ scopeKey: string; text: string } | null>(null)
@@ -108,7 +125,9 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
   const draftRevision = useRef(0)
   const sendInFlight = useRef(false)
   const tailIsFresher = Boolean(streamedTail) && (!page || (entry.tailUpdatedAt ?? 0) >= pageFetchedAt)
-  const activePage = useTail && limit <= REMOTE_THREAD_PAGE_SIZE
+  const cloudUnavailable = cloudChat && (readDenied || CLOUD_STATUS_DENIALS.has(entry.status?.error?.code ?? "")
+    || !cloudAddress || (!cached && !currentCloudChat(cloudAddress)))
+  const activePage = cloudUnavailable ? null : useTail && limit <= REMOTE_THREAD_PAGE_SIZE
     ? (tailIsFresher ? streamedTail : (page ?? streamedTail))
     : (page ?? streamedTail)
 
@@ -122,12 +141,12 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
   const [sending, setSending] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
-  const latest = useRef({ entry, limit, liveSyncEnabled, selection, started: view.started })
-  latest.current = { entry, limit, liveSyncEnabled, selection, started: view.started }
+  const latest = useRef({ entry, limit, liveSyncEnabled, selection, started: view.started, cloudAddress, renderedAccount, accountMatches })
+  latest.current = { entry, limit, liveSyncEnabled, selection, started: view.started, cloudAddress, renderedAccount, accountMatches }
   const reads = useRef<{ inflight: AbortController | null; again: boolean; hasPage: boolean; lastAt: number; mounted: boolean; timer?: number; retryCount: number }>({
     inflight: null,
     again: false,
-    hasPage: false,
+    hasPage: page !== null,
     lastAt: 0,
     mounted: true,
     retryCount: 0,
@@ -148,6 +167,7 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
   const read = useCallback(async function read(forceRunnerRead = false): Promise<void> {
     const state = reads.current
     if (!state.mounted) return
+    initialCloudRead.current = null
     if (state.inflight && !state.inflight.signal.aborted) {
       state.again = true
       return
@@ -159,28 +179,40 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
     state.lastAt = Date.now()
     let retryDelayMs: number | null = null
     try {
-      const { entry: currentEntry, limit: currentLimit, liveSyncEnabled: useLiveSync } = latest.current
+      const { entry: currentEntry, limit: currentLimit, liveSyncEnabled: useLiveSync, cloudAddress: address, renderedAccount: account, accountMatches: isCurrentAccount } = latest.current
       if (useLiveSync && !forceRunnerRead && currentLimit <= REMOTE_THREAD_PAGE_SIZE) {
         const tail = await fetchRemoteSessionTail(currentEntry.start.key, controller.signal)
         if (controller.signal.aborted || !state.mounted) return
         if (tail) {
           state.retryCount = 0
-          setPage(tail)
-          setPageFetchedAt(Date.now())
+          setFetched({ page: tail, at: Date.now() })
           setReadError(null)
           setSent((current) => pendingFollowUps(current, tail, currentEntry.start.cloudChat))
           const updatedEntry = useRemoteThreadStore.getState().threads[currentEntry.start.key] ?? currentEntry
           if (!remoteTailIsStale(updatedEntry, tail)) return
         }
       }
-      const outcome = await readRemoteThread(currentEntry, { limit: currentLimit, signal: controller.signal })
+      const token = account?.authToken?.trim()
+      const cloud = currentEntry.start.cloudChat === true
+      const verified = account && token && address && isCurrentAccount() && currentCloudChat(address)
+        ? { account, token, address, epoch: cloudChatEpoch(address) }
+        : null
+      let outcome = cloud && !verified ? CLOUD_UNAVAILABLE
+        : verified && currentLimit === CLOUD_OPEN_LIMIT ? await loadCloudChat(createDenClient({
+          baseUrl: verified.account.baseUrl, apiBaseUrl: verified.account.apiBaseUrl, token: verified.token,
+        }), verified.address, controller.signal)
+        : await readRemoteThread(currentEntry, { limit: currentLimit, signal: controller.signal })
       if (controller.signal.aborted || !state.mounted) return
+      if (verified && (!isCurrentAccount() || !currentCloudChat(verified.address))) outcome = CLOUD_UNAVAILABLE
+      else if (verified && outcome.kind === "page" && verified.epoch !== cloudChatEpoch(verified.address)) {
+        outcome = { kind: "error", code: "stale_cloud_read", message: "Couldn’t refresh this chat. Try again.", retryable: true }
+      }
       state.hasPage = outcome.kind === "page"
       if (outcome.kind === "page") {
+        if (cloud) setReadDenied(false)
         state.retryCount = 0
         const fetchedAt = Date.now()
-        setPage(outcome.page)
-        setPageFetchedAt(fetchedAt)
+        setFetched({ page: outcome.page, at: fetchedAt })
         if (useLiveSync && currentLimit <= REMOTE_THREAD_PAGE_SIZE) {
           useRemoteThreadStore.getState().setTail(currentEntry.start.key, outcome.page, fetchedAt)
         }
@@ -195,6 +227,11 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
           setReadError(t("session.remote_task_read_failed"))
         }
       } else {
+        if (cloud && !outcome.retryable) {
+          setReadDenied(true)
+          setFetched(null)
+          setSent([])
+        }
         setReadError(outcome.message || t("session.remote_task_read_failed"))
         if (!useLiveSync && outcome.retryable && state.retryCount < MAX_AUTO_RETRIES && canAutoRetry()) {
           state.retryCount += 1
@@ -282,12 +319,23 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
   const liveActive = view.state === "running" || view.state === "waiting"
   const refreshAt = cloudChat ? 0 : pageFetchedAt
   const statusVersion = cloudChat ? entry.status?.version : entry.version
+  const cloudMessageCount = cloudChat ? entry.status?.messageCount : null
+  const cloudActiveSince = cloudChat ? entry.activeSince : null
+  const cloudWaiting = cloudChat && view.waitingFor !== null
 
   useEffect(() => {
     if (cloudChat) {
       if (!view.started) return
       const state = reads.current
       const timer = window.setTimeout(() => {
+        const initial = initialCloudRead.current
+        initialCloudRead.current = null
+        if (initial && !cloudWaiting && limit === CLOUD_OPEN_LIMIT && Date.now() - initial.at < RECENT_CLOUD_SNAPSHOT_MS
+          && initial.statusVersion === statusVersion && initial.activeSince === cloudActiveSince
+          && (typeof cloudMessageCount !== "number" || (typeof initial.count === "number" && cloudMessageCount <= initial.count))) {
+          const address = latest.current.cloudAddress
+          if (address && peekCloudChat(address)) return
+        }
         if (canAutoRetry()) void read(true)
       }, Math.max(0, state.lastAt + READ_GAP_MS - Date.now()))
       return () => window.clearTimeout(timer)
@@ -317,14 +365,14 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
     const wait = reads.current.lastAt === 0 ? 0 : Math.max(0, reads.current.lastAt + READ_GAP_MS - Date.now())
     const timer = window.setTimeout(() => void read(), wait)
     return () => window.clearTimeout(timer)
-  }, [cloudChat, liveSyncEnabled, statusVersion, view.started, limit, streamedTail, staleTail, liveActive, tailUpdatedAt, refreshAt, read])
+  }, [cloudChat, liveSyncEnabled, statusVersion, cloudMessageCount, cloudActiveSince, cloudWaiting, view.started, limit, streamedTail, staleTail, liveActive, tailUpdatedAt, refreshAt, read])
 
   const transcript = activePage?.messages ?? []
   const running = view.state === "running"
   const prompt = entry.start.prompt?.trim() ?? ""
   const { activeSince } = entry
-  const cloudSessionId = cloudChat ? entry.start.sessionId ?? undefined : undefined
   const messages = useMemo(() => {
+    if (cloudUnavailable) return []
     const options = { running: running || view.waitingFor !== null, cloudSessionId }
     const shown = activePage ? remoteTranscriptToUIMessages(activePage.messages, options) : []
     const pendingSent = activePage ? pendingFollowUps(sent, activePage, cloudChat) : sent
@@ -334,7 +382,7 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
         ? remoteTranscriptToUIMessages([{ id, role: "user", text, createdAt, files, completedAt: null, steps: 0, error: null, parts: [] }], options)
         : [userTurn(id, text, createdAt)]),
     ]
-  }, [activePage, running, view.waitingFor, entry.start.key, prompt, sent, cloudChat, activeSince, cloudSessionId])
+  }, [activePage, running, view.waitingFor, entry.start.key, prompt, sent, cloudChat, activeSince, cloudSessionId, cloudUnavailable])
 
   useLayoutEffect(() => {
     const element = scroller.current
@@ -429,7 +477,7 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
   const refresh = useCallback(() => read(true), [read])
 
   return {
-    view, page: activePage, transcript, messages, running, readError, read: refresh, limit, setLimit,
+    view, page: activePage, transcript, messages, running, readError: cloudUnavailable ? CLOUD_UNAVAILABLE.message : readError, read: refresh, limit, setLimit,
     draft, setDraft, draftRef, sending, stopping, actionError, sendFollowUp, sendCloudTurn, stop, scroller, onScroll,
   }
 }

@@ -42,7 +42,7 @@ export async function cloudChatsWorld(seed: Seed) {
         messages.push({ id: body.messageId, role: "user", text: body.prompt }, { id: "msg_next", role: "assistant", text: "I’ll leave the departure time open until the team confirms." });
         return Response.json({ target: "cloud", sessionId, state: "accepted", messageId: body.messageId });
       }
-      if (path.endsWith("/read")) return Response.json({ title, messages, messageCount: messages.length, nextCursor: null });
+      if (path.endsWith("/read")) return Response.json({ target: "cloud", sessionId, title, messages, messageCount: messages.length, nextCursor: null });
       return original(input, init);
     };
   });
