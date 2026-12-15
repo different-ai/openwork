@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from "react"
 import { SquarePen } from "lucide-react"
-import { NewTaskComposer } from "../domains/session/chat/new-task-composer"
+import { CloudTaskComposer } from "../domains/session/chat/cloud-task-composer"
 import { useStartCloudRun } from "../domains/session/chat/use-start-cloud-run"
 import { CloudRunComputerPicker, type CloudRunComputerChoice } from "../domains/session/chat/cloud-run-control"
 import { useComposerStateStore } from "../domains/session/surface/composer-state-store"
@@ -223,7 +223,7 @@ function NewWebChat({ org, scope, client, onOpen }: { org: string; scope: string
     <div className="mx-auto flex h-full w-full max-w-[640px] flex-col gap-6 px-4 pt-[min(16vh,9rem)] sm:px-6">
       <h2 className="text-center text-lg font-medium tracking-tight text-foreground">What do you need done?</h2>
       <div ref={dock} data-cloud-start-composer="" className="max-lg:mt-auto max-lg:pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-        <NewTaskComposer draft={draft} onDraftChange={setDraft} context={null} busy={sending}
+        <CloudTaskComposer draft={draft} onDraftChange={setDraft} context={null} busy={sending}
           onRunTask={() => { throw new Error("This chat needs a Cloud connection.") }}
           cloudThread={{
             draftKey, running: false, stopping: false, onStop: () => {},

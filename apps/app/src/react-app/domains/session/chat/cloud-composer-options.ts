@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { Agent } from "@opencode-ai/sdk/v2/client";
 import type { CloudChatTurn } from "@openwork/types/den/remote-sessions";
-import { hasReviewedReadTools } from "@openwork/automations/agent-read-tools";
+import { reviewedReadHosts } from "@openwork/types/den/workbot-proactive";
 
 import { readDenSettings, type DenExternalMcpConnection } from "@/app/lib/den";
 import type { ModelOption, ModelRef, SlashCommandOption } from "@/app/types";
@@ -39,7 +39,7 @@ const noop = () => {};
 export function cloudComposerConnectorAvailable(connection: DenExternalMcpConnection) {
   const url = URL.parse(connection.url);
   return !connection.nativeProviderKey && connection.credentialMode === "per_member" &&
-    url?.protocol === "https:" && !url.port && !url.username && !url.password && hasReviewedReadTools(url.href);
+    url?.protocol === "https:" && !url.port && !url.username && !url.password && Object.values(reviewedReadHosts).some(host => host === url.hostname);
 }
 
 type PromptInventory = {

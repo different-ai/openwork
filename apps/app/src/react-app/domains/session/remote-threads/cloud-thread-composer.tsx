@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react"
 
-import { NewTaskComposer } from "../chat/new-task-composer"
+import { CloudTaskComposer } from "../chat/cloud-task-composer"
 import { deriveComposerHistory } from "../surface/session-render-state"
 import { persistableComposerDraftText, useComposerStateStore } from "../surface/composer-state-store"
 import { CloudChatComputerPicker, type useCloudChatComputerSelection } from "./cloud-chat-computer-picker"
@@ -27,7 +27,7 @@ export function CloudThreadComposer({ entry, conversation, selection, scope, wor
   return (
     <div className="mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-2 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-1" data-cloud-thread-composer="">
       {showStopError && actionError ? <p className="px-1 text-xs text-destructive" role="alert">{actionError}</p> : null}
-      <NewTaskComposer
+      <CloudTaskComposer
         context={null}
         draft={draft}
         onDraftChange={(text) => {
