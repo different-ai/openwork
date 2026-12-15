@@ -47,16 +47,16 @@ export async function composerComputerPickerWorld(seed: Seed) {
     if (den.database) await queryDenDatabase(den.database.url, sql, values);
     else if (den.placement?.kind === "daytona") {
       const args = Buffer.from(JSON.stringify(values)).toString("base64");
-      await execInSandbox(defaultDaytonaExec, den.placement.sandboxId, `cd /workspace && node --input-type=module - <<'JS'
-import { createRequire } from 'node:module'
-import { denEvalEnvironment } from './evals/packages/hosts/src/den-stack.ts'
-const mysql = createRequire('/workspace/ee/packages/den-db/package.json')('mysql2/promise')
+      await execInSandbox(defaultDaytonaExec, den.placement.sandboxId, `cd /workspace && node --input-type=module - <<"JS"
+import { createRequire } from "node:module"
+import { denEvalEnvironment } from "./evals/packages/hosts/src/den-stack.ts"
+const mysql = createRequire("/workspace/ee/packages/den-db/package.json")("mysql2/promise")
 const url = new URL(denEvalEnvironment().DATABASE_URL)
-if (!['127.0.0.1', 'localhost'].includes(url.hostname) || url.pathname !== '/openwork_den') throw Error('Expected the isolated Den database')
+if (!["127.0.0.1", "localhost"].includes(url.hostname) || url.pathname !== "/openwork_den") throw Error("Expected the isolated Den database")
 const db = await mysql.createConnection(url.href)
 try {
-  const [result] = await db.execute(${JSON.stringify(sql)}, JSON.parse(Buffer.from('${args}', 'base64')))
-  if (result.affectedRows !== 1) throw Error('Missing fixture device')
+  const [result] = await db.execute(${JSON.stringify(sql)}, JSON.parse(Buffer.from("${args}", "base64")))
+  if (result.affectedRows !== 1) throw Error("Missing fixture device")
 } finally { await db.end() }
 JS`, { timeoutMs: 30000, context: "set activity time on the disposable picker fixture" });
     }

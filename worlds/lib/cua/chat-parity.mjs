@@ -132,6 +132,19 @@ export async function preparePair(stack) {
         provider: { [provider]: { npm, name: 'Parity', options: { baseURL: model.url, apiKey: 'offline' },
           models: { [modelId]: { name: 'OpenWork', tool_call: true, limit: { context: 256000, output: 1024 }, provider: { npm, api: model.url } } } } },
       }, 'v2')
+      const { browserScript } = await import('../../../evals/packages/cdp/src/browser-script.ts')
+      const saved = await evalIn(desktop, browserScript(async (workspaceId, providerID, modelID) => {
+        const port = localStorage.getItem('openwork.server.port')
+        const token = localStorage.getItem('openwork.server.token')
+        if (!token || !port || !/^[0-9]+$/.test(port)) return false
+        const r = await fetch(`http://127.0.0.1:${port}/workspace/${encodeURIComponent(workspaceId)}/default-model`, {
+          method: 'PUT', redirect: 'error', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: { providerID, modelID } }),
+        })
+        const model = r.ok && (await r.json()).model
+        return model?.providerID === providerID && model?.modelID === modelID
+      }, [workspaceId, provider, modelId]), { awaitPromise: true })
+      if (!saved) throw new Error('The offline model was not saved for remote tasks on the test workspace')
       const web = await startLocalCloudWeb({ denUrl: den.ref.apiUrl, webOrigin: settings.trustedOrigin, root: base, orgId: org, production: true, prebuilt: true })
       stack.defer(() => web.close())
       const { chromium } = await import('/usr/local/lib/node_modules/playwright/index.mjs')
