@@ -76,6 +76,7 @@ import { ReactSessionComposer } from "./composer/composer";
 import { sessionComposerDiagnosticReasons } from "./composer/composer-diagnostics";
 import { SessionHeaderComputerPicker } from "./composer/session-computer-header";
 import { useSessionComputer } from "./composer/use-session-computer";
+import { cloudComposerConnectorAvailable } from "../chat/cloud-composer-options";
 import { WorkspaceRunModeMenu } from "./composer/workspace-run-mode-menu";
 import { useSessionModelSelection } from "./session-model-store";
 import { useRestoreSessionModel } from "./use-restore-session-model";
@@ -3429,6 +3430,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         <SessionHeaderComputerPicker key={props.sessionId} target={computerTarget} />
         <ReactSessionComposer
           inlineSuggestions={true}
+          cloudModelCatalog={!props.client}
+          cloudConnectorFilter={props.client ? undefined : cloudComposerConnectorAvailable}
           sandboxModeControl={props.client ? <><SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} /><PrivateValueKeysPill sessionId={props.sessionId} /></> : null}
           runModeControl={props.client ? <WorkspaceRunModeMenu client={props.client} workspaceId={props.workspaceId} busy={runModeBusy} /> : null}
           computerMentions={computerTarget.visible && !computerTarget.lockedReason && !computerTarget.pending ? {

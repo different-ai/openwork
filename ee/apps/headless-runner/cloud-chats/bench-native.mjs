@@ -325,6 +325,16 @@ async function runJourney({ surface, input, probe, output, web, production }) {
   let busyMode
   let queuedId
 
+  await probe(() => {
+    globalThis.__benchErrors = []
+    addEventListener('error', event => globalThis.__benchErrors.push(String(event.message).slice(0, 300)))
+    addEventListener('unhandledrejection', event => globalThis.__benchErrors.push(String(event.reason?.message ?? event.reason).slice(0, 300)))
+    const original = console.error
+    console.error = (...args) => {
+      globalThis.__benchErrors.push(args.map(value => String(value?.message ?? value)).join(' ').slice(0, 300))
+      original(...args)
+    }
+  })
   await run('a', 'created', async () => {
     await fill(S.newChat, 'hi')
     await click(button('Run task'), `${S.newChat} ${S.send}:enabled`)
@@ -337,6 +347,21 @@ async function runJourney({ surface, input, probe, output, web, production }) {
     report.renderer = echo.renderer
     return `Echo: hi in ${S[echo.renderer]} (${echo.renderer === 'native' ? 'native' : 'viewer only'}; ${echo.id})`
   }, true)
+
+  if (!report.renderer) {
+    report.diagnostics = await probe(() => ({
+      route: `${location.pathname}${location.search ? '?…' : ''}`,
+      marks: ['data-cloud-native-surface', 'data-session-surface-id', 'data-remote-session-surface', 'data-cloud-native-session',
+        'data-remote-session-loading', 'data-remote-session-missing', 'data-composer-root'].filter(name => document.querySelector(`[${name}]`)),
+      text: document.body.innerText.replace(/\s+/g, ' ').slice(0, 900),
+      errors: globalThis.__benchErrors ?? [],
+    })).catch(error => ({ failed: reason(error) }))
+    process.stdout.write(`NATIVE_DIAGNOSTICS ${JSON.stringify(report.diagnostics)}\n`)
+    const { data } = await client.send('Page.captureScreenshot', { format: 'png' }, { timeoutMs: 3_000 }).catch(() => ({}))
+    if (data && !(await probe(s => Boolean(document.querySelector(s.signInOnly)), S).catch(() => true))) {
+      await writeFile(join(output, `debug-${stem}.png`), Buffer.from(data, 'base64'), { mode: 0o600, flag: 'wx' })
+    }
+  }
 
   await run('b', 'stream', async () => {
     const state = await selected()

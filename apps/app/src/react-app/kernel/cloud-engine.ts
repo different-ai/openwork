@@ -1,4 +1,5 @@
 import { resolveDenBaseUrls, resolveFetch, type DenSettings } from "@/app/lib/den";
+import { desktopStreamFetch, hasDesktopStreamFetch } from "@/app/lib/desktop";
 import { setV2ExternalEngine } from "@/app/lib/opencode-v2-adapter";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 
@@ -68,9 +69,13 @@ export function registerCloudEngine(input: { baseUrl: string; orgId: string; tok
     const acceptsEvents = headers.get("accept")?.split(",").some((mediaType) =>
       mediaType.split(";", 1)[0]?.trim().toLowerCase() === "text/event-stream");
     if (!acceptsEvents) return resolveFetch(url.href)(source ?? url.href, options);
-    if (isDesktopRuntime() && url.origin !== window.location.origin) throw new CloudEngineStreamingUnavailableError();
     const signal = init?.signal === undefined ? source?.signal : init.signal;
-    return globalThis.fetch(source ?? url.href, { ...options, signal: signal ? AbortSignal.any([signal, abort.signal]) : abort.signal });
+    const streamOptions = { ...options, signal: signal ? AbortSignal.any([signal, abort.signal]) : abort.signal };
+    if (isDesktopRuntime()) {
+      if (hasDesktopStreamFetch()) return desktopStreamFetch(source ?? url.href, streamOptions);
+      if (url.origin !== window.location.origin) throw new CloudEngineStreamingUnavailableError();
+    }
+    return globalThis.fetch(source ?? url.href, streamOptions);
   };
   const previous = engineFetches.get(key);
   engineFetches.set(key, { fetch: cloudFetch, abort });

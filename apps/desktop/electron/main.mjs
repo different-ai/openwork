@@ -84,6 +84,7 @@ const resolveMacAppIcons = createMacAppIconResolver();
 import { resolveAppIdentifier, resolveUserDataPath } from "./dev-profile.mjs";
 import { fetchAgentContextDiagnosticsResponse } from "./agent-context-diagnostics-fetch.mjs";
 import { fetchFiniteDesktopHttp } from "./finite-http-fetch.mjs";
+import { createDesktopStreamFetch, DESKTOP_STREAM_FETCH_CHANNEL } from "./stream-http-fetch.mjs";
 import { createDesktopBootstrapSetter } from "./desktop-bootstrap-ipc.mjs";
 import { ACTIVATION_CONFIRM_UNAVAILABLE_MESSAGE, createEnterpriseActivationConfirm } from "./enterprise-activation-confirm.mjs";
 import { createEnterpriseActivationConfirmWindow } from "./enterprise-activation-confirm-window.mjs";
@@ -3097,10 +3098,12 @@ function assertDesktopActivation() {
   }
 }
 
+function assertDesktopCommandAvailable(command) {
+  if (!enterprisePreactivationCommandAllowed(command)) assertDesktopActivation();
+}
+
 async function handleDesktopInvoke(event, command, ...args) {
-  if (!enterprisePreactivationCommandAllowed(command)) {
-    assertDesktopActivation();
-  }
+  assertDesktopCommandAvailable(command);
   const handler = desktopCommandHandlers[command];
   if (!handler) {
     throw new Error(`Electron desktop bridge method is not implemented yet: ${command}`);
@@ -3417,6 +3420,24 @@ ipcMain.on("openwork:analytics:ready", (event) => {
 });
 
 ipcMain.handle("openwork:desktop", handleDesktopInvoke);
+const desktopStreamFetch = createDesktopStreamFetch((url, init) => fetchFiniteDesktopHttp(url, init, electronNet.fetch));
+ipcMain.on(DESKTOP_STREAM_FETCH_CHANNEL, (event, payload) => {
+  const [port] = event.ports;
+  if (!port || event.ports.length !== 1 || !Array.isArray(payload) || event.sender !== mainWindow?.webContents
+    || event.senderFrame !== event.sender.mainFrame) {
+    for (const rejected of event.ports) rejected.close();
+    return;
+  }
+  try {
+    assertDesktopCommandAvailable("__fetch");
+  } catch (error) {
+    port.postMessage({ type: "error", message: desktopErrorMessageWithCauses(error) });
+    port.close();
+    return;
+  }
+  const [url, init] = payload;
+  void desktopStreamFetch(event.sender, port, url, init);
+});
 ipcMain.handle("openwork:shell:openExternal", async (_event, url) => {
   if (typeof url !== "string" || url.trim().length === 0) {
     return { ok: false, error: "empty url" };

@@ -95,6 +95,21 @@ export type SpeechDictationEvent =
   | { id: string; type: "status"; status: "installing"; progress?: number }
   | { id: string; type: "error"; code: string };
 
+type DesktopStreamHeaders = {
+  type: "headers";
+  status: number;
+  statusText: string;
+  headers: [string, string][];
+  hasBody: boolean;
+};
+
+type DesktopStreamMessage = DesktopStreamHeaders
+  | { type: "chunk"; bytes: Uint8Array }
+  | { type: "end" }
+  | { type: "error"; message: string };
+
+type DesktopStreamControl = { pull: () => void; cancel: () => void };
+
 declare global {
   interface Window {
     __openworkRecoveryControl?: {
@@ -102,6 +117,11 @@ declare global {
       select: (id: string) => Promise<unknown>;
     };
     __OPENWORK_ELECTRON__?: {
+      openFetchStream?: (
+        url: string,
+        init: { method: string; headers: Record<string, string> },
+        notify: (message: DesktopStreamMessage) => void,
+      ) => DesktopStreamControl;
       analytics?: {
         launchId: string | null;
         configure: (config: { host: string; key: string; distinctId: string } | null) => void;
@@ -489,6 +509,79 @@ export const desktopFetch: typeof globalThis.fetch = async (input, init) => {
 export async function desktopFetchViaMain(input: RequestInfo | URL, init?: DesktopFetchRequestInit, timeoutMs?: number): Promise<Response> {
   return desktopFetchThroughMain(input, init, { timeoutMs });
 }
+
+export function hasDesktopStreamFetch(): boolean {
+  return typeof window !== "undefined" && typeof window.__OPENWORK_ELECTRON__?.openFetchStream === "function";
+}
+
+export const desktopStreamFetch: typeof globalThis.fetch = async (input, init) => {
+  const open = typeof window === "undefined" ? undefined : window.__OPENWORK_ELECTRON__?.openFetchStream;
+  if (!open) throw new TypeError("Desktop streaming fetch bridge is unavailable.");
+  const request = new Request(input, init);
+  const signal = request.signal;
+  signal.throwIfAborted();
+  const metadata = Promise.withResolvers<DesktopStreamHeaders>();
+  let control: DesktopStreamControl | undefined;
+  let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let resolvePull: (() => void) | undefined;
+  let finished = false;
+
+  const stop = () => {
+    if (finished) return false;
+    finished = true;
+    signal.removeEventListener("abort", onAbort);
+    control?.cancel();
+    resolvePull?.();
+    resolvePull = undefined;
+    return true;
+  };
+  const fail = (reason: unknown) => {
+    if (!stop()) return;
+    stream?.error(reason);
+    metadata.reject(reason);
+  };
+  const onAbort = () => fail(signal.reason);
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) { stream = controller; },
+    pull() {
+      const pending = Promise.withResolvers<void>();
+      resolvePull = pending.resolve;
+      try { control?.pull(); } catch (error) { fail(error); }
+      return pending.promise;
+    },
+    cancel() { stop(); },
+  }, { highWaterMark: 0 });
+
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    control = open(request.url, { method: request.method, headers: Object.fromEntries(request.headers) }, (message) => {
+      if (finished) return;
+      if (message.type === "headers") {
+        metadata.resolve(message);
+        if (!message.hasBody && stop()) stream?.close();
+      } else if (message.type === "chunk") {
+        stream?.enqueue(message.bytes);
+        resolvePull?.();
+        resolvePull = undefined;
+      } else if (message.type === "end") {
+        if (stop()) stream?.close();
+      } else {
+        fail(new TypeError(message.message));
+      }
+    });
+    if (finished) control.cancel();
+  } catch (error) {
+    fail(error);
+  }
+  const result = await metadata.promise;
+  try {
+    signal.throwIfAborted();
+    return new Response(result.hasBody ? body : null, result);
+  } catch (error) {
+    stop();
+    throw error;
+  }
+};
 
 export async function desktopFetchAgentContextDiagnostics(
   input: RequestInfo | URL,

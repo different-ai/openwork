@@ -8,6 +8,24 @@
 
 Move shared behavior into the common session surface before adding another Web-specific component. The next boundary is the send and retry contract: one turn ID for creation, follow-up and recovery, with authorized file references and an optional target revision. A future default route change must preserve existing links and allow returning to the previous route without rewriting history.
 
+## The Desktop chat on the cloud engine
+
+An owned Cloud chat renders in `SessionSurface`, the same component a local Desktop session uses. `CloudNativeSurface` mounts it with no local OpenWork server and no workspace folder. The scope key `cloud:<orgId>` stands in where a local session passes a workspace ID. Nothing shows the member a Cloud workspace.
+
+The chat reads history, status, questions and approvals through Desktop's OpenCode V2 adapter. The adapter talks to the member's own engine at `/v1/cloud/chats/engine/opencode2`. Den checks membership, the `cloudChats` feature, Web access and a bearer token, then forwards to the member's cell and marks the request as coming from a member. For those requests the worker accepts only these native routes:
+
+| Purpose | Routes |
+| --- | --- |
+| Read | session, session list, messages, active status, inbox, permissions, forms, models, running jobs |
+| Live updates | `GET /api/event`. Only `session.*`, `permission.*`, `form.*` and `server.connected` events pass. Private prompt context is removed. At most eight streams per member, each closed after four minutes |
+| Change | rename and archive (`PATCH` title or archived only), fork, chat-only revert and restore, stop, question and one-time approval replies, model |
+
+Everything else returns 404, including config, credentials, plugins, terminals, shell and arbitrary metadata.
+
+Sending does not use the native prompt route. `useCloudSurfaceProps` sends each turn through the existing Cloud send action, so attachments, the selected Computer revision and the run journal behave as before. A second send while a turn runs is refused; the Desktop queue holds it until the chat is idle. Fork and revert are refused while a turn is running. Revert never undoes work a Computer already did.
+
+If the engine route is missing, for example an older server, the chat falls back to the read-only transcript viewer.
+
 ## One chat, optional Computer
 
 Open the same Cloud chat in both windows. A message sent in either window and its reply appear in the other window. Unsent drafts stay on the device where you type them. Local-only sessions stay local. The member status request stays open while the chat is visible, including when idle. Den signals accepted sends, answers and stops. The worker reports native completion and permission events through the private relay. A wake-up carries only the scoped chat reference; each viewer rereads the verified conversation. Bounded status checks still recover missed events. Visible clients also read a short-lived preview of the running assistant message. OpenCode text events are coalesced in memory on the owner's cell. The gateway forwards the authenticated cursor to Den, which checks membership, feature and Web access. This view contains only assistant text and its native message ID, never reasoning, tool arguments or credentials. The view is limited to 32,768 characters, expires after two idle minutes and clears on completion. A lost preview falls back to verified history. The durable transcript remains authoritative, including for longer answers.

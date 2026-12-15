@@ -1,4 +1,6 @@
 import { GATEWAY_QUOTA_ADAPTER, inferenceErrorTransportMetadata, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
+import { CLOUD_CHAT_MAX_FILES, cloudChatFileInfoSchema, cloudChatSessionIdSchema, cloudRunSchema } from "@openwork/types/den/remote-sessions";
+import { z } from "zod";
 import { readGatewayUsageScope } from "./gateway-usage-scope";
 import { resolveDenBaseUrls } from "./den";
 import { createOpencodeClient } from "@opencode-ai/sdk/v2/client";
@@ -1023,6 +1025,39 @@ export function mapV2UserPart(part: Part): Part[] {
   }];
 }
 
+const v2FileInfoSchema = z.object({
+  name: z.string().min(1).max(255).refine((name) => (
+    name.trim() !== "" && name !== "." && name !== ".." &&
+    !/[/\\<>:"|?*\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(name)
+  )),
+  mime: z.string().max(255)
+    .regex(/^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/i)
+    .toLowerCase(),
+});
+const v2CloudFilesSchema = z.array(v2FileInfoSchema).max(CLOUD_CHAT_MAX_FILES);
+const v2StoredCloudFilesSchema = z.array(v2FileInfoSchema.nullable()).max(CLOUD_CHAT_MAX_FILES);
+
+function mapV2CloudUserFiles(value: Record<string, unknown>, messageID: string, sessionID: string): FilePart[] {
+  if (!cloudChatSessionIdSchema.safeParse(sessionID).success || !cloudRunSchema.shape.messageId.safeParse(messageID).success) return [];
+  const files = v2CloudFilesSchema.safeParse(value.files).data;
+  if (!files?.length) return [];
+  const originals = v2StoredCloudFilesSchema.safeParse(readRecord(value, "metadata")?.openworkStoredFiles).data;
+  return files.flatMap((file, index): FilePart[] => {
+    const original = originals?.[index];
+    const info = cloudChatFileInfoSchema.safeParse(original?.name === file.name ? original : file);
+    if (!info.success) return [];
+    return [{
+      type: "file",
+      id: `${messageID}:file:${String(index).padStart(2, "0")}`,
+      messageID,
+      sessionID,
+      filename: info.data.name,
+      mime: info.data.mime,
+      url: `openwork-cloud-file:${sessionID}/${messageID}/${index}`,
+    }];
+  });
+}
+
 function backgroundShellNoticeMessage(id: string, sessionID: string, created: number, notice: BackgroundShellNotice): V2MappedMessage {
   return noticeMessage(id, sessionID, created, backgroundShellNoticeLabel(notice), { [BACKGROUND_SHELL_NOTICE_KEY]: notice });
 }
@@ -1077,6 +1112,7 @@ function mapV2Message(
   value: unknown,
   sessionID: string,
   taskSessions: TaskSessionAssociations = taskSessionAssociations(null),
+  cloudChat = false,
 ): V2MappedMessage | null {
   if (!isRecord(value)) return null;
   if (messageRole(value) === "system") {
@@ -1095,7 +1131,9 @@ function mapV2Message(
   if (shell) return shell;
   const role = messageRole(value);
   const nativeParts = mapV2MessageParts(value, id, resolvedSessionID, created, taskSessions);
+  const userFiles = role === "user" && cloudChat ? mapV2CloudUserFiles(value, id, resolvedSessionID) : [];
   const parts = role === "user" ? nativeParts.flatMap(mapV2UserPart) : nativeParts;
+  const blank = userFiles.length > 0 && nativeParts.every((part) => part.type === "text" && !part.text.trim());
   const rawError = readRecord(value, "error");
   const error = readString(rawError, "type") === "aborted" ? undefined : rawError;
   return {
@@ -1114,7 +1152,7 @@ function mapV2Message(
         : {}),
       ...(role === "assistant" && rawError && !error ? { stopped: true as const } : {}),
     },
-    parts,
+    parts: userFiles.length > 0 ? [...(blank ? [] : parts), ...userFiles] : parts,
   };
 }
 
@@ -2920,7 +2958,7 @@ export function createClientV2(
         options?.signal,
       );
       if (!result.response.ok) return failedResult(result);
-      const mapped = mapV2Message(responseData(result.payload), parameters.sessionID, taskSessions);
+      const mapped = mapV2Message(responseData(result.payload), parameters.sessionID, taskSessions, cloudEngine);
       if (mapped) {
         await verifyMessageBudgetReceipt(mapped, options?.signal);
         return successfulResult(result, mapped);
@@ -2968,7 +3006,7 @@ export function createClientV2(
           return failedResult({ ...result, payload: { name: "InvalidV2MessagePageResponse", message: "Session history pagination cursor did not advance." } });
         }
         const page = items.flatMap((item) => {
-          const mapped = mapV2Message(item, parameters.sessionID, taskSessions);
+          const mapped = mapV2Message(item, parameters.sessionID, taskSessions, cloudEngine);
           return mapped ? [mapped] : [];
         });
         await Promise.all(page.map(message => verifyMessageBudgetReceipt(message, options?.signal)));

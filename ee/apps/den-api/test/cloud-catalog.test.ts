@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { createGatewayModelAlias } from "@openwork-ee/gateway-catalog"
+import { createGatewayModelAlias, parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
+import { cloudChatComposerSchema } from "@openwork/types/den/remote-sessions"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { createCloudChatCatalog } from "../src/remote-sessions/cloud-catalog.js"
 import { CloudAgentGatewayAccessError, createCloudAgentGatewayModelService, type CloudAgentGatewaySummary } from "../src/workbot/gateway-model.js"
@@ -31,27 +32,50 @@ function fixture(configured: string, summaries: CloudAgentGatewaySummary[]) {
     },
     memberKey: async () => { assert.fail("Catalog reads must not issue model keys") },
   })
-  const catalog = createCloudChatCatalog({ configuredModelId: () => configured, gatewayModels: service.catalogModels })
-  return { reads, service, catalog }
+  const configReads: string[][] = []
+  const configs = new Map(summaries.flatMap(({ models }) => models.flatMap(({ id, config }) => {
+    const alias = parseGatewayModelAlias(id)
+    return alias ? [[alias.gatewayProviderModelId, config]] : []
+  })))
+  const catalog = createCloudChatCatalog({
+    configuredModelId: () => configured,
+    gatewayModels: service.catalogModels,
+    gatewayModelConfigs: async (scope, ids) => {
+      assert.deepEqual(scope, actor)
+      configReads.push(ids)
+      return new Map(ids.flatMap(id => {
+        const config = configs.get(id)
+        return config ? [[id, config]] : []
+      }))
+    },
+  })
+  return { reads, configReads, service, catalog }
 }
 
-test("local model fixtures keep one model without reading gateway state", async () => {
-  const { reads, catalog } = fixture(" local-test ", [])
+const unknownMetadata = {
+  limit: { context: null, output: null },
+  capabilities: { tools: null, reasoning: null, attachment: null, temperature: null, input: null, output: null },
+  variants: [],
+}
+
+test("local model fixtures mark model facts unknown without reading gateway state", async () => {
+  const { reads, configReads, catalog } = fixture(" local-test ", [])
   assert.deepEqual(await catalog(actor), {
-    modelId: "local-test", models: [{ id: "local-test", name: "local-test", protocol: "openai" }],
+    modelId: "local-test", models: [{ id: "local-test", name: "local-test", protocol: "openai", ...unknownMetadata }],
   })
   assert.deepEqual(reads, [])
+  assert.deepEqual(configReads, [])
 })
 
 test("managed catalog lists only usable member aliases and keeps protocol metadata off Workbot's catalog", async () => {
   const configured = fixtureModel("Completions")
   const memberDefault = fixtureModel("Completions")
-  const anthropic = fixtureModel("Anthropic", createDenTypeId("gatewayModelGroup"))
-  const responses = fixtureModel("Responses", createDenTypeId("gatewayModelGroup"))
-  const gemini = fixtureModel("Gemini", createDenTypeId("gatewayModelGroup"))
-  const pending = fixtureModel("Needs authentication")
+  const anthropic = fixtureModel("Anthropic", createDenTypeId("gatewayModelGroup"), createDenTypeId("inferenceProviderModel"))
+  const responses = fixtureModel("Responses", createDenTypeId("gatewayModelGroup"), createDenTypeId("inferenceProviderModel"))
+  const gemini = fixtureModel("Gemini", createDenTypeId("gatewayModelGroup"), createDenTypeId("inferenceProviderModel"))
+  const pending = fixtureModel("Needs authentication", group, createDenTypeId("inferenceProviderModel"))
   const completions = provider("litellm", "@ai-sdk/openai-compatible", [memberDefault])
-  const { reads, service, catalog } = fixture(configured.id, [
+  const { reads, configReads, service, catalog } = fixture(configured.id, [
     { ...completions, authorizationRequests: [{ credentialSetId: pending.credentialSetId, name: pending.name, authUrl: "https://gateway.example.com/connect", models: [pending] }] },
     provider("anthropic", "@ai-sdk/anthropic", [anthropic]),
     provider("openai", "@ai-sdk/openai", [responses]),
@@ -65,11 +89,47 @@ test("managed catalog lists only usable member aliases and keeps protocol metada
     { id: gemini.id, name: gemini.name, provider: "google-vertex", protocol: "google" },
     { id: responses.id, name: responses.name, provider: "openai", protocol: "openai-responses" },
   ]
-  assert.deepEqual(await catalog(actor), { modelId: memberDefault.id, models })
+  assert.deepEqual(await catalog(actor), { modelId: memberDefault.id, models: models.map(model => ({ ...model, ...unknownMetadata })) })
   assert.deepEqual(reads, [{ scope: actor, readOnly: true }])
+  assert.deepEqual(configReads, [models.map(({ id }) => parseGatewayModelAlias(id)?.gatewayProviderModelId)])
   assert.deepEqual((await service.catalog(actor)).models, models
     .filter(({ protocol }) => protocol !== "google").map(({ protocol: _protocol, ...model }) => model))
   assert.deepEqual(reads[1], { scope: actor, readOnly: false })
+})
+
+test("projects only catalog facts and allowlisted effort variants; composer receives just variant IDs", async () => {
+  const configured = fixtureModel("Anthropic")
+  const model = {
+    ...configured,
+    upstreamModelId: "claude-sonnet-4-6",
+    config: {
+      id: "untrusted-upstream-id", api: "https://upstream.example", headers: { authorization: "fixture-private" },
+      reasoning: true, tool_call: false, attachment: true, temperature: false,
+      modalities: { input: ["text", "pdf", "image", "text", "unknown"], output: ["text"] },
+      limit: { context: 200_000, output: 0 },
+      reasoning_options: [{ type: "effort", values: ["low", "high", "high", "max", "none", "https://upstream.example"] }],
+      variants: { low: { disabled: true }, custom: { effort: "medium", headers: { authorization: "fixture-private" } }, "bad/id": { effort: "high" } },
+    },
+  }
+  const { catalog } = fixture(model.id, [provider("anthropic", "@ai-sdk/anthropic", [model])])
+  const result = await catalog(actor)
+  assert.deepEqual(result, { modelId: model.id, models: [{
+    id: model.id, name: model.name, provider: "anthropic", protocol: "anthropic",
+    limit: { context: 200_000, output: null },
+    capabilities: { tools: false, reasoning: true, attachment: true, temperature: false, input: ["text", "pdf", "image"], output: ["text"] },
+    variants: [{ id: "high", effort: "high" }, { id: "max", effort: "max" }, { id: "none", effort: "none" }, { id: "custom", effort: "medium" }],
+  }] })
+  const composer = cloudChatComposerSchema.parse({ ...result, agents: ["build", "plan"] })
+  assert.deepEqual(composer.models, [{ id: model.id, name: model.name, provider: "anthropic", protocol: "anthropic",
+    variants: [{ id: "high" }, { id: "max" }, { id: "none" }, { id: "custom" }] }])
+
+  for (const candidate of [
+    { ...model, upstreamModelId: "claude-sonnet-4-5" },
+    { ...model, config: { ...model.config, reasoning: false } },
+  ]) {
+    const { catalog } = fixture(model.id, [provider("anthropic", "@ai-sdk/anthropic", [candidate])])
+    assert.deepEqual((await catalog(actor)).models[0]?.variants, [])
+  }
 })
 
 test("Gemini execution requires a current grant in the requesting member's organization", async () => {

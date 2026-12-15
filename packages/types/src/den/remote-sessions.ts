@@ -78,11 +78,14 @@ const cloudChatModelLabelSchema = z.string()
   .min(1)
   .max(240)
 
+export const cloudChatVariantIdSchema = z.string().regex(/^[a-z0-9_-]{1,40}$/)
+
 export const cloudChatModelSchema = z.object({
   id: cloudChatModelIdSchema,
   name: cloudChatModelLabelSchema,
   provider: cloudChatModelLabelSchema.optional(),
   protocol: z.enum(["openai", "openai-responses", "anthropic", "google"]),
+  variants: z.array(z.object({ id: cloudChatVariantIdSchema })).max(40).optional(),
 }).meta({ ref: "CloudChatModel" })
 export type CloudChatModel = z.infer<typeof cloudChatModelSchema>
 

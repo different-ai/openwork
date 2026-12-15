@@ -2,6 +2,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { expect, spyOn, test } from "bun:test";
 import { GATEWAY_QUOTA_ADAPTER, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
 import { createClientV2 } from "../src/app/lib/opencode-v2-adapter";
+import { desktopStreamFetch } from "../src/app/lib/desktop";
 import {
   CLOUD_ENGINE_PATH,
   CloudEngineStreamingUnavailableError,
@@ -152,6 +153,156 @@ test("uses the Den desktop main-process fetch bridge", async () => {
       expect(calls).toHaveLength(1);
     } finally {
       dispose();
+    }
+  });
+});
+
+type OpenFetchStream = NonNullable<NonNullable<Window["__OPENWORK_ELECTRON__"]>["openFetchStream"]>;
+
+function streamFixture() {
+  const opened = Promise.withResolvers<Parameters<OpenFetchStream>>();
+  const pulls = [Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  let pullCount = 0;
+  let cancelCount = 0;
+  const open: OpenFetchStream = (...args) => {
+    opened.resolve(args);
+    return { pull: () => pulls[pullCount++]?.resolve(), cancel: () => { cancelCount += 1; } };
+  };
+  window.__OPENWORK_ELECTRON__ = { openFetchStream: open };
+  return {
+    opened: opened.promise,
+    pulled: (index: number) => pulls[index]?.promise,
+    pullCount: () => pullCount,
+    cancelCount: () => cancelCount,
+  };
+}
+
+const streamUrl = `${baseUrl}/api/event`;
+const eventInit = { headers: { accept: "text/event-stream" } };
+const streamHeaders = {
+  type: "headers",
+  status: 200,
+  statusText: "OK",
+  headers: [["content-type", "text/event-stream"]],
+  hasBody: true,
+} satisfies Parameters<Parameters<OpenFetchStream>[2]>[0];
+
+test("the renderer builds a streaming Response at headers and pulls one chunk at a time", async () => {
+  await withWindow(async () => {
+    const fixture = streamFixture();
+    const pending = desktopStreamFetch(new Request(streamUrl, eventInit));
+    const [url, init, notify] = await fixture.opened;
+    expect(url).toBe(streamUrl);
+    expect(init).toEqual({ method: "GET", ...eventInit });
+    notify(streamHeaders);
+    const response = await pending;
+    expect(response).toBeInstanceOf(Response);
+    expect(response.status).toBe(200);
+    expect(response.statusText).toBe("OK");
+    expect(response.headers.get("content-type")).toBe("text/event-stream");
+    expect(fixture.pullCount()).toBe(0);
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error("Expected a stream body.");
+    const first = reader.read();
+    const second = reader.read();
+    await fixture.pulled(0);
+    expect(fixture.pullCount()).toBe(1);
+    const bytes = Uint8Array.of(0, 1, 255);
+    notify({ type: "chunk", bytes });
+    expect(await first).toEqual({ done: false, value: bytes });
+    await fixture.pulled(1);
+    notify({ type: "chunk", bytes });
+    expect(await second).toEqual({ done: false, value: bytes });
+    const end = reader.read();
+    await fixture.pulled(2);
+    notify({ type: "end" });
+    expect(await end).toEqual({ done: true, value: undefined });
+    expect(fixture.cancelCount()).toBe(1);
+  });
+});
+
+test("the renderer aborts pending headers and cancels upstream when body consumption stops", async () => {
+  await withWindow(async () => {
+    const fixture = streamFixture();
+    const caller = new AbortController();
+    const pending = desktopStreamFetch(streamUrl, { ...eventInit, signal: caller.signal });
+    await fixture.opened;
+    const reason = new Error("fixture caller cancelled");
+    caller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    expect(fixture.cancelCount()).toBe(1);
+    await expect(desktopStreamFetch(streamUrl, { ...eventInit, signal: caller.signal })).rejects.toBe(reason);
+    expect(fixture.cancelCount()).toBe(1);
+
+    const nextFixture = streamFixture();
+    const nextCaller = new AbortController();
+    const next = desktopStreamFetch(streamUrl, { ...eventInit, signal: nextCaller.signal });
+    const [, , notify] = await nextFixture.opened;
+    notify(streamHeaders);
+    const response = await next;
+    await response.body?.cancel();
+    nextCaller.abort();
+    expect(nextFixture.cancelCount()).toBe(1);
+  });
+});
+
+test("the renderer reports transport errors before and after headers and preserves bodyless status", async () => {
+  await withWindow(async () => {
+    const fixture = streamFixture();
+    const pending = desktopStreamFetch(streamUrl, eventInit);
+    const [, , notify] = await fixture.opened;
+    notify({ type: "error", message: "fixture connection refused" });
+    await expect(pending).rejects.toThrow("fixture connection refused");
+
+    const interrupted = streamFixture();
+    const fetching = desktopStreamFetch(streamUrl, eventInit);
+    const [, , publish] = await interrupted.opened;
+    publish(streamHeaders);
+    const reading = (await fetching).text();
+    await interrupted.pulled(0);
+    publish({ type: "error", message: "fixture disconnected" });
+    await expect(reading).rejects.toThrow("fixture disconnected");
+    expect(interrupted.cancelCount()).toBe(1);
+
+    const empty = streamFixture();
+    const fetchingEmpty = desktopStreamFetch(streamUrl, eventInit);
+    const [, , publishEmpty] = await empty.opened;
+    publishEmpty({ ...streamHeaders, status: 204, statusText: "No Content", headers: [], hasBody: false });
+    const response = await fetchingEmpty;
+    expect(response.status).toBe(204);
+    expect(response.body).toBeNull();
+  });
+});
+
+test("the desktop cloud engine confines SSE to Den, uses the streaming bridge, and aborts it on disposal", async () => {
+  await withWindow(async () => {
+    const fixture = streamFixture();
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async () => { throw new Error("Unexpected renderer fetch"); });
+    const dispose = registerCloudEngine(registration);
+    try {
+      const cloudFetch = cloudEngineFetchFor(baseUrl);
+      if (!cloudFetch) throw new Error("Expected the Cloud engine transport.");
+      await expect(cloudFetch("https://foreign.example.test/api/event", eventInit)).rejects.toThrow("outside the cloud engine API");
+      const fetching = cloudFetch(streamUrl, { headers: {
+        accept: "application/json, text/event-stream", authorization: "wrong", "x-openwork-org-id": "wrong",
+      }, redirect: "follow" });
+      const [url, init, publish] = await fixture.opened;
+      expect(url).toBe(streamUrl);
+      expect(init.method).toBe("GET");
+      const headers = new Headers(init.headers);
+      expect(headers.get("accept")).toBe("application/json, text/event-stream");
+      expect(headers.get("authorization")).toBe("Bearer token-a");
+      expect(headers.get("x-openwork-org-id")).toBe("org-a");
+      publish(streamHeaders);
+      const reading = (await fetching).text();
+      await fixture.pulled(0);
+      dispose();
+      await expect(reading).rejects.toHaveProperty("name", "AbortError");
+      expect(fixture.cancelCount()).toBe(1);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+      fetchSpy.mockRestore();
     }
   });
 });
