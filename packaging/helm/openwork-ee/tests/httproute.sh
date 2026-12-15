@@ -326,6 +326,40 @@ EOF
   ) <(grep -E '^  name:|^    app.kubernetes.io/component:|^        (name|port):' "$routes")
 }
 
+envoy_example() {
+  render_count 3 -f "$chart_dir/examples/values.gateway-api-envoy.yaml"
+  local example_routes="$routes"
+  local routes="$tmp_dir/envoy-route.yaml"
+  local component port hostname
+  while read -r component port hostname
+  do
+    awk -v name="  name: openwork-ee-$component" '
+      /^---$/ {
+        if (matched) printf "%s", doc
+        doc = ""
+        matched = 0
+      }
+      { doc = doc $0 "\n" }
+      $0 == name { matched = 1 }
+      END { if (matched) printf "%s", doc }
+    ' "$example_routes" > "$routes"
+    contains "    - $hostname"
+    contains '      name: public'
+    contains '      namespace: gateway-system'
+    contains '      sectionName: https'
+    backend "openwork-ee-$component" "$port" 1
+    if [[ "$component" == inference ]]
+    then
+      contains '        request: 0s'
+      contains '        backendRequest: 0s'
+    fi
+  done <<'EOF'
+den-web 3005 openwork.example.com
+den-api 8788 api.openwork.example.com
+inference 8791 models.example.com
+EOF
+}
+
 component_ingresses() {
   render_count 2 "${no_den[@]}" "${standard[@]}" "${workbot_on[@]}" "${parents[@]}" \
     "${inference_route[@]}" "${workbot_route[@]}" --set inference.ingress.enabled=true \
@@ -510,6 +544,7 @@ check gateway-route-canonical-disable-wins reject_verbatim "$inference_disabled"
 check gateway-route-minimal-profile reject_verbatim "$inference_disabled" "${minimal[@]}" "${parents[@]}" "${inference_route[@]}"
 check workbot-route-disabled-service reject_verbatim "$workbot_disabled" "${parents[@]}" "${workbot_route[@]}"
 check all-four-routes-order-labels-and-backends all_components
+check envoy-example-standalone envoy_example
 check component-ingresses-and-httproutes component_ingresses
 
 route_paths=(httpRoute.web httpRoute.api inference.httpRoute workbot.httpRoute)

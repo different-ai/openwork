@@ -418,7 +418,11 @@ denWeb:
 # Sparse canonical overrides. Do not add defaults here: they would mask legacy
 # inference values. Only explicit enabled: true advertises the Gateway capability.
 # Same structural keys as inference; nonempty maps merge recursively, empty maps
-# and lists clear inherited values. See README for admin/webhook opt-in.
+# and lists clear inherited values. These overrides affect AI Gateway runtime
+# and workload settings. Even with installationProfile: standard, configure
+# public Kubernetes routing under inference.ingress and inference.httpRoute.
+# The chart does not read gateway.ingress or gateway.httpRoute.
+# See README for admin/webhook opt-in.
 gateway: {}
 
 # Legacy runtime defaults. Resource names, selectors and image repo stay stable.
@@ -460,6 +464,8 @@ inference:
   httpRoute:
     enabled: false
     parentRefs: []
+    # Required when enabled: 1 to 16 explicit DNS hostnames. Unlike
+    # inference.ingress.host, these do not fall back to config.public.* URLs.
     hostnames: []
     annotations: {}
     labels: {}
@@ -531,6 +537,8 @@ ingress:
     pathType: Prefix
   tls: []
 
+# Each enabled Den route needs 1 to 16 explicit DNS hostnames. Unlike
+# inference.ingress.host, these do not fall back to config.public.* URLs.
 httpRoute:
   enabled: false
 
