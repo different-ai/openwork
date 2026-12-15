@@ -27,10 +27,15 @@ export async function prepareCloudDraft(
   const prompt = cloudTurnPrompt(text, attachments.length);
   if (!attachments.length) return { prompt };
 
-  const sources = attachments.map(({ file }) => {
+  const sources = attachments.map(({ file, path }) => {
     const { filename, mime } = resolveAttachmentFileMetadata(file);
-    return { file, metadata: cloudFileInfo(filename, mime) };
+    return { file, metadata: cloudFileInfo(filename, mime, path) };
   });
+
+  const paths = sources.flatMap(({ metadata }) => metadata.path ? [metadata.path] : []);
+  if (new Set(paths).size !== paths.length) {
+    throw new Error("Two attachments have the same folder path. Remove one and try again.");
+  }
 
   const files: CloudChatFile[] = [];
   for (const { file, metadata } of sources) {

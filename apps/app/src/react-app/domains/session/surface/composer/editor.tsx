@@ -85,6 +85,7 @@ export type ComposerAttachmentToken = {
   previewUrl?: string;
   mime?: string;
   bytes?: number;
+  path?: string;
 };
 
 type EditorProps = {
@@ -738,7 +739,7 @@ function createAttachmentChipDom(attachment: ComposerAttachmentToken) {
   dom.className = "relative mx-0.5 inline-flex h-10 max-w-[240px] shrink-0 items-center align-middle";
   dom.contentEditable = "false";
   dom.setAttribute("spellcheck", "false");
-  dom.title = attachment.name;
+  dom.title = attachment.path ?? attachment.name;
   dom.dataset.attachmentId = attachment.id;
   dom.dataset.attachmentStatus = "ready";
 
@@ -758,7 +759,7 @@ function createAttachmentChipDom(attachment: ComposerAttachmentToken) {
   } else {
     const chip = document.createElement("span");
     chip.dataset.attachmentFileChip = "true";
-    renderAttachmentFileChipDom(chip, { filename: attachment.name, mime: attachment.mime ?? "", bytes: attachment.bytes });
+    renderAttachmentFileChipDom(chip, { filename: attachment.name, mime: attachment.mime ?? "", bytes: attachment.bytes, path: attachment.path });
     dom.append(chip);
   }
 
@@ -800,7 +801,7 @@ export function syncAttachmentChipStatus(root: HTMLElement, status: "uploading" 
 }
 
 function updateAttachmentChipDom(dom: HTMLElement, attachment: ComposerAttachmentToken) {
-  dom.title = attachment.name;
+  dom.title = attachment.path ?? attachment.name;
   const remove = dom.querySelector("button[data-attachment-remove-id]");
   if (remove instanceof HTMLButtonElement) {
     remove.dataset.attachmentRemoveId = attachment.id;
@@ -817,7 +818,7 @@ function updateAttachmentChipDom(dom: HTMLElement, attachment: ComposerAttachmen
     img.alt = attachment.name;
   }
   const chip = dom.querySelector<HTMLElement>("[data-attachment-file-chip]");
-  if (chip) renderAttachmentFileChipDom(chip, { filename: attachment.name, mime: attachment.mime ?? "", bytes: attachment.bytes });
+  if (chip) renderAttachmentFileChipDom(chip, { filename: attachment.name, mime: attachment.mime ?? "", bytes: attachment.bytes, path: attachment.path });
 }
 
 type SerializedComposerAttachmentNode = Spread<
@@ -828,6 +829,7 @@ type SerializedComposerAttachmentNode = Spread<
     attachmentPreviewUrl?: string;
     attachmentMime?: string;
     attachmentBytes?: number;
+    attachmentPath?: string;
     type: "composer-attachment";
     version: 1;
   },
@@ -841,6 +843,7 @@ class ComposerAttachmentNode extends TextNode {
   __attachmentPreviewUrl?: string;
   __attachmentMime?: string;
   __attachmentBytes?: number;
+  __attachmentPath?: string;
 
   static override getType() {
     return "composer-attachment";
@@ -855,6 +858,7 @@ class ComposerAttachmentNode extends TextNode {
         previewUrl: node.__attachmentPreviewUrl,
         mime: node.__attachmentMime,
         bytes: node.__attachmentBytes,
+        path: node.__attachmentPath,
       },
       node.__key,
     );
@@ -868,6 +872,7 @@ class ComposerAttachmentNode extends TextNode {
       previewUrl: serializedNode.attachmentPreviewUrl,
       mime: serializedNode.attachmentMime,
       bytes: serializedNode.attachmentBytes,
+      path: serializedNode.attachmentPath,
     });
   }
 
@@ -879,6 +884,7 @@ class ComposerAttachmentNode extends TextNode {
     this.__attachmentPreviewUrl = attachment.previewUrl;
     this.__attachmentMime = attachment.mime;
     this.__attachmentBytes = attachment.bytes;
+    this.__attachmentPath = attachment.path;
   }
 
   getAttachmentId() {
@@ -894,6 +900,7 @@ class ComposerAttachmentNode extends TextNode {
       attachmentPreviewUrl: this.__attachmentPreviewUrl,
       attachmentMime: this.__attachmentMime,
       attachmentBytes: this.__attachmentBytes,
+      ...(this.__attachmentPath === undefined ? {} : { attachmentPath: this.__attachmentPath }),
       type: "composer-attachment",
       version: 1,
     };
@@ -907,6 +914,7 @@ class ComposerAttachmentNode extends TextNode {
       previewUrl: this.__attachmentPreviewUrl,
       mime: this.__attachmentMime,
       bytes: this.__attachmentBytes,
+      path: this.__attachmentPath,
     });
   }
 
@@ -918,6 +926,7 @@ class ComposerAttachmentNode extends TextNode {
       || prevNode.__attachmentPreviewUrl !== this.__attachmentPreviewUrl
       || prevNode.__attachmentMime !== this.__attachmentMime
       || prevNode.__attachmentBytes !== this.__attachmentBytes
+      || prevNode.__attachmentPath !== this.__attachmentPath
     ) {
       updateAttachmentChipDom(dom, {
         id: this.__attachmentId,
@@ -926,6 +935,7 @@ class ComposerAttachmentNode extends TextNode {
         previewUrl: this.__attachmentPreviewUrl,
         mime: this.__attachmentMime,
         bytes: this.__attachmentBytes,
+        path: this.__attachmentPath,
       });
     }
     return false;

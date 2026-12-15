@@ -89,6 +89,7 @@ import { openDesktopUrl } from "@/app/lib/desktop";
 import { parseSlashCommandInvocation } from "./composer/slash-command";
 import type { SentMessageDraft } from "./composer/sent-message-tokens";
 import { COMPOSER_DRAFT_TOKEN_RE, COMPOSER_PILL_TOKEN_GLOBAL_RE, composerPillText, parseComposerPillToken } from "./composer/composer-pills";
+import { addFolder, attachmentTokens, type FolderReview, type FolderSource } from "./composer/folder-attachments";
 import { createPastedTextChip, insertDraftToken, resolvePastedTextPlaceholders, type PasteTextOptions } from "./composer/pasted-text";
 import { parseUserMarkdownLinks } from "./composer/html-paste-links";
 import {
@@ -312,6 +313,7 @@ export type SessionSurfaceProps = {
   onDraftChange: (draft: ComposerDraft) => void;
   attachmentsEnabled: boolean;
   attachmentsDisabledReason: string | null;
+  folderAttachments?: FolderReview;
   modelVariantLabel: string;
   modelVariant: string | null;
   modelBehaviorOptions?: { value: string | null; label: string }[];
@@ -2365,6 +2367,22 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     setComposerDraft,
   ]);
 
+  const handleAttachFolder = useCallback((source: FolderSource) => {
+    const review = props.folderAttachments;
+    const sessionId = props.sessionId;
+    if (!review) return;
+    void addFolder(source, {
+      review,
+      attached: () => getComposerAttachments(useComposerStateStore.getState(), sessionId),
+      attach: (next) => {
+        const current = useComposerStateStore.getState();
+        setComposerAttachments(sessionId, [...getComposerAttachments(current, sessionId), ...next]);
+        setComposerDraft(sessionId, insertDraftToken(getComposerDraft(current, sessionId), attachmentTokens(next)));
+      },
+      unreadable: () => toast.error("Couldn’t read that folder. Try again, or attach the files instead."),
+    });
+  }, [props.folderAttachments, props.sessionId, setComposerAttachments, setComposerDraft]);
+
   const handleRemoveAttachment = useCallback((id: string) => {
     const target = attachments.find((item) => item.id === id);
     if (target?.previewUrl) {
@@ -3485,6 +3503,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         sessionId={props.sessionId}
         attachments={autoSending && !autoSendPayload ? [] : attachments}
         onAttachFiles={handleAttachFiles}
+        onAttachFolder={props.folderAttachments ? handleAttachFolder : undefined}
         onRemoveAttachment={handleRemoveAttachment}
         attachmentsEnabled={props.attachmentsEnabled}
         attachmentsDisabledReason={props.attachmentsDisabledReason}

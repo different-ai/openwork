@@ -4,9 +4,13 @@ import {
   CLOUD_CHAT_MAX_FILE_BYTES,
   CLOUD_CHAT_MAX_FILES,
   cloudChatComposerSchema,
+  CLOUD_CHAT_MAX_PATH_LENGTH,
+  CLOUD_CHAT_MAX_PATH_SEGMENTS,
   cloudChatFileInfoSchema,
   cloudChatFileSchema,
   cloudChatFilesSchema,
+  cloudChatStoredFileInfoSchema,
+  cloudChatStoredFileName,
   cloudChatTurnSchema,
   cloudRunSchema,
 } from "@openwork/types/den/remote-sessions"
@@ -30,6 +34,61 @@ test("Cloud chat accepts only safe basenames and bare MIME types", () => {
   for (const mime of ["text", "https://example.test/file", "text/plain; charset=UTF-8", "text/plain\n", "text/plain#other", "application/*"]) {
     assert.equal(cloudChatFileInfoSchema.safeParse({ ...file, mime }).success, false)
   }
+})
+
+test("Cloud chat files may carry a relative path that ends with the file name", () => {
+  const nested = { name: "style.css", mime: "text/css", data: "YWJj", path: "site/css/style.css" }
+  assert.deepEqual(cloudChatFileSchema.parse(nested), nested)
+  assert.deepEqual(cloudChatFileInfoSchema.parse(nested), { name: "style.css", mime: "text/css", path: "site/css/style.css" })
+  assert.equal(cloudChatFileSchema.safeParse({ ...nested, path: "style.css" }).success, true)
+  assert.equal("path" in cloudChatFileSchema.parse(file), false)
+
+  const deepest = `${"d/".repeat(CLOUD_CHAT_MAX_PATH_SEGMENTS - 1)}style.css`
+  assert.equal(cloudChatFileSchema.safeParse({ ...nested, path: deepest }).success, true)
+  const longest = `${"a".repeat(250)}/${"b".repeat(CLOUD_CHAT_MAX_PATH_LENGTH - 261)}/style.css`
+  assert.equal(longest.length, CLOUD_CHAT_MAX_PATH_LENGTH)
+  assert.equal(cloudChatFileSchema.safeParse({ ...nested, path: longest }).success, true)
+
+  for (const path of [
+    "",
+    "/site/style.css",
+    "site/../style.css",
+    "../style.css",
+    "site/./style.css",
+    "site//style.css",
+    "site/style.css/",
+    "site\\style.css",
+    "C:/site/style.css",
+    "site/\0/style.css",
+    "site/a\nb/style.css",
+    "site/other.css",
+    "site/css",
+    `d/${deepest}`,
+    `a${longest}`,
+  ]) {
+    assert.equal(cloudChatFileSchema.safeParse({ ...nested, path }).success, false, path)
+    assert.equal(cloudChatFileInfoSchema.safeParse({ ...nested, path }).success, false, path)
+  }
+  assert.equal(cloudChatFileSchema.safeParse({ ...nested, name: "site/css/style.css" }).success, false)
+})
+
+test("Cloud chat refuses the same path twice in one message", () => {
+  const nested = { name: "style.css", mime: "text/css", data: "YWJj", path: "site/css/style.css" }
+  assert.equal(cloudChatFilesSchema.safeParse([nested, { ...nested, path: "site/style.css" }]).success, true)
+  assert.equal(cloudChatFilesSchema.safeParse([nested, { ...nested, data: "YQ==" }]).success, false)
+  assert.equal(cloudChatFilesSchema.safeParse([file, file, nested]).success, true)
+  assert.equal(cloudChatTurnSchema.safeParse({ prompt: "hello", files: [nested, nested] }).success, false)
+})
+
+test("Cloud chat reads a stored file name back as a name and an optional path", () => {
+  assert.deepEqual(cloudChatStoredFileInfoSchema.parse({ name: "site/css/style.css", mime: "TEXT/CSS", data: "YWJj" }),
+    { name: "style.css", path: "site/css/style.css", mime: "text/css" })
+  assert.deepEqual(cloudChatStoredFileInfoSchema.parse({ name: "notes.txt", mime: "text/plain" }), { name: "notes.txt", mime: "text/plain" })
+  for (const name of ["../notes.txt", "/notes.txt", "site/../notes.txt", "site/", "a\\notes.txt", 7]) {
+    assert.equal(cloudChatStoredFileInfoSchema.safeParse({ name, mime: "text/plain" }).success, false)
+  }
+  assert.equal(cloudChatStoredFileName({ name: "style.css", path: "site/css/style.css" }), "site/css/style.css")
+  assert.equal(cloudChatStoredFileName({ name: "notes.txt" }), "notes.txt")
 })
 
 test("Cloud chat accepts canonical standard base64, not URLs, whitespace or bad padding", () => {

@@ -50,7 +50,7 @@ function snapshotPage(page: RemoteTranscriptPage): RemoteTranscriptPage | null {
     if (files) {
       message.files = []
       for (const file of files) {
-        const metadata = file && { name: file.name, mime: file.mime }
+        const metadata = file && { name: file.name, mime: file.mime, ...(file.path === undefined ? {} : { path: file.path }) }
         if (!keep(metadata ?? {})) return null
         message.files.push(metadata && Object.freeze(metadata))
       }

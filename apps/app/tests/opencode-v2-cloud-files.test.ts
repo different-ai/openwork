@@ -57,6 +57,35 @@ test("Cloud history shows the user text and only downloadable chips in original 
   }
 });
 
+test("Cloud history shows a folder file by its path and never shows an unsafe one", async () => {
+  const dataUri = "data:text/plain;base64,YWJj";
+  const chips = async (names: string[]) => {
+    mockMessages({
+      id: messageID, type: "user", text: "Review", files: names.map((name) => ({ name, mime: "text/plain", uri: dataUri })),
+      metadata: { openworkStoredFiles: [{ name: "site/css/style.css", mime: "text/css", length: 9000 }] },
+    });
+    const history = await createClientV2(cloudBase, undefined, {}).session.messages({ sessionID });
+    const [mapped] = snapshotToUIMessages({ messages: history.data ?? [] });
+    return mapped?.parts.flatMap((part) => part.type === "file" ? [[part.filename, part.mediaType, part.url]] : []);
+  };
+  const dispose = registerCloudEngine({ baseUrl: cloudBase, orgId: "org-fixture", token: "fixture" });
+  try {
+    expect(await chips(["site/css/style.css", "site/index.html", "notes.txt"])).toEqual([
+      ["site/css/style.css", "text/css", `openwork-cloud-file:${sessionID}/${messageID}/0`],
+      ["site/index.html", "text/plain", `openwork-cloud-file:${sessionID}/${messageID}/1`],
+      ["notes.txt", "text/plain", `openwork-cloud-file:${sessionID}/${messageID}/2`],
+    ]);
+    for (const unsafe of ["site/../secret.txt", "/site/secret.txt", "site//secret.txt", "site\\secret.txt"]) {
+      expect(await chips(["site/index.html", unsafe])).toEqual([]);
+    }
+    expect(await chips([`${"d/".repeat(16)}deep.txt`, "notes.txt"])).toEqual([
+      ["notes.txt", "text/plain", `openwork-cloud-file:${sessionID}/${messageID}/1`],
+    ]);
+  } finally {
+    dispose();
+  }
+});
+
 test("an inline-only Cloud attachment needs no manifest; the same local turn keeps its previous parts", async () => {
   mockMessages({ id: messageID, type: "user", text: " \n", files: [inline] });
   const dispose = registerCloudEngine({ baseUrl: cloudBase, orgId: "org-fixture", token: "fixture" });

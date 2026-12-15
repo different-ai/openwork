@@ -144,6 +144,7 @@ function QueuedAttachmentChip(props: { attachment: ComposerAttachment }) {
   return (
     <AttachmentFileChip
       filename={props.attachment.name}
+      path={props.attachment.path}
       mime={props.attachment.mimeType}
       bytes={props.attachment.size}
       className="mx-0.5"
