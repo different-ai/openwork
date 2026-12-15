@@ -47,6 +47,44 @@ Installation administrators see each service and how long its check took:
 
 Installation administrators are the people on your installation's administrator list: the first administrator from setup, plus anyone in `DEN_BOOTSTRAP_ADMIN_EMAILS`. Organization owners and admins don't get installation details unless they are on that list.
 
+### Start with what changed
+
+Before digging into logs, note when the installation last worked and when symptoms first appeared. Check when the last OpenWork release or image update, Helm, Terraform or environment configuration change, or ingress or database change took effect. Use UTC for the timeline. A change just before the first failure is a lead, not proof of the cause.
+
+### Check database compatibility
+
+`/ready` can return `200` even when the database is incompatible. Its database check runs `SELECT 1` to confirm basic connectivity, not engine, time zone or text compatibility.
+
+Run the relevant read-only queries locally with the OpenWork database selected. For session settings, check the connection used by the OpenWork server. If you can only check a separate admin connection, treat the application's session settings as unknown.
+
+1. **Engine and version.** Check the engine that actually answers, such as MySQL or MariaDB, and compare its major and minor version with the requirements for your OpenWork release. Don't assume that engines labeled MySQL-compatible are interchangeable.
+
+   ```sql
+   SELECT VERSION();
+   ```
+
+2. **Session time zone.** Compare the session setting and `NOW()` with UTC. The database session can use a different time zone even when the OpenWork host uses UTC. That difference can affect time-sensitive queries, including token expiry checks. A matching clock reading now doesn't prove the session always uses UTC.
+
+   ```sql
+   SELECT @@global.time_zone, @@session.time_zone, NOW(), UTC_TIMESTAMP();
+   ```
+
+3. **Character set and collation.** Check that the database and connection use `utf8mb4`, then inspect the character sets and collations of existing columns. A default doesn't change existing columns: a legacy character set can reject four-byte Unicode characters even when `/ready` passes. Collation controls how text is compared, so columns using the same character set can still compare text differently.
+
+   ```sql
+   SELECT @@character_set_database, @@collation_database,
+          @@character_set_client, @@character_set_connection, @@collation_connection;
+
+   SELECT CHARACTER_SET_NAME, COLLATION_NAME, COUNT(*) AS column_count
+   FROM information_schema.COLUMNS
+   WHERE TABLE_SCHEMA = DATABASE() AND CHARACTER_SET_NAME IS NOT NULL
+   GROUP BY CHARACTER_SET_NAME, COLLATION_NAME;
+   ```
+
+   Look for any group whose character set isn't `utf8mb4`. If your account can't inspect all relevant columns, report the check as incomplete, not passed.
+
+If you share the database results with Support, share only the engine and version, time zone setting, and counts or check results. Don't share `DATABASE_URL`, credentials, hostnames, schema or column names, or table data.
+
 ## Check from a script
 
 Use an organization API key to read the same data after a deploy:
