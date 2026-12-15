@@ -15,6 +15,31 @@ function canTransition(from, to) {
   return unsettled.includes(from) && (settled.includes(to) || unsettled.indexOf(to) > unsettled.indexOf(from))
 }
 
+async function hashPayload(payload) {
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(JSON.stringify(payload)))
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("")
+}
+
+async function hashRequest(key, prompt, files, agent, promptContext) {
+  if (promptContext !== undefined) key = await hashPayload([key, promptContext])
+  if (files === undefined && agent === undefined) return hashPayload([key, prompt])
+  if ((files !== undefined && !Array.isArray(files)) ||
+    (agent !== undefined && agent !== "build" && agent !== "plan")) {
+    throw Object.assign(new Error("Invalid Cloud run request."), { status: 400 })
+  }
+  // Hash each file in order, using fixed field positions and no combined copy of the file data.
+  const fileHashes = files === undefined ? null : []
+  if (fileHashes) {
+    for (const file of files) {
+      if (typeof file?.name !== "string" || typeof file.mime !== "string" || typeof file.data !== "string") {
+        throw Object.assign(new Error("Invalid Cloud run request."), { status: 400 })
+      }
+      fileHashes.push(await hashPayload([file.name, file.mime, file.data]))
+    }
+  }
+  return hashPayload([key, prompt, fileHashes, agent ?? null])
+}
+
 export function createRunStore(storage, owner) {
   validateId(ownerPattern, owner)
   const [organizationId, userId] = owner.split(":")
@@ -27,7 +52,7 @@ export function createRunStore(storage, owner) {
     return `${sessionPrefix}message:${messageId}`
   }
 
-  async function admit({ conversation, messageId, prompt, binding }) {
+  async function admit({ conversation, messageId, prompt, binding, files, agent, promptContext }) {
     if (conversation?.organizationId !== organizationId || conversation.createdBy !== userId ||
       conversation.visibility !== "private") {
       throw Object.assign(new Error("Cloud chat not found."), { status: 404 })
@@ -40,8 +65,7 @@ export function createRunStore(storage, owner) {
       [computerId, computerLabel, bindingRevision, folder].some(value => value !== null && typeof value !== "string")) {
       throw Object.assign(new Error("Invalid Cloud run request."), { status: 400 })
     }
-    const digest = await crypto.subtle.digest("SHA-256", encoder.encode(JSON.stringify([key, prompt])))
-    const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("")
+    const hash = await hashRequest(key, prompt, files, agent, promptContext)
     return storage.transaction(async tx => {
       const existing = await tx.get(key)
       if (existing) {

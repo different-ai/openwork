@@ -12,29 +12,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { COMPACT_MENU_CONTENT_CLASS } from "../sidebar/compact-menu-style";
-import type { ComposerSessionState } from "../surface/composer-state-store";
-import { COMPOSER_PILL_TOKEN_GLOBAL_RE } from "../surface/composer/composer-pills";
-import { decodeComposerMentionValue } from "../surface/composer/mention-encoding";
-import { parseSlashCommandInvocation } from "../surface/composer/slash-command";
 
 export type CloudRunComputerChoice = { id: string; label: string };
-
-export function cloudRunDraftError(submitted: Pick<ComposerSessionState, "draft" | "attachments" | "mentions">, prompt: string) {
-  if (submitted.attachments.length || /\[attachment [^\]]+\]/.test(submitted.draft)) {
-    return "Remove attachments before running in the cloud.";
-  }
-  if (parseSlashCommandInvocation(prompt)) return "Remove the slash command before running in the cloud.";
-  const hasMention = [...submitted.draft.matchAll(/@([^\s@]+)/g)].some(([token, value]) => (
-    Object.hasOwn(submitted.mentions, decodeComposerMentionValue(value)) || /^@(cloud|desktop)\b/.test(token)
-  ));
-  if (hasMention || [...submitted.draft.matchAll(COMPOSER_PILL_TOKEN_GLOBAL_RE)].length) {
-    return "Remove mentions and references before running in the cloud.";
-  }
-  if (/\bfile:\/\//i.test(prompt) || /(?:^|[\s(\["'`])(?:[A-Za-z]:[\\/]|\\\\|~\/|\.\.?\/|\/(?!shared(?:\/|[\s"'`),\]]|$))(?=[\w.]))/.test(prompt) || /\/shared\/(?:[^\s/]+\/)*\.\.(?:\/|\s|$)/.test(prompt)) {
-    return "Remove local file paths before running in the cloud.";
-  }
-  return null;
-}
 
 export function CloudRunControl({ cloud, available, busy, onChange }: {
   cloud: boolean; available: boolean; busy: boolean; onChange: (cloud: boolean) => void;

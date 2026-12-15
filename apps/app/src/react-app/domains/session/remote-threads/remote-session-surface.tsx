@@ -26,12 +26,14 @@ import {
 } from "./remote-thread-store"
 import { remoteThreadView } from "./remote-thread-view"
 import { useRemoteThreadConversation } from "./use-remote-thread-conversation"
-import { CloudChatComputerPicker, useCloudChatComputerSelection } from "./cloud-chat-computer-picker"
+import { useCloudChatComputerSelection } from "./cloud-chat-computer-picker"
+import { CloudThreadComposer } from "./cloud-thread-composer"
 import { CloudRunHistory } from "./cloud-run-history"
 
 export type RemoteHelperNavigation = {
   scope: string
   verifiedCloudChat?: RemoteThreadStart | null
+  cloudFiles?: import("../chat/cloud-workspace-files").CloudWorkspaceFiles | null
   openParent: (sessionId: string) => void
   resolveParentTitle?: (sessionId: string) => string | null
 }
@@ -141,7 +143,7 @@ export function RemoteSessionHeader({ threadKey, navigation }: { threadKey: stri
           {t("session.remote_task_open_beside")}
         </Button>
       ) : null}
-      {view.active && view.started && entry ? (
+      {!origin.start.cloudChat && view.active && view.started && entry ? (
         <Button
           variant="ghost"
           size="xs"
@@ -178,10 +180,10 @@ export function RemoteSessionSurface({ threadKey, navigation }: { threadKey: str
       </div>
     )
   }
-  return <RemoteSessionConversation key={entry.start.cloudChat ? JSON.stringify([scope, threadKey]) : threadKey} entry={entry} origin={origin} navigation={navigation} />
+  return <RemoteSessionConversation key={entry.start.cloudChat ? JSON.stringify([scope, threadKey]) : threadKey} entry={entry} origin={origin} navigation={navigation} scope={scope} />
 }
 
-function RemoteSessionConversation({ entry, origin, navigation }: { entry: RemoteThreadEntry; origin: RemoteHelperOrigin; navigation: RemoteHelperNavigation }) {
+function RemoteSessionConversation({ entry, origin, navigation, scope }: { entry: RemoteThreadEntry; origin: RemoteHelperOrigin; navigation: RemoteHelperNavigation; scope: string | null }) {
   const threadKey = entry.start.key
   const selection = useCloudChatComputerSelection(entry.start.cloudChat ? entry.start.sessionId : null, entry.organizationId)
   const conversation = useRemoteThreadConversation(entry, selection)
@@ -192,6 +194,7 @@ function RemoteSessionConversation({ entry, origin, navigation }: { entry: Remot
     const handler = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return
       if (event.key !== "Escape" && !(event.metaKey && event.key === "[")) return
+      if (entry.start.cloudChat && event.key === "Escape" && event.target instanceof Element && event.target.closest("[data-cloud-thread-composer]")) return
       if ([...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"], [role="listbox"], [data-composer-menu-open="true"]')]
         .some(element => element.getClientRects().length > 0 && !element.hasAttribute("data-closed")
           && element.getAttribute("data-state") !== "closed")) return
@@ -206,28 +209,28 @@ function RemoteSessionConversation({ entry, origin, navigation }: { entry: Remot
   return (
     <div className="flex h-full min-h-0 flex-col" data-remote-session-surface={threadKey} data-remote-thread-state={view.state}>
       <RemoteThreadTranscriptBody entry={entry} conversation={conversation} />
-      <RemoteThreadAnswerSlot entry={entry} conversation={conversation} />
-
-      <div className="mx-auto w-full max-w-3xl">
-        <CloudChatComputerPicker
-          selection={selection}
-          busy={view.active || conversation.sending || conversation.stopping}
-          unreachable={entry.stale || Boolean(conversation.readError)}
-        />
-        <RemoteFollowUpComposer
-          draft={conversation.draft}
-          onDraftChange={conversation.setDraft}
-          onSend={() => void conversation.sendFollowUp()}
-          onStop={() => void conversation.stop()}
-          computer={entry.start.cloudChat ? null : view.computer}
-          running={view.active && view.started}
-          disabled={!view.started}
-          sending={conversation.sending}
-          stopping={conversation.stopping}
-          error={conversation.actionError}
-          autoFocus
-        />
-      </div>
+      {entry.start.cloudChat ? (
+        scope ? <CloudThreadComposer entry={entry} conversation={conversation} selection={selection} scope={scope} workspaceFiles={navigation.cloudFiles} /> : null
+      ) : (
+        <>
+          <RemoteThreadAnswerSlot entry={entry} conversation={conversation} />
+          <div className="mx-auto w-full max-w-3xl">
+            <RemoteFollowUpComposer
+              draft={conversation.draft}
+              onDraftChange={conversation.setDraft}
+              onSend={() => void conversation.sendFollowUp()}
+              onStop={() => void conversation.stop()}
+              computer={view.computer}
+              running={view.active && view.started}
+              disabled={!view.started}
+              sending={conversation.sending}
+              stopping={conversation.stopping}
+              error={conversation.actionError}
+              autoFocus
+            />
+          </div>
+        </>
+      )}
     </div>
   )
 }

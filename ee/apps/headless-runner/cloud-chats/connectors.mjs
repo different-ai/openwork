@@ -49,11 +49,13 @@ export function connectorPlugin(env, owner, fetcher = globalThis.fetch) {
         signal.throwIfAborted()
         await ctx.permission.assert({
           sessionID, agent, source: { type: "tool", messageID, id }, action: permission,
-          resources: [resource], metadata: { description },
+          resources: [resource], metadata: {
+            description: input.action === "search" ? `${description}: ${input.query}` : `${description}\n${JSON.stringify(input.arguments)}`,
+          },
         })
         signal.throwIfAborted()
         const result = await fetcher(endpoint, {
-          method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
+          method: "POST", redirect: "manual", signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
           headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "x-openwork-chat-owner": owner },
           body,
         }).then(async (response) => ({ ok: response.ok, data: await response.json() })).catch(() => null)

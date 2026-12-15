@@ -44,6 +44,18 @@ const DESKTOP_RUN_OUTCOME = "automation_run.completed (one per run, job operatio
 const REMOTE_SESSION_JOB = "Outcome callback of the remote-session job started by MCP remote-session:create|send|stop|attach or POST /v1/remote-sessions/attach (service-layer or route tenant_job); read back by remote-session:read."
 
 export const contentAuditRoutes: readonly AuditRouteDeclaration[] = [
+  member("GET", "/v1/cloud/chats", "tenant_read", "cloud_chat.list", "remote_session.execution", "remote_session", null),
+  member("POST", "/v1/cloud/chats", "tenant_change", "cloud_chat.create", "remote_session.execution", "remote_session", null),
+  member("GET", "/v1/cloud/chats/composer", "tenant_read", "cloud_chat.composer.read", "remote_session.execution", "remote_session", null),
+  member("GET", "/v1/cloud/chats/:sessionId/runs", "tenant_access", "cloud_chat.runs.read", "remote_session.execution", "remote_session", "sessionId"),
+  member("GET", "/v1/cloud/chats/:sessionId/messages/:messageId/files/:index", "tenant_access", "cloud_chat.attachment.download", "remote_session.execution", "remote_session", "sessionId"),
+  member("GET", "/v1/cloud/chats/computers", "tenant_read", "cloud_chat.computer.list", "computer.access", "remote_device", null),
+  member("GET", "/v1/cloud/chats/:sessionId/computer", "tenant_read", "cloud_chat.computer.read", "computer.access", "remote_session", "sessionId"),
+  member("PUT", "/v1/cloud/chats/:sessionId/computer", "tenant_change", "cloud_chat.computer.select", "computer.access", "remote_session", "sessionId"),
+  route("GET", "/v1/internal/cloud-chats/computers", "tenant_read", "cloud_chat.runner.list", "computer.access", "remote_device", null, "handler"),
+  route("POST", "/v1/internal/cloud-chats/execute", "tenant_job", "cloud_chat.runner.execute", "computer.execution", "computer_command", null, "handler", { jobOutcome: "The Computer runner reports the outcome through POST /v1/computer-commands/:id/complete." }),
+  route("POST", "/v1/internal/cloud-chats/chat/completions", "tenant_external", "cloud_chat.model.invoke", "remote_session.execution", "remote_session", null, "handler", { external: "Member-authorized model gateway" }),
+  route("POST", "/v1/internal/cloud-chats/mcp", "tenant_external", "cloud_chat.connector.read", "remote_session.execution", "remote_session", null, "handler", { external: "Member-authorized read-only connector" }),
   alias("ALL", "/v1/codemode-scripts", "workflow.alias.proxy", "One-release alias re-dispatched through app.fetch to /v1/workflows; the destination records."),
   alias("ALL", "/v1/codemode-scripts/*", "workflow.alias_subpath.proxy", "One-release alias re-dispatched through app.fetch to /v1/workflows/*; the destination records."),
   alias("ALL", "/v1/programs/*", "program.alias.proxy", "One-release alias re-dispatched through app.fetch to /v1/workflows/*; the destination records."),

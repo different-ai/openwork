@@ -1,4 +1,9 @@
-import { useState, type ReactNode } from "react"
+import { useRef, useState, type ReactNode } from "react"
+import { SquarePen } from "lucide-react"
+import { NewTaskComposer } from "../domains/session/chat/new-task-composer"
+import { useStartCloudRun } from "../domains/session/chat/use-start-cloud-run"
+import { CloudRunComputerPicker, type CloudRunComputerChoice } from "../domains/session/chat/cloud-run-control"
+import { useComposerStateStore } from "../domains/session/surface/composer-state-store"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { LockKeyhole } from "lucide-react"
 import { useSearchParams } from "react-router"
@@ -206,6 +211,35 @@ function CloudChatWebAccess({ org, scope, client, signOut }: { org: string; scop
   return <SidebarProvider className="h-dvh overflow-hidden"><CloudChatLayout org={org} scope={scope} client={client} /></SidebarProvider>
 }
 
+function NewWebChat({ org, scope, client, onOpen }: { org: string; scope: string; client: DenClient; onOpen: (key: string) => void }) {
+  const draftKey = JSON.stringify(["new-cloud-chat", scope])
+  const [draft, setDraft] = useState(() => useComposerStateStore.getState().sessions[draftKey]?.draft ?? "")
+  const [computer, setComputer] = useState<CloudRunComputerChoice | null>(null)
+  const [sending, setSending] = useState(false)
+  const dock = useRef<HTMLDivElement>(null)
+  const computers = useOrgFeatureState("computers", { memberScope: scope })
+  const cloud = useStartCloudRun({ draftKey, onOpen: key => { if (dock.current?.isConnected) onOpen(key) } })
+  return (
+    <div className="mx-auto flex h-full w-full max-w-[640px] flex-col gap-6 px-4 pt-[min(16vh,9rem)] sm:px-6">
+      <h2 className="text-center text-lg font-medium tracking-tight text-foreground">What do you need done?</h2>
+      <div ref={dock} data-cloud-start-composer="" className="max-lg:mt-auto max-lg:pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        <NewTaskComposer draft={draft} onDraftChange={setDraft} context={null} busy={sending}
+          onRunTask={() => { throw new Error("This chat needs a Cloud connection.") }}
+          cloudThread={{
+            draftKey, running: false, stopping: false, onStop: () => {},
+            computerControl: computers.enabled ? <CloudRunComputerPicker client={client} org={org} scope={scope} selected={computer} busy={sending} onSelect={setComputer} /> : null,
+            async send(turn) {
+              if (computer && !computers.enabled) throw new Error("Computer access changed. Select a computer again.")
+              setSending(true)
+              try { await cloud.start({ ...turn, computerId: computer?.id ?? null }) }
+              finally { setSending(false) }
+            },
+          }} />
+      </div>
+    </div>
+  )
+}
+
 function CloudChatLayout({ org, scope, client }: { org: string; scope: string; client: DenClient }) {
   const [params, setParams] = useSearchParams()
   const { setOpenMobile } = useSidebar()
@@ -230,7 +264,9 @@ function CloudChatLayout({ org, scope, client }: { org: string; scope: string; c
   useFollowRemoteThread(start, null, null)
   const entry = useRemoteThread(threadKey)
   const opened = start && entry?.start.cloudChat && entry.organizationId === org ? start.key : null
-  const navigation = { scope, verifiedCloudChat: start, openParent: () => setParams({}) }
+  const newChat = () => { setOpenMobile(false); setParams({}) }
+  const openChat = (key: string) => { setOpenMobile(false); setParams({ chat: key.slice("cloud:".length) }) }
+  const navigation = { scope, verifiedCloudChat: start, openParent: newChat }
   const unavailable = chat.error instanceof DenApiError && [403, 404].includes(chat.error.status)
 
   return (
@@ -238,10 +274,10 @@ function CloudChatLayout({ org, scope, client }: { org: string; scope: string; c
       <Sidebar>
         <SidebarContent>
           <nav aria-label="Cloud chats">
-            <CloudChats standalone activeId={threadKey ? remoteSessionRouteId(threadKey) : null} onOpen={(key) => {
-              setOpenMobile(false)
-              setParams({ chat: key.slice("cloud:".length) })
-            }} />
+            <div className="px-2 pt-2">
+              <Button variant="ghost" size="sm" className="w-full justify-start" onClick={newChat}><SquarePen aria-hidden="true" />New session</Button>
+            </div>
+            <CloudChats standalone activeId={threadKey ? remoteSessionRouteId(threadKey) : null} onOpen={openChat} />
           </nav>
         </SidebarContent>
       </Sidebar>
@@ -251,9 +287,10 @@ function CloudChatLayout({ org, scope, client }: { org: string; scope: string; c
           {opened ? <RemoteSessionHeader key={opened} threadKey={opened} navigation={navigation} /> : <h1 className="text-sm font-medium">Cloud chats</h1>}
         </header>
         <div className="min-h-0 flex-1">
-          {opened ? <RemoteSessionSurface key={opened} threadKey={opened} navigation={navigation} /> : (
+          {selected === null ? <NewWebChat org={org} scope={scope} client={client} onOpen={openChat} />
+            : opened ? <RemoteSessionSurface key={opened} threadKey={opened} navigation={navigation} /> : (
             <div className="mx-auto max-w-3xl px-6 py-8 text-sm text-muted-foreground">
-              {selected === null ? "Open a chat or start a new one from Cloud chats." : !sessionId || unavailable ? (
+              {!sessionId || unavailable ? (
                 <p role="status">This Cloud chat isn’t available. Choose another chat.</p>
               ) : chat.isError ? (
                 <div className="flex items-center gap-3">

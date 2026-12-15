@@ -184,6 +184,9 @@ importers:
       '@openwork/artifacts':
         specifier: workspace:*
         version: link:../../packages/artifacts
+      '@openwork/automations':
+        specifier: workspace:*
+        version: link:../../packages/automations
       '@openwork/browser-tabs':
         specifier: workspace:*
         version: link:../../packages/browser-tabs

@@ -4503,7 +4503,7 @@ export function SessionRoute() {
         </WorkspaceProvider>,
       } : undefined}
       primarySlot={activityRouteActive ? <ActivityPage onTrySkill={trySkillInNewSession} /> : remoteTaskRouteActive && remoteThreadKey ? (
-        <RemoteSessionSurface key={remoteThreadKey} threadKey={remoteThreadKey} navigation={remoteHelperNavigation} />
+        <RemoteSessionSurface key={remoteThreadKey} threadKey={remoteThreadKey} navigation={{ ...remoteHelperNavigation, cloudFiles: newTaskComposerContext }} />
       ) : standingChatSlot ?? (pendingConversation ? <PendingConversationView conversation={pendingConversation} composer={newTaskComposerContext} /> : appsRouteActive ? (
         <WorkspaceProvider
           client={opencodeClient}

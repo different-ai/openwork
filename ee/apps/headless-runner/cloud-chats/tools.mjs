@@ -37,6 +37,13 @@ export function computerPlugin(bindings) {
   return Plugin.define({
     id: "openwork-chat-computer",
     async setup(ctx) {
+      await ctx.session.hook("context", event => {
+        for (const message of event.messages) {
+          const text = message.metadata?.openworkPromptContext
+          if (message.role !== "user" || typeof text !== "string" || !Array.isArray(message.content)) continue
+          message.content = [...message.content, { type: "text", text }]
+        }
+      })
       await ctx.permission.hook("evaluate", (event) => {
         if (event.metadata?.openworkChatComputer === true && event.effect === "allow") event.effect = "ask"
       })
@@ -54,6 +61,9 @@ export function computerPlugin(bindings) {
               if (!parsed.success) throw new Error("Invalid computer tool arguments. Use the tool's declared fields and absolute shared paths.")
               const call = parsed.data
               const { sessionID, messageID, agent, id, signal } = context
+              if (agent === "plan" && !["read", "glob", "grep"].includes(call.tool)) {
+                throw new Error("Plan is read-only. Switch to Build to make changes or run commands.")
+              }
               signal.throwIfAborted()
               const rootID = await rootSessionID(ctx.session, sessionID, signal)
               const { computerId, revision, label } = await bindings.get(rootID)

@@ -24,8 +24,12 @@ test("a signed-in member finds a Web chat and continues it without making a loca
     evidence.recordAssertionEvidence("The selected chat has the Web session ID", "Cloud chat ses_planning", url.includes("remote:cloud:ses_planning"));
     await user.screenshot();
   });
-  await step("the same cloud computer answers a follow-up", async () => {
-    await user.type({ label: "Follow up" }, "Leave the time open for now.");
+  await step("the regular composer sends a follow-up in the Cloud chat", async () => {
+    await user.see("composer");
+    const editors = await probe.dom("[data-remote-session-surface] [data-composer-editor][contenteditable=true]");
+    expect(editors.elements).toHaveLength(1);
+    evidence.recordAssertionEvidence("One regular composer is ready in this chat", `${editors.elements.length} rich editor`, editors.elements.length === 1);
+    await user.type("composer", "Leave the time open for now.");
     await user.press("Enter");
     await user.see({ text: "I’ll leave the departure time open until the team confirms." }, { timeoutMs: 20_000 });
     await user.see({ text: answer });

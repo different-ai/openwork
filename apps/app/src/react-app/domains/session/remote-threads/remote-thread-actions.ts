@@ -1,4 +1,5 @@
 import type { RemoteSessionAnswerInput } from "@openwork/types/automations"
+import type { CloudChatTurn } from "@openwork/types/den/remote-sessions"
 
 import { createDenClient, DenApiError, readDenSettings } from "@/app/lib/den"
 import {
@@ -79,7 +80,13 @@ export async function readRemoteThread(entry: RemoteThreadEntry, input: { limit:
   }
 }
 
-export async function sendRemoteFollowUp(entry: RemoteThreadEntry, prompt: string, messageId?: string, expectedBindingRevision?: string | null): Promise<Failure | null> {
+export async function sendRemoteFollowUp(
+  entry: RemoteThreadEntry,
+  prompt: string,
+  messageId?: string,
+  expectedBindingRevision?: string | null,
+  extra?: Omit<CloudChatTurn, "prompt">,
+): Promise<Failure | null> {
   const location = remoteThreadLocation(entry)
   if (!location) return { code: "not_started", message: "Wait for the computer to start the task, then send your follow-up.", retryable: true }
   if (location.cloudChat && expectedBindingRevision === undefined) {
@@ -89,7 +96,13 @@ export async function sendRemoteFollowUp(entry: RemoteThreadEntry, prompt: strin
     const sentId = messageId || remoteFollowUpMessageId()
     const payload = await call(entry, "send", {
       ...location, prompt, messageId: sentId,
-      ...(location.cloudChat ? { expectedBindingRevision } : {}),
+      ...(location.cloudChat ? {
+        expectedBindingRevision,
+        ...(extra?.files?.length ? { files: extra.files } : {}),
+        ...(extra?.promptContext ? { promptContext: extra.promptContext } : {}),
+        ...(extra?.model ? { model: extra.model } : {}),
+        ...(extra?.agent ? { agent: extra.agent } : {}),
+      } : {}),
     })
     if (remotePendingRequestId(payload)) return { code: "desktop_request_pending", message: "The computer hasn't confirmed your follow-up yet. Check the conversation before sending it again.", retryable: false }
     const error = remoteActionError(payload)

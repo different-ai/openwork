@@ -63,7 +63,7 @@ test("only the approved arguments reach Den; no redirect, credentials, or metada
   const { tools } = await setup(env, async (url, init) => {
     assert.ok(approved)
     assert.equal(url, `${env.OPENWORK_CHAT_DEN_URL}/v1/internal/cloud-chats/mcp`)
-    assert.equal(init.redirect, "error")
+    assert.equal(init.redirect, "manual")
     assert.equal(init.headers.authorization, `Bearer ${env.OPENWORK_CHAT_DEN_TOKEN}`)
     assert.equal(init.headers["x-openwork-chat-owner"], owner)
     assert.deepEqual(JSON.parse(init.body), { action: "call", ...args })
@@ -71,6 +71,7 @@ test("only the approved arguments reach Den; no redirect, credentials, or metada
   }, async (input) => {
     assert.deepEqual(input.source, { type: "tool", messageID: context.messageID, id: context.id })
     assert.deepEqual(input.resources, [args.name])
+    assert.ok(input.metadata.description.includes(JSON.stringify(args.arguments)))
     approved = true
   })
   const output = await tools.get("cloud_connector_read").execute({ ...args, owner: "ignored" }, context)

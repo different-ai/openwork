@@ -62,7 +62,7 @@ export function CloudChatComputerPicker({ selection, busy, unreachable }: {
   unreachable: boolean
 }) {
   if (!selection.target) return null
-  return <CloudChatComputerMenu key={JSON.stringify([selection.target.scope, selection.target.sessionId])}
+  return <CloudChatComputerMenu key={JSON.stringify([selection.target.org, selection.target.scope, selection.target.sessionId])}
     {...selection.target} binding={selection.binding} busy={busy} unreachable={unreachable} />
 }
 
@@ -140,7 +140,7 @@ export function CloudChatComputerMenu({ client, org, scope, sessionId, binding, 
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-4">
+    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5">
       <DropdownMenu onOpenChange={open => { if (open && !change.isPending) void refresh() }}>
         <DropdownMenuTrigger render={<Button
           variant="ghost"
@@ -157,7 +157,7 @@ export function CloudChatComputerMenu({ client, org, scope, sessionId, binding, 
           {status ? <span className="shrink-0 text-xs">{status}</span> : null}
           <ChevronDown aria-hidden="true" />
         </DropdownMenuTrigger>
-        <DropdownMenuContent aria-label="Computer" className={cn(COMPACT_MENU_CONTENT_CLASS, "w-64 min-w-0 max-w-(--available-width)")}>
+        <DropdownMenuContent side="top" aria-label="Computer" className={cn(COMPACT_MENU_CONTENT_CLASS, "w-64 min-w-0 max-w-(--available-width)")}>
           {queryError ? (
             <>
               <p role="alert" className="px-2 py-1.5 text-xs text-muted-foreground">{locked ? blockedReason : "Couldn’t verify the available computers."}</p>

@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import type {
   HeadlessThread,
+  HeadlessThreadFile,
   HeadlessThreadMessage,
   HeadlessThreadMessagePart,
   HeadlessThreadSnapshot,
@@ -79,8 +80,7 @@ const messageSchema = z
       })
       .passthrough(),
     parts: z.array(partSchema),
-  })
-  .passthrough();
+  });
 
 const todoSchema = z
   .object({
@@ -103,7 +103,7 @@ export const threadSnapshotSchema = z.object({
 });
 
 export type SessionWire = z.infer<typeof sessionSchema>;
-export type MessageWire = z.infer<typeof messageSchema>;
+export type MessageWire = z.infer<typeof messageSchema> & { files?: HeadlessThreadFile[] };
 type PartWire = z.infer<typeof partSchema>;
 type TodoWire = z.infer<typeof todoSchema>;
 
@@ -176,6 +176,7 @@ export function toThreadMessage(message: MessageWire): HeadlessThreadMessage {
       cost: message.info.cost ?? 0,
     } : null,
     parts: message.parts.map(toPart),
+    ...(message.info.role === "user" && message.files?.length ? { files: message.files } : {}),
   };
 }
 

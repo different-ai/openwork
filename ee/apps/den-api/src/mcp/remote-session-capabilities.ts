@@ -23,11 +23,15 @@ import {
   type DesktopRunnerInventory,
 } from "@openwork/types/automations"
 import {
+  cloudChatAgentSchema,
+  cloudChatFilesSchema,
   cloudChatSelectionSchema,
   cloudChatSessionIdSchema,
+  cloudChatTurnSchema,
   cloudRunSchema,
   remoteSessionAttachRequestSchema,
   type BoundRemoteSession,
+  type CloudChatFileInfo,
   type MemberSessionListResponse,
   type RemoteSessionAttachRequest,
 } from "@openwork/types/den/remote-sessions"
@@ -157,10 +161,14 @@ const sendBodySchema = z.object({
   originWorkspaceId: z.string().trim().min(1).max(240).optional(),
 })
 
-export const cloudChatSendRequestSchema = sendBodySchema.pick({ prompt: true, model: true }).extend({
+export const cloudChatSendRequestSchema = sendBodySchema.pick({ model: true }).extend({
+  prompt: cloudChatTurnSchema.shape.prompt,
+  promptContext: cloudChatTurnSchema.shape.promptContext,
   sessionId: cloudChatSessionIdSchema,
   messageId: cloudRunSchema.shape.messageId.optional(),
   expectedBindingRevision: cloudChatSelectionSchema.shape.revision.optional(),
+  files: cloudChatFilesSchema.optional(),
+  agent: cloudChatAgentSchema.optional(),
 })
 const cloudChatSendBodySchema = cloudChatSendRequestSchema.required({ messageId: true })
 
@@ -1480,44 +1488,53 @@ function newTaskSentToExistingSessionHint(action: RemoteSessionAction, body: unk
 
 const cloudChatPromptReceiptSchema = z.union([
   z.object({ alreadyPresent: z.literal(true) }),
-  z.object({ data: z.object({ id: z.string(), sessionID: z.string().optional() }) }),
+  z.object({ data: z.object({ id: cloudRunSchema.shape.messageId, sessionID: cloudChatSessionIdSchema.optional() }) }),
 ])
-const cloudChatConflictSchema = z.object({
-  error: z.string().max(100).regex(/^[a-z][a-z0-9_]*$/),
-  message: z.string().max(500).optional(),
-})
+const cloudChatConflictSchema = z.object({ error: z.string().max(100) })
+const cloudChatConflictMessages = new Map([
+  ["binding_changed", "The Computer selection changed. Refresh and try again."],
+  ["cloud_run_busy", "Wait for the current turn to finish before sending another message."],
+  ["cloud_run_message_conflict", "This message ID belongs to a different Cloud run request."],
+  ["cloud_run_outcome_unknown", "Cloud chat did not confirm this turn. It may have started and will not be sent again."],
+  ["model_not_available", "That model is not available for Cloud chats."],
+])
 
 async function sendCloudChatTurn(input: RemoteSessionExecuteInput, body: unknown, deps: RemoteSessionExecuteDeps) {
   const parsed = cloudChatSendBodySchema.safeParse(body)
   if (!parsed.success) {
-    return errorResult({ error: "invalid_capability_arguments", message: "Cloud chat sends require a valid sessionId, messageId and prompt.", retryable: false })
+    return errorResult({ error: "invalid_capability_arguments", message: "Cloud chat sends require a valid sessionId, messageId, prompt and composer options.", retryable: false })
+  }
+  const { organizationId, userId, signal } = input
+  if (!(await deps.getOpenWorkWebAccess(organizationId, { userId })).hasAccess) {
+    return errorResult({ error: OPENWORK_WEB_ACCESS_REQUIRED_CODE, message: OPENWORK_WEB_ACCESS_REQUIRED_MESSAGE, retryable: false })
   }
   const { sessionId, messageId } = parsed.data
   const identity = { target: "cloud", sessionId, messageId }
   if (!deps.sendCloudChatTurn) {
     return errorResult({ ...identity, error: "cloud_not_available", message: "Cloud chats are not configured on this deployment.", retryable: false })
   }
-  const { organizationId, userId, signal } = input
   const response = await deps.sendCloudChatTurn({ organizationId, userId, signal }, parsed.data)
   if (response.status === 404) {
     await response.body?.cancel()
     return errorResult({ ...identity, error: "unknown_session", message: "Cloud chat not found.", retryable: false })
   }
-  const payload: unknown = await response.json().catch(() => null)
   if (response.status === 409) {
-    const conflict = cloudChatConflictSchema.safeParse(payload)
+    const conflict = cloudChatConflictSchema.safeParse(await response.json().catch(() => null))
+    const code = conflict.data?.error ?? "cloud_chat_conflict"
+    const message = cloudChatConflictMessages.get(code)
     return errorResult({
       ...identity,
-      error: conflict.data?.error ?? "cloud_chat_conflict",
-      message: conflict.data?.message ?? "The Cloud chat could not accept this turn.",
+      error: message ? code : "cloud_chat_conflict",
+      message: message ?? "The Cloud chat could not accept this turn.",
       retryable: false,
     })
   }
-  if (response.status === 400) {
+  if (!response.ok) await response.body?.cancel()
+  if (response.status === 400 || response.status === 413) {
     return errorResult({ ...identity, error: "invalid_capability_arguments", message: "The Cloud chat could not accept this prompt.", retryable: false })
   }
   if (response.ok) {
-    const receipt = cloudChatPromptReceiptSchema.safeParse(payload)
+    const receipt = cloudChatPromptReceiptSchema.safeParse(await response.json().catch(() => null))
     if (receipt.success && "alreadyPresent" in receipt.data) {
       return jsonResult({ ...identity, state: "accepted", alreadyPresent: true })
     }
@@ -1540,8 +1557,9 @@ async function executeRemoteSession(
     })
   }
 
-  const schema = input.cloudOnly && input.action === "send" ? cloudChatSendRequestSchema : BODY_SCHEMAS[input.action]
-  const parsedBody = schema.safeParse(normalizeToolBody(input.body) ?? {})
+  const normalizedBody = normalizeToolBody(input.body) ?? {}
+  if (input.cloudOnly && input.action === "send") return sendCloudChatTurn(input, normalizedBody, deps)
+  const parsedBody = BODY_SCHEMAS[input.action].safeParse(normalizedBody)
   if (!parsedBody.success) {
     return errorResult({
       error: "invalid_capability_arguments",
@@ -1650,8 +1668,6 @@ async function executeRemoteSession(
   }
 
   if (desktop) return executeDesktopSessionAction(input, parsedBody.data, desktop.session, desktop.runner, deps)
-
-  if (input.cloudOnly && input.action === "send") return sendCloudChatTurn(input, parsedBody.data, deps)
 
   if (input.action === "create") {
     const body = createBodySchema.parse(parsedBody.data)
@@ -1890,6 +1906,9 @@ async function executeRemoteSession(
       text: message.text.slice(0, READ_MESSAGE_TEXT_LIMIT),
       toolCalls: message.toolCalls.map((tool) => ({ id: tool.partId, name: tool.name, status: tool.status })),
       parts: cloudTranscriptParts(message, READ_MESSAGE_TEXT_LIMIT),
+      ...(input.cloudOnly && message.role === "user" && message.files?.length
+        ? { files: message.files.map(({ name, mime }): CloudChatFileInfo => ({ name, mime })) }
+        : {}),
     })))
     const cloudStatus = snapshot.status.type === "idle" ? "idle" : pending ? "waiting" : "running"
     if (!body.messageId && !input.cloudOnly) {

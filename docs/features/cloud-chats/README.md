@@ -6,9 +6,15 @@
 
 Desktop and Web use Den's chat directory and the same native session ID. Den authenticates membership and derives the owner from the organization and user. Only the server knows the private chat cell address and service token. Each owner has a SQLite-backed Durable Object running `@opencode/sdk/workerd` 2.4.3. The `/cloud-chats` Web route skips the workspace boot path. The normal Web gateway and unmarked remote tasks are unchanged.
 
-In **New session**, choose **Run in Cloud** instead of **This device**, then send a text prompt. Local attachments, local commands and workspace references stay local. **No computer** is the default. After acceptance you can close Desktop and continue from **Cloud chats** on Web.
+In **New session**, choose **Run in Cloud** instead of **This device**. The same editor handles the first message, follow-ups, split view and Web. **No computer** is the default. On Web, choose **New session** to start without naming a chat first. After acceptance you can close Desktop and continue on Web.
+
+Attach files with the plus menu, paste or drop. Files stay in the draft until send. A workspace file picked with `@` needs confirmation before its contents leave the workspace. Typing a path in plain text grants no access. Each turn accepts up to 20 files totaling 20 MiB. Files belong to the private chat, not to a Computer. Click a file in the transcript to download the original after reopening the chat. Large files are stored in chunks and the model receives a bounded preview where available. Word, PowerPoint, Excel and text-based PDF previews are not full document editors. Binary and image understanding depends on the selected model.
+
+Cloud offers Build and read-only Plan, the configured Cloud model, selected Library skills and supported read-only connectors. The picker does not list local credentials, local commands or device-only agents. Only one turn can run at a time; there is no Cloud queue or steering while a turn is active.
 
 ![Run in Cloud in the Desktop composer with no Computer selected](./cloud-chats.png)
+
+![A new file attached to the same chat in the Web composer](./web-composer.png)
 
 ![The same chat on Web after a full reload, with both runs in history](./reopened.png)
 
@@ -20,7 +26,11 @@ To allow a personal Computer, use **Settings → Devices** and explicitly allow 
 
 ![Choosing a Computer independently of where the chat is stored](./computer-picker.png)
 
-![A one-time read asks for the target and path](./read-approval.png)
+Approval appears inside the composer. The request names the Computer and path, with **Deny** and **Allow once**. The decision applies only to the current request.
+
+![A one-time read in the Cloud composer](./read-approval.png)
+
+[Approval at phone width](./read-approval-mobile.png)
 
 ## Run locally on Apple silicon
 
@@ -65,10 +75,10 @@ From `apps/server`, set `NODE_PATH` to the isolated SDK's `node_modules`, `WORKE
 ```sh
 C=../../ee/apps/headless-runner/cloud-chats
 OPENWORK_CHAT_BRIDGE_LIVE=1 OPENWORK_CHAT_REGISTERED_LIVE=1 node --conditions=development --import tsx --test --test-concurrency=1 "$C"/*.test.mjs
-node --conditions=development --import tsx --test "$C/integration.mjs"
+node --conditions=development --import tsx --test --test-concurrency=1 "$C/integration.mjs" "$C/attachments-integration.mjs"
 ```
 
-`integration.mjs` uses a deterministic model and verifies restarts, retries, actor isolation, immutable history, different guest files at the same path, denial and revocation while waiting for approval. The registered test Computer uses a disposable runner identity and a real sandbox read through Den. `browser-proof.mjs --help` describes the separate two-profile test. Use `--native-composer` to submit in Desktop, close that profile, follow up on Web, reload and compare message IDs and run history. This exercises the Desktop renderer in headless Chrome, not packaged Electron. The UI spec in `evals/proofs` uses fixture responses for Cloud chat calls.
+`integration.mjs` uses a deterministic model and verifies restarts, retries, actor isolation, immutable history, different guest files at the same path, denial and revocation while waiting for approval. The registered test Computer uses a disposable runner identity and a real sandbox read through Den. `browser-proof.mjs --help` describes the separate two-profile test. Use `--native-composer --files` to send a file from Desktop, close that profile, send a second file from Web, reload and compare message IDs, run history and downloaded bytes. `attachments-integration.mjs` also checks text, CSV, Markdown and Word content in the model request, file isolation, changed-payload retries, large binary attachments and recovery after a workerd restart. This exercises the Desktop renderer in headless Chrome, not packaged Electron. The UI spec in `evals/proofs` uses fixture responses for Cloud chat calls.
 
 ## Service boundaries and rollback
 

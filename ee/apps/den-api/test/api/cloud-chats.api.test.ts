@@ -204,7 +204,7 @@ test("the picker requires the signed-in member's Web seat", async () => {
   for (const result of [
     await other("GET", path), await other("POST", path, chat),
     await other("GET", computersPath), await other("GET", bindingPath), await other("PUT", bindingPath, selection),
-    await other("POST", actionPath("read"), explicit), await other("POST", actionPath("send"), { ...explicit, prompt: followUp.text }),
+    await other("POST", actionPath("read"), explicit), await other("POST", actionPath("send"), { ...explicit, messageId: followUp.id, prompt: followUp.text }),
     await other("POST", actionPath("stop"), explicit), await other("POST", actionPath("answer"), answer),
     await other("POST", actionPath("status"), statusBody),
   ]) {

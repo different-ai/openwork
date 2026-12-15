@@ -1,4 +1,6 @@
 import { createHeadlessThreadClient } from "@openwork/headless-threads"
+import { cloudDocumentText } from "./cloud-document-text.js"
+import { CLOUD_CHAT_MAX_FILES } from "@openwork/types/den/remote-sessions"
 import type { RemoteSessionExecuteDeps, RemoteSessionRuntime, RemoteSessionThreadClient } from "../mcp/remote-session-capabilities.js"
 
 type Scope = { organizationId: string; userId: string }
@@ -33,14 +35,15 @@ function ownerKey({ organizationId, userId }: Scope): string | null {
   return id.test(organizationId) && id.test(userId) ? `${organizationId}:${userId}` : null
 }
 
-async function requestCell(config: CellConfig, owner: string, path: string, init?: RequestInit): Promise<Response> {
-  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+async function requestCell(config: CellConfig, owner: string, path: string, init?: RequestInit, accept = "application/json"): Promise<Response> {
+  const transfer = path.endsWith("/prompt") || path.startsWith("/files/")
+  const timeout = AbortSignal.timeout(transfer ? 90_000 : REQUEST_TIMEOUT_MS)
   const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout
   try {
     const response = await fetch(`${config.origin}${path}`, {
       method: init?.method ?? "GET",
       headers: {
-        Accept: "application/json",
+        Accept: accept,
         Authorization: `Bearer ${config.token}`,
         "X-OpenWork-Chat-Owner": owner,
         ...(init?.body == null ? {} : { "Content-Type": "application/json" }),
@@ -61,15 +64,17 @@ export async function chatCellRequest(scope: Scope, path: string, init?: Request
   const method = init?.method ?? "GET"
   const sessionPath = /^\/(binding|runs)\/ses_[a-zA-Z0-9]{1,236}$/.exec(path)
   const read = method === "GET" && (path === "/computers" || sessionPath !== null)
+  const downloadPath = /^\/files\/ses_[a-zA-Z0-9]{1,236}\/msg_[a-zA-Z0-9_-]{1,236}\/(0|[1-9][0-9]*)$/.exec(path)
+  const download = method === "GET" && downloadPath?.[0] === path && Number(downloadPath[1]) < CLOUD_CHAT_MAX_FILES
   const bind = method === "PUT" && sessionPath?.[1] === "binding"
   const prompt = method === "POST" && /^\/api\/session\/ses_[a-zA-Z0-9]{1,236}\/prompt$/.test(path)
-  if (!read && !bind && !prompt) {
+  if (!read && !download && !bind && !prompt) {
     return Response.json({ error: "invalid_cloud_chat_request" }, { status: 400 })
   }
   const config = cellConfig()
   const owner = ownerKey(scope)
   if (!config || !owner) return Response.json(NOT_CONFIGURED, { status: 503 })
-  return requestCell(config, owner, path, init)
+  return requestCell(config, owner, path, init, download ? "*/*" : undefined)
 }
 
 function threadClient(config: CellConfig, owner: string): RemoteSessionThreadClient {
@@ -95,13 +100,14 @@ export function chatCellDeps(deps: RemoteSessionExecuteDeps): RemoteSessionExecu
   return {
     ...deps,
     cloudAvailable: () => cellConfig() !== null,
-    async sendCloudChatTurn(scope, { sessionId, messageId, prompt, expectedBindingRevision, model }) {
+    async sendCloudChatTurn(scope, { sessionId, messageId, prompt, expectedBindingRevision, model, files, agent, promptContext }) {
       if (model && (model.providerId !== "openwork" || model.modelId !== cellConfig()?.modelId || model.variant !== undefined)) {
         return Response.json({ error: "model_not_available", message: "That model is not available for Cloud chats." }, { status: 409 })
       }
+      const documentText = files?.length ? await cloudDocumentText(files, scope.signal) : undefined
       return chatCellRequest(scope, `/api/session/${sessionId}/prompt`, {
         method: "POST",
-        body: JSON.stringify({ id: messageId, text: prompt, expectedBindingRevision }),
+        body: JSON.stringify({ id: messageId, text: prompt, expectedBindingRevision, files, agent, documentText, promptContext }),
         signal: scope.signal,
       })
     },

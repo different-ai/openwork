@@ -1,6 +1,7 @@
 import { COMPUTER_TOOL_CALL_MAX_BYTES } from "@openwork/types/den/computers"
 import { Hono, type Env, type MiddlewareHandler } from "hono"
 import { bodyLimit } from "hono/body-limit"
+import { attributeAuditRequest, auditServiceAttribution } from "../../audit/request-capture.js"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
 import { cloudChatComputerCallSchema, dispatchChatComputer, listChatComputers } from "../../computers/cloud-chat-dispatch.js"
@@ -32,6 +33,11 @@ function requireCloudActor(needsComputer = false): MiddlewareHandler<CloudServic
     const result = await authorizeCloudActor(c.req.raw.headers, needsComputer).catch(() => null)
     if (!result) return unavailable()
     if (!("actor" in result)) return json(result.payload, result.status)
+    const audited = await attributeAuditRequest(c, {
+      organizationId: result.actor.organizationId,
+      ...auditServiceAttribution("cloud-chats", null, { memberId: result.actor.memberId }),
+    })
+    if (!audited.ok) return audited.response
     c.set("cloudActor", result.actor)
     await next()
   }

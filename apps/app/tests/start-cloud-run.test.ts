@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import type { CloudChatBinding } from "@openwork/types/den/remote-sessions"
+import type { CloudChatBinding, CloudChatTurn } from "@openwork/types/den/remote-sessions"
 import { createCloudRunStarter } from "../src/react-app/domains/session/chat/use-start-cloud-run"
 
 const emptyBinding: CloudChatBinding = { computerId: null, revision: null, label: null, folder: null }
@@ -46,7 +46,7 @@ function fixture() {
     },
   }
   return {
-    run: (prompt: string, computerId: string | null = null, scope = "member-a") => start({ client, organizationId: "org", scope, draftKey: "draft", isCurrent: () => current }, { prompt, computerId }),
+    run: (prompt: string, computerId: string | null = null, scope = "member-a", extra?: Omit<CloudChatTurn, "prompt">) => start({ client, organizationId: "org", scope, draftKey: "draft", isCurrent: () => current }, { prompt, computerId, ...extra }),
     creates, sends, selections,
     reads: () => reads,
     accepted: () => sendsAccepted,
@@ -115,6 +115,50 @@ test("an unconfirmed turn can be retried only with its original IDs and revision
   expect(f.sends[0]).toEqual(f.sends[1])
   expect(f.sends[1]?.expectedBindingRevision).toBe("revision-a")
   expect(f.accepted()).toBe(1)
+})
+
+test("an identical attachment, agent, and model retain the first send IDs after an ambiguous response", async () => {
+  const f = fixture()
+  const prompt = "Read the attached notes"
+  const data = "bm90ZXM="
+  const name = "notes.txt"
+  const mime = "text/plain"
+  const providerId = "openwork"
+  const modelId = "configured-model"
+  const extra: Omit<CloudChatTurn, "prompt"> = { files: [{ name, mime, data }], agent: "plan", model: { providerId, modelId } }
+  f.wrongReceipt(true)
+  await expect(f.run(prompt, "laptop", "member-a", extra)).rejects.toThrow("Couldn’t confirm your message")
+  f.wrongReceipt(false)
+  await f.run(prompt, "laptop", "member-a", { model: { modelId, providerId }, agent: "plan", files: [{ data, mime, name }] })
+  expect(f.creates).toHaveLength(1)
+  expect(f.sends).toEqual([
+    { sessionId: f.creates[0]?.sessionId, cloudChat: true, messageId: expect.stringMatching(/^msg_[a-f0-9]{32}$/), prompt, ...extra, expectedBindingRevision: "revision-a" },
+    f.sends[0],
+  ])
+  expect(f.accepted()).toBe(1)
+})
+
+test("changed attachment bytes, metadata, order, or selections use new first send IDs", async () => {
+  const f = fixture()
+  const a = { name: "a.txt", mime: "text/plain", data: "YQ==" }
+  const b = { name: "b.txt", mime: "text/plain", data: "Yg==" }
+  const extra: Omit<CloudChatTurn, "prompt"> = { files: [a, b], agent: "plan", model: { providerId: "openwork", modelId: "configured-model" } }
+  const variants: Array<[Omit<CloudChatTurn, "prompt">, string | null]> = [
+    [extra, null],
+    [{ ...extra, files: [{ ...a, data: "Yw==" }, b] }, null],
+    [{ ...extra, files: [{ ...a, name: "renamed.txt" }, b] }, null],
+    [{ ...extra, files: [{ ...a, mime: "text/markdown" }, b] }, null],
+    [{ ...extra, files: [b, a] }, null],
+    [{ ...extra, agent: "build" }, null],
+    [{ ...extra, model: { providerId: "openwork", modelId: "other-model" } }, null],
+    [extra, "laptop"],
+  ]
+  f.wrongReceipt(true)
+  for (const [turn, computerId] of variants) {
+    await expect(f.run("Read the attached notes", computerId, "member-a", turn)).rejects.toThrow("Couldn’t confirm your message")
+  }
+  expect(new Set(f.creates.map(chat => chat.sessionId)).size).toBe(variants.length)
+  expect(new Set(f.sends.map(send => send.messageId)).size).toBe(variants.length)
 })
 
 test("a different account cannot use the retry IDs or open the original account’s accepted chat", async () => {

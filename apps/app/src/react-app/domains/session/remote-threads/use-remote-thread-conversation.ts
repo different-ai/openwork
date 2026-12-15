@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { UIMessage } from "ai"
+import type { CloudChatFileInfo, CloudChatTurn } from "@openwork/types/den/remote-sessions"
 import { readDenSettings } from "@/app/lib/den"
 import { t } from "@/i18n"
 
@@ -14,7 +15,8 @@ import {
   type RemoteThreadEntry,
 } from "./remote-thread-store"
 import { remoteThreadView } from "./remote-thread-view"
-import { getVerifiedDenIdentity, useDenAuth } from "@/react-app/kernel/den-auth-context"
+import { cloudTurnDigest } from "../chat/use-start-cloud-run"
+import { getVerifiedDenIdentity, subscribeVerifiedDenIdentity, useDenAuth } from "@/react-app/kernel/den-auth-context"
 import { remoteSessionRouteId } from "@/lib/remote-session-route"
 import { cloudSessionDraftScope, getSessionDraft, useSessionDraftState } from "../sync/draft-store"
 import { useDesktopFeature } from "../status/use-desktop-feature"
@@ -50,7 +52,7 @@ export function remoteTailIsStale(
   return (entry.tailUpdatedAt ?? 0) < latestSignal
 }
 
-type FollowUp = { id: string; text: string; createdAt: number }
+type FollowUp = { id: string; text: string; createdAt: number; files?: CloudChatFileInfo[] }
 
 function pendingFollowUps(sent: FollowUp[], page: RemoteTranscriptPage, cloudChat?: boolean): FollowUp[] {
   const delivered = new Set(page.messages.filter((message) => message.role === "user")
@@ -120,8 +122,8 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
   const [sending, setSending] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
-  const latest = useRef({ entry, limit, liveSyncEnabled })
-  latest.current = { entry, limit, liveSyncEnabled }
+  const latest = useRef({ entry, limit, liveSyncEnabled, selection, started: view.started })
+  latest.current = { entry, limit, liveSyncEnabled, selection, started: view.started }
   const reads = useRef<{ inflight: AbortController | null; again: boolean; hasPage: boolean; lastAt: number; mounted: boolean; timer?: number; retryCount: number }>({
     inflight: null,
     again: false,
@@ -321,14 +323,18 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
   const running = view.state === "running"
   const prompt = entry.start.prompt?.trim() ?? ""
   const { activeSince } = entry
+  const cloudSessionId = cloudChat ? entry.start.sessionId ?? undefined : undefined
   const messages = useMemo(() => {
-    const shown = activePage ? remoteTranscriptToUIMessages(activePage.messages, { running: running || view.waitingFor !== null }) : []
+    const options = { running: running || view.waitingFor !== null, cloudSessionId }
+    const shown = activePage ? remoteTranscriptToUIMessages(activePage.messages, options) : []
     const pendingSent = activePage ? pendingFollowUps(sent, activePage, cloudChat) : sent
     return [
       ...(activePage ? shown : prompt ? [userTurn(`${entry.start.key}:prompt`, prompt, activeSince ?? undefined)] : []),
-      ...pendingSent.map((followUp) => userTurn(followUp.id, followUp.text, followUp.createdAt)),
+      ...pendingSent.flatMap(({ id, text, createdAt, files }) => files && cloudSessionId
+        ? remoteTranscriptToUIMessages([{ id, role: "user", text, createdAt, files, completedAt: null, steps: 0, error: null, parts: [] }], options)
+        : [userTurn(id, text, createdAt)]),
     ]
-  }, [activePage, running, view.waitingFor, entry.start.key, prompt, sent, cloudChat, activeSince])
+  }, [activePage, running, view.waitingFor, entry.start.key, prompt, sent, cloudChat, activeSince, cloudSessionId])
 
   useLayoutEffect(() => {
     const element = scroller.current
@@ -359,10 +365,54 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
     clearRemoteFollowUpDraftMessageId(draftScope, entry.start.key)
     const storedDraft = getSessionDraft(draftScope, REMOTE_DRAFT_WORKSPACE, draftSessionId)?.text
     if (draftRevision.current === revision && draftRef.current.trim() === text && (storedDraft === undefined || storedDraft.trim() === text)) setDraft("")
+    recordFollowUp(messageId, text)
+  }
+
+  function recordFollowUp(messageId: string, text: string, files?: CloudChatFileInfo[]) {
     following.current = true
     const sentAt = Date.now()
-    setSent((current) => [...current, { id: cloudChat ? messageId : `follow-up:${sentAt}`, text, createdAt: sentAt }])
+    setSent((current) => [...current, {
+      id: cloudChat ? messageId : `follow-up:${sentAt}`, text, createdAt: sentAt,
+      ...(files?.length ? { files } : {}),
+    }])
     if (cloudChat) void read(true)
+  }
+
+  async function sendCloudTurn(turn: CloudChatTurn): Promise<void> {
+    const { prompt, files, agent, model, promptContext } = turn
+    const accountChanged = () => new Error("Your OpenWork account changed. Return to the original account to retry.")
+    if (!cloudSessionId || !latest.current.started) throw new Error("Wait for the Cloud chat to start, then send your message.")
+    if (!prompt.trim()) throw new Error("Enter a message to send in Cloud.")
+    if (sendInFlight.current) throw new Error("This message is already being sent. Wait for it to finish.")
+    let changed = false
+    const isCurrent = () => !changed && reads.current.mounted && currentScope.current === scopeKey
+      && latest.current.entry.start.key === entry.start.key && accountMatches()
+    if (!isCurrent()) throw accountChanged()
+    const unsubscribe = subscribeVerifiedDenIdentity(() => { if (!accountMatches()) changed = true })
+    sendInFlight.current = true
+    setSending(true)
+    setActionError(null)
+    try {
+      const digest = await cloudTurnDigest(turn)
+      if (!isCurrent()) throw accountChanged()
+      const messageId = remoteFollowUpDraftMessageId(draftScope, entry.start.key, `cloud-turn:${digest}`)
+      const current = latest.current
+      const failure = await sendRemoteFollowUp(current.entry, prompt, messageId, selection?.expectedBindingRevision, { files, agent, model, promptContext })
+      if (!isCurrent()) throw accountChanged()
+      if (failure) {
+        if (failure.code === "binding_changed") void latest.current.selection?.refreshBinding?.()
+        throw new Error(failure.message)
+      }
+      clearRemoteFollowUpDraftMessageId(draftScope, entry.start.key)
+      recordFollowUp(messageId, prompt, files?.map(({ name, mime }) => ({ name, mime })))
+    } catch (error) {
+      if (isCurrent()) setActionError(error instanceof Error ? error.message : "Couldn’t send your message. Try again.")
+      throw error
+    } finally {
+      unsubscribe()
+      sendInFlight.current = false
+      if (reads.current.mounted) setSending(false)
+    }
   }
 
   async function stop() {
@@ -380,6 +430,6 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
 
   return {
     view, page: activePage, transcript, messages, running, readError, read: refresh, limit, setLimit,
-    draft, setDraft, draftRef, sending, stopping, actionError, sendFollowUp, stop, scroller, onScroll,
+    draft, setDraft, draftRef, sending, stopping, actionError, sendFollowUp, sendCloudTurn, stop, scroller, onScroll,
   }
 }

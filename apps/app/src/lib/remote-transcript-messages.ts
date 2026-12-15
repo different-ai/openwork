@@ -1,5 +1,7 @@
 import type { DynamicToolUIPart, UIMessage } from "ai"
 
+import { cloudChatSessionIdSchema, cloudRunSchema } from "@openwork/types/den/remote-sessions"
+
 import { presentOpencodeSessionError } from "@/react-app/domains/session/sync/session-error"
 import { createSessionErrorUIMessage } from "@/react-app/domains/session/sync/usechat-adapter"
 import type { RemoteTranscriptMessage, RemoteTranscriptPart } from "./remote-session-thread"
@@ -68,14 +70,27 @@ function metadata(message: RemoteTranscriptMessage) {
   return Object.keys(opencode).length > 0 ? { metadata: { opencode } } : {}
 }
 
+function userParts(message: RemoteTranscriptMessage, cloudSessionId: string | undefined): UIMessage["parts"] {
+  const files: UIMessage["parts"] = cloudSessionId && message.files && cloudRunSchema.shape.messageId.safeParse(message.id).success
+    ? message.files.flatMap((file, index): UIMessage["parts"] => file ? [{
+      type: "file",
+      filename: file.name,
+      mediaType: file.mime,
+      url: `openwork-cloud-file:${cloudSessionId}/${message.id}/${index}`,
+    }] : [])
+    : []
+  return !message.text.trim() && files.length > 0 ? files : [{ type: "text", text: message.text }, ...files]
+}
+
 export function remoteTranscriptToUIMessages(
   messages: readonly RemoteTranscriptMessage[],
-  options: { running: boolean },
+  options: { running: boolean; cloudSessionId?: string },
 ): UIMessage[] {
+  const cloudSessionId = cloudChatSessionIdSchema.safeParse(options.cloudSessionId).data
   const lastAssistant = messages.findLastIndex((message) => message.role === "assistant")
   return messages.flatMap((message, index): UIMessage[] => {
     if (message.role === "user") {
-      return [{ id: message.id, role: "user", ...metadata(message), parts: [{ type: "text", text: message.text }] }]
+      return [{ id: message.id, role: "user", ...metadata(message), parts: userParts(message, cloudSessionId) }]
     }
     const live = options.running && index === lastAssistant
     const reply: UIMessage = { id: message.id, role: "assistant", ...metadata(message), parts: assistantParts(message, live) }

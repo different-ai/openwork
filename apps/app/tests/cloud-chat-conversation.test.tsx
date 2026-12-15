@@ -2,6 +2,7 @@ import { afterAll, afterEach, expect, jest, mock, spyOn, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act } from "react"
+import type { CloudChatTurn } from "@openwork/types/den/remote-sessions"
 import { createRoot } from "react-dom/client"
 import * as den from "../src/app/lib/den"
 import { DenAuthContext, publishVerifiedDenIdentity } from "../src/react-app/kernel/den-auth-context"
@@ -172,6 +173,93 @@ test("Cloud actions do not poll desktop requests or send across organizations", 
   expect(await sendRemoteFollowUp(entry, "Again", "msg_expected")).toMatchObject({ code: "binding_unverified" })
   expect(await sendRemoteFollowUp(entry, "Again", "msg_expected", null)).toMatchObject({ code: "unconfirmed_send" })
   expect(action).toHaveBeenCalledTimes(2)
+})
+
+test("Native Cloud follow-up rejects unconfirmed sends, retries by turn content, and leaves draft cleanup to the composer", async () => {
+  const client = transport()
+  let accept = false
+  const action = spyOn(client, "remoteSessionAction").mockImplementation(async (_org, name, body) => {
+    if (name === "read") return { messages: [] }
+    if (name === "send") return accept ? { sessionId, state: "accepted", messageId: body.messageId } : {}
+    throw new Error("Unexpected action")
+  })
+  const sends = () => action.mock.calls.filter(([, name]) => name === "send").map(([, , body]) => body)
+  const host = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(host)
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const captured: { conversation?: ReturnType<typeof useRemoteThreadConversation> } = {}
+  const data = "c2VjcmV0LWZpbGU="
+  const files = [{ name: "notes.txt", mime: "text/plain", data }]
+  const turn: CloudChatTurn = { prompt: "Read that file", files, agent: "plan", model: { providerId: "openwork", modelId: "model-one" } }
+  const getConversation = () => {
+    if (!captured.conversation) throw new Error("Missing conversation")
+    return captured.conversation
+  }
+  publishVerifiedDenIdentity(identity)
+
+  function Conversation({ revision }: { revision: string | null }) {
+    captured.conversation = useRemoteThreadConversation(entry, { expectedBindingRevision: revision })
+    return null
+  }
+  const render = (revision: string | null) => act(async () => root.render(
+    <QueryClientProvider client={query}>
+      <DenAuthContext.Provider value={{ verifiedIdentity: identity, user: null, status: "signed_in", isSignedIn: true, error: null, refresh: async () => {} }}>
+        <Conversation revision={revision} />
+      </DenAuthContext.Provider>
+    </QueryClientProvider>,
+  ))
+
+  try {
+    await render(null)
+    const submit = getConversation().sendCloudTurn
+    await act(async () => getConversation().setDraft("New draft text"))
+    await act(async () => { await expect(submit(turn)).rejects.toThrow("Couldn’t confirm your message") })
+    const retryCache = window.localStorage.getItem("openwork.remoteFollowUpId.v1")
+    expect(retryCache).toContain("cloud-turn:")
+    expect(retryCache).not.toContain(data)
+    expect(retryCache).not.toContain(turn.prompt)
+    expect(getConversation().draft).toBe("New draft text")
+    expect(getConversation().messages).toEqual([])
+
+    await render("latest-revision")
+    accept = true
+    await act(async () => { await getConversation().sendCloudTurn(turn) })
+    const id = sends()[0]?.messageId
+    expect(sends()[1]).toEqual({ ...turn, sessionId, cloudChat: true, expectedBindingRevision: "latest-revision", messageId: id })
+    expect(getConversation().draft).toBe("New draft text")
+    expect(getConversation().messages).toMatchObject([{ id, role: "user", parts: [
+      { type: "text", text: turn.prompt },
+      { type: "file", filename: "notes.txt", mediaType: "text/plain", url: `openwork-cloud-file:${sessionId}/${id}/0` },
+    ] }])
+
+    accept = false
+    const variants: CloudChatTurn[] = [
+      turn, { ...turn, agent: "build" }, { ...turn, agent: "build", model: { providerId: "openwork", modelId: "model-two" } },
+      { ...turn, agent: "build", model: { providerId: "openwork", modelId: "model-two" }, files: [{ name: "notes.txt", mime: "text/plain", data: "b3RoZXI=" }] },
+    ]
+    for (const variant of variants) {
+      await act(async () => { await expect(submit(variant)).rejects.toThrow("Couldn’t confirm your message") })
+    }
+    const newIds = new Set(sends().slice(2).map((body) => body.messageId))
+    expect(newIds.size).toBe(variants.length)
+    expect(newIds.has(id)).toBe(false)
+
+    const otherMember = { ...identity, principalId: "other-member" }
+    publishVerifiedDenIdentity(otherMember)
+    await expect(submit(turn)).rejects.toThrow("account changed")
+    publishVerifiedDenIdentity(identity)
+    await act(async () => {
+      const inFlight = submit(turn)
+      publishVerifiedDenIdentity(otherMember)
+      publishVerifiedDenIdentity(identity)
+      await expect(inFlight).rejects.toThrow("account changed")
+    })
+    expect(sends()).toHaveLength(2 + variants.length)
+  } finally {
+    await act(async () => root.unmount())
+    query.clear()
+    host.remove()
+  }
 })
 
 test("Run history shows immutable turn labels and scopes its cache by member", async () => {

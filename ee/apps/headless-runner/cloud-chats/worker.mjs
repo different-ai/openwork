@@ -1,4 +1,5 @@
 import { OpenCodeWorkerd } from "@opencode/sdk/workerd"
+import { prepareNativeFiles, readNativeAttachment, writeOriginals } from "./attachments.mjs"
 import { createBindingStore } from "./bindings.mjs"
 import { connectorPlugin } from "./connectors.mjs"
 import { createConversationStore } from "./conversations.mjs"
@@ -12,6 +13,7 @@ const sessionPattern = /^ses_[a-zA-Z0-9]{1,236}$/
 const messagePattern = /^msg_[a-zA-Z0-9_-]{1,236}$/
 const encoder = new TextEncoder()
 const maxBodyBytes = 512 * 1024
+const maxPromptBodyBytes = 30 * 1024 * 1024
 
 function error(status, code, message) {
   return Response.json({ error: code, message }, { status })
@@ -35,6 +37,10 @@ async function authorizedOwner(request, env) {
 
 function routeFor(path, method) {
   if (path === "/computers" && method === "GET") return { kind: "computers" }
+  const file = /^\/files\/([^/]+)\/([^/]+)\/(\d|1\d)$/.exec(path)
+  if (method === "GET" && file && sessionPattern.test(file[1]) && messagePattern.test(file[2])) {
+    return { kind: "file", sessionId: file[1], messageId: file[2], index: Number(file[3]) }
+  }
   const runs = /^\/runs\/([^/]+)$/.exec(path)
   if (runs && sessionPattern.test(runs[1]) && method === "GET") return { kind: "runs", sessionId: runs[1] }
   const binding = /^\/binding\/([^/]+)$/.exec(path)
@@ -73,11 +79,14 @@ function routeFor(path, method) {
 }
 
 function nativeRequest(path, method = "GET", query = "", body) {
+  const headers = new Headers({ accept: "application/json" })
+  if (body !== undefined) headers.set("content-type", "application/json")
+  if (method === "GET" && /\/(?:inbox|message(?:\/[^/]+)?)$/.test(path)) {
+    headers.set("x-opencode-capabilities", "experimental-media-uri")
+  }
   return new Request(`https://chat.invalid${path}${query}`, {
     method,
-    headers: body === undefined ? { accept: "application/json" } : {
-      accept: "application/json", "content-type": "application/json",
-    },
+    headers,
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   })
 }
@@ -136,7 +145,7 @@ function isRevision(value) {
   return value === null || (typeof value === "string" && value.length > 0 && value.length <= 240)
 }
 
-async function jsonBody(request, fields) {
+async function jsonBody(request, fields, limit = maxBodyBytes) {
   const reader = request.body?.getReader()
   if (!reader) throw invalidBody()
   let bytes = 0
@@ -147,7 +156,7 @@ async function jsonBody(request, fields) {
       const { value, done } = await reader.read()
       if (done) break
       bytes += value.byteLength
-      if (bytes > maxBodyBytes) {
+      if (bytes > limit) {
         await reader.cancel()
         throw Object.assign(new Error("Cloud chat request is too large."), { status: 413 })
       }
@@ -250,13 +259,16 @@ export class ChatCell {
     return Response.json(await cell.bindings.set(sessionId, selection))
   }
 
-  async #prompt(cell, sessionId, { id, text, expectedBindingRevision }) {
+  async #prompt(cell, sessionId, { id, text, expectedBindingRevision, files, agent, documentText, promptContext }, attachments) {
     const { bindings, conversations, host, runs } = cell
     const path = `/api/session/${sessionId}`
+    const session = await nativeData(host, path, "record", true)
+    if (session?.id !== sessionId || session.parentID != null) return notFound()
     const existing = id === undefined ? null : await runs.get(sessionId, id)
     const conversation = await conversations.ensure(sessionId)
+    const turn = { conversation, messageId: id, prompt: text, files, agent, promptContext }
     if (existing) {
-      await runs.admit({ conversation, messageId: id, prompt: text })
+      await runs.admit(turn)
       if (["completed", "cancelled"].includes(existing.status)) return alreadyPresent()
     }
 
@@ -265,8 +277,12 @@ export class ChatCell {
       const inboxItem = state.inbox.find(item => item.id === id)
       const message = inboxItem ?? await nativeData(host, `${path}/message/${id}`, "record", true)
       if (message) {
-        const originalText = inboxItem ? message.payload?.text : message.text
-        if (message.id !== id || message.type !== "user" || (!existing && originalText !== text)) {
+        const original = inboxItem ? message.payload : message
+        // Older text-only sends can be matched by text. A native user message alone
+        // does not prove the requested files and agent match this turn.
+        if (message.id !== id || message.type !== "user" || (!existing && (
+          files !== undefined || agent !== undefined || promptContext !== undefined || original?.files?.length || original?.text !== text
+        ))) {
           return error(409, "cloud_run_message_conflict", "This message ID belongs to a different Cloud run request.")
         }
         return alreadyPresent()
@@ -282,17 +298,38 @@ export class ChatCell {
     if (expectedBindingRevision !== undefined && expectedBindingRevision !== binding.revision) {
       return error(409, "binding_changed", "The Computer selection changed. Refresh and try again.")
     }
-    const forward = () => host.fetch(nativeRequest(`${path}/prompt`, "POST", "", { id, text }))
+    if (agent !== undefined && (session.agent ?? "build") !== agent) {
+      const response = await host.fetch(nativeRequest(`${path}/agent`, "POST", "", { agent }))
+      await response.body?.cancel()
+      if (!response.ok) return unavailable()
+    }
+    const context = [promptContext, documentText].filter(Boolean).join("\n\n")
+    const metadata = context || attachments.manifest ? { openworkPromptContext: context || undefined, openworkStoredFiles: attachments.manifest } : undefined
+    const forward = () => host.fetch(nativeRequest(`${path}/prompt`, "POST", "", { id, text, files: attachments.inline, metadata }))
     if (id === undefined) return forward()
-    const admitted = await runs.admit({ conversation, messageId: id, prompt: text, binding })
+    const admitted = await runs.admit({ ...turn, binding })
     if (admitted.duplicate) return outcomeUnknown()
+    try {
+      await writeOriginals(this.ctx.storage, sessionId, id, attachments.originals)
+    } catch {
+      await runs.transition(sessionId, id, "failed")
+      return unavailable()
+    }
     try {
       const response = await forward()
       if (!response.ok) {
         const status = response.status >= 400 && response.status < 500 ? "failed" : "unknown"
         await runs.transition(sessionId, id, status)
+        if (!attachments.inline && !context) return response
+        await response.body?.cancel()
+        return response.status === 409
+          ? error(409, "cloud_run_message_conflict", "This message ID belongs to a different Cloud run request.")
+          : status === "failed" ? error(response.status, "chat_request_refused", "Cloud chat could not accept the files.") : error(503, "native_files_failed", "Cloud chat could not confirm the files.")
       }
-      return response
+      if (!attachments.inline && !context) return response
+      const { data } = await response.json()
+      if (data?.id !== id || data.sessionID !== sessionId) throw new Error("Invalid Cloud prompt receipt.")
+      return Response.json({ data: { id, sessionID: sessionId } }, { status: response.status })
     } catch {
       await runs.transition(sessionId, id, "unknown")
       return outcomeUnknown()
@@ -318,10 +355,11 @@ export class ChatCell {
       const { host, bindings, conversations, runs } = cell
       const { kind, sessionId } = route
       if (kind === "computers") return Response.json(await bindings.list())
-      if (["binding", "prompt", "runs"].includes(kind)) {
+      if (["binding", "file", "runs"].includes(kind)) {
         const session = await nativeData(host, `/api/session/${sessionId}`, "record", true)
         if (session?.id !== sessionId || session.parentID != null) return notFound()
       }
+      if (kind === "file") return await readNativeAttachment(host, sessionId, route.messageId, route.index, this.ctx.storage)
       if (kind === "runs") {
         return await this.#serialize(sessionId, async () => {
           const conversation = await conversations.ensure(sessionId)
@@ -336,11 +374,16 @@ export class ChatCell {
         return await this.#serialize(sessionId, () => this.#changeBinding(cell, sessionId, selection))
       }
       if (kind === "prompt") {
-        const body = await jsonBody(request, ["id", "text", "expectedBindingRevision"])
+        const body = await jsonBody(request, ["id", "text", "expectedBindingRevision", "files", "agent", "documentText", "promptContext"], maxPromptBodyBytes)
+        if (body.promptContext !== undefined && (!body.id || typeof body.promptContext !== "string" || body.promptContext.length > 100_000)) throw invalidBody()
+        if (body.documentText !== undefined && (!body.files?.length || typeof body.documentText !== "string" || body.documentText.length > 320_000)) throw invalidBody()
         if (typeof body.text !== "string" || !body.text.trim() || body.text.length > 100_000 ||
           (body.id !== undefined && (typeof body.id !== "string" || !messagePattern.test(body.id))) ||
-          (body.expectedBindingRevision !== undefined && !isRevision(body.expectedBindingRevision))) throw invalidBody()
-        return await this.#serialize(sessionId, () => this.#prompt(cell, sessionId, body))
+          (body.expectedBindingRevision !== undefined && !isRevision(body.expectedBindingRevision)) ||
+          (body.agent !== undefined && body.agent !== "build" && body.agent !== "plan") ||
+          (body.id === undefined && (body.files !== undefined || body.agent !== undefined))) throw invalidBody()
+        const attachments = prepareNativeFiles(body.files)
+        return await this.#serialize(sessionId, () => this.#prompt(cell, sessionId, body, attachments))
       }
 
       let body

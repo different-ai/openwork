@@ -1,6 +1,7 @@
 import type { DynamicToolUIPart } from "ai"
 
 import type { RemoteSessionPending } from "@openwork/types/automations"
+import { CLOUD_CHAT_MAX_FILES, cloudChatFileInfoSchema, type CloudChatFileInfo } from "@openwork/types/den/remote-sessions"
 
 import { connectRemoteSessionAction, parseRecord } from "@/lib/capability-call"
 import { parseRemotePending } from "@/lib/remote-session-answers"
@@ -331,6 +332,7 @@ export type RemoteTranscriptMessage = {
   createdAt: number | null
   completedAt: number | null
   parts: RemoteTranscriptPart[]
+  files?: (CloudChatFileInfo | null)[]
 }
 
 export type RemoteTranscriptPage = {
@@ -380,6 +382,16 @@ function transcriptPart(value: unknown, fallbackId: string): RemoteTranscriptPar
   return value.type === "tool" ? toolPart(value, fallbackId) : null
 }
 
+function transcriptFiles(value: unknown): RemoteTranscriptMessage["files"] {
+  if (!Array.isArray(value) || value.length > CLOUD_CHAT_MAX_FILES) return undefined
+  const files = value.map((item: unknown) => {
+    if (!isRecord(item)) return null
+    const parsed = cloudChatFileInfoSchema.safeParse({ name: item.name, mime: item.mime })
+    return parsed.success ? parsed.data : null
+  })
+  return files.some(Boolean) ? files : undefined
+}
+
 export function parseRemoteTranscriptMessage(value: unknown): RemoteTranscriptMessage | null {
   if (!isRecord(value)) return null
   const id = text(value.id)
@@ -394,6 +406,7 @@ export function parseRemoteTranscriptMessage(value: unknown): RemoteTranscriptMe
       ...toolCalls.flatMap((call, index) => isRecord(call) ? [toolPart(call, `${id}:${index}`)] : []),
       ...(prose.trim() ? [{ type: "text" as const, text: prose }] : []),
     ]
+  const files = role === "user" ? transcriptFiles(value.files) : undefined
   return {
     id,
     role,
@@ -403,6 +416,7 @@ export function parseRemoteTranscriptMessage(value: unknown): RemoteTranscriptMe
     createdAt: timestamp(value.createdAt),
     completedAt: timestamp(value.completedAt),
     parts,
+    ...(files ? { files } : {}),
   }
 }
 

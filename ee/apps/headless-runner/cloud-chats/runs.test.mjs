@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import test from "node:test"
 import { createRunStore } from "./runs.mjs"
 
@@ -66,6 +67,49 @@ test("only one concurrent admission wins; persisted receipt preserves the origin
   assert.ok(!persisted.includes("Studio"))
   assert.match(persisted, /"hash":"[a-f0-9]{64}"/)
   assert.ok(!Object.hasOwn(run, "hash"))
+})
+
+test("text-only receipts keep their legacy digest", async () => {
+  const { store, open, records } = fixture()
+  const { run } = await store.admit(input)
+  const key = `cloud-chat:run:${owner}:${sessionId}:message:${messageId}`
+  const legacyHash = createHash("sha256").update(JSON.stringify([key, prompt])).digest("hex")
+  assert.equal(records().get(key).hash, legacyHash)
+  assert.deepEqual(await open().admit(input), { run, duplicate: true })
+  await assert.rejects(open().admit({ ...input, agent: "build" }), { status: 409, code: "cloud_run_message_conflict" })
+})
+
+test("file and agent retries preserve the original receipt but reject changed payloads", async () => {
+  const { store, open, records } = fixture()
+  const first = { name: "notes.txt", mime: "text/plain", data: "cHJpdmF0ZSBhdHRhY2htZW50" }
+  const second = { name: "table.csv", mime: "text/csv", data: "YSxiCg==" }
+  const turn = { ...input, files: [first, second], agent: "plan" }
+  const { run, duplicate } = await store.admit(turn)
+  assert.equal(duplicate, false)
+  const retry = await open().admit({
+    ...turn,
+    files: [{ data: first.data, mime: first.mime, name: first.name }, second],
+    binding: { computerId: "studio", label: "Studio", revision: "r2", folder: "/other" },
+  })
+  assert.deepEqual(retry, { run, duplicate: true })
+
+  for (const changes of [
+    { files: [{ ...first, data: "bmV3" }, second] },
+    { files: [{ ...first, name: "renamed.txt" }, second] },
+    { files: [{ ...first, mime: "text/markdown" }, second] },
+    { files: [second, first] },
+    { files: undefined },
+    { agent: "build" },
+    { agent: undefined },
+  ]) {
+    await assert.rejects(open().admit({ ...turn, ...changes }), { status: 409, code: "cloud_run_message_conflict" })
+  }
+  const persisted = JSON.stringify([...records()])
+  for (const file of turn.files) {
+    for (const value of Object.values(file)) assert.ok(!persisted.includes(value))
+  }
+  assert.ok(!Object.hasOwn(run, "agent"))
+  assert.deepEqual(await open().get(sessionId, messageId), run)
 })
 
 test("a reused message ID rejects changed text, including whitespace and distinct lone surrogates", async () => {

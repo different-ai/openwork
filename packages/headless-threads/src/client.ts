@@ -602,12 +602,12 @@ export function createHeadlessThreadClient(options: HeadlessThreadClientOptions)
         v2Messages(threadId, input),
         json(v2ActiveSchema, "GET", `${v2Path}/session/active`, { signal: input?.signal }),
       ]);
-      return toSnapshot(threadSnapshotSchema.parse({
+      return toSnapshot({
         session: fromV2Session(session),
         messages,
         todos: [],
         status: active.data[threadId]?.type === "running" ? { type: "busy" } : { type: "idle" },
-      }));
+      });
     },
     async abort(threadId, signal) {
       const result = await json(v2InterruptSchema, "POST", `${v2SessionPath(threadId)}/interrupt`, { body: {}, signal });

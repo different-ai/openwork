@@ -1,4 +1,5 @@
 import type { Hono } from "hono"
+import { bodyLimit } from "hono/body-limit"
 import { streamSSE } from "hono/streaming"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
@@ -37,6 +38,7 @@ import { chatCellDeps } from "../../remote-sessions/chat-cell.js"
 import { cloudChatOperation } from "../../remote-sessions/cloud-chats.js"
 import { readRemoteSessionTail } from "../../remote-sessions/tails.js"
 import { createSignalWaiter, hasRemoteSessionSignalPubSub, onRemoteSessionUserUpdate } from "../../remote-sessions/work-signal.js"
+import { registerCloudComposerRoutes } from "./cloud-composer.js"
 import { registerCloudComputerRoutes } from "./cloud-computers.js"
 import { registerCloudRunRoutes } from "./cloud-runs.js"
 import { registerCloudServices } from "./cloud-services.js"
@@ -110,6 +112,7 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
 
   registerCloudComputerRoutes(app)
   registerCloudRunRoutes(app, cloudDeps.getOpenWorkWebAccess)
+  registerCloudComposerRoutes(app, cloudDeps.getOpenWorkWebAccess)
   registerCloudServices(app)
 
   app.get(
@@ -230,11 +233,16 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
     describeMemberRoute({
       tags: ["Automations"],
       summary: "Send a follow-up to a remote session",
-      description: "Sends the member's follow-up prompt. For Cloud chats, supply a stable messageId and pass expectedBindingRevision to guard against a changed Computer selection. An identical retry of an accepted message returns 200 with alreadyPresent true. A conflict or a turn the worker reports as having an unknown outcome returns 409. Desktop sessions may return state pending with a requestId.",
+      description: "Sends the member's follow-up prompt. Cloud chats accept optional attachments (up to 20 MiB total) and agent mode. Supply a stable messageId and pass expectedBindingRevision to guard against a changed Computer selection. An identical retry of an accepted message returns 200 with alreadyPresent true. A conflict or a turn the worker reports as having an unknown outcome returns 409. Desktop sessions may return state pending with a requestId.",
       "x-mcp": false,
-      responses: { 200: jsonResponse("The follow-up was accepted or is pending.", remoteSessionResultSchema), ...cloudActionResponses },
+      responses: {
+        200: jsonResponse("The follow-up was accepted or is pending.", remoteSessionResultSchema),
+        413: jsonResponse("The request body exceeds 30 MiB.", remoteSessionErrorSchema),
+        ...cloudActionResponses,
+      },
     }),
     orgMemberRoute(),
+    bodyLimit({ maxSize: 30 * 1024 * 1024, onError: (c) => c.json({ error: "payload_too_large", message: "The message is too large to send." }, 413) }),
     jsonValidator(z.union([remoteSessionSendBodySchema.and(legacyTarget), cloudChatSendRequestSchema.and(explicitCloudChatTarget)])),
     async (c) => {
       const result = await run(c.get("organizationContext"), c.req.raw.signal, "send", c.req.valid("json"))

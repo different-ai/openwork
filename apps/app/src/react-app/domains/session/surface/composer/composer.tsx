@@ -119,6 +119,8 @@ type ComposerProps = {
   organizationModelsEmpty?: boolean;
   statusLabel: string;
   modelPickerOpen: boolean;
+  cloudModelCatalog?: boolean;
+  cloudConnectorFilter?: (connection: import("@/app/lib/den").DenExternalMcpConnection) => boolean;
   selectedModel: ModelRef;
   modelOptions?: readonly ModelOption[];
   sessionId?: string;
@@ -307,8 +309,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const [commandsLoaded, setCommandsLoaded] = useState(false);
   const sessionExtensions = useSessionExtensions();
   const extensionPlaceholder = sessionExtensions.composerPlaceholders.get(props.sessionId ?? "");
-  const personalAgentMentions = sessionExtensions.mentionableAgents ?? [];
-  const sessionAgents = sessionExtensions.sessionAgents;
+  const personalAgentMentions = props.cloudModelCatalog ? [] : sessionExtensions.mentionableAgents ?? [];
+  const sessionAgents = props.cloudModelCatalog ? undefined : sessionExtensions.sessionAgents;
   const [skillsLoaded, setSkillsLoaded] = useState(Boolean(props.skills?.length));
   const [pluginsLoaded, setPluginsLoaded] = useState(Boolean(props.importedPlugins?.length));
   const [mcpLoaded, setMcpLoaded] = useState(Boolean(props.mcpServers?.length));
@@ -900,9 +902,9 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     () => mergeComposerConnectionInventory({
       mcpServers: props.mcpServers ?? [],
       mcpStatuses: props.mcpStatuses,
-      orgConnections: orgMcp.connections,
+      orgConnections: props.cloudConnectorFilter ? orgMcp.connections.filter(props.cloudConnectorFilter) : orgMcp.connections,
     }),
-    [orgMcp.connections, props.mcpServers, props.mcpStatuses],
+    [orgMcp.connections, props.cloudConnectorFilter, props.mcpServers, props.mcpStatuses],
   );
   const plusMenuConnectors = useMemo<PlusMenuConnector[]>(
     () => connectionInventory.servers.map((server) => {
@@ -923,7 +925,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   );
   const plusMenuAgents = useMemo<PlusMenuAgent[]>(
     () => [
-      { name: null, label: t("composer.default_agent"), selected: props.selectedAgent === null },
+      ...(props.cloudModelCatalog ? [] : [{ name: null, label: t("composer.default_agent"), selected: props.selectedAgent === null }]),
       ...nonDefaultAgents.map((agent) => ({
         name: agent.name,
         label: agentDisplayName(agent),
@@ -931,7 +933,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
         selected: props.selectedAgent === agent.name,
       })),
     ],
-    [nonDefaultAgents, props.selectedAgent],
+    [nonDefaultAgents, props.selectedAgent, props.cloudModelCatalog],
   );
   const plusMenuFiles = useMemo(
     () => [...new Set([...props.recentFiles, ...workspaceFileResults])],
@@ -1836,7 +1838,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 {t("composer.escape_to_stop")}
               </div>
             ) : null}
-            <div data-composer-toolbar className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-1.5 gap-y-2 max-lg:flex @min-[560px]/composer:flex">
+            <div data-composer-toolbar className={`mt-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-1.5 gap-y-2 @min-[560px]/composer:flex ${props.cloudModelCatalog ? "@min-[430px]/composer:max-lg:flex" : "max-lg:flex"}`}>
               <div className="contents">
                 <div className="col-start-1 row-start-2 flex shrink-0 items-center gap-1.5">
                 <input
@@ -1909,6 +1911,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 </div>
 
                 <ModelSelect
+                  cloudCatalog={props.cloudModelCatalog}
                   open={props.modelPickerOpen}
                   value={props.selectedModel}
                   hideValue={props.organizationModelsEmpty}

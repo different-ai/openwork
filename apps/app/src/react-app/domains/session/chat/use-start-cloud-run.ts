@@ -1,3 +1,4 @@
+import type { CloudChatTurn } from "@openwork/types/den/remote-sessions"
 import { useQueryClient } from "@tanstack/react-query"
 
 import { readDenSettings, type DenClient } from "@/app/lib/den"
@@ -9,7 +10,7 @@ import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope"
 import { useCloudChatAccess } from "../status/use-desktop-feature"
 import { cloudSessionDraftScope } from "../sync/draft-store"
 
-type CloudRunInput = { prompt: string; computerId: string | null }
+type CloudRunInput = CloudChatTurn & { computerId: string | null }
 type CloudRunClient = Pick<DenClient, "createCloudChat" | "getCloudChatBinding" | "setCloudChatBinding" | "remoteSessionAction">
 type CloudRunScope = { organizationId: string; scope: string; server?: string; draftKey?: string | null }
 type RunIntent = {
@@ -25,9 +26,19 @@ const RETRY_WINDOW_MS = 30 * 60 * 1000
 const accountChanged = () => new Error("Your OpenWork account changed. Return to the original account to retry.")
 const compactId = () => crypto.randomUUID().replaceAll("-", "")
 
-async function promptDigest(prompt: string) {
-  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(prompt))
+async function digest(value: string) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))
   return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("")
+}
+
+export async function cloudTurnDigest({ prompt, files, agent, model, promptContext }: CloudChatTurn) {
+  if (!files && !agent && !model && !promptContext) return digest(prompt)
+  const attachments: [name: string, mime: string, contentDigest: string][] = []
+  for (const { name, mime, data } of files ?? []) {
+    attachments.push([name, mime, await digest(data)])
+  }
+  const hash = await digest(JSON.stringify([prompt, attachments, agent, model?.providerId, model?.modelId, promptContext]))
+  return `turn:${hash}`
 }
 
 function chatTitle(prompt: string) {
@@ -43,7 +54,7 @@ export function createCloudRunStarter() {
   return async ({ client, organizationId, scope, server, draftKey, isCurrent }: CloudRunScope & {
     client: CloudRunClient
     isCurrent: () => boolean
-  }, { prompt, computerId }: CloudRunInput) => {
+  }, { prompt, computerId, files, agent, model, promptContext }: CloudRunInput) => {
     const assertCurrent = () => { if (!isCurrent()) throw accountChanged() }
     assertCurrent()
     if (!prompt.trim()) throw new Error("Enter a message to run in Cloud.")
@@ -51,7 +62,14 @@ export function createCloudRunStarter() {
     if (activeDrafts.has(draft)) throw new Error("This message is already being sent. Wait for it to finish.")
     activeDrafts.add(draft)
     try {
-      const key = JSON.stringify([draft, computerId, await promptDigest(prompt)])
+      const turn = {
+        prompt,
+        ...(promptContext ? { promptContext } : {}),
+        ...(files?.length ? { files: files.map(({ name, mime, data }) => ({ name, mime, data })) } : {}),
+        ...(agent ? { agent } : {}),
+        ...(model ? { model: { providerId: model.providerId, modelId: model.modelId } } : {}),
+      }
+      const key = JSON.stringify([draft, computerId, await cloudTurnDigest(turn)])
       assertCurrent()
       const now = Date.now()
       for (const [id, retry] of retries) {
@@ -86,7 +104,7 @@ export function createCloudRunStarter() {
         }
         assertCurrent()
         const payload = await client.remoteSessionAction(organizationId, "send", {
-          sessionId, cloudChat: true, messageId, prompt, expectedBindingRevision: intent.revision,
+          sessionId, cloudChat: true, messageId, ...turn, expectedBindingRevision: intent.revision,
         })
         const error = remoteActionError(payload)
         if (error) throw new Error(error.message)
@@ -134,7 +152,6 @@ export function useStartCloudRun({ onOpen, draftKey }: { onOpen?: (threadKey: st
             toolCallId: key, prompt: null, computerId: null, workspaceId: null },
           owner: { sessionId: "", workspaceId: "" }, parentTitle: null,
         }, scope)
-        void queryClient.invalidateQueries({ queryKey: ["den", "cloud-chats", scope] })
         void queryClient.invalidateQueries({ queryKey: ["den", "cloud-chats", organizationId, scope] })
         onOpen(key)
       } finally {

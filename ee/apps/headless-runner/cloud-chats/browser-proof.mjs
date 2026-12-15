@@ -8,15 +8,17 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { browserScript } from "../../../../evals/packages/cdp/src/browser-script.ts"
-import { evaluate } from "../../../../evals/packages/cdp/src/cdp.ts"
-import { clickTarget, typeText } from "../../../../evals/packages/cdp/src/input.ts"
+import { connect, evaluate } from "../../../../evals/packages/cdp/src/cdp.ts"
+import { attachFiles, clickAt, clickTarget, typeText } from "../../../../evals/packages/cdp/src/input.ts"
 import { attachSurface } from "../../../../evals/packages/cdp/src/surface.ts"
 
-const usage = `Usage: node ee/apps/headless-runner/cloud-chats/browser-proof.mjs [--native-composer]
+const usage = `Usage: node ee/apps/headless-runner/cloud-chats/browser-proof.mjs [--native-composer [--files]]
   --native-composer        Submit in the Desktop New session composer, then close that profile
                            before opening the chat and sending a follow-up on Web. Requires a
                            loopback Desktop renderer and launcher with Run in Cloud enabled.
                            Use a launcher configured with local inference, not a managed model.
+  --files                  With --native-composer, attach two generated .txt files (one per turn),
+                           check that local Qwen reads them, and verify both downloads after reload.
   CLOUD_CHAT_DESKTOP_URL   Loopback dev-app-web URL for Desktop renderer ↔ Web.
                            Omit or use the launcher's /cloud-chats URL for Web ↔ Web.
   CLOUD_CHAT_PROOF_AUTH    Absolute path to the local launcher's 0600 signin.json
@@ -75,7 +77,7 @@ function diagnostics({ client }) {
     const status = surface?.getAttribute('data-remote-thread-state')
     const endpoints = ['/api/auth/sign-in/email', '/v1/me/active-organization', '/v1/auth/desktop-handoff',
       '/v1/auth/desktop-handoff/exchange', '/v1/cloud/chats', '/v1/remote-sessions/read',
-      '/v1/remote-sessions/send', '/v1/remote-sessions/status', '/v1/remote-sessions/stream']
+      '/v1/cloud/chats/composer', '/v1/remote-sessions/send', '/v1/remote-sessions/status', '/v1/remote-sessions/stream']
     const requests = performance.getEntriesByType('resource').flatMap(entry => {
       const path = new URL(entry.name).pathname.replace(/^\/api\/den\//, '/')
       return endpoints.includes(path) ? [{ path, status: entry.responseStatus || 0 }] : []
@@ -89,7 +91,7 @@ function diagnostics({ client }) {
       threadState: ['idle', 'running', 'waiting', 'error', 'stopped', 'loading'].includes(status) ? status : 'other',
       users: surface?.querySelectorAll('[data-message-role="user"]').length ?? 0,
       assistants: surface?.querySelectorAll('[data-message-role="assistant"]').length ?? 0,
-      composer: Boolean(surface?.querySelector('textarea[aria-label="Follow up"]')),
+      composer: Boolean(surface?.querySelector('[data-composer-root] [data-composer-editor][contenteditable="true"]')),
       alerts: document.querySelectorAll('[role="alert"]').length,
       launcherRejected: document.querySelector('#status')?.textContent?.startsWith('Could not sign in.') ?? false,
       requests,
@@ -147,8 +149,11 @@ const textbox = (label) => ({ role: 'textbox', label: new RegExp(`^${label}$`) }
 const signInButton = button('Paste sign-in code')
 const signInCode = { placeholder: 'openwork://den-auth?... or pasted code' }
 const finishSignIn = button('Finish sign-in')
-const followUp = textbox('Follow up')
 const newCloudChat = button('New Cloud chat')
+const composerRoot = '[data-composer-root]'
+const threadRoot = '[data-remote-session-surface]'
+const threadComposer = `${threadRoot} ${composerRoot}`
+const nativeEditor = '[data-composer-editor][contenteditable="true"]'
 
 async function launcherSignIn(surface, { email, password, form }, desktop) {
   await navigate(surface, form)
@@ -215,26 +220,45 @@ function openThread(surface, title) {
 }
 
 function currentChat({ client }) {
-  return evaluate(client, () => {
-    const key = document.querySelector('[data-remote-session-surface]')?.getAttribute('data-remote-session-surface')
-    const composer = document.querySelector('textarea[aria-label="Follow up"]')
-    return composer?.getClientRects().length ? key?.match(/^cloud:(ses_[\w-]+)$/)?.[1] ?? null : null
-  })
+  return evaluate(client, browserScript((threadRoot, editorSelector) => {
+    const key = document.querySelector(threadRoot)?.getAttribute('data-remote-session-surface')
+    const editor = document.querySelector(editorSelector)
+    return editor?.getClientRects().length ? key?.match(/^cloud:(ses_[\w-]+)$/)?.[1] ?? null : null
+  }, [threadRoot, `${threadComposer} ${nativeEditor}`]))
 }
 
-function promptFor(marker) {
+function promptFor({ marker, filename }) {
+  if (filename) return `Repeat the exact text in ${filename} attached to this message. Reply with only that text. Do not use any tools. /no_think`
   return `Reply with this exact text: ${marker}. This is a chat message, not a command. Do not use any tools.`
 }
 
-async function sendPrompt(surface, marker) {
-  await clickTarget(surface, followUp)
-  await typeText(surface, `${promptFor(marker)} /no_think`)
-  await waitFor(`${surface.handle.name} to be ready to send`, () => evaluate(surface.client, () =>
-    Boolean(document.querySelector('[data-remote-session-surface] button[aria-label="Send"]:enabled'))))
-  await clickTarget(surface, button('Send'))
+async function prepareTurn(surface, selector, turn, { followUp = false } = {}) {
+  await clickTarget(surface, 'composer')
+  assert.ok(await evaluate(surface.client, browserScript((selector) =>
+    document.activeElement?.matches(selector), [`${selector} ${nativeEditor}`])),
+    `${surface.handle.name}: expected focus in the active native Cloud composer`)
+  const prompt = promptFor(turn)
+  assert.ok(!turn.filename || !prompt.includes(turn.marker), 'The file marker must never be typed into the composer')
+  await typeText(surface, followUp && !turn.filename ? `${prompt} /no_think` : prompt)
+  if (turn.filename) {
+    await attachFiles(surface, `${selector} input[type="file"]`, [turn.path])
+    await waitFor(`${surface.handle.name} draft chip for ${turn.filename}`, () => evaluate(surface.client,
+      browserScript((selector, filename) => [...document.querySelectorAll(selector)].some(chip =>
+        chip.getClientRects().length && chip.textContent?.includes(filename)),
+      [`${selector} [data-attachment-file-chip]`, turn.filename])))
+  }
+  await waitFor(`${surface.handle.name} native Run task button to become enabled`, () => evaluate(surface.client,
+    browserScript((selector) => [...document.querySelectorAll(selector)].some(node => node.getClientRects().length),
+      [`${selector} button[aria-label="Run task"]:enabled`])))
 }
 
-async function submitFromNativeComposer(desktop, marker, output) {
+async function sendPrompt(surface, turn, beforeSend) {
+  await prepareTurn(surface, threadComposer, turn, { followUp: true })
+  if (beforeSend) await beforeSend()
+  await clickTarget(surface, button('Run task'))
+}
+
+async function submitFromNativeComposer(desktop, turnSpec, output) {
   const runInSelector = '[data-composer-root] button[aria-label="Run in"]'
   const composerReady = () => evaluate(desktop.client, browserScript((selector) =>
     [...document.querySelectorAll(selector)].some(node => node.getClientRects().length && !node.disabled), [runInSelector]))
@@ -250,30 +274,17 @@ async function submitFromNativeComposer(desktop, marker, output) {
   await waitFor('Run in Cloud to be selected', () => evaluate(desktop.client, () =>
     [...document.querySelectorAll('[data-composer-root] button[aria-label="Run in"][aria-description="Run in Cloud"]')]
       .some(node => node.getClientRects().length)))
-  await clickTarget(desktop, 'composer')
-  assert.ok(await evaluate(desktop.client, () => {
-    const editor = document.activeElement
-    const root = editor?.closest('[data-composer-root]')
-    const location = root?.querySelector('button[aria-label="Run in"][aria-description="Run in Cloud"]')
+  const cloudNewComposer = `${composerRoot}:has(button[aria-label="Run in"][aria-description="Run in Cloud"])`
+  assert.ok(await evaluate(desktop.client, browserScript((selector) => {
+    const root = document.querySelector(selector)
     const computer = root?.querySelector('button[aria-label="Choose computer"]')
-    return Boolean(editor?.matches('[data-composer-editor][contenteditable="true"]') && location &&
-      (!computer || computer.getAttribute('aria-description') === 'No computer'))
-  }), 'The focused editor must be set to Run in Cloud with no computer selected')
-  await typeText(desktop, promptFor(marker))
-  await waitFor('native Run task button to become enabled', () => evaluate(desktop.client, () => {
-    const root = document.activeElement?.closest('[data-composer-root]')
-    const target = root?.querySelector('button[aria-label="Run in"][aria-description="Run in Cloud"]')
-    return Boolean(target?.getClientRects().length && root.querySelector('button[aria-label="Run task"]:enabled')?.getClientRects().length)
-  }))
+    return Boolean(root?.getClientRects().length && (!computer || computer.getAttribute('aria-description') === 'No computer'))
+  }, [cloudNewComposer])), 'The new composer must be set to Run in Cloud with no computer selected')
+  await prepareTurn(desktop, cloudNewComposer, turnSpec)
   await screenshot(desktop, output, '01-desktop-native-composer.png')
   await clickTarget(desktop, button('Run task'))
   const sessionId = await waitFor('Desktop to hand off to a native Cloud session', () => currentChat(desktop))
-  const userId = await waitFor('accepted first user turn on Desktop', () => evaluate(desktop.client,
-    browserScript((marker) => {
-      const rows = [...document.querySelectorAll('[data-remote-session-surface] [data-remote-thread-transcript] [data-message-role="user"][data-message-id]')]
-        .filter(row => row.getClientRects().length && row.innerText.includes(marker))
-      return rows.length === 1 ? rows[0].dataset.messageId : null
-    }, [marker])))
+  const { user: userId } = await waitFor('accepted first user turn on Desktop', () => readTurn(desktop, turnSpec, false))
   assert.match(sessionId, /^ses_[a-f0-9]{32}$/)
   assert.match(userId, /^msg_[a-f0-9]{32}$/)
   return { sessionId, userId }
@@ -286,29 +297,84 @@ async function refreshCloudDirectory(web) {
   await clickTarget(web, button('Refresh Cloud chats'))
 }
 
-function turn({ client }, marker) {
-  return evaluate(client, browserScript((marker, reply) => {
+async function readTurn({ client }, { marker, filename }, requireReply = true) {
+  const result = await evaluate(client, browserScript((marker, filename, requireReply) => {
     const transcript = document.querySelector('[data-remote-session-surface] [data-remote-thread-transcript]')
     const rows = [...(transcript?.querySelectorAll('[data-message-id][data-message-role]') ?? [])]
-      .filter(row => row.getClientRects().length && row.innerText.includes(marker))
-    const user = rows.filter(row => row.dataset.messageRole === 'user')
-    const assistant = rows.filter(row => row.dataset.messageRole === 'assistant')
-    if (user.length !== 1 || assistant.length !== 1) return null
-    const prose = assistant[0].querySelector('[data-assistant-reply-prose]')
-    if (!prose?.innerText.includes(reply)) return null
-    return { user: user[0].dataset.messageId, assistant: assistant[0].dataset.messageId }
-  }, [marker, marker]))
+      .filter(row => row.getClientRects().length)
+    const users = rows.filter(row => row.dataset.messageRole === 'user')
+    // The response can only prove file access if the marker is absent from all user rows.
+    if (filename && users.some(row => row.innerText.includes(marker))) return { markerInUserRow: true }
+    const matchingUsers = users.filter(row => filename
+      ? [...row.querySelectorAll('[data-cloud-file-chip]')].some(chip => chip.getClientRects().length && chip.innerText.includes(filename))
+      : row.innerText.includes(marker))
+    if (matchingUsers.length !== 1) return null
+    const [user] = matchingUsers
+    if (!requireReply) return { user: user.dataset.messageId }
+    // Only a reply to this turn counts; do not accept reasoning, a tool row, or a later turn.
+    const replies = []
+    for (const row of rows.slice(rows.indexOf(user) + 1)) {
+      if (row.dataset.messageRole === 'user') break
+      if (row.dataset.messageRole === 'assistant' && row.querySelector('[data-assistant-reply-prose]')?.innerText.includes(marker)) {
+        replies.push(row)
+      }
+    }
+    return replies.length === 1 ? { user: user.dataset.messageId, assistant: replies[0].dataset.messageId } : null
+  }, [marker, filename ?? null, requireReply]))
+  if (result?.markerInUserRow) throw new Error('A file-only marker leaked into a user message')
+  return result
 }
 
-async function sharedTurn(desktop, web, marker) {
+async function sharedTurn(desktop, web, turnSpec) {
   const [a, b] = await Promise.all([desktop, web].map(surface =>
-    waitFor(`${surface.handle.name} user and assistant rows for ${marker}`, () => turn(surface, marker), 75_000)))
+    waitFor(`${surface.handle.name} user and assistant rows for ${turnSpec.marker}`, () => readTurn(surface, turnSpec), 75_000)))
   assert.ok(a.user && a.assistant && a.user !== a.assistant, 'Turn must have distinct persisted user and assistant message IDs')
   assert.deepEqual(b, a, 'Both surfaces must render the same turn IDs')
   return a
 }
 
+async function createTextFixture(directory, filename) {
+  const marker = `${filename === 'reservation.txt' ? 'RSV' : 'TKT'}-${randomBytes(4).toString('hex').toUpperCase()}`
+  const path = join(directory, filename)
+  const bytes = Buffer.from(`${marker}\n`, 'utf8')
+  await writeFile(path, bytes, { mode: 0o600, flag: 'wx' })
+  return { marker, filename, path, bytes }
+}
+
+async function allowDownloads({ handle }, directory, resources) {
+  const origin = new URL(handle.cdpUrl)
+  const response = await fetch(new URL('/json/version', origin), { signal: AbortSignal.timeout(5_000), redirect: 'error' })
+  const { webSocketDebuggerUrl } = await response.json()
+  const socket = new URL(webSocketDebuggerUrl)
+  assert.ok(socket.protocol === 'ws:' && socket.host === origin.host && /^\/devtools\/browser\/[\w-]+$/.test(socket.pathname)
+    && !socket.username && !socket.password && !socket.search && !socket.hash, 'Chrome did not advertise its local browser debugger socket')
+  const browser = await connect(socket.href)
+  resources.push(() => browser.close())
+  await browser.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: directory })
+}
+
+async function verifyDownload(surface, directory, fixture, userId) {
+  const point = await waitFor(`download control for ${fixture.filename}`, () => evaluate(surface.client,
+    browserScript((userId, filename) => {
+      const row = document.querySelector(`[data-remote-thread-transcript] [data-message-role="user"][data-message-id="${CSS.escape(userId)}"]`)
+      const chip = [...(row?.querySelectorAll('[data-cloud-file-chip]') ?? [])].find(node => node.innerText.includes(filename))
+      const control = chip?.matches('button, a, [role="button"]') ? chip : chip?.querySelector('button, a, [role="button"]')
+      if (!control || control.matches(':disabled, [aria-disabled="true"]')) return null
+      control.scrollIntoView({ block: 'center', behavior: 'instant' })
+      const { x, y, width, height } = control.getBoundingClientRect()
+      const point = { x: x + width / 2, y: y + height / 2 }
+      return control.contains(document.elementFromPoint(point.x, point.y)) ? point : null
+    }, [userId, fixture.filename])))
+  await clickAt(surface, point)
+  const copy = await waitFor(`authenticated download of ${fixture.filename}`, () => readFile(join(directory, fixture.filename)))
+  assert.ok(copy.equals(fixture.bytes), `${fixture.filename}: downloaded bytes differ from the original`)
+}
+
 async function screenshot(surface, output, file) {
+  assert.ok(await evaluate(surface.client, () =>
+    !/^\/(?:local-cloud-sign-in|signin)(?:\/|$)/.test(location.pathname)
+    && !document.querySelector('input[type="password"], a#desktop[href^="openwork:"]')
+    && Boolean(document.querySelector('[data-composer-root]'))), 'Refusing to capture outside a signed-in composer screen')
   await surface.client.send('Page.bringToFront')
   const { data } = await surface.client.send('Page.captureScreenshot', { format: 'png' })
   assert.ok(data, 'Chrome returned an empty screenshot')
@@ -318,6 +384,8 @@ async function screenshot(surface, output, file) {
 async function run() {
   if (process.argv.includes('--help')) return console.log(usage)
   const nativeComposer = process.argv.includes('--native-composer')
+  const files = process.argv.includes('--files')
+  if (files && !nativeComposer) throw new Error('--files requires --native-composer')
   const configuredFirstUrl = process.env.CLOUD_CHAT_DESKTOP_URL
     ? localUrl(process.env.CLOUD_CHAT_DESKTOP_URL, 'CLOUD_CHAT_DESKTOP_URL') : null
   if (nativeComposer && (!configuredFirstUrl || /^\/cloud-chats\/?$/.test(configuredFirstUrl.pathname))) {
@@ -329,7 +397,7 @@ async function run() {
   if (firstUrl.search || firstUrl.hash) throw new Error('Pass a clean Desktop URL or /cloud-chats URL without query or fragment')
   if (twoWeb && firstUrl.origin !== config.web.origin) throw new Error('For Web ↔ Web, use the launcher’s /cloud-chats URL')
   if (!twoWeb && firstUrl.origin === config.web.origin) throw new Error('Desktop renderer requires a separate dev-app-web origin')
-  const mode = nativeComposer ? 'native-composer-handoff' : twoWeb ? 'web-web' : 'desktop-renderer-web'
+  const mode = files ? 'native-composer-files' : nativeComposer ? 'native-composer-handoff' : twoWeb ? 'web-web' : 'desktop-renderer-web'
   if (!process.env.CLOUD_CHAT_PROOF_OUT) throw new Error('CLOUD_CHAT_PROOF_OUT is required')
   const outputBase = resolve(process.env.CLOUD_CHAT_PROOF_OUT)
   await mkdir(outputBase, { recursive: true, mode: 0o700 })
@@ -355,13 +423,13 @@ async function run() {
       }
     }
     const suffix = randomBytes(6).toString('hex')
-    const firstMarker = `${twoWeb ? 'WEBAPROOF' : 'DESKTOPPROOF'}${suffix}`
-    const secondMarker = `WEBPROOF${suffix}`
-    const webTurn = marker => waitFor(`Web user and assistant rows for ${marker}`, () => turn(web, marker), 75_000)
+    const firstTurn = files ? await createTextFixture(profiles, 'reservation.txt') : { marker: `${twoWeb ? 'WEBAPROOF' : 'DESKTOPPROOF'}${suffix}` }
+    const secondTurn = files ? await createTextFixture(profiles, 'ticket.txt') : { marker: `WEBPROOF${suffix}` }
+    const webTurn = turnSpec => waitFor(`Web user and assistant rows for ${turnSpec.filename ?? turnSpec.marker}`, () => readTurn(web, turnSpec), 75_000)
     let sessionId, title, fromFirst, fromSecond, desktopFirstUserId
     if (nativeComposer) {
       stage = 'submit first prompt from the Desktop native composer'
-      const accepted = await submitFromNativeComposer(desktop, firstMarker, output)
+      const accepted = await submitFromNativeComposer(desktop, firstTurn, output)
       sessionId = accepted.sessionId
       desktopFirstUserId = accepted.userId
       stage = 'close the originating Desktop Chrome profile'
@@ -372,14 +440,14 @@ async function run() {
       permalink.searchParams.set('chat', sessionId)
       await navigate(web, permalink)
       assert.equal(await waitFor('the Cloud session to open on Web', () => currentChat(web)), sessionId)
-      fromFirst = await webTurn(firstMarker)
+      fromFirst = await webTurn(firstTurn)
       assert.equal(fromFirst.user, desktopFirstUserId, 'Web must show the same native first user message as Desktop')
       assert.match(fromFirst.assistant, /^msg_[\w-]+$/)
       assert.notEqual(fromFirst.assistant, desktopFirstUserId)
 
       stage = 'continue the same session from Web alone'
-      await sendPrompt(web, secondMarker)
-      fromSecond = await webTurn(secondMarker)
+      await sendPrompt(web, secondTurn, files ? () => screenshot(web, output, '02-web-native-composer.png') : undefined)
+      fromSecond = await webTurn(secondTurn)
       assert.match(fromSecond.user, /^msg_[\w-]+$/)
       assert.match(fromSecond.assistant, /^msg_[\w-]+$/)
     } else {
@@ -398,13 +466,13 @@ async function run() {
       assert.equal(await waitFor('the same chat to open on Web', () => currentChat(web)), sessionId)
 
       stage = `send from ${desktop.handle.name} and verify both transcripts`
-      assert.equal(await turn(web, firstMarker), null)
-      await sendPrompt(desktop, firstMarker)
-      fromFirst = await sharedTurn(desktop, web, firstMarker)
+      assert.equal(await readTurn(web, firstTurn), null)
+      await sendPrompt(desktop, firstTurn)
+      fromFirst = await sharedTurn(desktop, web, firstTurn)
       stage = `send from ${web.handle.name} and verify both transcripts`
-      assert.equal(await turn(desktop, secondMarker), null)
-      await sendPrompt(web, secondMarker)
-      fromSecond = await sharedTurn(desktop, web, secondMarker)
+      assert.equal(await readTurn(desktop, secondTurn), null)
+      await sendPrompt(web, secondTurn)
+      fromSecond = await sharedTurn(desktop, web, secondTurn)
       await screenshot(desktop, output, `01-${desktop.handle.name}-live.png`)
     }
     assert.notEqual(fromFirst.user, fromSecond.user)
@@ -420,8 +488,16 @@ async function run() {
     await waitFor('a fresh Web document after reload', () => evaluate(web.client,
       browserScript((previous) => performance.timeOrigin !== previous, [timeOrigin])))
     assert.equal(await waitFor('Web to reopen the durable session by URL', () => currentChat(web)), sessionId)
-    for (const [marker, messageIds] of [[firstMarker, fromFirst], [secondMarker, fromSecond]]) {
-      assert.deepEqual(await waitFor(`${web.handle.name} to reload ${marker}`, () => turn(web, marker)), messageIds)
+    for (const [turnSpec, messageIds] of [[firstTurn, fromFirst], [secondTurn, fromSecond]]) {
+      assert.deepEqual(await waitFor(`${web.handle.name} to reload ${turnSpec.filename ?? turnSpec.marker}`, () => readTurn(web, turnSpec)), messageIds)
+    }
+    if (files) {
+      stage = 'download both persisted attachments in signed-in Web'
+      const downloads = join(profiles, 'downloads')
+      await mkdir(downloads, { mode: 0o700 })
+      await allowDownloads(web, downloads, resources)
+      await verifyDownload(web, downloads, firstTurn, fromFirst.user)
+      await verifyDownload(web, downloads, secondTurn, fromSecond.user)
     }
     if (nativeComposer) {
       stage = 'verify the original unbound runs after reload'
@@ -435,11 +511,13 @@ async function run() {
     }
     await screenshot(web, output, `03-${web.handle.name}-reloaded.png`)
     const proof = { mode, profiles: surfaces.map(surface => surface.handle.name), sessionId,
-      ...(nativeComposer ? { desktopFirstUserId, desktopClosedBeforeWebOpened: true } : { title }), fromFirst, fromSecond }
+      ...(nativeComposer ? { desktopFirstUserId, desktopClosedBeforeWebOpened: true } : { title }), fromFirst, fromSecond,
+      ...(files ? { attachments: [firstTurn, secondTurn].map(({ filename, marker }) => ({ filename, assistantText: marker, downloadMatched: true })) } : {}) }
     await writeFile(join(output, 'proof.json'), JSON.stringify(proof, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
     const label = twoWeb ? 'Web ↔ Web (two Chrome profiles, no Desktop renderer)' : 'Desktop renderer ↔ Web (headless Chrome, not Electron)'
-    const outcome = nativeComposer ? 'native first turn matched, Web continued after Desktop closed and reloaded'
-      : 'both turns synced and Web reloaded'
+    const outcome = files ? 'both file-only markers persisted and their downloads matched after reload'
+      : nativeComposer ? 'native first turn matched, Web continued after Desktop closed and reloaded'
+        : 'both turns synced and Web reloaded'
     console.log(`PASS: ${label}; ${outcome} ${sessionId}. Evidence: ${output}`)
   } catch (error) {
     const pages = await Promise.all(surfaces.map(async (surface) => ({

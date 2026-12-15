@@ -12,7 +12,7 @@ afterAll(async () => {
 });
 const { act, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { CloudRunControl, CloudRunComputerPicker, cloudRunDraftError } = await import("../src/react-app/domains/session/chat/cloud-run-control");
+const { CloudRunControl, CloudRunComputerPicker } = await import("../src/react-app/domains/session/chat/cloud-run-control");
 import type { CloudRunComputerChoice } from "../src/react-app/domains/session/chat/cloud-run-control";
 
 const tower = { id: "tower", label: "Tower", online: true, folder: "/shared" };
@@ -30,20 +30,20 @@ async function mount() {
     if (!reachable) throw new Error("Directory unavailable");
     return { computers: [tower, laptop] };
   } };
-  function Controls({ available, computers }: { available: boolean; computers: boolean }) {
+  function Controls({ available, computers, busy }: { available: boolean; computers: boolean; busy: boolean }) {
     const [cloud, setCloud] = useState(false);
     const [selected, setSelected] = useState<CloudRunComputerChoice | null>(null);
     return <>
-      <CloudRunControl cloud={cloud} available={available} busy={false} onChange={next => { setCloud(next); setSelected(null); }} />
-      {cloud && available && computers ? <CloudRunComputerPicker client={client} org="org" scope="member" selected={selected} busy={false} onSelect={next => {
+      <CloudRunControl cloud={cloud} available={available} busy={busy} onChange={next => { setCloud(next); setSelected(null); }} />
+      {cloud && available && computers ? <CloudRunComputerPicker client={client} org="org" scope="member" selected={selected} busy={busy} onSelect={next => {
         choices.push(next);
         setSelected(next);
       }} /> : null}
     </>;
   }
   const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
-  async function render(available = true, computers = true) {
-    await act(async () => root.render(<QueryClientProvider client={cache}><Controls available={available} computers={computers} /></QueryClientProvider>));
+  async function render(available = true, computers = true, busy = false) {
+    await act(async () => root.render(<QueryClientProvider client={cache}><Controls available={available} computers={computers} busy={busy} /></QueryClientProvider>));
     await settle();
   }
   const trigger = (label: string) => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
@@ -117,15 +117,63 @@ test("computer selection starts empty, excludes offline machines, and does not s
   expect(ui.choices.at(-1)).toBeNull();
 });
 
-test("cloud sends reject local-only inputs without blocking plain text, ordinary URLs or the shared folder", () => {
-  const error = (draft: string, prompt = draft) => cloudRunDraftError({ draft, attachments: [], mentions: { "My file.txt": "file" } }, prompt);
-  expect(error("Open [attachment image]")).toContain("attachments");
-  expect(error("@My%20file.txt")).toContain("mentions");
-  expect(error("[session ws ses_abc Task]")).toContain("references");
-  expect(error("@desktop fetch this")).toContain("mentions");
-  expect(error("[pasted text abc]", "/local-command arg")).toContain("slash command");
-  for (const path of ["file:///private/test.txt", "/Users/me/private.txt", "/workspace/id/session/ses_example", "C:\\Users\\me", "~/test.txt", "/shared-secrets/a", "/shared/../private/foo"]) {
-    expect(error(`Read ${path}`)).toContain("local file paths");
+test("cloud destination and computer selection stay in place while a message is pending", async () => {
+  await using ui = await mount();
+  await ui.render();
+  await ui.open("Run in");
+  await ui.click(ui.option("Run in Cloud"));
+  await ui.open("Choose computer");
+  await ui.click(ui.option("Tower"));
+  await ui.render(true, true, true);
+  expect(ui.trigger("Run in")?.disabled).toBe(true);
+  expect(ui.trigger("Choose computer")?.disabled).toBe(true);
+  expect(ui.trigger("Choose computer")?.textContent).toBe("Tower");
+});
+
+test("Cloud follow-ups render the native editor and stop action without a local destination", async () => {
+  await import("@lexical/react/LexicalComposer.js");
+  const { NewTaskComposer } = await import("../src/react-app/domains/session/chat/new-task-composer");
+  const { DenAuthContext } = await import("../src/react-app/kernel/den-auth-context");
+  const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform");
+  const { useComposerStateStore } = await import("../src/react-app/domains/session/surface/composer-state-store");
+  const client = new QueryClient();
+  const platform = createDefaultPlatform();
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const draftKey = "cloud-thread:control-test";
+  let stops = 0;
+  let sends = 0;
+  const render = (busy: boolean) => act(async () => root.render(
+    <QueryClientProvider client={client}>
+      <DenAuthContext.Provider value={{ status: "checking", isSignedIn: false, user: null, verifiedIdentity: null, error: null, refresh: async () => {} }}>
+        <PlatformProvider value={platform}>
+          <NewTaskComposer context={null} draft="Follow up" onDraftChange={() => {}} onRunTask={() => { throw new Error("Local send"); }} busy={busy}
+            cloudThread={{ draftKey, computerControl: <span>Cloud computer</span>, running: true, stopping: false, onStop: () => { stops += 1; }, send: async () => { sends += 1; } }} />
+        </PlatformProvider>
+      </DenAuthContext.Provider>
+    </QueryClientProvider>,
+  ));
+  try {
+    await render(false);
+    expect(host.querySelector("[data-composer-editor]")).not.toBeNull();
+    expect(host.querySelector('input[type="file"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="Run in"]')).toBeNull();
+    expect(host.textContent).toContain("Cloud computer");
+    const { t } = await import("../src/i18n");
+    const stop = () => [...host.querySelectorAll<HTMLButtonElement>("[data-composer-actions] button")]
+      .find((button) => button.getAttribute("aria-label") === t("composer.stop"));
+    expect(stop()?.disabled).toBe(false);
+    await act(async () => stop()?.click());
+    expect(stops).toBe(1);
+    expect(sends).toBe(0);
+    await render(true);
+    expect(stop()?.disabled).toBe(true);
+    await act(async () => stop()?.click());
+    expect(stops).toBe(1);
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    host.remove();
+    useComposerStateStore.getState().clearSession(draftKey);
   }
-  expect(error("Talk to @support, or read https://example.com/foo and /shared/notes.txt")).toBeNull();
 });
