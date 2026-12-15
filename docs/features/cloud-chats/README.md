@@ -106,7 +106,10 @@ From `apps/server`, set `NODE_PATH` to the isolated SDK's `node_modules`, `WORKE
 C=../../ee/apps/headless-runner/cloud-chats
 OPENWORK_CHAT_BRIDGE_LIVE=1 OPENWORK_CHAT_REGISTERED_LIVE=1 node --conditions=development --import tsx --test --test-concurrency=1 "$C"/*.test.mjs
 node --conditions=development --import tsx --test --test-concurrency=1 "$C/integration.mjs" "$C/attachments-integration.mjs"
+node --conditions=development --import tsx --test --test-concurrency=1 "$C/sync-integration.mjs" "$C/live-integration.mjs"
 ```
+
+`sync-integration.mjs` checks that idle viewers receive accepted turns and completed replies. `live-integration.mjs` checks growing text through Den and the Web gateway, including owner isolation. With the deterministic launcher and two Web profiles, run `browser-proof.mjs --stream` to reload the sender mid-answer. The peer's private draft must survive, and the partial and final answer must have the same ID in both profiles.
 
 `integration.mjs` uses a deterministic model and verifies restarts, retries, actor isolation, immutable history, different guest files at the same path, denial and revocation while waiting for approval. The registered test Computer uses a disposable runner identity and a real sandbox read through Den. `browser-proof.mjs --help` describes the separate two-profile test. Use `--native-composer --files` to send a file from Desktop, close that profile, send a second file from Web, reload and compare message IDs, run history and downloaded bytes. `attachments-integration.mjs` also checks text, CSV, Markdown and Word content in the model request, file isolation, changed-payload retries, large binary attachments and recovery after a workerd restart. This exercises the Desktop renderer in headless Chrome, not packaged Electron. The UI spec in `evals/proofs` uses fixture responses for Cloud chat calls.
 
