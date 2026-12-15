@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  AUTH_ENDPOINTS, authFailure, classifyAuthFailure, classifySocialCallbackFailure, createAuthAttemptTracker, createPrimaryAuthCatch,
+  AUTH_ENDPOINTS, authFailure, classifyAuthFailure, classifySocialCallbackFailure, createAuthAttemptTracker, createLoginLookup, createPrimaryAuthCatch,
   clearSocialAttempt, readSocialAttempt, rememberSocialAttempt, requestAuthAttempt,
 } from "./auth-attempt";
 
@@ -87,7 +87,7 @@ test("retains the legacy verification failure filter for every OTP HTTP rejectio
   }
 });
 
-test("primary flow catches keep network_error exactly once, including preflight and follow-on errors", async () => {
+test("primary flow separates SSO throttles from network errors exactly once", async () => {
   const { tracker, events } = harness();
   const preparePrimary = () => tracker.prepare("sign-up", "email", AUTH_ENDPOINTS.signUp);
   const primary = preparePrimary();
@@ -118,7 +118,7 @@ test("primary flow catches keep network_error exactly once, including preflight 
     undefined, true, primaryCatch.start(preflight));
   primaryCatch.emit(preparePrimary);
   assert.deepEqual(events.filter(({ event }) => event === "den_auth_failed"), [
-    { event: "den_auth_failed", properties: { ...preflight, reason: "network_error", failure_reason: "rate_limited", status: 429, responsible: "unknown" } },
+    { event: "den_auth_failed", properties: { ...preflight, reason: "rate_limited", status: 429, responsible: "unknown" } },
   ]);
 
   events.length = 0;
@@ -180,4 +180,13 @@ test("separates social start and callback attempts and restores the journey on c
   ]);
   assert.equal(reloaded.tracker.prepare("sign-in", "github", AUTH_ENDPOINTS.socialStart).journey_id, social.journey_id);
   assert.equal(classifySocialCallbackFailure("account_already_linked_to_different_user").reason, "unknown");
+});
+
+test("lookup shares only matching pending requests and releases failures", async () => {
+  const lookup = createLoginLookup<number>();
+  let calls = 0;
+  const load = async () => ++calls;
+  assert.deepEqual(await Promise.all([lookup("a", load), lookup("a", load), lookup("b", load)]), [1, 1, 2]);
+  await assert.rejects(lookup("a", async () => { throw new Error("offline"); }));
+  assert.equal(await lookup("a", load), 3);
 });

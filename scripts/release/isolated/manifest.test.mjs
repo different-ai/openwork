@@ -260,7 +260,7 @@ test("rejects runtime artifacts, runtime absences and non-runtime pins", () => {
 });
 
 test("accepts exact runtime pins with or without a prefix and prerelease", () => {
-  for (const pin of ["v1.18.33", "2.4.3", "v0.2.0-RC2.3", "0.0.0-alpha"]) {
+  for (const pin of ["v1.18.33", "2.4.6", "v0.2.0-RC2.3", "0.0.0-alpha"]) {
     const manifest = fixture();
     find(manifest, runtimeId).pin = pin;
     assert.deepEqual(validateManifest(manifest), { ok: true, problems: [] });

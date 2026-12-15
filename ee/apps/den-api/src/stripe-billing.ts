@@ -1,6 +1,7 @@
 import { recordFreeAutoPurchase } from "./free-auto-purchases.js"
 import { FREE_AUTO_CONVERSION_WINDOW_DAYS } from "@openwork-ee/den-db"
 import Stripe from "stripe"
+import { preparePlanCheckout } from "./stripe-plan-checkout.js"
 import { and, eq, isNotNull, sql } from "@openwork-ee/den-db/drizzle"
 import {
   MemberTable,
@@ -1111,9 +1112,9 @@ function planSubscriptionMetadata(input: { organizationId: OrgId; orgMemberId: M
 export type PlanCheckoutResult = { kind: "checkout"; url: string }
 
 export class PlanSubscriptionExistsError extends Error {
-  readonly reason: "same_plan" | "payment_pending"
+  readonly reason: "same_plan" | "payment_pending" | "checkout_pending"
 
-  constructor(reason: "same_plan" | "payment_pending") {
+  constructor(reason: PlanSubscriptionExistsError["reason"]) {
     super("stripe_plan_subscription_exists")
     this.name = "PlanSubscriptionExistsError"
     this.reason = reason
@@ -1172,16 +1173,22 @@ export async function createPlanCheckout(input: {
     },
   })
 
-  const untracked = await findOngoingStripeSubscription({
-    customer,
-    organizationId: input.organizationId,
-    subscriptionType: SEAT_SUBSCRIPTION_TYPE,
-  })
-  if (untracked) {
-    return refuseSecondPlanSubscription(untracked.id)
-  }
-
   const quantity = quotePlan({ plan: input.plan, people: await activeMemberCount(input.organizationId), addPeople: input.addPeople }).people
+  const checkout = await preparePlanCheckout(stripe(), {
+    ...input, customer, quantity, priceId,
+    assertNoSubscription: async () => {
+      for await (const subscription of stripe().subscriptions.list({ customer, status: "all", limit: 100 })) {
+        if (!ONGOING_STATUSES.has(subscriptionStatus(subscription.status))) continue
+        const type = subscriptionTypeFromStripeSubscription(subscription, firstSubscriptionItem(subscription))
+        if (type === ENTERPRISE_SUBSCRIPTION_TYPE) throw new PlanChangeError("protected_enterprise")
+        if (type !== SEAT_SUBSCRIPTION_TYPE) continue
+        if (getSubscriptionMetadata(subscription).organizationId !== input.organizationId) throw new PlanSubscriptionExistsError("checkout_pending")
+        await refuseSecondPlanSubscription(subscription.id)
+      }
+    },
+  })
+  if (!checkout) throw new PlanSubscriptionExistsError("checkout_pending")
+  if (checkout.url) return { kind: "checkout", url: checkout.url }
   const session = await stripe().checkout.sessions.create({
     mode: "subscription",
     customer,
@@ -1192,6 +1199,12 @@ export async function createPlanCheckout(input: {
     client_reference_id: input.organizationId,
     metadata,
     subscription_data: { metadata },
+  }, { idempotencyKey: checkout.idempotencyKey }).catch((error: unknown) => {
+    if (error instanceof Stripe.errors.StripeIdempotencyError
+      || (error instanceof Stripe.errors.StripeError && error.code === "idempotency_key_in_use")) {
+      throw new PlanSubscriptionExistsError("checkout_pending")
+    }
+    throw error
   })
   if (!session.url) {
     throw new Error("stripe_checkout_url_missing")

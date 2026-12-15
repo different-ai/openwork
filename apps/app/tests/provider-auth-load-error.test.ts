@@ -166,7 +166,7 @@ test("disconnecting a saved key preserves an OpenAI model still available throug
     const path = new URL(request.url).pathname;
     requests.push(`${request.method} ${path}`);
     if (path.startsWith("/opencode2/")) return Response.json({ code: "not_found" }, { status: 404 });
-    if (path.endsWith("/api/info")) return Response.json({ data: { version: "2.4.3", pid: 1 } });
+    if (path.endsWith("/api/info")) return Response.json({ data: { version: "2.4.6", pid: 1 } });
     if (path.endsWith("/api/integration/openai/connections")) return new Response(null, { status: 204 });
     if (path.endsWith("/api/model")) return Response.json({ data: [{ providerID: "openai", id: "example" }] });
     return Response.json({});

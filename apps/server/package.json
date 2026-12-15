@@ -80,7 +80,9 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
+    "@hono/node-server": "2.1.6",
     "@hyzyla/pdfium": "2.1.13",
+    "@modelcontextprotocol/server": "^2.3.1",
     "@openwork/paths": "workspace:*",
     "@openwork/workbook": "workspace:*",
     "@types/better-sqlite3": "^7.6.13",

@@ -37,7 +37,8 @@ import { AGENT_CONNECTOR_REQUEST_TOOL_NAME, registerAgentConnectorRequestTool } 
 import { HARNESS_FEEDBACK_INSTRUCTIONS, harnessFeedbackAvailable, registerHarnessFeedbackTool } from "./harness-feedback.js"
 import { getCatalog, protectedResourceMetadata, protectedResourceMetadataRoute } from "./index.js"
 import { preflightMcpJsonRpcRequest } from "./json-rpc-preflight.js"
-import { createScopedAgentMcpHttpHandlers, type AgentMcpAudience } from "./agent-http.js"
+import { createScopedAgentMcpHttpHandlers, subscriptionsDrainingResponse, type AgentMcpAudience } from "./agent-http.js"
+import { onDraining } from "../drain-state.js"
 import { remoteSessionDirectTools } from "./remote-session-tools.js"
 import { registerConnectFullTools, type CapabilityCall } from "./connect-full-tools.js"
 import { rejectStandaloneSseResponse } from "./standalone-sse.js"
@@ -519,6 +520,9 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
   const handlers = createScopedAgentMcpHttpHandlers(
     (error) => agentMcpLogger.warn("Agent MCP transport error", { error }),
   )
+  onDraining(() => {
+    void handlers.closeSubscriptions().catch((error) => appLogger.warn("Failed to close Agent MCP subscriptions during drain", { error }))
+  })
 
   app.get("/.well-known/oauth-protected-resource/mcp/agent", protectedResourceMetadataRoute("agent"), publicRoute, (c) =>
     c.json(protectedResourceMetadata(c.req.raw, "agent")))
@@ -550,6 +554,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
     if (method === "notifications/initialized" && requestInfo.id === null) {
       return new Response(null, { status: 202 })
     }
+    if (method === "subscriptions/listen" && handlers.draining()) return subscriptionsDrainingResponse(requestInfo.id)
     const organizationId = normalizeDenTypeId("organization", principal.organizationId)
     const personalRun = personalAgentRunId(principal.scopes)
     if (personalRun !== undefined) {
@@ -1407,6 +1412,8 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       }),
     )
 
-    return await handlers.fetch(audience, c.req.raw, server)
+    return await (method === "subscriptions/listen"
+      ? handlers.listen(audience, c.req.raw, server, requestInfo.id)
+      : handlers.fetch(audience, c.req.raw, server))
   })
 }

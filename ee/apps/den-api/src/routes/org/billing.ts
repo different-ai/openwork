@@ -325,6 +325,9 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
           return c.json({ error: "stripe_subscription_exists" as const, message: PLAN_CHANGE_MESSAGES[result.reason] }, 409)
         }
         if (result instanceof PlanSubscriptionExistsError) {
+          if (result.reason === "checkout_pending") {
+            return c.json({ error: "stripe_subscription_exists" as const, message: "We couldn't confirm a single checkout for this workspace. Check Billing before starting another payment." }, 409)
+          }
           return c.json({
             error: "stripe_subscription_exists" as const,
             message: result.reason === "same_plan"

@@ -3,6 +3,18 @@ title: "Changelog"
 description: "OpenWork release notes: new features, improvements, and bug fixes."
 "og:description": "OpenWork release notes: new features, improvements, and bug fixes."
 ---
+<Update label="December 15th" tags={["🐛 Bug Fixes", "🚀 New Features"]}>
+
+  ## [v0.18.81](https://github.com/different-ai/openwork/compare/v0.18.80...v0.18.81): Keep your tools up to date after a connection drops
+
+  - **Desktop refreshes your tools after a disconnect.** If a server restarts while you’re working, the new engine reconnects to tool updates automatically. It picks up changes made while offline and listens for new ones without requiring a manual reconnect.
+  - **Spending limits stop retries.** When a provider declines a request because you’ve reached a spending limit, Desktop stops retrying and shows where to check usage. OpenWork also checks whether a program is already signed in before asking for a private value.
+  - **Sign-up and invitations are easier to complete.** Screen readers and autofill recognize the password field more reliably. People joining a single-organization deployment can use the verification code in their invitation flow.
+  - **For admins: choose Enterprise in Billing.** Where card billing is available, you can buy Enterprise for $25 per person per month or switch from Team. Annual contracts remain available. TrueFoundry routes with unverified or retired pricing no longer use stale rates.
+  - **For self-hosters: fewer 502 errors after idle periods.** The API now lets the managed AWS load balancer close idle connections first, avoiding a race that could interrupt the next request. Startup diagnostics now identify database and TLS configuration errors before sign-in starts. The network guide also lists AI Gateway outbound IP addresses.
+
+</Update>
+
 <Update label="December 14th" tags={["🚀 New Features", "🐛 Bug Fixes", "🏗️ Refactoring"]}>
 
   ## [v0.18.80](https://github.com/different-ai/openwork/compare/v0.18.79...v0.18.80): Visual Office previews, smoother chat, and more self-hosted features by default

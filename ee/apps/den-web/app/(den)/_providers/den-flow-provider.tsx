@@ -27,7 +27,7 @@ import {
   trackPosthogEvent
 } from "../_lib/den-flow";
 import {
-  AUTH_ENDPOINTS, authFailure, classifySocialCallbackFailure, clearSocialAttempt, createAuthAttemptTracker, createPrimaryAuthCatch,
+  AUTH_ENDPOINTS, authFailure, classifySocialCallbackFailure, clearSocialAttempt, createAuthAttemptTracker, createLoginLookup, createPrimaryAuthCatch,
   readSocialAttempt, rememberSocialAttempt, requestAuthAttempt, type AuthAttempt, type AuthMethod, type AuthSubmission,
 } from "../_lib/auth-attempt";
 import { EMPTY_RUNTIME_CONFIG, getRuntimeConfig, resetRuntimeConfig, type DenWebRuntimeConfig } from "../_lib/runtime-config";
@@ -256,11 +256,12 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
     authTelemetry.formShown(mode);
   }, [authTelemetry]);
 
-  const requestLoginOptions = useCallback((path: string, mode: AuthMode) => {
+  const [lookup] = useState(() => createLoginLookup<Awaited<ReturnType<typeof requestJson>>>());
+  const requestLoginOptions = useCallback((path: string, mode: AuthMode) => lookup(`${mode}:${path}`, () => {
     const attempt = authTelemetry.prepare(mode, "email", AUTH_ENDPOINTS.loginOptions);
     return requestAuthAttempt(authTelemetry, attempt, (headers) => requestJson(path, { method: "GET", headers }, 12000),
       undefined, authAnalyticsEnabled());
-  }, [authTelemetry]);
+  }), [authTelemetry, lookup]);
 
   function persistContinuation(next: SetupContinuation | null) {
     continuationRef.current = next;

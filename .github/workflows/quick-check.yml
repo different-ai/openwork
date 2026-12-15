@@ -135,6 +135,8 @@ jobs:
           scripts/release/verify-macos-dmg.test.mjs
           scripts/release/verify-macos-manifest-min-os.test.mjs
           scripts/check.test.mjs
+      - name: Check Node runtime pins before publication
+        run: node --test scripts/tests/node-runtime-baseline.test.mjs
       - name: Check desktop Electron main-process regressions
         run: >-
           node --test
@@ -259,6 +261,8 @@ jobs:
         with:
           engine: "false"
           evals: "false"
+      - name: Check Den HTTP keep-alive against the managed AWS load balancer
+        run: pnpm --dir ee/apps/den-api exec tsx --test test/http-server.test.ts
       - name: Test Den Web Config downloads and export proxy
         run: |
           pnpm --dir ee/apps/den-api exec tsx --conditions=development --test \
@@ -325,6 +329,8 @@ jobs:
         run: pnpm --filter @openwork-ee/den-api test:slack-uploads
       - name: Check Den installation settings against existing environments
         run: pnpm --filter @openwork-ee/den-api test:env
+      - name: Test Den graceful shutdown
+        run: pnpm --filter @openwork-ee/den-api test:shutdown
       - name: Test Den remote session report classification
         run: pnpm --filter @openwork-ee/den-api test:remote-session-report
       - name: Wait for MySQL
@@ -408,6 +414,9 @@ jobs:
         env:
           OPENWORK_EXTENSIONS_PLUGIN_DIR: ${{ github.workspace }}/apps/server/dist/opencode-plugins
         run: |
+          export OPENWORK_TEST_OPENCODE2="$RUNNER_TEMP/mcp-sidecars/opencode2"
+          node --input-type=module -e 'import { prepareOpencodeV2 } from "./apps/desktop/scripts/prepare-opencode-v2.mjs"; await prepareOpencodeV2(process.env.RUNNER_TEMP + "/mcp-sidecars", "x86_64-unknown-linux-gnu")'
+          pnpm --dir apps/server exec node --conditions=development --import tsx --test test/mcp-subscription-recovery-native.test.ts
           bun test --isolate --conditions=development apps/server/test/workspace-mcp-app-native.test.ts apps/server/test/mcp-app-launch-session.test.ts apps/server/test/opencode-v2-historical-tool-replay-native.test.ts
           pnpm --dir apps/app exec bun test tests/mcp-app-frame.test.ts -t 'MCP App resolution'
       - name: Typecheck Electron main against the IPC contract

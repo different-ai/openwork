@@ -1,4 +1,5 @@
 {
+  "shutdownDrainMs": 240000,
   "databaseUrl": "mysql://openwork:placeholder-database-password@ow-managed.abcdefghijkl.us-east-1.rds.amazonaws.com:3306/openwork?sslaccept=accept",
   "dbEncryptionKey": "placeholderDbEncryptionKey0123456789abcdefABCDEF0",
   "secretsBrokerPublicKey": "<undefined>",

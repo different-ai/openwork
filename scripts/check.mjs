@@ -22,6 +22,11 @@ export const CHECKS = [
     fix: "Fix the type errors above. Do not silence them with `any`, `as` or @ts-ignore.",
   },
   {
+    name: "node-runtime-baseline",
+    command: ["node", "--test", "scripts/tests/node-runtime-baseline.test.mjs"],
+    fix: "Align Node runtime pins with the release baseline before publishing images and charts.",
+  },
+  {
     name: "den-skill-presentation",
     command: ["node", "--test", "ee/apps/den-web/synced-skill-presentation.test.mjs"],
     fix: "Keep discovery outcomes, disabled menu entries and skill shortcuts truthful.",
@@ -56,6 +61,11 @@ export const CHECKS = [
     name: "desktop-session-runner",
     command: ["pnpm", "--dir", "apps/desktop", "test:session-runner"],
     fix: "Stop retired commands from reading native history or rewriting the journal; keep explicit transcript reads intact.",
+  },
+  {
+    name: "den-http-keepalive",
+    command: ["pnpm", "--dir", "ee/apps/den-api", "exec", "tsx", "--test", "test/http-server.test.ts"],
+    fix: "Keep Den's HTTP keep-alive longer than the managed AWS load balancer idle timeout.",
   },
   {
     name: "den-env-parity",
