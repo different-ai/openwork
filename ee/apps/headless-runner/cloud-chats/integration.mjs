@@ -147,7 +147,10 @@ test("Den Cloud chat preserves private run history and immutable Computer select
         assert.equal(item.kind, "permission")
         assert.equal(item.title, "Read files")
         assert.deepEqual(await binding(), selection)
-        assert.equal(item.detail, `${selection.label}: ${notePath}`)
+        assert.match(item.detail, /^Computer action: /)
+        assert.deepEqual(JSON.parse(item.detail.slice('Computer action: '.length)), {
+          computer: selection.label, call: { tool: 'read', input: { path: notePath } },
+        })
         assert.equal(item.command, undefined)
         if (item.requestId !== answeredRequestId) {
           assert.equal(answeredRequestId, null, "The turn requested an additional permission")
