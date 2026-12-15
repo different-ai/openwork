@@ -1,6 +1,7 @@
 import { GATEWAY_QUOTA_ADAPTER, inferenceErrorTransportMetadata, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
 import { readGatewayUsageScope } from "./gateway-usage-scope";
 import { resolveDenBaseUrls } from "./den";
+import { createOpencodeClient } from "@opencode-ai/sdk/v2/client";
 import { PLUGIN_AGENT_PREFIX, PLUGIN_AGENT_RPC } from "@openwork/types/plugin-agents";
 import { readAgentForm, type AgentForm } from "@openwork/types/agent-form";
 import type {
@@ -2320,7 +2321,25 @@ function createWebFetch(auth: { token?: string }): typeof globalThis.fetch {
   };
 }
 
-function createV2Fetch(auth: { token?: string }): typeof globalThis.fetch {
+type V2ExternalEngine = {
+  matches: (baseUrl: string) => boolean;
+  fetchFor: (baseUrl: string) => typeof globalThis.fetch | null;
+};
+
+let externalEngine: V2ExternalEngine | null = null;
+
+export function setV2ExternalEngine(engine: V2ExternalEngine | null) {
+  externalEngine = engine;
+}
+
+function isCloudEngineBaseUrl(baseUrl: string): boolean {
+  return externalEngine?.matches(baseUrl) ?? false;
+}
+
+function createV2Fetch(auth: { token?: string }, baseUrl: string): typeof globalThis.fetch {
+  const cloudFetch = externalEngine?.fetchFor(baseUrl) ?? null;
+  if (cloudFetch) return cloudFetch;
+  if (isCloudEngineBaseUrl(baseUrl)) return async () => { throw new TypeError("Cloud engine is not registered."); };
   return isDesktopRuntime()
     ? createDesktopFetch({ mode: "openwork", token: auth.token })
     : createWebFetch(auth);
@@ -2468,12 +2487,15 @@ export function createClientV2(
   auth: { token?: string },
 ) {
   const baseUrl = opencode2BaseUrl.replace(/\/+$/, "");
-  const fetchImpl = createV2Fetch(auth);
-  const compatibilityClient = createClient(baseUrl, directory, { mode: "openwork", token: auth.token });
-  const taskSessions = taskSessionAssociations(baseUrl);
+  const cloudEngine = isCloudEngineBaseUrl(baseUrl);
+  const fetchImpl = createV2Fetch(auth, baseUrl);
+  const compatibilityClient = cloudEngine
+    ? createOpencodeClient({ baseUrl, directory, fetch: fetchImpl })
+    : createClient(baseUrl, directory, { mode: "openwork", token: auth.token });
+  const taskSessions = taskSessionAssociations(cloudEngine ? null : baseUrl);
   const permissionSessionByRequestID = new Map<string, string>();
   const questionFormsByID = new Map<string, NonNullable<ReturnType<typeof mapV2Question>>>();
-  const workspaceMount = /\/workspace\/[^/]+\/opencode2$/.test(baseUrl) ? parseOpenworkWorkspaceIdFromUrl(baseUrl) : null;
+  const workspaceMount = !cloudEngine && /\/workspace\/[^/]+\/opencode2$/.test(baseUrl) ? parseOpenworkWorkspaceIdFromUrl(baseUrl) : null;
 
   const verifyBudgetReceipt = async (sessionId: string, error: unknown, signal?: AbortSignal) => {
     if (!workspaceMount || !auth.token || !error || typeof error !== "object") return;
@@ -2517,7 +2539,7 @@ export function createClientV2(
     signal?: AbortSignal,
   ): Promise<TransportResult> => {
     const headers = new Headers();
-    if (auth.token) headers.set("Authorization", `Bearer ${auth.token}`);
+    if (!cloudEngine && auth.token) headers.set("Authorization", `Bearer ${auth.token}`);
     if (body) headers.set("Content-Type", "application/json");
     const transportRequest = new Request(`${baseUrl}${path}`, {
       method,
@@ -3415,7 +3437,7 @@ export function createClientV2(
         options?: RequestOptions,
       ): Promise<{ stream: AsyncGenerator<OpencodeEvent> }> => {
         const headers = new Headers({ Accept: "text/event-stream" });
-        if (auth.token) headers.set("Authorization", `Bearer ${auth.token}`);
+        if (!cloudEngine && auth.token) headers.set("Authorization", `Bearer ${auth.token}`);
         const eventRequest = new Request(`${baseUrl}/api/event`, {
           headers,
           ...(options?.signal ? { signal: options.signal } : {}),
@@ -3580,7 +3602,7 @@ export function createClientV2(
 
   const providerTarget = { client: compatibilityClient, baseUrl, integration };
   const forProviderWorkspace = (workspaceID: string | null): typeof providerTarget | null => {
-    if (!isOpencodeV2BaseUrl(baseUrl)) return providerTarget;
+    if (cloudEngine || !isOpencodeV2BaseUrl(baseUrl)) return providerTarget;
     const mountedWorkspace = parseOpenworkWorkspaceIdFromUrl(baseUrl);
     if (mountedWorkspace) return !workspaceID || workspaceID === mountedWorkspace ? providerTarget : null;
     if (!workspaceID) return null;

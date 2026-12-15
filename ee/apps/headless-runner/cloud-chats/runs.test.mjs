@@ -285,7 +285,93 @@ test("history retains the newest 100 in admission order, while old receipts and 
   assert.deepEqual(runs.map(run => run.messageId), Array.from({ length: 100 }, (_, index) => `msg_${100 - index}`))
   assert.deepEqual(await open().active(sessionId), oldest)
   await store.admit({ ...input, messageId: "msg_new" })
-  assert.equal((await open().active(sessionId)).messageId, "msg_new")
+  assert.deepEqual(await open().active(sessionId), oldest)
   assert.deepEqual(await open().admit(input), { run: oldest, duplicate: true })
   assert.deepEqual(await open().get(sessionId, messageId), oldest)
+})
+
+test("active prefers the oldest non-queued run, then falls back to the oldest queued run", async () => {
+  const { store, open } = fixture()
+  const { run: first } = await store.admit({ ...input, messageId: "msg_z" })
+  const { run: second } = await store.admit({ ...input, messageId: "msg_b" })
+  const { run: third } = await store.admit({ ...input, messageId: "msg_a" })
+  assert.deepEqual(await open().unsettled(sessionId), [first, second, third])
+  assert.deepEqual(await open().active(sessionId), first)
+
+  const running = await store.transition(sessionId, third.messageId, "running")
+  assert.deepEqual(await open().active(sessionId), running)
+  const waiting = await store.transition(sessionId, second.messageId, "waiting")
+  assert.deepEqual(await open().active(sessionId), waiting)
+  await store.transition(sessionId, second.messageId, "cancelled")
+  assert.deepEqual(await open().active(sessionId), running)
+  await store.transition(sessionId, third.messageId, "completed")
+  assert.deepEqual(await open().active(sessionId), first)
+})
+
+test("reconciliation uses only per-message observations, applying them in admission order", async () => {
+  const { store, open } = fixture()
+  const { run: first } = await store.admit(input)
+  const { run: second } = await store.admit({ ...input, messageId: "msg_second" })
+  const { run: third } = await store.admit({ ...input, messageId: "msg_third", delivery: "steer" })
+  const observed = []
+
+  await open().reconcileAll(sessionId, async run => {
+    observed.push(run)
+    if (run.messageId === first.messageId) return "running"
+    assert.equal((await store.get(sessionId, first.messageId)).status, "running")
+    return run.messageId === second.messageId ? null : "completed"
+  })
+  assert.deepEqual(observed, [first, second, third])
+  const running = { ...first, status: "running" }
+  assert.deepEqual(await store.unsettled(sessionId), [running, second])
+  assert.deepEqual(await store.get(sessionId, third.messageId), { ...third, status: "completed" })
+
+  await open().reconcileAll(sessionId, async () => "queued")
+  assert.deepEqual(await store.unsettled(sessionId), [running, second])
+  await open().reconcileAll(sessionId, async run => run.messageId === first.messageId ? "failed" : "cancelled")
+  assert.deepEqual(await store.unsettled(sessionId), [])
+  assert.equal((await store.get(sessionId, first.messageId)).status, "failed")
+  assert.equal((await store.get(sessionId, second.messageId)).status, "cancelled")
+})
+
+test("only one concurrent send can take the last slot, but retries still resolve at capacity", async () => {
+  const { store, open } = fixture()
+  const { run: first } = await store.admit(input)
+  for (let index = 1; index < 49; index++) {
+    await store.admit({ ...input, messageId: `msg_${index}` })
+  }
+  const extra = ["msg_extra1", "msg_extra2"].map(messageId => ({ ...input, messageId }))
+  const outcomes = await Promise.allSettled(extra.map(turn => open().admit(turn)))
+  const full = { status: 409, code: "cloud_run_queue_full" }
+  assert.equal(outcomes.filter(result => result.status === "fulfilled").length, 1)
+  assert.equal(outcomes.find(result => result.status === "rejected").reason.status, full.status)
+  assert.equal(outcomes.find(result => result.status === "rejected").reason.code, full.code)
+  assert.equal((await open().unsettled(sessionId)).length, 50)
+  assert.deepEqual(await store.admit(input), { run: first, duplicate: true })
+  await assert.rejects(store.admit({ ...input, prompt: "Different." }), { status: 409, code: "cloud_run_message_conflict" })
+  const rejected = extra[outcomes.findIndex(result => result.status === "rejected")]
+  assert.equal(await store.get(sessionId, rejected.messageId), null)
+  await assert.rejects(store.admit(rejected), full)
+  await store.transition(sessionId, first.messageId, "completed")
+  assert.equal((await open().admit(rejected)).duplicate, false)
+  assert.equal((await open().unsettled(sessionId)).at(-1).messageId, rejected.messageId)
+})
+
+test("queued receipts snapshot their own binding and steer changes the request fingerprint", async () => {
+  const { store, open } = fixture()
+  const { run: first } = await store.admit(input)
+  assert.deepEqual(await open().admit({ ...input, delivery: "queue" }), { run: first, duplicate: true })
+  await assert.rejects(store.admit({ ...input, delivery: "steer" }), { status: 409, code: "cloud_run_message_conflict" })
+  const turn = {
+    ...input, messageId: "msg_steered", delivery: "steer",
+    binding: { computerId: "studio", label: "Studio", revision: "r2", folder: "/other" },
+  }
+  const { run: second } = await store.admit(turn)
+  assert.equal(second.bindingRevision, "r2")
+  assert.deepEqual(await open().admit({ ...turn, binding }), { run: second, duplicate: true })
+  await assert.rejects(store.admit({ ...turn, delivery: "queue" }), { status: 409, code: "cloud_run_message_conflict" })
+  await assert.rejects(store.admit({ ...turn, delivery: "invalid" }), { status: 400 })
+  await store.reconcileAll(sessionId, async run => run.messageId === first.messageId ? "completed" : "waiting")
+  assert.deepEqual(await open().get(sessionId, first.messageId), { ...first, status: "completed" })
+  assert.deepEqual(await open().get(sessionId, second.messageId), { ...second, status: "waiting" })
 })

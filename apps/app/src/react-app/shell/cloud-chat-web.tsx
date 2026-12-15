@@ -345,7 +345,7 @@ function CloudChatLayout({ org, scope, client, signOut }: { org: string; scope: 
       if (chatParam !== id.data || taskParam !== null) setParams({ chat: id.data })
     }
   }, [chatParam, taskParam, setOpenMobile, setParams])
-  const navigation = useMemo(() => ({ scope, verifiedCloudChat: cloudStart, openParent: newChat }), [scope, cloudStart, newChat])
+  const navigation = useMemo(() => ({ scope, verifiedCloudChat: cloudStart, openParent: newChat, openThread: openChat }), [scope, cloudStart, newChat, openChat])
   const unavailable = commandRoute ? !commandId || command.data === null : !sessionId || chat.data?.kind === "unavailable"
   const selectedQuery = commandRoute ? command : chat
   const paused = selectedQuery.fetchStatus === "paused"

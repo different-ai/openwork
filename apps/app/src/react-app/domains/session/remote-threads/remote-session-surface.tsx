@@ -7,10 +7,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { t } from "@/i18n"
 import { childOrigin, prepareChildReturn } from "@/lib/child-navigation"
 import { remoteSessionRouteId } from "@/lib/remote-session-route"
-import type { RemoteThreadStart } from "@/lib/remote-session-thread"
+import { remoteThreadKey, type RemoteThreadStart } from "@/lib/remote-session-thread"
 import { openRemoteThreadPanel } from "@/components/chat/remote-thread-run-line"
 import { useDenAuth } from "@/react-app/kernel/den-auth-context"
-import { remoteHelperOrigin, type RemoteHelperOrigin } from "./remote-helper-navigation"
+import { rememberRemoteHelperOrigin, remoteHelperOrigin, type RemoteHelperOrigin } from "./remote-helper-navigation"
+import { CloudNativeSurface, useCloudNativeAvailability } from "./cloud-native-surface"
 import { useRemoteHelperScope } from "./use-remote-helper-scope"
 import { RemoteFollowUpComposer } from "./remote-follow-up-composer"
 import { RemoteThreadTranscriptBody } from "./remote-thread-panel"
@@ -35,6 +36,7 @@ export type RemoteHelperNavigation = {
   verifiedCloudChat?: RemoteThreadStart | null
   cloudFiles?: import("../chat/cloud-workspace-files").CloudWorkspaceFiles | null
   openParent: (sessionId: string) => void
+  openThread?: (threadKey: string) => void
   resolveParentTitle?: (sessionId: string) => string | null
 }
 
@@ -178,7 +180,29 @@ export function RemoteSessionSurface({ threadKey, navigation }: { threadKey: str
       </div>
     )
   }
-  return <RemoteSessionConversation key={entry.start.cloudChat ? JSON.stringify([scope, threadKey]) : threadKey} entry={entry} origin={origin} navigation={navigation} scope={scope} />
+  if (entry.start.cloudChat) return <CloudChatSurface key={JSON.stringify([scope, threadKey])} entry={entry} origin={origin} navigation={navigation} scope={scope} />
+  return <RemoteSessionConversation key={threadKey} entry={entry} origin={origin} navigation={navigation} scope={scope} />
+}
+
+function CloudChatSurface({ entry, origin, navigation, scope }: { entry: RemoteThreadEntry; origin: RemoteHelperOrigin; navigation: RemoteHelperNavigation; scope: string | null }) {
+  const availability = useCloudNativeAvailability(entry, scope)
+  const { openThread } = navigation
+  if (availability === "checking") return <div data-remote-session-loading={entry.start.key}><SessionHistoryLoading /></div>
+  if (availability === "viewer") return <RemoteSessionConversation entry={entry} origin={origin} navigation={navigation} scope={scope} />
+  const openChat = openThread ? (sessionId: string) => {
+    const key = remoteThreadKey({ sessionId })
+    rememberRemoteHelperOrigin({
+      start: { cloudChat: true, key, target: "cloud", sessionId, title: entry.start.title, ref: { sessionId },
+        toolCallId: key, prompt: null, computerId: null, workspaceId: null },
+      owner: { sessionId: "", workspaceId: "" }, parentTitle: null,
+    }, scope)
+    openThread(key)
+  } : undefined
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-remote-session-surface={entry.start.key} data-cloud-native-session="">
+      <CloudNativeSurface entry={entry} scope={scope} navigation={navigation} onOpenChat={openChat} />
+    </div>
+  )
 }
 
 function RemoteSessionConversation({ entry, origin, navigation, scope }: { entry: RemoteThreadEntry; origin: RemoteHelperOrigin; navigation: RemoteHelperNavigation; scope: string | null }) {

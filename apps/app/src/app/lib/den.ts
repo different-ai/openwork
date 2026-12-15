@@ -2784,7 +2784,7 @@ export function parseDenOpenWorkWebAccess(payload: unknown): DenOpenWorkWebAcces
   };
 }
 
-const resolveFetch = (url: string): FetchLike => {
+export const resolveFetch = (url: string): FetchLike => {
   if (!isDesktopRuntime()) return globalThis.fetch;
   try {
     if (typeof window !== "undefined" && new URL(url).origin === window.location.origin) {

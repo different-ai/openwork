@@ -30,6 +30,7 @@ type PermissionApprovalModalProps = {
 } & ({
   permission: PendingPermission;
   sourceTitle?: string;
+  permissionScope?: "once";
   respondPermission?: (requestID: string, reply: "once" | "always" | "reject", remember?: "always") => void;
   safeStringify?: (value: unknown) => string;
 } | {
@@ -267,9 +268,11 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
   const remote = "remotePermission" in props ? props : null;
   const permission = local?.permission;
   const fileSend = permission ? permissionFileSend(permission) : null;
-  const canRemember = fileSend ? fileSend.remember.includes("session") : Boolean(permission && permissionCanRemember(permission));
-  const canAlways = fileSend?.remember.includes("always") === true;
+  const onceOnly = local?.permissionScope === "once";
+  const canRemember = !onceOnly && (fileSend ? fileSend.remember.includes("session") : Boolean(permission && permissionCanRemember(permission)));
+  const canAlways = !onceOnly && fileSend?.remember.includes("always") === true;
   const presentation = useMemo(() => permission ? describePermissionRequest(permission) : null, [permission]);
+  const note = !onceOnly || presentation?.isDoomLoop ? presentation?.note : null;
   const metadata = permission?.metadata ?? {};
   const hasMetadata = Object.keys(metadata).length > 0;
   const Icon = presentation?.isDoomLoop ? RefreshCcw : ShieldCheck;
@@ -321,8 +324,11 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
                   {t("session.remote_answer_permission_on", { computer: remote.computer })}
                 </div>
               ) : null}
-              {presentation?.note ? (
-                <div className="mt-1 text-[12px] leading-5 text-dls-secondary">{presentation.note}</div>
+              {note ? (
+                <div className="mt-1 text-[12px] leading-5 text-dls-secondary">{note}</div>
+              ) : null}
+              {onceOnly ? (
+                <div className="mt-1 text-[12px] leading-5 text-dls-secondary">Cloud approvals apply only to this request.</div>
               ) : null}
       </ComposerApprovalHeader>
 

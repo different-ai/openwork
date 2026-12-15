@@ -1,0 +1,233 @@
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { expect, spyOn, test } from "bun:test";
+import { GATEWAY_QUOTA_ADAPTER, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
+import { createClientV2 } from "../src/app/lib/opencode-v2-adapter";
+import {
+  CLOUD_ENGINE_PATH,
+  CloudEngineStreamingUnavailableError,
+  cloudEngineBaseUrl,
+  cloudEngineFetchFor,
+  cloudEngineScope,
+  isCloudEngineBaseUrl,
+  isCloudEngineScope,
+  registerCloudEngine,
+} from "../src/react-app/kernel/cloud-engine";
+
+const baseUrl = `https://api.example.test${CLOUD_ENGINE_PATH}`;
+const registration = { baseUrl, orgId: "org-a", token: "token-a" };
+
+async function withWindow(run: () => void | Promise<void>) {
+  GlobalRegistrator.register({ url: "https://app.example.test/session" });
+  try {
+    await run();
+  } finally {
+    Reflect.deleteProperty(window, "__OPENWORK_GATEWAY__");
+    Reflect.deleteProperty(window, "__OPENWORK_ELECTRON__");
+    await GlobalRegistrator.unregister();
+  }
+}
+
+test("uses the same-origin /api/den gateway for web requests", async () => {
+  await withWindow(() => {
+    window.__OPENWORK_GATEWAY__ = { version: 1 };
+    expect(cloudEngineBaseUrl({ baseUrl: "https://den.example.test", apiBaseUrl: "https://api.example.test" }))
+      .toBe(`https://app.example.test/api/den${CLOUD_ENGINE_PATH}`);
+  });
+});
+
+test("preserves the configured absolute Den API base and detects cloud engine URLs", () => {
+  const url = cloudEngineBaseUrl({ baseUrl: "https://den.example.test", apiBaseUrl: "https://api.example.test/custom/" });
+  expect(url).toBe(`https://api.example.test/custom${CLOUD_ENGINE_PATH}`);
+  expect(isCloudEngineBaseUrl(`${url}/`)).toBe(true);
+  expect(isCloudEngineBaseUrl("https://api.example.test/workspace/local/opencode2")).toBe(false);
+  expect(isCloudEngineBaseUrl(`${url}/api/session`)).toBe(false);
+});
+
+test("uses an internal organization scope", () => {
+  expect(cloudEngineScope("org-a")).toBe("cloud:org-a");
+  expect(isCloudEngineScope("cloud:org-a")).toBe(true);
+  expect(isCloudEngineScope("cloud:")).toBe(false);
+  expect(isCloudEngineScope("/cloud:org-a")).toBe(false);
+  expect(isCloudEngineScope(undefined)).toBe(false);
+});
+
+test("overrides caller auth and org headers, preserves request data, and disables redirects and caching", async () => {
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async () => new Response(null, { status: 204 }));
+  const dispose = registerCloudEngine(registration);
+  try {
+    const cloudFetch = cloudEngineFetchFor(`${baseUrl}/`)!;
+    const request = new Request(`${baseUrl}/api/session?limit=2`, {
+      method: "POST",
+      headers: { authorization: "Bearer wrong-token", "x-openwork-org-id": "wrong-org", "content-type": "application/json" },
+      body: "{}",
+    });
+    expect((await cloudFetch(request, { redirect: "follow", cache: "force-cache" })).status).toBe(204);
+    const [input, init] = fetchSpy.mock.calls[0]!;
+    expect(input).toBe(request);
+    expect(init?.redirect).toBe("error");
+    expect(init?.cache).toBe("no-store");
+    expect(init?.credentials).toBe("omit");
+    expect([...new Headers(init?.headers)]).toEqual([
+      ["authorization", "Bearer token-a"],
+      ["content-type", "application/json"],
+      ["x-openwork-org-id", "org-a"],
+    ]);
+    expect(await request.text()).toBe("{}");
+  } finally {
+    dispose();
+    fetchSpy.mockRestore();
+  }
+});
+
+test("refuses foreign origins and paths before calling the transport", async () => {
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async () => new Response(null, { status: 204 }));
+  const dispose = registerCloudEngine(registration);
+  try {
+    const cloudFetch = cloudEngineFetchFor(baseUrl)!;
+    const refused = [
+      `https://foreign.example.test${CLOUD_ENGINE_PATH}/api/session`,
+      `http://api.example.test${CLOUD_ENGINE_PATH}/api/session`,
+      "https://api.example.test/v1/me",
+      baseUrl,
+      `${baseUrl}/session`,
+      `${baseUrl}-other/api/session`,
+      `${baseUrl}/../me`,
+      `${baseUrl}/..%2f..%2fme`,
+    ];
+    for (const url of refused) await expect(cloudFetch(url)).rejects.toBeInstanceOf(TypeError);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally {
+    dispose();
+    fetchSpy.mockRestore();
+  }
+});
+
+test("registration replacement and disposal revoke old fetches without removing the replacement", async () => {
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async () => new Response(null, { status: 204 }));
+  const disposeFirst = registerCloudEngine(registration);
+  const first = cloudEngineFetchFor(baseUrl)!;
+  const disposeSecond = registerCloudEngine({ baseUrl: `${baseUrl}/`, orgId: "org-b", token: "token-b" });
+  try {
+    const second = cloudEngineFetchFor(baseUrl)!;
+    disposeFirst();
+    expect(cloudEngineFetchFor(baseUrl)).toBe(second);
+    const url = new URL(`${baseUrl}/api/session`);
+    await expect(first(url)).rejects.toBeInstanceOf(TypeError);
+    await second(url);
+    const headers = new Headers(fetchSpy.mock.calls[0]?.[1]?.headers);
+    expect(headers.get("Authorization")).toBe("Bearer token-b");
+    expect(headers.get("x-openwork-org-id")).toBe("org-b");
+    disposeSecond();
+    expect(cloudEngineFetchFor(baseUrl)).toBeNull();
+    await expect(second(url)).rejects.toBeInstanceOf(TypeError);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    disposeFirst();
+    disposeSecond();
+    fetchSpy.mockRestore();
+  }
+});
+
+test("uses the Den desktop main-process fetch bridge", async () => {
+  await withWindow(async () => {
+    const calls: unknown[][] = [];
+    Reflect.set(window, "__OPENWORK_ELECTRON__", {
+      invokeDesktop: async (...args: unknown[]) => {
+        calls.push(args);
+        return { status: 204, headers: [], body: null };
+      },
+    });
+    const dispose = registerCloudEngine(registration);
+    try {
+      const url = `${baseUrl}/api/session`;
+      expect((await cloudEngineFetchFor(baseUrl)!(url)).status).toBe(204);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.slice(0, 2)).toEqual(["__fetch", url]);
+      expect(calls[0]?.[2]).toMatchObject({
+        redirect: "error",
+        headers: { Authorization: "Bearer token-a", "x-openwork-org-id": "org-a" },
+      });
+      const client = createClientV2(baseUrl, undefined, {});
+      await expect(client.event.subscribe()).rejects.toBeInstanceOf(CloudEngineStreamingUnavailableError);
+      expect(calls).toHaveLength(1);
+    } finally {
+      dispose();
+    }
+  });
+});
+
+test("a cloud V2 client streams events and never leaves the cloud engine API", async () => {
+  await withWindow(async () => {
+    window.__OPENWORK_GATEWAY__ = { version: 1 };
+    const url = cloudEngineBaseUrl({ baseUrl: "https://den.example.test" });
+    const sessionID = "ses_fixture";
+    const providerId = "provider_fixture";
+    const error = { statusCode: 429, responseBody: JSON.stringify({
+      error: { code: PROVIDER_BUDGET_ERROR_CODE, source: "openwork_gateway", type: "usage_limit_error", adapter: GATEWAY_QUOTA_ADAPTER, provider_id: providerId },
+      openwork_transport: { providerId, mac: "f".repeat(64), nonce: "1".repeat(24), url: "http://127.0.0.1:1111/api" },
+    }) };
+    const dispose = registerCloudEngine({ ...registration, baseUrl: url });
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const requestUrl = input instanceof Request ? input.url : String(input);
+      expect(requestUrl.startsWith(`${url}/api/`)).toBe(true);
+      const headers = new Headers(init?.headers);
+      expect(headers.get("authorization")).toBe("Bearer token-a");
+      expect(headers.get("x-openwork-org-id")).toBe("org-a");
+      if (requestUrl.endsWith("/api/event")) {
+        expect(headers.get("accept")).toBe("text/event-stream");
+        const body = new ReadableStream<Uint8Array>({ start(controller) {
+          const event = { type: "session.execution.failed", data: { sessionID, error } };
+          controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+        } });
+        return new Response(body, { headers: { "content-type": "text/event-stream" } });
+      }
+      if (requestUrl.endsWith("/api/integration")) return Response.json({ data: [{ id: providerId, methods: [], connections: [] }] });
+      if (requestUrl.endsWith("/message/msg_fixture")) return Response.json({ data: { id: "msg_fixture", role: "assistant", error } });
+      throw new Error(`Unexpected request: ${requestUrl}`);
+    });
+    try {
+      const client = createClientV2(url, undefined, { token: "not-the-den-token" });
+      const target = client.forProviderWorkspace("unrelated-workspace");
+      expect(target?.baseUrl).toBe(url);
+      expect(target?.client).toBe(client);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(await target?.integration.list()).toMatchObject({ data: [{ id: providerId }] });
+      const message = await client.session.message({ sessionID, messageID: "msg_fixture" });
+      expect(message.data?.info).toMatchObject({ error: { data: { statusCode: 429 } } });
+      await expect(client.path.get({}, { throwOnError: true })).rejects.toThrow("outside the cloud engine API");
+      const { stream } = await client.event.subscribe();
+      try {
+        expect((await stream.next()).value).toMatchObject({ type: "server.heartbeat" });
+        expect((await stream.next()).value).toMatchObject({ type: "session.execution.failed", properties: { sessionID } });
+        const signal = fetchSpy.mock.calls[2]?.[1]?.signal;
+        expect(signal?.aborted).toBe(false);
+        dispose();
+        expect(signal?.aborted).toBe(true);
+      } finally {
+        await stream.return(undefined);
+      }
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      dispose();
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
+test("a cloud V2 client cannot use missing or replacement registrations", async () => {
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ data: [] }));
+  const missing = createClientV2(baseUrl, undefined, { token: "wrong-token" });
+  const dispose = registerCloudEngine(registration);
+  const client = createClientV2(baseUrl, undefined, {});
+  const disposeReplacement = registerCloudEngine({ ...registration, orgId: "org-b", token: "token-b" });
+  try {
+    const address = { sessionID: "ses_fixture", messageID: "msg_fixture" };
+    await expect(missing.session.message(address)).rejects.toThrow("not registered");
+    await expect(client.session.message(address)).rejects.toThrow("no longer active");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally {
+    dispose();
+    disposeReplacement();
+    fetchSpy.mockRestore();
+  }
+});

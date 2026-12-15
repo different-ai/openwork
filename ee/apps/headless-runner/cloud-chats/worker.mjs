@@ -2,6 +2,8 @@ import { prepareNativeFiles, readNativeAttachment, writeOriginals } from "./atta
 import { callbackHeaders } from "./den-callback.mjs"
 import { DurableChat, isChatOwner } from "./durable-chat.mjs"
 import { nativeModel } from "./model.mjs"
+import { nativeRouteFor } from "./native-routes.mjs"
+import { publicEventStream } from "./event-stream.mjs"
 
 const sessionPattern = /^ses_[a-zA-Z0-9]{1,236}$/
 const messagePattern = /^msg_[a-zA-Z0-9_-]{1,236}$/
@@ -9,6 +11,10 @@ const liveCursorPattern = /^[a-zA-Z0-9_-]{1,80}$/
 const encoder = new TextEncoder()
 const maxBodyBytes = 512 * 1024
 const maxPromptBodyBytes = 30 * 1024 * 1024
+const maxEventStreams = 8
+const memberSurface = "member"
+const memberKinds = new Set(["native", "model", "interrupt", "permissionReply", "formReply", "inboxCancel"])
+const agentFields = ["id", "name", "description", "mode", "hidden", "color"]
 
 function error(status, code, message) {
   return Response.json({ error: code, message }, { status })
@@ -79,6 +85,13 @@ function routeFor(path, method) {
     }
   }
   return null
+}
+
+function requestRoute(request, path, method) {
+  const route = routeFor(path, method)
+  if (request.headers.get("x-openwork-chat-surface") !== memberSurface) return route
+  if (route) return memberKinds.has(route.kind) ? route : null
+  return nativeRouteFor(path, method)
 }
 
 function nativeRequest(path, method = "GET", query = "", body) {
@@ -233,6 +246,7 @@ async function publicNativeResponse(response, view) {
 
 export class ChatCell {
   #chat
+  #streams = 0
 
   constructor(ctx, env) {
     this.ctx = ctx
@@ -409,12 +423,98 @@ export class ChatCell {
     }
   }
 
+  async #events(host, request) {
+    if (this.#streams >= maxEventStreams) return error(429, "too_many_streams", "Too many open Cloud chat connections. Close another window and try again.")
+    this.#streams += 1
+    let released = false
+    const release = () => {
+      if (released) return
+      released = true
+      this.#streams -= 1
+    }
+    try {
+      const upstream = await host.fetch(new Request("https://chat.invalid/api/event", {
+        headers: { accept: "text/event-stream" }, signal: request.signal,
+      }))
+      if (!upstream.ok || !upstream.body) {
+        await upstream.body?.cancel()
+        release()
+        return unavailable()
+      }
+      const stream = publicEventStream(upstream, { signal: request.signal })
+      const relay = new TransformStream()
+      void stream.body.pipeTo(relay.writable).catch(() => {}).finally(release)
+      return new Response(relay.readable, { status: 200, headers: stream.headers })
+    } catch (cause) {
+      release()
+      throw cause
+    }
+  }
+
+  async #idle(cell, sessionId) {
+    const state = await this.#nativeState(cell.host, sessionId)
+    await this.#reconcile(cell, sessionId, state)
+    return !state.running && !state.waiting && !state.inbox.length && !await cell.runs.active(sessionId)
+  }
+
+  async #member(cell, route, request, url) {
+    const { host, catalog, conversations } = cell
+    const { kind, sessionId } = route
+    if (kind === "event") return this.#events(host, request)
+    if (kind === "empty") return Response.json({ data: [] }, { headers: { "cache-control": "no-store" } })
+    const forward = body => host.fetch(nativeRequest(url.pathname, request.method, url.search, body))
+    if (kind === "catalog") return publicNativeResponse(await forward())
+    if (kind === "agents") {
+      const response = await forward()
+      if (!response.ok) {
+        await response.body?.cancel()
+        return unavailable()
+      }
+      const { data } = await response.json()
+      if (!Array.isArray(data)) return unavailable()
+      const agents = data.filter(agent => agent?.id === "build" || agent?.id === "plan")
+        .map(agent => Object.fromEntries(agentFields.filter(key => agent[key] !== undefined).map(key => [key, agent[key]])))
+      return Response.json({ data: agents }, { headers: { "cache-control": "no-store" } })
+    }
+
+    const session = await nativeData(host, `/api/session/${sessionId}`, "record", true)
+    if (session?.id !== sessionId) return notFound()
+    const body = route.fields ? await jsonBody(request, route.fields) : undefined
+    if (kind === "update") {
+      const { title, archived } = body
+      if ((title === undefined && archived === undefined) ||
+        (title !== undefined && (typeof title !== "string" || !title.trim() || title.length > 200)) ||
+        (archived !== undefined && typeof archived !== "boolean")) throw invalidBody()
+      return publicNativeResponse(await forward({ ...(title === undefined ? {} : { title: title.trim() }), ...(archived === undefined ? {} : { archived }) }))
+    }
+    if (session.parentID != null) return notFound()
+    return await this.#chat.serialize(sessionId, async () => {
+      if (kind === "revertClear") return publicNativeResponse(await forward(), catalog ? "session" : undefined)
+      if (!await this.#idle(cell, sessionId)) {
+        return error(409, "cloud_run_busy", "Wait for the current turn to finish first.")
+      }
+      if (kind === "revertStage") {
+        if (typeof body.messageID !== "string" || !messagePattern.test(body.messageID) ||
+          (body.files !== undefined && typeof body.files !== "boolean")) throw invalidBody()
+        return publicNativeResponse(await forward({ messageID: body.messageID, files: false }))
+      }
+      if (body.before !== undefined && (typeof body.before !== "string" || !messagePattern.test(body.before))) throw invalidBody()
+      const response = await forward(body.before === undefined ? {} : { before: body.before })
+      if (response.ok) {
+        const { data } = await response.clone().json()
+        if (!sessionPattern.test(data?.id ?? "") || data.parentID != null) return unavailable()
+        await conversations.ensure(data.id)
+      }
+      return publicNativeResponse(response, catalog ? "session" : undefined)
+    })
+  }
+
   async fetch(request) {
     const owner = await authorizedOwner(request, this.env)
     if (!owner) return unauthorized()
     const url = new URL(request.url)
     const method = request.method
-    const route = routeFor(url.pathname, method)
+    const route = requestRoute(request, url.pathname, method)
     if (!route) return notFound()
     const seen = new Set()
     for (const [key] of url.searchParams) {
@@ -431,6 +531,9 @@ export class ChatCell {
       const { kind, sessionId, view } = route
       if (view === "model") await this.#chat.ensureModels(cell)
       if (kind === "computers") return Response.json(await bindings.list())
+      if (!memberKinds.has(kind) && request.headers.get("x-openwork-chat-surface") === memberSurface) {
+        return await this.#member(cell, route, request, url)
+      }
       if (["binding", "file", "runs", "live"].includes(kind)) {
         const session = await nativeData(host, `/api/session/${sessionId}`, "record", true)
         if (session?.id !== sessionId || session.parentID != null) return notFound()
@@ -521,7 +624,7 @@ export default {
     if (request.method === "GET" && pathname === "/health" && !search) return Response.json({ ok: true })
     const owner = await authorizedOwner(request, env)
     if (!owner) return unauthorized()
-    if (!routeFor(pathname, request.method)) return notFound()
+    if (!requestRoute(request, pathname, request.method)) return notFound()
     try {
       return await env.CHATS.get(env.CHATS.idFromName(owner)).fetch(request)
     } catch {
