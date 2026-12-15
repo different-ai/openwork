@@ -1,0 +1,131 @@
+const ownerPattern = /^[a-zA-Z0-9_-]{1,128}:[a-zA-Z0-9_-]{1,128}$/
+const sessionPattern = /^ses_[a-zA-Z0-9]{1,236}$/
+const messagePattern = /^msg_[a-zA-Z0-9_-]{1,236}$/
+const unsettled = ["queued", "running", "waiting", "unknown"]
+const settled = ["completed", "failed", "cancelled"]
+const encoder = new TextEncoder()
+
+function validateId(pattern, id) {
+  if (typeof id !== "string" || !pattern.test(id)) {
+    throw Object.assign(new Error("Invalid Cloud run ID."), { status: 400 })
+  }
+}
+
+function canTransition(from, to) {
+  return unsettled.includes(from) && (settled.includes(to) || unsettled.indexOf(to) > unsettled.indexOf(from))
+}
+
+async function hashPayload(payload) {
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(JSON.stringify(payload)))
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("")
+}
+
+async function hashRequest(key, prompt, files, agent, promptContext) {
+  if (promptContext !== undefined) key = await hashPayload([key, promptContext])
+  if (files === undefined && agent === undefined) return hashPayload([key, prompt])
+  if ((files !== undefined && !Array.isArray(files)) ||
+    (agent !== undefined && agent !== "build" && agent !== "plan")) {
+    throw Object.assign(new Error("Invalid Cloud run request."), { status: 400 })
+  }
+  // Hash each file in order, using fixed field positions and no combined copy of the file data.
+  const fileHashes = files === undefined ? null : []
+  if (fileHashes) {
+    for (const file of files) {
+      if (typeof file?.name !== "string" || typeof file.mime !== "string" || typeof file.data !== "string") {
+        throw Object.assign(new Error("Invalid Cloud run request."), { status: 400 })
+      }
+      fileHashes.push(await hashPayload([file.name, file.mime, file.data]))
+    }
+  }
+  return hashPayload([key, prompt, fileHashes, agent ?? null])
+}
+
+export function createRunStore(storage, owner) {
+  validateId(ownerPattern, owner)
+  const [organizationId, userId] = owner.split(":")
+  const prefix = sessionId => {
+    validateId(sessionPattern, sessionId)
+    return `cloud-chat:run:${owner}:${sessionId}:`
+  }
+  const messageKey = (sessionPrefix, messageId) => {
+    validateId(messagePattern, messageId)
+    return `${sessionPrefix}message:${messageId}`
+  }
+
+  async function admit({ conversation, messageId, prompt, binding, files, agent, promptContext }) {
+    if (conversation?.organizationId !== organizationId || conversation.createdBy !== userId ||
+      conversation.visibility !== "private") {
+      throw Object.assign(new Error("Cloud chat not found."), { status: 404 })
+    }
+    const { id: conversationId, nativeSessionId: sessionId } = conversation
+    const sessionPrefix = prefix(sessionId)
+    const key = messageKey(sessionPrefix, messageId)
+    const { computerId = null, label: computerLabel = null, revision: bindingRevision = null, folder = null } = binding ?? {}
+    if (typeof prompt !== "string" || typeof conversationId !== "string" || !conversationId ||
+      [computerId, computerLabel, bindingRevision, folder].some(value => value !== null && typeof value !== "string")) {
+      throw Object.assign(new Error("Invalid Cloud run request."), { status: 400 })
+    }
+    const hash = await hashRequest(key, prompt, files, agent, promptContext)
+    return storage.transaction(async tx => {
+      const existing = await tx.get(key)
+      if (existing) {
+        if (existing.hash !== hash || existing.run.conversationId !== conversationId) {
+          throw Object.assign(new Error("This message ID belongs to a different Cloud run request."), {
+            status: 409, code: "cloud_run_message_conflict",
+          })
+        }
+        return { run: existing.run, duplicate: true }
+      }
+      const sequenceKey = `${sessionPrefix}sequence`
+      const sequence = ((await tx.get(sequenceKey)) ?? 0) + 1
+      const order = String(sequence).padStart(16, "0")
+      const run = {
+        id: `run_${crypto.randomUUID()}`, conversationId, sessionId, messageId,
+        requestedBy: userId, computerId, computerLabel, bindingRevision, folder,
+        status: "queued", createdAt: Date.now(),
+      }
+      await tx.put(sequenceKey, sequence)
+      await tx.put(key, { hash, order, run })
+      await tx.put(`${sessionPrefix}history:${order}`, key)
+      await tx.put(`${sessionPrefix}unsettled:${order}`, key)
+      return { run, duplicate: false }
+    })
+  }
+
+  async function get(sessionId, messageId) {
+    return (await storage.get(messageKey(prefix(sessionId), messageId)))?.run ?? null
+  }
+
+  async function recent(sessionId, index, limit) {
+    const indexPrefix = `${prefix(sessionId)}${index}:`
+    return storage.transaction(async tx => {
+      const entries = await tx.list({ prefix: indexPrefix, reverse: true, limit })
+      return Promise.all(Array.from(entries.values(), async key => (await tx.get(key)).run))
+    })
+  }
+
+  async function list(sessionId) {
+    return { runs: await recent(sessionId, "history", 100) }
+  }
+
+  async function active(sessionId) {
+    const [run] = await recent(sessionId, "unsettled", 1)
+    return run ?? null
+  }
+
+  async function transition(sessionId, messageId, status) {
+    const sessionPrefix = prefix(sessionId)
+    const key = messageKey(sessionPrefix, messageId)
+    return storage.transaction(async tx => {
+      const entry = await tx.get(key)
+      if (!entry) return null
+      if (!canTransition(entry.run.status, status)) return entry.run
+      const run = { ...entry.run, status }
+      await tx.put(key, { ...entry, run })
+      if (settled.includes(status)) await tx.delete(`${sessionPrefix}unsettled:${entry.order}`)
+      return run
+    })
+  }
+
+  return { admit, get, list, active, transition }
+}

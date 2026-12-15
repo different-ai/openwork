@@ -1,0 +1,142 @@
+import { afterAll, expect, test } from "bun:test"
+import { GlobalRegistrator } from "@happy-dom/global-registrator"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import type { CloudChatBinding, CloudChatSelection } from "@openwork/types/den/remote-sessions"
+
+const ownsDom = !GlobalRegistrator.isRegistered
+if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" })
+const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT")
+Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true)
+
+const { act } = await import("react")
+afterAll(async () => {
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previousAct)
+  if (ownsDom) await GlobalRegistrator.unregister()
+})
+const { createRoot } = await import("react-dom/client")
+const { DenApiError } = await import("../src/app/lib/den")
+const { CloudChatComputerMenu, useCloudChatBinding } = await import("../src/react-app/domains/session/remote-threads/cloud-chat-computer-picker")
+const emptyBinding = { computerId: null, revision: null, label: null, folder: null }
+const laptop = { id: "laptop", label: "Laptop", folder: "/shared", online: true }
+const studio = { id: "studio", label: "Studio", folder: "/shared", online: false }
+
+async function mount() {
+  const host = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(host)
+  const cache = new QueryClient()
+  const attempts: CloudChatSelection[] = []
+  let binding: CloudChatBinding = emptyBinding
+  let reachable = true
+  const client = {
+    async listCloudChatComputers() {
+      if (!reachable) throw new Error("Directory unavailable")
+      return { computers: [laptop, studio] }
+    },
+    async getCloudChatBinding(org: string, sessionId: string) {
+      expect([org, sessionId]).toEqual(["org", "ses_planning"])
+      return binding
+    },
+    async setCloudChatBinding(org: string, sessionId: string, selection: CloudChatSelection) {
+      expect([org, sessionId]).toEqual(["org", "ses_planning"])
+      attempts.push(selection)
+      if (selection.revision !== binding.revision) throw new DenApiError(409, "binding_changed", "Selection changed")
+      binding = { ...selection, revision: "revision-" + attempts.length, label: selection.computerId ? laptop.label : null, folder: selection.computerId ? laptop.folder : null }
+      return binding
+    },
+  }
+  const target = { client, org: "org", scope: "member", sessionId: "ses_planning" }
+  function Menu({ busy, unreachable }: { busy: boolean; unreachable: boolean }) {
+    const binding = useCloudChatBinding(target)
+    return <CloudChatComputerMenu {...target} binding={binding} busy={busy} unreachable={unreachable} />
+  }
+  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+  async function render(busy = false, unreachable = false) {
+    await act(async () => root.render(<QueryClientProvider client={cache}>
+      <Menu busy={busy} unreachable={unreachable} />
+    </QueryClientProvider>))
+    await settle()
+  }
+  await render()
+  const trigger = host.querySelector<HTMLButtonElement>('[aria-label="Choose computer"]')!
+  async function click(element: HTMLElement) {
+    await act(async () => element.click())
+    await settle()
+  }
+  async function open() {
+    await act(async () => {
+      trigger.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }))
+      trigger.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0 }))
+      trigger.click()
+    })
+    await settle()
+    expect(trigger.getAttribute("aria-expanded")).toBe("true")
+  }
+  const option = (name: string) => {
+    const option = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(el => el.textContent?.startsWith(name))
+    if (!option) throw new Error(`Missing computer option ${name}`)
+    return option
+  }
+  return { host, trigger, attempts, open, click, option, render,
+    setBinding(value: CloudChatBinding) { binding = value },
+    setReachable(value: boolean) { reachable = value },
+    async [Symbol.asyncDispose]() {
+      await act(async () => root.unmount())
+      cache.clear()
+      host.remove()
+    },
+  }
+}
+
+test("chooses an online executor and unbinds it with the current revision; offline entries cannot be selected", async () => {
+  await using ui = await mount()
+  expect(ui.trigger.textContent).toBe("No computer")
+  await ui.open()
+  expect(ui.option("No computer").getAttribute("aria-checked")).toBe("true")
+  const offline = ui.option("Studio")
+  expect(offline.getAttribute("aria-disabled")).toBe("true")
+  await ui.click(offline)
+  expect(ui.attempts).toEqual([])
+  await ui.click(ui.option("Laptop"))
+  expect(ui.trigger.textContent).toBe("Laptop")
+  await ui.open()
+  expect(ui.option("Laptop").getAttribute("aria-checked")).toBe("true")
+  await ui.click(ui.option("No computer"))
+  expect(ui.trigger.textContent).toBe("No computer")
+  expect(ui.attempts).toEqual([
+    { computerId: "laptop", revision: null },
+    { computerId: null, revision: "revision-1" },
+  ])
+})
+
+test("reconciles a revision conflict without overwriting or automatically retrying another client's choice", async () => {
+  await using ui = await mount()
+  await ui.open()
+  ui.setBinding({ computerId: "studio", revision: "another-client", label: "Studio", folder: "/shared" })
+  await ui.click(ui.option("Laptop"))
+  expect(ui.attempts).toEqual([{ computerId: "laptop", revision: null }])
+  expect(ui.host.querySelector('[role="alert"]')?.textContent).toContain("Check the current selection")
+  expect(ui.trigger.textContent).toContain("Studio")
+  await ui.open()
+  await ui.click(ui.option("Laptop"))
+  expect(ui.attempts.at(-1)).toEqual({ computerId: "laptop", revision: "another-client" })
+  expect(ui.trigger.textContent).toBe("Laptop")
+})
+
+test("locks a busy or unreachable chat and offers recovery for a failed directory read", async () => {
+  await using ui = await mount()
+  await ui.render(true)
+  expect(ui.trigger.disabled).toBe(true)
+  await ui.render(false, true)
+  expect(ui.trigger.disabled).toBe(true)
+  await ui.render()
+  ui.setReachable(false)
+  await ui.open()
+  expect(document.querySelector('[role="menu"] [role="alert"]')?.textContent).toContain("Couldn’t verify")
+  expect(document.querySelector('[role="menuitemradio"]')).toBeNull()
+  ui.setReachable(true)
+  const refresh = document.querySelector<HTMLElement>('[role="menuitem"]')!
+  expect(refresh.textContent).toBe("Refresh computers")
+  await ui.click(refresh)
+  expect(ui.option("Laptop").getAttribute("aria-disabled")).not.toBe("true")
+  expect(ui.attempts).toEqual([])
+})

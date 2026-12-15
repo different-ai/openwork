@@ -74,6 +74,7 @@ import {
 import { StartupScreen } from "./startup-screen";
 import { WebStartupScreen } from "./workspace-startup-status";
 import { isOpenworkGatewayRuntime } from "../../app/lib/gateway-runtime";
+import { CloudChatWeb, cloudChatWebLocation } from "./cloud-chat-web";
 
 
 function DesktopDeviceReporting() {
@@ -473,6 +474,24 @@ function DesktopSigninPage() {
 export function AppRoot() {
   useDesktopFontZoomBehavior();
   useVisualViewportInset();
+  const location = useLocation();
+  const cloudChats = cloudChatWebLocation(location);
+  if (cloudChats) {
+    if (location.pathname !== cloudChats.pathname) return <Navigate to={cloudChats} replace />;
+    return (
+      <OpenworkControlProvider>
+        <OpenworkRouteControlActions />
+        <DenAuthControlActions />
+        <EnterpriseActivationGate>
+          <CloudChatWeb />
+        </EnterpriseActivationGate>
+      </OpenworkControlProvider>
+    );
+  }
+  return <WorkspaceAppRoot />;
+}
+
+function WorkspaceAppRoot() {
   const egressAllowed = useOutboundEgressAllowed();
   useMemberActivitySync(egressAllowed);
   useEngineRouting(egressAllowed);

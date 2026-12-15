@@ -19,10 +19,14 @@ export const computerSharingSettingsSchema = z.strictObject({
 }).meta({ ref: "ComputerSharingSettings" })
 export type ComputerSharingSettings = z.infer<typeof computerSharingSettingsSchema>
 
+export const computerSharingUpdateSchema = computerSharingSettingsSchema.extend({ cloudChatScope: z.string().length(64).optional() })
+export type ComputerSharingUpdate = z.infer<typeof computerSharingUpdateSchema>
+
 export const DEFAULT_COMPUTER_SHARING_SETTINGS: ComputerSharingSettings = { enabled: false, folders: [], sources: [] }
 
 export const computerSharingStateSchema = z.object({
   settings: computerSharingSettingsSchema,
+  cloudChatScope: z.object({ key: z.string().length(64), baseUrl: z.url(), organizationId: z.string().min(1), principalId: z.string().min(1) }).optional(),
   availability: z.discriminatedUnion("state", [
     z.object({ state: z.literal("available") }),
     z.object({

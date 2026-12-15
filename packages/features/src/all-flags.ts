@@ -13,6 +13,7 @@ export { default as bedrockGuardrails } from "@openwork/features/flags/bedrock-g
 export { default as browserDemonstrations } from "@openwork/features/flags/browser-demonstrations"
 export { default as browserToolApprovals } from "@openwork/features/flags/browser-tool-approvals"
 export { default as clientAccessControls } from "@openwork/features/flags/client-access-controls"
+export { default as cloudChats } from "@openwork/features/flags/cloud-chats"
 export { default as cloudCoding } from "@openwork/features/flags/cloud-coding"
 export { default as compactChatActivity } from "@openwork/features/flags/compact-chat-activity"
 export { default as composerPasteLinks } from "@openwork/features/flags/composer-paste-links"

@@ -44,23 +44,23 @@ const isOwnRegisteredVm = (device: RemoteDevice) => device.kind === "vm" && devi
 type DeviceAction = { kind: "register" } | { kind: "rename" | "disconnect" | "remove"; device: RemoteDevice };
 
 type DevicesSharingSlot = ComponentType<{
-  scope: readonly unknown[]; devices: RemoteDevice[] | undefined; organizationId: string | null; thisDeviceId: string | null;
+  scope: readonly unknown[]; devices: RemoteDevice[] | undefined; organizationId: string | null; thisDeviceId: string | null; cloudChatsEnabled: boolean;
 }>;
 
-export function DevicesView({ computersEnabled, SharingSection }: { computersEnabled: boolean; SharingSection: DevicesSharingSlot }) {
+export function DevicesView({ computersEnabled, cloudChatsEnabled, SharingSection }: { computersEnabled: boolean; cloudChatsEnabled: boolean; SharingSection: DevicesSharingSlot }) {
   const context = useAutomationsDenContext();
   const { signOut } = useCloudWorkspaceStatus();
-  return <DevicesContent key={`${remoteDevicesContextQueryKey(context).join(":")}:${context.ready}`} context={context} computersEnabled={computersEnabled} SharingSection={SharingSection} organizationName={readDenSettings().activeOrgName?.trim() || null} onSignOut={signOut} />;
+  return <DevicesContent key={`${remoteDevicesContextQueryKey(context).join(":")}:${context.ready}`} context={context} computersEnabled={computersEnabled} cloudChatsEnabled={cloudChatsEnabled} SharingSection={SharingSection} organizationName={readDenSettings().activeOrgName?.trim() || null} onSignOut={signOut} />;
 }
 
-export function DevicesContent({ context, computersEnabled, SharingSection, organizationName = null, onSignOut }: { context: AutomationsDenContext; computersEnabled: boolean; SharingSection: DevicesSharingSlot; organizationName?: string | null; onSignOut?: () => void }) {
+export function DevicesContent({ context, computersEnabled, cloudChatsEnabled = false, SharingSection, organizationName = null, onSignOut }: { context: AutomationsDenContext; computersEnabled: boolean; cloudChatsEnabled?: boolean; SharingSection: DevicesSharingSlot; organizationName?: string | null; onSignOut?: () => void }) {
   const query = useRemoteDevicesQuery(context);
   const thisDeviceId = useThisDeviceId(context.organizationId);
   const disconnected = useThisComputerDisconnected();
   const [action, setAction] = useState<DeviceAction | null>(null);
   const [outcome, setOutcome] = useState<string | null>(null);
   const begin = (next: DeviceAction) => { setOutcome(null); setAction(next); };
-  const computerSharingSection = computersEnabled ? <SharingSection scope={remoteDevicesContextQueryKey(context)} devices={query.data} organizationId={context.organizationId} thisDeviceId={thisDeviceId} /> : null;
+  const computerSharingSection = computersEnabled ? <SharingSection scope={remoteDevicesContextQueryKey(context)} devices={query.data} organizationId={context.organizationId} thisDeviceId={thisDeviceId} cloudChatsEnabled={context.ready && cloudChatsEnabled} /> : null;
   const sessionAccessSection = <SessionAccessSection />;
   if (!context.ready) return <LayoutStack><p role="status" className="text-sm text-muted-foreground">Sign in and select an organization in Cloud account to see your devices.</p>{computerSharingSection}{sessionAccessSection}</LayoutStack>;
   const devices = query.data ?? [];

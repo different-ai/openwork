@@ -58,6 +58,8 @@ export const computerGrantScopeSchema = z.discriminatedUnion("surface", [compute
 export type ComputerWholeVmScope = z.infer<typeof computerWholeVmScopeSchema>
 export type ComputerGrantScope = z.infer<typeof computerGrantScopeSchema>
 
+export const CLOUD_CHAT_SOURCE_ID = "rdv_00000000000000000000000000"
+
 export const computerSourceRefSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("workbot") }),
   z.strictObject({ kind: z.literal("computer"), id: z.string() }),

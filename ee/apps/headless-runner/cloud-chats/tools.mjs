@@ -1,0 +1,99 @@
+import { Plugin } from "@opencode/plugin"
+import { computerToolCallSchema } from "@openwork/types/den/computers"
+
+const descriptions = {
+  shell: "Run a shell command in an absolute working folder shared by this chat's selected computer.",
+  read: "Read text at an absolute path shared by this chat's selected computer. Offset is one-based.",
+  write: "Replace or create a text file at an absolute writable path shared by this chat's selected computer.",
+  edit: "Replace exact text at an absolute writable path shared by this chat's selected computer.",
+  glob: "Find paths matching a glob in an absolute folder shared by this chat's selected computer.",
+  grep: "Search text in an absolute folder shared by this chat's selected computer.",
+}
+
+const inputs = computerToolCallSchema.options.map(({ shape }) => {
+  const { $schema, ...input } = shape.input.toJSONSchema({ io: "input" })
+  return [shape.tool.value, input]
+})
+
+async function rootSessionID(session, sessionID, signal) {
+  const seen = new Set()
+  while (!seen.has(sessionID)) {
+    seen.add(sessionID)
+    const info = await session.get({ sessionID }, { signal })
+    if (info.id !== sessionID) break
+    if (!info.parentID) return sessionID
+    sessionID = info.parentID
+  }
+  throw new Error("Could not resolve the chat's computer binding.")
+}
+
+async function computerCallID({ sessionID, messageID, id }) {
+  const key = new TextEncoder().encode(JSON.stringify([sessionID, messageID, id]))
+  const digest = await crypto.subtle.digest("SHA-256", key)
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
+}
+
+export function computerPlugin(bindings) {
+  return Plugin.define({
+    id: "openwork-chat-computer",
+    async setup(ctx) {
+      await ctx.session.hook("context", event => {
+        for (const message of event.messages) {
+          const text = message.metadata?.openworkPromptContext
+          if (message.role !== "user" || typeof text !== "string" || !Array.isArray(message.content)) continue
+          message.content = [...message.content, { type: "text", text }]
+        }
+      })
+      await ctx.permission.hook("evaluate", (event) => {
+        if (event.metadata?.openworkChatComputer === true && event.effect === "allow") event.effect = "ask"
+      })
+      await ctx.tool.transform((editor) => {
+        for (const tool of editor.list()) editor.remove(tool.id)
+        for (const [name, input] of inputs) {
+          const action = name === "write" ? "edit" : name
+          editor.add({
+            name,
+            description: `${descriptions[name]} The shared folder is /shared. For shell, set cwd to /shared and use relative paths in commands.`,
+            input,
+            options: { codemode: false, permission: action },
+            async execute(raw, context) {
+              const parsed = computerToolCallSchema.safeParse({ tool: name, input: raw })
+              if (!parsed.success) throw new Error("Invalid computer tool arguments. Use the tool's declared fields and absolute shared paths.")
+              const call = parsed.data
+              const { sessionID, messageID, agent, id, signal } = context
+              if (agent === "plan" && !["read", "glob", "grep"].includes(call.tool)) {
+                throw new Error("Plan is read-only. Switch to Build to make changes or run commands.")
+              }
+              signal.throwIfAborted()
+              const rootID = await rootSessionID(ctx.session, sessionID, signal)
+              const { computerId, revision, label } = await bindings.get(rootID)
+              if (!computerId || !revision) throw new Error("No computer selected for this chat.")
+              const path = call.tool === "shell" ? call.input.cwd : call.input.path
+              signal.throwIfAborted()
+              await ctx.permission.assert({
+                sessionID,
+                agent,
+                source: { type: "tool", messageID, id },
+                action,
+                resources: [call.tool === "shell" ? call.input.command : path],
+                metadata: { openworkChatComputer: true, computerId, computer: label ?? computerId, path,
+                  description: `${label ?? computerId}: ${path}`,
+                  ...(call.tool === "shell" ? { command: call.input.command } : {}),
+                },
+              })
+              signal.throwIfAborted()
+              const callId = await computerCallID({ sessionID, messageID, id })
+              const current = await bindings.get(rootID)
+              if (current.revision !== revision || current.computerId !== computerId) {
+                throw new Error("The selected computer changed during approval. Request the tool again.")
+              }
+              signal.throwIfAborted()
+              const text = await bindings.run(rootID, revision, call, signal, callId)
+              return { content: [{ type: "text", text }] }
+            },
+          })
+        }
+      })
+    },
+  })
+}

@@ -77,6 +77,7 @@ export type SessionEmptyHeroProps = {
   onLibraryStart?: (kind: "connection" | "skill") => void;
   connectedAppSuggestions?: Array<Pick<HeroSuggestion, "title" | "description" | "prompt">>;
   composer?: NewTaskComposerContext | null;
+  onOpenCloudChat?: NonNullable<NewTaskComposerContext["onOpenCloudChat"]>;
 };
 
 export function SessionEmptyHero(props: SessionEmptyHeroProps) {
@@ -89,6 +90,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
   const [sendInFlight, setSendInFlight] = useState(false);
   const [composing, setComposing] = useState(false);
   const composerDockRef = useRef<HTMLDivElement>(null);
+  const openCloudChat = props.onOpenCloudChat;
   const isMobile = useIsMobile();
   const hideIntroduction = hideEmptyHeroIntroduction(isMobile, composing, prompt, sendInFlight || Boolean(props.busy));
 
@@ -200,7 +202,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
         </h2>
       </div>
 
-      <div ref={composerDockRef} onFocusCapture={() => setComposing(true)} data-empty-composer-dock className="max-lg:sticky max-lg:bottom-0 max-lg:order-last max-lg:mt-auto max-lg:shrink-0 max-lg:bg-dls-surface">
+      <div ref={composerDockRef} onFocusCapture={() => setComposing(true)} data-empty-composer-dock data-cloud-start-composer={openCloudChat ? "" : undefined} className="max-lg:sticky max-lg:bottom-0 max-lg:order-last max-lg:mt-auto max-lg:shrink-0 max-lg:bg-dls-surface">
       <RemoteAccessAsk />
       <SignInHandoffNotice workspaceId={props.composer?.workspaceId} sessionId={null} hasDraft={Boolean(persistableComposerDraftText(prompt).trim())} />
       <NewTaskComposer
@@ -208,7 +210,12 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
         onDraftChange={setPrompt}
         onRunTask={submit}
         busy={props.busy ?? false}
-        context={props.composer ?? null}
+        context={props.composer && openCloudChat ? {
+          ...props.composer,
+          onOpenCloudChat: (threadKey) => {
+            if (composerDockRef.current?.isConnected) openCloudChat(threadKey);
+          },
+        } : props.composer ?? null}
       />
       </div>
 

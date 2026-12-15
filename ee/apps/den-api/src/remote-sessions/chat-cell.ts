@@ -1,0 +1,134 @@
+import { createHeadlessThreadClient } from "@openwork/headless-threads"
+import { cloudDocumentText } from "./cloud-document-text.js"
+import { CLOUD_CHAT_MAX_FILES } from "@openwork/types/den/remote-sessions"
+import type { RemoteSessionExecuteDeps, RemoteSessionRuntime, RemoteSessionThreadClient } from "../mcp/remote-session-capabilities.js"
+
+type Scope = { organizationId: string; userId: string }
+type CellConfig = { origin: string; token: string; modelId: string }
+
+const WORKSPACE_ID = "cloud-chats"
+const ENGINE_PREFIX = `/workspace/${WORKSPACE_ID}/opencode2`
+const REQUEST_TIMEOUT_MS = 10_000
+const UNAVAILABLE = {
+  error: "cloud_runtime_unreachable",
+  message: "Couldn’t reach Cloud chats on this deployment. Try again.",
+  retryable: true,
+}
+const NOT_CONFIGURED = {
+  error: "cloud_not_available",
+  message: "Cloud chats are not configured on this deployment.",
+  retryable: false,
+} satisfies { error: "cloud_not_available"; message: string; retryable: boolean }
+
+function cellConfig(): CellConfig | null {
+  const url = URL.parse(process.env.OPENWORK_CHAT_CELL_URL?.trim() ?? "")
+  const token = process.env.OPENWORK_CHAT_CELL_TOKEN?.trim()
+  const modelId = process.env.OPENWORK_CHAT_MODEL_ID?.trim()
+  if (!url || url.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(url.hostname)
+    || url.username || url.password || url.href !== `${url.origin}/`
+    || !token || !/^[!-~]+$/.test(token) || !modelId) return null
+  return { origin: url.origin, token, modelId }
+}
+
+function ownerKey({ organizationId, userId }: Scope): string | null {
+  const id = /^[a-zA-Z0-9_-]+$/
+  return id.test(organizationId) && id.test(userId) ? `${organizationId}:${userId}` : null
+}
+
+async function requestCell(config: CellConfig, owner: string, path: string, init?: RequestInit, accept = "application/json"): Promise<Response> {
+  const transfer = path.endsWith("/prompt") || path.startsWith("/files/")
+  const timeout = AbortSignal.timeout(transfer ? 90_000 : REQUEST_TIMEOUT_MS)
+  const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout
+  try {
+    const response = await fetch(`${config.origin}${path}`, {
+      method: init?.method ?? "GET",
+      headers: {
+        Accept: accept,
+        Authorization: `Bearer ${config.token}`,
+        "X-OpenWork-Chat-Owner": owner,
+        ...(init?.body == null ? {} : { "Content-Type": "application/json" }),
+      },
+      body: init?.body,
+      signal,
+      redirect: "error",
+    })
+    if (response.status !== 401 && response.status < 500) return response
+    await response.body?.cancel()
+  } catch {
+    init?.signal?.throwIfAborted()
+  }
+  return Response.json(UNAVAILABLE, { status: 503 })
+}
+
+export async function chatCellRequest(scope: Scope, path: string, init?: RequestInit): Promise<Response> {
+  const method = init?.method ?? "GET"
+  const sessionPath = /^\/(binding|runs)\/ses_[a-zA-Z0-9]{1,236}$/.exec(path)
+  const read = method === "GET" && (path === "/computers" || sessionPath !== null)
+  const downloadPath = /^\/files\/ses_[a-zA-Z0-9]{1,236}\/msg_[a-zA-Z0-9_-]{1,236}\/(0|[1-9][0-9]*)$/.exec(path)
+  const download = method === "GET" && downloadPath?.[0] === path && Number(downloadPath[1]) < CLOUD_CHAT_MAX_FILES
+  const bind = method === "PUT" && sessionPath?.[1] === "binding"
+  const prompt = method === "POST" && /^\/api\/session\/ses_[a-zA-Z0-9]{1,236}\/prompt$/.test(path)
+  if (!read && !download && !bind && !prompt) {
+    return Response.json({ error: "invalid_cloud_chat_request" }, { status: 400 })
+  }
+  const config = cellConfig()
+  const owner = ownerKey(scope)
+  if (!config || !owner) return Response.json(NOT_CONFIGURED, { status: 503 })
+  return requestCell(config, owner, path, init, download ? "*/*" : undefined)
+}
+
+function threadClient(config: CellConfig, owner: string): RemoteSessionThreadClient {
+  return createHeadlessThreadClient({
+    baseUrl: config.origin,
+    workspaceId: WORKSPACE_ID,
+    token: "",
+    engine: "v2",
+    defaultModel: { providerId: "openwork", modelId: config.modelId },
+    requestTimeoutMs: REQUEST_TIMEOUT_MS,
+    fetch: (input, init) => {
+      const url = URL.parse(input)
+      if (!url || url.origin !== config.origin || !url.pathname.startsWith(`${ENGINE_PREFIX}/api/`)) {
+        return Promise.resolve(Response.json({ error: "invalid_cloud_chat_request" }, { status: 400 }))
+      }
+      return requestCell(config, owner, `${url.pathname.slice(ENGINE_PREFIX.length)}${url.search}`, init)
+    },
+  })
+}
+
+export function chatCellDeps(deps: RemoteSessionExecuteDeps): RemoteSessionExecuteDeps {
+  const clients = new WeakMap<RemoteSessionRuntime, RemoteSessionThreadClient>()
+  return {
+    ...deps,
+    cloudAvailable: () => cellConfig() !== null,
+    async sendCloudChatTurn(scope, { sessionId, messageId, prompt, expectedBindingRevision, model, files, agent, promptContext }) {
+      if (model && (model.providerId !== "openwork" || model.modelId !== cellConfig()?.modelId || model.variant !== undefined)) {
+        return Response.json({ error: "model_not_available", message: "That model is not available for Cloud chats." }, { status: 409 })
+      }
+      const documentText = files?.length ? await cloudDocumentText(files, scope.signal) : undefined
+      return chatCellRequest(scope, `/api/session/${sessionId}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({ id: messageId, text: prompt, expectedBindingRevision, files, agent, documentText, promptContext }),
+        signal: scope.signal,
+      })
+    },
+    async resolveRuntime(scope) {
+      const config = cellConfig()
+      const owner = ownerKey(scope)
+      if (!config || !owner) return { ok: false, ...NOT_CONFIGURED }
+      const runtime = {
+        workerId: WORKSPACE_ID,
+        baseUrl: config.origin,
+        workspaceId: WORKSPACE_ID,
+        clientToken: "",
+        hostToken: "",
+      }
+      clients.set(runtime, threadClient(config, owner))
+      return { ok: true, runtime }
+    },
+    createClient(runtime) {
+      const client = clients.get(runtime)
+      if (!client) throw new Error("Cloud chat runtime was not resolved by the chat cell transport")
+      return client
+    },
+  }
+}

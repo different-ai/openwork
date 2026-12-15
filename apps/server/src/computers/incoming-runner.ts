@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { computerActionForToolCall, insideSharedFolder, refusal } from "@openwork/computers";
 import type { ComputerSharingSettings } from "@openwork/types/computer-sharing";
 import {
-  COMPUTER_OUTPUT_MAX_BYTES, computerCommandClaimResponseSchema, computerCommandListResponseSchema, computerToolCallSchema,
+  CLOUD_CHAT_SOURCE_ID, COMPUTER_OUTPUT_MAX_BYTES, computerCommandClaimResponseSchema, computerCommandListResponseSchema, computerToolCallSchema,
   type ComputerCommandAssignment, type ComputerCommandCompleteRequest, type ComputerRefusalCode,
 } from "@openwork/types/den/computers";
 import { externalFetch } from "../server-fetch.js";
@@ -34,7 +34,12 @@ function assignmentCall(assignment: ComputerCommandAssignment) {
 
 export async function runIncomingAssignment(assignment: ComputerCommandAssignment, settings: ComputerSharingSettings, sandbox: Pick<ReturnType<typeof createIncomingSandbox>, "run">, signal: AbortSignal): Promise<ComputerCommandCompleteRequest> {
   if (!settings.enabled) return refused("computer_not_allowed");
-  if (!settings.sources.some(source => source.kind === "workbot" ? assignment.source.provider === "workbot" : source.id === assignment.source.id)) return refused("source_not_allowed");
+  const source = assignment.source;
+  const sourceAllowed = source.id === CLOUD_CHAT_SOURCE_ID
+    ? source.kind === "cloud_sandbox" && source.provider === "other"
+      && settings.sources.some(entry => entry.kind === "computer" && entry.id === CLOUD_CHAT_SOURCE_ID)
+    : settings.sources.some(entry => entry.kind === "workbot" ? source.provider === "workbot" : entry.id === source.id);
+  if (!sourceAllowed) return refused("source_not_allowed");
   const { folders, writableFolders = [] } = assignment.scope;
   const shared = settings.folders.map(folder => folder.path);
   const editable = settings.folders.filter(folder => folder.access === "edit").map(folder => folder.path);
@@ -69,7 +74,7 @@ export async function runIncomingAssignment(assignment: ComputerCommandAssignmen
 
 export function createIncomingRunner(deps: {
   sandbox: Pick<ReturnType<typeof createIncomingSandbox>, "run" | "stop">;
-  settings(): Promise<ComputerSharingSettings>;
+  settings(credential: RunnerCredential): Promise<ComputerSharingSettings>;
   available(): Promise<boolean>;
   rejected(credential: RunnerCredential): void;
   featureOff(credential: RunnerCredential): void;
@@ -85,7 +90,7 @@ export function createIncomingRunner(deps: {
     let failures = 0;
     while (!signal.aborted) {
       try {
-        if (!(await deps.settings()).enabled) return;
+        if (!(await deps.settings(credential)).enabled) return;
         if (!await deps.available()) { await pause(RUNNER_CAPABILITY_RECHECK_MS, signal); continue; }
         const items = computerCommandListResponseSchema.parse(await request("/v1/computer-runners/commands?waitMs=25000", signal, { timeoutMs: 30_000 })).items;
         for (const item of items) {
@@ -95,7 +100,7 @@ export function createIncomingRunner(deps: {
           try {
             const { assignment } = computerCommandClaimResponseSchema.parse(await request(`${path}/claim`, signal, { method: "POST" }));
             if (assignment.id !== item.id) throw new Error("Unexpected assignment");
-            const result = await runIncomingAssignment(assignment, await deps.settings(), deps.sandbox, signal);
+            const result = await runIncomingAssignment(assignment, await deps.settings(credential), deps.sandbox, signal);
             await request(`${path}/complete`, signal, { method: "POST", body: result });
           } catch (error) {
             if (!(error instanceof RunnerDenError && error.commandGone)) throw error;

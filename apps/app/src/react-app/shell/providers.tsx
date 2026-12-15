@@ -1,5 +1,6 @@
 /** @jsxImportSource react */
 import { useEffect, type ReactNode } from "react";
+import { useLocation } from "react-router";
 
 import { Toaster } from "@/components/ui/sonner";
 
@@ -30,6 +31,7 @@ import { startDebugLogger, stopDebugLogger } from "./debug-logger";
 import { resolveOpenworkConnection } from "./openwork-connection";
 import { ReloadCoordinatorProvider } from "./reload-coordinator";
 import { LinkOpenDialog } from "./link-open-dialog";
+import { cloudChatWebLocation } from "./cloud-chat-web";
 
 export function resolveDefaultServerUrl(): string {
   if (isDesktopRuntime()) return "http://127.0.0.1:4096";
@@ -104,6 +106,25 @@ export function EnterpriseAwareAppProviders({ children }: AppProvidersProps) {
 }
 
 export function AppProviders({ children }: AppProvidersProps) {
+  const location = useLocation();
+  if (cloudChatWebLocation(location)) {
+    return (
+      <BootStateProvider>
+        <DenAuthProvider>
+          <DesktopConfigProvider>
+            <LocalProvider>
+              {children}
+              <Toaster />
+            </LocalProvider>
+          </DesktopConfigProvider>
+        </DenAuthProvider>
+      </BootStateProvider>
+    );
+  }
+  return <WorkspaceAppProviders>{children}</WorkspaceAppProviders>;
+}
+
+function WorkspaceAppProviders({ children }: AppProvidersProps) {
   hydrateOpenworkServerSettingsFromEnv();
 
   useEffect(() => {

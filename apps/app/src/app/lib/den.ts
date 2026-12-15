@@ -1,5 +1,13 @@
 import {
   boundRemoteSessionsResponseSchema,
+  cloudChatBindingSchema,
+  cloudChatComposerSchema,
+  cloudChatComputersSchema,
+  cloudChatListSchema,
+  cloudChatRunsSchema,
+  cloudChatSchema,
+  type CloudChat,
+  type CloudChatRuns,
   memberSessionListResponseSchema,
   remoteSessionStreamSnapshotEventSchema,
   remoteSessionStreamUpdateEventSchema,
@@ -182,6 +190,7 @@ export const CLOUD_MCP_SYNC_MARKER_STORAGE_KEY = "openwork.den.mcp.sync";
 const ORG_PROXY_HEADER = "x-openwork-legacy-org-id";
 const ORG_SCOPE_HEADER = "x-openwork-org-id";
 const DEFAULT_DEN_TIMEOUT_MS = 12_000;
+const CLOUD_CHAT_FILE_TRANSFER_TIMEOUT_MS = 120_000;
 
 const BUILD_DEN_BASE_URL =
   readOpenworkGatewayDenBaseUrl() ||
@@ -2786,6 +2795,8 @@ type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Respo
 type DenRequestOptions = {
   method?: string;
   cache?: RequestCache;
+  redirect?: "error";
+  cancellable?: boolean;
   token?: string | null;
   body?: unknown;
   timeoutMs?: number;
@@ -2897,6 +2908,8 @@ async function requestJsonRaw<T>(
         headers,
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
         credentials: "include",
+        ...(options.redirect ? { redirect: options.redirect } : {}),
+        ...(options.cancellable ? { cancellable: true } : {}),
         ...(options.cache ? { cache: options.cache } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
       },
@@ -2959,6 +2972,7 @@ async function requestBinary(
       headers,
       credentials: "include",
       cache: "no-store",
+      ...(options.redirect ? { redirect: options.redirect } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
     },
     options.timeoutMs ?? DEFAULT_DEN_TIMEOUT_MS,
@@ -4054,7 +4068,7 @@ export function createDenClient(options: {
       return payload.run;
     },
 
-    async getRemoteSessionStatus(orgId: string, input: RemoteSessionStatusRequest, options: { signal?: AbortSignal } = {}): Promise<RemoteSessionStatusResult> {
+    async getRemoteSessionStatus(orgId: string, input: RemoteSessionStatusRequest & { cloudChat?: true }, options: { signal?: AbortSignal } = {}): Promise<RemoteSessionStatusResult> {
       const payload = await requestJson<unknown>(baseUrls, "/v1/remote-sessions/status", {
         method: "POST", token, organizationId: orgId, body: input, signal: options.signal,
         timeoutMs: (input.waitMs ?? 0) + DEFAULT_DEN_TIMEOUT_MS,
@@ -4063,9 +4077,79 @@ export function createDenClient(options: {
     },
 
     async remoteSessionAction(orgId: string, action: "read" | "send" | "stop" | "answer", input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+      const sendsCloudFiles = action === "send" && input.cloudChat === true && Array.isArray(input.files) && input.files.length > 0;
+      if (sendsCloudFiles) signal?.throwIfAborted();
       return requestJson<unknown>(baseUrls, `/v1/remote-sessions/${action}`, {
-        method: "POST", token, organizationId: orgId, body: input, timeoutMs: 35_000, signal,
+        method: "POST", token, organizationId: orgId, body: input, signal,
+        timeoutMs: sendsCloudFiles ? CLOUD_CHAT_FILE_TRANSFER_TIMEOUT_MS : 35_000,
+        ...(sendsCloudFiles ? { redirect: "error", cache: "no-store", cancellable: true } : {}),
       });
+    },
+
+    async getCloudChatComposer(orgId: string, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/cloud/chats/composer", {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store", redirect: "error",
+      });
+      return cloudChatComposerSchema.parse(payload);
+    },
+
+    async downloadCloudChatFile(orgId: string, sessionId: string, messageId: string, index: number, signal?: AbortSignal): Promise<Blob> {
+      if (!sessionId || !messageId || sessionId === "." || sessionId === ".." || messageId === "." || messageId === ".."
+        || !Number.isSafeInteger(index) || index < 0) {
+        throw new DenApiError(400, "invalid_cloud_chat_file", "This attachment couldn’t be found.");
+      }
+      signal?.throwIfAborted();
+      const response = await requestBinary(
+        baseUrls,
+        `/v1/cloud/chats/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/files/${index}`,
+        { method: "GET", token, organizationId: orgId, signal, redirect: "error", timeoutMs: CLOUD_CHAT_FILE_TRANSFER_TIMEOUT_MS },
+      );
+      const blob = await response.blob();
+      signal?.throwIfAborted();
+      return blob;
+    },
+
+    async listCloudChats(orgId: string, cursor?: string, signal?: AbortSignal) {
+      const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats${query}`, {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store", timeoutMs: 35_000,
+      });
+      return cloudChatListSchema.parse(payload);
+    },
+
+    async createCloudChat(orgId: string, input: CloudChat, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/cloud/chats", {
+        method: "POST", token, organizationId: orgId, body: input, signal, timeoutMs: 35_000,
+      });
+      return cloudChatSchema.parse(payload);
+    },
+
+    async listCloudChatComputers(orgId: string, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/cloud/chats/computers", {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store",
+      });
+      return cloudChatComputersSchema.parse(payload);
+    },
+
+    async getCloudChatRuns(orgId: string, sessionId: string, signal?: AbortSignal): Promise<CloudChatRuns> {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/runs`, {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store",
+      });
+      return cloudChatRunsSchema.parse(payload);
+    },
+
+    async getCloudChatBinding(orgId: string, sessionId: string, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/computer`, {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store",
+      });
+      return cloudChatBindingSchema.parse(payload);
+    },
+
+    async setCloudChatBinding(orgId: string, sessionId: string, input: { computerId: string | null; revision: string | null }, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/computer`, {
+        method: "PUT", token, organizationId: orgId, body: input, signal,
+      });
+      return cloudChatBindingSchema.parse(payload);
     },
 
     async listMemberSessions(orgId: string, signal?: AbortSignal): Promise<MemberSessionListResponse> {

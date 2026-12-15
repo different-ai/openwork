@@ -1,0 +1,112 @@
+import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test"
+import { GlobalRegistrator } from "@happy-dom/global-registrator"
+import type { FileUIPart } from "ai"
+import { act } from "react"
+import { createRoot, type Root } from "react-dom/client"
+
+import { readDenSettings, writeDenSettings } from "../src/app/lib/den"
+import { CloudFileChip } from "../src/react-app/domains/session/remote-threads/cloud-file-chip"
+import { DenAuthContext, publishVerifiedDenIdentity, type VerifiedDenIdentity } from "../src/react-app/kernel/den-auth-context"
+
+const ownsDom = !GlobalRegistrator.isRegistered
+if (ownsDom) GlobalRegistrator.register({ url: "https://web.example/" })
+const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT")
+Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true)
+
+const identity = { principalId: "member_fixture", organizationId: "org_fixture" }
+const image: FileUIPart = {
+  type: "file", filename: "diagram.png", mediaType: "image/png", url: "openwork-cloud-file:ses_fixture/msg_fixture/0",
+}
+let mounted: { host: HTMLElement; root: Root } | null = null
+
+afterEach(async () => {
+  if (mounted) {
+    const { host, root } = mounted
+    await act(async () => root.unmount())
+    host.remove()
+    mounted = null
+  }
+  publishVerifiedDenIdentity(null)
+  localStorage.clear()
+  mock.restore()
+})
+afterAll(async () => {
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previousAct)
+  if (ownsDom) await GlobalRegistrator.unregister()
+})
+
+async function render(part: FileUIPart, verifiedIdentity: VerifiedDenIdentity | null) {
+  const baseUrl = "https://den.example.test"
+  writeDenSettings({ baseUrl, apiBaseUrl: baseUrl, authToken: "fixture-session", activeOrgId: identity.organizationId }, { persistBootstrap: false })
+  publishVerifiedDenIdentity(verifiedIdentity)
+  const host = document.createElement("div")
+  document.body.append(host)
+  const root = createRoot(host)
+  mounted = { host, root }
+  await act(async () => root.render(
+    <DenAuthContext.Provider value={{ status: "signed_in", isSignedIn: true, user: null, verifiedIdentity, error: null, refresh: async () => {} }}>
+      <CloudFileChip part={part} />
+    </DenAuthContext.Provider>,
+  ))
+  const button = host.querySelector<HTMLButtonElement>("button[data-cloud-file-chip]")
+  if (!button) throw new Error("Cloud attachment button is missing")
+  return { host, button }
+}
+
+test("uses a normal attachment chip for images and downloads only after a deliberate click", async () => {
+  const fetchFile = spyOn(globalThis, "fetch").mockResolvedValue(new Response("test bytes"))
+  const createUrl = spyOn(URL, "createObjectURL").mockReturnValue("blob:https://web.example/fixture")
+  const revokeUrl = spyOn(URL, "revokeObjectURL").mockImplementation(() => {})
+  const downloads: string[] = []
+  spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    downloads.push(this.download)
+  })
+
+  const { host, button } = await render(image, identity)
+  expect(host.querySelector("[data-attachment-chip]")?.textContent).toContain("diagram.png")
+  expect(host.querySelector("img")).toBeNull()
+  expect(button.getAttribute("aria-label")).toBe("Download diagram.png")
+  expect(fetchFile).not.toHaveBeenCalled()
+  await act(async () => button.click())
+  expect(fetchFile).toHaveBeenCalledTimes(1)
+  const [url, init] = fetchFile.mock.calls[0] ?? []
+  expect(String(url)).toBe(`${readDenSettings().apiBaseUrl}/v1/cloud/chats/ses_fixture/messages/msg_fixture/files/0`)
+  expect(new Headers(init?.headers).get("x-openwork-org-id")).toBe(identity.organizationId)
+  expect(createUrl).toHaveBeenCalledTimes(1)
+  expect(downloads).toEqual(["diagram.png"])
+  expect(revokeUrl).toHaveBeenCalledWith("blob:https://web.example/fixture")
+})
+
+test.each([
+  [image.url, null],
+  [image.url, { ...identity, organizationId: "org_other" }],
+  [`${image.url}?url=https://untrusted.example`, identity],
+  ["openwork-cloud-file:ses_fixture/msg_fixture/20", identity],
+])("does not fetch %s without a valid reference and matching verified identity", async (url, verified) => {
+  const fetchFile = spyOn(globalThis, "fetch").mockResolvedValue(new Response("should not be requested"))
+  const { button } = await render({ ...image, url }, verified)
+  expect(button.disabled).toBe(true)
+  await act(async () => button.click())
+  expect(fetchFile).not.toHaveBeenCalled()
+})
+
+test.each(["account", "credential"])("discards file bytes after a %s switch during download", async (change) => {
+  const deferred = Promise.withResolvers<Response>()
+  const fetchFile = spyOn(globalThis, "fetch").mockReturnValue(deferred.promise)
+  const createUrl = spyOn(URL, "createObjectURL")
+  const { button } = await render({ ...image, filename: "notes.txt", mediaType: "text/plain" }, identity)
+  await act(async () => { button.click(); button.click() })
+  expect(fetchFile).toHaveBeenCalledTimes(1)
+  expect(button.getAttribute("aria-busy")).toBe("true")
+  await act(async () => {
+    if (change === "account") {
+      publishVerifiedDenIdentity({ ...identity, principalId: "member_other" })
+      publishVerifiedDenIdentity(identity)
+    } else {
+      writeDenSettings({ ...readDenSettings(), authToken: "new-fixture-session" }, { persistBootstrap: false })
+    }
+    deferred.resolve(new Response("private bytes"))
+  })
+  expect(createUrl).not.toHaveBeenCalled()
+  expect(button.getAttribute("aria-busy")).toBeNull()
+})

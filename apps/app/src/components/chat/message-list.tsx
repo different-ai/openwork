@@ -1094,10 +1094,13 @@ function FollowUpWaitingStatus() {
   )
 }
 
+export const CloudFileRenderer = React.createContext<React.ComponentType<{ part: FileUIPart }> | null>(null)
+
 const UserMessage = React.memo(
   ({ message }: UserMessageProps) => {
     const { onRevertToUserMessage, onEditUserMessage, highlightQuery, readOnly, waitingFollowUpIds } = useMessageList()
     const { userLinkParser } = useMessageList()
+    const CloudFileChip = React.useContext(CloudFileRenderer)
     const references = useSessionReferencesMaybe()
     const wall = messageAutoAccessWall(message.metadata)
     const { sessionId, workspaceId } = useMessageList()
@@ -1172,7 +1175,9 @@ const UserMessage = React.memo(
                             key={`file-${attachmentIndex}`}
                             className="mx-1 inline-flex align-middle not-prose"
                           >
-                            <FileMessage part={part} tone="user" />
+                            {CloudFileChip && part.url.startsWith("openwork-cloud-file:")
+                              ? <CloudFileChip key={part.url} part={part} />
+                              : <FileMessage part={part} tone="user" />}
                           </span>
                         )
                       }

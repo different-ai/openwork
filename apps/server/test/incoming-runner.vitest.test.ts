@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test, vi } from "vitest";
 import { createFakeProvider } from "@openwork/sandbox/testing";
 import type { ComputerSharingSettings } from "@openwork/types/computer-sharing";
-import type { ComputerToolCall } from "@openwork/types/den/computers";
+import { CLOUD_CHAT_SOURCE_ID, type ComputerCommandAssignment, type ComputerToolCall } from "@openwork/types/den/computers";
 import { createIncomingRunner, runIncomingAssignment } from "../src/computers/incoming-runner.js";
 import { createIncomingSandbox, IncomingSandboxUnavailable } from "../src/computers/incoming-sandbox.js";
 import { computersFixture } from "./fixtures/computers.js";
@@ -67,6 +67,23 @@ test("re-checks sharing, source, match of local mount paths and modes, and expli
   await refused(allow, incomingAssignment({ tool: "read", input: { path: "/other/not-shared" } }, allow), "folder_not_shared");
   await refused(allow, incomingAssignment({ tool: "write", input: { path: "/notes/readonly", content: "new" } }, allow), "folder_read_only");
   expect(run).not.toHaveBeenCalled();
+});
+
+test("Cloud chats requires its exact local sharing opt-in, independently of other sources", async () => {
+  const initial = incomingAssignment(shell, allow);
+  const assignment: ComputerCommandAssignment = {
+    ...initial, source: { ...initial.source, id: CLOUD_CHAT_SOURCE_ID, kind: "cloud_sandbox", provider: "other", label: "Cloud chats" },
+  };
+  const optedIn: ComputerSharingSettings = { ...allow, sources: [{ kind: "computer", id: CLOUD_CHAT_SOURCE_ID }] };
+  const workbot: ComputerSharingSettings = { ...allow, sources: [{ kind: "workbot" }] };
+  const disguised: ComputerCommandAssignment = { ...assignment, source: { ...assignment.source, provider: "workbot" } };
+  const run = vi.fn<ReturnType<typeof createIncomingSandbox>["run"]>().mockResolvedValue({ content: [{ type: "text", text: "ok" }], metadata: { sandbox: true, truncated: false } });
+  for (const [request, settings] of [[assignment, allow], [assignment, workbot], [disguised, workbot], [disguised, optedIn], [initial, optedIn]] as const) {
+    expect(await runIncomingAssignment(request, settings, { run }, direct())).toMatchObject({ status: "refused", code: "source_not_allowed" });
+  }
+  expect(run).not.toHaveBeenCalled();
+  expect(await runIncomingAssignment(assignment, optedIn, { run }, direct())).toMatchObject({ status: "done", output: "ok" });
+  expect(run).toHaveBeenCalledExactlyOnceWith(shell, optedIn.folders, expect.any(AbortSignal));
 });
 
 test("legacy shell, file-system read-only errors, preflight failures and UTF-8 output caps", async () => {

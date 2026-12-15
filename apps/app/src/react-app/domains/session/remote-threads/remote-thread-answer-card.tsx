@@ -5,6 +5,7 @@ import { t } from "@/i18n"
 import type { RemoteAnswerFailure } from "@/lib/remote-session-answers"
 import { PermissionApprovalPanel } from "../chat/permission-approval-modal"
 import { QuestionPanel } from "../modals/question-modal"
+import { CloudApproval } from "./cloud-approval"
 import { answerRemoteThread } from "./remote-thread-actions"
 import type { RemoteAnswerAttempt, RemoteThreadEntry } from "./remote-thread-store"
 import type { useRemoteThreadConversation } from "./use-remote-thread-conversation"
@@ -31,11 +32,20 @@ export function RemoteAnswerFeedback({ attempt, computer, onAnswer }: {
 export function RemoteThreadAnswerSlot({ entry, conversation: { view, page } }: { entry: RemoteThreadEntry; conversation: Conversation }) {
   const attempt = entry.answerAttempt
   const receipt = view.state === "running" && entry.status?.state === "waiting" ? attempt?.answer : null
-  if (!receipt && !view.waitingFor) return null
   const summary = entry.status?.pending
   const detail = entry.status?.pendingDetail
   const pending = detail && detail.requestId === summary?.requestId && detail.kind === summary.kind ? detail : page?.pending
   const submit: RemoteAnswerSubmit = (answer) => answerRemoteThread(entry, answer)
+  if (entry.start.cloudChat && (view.waitingFor === "permission" || receipt?.kind === "permission")) {
+    const permission = pending?.kind === "permission" && (!summary || (summary.kind === "permission" && summary.requestId === pending.requestId))
+      ? pending : undefined
+    return (
+      <div className="w-full min-w-0 shrink-0" data-remote-session-question-slot="">
+        <CloudApproval key={`${entry.start.key}:${permission?.requestId ?? "loading"}`} pending={permission} attempt={attempt} onAnswer={submit} />
+      </div>
+    )
+  }
+  if (!receipt && !view.waitingFor) return null
   return (
     <div className="mx-auto w-full max-w-3xl shrink-0" data-remote-session-question-slot="">
       {receipt ? (
