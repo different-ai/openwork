@@ -1,5 +1,12 @@
 import {
   boundRemoteSessionsResponseSchema,
+  cloudChatBindingSchema,
+  cloudChatComputersSchema,
+  cloudChatListSchema,
+  cloudChatRunsSchema,
+  cloudChatSchema,
+  type CloudChat,
+  type CloudChatRuns,
   memberSessionListResponseSchema,
   remoteSessionStreamSnapshotEventSchema,
   remoteSessionStreamUpdateEventSchema,
@@ -4049,7 +4056,7 @@ export function createDenClient(options: {
       return payload.run;
     },
 
-    async getRemoteSessionStatus(orgId: string, input: RemoteSessionStatusRequest, options: { signal?: AbortSignal } = {}): Promise<RemoteSessionStatusResult> {
+    async getRemoteSessionStatus(orgId: string, input: RemoteSessionStatusRequest & { cloudChat?: true }, options: { signal?: AbortSignal } = {}): Promise<RemoteSessionStatusResult> {
       const payload = await requestJson<unknown>(baseUrls, "/v1/remote-sessions/status", {
         method: "POST", token, organizationId: orgId, body: input, signal: options.signal,
         timeoutMs: (input.waitMs ?? 0) + DEFAULT_DEN_TIMEOUT_MS,
@@ -4061,6 +4068,49 @@ export function createDenClient(options: {
       return requestJson<unknown>(baseUrls, `/v1/remote-sessions/${action}`, {
         method: "POST", token, organizationId: orgId, body: input, timeoutMs: 35_000, signal,
       });
+    },
+
+    async listCloudChats(orgId: string, cursor?: string, signal?: AbortSignal) {
+      const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats${query}`, {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store", timeoutMs: 35_000,
+      });
+      return cloudChatListSchema.parse(payload);
+    },
+
+    async createCloudChat(orgId: string, input: CloudChat, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/cloud/chats", {
+        method: "POST", token, organizationId: orgId, body: input, signal, timeoutMs: 35_000,
+      });
+      return cloudChatSchema.parse(payload);
+    },
+
+    async listCloudChatComputers(orgId: string, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/cloud/chats/computers", {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store",
+      });
+      return cloudChatComputersSchema.parse(payload);
+    },
+
+    async getCloudChatRuns(orgId: string, sessionId: string, signal?: AbortSignal): Promise<CloudChatRuns> {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/runs`, {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store",
+      });
+      return cloudChatRunsSchema.parse(payload);
+    },
+
+    async getCloudChatBinding(orgId: string, sessionId: string, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/computer`, {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store",
+      });
+      return cloudChatBindingSchema.parse(payload);
+    },
+
+    async setCloudChatBinding(orgId: string, sessionId: string, input: { computerId: string | null; revision: string | null }, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/computer`, {
+        method: "PUT", token, organizationId: orgId, body: input, signal,
+      });
+      return cloudChatBindingSchema.parse(payload);
     },
 
     async listMemberSessions(orgId: string, signal?: AbortSignal): Promise<MemberSessionListResponse> {

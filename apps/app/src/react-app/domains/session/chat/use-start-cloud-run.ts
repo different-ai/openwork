@@ -1,0 +1,145 @@
+import { useQueryClient } from "@tanstack/react-query"
+
+import { readDenSettings, type DenClient } from "@/app/lib/den"
+import { parseRecord } from "@/lib/capability-call"
+import { remoteActionError } from "@/lib/remote-session-thread"
+import { getVerifiedDenIdentity, subscribeVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context"
+import { rememberRemoteHelperOrigin } from "../remote-threads/remote-helper-navigation"
+import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope"
+import { useCloudChatAccess } from "../status/use-desktop-feature"
+import { cloudSessionDraftScope } from "../sync/draft-store"
+
+type CloudRunInput = { prompt: string; computerId: string | null }
+type CloudRunClient = Pick<DenClient, "createCloudChat" | "getCloudChatBinding" | "setCloudChatBinding" | "remoteSessionAction">
+type CloudRunScope = { organizationId: string; scope: string; server?: string; draftKey?: string | null }
+type RunIntent = {
+  sessionId: string
+  messageId: string
+  created: boolean
+  bindingAttempted: boolean
+  revision: string | null
+  expiresAt: number
+}
+
+const RETRY_WINDOW_MS = 30 * 60 * 1000
+const accountChanged = () => new Error("Your OpenWork account changed. Return to the original account to retry.")
+const compactId = () => crypto.randomUUID().replaceAll("-", "")
+
+async function promptDigest(prompt: string) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(prompt))
+  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("")
+}
+
+function chatTitle(prompt: string) {
+  const title = prompt.trim().replace(/\s+/g, " ")
+  if (title.length <= 120) return title
+  return `${title.slice(0, 119).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}…`
+}
+
+export function createCloudRunStarter() {
+  const retries = new Map<string, RunIntent>()
+  const activeDrafts = new Set<string>()
+
+  return async ({ client, organizationId, scope, server, draftKey, isCurrent }: CloudRunScope & {
+    client: CloudRunClient
+    isCurrent: () => boolean
+  }, { prompt, computerId }: CloudRunInput) => {
+    const assertCurrent = () => { if (!isCurrent()) throw accountChanged() }
+    assertCurrent()
+    if (!prompt.trim()) throw new Error("Enter a message to run in Cloud.")
+    const draft = JSON.stringify([server, scope, organizationId, draftKey ?? null])
+    if (activeDrafts.has(draft)) throw new Error("This message is already being sent. Wait for it to finish.")
+    activeDrafts.add(draft)
+    try {
+      const key = JSON.stringify([draft, computerId, await promptDigest(prompt)])
+      assertCurrent()
+      const now = Date.now()
+      for (const [id, retry] of retries) {
+        if (retry.expiresAt <= now) retries.delete(id)
+      }
+      const intent = retries.get(key) ?? {
+        sessionId: `ses_${compactId()}`, messageId: `msg_${compactId()}`,
+        created: false, bindingAttempted: false, revision: null, expiresAt: now + RETRY_WINDOW_MS,
+      }
+      retries.set(key, intent)
+      const { sessionId, messageId } = intent
+      const title = chatTitle(prompt)
+      try {
+        if (!intent.created) {
+          const chat = await client.createCloudChat(organizationId, { sessionId, title })
+          if (chat.sessionId !== sessionId) throw new Error("Couldn’t confirm the Cloud chat. Try again.")
+          intent.created = true
+        }
+        assertCurrent()
+        if (computerId !== null && intent.revision === null) {
+          const binding = intent.bindingAttempted ? await client.getCloudChatBinding(organizationId, sessionId) : null
+          assertCurrent()
+          if (binding && binding.revision !== null && binding.computerId !== computerId) {
+            throw new Error("The Cloud chat’s computer changed. Open the chat to check its selection.")
+          }
+          intent.bindingAttempted = true
+          const selected = binding?.revision ? binding : await client.setCloudChatBinding(organizationId, sessionId, { computerId, revision: null })
+          if (selected.computerId !== computerId || selected.revision === null) {
+            throw new Error("Couldn’t confirm the selected computer. Try again.")
+          }
+          intent.revision = selected.revision
+        }
+        assertCurrent()
+        const payload = await client.remoteSessionAction(organizationId, "send", {
+          sessionId, cloudChat: true, messageId, prompt, expectedBindingRevision: intent.revision,
+        })
+        const error = remoteActionError(payload)
+        if (error) throw new Error(error.message)
+        const receipt = parseRecord(payload)
+        if (receipt?.state !== "accepted" || receipt.sessionId !== sessionId || receipt.messageId !== messageId) {
+          throw new Error("Couldn’t confirm your message. Try again.")
+        }
+        assertCurrent()
+        retries.delete(key)
+        return { sessionId, title }
+      } finally {
+        intent.expiresAt = Date.now() + RETRY_WINDOW_MS
+      }
+    } finally {
+      activeDrafts.delete(draft)
+    }
+  }
+}
+
+const startCloudRun = createCloudRunStarter()
+
+export function useStartCloudRun({ onOpen, draftKey }: { onOpen?: (threadKey: string) => void; draftKey?: string | null }) {
+  const scope = useRemoteHelperScope()
+  const { enabled, client, organizationId } = useCloudChatAccess(scope)
+  const queryClient = useQueryClient()
+  const settings = readDenSettings()
+
+  return {
+    start: async (input: CloudRunInput) => {
+      if (!onOpen || !scope || !enabled || !client || !organizationId) throw new Error("Cloud chats aren’t available for this account.")
+      let changed = false
+      const isCurrent = () => {
+        const current = readDenSettings()
+        return !changed && cloudSessionDraftScope(getVerifiedDenIdentity()) === scope
+          && current.baseUrl === settings.baseUrl && current.activeOrgId?.trim() === organizationId
+          && current.authToken === settings.authToken
+      }
+      const unsubscribe = subscribeVerifiedDenIdentity(() => { if (!isCurrent()) changed = true })
+      try {
+        const { sessionId, title } = await startCloudRun({ client, organizationId, scope, draftKey, server: settings.baseUrl, isCurrent }, input)
+        if (!isCurrent()) throw accountChanged()
+        const key = `cloud:${sessionId}`
+        rememberRemoteHelperOrigin({
+          start: { cloudChat: true, key, target: "cloud", sessionId, title, ref: { sessionId },
+            toolCallId: key, prompt: null, computerId: null, workspaceId: null },
+          owner: { sessionId: "", workspaceId: "" }, parentTitle: null,
+        }, scope)
+        void queryClient.invalidateQueries({ queryKey: ["den", "cloud-chats", scope] })
+        void queryClient.invalidateQueries({ queryKey: ["den", "cloud-chats", organizationId, scope] })
+        onOpen(key)
+      } finally {
+        unsubscribe()
+      }
+    },
+  }
+}

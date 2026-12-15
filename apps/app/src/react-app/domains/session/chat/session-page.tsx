@@ -328,6 +328,7 @@ export type SessionPageProps = {
   onChatFirstTask?: (prompt: string, attachments?: ComposerAttachment[], handoff?: NewTaskComposerHandoff) => Promise<void>;
   chatFirstBusy?: boolean;
   newTaskComposer?: NewTaskComposerContext | null;
+  onOpenCloudChat?: NonNullable<NewTaskComposerContext["onOpenCloudChat"]>;
   onRenameSession?: (sessionId: string, title: string, workspaceId: string) => Promise<void> | void;
   onDeleteSession?: (sessionId: string, workspaceId: string) => Promise<void> | void;
   onArchiveSession?: (sessionId: string, archived: boolean, workspaceId: string) => Promise<void> | void;
@@ -1088,6 +1089,7 @@ export function SessionPage(props: SessionPageProps) {
     !props.primarySlot &&
     !hasMainContentTakeover &&
     !props.selectedSessionId &&
+    !props.onOpenCloudChat &&
     !props.clientConnected &&
     props.startupPhase !== "sessionIndexReady" &&
     props.startupPhase !== "firstSessionReady" &&
@@ -2036,6 +2038,8 @@ export function SessionPage(props: SessionPageProps) {
           newTaskDisabled={props.sidebar.newTaskDisabled}
           onSelectWorkspace={props.sidebar.onSelectWorkspace}
           onOpenSession={openSessionTab}
+          onOpenRemoteTask={props.onOpenRemoteTask}
+          activeRemoteSessionId={props.historySessionId}
           onPrefetchSession={props.sidebar.onPrefetchSession}
           onCreateTaskInWorkspace={props.sidebar.onCreateTaskInWorkspace}
           draftScope={props.newTaskComposer?.draftScope}
@@ -2306,6 +2310,7 @@ export function SessionPage(props: SessionPageProps) {
                       onRunTask={(prompt, attachments, handoff) => props.onChatFirstTask?.(prompt, attachments, handoff)}
                       onOpenProviderAuth={props.onOpenProviderAuth}
                       composer={props.newTaskComposer}
+                      onOpenCloudChat={props.onOpenCloudChat}
                     />
                   ) : showSelectedWorkspaceError ? (
                     <div className="px-6 py-16">
@@ -2327,6 +2332,7 @@ export function SessionPage(props: SessionPageProps) {
                         }
                         onOpenProviderAuth={props.onOpenProviderAuth}
                         composer={props.newTaskComposer}
+                        onOpenCloudChat={props.onOpenCloudChat}
                       />
                     </div>
                   )}

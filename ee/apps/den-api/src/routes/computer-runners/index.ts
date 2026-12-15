@@ -1,5 +1,6 @@
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import {
+  CLOUD_CHAT_SOURCE_ID,
   computerAccessReportSchema,
   computerCommandClaimResponseSchema,
   computerCommandCompleteRequestSchema,
@@ -48,7 +49,14 @@ export function registerComputerRunnerRoutes<T extends { Variables: Partial<Orga
     if (report.grants.filter(({ source }) => source.kind === "workbot").length > 1) {
       return c.json({ error: "invalid_request", message: "Choose Workbot only once." }, 400)
     }
-    if (!await replaceComputerAccess(device, runner.runnerId, report)) {
+    if (report.grants.filter(({ source }) => source.kind === "computer" && source.id === CLOUD_CHAT_SOURCE_ID).length > 1) {
+      return c.json({ error: "invalid_request", message: "Choose Cloud chats only once." }, 400)
+    }
+    const saved = await replaceComputerAccess(device, runner, report)
+    if (saved === "cloud_chats_disabled") {
+      return c.json({ error: "invalid_request", message: "Cloud chats must be enabled to grant more access." }, 400)
+    }
+    if (!saved) {
       return c.json({ error: "invalid_request", message: "Choose another desktop that you own in this organization." }, 400)
     }
     return c.json({ ok: true }, 200)

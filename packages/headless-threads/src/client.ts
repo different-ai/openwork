@@ -86,6 +86,15 @@ type PendingRequestRow = z.infer<typeof pendingRequestRowSchema>;
 
 const helperSessionSchema = z.object({ id: z.string(), parentID: z.string().nullish() }).passthrough();
 const helperSessionListSchema = z.object({ data: z.array(helperSessionSchema) }).passthrough();
+const rootThreadPageSchema = z.object({
+  data: z.array(z.object({
+    id: z.string().regex(/^ses_[a-zA-Z0-9]+$/),
+    title: z.string().nullish(),
+    parentID: z.string().nullish(),
+    time: z.object({ archived: z.number().nullish() }).optional(),
+  })),
+  cursor: z.object({ next: z.string().nullish() }).optional(),
+});
 const HELPER_DEPTH_MAX = 3;
 const HELPERS_MAX = 8;
 
@@ -687,6 +696,27 @@ export function createHeadlessThreadClient(options: HeadlessThreadClientOptions)
     }
   }
 
+  async function listRootThreads(input: { signal?: AbortSignal; cursor?: string } = {}) {
+    const engine = await resolveEngine(input.signal);
+    if (engine !== "v2") {
+      throw new HeadlessThreadError({ code: "engine_not_supported", message: "Cloud chats require OpenCode V2.",
+        method: "GET", path: `${v2Path}/session`, status: 409, retryable: false });
+    }
+    const query = new URLSearchParams({ limit: "30" });
+    if (input.cursor) query.set("cursor", input.cursor);
+    else {
+      query.set("parentID", "null");
+      query.set("archived", "false");
+    }
+    const page = await json(rootThreadPageSchema, "GET", `${v2Path}/session?${query}`, { signal: input.signal });
+    return {
+      chats: page.data.flatMap((row) => row.parentID || row.time?.archived ? [] : [{
+        sessionId: row.id, title: row.title?.trim() || "Untitled chat",
+      }]),
+      nextCursor: page.cursor?.next || null,
+    };
+  }
+
   async function createThread(input: CreateThreadInput): Promise<HeadlessThread> {
     const prompt = initialPrompt(input.prompt);
     const title = createTitle(input.title);
@@ -899,7 +929,7 @@ export function createHeadlessThreadClient(options: HeadlessThreadClientOptions)
   }
 
   return {
-    createThread, sendTurn, waitForThread, waitUntilIdle, getThreadSnapshot, getThreadWaitingFor, getThreadPending, getThreadPendingItems,
+    listRootThreads, createThread, sendTurn, waitForThread, waitUntilIdle, getThreadSnapshot, getThreadWaitingFor, getThreadPending, getThreadPendingItems,
     answerThread, abortThread, exportTranscript,
   };
 }

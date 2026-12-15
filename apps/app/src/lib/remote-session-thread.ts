@@ -8,6 +8,7 @@ import { parseRemotePending } from "@/lib/remote-session-answers"
 export type RemoteThreadRef = { commandId: string } | { sessionId: string }
 
 export type RemoteThreadStart = {
+  cloudChat?: boolean
   key: string
   ref: RemoteThreadRef
   toolCallId: string
@@ -265,6 +266,7 @@ export function mergeRemoteThreadStart(base: RemoteThreadStart, incoming: Remote
       : base.prompt
   return {
     ...base,
+    ...(incoming.cloudChat ? { cloudChat: true } : {}),
     title,
     prompt,
     sessionId: base.sessionId ?? incoming.sessionId,
@@ -335,6 +337,7 @@ export type RemoteTranscriptPage = {
   title: string | null
   messages: RemoteTranscriptMessage[]
   nextCursor: string | null
+  hasEarlier?: boolean
   messageCount?: number | null
   pending?: RemoteSessionPending | null
 }
@@ -437,6 +440,7 @@ export function parseRemoteRead(payload: unknown): RemoteReadOutcome {
       title: text(record?.title),
       messages,
       nextCursor: text(record?.nextCursor),
+      ...(typeof record?.hasEarlier === "boolean" ? { hasEarlier: record.hasEarlier } : {}),
       ...(messageCount === null ? {} : { messageCount }),
       pending: parseRemotePending(record?.pending),
     },

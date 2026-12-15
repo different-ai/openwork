@@ -7,6 +7,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { t } from "@/i18n"
 import { childOrigin, prepareChildReturn } from "@/lib/child-navigation"
 import { remoteSessionRouteId } from "@/lib/remote-session-route"
+import type { RemoteThreadStart } from "@/lib/remote-session-thread"
 import { openRemoteThreadPanel } from "@/components/chat/remote-thread-run-line"
 import { useDenAuth } from "@/react-app/kernel/den-auth-context"
 import { remoteHelperOrigin, type RemoteHelperOrigin } from "./remote-helper-navigation"
@@ -14,7 +15,7 @@ import { useRemoteHelperScope } from "./use-remote-helper-scope"
 import { RemoteFollowUpComposer } from "./remote-follow-up-composer"
 import { RemoteThreadTranscriptBody } from "./remote-thread-panel"
 import { stopRemoteThread } from "./remote-thread-actions"
-import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature"
+import { useCloudChatAccess, useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature"
 import { RemoteThreadAnswerSlot } from "./remote-thread-answer-card"
 import {
   fetchBoundRemoteSessions,
@@ -25,9 +26,12 @@ import {
 } from "./remote-thread-store"
 import { remoteThreadView } from "./remote-thread-view"
 import { useRemoteThreadConversation } from "./use-remote-thread-conversation"
+import { CloudChatComputerPicker, useCloudChatComputerSelection } from "./cloud-chat-computer-picker"
+import { CloudRunHistory } from "./cloud-run-history"
 
 export type RemoteHelperNavigation = {
   scope: string
+  verifiedCloudChat?: RemoteThreadStart | null
   openParent: (sessionId: string) => void
   resolveParentTitle?: (sessionId: string) => string | null
 }
@@ -42,20 +46,25 @@ function fallbackOriginFromEntry(entry: RemoteThreadEntry | null, saved: RemoteH
   }
 }
 
-function useRemoteHelper(threadKey: string) {
+function useRemoteHelper(threadKey: string, navigation: RemoteHelperNavigation) {
   const denAuth = useDenAuth()
   const liveSyncEnabled = useDesktopFeature("remoteSessionLiveSync")
   const liveHydrated = useRemoteThreadLiveHydrated()
   const scope = useRemoteHelperScope()
   const entry = useRemoteThread(threadKey)
-  const savedOrigin = scope ? remoteHelperOrigin(threadKey, scope) : null
-  const origin = scope
-    ? (liveSyncEnabled ? fallbackOriginFromEntry(entry, savedOrigin) : (savedOrigin ?? fallbackOriginFromEntry(entry)))
-    : null
-  const checking = denAuth.status === "checking" || (liveSyncEnabled && Boolean(scope) && !liveHydrated && !entry)
-  if (liveSyncEnabled && scope && !liveHydrated && !entry) void fetchBoundRemoteSessions()
+  const verified = navigation.scope === scope ? navigation.verifiedCloudChat : null
+  const savedOrigin = verified?.cloudChat && verified.key === threadKey
+    ? { start: verified, owner: { workspaceId: "", sessionId: "" }, parentTitle: null }
+    : scope ? remoteHelperOrigin(threadKey, scope) : null
+  const direct = Boolean(savedOrigin?.start.cloudChat || entry?.start.cloudChat)
+  const cloud = useCloudChatAccess(direct ? scope : null)
+  const origin = !scope ? null
+    : direct ? (cloud.enabled && savedOrigin?.start.cloudChat ? savedOrigin : null)
+    : liveSyncEnabled ? fallbackOriginFromEntry(entry, savedOrigin) : (savedOrigin ?? fallbackOriginFromEntry(entry))
+  const checking = denAuth.status === "checking" || (direct ? cloud.checking || (!!origin && !entry) : liveSyncEnabled && Boolean(scope) && !liveHydrated && !entry)
+  if (!direct && liveSyncEnabled && scope && !liveHydrated && !entry) void fetchBoundRemoteSessions()
   useFollowRemoteThread(origin?.start ?? null, origin && origin.owner.sessionId ? origin.owner : null, null)
-  return { origin, entry, checking, ready: Boolean(scope) }
+  return { origin, entry, checking, ready: Boolean(scope), scope }
 }
 
 function useReturnToParent(threadKey: string, origin: RemoteHelperOrigin | null, navigation: RemoteHelperNavigation) {
@@ -68,7 +77,7 @@ function useReturnToParent(threadKey: string, origin: RemoteHelperOrigin | null,
 }
 
 export function RemoteSessionHeader({ threadKey, navigation }: { threadKey: string; navigation: RemoteHelperNavigation }) {
-  const { origin, entry } = useRemoteHelper(threadKey)
+  const { origin, entry, scope } = useRemoteHelper(threadKey, navigation)
   const returnToParent = useReturnToParent(threadKey, origin, navigation)
   const [stopping, setStopping] = useState(false)
   if (!origin) return null
@@ -104,14 +113,19 @@ export function RemoteSessionHeader({ threadKey, navigation }: { threadKey: stri
         </Tooltip>
       ) : null}
       <nav className="flex min-w-0 items-center gap-1 text-[13px] titlebar-no-drag" aria-label={view.title}>
-        <span className="max-w-44 shrink-0 truncate px-1 text-dls-secondary" data-remote-thread-computer="">
-          {view.computer}
-        </span>
+        {origin.start.cloudChat ? (
+          <span className="shrink-0 px-1 text-dls-secondary">Cloud chat</span>
+        ) : (
+          <span className="max-w-44 shrink-0 truncate px-1 text-dls-secondary" data-remote-thread-computer="">
+            {view.computer}
+          </span>
+        )}
         <span aria-hidden="true" className="text-dls-secondary/50">/</span>
         <h1 className="min-w-0 truncate px-1 text-[13px] font-medium text-dls-text" data-session-header-title>
           {view.title}
         </h1>
       </nav>
+      {entry?.start.cloudChat ? <CloudRunHistory key={JSON.stringify([scope, threadKey])} entry={entry} /> : null}
       {hasParent ? (
         <Button
           variant="ghost"
@@ -147,7 +161,7 @@ export function RemoteSessionHeader({ threadKey, navigation }: { threadKey: stri
 }
 
 export function RemoteSessionSurface({ threadKey, navigation }: { threadKey: string; navigation: RemoteHelperNavigation }) {
-  const { origin, entry, checking, ready } = useRemoteHelper(threadKey)
+  const { origin, entry, checking, ready, scope } = useRemoteHelper(threadKey, navigation)
   if (checking && (!ready || !origin || !entry)) {
     return (
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-6 py-12" aria-hidden="true" data-remote-session-loading={threadKey}>
@@ -164,12 +178,13 @@ export function RemoteSessionSurface({ threadKey, navigation }: { threadKey: str
       </div>
     )
   }
-  return <RemoteSessionConversation key={threadKey} entry={entry} origin={origin} navigation={navigation} />
+  return <RemoteSessionConversation key={entry.start.cloudChat ? JSON.stringify([scope, threadKey]) : threadKey} entry={entry} origin={origin} navigation={navigation} />
 }
 
 function RemoteSessionConversation({ entry, origin, navigation }: { entry: RemoteThreadEntry; origin: RemoteHelperOrigin; navigation: RemoteHelperNavigation }) {
   const threadKey = entry.start.key
-  const conversation = useRemoteThreadConversation(entry)
+  const selection = useCloudChatComputerSelection(entry.start.cloudChat ? entry.start.sessionId : null, entry.organizationId)
+  const conversation = useRemoteThreadConversation(entry, selection)
   const { view } = conversation
   const returnToParent = useReturnToParent(threadKey, origin, navigation)
 
@@ -194,12 +209,17 @@ function RemoteSessionConversation({ entry, origin, navigation }: { entry: Remot
       <RemoteThreadAnswerSlot entry={entry} conversation={conversation} />
 
       <div className="mx-auto w-full max-w-3xl">
+        <CloudChatComputerPicker
+          selection={selection}
+          busy={view.active || conversation.sending || conversation.stopping}
+          unreachable={entry.stale || Boolean(conversation.readError)}
+        />
         <RemoteFollowUpComposer
           draft={conversation.draft}
           onDraftChange={conversation.setDraft}
           onSend={() => void conversation.sendFollowUp()}
           onStop={() => void conversation.stop()}
-          computer={view.computer}
+          computer={entry.start.cloudChat ? null : view.computer}
           running={view.active && view.started}
           disabled={!view.started}
           sending={conversation.sending}

@@ -9,6 +9,81 @@ import {
   type RemoteSessionAccessMode,
 } from "@openwork/types/automations"
 
+export const cloudChatSessionIdSchema = z.string().max(240).regex(/^ses_[a-zA-Z0-9]+$/)
+export const cloudChatSchema = z.object({
+  sessionId: cloudChatSessionIdSchema,
+  title: z.string(),
+})
+export type CloudChat = z.infer<typeof cloudChatSchema>
+export const cloudChatListSchema = z.object({
+  chats: z.array(cloudChatSchema),
+  nextCursor: z.string().nullable(),
+})
+export const createCloudChatSchema = z.object({
+  sessionId: z.string().regex(/^ses_[a-f0-9]{32}$/),
+  title: z.string().trim().min(1).max(120),
+}).strict()
+
+const cloudChatComputerIdSchema = z.string().min(1).max(160)
+const cloudChatBindingRevisionSchema = z.string().min(1).max(240)
+const cloudConversationIdSchema = z.string().startsWith("conv_").min(6)
+
+export const cloudConversationSchema = z.object({
+  id: cloudConversationIdSchema,
+  organizationId: z.string().min(1),
+  createdBy: z.string().min(1),
+  projectId: z.null(),
+  runtimeHome: z.literal("workerd"),
+  nativeSessionId: cloudChatSessionIdSchema,
+  visibility: z.literal("private"),
+}).meta({ ref: "CloudConversation" })
+export type CloudConversation = z.infer<typeof cloudConversationSchema>
+
+export const cloudRunSchema = z.object({
+  id: z.string().startsWith("run_").min(5),
+  conversationId: cloudConversationIdSchema,
+  sessionId: cloudChatSessionIdSchema,
+  messageId: z.string().regex(/^msg_[a-zA-Z0-9_-]{1,236}$/),
+  requestedBy: z.string().min(1),
+  computerId: cloudChatComputerIdSchema.nullable(),
+  computerLabel: z.string().nullable(),
+  bindingRevision: cloudChatBindingRevisionSchema.nullable(),
+  folder: z.string().nullable(),
+  status: z.enum(["queued", "running", "waiting", "completed", "failed", "cancelled", "unknown"]),
+  createdAt: z.iso.datetime(),
+}).meta({ ref: "CloudRun" })
+export type CloudRun = z.infer<typeof cloudRunSchema>
+
+export const cloudChatRunsSchema = z.object({
+  conversation: cloudConversationSchema,
+  runs: z.array(cloudRunSchema).max(100),
+}).meta({ ref: "CloudChatRuns" })
+export type CloudChatRuns = z.infer<typeof cloudChatRunsSchema>
+
+export const cloudChatComputersSchema = z.object({
+  computers: z.array(z.object({
+    id: cloudChatComputerIdSchema,
+    label: z.string(),
+    online: z.boolean(),
+    folder: z.string(),
+    kind: z.enum(["member_machine", "local_sandbox"]).optional(),
+  })),
+}).meta({ ref: "CloudChatComputers" })
+export type CloudChatComputers = z.infer<typeof cloudChatComputersSchema>
+
+export const cloudChatSelectionSchema = z.strictObject({
+  computerId: cloudChatComputerIdSchema.nullable(),
+  revision: cloudChatBindingRevisionSchema.nullable(),
+}).meta({ ref: "CloudChatSelection" })
+export type CloudChatSelection = z.infer<typeof cloudChatSelectionSchema>
+
+export const cloudChatBindingSchema = z.object({
+  ...cloudChatSelectionSchema.shape,
+  label: z.string().nullable(),
+  folder: z.string().nullable(),
+}).meta({ ref: "CloudChatBinding" })
+export type CloudChatBinding = z.infer<typeof cloudChatBindingSchema>
+
 /** Organization metadata key holding the ceiling. */
 export const ORGANIZATION_REMOTE_SESSION_SETTINGS_KEY = "remoteSessions"
 

@@ -116,6 +116,19 @@ class ManagedDesktopPolicy {
   private session: CloudProviderDenSession | null = null;
   readonly computersDen = createComputersDen(() => this.session, { runnerCredential: () => getRunnerCredential(this.config) });
   hasDenSession() { return this.session !== null; }
+  async verifyComputerSharingMember(baseUrl: string, organizationId: string, memberId: string) {
+    const session = this.session;
+    const generation = this.generation;
+    if (!session || session.orgId !== organizationId || session.baseUrl.replace(/\/+$/, "") !== baseUrl) return null;
+    const [policy, profile] = await Promise.all([
+      this.readSandboxDesktopConfig(session, generation),
+      this.readDenJson(session, "/v1/me", generation),
+    ]);
+    const member = policy.browserUploadPermissions;
+    if (member?.organizationId !== organizationId || member.memberId !== memberId || generation !== this.generation) return null;
+    if (!isRecord(profile) || !isRecord(profile.user) || typeof profile.user.id !== "string" || !profile.user.id.trim()) return null;
+    return { principalId: profile.user.id.trim(), current: () => generation === this.generation };
+  }
   private generation = 0;
   private readonly desktopUpdateModeCache: ReturnType<typeof createDesktopUpdateModeCache>;
   private desktopUpdateRefreshAt = 0;

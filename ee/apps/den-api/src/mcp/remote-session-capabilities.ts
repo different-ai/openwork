@@ -23,6 +23,9 @@ import {
   type DesktopRunnerInventory,
 } from "@openwork/types/automations"
 import {
+  cloudChatSelectionSchema,
+  cloudChatSessionIdSchema,
+  cloudRunSchema,
   remoteSessionAttachRequestSchema,
   type BoundRemoteSession,
   type MemberSessionListResponse,
@@ -153,6 +156,13 @@ const sendBodySchema = z.object({
   originSessionId: z.string().trim().min(1).max(240).optional(),
   originWorkspaceId: z.string().trim().min(1).max(240).optional(),
 })
+
+export const cloudChatSendRequestSchema = sendBodySchema.pick({ prompt: true, model: true }).extend({
+  sessionId: cloudChatSessionIdSchema,
+  messageId: cloudRunSchema.shape.messageId.optional(),
+  expectedBindingRevision: cloudChatSelectionSchema.shape.revision.optional(),
+})
+const cloudChatSendBodySchema = cloudChatSendRequestSchema.required({ messageId: true })
 
 const readBodySchema = z.object({
   messageId: z.string().optional(),
@@ -462,7 +472,7 @@ export type RemoteSessionRuntimeResult =
 
 export type RemoteSessionThreadClient = Pick<AgentSessionClient, "createThread" | "sendTurn" | "getThreadSnapshot">
   & Partial<Pick<AgentSessionClient, "abortThread">>
-  & Partial<Pick<HeadlessThreadClient, "getThreadWaitingFor" | "getThreadPending" | "getThreadPendingItems" | "answerThread">>
+  & Partial<Pick<HeadlessThreadClient, "listRootThreads" | "getThreadWaitingFor" | "getThreadPending" | "getThreadPendingItems" | "answerThread">>
 
 export type RemoteSessionDesktopRecord = {
   computerId: string
@@ -498,6 +508,10 @@ export type RemoteSessionExecuteDeps = {
   getOpenWorkWebAccess: OpenWorkWebRuntimeAccessResolver
   resolveRuntime: (scope: { organizationId: DenTypeId<"organization">; userId: string; provisionIfMissing?: boolean; readyBudgetMs?: number }) => Promise<RemoteSessionRuntimeResult>
   createClient: (runtime: RemoteSessionRuntime) => RemoteSessionThreadClient
+  sendCloudChatTurn?: (
+    scope: Pick<RemoteSessionExecuteInput, "organizationId" | "userId" | "signal">,
+    body: z.infer<typeof cloudChatSendBodySchema>,
+  ) => Promise<Response>
   commandStore: RemoteSessionCommandStore
   desktopPresence: (scope: {
     organizationId: DenTypeId<"organization">
@@ -1158,6 +1172,7 @@ export type RemoteSessionExecuteInput = {
   userId: string
   hasWriteScope: boolean
   body: unknown
+  cloudOnly?: boolean
   headlessRunTokenId?: string | null
   originSessionId?: string | null
   originWorkspaceId?: string | null
@@ -1236,7 +1251,7 @@ function remoteSessionStatusSources(input: RemoteSessionExecuteInput, deps: Remo
         return { error: { code: OPENWORK_WEB_ACCESS_REQUIRED_CODE, message: OPENWORK_WEB_ACCESS_REQUIRED_MESSAGE } }
       }
       const runtime = await deps.resolveRuntime({ ...scope, readyBudgetMs: 0 })
-      if (runtime.ok) return { client: deps.createClient(runtime.runtime) }
+      if (runtime.ok) return { client: deps.createClient(runtime.runtime), emptyChatIsIdle: input.cloudOnly }
       return runtime.retryable ? null : { error: { code: runtime.error, message: runtime.message } }
     },
   }
@@ -1463,6 +1478,56 @@ function newTaskSentToExistingSessionHint(action: RemoteSessionAction, body: unk
   return { hint: "remote-session:send only continues an existing session. To start a new task, call remote-session:create with the computerId from remote-session:targets and the task as prompt." }
 }
 
+const cloudChatPromptReceiptSchema = z.union([
+  z.object({ alreadyPresent: z.literal(true) }),
+  z.object({ data: z.object({ id: z.string(), sessionID: z.string().optional() }) }),
+])
+const cloudChatConflictSchema = z.object({
+  error: z.string().max(100).regex(/^[a-z][a-z0-9_]*$/),
+  message: z.string().max(500).optional(),
+})
+
+async function sendCloudChatTurn(input: RemoteSessionExecuteInput, body: unknown, deps: RemoteSessionExecuteDeps) {
+  const parsed = cloudChatSendBodySchema.safeParse(body)
+  if (!parsed.success) {
+    return errorResult({ error: "invalid_capability_arguments", message: "Cloud chat sends require a valid sessionId, messageId and prompt.", retryable: false })
+  }
+  const { sessionId, messageId } = parsed.data
+  const identity = { target: "cloud", sessionId, messageId }
+  if (!deps.sendCloudChatTurn) {
+    return errorResult({ ...identity, error: "cloud_not_available", message: "Cloud chats are not configured on this deployment.", retryable: false })
+  }
+  const { organizationId, userId, signal } = input
+  const response = await deps.sendCloudChatTurn({ organizationId, userId, signal }, parsed.data)
+  if (response.status === 404) {
+    await response.body?.cancel()
+    return errorResult({ ...identity, error: "unknown_session", message: "Cloud chat not found.", retryable: false })
+  }
+  const payload: unknown = await response.json().catch(() => null)
+  if (response.status === 409) {
+    const conflict = cloudChatConflictSchema.safeParse(payload)
+    return errorResult({
+      ...identity,
+      error: conflict.data?.error ?? "cloud_chat_conflict",
+      message: conflict.data?.message ?? "The Cloud chat could not accept this turn.",
+      retryable: false,
+    })
+  }
+  if (response.status === 400) {
+    return errorResult({ ...identity, error: "invalid_capability_arguments", message: "The Cloud chat could not accept this prompt.", retryable: false })
+  }
+  if (response.ok) {
+    const receipt = cloudChatPromptReceiptSchema.safeParse(payload)
+    if (receipt.success && "alreadyPresent" in receipt.data) {
+      return jsonResult({ ...identity, state: "accepted", alreadyPresent: true })
+    }
+    if (receipt.success && "data" in receipt.data && receipt.data.data.id === messageId && (receipt.data.data.sessionID ?? sessionId) === sessionId) {
+      return jsonResult({ ...identity, state: "accepted", alreadyPresent: false, note: "The prompt was accepted asynchronously. Poll remote-session:read for the reply." })
+    }
+  }
+  return errorResult({ ...identity, error: "cloud_chat_unavailable", message: "Couldn’t confirm whether the Cloud chat accepted this turn. Retry with the same message ID.", retryable: true })
+}
+
 async function executeRemoteSession(
   input: RemoteSessionExecuteInput,
   deps: RemoteSessionExecuteDeps,
@@ -1475,7 +1540,8 @@ async function executeRemoteSession(
     })
   }
 
-  const parsedBody = BODY_SCHEMAS[input.action].safeParse(normalizeToolBody(input.body) ?? {})
+  const schema = input.cloudOnly && input.action === "send" ? cloudChatSendRequestSchema : BODY_SCHEMAS[input.action]
+  const parsedBody = schema.safeParse(normalizeToolBody(input.body) ?? {})
   if (!parsedBody.success) {
     return errorResult({
       error: "invalid_capability_arguments",
@@ -1559,7 +1625,7 @@ async function executeRemoteSession(
 
   const registeredCreate = input.action === "create" && createBodySchema.parse(parsedBody.data).target === "registered"
   let desktop: { session: RemoteSessionDesktopSession; runner: Awaited<ReturnType<RemoteSessionExecuteDeps["desktopRunner"]>> } | null = null
-  if (input.action === "read" || input.action === "send" || input.action === "stop" || input.action === "answer") {
+  if (!input.cloudOnly && (input.action === "read" || input.action === "send" || input.action === "stop" || input.action === "answer")) {
     const session = await findDesktopSession(input, parsedBody.data, deps)
     if (session) {
       const runner = await deps.desktopRunner({ organizationId: input.organizationId, ownerMemberId: session.ownerMemberId, runnerId: session.runnerId })
@@ -1584,6 +1650,8 @@ async function executeRemoteSession(
   }
 
   if (desktop) return executeDesktopSessionAction(input, parsedBody.data, desktop.session, desktop.runner, deps)
+
+  if (input.cloudOnly && input.action === "send") return sendCloudChatTurn(input, parsedBody.data, deps)
 
   if (input.action === "create") {
     const body = createBodySchema.parse(parsedBody.data)
@@ -1799,12 +1867,14 @@ async function executeRemoteSession(
   const body = readBodySchema.parse(parsedBody.data)
   if (!body.sessionId) throw new Error("remote_session_read_body_invariant")
   try {
-    const snapshot = await client.getThreadSnapshot(body.sessionId)
+    const limit = body.limit ?? READ_DEFAULT_MESSAGE_LIMIT
+    const snapshot = input.cloudOnly && !body.messageId
+      ? await client.getThreadSnapshot(body.sessionId, { limit: Math.min(200, 2 * (limit + 1)), signal: input.signal })
+      : await client.getThreadSnapshot(body.sessionId)
     const currentMessages = body.messageId
       ? snapshot.messages.filter(message => message.id === body.messageId || message.parentId === body.messageId)
       : snapshot.messages
     const transcript = toTranscript({ ...snapshot, messages: currentMessages })
-    const limit = body.limit ?? READ_DEFAULT_MESSAGE_LIMIT
     const waiting = isRunning(snapshot.status)
     const pendingItems = !client.getThreadPendingItems
       ? null
@@ -1822,7 +1892,7 @@ async function executeRemoteSession(
       parts: cloudTranscriptParts(message, READ_MESSAGE_TEXT_LIMIT),
     })))
     const cloudStatus = snapshot.status.type === "idle" ? "idle" : pending ? "waiting" : "running"
-    if (!body.messageId) {
+    if (!body.messageId && !input.cloudOnly) {
       await saveRemoteSessionTail({
         organizationId: input.organizationId,
         createdByUserId: input.userId,
@@ -1869,7 +1939,7 @@ async function executeRemoteSession(
       sessionId: body.sessionId,
       title: transcript.title,
       status: snapshot.status.type,
-      messageCount: transcript.messages.length,
+      ...(input.cloudOnly ? { hasEarlier: transcript.messages.length > cloudMessages.length } : { messageCount: transcript.messages.length }),
       messages: cloudMessages,
       finalAssistantText: body.messageId
         ? transcript.messages.filter(message => message.role === "assistant" && message.text).map(message => message.text).join("\n\n").slice(0, 100_000)

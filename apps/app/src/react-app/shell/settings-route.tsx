@@ -119,7 +119,8 @@ import { ComputerUseView } from "@/react-app/domains/settings/pages/computer-use
 import { PrivateValues, RememberedFileSends, RememberedFileSharing } from "@/react-app/domains/settings/pages/computer-use-view";
 import { DevicesView } from "@/react-app/domains/settings/pages/devices-view";
 import { ComputerSharingSection } from "@/react-app/domains/devices/computer-sharing-section";
-import { useOrgFeature } from "@/react-app/domains/cloud/use-org-feature";
+import { useOrgFeature, useOrgFeatureState } from "@/react-app/domains/cloud/use-org-feature";
+import { useDenAuth } from "@/react-app/kernel/den-auth-context";
 import { isOpencodeV2Client } from "@/app/lib/opencode-v2-adapter";
 import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
 import { CloudAccountView, DenSignedOutPanel } from "@/react-app/domains/settings/pages/cloud-account-view";
@@ -486,7 +487,8 @@ function PermissionsRouteStart() {
 
 function DevicesSettingsPanel() {
   const computersEnabled = useOrgFeature("computers");
-  return <DevicesView computersEnabled={computersEnabled} SharingSection={ComputerSharingSection} />;
+  const cloudChats = useOrgFeatureState("cloudChats", { active: computersEnabled });
+  return <DevicesView computersEnabled={computersEnabled} cloudChatsEnabled={cloudChats.resolved && cloudChats.enabled} SharingSection={ComputerSharingSection} />;
 }
 
 function SettingsRouteContent(props: SettingsSurfaceProps = {}) {

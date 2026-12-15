@@ -24,7 +24,7 @@ export type RemoteSessionStatusCloudClient = Pick<HeadlessThreadClient, "getThre
   & Partial<Pick<HeadlessThreadClient, "getThreadWaitingFor" | "getThreadPending">>
 
 export type RemoteSessionStatusCloud =
-  | { client: RemoteSessionStatusCloudClient }
+  | { client: RemoteSessionStatusCloudClient; emptyChatIsIdle?: boolean }
   | { error: { code: string; message: string } }
   | null
 
@@ -131,7 +131,7 @@ async function observeCommands(threads: readonly Thread[], sources: RemoteSessio
   return observed
 }
 
-async function observeCloudThread(client: RemoteSessionStatusCloudClient, sessionId: string, now: number, signal?: AbortSignal): Promise<Observation> {
+async function observeCloudThread(client: RemoteSessionStatusCloudClient, sessionId: string, now: number, signal?: AbortSignal, emptyChatIsIdle = false): Promise<Observation> {
   try {
     const snapshot = await client.getThreadSnapshot(sessionId, { limit: CLOUD_TAIL_MESSAGES, signal })
     const running = isRunning(snapshot.status)
@@ -146,7 +146,8 @@ async function observeCloudThread(client: RemoteSessionStatusCloudClient, sessio
     while (lastUser >= 0 && snapshot.messages[lastUser]?.role !== "user") lastUser -= 1
     const replied = snapshot.messages.slice(lastUser + 1).some((message) => message.role === "assistant")
     const terminalError = !running && replied ? transcript.terminalError : null
-    const state: RemoteSessionThreadState = terminalError ? "error" : waitingFor ? "waiting" : running || !replied ? "running" : "idle"
+    const awaitingReply = !replied && (!emptyChatIsIdle || lastUser >= 0)
+    const state: RemoteSessionThreadState = terminalError ? "error" : waitingFor ? "waiting" : running || awaitingReply ? "running" : "idle"
     const last = snapshot.messages.at(-1)
     return known({
       target: "cloud",
@@ -181,7 +182,7 @@ async function observeCloud(threads: readonly Thread[], cloud: () => Promise<Rem
       ? { kind: "stale" }
       : "error" in access
         ? failed("cloud", access.error.code, access.error.message, now)
-        : await observeCloudThread(access.client, thread.ref, now, signal))
+        : await observeCloudThread(access.client, thread.ref, now, signal, access.emptyChatIsIdle))
   }))
   return observed
 }

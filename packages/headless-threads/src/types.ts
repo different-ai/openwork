@@ -214,6 +214,10 @@ export type HeadlessThreadAnswer =
   | { kind: "dismiss"; requestId: string };
 
 export interface HeadlessThreadClient extends AgentSessionClient {
+  listRootThreads(input?: { signal?: AbortSignal; cursor?: string }): Promise<{
+    chats: Array<{ sessionId: string; title: string }>;
+    nextCursor: string | null;
+  }>;
   getThreadWaitingFor(threadId: string, input?: { signal?: AbortSignal }): Promise<HeadlessThreadWaitingFor>;
   getThreadPending(threadId: string, input?: { signal?: AbortSignal }): Promise<HeadlessThreadPending | null>;
   getThreadPendingItems(threadId: string, input?: { signal?: AbortSignal }): Promise<HeadlessThreadPending[]>;

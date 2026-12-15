@@ -1,0 +1,106 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import type { ComputerExecution, ComputerToolCall, ListedComputer } from "@openwork/types/den/computers"
+import { createDenTypeId } from "@openwork-ee/utils/typeid"
+import { createCloudChatDispatch } from "../src/computers/cloud-chat-dispatch.js"
+import type { CloudActor } from "../src/remote-sessions/cloud-actor.js"
+
+const actor: CloudActor = {
+  organizationId: createDenTypeId("organization"), userId: createDenTypeId("user"), memberId: createDenTypeId("member"),
+}
+const targetId = createDenTypeId("remoteDevice")
+const sourceId = createDenTypeId("remoteDevice")
+const root = "/private/synthetic"
+const other = "/private/alternate"
+const base = { sessionId: "ses_fixture", revision: "selection-1", callId: "call-1", computerId: targetId }
+const readCall: ComputerToolCall = { tool: "read", input: { path: "/shared/notes.txt" } }
+
+function target(overrides: Partial<ListedComputer> = {}): ListedComputer {
+  return {
+    id: targetId, label: "Example desktop", ownerMemberId: actor.memberId, kind: "member_machine", provider: "other",
+    availability: "online", state: "online", lastSeenAt: null, access: null,
+    reach: { outcome: "allow", route: "checked", scope: { surface: "sandbox", folders: [root, other], writableFolders: [root] } },
+    ...overrides,
+  }
+}
+
+function fixture(computers: ListedComputer[], execution: ComputerExecution = { state: "running", id: "command-1", expiresAt: "" }) {
+  const calls: ComputerToolCall[] = []
+  const followed: string[] = []
+  const dispatch = createCloudChatDispatch({
+    cloudChatSource: (memberId) => ({ id: sourceId, computer: { id: sourceId, kind: "cloud_sandbox", provider: "other", label: "Cloud chats", ownerMemberId: memberId, availability: "online" } }),
+    listComputers: async ({ source }) => ({ self: source?.computer ?? null, computers }),
+    runComputerTool: async ({ source }, id, call, _waitMs, _signal, expectedScope) => {
+      assert.equal(source?.id, sourceId)
+      assert.equal(id, targetId)
+      assert.deepEqual(expectedScope, { surface: "sandbox", folders: [root, other], writableFolders: [root] })
+      calls.push(call)
+      return execution
+    },
+    followComputerCommand: async ({ source }, id) => {
+      assert.equal(source?.id, sourceId)
+      followed.push(id)
+      return { state: "done", id, output: `${root}/notes.txt\n${other}`, truncated: false, exitCode: 0 }
+    },
+  })
+  return { dispatch, calls, followed }
+}
+
+test("directory exposes only sandbox-granted personal machines and no host path", async () => {
+  const { dispatch } = fixture([
+    target(), target({ ownerMemberId: createDenTypeId("member") }), target({ kind: "registered_vm" }),
+    target({ reach: { outcome: "allow", route: "checked", scope: { surface: "sandbox", folders: [] } } }),
+    target({ reach: { outcome: "allow", route: "direct", scope: null } }),
+  ])
+  const { computers } = await dispatch.listChatComputers(actor)
+  assert.deepEqual(computers.map(({ id, label, online, kind }) => ({ id, label, online, kind })), [
+    { id: targetId, label: "Example desktop", online: true, kind: "member_machine" },
+  ])
+  assert.match(computers[0].folder, /^\/shared\/[a-f0-9]{64}$/)
+  assert.ok(!JSON.stringify(computers).includes(root))
+})
+
+test("passes the full authorized scope with the translated call and follows without resending", async () => {
+  const { dispatch, calls, followed } = fixture([target()])
+  const { computers: [{ folder }] } = await dispatch.listChatComputers(actor)
+  assert.deepEqual(await dispatch.dispatchChatComputer(actor, { ...base, folder, call: readCall }), {
+    output: "/shared/notes.txt\n[shared folder]", truncated: false,
+  })
+  assert.deepEqual(calls, [{ tool: "read", input: { path: `${root}/notes.txt` } }])
+  assert.deepEqual(followed, ["command-1"])
+})
+
+test("changed order, changed access, and missing bindings never dispatch", async () => {
+  const computers = [target()]
+  const { dispatch, calls } = fixture(computers)
+  const { computers: [{ folder }] } = await dispatch.listChatComputers(actor)
+  await assert.rejects(dispatch.dispatchChatComputer(actor, { ...base, call: readCall }), { status: 400, code: "invalid_computer_call" })
+  for (const scope of [
+    { folders: [other, root], writableFolders: [root] },
+    { folders: [root, other], writableFolders: [] },
+  ]) {
+    computers[0] = target({ reach: { outcome: "allow", route: "checked", scope: { surface: "sandbox", ...scope } } })
+    await assert.rejects(dispatch.dispatchChatComputer(actor, { ...base, folder, call: readCall }), { status: 409, code: "binding_changed" })
+  }
+  assert.deepEqual(calls, [])
+})
+
+test("invalid paths, offline Computers and cancellation never dispatch", async () => {
+  const computers = [target()]
+  const { dispatch, calls } = fixture(computers)
+  const { computers: [{ folder }] } = await dispatch.listChatComputers(actor)
+  const input = { ...base, folder, call: readCall }
+  await assert.rejects(dispatch.dispatchChatComputer(actor, { ...input, call: { tool: "read", input: { path: "/shared-other/file" } } }), { code: "folder_not_shared" })
+  await assert.rejects(dispatch.dispatchChatComputer(actor, input, AbortSignal.abort()), { code: "computer_canceled" })
+  computers[0] = target({ availability: "offline" })
+  await assert.rejects(dispatch.dispatchChatComputer(actor, input), { code: "computer_offline" })
+  assert.deepEqual(calls, [])
+})
+
+test("unknown execution remains unknown and is never automatically followed or reissued", async () => {
+  const { dispatch, calls, followed } = fixture([target()], { state: "unknown", id: "command-1", message: "Unknown" })
+  const { computers: [{ folder }] } = await dispatch.listChatComputers(actor)
+  await assert.rejects(dispatch.dispatchChatComputer(actor, { ...base, folder, call: readCall }), { code: "outcome_unknown" })
+  assert.equal(calls.length, 1)
+  assert.deepEqual(followed, [])
+})

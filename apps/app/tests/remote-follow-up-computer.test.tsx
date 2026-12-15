@@ -1,15 +1,15 @@
-import { afterAll, afterEach, expect, mock, test } from "bun:test"
+import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import type { SessionComputerState } from "@openwork/types/computer-picker"
 import type { ReactElement } from "react"
 
-let featureEnabled = true
-mock.module("../src/react-app/domains/session/status/use-desktop-feature", () => ({
-  useDesktopFeature: (key: string) => key === "computers" && featureEnabled,
-}))
-
 const ownsDom = !GlobalRegistrator.isRegistered
 if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" })
+
+let featureEnabled = true
+const featureHooks = await import("../src/react-app/domains/session/status/use-desktop-feature")
+const featureSpy = spyOn(featureHooks, "useDesktopFeature").mockImplementation(key => key === "computers" && featureEnabled)
+afterAll(() => featureSpy.mockRestore())
 
 const { act } = await import("react")
 const { createRoot } = await import("react-dom/client")

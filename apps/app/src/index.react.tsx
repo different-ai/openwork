@@ -47,11 +47,11 @@ const startup = Promise.resolve().then(async () => {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <PlatformProvider value={platform}>
-          <AppProviders>
-            <Router>
+          <Router>
+            <AppProviders>
               <AppRoot />
-            </Router>
-          </AppProviders>
+            </AppProviders>
+          </Router>
         </PlatformProvider>
       </TooltipProvider>
     </QueryClientProvider>

@@ -12,6 +12,10 @@ import { useFollowRemoteThread, useRemoteThread, type RemoteThreadEntry } from "
 import { REMOTE_THREAD_PAGE_MAX, REMOTE_THREAD_PAGE_SIZE, useRemoteThreadConversation } from "./use-remote-thread-conversation"
 import { RemoteFollowUpComposer } from "./remote-follow-up-composer"
 import { RemoteTranscriptView } from "@/react-app/design-system/readonly-transcript-view"
+import { CloudChatComputerPicker, useCloudChatComputerSelection } from "./cloud-chat-computer-picker"
+import { CloudRunHistory } from "./cloud-run-history"
+import { remoteHelperOrigin } from "./remote-helper-navigation"
+import { useRemoteHelperScope } from "./use-remote-helper-scope"
 
 export function RemoteThreadPanel({ tab, onClose, onExpand }: {
   tab: RemoteThreadPanelTab
@@ -19,8 +23,10 @@ export function RemoteThreadPanel({ tab, onClose, onExpand }: {
   onExpand?: () => void
 }) {
   const entry = useRemoteThread(tab.threadKey)
-  useFollowRemoteThread(entry?.start ?? null, tab.owner, null)
-  if (!entry) {
+  const scope = useRemoteHelperScope()
+  const visibleEntry = entry?.start.cloudChat && (!scope || !remoteHelperOrigin(tab.threadKey, scope)?.start.cloudChat) ? null : entry
+  useFollowRemoteThread(visibleEntry?.start ?? null, tab.owner, null)
+  if (!visibleEntry) {
     return (
       <div className="flex h-full flex-col bg-dls-surface">
         <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
@@ -35,7 +41,8 @@ export function RemoteThreadPanel({ tab, onClose, onExpand }: {
       </div>
     )
   }
-  return <RemoteThreadConversation key={entry.start.key} entry={entry} onClose={onClose} onExpand={onExpand} />
+  const key = visibleEntry.start.cloudChat ? JSON.stringify([scope, visibleEntry.start.key]) : visibleEntry.start.key
+  return <RemoteThreadConversation key={key} entry={visibleEntry} onClose={onClose} onExpand={onExpand} />
 }
 
 function RemoteThreadConversation({ entry, onClose, onExpand }: {
@@ -43,17 +50,23 @@ function RemoteThreadConversation({ entry, onClose, onExpand }: {
   onClose?: () => void
   onExpand?: () => void
 }) {
-  const conversation = useRemoteThreadConversation(entry)
+  const selection = useCloudChatComputerSelection(entry.start.cloudChat ? entry.start.sessionId : null, entry.organizationId)
+  const conversation = useRemoteThreadConversation(entry, selection)
   const { view, stopping } = conversation
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-dls-surface" data-remote-thread-panel={entry.start.key} data-remote-thread-state={view.state}>
       <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border bg-dls-surface px-3">
         <div className="flex min-w-0 flex-1 items-center gap-1 text-xs">
-          <span className="max-w-36 shrink-0 truncate text-dls-secondary" data-remote-thread-computer="">{view.computer}</span>
-          <span aria-hidden="true" className="text-dls-secondary/50">/</span>
+          {!entry.start.cloudChat ? (
+            <>
+              <span className="max-w-36 shrink-0 truncate text-dls-secondary" data-remote-thread-computer="">{view.computer}</span>
+              <span aria-hidden="true" className="text-dls-secondary/50">/</span>
+            </>
+          ) : null}
           <span className="min-w-0 truncate font-medium text-dls-text" title={view.title}>{view.title}</span>
         </div>
+        {entry.start.cloudChat ? <CloudRunHistory entry={entry} /> : null}
         {view.active && view.started ? (
           <Button
             variant="ghost"
@@ -97,12 +110,17 @@ function RemoteThreadConversation({ entry, onClose, onExpand }: {
 
       <RemoteThreadAnswerSlot entry={entry} conversation={conversation} />
 
+      <CloudChatComputerPicker
+        selection={selection}
+        busy={view.active || conversation.sending || stopping}
+        unreachable={entry.stale || Boolean(conversation.readError)}
+      />
       <RemoteFollowUpComposer
         draft={conversation.draft}
         onDraftChange={conversation.setDraft}
         onSend={() => void conversation.sendFollowUp()}
         onStop={() => void conversation.stop()}
-        computer={view.computer}
+        computer={entry.start.cloudChat ? null : view.computer}
         running={view.active && view.started}
         disabled={!view.started}
         sending={conversation.sending}
@@ -122,6 +140,8 @@ export function RemoteThreadTranscriptBody({ entry, conversation, className }: {
   const [developerMode] = useState(() => typeof window !== "undefined" && window.localStorage.getItem("openwork.developerMode") === "1")
   const { view, page, transcript, limit, setLimit, readError, read, running, messages } = conversation
   const showStatusLine = !running || view.lastChecked !== null
+  const statusLine = view.state === "idle" ? t("session.remote_task_completed")
+    : entry.start.cloudChat && view.state === "waiting" ? t("session.remote_task_status_needs_you") : view.status
   return (
     <div
       ref={conversation.scroller}
@@ -130,7 +150,12 @@ export function RemoteThreadTranscriptBody({ entry, conversation, className }: {
       onScroll={(event) => conversation.onScroll(event.currentTarget)}
     >
       <div className="flex flex-col gap-3">
-        {page && transcript.length >= limit && limit < REMOTE_THREAD_PAGE_MAX ? (
+        {page?.hasEarlier && limit >= REMOTE_THREAD_PAGE_MAX ? (
+          <p className="text-center text-xs text-muted-foreground">
+            {entry.start.cloudChat ? "Showing the latest messages." : "Earlier messages are available in OpenWork Web."}
+          </p>
+        ) : null}
+        {page && (page.hasEarlier ?? (transcript.length >= limit)) && limit < REMOTE_THREAD_PAGE_MAX ? (
           <Button variant="ghost" size="xs" className="self-center" onClick={() => setLimit((current) => Math.min(REMOTE_THREAD_PAGE_MAX, current + REMOTE_THREAD_PAGE_SIZE))}>
             {t("session.remote_task_earlier")}
           </Button>
@@ -165,7 +190,7 @@ export function RemoteThreadTranscriptBody({ entry, conversation, className }: {
             role="status"
             data-remote-thread-status=""
           >
-            {view.state === "idle" ? t("session.remote_task_completed") : view.status}
+            {statusLine}
             {view.lastChecked ? ` · ${view.lastChecked}` : ""}
           </span>
         ) : null}
