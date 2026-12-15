@@ -16,7 +16,7 @@ function publicHost(value: unknown): string | null {
   const labels = host.split(".")
   const suffix = labels.at(-1)
   return host.length <= 253 && labels.length >= 2 && suffix && publicSuffixes.has(suffix)
-    && labels.every(label => dnsLabel.test(label) && !label.startsWith("xn--")) ? host : null
+    && labels.every(label => dnsLabel.test(label) && !label.startsWith("xn--")) ? host.replace(/^www\.(?=[^.]+\.)/, "") : null
 }
 
 function urlField(value: unknown): unknown {
@@ -34,12 +34,18 @@ function browserResult(part: AnyToolPart): unknown {
   }
 }
 
+export function isBrowserStep(part: AnyToolPart): boolean {
+  const name = getToolName(part)
+  if (name.startsWith("browser_")) return true
+  return name === "computer_run" && typeof part.input === "object" && part.input !== null && "surface" in part.input && part.input.surface === "browser"
+}
+
 export function browserActivityLabel(parts: readonly AnyToolPart[], running: boolean): string | null {
   let count = 0
   const hosts = new Set<string | null>()
   for (const part of parts) {
     const name = getToolName(part)
-    if (!name.startsWith("browser_")) continue
+    if (!isBrowserStep(part)) continue
     count += 1
     const navigation = name === "browser_open" || name === "browser_navigate"
     const urls = navigation ? [urlField(part.input)] : []

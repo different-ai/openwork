@@ -2048,3 +2048,5 @@ export const auth = betterAuth({
     }),
   ],
 });
+
+void auth.$context.catch(() => {});

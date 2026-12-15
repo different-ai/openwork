@@ -50,3 +50,14 @@ test("does not mine host hints from browser tab inventories or raw tool argument
   const raw = call("browser_open", '{"url":"https://example.com"}')
   expect(browserActivityLabel([tabs, raw], false)).toBe("Used the browser (2 actions)")
 })
+
+test("browser work driven through a script counts as browser actions", () => {
+  const scripted = call("computer_run", { surface: "browser", code: "return 1" })
+  expect(browserActivityLabel([call("browser_open", { url: "https://example.com" }), scripted], false)).toBe("Used the browser on example.com (2 actions)")
+  expect(browserActivityLabel([call("computer_run", { surface: "computer", code: "return 1" })], false)).toBeNull()
+})
+
+test("a site reads the same with or without its www prefix", () => {
+  const parts = [call("browser_open", { url: "https://www.example.com/a" }), call("browser_open", { url: "https://example.com/b" })]
+  expect(browserActivityLabel(parts, false)).toBe("Used the browser on example.com (2 actions)")
+})

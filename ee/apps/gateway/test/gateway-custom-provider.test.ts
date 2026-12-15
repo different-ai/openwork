@@ -8,6 +8,7 @@ import { GATEWAY_EARLY_BUDGET_HEADER, GATEWAY_EARLY_UPSTREAM_READY, PROVIDER_BUD
 import { gatewayAccountingUnavailableResponse } from "@openwork/types/den/gateway-usage-limits"
 import { Hono } from "hono"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
+import { TRUEFOUNDRY_ROUTE_TARIFF_CHECK_VERSION } from "@openwork-ee/gateway-catalog/truefoundry"
 import type { GatewayAccessRow } from "../src/provider-access.js"
 import type { GatewayCredential, GatewayProvider } from "../src/provider-credentials.js"
 import type { GatewayRequestLogRow } from "../src/request-log.js"
@@ -464,10 +465,13 @@ test("a partially priced alias uses only an identified target or upstream cost",
 test("provider budgets bypass local admission for a mixed route but still record its verified private cost", async () => {
   const selectedModel = "routes/auto"
   const settings = { upstreamBaseUrl: "https://gateway.example.com/v1", truefoundry: {
-    budgetAuthority: "provider", trackUsageCosts: true, upstream: [{ id: selectedModel, config: { pricingTargets: [
-      { target: "first/model-a", privatePricing: { cost: { input: 2, output: 8 } } },
-      { target: "second/model-b", cost: { input: 4, output: 6 } },
-    ] } }],
+    budgetAuthority: "provider", trackUsageCosts: true, upstream: [{ id: selectedModel, config: {
+      routeTariffCheckVersion: TRUEFOUNDRY_ROUTE_TARIFF_CHECK_VERSION,
+      pricingTargets: [
+        { target: "first/model-a", privatePricing: { cost: { input: 2, output: 8 } } },
+        { target: "second/model-b", cost: { input: 4, output: 6 } },
+      ],
+    } }],
   } }
   for (const stream of [false, true]) {
     const { harness, send } = app(settings, null, { providerId: "truefoundry", selectedModel, resolvedModel: "first/model-a", rejectUnpriced: true, stream })

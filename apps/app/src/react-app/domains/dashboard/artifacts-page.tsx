@@ -24,7 +24,8 @@ import { artifactRows, groupArtifacts, readArtifactSelection, rememberArtifactSe
 
 const CREATE_ARTIFACT_PROMPT = "Create and save one live artifact that fetches fresh data with each viewer’s own connections whenever opened or refreshed. My artifact should ";
 
-export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTarget, active: routeActive = true }: {
+export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTarget, active: routeActive = true, showSavedTrackers = false }: {
+  showSavedTrackers?: boolean;
   onCreateApp: CreateDashboardApp;
   active?: boolean;
   fallbackEndpoints?: DashboardLaunchEndpoint[];
@@ -36,7 +37,7 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
   const saved = useSavedApps();
   const cache = useQueryClient();
   const { workspaceId } = useWorkspace();
-  const trackerScope = useLocalTrackerScope(workspaceId);
+  const trackerScope = useLocalTrackerScope(showSavedTrackers ? workspaceId : undefined);
   const local = useLocalTrackers(trackerScope);
   const [params, setParams] = useSearchParams();
   const linkedTracker = trackerScope ? params.get("tracker") : null;

@@ -1,16 +1,52 @@
 import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
 import { after, test } from "node:test"
+import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
+import { AuthSessionTable, AuthUserTable } from "@openwork-ee/den-db/schema"
+import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { bootDen, field, list, summary, text } from "./harness.js"
 
-const STOCK_MANAGED_AWS_MAIL_SETTINGS = { OPENWORK_DEV_MODE: "0", SMTP_PORT: "587", SMTP_SECURE: "false", SMTP_HOST: "", SMTP_USER: "", SMTP_PASS: "", EMAIL_FROM: "", RESEND_API_KEY: "" }
+const stockMailSettings = { OPENWORK_DEV_MODE: "0", SMTP_PORT: "587", SMTP_SECURE: "false", SMTP_HOST: "", SMTP_USER: "", SMTP_PASS: "", EMAIL_FROM: "", EMAIL_URL: "", RESEND_API_KEY: "" }
+const verificationRequired = process.env.DEN_TEST_REQUIRED_VERIFICATION === "1"
+const ownerEmail = "owner@example.test"
+const bootstrapCode = "synthetic-bootstrap-code"
 
-const den = await bootDen({ env: STOCK_MANAGED_AWS_MAIL_SETTINGS })
+const den = await bootDen({ env: {
+  ...stockMailSettings,
+  ...(verificationRequired ? {
+    DEN_ORG_MODE: "single_org",
+    DEN_SINGLE_ORG_OWNER_EMAILS: ownerEmail,
+    DEN_SINGLE_ORG_ALLOW_PUBLIC_SIGNUP: "false",
+    DEN_INITIAL_ADMIN_BOOTSTRAP_CODE: bootstrapCode,
+    DEN_REQUIRE_EMAIL_VERIFICATION: "true",
+  } : {}),
+} })
 const { client } = await import("../../src/db.js")
 if (!("getConnection" in client)) throw new Error("Invitation fixtures require the disposable MySQL harness")
 const { emailReadiness } = await import("../../src/service-readiness.js")
 after(() => den.close())
 
-const org = await den.createOrg(await den.signUp("Mailless Owner"), "Mailless workspace")
+async function claimSingleton() {
+  const grant = await den.request(null, "POST", "/v1/auth/bootstrap/verify", { body: { email: ownerEmail, code: bootstrapCode } })
+  assert.equal(grant.status, 200, summary(grant))
+  const name = "Mailless Owner"
+  const signedUp = await den.request(null, "POST", "/api/auth/sign-up/email", { body: {
+    email: ownerEmail, name, password: den.password, bootstrapGrant: text(field(grant.body, "grant"), "bootstrap grant"),
+  } })
+  assert.equal(signedUp.status, 200, summary(signedUp))
+  const signedIn = await den.signIn(ownerEmail)
+  assert.equal(signedIn.status, 200, summary(signedIn))
+  const token = text(field(signedIn.body, "token"), "owner token")
+  const loaded = await den.request(token, "GET", "/v1/org")
+  assert.equal(loaded.status, 200, summary(loaded))
+  return {
+    orgId: text(field(loaded.body, "organization", "id"), "singleton id"),
+    owner: { token, email: ownerEmail, name, userId: text(field(signedIn.body, "user", "id"), "owner id"), cookie: "" },
+  }
+}
+
+const org = verificationRequired ? await claimSingleton() : await den.createOrg(await den.signUp("Mailless Owner"), "Mailless workspace")
 const api = den.as(org.owner, org.orgId)
 
 async function count(sql: string, args: string[]) {
@@ -84,6 +120,63 @@ test("the saved invitation's link is given only to people who may resend it, and
   const other = await api("POST", "/v1/invitations", { email: `someone-else+${den.stamp}@example.test`, role: "member" })
   const asNewMember = await den.as(invitee, org.orgId)("GET", `/v1/invitations/${text(field(other.body, "invitationId"), "invitation id")}/link`)
   assert.equal(asNewMember.status, 403, summary(asNewMember))
+})
+
+const requiredTest = "required verification refuses an invite without outgoing email"
+
+test(requiredTest, async () => {
+  // Better Auth captures the policy at module load. Use a fresh process for the other deployment mode.
+  if (!verificationRequired) {
+    const { NODE_TEST_CONTEXT: _parentTestContext, ...env } = process.env
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      "--conditions=development", "--import", "tsx", "--test", "--test-reporter=tap",
+      `--test-name-pattern=^${requiredTest}$`, fileURLToPath(import.meta.url),
+    ], { env: { ...env, DEN_TEST_REQUIRED_VERIFICATION: "1" }, timeout: 120_000 })
+    assert.match(stdout, new RegExp(`^ok 1 - ${requiredTest}$`, "m"))
+    return
+  }
+
+  const email = `required+${den.stamp}@example.test`
+  const invitation = await api("POST", "/v1/invitations", { email, role: "member" })
+  assert.equal(invitation.status, 502, summary(invitation))
+  const id = text(field(invitation.body, "invitationId"), "invitation id")
+  const link = await api("GET", `/v1/invitations/${id}/link`)
+  assert.equal(link.status, 200, summary(link))
+  const token = new URL(text(field(link.body, "inviteLink"), "invite link")).searchParams.get("invite")
+  assert.ok(token)
+
+  const signUp = await den.request(null, "POST", `/api/auth/sign-up/email?invite=${encodeURIComponent(token)}`, {
+    body: { email, name: "Invitee", password: den.password },
+  })
+  function assertUnavailable(result: typeof signUp) {
+    assert.equal(result.status, 503, summary(result))
+    assert.equal(field(result.body, "code"), "VERIFICATION_EMAIL_UNAVAILABLE")
+    assert.match(text(field(result.body, "message"), "diagnostic"), /ask your administrator to configure outgoing email/i)
+    assert.equal(result.headers.get("set-cookie"), null)
+    assert.equal(field(result.body, "token"), undefined)
+  }
+  assertUnavailable(signUp)
+  assert.equal(await count("SELECT COUNT(*) AS count FROM user WHERE email = ?", [email]), 0)
+  assertUnavailable(await den.request(null, "POST", "/api/auth/email-otp/send-verification-otp", {
+    body: { email, type: "email-verification" },
+  }))
+
+  // Model a previously signed-in, unverified account after an administrator turns verification on.
+  const { db } = await import("../../src/db.js")
+  const { createSessionToken, sessionTokenDigest } = await import("../../src/session-token.js")
+  const userId = createDenTypeId("user")
+  const sessionToken = createSessionToken()
+  await db.insert(AuthUserTable).values({ id: userId, email, name: "Invitee", emailVerified: false })
+  await db.insert(AuthSessionTable).values({
+    id: createDenTypeId("session"), userId, token: sessionTokenDigest(sessionToken), expiresAt: new Date(Date.now() + 60_000),
+  })
+  const accepted = await den.request(sessionToken, "POST", "/v1/orgs/invitations/accept", { body: { id: token } })
+  assert.equal(accepted.status, 403, summary(accepted))
+  assert.equal(field(accepted.body, "error"), "email_verification_required")
+  const preview = await den.request(null, "GET", `/v1/orgs/invitations/preview?id=${encodeURIComponent(token)}`)
+  assert.equal(preview.status, 200, summary(preview))
+  assert.equal(field(preview.body, "invitation", "id"), id)
+  assert.equal(field(preview.body, "invitation", "status"), "pending")
 })
 
 test("email settings are classified by what they select, and tuning defaults select nothing", () => {

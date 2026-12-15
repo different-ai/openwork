@@ -10,11 +10,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { GATEWAY_EARLY_BUDGET_HEADER, GATEWAY_QUOTA_ADAPTER, PROVIDER_BUDGET_ERROR_CODE, PROVIDER_BUDGET_ERROR_MESSAGE } from "@openwork/types/den/inference";
 import constants from "../../../constants.json" with { type: "json" };
-import { proxyV2ProviderInference } from "../src/opencode-v2-inference-proxy.js";
+import { createV2ProviderSessionBridge } from "../src/opencode-v2-provider-session.js";
+import { verifyBudgetTransport } from "../src/opencode-plugins/openwork-gateway-quota-v2.js";
 import { nativeProtocolResponse } from "./fixtures/native-provider-protocol-fixtures.js";
 
 const binary = process.env.OPENWORK_TEST_OPENCODE2 ?? "/Applications/OpenWork.app/Contents/Resources/sidecars/opencode2";
-const provider = "ipr_budgetfixture";
+const provider = `ipr_${"0".repeat(26)}`;
 const model = "gwm_budgetfixture";
 const quota = { error: { code: PROVIDER_BUDGET_ERROR_CODE, message: PROVIDER_BUDGET_ERROR_MESSAGE, type: "usage_limit_error", source: "openwork_gateway" } };
 const marker = { "x-openwork-error-code": PROVIDER_BUDGET_ERROR_CODE, "x-openwork-usage-state": "blocked", "x-should-retry": "false" };
@@ -42,7 +43,7 @@ test("pinned native V2 retries throughput but not JSON or early committed provid
   let scenario: "json" | "early" | "delayed" | "throughput" = "json";
   let attempts = 0;
   const delayedTimers = new Set<ReturnType<typeof setTimeout>>();
-  const active = new Set<AbortController>();
+  let denSession = { baseUrl: "https://den.example.invalid", token: "fixture-den-token", orgId: "org_fixture" };
   const upstream = async (url: string) => {
     if (url.startsWith("https://den.example.invalid/")) return Response.json({ inferenceProvider: { id: provider, apiKey: "ow_gw_fixture", providerConfig: { api: `https://gateway.example.invalid/api/v1/providers/${provider}`, npm: "@ai-sdk/openai-compatible" } } });
     assert.match(url, /\/chat\/completions$/);
@@ -63,29 +64,13 @@ test("pinned native V2 retries throughput but not JSON or early committed provid
       delayedTimers.add(timer);
     } }), { headers: { "content-type": "text/event-stream", [GATEWAY_EARLY_BUDGET_HEADER]: "1" } });
   };
-  const relay = createServer(async (request, response) => {
-    try {
-      const chunks = [];
-      for await (const value of request) chunks.push(value);
-      const headers = new Headers();
-      for (const [key, value] of Object.entries(request.headers)) if (typeof value === "string") headers.set(key, value);
-      const routed = await proxyV2ProviderInference({
-        request: new Request(new URL(request.url ?? "/", "http://127.0.0.1"), { method: "POST", headers, body: Buffer.concat(chunks) }),
-        session: { baseUrl: "https://den.example.invalid", token: "test-den", orgId: "org_fixture" }, expectedKey: "fixture-secret", current: () => true, fetch: upstream, active,
-      });
-      response.writeHead(routed.status, Object.fromEntries(routed.headers));
-      response.flushHeaders();
-      if (routed.body) for await (const chunk of routed.body) response.write(chunk);
-      response.end();
-    } catch { response.destroy(); }
-  });
-  relay.listen(0, "127.0.0.1");
-  await once(relay, "listening");
-  const address = relay.address();
-  assert.ok(address && typeof address !== "string");
-  const baseURL = `http://127.0.0.1:${address.port}/api/v1/providers/${provider}`;
+  const bridge = await createV2ProviderSessionBridge(() => denSession, { fetch: upstream });
+  const origin = new URL(bridge.url).origin;
+  const binding = async () => (await fetch(bridge.url, { headers: { authorization: `Bearer ${bridge.token}` } })).json();
+  const { inferenceKey } = await binding();
+  const baseURL = `${origin}/api/v1/providers/${provider}`;
   await writeFile(join(config, "opencode.json"), JSON.stringify({
-    providers: { [provider]: { name: "Fixture Gateway", package: "@ai-sdk/openai-compatible", settings: { baseURL, apiKey: "fixture-secret" }, models: { [model]: { name: "Fixture", limit: { context: 8192, output: 1024 } } } } },
+    providers: { [provider]: { name: "Fixture Gateway", package: "@ai-sdk/openai-compatible", settings: { baseURL, apiKey: inferenceKey }, models: { [model]: { name: "Fixture", limit: { context: 8192, output: 1024 } } } } },
     plugins: [{ package: pathToFileURL(plugin).href, options: { providers: { [provider]: baseURL } } }],
   }));
   const child = spawn(binary, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], {
@@ -99,9 +84,7 @@ test("pinned native V2 retries throughput but not JSON or early committed provid
   const closed = once(child, "close");
   t.after(async () => {
     for (const timer of delayedTimers) clearTimeout(timer);
-    for (const controller of active) controller.abort();
-    relay.closeAllConnections();
-    relay.close();
+    await bridge.close();
     if (child.exitCode === null) child.kill();
     await closed;
     await rm(root, { recursive: true, force: true });
@@ -134,6 +117,21 @@ test("pinned native V2 retries throughput but not JSON or early committed provid
     if (kind !== "throughput") {
       assert.match(terminal, /429/);
       assert.ok(terminal.includes(GATEWAY_QUOTA_ADAPTER));
+      const stored = /"body":"((?:[^"\\]|\\.)*)"/.exec(terminal);
+      assert.ok(stored, "stored error has a bounded response body");
+      const receipt: unknown = JSON.parse(JSON.parse(`"${stored[1]}"`)).openwork_transport;
+      assert.deepEqual(verifyBudgetTransport(inferenceKey, origin, created.data.id, receipt), {
+        route: baseURL, url: `${baseURL}/chat/completions`,
+      });
+      assert.equal(verifyBudgetTransport(inferenceKey, "http://127.0.0.1:1", created.data.id, receipt), null);
+      assert.equal(verifyBudgetTransport(inferenceKey, origin, "ses_foreign", receipt), null);
+      assert.equal(verifyBudgetTransport(inferenceKey, origin, created.data.id, undefined), null);
+      if (kind === "delayed") {
+        denSession = { ...denSession, token: "rotated-fixture-den-token" };
+        const rotated = await binding();
+        assert.equal(verifyBudgetTransport(rotated.inferenceKey, origin, created.data.id, receipt), null);
+        denSession = { ...denSession, token: "fixture-den-token" };
+      }
       await delay(2200);
     }
     assert.equal(attempts, kind === "throughput" ? 2 : 1, kind);

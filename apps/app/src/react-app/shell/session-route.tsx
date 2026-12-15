@@ -150,8 +150,6 @@ import { isRemoteSessionRouteId, remoteSessionRouteId, remoteThreadKeyFromRouteI
 import { AppsPage } from "@/react-app/domains/apps/apps-page";
 import { DashboardPage } from "@/react-app/domains/dashboard/dashboard-page";
 import { useDashboardDeploymentAvailability } from "@/react-app/domains/dashboard/dashboard-availability";
-import { AnswerTableAction } from "@/components/chat/message-list-provider";
-import { TrackerFromAnswer } from "@/react-app/domains/dashboard/answer-tracker-action";
 import { useAutomationDeploymentEnabled } from "@/react-app/domains/automations/automation-availability";
 import { automationsStateChangedEvent } from "@/react-app/domains/automations/automation-events";
 import { automationAttentionHint } from "@/react-app/domains/automations/automation-format";
@@ -1000,7 +998,7 @@ export function SessionRoute() {
       if (!agentsDen.client || !starterIdentity) return [];
       return agentsDen.client.listMcpConnections(starterIdentity.organizationId, "usable");
     },
-    select: connections => readyConnectedAppStarters(connections, recentStarter?.scope === starterScope ? recentStarter.id : undefined),
+    select: connections => readyConnectedAppStarters(connections, recentStarter?.scope === starterScope ? recentStarter.id : undefined, dashboardSurfaceAvailable),
     enabled: showConnectedAppStarters && agentsDen.ready && !requestedPendingId && !selectedSessionId
       && (location.pathname === "/session" || location.pathname === workspaceSessionRoute(selectedWorkspaceId)),
     retry: false,
@@ -1915,7 +1913,7 @@ export function SessionRoute() {
         if (connectedAppReturnRef.current.mayPrefill && ownerKey && canSeedConnectedAppDraft({
           liveText: live?.draft, savedText: saved?.text, attachments: live?.attachments, pasteParts: live?.pasteParts, queued: saved?.queued,
         })) {
-          const { prompt } = connectedAppStarter(connection);
+          const { prompt } = connectedAppStarter(connection, dashboardSurfaceAvailable);
           const result = saveSessionDraft(origin.draftScope, destination.workspaceId, slot, { text: prompt, mode: "prompt" });
           if (result.status !== "conflict") composer.setDraft(ownerKey, prompt);
         }
@@ -4353,7 +4351,6 @@ export function SessionRoute() {
     <ConnectionCardResolverProvider value={cloudCodingSlots.resolveCard}>
     <SessionExtensionsProvider value={sessionExtensions}>
     <ComputerAccessBridge>
-    <AnswerTableAction.Provider value={onboardingImprovement && mcpAppsDashboardEnabled ? TrackerFromAnswer : null}>
     <SessionPage
       sandboxTrialNotice={<SandboxTrialNotice />}
       ref={composerImpressionRef}
@@ -4495,6 +4492,7 @@ export function SessionRoute() {
           selectedWorkspaceRoot={selectedWorkspaceRoot}
         >
           <DashboardPage
+            showSavedTrackers={onboardingImprovement}
             active={dashboardRouteActive && !appsRouteActive}
             fallbackEndpoints={dashboardFallbackEndpoints}
             onCreateApp={startAppConversation}
@@ -4544,6 +4542,7 @@ export function SessionRoute() {
           selectedWorkspaceRoot={selectedWorkspaceRoot}
         >
           <DashboardPage
+            showSavedTrackers={onboardingImprovement}
             fallbackEndpoints={dashboardFallbackEndpoints}
             onCreateApp={startAppConversation}
             headerActionsTarget={dashboardHeaderActionsTarget}
@@ -4735,7 +4734,6 @@ export function SessionRoute() {
       extensionsActive={extensionsMainOpen}
       onAccessibleTargetsChange={setPaletteAccessibleTargets}
     />
-    </AnswerTableAction.Provider>
     </ComputerAccessBridge>
     </SessionExtensionsProvider>
     </ConnectionCardResolverProvider>

@@ -3670,6 +3670,18 @@ function createRoutes(
     return jsonResponse(engineV2Preview.status());
   });
 
+  addRoute(routes, "POST", "/workspace/:id/v2-provider-budget-transport/:sessionId", "client", async (ctx) => {
+    const workspace = await resolveWorkspaceWithoutBootstrap(config, ctx.params.id);
+    const sessionId = ctx.params.sessionId;
+    const input = await readJsonBody(ctx.request);
+    const transport = isRecord(input?.receipt) && /^ses_[A-Za-z0-9_-]{1,128}$/.test(sessionId)
+      && await resolveV2SessionExecutionDirectory(config, engineV2Preview, workspace, sessionId)
+      ? await engineV2Preview.verifyProviderBudgetTransport(sessionId, input, ctx.request.signal) : null;
+    const response = jsonResponse(transport && { ...transport, workspaceId: workspace.id });
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  });
+
   addRoute(routes, "GET", "/experimental/engine-v2-preview/activity", "client", async () => {
     const response = jsonResponse(await describeEngineActivity(config, engineV2Preview));
     response.headers.set("Cache-Control", "no-store");
