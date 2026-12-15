@@ -29,6 +29,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { usePlatform } from "@/react-app/kernel/platform";
 import { type ArtifactPanelTab, usePanelTabStore } from "../panel/panel-tab-store";
 import { isCollectibleArtifactTarget, openTargetFromWorkspaceFile, type BinaryData, type Data, type OpenTarget, type TextData } from "./open-target";
+import { runnablePage } from "./runnable-page";
 import { HTMLPreview, ImagePreview, MarkdownPreview, OfficePreviewLoading, PdfPreview, PlainText, PreviewError, PreviewLoading, PreviewUnavailable } from "./preview";
 
 const ArtifactTextEditor = lazy(() =>
@@ -194,6 +195,20 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
     staleTime: Infinity,
     gcTime: 0,
   });
+
+  const pageSource = target.preview === "html" && data?.kind === "text" ? data.data : null;
+  const page = useQuery({
+    queryKey: [...queryKey, "page", data?.updatedAt ?? null, pageSource?.length ?? null],
+    enabled: pageSource !== null,
+    queryFn: () => runnablePage(pageSource ?? "", target.value, async (path) =>
+      (await client.readWorkspaceFile(workspaceId, path, { sessionId, fileScope })).content),
+    retry: false,
+    refetchOnReconnect: false,
+    refetchOnWindowFocus: false,
+    staleTime: Infinity,
+    gcTime: 0,
+  });
+  const pageContent = page.data ?? (page.isError ? pageSource : null);
 
   const showVisual = visual && data?.kind === "binary" && !isError;
   const previewedOwner = useRef<string | null>(null);
@@ -635,7 +650,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
             onSaveStateChange={editorIdentity ? publishEditorState : undefined}
           />
         ) : target.preview === "html" && data?.kind === "text" ? (
-          <HTMLPreview type="text" title={target.name} content={data.data} />
+          pageContent === null ? <PreviewLoading /> : <HTMLPreview type="text" title={target.name} content={pageContent} />
         ) : target.preview === "image" && data?.kind === "binary" && binaryObjectUrl ? (
           <ImagePreview src={binaryObjectUrl} alt={target.name} />
         ) : target.preview === "pdf" && data?.kind === "binary" && binaryObjectUrl ? (
