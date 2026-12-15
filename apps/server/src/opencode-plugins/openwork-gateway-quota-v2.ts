@@ -38,8 +38,6 @@ export function verifyBudgetTransport(key: string, origin: string, sessionId: st
 }
 
 function budgetTransport(event: HttpResponse, url: URL) {
-  // Native V2 keeps the response body but drops URL and headers. Attest the
-  // validated response using the current, identity-bound bridge credential.
   if (!/^ses_[A-Za-z0-9_-]+$/.test(event.sessionID) || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port
     || url.username || url.password || event.response.headers.has("retry-after")) return undefined;
   const headers = event.request.headers;

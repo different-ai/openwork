@@ -1320,7 +1320,7 @@ export function mapV2SessionError(value: unknown): UnknownError | ApiError {
           }
           body = JSON.stringify(rest);
         }
-      } catch { /* Keep malformed provider responses on the normal error path. */ }
+      } catch {}
     }
     const mapped: ApiError = { name: "APIError", data: {
       message: errorMessage(data), statusCode, responseBody: body, responseHeaders, ...(Object.keys(metadata).length ? { metadata } : {}),
@@ -2483,7 +2483,7 @@ export function createClientV2(
       if (!route || route.protocol !== "http:" || route.hostname !== "127.0.0.1" || !route.port || route.search || route.hash
         || route.pathname !== `/api/v1/providers/${receipt.providerId}` || !binding.url.startsWith(`${route.href}/`)) return;
       rememberVerifiedGatewayBridge(error, { scope, route, requestUrl: binding.url });
-    } catch { /* Without a current authenticated receipt, keep ordinary error handling. */ }
+    } catch {}
   };
 
   const verifyMessageBudgetReceipt = (message: V2MappedMessage, signal?: AbortSignal) => {

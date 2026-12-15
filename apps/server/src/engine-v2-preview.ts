@@ -1602,8 +1602,6 @@ export function createEngineV2Preview(options: {
       if (!chatRouting || !running || !bridge || !session || !isRecord(input) || !isRecord(input.receipt)
         || typeof input.receipt.mac !== "string" || !/^[a-f0-9]{64}$/.test(input.receipt.mac)
         || typeof input.scopeProof !== "string" || !/^[a-f0-9]{64}$/.test(input.scopeProof)) return null;
-      // Match the renderer's current Den credential without transmitting it or
-      // returning a stable fingerprint. Bind the proof to this denial receipt.
       const proof = createHmac("sha256", session.token).update(`provider-budget-scope:${input.receipt.mac}`).digest();
       if (!timingSafeEqual(proof, Buffer.from(input.scopeProof, "hex"))) return null;
       const verified = await verifyV2BridgeBudgetTransport(bridge, session, sessionId, input.receipt, signal);
