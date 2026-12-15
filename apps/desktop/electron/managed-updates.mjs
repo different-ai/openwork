@@ -26,7 +26,7 @@ const SAFE_USERNAME_PATTERN = /^[A-Za-z0-9._-]+$/;
 const LINUX_POLICY_MAX_BYTES = 64 * 1024;
 const GROUP_OR_OTHER_WRITE_MASK = 0o022;
 
-/** @typedef {{ managed: boolean, mode: "managed" | "in_app" | "self", source: string | null }} ManagedUpdatePolicy */
+/** @typedef {{ managed: boolean, mode: "managed" | "in_app" | "self", source: string | null, policyReadError?: "timeout" | "unreadable" }} ManagedUpdatePolicy */
 /** @typedef {(file: string, args: string[], options: { timeout: number, windowsHide?: boolean }) => Promise<{ stdout: string }>} CommandExec */
 /** @typedef {{ isFile: () => boolean, isDirectory: () => boolean, uid: number, mode: number, size: number }} FileStatLike */
 
@@ -66,9 +66,9 @@ export function macosManagedPreferencePaths({
   return paths;
 }
 
-function policyReadBlocked(source, reason, warn = console.warn) {
+function policyReadBlocked(source, reason, warn = console.warn, timedOut = false) {
   warn(`[managed-updates] blocking updates: ${reason} (${source})`);
-  return /** @type {ManagedUpdatePolicy} */ ({ managed: true, mode: "managed", source });
+  return /** @type {ManagedUpdatePolicy} */ ({ managed: true, mode: "managed", source, policyReadError: timedOut ? "timeout" : "unreadable" });
 }
 
 function commandDiagnostic(error) {
@@ -130,7 +130,8 @@ export async function readMacosManagedUpdatePolicy({
     } catch (error) {
       if (error?.code === 1 && !error.killed && !error.signal
           && /No value at that key path or invalid key path: OpenWorkUpdateMode(?:\r?\n|$)/.test(commandDiagnostic(error))) continue;
-      return policyReadBlocked(plistPath, "could not read the macOS update preference", warn);
+      const timedOut = error?.killed === true && error.signal === "SIGTERM";
+      return policyReadBlocked(plistPath, timedOut ? "macOS update preference read timed out" : "could not read the macOS update preference", warn, timedOut);
     }
     if (rawValue.toLowerCase() === MANAGED_UPDATE_MODE_MANAGED) {
       return { managed: true, mode: "managed", source: plistPath };
@@ -229,9 +230,9 @@ export async function readWindowsManagedUpdatePolicy({
         : policy.kind === "REG_SZ" && policy.mode === "in_app" ? "in_app" : "self";
       return { managed: mode === "managed", mode, source: registryPath };
     } catch (error) {
-      const reason = error?.killed || error?.message === "Windows registry read timed out" ? "Windows registry read timed out"
-        : "could not read or validate the Windows update registry listing";
-      return policyReadBlocked(registryPath, reason, warn);
+      const timedOut = (error?.killed === true && error.signal === "SIGTERM") || error?.message === "Windows registry read timed out";
+      const reason = timedOut ? "Windows registry read timed out" : "could not read or validate the Windows update registry listing";
+      return policyReadBlocked(registryPath, reason, warn, timedOut);
     }
   }
   return absent;

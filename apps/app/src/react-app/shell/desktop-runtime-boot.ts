@@ -62,7 +62,10 @@ export function useDesktopRuntimeBoot() {
     if (BOOT_STARTED) return;
     BOOT_STARTED = true;
     void window.__OPENWORK_ELECTRON__?.updater?.getChannel?.()
-      .then((state) => updateAnalytics.launched(state.currentVersion, state))
+      .then((state) => {
+        updateAnalytics.observePolicyRead(state);
+        updateAnalytics.launched(state.currentVersion, state);
+      })
       .catch(() => undefined);
 
     void (async () => {

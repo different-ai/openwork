@@ -185,12 +185,17 @@ declare global {
       };
       updater?: {
         getChannel?: () => Promise<{
+          deferredInstall?: UpdaterEnvironment["policyReadError"] | "interrupted";
+          deferredInstallAttemptId?: string;
+          policyReadIncident?: { id: string; reason: "timeout" | "unreadable"; phase: "startup" | "poll" | "operation"; recovered: boolean };
+          stagedVersion?: string | null;
           channel: "stable" | "alpha";
           feedUrl: string;
           currentVersion: string;
           managed?: boolean;
           pending?: boolean;
           policySource?: "device" | "den" | null;
+          policyReadError?: UpdaterEnvironment["policyReadError"];
         }>;
         setChannel?: (channel: "stable" | "alpha") => Promise<{
           channel: "stable" | "alpha";
@@ -199,6 +204,7 @@ declare global {
           managed?: boolean;
           pending?: boolean;
           policySource?: "device" | "den" | null;
+          policyReadError?: UpdaterEnvironment["policyReadError"];
         }>;
         check?: (channel?: "stable" | "alpha", targetVersion?: string, options?: { preserveStaged?: boolean }) => Promise<{
           available: boolean;
@@ -208,6 +214,7 @@ declare global {
           managed?: boolean;
           pending?: boolean;
           policySource?: "device" | "den" | null;
+          policyReadError?: UpdaterEnvironment["policyReadError"];
           currentVersion?: string;
           totalBytes?: number | null;
           stagedVersion?: string | null;
@@ -218,8 +225,8 @@ declare global {
           feedUrl?: string;
           reason?: string;
         }>;
-        download?: () => Promise<{ ok: boolean; managed?: boolean; pending?: boolean; policySource?: UpdaterEnvironment["policySource"]; reason?: string; unsupportedOs?: boolean }>;
-        installAndRestart?: () => Promise<{ ok: boolean; managed?: boolean; pending?: boolean; policySource?: UpdaterEnvironment["policySource"]; reason?: string; unsupportedOs?: boolean }>;
+        download?: () => Promise<{ ok: boolean; managed?: boolean; pending?: boolean; policyReadError?: UpdaterEnvironment["policyReadError"]; policySource?: UpdaterEnvironment["policySource"]; reason?: string; unsupportedOs?: boolean }>;
+        installAndRestart?: () => Promise<{ ok: boolean; managed?: boolean; pending?: boolean; policyReadError?: UpdaterEnvironment["policyReadError"]; policySource?: UpdaterEnvironment["policySource"]; reason?: string; unsupportedOs?: boolean }>;
       };
       recovery?: {
         recordHealthy?: () => Promise<unknown>;

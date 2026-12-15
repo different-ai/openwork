@@ -27,6 +27,18 @@ for (const [deviceMode, device] of Object.entries(devicePolicies)) {
   }
 }
 
+test("a device read error never consults a permissive Den answer or grace", async () => {
+  for (const policyReadError of /** @type {const} */ (["timeout", "unreadable"])) {
+    const read = createUpdatePolicyReader({
+      distribution: "enterprise",
+      readDevice: () => ({ managed: true, policyReadError }),
+      readDen: () => assert.fail("Den must not be consulted"),
+      allowsGrace: () => assert.fail("Grace must not be consulted"),
+    });
+    assert.deepEqual(await read(true), { managed: false, pending: false, policySource: null, policyReadError });
+  }
+});
+
 test("losing the local policy source remains fail-open on public and fail-closed on enterprise", async () => {
   for (const distribution of ["public", "enterprise"]) {
     const read = createUpdatePolicyReader({ distribution, readDevice: () => null, readDen: () => { throw new Error("unavailable"); } });

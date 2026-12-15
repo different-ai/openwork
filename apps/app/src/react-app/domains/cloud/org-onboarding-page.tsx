@@ -104,6 +104,7 @@ type BrandingRestartState = {
   fingerprint: string;
   stagedUpdate: { currentVersion: string | null; targetVersion: string | null } | null;
   warning: string | null;
+  updateWarning?: string;
 };
 
 type OnboardingUpdaterBridge = NonNullable<Window["__OPENWORK_ELECTRON__"]>["updater"];
@@ -121,7 +122,7 @@ function onboardingUpdaterBridge(): OnboardingUpdaterBridge | undefined {
   return window.__OPENWORK_ELECTRON__?.updater;
 }
 
-async function stageOnboardingUpdate(
+export async function stageOnboardingUpdate(
   desktopConfig: DenDesktopConfig,
 ): Promise<BrandingRestartState["stagedUpdate"]> {
   const updater = onboardingUpdaterBridge();
@@ -131,9 +132,18 @@ async function stageOnboardingUpdate(
   let currentVersion: string | null = null;
   let targetVersion: string | undefined;
   let downloadAttempt: ReturnType<typeof updateAnalytics.attempt> | undefined;
+  let policyReadFailed = false;
+  const rejectUnreadable = (reason: "timeout" | "unreadable") => {
+    policyReadFailed = true;
+    throw new Error(t(reason === "timeout" ? "settings.updates_policy_read_error" : "settings.updates_policy_unreadable"));
+  };
   try {
     const channelState = await updater.getChannel();
     currentVersion = channelState.currentVersion;
+    if (channelState.policyReadError) {
+      updateAnalytics.checkFailed(currentVersion, check, channelState);
+      rejectUnreadable(channelState.policyReadError);
+    }
     if (channelState.managed || channelState.pending) {
       updateAnalytics.checked(currentVersion, check, "blocked");
       return null;
@@ -142,7 +152,11 @@ async function stageOnboardingUpdate(
       channelState.channel === "alpha" &&
       !isAlphaChannelAllowedByDesktopConfig(desktopConfig)
     ) {
-      await updater.setChannel?.("stable");
+      const stable = await updater.setChannel?.("stable");
+      if (stable?.policyReadError) {
+        updateAnalytics.checkFailed(currentVersion, check, stable);
+        rejectUnreadable(stable.policyReadError);
+      }
       updateAnalytics.checked(currentVersion, check, "blocked");
       return null;
     }
@@ -161,6 +175,10 @@ async function stageOnboardingUpdate(
     }
 
     const update = await updater.check(channelState.channel, targetVersion);
+    if (update.policyReadError) {
+      updateAnalytics.checkFailed(currentVersion, check, update, { target: targetVersion });
+      rejectUnreadable(update.policyReadError);
+    }
     if (update.managed || update.pending || update.reason === "managed" || update.reason === "policy-pending") {
       updateAnalytics.checked(currentVersion, check, "blocked");
       return null;
@@ -190,13 +208,16 @@ async function stageOnboardingUpdate(
     const download = await updater.download();
     if (!download.ok) {
       updateAnalytics.failed(currentVersion, "download", downloadAttempt, download);
+      if (download.policyReadError) rejectUnreadable(download.policyReadError);
       return null;
     }
     updateAnalytics.staged(currentVersion, downloadAttempt, download, update.latestVersion);
     return { currentVersion, targetVersion: update.latestVersion ?? null };
   } catch (error) {
-    if (downloadAttempt) updateAnalytics.failed(currentVersion, "download", downloadAttempt);
-    else updateAnalytics.checkFailed(currentVersion, check, undefined, { target: targetVersion });
+    if (!policyReadFailed) {
+      if (downloadAttempt) updateAnalytics.failed(currentVersion, "download", downloadAttempt);
+      else updateAnalytics.checkFailed(currentVersion, check, undefined, { target: targetVersion });
+    }
     throw error;
   }
 }
@@ -747,15 +768,16 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
       ]);
 
       let stagedUpdate: BrandingRestartState["stagedUpdate"] = null;
-      let warning = desktopConfig.brandIconUrl && !iconResult.ok
+      const warning = desktopConfig.brandIconUrl && !iconResult.ok
         ? "The workspace app icon could not be prepared."
         : null;
+      let updateWarning: string | undefined;
       try {
         stagedUpdate = await stageOnboardingUpdate(desktopConfig);
       } catch (error) {
-        warning ??= error instanceof Error ? error.message : "The application update could not be prepared.";
+        updateWarning = error instanceof Error ? error.message : "The application update could not be prepared.";
       }
-      setBrandingRestart({ fingerprint, stagedUpdate, warning });
+      setBrandingRestart({ fingerprint, stagedUpdate, warning, updateWarning });
     } catch (error) {
       setBrandingRestart({
         fingerprint: workspaceBrandingFingerprint(orgId, {}),
@@ -789,6 +811,10 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
         updateAnalytics.failed(currentVersion, "install", attempt, result, updater?.installAndRestart
           ? {}
           : { target: targetVersion, reason: "bridge_unavailable", responsible: "openwork" });
+        if (result?.policyReadError) {
+          setBrandingRestart({ ...brandingRestart, updateWarning: t(result.policyReadError === "timeout" ? "settings.updates_policy_read_error" : "settings.updates_policy_unreadable") });
+          return;
+        }
       } catch (error) {
         updateAnalytics.failed(currentVersion, "install", attempt);
         throw error;
@@ -851,11 +877,13 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
                 Application update downloaded
               </div>
             ) : null}
-            {brandingRestart.warning ? (
+            {brandingRestart.warning || brandingRestart.updateWarning ? (
               <Alert>
                 <CircleAlert />
                 <AlertDescription>
-                  {brandingRestart.warning} You can still continue to the workspace.
+                  {brandingRestart.updateWarning ? <p>{brandingRestart.updateWarning}</p> : null}
+                  {brandingRestart.warning ? <p>{brandingRestart.warning}</p> : null}
+                  <p>You can still continue to the workspace.</p>
                 </AlertDescription>
               </Alert>
             ) : null}
