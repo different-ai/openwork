@@ -84,6 +84,20 @@ The shield in the composer switches the chat to **Ask before actions**, which pa
 
 Approval appears inside the composer. The request names the Computer and path, with **Deny** and **Allow once**. The decision applies only to the current request.
 
+### Add a folder
+
+In a Cloud chat, the plus menu has **Add a folder** directly under **Attach a file**. Dropping a folder on the composer does the same. This is part of the `cloudChats` feature and is not offered in local or remote sessions.
+
+Each file in the folder becomes its own attachment and keeps its path inside the folder, such as `site/css/style.css`. The model sees that path as the file name, and the transcript shows the same path after a reload. Remove a single file from the draft with its chip. Downloading a file from the transcript saves it under its own file name.
+
+Before anything is attached, a confirmation names the folder, the number of files and their total size. A copy is sent with the message. Later changes on the device are not synced, and nothing is written back to the device.
+
+Hidden files and folders are left out, along with `node_modules`, `__MACOSX`, `Thumbs.db` and `desktop.ini`. The confirmation says how many items were left out.
+
+A folder counts toward the same limits as other attachments: 20 files and 20 MiB for each message, including files already in the draft. A path can be 512 characters and 16 folders deep, and each name follows the same rules as an attached file. A folder over any limit is refused whole, with nothing attached. Choose a smaller folder or attach fewer files. Add one folder at a time.
+
+The files belong to the private chat. They are not written to a Computer or a sandbox, so a tool running on a Computer does not find the folder on disk.
+
 ### Open a file from the chat
 
 Click a file name in a reply to open it beside the chat, in the same file panel local chats use. The file is read live from the selected Computer, so **Reload file** shows what is on disk now. Choosing a different Computer reloads the open file from that Computer. A web page opens running: its own stylesheets and scripts from the shared folder are inlined and the page runs in a sandboxed frame. Markdown renders as a document. Pages and Markdown have **Preview** and **Code** views, and **Code** shows the file as written. A CSV opens as a table and other text opens as code.

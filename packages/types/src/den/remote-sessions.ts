@@ -41,26 +41,59 @@ const cloudChatFileDataSchema = z.string().max(cloudChatMaxBase64Length).refine(
   return true
 }, "Expected standard base64 data within the Cloud chat file size limit.")
 
-export const cloudChatFileInfoSchema = z.object({
-  name: z.string().min(1).max(255).refine((name) => (
-    !["", ".", ".."].includes(name.trim()) &&
-    !/[/\\<>:"|?*\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(name)
-  ), "Expected a safe file name without a path or line breaks."),
+const cloudChatFileNameSchema = z.string().min(1).max(255).refine((name) => (
+  !["", ".", ".."].includes(name.trim()) &&
+  !/[/\\<>:"|?*\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(name)
+), "Expected a safe file name without a path or line breaks.")
+
+export const CLOUD_CHAT_MAX_PATH_LENGTH = 512
+export const CLOUD_CHAT_MAX_PATH_SEGMENTS = 16
+
+export const cloudChatFilePathSchema = z.string().min(1).max(CLOUD_CHAT_MAX_PATH_LENGTH).refine((path) => {
+  const segments = path.split("/")
+  return segments.length <= CLOUD_CHAT_MAX_PATH_SEGMENTS && segments.every(segment => cloudChatFileNameSchema.safeParse(segment).success)
+}, "Expected a relative path with forward slashes and no empty, . or .. segments.")
+
+const cloudChatFileInfoShape = {
+  name: cloudChatFileNameSchema,
+  path: cloudChatFilePathSchema.optional(),
   mime: z.string().max(255)
     .regex(/^[a-z0-9][a-z0-9!$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!$&^_.+-]{0,126}$/i, "Expected a MIME type without parameters or URL fragments.")
     .toLowerCase(),
-}).meta({ ref: "CloudChatFileInfo" })
+}
+
+function pathEndsWithName({ name, path }: { name: string; path?: string }): boolean {
+  return path === undefined || path.slice(path.lastIndexOf("/") + 1) === name
+}
+const pathNameMismatch = { path: ["path"], message: "Expected the path to end with the file name." }
+
+export const cloudChatFileInfoSchema = z.object(cloudChatFileInfoShape)
+  .refine(pathEndsWithName, pathNameMismatch)
+  .meta({ ref: "CloudChatFileInfo" })
 export type CloudChatFileInfo = z.infer<typeof cloudChatFileInfoSchema>
 
+export const cloudChatStoredFileInfoSchema = z.object({ name: z.string(), mime: z.unknown() })
+  .transform(({ name, mime }): { name: string; mime: unknown; path?: string } => (
+    name.includes("/") ? { name: name.slice(name.lastIndexOf("/") + 1), path: name, mime } : { name, mime }
+  ))
+  .pipe(cloudChatFileInfoSchema)
+
+export function cloudChatStoredFileName(file: Pick<CloudChatFileInfo, "name" | "path">): string {
+  return file.path ?? file.name
+}
+
 export const cloudChatFileSchema = z.strictObject({
-  ...cloudChatFileInfoSchema.shape,
+  ...cloudChatFileInfoShape,
   data: cloudChatFileDataSchema,
-}).meta({ ref: "CloudChatFile" })
+}).refine(pathEndsWithName, pathNameMismatch).meta({ ref: "CloudChatFile" })
 export type CloudChatFile = z.infer<typeof cloudChatFileSchema>
 
 export const cloudChatFilesSchema = z.array(cloudChatFileSchema).max(CLOUD_CHAT_MAX_FILES).refine((files) => (
   files.reduce((bytes, file) => bytes + base64ByteLength(file.data), 0) <= CLOUD_CHAT_MAX_FILE_BYTES
-), "Cloud chat attachments cannot exceed 20 MiB in total.")
+), "Cloud chat attachments cannot exceed 20 MiB in total.").refine((files) => {
+  const paths = files.flatMap(({ path }) => path === undefined ? [] : [path])
+  return new Set(paths).size === paths.length
+}, "Expected each attachment path only once.")
 
 export const cloudChatAgentSchema = z.enum(["build", "plan"])
 const cloudChatUnsafeText = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]/u

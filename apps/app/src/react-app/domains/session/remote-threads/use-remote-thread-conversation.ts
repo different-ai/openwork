@@ -473,7 +473,7 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
         throw new Error(failure.message)
       }
       clearRemoteFollowUpDraftMessageId(draftScope, entry.start.key)
-      recordFollowUp(messageId, prompt, files?.map(({ name, mime }) => ({ name, mime })))
+      recordFollowUp(messageId, prompt, files?.map(({ name, mime, path }) => path === undefined ? { name, mime } : { name, mime, path }))
     } catch (error) {
       if (isCurrent()) setActionError(error instanceof Error ? error.message : "Couldn’t send your message. Try again.")
       throw error

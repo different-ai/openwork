@@ -24,7 +24,7 @@ export function CloudThreadComposer(props: CloudThreadComposerProps) {
 function CloudThreadDraft({ entry, conversation, selection, scope, workspaceFiles, draftKey }: CloudThreadComposerProps & { draftKey: string }) {
   const [draft, setDraft] = useState(() => useComposerStateStore.getState().sessions[draftKey]?.draft ?? conversation.draft)
   const [showStopError, setShowStopError] = useState(false)
-  const recentFiles = useMemo(() => [...new Set(conversation.transcript.flatMap(row => row.files?.flatMap(file => file ? [file.name] : []) ?? []))].reverse(), [conversation.transcript])
+  const recentFiles = useMemo(() => [...new Set(conversation.transcript.flatMap(row => row.files?.flatMap(file => file ? [file.path ?? file.name] : []) ?? []))].reverse(), [conversation.transcript])
   const { view, sending, stopping, actionError } = conversation
   const unreachable = entry.stale || Boolean(conversation.readError)
   const running = view.active && view.started

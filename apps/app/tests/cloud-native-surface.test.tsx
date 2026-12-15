@@ -67,6 +67,35 @@ test("native drafts resolve library context and pasted text, and send attachment
   }
 })
 
+test("a folder file's path travels in the request Den receives, and other files stay as they were", async () => {
+  const style = new File(["body{}"], "style.css", { type: "text/css" })
+  const notes = new File(["notes"], "notes.txt", { type: "text/plain" })
+  const draft = cloudComposerState({
+    mode: "prompt", text: "Review [attachment style][attachment notes]", parts: [],
+    attachments: [
+      { id: "style", name: style.name, mimeType: style.type, size: style.size, kind: "file", file: style, path: "site/css/style.css" },
+      { id: "notes", name: notes.name, mimeType: notes.type, size: notes.size, kind: "file", file: notes },
+    ],
+  })
+  const turn = await prepareCloudSurfaceTurn(draft, async (_state, text) => ({ text }), {})
+  const ownsDom = !GlobalRegistrator.isRegistered
+  if (ownsDom) GlobalRegistrator.register({ url: "https://app.example.test" })
+  const denFetch = spyOn(globalThis, "fetch").mockImplementation(async () =>
+    Response.json({ state: "accepted", messageId: "msg_folder", sessionId: "ses_test" }))
+  try {
+    writeDenSettings({ baseUrl: "https://app.example.test", apiBaseUrl: "https://api.example.test", authToken: "fixture-session", activeOrgId: "org-test" }, { persistBootstrap: false })
+    await dispatchCloudSurfaceTurn({ entry, turn, messageId: "msg_folder", expectedBindingRevision: null })
+    expect(JSON.parse(String(denFetch.mock.calls[0]?.[1]?.body)).files).toEqual([
+      { name: "style.css", path: "site/css/style.css", mime: "text/css", data: "Ym9keXt9" },
+      { name: "notes.txt", mime: "text/plain", data: "bm90ZXM=" },
+    ])
+  } finally {
+    denFetch.mockRestore()
+    clearDenSession({ includeBaseUrls: true })
+    if (ownsDom) await GlobalRegistrator.unregister()
+  }
+})
+
 test("edit/resend rolls back only when Den definitively rejects the replacement", async () => {
   const ownsDom = !GlobalRegistrator.isRegistered
   if (ownsDom) GlobalRegistrator.register({ url: "https://app.example.test" })

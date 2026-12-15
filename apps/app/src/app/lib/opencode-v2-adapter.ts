@@ -1,5 +1,5 @@
 import { GATEWAY_QUOTA_ADAPTER, inferenceErrorTransportMetadata, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
-import { CLOUD_CHAT_MAX_FILES, cloudChatFileInfoSchema, cloudChatSessionIdSchema, cloudRunSchema } from "@openwork/types/den/remote-sessions";
+import { CLOUD_CHAT_MAX_FILES, CLOUD_CHAT_MAX_PATH_LENGTH, cloudChatSessionIdSchema, cloudChatStoredFileInfoSchema, cloudChatStoredFileName, cloudRunSchema } from "@openwork/types/den/remote-sessions";
 import { z } from "zod";
 import { readGatewayUsageScope } from "./gateway-usage-scope";
 import { resolveDenBaseUrls } from "./den";
@@ -1045,10 +1045,10 @@ export function mapV2UserPart(part: Part): Part[] {
 }
 
 const v2FileInfoSchema = z.object({
-  name: z.string().min(1).max(255).refine((name) => (
-    name.trim() !== "" && name !== "." && name !== ".." &&
-    !/[/\\<>:"|?*\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(name)
-  )),
+  name: z.string().min(1).max(CLOUD_CHAT_MAX_PATH_LENGTH).refine((name) => name.split("/").every((segment) => (
+    segment.trim() !== "" && segment !== "." && segment !== ".." &&
+    !/[\\<>:"|?*\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(segment)
+  ))),
   mime: z.string().max(255)
     .regex(/^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/i)
     .toLowerCase(),
@@ -1063,14 +1063,14 @@ function mapV2CloudUserFiles(value: Record<string, unknown>, messageID: string, 
   const originals = v2StoredCloudFilesSchema.safeParse(readRecord(value, "metadata")?.openworkStoredFiles).data;
   return files.flatMap((file, index): FilePart[] => {
     const original = originals?.[index];
-    const info = cloudChatFileInfoSchema.safeParse(original?.name === file.name ? original : file);
+    const info = cloudChatStoredFileInfoSchema.safeParse(original?.name === file.name ? original : file);
     if (!info.success) return [];
     return [{
       type: "file",
       id: `${messageID}:file:${String(index).padStart(2, "0")}`,
       messageID,
       sessionID,
-      filename: info.data.name,
+      filename: cloudChatStoredFileName(info.data),
       mime: info.data.mime,
       url: `openwork-cloud-file:${sessionID}/${messageID}/${index}`,
     }];

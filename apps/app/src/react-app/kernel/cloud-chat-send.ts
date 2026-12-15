@@ -57,8 +57,9 @@ export function cloudTurnPrompt(text: string, fileCount: number): string {
   return prompt
 }
 
-export function cloudFileInfo(name: string, mime: string): CloudChatFileInfo {
-  const metadata = cloudChatFileInfoSchema.safeParse({ name, mime })
+export function cloudFileInfo(name: string, mime: string, path?: string): CloudChatFileInfo {
+  const located = path === undefined ? {} : { path: `${path.slice(0, path.lastIndexOf("/") + 1)}${name}` }
+  const metadata = cloudChatFileInfoSchema.safeParse({ name, mime, ...located })
   if (!metadata.success) throw new Error("An attachment has an unsupported file name or type. Rename or replace it and try again.")
   return metadata.data
 }

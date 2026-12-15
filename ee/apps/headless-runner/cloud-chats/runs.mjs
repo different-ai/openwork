@@ -37,7 +37,7 @@ async function hashRequest(key, prompt, files, agent, promptContext, modelId, de
       if (typeof file?.name !== "string" || typeof file.mime !== "string" || typeof file.data !== "string") {
         throw Object.assign(new Error("Invalid Cloud run request."), { status: 400 })
       }
-      fileHashes.push(await hashPayload([file.name, file.mime, file.data]))
+      fileHashes.push(await hashPayload(file.path === undefined ? [file.name, file.mime, file.data] : [file.name, file.mime, file.data, file.path]))
     }
   }
   return hashPayload([key, prompt, fileHashes, agent ?? null, ...model])

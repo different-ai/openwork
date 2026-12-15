@@ -232,6 +232,19 @@ test("invalid Cloud requests cannot choose another runtime, mix desktop refs int
     await send("PUT", bindingPath, { ...selection, owner: memberKey }),
     await send("PUT", bindingPath, { ...selection, revision: "" }),
   ]) expectStatus(result, 400)
+  const folderFile = { name: "style.css", path: "site/css/style.css", mime: "text/css", data: "Ym9keXt9" }
+  const folderSend = { ...explicit, prompt: followUp.text, messageId: followUp.id }
+  for (const files of [
+    [{ ...folderFile, path: "../style.css" }],
+    [{ ...folderFile, path: "site/../style.css" }],
+    [{ ...folderFile, path: "/site/style.css" }],
+    [{ ...folderFile, path: "site\\style.css" }],
+    [{ ...folderFile, path: "site//style.css" }],
+    [{ ...folderFile, path: "site/other.css" }],
+    [{ ...folderFile, path: `${"a".repeat(250)}/${"b".repeat(250)}/${"c".repeat(20)}/style.css` }],
+    [{ ...folderFile, path: `${"d/".repeat(16)}style.css` }],
+    [folderFile, folderFile],
+  ]) expectStatus(await send("POST", actionPath("send"), { ...folderSend, files }), 400)
   assert.deepEqual(calls, [])
 })
 
