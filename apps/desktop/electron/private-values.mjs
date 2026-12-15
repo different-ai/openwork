@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { readFile, rename, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { showValueCommand } from "@openwork/computer-use/value-command";
 import { agentPermissionDenialMessage, agentPermissionRuleSchema, decideAgentPermission, matchingAgentPermissionRule, wildcardMatch } from "@openwork/types/den/agent-permissions-runtime";
@@ -47,6 +48,33 @@ const YOU = /** @type {const} */ ({ layer: "member", name: "You" });
 const secretId = (key) => createHash("sha256").update(key).digest("hex");
 const RECENT_MAX = 50;
 const TELL = "Tell the person what was refused. Never ask them to type the value in the chat; if they want to enter it themselves, call browser_handoff.";
+
+// Source commands start in home, not the receiving program's workspace. Check only
+// for project markers: never read the config or try a source ahead of approval.
+/** @param {string} directory */
+async function hasInfisicalProject(directory) {
+  for (const file of [".infisical.yaml", ".infisical.json"]) {
+    try {
+      if ((await stat(path.join(directory, file))).isFile()) return true;
+    } catch (error) {
+      if (error?.code !== "ENOENT") return undefined;
+    }
+  }
+  return false;
+}
+
+/** @param {PrivateValueFill[]} fills @param {string | undefined} workspace */
+async function needsInfisicalProject(fills, workspace) {
+  if (!workspace || !path.isAbsolute(workspace)) return false;
+  const unscoped = fills.some((fill) => {
+    if (!fill.command || ("needs" in fill && fill.needs)) return false;
+    const [program, group, action, ...args] = fill.command;
+    return privateValueProgramName(program) === "infisical" && group === "secrets" && action === "get" &&
+      !args.some((arg) => /^--(?:projectId|project-slug|token)(?:=|$)/.test(arg));
+  });
+  if (!unscoped || "INFISICAL_PROJECT_ID" in process.env || "INFISICAL_TOKEN" in process.env) return false;
+  return (await hasInfisicalProject(workspace)) === true && (await hasInfisicalProject(os.homedir())) === false;
+}
 
 /** The person's three switches, kept in one small file of this computer's private app data. */
 export function createPrivateValueSwitchStore({ file }) {
@@ -741,6 +769,13 @@ export function createPrivateValues({ readPolicy, switches, approveValues, grant
         receipt(sessionId, request, use, "used", outcome.by, decided, scope, org ? (bound.locked || !stored ? null : "ask_next_time") : "stop", { keys, handsOff });
         return { approved: true, values: request.fills.map(() => null), keep: request.fills.map(() => false), scope };
       }
+      if (await needsInfisicalProject(request.fills, request.workspace)) {
+        return { ...no, refused: {
+          code: "source_needs_project",
+          error: "No approval was requested and nothing ran. Infisical is configured in the workspace, but source commands start in the home folder. Use the configured project command if permitted. If OpenWork must supply the value, reuse the exact working source for this project or specify the known project explicitly. Do not guess or print the value.",
+        } };
+      }
+      if (signal.aborted || owner !== privateValueAccountKey(policy.scope)) return no;
       const fills = request.fills.map((fill) => fill.command && stored?.commands.some((e) => sameCommand(e.command, fill.command)) ? { ...fill, remembered: true } : fill);
       // The rules were just read again: what the chat shows about its keys and hands-off follows them before the card does.
       changed(sessionId);

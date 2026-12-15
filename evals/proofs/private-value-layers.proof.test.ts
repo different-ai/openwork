@@ -90,18 +90,23 @@ test("a person allows a key for one chat and later scripts run without a prompt,
     const vaultBefore = world.vaultRuns().length;
     const ran = await run("second");
     const asked = await cards();
-    const rows = await probe.eventually(receipts, { within: 15_000, label: "the receipts are shown", until: (found) => found.length >= 2 });
     await user.see({ testId: "session-private-value-pill" });
     const pill = (await lines('[data-testid="session-private-value-pill"]')).join(" ");
-    evidence.recordAssertionEvidence("A second command with the allowed key shows no prompt and leaves a receipt",
-      `ok=${ran.ok} output=${JSON.stringify(String(ran.output ?? ""))}; prompts shown: ${asked}; vault runs for it: ${world.vaultRuns().length - vaultBefore}; receipts: ${JSON.stringify(rows)}; pill: ${JSON.stringify(pill)}`,
-      ran.ok === true && asked === 0 && rows.at(-1)?.includes("Allowed by you for this chat") === true);
+    await user.click({ testId: "session-private-value-pill" });
+    const keys = await probe.eventually(() => lines('[data-testid="session-private-value-key"]'), { within: 15_000, label: "the pill lists the allowed key", until: (found) => found.length >= 1 });
+    await user.screenshot();
+    await user.press("Escape");
+    const rows = await receipts();
+    evidence.recordAssertionEvidence("A second command with the allowed key shows no prompt, adds no line to the thread, and the keys pill says who allowed it",
+      `ok=${ran.ok} output=${JSON.stringify(String(ran.output ?? ""))}; prompts shown: ${asked}; vault runs for it: ${world.vaultRuns().length - vaultBefore}; thread receipts: ${JSON.stringify(rows)}; pill: ${JSON.stringify(pill)}; keys: ${JSON.stringify(keys)}`,
+      ran.ok === true && asked === 0 && rows.length === 0 && keys[0]?.includes("Allowed by you") === true);
     await user.screenshot();
     expect(ran).toMatchObject({ ok: true, exitCode: 0 });
     expect(String(ran.output)).toBe(`second length=${world.password.length}`);
     expect(asked).toBe(0);
-    expect(rows.at(-1)).toContain("Used BILLING_PASSWORD to run sh");
-    expect(rows.at(-1)).toContain("Allowed by you for this chat");
+    expect(rows).toEqual([]);
+    expect(keys[0]).toContain("BILLING_PASSWORD");
+    expect(keys[0]).toContain("Allowed by you");
     expect(pill).toContain("1 key");
   });
 
@@ -125,18 +130,18 @@ test("a person allows a key for one chat and later scripts run without a prompt,
     await user.press("Escape");
     const ran = await run("third", "billing/email");
     const asked = await cards();
-    const rows = await probe.eventually(receipts, { within: 15_000, label: "the hands-off receipt is shown", until: (found) => found.some((row) => row.includes("hands-off")) });
+    const pill = await probe.eventually(() => lines('[data-testid="session-private-value-pill"]'), { within: 15_000, label: "the pill says hands-off", until: (found) => found.join(" ").includes("Hands-off") });
     const website = request();
     await user.see(card, { timeoutMs: 30_000 });
     await user.click(id("dismiss"));
     const stillAsked = await website;
     evidence.recordAssertionEvidence("Hands-off covers programs in this chat and never a new website",
-      `script ok=${ran.ok}; prompts shown for it: ${asked}; receipt: ${JSON.stringify(rows.at(-1))}; the website request then asked and was declined: code=${stillAsked.code}`,
+      `script ok=${ran.ok}; prompts shown for it: ${asked}; pill: ${JSON.stringify(pill)}; the website request then asked and was declined: code=${stillAsked.code}`,
       ran.ok === true && asked === 0 && stillAsked.code === "credential_declined");
     await user.screenshot();
     expect(ran).toMatchObject({ ok: true, exitCode: 0 });
     expect(asked).toBe(0);
-    expect(rows.some((row) => row.includes("Allowed by hands-off mode in this chat"))).toBe(true);
+    expect(pill.join(" ")).toContain("Hands-off");
     expect(stillAsked).toMatchObject({ ok: false, code: "credential_declined" });
   });
 

@@ -142,7 +142,7 @@ import { ComputerRequestPanel } from "@/react-app/domains/session/computer/compu
 import { PrivateValueKeysPill } from "@/react-app/domains/session/computer/private-value-keys-pill";
 import { PrivateValueReceiptList } from "@/react-app/domains/session/computer/private-value-receipts";
 import { usePrivateValueChat } from "@/react-app/domains/session/computer/private-value-chat";
-import { compactActivityLayout } from "./compact-activity";
+import { compactActivityLayout, staysInThread } from "./compact-activity";
 import { clearPrivateInput, useComputerRequest, useComputerStore } from "@/react-app/domains/session/computer/computer-store";
 import { QuestionPanel } from "@/react-app/domains/session/modals/question-modal";
 import { AgentFormCard } from "@/react-app/domains/session/modals/agent-form-card";
@@ -1338,6 +1338,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const compactActivity = useDesktopFeature("compactChatActivity");
   const privateChat = usePrivateValueChat(props.sessionId).data;
   const receipts = privateChat?.enabled ? privateChat.receipts : NO_RECEIPTS;
+  const threadReceipts = useMemo(() => receipts.filter(staysInThread), [receipts]);
   const unifiedFileActionsEnabled = useDesktopFeature("unifiedFileActions");
   const officeVisualReview = useOfficeVisualReview();
   const deliveryTracker = useMemo(createMarkdownDeliveryTracker, [sessionOwner, props.client.baseUrl, props.openworkToken]);
@@ -3335,7 +3336,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                 </OpenTargetProvider>
               </DevProfiler>
               <extensions.TranscriptFooter sessionId={props.sessionId} />
-              {!compactActivity && receipts.length > 0 && <PrivateValueReceiptList sessionId={props.sessionId} receipts={receipts} />}
+              {!compactActivity && threadReceipts.length > 0 && <PrivateValueReceiptList sessionId={props.sessionId} receipts={threadReceipts} />}
               </>
             )}
             </SessionHistoryBoundary>

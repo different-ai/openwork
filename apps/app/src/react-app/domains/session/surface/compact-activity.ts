@@ -9,6 +9,14 @@ import { PrivateValueReceiptList } from "../computer/private-value-receipts"
 
 export const compactActivityLayout = { receiptsByTurn, compactLiveSteps, latestThought, commandGroup, ReceiptList: PrivateValueReceiptList }
 
+export function needsAttention(receipt: PrivateValueReceipt) {
+  return receipt.state === "blocked" || receipt.state === "declined" || Boolean(receipt.done) || receipt.offer === "request_access"
+}
+
+export function staysInThread(receipt: PrivateValueReceipt) {
+  return needsAttention(receipt) || receipt.offer === "ask_next_time"
+}
+
 export function receiptsByTurn(items: ReturnType<typeof groupMessages>, receipts: readonly PrivateValueReceipt[]) {
   const turns = new Map<string, PrivateValueReceipt[]>()
   const unassigned: PrivateValueReceipt[] = []
@@ -19,8 +27,8 @@ export function receiptsByTurn(items: ReturnType<typeof groupMessages>, receipts
       return at != null && at <= receipt.at
     })
     const id = owner && isMessageGroup(owner) ? owner.messages[0]?.message.id : null
-    if (!id || receipt.state === "blocked" || receipt.state === "declined" || receipt.done || receipt.offer === "request_access") {
-      unassigned.push(receipt)
+    if (!id || needsAttention(receipt)) {
+      if (staysInThread(receipt)) unassigned.push(receipt)
       continue
     }
     const group = turns.get(id) ?? []

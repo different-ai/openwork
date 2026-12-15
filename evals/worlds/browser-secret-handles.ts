@@ -138,7 +138,7 @@ export async function browserSecretHandlesWorld(seed: Seed, denEnv: Record<strin
     const model = den.mocks.model;
     if (!model) throw new Error("seed.den() did not boot the fixture model.");
     const app = await seed.desktop({
-      name: "browser-secret-handles", den, as: "admin", model: `${FIXTURE_MODEL.providerId}/${FIXTURE_MODEL.modelId}`,
+      name: "browser-secret-handles", den, as: "admin", workspace: false, model: `${FIXTURE_MODEL.providerId}/${FIXTURE_MODEL.modelId}`,
       env: { ELECTRON_EXTRA_LAUNCH_ARGS: `--ignore-certificate-errors-spki-list=${pin}` },
     });
     const workspace = await seed.workspace(app, seed.tmpPath("browser-secret-handles"));

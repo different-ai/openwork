@@ -81,8 +81,16 @@ and a kind of place, not the exact command or field shown on the card.
 | A request or a page | That secret for requests and page fields on this hostname in this chat. | "Always allow on example.com": that secret for requests and page fields on the named hostname. |
 
 A command source is identified by the command **that prints the value**,
-including its arguments. OpenWork fetches it again on each use. A pasted or
-kept value is identified by its NAME, or by the `ask` label for a page field.
+including its arguments. OpenWork fetches it again on each use. The agent
+reuses the exact working source for the same project and value. A different
+source, even one with the same variable name, needs its own permission.
+Source commands start in the home folder, not the workspace. If an unscoped
+`infisical secrets get` would miss a project configured only in the workspace,
+OpenWork asks the agent to specify the project before showing a card. It checks
+for configuration files without reading them or running the command.
+
+A pasted or kept value is identified by its NAME, or by the `ask` label for a
+page field.
 A site approval follows the hostname, not the path, port, request body or
 field. It does not extend to another hostname.
 
@@ -151,10 +159,13 @@ longer approval is available, "Allow once" is the only approval button.
 
 ### Receipts and keys in the chat
 
-At the end of the transcript, receipts list the last 50 decisions in this
-chat during this app session. They are not saved with the conversation. A
-receipt names what was used and where, or says the value was not used. A
-reported failure adds "(it did not finish)".
+Receipts record the last 50 decisions in this chat during this app session.
+They are not saved with the conversation. A receipt names what was used and
+where, or says the value was not used. A reported failure adds "(it did not
+finish)". The end of the transcript lists only the receipts that still need
+the member: a use under an admin rule, a block, a decline, or one whose action
+was taken. A use the member approved adds no line there; the keys pill counts
+it.
 
 | Decision | What the receipt says | Action |
 | --- | --- | --- |
@@ -247,12 +258,17 @@ retrying so the next card asks for a fresh key.
 
 ## Giving a private value to a program or one request
 
-Some values are not for a page: a deploy script needs a token, or an API needs
-a key in a header. For these the agent calls `use_private_values`. It is a
-tool of its own and needs no browser: nothing has to be open, and it works in
-a chat that never used one. It names up to six values, each by an UPPER_CASE name and a source (a `command` that
-prints it, or `ask` for the person to paste it), and exactly one place they
-go:
+If a signed-in CLI, connected tool or project command can do the task without
+showing the agent a secret, the agent uses it directly. For example, a script
+that already gets its key from the environment or a configured secret runner
+doesn't need a second copy from OpenWork. A remembered source doesn't change
+that choice. Normal command permissions and terminal restrictions still apply.
+
+The agent calls `use_private_values` when OpenWork needs to supply a missing
+value or keep a secret from an HTTPS response out of the conversation. No
+browser is needed. The agent names up to six values, each by an UPPER_CASE
+name and a source (`command` for a known source, `ask` for a kept value or
+one only the person can provide), and exactly one place they go:
 
 - **`run`**: a program and its arguments, started directly with no shell, in
   the chat's workspace folder. `run.command` allows up to 16 parts, including
