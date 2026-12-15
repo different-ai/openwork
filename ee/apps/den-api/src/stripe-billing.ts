@@ -1,6 +1,7 @@
 import { recordFreeAutoPurchase } from "./free-auto-purchases.js"
 import { FREE_AUTO_CONVERSION_WINDOW_DAYS } from "@openwork-ee/den-db"
 import Stripe from "stripe"
+import { contractInput, prepareContract, issueContract } from "./contract-checkout.js"
 import { adoptionQuote, contractDigest, contractPlan } from "./enterprise-contract.js"
 import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
 import { cache } from "./cache.js"
@@ -1130,6 +1131,35 @@ export class PlanSubscriptionExistsError extends Error {
     this.name = "PlanSubscriptionExistsError"
     this.reason = reason
   }
+}
+
+export async function createEnterpriseContract(organizationId: OrgId, terms: ReturnType<typeof contractInput.parse>) {
+  if (env.features.deployment !== "cloud" || !env.stripe.secretKey) return null
+  const existing = await stripe().customers.search({ query: `metadata['org_id']:'${stripeSearchLiteral(organizationId)}'`, limit: 2 })
+  if (existing.has_more || existing.data.length !== 1 || existing.data[0]?.id !== terms.customerId) return null
+  const joined = await joinedMemberCount(organizationId, db.$primary)
+  const preview = await prepareContract(stripe(), { organizationId, terms, joined,
+    excludedPrices: [...Object.values(planPrices()), env.stripe.inferencePriceId, env.stripe.openworkWebPriceId] })
+  if (!preview || (terms.confirm && preview.confirmation !== terms.confirm)) return null
+  const allowed = await db.transaction(async (tx) => {
+    const [org] = await tx.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable)
+      .where(eq(OrganizationTable.id, organizationId)).limit(1).for("update")
+    const metadata = readOrganizationMetadata(org?.metadata)
+    const plan = parseOrganizationPlan(metadata)
+    if (!org || plan.tier !== "enterprise" || plan.source !== "manual" || metadata.sandboxPlanEndsAt || metadata.deletionInProgress) return false
+    const subscriptions = await tx.select().from(OrgSubscriptionTable).where(eq(OrgSubscriptionTable.organization_id, organizationId)).for("update")
+    if (subscriptions.some((s) => ONGOING_STATUSES.has(s.status) && (s.type === "enterprise" || s.type === "seat" || s.stripe_customer_id !== terms.customerId))) return false
+    const now = Date.now()
+    if (typeof metadata.contractReservedUntil === "number" && metadata.contractReservedUntil > now) return false
+    if (terms.confirm) {
+      await tx.update(OrganizationTable).set({ metadata: { ...metadata, contractReservedUntil: now + 25 * 3600_000 } }).where(eq(OrganizationTable.id, organizationId))
+    }
+    return true
+  })
+  if (!allowed) return null
+  if (!terms.confirm) return { ...preview, issued: false }
+  const result = await issueContract(stripe(), preview, env.webUrl)
+  return { ...preview, issued: true, ...result }
 }
 
 export async function adoptEnterpriseContract(organizationId: OrgId, input: { subscriptionId: string; confirm?: string }) {
