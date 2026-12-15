@@ -71,7 +71,9 @@ What `plan` and `up` print besides the checks:
   CLI/API version mismatch), each with its fix
   (`diagnoseWorldFailure` in `evals/packages/env/src/world-requirements.ts`).
 
-`--place` selects who runs it (`local`, `daytona`, or `freestyle`); `--os`
+`--place` selects who runs it (`local`, `daytona`, `freestyle`, or `cua`).
+[Running a world in a private Cua Linux microVM](lib/cua/README.md) covers local and SSH hosts, noVNC and the opt-in `-- --all-features` shortcut for seeded Den previews. Cua never runs unless selected.
+`--os`
 selects the guest OS. `preview-desktop --place freestyle` runs the signed-out
 `fresh` Linux desktop snapshot from a pushed commit (`--source desktop=ref:dev`
 by default); other scenarios and releases are refused before a VM is created.
