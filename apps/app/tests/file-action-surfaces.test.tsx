@@ -223,6 +223,49 @@ test("the viewer header retains legacy actions off and shares file and URL actio
   }
 });
 
+test("a read-only viewer shows files without Edit, editors, Save or any write, and hides the file list only when it cannot be listed", async () => {
+  const f = fixture();
+  const writeWorkspaceFile = mock<typeof f.client.writeWorkspaceFile>(async (_workspace, payload) => ({ ok: true, path: payload.path, bytes: 5, updatedAt: 11 }));
+  const writeWorkspaceBinaryFile = mock<typeof f.client.writeWorkspaceBinaryFile>(async (_workspace, payload) => ({ ok: true, path: payload.path, bytes: 5, updatedAt: 11 }));
+  const client = { ...f.client, writeWorkspaceFile, writeWorkspaceBinaryFile };
+  const { listWorkspaceFiles, ...unlisted } = client;
+  const names = () => Array.from(container.querySelectorAll("button")).map(node => node.getAttribute("aria-label") ?? node.textContent?.trim());
+  const panel = (target: OpenTarget, readOnly: boolean, service: typeof unlisted = client) => <ArtifactPanel key={`${target.id}:${readOnly}`} readOnly={readOnly} client={service}
+    workspaceId="work" workspaceRoot={workspaceRoot} sessionId="chat" onClose={() => {}} tab={{ id: target.id, type: "artifact", label: target.name, preview: target.preview, target }} />;
+  const notes = required(openTargetFromWorkspaceFile("notes.md"));
+  const sheet = required(openTargetFromWorkspaceFile("table.csv"));
+
+  await f.render(panel(notes, false));
+  await eventually(() => expect(names()).toEqual(["Show workspace files", "Edit", "Artifact actions", "Close artifact"]));
+  await f.render(panel(notes, true));
+  await eventually(() => expect(container.querySelector(".markdown-content")?.textContent).toContain("hello"));
+  expect(names()).toEqual(["Show workspace files", "Artifact actions", "Close artifact"]);
+  await f.render(panel(notes, true, unlisted));
+  await eventually(() => expect(container.querySelector(".markdown-content")?.textContent).toContain("hello"));
+  expect(names()).toEqual(["Artifact actions", "Close artifact"]);
+
+  await f.render(panel(file, false));
+  await eventually(() => expect(container.textContent).toContain("Saved"));
+  expect(container.querySelector("pre")).toBeNull();
+  await f.render(panel(file, true));
+  await eventually(() => expect(container.querySelector("pre")?.textContent).toBe("hello"));
+  expect(container.textContent).not.toContain("Saved");
+
+  await f.render(panel(sheet, false));
+  await eventually(() => expect(query<HTMLInputElement>("td input", container).value).toBe("hello"));
+  expect(names()).toContain("Save");
+  expect(query<HTMLInputElement>("td input", container).readOnly).toBe(false);
+  await f.render(panel(sheet, true));
+  await eventually(() => expect(query<HTMLInputElement>("td input", container).value).toBe("hello"));
+  expect(query<HTMLInputElement>("td input", container).readOnly).toBe(true);
+  expect(names()).toEqual(["Show workspace files", "Artifact actions", "Close artifact"]);
+
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 700)); });
+  expect(listWorkspaceFiles).not.toHaveBeenCalled();
+  expect(writeWorkspaceFile).not.toHaveBeenCalled();
+  expect(writeWorkspaceBinaryFile).not.toHaveBeenCalled();
+});
+
 test("compact file and URL rows keep their primary actions and have sibling overflow buttons only with the flag on", async () => {
   const f = fixture();
   const onOpenFile = mock(() => {});

@@ -5,7 +5,7 @@ import { FileTree, useFileTree, useFileTreeSearch } from "@pierre/trees/react";
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCw, Search } from "lucide-react";
 
-import type { OpenworkServerClient, OpenworkWorkspaceCatalogEntry } from "@/app/lib/openwork-server";
+import type { OpenworkWorkspaceCatalogEntry } from "@/app/lib/openwork-server";
 import { Button } from "@/components/ui/button";
 import { useNativeContextMenu } from "@/components/ui/action-context-menu";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
@@ -15,6 +15,7 @@ import { FileActionMenu } from "@/components/ui/file-actions/file-action-menu";
 import type { FileActionTarget } from "@/components/ui/file-actions/types";
 import { useFileActionEditorState } from "@/components/ui/file-actions/use-file-action-editor-state";
 import type { OpenTargetFileActionController } from "@/lib/target-provider";
+import type { ArtifactFileLister } from "./artifact-file-service";
 
 const TREE_CSS = `
   :host {
@@ -35,7 +36,7 @@ export type WorkspaceFileAction = {
 };
 
 type WorkspaceFileTreeProps = {
-  client: OpenworkServerClient;
+  client: ArtifactFileLister;
   workspaceId: string;
   workspaceName: string;
   selectedPath: string;

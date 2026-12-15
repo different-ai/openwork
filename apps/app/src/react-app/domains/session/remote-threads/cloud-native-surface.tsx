@@ -3,9 +3,11 @@ import { useQuery } from "@tanstack/react-query"
 
 import { createClientV2 } from "@/app/lib/opencode-v2-adapter"
 import { CloudFileRenderer } from "@/components/chat/message-list"
+import { TooltipProvider } from "@/components/ui/tooltip"
 import { cloudEngineFetchFor } from "@/react-app/kernel/cloud-engine"
 import { useCloudEngine } from "@/react-app/kernel/cloud-engine-registration"
 import { usePlatform } from "@/react-app/kernel/platform"
+import { ArtifactPanel } from "../artifacts/artifact-panel"
 import type { OpenTarget } from "../artifacts/open-target"
 import { ConfirmCloudFiles } from "../chat/cloud-workspace-files"
 import { SessionHeaderComputerContent } from "../surface/composer/session-computer-header"
@@ -16,7 +18,7 @@ import { useSessionInteractions } from "../sync/use-session-interactions"
 import { CloudChatApprovalMenu } from "./cloud-chat-approval-menu"
 import { CloudChatComputerPicker } from "./cloud-chat-computer-picker"
 import { CloudFileChip } from "./cloud-file-chip"
-import { CloudFilePane } from "./cloud-file-pane"
+import { cloudFileService } from "./cloud-file-service"
 import { useRemoteHelperScope } from "./use-remote-helper-scope"
 import { useCloudSurfaceProps } from "./use-cloud-surface-props"
 
@@ -71,7 +73,7 @@ function ConnectedCloudSurface({ engine, sessionId, ...props }: CloudNativeSurfa
   const [openFile, setOpenFile] = useState<OpenTarget | null>(null)
   const openTarget = useCallback((target: OpenTarget) => {
     if (target.kind === "url") platform.openLink(target.value)
-    else if (target.kind === "file") setOpenFile(target)
+    else if (target.kind === "file") setOpenFile(target.preview === "external" ? { ...target, preview: "code" } : target)
   }, [platform])
   return (
     <div className="flex h-full min-h-0 min-w-0">
@@ -87,9 +89,12 @@ function ConnectedCloudSurface({ engine, sessionId, ...props }: CloudNativeSurfa
       </CloudFileRenderer.Provider>
     </div>
     {openFile ? (
-      <div className="h-full min-h-0 w-full min-w-0 border-border md:w-1/2 md:max-w-[760px] md:border-s">
-        <CloudFilePane key={openFile.id} selection={selection} target={openFile} onClose={() => setOpenFile(null)} />
-      </div>
+      <section aria-label={`Preview of ${openFile.name}`} data-cloud-file-pane={openFile.value} className="h-full min-h-0 w-full min-w-0 border-border md:w-1/2 md:max-w-[760px] md:border-s">
+        <TooltipProvider>
+          <ArtifactPanel key={openFile.id} readOnly client={cloudFileService(selection)} workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
+            tab={{ id: openFile.id, type: "artifact", label: openFile.name, preview: openFile.preview, target: openFile }} onClose={() => setOpenFile(null)} />
+        </TooltipProvider>
+      </section>
     ) : null}
     </div>
   )

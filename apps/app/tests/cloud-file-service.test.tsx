@@ -1,0 +1,155 @@
+import { afterAll, expect, test } from "bun:test"
+import { GlobalRegistrator } from "@happy-dom/global-registrator"
+
+const ownsDom = !GlobalRegistrator.isRegistered
+if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/", settings: { disableCSSFileLoading: true, disableJavaScriptFileLoading: true, disableJavaScriptEvaluation: true, handleDisabledFileLoadingAsSuccess: true } })
+const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT")
+Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true)
+
+const { act } = await import("react")
+afterAll(async () => {
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previousAct)
+  if (ownsDom) await GlobalRegistrator.unregister()
+})
+const { createRoot } = await import("react-dom/client")
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query")
+const { DenApiError } = await import("../src/app/lib/den")
+const { TooltipProvider } = await import("../src/components/ui/tooltip")
+const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform")
+const { ArtifactPanel } = await import("../src/react-app/domains/session/artifacts/artifact-panel")
+const { openTargetFromLocalPath } = await import("../src/react-app/domains/session/artifacts/resolve-open-target")
+const { cloudFileService } = await import("../src/react-app/domains/session/remote-threads/cloud-file-service")
+
+const page = `<!DOCTYPE html><html><head><title>Lumen</title>
+<link rel="stylesheet" href="style.css?v=2"><link rel="stylesheet" href="https://example.com/font.css"><link rel="icon" href="icon.png">
+</head><body><h1>Lumen</h1><script src="./script.js"></script><script src="//cdn.example.com/lib.js"></script><script>window.inline = 1</script></body></html>`
+const files: Record<string, string> = {
+  "site/index.html": page,
+  "site/style.css": "h1 { color: rebeccapurple }",
+  "site/script.js": 'document.title = "</script><b>ran"',
+  "notes.txt": "plain notes",
+  "notes.md": "# Plan",
+  "Makefile": "build:\n\techo done",
+}
+const missing = () => new DenApiError(409, "computer_call_failed", "That path does not exist on this computer.")
+const shared = async (path: string) => {
+  const content = files[path]
+  if (content === undefined) throw missing()
+  return { path: `/shared/${path}`, content }
+}
+
+async function mount(path: string, read: (path: string) => Promise<{ path: string; content: string }>, bound = true) {
+  const host = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(host)
+  const calls: { path: string; revision: string }[] = []
+  const client = { async readCloudChatFile(org: string, sessionId: string, input: { path: string; revision: string }) {
+    expect([org, sessionId]).toEqual(["org", "ses_planning"])
+    calls.push(input)
+    return read(input.path)
+  } }
+  const serviceFor = (revision: string | null) => cloudFileService({
+    target: { client, org: "org", sessionId: "ses_planning" },
+    binding: { data: revision ? { computerId: "studio", revision } : { computerId: null, revision: null } },
+  })
+  const service = serviceFor(bound ? "rev_one" : null)
+  const target = openTargetFromLocalPath(path)
+  if (!target) throw new Error("no target")
+  const preview = target.preview === "external" ? "code" : target.preview
+  let closed = 0
+  const queries = new QueryClient()
+  const show = (files: ReturnType<typeof cloudFileService>) => act(async () => {
+    root.render(<QueryClientProvider client={queries}><PlatformProvider value={createDefaultPlatform()}><TooltipProvider>
+      <ArtifactPanel readOnly client={files} workspaceId="member" workspaceRoot="" sessionId="ses_planning" onClose={() => { closed++ }}
+        tab={{ id: target.id, type: "artifact", label: target.name, preview, target: { ...target, preview } }} />
+    </TooltipProvider></PlatformProvider></QueryClientProvider>)
+  })
+  await show(service)
+  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+  const eventually = async (check: () => void) => {
+    for (let attempt = 0; ; attempt += 1) {
+      try { check(); return }
+      catch (error) { if (attempt === 100) throw error }
+      await settle()
+    }
+  }
+  await settle()
+  const buttons = () => [...host.querySelectorAll("button")].map(button => button.getAttribute("aria-label") ?? button.textContent)
+  return { host, service, calls, settle, choose: (revision: string | null) => show(serviceFor(revision)), eventually, buttons, closed: () => closed, unmount: () => act(async () => { root.unmount(); host.remove() }) }
+}
+
+test("opening a page from a computer runs it with its own stylesheet and script in the shared file panel", async () => {
+  const view = await mount("site/index.html", shared)
+  await view.eventually(() => expect(view.host.querySelector("iframe")?.getAttribute("srcdoc")).toContain("rebeccapurple"))
+  expect(view.calls).toEqual([
+    { path: "site/index.html", revision: "rev_one" }, { path: "site/style.css", revision: "rev_one" }, { path: "site/script.js", revision: "rev_one" },
+  ])
+  const frame = view.host.querySelector("iframe")
+  expect(frame?.getAttribute("sandbox")).toBe("allow-scripts")
+  expect(frame?.getAttribute("srcdoc")).toContain('document.title = "<\\/script><b>ran"')
+  expect(frame?.getAttribute("srcdoc")).not.toContain('href="style.css')
+  expect(frame?.getAttribute("srcdoc")).toContain("https://example.com/font.css")
+  expect(view.host.textContent).toContain("index.html")
+  expect(view.buttons()).toEqual(["Artifact actions", "Close artifact"])
+  await act(async () => view.host.querySelector<HTMLButtonElement>('[aria-label="Close artifact"]')?.click())
+  expect(view.closed()).toBe(1)
+  await view.unmount()
+})
+
+test("files from a computer can be read but not edited, and no file list is offered", async () => {
+  const text = await mount("notes.txt", shared)
+  await text.eventually(() => expect(text.host.querySelector("pre")?.textContent).toBe("plain notes"))
+  expect(text.host.querySelector("textarea, [contenteditable='true']")).toBeNull()
+  expect(text.buttons()).toEqual(["Artifact actions", "Close artifact"])
+  expect(text.host.textContent).not.toContain("Saved")
+  await text.unmount()
+  const markdown = await mount("notes.md", shared)
+  await markdown.eventually(() => expect(markdown.host.querySelector(".markdown-content")?.textContent).toContain("Plan"))
+  expect(markdown.buttons()).not.toContain("Edit")
+  expect(markdown.buttons()).not.toContain("Show workspace files")
+  await markdown.unmount()
+  const unknown = await mount("Makefile", shared)
+  await unknown.eventually(() => expect(unknown.host.querySelector('[data-artifact-code-view="Makefile"]')).not.toBeNull())
+  expect(unknown.calls).toEqual([{ path: "Makefile", revision: "rev_one" }])
+  expect(unknown.host.textContent).not.toContain("Saved")
+  await unknown.unmount()
+})
+
+test("the adapter hands text back in the shape the file panel reads, and refuses what a computer cannot serve", async () => {
+  const view = await mount("notes.txt", shared)
+  const read = await view.service.readWorkspaceFile("member", "notes.txt")
+  expect({ path: read.path, content: read.content, bytes: read.bytes }).toEqual({ path: "/shared/notes.txt", content: "plain notes", bytes: 11 })
+  const saved = await view.service.downloadWorkspaceFile("member", "notes.txt")
+  expect([new TextDecoder().decode(saved.data), saved.contentType, saved.filename]).toEqual(["plain notes", "text/plain;charset=utf-8", "notes.txt"])
+  const asked = view.calls.length
+  await expect(view.service.downloadWorkspaceFile("member", "photo.png")).rejects.toThrow("This file type can’t be opened from a computer yet.")
+  await expect(view.service.writeWorkspaceFile("member", { path: "notes.txt", content: "changed" })).rejects.toThrow("Files on a computer can’t be changed from here yet.")
+  await expect(view.service.writeWorkspaceBinaryFile("member", { path: "notes.txt", data: new ArrayBuffer(1) })).rejects.toThrow("Files on a computer can’t be changed from here yet.")
+  expect(view.calls.length).toBe(asked)
+  expect(view.service.listWorkspaceFiles).toBeUndefined()
+  await view.unmount()
+  const image = await mount("photo.png", async () => { throw new Error("must not be called") })
+  await image.eventually(() => expect(image.host.textContent).toContain("This file type can’t be opened from a computer yet."))
+  expect(image.calls).toEqual([])
+  await image.unmount()
+})
+
+test("a missing file and a chat with no Computer say what to do instead of showing an error code", async () => {
+  const gone = await mount("gone.txt", async () => { throw missing() })
+  await gone.eventually(() => expect(gone.host.textContent).toContain("That path does not exist on this computer."))
+  expect(gone.host.textContent).not.toContain("computer_call_failed")
+  expect(gone.calls).toEqual([{ path: "gone.txt", revision: "rev_one" }])
+  expect(gone.host.querySelector("iframe")).toBeNull()
+  await gone.unmount()
+  const coded = await mount("gone.txt", async () => { throw new DenApiError(400, "invalid_cloud_chat_request", "invalid_cloud_chat_request") })
+  await coded.eventually(() => expect(coded.host.textContent).toContain("Couldn’t open this file from the computer. Try again."))
+  expect(coded.host.textContent).not.toContain("invalid_cloud_chat_request")
+  await coded.unmount()
+  const unbound = await mount("notes.txt", shared, false)
+  await unbound.eventually(() => expect(unbound.host.textContent).toContain("Choose a computer for this chat to open its files."))
+  expect(unbound.calls).toEqual([])
+  await unbound.choose("rev_one")
+  await unbound.eventually(() => expect(unbound.host.querySelector("pre")?.textContent).toBe("plain notes"))
+  await unbound.choose("rev_two")
+  await unbound.eventually(() => expect(unbound.calls).toEqual([{ path: "notes.txt", revision: "rev_one" }, { path: "notes.txt", revision: "rev_two" }]))
+  await unbound.unmount()
+})
