@@ -8,20 +8,31 @@ import { withPrimaryReads } from "../read-routing.js"
 import type { CloudActor } from "../remote-sessions/cloud-actor.js"
 import type * as ComputerService from "./service.js"
 import type { cloudChatSource } from "./cloud-chat-source.js"
+import { MANAGED_COMPUTER_ID, MANAGED_FOLDER, configuredManagedSandbox, type ManagedSandbox } from "./managed-sandbox.js"
 
 const shared = "/shared"
 const metadata = z.string().regex(/^[a-zA-Z0-9_-]{1,240}$/)
-export const cloudChatComputerCallSchema = z.strictObject({
-  sessionId: cloudChatSessionIdSchema,
-  computerId: metadata.refine((id) => isDenTypeId("remoteDevice", id)),
-  revision: metadata,
-  callId: metadata,
-  folder: z.string().regex(/^\/shared\/[a-f0-9]{64}$/),
-  call: computerToolCallSchema,
-})
+const callShape = { sessionId: cloudChatSessionIdSchema, revision: metadata, callId: metadata, call: computerToolCallSchema }
+export const cloudChatComputerCallSchema = z.union([
+  z.strictObject({
+    ...callShape,
+    computerId: metadata.refine((id) => isDenTypeId("remoteDevice", id)),
+    folder: z.string().regex(/^\/shared\/[a-f0-9]{64}$/),
+  }),
+  z.strictObject({ ...callShape, computerId: z.literal(MANAGED_COMPUTER_ID), folder: z.literal(MANAGED_FOLDER) }),
+])
 
 type Services = Pick<typeof ComputerService, "listComputers" | "runComputerTool" | "followComputerCommand"> & {
   cloudChatSource: typeof cloudChatSource
+  managedSandbox?: () => ManagedSandbox | null
+}
+
+const managedEntry: { id: string; label: string; kind: "cloud_sandbox"; online: boolean; folder: string } = {
+  id: MANAGED_COMPUTER_ID, label: "Cloud sandbox", kind: "cloud_sandbox", online: true, folder: MANAGED_FOLDER,
+}
+
+export function managedWorkspace(actor: CloudActor) {
+  return `${actor.organizationId}/${actor.memberId}`
 }
 
 function failure(status: number, code: string, message: string) {
@@ -83,15 +94,23 @@ export function createCloudChatDispatch(services: Services) {
   return {
     async listChatComputers(actor: CloudActor) {
       const { computers } = await list(callerFor(actor))
-      return { computers: computers.flatMap((computer) => {
+      return { computers: [...(services.managedSandbox?.() ? [managedEntry] : []), ...computers.flatMap((computer) => {
         const match = eligibleComputer(actor, computer)
         return match ? [match.entry] : []
-      }) }
+      })] }
     },
     async dispatchChatComputer(actor: CloudActor, input: unknown, signal?: AbortSignal) {
       const parsed = cloudChatComputerCallSchema.safeParse(input)
       if (!parsed.success) throw failure(400, "invalid_computer_call", "A valid Computer call and current shared folder binding are required.")
       const { computerId, folder, call } = parsed.data
+      if (computerId === MANAGED_COMPUTER_ID) {
+        const managed = services.managedSandbox?.()
+        if (!managed) throw failure(403, "computer_not_allowed", "The selected Computer is not authorized for Cloud chats.")
+        if (!insideSharedFolder(call.tool === "shell" ? call.input.cwd : call.input.path, [shared])) {
+          throw failure(403, "folder_not_shared", "Use a path inside /shared.")
+        }
+        return managed.execute({ workspace: managedWorkspace(actor), call, signal })
+      }
       const caller = callerFor(actor)
       const { computers } = await list(caller)
       const computer = computers.find(({ id }) => id === computerId)
@@ -117,7 +136,7 @@ export function createCloudChatDispatch(services: Services) {
 
 async function productionDispatch() {
   const [services, source] = await Promise.all([import("./service.js"), import("./cloud-chat-source.js")])
-  return createCloudChatDispatch({ ...services, cloudChatSource: source.cloudChatSource })
+  return createCloudChatDispatch({ ...services, cloudChatSource: source.cloudChatSource, managedSandbox: configuredManagedSandbox })
 }
 
 export async function listChatComputers(actor: CloudActor) {

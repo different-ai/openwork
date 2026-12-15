@@ -95,7 +95,7 @@ function requireOk(result, action) {
   return result.body
 }
 
-export async function startLocalCloud({ root, web = true, persistent = false, registeredTestComputer = false } = {}) {
+export async function startLocalCloud({ root, web = true, persistent = false, registeredTestComputer = false, managedSandbox = false } = {}) {
   if (registeredTestComputer && persistent) throw new Error("The registered test Computer requires a disposable Local Cloud profile.")
   if (process.env.OPENWORK_RUNTIME_DB?.trim()) throw new Error("Unset OPENWORK_RUNTIME_DB before launching isolated local computers.")
   if (usedDenHarness) throw new Error("Local Cloud can only boot once per Node process; Den's harness owns process-wide modules and configuration.")
@@ -252,6 +252,14 @@ export async function startLocalCloud({ root, web = true, persistent = false, re
       cleanups.push(() => registered.close())
     }
 
+    let managed = null
+    if (managedSandbox) {
+      stage = "configure the managed Cloud sandbox"
+      const { startLocalManagedSandbox } = await import("./local-managed.mjs")
+      managed = await startLocalManagedSandbox({ root, scope: `local-cloud-chat-${orgId}` })
+      cleanups.push(() => managed.close())
+    }
+
     stage = "start the loopback Web dev app"
     let webHost = null
     if (webOrigin) {
@@ -268,7 +276,7 @@ export async function startLocalCloud({ root, web = true, persistent = false, re
       signInUrl: webHost?.signInUrl ?? null, orgId, orgSlug: organization.activeOrgSlug,
       email, password, userId: owner.userId,
     }, null, 2) + "\n")
-    return { root, runDirectory, url: host.url, den, denUrl, orgId, owner, bridge, registered, host, model, modelId, web: webHost, request, receiptPath, close }
+    return { root, runDirectory, url: host.url, den, denUrl, orgId, owner, bridge, registered, managed, host, model, modelId, web: webHost, request, receiptPath, close }
   } catch (error) {
     await close().catch(() => undefined)
     throw new Error(`Could not ${stage}.`, { cause: error })
@@ -278,12 +286,14 @@ export async function startLocalCloud({ root, web = true, persistent = false, re
 async function cli() {
   const { values } = parseArgs({ options: {
     root: { type: "string" }, "no-web": { type: "boolean" }, "registered-test-computer": { type: "boolean" },
+    "managed-sandbox": { type: "boolean" },
   } })
   const stop = Promise.withResolvers()
   process.once("SIGINT", stop.resolve)
   process.once("SIGTERM", stop.resolve)
   const cloud = await startLocalCloud({
     root: values.root, web: !values["no-web"], persistent: Boolean(values.root), registeredTestComputer: values["registered-test-computer"],
+    managedSandbox: values["managed-sandbox"],
   })
   try {
     if (cloud.web) console.log(`Open ${cloud.web.signInUrl} and use the disposable email and password from the private receipt.`)

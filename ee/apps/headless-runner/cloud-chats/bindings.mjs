@@ -7,7 +7,8 @@ const approvals = ["auto", "ask"]
 const receiptKey = (sessionId, callId) => `cloud-chat:receipt:${JSON.stringify([sessionId, callId])}`
 const isId = value => typeof value === "string" && value.trim().length > 0 && value.length <= 512
 const isRevision = value => value === null || isId(value)
-const isRegistered = id => id.startsWith("rdv_")
+const managedId = "managed"
+const isRegistered = id => id.startsWith("rdv_") || id === managedId
 const denPath = "/v1/internal/cloud-chats"
 
 function fail(status, message, code) {
@@ -87,10 +88,12 @@ export function createBindingStore(ctx, env, owner) {
     return result.computers.map(computer => {
       if (!isId(computer?.id) || typeof computer.label !== "string" || typeof computer.online !== "boolean"
         || typeof computer.folder !== "string" || ids.has(computer.id) || isRegistered(computer.id) !== registered
-        || (registered && (computer.kind !== "member_machine" || !/^\/shared\/[a-f0-9]{64}$/.test(computer.folder)))) throw invalid()
-      const { id, label, online, folder } = computer
+        || (registered && !(computer.id === managedId
+          ? computer.kind === "cloud_sandbox" && computer.folder === "/shared"
+          : computer.kind === "member_machine" && /^\/shared\/[a-f0-9]{64}$/.test(computer.folder)))) throw invalid()
+      const { id, label, online, folder, kind } = computer
       ids.add(id)
-      return registered ? { id, label, online, folder, kind: "member_machine" } : { id, label, online, folder }
+      return registered ? { id, label, online, folder, kind } : { id, label, online, folder }
     })
   }
 
@@ -221,7 +224,7 @@ export function createBindingStore(ctx, env, owner) {
     return mode
   }
 
-  const look = (sessionId, revision, call, signal) => run(sessionId, revision, call, signal, `look:${crypto.randomUUID()}`, false)
+  const look = (sessionId, revision, call, signal) => run(sessionId, revision, call, signal, `look-${crypto.randomUUID()}`, false)
 
   return { list: () => list(), get, set, run, look, approval, setApproval }
 }

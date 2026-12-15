@@ -278,6 +278,38 @@ test("a registered dispatch denial is replayed without retrying or switching to 
   ])
 })
 
+test("the managed Cloud sandbox comes only from Den, binds /shared and keeps revision and receipt rules", async t => {
+  const { bridge, den, store, select, executes, operations } = fixture(t, { ...env, ...denEnv })
+  const managed = { id: "managed", label: "Cloud sandbox", online: true, folder: "/shared", kind: "cloud_sandbox" }
+  den.computers.unshift(managed)
+  assert.deepEqual((await store.list()).computers.map(({ id }) => id), ["laptop", "studio", "managed", registeredId])
+  operations.length = 0
+  const binding = await select("managed")
+  assert.deepEqual(binding, { computerId: "managed", revision: binding.revision, label: "Cloud sandbox", folder: "/shared" })
+  assert.equal(executes().length, 0)
+  den.execute = () => Response.json({ output: "managed note", truncated: false })
+  assert.equal(await store.run(session, binding.revision, call, undefined, "managed-call"), "managed note")
+  assert.equal(await store.run(session, binding.revision, call, undefined, "managed-call"), "managed note")
+  assert.deepEqual(executes().map(({ path, body }) => ({ path, body })), [{ path: `${denPath}/execute`, body: {
+    sessionId: session, computerId: "managed", revision: binding.revision, call, callId: "managed-call", folder: "/shared",
+  } }])
+  assert.ok(operations.every(({ path }) => path.startsWith(`${denPath}/`)))
+  await assert.rejects(store.run(session, "stale", call, undefined, "stale-call"), { status: 409, code: "binding_changed" })
+  den.execute = () => Response.json({ error: "workspace_too_large", message: "Too large." }, { status: 409 })
+  const refused = { status: 409, code: "workspace_too_large", message: "Too large." }
+  await assert.rejects(store.run(session, binding.revision, call, undefined, "refused-call"), refused)
+  await assert.rejects(store.run(session, binding.revision, call, undefined, "refused-call"), refused)
+  assert.equal(executes().length, 2)
+
+  for (const invalid of [{ ...managed, kind: "member_machine" }, { ...managed, folder: registeredFolder }, { ...managed, kind: undefined }]) {
+    den.computers[0] = invalid
+    await assert.rejects(store.list(), { status: 502 })
+  }
+  den.computers.shift()
+  bridge.computers.push(managed)
+  await assert.rejects(store.list(), { status: 502 })
+})
+
 test("only Den can supply registered targets and its credentials are never routed to a non-loopback origin", async t => {
   const { bridge, den, store, operations, open } = fixture(t, { ...env, ...denEnv })
   await assert.rejects(open({ ...denEnv, OPENWORK_CHAT_DEN_URL: "http://127.0.0.1@192.0.2.1" }).list(), { status: 503 })

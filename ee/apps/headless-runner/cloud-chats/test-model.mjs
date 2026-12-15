@@ -3,8 +3,9 @@ import { createServer } from "node:http"
 import { setTimeout as delay } from "node:timers/promises"
 
 const model = "local-test"
-const path = "/shared/notes.txt"
-const readPrompt = /(?:^|\s)read\s+[`"']?\/shared\/notes\.txt(?=$|[\s`"']|[.,:;!?](?:\s|$))/i
+const readPrompt = /(?:^|\s)read\s+[`"']?(\/shared\/[\w/-]+(?:\.[\w-]+)*)(?=$|[\s`"']|[.,:;!?](?:\s|$))/i
+const writePrompt = /^write (\/shared\/[\w/-]+(?:\.[\w-]+)*) with ([\s\S]+)$/
+const shellPrompt = /^run in \/shared: ([\s\S]+)$/
 const maxBodyBytes = 1024 * 1024
 const paritySample = ["First sample", " arrives", " before", " the", " final sample."]
 const longParitySample = ["One", " two", " three", " four", " five", " six", " seven", " eight", " nine", " ten", " eleven", " twelve."]
@@ -18,10 +19,14 @@ function text(content) {
 function completion({ messages, tools }) {
   const latestUser = messages.findLastIndex(message => message?.role === "user")
   const last = messages.at(-1)
-  const id = `call_read_${messages.filter(message => message?.role === "user").length}`
+  const turn = messages.filter(message => message?.role === "user").length
+  const toolCall = (name, input) => ({
+    delta: { tool_calls: [{ index: 0, id: `call_${name}_${turn}`, type: "function", function: { name, arguments: JSON.stringify(input) } }] },
+    finish: "tool_calls",
+  })
   if (last?.role === "tool" && latestUser >= 0 && messages.slice(latestUser + 1, -1).some(message =>
     message?.role === "assistant" && Array.isArray(message.tool_calls) && message.tool_calls.some(call =>
-      call?.id === last.tool_call_id && call.function?.name === "read"))) {
+      call?.id === last.tool_call_id && ["read", "write", "shell"].includes(call.function?.name)))) {
     return { delta: { content: text(last.content) }, finish: "stop" }
   }
 
@@ -30,14 +35,15 @@ function completion({ messages, tools }) {
   if (prompt === "Stream the long parity sample") return { chunks: longParitySample, cadence: 800, finish: "stop" }
   const marker = /^echo exactly this marker:\s*(\S.*)$/is.exec(prompt.trim())
   if (marker) return { delta: { content: marker[1] }, finish: "stop" }
-  if (!readPrompt.test(prompt)) return { delta: { content: `Echo: ${prompt}` }, finish: "stop" }
-  if (!Array.isArray(tools) || !tools.some(tool => tool?.type === "function" && tool.function?.name === "read")) {
-    return { delta: { content: "The read tool is not available." }, finish: "stop" }
-  }
-  return {
-    delta: { tool_calls: [{ index: 0, id, type: "function", function: { name: "read", arguments: JSON.stringify({ path }) } }] },
-    finish: "tool_calls",
-  }
+  const offered = name => Array.isArray(tools) && tools.some(tool => tool?.type === "function" && tool.function?.name === name)
+  const write = writePrompt.exec(prompt)
+  if (write && offered("write")) return toolCall("write", { path: write[1], content: write[2] })
+  const shell = shellPrompt.exec(prompt)
+  if (shell && offered("shell")) return toolCall("shell", { command: shell[1], cwd: "/shared" })
+  const read = readPrompt.exec(prompt)
+  if (!read) return { delta: { content: `Echo: ${prompt}` }, finish: "stop" }
+  if (!offered("read")) return { delta: { content: "The read tool is not available." }, finish: "stop" }
+  return toolCall("read", { path: read[1] })
 }
 
 function error(response, status, message, headers = {}) {
