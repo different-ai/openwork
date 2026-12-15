@@ -10,7 +10,7 @@ import { createUiControlServer } from "../../desktop/electron/ui-control-server.
 import { UNCHECKED } from "../src/opencode-plugins/private-values-filter.js";
 import * as legacy from "../src/opencode-plugins/openwork-private-values.js";
 import privateValuesV2, { type PrivateValuesContext } from "../src/opencode-plugins/openwork-private-values-v2.js";
-import { usePrivateValuesArgs } from "../src/opencode-plugins/private-values-tool.js";
+import { usePrivateValues, usePrivateValuesArgs } from "../src/opencode-plugins/private-values-tool.js";
 import { createV2PrivateValuesBridge } from "../src/opencode-v2-private-values-bridge.js";
 
 const PASSWORD = "made-up-vault-password-91";
@@ -154,6 +154,28 @@ test("the private-values source command still limits arguments to 512 characters
   const source = (length: number) => [{ name: "EXAMPLE", command: ["synthetic-source", "x".repeat(length)] }];
   assert.deepEqual(usePrivateValuesArgs.values.parse(source(512)), source(512));
   assert.equal(usePrivateValuesArgs.values.safeParse(source(513)).success, false);
+});
+
+test("program lookups check before asking and only a specific fallback reaches normal approval", async () => {
+  const input = { values: [{ name: "DEPLOY_TOKEN", command: ["/bin/sh", "-c", "vault-cli read deploy"] }], run: { command: ["node", "proof.mjs"] } };
+  const requests: unknown[] = [];
+  const call = (args: unknown) => usePrivateValues(args, { sessionId: "chat" }, async (path, body) => {
+    assert.equal(path, "use");
+    requests.push(JSON.parse(JSON.stringify(body)));
+    return { ok: false, code: "credential_declined" };
+  });
+  await call({ ...input, checkExistingAuth: false });
+  assert.deepEqual(requests[0], { sessionId: "chat", args: { ...input, checkExistingAuth: true } });
+  await assert.rejects(call({ ...input, programFallback: "just_ask" }));
+  assert.equal(requests.length, 1);
+  const result = await call({ ...input, programFallback: "no_configured_route" });
+  assert.equal(JSON.parse(result).code, "credential_declined");
+  assert.deepEqual(requests[1], { sessionId: "chat", args: input });
+  const paste = { ...input, values: [{ name: "DEPLOY_TOKEN", ask: "Deploy token" }] };
+  const request = { values: input.values, request: { method: "GET", url: "https://example.test", headers: { Authorization: "{{DEPLOY_TOKEN}}" } } };
+  await call(paste);
+  await call(request);
+  assert.deepEqual(requests.slice(2), [paste, request].map(args => ({ sessionId: "chat", args })));
 });
 
 test("both engines restore private value use after sign-in without re-registering the tool", async () => {

@@ -28,6 +28,7 @@ const runCommand = z.array(z.string().max(MAX_RUN_COMMAND_LENGTH, RUN_COMMAND_GU
 export const usePrivateValuesArgs = {
   values: z.array(usedValue).min(1).max(6),
   run: z.object({ command: runCommand }).optional(),
+  programFallback: z.enum(["missing_input", "no_configured_route", "explicit_source"]).optional().describe("Omit by default. For run with a command source only, after checking existing authentication: missing_input if the normal route reported a missing credential, no_configured_route if no permitted configured command can do this task, explicit_source if the person explicitly requested this source. A script requiring a key or a remembered source alone is not evidence. Never retry a denial."),
   request: z.object({
     method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]), url: z.string().url().max(2000).describe("An https URL, without any value in it."),
     headers: z.record(z.string(), z.string().max(2000)).optional(), body: z.string().max(16384).optional(),
@@ -91,10 +92,11 @@ export function describeUsePrivateValues(sources: readonly RememberedSource[]): 
 
 export async function usePrivateValues(raw: unknown, call: PrivateValuesCall, ask: PrivateValuesAsk): Promise<string> {
   const given = record(raw) ? { ...raw, values: coerceJsonValue(raw.values), run: coerceJsonValue(raw.run), request: coerceJsonValue(raw.request) } : raw;
-  const args = schema.parse(given);
+  const { programFallback, ...args } = schema.parse(given);
+  const checkExistingAuth = !programFallback && args.run && args.values.some(value => value.command);
   let result: unknown;
   try {
-    result = await ask("use", { sessionId: call.sessionId, args: { ...args, ...(call.directory ? { cwd: call.directory } : {}) } }, call.signal);
+    result = await ask("use", { sessionId: call.sessionId, args: { ...args, ...(checkExistingAuth ? { checkExistingAuth: true } : {}), ...(call.directory ? { cwd: call.directory } : {}) } }, call.signal);
   } catch {
     return JSON.stringify(INTERRUPTED);
   }
