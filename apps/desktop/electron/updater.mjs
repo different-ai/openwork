@@ -1,5 +1,5 @@
 import { readFile, mkdir, writeFile, rm } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,6 +34,7 @@ import {
 import { classifyUpdateError, createPendingUpdateMarker, updateError, updateFailure } from "./updater-telemetry.mjs";
 
 const ELECTRON_UPDATER_CHANNEL_FILENAME = "electron-updater-channel.v1.json";
+const ORG_VERSION_BLOCKED_REASON = "This update is no longer allowed by your organization's policy.";
 
 // In dev mode, app.getVersion() returns the Electron framework version
 // (e.g. "35.7.5") instead of the OpenWork app version. Read from
@@ -193,6 +194,23 @@ function compareVersions(left, right) {
   }
 
   return comparePrereleaseIdentifiers(parsedLeft.prerelease, parsedRight.prerelease);
+}
+
+// Keep these comparisons aligned with the renderer's version-gate.ts.
+function allowsDesktopUpdate({ version, channel }, { allowedDesktopVersions, allowAlphaUpdates }) {
+  if (channel !== "alpha") {
+    return allowedDesktopVersions === null || allowedDesktopVersions.some(allowed => compareVersions(version, allowed) === 0);
+  }
+  if (!allowAlphaUpdates) return false;
+  const max = allowedDesktopVersions?.filter(value => parseComparableVersion(value))
+    .sort(compareVersions).at(-1);
+  if (!max) return true;
+  const comparison = compareVersions(version, max);
+  if (comparison !== null && comparison <= 0) return true;
+  const candidate = parseComparableVersion(version)?.release;
+  const ceiling = parseComparableVersion(max).release;
+  return Boolean(candidate && candidate[0] === ceiling[0] && (candidate[1] ?? 0) === (ceiling[1] ?? 0)
+    && (candidate[2] ?? 0) <= (ceiling[2] ?? 0) + 1);
 }
 
 function isVersionNewer(candidate, current) {
@@ -390,6 +408,7 @@ export function registerUpdaterIpc({
   // is known, so the organization's allowed-versions policy cannot be honoured
   // and the renderer must not be able to check for, stage, or install updates.
   assertActivation = () => {},
+  isTrustedPolicySender = (_event) => true,
 }) {
   let autoUpdaterInstance = null;
   let autoUpdaterLoadPromise = null;
@@ -399,8 +418,11 @@ export function registerUpdaterIpc({
   let checkedUpdateInfo = null;
   let updateDownloaded = false;
   let macStagedVersion = null;
-  let nativeMacStageStarted = false;
+  let nativeMacUpdate = null;
   let stagedUpdate = null;
+  let orgVersionPolicy = { allowedDesktopVersions: null, allowAlphaUpdates: true };
+  let preparingForQuit = false;
+  let orgRevokedDuringQuit = false;
   let stagedUpdateInfo = null;
   const loggedUnsupportedOsKeys = new Set();
   let recoveryReleases = [];
@@ -414,9 +436,49 @@ export function registerUpdaterIpc({
   let explicitInstallError = null;
   let invokingExplicitInstall = false;
   app.on?.("quit", (_event, exitCode) => {
+    cancelRevokedMacUpdate();
     if (exitCode !== 0 || sessionEnding || explicitInstallRequested || !updateDownloaded ||
       !stagedUpdate?.version || !autoUpdaterInstance?.autoInstallOnAppQuit) return;
     pendingApply.write(resolveAppVersion(app), stagedUpdate.version, "quit");
+  });
+
+  function cancelRevokedMacUpdate() {
+    if (nativeMacUpdate && (orgRevokedDuringQuit || !allowsDesktopUpdate(nativeMacUpdate, orgVersionPolicy))) {
+      orgRevokedDuringQuit = true;
+      cancelMacUpdateRequest();
+    }
+  }
+
+  function cancelMacUpdateRequest() {
+    // Squirrel's helper rereads its request after the app terminates. The JS
+    // autoInstallOnAppQuit flag alone cannot stop a request it already accepted.
+    const nativeHome = app.getPath("home");
+    const homes = new Set([nativeHome, staleUpdaterStateHome(app, env)]);
+    for (const home of homes) {
+      try {
+        rmSync(path.join(home, "Library", "Caches", shipItDefaultsDomain, "ShipItState.plist"), { force: true });
+      } catch (error) {
+        console.warn("[updater] failed to cancel the revoked native update", error?.message);
+      }
+    }
+  }
+
+  // Do not queue this behind downloads or network checks: policy can change
+  // while an updater operation is in flight or shutdown is already underway.
+  ipcMain.handle("openwork:updater:setOrgVersionPolicy", (event, policy) => {
+    if (!isTrustedPolicySender(event) || !policy || typeof policy.allowAlphaUpdates !== "boolean") return;
+    const { allowedDesktopVersions } = policy;
+    if (allowedDesktopVersions !== null && (!Array.isArray(allowedDesktopVersions) ||
+      allowedDesktopVersions.some(version => typeof version !== "string"))) return;
+    const wasAllowed = stagedUpdate && allowsDesktopUpdate(stagedUpdate, orgVersionPolicy);
+    orgVersionPolicy = policy;
+    if (stagedUpdate && !allowsDesktopUpdate(stagedUpdate, orgVersionPolicy)) {
+      if (preparingForQuit) orgRevokedDuringQuit = true;
+      preventPendingUpdaterInstall(autoUpdaterInstance);
+    } else if (wasAllowed === false && updateDownloaded && autoUpdaterInstance && !preparingForQuit && !sessionEnding) {
+      armPendingUpdaterInstall(autoUpdaterInstance, sessionEnding);
+    }
+    if (preparingForQuit) cancelRevokedMacUpdate();
   });
 
   function activateForUpdate(stage, targetVersion, attemptId = null) {
@@ -431,7 +493,11 @@ export function registerUpdaterIpc({
     }
   }
 
-  function installStagedPackage(updater, version, trigger) {
+  function installStagedPackage(updater, update, trigger) {
+    const { version } = update;
+    if (!allowsDesktopUpdate(update, orgVersionPolicy)) {
+      return { ok: false, reason: ORG_VERSION_BLOCKED_REASON, telemetry: updateFailure("install", "policy_blocked", version) };
+    }
     const attemptId = pendingApply.write(resolveAppVersion(app), version, trigger);
     explicitInstallError = null;
     invokingExplicitInstall = true;
@@ -539,13 +605,7 @@ export function registerUpdaterIpc({
     } catch {
       // Best-effort cleanup of any loopback Squirrel proxy server.
     }
-    if (nativeMacStageStarted) {
-      // ShipIt is launched outside the app's environment and rereads its request after quit.
-      const nativeCache = path.join(app.getPath("home"), "Library", "Caches", shipItDefaultsDomain);
-      await rm(path.join(nativeCache, "ShipItState.plist"), { force: true }).catch(error => {
-        console.warn("[updater] failed to cancel the native ShipIt request", error?.message);
-      });
-    }
+    if (nativeMacUpdate) cancelMacUpdateRequest();
     await cleanStaleUpdaterState(app, shipItDefaultsDomain, env, platform);
   }
 
@@ -563,7 +623,7 @@ export function registerUpdaterIpc({
           autoUpdaterInstance = mod.autoUpdater ?? mod.default?.autoUpdater ?? null;
           if (autoUpdaterInstance) {
             autoUpdaterInstance.autoDownload = false;
-            autoUpdaterInstance.autoInstallOnAppQuit = !sessionEnding;
+            autoUpdaterInstance.autoInstallOnAppQuit = !sessionEnding && !preparingForQuit;
             // Differential (blockmap) downloads reconstruct the update zip from the
             // installed app + a diff. On macOS that reconstructed bundle is what
             // feeds Squirrel's fragile move-based install, and is a common trigger
@@ -607,21 +667,18 @@ export function registerUpdaterIpc({
     return autoUpdaterLoadPromise;
   }
 
-  async function downloadAndStageUpdate(updater, version) {
+  async function downloadAndStageUpdate(updater, update) {
     const policy = await blockedUpdate();
     if (policy) return policy;
-    if (platform !== "darwin") {
-      preventPendingUpdaterInstall(updater);
-      await updater.downloadUpdate();
-      const afterDownload = await blockedUpdate();
-      if (afterDownload) return afterDownload;
-      armPendingUpdaterInstall(updater, sessionEnding);
-      return null;
-    }
-
     updateDownloaded = false;
+    stagedUpdate = null;
+    stagedUpdateInfo = null;
     macStagedVersion = null;
     preventPendingUpdaterInstall(updater);
+    if (platform !== "darwin") {
+      await updater.downloadUpdate();
+      return blockedUpdate();
+    }
     // MacUpdater exposes this property at runtime. Never treat ZIP completion
     // (or its sticky squirrelDownloadedUpdate flag) as native install readiness.
     const nativeUpdater = updater.nativeUpdater;
@@ -636,15 +693,21 @@ export function registerUpdaterIpc({
     await updater.downloadUpdate();
     const afterDownload = await blockedUpdate();
     if (afterDownload) return afterDownload;
+    if (preparingForQuit) throw new Error("The app is quitting.");
+    if (!allowsDesktopUpdate(update, orgVersionPolicy)) {
+      throw new Error(ORG_VERSION_BLOCKED_REASON);
+    }
     try {
+      nativeMacUpdate = update;
       await stageNativeUpdate(nativeUpdater);
     } catch (error) {
       throw Object.assign(new Error(String(error?.message ?? error), { cause: error }), { updateStage: "stage" });
+    } finally {
+      if (preparingForQuit) cancelRevokedMacUpdate();
     }
     const afterStage = await blockedUpdate();
     if (afterStage) return afterStage;
-    macStagedVersion = version;
-    updater.autoInstallOnAppQuit = true;
+    macStagedVersion = update.version;
     return null;
   }
 
@@ -674,7 +737,6 @@ export function registerUpdaterIpc({
       nativeUpdater.on("update-downloaded", onDownloaded);
       nativeUpdater.on("error", onError);
       try {
-        nativeMacStageStarted = true;
         nativeUpdater.checkForUpdates();
       } catch (error) {
         finish(error);
@@ -830,7 +892,11 @@ export function registerUpdaterIpc({
     const id = stableVersion(rawId);
     const release = id ? recoveryReleases.find((candidate) => candidate.id === id) : null;
     if (!release) return { ok: false, reason: "That recovery version is no longer available. Retry the release list." };
+    const update = { version: release.version, channel: "stable" };
+    const isAllowed = () => allowsDesktopUpdate(update, orgVersionPolicy);
+    const denied = { ok: false, reason: ORG_VERSION_BLOCKED_REASON };
     if (release.eval) {
+      if (!isAllowed()) return denied;
       if (env.OPENWORK_EVAL_RECOVERY_CANDIDATES) {
         recoveryWitness.installRequests.push({ version: release.version, artifactUrl: release.artifact.url });
       } else {
@@ -840,6 +906,7 @@ export function registerUpdaterIpc({
     }
     const recoveryBlock = await blockedUpdate();
     if (recoveryBlock) return recoveryBlocked(recoveryBlock);
+    if (!isAllowed()) return denied;
     if (compareStableVersions(release.version, resolveAppVersion(app)) === 0) {
       return { ok: false, reason: "That version is already installed." };
     }
@@ -850,6 +917,7 @@ export function registerUpdaterIpc({
       if (!shell?.openPath) return { ok: false, reason: "This package cannot open the recovery installer." };
       const policy = await blockedUpdate();
       if (policy) return recoveryBlocked(policy);
+      if (!isAllowed()) return denied;
       const openError = await shell.openPath(release.cachedFilePath);
       if (openError) return { ok: false, reason: openError };
       return {
@@ -888,9 +956,9 @@ export function registerUpdaterIpc({
         if (compareStableVersions(release.version, currentVersion) === null) {
           throw new Error("Installed version could not be validated.");
         }
-        const stagingBlock = await downloadAndStageUpdate(updater, release.version);
+        const stagingBlock = await downloadAndStageUpdate(updater, update);
         if (stagingBlock) return recoveryBlocked(stagingBlock);
-        const install = installStagedPackage(updater, release.version, "recovery");
+        const install = installStagedPackage(updater, update, "recovery");
         if (!install.ok) throw new Error(install.reason);
         return { ok: true, action: "install" };
       } catch (error) {
@@ -912,6 +980,7 @@ export function registerUpdaterIpc({
       }
       const policy = await blockedUpdate();
       if (policy) return recoveryBlocked(policy);
+      if (!isAllowed()) return denied;
       const openError = await shell.openPath(filePath);
       if (openError) return { ok: false, reason: openError };
       return { ok: true, action: "installer", message: "The verified installer is open. Follow the operating system steps to finish." };
@@ -1001,7 +1070,7 @@ export function registerUpdaterIpc({
     }
     const updater = await ensureAutoUpdater();
     const stagedResponse = () => options?.preserveStaged === true
-      ? { stagedVersion: updateDownloaded ? (platform === "darwin" ? macStagedVersion : stagedUpdate?.version ?? null) : null }
+      ? { stagedVersion: updateDownloaded && stagedUpdate && allowsDesktopUpdate(stagedUpdate, orgVersionPolicy) ? stagedUpdate.version : null }
       : {};
     try {
       if (rawTargetVersion !== undefined && !targetVersion) {
@@ -1155,14 +1224,20 @@ export function registerUpdaterIpc({
       // download applies cleanly on quit.
       await cleanStaleUpdaterState(app, shipItDefaultsDomain, env, platform);
       stage = "download";
-      const stagingBlock = await downloadAndStageUpdate(updater, checkedUpdateVersion);
+      const update = { version: checkedUpdateVersion, channel: channelState.channel };
+      const stagingBlock = await downloadAndStageUpdate(updater, update);
       if (stagingBlock) return { ok: false, ...stagingBlock };
-      stagedUpdate = { version: checkedUpdateVersion, channel: channelState.channel };
+      stagedUpdate = update;
       stagedUpdateInfo = checkedUpdateInfo;
       updateDownloaded = true;
-      // The main-process log is the only place an installed app records this;
-      // support and the packaged-update journey read it.
-      console.info(`[updater] update ${checkedUpdateVersion} is staged and installs on quit`);
+      if (!allowsDesktopUpdate(update, orgVersionPolicy)) {
+        return { ok: false, reason: ORG_VERSION_BLOCKED_REASON, telemetry: updateFailure("download", "policy_blocked", update.version) };
+      }
+      if (!preparingForQuit) {
+        armPendingUpdaterInstall(updater, sessionEnding);
+      }
+      // Support and the packaged-update journey read the main-process log.
+      console.info(`[updater] update ${update.version} is staged${updater.autoInstallOnAppQuit ? " and installs on quit" : ""}`);
       return { ok: true, telemetry: { targetVersion: stagedUpdate.version } };
     } catch (error) {
       updateDownloaded = false;
@@ -1180,7 +1255,7 @@ export function registerUpdaterIpc({
     const candidate = updateDownloaded ? stagedUpdate?.version ?? macStagedVersion : null;
     const activation = activateForUpdate("install", candidate);
     if (activation) return { ok: false, ...activation };
-    if (!updateDownloaded) return { ok: false, reason: "update-not-downloaded", telemetry: updateFailure("install", "not_staged", candidate) };
+    if (!updateDownloaded || !stagedUpdate) return { ok: false, reason: "update-not-downloaded", telemetry: updateFailure("install", "not_staged", candidate) };
     const updater = await ensureAutoUpdater();
     if (!updater) return { ok: false, reason: "unavailable", telemetry: updateFailure("install", "updater_unavailable", candidate) };
     const stagedOsSupport = evaluateUpdateOsSupport(stagedUpdateInfo, runtimeOs);
@@ -1195,7 +1270,7 @@ export function registerUpdaterIpc({
     }
     const latestPolicy = await blockedUpdate();
     if (latestPolicy) return { ok: false, ...latestPolicy };
-    return installStagedPackage(updater, candidate, "manual");
+    return installStagedPackage(updater, stagedUpdate, "manual");
   }));
 
   // Windows is shutting down, restarting or signing out. Windows does not wait
@@ -1210,12 +1285,15 @@ export function registerUpdaterIpc({
   }
 
   async function prepareForQuit(canArm = () => true) {
+    preparingForQuit = true;
     const updater = autoUpdaterInstance;
     const wasArmed = updater?.autoInstallOnAppQuit === true;
     const staged = stagedUpdate;
     preventPendingUpdaterInstall(updater);
+    cancelRevokedMacUpdate();
     const blocked = await blockedUpdate(updateDownloaded || (staged !== null && wasArmed));
-    if (!blocked && staged !== null && staged === stagedUpdate && wasArmed && !sessionEnding && canArm()) {
+    if (!blocked && staged !== null && staged === stagedUpdate && wasArmed &&
+      !sessionEnding && !orgRevokedDuringQuit && canArm() && allowsDesktopUpdate(staged, orgVersionPolicy)) {
       if (platform === "darwin") updater.autoInstallOnAppQuit = true;
       else armPendingUpdaterInstall(updater, sessionEnding);
     }

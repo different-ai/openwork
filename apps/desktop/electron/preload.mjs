@@ -273,6 +273,9 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
     setChannel(channel) {
       return ipcRenderer.invoke("openwork:updater:setChannel", channel);
     },
+    setOrgVersionPolicy(policy) {
+      return ipcRenderer.invoke("openwork:updater:setOrgVersionPolicy", policy);
+    },
     check(channel, targetVersion, options) {
       return ipcRenderer.invoke("openwork:updater:check", channel, targetVersion, options);
     },

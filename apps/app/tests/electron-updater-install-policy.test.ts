@@ -23,6 +23,7 @@ describe("install re-validates the organization's desktop version policy", () =>
   let refreshes: number;
   let refreshResult: () => Promise<DenDesktopConfig>;
   let downloadedConfig: DenDesktopConfig;
+  let publishedPolicies: Array<{ allowedDesktopVersions: string[] | null; allowAlphaUpdates: boolean }>;
   const originalDev = process.env.DEV;
 
   // Stable callbacks, as the provider supplies them; new identities per render
@@ -34,13 +35,13 @@ describe("install re-validates the organization's desktop version policy", () =>
     return refreshResult();
   };
 
-  function Harness(props: { desktopConfig: DenDesktopConfig }) {
+  function Harness(props: { desktopConfig: DenDesktopConfig; allowedVersionsKnown?: boolean }) {
     updater = useElectronUpdaterState({
       releaseChannel: "stable",
       onReleaseChannelChange,
       updateAutoCheck: false,
       updateAutoDownload: true,
-      allowedVersionsKnown: true,
+      allowedVersionsKnown: props.allowedVersionsKnown ?? true,
       desktopConfig: props.desktopConfig,
       refreshDesktopConfig,
       setError,
@@ -58,12 +59,14 @@ describe("install re-validates the organization's desktop version policy", () =>
     installs = 0;
     refreshes = 0;
     statuses = [];
+    publishedPolicies = [];
     downloadedConfig = { allowedDesktopVersions: [downloadedVersion] };
     refreshResult = async () => downloadedConfig;
     Reflect.set(window, "__OPENWORK_ELECTRON__", {
       updater: {
         getChannel: async () => ({ channel: "stable", currentVersion: installedVersion }),
         setChannel: async (channel: "stable" | "alpha") => ({ channel, currentVersion: installedVersion }),
+        setOrgVersionPolicy: async (policy: (typeof publishedPolicies)[number]) => { publishedPolicies.push(policy); },
         check: async (_channel: unknown, _targetVersion: unknown, options?: { preserveStaged?: boolean }) => ({
           available: true,
           channel: "stable",
@@ -95,6 +98,22 @@ describe("install re-validates the organization's desktop version policy", () =>
     if (originalDev === undefined) delete process.env.DEV;
     else process.env.DEV = originalDev;
     await GlobalRegistrator.unregister();
+  });
+
+  test("publishes cap changes to main without a check or explicit install", async () => {
+    const render = (desktopConfig: DenDesktopConfig, allowedVersionsKnown = true) =>
+      act(async () => { root.render(createElement(Harness, { desktopConfig, allowedVersionsKnown })); });
+
+    await render({ allowedDesktopVersions: [installedVersion], allowAlphaUpdates: false });
+    await render({}, false); // A loading snapshot is not permission to clear a cap.
+    await render({});
+
+    expect(publishedPolicies).toEqual([
+      { allowedDesktopVersions: [downloadedVersion], allowAlphaUpdates: true },
+      { allowedDesktopVersions: [installedVersion], allowAlphaUpdates: false },
+      { allowedDesktopVersions: null, allowAlphaUpdates: true },
+    ]);
+    expect(installs).toBe(0);
   });
 
   test("installs a downloaded version the organization still allows", async () => {
