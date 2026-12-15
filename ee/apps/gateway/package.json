@@ -27,8 +27,8 @@
     "@openwork/features": "workspace:*",
     "@openwork/free-auto": "workspace:*",
     "@openwork/types": "workspace:*",
-    "@sentry/hono": "10.78.1",
-    "@sentry/node": "10.78.1",
+    "@sentry/hono": "10.78.0",
+    "@sentry/node": "10.78.0",
     "dotenv": "^16.4.5",
     "hono": "4.13.16",
     "zod": "^4.6.6"
