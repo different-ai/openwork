@@ -16,6 +16,7 @@ import constants from "../../../constants.json" with { type: "json" };
 const binary = process.env.OPENWORK_TEST_OPENCODE2;
 const needsBinary = `needs: pinned OpenCode ${constants.opencodeV2Version} binary; set OPENWORK_TEST_OPENCODE2`;
 const revision = "2026-07-28";
+const mcpPath = "/mcp/agent";
 
 async function until<T>(read: () => T | Promise<T>, ready: (value: T) => boolean, deadline: number, label: string): Promise<T> {
   while (Date.now() < deadline) {
@@ -61,6 +62,7 @@ test("the pinned OpenCode engine recovers its MCP subscription after a TCP reset
     return server;
   }, { legacy: "reject" });
   const http = createServer(getRequestListener(async (request, { incoming, outgoing }) => {
+    if (new URL(request.url).pathname !== mcpPath) return new Response(null, { status: 404 });
     if (request.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
     const { method } = await request.clone().json() as { method: string };
     const arrivedAt = Date.now();
@@ -73,7 +75,7 @@ test("the pinned OpenCode engine recovers its MCP subscription after a TCP reset
 
   let root: string | undefined;
   let child: ChildProcess | undefined;
-  let childClosed: Promise<unknown> | undefined;
+  let childClosed: Promise<void> | undefined;
   let output = "";
   try {
     const temp = process.env.OPENCODE_TEST_TMPDIR ?? join(tmpdir(), "opencode");
@@ -92,12 +94,15 @@ test("the pinned OpenCode engine recovers its MCP subscription after a TCP reset
     await writeFile(join(configDir, "opencode.json"), JSON.stringify({
       $schema: "https://opencode.ai/config.json",
       plugins: [{ package: pathToFileURL(plugin).href }],
-      permissions: [{ action: "fixture_added", resource: "*", effect: "allow" }],
+      permissions: [{ action: "fixture_notified", resource: "*", effect: "allow" }],
     }));
 
     http.listen(0, "127.0.0.1");
     await once(http, "listening");
-    const endpoint = `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`;
+    const endpoint = `http://127.0.0.1:${(http.address() as AddressInfo).port}${mcpPath}`;
+    const probe = await fetch(endpoint, { method: "GET", signal: AbortSignal.timeout(5_000) });
+    assert.equal(probe.status, 405);
+    assert.equal(probe.headers.get("allow"), "POST");
     const password = "fixture-password";
     const engine = spawn(binary, ["serve", "--hostname", "127.0.0.1", "--port", "0"], {
       cwd: root,
@@ -113,7 +118,7 @@ test("the pinned OpenCode engine recovers its MCP subscription after a TCP reset
     child = engine;
     let spawnError: Error | undefined;
     engine.on("error", error => { spawnError = error; });
-    childClosed = new Promise(resolve => engine.once("close", resolve));
+    childClosed = new Promise(resolve => engine.once("close", () => resolve()));
     engine.stdout.on("data", chunk => { output += String(chunk); });
     engine.stderr.on("data", chunk => { output += String(chunk); });
     const url = await until(() => {
@@ -144,25 +149,27 @@ test("the pinned OpenCode engine recovers its MCP subscription after a TCP reset
     assert.ok(listCalls > 0);
 
     const beforeReset = listCalls;
+    assert.equal(first.socket.destroyed, false);
+    tools = [tool("reconnected")];
     const resetAt = Date.now();
     first.socket.resetAndDestroy();
     // Do not query or reconnect the engine while waiting for automatic recovery.
     const second = await until(() => streams[1], stream => stream?.headersSent(), resetAt + 15_000, "an automatic second POST subscriptions/listen stream");
     assert.equal(second.revision, revision);
     assert.notEqual(second.socket, first.socket);
-    await until(() => listCalls, count => count > beforeReset, Date.now() + 5_000, "tools/list after the reset");
-    assert.deepEqual(await catalog(), ["fixture_initial"]);
-    t.diagnostic(`Subscription re-established in ${second.arrivedAt - resetAt} ms; tools/list repeated after the reset`);
+    await until(catalog, names => names.includes("fixture_reconnected"), Date.now() + 5_000, "the refreshed tool in the engine catalog after reconnect");
+    assert.ok(listCalls > beforeReset, "reconnecting causes another tools/list");
+    t.diagnostic(`Subscription re-established in ${second.arrivedAt - resetAt} ms; reconnect catalog applied`);
 
     const beforeNotification = listCalls;
-    // Publish only after the reconnect refresh, so that refresh cannot discover the new tool.
-    tools = [...tools, tool("added")];
+    // Publish only after the engine has applied the reconnect catalog.
+    tools = [tool("notified")];
     handler.notify.toolsChanged();
-    await until(catalog, names => names.includes("fixture_added"), Date.now() + 5_000, "the new tool in the engine catalog after tools/list_changed");
+    await until(catalog, names => names.includes("fixture_notified"), Date.now() + 5_000, "the new tool in the engine catalog after tools/list_changed");
     assert.ok(listCalls > beforeNotification, "the notification causes another tools/list");
     const { data: session } = await request("/api/session", "POST", { title: "MCP fixture" }, 200);
-    assert.deepEqual((await rpc("call", { sessionID: session.id, agent: "build" })).output, { text: "ran added" });
-    assert.deepEqual(toolCalls, ["added"]);
+    assert.deepEqual((await rpc("call", { sessionID: session.id, agent: "build" })).output, { text: "ran notified" });
+    assert.deepEqual(toolCalls, ["notified"]);
     t.diagnostic("Post-reset tools/list_changed published the new tool and tools/call succeeded");
   } catch (error) {
     t.diagnostic(output);
@@ -174,8 +181,16 @@ test("the pinned OpenCode engine recovers its MCP subscription after a TCP reset
     }
     throw error;
   } finally {
-    child?.kill("SIGKILL");
-    await childClosed;
+    let engineClosed = true;
+    if (child && childClosed) {
+      child.kill("SIGKILL");
+      engineClosed = await Promise.race([childClosed.then(() => true), sleep(5_000, false, { ref: false })]);
+      if (!engineClosed) {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        child.unref();
+      }
+    }
     const httpClosed = new Promise<void>(resolve => http.close(() => resolve()));
     http.closeAllConnections();
     try {
@@ -183,5 +198,6 @@ test("the pinned OpenCode engine recovers its MCP subscription after a TCP reset
     } finally {
       if (root) await rm(root, { recursive: true, force: true });
     }
+    assert.ok(engineClosed, "the engine did not close within 5 seconds of SIGKILL");
   }
 });

@@ -24,8 +24,8 @@ export default {
         tools: tools.filter(tool => tool.options?.namespace === "fixture").map(tool => tool.id).sort(),
       })),
       call: ({ sessionID, agent }) => Effect.gen(function* () {
-        const tool = (yield* ctx.tool.list()).find(tool => tool.id === "fixture_added");
-        if (!tool) throw new Error("Expected the new fixture tool");
+        const tool = (yield* ctx.tool.list()).find(tool => tool.id === "fixture_notified");
+        if (!tool) throw new Error("Expected fixture_notified");
         const result = yield* tool.execute({}, {
           sessionID, agent, messageID: "msg_fixture", id: "call_fixture",
           progress: () => Effect.void,
