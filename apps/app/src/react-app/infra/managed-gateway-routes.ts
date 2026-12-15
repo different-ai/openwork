@@ -1,13 +1,8 @@
 import { readGatewayUsageScope } from "@/app/lib/gateway-usage-scope";
 
-let inventory: { scope: ReturnType<typeof readGatewayUsageScope>; routes: ReadonlyMap<string, URL> } | undefined;
+export { readManagedGatewayUrl, readVerifiedGatewayBridge, rememberVerifiedGatewayBridge } from "@/app/lib/opencode-v2-adapter";
 
-export function readManagedGatewayUrl(value: string): URL | null {
-  try {
-    const url = new URL(value);
-    return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password ? url : null;
-  } catch { return null; }
-}
+let inventory: { scope: ReturnType<typeof readGatewayUsageScope>; routes: ReadonlyMap<string, URL> } | undefined;
 
 export function replaceManagedGatewayRoutes(scope: ReturnType<typeof readGatewayUsageScope>, routes: ReadonlyMap<string, URL>) {
   if (scope === readGatewayUsageScope()) inventory = { scope, routes };

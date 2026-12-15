@@ -1,4 +1,6 @@
-import { inferenceErrorTransportMetadata } from "@openwork/types/den/inference";
+import { GATEWAY_QUOTA_ADAPTER, inferenceErrorTransportMetadata, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
+import { readGatewayUsageScope } from "./gateway-usage-scope";
+import { resolveDenBaseUrls } from "./den";
 import { PLUGIN_AGENT_PREFIX, PLUGIN_AGENT_RPC } from "@openwork/types/plugin-agents";
 import { readAgentForm, type AgentForm } from "@openwork/types/agent-form";
 import type {
@@ -1282,6 +1284,28 @@ function mapDefaultModels(value: unknown): Record<string, string> {
   return defaults;
 }
 
+export function readManagedGatewayUrl(value: string): URL | null {
+  try {
+    const url = new URL(value);
+    return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password ? url : null;
+  } catch { return null; }
+}
+
+type VerifiedBridgeRoute = { scope: ReturnType<typeof readGatewayUsageScope>; route: URL; requestUrl: string };
+const bridgeRoutes = new WeakMap<object, VerifiedBridgeRoute>();
+
+export function rememberVerifiedGatewayBridge(error: object, binding: VerifiedBridgeRoute) {
+  if (binding.scope === readGatewayUsageScope()) bridgeRoutes.set(error, binding);
+}
+
+export function readVerifiedGatewayBridge(error: unknown): VerifiedBridgeRoute | undefined {
+  const binding = error && typeof error === "object" ? bridgeRoutes.get(error) : undefined;
+  return binding?.scope === readGatewayUsageScope() ? binding : undefined;
+}
+
+type BudgetReceipt = { providerId: string; url: string; mac: string; nonce: string };
+const budgetReceipts = new WeakMap<object, BudgetReceipt>();
+
 export function mapV2SessionError(value: unknown): UnknownError | ApiError {
   const data = readRecord(value, "data") ?? value;
   const reportedStatus = readNumber(data, "statusCode") ?? readNumber(data, "status");
@@ -1297,10 +1321,39 @@ export function mapV2SessionError(value: unknown): UnknownError | ApiError {
     for (const [key, header] of Object.entries(rawHeaders ?? {})) {
       if (typeof header === "string") responseHeaders[key] = header;
     }
-    return { name: "APIError", data: {
-      message: errorMessage(data), statusCode, responseBody, responseHeaders, ...(Object.keys(metadata).length ? { metadata } : {}),
+    let body = responseBody;
+    let receipt: BudgetReceipt | undefined;
+    if (statusCode === 429 && body && body.length <= 16_384 && body.includes('"openwork_transport"')) {
+      try {
+        const parsed: unknown = JSON.parse(body);
+        if (isRecord(parsed) && "openwork_transport" in parsed) {
+          const { openwork_transport: transport, ...rest } = parsed;
+          const quota = readRecord(rest, "error");
+          if (isRecord(transport) && quota?.code === PROVIDER_BUDGET_ERROR_CODE && quota.type === "usage_limit_error"
+            && quota.source === "openwork_gateway" && quota.adapter === GATEWAY_QUOTA_ADAPTER && quota.provider_id === transport.providerId
+            && typeof transport.url === "string" && transport.url.length <= 1024 && typeof transport.mac === "string"
+            && /^[a-f0-9]{64}$/.test(transport.mac) && typeof transport.nonce === "string" && /^[a-f0-9]{24}$/.test(transport.nonce)
+            && typeof transport.providerId === "string") {
+            receipt = { providerId: transport.providerId, url: transport.url, mac: transport.mac, nonce: transport.nonce };
+          }
+          body = JSON.stringify(rest);
+        }
+      } catch {}
+    }
+    const mapped: ApiError = { name: "APIError", data: {
+      message: errorMessage(data), statusCode, responseBody: body, responseHeaders, ...(Object.keys(metadata).length ? { metadata } : {}),
       isRetryable: isRecord(data) && data.isRetryable === true,
     } };
+    if (receipt && Object.entries(responseHeaders).every(([name, value]) => {
+      switch (name.toLowerCase()) {
+        case "retry-after": return false;
+        case "x-openwork-error-code": return value === PROVIDER_BUDGET_ERROR_CODE;
+        case "x-openwork-usage-state": return value === "blocked";
+        case "x-should-retry": return value === "false";
+        default: return true;
+      }
+    })) budgetReceipts.set(mapped, receipt);
+    return mapped;
   }
   return { name: "UnknownError", data: { message: errorMessage(value) } };
 }
@@ -2108,6 +2161,7 @@ function translateV2Events(
   taskSessions: TaskSessionAssociations,
   directory?: string,
   onCatalogChanged?: (directory: string | undefined, reason?: "native") => void,
+  verifyBudgetReceipt?: (sessionID: string, error: unknown, signal?: AbortSignal) => Promise<void>,
 ): AsyncGenerator<OpencodeEvent> {
   const reader = response.body?.getReader();
   const decoder = new TextDecoder();
@@ -2222,6 +2276,12 @@ function translateV2Events(
           const translated = translateV2Event(event, state);
           if (!translated) continue;
           for (const item of translated) {
+            if (item.type === "session.execution.failed" && isRecord(item.properties)) {
+              const sessionId = readSessionID(item.properties);
+              if (sessionId && item.properties.error && typeof item.properties.error === "object" && budgetReceipts.has(item.properties.error)) {
+                await verifyBudgetReceipt?.(sessionId, item.properties.error, signal);
+              }
+            }
             if (stopped) return;
             if (item.type === "session.deleted") {
               const sessionID = readString(item.properties, "sessionID");
@@ -2411,6 +2471,42 @@ export function createClientV2(
   const taskSessions = taskSessionAssociations(baseUrl);
   const permissionSessionByRequestID = new Map<string, string>();
   const questionFormsByID = new Map<string, NonNullable<ReturnType<typeof mapV2Question>>>();
+  const workspaceMount = /\/workspace\/[^/]+\/opencode2$/.test(baseUrl) ? parseOpenworkWorkspaceIdFromUrl(baseUrl) : null;
+
+  const verifyBudgetReceipt = async (sessionId: string, error: unknown, signal?: AbortSignal) => {
+    if (!workspaceMount || !auth.token || !error || typeof error !== "object") return;
+    const receipt = budgetReceipts.get(error);
+    if (!receipt || !/^ses_[A-Za-z0-9_-]{1,128}$/.test(sessionId)) return;
+    const scope = readGatewayUsageScope();
+    if (!scope.token || !scope.organizationId) return;
+    const expectedApiBase = resolveDenBaseUrls(scope).apiBaseUrl;
+    try {
+      const deadline = AbortSignal.timeout(2500);
+      const encoder = new TextEncoder();
+      const key = await crypto.subtle.importKey("raw", encoder.encode(scope.token), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+      const proof = await crypto.subtle.sign("HMAC", key, encoder.encode(`provider-budget-scope:${receipt.mac}`));
+      const scopeProof = Array.from(new Uint8Array(proof), byte => byte.toString(16).padStart(2, "0")).join("");
+      if (scope !== readGatewayUsageScope()) return;
+      const verifyUrl = `${baseUrl.slice(0, -"opencode2".length)}v2-provider-budget-transport/${encodeURIComponent(sessionId)}`;
+      const response = await fetchImpl(new Request(verifyUrl, {
+        method: "POST", redirect: "error", headers: { Authorization: `Bearer ${auth.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ receipt, scopeProof }), signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+      }));
+      if (!response.ok) return;
+      const binding: unknown = await response.json();
+      if (!isRecord(binding) || binding.workspaceId !== workspaceMount || binding.organizationId !== scope.organizationId
+        || binding.apiBaseUrl !== expectedApiBase || typeof binding.route !== "string" || typeof binding.url !== "string"
+        || binding.url !== receipt.url || signal?.aborted || deadline.aborted) return;
+      const route = readManagedGatewayUrl(binding.route);
+      if (!route || route.protocol !== "http:" || route.hostname !== "127.0.0.1" || !route.port || route.search || route.hash
+        || route.pathname !== `/api/v1/providers/${receipt.providerId}` || !binding.url.startsWith(`${route.href}/`)) return;
+      rememberVerifiedGatewayBridge(error, { scope, route, requestUrl: binding.url });
+    } catch {}
+  };
+
+  const verifyMessageBudgetReceipt = (message: V2MappedMessage, signal?: AbortSignal) => {
+    if ("error" in message.info) return verifyBudgetReceipt(message.info.sessionID, message.info.error, signal);
+  };
 
   const request = async (
     method: string,
@@ -2801,7 +2897,10 @@ export function createClientV2(
       );
       if (!result.response.ok) return failedResult(result);
       const mapped = mapV2Message(responseData(result.payload), parameters.sessionID, taskSessions);
-      if (mapped) return successfulResult(result, mapped);
+      if (mapped) {
+        await verifyMessageBudgetReceipt(mapped, options?.signal);
+        return successfulResult(result, mapped);
+      }
       return failedResult({ ...result, payload: { name: "InvalidV2MessageResponse" } });
     },
     messages: async (
@@ -2844,10 +2943,13 @@ export function createClientV2(
         if (typeof next === "string" && seen.has(next)) {
           return failedResult({ ...result, payload: { name: "InvalidV2MessagePageResponse", message: "Session history pagination cursor did not advance." } });
         }
-        data.push(...items.flatMap((item) => {
+        const page = items.flatMap((item) => {
           const mapped = mapV2Message(item, parameters.sessionID, taskSessions);
           return mapped ? [mapped] : [];
-        }));
+        });
+        await Promise.all(page.map(message => verifyMessageBudgetReceipt(message, options?.signal)));
+        options?.signal?.throwIfAborted();
+        data.push(...page);
         if (limit !== undefined) {
           return {
             ...successfulResult(result, hasCursor ? data.toReversed() : data),
@@ -3327,7 +3429,7 @@ export function createClientV2(
           stream: translateV2Events(response, options?.signal, async (sessionID, signal) => {
             const result = await request("GET", `/api/session/${encodeURIComponent(sessionID)}`, undefined, signal);
             return result.response.ok ? mapV2Session(result.payload, undefined) : null;
-          }, taskSessions, directory, (eventDirectory, reason) => dispatchProviderCatalogChanged({ baseUrl, directory: eventDirectory ?? directory, ...(reason ? { reason } : {}) })),
+          }, taskSessions, directory, (eventDirectory, reason) => dispatchProviderCatalogChanged({ baseUrl, directory: eventDirectory ?? directory, ...(reason ? { reason } : {}) }), verifyBudgetReceipt),
         };
       },
     },

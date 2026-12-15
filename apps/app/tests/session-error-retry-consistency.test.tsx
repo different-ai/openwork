@@ -9,6 +9,7 @@ import { GATEWAY_USAGE_LIMIT_MESSAGE, gatewayUsageLimitResponse, type GatewayUsa
 import { GATEWAY_QUOTA_ADAPTER, OPENWORK_MODELS_ALLOWANCE_MESSAGE, PROVIDER_BUDGET_ERROR_CODE, PROVIDER_BUDGET_ERROR_MESSAGE } from "@openwork/types/den/inference";
 import { readGatewayUsageScope } from "../src/app/lib/gateway-usage-scope";
 import { rememberManagedGatewayProviders } from "../src/react-app/domains/connections/provider-auth/managed-gateway-registration";
+import { rememberVerifiedGatewayBridge } from "../src/react-app/infra/managed-gateway-routes";
 import { gatewayUsageNoticeCoverage, gatewayUsageNoticeState } from "../src/react-app/domains/cloud/gateway-usage-state";
 import { routeSessionRetry } from "../src/react-app/domains/session/surface/session-retry-routing";
 import { interruptedTaskRecoveryPrompt, presentOpencodeSessionError, type OpencodeSessionErrorKind } from "../src/react-app/domains/session/sync/session-error";
@@ -349,6 +350,42 @@ test("a foreign-origin denial with a reserved-shaped provider ID and every marke
   expect(classifyManagedBudget(mapped).recoveryPrompt).toBe(interruptedTaskRecoveryPrompt);
 });
 
+
+test("a verified V2 bridge never makes conflicting native transport evidence trusted", () => {
+  const route = new URL(`http://127.0.0.1:49217/api/v1/providers/${gatewayModel.providerID}`);
+  const requestUrl = `${route.href}/chat/completions`;
+  const tokenKey = "openwork.den.authToken";
+  const orgKey = "openwork.den.activeOrgId";
+  const token = localStorage.getItem(tokenKey);
+  const org = localStorage.getItem(orgKey);
+  localStorage.setItem(tokenKey, "fixture-token");
+  localStorage.setItem(orgKey, "org_fixture");
+  const scope = readGatewayUsageScope();
+  rememberManagedGatewayProviders(scope, [{ id: gatewayModel.providerID, source: "openwork_gateway", credentialStatus: "ready", gatewayBaseUrl: trustedGatewayBase }]);
+  const classify = (error: unknown) => presentOpencodeSessionError(error, undefined, gatewayModel).kind;
+  try {
+    const missing = apiError(429, "Provider request rejected", providerBudgetBody);
+    expect(classify(missing)).toBe("rate-limited");
+    rememberVerifiedGatewayBridge(missing, { scope, route, requestUrl });
+    expect(classify(missing)).toBe("provider-budget-exceeded");
+    for (const metadata of [
+      { url: requestUrl.replace(":49217/", ":49218/") },
+      { url: requestUrl.replace("/chat/completions", "/responses") },
+      { origin: new URL(trustedGatewayBase).origin },
+    ]) {
+      const conflicting = { ...missing, data: { ...missing.data, metadata } };
+      rememberVerifiedGatewayBridge(conflicting, { scope, route, requestUrl });
+      expect(classify(conflicting)).toBe("rate-limited");
+    }
+    localStorage.setItem(tokenKey, "rotated-fixture-token");
+    expect(classify(missing)).toBe("rate-limited");
+    localStorage.removeItem(tokenKey);
+    expect(classify(missing)).toBe("rate-limited");
+  } finally {
+    if (token === null) localStorage.removeItem(tokenKey); else localStorage.setItem(tokenKey, token);
+    if (org === null) localStorage.removeItem(orgKey); else localStorage.setItem(orgKey, org);
+  }
+});
 
 test("V2 rejects a foreign request URL even without a response URL", async () => {
   const { mapV2SessionError } = await import("../src/app/lib/opencode-v2-adapter");

@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import type { UIMessage } from "ai";
 import { replyModelFromInfo } from "./reply-model";
+import { readGatewayUsageScope } from "@/app/lib/gateway-usage-scope";
 import type { FilePart, Part, TextPart, ToolPart } from "@opencode-ai/sdk/v2/client";
 
 import type { OpenworkSessionSnapshot } from "../../../../app/lib/openwork-server";
@@ -161,15 +162,22 @@ export function textPartToUIPart(part: TextPart): UIMessage["parts"][number] | n
 }
 
 type SnapshotMessages = OpenworkSessionSnapshot["messages"];
-const snapshotMessagesCache = new WeakMap<SnapshotMessages, UIMessage[]>();
-const snapshotMessageCache = new WeakMap<SnapshotMessages[number], UIMessage[]>();
+type SnapshotProjection = { messages: UIMessage[]; scopeGeneration?: number };
+const snapshotMessagesCache = new WeakMap<SnapshotMessages, SnapshotProjection>();
+const snapshotMessageCache = new WeakMap<SnapshotMessages[number], SnapshotProjection>();
 
 export function snapshotToUIMessages(snapshot: Pick<OpenworkSessionSnapshot, "messages">): UIMessage[] {
+  let scopeGeneration: number | undefined;
+  const generation = () => scopeGeneration ??= readGatewayUsageScope().generation;
   const cached = snapshotMessagesCache.get(snapshot.messages);
-  if (cached) return cached;
+  if (cached && (cached.scopeGeneration === undefined || cached.scopeGeneration === generation())) return cached.messages;
+  let includesError = false;
   const messages = snapshot.messages.flatMap((message) => {
     const cachedMessage = snapshotMessageCache.get(message);
-    if (cachedMessage) return cachedMessage;
+    if (cachedMessage && (cachedMessage.scopeGeneration === undefined || cachedMessage.scopeGeneration === generation())) {
+      includesError ||= cachedMessage.scopeGeneration !== undefined;
+      return cachedMessage.messages;
+    }
     const created = message.info.time?.created;
     const time = message.info.time;
     const completed = time && "completed" in time ? time.completed : undefined;
@@ -221,12 +229,13 @@ export function snapshotToUIMessages(snapshot: Pick<OpenworkSessionSnapshot, "me
     const error = message.info.role === "assistant" && "error" in message.info ? message.info.error : undefined;
     let result: UIMessage[] = [uiMessage];
     if (error) {
+      includesError = true;
       const errorMessage = createSessionErrorUIMessage(message.info.id, presentOpencodeSessionError(error, undefined, replyModel), { created });
       result = uiMessage.parts.length > 0 ? [uiMessage, errorMessage] : [errorMessage];
     }
-    snapshotMessageCache.set(message, result);
+    snapshotMessageCache.set(message, { messages: result, ...(error ? { scopeGeneration: generation() } : {}) });
     return result;
   });
-  snapshotMessagesCache.set(snapshot.messages, messages);
+  snapshotMessagesCache.set(snapshot.messages, { messages, ...(includesError ? { scopeGeneration: generation() } : {}) });
   return messages;
 }
