@@ -1,6 +1,10 @@
 import "./load-env.js"
-import { init } from "@sentry/hono/node"
-import { httpIntegration } from "@sentry/node"
+import * as fs from "node:fs"
+import * as http from "node:http"
+import * as https from "node:https"
+import { createSentryDelivery, observeSentryEncoding, sentryTransportProtocol } from "@openwork-ee/utils/observability"
+import { init, makeNodeTransport } from "@sentry/hono/node"
+import { flush, httpIntegration } from "@sentry/node"
 
 const dsn = process.env.SENTRY_DSN?.trim()
 const defaultTracesSampleRate = 0.01
@@ -67,9 +71,33 @@ function healthPath(urlPath: string) {
   return path === "/health" || path === "/ready"
 }
 
-if (dsn) {
+const delivery = dsn ? createSentryDelivery({
+  service: "gateway",
+  revision: process.env.RENDER_GIT_COMMIT,
+  now: () => performance.now(),
+  write: (line) => fs.writeSync(2, line + "\n"),
+}) : undefined
+
+if (dsn && delivery) {
+  type TransportOptions = Parameters<typeof makeNodeTransport>[0]
+  const transport = (options: TransportOptions): ReturnType<typeof makeNodeTransport> => {
+    const protocol = options.httpModule ? undefined : sentryTransportProtocol(options.url)
+    if (!protocol) return delivery.wrap(makeNodeTransport(options))
+
+    const nativeModule = protocol === "https:" ? https : http
+    const adapter: NonNullable<TransportOptions["httpModule"]> = {
+      request(opts, callback) {
+        observeSentryEncoding(opts)
+        if (typeof opts === "string" || opts instanceof URL) return nativeModule.request(opts, callback)
+        return nativeModule.request(opts, callback)
+      },
+    }
+    return delivery.wrap(makeNodeTransport({ ...options, httpModule: adapter }))
+  }
+
   init({
     dsn,
+    transport,
     tracesSampleRate: sentryTracesSampleRate,
     enableLogs: sentryLogLevel !== "off",
     sendDefaultPii: false,
@@ -93,4 +121,10 @@ if (dsn) {
       ]
     },
   })
+}
+
+// The --import preload and server import resolve to the same ESM URL and share delivery state.
+export async function flushSentryForShutdown(timeoutMs: number): Promise<boolean> {
+  if (!delivery) return flush(timeoutMs)
+  return delivery.observeShutdown("flush", timeoutMs, () => flush(timeoutMs))
 }

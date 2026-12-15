@@ -1,3 +1,7 @@
+import * as fs from "node:fs"
+import * as http from "node:http"
+import * as https from "node:https"
+import { createSentryDelivery, observeSentryEncoding, sentryTransportProtocol } from "@openwork-ee/utils/observability"
 import type { Context, Env, Hono, MiddlewareHandler } from "hono"
 import type { JsonObject, ObservabilityBackend, ObservabilityConfig, StructuredLogLevel } from "@openwork-ee/utils/observability"
 import { observabilityConfig } from "./config.js"
@@ -557,6 +561,28 @@ async function startSentry(state: RuntimeState) {
   }
 
   const Sentry = await import("@sentry/hono/node")
+  const delivery = createSentryDelivery({
+    service: "den-api",
+    revision: process.env.RENDER_GIT_COMMIT,
+    now: () => performance.now(),
+    write: (line) => fs.writeSync(2, line + "\n"),
+  })
+  type TransportOptions = Parameters<typeof Sentry.makeNodeTransport>[0]
+  function transport(options: TransportOptions): ReturnType<typeof Sentry.makeNodeTransport> {
+    const protocol = options.httpModule ? undefined : sentryTransportProtocol(options.url)
+    if (!protocol) return delivery.wrap(Sentry.makeNodeTransport(options))
+
+    const nativeModule = protocol === "https:" ? https : http
+    const adapter: NonNullable<TransportOptions["httpModule"]> = {
+      request(opts, callback) {
+        observeSentryEncoding(opts)
+        if (typeof opts === "string" || opts instanceof URL) return nativeModule.request(opts, callback)
+        return nativeModule.request(opts, callback)
+      },
+    }
+    return delivery.wrap(Sentry.makeNodeTransport({ ...options, httpModule: adapter }))
+  }
+
   const release = observabilityConfig.sentryBuild.values.SENTRY_RELEASE
   const environment = observabilityConfig.sentryBuild.values.SENTRY_ENVIRONMENT
   const dist = observabilityConfig.sentryBuild.values.SENTRY_DIST
@@ -565,6 +591,7 @@ async function startSentry(state: RuntimeState) {
 
   Sentry.init({
     dsn: observabilityConfig.sentry.dsn,
+    transport,
     tracesSampler: (context) => sampleScimDiagnosticTrace(context, baselineSampleRate),
     release,
     environment,
@@ -652,9 +679,8 @@ async function startSentry(state: RuntimeState) {
         return
     }
   }
-  state.shutdown = async () => {
-    await Sentry.close(2_000)
-  }
+  state.shutdown = () => delivery.observeShutdown("close", 2_000, () => Sentry.close(2_000))
+    .then(() => undefined)
   state.getTraceContext = () => {
     try {
       return parseSentryTraceHeader(Sentry.getTraceData()["sentry-trace"])

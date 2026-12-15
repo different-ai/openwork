@@ -499,3 +499,336 @@ export function createJsonStdoutLogger(options: JsonStdoutLoggerOptions): JsonSt
     }),
   }
 }
+
+type SentryService = "den-api" | "gateway"
+type SentrySizeBucket = "<=32KiB" | ">32KiB" | "unknown"
+type SentryProbe = { bucket: SentrySizeBucket }
+type SentryPort<E, R> = {
+  send(envelope: E): PromiseLike<R>
+  flush(timeout?: number): PromiseLike<boolean>
+}
+
+const sentryCategoryOrder = ["error", "trace_metric", "transaction", "log", "client_report", "span", "session", "other"] as const
+type SentryCategory = typeof sentryCategoryOrder[number]
+type SentryStatusClass = "2xx" | "413" | "429" | "4xx" | "5xx" | "none"
+type SentryOutcome = "accepted" | "http_error" | "transport_rejected" | "missing_status"
+type SentryShutdownCall = "close" | "flush"
+type SentryShutdownResult = "complete" | "incomplete" | "rejected"
+
+const sentryErrorCodes = [
+  "ENOTFOUND", "EAI_AGAIN", "EAI_FAIL", "ETIMEDOUT", "ECONNRESET", "ECONNREFUSED",
+  "ECONNABORTED", "EHOSTUNREACH", "ENETUNREACH", "EADDRNOTAVAIL", "EPIPE", "EPROTO",
+  "ERR_SOCKET_CLOSED", "ABORT_ERR", "ERR_TLS_CERT_ALTNAME_INVALID",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT",
+] as const
+type SentryErrorCode = typeof sentryErrorCodes[number] | "ERR_TLS_OTHER" | "ERR_SSL_OTHER" | "unknown"
+type SentryErrorSyscall = "connect" | "read" | "write" | "getaddrinfo" | "none" | "other"
+
+let currentProbe: SentryProbe | undefined
+
+export function sentryTransportProtocol(url: string): "http:" | "https:" | undefined {
+  try {
+    const { protocol } = new URL(url)
+    if (protocol === "http:" || protocol === "https:") return protocol
+  } catch {
+    // Leave invalid URLs to the SDK, unchanged.
+  }
+}
+
+function isPlainObject(value: unknown): value is object {
+  if (typeof value !== "object" || value === null) return false
+  const prototype: unknown = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
+}
+
+function classifySentryEncoding(options: unknown): SentrySizeBucket {
+  try {
+    if (!isPlainObject(options) || !("headers" in options)) return "unknown"
+    const headers = options.headers
+    if (!isPlainObject(headers)) return "unknown"
+    if (!("content-encoding" in headers)) return "<=32KiB"
+    // The SDK tests serialized request.body.length > 32768 (JS length for strings), not compressed bytes.
+    return headers["content-encoding"] === "gzip" ? ">32KiB" : "unknown"
+  } catch {
+    return "unknown"
+  }
+}
+
+export function observeSentryEncoding(options: unknown): void {
+  const probe = currentProbe
+  if (probe) probe.bucket = classifySentryEncoding(options)
+}
+
+function safeRevision(revision: string | undefined): string {
+  return typeof revision === "string" && revision.length === 40 && !/[^0-9a-f]/i.test(revision)
+    ? revision.slice(0, 12).toLowerCase()
+    : "unknown"
+}
+
+function sentryCategory(items: readonly unknown[], index: number): SentryCategory {
+  try {
+    const item = items[index]
+    const header: unknown = Array.isArray(item) ? item[0] : undefined
+    if (typeof header !== "object" || header === null || !("type" in header)) return "other"
+    const type = header.type
+    return sentryCategoryOrder.find((category) => type === (category === "error" ? "event" : category)) ?? "other"
+  } catch {
+    return "other"
+  }
+}
+
+function sentryCategories(envelope: unknown): SentryCategory[] {
+  const seen = new Set<SentryCategory>()
+  try {
+    const items: unknown = Array.isArray(envelope) ? envelope[1] : undefined
+    if (!Array.isArray(items)) return ["other"]
+    const length = items.length
+    if (!Number.isSafeInteger(length) || length <= 0) return ["other"]
+    if (length > 64) seen.add("other")
+    for (let i = 0; i < Math.min(64, length); i++) seen.add(sentryCategory(items, i))
+  } catch {
+    seen.add("other")
+  }
+  return sentryCategoryOrder.filter((category) => seen.has(category))
+}
+
+function classifySentryResponse(response: { statusCode?: number }): [SentryOutcome, SentryStatusClass] {
+  let status: unknown
+  try {
+    status = response?.statusCode
+  } catch {
+    return ["missing_status", "none"]
+  }
+  if (typeof status !== "number" || !Number.isInteger(status) || status < 100 || status >= 600) return ["missing_status", "none"]
+  if (status >= 200 && status < 300) return ["accepted", "2xx"]
+  if (status === 413) return ["http_error", "413"]
+  if (status === 429) return ["http_error", "429"]
+  if (status >= 500) return ["http_error", "5xx"]
+  if (status >= 400) return ["http_error", "4xx"]
+  return ["http_error", "none"]
+}
+
+function classifySentryFailure(reason: unknown): [SentryErrorCode, SentryErrorSyscall] {
+  let errorCode: SentryErrorCode = "unknown"
+  let syscall: SentryErrorSyscall = "none"
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(reason, "code")
+    const code: unknown = descriptor && Object.hasOwn(descriptor, "value") ? descriptor.value : undefined
+    if (typeof code === "string") {
+      const exact = sentryErrorCodes.find((candidate) => candidate === code)
+      if (exact) errorCode = exact
+      else if (code.startsWith("ERR_TLS_")) errorCode = "ERR_TLS_OTHER"
+      else if (code.startsWith("ERR_SSL_")) errorCode = "ERR_SSL_OTHER"
+    }
+  } catch {
+    // A rejection may be a primitive or a Proxy with throwing traps.
+  }
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(reason, "syscall")
+    if (descriptor && Object.hasOwn(descriptor, "value")) {
+      const value: unknown = descriptor.value
+      syscall = value === "connect" || value === "read" || value === "write" || value === "getaddrinfo" ? value : "other"
+    }
+  } catch {
+    // Read independently so a bad code descriptor cannot hide a valid syscall.
+  }
+  return [errorCode, syscall]
+}
+
+function sentryTiming(value: number): number {
+  return Number.isNaN(value) ? 0 : Math.min(2_147_483_647, Math.max(0, Math.floor(value)))
+}
+
+function sentryWindowCounters() {
+  return {
+    sends: 0,
+    accepted: 0,
+    http_error: 0,
+    transport_rejected: 0,
+    missing_status: 0,
+    gt32k_sends: 0,
+    gt32k_rejected: 0,
+    le32k_sends: 0,
+    le32k_rejected: 0,
+    unknown_size_sends: 0,
+    lines_suppressed: 0,
+  }
+}
+
+export function createSentryDelivery({ service, revision: rawRevision, now, write }: {
+  service: SentryService
+  revision?: string
+  now: () => number
+  write: (line: string) => void
+}) {
+  const revision = safeRevision(rawRevision)
+  let lastTime = 0
+  function clock() {
+    try {
+      const value = now()
+      if (Number.isFinite(value) && value >= lastTime) lastTime = value
+    } catch {
+      // Keep the last good monotonic time.
+    }
+    return lastTime
+  }
+
+  let windowStart = clock()
+  let counters = sentryWindowCounters()
+  let detailStart = windowStart
+  let detailLines = 0
+  let shuttingDown = false
+  let writing = false
+
+  function emit(row: object) {
+    if (writing) return
+    writing = true
+    try {
+      write(JSON.stringify(row))
+    } catch {
+      // Losing telemetry must not change delivery.
+    } finally {
+      writing = false
+    }
+  }
+
+  function emitWindow(at: number) {
+    const previous = counters
+    const windowSeconds = sentryTiming((at - windowStart) / 1_000)
+    counters = sentryWindowCounters()
+    windowStart = at
+    emit({
+      event: "sentry_transport_window",
+      service,
+      revision,
+      window_s: windowSeconds,
+      sends: previous.sends,
+      accepted: previous.accepted,
+      http_error: previous.http_error,
+      transport_rejected: previous.transport_rejected,
+      missing_status: previous.missing_status,
+      gt32k_sends: previous.gt32k_sends,
+      gt32k_rejected: previous.gt32k_rejected,
+      le32k_sends: previous.le32k_sends,
+      le32k_rejected: previous.le32k_rejected,
+      unknown_size_sends: previous.unknown_size_sends,
+      lines_suppressed: previous.lines_suppressed,
+    })
+  }
+
+  type Context = { start: number; categories: SentryCategory[] }
+  function observe(context: Context, bucket: SentrySizeBucket, classify: () => [SentryOutcome, SentryStatusClass, SentryErrorCode, SentryErrorSyscall]) {
+    try {
+      const at = clock()
+      const shuttingDownAtSettlement = shuttingDown
+      const [outcome, statusClass, errorCode, syscall] = classify()
+      if (at - windowStart >= 900_000) emitWindow(at)
+      if (counters.sends === Number.MAX_SAFE_INTEGER) return
+      counters.sends++
+      counters[outcome]++
+      if (bucket === ">32KiB") {
+        counters.gt32k_sends++
+        if (outcome === "transport_rejected") counters.gt32k_rejected++
+      } else if (bucket === "<=32KiB") {
+        counters.le32k_sends++
+        if (outcome === "transport_rejected") counters.le32k_rejected++
+      } else {
+        counters.unknown_size_sends++
+      }
+      if (outcome === "accepted") return
+      if (at - detailStart >= 60_000) {
+        detailStart = at
+        detailLines = 0
+      }
+      if (detailLines >= 10 || writing) {
+        counters.lines_suppressed++
+        return
+      }
+      detailLines++
+      emit({
+        event: "sentry_transport_send",
+        service,
+        revision,
+        outcome,
+        status_class: statusClass,
+        envelope_categories: context.categories,
+        error_code: errorCode,
+        error_syscall: syscall,
+        payload_size_bucket: bucket,
+        duration_ms: sentryTiming(at - context.start),
+        shutting_down: shuttingDownAtSettlement,
+      })
+    } catch {
+      // An observer failure must not change the SDK response or thrown reason.
+    }
+  }
+
+  function observeRejected(context: Context, bucket: SentrySizeBucket, reason: unknown) {
+    observe(context, bucket, () => ["transport_rejected", "none", ...classifySentryFailure(reason)])
+  }
+
+  function observeShutdownResult(call: SentryShutdownCall, timeoutMs: number, result: SentryShutdownResult, start: number) {
+    const at = clock()
+    const duration = sentryTiming(at - start)
+    emitWindow(at)
+    emit({
+      event: "sentry_shutdown_flush",
+      service,
+      revision,
+      sdk_call: call,
+      timeout_ms: sentryTiming(timeoutMs),
+      result,
+      duration_ms: duration,
+    })
+  }
+
+  return {
+    wrap<E, R extends { statusCode?: number }>(inner: SentryPort<E, R>): SentryPort<E, R> {
+      return {
+        send(envelope) {
+          const context = { start: clock(), categories: sentryCategories(envelope) }
+          const probe: SentryProbe = { bucket: "unknown" }
+          const previous = currentProbe
+          let pending: PromiseLike<R>
+          try {
+            currentProbe = probe
+            try {
+              pending = inner.send(envelope)
+            } finally {
+              currentProbe = previous
+            }
+          } catch (reason) {
+            observeRejected(context, probe.bucket, reason)
+            throw reason
+          }
+          const bucket = probe.bucket
+          return pending.then(
+            (response) => {
+              observe(context, bucket, () => [...classifySentryResponse(response), "unknown", "none"])
+              return response
+            },
+            (reason) => {
+              observeRejected(context, bucket, reason)
+              throw reason
+            },
+          )
+        },
+        flush: (...args) => inner.flush(...args),
+      }
+    },
+    async observeShutdown(call: SentryShutdownCall, timeoutMs: number, run: () => PromiseLike<boolean>): Promise<boolean> {
+      shuttingDown = true
+      const start = clock()
+      let complete: boolean
+      try {
+        complete = await run()
+      } catch (reason) {
+        observeShutdownResult(call, timeoutMs, "rejected", start)
+        throw reason
+      }
+      observeShutdownResult(call, timeoutMs, complete ? "complete" : "incomplete", start)
+      return complete
+    },
+    snapshot: (): Readonly<ReturnType<typeof sentryWindowCounters>> => ({ ...counters }),
+  }
+}
