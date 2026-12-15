@@ -110,13 +110,41 @@ function isFile(file) {
   return existsSync(file) && statSync(file).isFile()
 }
 
-function sourceFiles(dir) {
+function sourceFiles(dir, matches = (name) => SOURCE.test(name) && !name.endsWith(".d.ts")) {
   if (!existsSync(dir)) return []
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const entryPath = path.join(dir, entry.name)
-    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : sourceFiles(entryPath)
-    return SOURCE.test(entry.name) && !entry.name.endsWith(".d.ts") ? [entryPath] : []
+    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : sourceFiles(entryPath, matches)
+    return matches(entry.name) ? [entryPath] : []
   })
+}
+
+const bundledBridgeImports = {
+  "opencode-v2-background-questions.ts": ["openwork-agent-questions"],
+  "opencode-v2-browser-bridge.ts": ["openwork-chrome-devtools", "openwork-computer-use"],
+  "opencode-v2-context-bridge.ts": ["openwork-extensions-preview", "openwork-read-transport", "drive-file-tools", "openwork-session-groups", "openwork-agent-questions"],
+  "opencode-v2-private-values-bridge.ts": ["openwork-ui-bridge"],
+  "opencode-v2-read-adapter.ts": ["session-activity"],
+}
+
+export function checkPackagedServerImports({ root = repoRoot, ts = loadTypeScript(root) } = {}) {
+  const src = path.join(root, "apps/server/src")
+  const plugins = path.join(src, "opencode-plugins")
+  const inPlugins = (file) => file === plugins || file.startsWith(`${plugins}${path.sep}`)
+  const problems = []
+  for (const file of sourceFiles(src, (name) => /\.[cm]?[jt]sx?$/.test(name)).sort()) {
+    if (inPlugins(file)) continue
+    const grandfathered = new Set((bundledBridgeImports[path.relative(src, file)] ?? []).map((name) => `./opencode-plugins/${name}.js`))
+    const text = readFileSync(file, "utf8")
+    for (const { fileName, pos } of ts.preProcessFile(text, true, true).importedFiles) {
+      if (!/^\.\.?\//.test(fileName) || !inPlugins(path.resolve(path.dirname(file), fileName))) continue
+      if (grandfathered.delete(fileName)) continue
+      const line = text.slice(0, pos).split("\n").length
+      const location = path.relative(root, file).split(path.sep).join("/")
+      problems.push(`${location}:${line} imports "${fileName}". Desktop packages opencode-plugins outside app.asar; move shared code outside opencode-plugins.`)
+    }
+  }
+  return problems
 }
 
 function hasModifier(ts, node, kind) {
@@ -354,10 +382,12 @@ function main(argv) {
     for (const result of results) console.log(`${result.service}\n${result.entries.map((entry) => `  ${entry}`).join("\n")}`)
     return
   }
-  if (results.some((result) => result.problems.length > 0)) {
-    console.error(formatProblems(results))
-    process.exit(1)
-  }
+  const packagedProblems = checkPackagedServerImports({ ts })
+  const sourceProblems = results.some((result) => result.problems.length > 0)
+  if (sourceProblems) console.error(formatProblems(results))
+  if (packagedProblems.length > 0) console.error(packagedProblems.join("\n"))
+  if (sourceProblems || packagedProblems.length > 0) process.exit(1)
+  console.log("apps/server: 0 forbidden imports into standalone opencode-plugins.")
   for (const result of results) console.log(`${result.service}: ${result.entries.length} source-served workspace import(s), ${result.files} file(s) checked.`)
 }
 
