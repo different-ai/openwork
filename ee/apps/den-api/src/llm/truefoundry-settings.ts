@@ -3,7 +3,7 @@ import { BUDGET_AUTHORITIES } from "@openwork/types/den/inference"
 import { z } from "zod"
 import { and, eq, inArray, isNull, or } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, GatewayProviderCredentialTable, GatewayProviderTable, GatewayTrueFoundryUserTable, GatewayUsageAssignmentTable, GatewayUsageLimitTable, GatewayUsagePolicyTable, MemberTable } from "@openwork-ee/den-db/schema"
-import { TRUEFOUNDRY_ADMIN_CREDENTIAL_SUBJECT, TRUEFOUNDRY_DOC_URL, TRUEFOUNDRY_ENV, TRUEFOUNDRY_NPM, TRUEFOUNDRY_PROVIDER_ID, TRUEFOUNDRY_PROVIDER_NAME, isFreshTrueFoundryPricing, isTrueFoundryProviderId } from "@openwork-ee/gateway-catalog"
+import { TRUEFOUNDRY_ADMIN_CREDENTIAL_SUBJECT, TRUEFOUNDRY_DOC_URL, TRUEFOUNDRY_ENV, TRUEFOUNDRY_NPM, TRUEFOUNDRY_PROVIDER_ID, TRUEFOUNDRY_PROVIDER_NAME, hasUncheckedTrueFoundryPrivateRoutePricing, isFreshTrueFoundryPricing, isTrueFoundryAzure, isTrueFoundryProviderId, readTrueFoundryPrivateRates, readTrueFoundryPublicIdentity, splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog"
 import type { GatewayTrueFoundryAttentionReason, GatewayTrueFoundryModelPricing, GatewayTrueFoundryStatus } from "@openwork/types/den/gateway"
 import { servedTrueFoundryModel } from "./truefoundry-models.js"
 import type { GatewayTx } from "./gateway-matrix.js"
@@ -71,20 +71,32 @@ function upfrontRate(cost: unknown): UpfrontRate | null {
     reasoning: nonnegativeRate(cost.reasoning), contextTiers: contextTiers.sort((a, b) => a.above - b.above) }
 }
 
-function storedRate(config: Record<string, unknown>): { rate: UpfrontRate; source: "private_manifest" | "public_catalog" } | null {
-  const privateRate = Object.hasOwn(config, "privatePricing")
-  const raw = privateRate ? config.privatePricing : config
-  const rate = upfrontRate(isRecord(raw) ? raw.cost : undefined)
-  return rate ? { rate, source: privateRate ? "private_manifest" : "public_catalog" } : null
+function storedRate(config: Record<string, unknown>, modelId: string, route: boolean): { rate: UpfrontRate; source: "private_manifest" | "public_catalog" } | null {
+  if (config.pricingSource === "private_unsupported" || Object.hasOwn(config, "legacyPricingEvidence")) return null
+  if (Object.hasOwn(config, "privatePricing")) {
+    const rates = isRecord(config.privatePricing) ? readTrueFoundryPrivateRates(config.privatePricing.cost) : null
+    return rates ? { source: "private_manifest", rate: { input: rates.input, output: rates.output,
+      cacheRead: rates.cache_read ?? null, cacheWrite: rates.cache_write ?? null, reasoning: null, contextTiers: [] } } : null
+  }
+  if (config.pricingSource === "provider_manifest") return null
+  const identity = config.pricingIdentity
+  const needsIdentity = route || isTrueFoundryAzure(splitTrueFoundryModelId(modelId).account) || config.pricingProvenance === "integration" || identity != null
+  if (needsIdentity ? !readTrueFoundryPublicIdentity(identity) : config.pricingProvenance == null) return null
+  const rate = upfrontRate(config.cost)
+  return rate ? { rate, source: "public_catalog" } : null
 }
 
 export function trueFoundryPricingCoverage(settings: TrueFoundrySettings, now = Date.now()): GatewayTrueFoundryModelPricing[] {
   return trueFoundryUpstreamModels(settings).map(({ id: modelId, config }) => {
+    if (!settings.upstream) return { modelId, status: "unpriced", source: "none", freshness: "unknown", reason: "rate_missing" }
+    if (config.routePricingUnsupported === true || hasUncheckedTrueFoundryPrivateRoutePricing(config)) {
+      return { modelId, status: "unpriced", source: "none", freshness: "unknown", reason: "route_unverified" }
+    }
     const route = Object.hasOwn(config, "pricingTargets")
     const targets: unknown[] = Array.isArray(config.pricingTargets) ? config.pricingTargets : []
     const entries = route ? targets.filter((target) => isRecord(target) && typeof target.target === "string" && target.target.length > 0).filter(isRecord) : [config]
     const rates = entries.flatMap((entry) => {
-      const rate = storedRate(entry)
+      const rate = storedRate(entry, modelId, route)
       return rate ? [rate] : []
     })
     const first = rates[0]

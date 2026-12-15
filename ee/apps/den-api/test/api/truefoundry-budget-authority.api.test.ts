@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
+import { TRUEFOUNDRY_ROUTE_TARIFF_CHECK_VERSION } from "@openwork-ee/gateway-catalog"
 import { Hono } from "hono"
 import { gatewayMemberUsageResponseSchema } from "@openwork/types/den/gateway-member-usage"
 import { bootDen, field, list, startFakeHttpServer, summary, text } from "./harness.js"
@@ -87,7 +88,7 @@ const [{ client }, { registerProxyRoutes }, { updateRequestLogInDb }, gatewayDb,
 after(async () => { await gatewayDb.closeUsageWriteDatabase(); if ("end" in gatewayDb.client) await gatewayDb.client.end() })
 
 function assertNoPricingInternals(value: unknown) {
-  assert.doesNotMatch(JSON.stringify(value), /privatePricing|pricingVerifiedAt|pricingIdentity|pricingProvenance|pricingTargets|pricingAliases|privateTargetHistory|manifestCost|0\.0012345|1\.2345/)
+  assert.doesNotMatch(JSON.stringify(value), /privatePricing|pricingVerifiedAt|pricingIdentity|pricingProvenance|routeTariffCheckVersion|pricingTargets|pricingAliases|privateTargetHistory|manifestCost|0\.0012345|1\.2345/)
 }
 
 test("default hard limits, explicit budget delegation, and private settlement stay separate", async () => {
@@ -293,17 +294,18 @@ test("pricing coverage distinguishes free, cached, expired, unsupported and unif
   const { readTrueFoundrySettings, trueFoundryPricingCoverage } = await import("../../src/llm/truefoundry-settings.js")
   const now = Date.parse("2026-12-14T23:00:00.000Z")
   const rate = { input: 0, output: 0 }
+  const publicRate = { cost: rate, pricingIdentity: { provider: "openai", hint: "openai", nativeId: "fixture" } }
   const settings = readTrueFoundrySettings({ truefoundry: {
     version: 1, controlPlaneUrl: upstream.url, credentialSetId: "fixture", groups: {}, catalog: [],
     trackUsageCosts: false, lastSyncedAt: null, lastSyncError: null,
     upstream: [
-      { id: "free", config: { cost: rate } },
-      { id: "cached", config: { cost: rate, pricingDegraded: true, pricingVerifiedAt: now - 100 } },
-      { id: "expired", config: { cost: rate, pricingDegraded: true, pricingVerifiedAt: now - 86_400_000 } },
+      { id: "free", config: publicRate },
+      { id: "cached", config: { ...publicRate, pricingDegraded: true, pricingVerifiedAt: now - 100 } },
+      { id: "expired", config: { ...publicRate, pricingDegraded: true, pricingVerifiedAt: now - 86_400_000 } },
       { id: "unsupported", config: { pricingSource: "private_unsupported" } },
       { id: "missing", config: {} },
-      { id: "uniform", config: { pricingTargets: [{ target: "private-one", privatePricing: { cost: rate } }, { target: "public-two", cost: rate }] } },
-      { id: "unverified", config: { pricingTargets: [{ target: "private-one" }, { target: "public-two", cost: rate }] } },
+      { id: "uniform", config: { routeTariffCheckVersion: TRUEFOUNDRY_ROUTE_TARIFF_CHECK_VERSION, pricingTargets: [{ target: "private-one", privatePricing: { cost: rate } }, { target: "public-two", ...publicRate }] } },
+      { id: "unverified", config: { pricingTargets: [{ target: "private-one" }, { target: "public-two", ...publicRate }] } },
     ].map((entry) => ({ ...entry, name: entry.id })),
   } })
   assert.ok(settings)
@@ -327,16 +329,27 @@ test("admin priced status matches Gateway before traffic for wide, reordered, le
   const large = { tier: { type: "context", size: 2_500_000 }, input: 2, cache_read: 0.5 }
   const larger = { tier: { type: "context", size: 3_000_000 }, reasoning: 4 }
   const price = { input: 1, output: 1, reasoning: 1, cache_write: 1 }
-  const config = { cost: { ...price, tiers: [large, larger] } }
+  const identity = { provider: "openai", hint: "openai", nativeId: "fixture" }
+  const publicModel = (cost: object) => ({ cost, pricingIdentity: identity })
+  const config = publicModel({ ...price, tiers: [large, larger] })
   const route = (left: object, right: object) => ({ pricingTargets: [{ target: "left", ...left }, { target: "right", ...right }] })
+  const privateRate = { privatePricing: { cost: { input: 1, output: 1 } } }
+  const legacyPrivate = route(privateRate, publicModel({ input: 1, output: 1 }))
   const models = [
     { id: "direct", config, priced: true },
-    { id: "unequal-wide", config: route(config, { cost: { ...price, tiers: [{ ...large, input: 3 }, larger] } }), priced: false },
-    { id: "reordered", config: route(config, { privatePricing: { cost: { ...price, tiers: [larger, { ...large, reasoning: 1 }] } } }), priced: true },
-    { id: "legacy", config: route({ cost: { ...price, context_over_200k: { cache_read: 2 } } }, { cost: { ...price, tiers: [{ tier: { type: "context", size: 200_000 }, cache_read: 2 }] } }), priced: true },
+    { id: "unequal-wide", config: route(config, publicModel({ ...price, tiers: [{ ...large, input: 3 }, larger] })), priced: false },
+    { id: "reordered", config: route(config, publicModel({ ...price, tiers: [larger, { ...large, reasoning: 1 }] })), priced: true },
+    { id: "legacy-tier", config: route(publicModel({ ...price, context_over_200k: { cache_read: 2 } }), publicModel({ ...price, tiers: [{ tier: { type: "context", size: 200_000 }, cache_read: 2 }] })), priced: true },
     { id: "cache", config: { ...config, pricingDegraded: true, pricingVerifiedAt: now - 1000 }, priced: true },
     { id: "expired", config: { ...config, pricingDegraded: true, pricingVerifiedAt: now - 86_400_000 }, priced: false },
     { id: "unknown", config: {}, priced: false },
+    { id: "legacy-private", config: legacyPrivate, priced: false },
+    { id: "verified-private", config: { ...legacyPrivate, routeTariffCheckVersion: TRUEFOUNDRY_ROUTE_TARIFF_CHECK_VERSION }, priced: true },
+    { id: "unsupported-route", config: { ...legacyPrivate, routeTariffCheckVersion: TRUEFOUNDRY_ROUTE_TARIFF_CHECK_VERSION, routePricingUnsupported: true }, priced: false },
+    { id: "no-public-identity", config: route(config, { cost: config.cost }), priced: false },
+    { id: "legacy-evidence", config: { ...config, legacyPricingEvidence: {} }, priced: false },
+    { id: "unverified-azure/model", config: { ...config, pricingIdentity: { provider: "azure", hint: "azure", nativeId: "fixture" } }, priced: false },
+    { id: "unsafe-private", config: { privatePricing: { cost: { input: Number.MAX_SAFE_INTEGER, output: 1 } } }, priced: false },
   ]
   const upstream = models.map(({ id, config }) => ({ id, name: id, config }))
   const saved = { truefoundry: { version: 1, controlPlaneUrl: "https://provider.example.test", credentialSetId: "fixture", groups: {}, catalog: [], upstream, lastSyncedAt: null, lastSyncError: null } }
@@ -349,7 +362,15 @@ test("admin priced status matches Gateway before traffic for wide, reordered, le
     assert.equal(coverage[index]?.status === "priced", actual !== null, model.id)
   }
   assert.equal(coverage[1]?.status, "target_dependent")
-  assert.deepEqual(coverage.map(({ freshness }) => freshness), ["current", "current", "current", "current", "cached", "expired", "unknown"])
+  assert.deepEqual(coverage.slice(0, 7).map(({ freshness }) => freshness), ["current", "current", "current", "current", "cached", "expired", "unknown"])
+  const retired = { id: "retired", name: "Retired", config: { ...legacyPrivate, routeTariffCheckVersion: TRUEFOUNDRY_ROUTE_TARIFF_CHECK_VERSION } }
+  const previous = { truefoundry: { ...saved.truefoundry, catalog: [retired], upstream: undefined } }
+  const retiredSettings = readTrueFoundrySettings(previous)
+  assert.ok(retiredSettings)
+  assert.equal(trueFoundryRequestPricing(previous, retired.id, retired.config, now).getModelPrice("truefoundry", retired.id), null)
+  assert.equal(trueFoundryPricingCoverage(retiredSettings, now)[0]?.status, "unpriced")
+  assert.equal(trueFoundryRequestPricing(saved, retired.id, retired.config, now).getModelPrice("truefoundry", retired.id), null)
+  assert.ok(!coverage.some(({ modelId }) => modelId === retired.id))
 })
 
 test("budget checks never verify zero on a header-paginated or unverified first page", async () => {
