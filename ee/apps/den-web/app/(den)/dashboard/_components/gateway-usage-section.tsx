@@ -1,6 +1,7 @@
 "use client";
 
 import { Popover } from "@base-ui/react/popover";
+import { gatewayExternalBudgetLabel, type GatewayExternalBudget } from "@openwork/types/den/gateway-usage-limits";
 import { gatewaySpendCoverage, type GatewayUsageGroupBy, type GatewayUsageResponse } from "@openwork/types/den/gateway-usage";
 import { Filter, Search } from "lucide-react";
 import { useId, useState } from "react";
@@ -16,6 +17,20 @@ import { formatUsageCost, StackedDailyChart } from "../_features/analytics/stack
 import { useSeriesColors } from "../_features/analytics/use-series-colors";
 import { useGatewayUsage } from "./gateway-usage-data";
 import { GatewayUsageCoverageNotice } from "./gateway-usage-coverage-notice";
+
+export function ExternalBudgetRows({ budgets, inactiveIds = [], inset = false }: { budgets: GatewayExternalBudget[]; inactiveIds?: string[]; inset?: boolean }) {
+  if (!budgets.length) return null;
+  const padding = inset ? "px-4" : "";
+  return <div className="border-t border-[var(--den-list-line)]" data-testid="external-budget-rows">
+    <p className={`${padding} pt-2 text-[12px] font-medium`}>Excluded from OpenWork limits</p>
+    <ul className="divide-y divide-[var(--den-list-line)]">
+      {budgets.map((budget) => <li key={budget.providerId} className={`${padding} flex min-h-10 flex-wrap items-center justify-between gap-2 py-2 text-[13px]`}>
+        {budget.portalUrl ? <a href={budget.portalUrl} target="_blank" rel="noreferrer" className="underline underline-offset-2">{budget.providerName}</a> : <span>{budget.providerName}</span>}
+        <span className="text-[color:var(--dls-text-secondary)]">{gatewayExternalBudgetLabel(budget)}{inactiveIds.includes(budget.providerId) ? "; OpenWork limit inactive" : ""}</span>
+      </li>)}
+    </ul>
+  </div>;
+}
 
 export function initialUsageMetric(usage: Pick<GatewayUsageResponse["usage"], "totalCostMicroUsd">): "tokens" | "cost" {
   return usage.totalCostMicroUsd > 0 ? "cost" : "tokens";
@@ -69,7 +84,7 @@ export function GatewayUsageSection({ orgId }: { orgId: string }) {
           <div className="min-w-0">
             <p className="text-[12px] text-[color:var(--dls-text-secondary)]">{valueLabel}</p>
             {usage ? <p className="mt-1 break-words text-3xl font-semibold tracking-tight text-[color:var(--dls-text-primary)] tabular-nums">{noTeams ? "Not available" : isCost ? (unknownCost ? "Unknown" : formatUsageCost(usage.totalCostMicroUsd)) : usage.totalTokens.toLocaleString()}{partialCost && !noTeams ? <DenBadge className="ml-2 align-middle">Partial</DenBadge> : null}</p>
-              : loading ? <DenSkeleton className="mt-1 h-8 w-28" aria-label="Loading usage" /> : <p role="status" className="mt-2 text-[13px] text-[color:var(--dls-text-secondary)]">Usage unavailable</p>}
+              : loading ? <div role="status" aria-label="Loading usage"><DenSkeleton className="mt-1 h-8 w-28" /></div> : <p role="status" className="mt-2 text-[13px] text-[color:var(--dls-text-secondary)]">Usage unavailable</p>}
             {partialCost && !noTeams ? <p data-testid="gateway-usage-partial-cost" className="mt-1 text-[12px] text-[color:var(--dls-text-secondary)]">{usage?.unpricedRequests ? `Leaves out ${usage.unpricedRequests.toLocaleString()} ${usage.unpricedRequests === 1 ? "request" : "requests"} without a price.` : "Leaves out requests without a price."}</p> : null}
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -118,7 +133,7 @@ export function GatewayUsageSection({ orgId }: { orgId: string }) {
                         }} />
                         <span className="min-w-0 break-words">{option.label}</span>
                       </label>)}
-                      {!options ? (query.isError ? <p role="status" className="px-2 py-4 text-xs text-gray-500">Filter options unavailable. Retry usage below.</p> : <DenSkeleton className="h-8 w-full" aria-label="Loading filters" />)
+                      {!options ? (query.isError ? <p role="status" className="px-2 py-4 text-xs text-gray-500">Filter options unavailable. Retry usage below.</p> : <div role="status" aria-label="Loading filters"><DenSkeleton className="h-8 w-full" /></div>)
                         : matches?.length === 0 ? <p role="status" className="px-2 py-4 text-xs text-gray-500">{options.length ? `No ${filterKind} match your search.` : `No ${filterKind} available.`}</p> : null}
                     </fieldset>
                     <div className="mt-3 flex justify-end border-t border-gray-100 pt-3">
@@ -138,7 +153,7 @@ export function GatewayUsageSection({ orgId }: { orgId: string }) {
         {groupBy === "team" && !noTeams ? <p className="mt-2 max-w-3xl text-[12px] leading-5 text-[color:var(--dls-text-secondary)]">Usage is grouped by current team membership. People in multiple teams are counted in each, so team totals can exceed model or person totals.</p> : null}
 
         <div className="mt-6" aria-busy={loading}>
-          {loading ? <DenSkeleton className="min-h-64 w-full" aria-label="Loading daily usage" />
+          {loading ? <div role="status" aria-label="Loading daily usage"><DenSkeleton className="min-h-64 w-full" /></div>
             : query.isError ? <div className="grid min-h-64 content-center justify-items-start gap-4">
               <DenNotice tone="error" message={query.error.message} />
               <DenButton variant="secondary" size="sm" onClick={() => void query.refetch()}>Retry usage</DenButton>
@@ -151,7 +166,7 @@ export function GatewayUsageSection({ orgId }: { orgId: string }) {
         </div>
         {usage && !noTeams && !isCost ? <GatewayUsageCoverageNotice usage={usage} /> : null}
         {isCost ? <div role="note" className="mt-5 text-[12px] leading-5 text-[color:var(--dls-text-secondary)]">
-          <p>Recorded cost excludes requests without cost tracking. <a href="https://openworklabs.com/docs/ai-gateway/token-costs" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-[color:var(--dls-text-primary)]">How costs are recorded</a></p>
+          <p><a href="https://openworklabs.com/docs/ai-gateway/token-costs" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-[color:var(--dls-text-primary)]">How costs are recorded</a></p>
         </div> : null}
       </div>
     </section>

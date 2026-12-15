@@ -253,14 +253,35 @@ test("delegation requires acknowledgement without policies and probes only on ad
   assert.equal((await member("POST", check)).status, 403)
   assert.equal(calls.slice(before).filter((call) => call.endsWith("/budgets")).length, 0)
   for (const modes of [[], ["audit"], ["enforce", "audit", "soft_enforce"]]) {
-    budgetResponse = { body: { data: modes.map((mode) => ({ manifest: { mode, limits: { cost_per_day: 5 } } })) } }
+    budgetResponse = { body: { data: modes.map((mode) => ({ active: true, manifest: { mode, limits: { cost_per_day: 5 } } })) } }
     const verified = await admin("POST", check)
     assert.equal(verified.status, 200, summary(verified))
     assert.deepEqual(verified.body, { status: "checked", enforce: Number(modes.includes("enforce")), audit: Number(modes.includes("audit")), soft_enforce: Number(modes.includes("soft_enforce")) })
   }
+  const enforceRule = { manifest: { mode: "enforce", limits: { cost_per_day: 5 } } }
+  const inactiveRules = [{ ...enforceRule, enabled: false }, { ...enforceRule, active: true, endsAt: "2000-01-01T00:00:00Z" }, { ...enforceRule, status: "active", startsAt: "2099-01-01T00:00:00Z" }]
+  budgetResponse = { body: { data: inactiveRules, pagination: { offset: 0, total: 3, hasMore: false } } }
+  assert.deepEqual((await admin("POST", check)).body, { status: "checked", enforce: 0, audit: 0, soft_enforce: 0 })
+  budgetResponse = { body: { data: [enforceRule, { ...enforceRule, enabled: true }, { active: true, manifest: { mode: "unknown" } }], pagination: { offset: 0, total: 9, nextCursor: "next" } } }
+  assert.deepEqual((await admin("POST", check)).body, { status: "partial", enforce: 1, audit: 0, soft_enforce: 0, unverified: 2, completeList: false })
+  budgetResponse = { body: { data: [] , nextPageToken: "next" } }
+  assert.deepEqual((await admin("POST", check)).body, { status: "partial", enforce: 0, audit: 0, soft_enforce: 0, unverified: 0, completeList: false })
   budgetResponse = { status: 403, body: { message: "Private error" } }
   assert.deepEqual((await admin("POST", check)).body, { status: "unavailable", reason: "denied" })
-  assert.deepEqual(calls.slice(before).filter((call) => call.endsWith("/budgets")), Array.from({ length: 4 }, () => "GET /api/svc/v1/llm-gateway/budgets"))
+  assert.deepEqual(calls.slice(before).filter((call) => call.endsWith("/budgets")), Array.from({ length: 7 }, () => "GET /api/svc/v1/llm-gateway/budgets"))
+  const policies = "/v1/gateway/usage-limit-policies"
+  const providerPolicy = { providerId: id, name: "Provider warning", hardLimit: false, limits: [{ timeframe: "day", costUsd: "2" }] }
+  const denied = await admin("POST", policies, providerPolicy)
+  assert.equal(denied.status, 409, summary(denied))
+  assert.equal(field(denied.body, "error"), "openwork_limit_not_applied")
+  assert.equal((await admin("PATCH", `${path}/budget-authority`, { budgetAuthority: "openwork" })).status, 200)
+  const made = await admin("POST", policies, providerPolicy)
+  assert.equal(made.status, 200, summary(made))
+  const policyPath = `${policies}/${text(field(made.body, "id"), "provider policy")}`
+  assert.equal((await admin("PATCH", `${path}/budget-authority`, { budgetAuthority: "provider", acknowledgeOpenWorkBypass: true })).status, 200)
+  const rejectedEdit = await admin("PATCH", policyPath, { ...providerPolicy, revision: field(made.body, "revision") })
+  assert.equal(field(rejectedEdit.body, "error"), "openwork_limit_not_applied")
+  assert.equal(field((await admin("POST", `${policyPath}/assignments`, { organization: true })).body, "error"), "openwork_limit_not_applied")
   assert.equal((await admin("PATCH", `${path}/budget-authority`, { budgetAuthority: "openwork" })).status, 200)
   const soft = await admin("POST", "/v1/gateway/usage-limit-policies", { name: "Warn daily", hardLimit: false, limits: [{ timeframe: "day", costUsd: "1" }] })
   assert.equal(soft.status, 200, summary(soft))
@@ -297,6 +318,38 @@ test("pricing coverage distinguishes free, cached, expired, unsupported and unif
     ["unverified", "unpriced", "public_catalog", "current", "route_unverified"],
   ])
   assert.doesNotMatch(JSON.stringify(coverage), /private-one|public-two|pricingTargets|"cost"/)
+})
+
+test("admin priced status matches Gateway before traffic for wide, reordered, legacy and cached rates", async () => {
+  const { trueFoundryRequestPricing } = await import("../../../gateway/src/pricing.js")
+  const { readTrueFoundrySettings, trueFoundryPricingCoverage } = await import("../../src/llm/truefoundry-settings.js")
+  const now = Date.now()
+  const large = { tier: { type: "context", size: 2_500_000 }, input: 2, cache_read: 0.5 }
+  const larger = { tier: { type: "context", size: 3_000_000 }, reasoning: 4 }
+  const price = { input: 1, output: 1, reasoning: 1, cache_write: 1 }
+  const config = { cost: { ...price, tiers: [large, larger] } }
+  const route = (left: object, right: object) => ({ pricingTargets: [{ target: "left", ...left }, { target: "right", ...right }] })
+  const models = [
+    { id: "direct", config, priced: true },
+    { id: "unequal-wide", config: route(config, { cost: { ...price, tiers: [{ ...large, input: 3 }, larger] } }), priced: false },
+    { id: "reordered", config: route(config, { privatePricing: { cost: { ...price, tiers: [larger, { ...large, reasoning: 1 }] } } }), priced: true },
+    { id: "legacy", config: route({ cost: { ...price, context_over_200k: { cache_read: 2 } } }, { cost: { ...price, tiers: [{ tier: { type: "context", size: 200_000 }, cache_read: 2 }] } }), priced: true },
+    { id: "cache", config: { ...config, pricingDegraded: true, pricingVerifiedAt: now - 1000 }, priced: true },
+    { id: "expired", config: { ...config, pricingDegraded: true, pricingVerifiedAt: now - 86_400_000 }, priced: false },
+    { id: "unknown", config: {}, priced: false },
+  ]
+  const upstream = models.map(({ id, config }) => ({ id, name: id, config }))
+  const saved = { truefoundry: { version: 1, controlPlaneUrl: "https://provider.example.test", credentialSetId: "fixture", groups: {}, catalog: [], upstream, lastSyncedAt: null, lastSyncError: null } }
+  const settings = readTrueFoundrySettings(saved)
+  assert.ok(settings)
+  const coverage = trueFoundryPricingCoverage(settings, now)
+  for (const [index, model] of models.entries()) {
+    const actual = trueFoundryRequestPricing(saved, model.id, {}, now).getModelPrice("truefoundry", model.id)
+    assert.equal(actual !== null, model.priced, model.id)
+    assert.equal(coverage[index]?.status === "priced", actual !== null, model.id)
+  }
+  assert.equal(coverage[1]?.status, "target_dependent")
+  assert.deepEqual(coverage.map(({ freshness }) => freshness), ["current", "current", "current", "current", "cached", "expired", "unknown"])
 })
 
 test("budget checks do not treat a timeout as zero rules", async () => {

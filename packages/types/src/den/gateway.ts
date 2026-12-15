@@ -270,8 +270,12 @@ export interface GatewayLiteLlmSyncResult {
 /** Why OpenWork has no working TrueFoundry token for an allowed person yet. */
 export type GatewayTrueFoundryAttentionReason = "not_in_truefoundry" | "user_inactive" | "token_limit" | "no_models" | "error";
 
+const trueFoundryBudgetCounts = {
+  enforce: z.number().int().nonnegative(), audit: z.number().int().nonnegative(), soft_enforce: z.number().int().nonnegative(),
+};
 export const trueFoundryBudgetPresenceSchema = z.discriminatedUnion("status", [
-  z.object({ status: z.literal("checked"), enforce: z.number().int().nonnegative(), audit: z.number().int().nonnegative(), soft_enforce: z.number().int().nonnegative() }),
+  z.object({ status: z.literal("checked"), ...trueFoundryBudgetCounts }),
+  z.object({ status: z.literal("partial"), ...trueFoundryBudgetCounts, unverified: z.number().int().nonnegative(), completeList: z.boolean() }),
   z.object({ status: z.literal("unavailable"), reason: z.enum(["denied", "timeout", "request_failed", "invalid_response", "key_missing"]) }),
 ]);
 export type TrueFoundryBudgetPresence = z.infer<typeof trueFoundryBudgetPresenceSchema>;

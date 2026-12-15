@@ -20,7 +20,7 @@ import {
   type GatewayListedPrice,
   type GatewayMemberUsageResponse,
 } from "@openwork/types/den/gateway-member-usage";
-import { gatewayExternalBudgetLabel, type GatewayExternalBudget, type GatewayUsageBucket, type GatewayUsageStatus } from "@openwork/types/den/gateway-usage-limits";
+import type { GatewayUsageBucket, GatewayUsageStatus } from "@openwork/types/den/gateway-usage-limits";
 import { DenBadge } from "../../../_components/ui/badge";
 import { DenButton } from "../../../_components/ui/button";
 import { AUTOMATION_CARD_CLASS, CARD_TITLE_CLASS, DASHBOARD_PAGE_CLASS, SECTION_TITLE_CLASS } from "../../../_components/ui/dashboard-styles";
@@ -29,6 +29,7 @@ import { DenPageHeader } from "../../../_components/ui/page-header";
 import { DenSkeleton } from "../../../_components/ui/skeleton";
 import { DenTextarea } from "../../../_components/ui/textarea";
 import { useOrgDashboard } from "../../_providers/org-dashboard-provider";
+import { ExternalBudgetRows } from "../../_components/gateway-usage-section";
 import { GatewayUsageCoverageNotice } from "../../_components/gateway-usage-coverage-notice";
 import { ModelMark, ShareBar } from "../../_components/gateway-spend-breakdown";
 import { StackedDailyChart } from "../analytics/stacked-daily-chart";
@@ -85,19 +86,6 @@ function ErrorRetry({ message, onRetry, busy }: { message: string; onRetry: () =
   );
 }
 
-export function ExternalBudgetRows({ budgets }: { budgets: GatewayExternalBudget[] }) {
-  if (!budgets.length) return null;
-  return <div className="border-t border-[var(--den-list-line)]" data-testid="external-budget-rows">
-    <p className="px-4 pt-2 text-[12px] font-medium">Excluded from OpenWork limits</p>
-    <ul>
-    {budgets.map((budget) => <li key={budget.providerId} className={`${ROW} flex min-h-10 flex-wrap items-center justify-between gap-2 px-4 py-2 text-[13px]`}>
-      {budget.portalUrl ? <a href={budget.portalUrl} target="_blank" rel="noreferrer" className="underline underline-offset-2">{budget.providerName}</a> : <span>{budget.providerName}</span>}
-      <span className={MUTED}>{gatewayExternalBudgetLabel(budget)}</span>
-    </li>)}
-    </ul>
-  </div>;
-}
-
 export function SpendLimits({ orgId }: { orgId: string }) {
   const limits = useMyGatewayLimits(orgId);
   const ask = useAskForMoreUsage(orgId);
@@ -117,7 +105,7 @@ export function SpendLimits({ orgId }: { orgId: string }) {
               </div>
             ) : groups.map((group) => (
               <div key={group.key} className={ROW} data-testid={group.providerName === null ? "my-usage-default-limit" : "my-usage-provider-limit"}>
-                {labelled ? <h3 className={`px-4 pt-3 text-[12px] font-medium ${INK}`}>{group.providerName === null ? "Other providers" : `Only ${group.providerName}`}</h3> : null}
+                {labelled ? <h3 className={`px-4 pt-3 text-[12px] font-medium ${INK}`}>{group.providerName === null ? "Default OpenWork limit" : `Only ${group.providerName}`}</h3> : null}
                 <ul>
                   {group.buckets.map((bucket) => (
                     <LimitRow key={bucket.id} bucket={bucket} asking={askingId === bucket.id} stale={limits.isError}
@@ -129,7 +117,7 @@ export function SpendLimits({ orgId }: { orgId: string }) {
                 </ul>
               </div>
             ))}
-        {!limits.isError ? <ExternalBudgetRows budgets={external} /> : null}
+        {!limits.isError ? <ExternalBudgetRows budgets={external} inset /> : null}
         {status ? <LimitDetails status={status} /> : null}
       </div>
     </Section>
@@ -266,12 +254,12 @@ function PastUsage({ query }: { query: UsageQuery }) {
                 </div>
               </div>
             </div>
-            {loading ? <DenSkeleton role="status" aria-label="Loading your usage" className="block h-52 w-full rounded-xl" />
+            {loading ? <div role="status" aria-label="Loading your usage"><DenSkeleton className="block h-52 w-full rounded-xl" /></div>
               : usage && chartDays ? <StackedDailyChart daily={chartDays} series={chartSeries} colors={colors}
                 valueLabel={isCost ? "Cost in USD" : "Reported tokens"} valueFormat={isCost ? "usd" : "tokens"}
                 emptyLabel={isCost ? (unknownCost ? "Cost estimates aren’t available for these requests yet." : "No recorded cost in the past 30 days.") : "No reported tokens in the past 30 days."} /> : null}
             {usage && !isCost ? <GatewayUsageCoverageNotice usage={usage} /> : null}
-            {isCost ? <p role="note" className={`mt-4 text-[12px] leading-5 ${MUTED}`}>Recorded cost excludes requests without cost tracking. <a href={COSTS_DOCS} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-[color:var(--dls-text-primary)]">How costs are calculated</a></p> : null}
+            {isCost ? <p role="note" className={`mt-4 text-[12px] leading-5 ${MUTED}`}>{data?.externalBudgets?.some((budget) => budget.mode === "untracked") ? "Recorded cost excludes requests without cost tracking. " : null}<a href={COSTS_DOCS} target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-[color:var(--dls-text-primary)]">How costs are recorded</a></p> : null}
           </div>
 
           {totals.length ? (

@@ -3,7 +3,7 @@ import { createInferenceEgressFetch } from "@openwork-ee/gateway-upstreams"
 import { and, eq, isNull } from "@openwork-ee/den-db/drizzle"
 import { GatewayCredentialSetTable, GatewayProviderCredentialTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
-import { trueFoundryBudgetPresenceSchema, type TrueFoundryBudgetPresence } from "@openwork/types/den/gateway"
+import type { TrueFoundryBudgetPresence } from "@openwork/types/den/gateway"
 import { z } from "zod"
 import { db } from "../db.js"
 import type { GatewayProvider } from "./gateway-matrix.js"
@@ -13,7 +13,44 @@ const limits = z.object({
   cost_per_day: z.number().nullish(), cost_per_week: z.number().nullish(), cost_per_month: z.number().nullish(),
   cost_per_quarter: z.number().nullish(), cost_per_lifetime: z.number().nullish(),
 }).refine((value) => Object.values(value).some((amount) => typeof amount === "number" && amount >= 0))
-const budgetList = z.object({ data: z.array(z.object({ manifest: z.object({ mode: z.enum(["enforce", "audit", "soft_enforce"]), limits }) })).max(5000) })
+const budgetList = z.looseObject({ data: z.array(z.unknown()).max(5000) })
+const budgetMode = z.enum(["enforce", "audit", "soft_enforce"])
+const date = z.iso.datetime({ offset: true }).nullish()
+const activity = z.object({
+  active: z.boolean().optional(), enabled: z.boolean().optional(),
+  status: z.enum(["active", "inactive", "disabled", "expired", "scheduled", "archived"]).optional(),
+  startsAt: date, endsAt: date,
+})
+const page = z.object({ total: z.number().int().nonnegative(), offset: z.literal(0), hasMore: z.literal(false).optional(), nextCursor: z.null().optional() }).strict()
+
+function object(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? { ...value } : {}
+}
+
+function ruleMode(value: unknown, now: number): z.infer<typeof budgetMode> | "inactive" | "unknown" {
+  const row = object(value)
+  const manifest = object(row.manifest)
+  const sources = [activity.safeParse(row), activity.safeParse(manifest)]
+  let verifiedActive = false
+  for (const parsed of sources) {
+    if (!parsed.success) return "unknown"
+    const { active, enabled, status, startsAt, endsAt } = parsed.data
+    if (active === false || enabled === false || (status && status !== "active") ||
+      (startsAt && Date.parse(startsAt) > now) || (endsAt && Date.parse(endsAt) <= now)) return "inactive"
+    if (active === true || enabled === true || status === "active") verifiedActive = true
+  }
+  const mode = budgetMode.safeParse(manifest.mode)
+  if (!verifiedActive || !mode.success || !limits.safeParse(manifest.limits).success) return "unknown"
+  return mode.data
+}
+
+function completeList(body: z.infer<typeof budgetList>, headers: Headers) {
+  if (headers.has("link") || headers.has("x-next-page") || headers.has("content-range")) return false
+  if (Object.keys(body).some((key) => key !== "data" && key !== "pagination")) return false
+  if (body.pagination === undefined) return true
+  const parsed = page.safeParse(body.pagination)
+  return parsed.success && parsed.data.total === body.data.length
+}
 const unavailable = (reason: Extract<TrueFoundryBudgetPresence, { status: "unavailable" }>["reason"]): TrueFoundryBudgetPresence => ({ status: "unavailable", reason })
 
 export async function checkTrueFoundryBudgetPresence(controlPlaneUrl: string, key: string, fetchImpl = createInferenceEgressFetch(), signal = AbortSignal.timeout(5000)): Promise<TrueFoundryBudgetPresence> {
@@ -45,8 +82,16 @@ export async function checkTrueFoundryBudgetPresence(controlPlaneUrl: string, ke
     const parsed = budgetList.safeParse(body)
     if (!parsed.success) return unavailable("invalid_response")
     const counts = { enforce: 0, audit: 0, soft_enforce: 0 }
-    for (const { manifest } of parsed.data.data) counts[manifest.mode]++
-    return trueFoundryBudgetPresenceSchema.parse({ status: "checked", ...counts })
+    const now = Date.now()
+    let unverified = 0
+    for (const rule of parsed.data.data) {
+      const mode = ruleMode(rule, now)
+      if (mode === "unknown") unverified++
+      else if (mode !== "inactive") counts[mode]++
+    }
+    const complete = response.status === 200 && completeList(parsed.data, response.headers)
+    return complete && unverified === 0 ? { status: "checked", ...counts }
+      : { status: "partial", ...counts, unverified, completeList: complete }
   } catch {
     return unavailable(signal.aborted ? "timeout" : "request_failed")
   }

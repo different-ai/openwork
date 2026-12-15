@@ -121,11 +121,12 @@ export async function readTrueFoundryBudgetPresence(providerId: string, signal: 
   }
 }
 
-export const trueFoundryPriceStatus = { priced: "Priced", unpriced: "Unpriced", target_dependent: "Target-dependent" } satisfies Record<GatewayTrueFoundryModelPricing["status"], string>;
-export const trueFoundryPriceSource = { public_catalog: "Public catalog", private_manifest: "Private manifest", mixed: "Mixed sources", none: "" } satisfies Record<GatewayTrueFoundryModelPricing["source"], string>;
+export const trueFoundryPriceStatus = { priced: "Priced", unpriced: "No price", target_dependent: "Varies by route" } satisfies Record<GatewayTrueFoundryModelPricing["status"], string>;
+export const trueFoundryPriceSource = { public_catalog: "Public list price", private_manifest: "TrueFoundry contract rate", mixed: "Public and contract rates", none: "" } satisfies Record<GatewayTrueFoundryModelPricing["source"], string>;
+export const trueFoundryPriceFreshness = { current: "Current", cached: "Last verified price", expired: "Price expired", unknown: "Not verified" } satisfies Record<GatewayTrueFoundryModelPricing["freshness"], string>;
 export const trueFoundryPriceReason = {
-  rate_missing: "No verified rate", private_unsupported: "Private rates not supported", route_unverified: "Missing verified prices for routing",
-  different_rates: "Routing prices differ", cache_expired: "Cached price expired",
+  rate_missing: "No verified rate", private_unsupported: "Contract rate not supported", route_unverified: "Missing verified prices for routing",
+  different_rates: "", cache_expired: "",
 } satisfies Record<NonNullable<GatewayTrueFoundryModelPricing["reason"]>, string>;
 
 export async function updateTrueFoundryBudgetAuthority(providerId: string, budgetAuthority: BudgetAuthority, auditContext?: AuditOperationContext) {

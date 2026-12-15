@@ -203,7 +203,7 @@ export function GatewayUsageMenuItem() {
       {external.map((budget) => <span key={budget.providerId} className="truncate ps-5.5 text-xs text-muted-foreground">{budget.providerName}: {gatewayExternalBudgetLabel(budget)}</span>)}
       {groups.map((group) => (
         <span key={group.key} className={`flex flex-col gap-0.5 ${labelled ? "pt-1" : ""}`} data-testid={group.providerName === null ? "gateway-usage-menu-default" : "gateway-usage-menu-provider"}>
-          {labelled ? <span className="truncate ps-5.5 text-xs font-medium text-foreground">{group.providerName ?? (external.length ? "Other providers" : "Default")}</span> : null}
+          {labelled ? <span className="truncate ps-5.5 text-xs font-medium text-foreground">{group.providerName ?? (external.length ? "Default OpenWork limit" : "Default")}</span> : null}
           {group.buckets.map((bucket) => (
             <span key={bucket.id} className="flex justify-between ps-5.5 text-xs">
               <span className="text-muted-foreground">{gatewayPeriodLabels[bucket.timeframe]}</span>
@@ -294,7 +294,7 @@ export function GatewayUsageSettingsView({ onOpenAccount }: { onOpenAccount: () 
   const external = status?.externalBudgets ?? [];
   const groups = status ? gatewayUsageLimitGroups(status) : [];
   const labelled = external.length > 0 || groups.some((group) => group.providerName !== null);
-  const requestable = groups.flatMap((group) => group.buckets.map((bucket) => ({ bucket, providerName: labelled ? group.providerName ?? (external.length ? "Other providers" : "Default") : undefined })))
+  const requestable = groups.flatMap((group) => group.buckets.map((bucket) => ({ bucket, providerName: labelled ? group.providerName ?? (external.length ? "Default OpenWork limit" : "Default") : undefined })))
     .filter(({ bucket }) => bucket.allowRequestReset);
   const content = !usage.authorized ? (
     <div className="flex flex-col items-start gap-3">
@@ -332,7 +332,7 @@ export function GatewayUsageSettingsView({ onOpenAccount }: { onOpenAccount: () 
       ) : groups.map((group) => (
         <UsageSettingsSection key={group.key}
           testId={group.providerName === null ? "gateway-usage-default-limit" : "gateway-usage-provider-limit"}
-          title={!labelled ? "Your limits" : group.providerName ?? (external.length ? "Other providers" : "Default")}
+          title={!labelled ? "Your limits" : group.providerName ?? (external.length ? "Default OpenWork limit" : "Default")}
           detail={external.length ? undefined : !labelled ? "Set by your organization" : group.providerName === null ? "For providers without their own limit" : `Only ${group.providerName} models count here`}>
           {group.buckets.map((bucket) => <LimitRow key={bucket.id} bucket={bucket} />)}
         </UsageSettingsSection>

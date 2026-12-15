@@ -182,7 +182,7 @@ export const gatewayExternalBudgetSchema = z.object({
 export type GatewayExternalBudget = z.infer<typeof gatewayExternalBudgetSchema>
 
 export function gatewayExternalBudgetLabel(budget: Pick<GatewayExternalBudget, "mode" | "providerKind" | "partial">) {
-  if (budget.mode === "untracked") return budget.partial ? "Cost tracking off for some requests" : "Cost tracking off"
+  if (budget.mode === "untracked") return budget.partial ? "Some requests not limited by OpenWork" : "Not limited by OpenWork"
   return budget.providerKind === "truefoundry" ? "Budgets managed in TrueFoundry" : "Provider-managed budgets"
 }
 

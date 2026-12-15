@@ -27,7 +27,7 @@ import { UsageCostsSetting, TrueFoundryBudgetSettings } from "./truefoundry-budg
 import { GatewayModelScopePicker } from "./gateway-model-scope-picker";
 import {
   CREATE_MISSING_USERS_DESCRIPTION, CREATE_MISSING_USERS_LABEL, TRUEFOUNDRY_DOC_URL, TRUEFOUNDRY_TOO_MANY_TOKENS_DOCS_URL, createTrueFoundryProvider, syncTrueFoundryProvider, trueFoundryAccessGroupId,
-  readTrueFoundryBudgetPresence, trueFoundryPriceStatus, trueFoundryPriceSource, trueFoundryPriceReason, resetTrueFoundryMemberTokens, trueFoundryAttentionLabel, trueFoundryCreateError, trueFoundryModelAccount, trueFoundryModelPickChanged, trueFoundryPickedModels, trueFoundryStatusSummary, trueFoundrySyncSummary, updateTrueFoundryBudgetAuthority, updateTrueFoundryProvider,
+  readTrueFoundryBudgetPresence, trueFoundryPriceStatus, trueFoundryPriceSource, trueFoundryPriceFreshness, trueFoundryPriceReason, resetTrueFoundryMemberTokens, trueFoundryAttentionLabel, trueFoundryCreateError, trueFoundryModelAccount, trueFoundryModelPickChanged, trueFoundryPickedModels, trueFoundryStatusSummary, trueFoundrySyncSummary, updateTrueFoundryBudgetAuthority, updateTrueFoundryProvider,
 } from "./truefoundry-provider-data";
 
 const CARD = "rounded-[12px] border border-gray-100 bg-white p-4";
@@ -42,21 +42,21 @@ function Mark() {
 
 export function TrueFoundryPricingRows({ status }: { status: GatewayTrueFoundryStatus }) {
   const coverage = status.pricingCoverage;
-  if (!coverage?.length) return coverage ? null : <p className="border-t border-gray-100 py-2 text-[12px] text-gray-500">Pricing coverage unavailable.</p>;
+  if (!coverage?.length) return coverage ? null : <p className="border-t border-gray-100 py-2 text-[12px] text-gray-500">Model prices unavailable. Sync to check prices.</p>;
   const prices = new Map(coverage.map((entry) => [entry.modelId, entry]));
   const counts = { priced: 0, unpriced: 0, target_dependent: 0 };
   for (const entry of coverage) counts[entry.status]++;
   return <details className="group mt-3 border-y border-gray-100" data-testid="truefoundry-pricing-coverage">
     <summary className="flex min-h-10 cursor-pointer list-none flex-wrap items-center gap-2 py-2 text-[13px] [&::-webkit-details-marker]:hidden">
       <ChevronRight className="size-4 transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none" aria-hidden="true" />
-      <span className="flex-1 font-medium">Upfront pricing</span>
-      <span className="text-gray-500">{counts.priced} priced, {counts.unpriced} unpriced, {counts.target_dependent} target-dependent</span>
+      <span className="flex-1 font-medium">Model prices</span>
+      <span className="text-gray-500">{[counts.priced ? `${counts.priced} priced` : "", counts.unpriced ? `${counts.unpriced} without a price` : "", counts.target_dependent ? `${counts.target_dependent} vary by route` : ""].filter(Boolean).join(", ")}</span>
     </summary>
     <ul className="divide-y divide-gray-100 border-t border-gray-100">
       {status.availableModels.map((model) => {
         const pricing = prices.get(model.id);
         if (!pricing) return null;
-        const detail = [trueFoundryPriceSource[pricing.source], pricing.freshness === "cached" ? "Cached" : "", pricing.reason ? trueFoundryPriceReason[pricing.reason] : ""].filter(Boolean).join(", ");
+        const detail = [trueFoundryPriceSource[pricing.source], trueFoundryPriceFreshness[pricing.freshness], pricing.reason ? trueFoundryPriceReason[pricing.reason] : ""].filter(Boolean).join(", ");
         return <li key={model.id} className="grid min-h-10 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-2 py-2 text-[13px] sm:grid-cols-[minmax(0,1fr)_8rem_minmax(0,1fr)]">
           <span className="min-w-0 truncate" title={model.name}>{model.name}</span>
           <span>{trueFoundryPriceStatus[pricing.status]}</span>
@@ -276,7 +276,7 @@ export function TrueFoundryProviderScreen({ provider, reload, embedded = false }
   const saveBudgetAuthority = (budgetAuthority: BudgetAuthority) => {
     return run("costs", "update-truefoundry-budget-authority", async () => {
       await updateTrueFoundryBudgetAuthority(provider.id, budgetAuthority, createAuditOperationContext());
-      return budgetAuthority === "provider" ? "TrueFoundry now manages budget enforcement for this connection." : "This connection now uses OpenWork limits when cost tracking is on.";
+      return budgetAuthority === "provider" ? "Saved. OpenWork limits no longer apply to this connection." : "This connection now uses OpenWork limits when cost tracking is on.";
     });
   };
   const resetTokens = (entry: AttentionEntry) => run("reset", "reset-truefoundry-tokens", async () => {
@@ -334,6 +334,7 @@ export function TrueFoundryProviderScreen({ provider, reload, embedded = false }
       {error ? <DenNotice tone="error" message={error} className="mt-4" /> : null}
       {!error && status?.lastSyncError ? <DenNotice tone="error" message={`Last sync failed: ${status.lastSyncError} Fix the key or address, then sync again.`} className="mt-4" /> : null}
 
+      {status?.discoveryWarning ? <p role="status" className="mt-4 border-t border-gray-100 py-2 text-[13px] text-gray-600">{status.discoveryWarning}</p> : null}
       {notice ? <p role="status" className="mt-4 border-t border-gray-100 py-2 text-[13px] text-gray-600">{notice}</p> : null}
 
       {status ? (

@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util"
-import { readGatewayListedPrice } from "@openwork/types/den/gateway-member-usage"
 import { BUDGET_AUTHORITIES } from "@openwork/types/den/inference"
 import { z } from "zod"
 import { and, eq, inArray, isNull, or } from "@openwork-ee/den-db/drizzle"
@@ -42,21 +41,41 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-function storedRate(config: Record<string, unknown>) {
+type UpfrontRate = {
+  input: number; output: number; cacheRead: number | null; cacheWrite: number | null; reasoning: number | null
+  contextTiers: { above: number; price: UpfrontRate }[]
+}
+
+function nonnegativeRate(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null
+}
+
+function upfrontRate(cost: unknown): UpfrontRate | null {
+  if (!isRecord(cost)) return null
+  const input = nonnegativeRate(cost.input)
+  const output = nonnegativeRate(cost.output)
+  if (input === null || output === null) return null
+  const contextTiers: UpfrontRate["contextTiers"] = []
+  const addTier = (above: number, rates: Record<string, unknown>) => {
+    const price = upfrontRate({ ...cost, ...rates, tiers: undefined, context_over_200k: undefined })
+    if (price) contextTiers.push({ above, price })
+  }
+  if (Array.isArray(cost.tiers)) {
+    for (const tier of cost.tiers) {
+      if (!isRecord(tier) || !isRecord(tier.tier) || tier.tier.type !== "context") continue
+      const above = nonnegativeRate(tier.tier.size)
+      if (above !== null) addTier(above, tier)
+    }
+  } else if (isRecord(cost.context_over_200k)) addTier(200_000, cost.context_over_200k)
+  return { input, output, cacheRead: nonnegativeRate(cost.cache_read), cacheWrite: nonnegativeRate(cost.cache_write),
+    reasoning: nonnegativeRate(cost.reasoning), contextTiers: contextTiers.sort((a, b) => a.above - b.above) }
+}
+
+function storedRate(config: Record<string, unknown>): { rate: UpfrontRate; source: "private_manifest" | "public_catalog" } | null {
   const privateRate = Object.hasOwn(config, "privatePricing")
   const raw = privateRate ? config.privatePricing : config
-  const rate = readGatewayListedPrice(raw)
-  if (!rate || !isRecord(raw) || !isRecord(raw.cost)) return null
-  const cost = raw.cost
-  const tiers: unknown[] = Array.isArray(cost.tiers) ? cost.tiers : []
-  const reasoning = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null
-  return {
-    rate: { ...rate, reasoning: reasoning(cost.reasoning), tierReasoning: tiers.flatMap((tier) =>
-      isRecord(tier) && isRecord(tier.tier) && tier.tier.type === "context"
-        ? [{ above: tier.tier.size, rate: reasoning(tier.reasoning ?? cost.reasoning) }] : []),
-      legacyReasoning: isRecord(cost.context_over_200k) ? reasoning(cost.context_over_200k.reasoning ?? cost.reasoning) : null },
-    source: privateRate ? "private_manifest" as const : "public_catalog" as const,
-  }
+  const rate = upfrontRate(isRecord(raw) ? raw.cost : undefined)
+  return rate ? { rate, source: privateRate ? "private_manifest" : "public_catalog" } : null
 }
 
 export function trueFoundryPricingCoverage(settings: TrueFoundrySettings, now = Date.now()): GatewayTrueFoundryModelPricing[] {

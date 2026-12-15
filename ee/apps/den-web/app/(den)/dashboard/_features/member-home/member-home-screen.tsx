@@ -31,7 +31,8 @@ import { workbotEntryHref } from "../../_lib/workbot-entry";
 import { useDenFlow } from "../../../_providers/den-flow-provider";
 import { useOrgDashboard } from "../../_providers/org-dashboard-provider";
 import { useMyComputers } from "../computers/my-computers-data";
-import { ExternalBudgetRows, LimitRow } from "../my-usage/my-usage-screen";
+import { LimitRow } from "../my-usage/my-usage-screen";
+import { ExternalBudgetRows } from "../../_components/gateway-usage-section";
 import { useAskForMoreUsage, useMyGatewayLimits } from "../my-usage/my-usage-data";
 import { keyExpiresIn, memberHomeNeeds, memberHomeState, type MemberHomeNeed } from "./member-home";
 
@@ -250,7 +251,7 @@ export function Spend({ orgId, orgSlug }: { orgId: string; orgSlug: string | nul
         </div>
       ) : groups.map((group) => (
         <div key={group.key}>
-          {labelled ? <h3 className={`pt-3 text-[12px] font-medium ${INK}`}>{group.providerName === null ? "Other providers" : `Only ${group.providerName}`}</h3> : null}
+          {labelled ? <h3 className={`pt-3 text-[12px] font-medium ${INK}`}>{group.providerName === null ? "Default OpenWork limit" : `Only ${group.providerName}`}</h3> : null}
           <ul className="[&>li]:px-0">
             {group.buckets.map((bucket) => (
               <LimitRow key={bucket.id} bucket={bucket} asking={askingId === bucket.id} stale={limits.isError}
@@ -262,7 +263,7 @@ export function Spend({ orgId, orgSlug }: { orgId: string; orgSlug: string | nul
           </ul>
         </div>
       ))}
-      {!limits.isError ? <div className="-mx-4"><ExternalBudgetRows budgets={external} /></div> : null}
+      {!limits.isError ? <ExternalBudgetRows budgets={external} /> : null}
     </Section>
   );
 }

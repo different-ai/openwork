@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { ArrowLeft, ChevronRight } from "lucide-react";
-import { ExternalBudgetRows } from "../_features/my-usage/my-usage-screen";
+import { ExternalBudgetRows } from "./gateway-usage-section";
 import { DenSkeleton } from "../../_components/ui/skeleton";
 import { DenBadge } from "../../_components/ui/badge";
 import { DenButton, buttonVariants } from "../../_components/ui/button";
@@ -25,7 +25,7 @@ const CARD_TITLE = "text-[13px] font-medium text-gray-900";
 
 export function GatewayPersonScreen({ memberId }: { memberId: string }) {
   const { orgId, orgSlug, orgContext } = useOrgDashboard();
-  if (!orgId || !orgContext) return <DenSkeleton className="h-10 w-full" aria-label="Loading person" />;
+  if (!orgId || !orgContext) return <div role="status" aria-label="Loading person"><DenSkeleton className="h-10 w-full" /></div>;
   const member = orgContext.members.find((entry) => entry.id === memberId);
   if (!member) return <p className="text-sm text-gray-500">This person is not in your organization.</p>;
   return <GatewayPerson key={`${orgId}:${memberId}`} orgId={orgId} orgSlug={orgSlug} member={member} teams={orgContext.teams} members={orgContext.members} />;
@@ -58,7 +58,7 @@ function PersonSpend({ orgId, memberId }: { orgId: string; memberId: string }) {
   return (
     <section className={CARD} aria-label="Last 31 days" data-testid="gateway-person-spend">
       <h3 className={CARD_TITLE}>Last 31 days</h3>
-      {usage.isPending ? <DenSkeleton className="mt-2 h-10 w-full" aria-label="Loading details" />
+      {usage.isPending ? <div role="status" aria-label="Loading details"><DenSkeleton className="mt-2 h-10 w-full" /></div>
         : usage.isError ? <ErrorRetry message={usage.error.message} onRetry={() => void usage.refetch()} />
           : (
             <div className="mt-1 flex flex-wrap items-baseline gap-x-6 gap-y-1">
@@ -80,7 +80,7 @@ function PersonAccess({ orgId, orgSlug, member, teams, members }: { orgId: strin
         <h3 className={CARD_TITLE}>What they can use</h3>
         <Link href={getAiGatewayProvidersRoute(orgSlug)} className="text-[12px] font-medium text-gray-700 hover:text-gray-950">Change in AI Providers</Link>
       </div>
-      {providers.isPending ? <DenSkeleton className="mt-2 h-10 w-full" aria-label="Loading details" />
+      {providers.isPending ? <div role="status" aria-label="Loading details"><DenSkeleton className="mt-2 h-10 w-full" /></div>
         : providers.isError ? <ErrorRetry message={providers.error.message} onRetry={() => void providers.refetch()} />
           : granted.length === 0 && withheld.length === 0 ? <p role="status" className="mt-2 text-[13px] text-gray-500">No providers yet. Add one in AI Providers.</p>
             : (
@@ -153,16 +153,13 @@ export function PersonLimit({ orgId, orgSlug, memberId, teams }: { orgId: string
           ) : (
             <>
               <div className="mb-2 flex items-center gap-2">
-                {providers.length || external.length ? <h4 className="text-[12px] font-medium text-gray-700">Other providers</h4> : null}
+                {providers.length || external.length ? <h4 className="text-[12px] font-medium text-gray-700">Default OpenWork limit</h4> : null}
                 <DenBadge tone={status.data.state === "within_limit" ? "neutral" : "warning"}>{stateLabel(status.data.state)}</DenBadge>
               </div>
               <LimitRows buckets={status.data.buckets} active={active} orgSlug={orgSlug} />
             </>
           )}
-          {external.length ? <div className="-mx-4 mt-2"><ExternalBudgetRows budgets={external} /></div> : null}
-          {status.data.providers?.filter((provider) => external.some((budget) => budget.providerId === provider.providerId && !budget.partial)).map((provider) => (
-            <p key={provider.providerId} className="border-t border-gray-100 py-2 text-[12px] text-gray-500">{provider.providerName}: OpenWork limit inactive</p>
-          ))}
+          <ExternalBudgetRows budgets={external} inactiveIds={status.data.providers?.map(({ providerId }) => providerId).filter((providerId) => external.some((budget) => budget.providerId === providerId && !budget.partial))} />
           {providers.map((provider) => (
             <div key={provider.providerId} className="mt-3 border-t border-gray-100 pt-3" data-testid="gateway-person-provider-limit">
               <div className="mb-2 flex items-center gap-2">
@@ -196,7 +193,7 @@ function PersonModels({ orgId, memberId }: { orgId: string; memberId: string }) 
   return (
     <section className={CARD} aria-label="Models they use" data-testid="gateway-person-models">
       <h3 className={CARD_TITLE}>Models they use</h3>
-      {usage.isPending ? <DenSkeleton className="mt-2 h-10 w-full" aria-label="Loading details" />
+      {usage.isPending ? <div role="status" aria-label="Loading details"><DenSkeleton className="mt-2 h-10 w-full" /></div>
         : usage.isError ? <ErrorRetry message={usage.error.message} onRetry={() => void usage.refetch()} />
           : rows.length === 0 ? <p role="status" className="mt-2 text-[13px] text-gray-500">No requests in the last 31 days.</p>
             : (

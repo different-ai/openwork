@@ -159,7 +159,7 @@ for (const mode of ["delegated", "untracked"] as const) {
     }
     const budget = host.querySelector('[data-testid="gateway-provider-managed-budgets"]');
     expect(budget?.textContent).toContain("Fixture connection");
-    expect(budget?.textContent).toContain(mode === "delegated" ? "Budgets managed in TrueFoundry" : "Cost tracking off");
+    expect(budget?.textContent).toContain(mode === "delegated" ? "Budgets managed in TrueFoundry" : "Not limited by OpenWork");
     expect(host.textContent).not.toContain("No limit");
     expect(requests).toBe(1);
   });

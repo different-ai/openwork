@@ -4,6 +4,7 @@
  */
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
+import { gatewayUsageStatusSchema } from "@openwork/types/den/gateway-usage-limits"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { gatewayMemberUsageResponseSchema } from "@openwork/types/den/gateway-member-usage"
 import { bootDen, field, list, summary, text, type Member } from "./harness.js"
@@ -205,11 +206,38 @@ test("usage limits expose untracked LiteLLM modes only to people with active acc
       }
       assert.deepEqual(field((await asPeer("GET", memberStatus)).body, "externalBudgets"), [])
     }
+    const litellm = emptySettings("member", credentialSet.id)
+    await db.update(provider).set({ settings: { ...row.settings, litellm } }).where(eq(provider.id, row.id))
+    const providerPath = `/v1/inference-providers/${id}`
+    const detail = await asOwner("GET", providerPath)
+    const groupId = text(list(field(detail.body, "inferenceProvider", "modelGroups"))[0]?.id, "model group ID")
+    const orgSet = await asOwner("POST", `${providerPath}/credential-sets`, { name: "Tracked requests", credentialMode: "org", credential: { kind: "api_key", secret: "fixture-org-key" } })
+    assert.equal(orgSet.status, 201, summary(orgSet))
+    const grant = await asOwner("POST", `${providerPath}/access-grants`, {
+      modelGroupId: groupId, credentialSetId: text(field(orgSet.body, "credentialSet", "id"), "credential set ID"), audience: { type: "member", memberId: member.memberId },
+    })
+    assert.equal(grant.status, 201, summary(grant))
+    const mixed = await asMember("GET", memberStatus)
+    assert.equal(mixed.status, 200, summary(mixed))
+    assert.deepEqual(field(mixed.body, "externalBudgets"), [{ providerId: row.id, providerName: row.name, providerKind: "litellm", mode: "untracked", partial: true }])
+    const policy = await asOwner("POST", "/v1/gateway/usage-limit-policies", { providerId: id, name: "Tracked LiteLLM", hardLimit: true, limits: [{ timeframe: "day", costUsd: "2" }] })
+    assert.equal(policy.status, 200, summary(policy))
     await db.update(provider).set({ status: "disabled" }).where(eq(provider.id, row.id))
     assert.deepEqual(field((await asMember("GET", memberStatus)).body, "externalBudgets"), [])
   } finally {
     env.features.locks = previous
   }
+})
+
+test("a failed external budget lookup preserves working limits and does not assert coverage", async () => {
+  const { statusWithExternalBudgets } = await import("../../src/routes/org/gateway-usage-limits.js")
+  const actual = await asMember("GET", "/v1/gateway/usage-limits/me")
+  assert.equal(actual.status, 200, summary(actual))
+  const { externalBudgets: _external, ...base } = gatewayUsageStatusSchema.parse(actual.body)
+  const scope = { organizationId: normalizeDenTypeId("organization", orgId), memberId: normalizeDenTypeId("member", member.memberId) }
+  const status = await statusWithExternalBudgets({ getStatus: async () => base }, scope, undefined, async () => { throw new Error("Fixture coverage read failure") })
+  assert.deepEqual(status, base)
+  assert.equal(Object.hasOwn(status, "externalBudgets"), false)
 })
 
 test("Gateway management off answers the usual gateway_not_enabled", async () => {

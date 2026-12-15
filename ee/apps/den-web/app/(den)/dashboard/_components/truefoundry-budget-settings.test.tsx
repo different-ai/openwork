@@ -49,8 +49,8 @@ test("provider delegation waits for explicit confirmation and names the OpenWork
     const dialog = document.querySelector('[role="alertdialog"]');
     assert.ok(dialog);
     assert.match(dialog.textContent ?? "", /OpenWork limits stop applying/);
-    assert.match(dialog.textContent ?? "", /Existing limits affected: provider, default/);
-    assert.match(dialog.textContent ?? "", /No enforcing rules found, 2 audit-only/);
+    assert.match(dialog.textContent ?? "", /Limits that stop applying: TrueFoundry limit, default limit/);
+    assert.match(dialog.textContent ?? "", /2 monitoring only.*without a spending cap/);
     await act(async () => byText(dialog, "button", "Cancel").click());
     assert.deepEqual(screen.changed, []);
     await chooseAuthority("Provider budgets (TrueFoundry)");
@@ -85,4 +85,17 @@ test("disabling cost tracking under active OpenWork limits requires acknowledgem
     await act(async () => byText(document, '[role="alertdialog"] button', "Turn off cost tracking").click());
     assert.deepEqual(screen.trackingChanges, [false]);
   } finally { await screen.dispose(); }
+});
+
+
+test("partial lists and unverified rules never claim the connection has no cap", async () => {
+  const [{ renderToStaticMarkup }, { BudgetPresenceRow }] = await Promise.all([import("react-dom/server"), import("./truefoundry-budget-settings")]);
+  const partial = renderToStaticMarkup(<BudgetPresenceRow result={{ status: "partial", enforce: 0, soft_enforce: 0, audit: 1, completeList: false, unverified: 2 }} portalUrl="https://provider.example.test" />);
+  assert.match(partial, /rule list is incomplete/);
+  assert.match(partial, /2 rules not verified/);
+  assert.match(partial, /spending cap is not confirmed/);
+  assert.doesNotMatch(partial, /will leave this connection without a spending cap/);
+  assert.match(partial, /href="https:\/\/provider.example.test"/);
+  const loading = renderToStaticMarkup(<BudgetPresenceRow result={null} />);
+  assert.match(loading, /role="status" aria-label="Checking TrueFoundry budget rules"/);
 });

@@ -62,7 +62,7 @@ test("Account menu distinguishes local, delegated, untracked and unverified limi
     expect(await text()).toContain("No limit");
     for (const mode of ["delegated", "untracked"] as const) {
       data = { ...base, externalBudgets: [{ providerId: "provider", providerName: "Fixture connection", providerKind: "truefoundry", mode }] };
-      expect(await text()).toContain(mode === "delegated" ? "Budgets managed in TrueFoundry" : "Cost tracking off");
+      expect(await text()).toContain(mode === "delegated" ? "Budgets managed in TrueFoundry" : "Not limited by OpenWork");
       expect(await text()).not.toContain("No limit");
     }
   } finally {

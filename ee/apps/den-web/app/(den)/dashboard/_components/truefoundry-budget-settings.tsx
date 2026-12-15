@@ -20,19 +20,30 @@ export function UsageCostsSetting({ checked, disabled, onChange }: { checked: bo
   );
 }
 
-export function BudgetPresenceRow({ result }: { result: TrueFoundryBudgetPresence | null }) {
-  if (!result) return <DenSkeleton className="mt-2 h-4 w-48" aria-label="Checking TrueFoundry budget rules" />;
+export function BudgetPresenceRow({ result, portalUrl }: { result: TrueFoundryBudgetPresence | null; portalUrl?: string | null }) {
+  if (!result) return <div role="status" aria-label="Checking TrueFoundry budget rules"><DenSkeleton className="mt-2 h-4 w-48" /></div>;
+  const check = portalUrl ? <a href={portalUrl} target="_blank" rel="noreferrer" className="underline underline-offset-2">Check budgets in TrueFoundry</a> : "Check budgets in TrueFoundry";
+  let summary: string;
   if (result.status === "unavailable") {
     const reason = { denied: "access denied", timeout: "check timed out", key_missing: "admin key missing", invalid_response: "response not recognized", request_failed: "check failed" }[result.reason];
-    return <p role="status" className="mt-2 border-t border-gray-100 pt-2 text-[13px] text-gray-600">TrueFoundry budgets not verified ({reason}). Check rules in TrueFoundry.</p>;
+    summary = result.reason === "key_missing" ? "Replace the admin key to check TrueFoundry budgets." : `TrueFoundry budgets not verified (${reason}).`;
+  } else {
+    const counts = [result.enforce ? `${result.enforce} enforcing` : "", result.soft_enforce ? `${result.soft_enforce} conditionally enforcing` : "", result.audit ? `${result.audit} monitoring only` : ""].filter(Boolean);
+    const counted = counts.length ? `Rules found: ${counts.join(", ")}. ` : "";
+    if (result.status === "partial") {
+      const unverified = result.unverified ? ` ${result.unverified} ${result.unverified === 1 ? "rule not verified" : "rules not verified"}.` : "";
+      summary = `${counted}${result.completeList ? "Not all rules were verified." : "The rule list is incomplete."}${unverified} A spending cap is not confirmed.`;
+    } else if (!result.enforce && !result.soft_enforce) {
+      summary = `${counted}No active rule enforces a budget. Switching off OpenWork limits will leave this connection without a spending cap.`;
+    } else {
+      summary = `${counted}The check does not confirm which requests are covered.`;
+    }
   }
-  return <p role="status" className="mt-2 border-t border-gray-100 pt-2 text-[13px] text-gray-600">
-    {result.enforce ? `${result.enforce} enforcing` : "No enforcing rules found"}{result.soft_enforce ? `, ${result.soft_enforce} conditionally enforcing` : ""}{result.audit ? `, ${result.audit} audit-only` : ""}. Check which requests are covered in TrueFoundry.
-  </p>;
+  return <p role="status" className="mt-2 border-t border-gray-100 pt-2 text-[13px] text-gray-600">{summary} {check}.</p>;
 }
 
 export function TrueFoundryBudgetSettings({ status, disabled, onTrackCosts, onSetAuthority, checkBudgets }: {
-  status: Pick<GatewayTrueFoundryStatus, "budgetAuthority" | "trackUsageCosts" | "activeOpenWorkLimits">;
+  status: Pick<GatewayTrueFoundryStatus, "budgetAuthority" | "trackUsageCosts" | "activeOpenWorkLimits"> & Pick<Partial<GatewayTrueFoundryStatus>, "controlPlaneUrl">;
   disabled: boolean;
   onTrackCosts: (checked: boolean, acknowledged: boolean) => void;
   onSetAuthority: (authority: BudgetAuthority) => void;
@@ -86,9 +97,9 @@ export function TrueFoundryBudgetSettings({ status, disabled, onTrackCosts, onSe
               : confirmation === "disable-tracking" ? "OpenWork stops recording costs and applying its limits to this connection."
               : "OpenWork limits stop applying to this connection. This does not set a TrueFoundry budget."}
             {confirmation !== "openwork" && (status.activeOpenWorkLimits.provider || status.activeOpenWorkLimits.organization)
-              ? ` Existing limits affected: ${[status.activeOpenWorkLimits.provider && "provider", status.activeOpenWorkLimits.organization && "default"].filter(Boolean).join(", ")}.` : null}
+              ? ` Limits that stop applying: ${[status.activeOpenWorkLimits.provider && "TrueFoundry limit", status.activeOpenWorkLimits.organization && "default limit"].filter(Boolean).join(", ")}.` : null}
           </AlertDialog.Description>
-          {confirmation === "provider" ? <BudgetPresenceRow result={presence} /> : null}
+          {confirmation === "provider" ? <BudgetPresenceRow result={presence} portalUrl={status.controlPlaneUrl} /> : null}
           <div className="mt-4 flex justify-end gap-2">
             <AlertDialog.Close ref={cancelBudgetRef} className={buttonVariants({ variant: "secondary" })}>Cancel</AlertDialog.Close>
             <DenButton disabled={confirmation === "provider" && !presence} onClick={() => {

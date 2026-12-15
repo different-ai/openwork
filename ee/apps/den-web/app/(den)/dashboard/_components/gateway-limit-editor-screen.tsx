@@ -15,9 +15,9 @@ import { DenSkeleton } from "../../_components/ui/skeleton";
 import { DenNotice } from "../../_components/ui/notice";
 import { DenStickyActionBar } from "../../_components/ui/sticky-action-bar";
 import { DenSwitch } from "../../_components/ui/switch";
-import { getAiGatewayLimitRoute, getAiGatewayLimitsRoute, type DenOrgMember, type DenOrgTeam } from "../../_lib/den-org";
+import { getAiGatewayProviderRoute, getAiGatewayLimitRoute, getAiGatewayLimitsRoute, type DenOrgMember, type DenOrgTeam } from "../../_lib/den-org";
 import { DenBrandMark } from "../../_components/ui/brand-mark";
-import { directoryExternalMode } from "./gateway-directory-data";
+import { directoryExternalCoverage } from "./gateway-directory-data";
 import { useGatewayAccessProviders } from "./gateway-subject-access-data";
 import { providerLimitLabel } from "./provider-limit-scope";
 import { getProviderIconSlug } from "./llm-provider-data";
@@ -75,7 +75,7 @@ function dailyResetTime() {
 
 export function GatewayLimitEditorScreen({ policyId, target }: { policyId?: string; target?: GatewayLimitTarget }) {
   const { orgId, orgSlug, orgContext } = useOrgDashboard();
-  if (!orgId || !orgContext) return <DenSkeleton aria-label="Loading limit editor" className="h-10 w-full" />;
+  if (!orgId || !orgContext) return <div role="status" aria-label="Loading limit editor"><DenSkeleton className="h-10 w-full" /></div>;
   return <GatewayLimitEditor key={`${orgId}:${policyId ?? "new"}`} orgId={orgId} orgSlug={orgSlug} policyId={policyId} target={target} teams={orgContext.teams} members={orgContext.members}
     />;
 }
@@ -85,7 +85,7 @@ type EditorProps = { orgId: string; orgSlug: string | null | undefined; teams: D
 export function GatewayLimitEditor({ orgId, orgSlug, policyId, target, teams, members }: EditorProps & { policyId?: string; target?: GatewayLimitTarget }) {
   const policies = useGatewayPolicies(orgId);
   if (!policyId) return <GatewayLimitForm orgId={orgId} orgSlug={orgSlug} target={target} teams={teams} members={members} />;
-  if (policies.isPending) return <p role="status" className="text-sm text-gray-500">Loading limit…</p>;
+  if (policies.isPending) return <div role="status" aria-label="Loading limit"><DenSkeleton className="h-10 w-full" /></div>;
   if (policies.isError) {
     return (
       <div className="flex flex-col items-start gap-3" role="alert">
@@ -114,14 +114,7 @@ function GatewayLimitForm({ orgId, orgSlug, policy, target, teams, members }: Ed
   const [revision] = useState(policy?.revision);
   const [providerId, setProviderId] = useState<string | null>(policy?.providerId ?? null);
   const providers = useGatewayAccessProviders(orgId);
-  const selectedProvider = providers.data?.find((provider) => provider.id === providerId);
-  const excluded = (providers.data ?? []).flatMap((provider) => {
-    const mode = directoryExternalMode(provider);
-    return mode ? [{ id: provider.id, name: provider.name, mode }] : [];
-  });
-  const selectedExclusion = excluded.find(({ id }) => id === providerId);
-  const bypassed = selectedExclusion && (selectedProvider?.truefoundry || !selectedProvider?.credentialSets.some((set) => set.status === "active" && set.credentialMode === "org"));
-  const saveBlocked = Boolean(bypassed || providers.isPending || providers.isError);
+  const { excluded, selectedExclusion, bypassed, saveBlocked } = providerLimitDecision(providers, providerId);
 
   const [adding, setAdding] = useState<"person" | "team" | null>(null);
   const [submitted, setSubmitted] = useState(false);
@@ -214,9 +207,9 @@ function GatewayLimitForm({ orgId, orgSlug, policy, target, teams, members }: Ed
 
       <ProviderCard providers={providers} headingId={`${id}-provider`} value={providerId} onChange={setProviderId}
         removedProviderId={policy?.providerStatus === "removed" ? policy.providerId ?? null : null} />
-      {bypassed ? <p role="status" className="flex items-center gap-2 border-b border-gray-100 py-2 text-[13px] text-gray-600"><Lock className="size-4" aria-hidden="true" />{selectedExclusion?.name} is excluded from OpenWork limits. Choose another provider or change its budget settings.</p>
+      {bypassed ? <p role="status" className="flex items-center gap-2 border-b border-gray-100 py-2 text-[13px] text-gray-600"><Lock className="size-4" aria-hidden="true" /><span>{bypassed.name} is excluded from OpenWork limits. Choose another provider or <Link href={getAiGatewayProviderRoute(orgSlug, bypassed.id)} className="underline underline-offset-2">change its budget settings</Link>.</span></p>
         : selectedExclusion ? <p className="border-b border-gray-100 py-2 text-[13px] text-gray-600">Requests without cost tracking are excluded from this limit.</p>
-        : !providerId && excluded.length ? <p className="border-b border-gray-100 py-2 text-[13px] text-gray-600">Default limit excludes {excluded.map(({ name, mode }) => `${name} (${mode === "delegated" ? "provider budgets" : "cost tracking off"})`).join(", ")}.</p> : null}
+        : !providerId && excluded.length ? <p className="border-b border-gray-100 py-2 text-[13px] text-gray-600">{excluded.filter(({ partial }) => !partial).length ? `Default limit excludes ${excluded.filter(({ partial }) => !partial).map(({ name, mode }) => `${name} (${mode === "delegated" ? "provider budgets" : "cost tracking off"})`).join(", ")}. ` : null}{excluded.some(({ partial }) => partial) ? `Only requests with cost tracking count for ${excluded.filter(({ partial }) => partial).map(({ name }) => name).join(", ")}.` : null}</p> : null}
 
       <section className={`${CARD} mt-3`} aria-labelledby={`${id}-who`}>
         <h3 id={`${id}-who`} className={CARD_TITLE}>Who</h3>
@@ -345,20 +338,36 @@ function GatewayLimitForm({ orgId, orgSlug, policy, target, teams, members }: Ed
   );
 }
 
+export function providerChoicesUnverified(providers: Pick<ReturnType<typeof useGatewayAccessProviders>, "isPending" | "isFetching" | "isError">) {
+  return providers.isPending || providers.isFetching || providers.isError;
+}
+
+export function providerLimitDecision(providers: Pick<ReturnType<typeof useGatewayAccessProviders>, "data" | "isPending" | "isFetching" | "isError">, providerId: string | null) {
+  const unverified = providerChoicesUnverified(providers);
+  const excluded = (unverified ? [] : providers.data ?? []).flatMap((provider) => {
+    const coverage = directoryExternalCoverage(provider);
+    return coverage ? [{ id: provider.id, name: provider.name, ...coverage }] : [];
+  });
+  const selectedExclusion = excluded.find(({ id }) => id === providerId);
+  const bypassed = selectedExclusion && !selectedExclusion.partial ? selectedExclusion : null;
+  return { excluded, selectedExclusion, bypassed, saveBlocked: unverified || bypassed !== null };
+}
+
 function ProviderCard({ providers, headingId, value, onChange, removedProviderId = null }: {
   providers: ReturnType<typeof useGatewayAccessProviders>; headingId: string; value: string | null; onChange: (value: string | null) => void;
   removedProviderId?: string | null;
 }) {
   const removed = Boolean(value) && value === removedProviderId;
-  const unverified = providers.isPending || providers.isFetching || providers.isError;
+  const unverified = providerChoicesUnverified(providers);
   const options = [
     { value: DEFAULT_PROVIDER, label: providerLimitLabel(null, undefined), description: "A provider's own applicable limit replaces this default", icon: <span className="flex h-6 w-6 items-center justify-center rounded-[6px] bg-gray-100 text-gray-500"><Layers className="h-3.5 w-3.5" aria-hidden="true" /></span> },
-    ...(providers.data ?? []).filter((provider) => provider.status !== "disabled" || provider.id === value).map((provider) => ({
-      value: provider.id,
+    ...(providers.data ?? []).filter((provider) => provider.status !== "disabled" || provider.id === value).map((provider) => {
+      const coverage = directoryExternalCoverage(provider);
+      return { value: provider.id,
       label: provider.name,
-      description: directoryExternalMode(provider) === "delegated" ? "Provider-managed budgets" : directoryExternalMode(provider) === "untracked" ? "Excludes requests without cost tracking" : "Uses this limit instead of the default",
+      description: coverage?.mode === "delegated" ? "Provider-managed budgets" : coverage?.partial ? "Only requests with cost tracking count" : coverage ? "Cost tracking off" : "Uses this limit instead of the default",
       icon: <DenBrandMark name={provider.name} simpleIconSlug={getProviderIconSlug(provider.providerId)} className="h-6 w-6 rounded-[6px]" imageClassName="h-3.5 w-3.5" />,
-    })),
+    }; }),
   ];
   if (value && !providers.data?.some((provider) => provider.id === value)) {
     options.push({ value, label: removed ? "Removed provider" : providerLimitLabel(value, unverified ? undefined : providers.data), description: removed ? "Not applied until you choose a provider" : "The saved provider scope is unchanged.", icon: <span className="flex h-6 w-6 items-center justify-center rounded-[6px] bg-gray-100 text-gray-500"><Layers className="h-3.5 w-3.5" aria-hidden="true" /></span> });
@@ -371,7 +380,7 @@ function ProviderCard({ providers, headingId, value, onChange, removedProviderId
           placeholder="Choose a provider…" searchPlaceholder="Search providers" emptyLabel="No providers"
           onChange={(next) => onChange(next === DEFAULT_PROVIDER ? null : next)} />
       </div>
-      {providers.isPending || providers.isFetching ? <DenSkeleton className="mt-2 h-4 w-48" aria-label="Checking provider choices" /> : providers.isError ? <DenNotice className="mt-2" tone="error" message="Could not verify provider choices. The saved scope is unchanged." action={<DenButton variant="secondary" onClick={() => void providers.refetch()}>Retry providers</DenButton>} /> : removed ? <p className="mt-2 text-[12px] text-gray-500">Provider removed. Choose a provider to apply this limit.</p> : value && !providers.data.some((provider) => provider.id === value) ? <p role="status" className="mt-2 text-[12px] text-gray-500">The saved provider is not in your current list. Keep its scope or choose another provider.</p> : null}
+      {providers.isPending || providers.isFetching ? <div role="status" aria-label="Checking provider choices"><DenSkeleton className="mt-2 h-4 w-48" /></div> : providers.isError ? <DenNotice className="mt-2" tone="error" message="Could not verify provider choices. The saved scope is unchanged." action={<DenButton variant="secondary" onClick={() => void providers.refetch()}>Retry providers</DenButton>} /> : removed ? <p className="mt-2 text-[12px] text-gray-500">Provider removed. Choose a provider to apply this limit.</p> : value && !providers.data.some((provider) => provider.id === value) ? <p role="status" className="mt-2 text-[12px] text-gray-500">The saved provider is not in your current list. Keep its scope or choose another provider.</p> : null}
     </section>
   );
 }

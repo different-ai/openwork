@@ -20,7 +20,7 @@ import {
   type DenOrgTeam,
 } from "../../_lib/den-org";
 import { formatUsageCost } from "../_features/analytics/stacked-daily-chart";
-import { directoryAccess, directoryBudgetNote, directoryLimit, limitSourceLabel, limitSummary, memberSubject, type DirectorySubject } from "./gateway-directory-data";
+import { directoryAccess, directoryExternalCoverage, directoryLimit, limitSourceLabel, limitSummary, memberSubject, type DirectorySubject } from "./gateway-directory-data";
 import { initials } from "./gateway-spend-breakdown";
 import { useGatewayAccessProviders, type GatewayAccessProvider } from "./gateway-subject-access-data";
 import { gatewayUsageTotals, useGatewayUsage } from "./gateway-usage-data";
@@ -62,18 +62,31 @@ function Spend({ value, state }: { value: number | undefined; state: "ready" | "
   );
 }
 
-function LimitCell({ limit, subject, providers, teams, each }: {
-  limit: ReturnType<typeof directoryLimit>; subject: DirectorySubject; providers: GatewayAccessProvider[]; teams: DenOrgTeam[]; each: boolean;
+export function DirectoryLimits({ policies, subject, providers, teams, each }: {
+  policies: GatewayUsageLimitPolicy[]; subject: DirectorySubject; providers: GatewayAccessProvider[]; teams: DenOrgTeam[]; each: boolean;
 }) {
-  const note = directoryBudgetNote(providers, subject);
-  const summary = !limit.windows.length && note ? note : limitSummary(limit, each);
-  const source = note ? (limit.windows.length ? `Excludes: ${note.toLowerCase()}` : "") : limitSourceLabel(limit, subject, teams);
-  return (
-    <RowLane lane={GATEWAY_LANE.limit} className="flex-col justify-center">
-      <span className={`truncate ${summary === "No limit" ? MUTED : "text-[color:var(--dls-text-primary)]"}`}>{summary}</span>
-      {source ? <span className={`truncate text-[12px] leading-4 ${MUTED}`}>{source}</span> : null}
-    </RowLane>
-  );
+  const limit = directoryLimit(policies, subject);
+  const source = limitSourceLabel(limit, subject, teams);
+  const scopes = providers.map((provider) => ({ provider, coverage: directoryExternalCoverage(provider, subject), limit: directoryLimit(policies, subject, provider.id) }));
+  const hasProviderScope = scopes.some(({ coverage, limit: scoped }) => coverage || scoped.windows.length);
+  const summary = !limit.windows.length && hasProviderScope ? "No default OpenWork limit" : limitSummary(limit, each);
+  return <>
+    <span className={`text-[color:var(--dls-text-primary)] ${summary === "No limit" ? MUTED : ""}`}>{summary}</span>
+    {source ? <span className={`text-[12px] leading-4 ${MUTED}`}>{source}</span> : null}
+    {scopes.map(({ provider, coverage, limit: scoped }) => {
+      if (!coverage && !scoped.windows.length) return null;
+      const inactive = coverage && !coverage.partial && scoped.windows.length > 0;
+      const scopedSource = limitSourceLabel(scoped, subject, teams);
+      return <div key={provider.id} className={`text-[12px] leading-4 ${MUTED}`}>
+        {scoped.windows.length ? <p>{provider.name}: {inactive ? "Inactive limit, " : ""}{limitSummary(scoped, each)}{scopedSource ? ` (${scopedSource})` : ""}</p> : null}
+        {coverage ? <p>{coverage.partial ? `Excludes requests without cost tracking from ${provider.name}` : `Excludes ${provider.name} (${coverage.mode === "delegated" ? "provider budgets" : "cost tracking off"})`}</p> : null}
+      </div>;
+    })}
+  </>;
+}
+
+function LimitCell(props: Parameters<typeof DirectoryLimits>[0]) {
+  return <RowLane lane={GATEWAY_LANE.limit} className="flex-col justify-center"><DirectoryLimits {...props} /></RowLane>;
 }
 
 function CanUse({ providers }: { providers: GatewayAccessProvider[] }) {
@@ -110,7 +123,7 @@ export function GatewayUsersTeamsSection({ orgId, orgSlug, orgContext }: { orgId
 
   const dataError = providers.error?.message ?? policies.error?.message;
   if (providers.isPending || policies.isPending) {
-    return <section aria-label="Users and teams" data-testid="gateway-users-teams"><DenSkeleton aria-label="Loading people and teams" className="h-12 w-full" /></section>;
+    return <section aria-label="Users and teams" data-testid="gateway-users-teams"><div role="status" aria-label="Loading people and teams"><DenSkeleton className="h-12 w-full" /></div></section>;
   }
   if (dataError || !providers.data || !policies.data) {
     return (
@@ -136,7 +149,6 @@ export function GatewayUsersTeamsSection({ orgId, orgSlug, orgContext }: { orgId
     .filter((item) => !needle || item.name.toLowerCase().includes(needle))
     .sort((a, b) => (teamSpend.get(b.id) ?? 0) - (teamSpend.get(a.id) ?? 0) || a.name.localeCompare(b.name));
   const everyone: DirectorySubject = { type: "organization" };
-  const everyoneLimit = directoryLimit(policyList, everyone);
 
   return (
     <section aria-label="Users and teams" data-testid="gateway-users-teams" className="flex flex-col gap-4">
@@ -178,7 +190,7 @@ export function GatewayUsersTeamsSection({ orgId, orgSlug, orgContext }: { orgId
               secondLine={`${orgContext.members.length} ${orgContext.members.length === 1 ? "person" : "people"}, and anyone who joins`}
               lanes={<>
                 <CanUse providers={usable(everyone)} />
-                <LimitCell limit={everyoneLimit} subject={everyone} providers={usable(everyone)} teams={orgContext.teams} each />
+                <LimitCell policies={policyList} subject={everyone} providers={usable(everyone)} teams={orgContext.teams} each />
                 <Spend value={personUsage.data?.totalCostMicroUsd} state={spendState(personUsage)} />
               </>}
             />
@@ -201,7 +213,6 @@ export function GatewayUsersTeamsSection({ orgId, orgSlug, orgContext }: { orgId
               {teams.length === 0 ? <RowListNote>No team matches “{query.trim()}”.</RowListNote> : null}
               {teams.map((item) => {
                 const subject: DirectorySubject = { type: "team", teamId: item.id };
-                const limit = directoryLimit(policyList, subject);
                 return (
                   <GatewayRow
                     key={item.id}
@@ -215,7 +226,7 @@ export function GatewayUsersTeamsSection({ orgId, orgSlug, orgContext }: { orgId
                     secondLine={`${item.memberIds.length} ${item.memberIds.length === 1 ? "person" : "people"}`}
                     lanes={<>
                       <CanUse providers={usable(subject)} />
-                      <LimitCell limit={limit} subject={subject} providers={usable(subject)} teams={orgContext.teams} each />
+                      <LimitCell policies={policyList} subject={subject} providers={usable(subject)} teams={orgContext.teams} each />
                       <Spend value={teamSpend.get(item.id)} state={spendState(teamUsage)} />
                     </>}
                   />
@@ -233,7 +244,6 @@ export function GatewayUsersTeamsSection({ orgId, orgSlug, orgContext }: { orgId
               ) : null}
               {people.slice(0, pages * PAGE_SIZE).map((member) => {
                 const subject = memberSubject(member, orgContext.teams);
-                const limit = directoryLimit(policyList, subject);
                 const memberTeams = orgContext.teams.filter((item) => item.memberIds.includes(member.id)).map((item) => item.name);
                 const name = member.user.name || member.user.email;
                 return (
@@ -248,7 +258,7 @@ export function GatewayUsersTeamsSection({ orgId, orgSlug, orgContext }: { orgId
                     secondLine={memberTeams.length ? memberTeams.join(", ") : member.user.email}
                     lanes={<>
                       <CanUse providers={usable(subject)} />
-                      <LimitCell limit={limit} subject={subject} providers={usable(subject)} teams={orgContext.teams} each={false} />
+                      <LimitCell policies={policyList} subject={subject} providers={usable(subject)} teams={orgContext.teams} each={false} />
                       <Spend value={personSpend.get(member.id)} state={spendState(personUsage)} />
                     </>}
                   />
@@ -280,7 +290,6 @@ function TeamStrip({ team, orgSlug, policies, providers, spend, spendState }: {
   spendState: "ready" | "loading" | "error";
 }) {
   const subject: DirectorySubject = { type: "team", teamId: team.id };
-  const limit = directoryLimit(policies, subject);
   const teamPolicy = policies.find((policy) => !policy.archivedAt && policy.assignments.some((assignment) => assignment.teamId === team.id));
   return (
     <RowList label={team.name} header={<Columns first="Team" />}>
@@ -292,7 +301,7 @@ function TeamStrip({ team, orgSlug, policies, providers, spend, spendState }: {
         lanes={<>
           <CanUse providers={providers} />
           <RowLane lane={GATEWAY_LANE.limit} className="flex-col justify-center">
-            <span className="truncate text-[color:var(--dls-text-primary)]">{!limit.windows.length && directoryBudgetNote(providers, subject) || limitSummary(limit, true)}</span>
+            <DirectoryLimits policies={policies} subject={subject} providers={providers} teams={[team]} each />
             <Link href={teamPolicy ? getAiGatewayLimitRoute(orgSlug, teamPolicy.id) : getNewAiGatewayLimitRoute(orgSlug, { teamId: team.id })}
               data-testid="gateway-directory-team-limit" className="w-fit text-[12px] leading-4 font-medium text-[color:var(--dls-text-primary)] underline underline-offset-2 hover:opacity-70">
               {teamPolicy ? "Edit team limit" : "Set a team limit"}
