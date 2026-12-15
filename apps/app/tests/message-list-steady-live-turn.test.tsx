@@ -136,7 +136,7 @@ test("turning compact chat off restores the original live and completed activity
   ] }]
   for (const status of ["streaming", "ready"] as const) {
     await act(async () => mounted?.root.render(liveTurnView(status, content, undefined, [])))
-    expect(container.querySelector("[data-activity-label]")?.textContent).toBe(status === "streaming" ? "Working" : "Ran project checks, reviewed navigation")
+    expect(container.querySelector("[data-activity-label]")?.textContent).toBe("Ran project checks, reviewed navigation")
     await act(async () => mounted?.root.render(liveTurnView(status, content)))
     expect(container.querySelector("[data-activity-label]")).toBeNull()
     expect(container.textContent).toContain(answer)
@@ -220,7 +220,7 @@ test("unresolved calls stay outside the fold across messages, stops and new turn
   expect(stale.container.querySelector('[data-text-step-row="unknown"]')?.textContent).toContain("Status unknown")
   expect(stale.container.querySelector("[data-working-fallback]")?.textContent).toMatch(/^Working /)
   const mixed = await renderCompact([listedFiles, runningTests], { extra })
-  expect(mixed.label).toBe("Working")
+  expect(mixed.label).toBe("Listed files")
   expect(mixed.container.querySelector('[data-text-step-row="unknown"]')).not.toBeNull()
   for (const options of [{ status: "ready" as const }, { extra: [{ ...messages[0]!, id: "next" }] }]) {
     const { container, rail, label } = await renderCompact([{ ...runningTests, state: "input-available" }], options)
@@ -236,7 +236,7 @@ test("only the last snapshot counts and open command details survive its complet
   await act(async () => container.querySelector<HTMLButtonElement>("[data-text-step-row] button")?.click())
   const done = { ...runningTests, state: "output-available", output: "Test result" } as const
   const next = await renderCompact([runningTests, done])
-  expect(next.label).toBe("Working")
+  expect(next.label).toBe("Ran tests")
   expect(container.querySelector("[data-activity-stats]")?.textContent).toBe("1 step")
   expect(container.querySelectorAll("[data-text-step-row]")).toHaveLength(1)
   expect(container.textContent).toContain("Test result")
@@ -310,15 +310,69 @@ test("a partial first command starts at zero and pauses without a second working
   } finally { now.mockRestore() }
 })
 
-test("between calls the row shows the model's latest thought, and nothing stale once a call or the answer starts", async () => {
+test("between calls the row shows the model's latest thought, else the work so far, and nothing stale once a call or the answer starts", async () => {
   const thought = { type: "reasoning" as const, text: "**Comparing the two capture files**\n\nThe first one is shorter." }
   expect((await renderCompact([listedFiles, thought])).label).toBe("Comparing the two capture files")
-  expect((await renderCompact([thought, listedFiles])).label).toBe("Working")
+  expect((await renderCompact([thought, listedFiles])).label).toBe("Listed files")
   expect((await renderCompact([listedFiles, thought, runningTests])).label).toBe("Running tests")
-  expect((await renderCompact([listedFiles, thought, { type: "text", text: "Here is what I found." }])).label).toBe("Working")
+  expect((await renderCompact([listedFiles, thought, { type: "text", text: "Here is what I found." }])).label).toBe("Listed files")
   const done = await renderCompact([listedFiles, thought], { status: "ready" })
   expect(done.label).not.toContain("Comparing")
   expect(done.container.textContent).not.toContain("The first one is shorter")
+})
+
+const notice = (id: string, metadata: Record<string, unknown>): UIMessage => ({ id, role: "system", parts: [{ type: "text", text: "", providerMetadata: { opencode: metadata } }] })
+const taskEnded = notice("task-ended", { backgroundShell: { shellId: "sh_fixture", command: "set -o pipefail bash ./run.sh --token-file ~/.cfg", outcome: "finished", exit: 0 } })
+const checksEnded = notice("checks-ended", { backgroundShell: { shellId: "sh_checks", command: "pnpm test", outcome: "failed", exit: 1 } })
+const agentBack = notice("agent-back", { subagentNotice: { childSessionId: "ses_child", description: "Review the menu", outcome: "finished" } })
+const editedMenu = { type: "dynamic-tool", toolName: "edit", toolCallId: "edit-menu", input: { filePath: "src/menu.ts" }, state: "output-available", output: "ok" } as const
+
+test("background updates inside a turn fold into its one activity row instead of splitting it", async () => {
+  const container = await renderLiveTurn()
+  const turn = (status: "streaming" | "ready", receipts?: []) => act(async () => mounted?.root.render(liveTurnView(status, [
+    messages[0]!,
+    { ...messages[1]!, id: "first", parts: [listedFiles] }, taskEnded, agentBack,
+    { ...messages[1]!, id: "second", parts: [editedMenu] }, checksEnded,
+    { ...messages[1]!, id: "third", parts: [{ type: "text", text: "The menu is updated." }] },
+  ], undefined, receipts)))
+  for (const status of ["streaming", "ready"] as const) {
+    await turn(status, [])
+    const rows = container.querySelectorAll("[data-activity-label]")
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.textContent).toBe("Edited menu.ts, listed files")
+    expect(container.querySelectorAll("[data-background-task-notice], [data-subagent-notice]")).toHaveLength(0)
+    expect(container.textContent).not.toContain("pipefail")
+  }
+  await act(async () => container.querySelector<HTMLElement>("[data-activity-label]")?.closest("button")?.click())
+  const updates = container.querySelector("[data-activity-notices]")
+  expect(updates?.querySelector('[data-background-task-notice="finished"]')?.textContent).toBe("Background task finished")
+  expect(updates?.querySelector('[data-background-task-notice="failed"]')?.textContent).toBe("Background task failed · exit 1Ran tests")
+  expect(updates?.querySelector("[data-subagent-notice]")?.textContent).toContain("Review the menu")
+  await turn("ready")
+  expect(container.querySelectorAll('[data-testid="completed-work-rail"]').length).toBeGreaterThan(1)
+  expect(container.querySelector("[data-background-task-notice]")?.textContent).toContain("set -o pipefail bash ./run.sh")
+})
+
+test("an update after the last reply joins the turn only while it is still running", async () => {
+  const container = await renderLiveTurn()
+  const render = (status: "streaming" | "ready") => act(async () => mounted?.root.render(liveTurnView(status, [messages[0]!, { ...messages[1]!, parts: [listedFiles] }, taskEnded], undefined, [])))
+  await render("streaming")
+  expect(container.querySelectorAll("[data-background-task-notice]")).toHaveLength(0)
+  expect(container.querySelector("[data-compact-live]")).not.toBeNull()
+  await render("ready")
+  expect(container.querySelector("[data-background-task-notice]")?.textContent).toBe("Background task finished")
+})
+
+test("a failed step folds once the turn has moved past it and stays visible while it is the latest step", async () => {
+  const failed = { type: "dynamic-tool", toolName: "bash", toolCallId: "broken", input: { command: "pnpm test" }, state: "output-error", errorText: "exit 1" } as const
+  const latest = await renderCompact([listedFiles, failed])
+  expect(latest.label).toBe("Listed files")
+  expect(latest.container.textContent).toContain("Couldn't run")
+  const moved = await renderCompact([listedFiles, failed, editedMenu])
+  expect(moved.label).toBe("Edited menu.ts, listed files")
+  expect(moved.container.textContent).not.toContain("Couldn't run")
+  await act(async () => moved.rail?.click())
+  expect(moved.container.textContent).toContain("1 failed")
 })
 
 test("the fold keeps its heartbeat between calls and becomes a quiet recap on completion", async () => {
@@ -336,7 +390,7 @@ test("the fold keeps its heartbeat between calls and becomes a quiet recap on co
   }
   await render("inspect")
   const summary = container.querySelector("[data-activity-label]")
-  expect(summary?.textContent).toBe("Working")
+  expect(summary?.textContent).toBe("Reviewed product pages and navigation, ran 2 code searches")
   const button = summary?.closest("button")
   const indicator = button?.querySelector(".ow-dot-matrix-dot")
   const timer = button?.querySelector('[role="timer"]')
