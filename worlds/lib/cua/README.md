@@ -32,7 +32,7 @@ pnpm world up preview-full --place cua --source "sha:$PARITY_SHA" --stage chat-p
 pnpm world outputs preview-full --stage chat-parity
 ```
 
-Open `preview`. The noVNC desktop shows signed-in Electron and Chromium side by side, using a disposable account, isolated Den and an offline model. In each window, open a new chat, find the Computer picker in the top bar and send `hi` without choosing a remote Computer. Expect `Echo: hi`; reload Web and check that the same reply remains in the same chat.
+Open `preview`. Electron and Chromium use a disposable account, isolated Den and an offline model. After the independent local and Cloud smoke tests, both windows open the same Cloud chat. The proof sends a turn from each window, checks that the other receives both the user message and reply without a reload, and compares their native IDs. The `sync` result and peer arrival times are in `state.json`. Drafts and local workspace sessions stay separate.
 
 The guest's `/run/world/chat-parity/state.json` reports the Desktop and Web checks separately as `passed` or `not verified`, and reports whether `/dev/kvm` was accessible. Neither a signed-in VM nor a passing echo check proves Computer execution. No KVM means the guest hardware check is blocked; KVM present means execution is still unverified. The World does not authorize the host's folders or test native remote-session routing. Use the [separate `--computers` proof](../../../docs/features/cloud-chats/README.md#verify-execution-on-two-computers) for approved shared-folder reads.
 

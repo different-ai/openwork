@@ -137,7 +137,7 @@ export function remoteThreadNeedsStatus(entry: RemoteThreadEntry, organizationId
   if (entry.start.cloudChat && (entry.viewers === 0 || !("sessionId" in entry.start.ref))) return false
   if (entry.viewers === 0 && now >= remoteThreadPollingDeadline(entry)) return false
   if (!entry.status || entry.stale) return true
-  if (entry.viewers > 0 && entry.version === null) return true
+  if (entry.viewers > 0 && (entry.version === null || (entry.start.cloudChat && entry.status.state === "idle"))) return true
   if (!settled(entry)) return true
   return entry.followedUpAt !== null && now - entry.followedUpAt < FOLLOW_UP_GRACE_MS
 }

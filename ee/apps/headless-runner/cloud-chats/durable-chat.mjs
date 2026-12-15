@@ -1,6 +1,7 @@
 import { OpenCodeWorkerd } from "@opencode/sdk/workerd"
 import { createBindingStore } from "./bindings.mjs"
 import { connectorPlugin } from "./connectors.mjs"
+import { chatChangePlugin } from "./changes.mjs"
 import { createConversationStore } from "./conversations.mjs"
 import { durableContextPlugin } from "./durable-context.mjs"
 import { loadModelCatalog, modelOptions, nativeModel } from "./model.mjs"
@@ -90,7 +91,7 @@ export class DurableChat {
       const runs = createRunStore(storage, resolved)
       const catalog = await hostCatalog(storage, this.env, resolved)
       const plugins = [computerPlugin(bindings)]
-      if (this.env.OPENWORK_CHAT_DEN_URL) plugins.push(connectorPlugin(this.env, resolved))
+      if (this.env.OPENWORK_CHAT_DEN_URL) plugins.push(connectorPlugin(this.env, resolved), chatChangePlugin(this.env, resolved))
       if (catalog) plugins.push(skillPlugin(this.env, resolved), durableContextPlugin())
       const host = await OpenCodeWorkerd.create({ ...modelOptions(this.env, resolved, catalog), storage, plugins })
       return { owner: resolved, bindings, conversations, runs, host, catalog }

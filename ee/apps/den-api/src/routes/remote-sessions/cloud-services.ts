@@ -11,6 +11,8 @@ import { cloudChatContext } from "../../remote-sessions/cloud-context.js"
 import { cloudChatMcp } from "../../remote-sessions/cloud-mcp.js"
 import { proxyChatModel } from "../../remote-sessions/cloud-model.js"
 import { cloudChatSkills } from "../../remote-sessions/cloud-skills.js"
+import { cloudChatSessionIdSchema } from "@openwork/types/den/remote-sessions"
+import { signalCloudChatChanged } from "../../remote-sessions/work-signal.js"
 
 type CloudServiceEnv = { Variables: { cloudActor: CloudActor } }
 
@@ -78,6 +80,13 @@ async function forward(actor: CloudActor, request: Request, handler: (actor: Clo
 
 export function registerCloudServices<T extends Env>(app: Hono<T>) {
   const internal = new Hono<CloudServiceEnv>()
+  const changed = z.strictObject({ sessionId: cloudChatSessionIdSchema })
+  internal.post("/changed", describeRoute({ hide: true }), requireCloudActor("POST", "/changed"), bodyLimit({ maxSize: 512 }), async c => {
+    const input = changed.safeParse(await c.req.json().catch(() => null))
+    if (!input.success) return json({ error: "invalid_request" }, 400)
+    signalCloudChatChanged(c.get("cloudActor"), input.data.sessionId)
+    return json({ ok: true })
+  })
   internal.get("/computers", describeRoute({ hide: true }), requireCloudActor("GET", "/computers", true), async (c) => {
     try {
       return json(await listChatComputers(c.get("cloudActor")))

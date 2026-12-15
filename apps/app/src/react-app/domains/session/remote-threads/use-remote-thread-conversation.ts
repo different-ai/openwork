@@ -34,7 +34,7 @@ const RECENT_CLOUD_SNAPSHOT_MS = 1_000
 const CLOUD_UNAVAILABLE = { kind: "error", code: "cloud_unavailable", message: "This chat isn’t available.", retryable: false } satisfies RemoteReadOutcome
 const CLOUD_STATUS_DENIALS = new Set(["unknown_session", "session_access_denied", "openwork_web_access_required", "feature_disabled"])
 const LIVE_FALLBACK_POLL_MS = 10_000
-const CLOUD_IDLE_STATUS_POLL_MS = 15_000
+const CLOUD_EVENT_GAP_MS = 100
 const RETRY_BASE_MS = 2_000
 const RETRY_MAX_MS = 15_000
 const MAX_AUTO_RETRIES = 6
@@ -247,7 +247,8 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
             const current = latest.current
             const currentTail = useRemoteThreadStore.getState().tailsByKey[current.entry.start.key] ?? null
             if (!current.liveSyncEnabled || remoteTailIsStale(current.entry, currentTail)) {
-              state.timer = window.setTimeout(() => void read(current.liveSyncEnabled), Math.max(0, state.lastAt + READ_GAP_MS - Date.now()))
+              const gap = current.entry.start.cloudChat ? CLOUD_EVENT_GAP_MS : READ_GAP_MS
+              state.timer = window.setTimeout(() => void read(current.liveSyncEnabled), Math.max(0, state.lastAt + gap - Date.now()))
             }
           } else if (retryDelayMs !== null && canAutoRetry()) {
             state.timer = window.setTimeout(() => void read(), retryDelayMs)
@@ -295,7 +296,9 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
       window.addEventListener("online", reconnect)
       window.addEventListener("offline", reconnect)
       document.addEventListener("visibilitychange", reconnect)
-      statusTimer = window.setInterval(wakeIdleStatus, CLOUD_IDLE_STATUS_POLL_MS)
+      statusTimer = window.setInterval(() => {
+        if (Date.now() - (latest.current.entry.checkedAt ?? 0) >= 30_000) wakeIdleStatus()
+      }, 30_000)
       liveTimer = window.setInterval(() => {
         if (latest.current.entry.status?.state !== "running" || !canAutoRetry() || state.inflight) return
         if (Date.now() - state.lastAt >= LIVE_FALLBACK_POLL_MS) void read(true)
@@ -337,7 +340,7 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
           if (address && peekCloudChat(address)) return
         }
         if (canAutoRetry()) void read(true)
-      }, Math.max(0, state.lastAt + READ_GAP_MS - Date.now()))
+      }, Math.max(0, state.lastAt + CLOUD_EVENT_GAP_MS - Date.now()))
       return () => window.clearTimeout(timer)
     }
     if (liveSyncEnabled) {

@@ -158,8 +158,8 @@ export async function preparePair(stack) {
       await page.getByRole('button', { name: 'Open Cloud chats' }).click()
       await page.locator('[data-cloud-start-composer] [data-composer-editor]').first().waitFor({ timeout: 90000 })
       const { checkPair } = await import('./pair-check.mjs')
-      const checks = await checkPair(desktop, page)
       await tile()
+      const checks = await checkPair(desktop, page)
       outputs.features ??= flags
       outputs.webUrl = web.url
       const hardware = await access('/dev/kvm', constants.R_OK | constants.W_OK).then(() => 'KVM present; hardware unverified', () => 'no KVM; hardware blocked')

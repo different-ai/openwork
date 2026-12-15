@@ -3,7 +3,7 @@ import Redis from "ioredis"
 import { appLogger } from "../observability/logger.js"
 
 type Listener = () => void
-type ChannelName = "work" | "request_done" | "command_updated" | "user_update" | "computer_command_updated" | "computer_command_available" | "automation_notification"
+type ChannelName = "work" | "request_done" | "command_updated" | "cloud_chat_changed" | "user_update" | "computer_command_updated" | "computer_command_available" | "automation_notification"
 
 const REDIS_CHANNEL = "openwork:remote-session-signal:v1"
 const INSTANCE_ID = randomUUID()
@@ -40,6 +40,7 @@ const hubs: Record<ChannelName, ReturnType<typeof createSignalHub>> = {
   work: createSignalHub("work"),
   request_done: createSignalHub("request_done"),
   command_updated: createSignalHub("command_updated"),
+  cloud_chat_changed: createSignalHub("cloud_chat_changed"),
   user_update: createSignalHub("user_update"),
   computer_command_updated: createSignalHub("computer_command_updated"),
   computer_command_available: createSignalHub("computer_command_available"),
@@ -68,7 +69,7 @@ function parseSignalPayload(raw: string): { channel: ChannelName; key: string; o
     const key = parsed.key
     const origin = parsed.origin
     if (
-      (channel === "work" || channel === "request_done" || channel === "command_updated" || channel === "user_update" || channel === "computer_command_updated" || channel === "computer_command_available" || channel === "automation_notification")
+      (channel === "work" || channel === "request_done" || channel === "command_updated" || channel === "cloud_chat_changed" || channel === "user_update" || channel === "computer_command_updated" || channel === "computer_command_available" || channel === "automation_notification")
       && typeof key === "string"
       && typeof origin === "string"
     ) {
@@ -167,6 +168,20 @@ export function onRemoteSessionCommandUpdated(commandId: string, listener: Liste
 
 export function signalRemoteSessionCommandUpdated(commandId: string): void {
   emit("command_updated", commandId)
+}
+
+type ChatOwner = { organizationId: string; userId: string }
+
+function chatKey(owner: ChatOwner, sessionId: string) {
+  return JSON.stringify([owner.organizationId, owner.userId, sessionId])
+}
+
+export function onCloudChatChanged(owner: ChatOwner, sessionId: string, listener: Listener) {
+  return hubs.cloud_chat_changed.on(chatKey(owner, sessionId), listener)
+}
+
+export function signalCloudChatChanged(owner: ChatOwner, sessionId: string) {
+  emit("cloud_chat_changed", chatKey(owner, sessionId))
 }
 
 export function onRemoteSessionUserUpdate(organizationId: string, userId: string, listener: Listener): () => void {

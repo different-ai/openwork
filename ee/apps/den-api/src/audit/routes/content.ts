@@ -52,6 +52,7 @@ export const contentAuditRoutes: readonly AuditRouteDeclaration[] = [
   member("GET", "/v1/cloud/chats/computers", "tenant_read", "cloud_chat.computer.list", "computer.access", "remote_device", null),
   member("GET", "/v1/cloud/chats/:sessionId/computer", "tenant_read", "cloud_chat.computer.read", "computer.access", "remote_session", "sessionId"),
   member("PUT", "/v1/cloud/chats/:sessionId/computer", "tenant_change", "cloud_chat.computer.select", "computer.access", "remote_session", "sessionId"),
+  route("POST", "/v1/internal/cloud-chats/changed", "tenant_signal", "cloud_chat.changed", "remote_session.execution", "remote_session", null, "handler"),
   route("GET", "/v1/internal/cloud-chats/computers", "tenant_read", "cloud_chat.runner.list", "computer.access", "remote_device", null, "handler"),
   route("POST", "/v1/internal/cloud-chats/execute", "tenant_job", "cloud_chat.runner.execute", "computer.execution", "computer_command", null, "handler", { jobOutcome: "The Computer runner reports the outcome through POST /v1/computer-commands/:id/complete." }),
   route("POST", "/v1/internal/cloud-chats/chat/completions", "tenant_external", "cloud_chat.model.invoke", "remote_session.execution", "remote_session", null, "handler", { external: "Member-authorized model gateway" }),

@@ -41,5 +41,51 @@ export async function checkPair(desktop, page) {
   }
   const local = await desktopCheck().catch(() => 'not verified')
   const cloud = await webCheck().catch(() => 'not verified')
-  return { local, cloud }
+  if (cloud !== 'passed') return { local, cloud, sync: 'not verified' }
+  const { chromium } = await import('/usr/local/lib/node_modules/playwright/index.mjs')
+  const electron = await chromium.connectOverCDP(desktop.handle.cdpUrl)
+  try {
+    const app = electron.contexts()[0].pages()[0]
+    const chat = new URL(page.url()).searchParams.get('chat')
+    if (!chat || !/^ses_[a-zA-Z0-9]+$/.test(chat)) throw new Error('Missing shared chat')
+    const list = app.locator('[data-cloud-chats]')
+    const toggle = list.getByRole('button', { name: 'Cloud chats', exact: true })
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
+    const row = list.locator('button[title="hi"]')
+    await row.click({ timeout: 15000 })
+    const thread = `[data-remote-session-surface="cloud:${chat}"]`
+    const views = [app, page].map(surface => surface.locator(thread))
+    for (const view of views) await view.locator(selector).filter({ hasText: reply }).first().waitFor({ timeout: 10000 })
+    const measurements = []
+    for (const [index, message] of ['From Desktop', 'From Web'].entries()) {
+      const sender = [app, page][index]
+      const peer = views[1 - index]
+      await sender.bringToFront()
+      const editor = views[index].locator('[data-composer-editor]:visible').first()
+      await editor.click()
+      await sender.keyboard.insertText(message)
+      const send = views[index].getByRole('button', { name: 'Run task', exact: true })
+      const started = performance.now()
+      await send.click({ timeout: 15000 })
+      await peer.locator('[data-message-role="user"]').filter({ hasText: message }).first().waitFor({ timeout: 8000 })
+      const userMs = Math.round(performance.now() - started)
+      await peer.locator(selector).filter({ hasText: `Echo: ${message}` }).first().waitFor({ timeout: 8000 })
+      const replyMs = Math.round(performance.now() - started)
+      for (const role of ['user', 'assistant']) {
+        const ids = await Promise.all(views.map(async view => {
+          const messageRow = view.locator(`[data-message-role="${role}"][data-message-id]`).filter({ hasText: message })
+          await messageRow.first().waitFor({ timeout: 5000 })
+          if (await messageRow.count() !== 1) throw new Error('Duplicate paired message')
+          return messageRow.getAttribute('data-message-id')
+        }))
+        if (!ids[0] || ids[0] !== ids[1]) throw new Error('Message identity differs between views')
+      }
+      measurements.push({ userMs, replyMs })
+    }
+    return { local, cloud, sync: 'passed', measurements }
+  } catch (error) {
+    return { local, cloud, sync: 'not verified', reason: error.name }
+  } finally {
+    await electron.close()
+  }
 }

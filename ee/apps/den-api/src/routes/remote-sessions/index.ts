@@ -37,7 +37,7 @@ import { OPENWORK_WEB_ACCESS_REQUIRED_CODE, openWorkWebAccessRequiredPayload } f
 import { chatCellDeps } from "../../remote-sessions/chat-cell.js"
 import { cloudChatOperation } from "../../remote-sessions/cloud-chats.js"
 import { readRemoteSessionTail } from "../../remote-sessions/tails.js"
-import { createSignalWaiter, hasRemoteSessionSignalPubSub, onRemoteSessionUserUpdate } from "../../remote-sessions/work-signal.js"
+import { createSignalWaiter, hasRemoteSessionSignalPubSub, onRemoteSessionUserUpdate, signalCloudChatChanged } from "../../remote-sessions/work-signal.js"
 import { registerCloudComposerRoutes } from "./cloud-composer.js"
 import { registerCloudComputerRoutes } from "./cloud-computers.js"
 import { registerCloudRunRoutes } from "./cloud-runs.js"
@@ -187,7 +187,12 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
     }, cloudOnly ? cloudDeps : options.deps)
     const payload = result.structuredContent ?? {}
     if (cloudOnly && payload.error === OPENWORK_WEB_ACCESS_REQUIRED_CODE) return { payload, status: 403 as const }
-    return { payload, status: httpStatus(payload) }
+    const status = httpStatus(payload)
+    if (cloudOnly && status === 200 && (action === "send" || action === "answer" || action === "stop") && "sessionId" in body) {
+      const id = cloudChatSchema.shape.sessionId.safeParse(body.sessionId)
+      if (id.success) signalCloudChatChanged({ organizationId, userId }, id.data)
+    }
+    return { payload, status }
   }
 
   app.post(
@@ -224,7 +229,7 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
     describeMemberRoute({
       tags: ["Automations"],
       summary: "Get the status of remote sessions",
-      description: "Returns the compact status of up to ten of the member's remote sessions: Cloud sessions by sessionId, desktop and registered client tasks by commandId. For Cloud chats, set cloudChat to true and pass only Cloud chat session IDs. Pass each version received; an unchanged session returns only its ref and version. waitMs holds the call until one changes or every one has settled.",
+      description: "Returns the compact status of up to ten of the member's remote sessions: Cloud sessions by sessionId, desktop and registered client tasks by commandId. For Cloud chats, set cloudChat to true and pass only Cloud chat session IDs. Pass each version received; an unchanged session returns only its ref and version. waitMs holds the call until one changes. Cloud chat viewers also wait while idle; other sessions return once all have settled.",
       "x-mcp": false,
       responses: {
         200: jsonResponse("The status of each session.", remoteSessionStatusResultSchema.meta({ ref: "RemoteSessionStatusResult" })),

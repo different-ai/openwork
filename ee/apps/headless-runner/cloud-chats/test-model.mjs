@@ -71,6 +71,7 @@ async function serve(request, response) {
 
   response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" })
   response.write(frame({ role: "assistant" }, null))
+  if (['Echo: From Desktop', 'Echo: From Web'].includes(delta.content)) await new Promise(resolve => setTimeout(resolve, 1200))
   response.write(frame(delta, null))
   response.write(frame({}, finish))
   response.end("data: [DONE]\n\n")
