@@ -1,5 +1,5 @@
 export const summary = "Workbot with Den sign-in and the headless runner: the seeded Acme org with demo Slack, Gmail, Calendar, Notion and Linear; -- --live adds a real model locally; Daytona -- --computer-snapshot <name> adds a managed desktop; -- --calendar adds seeded Automations, model choices and mock meetings to Workbot's Calendar locally; -- --open-workplace makes Open Outlook, Open Calendar and Open Drive each person's Microsoft 365 locally.";
-export const supportedTargets = ["local/host", "daytona/linux", "freestyle/linux"];
+export const supportedTargets = ["local/host", "daytona/linux", "freestyle/linux", "cua/linux"];
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";

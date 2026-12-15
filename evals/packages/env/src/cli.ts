@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { cuaCheck, reapCua } from "../../../../worlds/lib/cua/host.ts";
 import { fileURLToPath } from "node:url";
 import { createConnection } from "mysql2/promise";
 import { main as runWorldCli, parseWorldArgs, type PreflightCheck, type Reaper } from "@openwork/world";
@@ -92,11 +93,12 @@ export function main(argv = process.argv.slice(2)): Promise<number> {
   return runWorldCli(argv, {
     cwd: REPO_ROOT,
     worldsDirectory: WORLDS_DIRECTORY,
-    preflight: [dockerCheck, mysqlCheck, redisCheck, daytonaLoginCheck, freestyleKeyCheck],
+    preflight: [dockerCheck, mysqlCheck, redisCheck, daytonaLoginCheck, freestyleKeyCheck, cuaCheck],
     diagnose: diagnoseWorldFailure,
     recipePaths: WORLD_RECIPE_PATHS,
     reapers: {
       "mysql-db": dropEphemeralDatabase,
+      "cua-vm": reapCua,
       "daytona-windows-preview": async (entry) => {
         if (!/^openwork-world-win-[0-9a-f]{16}$/.test(entry.match ?? "") || !/^[a-zA-Z0-9-]{1,100}$/.test(entry.id)) {
           return { status: "skipped", reason: "outside Windows world ownership boundary" };
