@@ -75,7 +75,9 @@ async function mount(path: string, read: (path: string) => Promise<{ path: strin
   }
   await settle()
   const buttons = () => [...host.querySelectorAll("button")].map(button => button.getAttribute("aria-label") ?? button.textContent)
-  return { host, service, calls, settle, choose: show, eventually, buttons, closed: () => closed, unmount: () => act(async () => { root.unmount(); host.remove() }) }
+  const press = (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)?.click())
+  const source = () => host.querySelector("diffs-container")?.shadowRoot?.textContent ?? ""
+  return { host, service, calls, settle, press, source, choose: show, eventually, buttons, closed: () => closed, unmount: () => act(async () => { root.unmount(); host.remove() }) }
 }
 
 test("the Cloud chat file pane runs a page from a computer with its own stylesheet and script in the shared file panel", async () => {
@@ -90,10 +92,72 @@ test("the Cloud chat file pane runs a page from a computer with its own styleshe
   expect(frame?.getAttribute("srcdoc")).not.toContain('href="style.css')
   expect(frame?.getAttribute("srcdoc")).toContain("https://example.com/font.css")
   expect(view.host.querySelector('section[data-cloud-file-pane="site/index.html"]')?.getAttribute("aria-label")).toBe("Preview of index.html")
-  expect(view.buttons()).toEqual(["Artifact actions", "Close artifact"])
+  expect(view.buttons()).toEqual(["Preview", "Code", "Reload file", "Artifact actions", "Close artifact"])
   await act(async () => view.host.querySelector<HTMLButtonElement>('[aria-label="Close artifact"]')?.click())
   expect(view.closed()).toBe(1)
   await view.unmount()
+})
+
+test("a read-only page or document can be switched to its source as written and back", async () => {
+  const view = await mount("site/index.html", shared)
+  await view.eventually(() => expect(view.host.querySelector("iframe")?.getAttribute("srcdoc")).toContain("rebeccapurple"))
+  expect(view.host.querySelector('[data-testid="file-view-preview"]')?.getAttribute("aria-pressed")).toBe("true")
+  await view.press('[data-testid="file-view-code"]')
+  await view.eventually(() => expect(view.source()).toContain('<link rel="stylesheet" href="style.css?v=2">'))
+  expect(view.source()).toContain('<script src="./script.js"></script>')
+  expect(view.source()).not.toContain("rebeccapurple")
+  expect(view.host.querySelector("iframe")).toBeNull()
+  expect(view.host.querySelector("diffs-container")?.shadowRoot?.querySelector("[contenteditable='true'], textarea")).toBeNull()
+  expect(view.host.querySelector('[data-testid="file-view-code"]')?.getAttribute("aria-pressed")).toBe("true")
+  await view.press('[data-testid="file-view-preview"]')
+  await view.eventually(() => expect(view.host.querySelector("iframe")?.getAttribute("srcdoc")).toContain("rebeccapurple"))
+  expect(view.host.querySelector("[data-artifact-code-view]")).toBeNull()
+  expect(view.calls.length).toBe(3)
+  await view.unmount()
+  const notes = await mount("notes.md", shared)
+  await notes.eventually(() => expect(notes.host.querySelector(".markdown-content")?.textContent).toContain("Plan"))
+  await notes.press('[data-testid="file-view-code"]')
+  await notes.eventually(() => expect(notes.source()).toContain("# Plan"))
+  expect(notes.host.querySelector(".markdown-content")).toBeNull()
+  await notes.unmount()
+  const text = await mount("notes.txt", shared)
+  await text.eventually(() => expect(text.host.querySelector("pre")?.textContent).toBe("plain notes"))
+  expect(text.host.querySelector('[data-testid^="file-view-"]')).toBeNull()
+  await text.unmount()
+})
+
+test("Reload file reads the file and its page files again and shows what is on the computer now", async () => {
+  const disk = { ...files }
+  const current = async (path: string) => {
+    const content = disk[path]
+    if (content === undefined) throw missing()
+    return { path: `/shared/${path}`, content }
+  }
+  const view = await mount("site/index.html", current)
+  await view.eventually(() => expect(view.host.querySelector("iframe")?.getAttribute("srcdoc")).toContain("rebeccapurple"))
+  disk["site/style.css"] = "h1 { color: teal }"
+  await view.press('[aria-label="Reload file"]')
+  await view.eventually(() => expect(view.host.querySelector("iframe")?.getAttribute("srcdoc")).toContain("teal"))
+  expect(view.host.querySelector("iframe")?.getAttribute("srcdoc")).not.toContain("rebeccapurple")
+  expect(view.calls.map(call => call.path)).toEqual(["site/index.html", "site/style.css", "site/script.js", "site/index.html", "site/style.css", "site/script.js"])
+  await view.eventually(() => expect(view.host.querySelector<HTMLButtonElement>('[aria-label="Reload file"]')?.disabled).toBe(false))
+  await view.press('[data-testid="file-view-code"]')
+  await view.eventually(() => expect(view.source()).toContain("<h1>Lumen</h1>"))
+  disk["site/index.html"] = "<h1>Aurora</h1>"
+  await view.press('[aria-label="Reload file"]')
+  await view.eventually(() => expect(view.source()).toContain("<h1>Aurora</h1>"))
+  expect(view.source()).not.toContain("Lumen")
+  await view.unmount()
+  const text = await mount("notes.txt", current)
+  await text.eventually(() => expect(text.host.querySelector("pre")?.textContent).toBe("plain notes"))
+  disk["notes.txt"] = "newer notes"
+  await text.press('[aria-label="Reload file"]')
+  await text.eventually(() => expect(text.host.querySelector("pre")?.textContent).toBe("newer notes"))
+  expect(text.calls).toEqual([{ path: "notes.txt", revision: "rev_one" }, { path: "notes.txt", revision: "rev_one" }])
+  delete disk["notes.txt"]
+  await text.press('[aria-label="Reload file"]')
+  await text.eventually(() => expect(text.host.textContent).toContain("That path does not exist on this computer."))
+  await text.unmount()
 })
 
 test("the shared panel without runPages shows the page from a computer exactly as written, with one read", async () => {
@@ -109,7 +173,7 @@ test("files from a computer can be read but not edited, and no file list is offe
   const text = await mount("notes.txt", shared)
   await text.eventually(() => expect(text.host.querySelector("pre")?.textContent).toBe("plain notes"))
   expect(text.host.querySelector("textarea, [contenteditable='true']")).toBeNull()
-  expect(text.buttons()).toEqual(["Artifact actions", "Close artifact"])
+  expect(text.buttons()).toEqual(["Reload file", "Artifact actions", "Close artifact"])
   expect(text.host.textContent).not.toContain("Saved")
   await text.unmount()
   const markdown = await mount("notes.md", shared)

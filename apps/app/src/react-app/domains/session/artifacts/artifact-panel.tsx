@@ -4,7 +4,7 @@ import { buildFileActions } from "@/components/ui/file-actions/build-file-action
 import { FileActionMenu } from "@/components/ui/file-actions/file-action-menu";
 import type { FileEditorSaveState } from "@/components/ui/file-actions/types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Download, Ellipsis, ExternalLink, FolderOpen, PanelLeftClose, PanelLeftOpen, Printer, X } from "lucide-react";
+import { Copy, Download, Ellipsis, ExternalLink, FolderOpen, PanelLeftClose, PanelLeftOpen, Printer, RefreshCw, X } from "lucide-react";
 import { documentTitle } from "@openwork/artifacts/artifact";
 import { toast } from "sonner";
 import { featureAnalytics } from "@/app/lib/analytics";
@@ -26,6 +26,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TaskRecovery } from "@/components/chat/task-recovery";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { usePlatform } from "@/react-app/kernel/platform";
 import { type ArtifactPanelTab, usePanelTabStore } from "../panel/panel-tab-store";
@@ -53,6 +54,7 @@ const WorkspaceFileTree = lazy(() =>
 );
 
 const EMPTY_TRANSCRIPT_TARGETS: OpenTarget[] = [];
+const FILE_VIEWS = [{ value: "preview", label: "Preview" }, { value: "code", label: "Code" }] as const;
 type ArtifactPanelProps = OpenTargetFileActions & {
   sessionId: string;
   tab: ArtifactPanelTab;
@@ -143,6 +145,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [treeOpen, setTreeOpen] = useState(false);
+  const [sourceOwner, setSourceOwner] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const lastSyncedRef = useRef<string | null>(null);
   const failedDraftRef = useRef<string | null>(null);
@@ -178,7 +181,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
   };
 
   const queryKey = ["artifact-panel", workspaceId, sessionId, fileScope ?? null, target.id, target.updatedAt ?? null, client.revision ?? null];
-  const { data, error, isError, isLoading } = useQuery<ArtifactQueryState>({
+  const { data, dataUpdatedAt, error, isError, isFetching, isLoading, refetch } = useQuery<ArtifactQueryState>({
     queryKey,
     queryFn: async () => {
       if (target.kind === "url") {
@@ -207,7 +210,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
 
   const pageSource = target.preview === "html" && data?.kind === "text" ? data.data : null;
   const page = useQuery({
-    queryKey: [...queryKey, "page", data?.updatedAt ?? null, pageSource?.length ?? null],
+    queryKey: [...queryKey, "page", data?.updatedAt ?? null, pageSource?.length ?? null, dataUpdatedAt],
     enabled: runPages && pageSource !== null,
     queryFn: () => runnablePage(pageSource ?? "", target.value, async (path) =>
       (await client.readWorkspaceFile(workspaceId, path, { sessionId, fileScope })).content),
@@ -218,6 +221,8 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
     gcTime: 0,
   });
   const pageContent = runPages ? page.data ?? (page.isError ? pageSource : null) : pageSource;
+  const hasSourceView = readOnly && (target.preview === "html" || target.preview === "markdown") && data?.kind === "text";
+  const showSource = hasSourceView && sourceOwner === owner;
 
   const showVisual = visual && data?.kind === "binary" && !isError;
   const previewedOwner = useRef<string | null>(null);
@@ -411,7 +416,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
   const markdownContent = data?.kind === "text" ? data.data : undefined;
   const headerTitle = useMemo(() => isMarkdownDocument && !editing ? documentTitle(target.name, markdownContent) : target.name,
     [editing, isMarkdownDocument, markdownContent, target.name]);
-  const showMarkdownActions = isMarkdownDocument && !editing && !isError && Boolean(markdownContent?.trim());
+  const showMarkdownActions = isMarkdownDocument && !editing && !showSource && !isError && Boolean(markdownContent?.trim());
   const canCopyMarkdown = typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function";
   const documentBody = () => markdownPreviewRef.current?.querySelector<HTMLElement>(".markdown-content");
   const copyMarkdown = async () => {
@@ -531,6 +536,24 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
                 <TooltipContent>{editing ? "Stop editing" : "Edit artifact"}</TooltipContent>
               </Tooltip>
             ) : null}
+            {hasSourceView ? (
+              <ToggleGroup value={[showSource ? "code" : "preview"]} onValueChange={(values) => { if (values.length) setSourceOwner(values[0] === "code" ? owner : null); }}
+                variant="segmented" spacing={0.5} size="xs" aria-label="File view">
+                {FILE_VIEWS.map((option) => <ToggleGroupItem key={option.value} value={option.value} data-testid={`file-view-${option.value}`}>{option.label}</ToggleGroupItem>)}
+              </ToggleGroup>
+            ) : null}
+            {readOnly ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={(
+                    <Button variant="ghost" size="icon-sm" aria-label="Reload file" disabled={isFetching || page.isFetching} onClick={() => void refetch()}>
+                      <RefreshCw className={isFetching || page.isFetching ? "animate-spin" : undefined} />
+                    </Button>
+                  )}
+                />
+                <TooltipContent>Reload file</TooltipContent>
+              </Tooltip>
+            ) : null}
             {showMarkdownActions && canCopyMarkdown ? (
               <Tooltip>
                 <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Copy document text" onClick={() => void copyMarkdown()}><Copy /></Button>} />
@@ -638,6 +661,10 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
           renderPreview ? renderPreview(originalPreview) : originalPreview
         ) : data?.kind === "text" && (editing || isDirectTextEdit) ? (
           <TextEditor value={draft} language={target.preview === "markdown" ? "markdown" : "text"} onChange={changeDraft} />
+        ) : showSource && data?.kind === "text" ? (
+          <Suspense fallback={<PreviewLoading />}>
+            <ArtifactCodeView key={dataUpdatedAt} name={target.name} path={target.value} content={data.data} version={dataUpdatedAt} />
+          </Suspense>
         ) : target.preview === "markdown" && data?.kind === "text" ? (
           <MarkdownPreview ref={markdownPreviewRef} content={data.data} mermaidSource={isMermaidArtifact} />
         ) : target.preview === "code" && data?.kind === "text" ? (
@@ -645,8 +672,10 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
             <ArtifactCodeView
               name={target.name}
               path={target.value}
+              key={readOnly ? dataUpdatedAt : undefined}
               content={data.data}
               editable={isDirectCodeEdit}
+              version={readOnly ? dataUpdatedAt : undefined}
               onChange={changeDraft}
             />
           </Suspense>
