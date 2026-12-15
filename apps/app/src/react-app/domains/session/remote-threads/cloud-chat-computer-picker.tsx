@@ -8,6 +8,7 @@ type PickerProps = { sessionId: string; busy: boolean; unreachable: boolean }
 type PickerClient = CloudDirectoryClient & Pick<DenClient, "getCloudChatBinding" | "setCloudChatBinding">
 
 const bindingKeyFor = (org: string | null, scope: string | null, sessionId: string | null) => ["den", "cloud-chat-binding", org, scope, sessionId]
+export const cloudChatBindingKey = bindingKeyFor
 const changeKeyFor = (org: string | null, scope: string | null, sessionId: string | null) => ["den", "cloud-chat-binding-change", org, scope, sessionId]
 
 type BindingTarget = { client: PickerClient; org: string; scope: string; sessionId: string }

@@ -61,6 +61,16 @@ export async function checkComputers({ surface, computers, probe, input, waitFor
     await waitFor('bound computer in header', () => selected(id, label))
     if (chat) requireThat(await currentChat() === chat, 'Switching computers must not change the chat.')
 
+    const ask = index > 0
+    if (ask) {
+      await input.clickTarget(surface, { testId: 'cloud-approval-mode-trigger' })
+      await waitFor('the approval choices', () => probe(() =>
+        document.querySelector('[data-testid="cloud-approval-ask"]')?.checkVisibility({ visibilityProperty: true }) ?? false))
+      await capture('cloud-chat-approval-choices')
+      await input.clickTarget(surface, { testId: 'cloud-approval-ask' })
+      await waitFor('Ask before actions selected for this chat', () => probe(() =>
+        document.querySelector('[data-testid="cloud-approval-mode-trigger"]')?.getAttribute('data-cloud-approval-mode') === 'ask'))
+    }
     const composer = `${chat ? native : '[data-cloud-start-composer]'} [data-composer-root]`
     await input.clickTarget(surface, 'composer')
     requireThat(await probe(selector => document.activeElement?.matches(selector), `${composer} [data-composer-editor][contenteditable="true"]`),
@@ -69,6 +79,19 @@ export async function checkComputers({ surface, computers, probe, input, waitFor
     await waitFor('the selected composer to be ready to send', () => probe(selector =>
       document.querySelector(selector)?.checkVisibility({ visibilityProperty: true }), `${composer} button[aria-label="Run task"]:enabled`))
     await press(/^Run task$/)
+    if (!ask) {
+      chat = await waitFor('an Auto read that completes without asking', async () => {
+        requireThat(!await probe(approval => document.querySelector(approval)?.checkVisibility({ visibilityProperty: true }) ?? false, approval),
+          'Auto must not ask before reading in the shared folder.')
+        const id = await currentChat()
+        return id && await matchedReplies(id, 1) ? id : null
+      }, 60_000)
+      await waitFor('Auto shown as this chat\'s approval mode', () => probe(() =>
+        document.querySelector('[data-testid="cloud-approval-mode-trigger"]')?.getAttribute('data-cloud-approval-mode') === 'auto'))
+      await waitFor('selection available after task', () => selected(id, label))
+      await capture(`cloud-chat-computer-${index + 1}`)
+      continue
+    }
     const current = await waitFor('read permission in an open conversation', () => probe(approval => {
       if (!document.querySelector(approval)?.checkVisibility({ visibilityProperty: true })) return null
       return new URLSearchParams(location.search).get('chat')

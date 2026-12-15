@@ -11,6 +11,7 @@ import { sessionHistoryRuntimeOwner, useSessionHistoryRuntimeOwners } from "../s
 import { SessionSurface } from "../surface/session-surface"
 import { ReactSessionRuntime } from "../sync/runtime-sync"
 import { useSessionInteractions } from "../sync/use-session-interactions"
+import { CloudChatApprovalMenu } from "./cloud-chat-approval-menu"
 import { CloudChatComputerPicker } from "./cloud-chat-computer-picker"
 import { CloudFileChip } from "./cloud-file-chip"
 import { useRemoteHelperScope } from "./use-remote-helper-scope"
@@ -71,7 +72,7 @@ function ConnectedCloudSurface({ engine, sessionId, ...props }: CloudNativeSurfa
         </SessionHeaderComputerContent>
         {fileReview ? <ConfirmCloudFiles paths={fileReview.paths} close={() => finishReview(false)} send={() => finishReview(true)} /> : null}
         <ReactSessionRuntime workspaceId={workspaceId} sessionId={sessionId} opencodeBaseUrl={baseUrl} openworkToken={token} onSessionUpdated={props.onSessionUpdated} />
-        <SessionSurface client={null} permissionScope="once" workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
+        <SessionSurface client={null} permissionScope="once" cloudRunModeControl={<CloudChatApprovalMenu selection={selection} />} workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
           opencodeBaseUrl={baseUrl} openworkToken={token} {...surface} {...interactions} />
       </CloudFileRenderer.Provider>
     </div>

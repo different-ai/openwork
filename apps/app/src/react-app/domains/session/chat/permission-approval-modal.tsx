@@ -395,7 +395,11 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
                 <div className="mt-1 text-[12px] leading-5 text-dls-secondary">{note}</div>
               ) : null}
               {onceOnly ? (
-                <div className="mt-1 text-[12px] leading-5 text-dls-secondary">Cloud approvals apply only to this request.</div>
+                <div className="mt-1 text-[12px] leading-5 text-dls-secondary">
+                  {typeof metadata.caution === "string" && metadata.caution
+                    ? `OpenWork paused because this can ${metadata.caution}. Your answer applies only to this request.`
+                    : "Cloud approvals apply only to this request."}
+                </div>
               ) : null}
       </ComposerApprovalHeader>
 

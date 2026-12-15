@@ -66,13 +66,21 @@ Native remote sessions run the conversation on a remote target. A Cloud chat sta
 
 On the Computer you want to use, open **Settings → Devices**, turn on **Computer sharing**, add a folder and explicitly allow **Cloud chats**. Workbot access does not count. The grant is tied to the signed-in account, organization, server and runner. The directory exposes an opaque reference to the approved folder set. The first folder is addressed as `/shared`. Den dispatches through the existing Computer queue and checks the grant again at pickup. The incoming runner enforces the local settings and sandbox. A missing grant, changed folder, offline target, rejection or unknown outcome never redirects work elsewhere.
 
-**Laptop** and **Studio** in the local launcher are separate microsandboxes on one host, not physical devices. Each gets a separate editable test folder. The model can request read, write, edit, glob, grep and shell with one-time approval.
+**Laptop** and **Studio** in the local launcher are separate microsandboxes on one host, not physical devices. Each gets a separate editable test folder. The model can read, write, edit, glob, grep and run shell commands there.
 
 ![Two approved reads of the same path on different computers. The header shows the second computer.](./registered-computers.png)
 
 The Web sidebar uses the Desktop search dialog, navigation controls, account menu and conversation rows. The row menu and right-click menu share actions. Pins and unread marks are local to this device and account; copying a chat link does not grant another person access. Cloud chats have no workspace or group menu. A cold open uses the Desktop conversation loader after 150 ms; a verified warm transcript stays visible during refresh.
 
 ![Cloud chat sidebar and session actions](./sidebar-actions.png)
+
+A chat with a Computer starts in **Auto**. Reads, edits and ordinary commands in the shared folder run without asking, because every call runs in a sandbox that mounts only the folders you shared and has no outbound network. A command that looks risky still pauses first: bulk deletes, discarding uncommitted work, pushing or publishing, administrator rights, sending data to another machine, running a downloaded script, broad permission changes, stopping programs and writing to a device. The pause says why it stopped and shows the whole command. The check is a pattern match on the command text, so it is a safety net and the sandbox is the boundary.
+
+The shield in the composer switches the chat to **Ask before actions**, which pauses before every read, edit and command. The choice belongs to the chat, survives restarts and does not change the Computer selection or its revision.
+
+![Auto and Ask before actions in the composer](./approval-modes.png)
+
+![A risky command pauses with its reason and the whole command](./risky-pause.png)
 
 Approval appears inside the composer. The request names the Computer and path, with **Deny** and **Allow once**. The decision applies only to the current request.
 

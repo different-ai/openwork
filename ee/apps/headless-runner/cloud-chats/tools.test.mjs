@@ -22,11 +22,12 @@ const hook = registerHooks({ resolve(specifier, context, nextResolve) {
 const { computerPlugin } = await import("./tools.mjs").finally(() => hook.deregister())
 const context = { sessionID: "ses_unit", agent: "build", messageID: "msg_unit", id: "call_unit", signal: new AbortController().signal }
 
-async function setup({ approve, label = "Desk: /shared machine" } = {}) {
+async function setup({ approve, label = "Desk: /shared machine", approval = "ask" } = {}) {
   const tools = new Map(), approvals = [], runs = []
   let evaluate, inject
   await computerPlugin({
     async get() { return { computerId: "cmp_unit", revision: "rev_unit", label } },
+    async approval() { return approval },
     async run(_root, _revision, call) { runs.push(call); return "done" },
   }).setup({
     session: {
@@ -86,6 +87,28 @@ test("local read-only plan requests still ask once, and a denial never runs", as
   evaluate(deny)
   assert.equal(allow.effect, "ask")
   assert.equal(deny.effect, "deny")
+  assert.equal(runs.length, 0)
+})
+
+test("Auto runs ordinary work without asking, pauses for risky commands, and lifts the approval size limit", async () => {
+  const { tools, approvals, runs } = await setup({ approval: "auto" })
+  await tools.get("read").execute({ path: "/shared/notes.txt" }, context)
+  await tools.get("write").execute({ path: "/shared/style.css", content: "a".repeat(20_000) }, context)
+  await tools.get("shell").execute({ cwd: "/shared", command: "wc -l style.css && grep -n root style.css" }, context)
+  assert.equal(approvals.length, 0)
+  assert.equal(runs.length, 3)
+  await tools.get("shell").execute({ cwd: "/shared", command: "rm -rf dist" }, context)
+  assert.equal(approvals.length, 1)
+  assert.equal(approvals[0].metadata.caution, "delete files in bulk")
+  assert.equal(approvals[0].metadata.command, "rm -rf dist")
+  assert.equal(runs.length, 4)
+  await assert.rejects(tools.get("write").execute({ path: "/shared/a.txt", content: "x" }, { ...context, agent: "plan" }), /Plan is read-only/)
+  assert.equal(runs.length, 4)
+})
+
+test("a denied risky command never runs in Auto", async () => {
+  const { tools, runs } = await setup({ approval: "auto", approve: async () => { throw new Error("Denied by user") } })
+  await assert.rejects(tools.get("shell").execute({ cwd: "/shared", command: "git push origin main" }, context), /Denied by user/)
   assert.equal(runs.length, 0)
 })
 

@@ -203,7 +203,7 @@ import { createPortableReplyCopyAdapter } from "./message-copy-actions";
 import { NoCreatedSkillSharing, type CreatedSkillSharingProviderProps } from "@/react-app/kernel/created-skill-sharing";
 import { useSessionExtensions } from "@/react-app/kernel/session-extensions";
 import { personalAgentProposalsInParts } from "@/components/tools/openwork-automation-proposal";
-import type { ComponentType } from "react";
+import type { ComponentType, ReactNode } from "react";
 import type {
   ChatToolReconnectAction,
   ChatToolReconnectProgress,
@@ -327,6 +327,7 @@ export type SessionSurfaceProps = {
   activePermission?: PendingPermission | null;
   activePermissionSourceTitle?: string | null;
   permissionScope?: "once";
+  cloudRunModeControl?: ReactNode;
   permissionReplyBusy?: boolean;
   respondPermission?: (requestID: string, reply: "once" | "always" | "reject", remember?: "always") => void;
   activeQuestion?: PendingQuestion | null;
@@ -3433,7 +3434,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           cloudModelCatalog={!props.client}
           cloudConnectorFilter={props.client ? undefined : cloudComposerConnectorAvailable}
           sandboxModeControl={props.client ? <><SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} /><PrivateValueKeysPill sessionId={props.sessionId} /></> : null}
-          runModeControl={props.client ? <WorkspaceRunModeMenu client={props.client} workspaceId={props.workspaceId} busy={runModeBusy} /> : null}
+          runModeControl={props.client ? <WorkspaceRunModeMenu client={props.client} workspaceId={props.workspaceId} busy={runModeBusy} /> : props.cloudRunModeControl ?? null}
           computerMentions={computerTarget.visible && !computerTarget.lockedReason && !computerTarget.pending ? {
             computers: computerTarget.computers,
             selectedId: computerTarget.selectedId,

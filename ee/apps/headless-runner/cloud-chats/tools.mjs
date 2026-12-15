@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { computerToolCallSchema } from "@openwork/types/den/computers"
+import { callCaution } from "./caution.mjs"
 import { isNativeQuestionTool } from "./questions.mjs"
 
 const descriptions = {
@@ -80,22 +81,25 @@ export function computerPlugin(bindings) {
               if (!computerId || !revision) throw new Error("No computer selected for this chat.")
               const path = call.tool === "shell" ? call.input.cwd : call.input.path
               const computer = typeof label === "string" && label.trim() ? label : computerId
-              const description = `Computer action: ${JSON.stringify({ computer, call })}`
-              // The status and transcript project at most 2,000 characters. Never ask for consent to a partial action.
-              if (description.length >= 2_000) {
-                throw new Error("This Computer action is too long to show in full for approval. Use a shorter action.")
+              const caution = callCaution(call)
+              if (caution || await bindings.approval(rootID) === "ask") {
+                const description = `Computer action: ${JSON.stringify({ computer, call })}`
+                if (description.length >= 2_000) {
+                  throw new Error("This Computer action is too long to show in full for approval. Use a shorter action.")
+                }
+                signal.throwIfAborted()
+                await ctx.permission.assert({
+                  sessionID,
+                  agent,
+                  source: { type: "tool", messageID, id },
+                  action,
+                  resources: [call.tool === "shell" ? call.input.command : path],
+                  metadata: { openworkChatComputer: true, computerId, computer, path, description,
+                    ...(call.tool === "shell" ? { command: call.input.command } : {}),
+                    ...(caution ? { caution } : {}),
+                  },
+                })
               }
-              signal.throwIfAborted()
-              await ctx.permission.assert({
-                sessionID,
-                agent,
-                source: { type: "tool", messageID, id },
-                action,
-                resources: [call.tool === "shell" ? call.input.command : path],
-                metadata: { openworkChatComputer: true, computerId, computer, path, description,
-                  ...(call.tool === "shell" ? { command: call.input.command } : {}),
-                },
-              })
               signal.throwIfAborted()
               const callId = await computerCallID({ sessionID, messageID, id })
               const current = await bindings.get(rootID)

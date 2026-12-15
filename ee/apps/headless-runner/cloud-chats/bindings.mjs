@@ -2,6 +2,8 @@ import { callbackHeaders } from "./den-callback.mjs"
 
 const emptyBinding = Object.freeze({ computerId: null, revision: null, label: null, folder: null })
 const bindingKey = sessionId => `cloud-chat:binding:${sessionId}`
+const approvalKey = sessionId => `cloud-chat:approval:${sessionId}`
+const approvals = ["auto", "ask"]
 const receiptKey = (sessionId, callId) => `cloud-chat:receipt:${JSON.stringify([sessionId, callId])}`
 const isId = value => typeof value === "string" && value.trim().length > 0 && value.length <= 512
 const isRevision = value => value === null || isId(value)
@@ -206,5 +208,17 @@ export function createBindingStore(ctx, env, owner) {
     }
   }
 
-  return { list: () => list(), get, set, run }
+  async function approval(sessionId) {
+    if (!isId(sessionId)) throw fail(400, "A valid chat ID is required.")
+    const saved = await storage.get(approvalKey(sessionId))
+    return approvals.includes(saved) ? saved : "auto"
+  }
+
+  async function setApproval(sessionId, mode) {
+    if (!isId(sessionId) || !approvals.includes(mode)) throw fail(400, "Choose Auto or Ask before actions.")
+    await storage.put(approvalKey(sessionId), mode)
+    return mode
+  }
+
+  return { list: () => list(), get, set, run, approval, setApproval }
 }

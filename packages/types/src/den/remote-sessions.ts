@@ -176,9 +176,13 @@ export const cloudChatComputersSchema = z.object({
 }).meta({ ref: "CloudChatComputers" })
 export type CloudChatComputers = z.infer<typeof cloudChatComputersSchema>
 
+export const cloudChatApprovalSchema = z.enum(["auto", "ask"])
+export type CloudChatApproval = z.infer<typeof cloudChatApprovalSchema>
+
 export const cloudChatSelectionSchema = z.strictObject({
   computerId: cloudChatComputerIdSchema.nullable(),
   revision: cloudChatBindingRevisionSchema.nullable(),
+  approval: cloudChatApprovalSchema.optional(),
 }).meta({ ref: "CloudChatSelection" })
 export type CloudChatSelection = z.infer<typeof cloudChatSelectionSchema>
 

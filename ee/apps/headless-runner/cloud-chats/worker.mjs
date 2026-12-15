@@ -550,10 +550,19 @@ export class ChatCell {
         })
       }
       if (kind === "binding") {
-        if (method === "GET") return Response.json(await bindings.get(sessionId))
-        const selection = await jsonBody(request, ["computerId", "revision"])
-        if (!isRevision(selection.computerId) || !isRevision(selection.revision)) throw invalidBody()
-        return await this.#chat.serialize(sessionId, () => this.#changeBinding(cell, sessionId, selection))
+        if (method === "GET") return Response.json({ ...await bindings.get(sessionId), approval: await bindings.approval(sessionId) })
+        const { approval, ...selection } = await jsonBody(request, ["computerId", "revision", "approval"])
+        if (!isRevision(selection.computerId) || !isRevision(selection.revision) ||
+          (approval !== undefined && approval !== "auto" && approval !== "ask")) throw invalidBody()
+        return await this.#chat.serialize(sessionId, async () => {
+          const current = await bindings.get(sessionId)
+          if (approval === undefined || current.computerId !== selection.computerId || current.revision !== selection.revision) {
+            const changed = await this.#changeBinding(cell, sessionId, selection)
+            if (!changed.ok) return changed
+          }
+          if (approval !== undefined) await bindings.setApproval(sessionId, approval)
+          return Response.json({ ...await bindings.get(sessionId), approval: await bindings.approval(sessionId) })
+        })
       }
       if (kind === "prompt") {
         const body = await jsonBody(request, ["id", "text", "expectedBindingRevision", "files", "agent", "documentText", "promptContext", "modelId"], maxPromptBodyBytes)

@@ -298,6 +298,7 @@ test("actual Computer worker requests survive projection and show every argument
   const computer = "Desk: /shared machine"
   await computerPlugin({
     get: async () => ({ computerId: "cmp_unit", revision: "rev_unit", label: computer }),
+    approval: async () => "ask",
     run: async () => "done",
   }).setup({
     session: { hook() {}, get: async () => ({ id: "ses_unit" }) },

@@ -4178,7 +4178,7 @@ export function createDenClient(options: {
       return cloudChatBindingSchema.parse(payload);
     },
 
-    async setCloudChatBinding(orgId: string, sessionId: string, input: { computerId: string | null; revision: string | null }, signal?: AbortSignal) {
+    async setCloudChatBinding(orgId: string, sessionId: string, input: { computerId: string | null; revision: string | null; approval?: "auto" | "ask" }, signal?: AbortSignal) {
       const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/computer`, {
         method: "PUT", token, organizationId: orgId, body: input, signal,
       });
