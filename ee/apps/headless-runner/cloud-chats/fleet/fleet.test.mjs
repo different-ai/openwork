@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { once } from "node:events"
 import { randomBytes } from "node:crypto"
 import { BRANCH, REPOSITORY, RENDER_OWNER_ID, TARGETS } from "../../../../../.github/scripts/production-deploy.mjs"
-import { fleetConfig } from "./bundle.mjs"
+import { checkBundleSize, fleetConfig, withoutPublicCatalog } from "./bundle.mjs"
 import { assertFleet, provisionSpec } from "./render.mjs"
 import { callbackRelay, denOrigin } from "./relay.mjs"
 
@@ -19,6 +19,15 @@ const den = {
   id: TARGETS["api-private"].id, name: "api-private", type: "private_service", repo: REPOSITORY, suspended: "not_suspended",
   ownerId: RENDER_OWNER_ID, environmentId: "evm-test", branch: BRANCH, serviceDetails: { url: "api-private-test:10000", region: "virginia" },
 }
+
+test("omit only the hosted SDK's public catalog and reserve space for the deployment envelope", () => {
+  const data = `var snapshot_default = '{"meta":{"models":{}}}';`
+  const label = "// src/models-dev/snapshot.txt\n"
+  assert.equal(withoutPublicCatalog(data), data)
+  assert.equal(withoutPublicCatalog(`${label}${data}\ndecode(snapshot_default)`), `${label}var snapshot_default = '{}';\ndecode(snapshot_default)`)
+  checkBundleSize(15 * 1024 * 1024)
+  assert.throws(() => checkBundleSize(16 * 1024 * 1024), /15 MiB/)
+})
 
 test("only the worker verifier is published, never the service or bucket credentials", () => {
   const bundle = fleetConfig(env)
