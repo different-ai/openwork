@@ -266,7 +266,7 @@ jobs:
       - name: Test database compatibility summary and support report rendering
         run: |
           pnpm --dir ee/apps/den-api exec tsx --conditions=development --test test/database-compatibility.test.ts
-          pnpm --dir ee/apps/den-web exec bun test --isolate components/diagnostics/diagnostics.test.tsx
+          pnpm --dir ee/apps/den-api exec tsx --tsconfig ../den-web/tsconfig.json --conditions=development --test ../den-web/components/diagnostics/diagnostics.test.tsx
       - name: Test Den Web Config downloads and export proxy
         run: |
           pnpm --dir ee/apps/den-api exec tsx --conditions=development --test \
