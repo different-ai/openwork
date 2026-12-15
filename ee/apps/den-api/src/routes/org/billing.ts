@@ -56,7 +56,7 @@ const stripeCheckoutResponseSchema = checkoutStartResponseSchema.meta({ ref: "Or
 const billingNotConfiguredSchema = billingNotConfiguredErrorSchema.meta({ ref: "BillingNotConfiguredError" })
 const subscriptionExistsSchema = z.object({ error: z.literal("stripe_subscription_exists"), message: z.string() }).meta({ ref: "StripeSubscriptionExistsError" })
 const planChangeRefusedSchema = z.object({
-  error: z.enum(["no_plan_subscription", "payment_pending", "same_plan", "unknown_plan_price", "no_paid_seats", "preview_changed"]),
+  error: z.enum(["no_plan_subscription", "payment_pending", "same_plan", "unknown_plan_price", "no_paid_seats", "preview_changed", "protected_enterprise"]),
   message: z.string(),
 }).meta({ ref: "PlanChangeRefusedError" })
 
@@ -65,6 +65,7 @@ const PLAN_CHANGE_MESSAGES: Record<PlanChangeError["reason"], string> = {
   payment_pending: "Stripe is still collecting this organization's last plan payment. Update the payment method from Billing.",
   same_plan: "This organization is already on that plan.",
   unknown_plan_price: "This organization's plan has a custom price. Contact OpenWork to change it.",
+  protected_enterprise: "This workspace has an existing Enterprise agreement. Contact OpenWork to change plans.",
   no_paid_seats: "This subscription has no paid seats. Contact OpenWork to change plans.",
   preview_changed: "The price preview has changed or expired. Close this dialog and review the new price before switching.",
 }
@@ -315,11 +316,14 @@ export function registerOrgBillingRoutes<T extends { Variables: OrgRouteVariable
           successUrl: urls.successUrl,
           cancelUrl: urls.cancelUrl,
         }).catch((error: unknown) => {
-          if (error instanceof PlanSubscriptionExistsError) return error
+          if (error instanceof PlanSubscriptionExistsError || error instanceof PlanChangeError) return error
           const product = billingNotConfiguredProductForError(error, plan)
           if (product) return { notConfigured: product }
           throw error
         })
+        if (result instanceof PlanChangeError) {
+          return c.json({ error: "stripe_subscription_exists" as const, message: PLAN_CHANGE_MESSAGES[result.reason] }, 409)
+        }
         if (result instanceof PlanSubscriptionExistsError) {
           return c.json({
             error: "stripe_subscription_exists" as const,

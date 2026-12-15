@@ -3,7 +3,7 @@ import { test } from "node:test"
 import Stripe from "stripe"
 import { planChangeConfirmationSchema } from "@openwork/types/den/billing-plans"
 import { seatPlanPricing } from "../src/billing-plans.js"
-import { applyCardSwitch, quoteCardSwitch } from "../src/stripe-plan-change.js"
+import { applyCardSwitch, hasProtectedEnterprise, matchesCardPrice, quoteCardSwitch } from "../src/stripe-plan-change.js"
 
 const prices = { team: "price_team", enterprise: "price_enterprise" }
 const now = Math.floor(Date.now() / 1000)
@@ -83,6 +83,25 @@ test("missing, changed, expired and future confirmations never update Stripe", a
   invoice.amount_due = 2400
   await assert.rejects(applyCardSwitch(stripe, change, { plan: "enterprise", ...amounts }), { reason: "preview_changed" })
   assert.ok(calls.every(call => call.path === "/v1/invoices/create_preview"))
+})
+
+test("legacy Enterprise stays outside card checkout and switching, even alongside a Team subscription", () => {
+  assert.equal(hasProtectedEnterprise({ tier: "team", source: "stripe" }, true), true)
+  assert.equal(hasProtectedEnterprise({ tier: "enterprise", source: "manual" }, false), true)
+  assert.equal(hasProtectedEnterprise({ tier: "enterprise", source: "grandfathered" }, false), true)
+  assert.equal(hasProtectedEnterprise({ tier: "enterprise", source: "stripe" }, false), false)
+  assert.equal(hasProtectedEnterprise({ tier: "team", source: "stripe" }, false), false)
+})
+
+test("a $20 price is neither a card switch source nor a valid $25 checkout target, even if configured", () => {
+  const legacy = {
+    unit_amount: 2000, currency: "usd", billing_scheme: "per_unit", transform_quantity: null,
+    recurring: { interval: "month", interval_count: 1, usage_type: "licensed", meter: null, trial_period_days: null },
+  } as const
+  assert.equal(matchesCardPrice(legacy, "enterprise"), false)
+  assert.equal(matchesCardPrice(legacy, "team"), false)
+  assert.equal(matchesCardPrice({ ...legacy, unit_amount: 2500 }, "enterprise"), true)
+  assert.equal(matchesCardPrice({ ...legacy, unit_amount: 1000 }, "team"), true)
 })
 
 test("seat summary uses the active card price, or the Team offer without a subscription", () => {

@@ -47,7 +47,7 @@ import {
   seatPlanPricing,
   type PlanPriceIds,
 } from "./billing-plans.js"
-import { applyCardSwitch, PlanChangeError, quoteCardSwitch } from "./stripe-plan-change.js"
+import { applyCardSwitch, hasProtectedEnterprise, matchesCardPrice, PlanChangeError, quoteCardSwitch } from "./stripe-plan-change.js"
 import { normalizeUserCount, OPENWORK_WEB_QUANTITY_DEFINITION, type OrganizationBillingQuantities } from "./billing-quantities.js"
 import { billingUserCondition, getOrganizationBillingQuantities } from "./billing-users.js"
 import { getOrganizationPlanState } from "./organization-plan-state.js"
@@ -1120,6 +1120,20 @@ export class PlanSubscriptionExistsError extends Error {
   }
 }
 
+async function assertCardPlanAllowed(organizationId: OrgId) {
+  const [enterprise, [organization]] = await Promise.all([
+    findOrgSubscriptionByType(organizationId, ENTERPRISE_SUBSCRIPTION_TYPE, db.$primary),
+    db.$primary.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable).where(eq(OrganizationTable.id, organizationId)).limit(1),
+  ])
+  const ongoing = Boolean(enterprise && ONGOING_STATUSES.has(enterprise.status))
+  if (hasProtectedEnterprise(parseOrganizationPlan(organization?.metadata), ongoing)) throw new PlanChangeError("protected_enterprise")
+}
+
+async function validateCardTarget(plan: PlanCheckoutTier, priceId: string) {
+  const price = await stripe().prices.retrieve(priceId)
+  if (!price.active || !matchesCardPrice(price, plan)) throw new BillingNotConfiguredError(plan)
+}
+
 async function refuseSecondPlanSubscription(stripeSubscriptionId: string): Promise<never> {
   const subscription = await stripe().subscriptions.retrieve(stripeSubscriptionId)
   await upsertOrgSubscriptionFromStripe(subscription)
@@ -1139,8 +1153,10 @@ export async function createPlanCheckout(input: {
   assertBillingProductConfigured(input.plan)
   const priceId = requirePlanPriceId(input.plan)
   const metadata = planSubscriptionMetadata(input)
+  await assertCardPlanAllowed(input.organizationId)
+  if (input.plan === "enterprise") await validateCardTarget(input.plan, priceId)
 
-  const tracked = await findSeatSubscriptionByOrg(input.organizationId)
+  const tracked = await findSeatSubscriptionByOrg(input.organizationId, db.$primary)
   if (tracked?.stripe_subscription_id && ONGOING_STATUSES.has(tracked.status)) {
     return refuseSecondPlanSubscription(tracked.stripe_subscription_id)
   }
@@ -1335,15 +1351,20 @@ async function currentCardPlan(organizationId: OrgId) {
   if (!item) throw new PlanChangeError("no_plan_subscription")
   const prices = planPrices()
   const from: PlanCheckoutTier | null = item.price.id === prices.enterprise ? "enterprise" : item.price.id === prices.team ? "team" : null
-  if (!from) throw new PlanChangeError("unknown_plan_price")
+  if (!from || !matchesCardPrice(item.price, from) || subscription.items.data.length !== 1
+    || subscription.items.has_more || getSubscriptionMetadata(subscription).subscriptionType !== SEAT_SUBSCRIPTION_TYPE) {
+    throw new PlanChangeError("unknown_plan_price")
+  }
   return { subscription, item, from }
 }
 
 async function cardPlanChange(input: { organizationId: OrgId; plan: PlanCheckoutTier }) {
   assertBillingProductConfigured(input.plan)
   const priceId = requirePlanPriceId(input.plan)
+  await assertCardPlanAllowed(input.organizationId)
   const current = await currentCardPlan(input.organizationId)
   if (current.from === input.plan) throw new PlanChangeError("same_plan")
+  await validateCardTarget(input.plan, priceId)
   const change = { customer: customerIdFromSubscription(current.subscription), subscription: current.subscription.id, item: current.item, priceId }
   return { ...current, change }
 }

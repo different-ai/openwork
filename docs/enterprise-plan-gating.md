@@ -214,7 +214,7 @@ retired keys.
   `STRIPE_SEAT_PRICE_ID`). Paying sets `plan: { tier: "team", source:
   "stripe" }`; Stripe ending it returns a Stripe-set plan to Free.
 - **Enterprise by card:** bought the same way at $25 per person per month
-  when `STRIPE_ENTERPRISE_PRICE_ID` is also set; leave it empty to sell
+  when `STRIPE_ENTERPRISE_CARD_PRICE_ID` is also set; leave it empty to sell
   Enterprise only as a contract. It uses the same plan subscription as Team
   (one per organization), and paying sets `plan: { tier: "enterprise", source:
   "stripe" }`. The subscription's price decides its plan, so a workspace
@@ -239,9 +239,12 @@ feature in `plan`. Its message points to `openworklabs.com/pricing` for Team
 features, and for Enterprise features when Enterprise is sold by card;
 otherwise to `openworklabs.com/enterprise`.
 
-A Stripe subscription tagged `subscription_type: enterprise` (none exist) is
-still stored under its own type so it is never mistaken for another product,
-but it changes nothing.
+Legacy Enterprise subscriptions, including the $20 rate, keep their existing
+Stripe prices. Do not repurpose `STRIPE_ENTERPRISE_PRICE_ID` or migrate these
+subscriptions. The new card offer uses a separate, active $25 USD monthly
+price. An ongoing `subscription_type: enterprise` subscription or a manual or
+grandfathered Enterprise plan blocks card checkout and switching, even if the
+workspace also pays for Team. No existing subscription is repriced on rollout.
 
 ## Open questions
 

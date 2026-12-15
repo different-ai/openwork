@@ -1,7 +1,17 @@
 import type Stripe from "stripe"
-import type { PlanChangeConfirmation } from "@openwork/types/den/billing-plans"
+import { PLAN_CURRENCY, PLAN_INTERVAL, planUnitAmount, type BillingPlanSummary, type PlanChangeConfirmation, type PlanCheckoutTier } from "@openwork/types/den/billing-plans"
 
-export type PlanChangeRefusal = "no_plan_subscription" | "payment_pending" | "same_plan" | "unknown_plan_price" | "no_paid_seats" | "preview_changed"
+export function hasProtectedEnterprise(plan: Pick<BillingPlanSummary, "tier" | "source">, ongoingEnterprise: boolean) {
+  return ongoingEnterprise || (plan.tier === "enterprise" && plan.source !== "stripe")
+}
+
+export function matchesCardPrice(price: Pick<Stripe.Price, "unit_amount" | "currency" | "recurring" | "billing_scheme" | "transform_quantity">, plan: PlanCheckoutTier) {
+  return price.unit_amount === planUnitAmount(plan) && price.currency === PLAN_CURRENCY
+    && price.recurring?.interval === PLAN_INTERVAL && price.recurring.interval_count === 1
+    && price.recurring.usage_type === "licensed" && price.billing_scheme === "per_unit" && !price.transform_quantity
+}
+
+export type PlanChangeRefusal = "no_plan_subscription" | "payment_pending" | "same_plan" | "unknown_plan_price" | "no_paid_seats" | "preview_changed" | "protected_enterprise"
 
 export class PlanChangeError extends Error {
   constructor(readonly reason: PlanChangeRefusal) {
