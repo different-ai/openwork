@@ -24,6 +24,7 @@ export { default as deploymentCapabilitiesView } from "@openwork/features/flags/
 export { default as dictationPushToTalk } from "@openwork/features/flags/dictation-push-to-talk"
 export { default as durableDesktopAnalytics } from "@openwork/features/flags/durable-desktop-analytics"
 export { default as endedSandboxNotice } from "@openwork/features/flags/ended-sandbox-notice"
+export { default as enterprisePaymentGrace } from "@openwork/features/flags/enterprise-payment-grace"
 export { default as enterpriseSeatSync } from "@openwork/features/flags/enterprise-seat-sync"
 export { default as eventListeners } from "@openwork/features/flags/event-listeners"
 export { default as featureRecapEmails } from "@openwork/features/flags/feature-recap-emails"
