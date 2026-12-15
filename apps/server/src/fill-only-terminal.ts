@@ -364,6 +364,15 @@ export function showFillOnlyCommand(command: readonly string[]): string {
   return command.join(" ");
 }
 
+const GITHUB_PR_OPERATIONS = new Set(["view", "list", "status", "checks", "diff", "create", "merge", "edit", "comment", "review", "ready", "close", "reopen"]);
+
+function usesGitHubSignIn(words: readonly Word[]): boolean {
+  const [, group, operation] = words;
+  if (!group || computed(group)) return false;
+  if (group.text === "--version" && words.length === 2) return true;
+  return group.text === "pr" && !!operation && !computed(operation) && GITHUB_PR_OPERATIONS.has(operation.text);
+}
+
 export function fillOnlyProgramIn(commandLine: string, programs: readonly string[], commands: readonly (readonly string[])[] = []): string | null {
   if (programs.length === 0 && commands.length === 0) return null;
   const { invocations, exact } = read(commandLine);
@@ -372,7 +381,7 @@ export function fillOnlyProgramIn(commandLine: string, programs: readonly string
     if (!running) continue;
     const called = names(running);
     const program = programs.find((name) => called.includes(name));
-    if (program !== undefined) return program;
+    if (program !== undefined && !(exact && program === "gh" && usesGitHubSignIn(words))) return program;
     const command = commands.find(([named, ...wanted]) => named !== undefined && called.includes(programName(named))
       && (wanted.length === 0 ? words.length === 1 : wanted.every((argument, at) => sameArgument(argument, words[at + 1]))));
     if (command !== undefined) return showFillOnlyCommand(command);

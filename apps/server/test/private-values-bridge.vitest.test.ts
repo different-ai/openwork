@@ -175,7 +175,8 @@ test("program lookups check before asking and only a specific fallback reaches n
   const request = { values: input.values, request: { method: "GET", url: "https://example.test", headers: { Authorization: "{{DEPLOY_TOKEN}}" } } };
   await call(paste);
   await call(request);
-  assert.deepEqual(requests.slice(2), [paste, request].map(args => ({ sessionId: "chat", args })));
+  await call({ ...request, programFallback: "no_configured_route" });
+  assert.deepEqual(requests.slice(2), [paste, { ...request, checkExistingAuth: true }, request].map(args => ({ sessionId: "chat", args })));
 });
 
 test("both engines restore private value use after sign-in without re-registering the tool", async () => {

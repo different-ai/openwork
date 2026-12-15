@@ -103,9 +103,16 @@ test("receipts say what happened and who decided; their single action changes th
 })
 
 test("the thread keeps only the receipts that still need the person", async () => {
-  const { staysInThread } = await import("../src/react-app/domains/session/surface/compact-activity")
-  expect(base.receipts.filter(staysInThread).map((r) => r.id)).toEqual(["two", "four", "five"])
-  expect(staysInThread({ ...base.receipts[0]!, done: "stopped" })).toBe(true)
+  const { staysInThread, receiptsByTurn } = await import("../src/react-app/domains/session/surface/compact-activity")
+  const { groupMessages } = await import("../src/components/chat/utils")
+  const items = groupMessages([{ id: "turn", role: "assistant", parts: [{ type: "text", text: "Done" }], metadata: { opencode: { created: 500 } } }], "ready")
+  const { turns, unassigned } = receiptsByTurn(items, base.receipts)
+  expect(turns.get("turn")?.map(r => r.id)).toEqual(["one", "two", "three", "five"])
+  expect(unassigned.map(r => r.id)).toEqual(["four"])
+  expect(base.receipts.filter(staysInThread).map((r) => r.id)).toEqual(["four"])
+  expect(staysInThread({ ...base.receipts[3]!, done: "requested" })).toBe(false)
+  expect(staysInThread({ ...base.receipts[3]!, offer: null })).toBe(false)
+  expect(staysInThread({ ...base.receipts[0]!, done: "stopped" })).toBe(false)
 })
 
 test("matching uses keep the newest visible and different outcomes stay separate", async () => {
