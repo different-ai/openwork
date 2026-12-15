@@ -1,4 +1,6 @@
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, type QueryClient } from "@tanstack/react-query"
+
+import type { DenClient } from "@/app/lib/den"
 
 import { isDesktopRuntime } from "@/app/lib/runtime-env"
 import { useAutomationsDenContext } from "@/react-app/domains/automations/use-automations"
@@ -16,8 +18,22 @@ export type OrgFeatureOptions = {
 
 const ORG_FEATURES_QUERY_PREFIX = ["den", "org-features"] as const
 
-export function orgFeaturesQueryKey(organizationId: string | null, memberScope?: string) {
+function orgFeaturesQueryKey(organizationId: string | null, memberScope?: string) {
   return memberScope ? [...ORG_FEATURES_QUERY_PREFIX, organizationId, memberScope] : [...ORG_FEATURES_QUERY_PREFIX, organizationId]
+}
+
+export async function readVerifiedMemberOrgFeature(queryClient: QueryClient, member: {
+  client: DenClient
+  organizationId: string
+  memberScope: string
+}, name: string): Promise<boolean> {
+  const features = await queryClient.fetchQuery({
+    queryKey: orgFeaturesQueryKey(member.organizationId, member.memberScope),
+    queryFn: () => member.client.getOrgFeatures(member.organizationId),
+    staleTime: ORG_FEATURE_STALE_MS,
+    retry: false,
+  })
+  return features[name] === true
 }
 
 export function useOrgFeatureState(name: string, options: OrgFeatureOptions = {}) {

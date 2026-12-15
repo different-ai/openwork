@@ -11,12 +11,16 @@ const ownedDom = typeof window === "undefined";
 if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
 Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
 
-const settings = { baseUrl: "https://den.example.test", apiBaseUrl: "https://api.example.test", authToken: "den-token", activeOrgId: "org_1" };
-const engineBaseUrl = "https://api.example.test/v1/cloud/chats/engine/opencode2";
+function signIn() {
+  window.localStorage.setItem("openwork.den.baseUrl", "https://den.example.test");
+  window.localStorage.setItem("openwork.den.authToken", "den-token");
+  window.localStorage.setItem("openwork.den.activeOrgId", "org_1");
+}
 type Connection = { normalizedBaseUrl: string; resolvedToken: string; resolvedHostToken: string; hostInfo: null; source: "gateway" | "cloud-engine" };
 const gatewayConnection: Connection = { normalizedBaseUrl: "https://web.example.test", resolvedToken: "den-token", resolvedHostToken: "", hostInfo: null, source: "gateway" };
 const cloudConnection: Connection = { normalizedBaseUrl: "", resolvedToken: "", resolvedHostToken: "", hostInfo: null, source: "cloud-engine" };
 let connection = cloudConnection;
+let engineBaseUrl = "";
 const serverCalls: string[] = [];
 const requestsBeforeCloudWorkspaces = [
   "client https://web.example.test",
@@ -30,8 +34,6 @@ const requestsBeforeCloudWorkspaces = [
 ];
 const listRequests: Array<{ engine: "v1" | "v2"; endpoint: ResolvedWorkspaceEndpoint; resolve: (sessions: RouteSession[]) => void }> = [];
 
-const denModule = await import("../src/app/lib/den");
-mock.module("@/app/lib/den", () => ({ ...denModule, readDenSettings: () => settings }));
 const serverModule = await import("../src/app/lib/openwork-server");
 const createServerClient = serverModule.createOpenworkServerClient;
 mock.module("@/app/lib/openwork-server", () => ({
@@ -114,8 +116,12 @@ function session(id: string): RouteSession {
   return { id, title: id, slug: id, projectID: "project", directory: "", version: "1", time: { created: 1, updated: 1 } };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   window.localStorage.clear();
+  signIn();
+  const { readDenSettings } = await import("../src/app/lib/den");
+  const { cloudEngineBaseUrl } = await import("../src/react-app/kernel/cloud-engine");
+  engineBaseUrl = cloudEngineBaseUrl(readDenSettings());
   serverCalls.length = 0;
   listRequests.length = 0;
   connection = cloudConnection;

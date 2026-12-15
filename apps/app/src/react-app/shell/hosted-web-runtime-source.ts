@@ -1,8 +1,7 @@
 import { createDenClient, readDenSettings } from "@/app/lib/den";
 import { denSessionUpdatedEvent, denSettingsChangedEvent } from "@/app/lib/den-session-events";
-import { orgFeaturesQueryKey } from "@/react-app/domains/cloud/use-org-feature";
+import { readVerifiedMemberOrgFeature } from "@/react-app/domains/cloud/use-org-feature";
 import { cloudSessionDraftScope } from "@/react-app/domains/session/sync/draft-store";
-import { ORG_FEATURE_STALE_MS } from "@/react-app/infra/org-feature-polling";
 import { getReactQueryClient } from "@/react-app/infra/query-client";
 import { getVerifiedDenIdentity, subscribeVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context";
 import {
@@ -84,15 +83,11 @@ function readHostedWebMember(): HostedWebMember {
   return {
     state: "verified",
     key: JSON.stringify([settings.baseUrl, scope]),
-    cloudChats: async () => {
-      const features = await getReactQueryClient().fetchQuery({
-        queryKey: orgFeaturesQueryKey(organizationId, scope),
-        queryFn: () => createDenClient({ baseUrl: settings.baseUrl, token }).getOrgFeatures(organizationId),
-        staleTime: ORG_FEATURE_STALE_MS,
-        retry: false,
-      });
-      return features.cloudChats === true;
-    },
+    cloudChats: () => readVerifiedMemberOrgFeature(getReactQueryClient(), {
+      client: createDenClient({ baseUrl: settings.baseUrl, token }),
+      organizationId,
+      memberScope: scope,
+    }, "cloudChats"),
   };
 }
 
