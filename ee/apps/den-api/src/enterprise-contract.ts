@@ -15,7 +15,8 @@ export function contractDigest(value: unknown) {
 }
 
 export function contractPlan(value: unknown) {
-  return z.object({ tier: z.literal("enterprise"), source: z.literal("stripe"), contractRef: z.string().length(64) }).safeParse(value).success
+  const plan = z.object({ tier: z.enum(["enterprise", "free"]), source: z.literal("stripe"), contractRef: z.string().length(64), paymentSuspended: z.boolean().optional() }).safeParse(value)
+  return plan.success && (plan.data.tier === "enterprise" || plan.data.paymentSuspended === true)
 }
 
 export async function confirmSingleCustomer(stripe: Stripe, customerId: string, organizationId: string, allowedId?: string) {

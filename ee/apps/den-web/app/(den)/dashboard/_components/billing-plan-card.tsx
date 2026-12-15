@@ -140,7 +140,7 @@ export function BillingPlanCard({
 
       <div className="mt-4 border-t border-gray-200">
         {plan.contracted ? (
-          <DenLineItemRow title="Enterprise agreement" description="Billed under your contract" value="See invoices" />
+          <DenLineItemRow title="Enterprise agreement" description={plan.tier === "free" ? "Enterprise access paused. Contact your billing admin." : "Billed under your contract"} value="See invoices" />
         ) : plan.tier !== "free" ? (
           <DenLineItemRow
             leading={<DenMarkTile label={`${billedPeople}x`} active />}

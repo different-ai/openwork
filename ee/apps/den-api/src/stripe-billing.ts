@@ -1,6 +1,7 @@
 import { recordFreeAutoPurchase } from "./free-auto-purchases.js"
 import { FREE_AUTO_CONVERSION_WINDOW_DAYS } from "@openwork-ee/den-db"
 import Stripe from "stripe"
+import { nextContractPlan, paymentState } from "./contract-grace.js"
 import { alertEnterprisePaymentFailure } from "./enterprise-payment-alert.js"
 import { contractInput, prepareContract, issueContract } from "./contract-checkout.js"
 import { adoptionQuote, contractDigest, contractPlan } from "./enterprise-contract.js"
@@ -8,7 +9,7 @@ import { readOrganizationMetadata } from "@openwork/types/den/managed-models-pol
 import { cache } from "./cache.js"
 import { contractPortal } from "./contract-portal.js"
 import { preparePlanCheckout } from "./stripe-plan-checkout.js"
-import { and, eq, inArray, isNotNull, sql } from "@openwork-ee/den-db/drizzle"
+import { and, eq, isNotNull, sql } from "@openwork-ee/den-db/drizzle"
 import { reconcileEnterpriseSeats } from "./enterprise-seats.js"
 import { organizationFeatureEnabled } from "./features.js"
 import {
@@ -623,8 +624,9 @@ export async function upsertOrgSubscriptionFromStripe(subscription: Stripe.Subsc
     await syncOrganizationPlanFromSubscriptions(organizationId, subscriptionType === SEAT_SUBSCRIPTION_TYPE ? subscription : undefined)
   }
 
-  if (subscriptionType === ENTERPRISE_SUBSCRIPTION_TYPE && status === "active") {
-    await trySyncEnterpriseSeats(organizationId)
+  if (subscriptionType === ENTERPRISE_SUBSCRIPTION_TYPE) {
+    await syncContractAccess(organizationId)
+    if (status === "active") await trySyncEnterpriseSeats(organizationId)
   }
   return findOrgSubscriptionByStripeId(subscription.id, db.$primary)
 }
@@ -1651,15 +1653,42 @@ async function syncEnterpriseSeats(organizationId: OrgId) {
   ))
 }
 
+async function syncContractAccess(organizationId: OrgId) {
+  if (env.features.deployment !== "cloud") return
+  const [org] = await db.$primary.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable)
+    .where(eq(OrganizationTable.id, organizationId)).limit(1)
+  const stored = readOrganizationMetadata(org?.metadata).plan
+  if (!contractPlan(stored)) return
+  const row = await findOrgSubscriptionByType(organizationId, ENTERPRISE_SUBSCRIPTION_TYPE, db.$primary)
+  if (!row || readOrganizationMetadata(stored).contractRef !== contractDigest(row.stripe_subscription_id)) return
+  const enabled = await organizationFeatureEnabled(organizationId, "enterprisePaymentGrace", { database: db.$primary })
+  const state = enabled ? paymentState(await stripe().subscriptions.retrieve(row.stripe_subscription_id, { expand: ["latest_invoice"] }), row.stripe_customer_id, organizationId) : null
+  if (!nextContractPlan(readOrganizationMetadata(stored), row.stripe_subscription_id, state, enabled, Date.now())) return
+  const changed = await db.transaction(async (tx) => {
+    const [current] = await tx.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable)
+      .where(eq(OrganizationTable.id, organizationId)).limit(1).for("update")
+    const metadata = readOrganizationMetadata(current?.metadata)
+    const subscriptions = await tx.select().from(OrgSubscriptionTable).where(eq(OrgSubscriptionTable.organization_id, organizationId)).for("update")
+    const contract = subscriptions.find((s) => s.id === row.id)
+    if (!contract || contract.updated_at.getTime() !== row.updated_at.getTime() || contract.stripe_subscription_id !== row.stripe_subscription_id
+      || subscriptions.some((s) => s.type === "seat" && ONGOING_STATUSES.has(s.status))) return false
+    const active = await organizationFeatureEnabled(organizationId, "enterprisePaymentGrace", { database: tx, lock: "share" })
+    if (enabled !== active) return false
+    const plan = nextContractPlan(readOrganizationMetadata(metadata.plan), row.stripe_subscription_id, state, active, Date.now())
+    if (!plan) return false
+    await tx.update(OrganizationTable).set({ metadata: { ...metadata, plan } }).where(eq(OrganizationTable.id, organizationId))
+    return true
+  })
+  if (changed) await cache.inventory.bump([organizationId])
+}
+
 export async function reconcileEnterpriseSeatsOnce() {
   if (!env.stripe.secretKey) return
   const rows = await db.$primary.select({ organizationId: OrgSubscriptionTable.organization_id })
-    .from(OrgSubscriptionTable).where(and(
-      eq(OrgSubscriptionTable.type, ENTERPRISE_SUBSCRIPTION_TYPE),
-      inArray(OrgSubscriptionTable.status, [...ACTIVE_STATUSES]),
-    ))
+    .from(OrgSubscriptionTable).where(eq(OrgSubscriptionTable.type, ENTERPRISE_SUBSCRIPTION_TYPE))
   for (const { organizationId } of rows) {
     try {
+      await syncContractAccess(organizationId)
       await syncEnterpriseSeats(organizationId)
     } catch (error) {
       logger.warn("enterprise seat reconciliation failed", { organization_id: organizationId, error })
