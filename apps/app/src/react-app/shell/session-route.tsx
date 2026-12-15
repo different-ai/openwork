@@ -4491,6 +4491,7 @@ export function SessionRoute() {
           selectedWorkspaceRoot={selectedWorkspaceRoot}
         >
           <DashboardPage
+            showSavedTrackers={onboardingImprovement}
             active={dashboardRouteActive && !appsRouteActive}
             fallbackEndpoints={dashboardFallbackEndpoints}
             onCreateApp={startAppConversation}
@@ -4540,6 +4541,7 @@ export function SessionRoute() {
           selectedWorkspaceRoot={selectedWorkspaceRoot}
         >
           <DashboardPage
+            showSavedTrackers={onboardingImprovement}
             fallbackEndpoints={dashboardFallbackEndpoints}
             onCreateApp={startAppConversation}
             headerActionsTarget={dashboardHeaderActionsTarget}

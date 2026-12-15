@@ -1,7 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { readDenSettings } from "@/app/lib/den";
 import { getVerifiedDenIdentity, useDenAuth } from "@/react-app/kernel/den-auth-context";
-import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
 import { useDashboardDeploymentAvailability } from "./dashboard-availability";
 import { deleteLocalTracker, parseLocalTrackers, trackerStorageKey } from "./local-trackers";
 
@@ -12,8 +11,7 @@ const empty: ReturnType<typeof parseLocalTrackers> = [];
 export function useLocalTrackerScope(workspaceId?: string) {
   const auth = useDenAuth();
   const dashboard = useDashboardDeploymentAvailability();
-  const trackingEnabled = useDesktopFeature("onboardingImprovement");
-  if (!trackingEnabled || !dashboard.enabled || !auth.isSignedIn) return null;
+  if (!workspaceId || !dashboard.enabled || !auth.isSignedIn) return null;
   return trackerStorageKey({ ...readDenSettings(), identity: auth.verifiedIdentity, workspaceId });
 }
 
