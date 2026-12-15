@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { section, verifyAssignment } from './gateway-ips.mjs'
+import { renderGuide, section, verifyAssignment } from './gateway-ips.mjs'
 
 const ipv4 = ['192.0.2.1/32', '192.0.2.2/32']
 const list = { version: 1, updated_at: '2026-12-14', ai_gateway: { ipv4, upcoming: ['192.0.2.3/32'], retiring: [ipv4[0]] } }
+
+test('regenerating the table preserves valid MDX comments and surrounding text', () => {
+  const guide = 'Intro\n{/* gateway-ips:start */}\nold\n{/* gateway-ips:end */}\nNotes'
+  const result = renderGuide(guide, list)
+  assert.equal(result, guide.replace('old', `\n${section(list)}\n`))
+  assert.equal(renderGuide(result, list), result)
+  assert.throws(() => renderGuide(guide + guide, list))
+  assert.throws(() => renderGuide('<!-- gateway-ips:start --><!-- gateway-ips:end -->', list))
+})
 
 test('active IPs include retiring but not upcoming addresses; ordering does not matter', () => {
   assert.match(section(list), /Upcoming.*192.0.2.3/)

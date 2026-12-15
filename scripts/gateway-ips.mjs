@@ -19,6 +19,15 @@ export function section(manifest) {
   return rows[0] + '\n\n' + rows.slice(1).join('\n')
 }
 
+export function renderGuide(docs, manifest) {
+  const start = '{/* gateway-ips:start */}'
+  const end = '{/* gateway-ips:end */}'
+  const from = docs.indexOf(start)
+  const to = docs.indexOf(end)
+  assert.ok(from >= 0 && to > from && from === docs.lastIndexOf(start) && to === docs.lastIndexOf(end), 'Expected one Gateway IP block in the MDX guide')
+  return `${docs.slice(0, from + start.length)}\n\n${section(manifest)}\n\n${docs.slice(to)}`
+}
+
 export function verifyAssignment(manifest, assignment) {
   assert.equal(assignment.type, 'dedicated', 'Expected dedicated outbound IPs')
   assert.deepEqual(assignment.ips.map(ip => `${ip}/32`).sort(), [...manifest.ai_gateway.ipv4].sort(), 'Gateway IPs differ from the published allowlist')
@@ -28,9 +37,7 @@ if (import.meta.main) {
   const manifest = JSON.parse(await readFile('ee/apps/landing/public/ips.json', 'utf8'))
   const path = 'packages/docs/start-here/outbound-network-access.mdx'
   const docs = await readFile(path, 'utf8')
-  const block = /<!-- gateway-ips:start -->[\s\S]*?<!-- gateway-ips:end -->/
-  assert.match(docs, block)
-  const rendered = docs.replace(block, `<!-- gateway-ips:start -->\n\n${section(manifest)}\n\n<!-- gateway-ips:end -->`)
+  const rendered = renderGuide(docs, manifest)
   if (process.argv.includes('--write')) await writeFile(path, rendered)
   else assert.ok(docs === rendered, 'Run node scripts/gateway-ips.mjs --write')
   if (process.argv.includes('--live')) {
