@@ -81,7 +81,8 @@ test("named artifact stays one compact row through writing, building and gaps, w
   await render(run(build("input-available")), true, null);
   expect(host.querySelector("[data-artifact-progress]")).toBe(section);
   expect(section?.firstElementChild?.className).toBe(rowClass);
-  expect(host.querySelector("[data-app-builder-activity]")?.className).toContain("h-4");
+  expect(host.querySelector("[data-app-builder-activity]")?.textContent).toBe("Building the artifact");
+  expect(host.querySelector("[data-artifact-progress] button[aria-expanded=false] svg:not([data-text-rail-chevron])")).toBeNull();
   expect(host.textContent).toContain("Building the artifact");
   await toggleDetails();
   expect(host.querySelectorAll("[data-app-builder-checklist] li")).toHaveLength(5);

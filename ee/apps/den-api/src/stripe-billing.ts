@@ -23,22 +23,31 @@ import { hasOpenWorkWebComplimentaryAccess, resolveOpenWorkWebAccess } from "./o
 import { parseOrganizationPlan } from "./entitlements.js"
 import {
   billingNotConfiguredMessage,
+  ENTERPRISE_PLAN_UNIT_AMOUNT,
   PLAN_CURRENCY,
   PLAN_INTERVAL,
+  planUnitAmount,
   quotePlan,
   TEAM_PLAN_UNIT_AMOUNT,
   type BillingNotConfiguredProduct,
   type BillingPlans,
   type BillingPlanSummary,
+  type PlanChangeConfirmation,
+  type PlanChangePreview,
+  type PlanChangeResult,
   type PlanCheckoutTier,
   type SeatPlanQuote,
 } from "@openwork/types/den/billing-plans"
 import {
   PER_PERSON_PRICING_MODEL,
   PLAN_OPENWORK_PRODUCT,
-  planTierFromSubscriptionMetadata,
+  planPriceId,
+  planTierForSubscription,
   reconcileOrganizationPlan,
+  seatPlanPricing,
+  type PlanPriceIds,
 } from "./billing-plans.js"
+import { applyCardSwitch, hasProtectedEnterprise, matchesCardPrice, PlanChangeError, quoteCardSwitch } from "./stripe-plan-change.js"
 import { normalizeUserCount, OPENWORK_WEB_QUANTITY_DEFINITION, type OrganizationBillingQuantities } from "./billing-quantities.js"
 import { billingUserCondition, getOrganizationBillingQuantities } from "./billing-users.js"
 import { getOrganizationPlanState } from "./organization-plan-state.js"
@@ -94,6 +103,18 @@ function requireSeatPriceId() {
   return env.stripe.seatPriceId
 }
 
+function planPrices(): PlanPriceIds {
+  return { team: env.stripe.seatPriceId, enterprise: env.stripe.enterprisePriceId }
+}
+
+function requirePlanPriceId(plan: PlanCheckoutTier) {
+  const priceId = planPriceId(plan, planPrices())
+  if (!priceId) {
+    throw new Error(plan === "enterprise" ? "stripe_enterprise_price_id_missing" : "stripe_seat_price_id_missing")
+  }
+  return priceId
+}
+
 function requireOpenWorkWebPriceId() {
   const priceId = env.stripe.openworkWebPriceId
   if (!isOpenWorkWebAvailable() || !priceId) {
@@ -131,6 +152,8 @@ export function isBillingProductConfigured(product: BillingNotConfiguredProduct)
     case "seat":
     case "team":
       return Boolean(env.stripe.seatPriceId)
+    case "enterprise":
+      return Boolean(env.stripe.enterprisePriceId)
     case "web":
       return Boolean(env.stripe.openworkWebPriceId)
     case "portal":
@@ -153,6 +176,8 @@ export function billingNotConfiguredProductForError(error: unknown, fallback: Bi
       return "inference"
     case "stripe_seat_price_id_missing":
       return fallback === "team" ? "team" : "seat"
+    case "stripe_enterprise_price_id_missing":
+      return "enterprise"
     case "stripe_openwork_web_not_available":
     case "stripe_openwork_web_price_contract_invalid":
       return "web"
@@ -255,7 +280,7 @@ function subscriptionTypeFromStripeSubscription(subscription: Stripe.Subscriptio
   }
 
   const priceId = typeof item?.price?.id === "string" ? item.price.id : null
-  if (env.stripe.seatPriceId && priceId === env.stripe.seatPriceId) {
+  if (priceId && (priceId === env.stripe.seatPriceId || priceId === env.stripe.enterprisePriceId)) {
     return SEAT_SUBSCRIPTION_TYPE
   }
   if (env.stripe.openworkWebPriceId && priceId === env.stripe.openworkWebPriceId) {
@@ -466,7 +491,11 @@ export async function organizationHasActiveSeatSubscription(organizationId: OrgI
 
 async function syncOrganizationPlanFromSubscriptions(organizationId: OrgId, seatSubscription?: Stripe.Subscription) {
   const seatRow = await findSeatSubscriptionByOrg(organizationId, db.$primary)
-  const seatTier = seatSubscription ? planTierFromSubscriptionMetadata(seatSubscription.metadata) : "team"
+  const seatTier = planTierForSubscription({
+    priceId: seatRow?.stripe_price_id ?? null,
+    prices: planPrices(),
+    metadata: seatSubscription?.metadata,
+  })
   await updateOrganizationMetadata(organizationId, (current) => {
     const next = reconcileOrganizationPlan({
       current: parseOrganizationPlan(current),
@@ -1091,6 +1120,20 @@ export class PlanSubscriptionExistsError extends Error {
   }
 }
 
+async function assertCardPlanAllowed(organizationId: OrgId) {
+  const [enterprise, [organization]] = await Promise.all([
+    findOrgSubscriptionByType(organizationId, ENTERPRISE_SUBSCRIPTION_TYPE, db.$primary),
+    db.$primary.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable).where(eq(OrganizationTable.id, organizationId)).limit(1),
+  ])
+  const ongoing = Boolean(enterprise && ONGOING_STATUSES.has(enterprise.status))
+  if (hasProtectedEnterprise(parseOrganizationPlan(organization?.metadata), ongoing)) throw new PlanChangeError("protected_enterprise")
+}
+
+async function validateCardTarget(plan: PlanCheckoutTier, priceId: string) {
+  const price = await stripe().prices.retrieve(priceId)
+  if (!price.active || !matchesCardPrice(price, plan)) throw new BillingNotConfiguredError(plan)
+}
+
 async function refuseSecondPlanSubscription(stripeSubscriptionId: string): Promise<never> {
   const subscription = await stripe().subscriptions.retrieve(stripeSubscriptionId)
   await upsertOrgSubscriptionFromStripe(subscription)
@@ -1108,10 +1151,12 @@ export async function createPlanCheckout(input: {
   cancelUrl: string
 }): Promise<PlanCheckoutResult> {
   assertBillingProductConfigured(input.plan)
-  const priceId = requireSeatPriceId()
+  const priceId = requirePlanPriceId(input.plan)
   const metadata = planSubscriptionMetadata(input)
+  await assertCardPlanAllowed(input.organizationId)
+  if (input.plan === "enterprise") await validateCardTarget(input.plan, priceId)
 
-  const tracked = await findSeatSubscriptionByOrg(input.organizationId)
+  const tracked = await findSeatSubscriptionByOrg(input.organizationId, db.$primary)
   if (tracked?.stripe_subscription_id && ONGOING_STATUSES.has(tracked.status)) {
     return refuseSecondPlanSubscription(tracked.stripe_subscription_id)
   }
@@ -1285,7 +1330,72 @@ export function billingPlanOffers(): BillingPlans {
       currency: PLAN_CURRENCY,
       interval: PLAN_INTERVAL,
     },
+    enterprise: {
+      available: isBillingProductConfigured("enterprise"),
+      unitAmount: ENTERPRISE_PLAN_UNIT_AMOUNT,
+      currency: PLAN_CURRENCY,
+      interval: PLAN_INTERVAL,
+    },
   }
+}
+
+async function currentCardPlan(organizationId: OrgId) {
+  const row = await findSeatSubscriptionByOrg(organizationId, db.$primary)
+  if (!row?.stripe_subscription_id || !ONGOING_STATUSES.has(row.status)) throw new PlanChangeError("no_plan_subscription")
+  const subscription = await stripe().subscriptions.retrieve(row.stripe_subscription_id)
+  const status = subscriptionStatus(subscription.status)
+  if (!ACTIVE_STATUSES.has(status) || subscription.pending_update) {
+    throw new PlanChangeError(ONGOING_STATUSES.has(status) ? "payment_pending" : "no_plan_subscription")
+  }
+  const item = firstSubscriptionItem(subscription)
+  if (!item) throw new PlanChangeError("no_plan_subscription")
+  const prices = planPrices()
+  const from: PlanCheckoutTier | null = item.price.id === prices.enterprise ? "enterprise" : item.price.id === prices.team ? "team" : null
+  if (!from || !matchesCardPrice(item.price, from) || subscription.items.data.length !== 1
+    || subscription.items.has_more || getSubscriptionMetadata(subscription).subscriptionType !== SEAT_SUBSCRIPTION_TYPE) {
+    throw new PlanChangeError("unknown_plan_price")
+  }
+  return { subscription, item, from }
+}
+
+async function cardPlanChange(input: { organizationId: OrgId; plan: PlanCheckoutTier }) {
+  assertBillingProductConfigured(input.plan)
+  const priceId = requirePlanPriceId(input.plan)
+  await assertCardPlanAllowed(input.organizationId)
+  const current = await currentCardPlan(input.organizationId)
+  if (current.from === input.plan) throw new PlanChangeError("same_plan")
+  await validateCardTarget(input.plan, priceId)
+  const change = { customer: customerIdFromSubscription(current.subscription), subscription: current.subscription.id, item: current.item, priceId }
+  return { ...current, change }
+}
+
+export async function previewPlanChange(input: { organizationId: OrgId; plan: PlanCheckoutTier }): Promise<PlanChangePreview> {
+  const { subscription, item, from, change } = await cardPlanChange(input)
+  const { amounts } = await quoteCardSwitch(stripe(), change)
+  const { people } = amounts
+  const unitAmount = planUnitAmount(input.plan)
+  const previousUnitAmount = item.price.unit_amount ?? planUnitAmount(from)
+  const nextChargeAt = subscriptionPeriod(subscription, item).end
+  return {
+    from,
+    plan: input.plan,
+    ...amounts,
+    unitAmount,
+    monthlyTotal: people * unitAmount,
+    previousMonthlyTotal: people * previousUnitAmount,
+    currency: PLAN_CURRENCY,
+    interval: PLAN_INTERVAL,
+    nextChargeAt: nextChargeAt ? nextChargeAt.toISOString() : null,
+  }
+}
+
+export async function changePlan(input: PlanChangeConfirmation & { organizationId: OrgId }): Promise<PlanChangeResult> {
+  const { change } = await cardPlanChange(input)
+  const updated = await applyCardSwitch(stripe(), change, input)
+  await upsertOrgSubscriptionFromStripe(updated)
+  const [organization] = await db.$primary.select({ metadata: OrganizationTable.metadata })
+    .from(OrganizationTable).where(eq(OrganizationTable.id, input.organizationId)).limit(1)
+  return { plan: parseOrganizationPlan(organization?.metadata).tier, pendingPayment: Boolean(updated.pending_update) }
 }
 
 export async function getSeatPlanQuote(input: { organizationId: OrgId; currentCount: number }): Promise<SeatPlanQuote> {
@@ -1355,11 +1465,10 @@ export async function getOrgBillingSummary(input: {
       portalUrl,
       subscription: serializeSubscription(row),
       seats: {
-        configured: Boolean(env.stripe.secretKey && env.stripe.seatPriceId),
-        priceId: env.stripe.seatPriceId ?? null,
-        unitAmount: 1000,
-        currency: "usd",
-        interval: "month",
+        configured: isBillingProductConfigured(hasActiveSeatSubscription && seatRow?.stripe_price_id === env.stripe.enterprisePriceId ? "enterprise" : "team"),
+        ...seatPlanPricing(hasActiveSeatSubscription ? seatRow?.stripe_price_id ?? null : null, planPrices()),
+        currency: PLAN_CURRENCY,
+        interval: PLAN_INTERVAL,
         freeSeatCount: quantities.seats.free,
         seatsFreeAdditional: quantities.seats.additionalFree,
         billableSeatCount: quantities.seats.chargeable,

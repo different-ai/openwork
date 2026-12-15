@@ -16,12 +16,14 @@ import { verifyBotProtection } from "../../bot-protection.js"
 import { validateBrandIconUrl } from "../../brand-icon-validation.js"
 import { cloudHostingAvailable } from "../../capability-sources/cloud-hosting.js"
 import { db } from "../../db.js"
-import { checkEntitlement, getOrganizationEntitlements, parseOrganizationPlan } from "../../entitlements.js"
+import { checkEntitlement, enterpriseSoldByCard, getOrganizationEntitlements, parseOrganizationPlan } from "../../entitlements.js"
 import { env } from "../../env.js"
 import { clientFeatures, clientFeaturesSchema } from "../../feature-response.js"
 import { deploymentCapabilities } from "../../gateway-deployment.js"
+import { automationAvailabilityFor, headlessAutomationsConfigured } from "../../automations/organization-availability.js"
+import { cloudComputerSizeMachines } from "../../workers/cloud-runtime.js"
 import { cachedOrganizationServiceReadiness } from "../../service-readiness-runtime.js"
-import { canManageDeploymentServices } from "../../middleware/admin.js"
+import { canManageDeploymentServices, isAdminRouteUserId } from "../../middleware/admin.js"
 import { findEnterpriseAuthRequirementForEmailDomain, resolveNonSsoSignInMethodForEmail } from "../../enterprise-auth-requirement.js"
 import { findDomainSsoRequirement, sessionCanRequireOrganizationSso, ssoSignInUrl } from "../../organization-sso-access.js"
 import { organizationRequiresSsoSession } from "@openwork-ee/den-sso"
@@ -29,7 +31,7 @@ import { ADMIN_REAUTH_MINUTES, MAX_SESSION_LENGTH_DAYS, organizationSessionLimit
 import { shortenMemberSessions } from "../../session-security-lifetime.js"
 import { jsonValidator, memberPermissionsForOrganizationContext, orgMemberRoute, orgPermissionRoute, publicRoute, queryValidator, resolveMemberPermissionsMiddleware, resolveMemberTeamsMiddleware, userSessionRoute } from "../../middleware/index.js"
 import { sortedPermissionKeys } from "../../permissions/effective.js"
-import { denTypeIdSchema, enterprisePlanRequiredSchema, forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
+import { denTypeIdSchema, enterprisePlanRequiredSchema, forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, singleOrgModeSchema, unauthorizedSchema } from "../../openapi.js"
 import { validateInvitationAcceptVerification } from "../../organization-join-verification.js"
 import { desktopUpdateModeSchema } from "@openwork/types/den/desktop-policies"
 import { roleIncludesPrivileged } from "../../organization-member-guards.js"
@@ -138,11 +140,6 @@ const organizationResponseSchema = z.object({
   organization: z.object({}).passthrough().nullable(),
 }).meta({ ref: "OrganizationResponse" })
 
-const singleOrgModeSchema = z.object({
-  error: z.literal("single_org_mode"),
-  message: z.string(),
-}).meta({ ref: "SingleOrgModeError" })
-
 const organizationOwnerSchema = z.object({
   memberId: denTypeIdSchema("member"),
   userId: denTypeIdSchema("user"),
@@ -196,6 +193,7 @@ const organizationContextResponseSchema = z.object({
       deprecated: true,
       description: "Compatibility field, always true. AI Gateway is available to every organization; deployment configuration and authorization still apply.",
     }),
+    enterpriseByCard: z.boolean().meta({ description: "Whether this deployment sells the Enterprise plan by card. When false, Enterprise is sold as a contract." }),
   }).passthrough(),
   features: clientFeaturesSchema.meta({ description: "Effective on/off for every OpenWork feature in this organization, plus fixed deprecated client compatibility values. Treat a missing key as off." }),
   canManageDeploymentServices: z.boolean().meta({ description: "Whether this caller may open installation diagnostics: a self-hosted installation administrator (local allowlist), signed in or using an API key they own. Organization ownership and permissions never grant it. False on hosted deployments and when the lookup fails." }),
@@ -765,6 +763,15 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
       ])
       const owner = directory.members.find((member) => member.isOwner) ?? null
       const serviceReadiness = await cachedOrganizationServiceReadiness()
+      const mapEnabled = features.deploymentCapabilitiesView && memberPermissions.keys.has("organization.update")
+      const automation = mapEnabled ? automationAvailabilityFor({
+        metadata: currentOrganization.metadata,
+        headlessRunnerConfigured: headlessAutomationsConfigured(),
+      }) : undefined
+      const session = c.get("session")
+      const canCheckServices = mapEnabled && session && !session.organizationScopeId && !c.get("apiKey")
+        ? await isAdminRouteUserId(payload.currentMember.userId).catch(() => false) : false
+      const showSizes = mapEnabled && memberPermissions.keys.has("computers.view") && (features.adminComputerSetup || features.computerGrants)
 
       return c.json({
         ...payload,
@@ -790,7 +797,16 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
         canManageDeploymentServices: await canManageDeploymentServices({ user: c.get("user"), session: c.get("session"), apiKey: c.get("apiKey") }),
         deploymentCapabilities: {
           ...deploymentCapabilities(),
+          deployment: env.features.deployment,
           ...(serviceReadiness ? { serviceReadiness } : {}),
+          ...(automation ? { controlMap: {
+            canCheckServices,
+            automationRuntime: env.automations.runtimeEnabled,
+            desktopEnabled: env.automations.enabled,
+            runnerConfigured: automation.headlessRunnerConfigured,
+            policy: automation.settings,
+            ...(showSizes ? { computerSizesConfigured: Object.values(cloudComputerSizeMachines()).some(Boolean) } : {}),
+          } } : {}),
         },
         plan: parseOrganizationPlan(currentOrganization.metadata),
         entitlements: getOrganizationEntitlements(currentOrganization.metadata),
@@ -805,6 +821,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
           installLinks: true,
           openworkWeb: isOpenWorkWebAvailableForOrganization(payload.organization.metadata),
           workbot: workbotOrigin() !== null,
+          enterpriseByCard: enterpriseSoldByCard(),
           ...(cloudEnabled ? { cloud: true } : {}),
         },
         authMethods: {

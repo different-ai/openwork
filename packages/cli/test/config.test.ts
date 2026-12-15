@@ -105,6 +105,21 @@ test("diff shows the plan at a terminal and stores nothing", async () => {
   assert.deepEqual(sent[0]?.body, { blob: BLOB, mode: "mirror" })
 })
 
+test("diff prints the server's Automation Review note once above the items", async () => {
+  const note = "Imported Desktop Automations arrive paused with no next run."
+  const preview = { ...PLAN, areas: [{
+    area: "members.automations", label: "Automations", reviewNote: note,
+    items: ["Morning", "Evening"].map((name) => ({ op: "create", blob: { name } })),
+  }] }
+  const cli = setUp({ interactive: true, setup: { preview } })
+  assert.equal(await cli.run("config", "diff", cli.file), 0)
+  assert.match(cli.out.at(-1) ?? "", /Automations \(members\.automations\)\n  Imported Desktop Automations arrive paused with no next run\.\n  \+ create Morning\n  \+ create Evening/)
+  assert.equal(cli.out.at(-1)?.split(note).length, 2)
+  const json = setUp({ setup: { preview } })
+  assert.equal(await json.run("config", "diff", json.file), 0)
+  assert.equal(json.lastJson().plan.areas[0].reviewNote, note)
+})
+
 test("a file the server cannot import fails with its reasons", async () => {
   const cli = setUp({ setup: { preview: null } })
   assert.equal(await cli.run("config", "diff", cli.file), 1)

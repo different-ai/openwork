@@ -2,6 +2,7 @@ import { createRoot } from "react-dom/client"
 import type { ComputerPermission, ComputerStatus, PrivateValueSettings } from "@openwork/types/desktop-ipc"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { ComputerUseSettings, PrivateValues, RememberedFileSharing } from "../src/react-app/domains/settings/pages/computer-use-view"
+import { SettingsStack } from "../src/react-app/domains/settings/settings-section"
 import { SettingsContent, SettingsPanel, SettingsPanelDescription, SettingsPanelHeading, SettingsPanelTitle } from "../src/react-app/domains/settings/shell/panel"
 import { Button } from "../src/components/ui/button"
 import { TooltipProvider } from "../src/components/ui/tooltip"
@@ -20,7 +21,42 @@ let grants = query.get("grants") === "some" ? [
 ] : []
 
 const values = query.get("values")
+const layers = values === "layers"
+const capped = values === "capped"
+const layerSecrets: PrivateValueSettings["secrets"] = [
+  { id: "deploy", name: "DEPLOY_TOKEN", source: "op", uses: [
+    { id: "deploy-workspace", kind: "always", place: "Programs in this workspace", by: "You", blocked: false, removable: true },
+    { id: "deploy-api", kind: "chat", place: "api.example.com", by: "You", blocked: false, removable: true },
+  ] },
+  { id: "release", name: "RELEASE_KEY", source: "op", askAnyway: true, uses: [
+    { id: "release-site", kind: "organization", place: "releases.example.com", by: "Engineering", blocked: false, removable: false },
+  ] },
+  { id: "billing", name: "BILLING_TOKEN", source: "Password manager", uses: [
+    { id: "billing-exact", kind: "exact", place: "billing.example.com", by: "You", blocked: true, removable: true },
+  ] },
+  { id: "signin", name: "SIGN_IN_CODE", source: "Pasted value", uses: [
+    { id: "signin-kept", kind: "kept", place: "accounts.example.com", by: "You", blocked: false, removable: true },
+  ] },
+]
+
+type Activity = PrivateValueSettings["activity"][number]
+function event(minute: number, secret: string, place: string, result: Activity["result"], by: string, automatic = false): Activity {
+  return { id: `use-${minute}`, at: new Date(2026, 0, 5, 10, minute).getTime(), sessionId: "chat-1", secret, place, result, by, automatic }
+}
+const layerActivity = [
+  event(44, "RELEASE_KEY", "releases.example.com", "used", "Engineering", true),
+  event(42, "DEPLOY_TOKEN", "api.example.com", "used", "This chat", true),
+  event(36, "DEPLOY_TOKEN", "deploy.sh", "used", "You", true),
+  event(32, "BILLING_TOKEN", "billing.example.com", "blocked", "Finance"),
+  event(25, "SIGN_IN_CODE", "accounts.example.com", "declined", "You"),
+  event(12, "DEPLOY_TOKEN", "deploy.sh", "failed", "You"),
+  event(9, "BILLING_TOKEN", "billing.example.com", "off", "You"),
+  event(4, "SIGN_IN_CODE", "accounts.example.com", "used", "You"),
+]
 const privateValues: PrivateValueSettings = {
+  ask: capped ? { dial: "remember", max: "per_chat", lockedReason: "Everyone at Acme limits approvals to one chat." } : { dial: "per_chat", max: "remember" },
+  secrets: layers ? layerSecrets : [],
+  activity: layers ? layerActivity : [],
   enabled: values !== null && values !== "off",
   switches: { commands: true, paste: true, keep: true },
   organization: values === "org" ? { fills: "ask", commands: "limited", runs: null, paste: "blocked" } : values === "blocked" ? { fills: "blocked", commands: null, runs: null, paste: null } : { fills: null, commands: null, runs: null, paste: null },
@@ -36,7 +72,7 @@ const privateValues: PrivateValueSettings = {
     kept: true, setBy: "Everyone",
     programs: [{ id: "program:bw", program: "bw", removable: false }, { id: "program:cat", program: "cat", general: true, removable: true }],
     commands: [{ id: "command:node", command: "node print-token.mjs", removable: false }],
-  } : { kept: false, programs: [], commands: [] },
+  } : layers ? { kept: true, setBy: "Everyone at Acme", programs: [{ id: "program:op", program: "op", removable: false }], commands: [] } : { kept: false, programs: [], commands: [] },
   kept: values === "some" ? [
     { id: "code", sessionId: "chat-1", site: "https://bank.example.com", label: "Sign-in code" },
     { id: "key", sessionId: "chat-1", program: "bw", label: "Bitwarden session key" },
@@ -46,6 +82,23 @@ const privateValues: PrivateValueSettings = {
     { at: Date.UTC(2026, 0, 5, 17, 2), sessionId: "chat-1", site: "https://bank.example.com", field: "text", source: "paste", result: "declined" },
     { at: Date.UTC(2026, 0, 5, 16, 58), sessionId: "chat-2", site: "https://ops.example.com", field: "password", source: "command", program: "security", result: "blocked" },
   ] : [],
+}
+
+if (values === "some" || values === "org") {
+  privateValues.secrets = privateValues.always.map((grant) => ({
+    id: grant.id, name: grant.id === "standing:deploy" ? "DEPLOY_TOKEN" : `Password for ${new URL(grant.site).hostname}`, source: grant.command?.split(" ")[0] ?? "Pasted value",
+    uses: [{ id: grant.id, kind: grant.scope === "always" ? "exact" : "chat", place: grant.id === "standing:deploy" ? "deploy.mjs" : new URL(grant.site).hostname, by: "You", removable: true, blocked: grant.blocked }],
+  }))
+  for (const entry of privateValues.remembered) privateValues.secrets.find((secret) => secret.name === "DEPLOY_TOKEN")?.uses.push({
+    id: entry.id, kind: "remembered", place: "Remembered source", by: "You", removable: true, blocked: entry.blocked,
+  })
+  for (const entry of privateValues.kept) privateValues.secrets.push({ id: entry.id, name: entry.label, source: "Pasted value", uses: [
+    { id: entry.id, kind: "kept", place: entry.program ?? (entry.site ? new URL(entry.site).hostname : "This chat"), by: "You", removable: true, blocked: false },
+  ] })
+  privateValues.activity = privateValues.recent.map((entry, index) => ({
+    id: `recent-${index}`, at: entry.at, sessionId: entry.sessionId, secret: entry.source === "paste" ? "Sign-in code" : `Password for ${new URL(entry.site).hostname}`, place: new URL(entry.site).hostname,
+    by: entry.result === "blocked" ? "Everyone at Acme" : "You", result: entry.result === "filled" ? "used" : entry.result === "blocked" ? "blocked" : "declined", automatic: false,
+  }))
 }
 
 function status(): ComputerStatus {
@@ -85,15 +138,29 @@ async function invoke(command: string, ...args: unknown[]) {
       return { enabled: query.get("grants") !== "off", grants }
     case "computerListPrivateValues":
       if (values === "failed") throw new Error("The account could not be read.")
-      return privateValues
+      return structuredClone(privateValues)
+    case "computerSetPrivateValueAsk": {
+      const dial = args[0]
+      if (dial !== "every_time" && dial !== "per_chat" && dial !== "remember" || dial === "remember" && capped) return { ok: false }
+      privateValues.ask = { ...privateValues.ask, dial }
+      return { ok: true }
+    }
     case "computerSetPrivateValueSwitch":
       if ((args[0] === "commands" || args[0] === "paste" || args[0] === "keep") && typeof args[1] === "boolean") privateValues.switches = { ...privateValues.switches, [args[0]]: args[1] }
       return { ok: true }
     case "computerRemovePrivateValue":
-      if (args[0] === "always") privateValues.always = privateValues.always.filter((entry) => entry.id !== args[1])
+      if (args[0] === "always" || args[0] === "grant") privateValues.always = privateValues.always.filter((entry) => entry.id !== args[1])
       else if (args[0] === "remembered") privateValues.remembered = privateValues.remembered.filter((entry) => entry.id !== args[1])
       else if (args[0] === "source") privateValues.terminal = { ...privateValues.terminal, programs: privateValues.terminal.programs.filter((entry) => entry.id !== args[1]), commands: privateValues.terminal.commands.filter((entry) => entry.id !== args[1]) }
-      else privateValues.kept = privateValues.kept.filter((entry) => entry.id !== args[1])
+      else if (args[0] === "kept") privateValues.kept = privateValues.kept.filter((entry) => entry.id !== args[1])
+      privateValues.secrets = privateValues.secrets.map((secret) => {
+        if (args[0] === "ask_anyway" && args[1] === secret.id) return { ...secret, askAnyway: undefined }
+        const uses = secret.uses.filter((use) => {
+          const kind = use.kind === "exact" ? "always" : use.kind === "always" || use.kind === "chat" ? "grant" : use.kind
+          return !(use.removable && kind === args[0] && use.id === args[1])
+        })
+        return { ...secret, uses }
+      }).filter((secret) => secret.uses.length > 0 || secret.askAnyway)
       return { ok: true }
     case "computerRemoveFileGrant":
       grants = grants.filter((grant) => grant.id !== args[0])
@@ -125,13 +192,12 @@ createRoot(root).render(
         {query.has("controls") ? <SystemSettings /> : null}
         <SettingsPanel>
           <SettingsPanelHeading>
-            <SettingsPanelTitle>Computer use</SettingsPanelTitle>
-            <SettingsPanelDescription>Let the agent use apps on this computer</SettingsPanelDescription>
+            <SettingsPanelTitle>{layers || capped ? "Permissions" : "Computer use"}</SettingsPanelTitle>
+            {layers || capped ? null : <SettingsPanelDescription>Let the agent use apps on this computer</SettingsPanelDescription>}
           </SettingsPanelHeading>
         </SettingsPanel>
-        <ComputerUseSettings enabled={state !== "off"} />
-        <RememberedFileSharing />
-        <QueryClientProvider client={new QueryClient()}><PrivateValues /></QueryClientProvider>
+        {layers || capped ? null : <><ComputerUseSettings enabled={state !== "off"} /><RememberedFileSharing /></>}
+        <QueryClientProvider client={new QueryClient()}><SettingsStack><PrivateValues /></SettingsStack></QueryClientProvider>
       </SettingsContent>
     </div>
   </TooltipProvider>,

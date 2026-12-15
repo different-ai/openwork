@@ -23,7 +23,23 @@ function areaBlockedReason(area: ConfigAreaDescriptor): string | null {
   return null;
 }
 
-export function ConfigExportSection() {
+export type ConfigExportOmission = {
+  orgId: string;
+  fileName: string;
+  reason: "size" | "permission" | "token-scope";
+  position: "top" | "bottom";
+};
+
+const OMISSION_COPY = {
+  size: "Including them would exceed the file limit.",
+  permission: "Your account does not have permission to export them.",
+  "token-scope": "This Config token does not include that area.",
+};
+
+export function ConfigExportSection({ omission, onOmission }: {
+  omission: ConfigExportOmission | null;
+  onOmission: (result: ConfigExportOmission | null) => void;
+}) {
   const { orgId, activeOrg } = useOrgDashboard();
   const areasQuery = useConfigAreas(orgId);
   const download = useConfigDownload(orgId);
@@ -37,7 +53,7 @@ export function ConfigExportSection() {
   const descriptionId = useId();
 
   const selectedAreas = exportable.filter((area) => selected.has(area.key));
-  const confidential = selectedAreas.filter((area) => area.containsConfidentialContent);
+  const canExportAutomations = exportable.some((area) => area.key === "members.automations");
   const nothingToExport = !areasQuery.isPending && exportable.length === 0;
   const disabledReason = nothingToExport
     ? "You can't export any area. Ask an organization owner or admin."
@@ -54,13 +70,17 @@ export function ConfigExportSection() {
     });
   }
 
-  async function prepareDownload() {
+  async function prepareDownload(position: ConfigExportOmission["position"]) {
     if (!orgId || disabledReason) return;
     setPreparing(true);
     setError(null);
+    onOmission(null);
     try {
       const path = configBlobPaths.export(wholeOrganization ? null : exportAreasParam(areas, selected));
-      await download(path, configExportFileName(activeOrg?.slug), EXPORT_FAILED);
+      await download(path, configExportFileName(activeOrg?.slug), EXPORT_FAILED, ({ fileName, omission: reason }) => {
+        onOmission(reason === "size" || reason === "permission" || reason === "token-scope"
+          ? { orgId, fileName, reason, position } : null);
+      });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : EXPORT_FAILED);
     } finally {
@@ -68,7 +88,7 @@ export function ConfigExportSection() {
     }
   }
 
-  const prepareButton = (position: "top" | "bottom") => (
+  const prepareButton = (position: ConfigExportOmission["position"]) => (
     <div className="flex flex-wrap items-center justify-end gap-3">
       {disabledReason && !areasQuery.isPending ? <p className="text-[12px] text-gray-500" data-testid={`config-export-disabled-reason-${position}`}>{disabledReason}</p> : null}
       <DenButton
@@ -76,7 +96,7 @@ export function ConfigExportSection() {
         size="sm"
         loading={preparing}
         disabled={Boolean(disabledReason) || areasQuery.isPending}
-        onClick={() => void prepareDownload()}
+        onClick={() => void prepareDownload(position)}
         data-testid={position === "top" ? "config-export-download" : "config-export-download-bottom"}
       >
         {preparing ? "Preparing download…" : "Prepare download"}
@@ -84,13 +104,30 @@ export function ConfigExportSection() {
     </div>
   );
 
+  const automationsOnly = !wholeOrganization && selected.size === 1 && selected.has("members.automations");
+  const omissionRow = (position: ConfigExportOmission["position"]) => omission && (wholeOrganization ? position === "top" : position === omission.position) ? (
+    <div role="status" data-testid="config-export-omission" className="flex w-full min-w-0 flex-wrap items-center justify-between gap-3 border-y border-gray-200 py-3 text-[13px] text-gray-700">
+      <div className="min-w-0">
+        <p className="break-all font-medium text-gray-950">{omission.fileName}</p>
+        <p>Downloaded without Desktop Automations. {OMISSION_COPY[omission.reason]}</p>
+      </div>
+      {omission.reason === "size" && canExportAutomations && !automationsOnly ? (
+        <DenButton variant="secondary" size="sm" disabled={preparing} onClick={() => {
+          setWholeOrganization(false);
+          setSelected(new Set(["members.automations"]));
+          setError(null);
+        }}>Select Automations only</DenButton>
+      ) : null}
+    </div>
+  ) : null;
+
   return (
     <section className="flex flex-col gap-6" aria-label="Export" data-testid="config-export">
       <div className="flex min-h-12 items-start justify-between gap-6 border-b border-gray-100 pb-4">
         <div className="min-w-0">
           <p className="text-[13px] font-medium text-gray-900">Whole organization</p>
           <p id={descriptionId} className="mt-0.5 max-w-[620px] text-[12px] leading-5 text-gray-500">
-            Exports the organization configuration you can access, including shared and private skills and plugins. This is not a full backup.
+            Includes accessible settings, skills, plugins, and Desktop Automations. Not a full backup.
           </p>
         </div>
         <DenSwitch
@@ -109,14 +146,17 @@ export function ConfigExportSection() {
       <DenNotice
         tone="neutral"
         presentation="inline"
-        message="This export can include private server-stored skills and plugins. Keep the file confidential. Credentials, billing, and activity history are excluded."
+        message="Skill content and Automation prompts are plain text. Keep the download confidential."
         action={<DenButton href={`${getLibraryRoute(activeOrg?.slug)}/private-skills`} variant="secondary" size="sm">Move my private skills</DenButton>}
       />
 
       {areasQuery.isError ? (
         <DenNotice tone="error" message={areasQuery.error.message} action={<DenButton variant="secondary" size="sm" onClick={() => void areasQuery.refetch()}>Try again</DenButton>} />
       ) : wholeOrganization ? (
-        prepareButton("top")
+        <>
+          {prepareButton("top")}
+          {omissionRow("top")}
+        </>
       ) : (
         <section className="flex flex-col gap-4" aria-labelledby="config-export-select-title" data-testid="config-export-select">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -128,6 +168,7 @@ export function ConfigExportSection() {
             </div>
             {prepareButton("top")}
           </div>
+          {omissionRow("top")}
 
           {areasQuery.isPending ? (
             <div className="flex flex-col gap-3" aria-busy="true">
@@ -172,14 +213,9 @@ export function ConfigExportSection() {
             </div>
           )}
 
-          {confidential.length > 0 ? (
-            <DenNotice
-              tone="warning"
-              message={`Includes ${confidential.map((area) => area.label).join(", ")}, which can hold confidential content. Share the file only with people who should see it.`}
-            />
-          ) : null}
           <p className="text-[12px] text-gray-500">Never exported: credentials and API keys, billing, usage and activity history.</p>
           {prepareButton("bottom")}
+          {omissionRow("bottom")}
         </section>
       )}
 

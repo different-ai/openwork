@@ -106,7 +106,7 @@ test("turned off, the page says so and asks the helper nothing", async () => {
 })
 
 const NOTHING_SET: PrivateValueSettings = { enabled: true, switches: { commands: true, paste: true, keep: true }, organization: { fills: null, commands: null, runs: null, paste: null }, always: [], kept: [], remembered: [],
-  terminal: { kept: false, programs: [], commands: [] }, recent: [] }
+  ask: { dial: "per_chat", max: "remember" }, secrets: [], activity: [], terminal: { kept: false, programs: [], commands: [] }, recent: [] }
 
 /** The list is read through the query cache, which tells React on a later tick than the click that caused it. */
 async function settled(action: () => void) {
@@ -117,12 +117,17 @@ async function settled(action: () => void) {
 async function renderValues(initial: PrivateValueSettings | Error) {
   let current = initial
   const calls: unknown[][] = []
-  Reflect.set(window, "__OPENWORK_ELECTRON__", { invokeDesktop: async (command: string, ...args: unknown[]) => {
+  const listeners = new Set<(payload: { sessionId: string }) => void>()
+  Reflect.set(window, "__OPENWORK_ELECTRON__", { computer: { onPrivateValues: (notify: (payload: { sessionId: string }) => void) => {
+    listeners.add(notify)
+    return () => listeners.delete(notify)
+  } }, invokeDesktop: async (command: string, ...args: unknown[]) => {
     calls.push([command, ...args])
     if (current instanceof Error) throw current
     if (command === "computerSetPrivateValueSwitch") current = { ...current, switches: { ...current.switches, [String(args[0])]: args[1] === true } }
-    if (command === "computerRemovePrivateValue") current = { ...current, always: current.always.filter((entry) => entry.id !== args[1]), kept: current.kept.filter((entry) => entry.id !== args[1]),
-      remembered: current.remembered.filter((entry) => entry.id !== args[1]),
+    if (command === "computerSetPrivateValueAsk" && (args[0] === "every_time" || args[0] === "per_chat" || args[0] === "remember")) current = { ...current, ask: { ...current.ask, dial: args[0] } }
+    if (command === "computerRemovePrivateValue") current = { ...current,
+      secrets: current.secrets.map((secret) => args[0] === "ask_anyway" && args[1] === secret.id ? { ...secret, askAnyway: undefined } : { ...secret, uses: secret.uses.filter((use) => use.id !== args[1]) }),
       terminal: { ...current.terminal, programs: current.terminal.programs.filter((entry) => entry.id !== args[1]), commands: current.terminal.commands.filter((entry) => entry.id !== args[1]) } }
     return command === "computerListPrivateValues" ? current : { ok: true }
   } })
@@ -133,13 +138,13 @@ async function renderValues(initial: PrivateValueSettings | Error) {
   const row = (name: string) => element.querySelector<HTMLElement>(`[data-testid="settings-private-values-${name}"]`)
   const toggle = (name: string) => row(name)?.querySelector<HTMLButtonElement>('[role="switch"]') ?? null
   const locked = (name: string) => toggle(name)?.hasAttribute("data-disabled") ?? null
-  return { element, calls, row, toggle, locked, set: (next: PrivateValueSettings | Error) => { current = next } }
+  return { element, calls, row, toggle, locked, set: (next: PrivateValueSettings | Error) => { current = next }, notify: (sessionId: string) => listeners.forEach((listener) => listener({ sessionId })) }
 }
 
 test("private values are not shown until the app is told they are on, or when it cannot tell", async () => {
   for (const state of [{ ...NOTHING_SET, enabled: false }, new Error("offline")]) {
     const { element } = await renderValues(state)
-    expect(element.textContent).not.toContain("Private values")
+    expect(element.textContent).toBe("")
     expect(element.querySelector('[role="switch"]')).toBeNull()
     await act(async () => root?.unmount())
   }
@@ -147,7 +152,7 @@ test("private values are not shown until the app is told they are on, or when it
 
 test("the three switches show what is on, and turning one off tells the app and reads the answer back", async () => {
   const { element, calls, toggle, locked } = await renderValues(NOTHING_SET)
-  expect(element.textContent).toContain("You approve each use on a card in the chat: once, for that chat, or always.")
+  expect(element.textContent).toContain("Where values come from")
   expect(["commands", "paste", "keep"].map((name) => toggle(name)?.getAttribute("aria-checked"))).toEqual(["true", "true", "true"])
   expect(element.querySelector('[data-testid="settings-private-values-organization"]')).toBeNull()
   expect(element.textContent).not.toContain("Set by your organization")
@@ -160,14 +165,12 @@ test("the three switches show what is on, and turning one off tells the app and 
 })
 
 test("what the organization set is locked and says so, and what it blocks reads as off", async () => {
-  const { element, toggle, locked, row, calls } = await renderValues({ ...NOTHING_SET, organization: { fills: "ask", commands: "limited", runs: null, paste: "blocked" },
-    always: [{ id: "g1", scope: "chat", sessionId: "chat-1", site: "https://ops.example.com", field: "password", command: "security find-generic-password -s ops -w", blocked: true }] })
+  const { element, toggle, locked, row, calls } = await renderValues({ ...NOTHING_SET, organization: { fills: "ask", commands: "limited", runs: null, paste: "blocked" } })
   expect(element.querySelector('[data-testid="settings-private-values-organization"]')?.textContent).toBe("Your organization asks you before every fill, so Always isn't offered.")
   expect([locked("commands"), locked("paste"), locked("keep")]).toEqual([false, true, true])
   expect(["paste", "keep"].map((name) => toggle(name)?.getAttribute("aria-checked"))).toEqual(["false", "false"])
   expect(row("commands")?.textContent).toContain("Some commands are set by your organization")
   expect(row("paste")?.textContent).toContain("Set by your organization")
-  expect(row("always")?.textContent).toContain("Blocked by your organization")
   await settled(() => toggle("paste")?.click())
   expect(calls.filter(([command]) => command === "computerSetPrivateValueSwitch")).toEqual([])
 })
@@ -191,28 +194,78 @@ test("each switch is locked only by the rule that decides the same thing, and a 
     .toBe("Your organization limits the websites private values can be filled on. Your organization limits the programs private values can be given to.")
 })
 
-test("every Always says how far it reaches, a remembered command says it approves nothing, and each can be removed", async () => {
-  const { element, calls } = await renderValues({ ...NOTHING_SET,
-    always: [{ id: "g1", scope: "chat", sessionId: "chat-1", site: "https://bank.example.com", field: "password", command: "bw get password bank.example.com", blocked: false },
-      { id: "standing:s1", scope: "always", sessionId: "", site: "run node deploy.mjs --env staging", field: "$DEPLOY_TOKEN", command: "op read op://Private/Deploy/token", at: 0, blocked: false }],
-    remembered: [{ id: "r1", label: "$DEPLOY_TOKEN · run node", command: "op read op://Private/Deploy/token", at: 0, blocked: false }] })
-  const all = (name: string) => [...element.querySelectorAll<HTMLElement>(`[data-testid="settings-private-values-${name}"]`)]
-  expect(all("always").map((row) => [row.getAttribute("data-scope"), row.textContent])).toEqual([
-    ["always", "run node deploy.mjs --env stagingThe $DEPLOY_TOKEN field, from op read op://Private/Deploy/tokenRemove"],
-    ["chat", "https://bank.example.comThe password field, from bw get password bank.example.comRemove"],
+test("the saved ask choice is selected, and each new choice is saved then read back", async () => {
+  const { row, calls } = await renderValues({ ...NOTHING_SET, ask: { dial: "remember", max: "remember" } })
+  const options = [...(row("ask")?.querySelectorAll<HTMLButtonElement>('[data-testid="settings-private-values-ask-option"]') ?? [])]
+  expect(options.map((option) => [option.dataset.value, option.textContent])).toEqual([
+    ["every_time", "Ask every time"], ["per_chat", "Ask once per chat"], ["remember", "Ask once, then remember"],
   ])
-  expect(element.textContent).toContain("Always used without asking, in every chat")
-  expect(element.textContent).toContain("Each covers exactly the command and the place shown, and nothing else. No value is kept.")
-  expect(element.textContent).toContain("Always used without asking, in one chat")
-  expect(all("remembered").map((row) => row.textContent)).toEqual(["op read op://Private/Deploy/tokenFirst used for $DEPLOY_TOKEN · run nodeForget"])
-  expect(element.textContent).toContain("Remembering approves nothing: you are still asked before each use.")
-  await settled(() => all("remembered")[0]?.querySelector("button")?.click())
-  expect(calls).toContainEqual(["computerRemovePrivateValue", "remembered", "r1"])
-  expect(all("remembered")).toEqual([])
-  expect(all("always")).toHaveLength(2)
-  await settled(() => all("always")[0]?.querySelector("button")?.click())
-  expect(calls).toContainEqual(["computerRemovePrivateValue", "always", "standing:s1"])
-  expect(all("always").map((row) => row.getAttribute("data-scope"))).toEqual(["chat"])
+  const selected = () => options.filter((option) => option.getAttribute("aria-pressed") === "true").map((option) => option.dataset.value)
+  expect(selected()).toEqual(["remember"])
+  expect(row("ask")?.textContent).toContain("The first yes is kept for this workspace or that website until you remove it. A new website still asks.")
+  for (const [index, dial, meaning] of [[0, "every_time", "You are asked before each use."], [1, "per_chat", "The first yes in a chat covers that secret for programs in that chat, or for that website. A new website still asks."]] as const) {
+    await settled(() => options[index]?.click())
+    expect(calls.slice(-2)).toEqual([["computerSetPrivateValueAsk", dial], ["computerListPrivateValues"]])
+    expect(selected()).toEqual([dial])
+    expect(row("ask")?.textContent).toContain(meaning)
+  }
+  expect(row("ask-lock")).toBeNull()
+})
+
+test("an organization cap is shown even when the saved choice is higher, and a locked choice cannot be saved", async () => {
+  const reason = "Everyone at Acme limits approvals to one chat."
+  const { row, calls } = await renderValues({ ...NOTHING_SET, ask: { dial: "remember", max: "per_chat", lockedReason: reason } })
+  const choice = (value: string) => row("ask")?.querySelector<HTMLButtonElement>(`[data-value="${value}"]`)
+  expect(choice("per_chat")?.getAttribute("aria-pressed")).toBe("true")
+  expect(choice("remember")?.getAttribute("aria-pressed")).toBe("false")
+  expect(choice("remember")?.hasAttribute("data-disabled")).toBe(true)
+  expect(choice("remember")?.querySelector("svg")).toBeTruthy()
+  expect(row("ask-lock")?.textContent).toBe(reason)
+  expect(row("ask-lock")?.querySelector("svg")).toBeTruthy()
+  await settled(() => choice("remember")?.click())
+  expect(calls.filter(([command]) => command === "computerSetPrivateValueAsk")).toEqual([])
+})
+
+test("each secret is listed once, all uses name the place and owner, and each removable kind uses its own command", async () => {
+  const items = [
+    ["always", "Programs in this workspace", "You", "Stop allowing", "grant"],
+    ["chat", "api.example.com", "This chat", "Stop allowing", "grant"],
+    ["exact", "billing.example.com", "You", "Stop allowing", "always"],
+    ["kept", "accounts.example.com", "You", "Forget", "kept"],
+    ["remembered", "Remembered source", "You", "Forget", "remembered"],
+  ] as const
+  const { row, calls } = await renderValues({ ...NOTHING_SET, secrets: [
+    { id: "deploy", name: "DEPLOY_TOKEN", source: "op", uses: items.map(([kind, place, by]) => ({ id: `use-${kind}`, kind, place, by, removable: true, blocked: kind === "exact" })) },
+    { id: "release", name: "RELEASE_KEY", source: "op", askAnyway: true, uses: [{ id: "org-1", kind: "organization", place: "releases.example.com", by: "Engineering", removable: false, blocked: false }] },
+  ] })
+  const secrets = row("secrets")?.querySelectorAll('[data-testid="settings-private-values-secret"]')
+  expect(secrets?.length).toBe(2)
+  expect(secrets?.[0]?.querySelector("h4")?.textContent).toContain("DEPLOY_TOKEN")
+  expect(secrets?.[0]?.textContent).toContain("Source: op")
+  expect(secrets?.[0]?.querySelectorAll('[data-testid="settings-private-values-secret-use"]')).toHaveLength(5)
+  const use = (kind: string) => row("secrets")?.querySelector(`[data-testid="settings-private-values-secret-use"][data-kind="${kind}"]`)
+  expect(use("organization")?.textContent).toContain("Engineering")
+  expect(use("organization")?.querySelector("button")).toBeNull()
+  expect(use("exact")?.textContent).toContain("Not in force: blocked by your organization")
+  expect(use("exact")?.querySelector("svg")).toBeTruthy()
+  for (const [kind, place, by, action, removeKind] of items) {
+    const button = use(kind)?.querySelector<HTMLButtonElement>('[data-testid="settings-private-values-secret-remove"]')
+    expect(use(kind)?.textContent).toContain(place)
+    expect(use(kind)?.textContent).toContain(by)
+    if (kind === "chat" || kind === "kept") expect(use(kind)?.textContent).toContain("until OpenWork quits")
+    expect(button?.textContent).toBe(action)
+    expect(button?.getAttribute("aria-label")).toContain("DEPLOY_TOKEN")
+    await settled(() => button?.click())
+    expect(calls.slice(-2)).toEqual([["computerRemovePrivateValue", removeKind, `use-${kind}`], ["computerListPrivateValues"]])
+    expect(use(kind)).toBeNull()
+  }
+  expect(secrets?.[1]?.textContent).toContain("You chose to be asked every time")
+  const clear = secrets?.[1]?.querySelector<HTMLButtonElement>('button[aria-label="Stop asking every time for RELEASE_KEY"]')
+  expect(clear?.textContent).toBe("Stop asking every time")
+  await settled(() => clear?.click())
+  expect(calls).toContainEqual(["computerRemovePrivateValue", "ask_anyway", "release"])
+  expect(secrets?.[1]?.textContent).not.toContain("You chose to be asked every time")
+  expect(use("organization")?.textContent).toContain("Engineering")
 })
 
 test("what the agent's terminal refuses is listed, and only an entry this computer may let back can be removed", async () => {
@@ -234,27 +287,39 @@ test("what the agent's terminal refuses is listed, and only an entry this comput
   expect(allowed.element.querySelector('[data-testid="settings-private-values-terminal-remove"]')).not.toBeNull()
 })
 
-test("every Always, kept value and recent fill is listed without a value, and one can be removed", async () => {
-  const { element, calls } = await renderValues({ ...NOTHING_SET,
-    always: [{ id: "g1", scope: "chat", sessionId: "chat-1", site: "https://bank.example.com", field: "password", command: "bw get password bank.example.com", blocked: false }],
-    kept: [{ id: "k1", sessionId: "chat-1", site: "https://bank.example.com", label: "Sign-in code" }, { id: "k2", sessionId: "chat-1", program: "bw", label: "Bitwarden session key" }],
-    recent: [{ at: Date.UTC(2026, 0, 5, 17, 4), sessionId: "chat-1", site: "https://bank.example.com", field: "password", source: "command", program: "bw", result: "filled", approval: "always" },
-      { at: Date.UTC(2026, 0, 5, 17, 2), sessionId: "chat-1", site: "https://bank.example.com", field: "text", source: "paste", result: "value_mismatch" },
-      { at: Date.UTC(2026, 0, 5, 17, 1), sessionId: "chat-2", site: "https://ops.example.com", field: "password", source: "command", program: "op", result: "blocked" }] })
-  const all = (name: string) => [...element.querySelectorAll<HTMLElement>(`[data-testid="settings-private-values-${name}"]`)]
-  expect(all("always").map((row) => row.textContent)).toEqual(["https://bank.example.comThe password field, from bw get password bank.example.comRemove"])
-  expect(all("kept").map((row) => row.textContent)).toEqual(["Sign-in codehttps://bank.example.comForget", "Bitwarden session keyA key for bwForget"])
-  expect(all("recent").map((row) => row.getAttribute("data-result"))).toEqual(["filled", "value_mismatch", "blocked"])
-  expect(all("recent")[0]?.textContent).toContain("The password field, from a command (bw), Always, in every chat")
-  expect(all("recent")[0]?.textContent).toContain("Filled")
-  expect(all("recent")[1]?.textContent).toContain("Not filled")
-  expect(all("recent")[2]?.textContent).toContain("Blocked by your organization")
-  await settled(() => all("kept")[1]?.querySelector("button")?.click())
-  expect(calls).toContainEqual(["computerRemovePrivateValue", "kept", "k2"])
-  expect(all("kept").map((row) => row.textContent)).toEqual(["Sign-in codehttps://bank.example.comForget"])
-  await settled(() => all("always")[0]?.querySelector("button")?.click())
-  expect(calls).toContainEqual(["computerRemovePrivateValue", "always", "g1"])
-  expect(all("always")).toEqual([])
+test("activity is newest first and reports where, who decided, and whether each use ran without asking", async () => {
+  const events = [["used", "Engineering", "Used"], ["declined", "You", "You said no"], ["blocked", "Finance", "Blocked"], ["off", "You", "Turned off here"], ["failed", "This chat", "Did not finish"]] as const
+  const { row } = await renderValues({ ...NOTHING_SET, activity: events.map(([result, by], index) => ({
+    id: `use-${index}`, at: index * 60_000, sessionId: "chat-1", secret: "DEPLOY_TOKEN", place: "api.example.com", result, by, automatic: result === "used",
+  })) })
+  const rows = [...(row("activity")?.querySelectorAll<HTMLElement>('[data-testid="settings-private-values-activity-row"]') ?? [])]
+  expect(rows.map((entry) => entry.dataset.result)).toEqual(events.map(([result]) => result).reverse())
+  for (const [index, [result, by, wording]] of events.entries()) {
+    const entry = rows.find((item) => item.dataset.result === result)
+    expect(entry?.querySelector("time")?.getAttribute("datetime")).toBe(new Date(index * 60_000).toISOString())
+    expect(entry?.textContent).toContain("DEPLOY_TOKEN")
+    expect(entry?.textContent).toContain("api.example.com")
+    expect(entry?.textContent).toContain(wording)
+    expect(entry?.textContent).toContain(by)
+    expect(entry?.textContent?.includes("without asking")).toBe(result === "used")
+  }
+})
+
+test("a decision in a chat updates the visible settings without waiting for a poll", async () => {
+  const { row, set, notify } = await renderValues(NOTHING_SET)
+  expect(row("activity-row")).toBeNull()
+  set({ ...NOTHING_SET, activity: [{ id: "used", at: 0, sessionId: "chat-1", secret: "DEPLOY_TOKEN", place: "deploy.sh", result: "used", by: "Engineering", automatic: true }] })
+  await settled(() => notify("chat-1"))
+  expect(row("activity-row")?.textContent).toContain("Engineering allowed this")
+  set({ ...NOTHING_SET, enabled: false })
+  await settled(() => notify(""))
+  expect(row("ask")).toBeNull()
+})
+
+test("the empty secrets and activity lists state what is missing", async () => {
+  const { row } = await renderValues(NOTHING_SET)
+  expect(row("secrets")?.textContent).toContain("Nothing yet. A secret appears here after you allow it for a chat or always.")
+  expect(row("activity")?.textContent).toContain("No uses since OpenWork started.")
 })
 
 test("a switch that could not be changed says so and stays as it was", async () => {

@@ -164,7 +164,6 @@ export function createMcpAppServer(input: {
   launchReads?: LaunchReadHandoff
   instructions?: string
   storage?: McpAppStorageBinding
-  storageUsage?: { organizationId: string; memberId: string }
   parallelResolve?: boolean
 }) {
   const { app, tools } = input.definition
@@ -203,7 +202,7 @@ export function createMcpAppServer(input: {
       }
     }
     if (storage && MCP_APP_STORAGE_TOOL_NAMES.has(request.params.name)) {
-      return callMcpAppStorageTool({ binding: storage, name: request.params.name, args, scopes: input.scopes, usage: input.storageUsage })
+      return callMcpAppStorageTool({ binding: storage, name: request.params.name, args, scopes: input.scopes })
     }
     const binding = tools.find((tool) => tool.name === request.params.name)
     if (!binding) throw new McpError(ErrorCode.InvalidParams, `Tool ${request.params.name} is not available on ${app.title}.`)
@@ -300,9 +299,7 @@ async function resolveMcpAppServer(input: {
         appId: definition.app.appId,
         storage: definition.storage,
         memberId: member.orgMembershipId,
-        enabled: organizationFeatures.artifactStorage,
       }),
-      storageUsage: { organizationId, memberId: member.orgMembershipId },
     } : {}),
     loadResource: (revision) => loadMcpAppResource({ ...access, ...revision }),
     callTool: (binding, args) => executeCapabilityWithBudget({

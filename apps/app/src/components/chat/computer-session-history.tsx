@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react"
 import type { ComputerCrewMember } from "@openwork/types/desktop-ipc"
 import { ComputerCrew } from "./computer-crew"
 import type { DynamicToolUIPart } from "ai"
-import { ChevronRight, CodeXml, ExternalLink, FileText, FolderOpen, Monitor, MoreHorizontal, Paperclip, Pause, PictureInPicture2, Play } from "lucide-react"
+import { ChevronRight, CodeXml, ExternalLink, FileText, FolderOpen, MoreHorizontal, Paperclip, Pause, Play } from "lucide-react"
 
 import { desktopBridge } from "@/app/lib/desktop"
 import { isMacPlatform, isWindowsPlatform } from "@/app/utils"
@@ -118,9 +118,10 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
   return (
     <Collapsible
       data-computer-session-history=""
+      data-active-work={active && (unfinished || live) ? "" : undefined}
       role="group"
       aria-label="Computer session history"
-      className="w-full min-w-0 overflow-hidden rounded-xl border border-border bg-background"
+      className="w-full min-w-0 overflow-hidden text-sm text-muted-foreground"
       open={open}
       onOpenChange={value => {
         setOpen(value)
@@ -128,23 +129,13 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
       }}
     >
       <div className="flex min-w-0 items-center">
-        <CollapsibleTrigger render={<Button variant="ghost" className="h-auto min-w-0 flex-1 justify-start gap-3 rounded-none p-3 text-left" />} aria-label="View computer session history">
-          <Monitor aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1">
-            <span className={cn("block text-sm font-medium", unfinished && active && "animate-text-shimmer motion-reduce:animate-none")}>{title}</span>
-            {(unfinished && active ? history.latest : history.purpose ?? history.latest)
-              ? <span data-computer-session-description="" className="mt-0.5 block truncate text-xs font-normal text-muted-foreground">{unfinished && active ? history.latest : history.purpose ?? history.latest}</span> : null}
-            <span className="mt-0.5 flex flex-wrap gap-x-3 text-xs font-normal text-muted-foreground">
-              <span>{parts.length} {parts.length === 1 ? "action" : "actions"}</span>
-              {several ? <span data-computer-session-apps="">{history.apps.join(", ")}</span> : null}
-              {history.durationMs !== null ? <span>{formatToolCallDuration(history.durationMs)}</span> : null}
-            </span>
-          </span>
-          {latest ? <img src={latest.file.url} alt="" className="h-10 w-16 shrink-0 rounded object-contain" loading="lazy" decoding="async" /> : null}
-          <ChevronRight aria-hidden="true" className={cn("size-4 shrink-0 text-muted-foreground transition-transform duration-150 ease-out motion-reduce:transition-none", open && "rotate-90")} />
+        <CollapsibleTrigger className="flex min-h-7 min-w-0 cursor-pointer items-center gap-1.5 text-start text-sm hover:text-foreground" aria-label="View computer session history">
+          <span className="min-w-0 wrap-anywhere">{title}{several ? <> in <span data-computer-session-apps="">{history.apps.join(", ")}</span></> : null}</span>
+          <ChevronRight aria-hidden="true" className={cn("size-3 shrink-0 transition-transform duration-150 ease-out motion-reduce:transition-none", open && "rotate-90")} />
         </CollapsibleTrigger>
-        {live ? <Button variant="ghost" size="sm" className="mr-2 shrink-0" aria-pressed={live.watching} onClick={() => live.onWatch(!live.watching)}>
-          <PictureInPicture2 aria-hidden="true" />{live.watching ? "Hide live view" : "Watch live"}
+        {latest && !open && <img src={latest.file.url} alt="" className="ms-3 h-7 w-11 shrink-0 rounded object-contain" loading="lazy" decoding="async" />}
+        {live ? <Button variant="ghost" size="sm" className="ms-2 shrink-0 text-foreground underline decoration-foreground/20 underline-offset-4" aria-pressed={live.watching} onClick={() => live.onWatch(!live.watching)}>
+          {live.watching ? "Hide live view" : "Watch live"}
         </Button> : null}
       </div>
       {crew ? <ComputerCrew members={crew.members} onOpen={crew.onOpen} /> : null}
@@ -171,8 +162,13 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
           {allFiles ? "Show fewer" : `Show ${handedBack.length - FILES_SHOWN} more`}
         </Button> : null}
       </div> : null}
-      <CollapsibleContent>
-        <div className="space-y-3 border-t border-border p-3">
+      <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height,opacity] duration-200 ease-out data-starting-style:h-0 data-ending-style:h-0 data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none">
+        <div className="mt-2 space-y-3 border-s border-foreground/10 ps-4">
+          <div className="flex min-w-0 flex-wrap gap-x-3 text-sm">
+            <span data-computer-session-description="" className="wrap-anywhere">{unfinished && active ? history.latest : history.purpose ?? history.latest}</span>
+            <span>{parts.length} {parts.length === 1 ? "action" : "actions"}</span>
+            {history.durationMs !== null ? <span>{formatToolCallDuration(history.durationMs)}</span> : null}
+          </div>
           <Collapsible>
             {frame ? <>
               {unavailable === frame.file.url ? <p className="py-6 text-sm text-muted-foreground" role="status">This view is unavailable. Choose another captured view.</p> : <div className="relative mx-auto w-fit max-w-full">

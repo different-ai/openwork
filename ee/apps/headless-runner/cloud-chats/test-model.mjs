@@ -1,0 +1,109 @@
+import { once } from "node:events"
+import { createServer } from "node:http"
+import { setTimeout as delay } from "node:timers/promises"
+
+const model = "local-test"
+const path = "/shared/notes.txt"
+const readPrompt = /(?:^|\s)read\s+[`"']?\/shared\/notes\.txt(?=$|[\s`"']|[.,:;!?](?:\s|$))/i
+const maxBodyBytes = 1024 * 1024
+const paritySample = ["First sample", " arrives", " before", " the", " final sample."]
+
+function text(content) {
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return ""
+  return content.filter(part => part?.type === "text").map(part => part.text).join("")
+}
+
+function completion({ messages, tools }) {
+  const latestUser = messages.findLastIndex(message => message?.role === "user")
+  const last = messages.at(-1)
+  const id = `call_read_${messages.filter(message => message?.role === "user").length}`
+  if (last?.role === "tool" && latestUser >= 0 && messages.slice(latestUser + 1, -1).some(message =>
+    message?.role === "assistant" && Array.isArray(message.tool_calls) && message.tool_calls.some(call =>
+      call?.id === last.tool_call_id && call.function?.name === "read"))) {
+    return { delta: { content: text(last.content) }, finish: "stop" }
+  }
+
+  const prompt = text(messages[latestUser]?.content)
+  if (prompt === "Stream the parity sample") return { chunks: paritySample, finish: "stop" }
+  const marker = /^echo exactly this marker:\s*(\S.*)$/is.exec(prompt.trim())
+  if (marker) return { delta: { content: marker[1] }, finish: "stop" }
+  if (!readPrompt.test(prompt)) return { delta: { content: `Echo: ${prompt}` }, finish: "stop" }
+  if (!Array.isArray(tools) || !tools.some(tool => tool?.type === "function" && tool.function?.name === "read")) {
+    return { delta: { content: "The read tool is not available." }, finish: "stop" }
+  }
+  return {
+    delta: { tool_calls: [{ index: 0, id, type: "function", function: { name: "read", arguments: JSON.stringify({ path }) } }] },
+    finish: "tool_calls",
+  }
+}
+
+function error(response, status, message, headers = {}) {
+  response.writeHead(status, { "content-type": "application/json", ...headers })
+  response.end(JSON.stringify({ error: { message, type: "invalid_request_error" } }))
+}
+
+async function serve(request, response) {
+  if (request.url !== "/v1/chat/completions") return error(response, 404, "Unknown model endpoint")
+  if (request.method !== "POST") return error(response, 405, "Expected POST", { allow: "POST" })
+
+  let body
+  try {
+    const chunks = []
+    let size = 0
+    for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+      size += chunk.length
+      if (size > maxBodyBytes) return error(response, 413, "Model request is too large", { connection: "close" })
+      chunks.push(chunk)
+    }
+    body = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+  } catch {
+    return error(response, 400, "Expected a JSON model request")
+  }
+  if (body?.model !== model) return error(response, 404, "Unknown test model")
+  if (body.stream !== true || !Array.isArray(body.messages)) return error(response, 400, "Expected streaming chat messages")
+
+  const { delta, chunks, finish } = completion(body)
+  const frame = (part, reason) => `data: ${JSON.stringify({
+    id: `chatcmpl-local-${body.messages.length}`,
+    object: "chat.completion.chunk",
+    created: 1,
+    model,
+    choices: [{ index: 0, delta: part, finish_reason: reason }],
+  })}\n\n`
+
+  response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" })
+  response.write(frame({ role: "assistant" }, null))
+  if (chunks) {
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    response.once("close", cancel)
+    try {
+      for (const [index, content] of chunks.entries()) {
+        await delay(index === 0 ? 350 : 650, undefined, { signal: controller.signal })
+        if (response.destroyed) return
+        response.write(frame({ content }, null))
+      }
+    } catch (error) {
+      if (controller.signal.aborted) return
+      throw error
+    } finally {
+      response.off("close", cancel)
+    }
+  } else {
+    if (['Echo: From Desktop', 'Echo: From Web'].includes(delta.content)) await delay(1200)
+    response.write(frame(delta, null))
+  }
+  response.write(frame({}, finish))
+  response.end("data: [DONE]\n\n")
+}
+
+export async function startTestModel({ port = 0 } = {}) {
+  const server = createServer(serve)
+  server.listen(port, "127.0.0.1")
+  await once(server, "listening")
+  return {
+    url: `http://127.0.0.1:${server.address().port}/v1`,
+    close: () => new Promise((resolve, reject) => server.close(e => e ? reject(e) : resolve())),
+  }
+}

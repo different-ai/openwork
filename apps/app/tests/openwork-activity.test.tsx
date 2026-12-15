@@ -46,6 +46,14 @@ describe("OpenWork's own app tools read as sentences", () => {
     expect(openWorkNativeSentence(native("openwork_query", { id: "workspace.list" }, {}))?.past).toBe("Looked up workspace list")
   })
 
+  test("collapsed chat search labels omit the query in both tenses without changing expanded rows", () => {
+    const part = native("openwork_query", { id: "session.search", args: { query: "quarterly plan" } })
+    const compact = openWorkNativeSentence(part, { includeQuery: false })
+    expect(compact?.present).toBe("Searching your chats")
+    expect(compact?.past).toBe("Searched your chats")
+    expect(openWorkNativeSentence(part)?.present).toBe("Searching your chats for “quarterly plan”")
+  })
+
   test("a command whose result says it did not happen is a failure", () => {
     const refused = native("openwork_execute", { id: "session.group.remove", args: { groupId: "Done" } }, { ok: false, error: "Unknown group Done" })
     expect(openWorkNativeFailure(refused)).toBe("Unknown group Done")

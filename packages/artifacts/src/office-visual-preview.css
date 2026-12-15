@@ -1,0 +1,170 @@
+.oa-office-bar { position: relative; z-index: 2; }
+.oa-slide-results {
+  position: absolute;
+  top: 100%;
+  right: 8px;
+  max-width: calc(100% - 16px);
+  width: 340px;
+  max-height: min(42vh, 360px);
+  overflow: auto;
+  padding: 16px;
+  text-align: left;
+  color: var(--oa-text, CanvasText);
+  background: var(--oa-bg, Canvas);
+  border: 1px solid var(--oa-hairline, #8884);
+  border-radius: 12px;
+  box-shadow: 0 6px 22px #0002;
+}
+.oa-slide-results li, .oa-slide-results p { margin-top: 8px; }
+.oa-slide-results p:last-child { font-size: 12px; color: var(--oa-muted); }
+
+.oa-office-text {
+  padding: 16px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  overflow: auto;
+  height: 100%;
+}
+
+.oa-office-text h3 { font-weight: 600; }
+.oa-office-text section + section { border-top: 1px solid var(--oa-hairline); margin-top: 16px; padding-top: 16px; }
+.oa-office-text p { margin-block: 6px; }
+
+.oa-office,
+.oa-office-viewer {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--oa-bg);
+  color: var(--oa-text);
+  font: 400 var(--text-sm, 0.8125rem)/1.5 system-ui, sans-serif;
+}
+
+.oa-office-bar,
+.oa-office-bar [role="group"],
+.oa-office-bar button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.oa-office-bar {
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-height: 40px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--oa-hairline);
+  background: var(--oa-surface);
+  color: var(--oa-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.oa-office-bar [role="group"],
+.oa-office-bar > [role="status"] {
+  margin-right: auto;
+}
+
+.oa-office-bar button {
+  justify-content: center;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--radius, 0.45rem);
+  background: transparent;
+  color: var(--oa-text);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.oa-office-bar svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.5;
+}
+
+.oa-office-bar button:hover:not(:disabled) { background: var(--oa-chip); }
+.oa-office-bar button:disabled { color: var(--oa-disabled); cursor: default; }
+.oa-office :focus-visible { box-shadow: var(--oa-focus); }
+.oa-office .de-scroll:focus-visible { outline: 2px solid var(--oa-open-ring) !important; outline-offset: -2px; }
+
+.oa-office-alternate,
+.oa-office-canvas,
+.oa-office-placeholder {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.oa-office-canvas .de-scroll:has(~ .de-present-btn) {
+  container-type: size;
+  margin-bottom: 44px;
+}
+
+.oa-office-canvas .de-slide-frame:last-child::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 1px;
+  height: 50cqh;
+  pointer-events: none;
+}
+
+.oa-office-canvas .de-zoom:has(+ .de-present-btn) {
+  bottom: 6px;
+  right: 12px;
+}
+
+.oa-office-canvas .de-present-btn {
+  bottom: 8px;
+  left: 12px;
+  right: auto;
+}
+
+.oa-office-strip {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px;
+  background: var(--oa-tray);
+}
+
+.oa-office-strip button {
+  display: grid;
+  place-items: center;
+  width: 84px;
+  height: 54px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  color: var(--oa-muted);
+}
+
+.oa-office-strip button[aria-current] { outline: 2px solid var(--oa-ink); }
+.oa-office-strip button:hover { background: var(--oa-chip); }
+.oa-office-strip button:focus-visible { outline: 2px solid var(--oa-type-app); }
+.oa-office-alternate { overflow: auto; }
+.oa-office-canvas .de-root { height: 100%; --de-bg: var(--oa-tray); }
+.oa-office-canvas .de-error { display: none; }
+.oa-office-placeholder,
+.oa-office-canvas[aria-busy="true"] { background: var(--oa-tray); }
+.oa-office-canvas[aria-busy="true"] > * { visibility: hidden; }
+.oa-office-placeholder::before,
+.oa-office-canvas[aria-busy="true"]::before {
+  content: "";
+  display: block;
+  margin: 24px auto;
+  width: 85%;
+  aspect-ratio: 16 / 9;
+  background: var(--oa-surface);
+  box-shadow: var(--oa-page-shadow);
+}

@@ -2,6 +2,7 @@ import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { CLOUD_CODING_CONNECTION_ID } from "@openwork/types/den/cloud-coding"
 import type { PersonalAgentToolPolicy } from "@openwork/types/den/personal-agents"
 import { externalMcpConnectionReadyForMember, listUsableExternalMcpConnections } from "../capability-sources/external-mcp-connections.js"
+import { env } from "../env.js"
 import { organizationFeatureEnabled } from "../features.js"
 import { listTeamsForMember } from "../member-teams.js"
 import { personalAgentExecution } from "../mcp/workbot-turn-limits.js"
@@ -85,11 +86,11 @@ export async function personalAgentComputerEnabledForAgent(input: {
   const organizationId = normalizeDenTypeId("organization", input.organizationId)
   const memberId = normalizeDenTypeId("member", input.memberId)
   const agentId = normalizeDenTypeId("personalAgent", input.agentId)
-  const [agentPolicy, organization, teamAndMember] = await Promise.all([
+  const [agentPolicy, organization] = await Promise.all([
     readSubjectToolPolicy({ organizationId, kind: "agent", id: agentId }),
     readSubjectToolPolicy({ organizationId, kind: "organization", id: organizationId }),
-    organizationFeatureEnabled(organizationId, "toolPermissions"),
   ])
+  const teamAndMember = env.features.deployment === "cloud"
   const teamIds = teamAndMember ? (await listTeamsForMember({ organizationId, memberId })).map(({ id }) => id) : []
   const [teams, member] = await Promise.all([
     readSubjectToolPolicies(organizationId, "team", teamIds),
@@ -148,12 +149,12 @@ export async function personalAgentConnectorAccess(input: { scopes?: ReadonlySet
   const context = await personalAgentExecutionContext(execution, organizationId, input.memberId)
   if (!context || context.paused) return { state: (): ConnectorState => "blocked", tools: async () => new Set<string>(), toolBlocked: () => true, canRequest: false }
   const memberId = normalizeDenTypeId("member", context.memberId)
-  const [agent, organization, teamAndMember, canRequest] = await Promise.all([
+  const [agent, organization, canRequest] = await Promise.all([
     readSubjectToolPolicy({ organizationId, kind: "agent", id: context.agentId }),
     readSubjectToolPolicy({ organizationId, kind: "organization", id: organizationId }),
-    organizationFeatureEnabled(organizationId, "toolPermissions"),
     organizationFeatureEnabled(organizationId, "personalAgents", { userId: context.userId ?? undefined }),
   ])
+  const teamAndMember = env.features.deployment === "cloud"
   const teamIds = teamAndMember ? (await listTeamsForMember({ organizationId, memberId })).map(({ id }) => id) : []
   const [teams, member] = await Promise.all([
     readSubjectToolPolicies(organizationId, "team", teamIds),

@@ -23,7 +23,7 @@ type UserId = typeof AuthUserTable.$inferSelect.id
 type OAuthConsentId = typeof OAuthConsentTable.$inferSelect.id
 
 type CacheParent = "auth" | "features" | "org"
-type CacheChild = "generation" | "inventory-generation" | "provider-inventory-generation" | "grant" | "grant-revoked" | "member" | "member-admin-teams" | "member-overrides" | "member-revoked" | "members" | "member-teams" | "overrides" | "record" | "rollouts" | "runner-standing" | "session" | "session-id" | "session-revoked" | "session-id-revoked" | "sso-required"
+type CacheChild = "generation" | "inventory-generation" | "provider-inventory-generation" | "grant" | "grant-revoked" | "sign-in" | "sign-in-revoked" | "member" | "member-admin-teams" | "member-overrides" | "member-revoked" | "members" | "member-teams" | "overrides" | "record" | "rollouts" | "runner-standing" | "session" | "session-id" | "session-revoked" | "session-id-revoked" | "sso-required"
 
 type CacheKeyInput = {
   parent: CacheParent
@@ -1313,6 +1313,31 @@ async function revokeAuthSessionId(sessionId: DenTypeId<"session">) {
   await deleteAuthSessionId(sessionId)
 }
 
+async function getActiveSignIn(identity: { id: string; clientId: string; userId: string }, load: (primaryOnly: boolean) => Promise<boolean>) {
+  const key = cacheKey({ parent: "auth", child: "sign-in", id: identity.id })
+  const revokedKey = cacheKey({ parent: "auth", child: "sign-in-revoked", id: identity.id })
+  const value = JSON.stringify([identity.clientId, identity.userId])
+  const redis = readyRedisForRead()
+  if (!redis) return load(true)
+  try {
+    const [revoked, cached] = redis.mget ? await redis.mget(revokedKey, key) : [await redis.get(revokedKey), await redis.get(key)]
+    if (revoked) return false
+    if (cached === value) return true
+  } catch {
+    return load(true)
+  }
+  if (!await load(false)) return false
+  try {
+    return await setUnlessRevoked({ redis, key, revokedKey, value, ttlSeconds: DEFAULT_CACHE_TTL_SECONDS })
+  } catch {
+    return load(true)
+  }
+}
+
+async function revokeAuthSignIn(id: string) {
+  await activeRedisClient?.set(cacheKey({ parent: "auth", child: "sign-in-revoked", id }), "1", "EX", AUTH_SESSION_MAX_TTL_SECONDS)
+}
+
 async function revokeAuthGrant(grantId: OAuthConsentId) {
   const keyInput: CacheKeyInput = { parent: "auth", child: "grant", id: grantId }
   const revokedKeyInput: CacheKeyInput = { parent: "auth", child: "grant-revoked", id: grantId }
@@ -1578,6 +1603,23 @@ export const cache = {
       } catch {}
     },
   },
+  skillZipTickets: {
+    async claim(nonce: string, ttlSeconds: number): Promise<boolean> {
+      if (!activeRedisClient?.eval || !/^[A-Za-z0-9_-]{24}$/.test(nonce)) return true
+      try {
+        const claimed = await activeRedisClient.eval(
+          "if redis.call('set', KEYS[1], '1', 'EX', ARGV[1], 'NX') then return 1 else return 0 end",
+          1,
+          `cache:skill-zip-ticket:v1:${nonce}`,
+          ttlSeconds,
+        )
+        return claimed === 1
+      } catch (error) {
+        console.error("openwork_cache_set_failed", { parent: "skill-zip-ticket", error })
+        return true
+      }
+    },
+  },
   serviceReadiness: {
     async load(configurationFingerprint: string): Promise<DeploymentServiceReadiness | null> {
       const redis = readyRedisForRead()
@@ -1599,6 +1641,8 @@ export const cache = {
     sessionResult: getAuthSessionResult,
     activeSessionId: getActiveSessionId,
     grant: getActiveGrant,
+    signIn: getActiveSignIn,
+    revokeSignIn: revokeAuthSignIn,
     deleteSession: deleteAuthSession,
     revokeSession: revokeAuthSession,
     deleteSessionId: deleteAuthSessionId,

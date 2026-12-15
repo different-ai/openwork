@@ -7,7 +7,7 @@ import {
   type SessionComputerSelectResponse,
   type SessionComputerState,
 } from "@openwork/types/computer-picker";
-import { computerSharingStateSchema, type ComputerSharingSettings } from "@openwork/types/computer-sharing";
+import { computerSharingStateSchema, type ComputerSharingUpdate } from "@openwork/types/computer-sharing";
 import type { ConnectionActionIntent } from "@openwork/types/connection-action-app";
 import type { Message, Part, Session, Todo } from "@opencode-ai/sdk/v2/client";
 import type { GatewayDesktopOauthStartRequest, GatewayDesktopOauthStartResponse, GatewayUsableModel } from "@openwork/types/den/gateway";
@@ -1705,7 +1705,7 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
     },
     getComputerSharingAvailability: async (signal?: AbortSignal) => computerSharingStateSchema.pick({ availability: true }).parse(await requestJson<unknown>(baseUrl, "/computers/sharing/availability", { hostToken, signal, redirect: "error", timeoutMs: timeouts.config })),
     getComputerSharing: async (signal?: AbortSignal) => computerSharingStateSchema.parse(await requestJson<unknown>(baseUrl, "/computers/sharing", { token, hostToken, signal, redirect: "error", timeoutMs: timeouts.config })),
-    putComputerSharing: async (body: ComputerSharingSettings) => computerSharingStateSchema.parse(await requestJson<unknown>(baseUrl, "/computers/sharing", { token, hostToken, method: "PUT", body, redirect: "error", errorFieldIsMessage: true, timeoutMs: timeouts.config })),
+    putComputerSharing: async (body: ComputerSharingUpdate) => computerSharingStateSchema.parse(await requestJson<unknown>(baseUrl, "/computers/sharing", { token, hostToken, method: "PUT", body, redirect: "error", errorFieldIsMessage: true, timeoutMs: timeouts.config })),
     putComputerRunner: async (body: { baseUrl: string; token: string }) => {
       await requestJson<unknown>(baseUrl, "/computers/runner", { hostToken, method: "PUT", body, redirect: "error", timeoutMs: timeouts.config });
     },
@@ -2483,6 +2483,15 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         bytes: file.size,
       } satisfies OpenworkInboxUploadResult;
     },
+
+    analyzeMedia: (workspaceId: string, body: { path: string; providerId: string; model: string; question: string }) =>
+      requestJson<{ analysis: string }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/media/analyze`, {
+        token,
+        hostToken,
+        method: "POST",
+        body,
+        timeoutMs: 185_000,
+      }),
 
     listInbox: (workspaceId: string) =>
       requestJson<OpenworkInboxList>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/inbox`, {

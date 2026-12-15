@@ -20,7 +20,8 @@ function LockedRuleIcon() {
   return <LockKeyhole size={16} strokeWidth={1.5} aria-hidden="true" className={`shrink-0 ${secondaryText}`} />;
 }
 
-function RunCodeRule({ orgId, canEdit }: { orgId: string; canEdit: boolean }) {
+function RunCodeRule({ orgId, canEdit, focused }: { orgId: string; canEdit: boolean; focused: boolean }) {
+  const codeLabel = focused ? "Allow remote agents to run code" : RUN_CODE_LABEL;
   const query = useOrganizationComputerRules(orgId);
   const save = useSaveComputerRunCodeRule(orgId);
   const [saved, setSaved] = useState<{ previous: boolean | null; current: boolean } | null>(null);
@@ -46,15 +47,16 @@ function RunCodeRule({ orgId, canEdit }: { orgId: string; canEdit: boolean }) {
   }
 
   return <div className={`border-b ${hairline}`} aria-busy={save.isPending || query.isPending}>
-    <SettingRow flush label={RUN_CODE_LABEL} labelId={labelId} aside={permissionReason ? <LockedRuleIcon /> : undefined}
-      stateLine={permissionReason || followsTasks ? <>
+    <SettingRow flush label={codeLabel} labelId={labelId} aside={permissionReason ? <LockedRuleIcon /> : undefined}
+      stateLine={permissionReason || followsTasks || focused ? <>
         {permissionReason ? <span className="block" id={lockId}>{permissionReason}</span> : null}
-        {followsTasks ? <span className="block" id={stateId}>This follows the tasks setting until you choose On or Off here.</span> : null}
+        {focused ? <span className="block" id={stateId}>{followsTasks ? "Matches remote task access until you set it separately." : "Applies to code sent from another device, not code run locally."}</span>
+          : followsTasks ? <span className="block" id={stateId}>This follows the tasks setting until you choose On or Off here.</span> : null}
       </> : undefined}>
       {shown === undefined ? query.isError ? <DenButton variant="secondary" size="sm" loading={query.isFetching} onClick={() => void query.refetch()}>Try again</DenButton>
         : <DenSkeleton className="h-5 w-16" /> : <>
-        <span className={`text-xs ${secondaryText}`}>{onOff(shown)}</span>
-        <DenSwitch size="sm" aria-label={RUN_CODE_LABEL} aria-describedby={permissionReason ? lockId : followsTasks ? stateId : undefined}
+        {focused ? null : <span className={`text-xs ${secondaryText}`}>{onOff(shown)}</span>}
+        <DenSwitch size="sm" aria-label={codeLabel} aria-describedby={permissionReason ? lockId : focused || followsTasks ? stateId : undefined}
           checked={shown} disabled={!canEdit || save.isPending} onChange={(next) => void change(next, false)} testId="computer-rules-run-code" />
       </>}
     </SettingRow>
@@ -74,17 +76,17 @@ function scrollToComputersAnchor(node: HTMLDivElement | null) {
   });
 }
 
-export function ComputerRulesSection({ orgId, canEdit }: { orgId: string; canEdit: boolean }) {
+export function ComputerRulesSection({ orgId, canEdit, focused = false }: { orgId: string; canEdit: boolean; focused?: boolean }) {
   const sandboxId = useId();
-  return <div ref={scrollToComputersAnchor} id="computers" data-testid="computer-rules" className="mt-6 scroll-mt-6">
-    <ItemSection variant="rule" title="Computers">
-      <RemoteAccessSetting orgId={orgId} hideSectionHeading />
-      <RunCodeRule orgId={orgId} canEdit={canEdit} />
-      <div className={`border-b ${hairline}`}>
+  return <div ref={focused ? undefined : scrollToComputersAnchor} id="computers" tabIndex={-1} data-testid="computer-rules" className={focused ? "scroll-mt-44" : "mt-6 scroll-mt-6"}>
+    <ItemSection variant="rule" title={focused ? "Remote access" : "Computers"}>
+      <RemoteAccessSetting orgId={orgId} hideSectionHeading focused={focused} />
+      <RunCodeRule orgId={orgId} canEdit={canEdit} focused={focused} />
+      {focused ? <p className={`flex items-center gap-2 pt-3 text-xs ${secondaryText}`}><LockedRuleIcon />Remote tasks on personal computers always run in a sandbox.</p> : <div className={`border-b ${hairline}`}>
         <SettingRow flush label="Work arriving on personal computers runs in the sandbox" labelId={sandboxId} stateLine={SANDBOX_REASON}>
           <span className={`text-xs ${secondaryText}`}>Required</span><LockedRuleIcon />
         </SettingRow>
-      </div>
+      </div>}
     </ItemSection>
   </div>;
 }

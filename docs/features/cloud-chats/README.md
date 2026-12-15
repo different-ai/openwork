@@ -1,0 +1,142 @@
+# Cloud chats on workerd
+
+**Flag:** `cloudChats` · Cloud only · off by default. A member needs OpenWork Web access. Computer execution also checks `computers`, which is already on for Cloud. Without the chat service the request fails rather than starting a Web VM.
+
+## One app, two runtimes
+
+`AppRoot` chooses a runtime once from the route. Both paths use the same boot state, Den identity, organization settings, preferences, shell configuration, route controls and activation gate. The workspace runtime mounts the local server and runner bridges. The durable runtime must be able to open a chat without a workspace, Computer or personal VM. Preserve `/cloud-chats?chat=…` for durable conversations and `/cloud-chats?task=…` for remote commands. Choosing a Computer does not change a chat's identity.
+
+Move shared behavior into the common session surface before adding another Web-specific component. The next boundary is the send and retry contract: one turn ID for creation, follow-up and recovery, with authorized file references and an optional target revision. A future default route change must preserve existing links and allow returning to the previous route without rewriting history.
+
+## One chat, optional Computer
+
+Open the same Cloud chat in both windows. A message sent in either window and its reply appear in the other window. Unsent drafts stay on the device where you type them. Local-only sessions stay local. The member status request stays open while the chat is visible, including when idle. Den signals accepted sends, answers and stops. The worker reports native completion and permission events through the private relay. A wake-up carries only the scoped chat reference; each viewer rereads the verified conversation. Bounded status checks still recover missed events. Visible clients also read a short-lived preview of the running assistant message. OpenCode text events are coalesced in memory on the owner's cell. The gateway forwards the authenticated cursor to Den, which checks membership, feature and Web access. This view contains only assistant text and its native message ID, never reasoning, tool arguments or credentials. The view is limited to 32,768 characters, expires after two idle minutes and clears on completion. A lost preview falls back to verified history. The durable transcript remains authoritative, including for longer answers.
+
+Desktop and Web use Den's chat directory and the same native session ID. Den authenticates membership and derives the owner from the organization and user. Only the server knows the private chat cell address and service token. Each owner has a SQLite-backed Durable Object running `@opencode/sdk/workerd` 2.4.3. The `/cloud-chats` Web route skips the workspace boot path. The normal Web gateway and unmarked remote tasks are unchanged.
+
+![Desktop and Web showing the same Cloud chat after a send from each window](./paired-sync.png)
+
+In **New session**, choose **Run in Cloud** instead of **This device**. The same editor handles the first message, follow-ups, split view and Web. **No computer** is the default. On Web, choose **New session** to start without naming a chat first. After acceptance you can close Desktop and continue on Web.
+
+Attach files with the plus menu, paste or drop. Files stay in the draft until send. A workspace file picked with `@` needs confirmation before its contents leave the workspace. Typing a path in plain text grants no access. Each turn accepts up to 20 files totaling 20 MiB. Files belong to the private chat, not to a Computer. Click a file in the transcript to download the original after reopening the chat. Large files are stored in chunks and the model receives a bounded preview where available. Word, PowerPoint, Excel and text-based PDF previews are not full document editors. Binary and image understanding depends on the selected model.
+
+Cloud offers Build and read-only Plan. The model picker uses the member's gateway catalog. A follow-up restores the last explicit selection from run history. If that model is no longer available, choose another one. The picker does not import local provider keys, local commands or device-only agents. Only one turn can run at a time; there is no Cloud queue or steering while a turn is active.
+
+The Web sidebar is a flat private history. Search matches loaded titles; use **Search older chats** to load another page. There is no workspace or group to configure. A Computer is an optional, independently authorized tool target, not the owner of the chat.
+
+![A private Web chat reopened in a second browser, with searchable history and the same composer](./flat-history.png)
+
+## Shared server behavior
+
+Desktop and Cloud share the OpenWork identity and working rules in `packages/types/src/openwork-agent-guidance.ts`. Den builds the current member's organization instructions, UTC clock, connection inventory and skill index on a new turn. The worker adds this to the system context for that turn only. User selections and attachment previews remain user input. Neither context field is displayed in the public transcript.
+
+`DurableChat` in `ee/apps/headless-runner/cloud-chats/durable-chat.mjs` owns the OpenCode host lifecycle, serializes changes per session and reopens the same stores after a restart. The HTTP adapter does not own the conversation. Each message has an admission receipt and a separate dispatch marker. If a receipt survives without any native evidence, the server checks for pending questions, permissions, suspended work, inbox entries and transcript messages before releasing the chat. It never automatically resends a turn with an uncertain outcome.
+
+Library discovery and reads recheck access, including the manifest of the selected version for supporting files. A tool search or read needs one-time approval. Reconnecting the client keeps an outstanding decision; if workerd restarts during a tool call, the SDK can interrupt the action and expire the old approval. The model receives the interruption, not a successful result. A new request needs a new decision.
+
+![Run in Cloud in the Desktop composer with no Computer selected](./cloud-chats.png)
+
+![A new file attached to the same chat in the Web composer](./web-composer.png)
+
+![The same chat on Web after a full reload, with both runs in history](./reopened.png)
+
+A private conversation has its own durable ID, creator, native session ID and a reserved, empty project field. Each turn records who requested it, the selected Computer, folder reference, selection revision, time and status. **Run history** shows the most recent 100 turns. Changing the selection affects the next turn only. A stale revision or a second simultaneous send is refused. Retrying an accepted message ID with the same text does not start a second run; different text conflicts. An uncertain submission stays blocked until native state confirms the outcome. This is not a shared project or a sync of local files.
+
+Open the Computer picker in the top bar before sending. On a new chat, choose **Start a session on a computer** to send a text task to an online, registered computer that allows remote sessions. It uses that computer's active workspace and default model. This starts a separate session, not a Cloud chat. To keep the conversation in Cloud, choose a shared folder instead. In an existing Cloud chat, the picker changes only the next turn's shared-folder target. **Run history** shows which computer handled each turn. Offline and unavailable rows cannot run tasks.
+
+Native remote sessions run the conversation on a remote target. A Cloud chat stays in workerd and delegates only approved tool calls. Signing in to a VM or seeing it in the device list does not grant access to its files or make it a Cloud chat target. **No computer** does not fall back to **This device**.
+
+On the Computer you want to use, open **Settings → Devices**, turn on **Computer sharing**, add a folder and explicitly allow **Cloud chats**. Workbot access does not count. The grant is tied to the signed-in account, organization, server and runner. The directory exposes an opaque reference to the approved folder set. The first folder is addressed as `/shared`. Den dispatches through the existing Computer queue and checks the grant again at pickup. The incoming runner enforces the local settings and sandbox. A missing grant, changed folder, offline target, rejection or unknown outcome never redirects work elsewhere.
+
+**Laptop** and **Studio** in the local launcher are separate microsandboxes on one host, not physical devices. Each gets a separate editable test folder. The model can request read, write, edit, glob, grep and shell with one-time approval.
+
+![Two approved reads of the same path on different computers. The header shows the second computer.](./registered-computers.png)
+
+The Web sidebar uses the Desktop search dialog, navigation controls, account menu and conversation rows. The row menu and right-click menu share actions. Pins and unread marks are local to this device and account; copying a chat link does not grant another person access. Cloud chats have no workspace or group menu. A cold open uses the Desktop conversation loader after 150 ms; a verified warm transcript stays visible during refresh.
+
+![Cloud chat sidebar and session actions](./sidebar-actions.png)
+
+Approval appears inside the composer. The request names the Computer and path, with **Deny** and **Allow once**. The decision applies only to the current request.
+
+![A one-time read in the Cloud composer](./read-approval.png)
+
+[Approval at phone width](./read-approval-mobile.png)
+
+## Run locally on Apple silicon
+
+Requires workspace dependencies, Node 24.22.1, loopback MySQL with local test schema permissions, a cached pinned microsandbox image and working virtualization. Use a local Ollama server with `qwen3:4b`, or set `OPENWORK_CHAT_MODEL_URL` to a loopback OpenAI-compatible `/v1` URL and `OPENWORK_CHAT_MODEL_ID` to its model. No external inference key is needed. The launcher uses the local Den development harness and a dedicated `den_local_chat_…` database, not production. Do not expose it to the network.
+
+From the repo root, install isolated SDK dependencies once if not already present:
+
+```sh
+npm install --prefix "$HOME/Library/Application Support/OpenWork Local Cloud/sdk" --ignore-scripts --no-audit --no-fund --no-package-lock --workspaces=false --save-exact @opencode/sdk@2.4.3 @opencode/plugin@2.4.3 @cloudflare/workerd-darwin-arm64@1.20261202.1
+```
+
+Start or resume the local profile:
+
+```sh
+sh ee/apps/headless-runner/cloud-chats/run.sh
+```
+
+Use the printed `/local-cloud-sign-in` URL and the local account in the private `signin.json` file. Never use production credentials or share the file. The Web route is `/cloud-chats?chat=<native session id>`. Use **Prepare Desktop sign-in** only with an isolated dev profile built from this checkout, not your normal installed client. In Desktop expand **Cloud chats**, then choose a title. In Web use the refresh button if a just-created chat is not listed yet. Open chats check for new turns and refresh on reconnect. This is not token-by-token mirroring.
+
+The default directory is `~/Library/Application Support/OpenWork Local Cloud/Chat Lab`. Stop with Ctrl-C or SIGTERM. The same profile preserves Den identity, SQLite, model selection, Web port, Computer selection, receipts and `Laptop/shared` and `Studio/shared`. Do not run two launchers against the same directory. For a separate profile use `CLOUD_CHAT_ROOT` pointing to an empty, private directory outside the repo. Do not remove the MySQL schema or profile independently: the data is keyed to the original owner. The local launcher is a development tool, not a production identity or backup service.
+
+### Run the Desktop renderer beside Web
+
+With the local launcher running, substitute its printed Web origin (without a path) and Den API origin below. Do not put credentials in the URLs. Start in a checkout with no existing `dev-app-web` world, so an older connection is not reused.
+
+```sh
+WEB_ORIGIN="http://127.0.0.1:<web-port>"
+DEN_URL="http://127.0.0.1:<den-port>"
+OPENWORK_REMOTE_ACCESS=0 VITE_HOST=127.0.0.1 \
+OPENWORK_DEV_DEN_PROXY_TARGET="$WEB_ORIGIN" OPENWORK_DEV_HEADLESS_DEN_API_TARGET="$DEN_URL" \
+VITE_DEN_BASE_URL="$WEB_ORIGIN" VITE_DEN_API_BASE_URL=/api/den \
+VITE_DEN_REQUIRE_SIGNIN=1 VITE_OPENWORK_DEPLOYMENT=desktop \
+pnpm world up dev-app-web --detach
+```
+
+At the printed renderer address, visit `/signin`. Use **Paste sign-in code** with the handoff from **Prepare Desktop sign-in** on the local sign-in page. Keep this out of the installed desktop profile. Stop only the renderer with `pnpm world down dev-app-web`.
+
+## Verification
+
+From `apps/server`, set `NODE_PATH` to the isolated SDK's `node_modules`, `WORKERD_BIN` to `$NODE_PATH/@cloudflare/workerd-darwin-arm64/bin/workerd`, and `DEN_API_TEST_MYSQL_URL` to your local test MySQL origin. Leave model overrides unset for the deterministic integration test.
+
+```sh
+C=../../ee/apps/headless-runner/cloud-chats
+OPENWORK_CHAT_BRIDGE_LIVE=1 OPENWORK_CHAT_REGISTERED_LIVE=1 node --conditions=development --import tsx --test --test-concurrency=1 "$C"/*.test.mjs
+node --conditions=development --import tsx --test --test-concurrency=1 "$C/integration.mjs" "$C/attachments-integration.mjs"
+node --conditions=development --import tsx --test --test-concurrency=1 "$C/sync-integration.mjs" "$C/live-integration.mjs"
+```
+
+`sync-integration.mjs` checks that idle viewers receive accepted turns and completed replies. `live-integration.mjs` checks growing text through Den and the Web gateway, including owner isolation. With the deterministic launcher and two Web profiles, run `browser-proof.mjs --stream` to reload the sender mid-answer. The peer's private draft must survive, and the partial and final answer must have the same ID in both profiles.
+
+`integration.mjs` uses a deterministic model and verifies restarts, retries, actor isolation, immutable history, different guest files at the same path, denial and revocation while waiting for approval. The registered test Computer uses a disposable runner identity and a real sandbox read through Den. `browser-proof.mjs --help` describes the separate two-profile test. Use `--native-composer --files` to send a file from Desktop, close that profile, send a second file from Web, reload and compare message IDs, run history and downloaded bytes. `attachments-integration.mjs` also checks text, CSV, Markdown and Word content in the model request, file isolation, changed-payload retries, large binary attachments and recovery after a workerd restart. This exercises the Desktop renderer in headless Chrome, not packaged Electron. The UI spec in `evals/proofs` uses fixture responses for Cloud chat calls.
+
+### Verify execution on two Computers
+
+On a sandbox-capable Apple silicon Mac, use the local prerequisites above, including Google Chrome (or set `CHROME_BIN` to its absolute executable path). From `apps/server`, with model overrides unset, run:
+
+```sh
+node --conditions=development --import tsx ../../ee/apps/headless-runner/cloud-chats/bench-open.mjs --computers
+```
+
+The proof starts a disposable local profile and two read-only test runners, each with a different synthetic marker in `/shared/notes.txt`. It selects **Test notebook** in the Web top bar before the first turn, sends `Read /shared/notes.txt`, checks that the approval names the target and path, and clicks **Allow once**. It repeats on **Test workstation** in the same chat and checks for the second marker. A passing run prints `BENCH_COMPUTERS new chat, follow-up, switch and reload passed` after verifying both markers and the last selection survive reload. A picker row, an approval card or a missing sandbox is not proof that a read ran.
+
+This verifies Cloud chat reads through dedicated local test runners, not a live account, the Desktop sharing switch, or native remote sessions. The [Cua parity World](../../../worlds/lib/cua/README.md#compare-desktop-and-cloud-chats) is a separate Desktop and Web comparison.
+
+### Measure chat opening
+
+With the same local dependencies, run `node --conditions=development --import tsx "$C/bench-open.mjs"` from `apps/server`. Leave external model overrides unset. The benchmark builds the Web client in production mode, starts an isolated local Den and workerd, seeds two chats with an offline model, and uses a fresh headless Chrome profile. Set `BENCH_PRODUCTION=0` for the development renderer. It does not call a hosted model.
+
+Read `warm.visibleFrame` for click to visible assistant text. The next frame is reported separately as `afterPaintOpportunity`. Measurements start at the trusted click, not the first pointer movement. The first visit to each transcript is measured separately from 20 alternating returns. A title, a skeleton or text belonging to another chat is not a successful open. The test reports a target, not a network latency guarantee.
+
+A signed-in client can reuse up to eight recent transcripts in memory for 30 seconds. Only the latest page is eligible. Pending decisions and attachment bytes are not stored. Switching account, server or organization, losing access, or changing a chat invalidates the relevant copy. Opening a link still verifies the session and refreshes the conversation. No new feature switch is needed inside the existing Cloud chats pilot.
+
+## Service boundaries and rollback
+
+The [private fleet](../../../ee/apps/headless-runner/cloud-chats/fleet/README.md) uses an isolated R2 prefix and a loopback relay to Den. The configured alias is the initial model. Managed inference uses the member's current gateway grant for Chat Completions, Responses, Anthropic Messages or Google GenerateContent. The worker never receives provider credentials. Stored model identifiers can reopen history when the catalog is unavailable; they do not authorize inference.
+
+External MCP reads require a current grant, matching schema, a read-only non-destructive tool, and applicable Den permissions. Eligible member Google accounts also support bounded Calendar and recent Gmail summaries. A chat approval is not a Connect write grant. Connector writes, arbitrary native account operations and Microsoft 365 reads are not enabled here. Local tests substitute provider responses.
+
+Run the fleet preflight and connector continuity check before rolling this build. Use the same script name, class and storage prefix for updates. Disable `cloudChats` to hide Desktop entry points and refuse new Cloud chat requests without deleting history. Existing local chats and unmarked remote tasks are unchanged.

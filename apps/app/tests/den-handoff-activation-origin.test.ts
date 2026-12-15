@@ -1,7 +1,10 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { initializeDenBootstrapConfig, readDenBootstrapConfig, readDenSettings, setDenBootstrapConfig, writeDenSettings } from "../src/app/lib/den";
-import { beginDenEnrollment, commitDenEnrollment } from "../src/app/lib/den-handoff";
+import { beginDenEnrollment, commitDenEnrollment, exchangeHandoffAndSignIn } from "../src/app/lib/den-handoff";
+import { createDesktopBootstrapSetter } from "../../desktop/electron/desktop-bootstrap-ipc.mjs";
+import { createEnterpriseActivationConfirm } from "../../desktop/electron/enterprise-activation-confirm.mjs";
+import { desktopActivationRequired } from "../../desktop/electron/desktop-distribution.mjs";
 
 const previousBaseUrl = "https://previous.example.test";
 const baseUrl = "https://destination.example.test";
@@ -49,6 +52,58 @@ function enroll() {
   });
 }
 
+test("Desktop handoff still opens the native two-address confirmation before grant exchange", async () => {
+  const apiOrigin = "https://api.destination.example.test";
+  const distribution = { flavor: "enterprise", requireActivation: true };
+  const events: string[] = [];
+  const window = { isMinimized: () => true, restore: () => events.push("restore"), show: () => events.push("show"), focus: () => events.push("focus") };
+  let approve!: (value: { status: "approved" | "declined" | "unavailable" }) => void;
+  const response = new Promise<{ status: "approved" | "declined" | "unavailable" }>((resolve) => { approve = resolve; });
+  let opened!: () => void;
+  const modalOpened = new Promise<void>((resolve) => { opened = resolve; });
+  let config = previousBootstrap;
+  const set = createDesktopBootstrapSetter({
+    distribution, desktopActivationRequired, isDevMode: false, now: () => new Date(), onActivated: () => {},
+    store: {
+      readDesktopBootstrapConfigSync: () => config,
+      setDesktopBootstrapConfig: async (requested: typeof config, enterpriseActivation: typeof previousActivation) => {
+        events.push("commit");
+        return config = { ...requested, enterpriseActivation };
+      },
+    },
+    fetcher: async () => Response.json({ denApiUrl: apiOrigin }),
+    confirmActivation: createEnterpriseActivationConfirm({ getWindow: () => window, env: {}, showConfirmationDialog: (_window, view) => {
+      events.push("modal");
+      expect(view.heading).toBe("Switch Enterprise server");
+      expect(view.rows).toContainEqual({ label: "Web server", value: baseUrl });
+      expect(view.rows).toContainEqual({ label: "API server", value: apiOrigin });
+      opened();
+      return response;
+    } }),
+  });
+  Reflect.set(globalThis.window, "__OPENWORK_ELECTRON__", {
+    meta: { distribution },
+    async invokeDesktop(command: string, input: unknown) {
+      if (command === "resolveEnterpriseActivationTarget") return set.resolveEnterpriseActivationTarget(input as { baseUrl: string });
+      if (command === "setDesktopBootstrapConfig") return set(input as typeof config);
+      if (command === "__fetch") {
+        expect(input).toBe(`${apiOrigin}/v1/auth/desktop-handoff/exchange`);
+        events.push("exchange");
+        return { status: 200, headers: [["content-type", "application/json"]], body: JSON.stringify({ token: "new-session" }) };
+      }
+      throw new Error(`Unexpected command ${command}`);
+    },
+  });
+  const signedIn = exchangeHandoffAndSignIn("fixture-grant", { baseUrl, desktopInitiated: false });
+  try {
+    await Promise.race([modalOpened, signedIn]);
+    expect(events).toEqual(["restore", "show", "focus", "modal"]);
+  } finally { approve({ status: "approved" }); }
+  expect(await signedIn).toMatchObject({ ok: true, baseUrl });
+  expect(events).toEqual(["restore", "show", "focus", "modal", "exchange", "commit"]);
+  expect(config.enterpriseActivation).toMatchObject({ denBaseUrl: baseUrl, denApiBaseUrl: apiOrigin });
+});
+
 test("restores the previous bootstrap when the persisted activation belongs to another origin", async () => {
   const save = installDesktopSetter((next) => next.baseUrl === baseUrl
     ? { ...next, enterpriseActivation: previousActivation }
@@ -81,7 +136,7 @@ test("reports a declined desktop activation as cancelled without writing setting
     throw new Error("Error invoking remote method 'openwork:desktop:invoke': Error: activation_declined: Activation was cancelled.");
   });
 
-  expect(await enroll()).toEqual({ ok: false, error: "Linking was cancelled.", grantConsumed: true, stale: false });
+  expect(await enroll()).toEqual({ ok: false, error: "Linking was cancelled.", grantConsumed: true, stale: false, activationErrorCode: "activation_declined" });
   expect(save).toHaveBeenCalledTimes(1);
   expect(readDenBootstrapConfig()).toMatchObject(previousBootstrap);
   expect(readDenSettings().authToken).toBe("previous-session");

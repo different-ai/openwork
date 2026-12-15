@@ -14,6 +14,7 @@ import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { appendEngineOutputTail, createEngineStartupLineReader } from "./engine-output.js";
+import { engineSpawnTimeoutMs } from "./engine-spawn-timeout.js";
 import { resolveOpencodeHistoryDatabase } from "./opencode-history.js";
 import { providerCredentialBrokerSource } from "./opencode-v2-provider-channel.js";
 import { MANAGED_OPENCODE_LOCK_CHECK_MS, managedOpencodeLock } from "./managed-opencode-lock.js";
@@ -346,7 +347,7 @@ export function renderOpencodeV2Config(input: {
   const managedSkills = Array.isArray(managed.skills) ? managed.skills.filter((entry): entry is string => typeof entry === "string") : [];
   const skillFolders = [...new Set([...input.skills, ...managedSkills])];
   const { $schema: _schema, providers: managedProviders, plugins: _plugins, permissions: _permissions, skills: _skills, ...managedRest } = managed;
-  const contextWrites = [DRIVE_UPLOAD_PERMISSION, "drive_pull_file", "drive_push_file", GMAIL_DRAFT_PERMISSION, OUTLOOK_DRAFT_PERMISSION, SLACK_UPLOAD_PERMISSION];
+  const contextWrites = [DRIVE_UPLOAD_PERMISSION, "drive_pull_file", "drive_push_file", GMAIL_DRAFT_PERMISSION, OUTLOOK_DRAFT_PERMISSION, SLACK_UPLOAD_PERMISSION, "read_audio", "read_video"];
   const permissions: EngineV2PermissionRule[] = [
     ...ENGINE_FEATURES_OPENWORK_REPLACES,
     ...(input.contextTools && input.contextPluginDirectory ? contextWrites.map(action => ({ action, resource: "*", effect: "ask" as const })) : []),
@@ -438,7 +439,7 @@ async function createManagedOpencodeV2ServerInner(
 ): Promise<ManagedOpencodeV2Server> {
   const hostname = options.hostname ?? "127.0.0.1";
   const port = options.port ?? 0;
-  const bootTimeoutMs = options.bootTimeoutMs ?? 60_000;
+  const bootTimeoutMs = options.bootTimeoutMs ?? engineSpawnTimeoutMs();
   const instanceRoot = options.instanceId ? join(options.rootDir, "instances", options.instanceId) : options.rootDir;
   const configDir = join(instanceRoot, "config");
   const providerSyncPluginDirectory = join(instanceRoot, "provider-sync-plugin");

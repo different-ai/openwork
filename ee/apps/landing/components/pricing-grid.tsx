@@ -34,6 +34,7 @@ type PricingCard = {
   footer?: string;
   isCustomPricing?: boolean;
   badge?: string;
+  secondaryCta?: { label: string; href: string; external?: boolean };
 };
 
 const CLOUD_SIGNUP_URL = "https://app.openworklabs.com?mode=sign-up";
@@ -75,6 +76,15 @@ function PricingCardView({ card }: { card: PricingCard }) {
             {card.ctaLabel}
             <ArrowUpRight size={14} />
           </a>
+          {card.secondaryCta ? (
+            <a
+              href={card.secondaryCta.href}
+              {...(card.secondaryCta.external ? { rel: "noreferrer", target: "_blank" as const } : {})}
+              className="mt-3 text-center text-[12px] font-medium underline underline-offset-2 text-gray-600 group-hover:text-white/80 transition-colors duration-300"
+            >
+              {card.secondaryCta.label}
+            </a>
+          ) : null}
         </div>
       </div>
 
@@ -146,12 +156,12 @@ export function PricingGrid(props: PricingGridProps) {
     {
       id: "enterprise",
       title: "Enterprise",
-      price: "Custom pricing",
-      priceSub: "",
-      isCustomPricing: true,
-      ctaLabel: "Talk to us",
-      href: props.callUrl,
-      external: /^https?:\/\//.test(props.callUrl),
+      price: "$25",
+      priceSub: "per user / month",
+      ctaLabel: "Start Enterprise plan",
+      href: "https://app.openworklabs.com/dashboard/billing?plan=enterprise",
+      external: true,
+      secondaryCta: { label: "Annual contract or invoicing? Talk to us", href: props.callUrl, external: /^https?:\/\//.test(props.callUrl) },
       features: [
         { text: "Everything in Team, including SSO", icon: Users },
         { text: "SCIM provisioning", icon: Shield },
@@ -162,7 +172,7 @@ export function PricingGrid(props: PricingGridProps) {
         { text: "Bring your own inference — self-hosted or private models", icon: Server },
         { text: "Standard SLA support included", icon: Plug },
       ],
-      footer: "Annual contract with a 60-day opt-out. Same terms cloud or self-hosted.",
+      footer: "Billed monthly by card. Cancel anytime. Annual contracts available.",
     },
   ];
 

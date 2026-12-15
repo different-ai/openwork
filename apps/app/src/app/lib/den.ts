@@ -1,5 +1,17 @@
 import {
   boundRemoteSessionsResponseSchema,
+  cloudChatBindingSchema,
+  cloudChatComposerSchema,
+  cloudChatComputersSchema,
+  cloudChatListSchema,
+  cloudChatLiveCursorSchema,
+  cloudChatLiveReplySchema,
+  cloudChatRunsSchema,
+  cloudChatSchema,
+  cloudChatSessionIdSchema,
+  type CloudChat,
+  type CloudChatLiveReply,
+  type CloudChatRuns,
   memberSessionListResponseSchema,
   remoteSessionStreamSnapshotEventSchema,
   remoteSessionStreamUpdateEventSchema,
@@ -11,6 +23,8 @@ import {
   type RemoteSessionTailResponse,
 } from "@openwork/types/den/remote-sessions";
 import { memberSandboxStatusSchema } from "@openwork/types/den/sandbox-organizations";
+import { mcpRegistrationStatusSchema, type McpRegistrationStatus } from "@openwork/types/den/mcp-registration";
+import { DenActivationError } from "./enterprise-activation";
 import { builtMcpAppCatalogSchema, type BuiltMcpAppCatalogEntry } from "./built-mcp-app-catalog";
 import {
   normalizeDesktopConfig,
@@ -69,6 +83,7 @@ import {
   cloudCodingPushDecisionInputSchema, cloudCodingRedirectSchema, type CloudCodingPushDecisionInput,
 } from "@openwork/types/den/cloud-coding";
 import type { GatewayAuthorizationRequest, GatewayProviderSummary } from "@openwork/types/den/gateway";
+import { canAnswerTestPrompt, gatewayModelConfigurationError, sortModelsNewestFirst } from "@openwork/types/den/inference";
 import { claimNotificationResponseSchema, notificationListSchema, type Notification } from "@openwork/types/den/notifications";
 import { parseGatewayUsableModel } from "./gateway-usable-model";
 import type { DesktopStartupReport } from "@openwork/types/den/diagnostics";
@@ -78,6 +93,7 @@ import {
 } from "../../react-app/domains/session/surface/model-removal-inventory";
 export type { ModelRemovalInventory } from "../../react-app/domains/session/surface/model-removal-inventory";
 import { activationStateSchema, type ActivationEventRequest, type ActivationState } from "@openwork/types/den/activation";
+import { listAllConnectorRequests, connectorAccessRequestResponseSchema } from "@openwork/types/den/connector-access-requests";
 import { deviceShareOptionsSchema, type DeviceShareOptions } from "@openwork/types/den/device-provider-share";
 import {
   remoteSessionStatusResultSchema,
@@ -136,6 +152,7 @@ import {
   getDesktopBootstrapConfig as getDesktopBootstrapConfigFromShell,
   readDesktopDistributionInfo,
   readInitialDesktopBootstrapConfig,
+  resolveEnterpriseActivationTarget,
   setDesktopBootstrapConfig as setDesktopBootstrapConfigInShell,
   type DesktopBootstrapConfig as ShellDesktopBootstrapConfig,
 } from "./desktop";
@@ -177,6 +194,8 @@ export const CLOUD_MCP_SYNC_MARKER_STORAGE_KEY = "openwork.den.mcp.sync";
 const ORG_PROXY_HEADER = "x-openwork-legacy-org-id";
 const ORG_SCOPE_HEADER = "x-openwork-org-id";
 const DEFAULT_DEN_TIMEOUT_MS = 12_000;
+const CLOUD_CHAT_LIVE_HOLD_MS = 5_000;
+const CLOUD_CHAT_FILE_TRANSFER_TIMEOUT_MS = 120_000;
 
 const BUILD_DEN_BASE_URL =
   readOpenworkGatewayDenBaseUrl() ||
@@ -274,6 +293,7 @@ export type DenBootstrapPrepared = DenBootstrapOrgSkill & {
 export type DenEnterpriseActivation = {
   activatedAt: string;
   denBaseUrl: string;
+  denApiBaseUrl?: string | null;
 };
 
 export type DenBootstrapConfig = DenBaseUrls & {
@@ -393,7 +413,7 @@ export type DenOrgGatewayProvider = Pick<GatewayProviderSummary, "id" | "provide
 export type DenOrgUsableGatewayProvider = Pick<
   GatewayProviderSummary,
   "id" | "providerId" | "name" | "source" | "credentialStatus" | "updatedAt" | "models" | "authorizationRequests"
->;
+> & { gatewayBaseUrl?: string; providerNpm?: string };
 
 export type DenOrgLlmProviderModel = {
   id: string;
@@ -457,6 +477,7 @@ export type DenExternalMcpConnection = {
 };
 
 export type DenExternalMcpPreset = {
+  registrationStatus?: McpRegistrationStatus;
   presetId: string;
   displayName: string;
   description: string;
@@ -922,6 +943,10 @@ export function resolveCloudMcpResourceUrl(resource: string | null | undefined):
   }
 }
 
+function isEnterpriseDesktop(): boolean {
+  return isDesktopRuntime() && readDesktopDistributionInfo().flavor === "enterprise";
+}
+
 function resolveDenBootstrapConfig(
   input: {
     baseUrl: string;
@@ -939,8 +964,10 @@ function resolveDenBootstrapConfig(
     enterpriseActivation?: DenEnterpriseActivation | null;
   },
 ): DenBootstrapConfig {
+  const boundApiBaseUrl = isEnterpriseDesktop() ? input.enterpriseActivation?.denApiBaseUrl : null;
   return {
     ...resolveDenBaseUrls(input),
+    ...(boundApiBaseUrl ? { apiBaseUrl: normalizeDenBaseUrl(boundApiBaseUrl) ?? boundApiBaseUrl } : {}),
     source: input.source === "file" || input.fromFile === true ? "file" : "default",
     requireSignin: input.requireSignin === true,
     ...(typeof input.requireActivation === "boolean"
@@ -1004,7 +1031,7 @@ async function resolveDenBootstrapConfigWithRuntimeApi(
   input: Parameters<typeof resolveDenBootstrapConfig>[0],
 ): Promise<DenBootstrapConfig> {
   const resolved = resolveDenBootstrapConfig(input);
-  if (!isDesktopRuntime()) {
+  if (!isDesktopRuntime() || isEnterpriseDesktop()) {
     return resolved;
   }
 
@@ -1033,8 +1060,27 @@ async function resolveBootBootstrapConfig(
 }
 
 export async function resolveDenBaseUrlsForDestination(
-  input: { baseUrl: string; apiBaseUrl?: string | null },
-): Promise<DenBaseUrls> {
+  input: { baseUrl: string; apiBaseUrl?: string | null; allowPrompt?: boolean },
+): Promise<DenBaseUrls & { approvalToken?: string }> {
+  if (isEnterpriseDesktop()) {
+    const result = await resolveEnterpriseActivationTarget({
+      baseUrl: input.baseUrl,
+      ...(input.allowPrompt !== undefined ? { allowPrompt: input.allowPrompt } : {}),
+    });
+    if (result.status === "confirmation_required") {
+      throw new DenActivationError(result.reason, result.message);
+    }
+    if (result.status === "approved") {
+      return { baseUrl: result.webOrigin, apiBaseUrl: result.apiBaseUrl ?? result.apiOrigin, approvalToken: result.approvalToken };
+    }
+    if (result.status === "declined") {
+      throw new DenActivationError("activation_declined", "Linking was cancelled.");
+    }
+    if (result.status === "invalid") {
+      throw new DenActivationError("activation_invalid", result.message ?? "Enter a valid OpenWork server address.");
+    }
+    throw new DenActivationError("activation_unavailable", result.message ?? "Open OpenWork and try again.");
+  }
   const resolved = resolveDenBaseUrls(input);
   if (input.apiBaseUrl || !isDesktopRuntime()) {
     return resolved;
@@ -1265,7 +1311,7 @@ export async function refreshDenBootstrapConfigFromShell(): Promise<DenBootstrap
 }
 
 export async function setDenBootstrapConfig(
-  next: ShellDesktopBootstrapConfig,
+  next: ShellDesktopBootstrapConfig & { enterpriseApprovalToken?: string },
   options?: { dispatchSettingsChanged?: boolean },
 ): Promise<DenBootstrapConfig> {
   const previous = readDenBootstrapConfig();
@@ -1280,6 +1326,7 @@ export async function setDenBootstrapConfig(
   if (isDesktopRuntime()) {
     desktopBootstrapGeneration += 1;
     const persisted = await setDesktopBootstrapConfigInShell({
+      ...(next.enterpriseApprovalToken ? { enterpriseApprovalToken: next.enterpriseApprovalToken } : {}),
       baseUrl: normalized.baseUrl,
       apiBaseUrl: normalized.apiBaseUrl,
       requireSignin: normalized.requireSignin,
@@ -1293,7 +1340,7 @@ export async function setDenBootstrapConfig(
       ...(normalized.prepared ? { prepared: normalized.prepared } : {}),
       ...(normalized.enterpriseActivation ? { enterpriseActivation: normalized.enterpriseActivation } : {}),
     });
-    
+
     applyDesktopBootstrapConfig(await resolveDenBootstrapConfigWithRuntimeApi({ ...persisted, source: "file" }));
   } else {
     applyDesktopBootstrapConfig(normalized);
@@ -2060,8 +2107,13 @@ function parseDenOrgUsableGatewayProvider(value: unknown): DenOrgUsableGatewayPr
         }];
       })
     : [];
+  const config = isRecord(value.providerConfig) ? value.providerConfig : null;
+  const configOptions = isRecord(config?.options) ? config.options : null;
+  const gatewayBaseUrl = typeof configOptions?.baseURL === "string" ? configOptions.baseURL : config?.api;
   return {
     id: value.id,
+    ...(typeof gatewayBaseUrl === "string" ? { gatewayBaseUrl } : {}),
+    ...(typeof config?.npm === "string" ? { providerNpm: config.npm } : {}),
     providerId: value.providerId,
     name: value.name,
     source: value.source,
@@ -2166,7 +2218,9 @@ function parseDenExternalMcpPreset(value: unknown): DenExternalMcpPreset | null 
     return null;
   }
 
+  const registration = mcpRegistrationStatusSchema.safeParse(value.registrationStatus);
   return {
+    ...(registration.success ? { registrationStatus: registration.data } : {}),
     presetId: value.presetId,
     displayName: value.displayName,
     description: value.description,
@@ -2746,6 +2800,8 @@ type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Respo
 type DenRequestOptions = {
   method?: string;
   cache?: RequestCache;
+  redirect?: "error";
+  cancellable?: boolean;
   token?: string | null;
   body?: unknown;
   timeoutMs?: number;
@@ -2857,6 +2913,8 @@ async function requestJsonRaw<T>(
         headers,
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
         credentials: "include",
+        ...(options.redirect ? { redirect: options.redirect } : {}),
+        ...(options.cancellable ? { cancellable: true } : {}),
         ...(options.cache ? { cache: options.cache } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
       },
@@ -2919,6 +2977,7 @@ async function requestBinary(
       headers,
       credentials: "include",
       cache: "no-store",
+      ...(options.redirect ? { redirect: options.redirect } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
     },
     options.timeoutMs ?? DEFAULT_DEN_TIMEOUT_MS,
@@ -3410,6 +3469,63 @@ export function createDenClient(options: {
         if (!options.requireCompleteInventory && error instanceof DenApiError && [404, 405, 501].includes(error.status)) return [];
         throw error;
       }
+    },
+
+    async teamProviderCatalog(orgId: string): Promise<DeviceShareOptions> {
+      const response = await requestJson<unknown>(baseUrls, "/v1/inference-providers/device-share-options?catalog=shareable", {
+        token, organizationId: orgId, cache: "no-store",
+      });
+      return deviceShareOptionsSchema.parse(response);
+    },
+
+    async providerTestModels(orgId: string, providerId: string) {
+      const response = await requestJson<unknown>(baseUrls, `/v1/llm-provider-catalog/${encodeURIComponent(providerId)}`, {
+        token, organizationId: orgId, timeoutMs: 20_000,
+      });
+      const provider = isRecord(response) ? response.provider : null;
+      if (!isRecord(provider) || provider.id !== providerId || !isRecord(provider.config) || !Array.isArray(provider.models)) {
+        throw new DenApiError(502, "invalid_catalog", "Could not load models.");
+      }
+      const config = provider.config;
+      const models = provider.models.flatMap((model: unknown) => {
+        if (!isRecord(model) || typeof model.id !== "string" || !model.id || !isRecord(model.config)) return [];
+        const item = { id: model.id, name: typeof model.name === "string" && model.name ? model.name : model.id, config: model.config };
+        return canAnswerTestPrompt(item) && !gatewayModelConfigurationError(config, [item.config]) ? [item] : [];
+      });
+      return sortModelsNewestFirst(models).map(({ id, name }) => ({ id, name }));
+    },
+
+    async testTeamProvider(orgId: string, providerId: string, model: string, key: string) {
+      const result = await requestJson<unknown>(baseUrls, "/v1/inference-providers/test-connection", {
+        method: "POST", token, organizationId: orgId, timeoutMs: 45_000,
+        body: { providerId, model, credential: { kind: "api_key", secret: key } },
+      });
+      if (!isRecord(result) || result.model !== model || result.ok !== true || typeof result.status !== "number" || result.status < 200 || result.status >= 300) {
+        const code = isRecord(result) && result.ok === false && typeof result.code === "string" ? result.code : "test_failed";
+        throw new DenApiError(502, code, "The provider test did not succeed.");
+      }
+    },
+
+    async addTeamProvider(orgId: string, provider: { id: string; name: string }, key: string, access: {
+      allMembers: boolean; teamIds: string[]; memberIds: string[]; modelIds: string[] | "all";
+    }) {
+      if (access.modelIds.length === 0 || (!access.allMembers && !access.teamIds.length && !access.memberIds.length)) {
+        throw new DenApiError(400, "selection_required", "Choose who can use this provider and at least one model.");
+      }
+      const response = await requestJson<unknown>(baseUrls, "/v1/inference-providers", {
+        method: "POST", token, organizationId: orgId,
+        body: {
+          providerId: provider.id, name: provider.name, credential: { kind: "api_key", secret: key },
+          modelIds: access.modelIds === "all" ? [] : access.modelIds,
+          ...(access.allMembers ? { allMembers: true, shareFromDevice: true }
+            : { allMembers: false, teamIds: access.teamIds, memberIds: access.memberIds }),
+        },
+      });
+      const created = isRecord(response) ? response.inferenceProvider : null;
+      if (!isRecord(created) || typeof created.id !== "string" || !created.id) {
+        throw new DenApiError(502, "share_unconfirmed", "Could not confirm the new provider.");
+      }
+      return { inferenceProviderId: created.id, name: provider.name };
     },
 
     async getDeviceShareOptions(orgId: string, providerIds: readonly string[]): Promise<DeviceShareOptions | null> {
@@ -3957,7 +4073,23 @@ export function createDenClient(options: {
       return payload.run;
     },
 
-    async getRemoteSessionStatus(orgId: string, input: RemoteSessionStatusRequest, options: { signal?: AbortSignal } = {}): Promise<RemoteSessionStatusResult> {
+    async startRegisteredSession(
+      orgId: string,
+      { computerId, prompt, idempotencyKey }: { computerId: string; prompt: string; idempotencyKey: string },
+    ): Promise<{ commandId: string; computerId: string; workspaceId: string | null; target: "registered"; state: "queued" }> {
+      const receipt = await requestJson<unknown>(baseUrls, "/v1/remote-sessions/registered", {
+        method: "POST", token, organizationId: orgId, body: { computerId, prompt, idempotencyKey },
+        timeoutMs: 35_000, redirect: "error",
+      });
+      if (!isRecord(receipt) || receipt.target !== "registered" || receipt.state !== "queued" || receipt.computerId !== computerId
+        || typeof receipt.commandId !== "string" || !receipt.commandId || receipt.commandId !== receipt.commandId.trim()
+        || (receipt.workspaceId !== null && (typeof receipt.workspaceId !== "string" || !receipt.workspaceId || receipt.workspaceId !== receipt.workspaceId.trim()))) {
+        throw new DenApiError(502, "unconfirmed_registered_session", "Couldn’t confirm the task on the selected computer. Try again.");
+      }
+      return { commandId: receipt.commandId, computerId, workspaceId: receipt.workspaceId, target: receipt.target, state: receipt.state };
+    },
+
+    async getRemoteSessionStatus(orgId: string, input: RemoteSessionStatusRequest & { cloudChat?: true }, options: { signal?: AbortSignal } = {}): Promise<RemoteSessionStatusResult> {
       const payload = await requestJson<unknown>(baseUrls, "/v1/remote-sessions/status", {
         method: "POST", token, organizationId: orgId, body: input, signal: options.signal,
         timeoutMs: (input.waitMs ?? 0) + DEFAULT_DEN_TIMEOUT_MS,
@@ -3966,9 +4098,91 @@ export function createDenClient(options: {
     },
 
     async remoteSessionAction(orgId: string, action: "read" | "send" | "stop" | "answer", input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+      const sendsCloudFiles = action === "send" && input.cloudChat === true && Array.isArray(input.files) && input.files.length > 0;
+      if (sendsCloudFiles) signal?.throwIfAborted();
       return requestJson<unknown>(baseUrls, `/v1/remote-sessions/${action}`, {
-        method: "POST", token, organizationId: orgId, body: input, timeoutMs: 35_000, signal,
+        method: "POST", token, organizationId: orgId, body: input, signal,
+        timeoutMs: sendsCloudFiles ? CLOUD_CHAT_FILE_TRANSFER_TIMEOUT_MS : 35_000,
+        ...(sendsCloudFiles ? { redirect: "error", cache: "no-store", cancellable: true } : {}),
       });
+    },
+
+    async getCloudChatComposer(orgId: string, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/cloud/chats/composer", {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store", redirect: "error",
+      });
+      return cloudChatComposerSchema.parse(payload);
+    },
+
+    async downloadCloudChatFile(orgId: string, sessionId: string, messageId: string, index: number, signal?: AbortSignal): Promise<Blob> {
+      if (!sessionId || !messageId || sessionId === "." || sessionId === ".." || messageId === "." || messageId === ".."
+        || !Number.isSafeInteger(index) || index < 0) {
+        throw new DenApiError(400, "invalid_cloud_chat_file", "This attachment couldn’t be found.");
+      }
+      signal?.throwIfAborted();
+      const response = await requestBinary(
+        baseUrls,
+        `/v1/cloud/chats/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/files/${index}`,
+        { method: "GET", token, organizationId: orgId, signal, redirect: "error", timeoutMs: CLOUD_CHAT_FILE_TRANSFER_TIMEOUT_MS },
+      );
+      const blob = await response.blob();
+      signal?.throwIfAborted();
+      return blob;
+    },
+
+    async listCloudChats(orgId: string, cursor?: string, signal?: AbortSignal) {
+      const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats${query}`, {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store", timeoutMs: 35_000,
+      });
+      return cloudChatListSchema.parse(payload);
+    },
+
+    async createCloudChat(orgId: string, input: CloudChat, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/cloud/chats", {
+        method: "POST", token, organizationId: orgId, body: input, signal, timeoutMs: 35_000,
+      });
+      return cloudChatSchema.parse(payload);
+    },
+
+    async listCloudChatComputers(orgId: string, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/cloud/chats/computers", {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store",
+      });
+      return cloudChatComputersSchema.parse(payload);
+    },
+
+    async getCloudChatRuns(orgId: string, sessionId: string, signal?: AbortSignal): Promise<CloudChatRuns> {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/runs`, {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store",
+      });
+      return cloudChatRunsSchema.parse(payload);
+    },
+
+    async getCloudChatLiveReply(orgId: string, sessionId: string, cursor: string, signal?: AbortSignal): Promise<CloudChatLiveReply> {
+      const id = cloudChatSessionIdSchema.parse(sessionId);
+      const position = cloudChatLiveCursorSchema.parse(cursor);
+      signal?.throwIfAborted();
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(id)}/live?cursor=${encodeURIComponent(position)}`, {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store", redirect: "error",
+        timeoutMs: CLOUD_CHAT_LIVE_HOLD_MS + DEFAULT_DEN_TIMEOUT_MS,
+      });
+      signal?.throwIfAborted();
+      return cloudChatLiveReplySchema.parse(payload);
+    },
+
+    async getCloudChatBinding(orgId: string, sessionId: string, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/computer`, {
+        method: "GET", token, organizationId: orgId, signal, cache: "no-store",
+      });
+      return cloudChatBindingSchema.parse(payload);
+    },
+
+    async setCloudChatBinding(orgId: string, sessionId: string, input: { computerId: string | null; revision: string | null }, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/computer`, {
+        method: "PUT", token, organizationId: orgId, body: input, signal,
+      });
+      return cloudChatBindingSchema.parse(payload);
     },
 
     async listMemberSessions(orgId: string, signal?: AbortSignal): Promise<MemberSessionListResponse> {
@@ -4086,6 +4300,13 @@ export function createDenClient(options: {
       return claimNotificationResponseSchema.parse(payload).claimed;
     },
 
+    async getOrgDeployment(orgId: string): Promise<"cloud" | "self_hosted" | null> {
+      const payload = await requestJson<unknown>(baseUrls, "/v1/org", { method: "GET", token, organizationId: orgId });
+      const capabilities = isRecord(payload) && isRecord(payload.deploymentCapabilities) ? payload.deploymentCapabilities : null;
+      const deployment = capabilities?.deployment;
+      return deployment === "cloud" || deployment === "self_hosted" ? deployment : null;
+    },
+
     async getOrgFeatures(orgId: string): Promise<Record<string, boolean>> {
       const payload = await requestJson<unknown>(baseUrls, "/v1/org", { method: "GET", token, organizationId: orgId });
       const features = isRecord(payload) && isRecord(payload.features) ? payload.features : {};
@@ -4118,6 +4339,24 @@ export function createDenClient(options: {
       const connections = getDenExternalMcpConnections(payload);
       verifyInventory(payload, "connections", connections.length);
       return connections;
+    },
+
+    async listConnectorAccessRequests(orgId: string) {
+      try {
+        return await listAllConnectorRequests(cursor => requestJson<unknown>(baseUrls,
+          `/v1/mcp-connections/access-requests${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
+          { method: "GET", token, organizationId: orgId }));
+      } catch (error) {
+        if (error instanceof DenApiError && error.status === 404) return null;
+        throw error;
+      }
+    },
+
+    async requestConnectorAccess(orgId: string, input: { presetId: string; name: string }) {
+      const result = await requestJson<unknown>(baseUrls, "/v1/mcp-connections/access-requests", {
+        method: "POST", token, organizationId: orgId, body: input,
+      });
+      return connectorAccessRequestResponseSchema.parse(result).item;
     },
 
     async listMcpConnectionPresets(orgId: string): Promise<DenExternalMcpPreset[]> {

@@ -5,7 +5,7 @@ import {
   MemberTable, TeamTable, TeamMemberTable,
 } from "@openwork-ee/den-db"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
-import { createGatewayModelAlias, parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
+import { createGatewayModelAlias, parseGatewayModelAlias, isTrueFoundryProviderId, publicTrueFoundryModelConfig } from "@openwork-ee/gateway-catalog"
 import type { GatewaySelectionConflict, GatewayUsableModel } from "@openwork/types/den/gateway"
 import { AUTO_ROUTER_PROVIDER_ID, autoRouterModelId, autoRouterModelName } from "@openwork/types/den/auto-router"
 import type { GatewayContext } from "./middleware/gateway-auth.js"
@@ -151,7 +151,7 @@ export function selectGatewayGrant(rows: GatewayAccessRow[], requestedModel: str
   return { kind: "selected", selection: { row, requestedModel, upstreamModel: requestedModel === null ? null : row.model?.model_id ?? null } }
 }
 
-export function accessibleGatewayModels(rows: GatewayAccessRow[]) {
+export function accessibleGatewayModels(rows: GatewayAccessRow[], providerId?: string) {
   const models = new Map<string, GatewayUsableModel & { object: "model"; created: number; owned_by: string }>()
   for (const row of rows) {
     if (!row.model) continue
@@ -159,7 +159,7 @@ export function accessibleGatewayModels(rows: GatewayAccessRow[]) {
     const name = `${row.model.name} (${row.group.name} / ${row.credentialSet.name})`
     models.set(id, { id, object: "model", created: 0, owned_by: row.model.gateway_provider_id,
       name, upstreamModelId: row.model.model_id,
-      config: { ...row.model.model_config, id, name },
+      config: { ...(providerId && isTrueFoundryProviderId(providerId) ? publicTrueFoundryModelConfig(row.model.model_config) : row.model.model_config), id, name },
       modelGroupId: row.group.id, modelGroupName: row.group.name, credentialSetId: row.credentialSet.id, credentialSetName: row.credentialSet.name })
   }
   return [...models.values()].sort((a, b) => a.id.localeCompare(b.id))

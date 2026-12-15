@@ -24,7 +24,7 @@ import { LargeBodyUnavailableError, SegmentError, SessionStorage } from "./stora
 import { TRACE_SCHEMA_VERSION } from "./trace/events.js"
 import type { TraceJournal } from "./trace/journal.js"
 import { summarizeTrace } from "./trace/summary.js"
-import { DifferentlyComputerError } from "./workbot-computers.js"
+import { DifferentlyComputerError } from "./sandbox-links.js"
 import { CellsStore } from "./cells-store.js"
 import { ACTIVE, DESKTOP_VIEWS, SESSION_ID, desktopViewSchema, executionSchema, repeatLimitsSchema, turnCredentialsSchema, turnStatusSchema, type DesktopView, type SessionComputer } from "./types.js"
 
@@ -46,6 +46,7 @@ const createSessionBody = z
     documentNavigation: z.boolean().optional(),
     teachingNavigation: z.boolean().optional(),
     sandboxGateway: z.boolean().optional(),
+    officeVisualReview: z.boolean().optional(),
     browserRecovery: z.boolean().optional(),
     owner: z.string().min(1).max(200).optional(),
     ref: z.string().min(1).max(200).optional(),
@@ -55,7 +56,7 @@ const createSessionBody = z
     memoryScope: z.enum(["owner"]).optional(),
   })
   .strict()
-  .refine((body) => body.profile !== "agent_chat" || (body.owner && ![body.differentlyOrganizationId, body.differentlyUserId, body.reactions, body.tasks, body.documentNavigation, body.teachingNavigation, body.sandboxGateway, body.browserRecovery, body.autoTitle, body.memoryOf, body.memoryScope].some(Boolean)), "agent chat cannot enable workspace features and requires an owner")
+  .refine((body) => body.profile !== "agent_chat" || (body.owner && ![body.differentlyOrganizationId, body.differentlyUserId, body.reactions, body.tasks, body.documentNavigation, body.teachingNavigation, body.sandboxGateway, body.officeVisualReview, body.browserRecovery, body.autoTitle, body.memoryOf, body.memoryScope].some(Boolean)), "agent chat cannot enable workspace features and requires an owner")
 function hasIncompatibleEngine(body: unknown): boolean {
   return typeof body === "object" && body !== null && "engine" in body && body.engine === PI_ENGINE
     && (!("profile" in body) || body.profile !== "agent_chat")

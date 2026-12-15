@@ -29,14 +29,13 @@ import {
   Trash2,
   RotateCcw,
   FolderOpen,
-  SquarePen,
   X,
 } from "lucide-react";
 import { LazyMotion, MotionContext, Reorder, domMax, m, useDragControls } from "motion/react";
 
 import { getDisplaySessionTitle } from "../../../../app/lib/session-title";
 import type { WorkspaceInfo } from "../../../../app/lib/desktop";
-import { SidebarActions, SidebarTitlebar, type ConversationHistoryControls } from "./sidebar-chrome";
+import { SidebarActions, SidebarBrand, SidebarNewSession, SidebarTitlebar, type ConversationHistoryControls } from "./sidebar-chrome";
 import { useUiStateStore } from "../../../shell/ui-state-store";
 import type {
   WorkspaceConnectionState,
@@ -44,12 +43,10 @@ import type {
 } from "../../../../app/types";
 import {
   getWorkspaceTaskLoadErrorDisplay,
-  isMacPlatform,
   isWindowsPlatform,
 } from "../../../../app/utils";
 import { t } from "../../../../i18n";
 import { useSessionExtensions } from "@/react-app/kernel/session-extensions";
-import { resolveExtensionIconSrc } from "../../../design-system/extension-icon-src";
 import { useBrandAppName, useBrandLogoUrl } from "../../cloud/brand-theme";
 import { canCreateWorkspaces } from "../../../../app/lib/workspace-creation-policy";
 
@@ -74,7 +71,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { ActionContextMenu } from "@/components/ui/action-context-menu";
-import { ActionMenuItems } from "@/components/ui/action-menu-items";
+import { SessionActionsDropdown, SessionStatusIndicator, SESSION_ROW_BUTTON_CLASS, OUTCOME_DOT_UNREAD, OUTCOME_DOT_NEEDS_ACTION, isSessionActivityStatus } from "./session-row-controls";
 import type { MenuAction } from "@/components/ui/action-menu-model";
 import { COMPACT_MENU_CONTENT_CLASS } from "./compact-menu-style";
 import { buildOwnedSideChatMenuActions, buildSelectedSessionsMenuActions, buildSessionMenuActions } from "./session-menu-actions";
@@ -111,6 +108,7 @@ import {
 
 import { SidebarContext, useSidebarContext } from "./app-sidebar-provider";
 import { RemoteTaskSidebarRows } from "./remote-task-sidebar-rows";
+import { CloudChats } from "./cloud-chats";
 import { AccountStatusMenu, type AccountStatusMenuProps } from "./account-status-menu";
 import { ActivationCard } from "../../cloud/activation/activation-card";
 import { usePlatform } from "../../../kernel/platform";
@@ -156,7 +154,7 @@ import {
 import { sessionLastActivityAt, useActivityNow } from "./session-activity";
 import { buildSessionFeed, feedKeyBetween, flattenVisibleFeedRows, type FeedEntry, type FeedSection, type SessionFeed } from "./session-feed";
 import { cn } from "@/lib/utils";
-import { getSessionActivityStatusLabel, useSessionActivityStore, type SessionActivityStatus, type SessionWaitingKind } from "../status/session-activity-store";
+import { getSessionActivityStatusLabel, useSessionActivityStore, type SessionWaitingKind } from "../status/session-activity-store";
 import { SessionDotMatrixLoader } from "./session-dot-matrix-loader";
 import {
   SIDEBAR_ROW_LANE,
@@ -177,10 +175,6 @@ import { isKeyboardFocus } from "./session-title-marquee";
 import { getSessionOrder } from "./session-order";
 import { SESSION_DRAG_TYPE, SessionDragScope, SessionReorderList, useDraggedSession, useSessionReorderTarget, type SessionReorderMove } from "./session-reorder";
 
-const OUTCOME_DOT_UNREAD = "#2FBE54";
-const OUTCOME_DOT_NEEDS_ACTION = "#E8933A";
-
-const SESSION_ROW_BUTTON_CLASS = "relative h-8 rounded-md transition-[background-color] duration-75 pe-2.5 group-hover/menu-sub-item:bg-black/[0.05] dark:group-hover/menu-sub-item:bg-white/[0.09] data-active:bg-black/[0.07] dark:data-active:bg-white/[0.12] text-[13px] text-sidebar-foreground/80 data-active:text-sidebar-foreground";
 const SESSION_ROW_METADATA_CLASS = "min-w-[1.25rem] text-right text-[11px] tabular-nums text-muted-foreground/80";
 
 const SidebarReorderContext = React.createContext<{
@@ -283,16 +277,6 @@ function useSessionStarting(workspaceId: string, sessionId: string | undefined, 
   return Boolean(pending) && !observed && (status === undefined || status === "idle");
 }
 
-interface SessionStatusIndicatorProps {
-  status?: string;
-  isActiveWork: boolean;
-  isStarting?: boolean;
-  isUnread: boolean;
-  attentionLabel?: string;
-  attentionSource?: "child" | "descendant";
-  showError?: boolean;
-}
-
 function ShowMoreSessionsButton({
   label,
   onClick,
@@ -311,53 +295,6 @@ function ShowMoreSessionsButton({
         <span className="truncate">{label}</span>
       </SidebarMenuSubButton>
     </SidebarMenuSubItem>
-  );
-}
-
-function SessionStatusIndicator({ status, isActiveWork, isStarting, isUnread, attentionLabel, attentionSource, showError }: SessionStatusIndicatorProps) {
-  return (
-    <SidebarGlyphSlot>
-      {showError && status === "error" ? (
-        <span aria-hidden="true" data-session-error-indicator className="size-2 shrink-0 rounded-full bg-destructive" />
-      ) : isActiveWork || isStarting ? (
-        <SessionDotMatrixLoader label={isStarting ? t("workspace_list.session_starting") : isSessionActivityStatus(status) && status !== "idle"
-          ? getSessionActivityStatusLabel(status)
-          : t("workspace_list.session_streaming")} />
-      ) : (
-        <SessionOutcomeIndicator status={status} isUnread={isUnread} attentionLabel={attentionLabel} attentionSource={attentionSource} />
-      )}
-    </SidebarGlyphSlot>
-  );
-}
-
-function SessionOutcomeIndicator({ status, isUnread, attentionLabel, attentionSource }: Omit<SessionStatusIndicatorProps, "isActiveWork">) {
-  if (isNeedsAttentionSessionStatus(status)) {
-    const title = attentionLabel
-      ?? (isSessionActivityStatus(status)
-        ? getSessionActivityStatusLabel(status)
-        : t("workspace_list.session_needs_attention"));
-    return (
-      <span
-        data-session-attention-indicator
-        data-session-attention-source={attentionSource ?? "self"}
-        className="size-2 shrink-0 rounded-full"
-        style={{ backgroundColor: OUTCOME_DOT_NEEDS_ACTION }}
-        title={title}
-        aria-label={title}
-      />
-    );
-  }
-
-  if (!isUnread) return null;
-
-  return (
-    <span
-      data-session-attention-indicator
-      className="size-2 shrink-0 rounded-full"
-      style={{ backgroundColor: OUTCOME_DOT_UNREAD }}
-      title={t("workspace_list.session_unread")}
-      aria-label={t("workspace_list.session_unread")}
-    />
   );
 }
 
@@ -561,42 +498,6 @@ function SessionRowMenu({ className, sessionId, workspaceId, sessionTitle, works
   return <SessionActionsDropdown actions={actions} sessionId={sessionId} className={className} />;
 }
 
-function SessionActionsDropdown({ actions, sessionId, className, compact }: {
-  actions: MenuAction[];
-  sessionId: string;
-  className?: string;
-  compact?: boolean;
-}) {
-  if (!useCanManageSession()) return null;
-
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="icon"
-            data-session-row-menu
-            data-testid={`session-actions-${sessionId}`}
-            aria-label={t("workspace_list.session_actions")}
-            title={t("workspace_list.session_actions")}
-            className={cn(
-              "size-5 rounded text-muted-foreground opacity-0 hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 data-popup-open:opacity-100 group-hover/menu-sub-item:opacity-100 group-focus-within/menu-sub-item:opacity-100 pointer-coarse:opacity-100",
-              className,
-            )}
-            onClick={(event) => event.stopPropagation()}
-          />
-        }
-      >
-        <MoreHorizontal className="size-3.5" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="bottom" sideOffset={4} className={cn("w-56", compact && COMPACT_MENU_CONTENT_CLASS)}>
-        <ActionMenuItems actions={actions} variant="dropdown" />
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
 type SessionContextMenuProps = {
   children: React.ReactElement;
   sessionId: string;
@@ -709,6 +610,8 @@ export type AppSidebarProps = {
   newTaskDisabled: boolean;
   onSelectWorkspace: (workspaceId: string) => Promise<boolean> | boolean | void;
   onOpenSession: (workspaceId: string, sessionId: string) => void;
+  onOpenRemoteTask?: (threadKey: string) => void;
+  activeRemoteSessionId?: string | null;
   onPrefetchSession?: (workspaceId: string, sessionId: string) => void | (() => void);
   onCreateTaskInWorkspace: (workspaceId: string, groupId?: string) => void;
   onCreateSplitTaskInWorkspace: (workspaceId: string, additionalPane?: boolean) => void;
@@ -724,6 +627,7 @@ export type AppSidebarProps = {
   onOpenCreateWorkspace: () => void;
   automationsActive?: boolean;
   automationsNeedAttention?: boolean;
+  automationNotice?: string;
   onOpenAutomations?: () => void;
   dashboardActive?: boolean;
   dashboardLabel?: string;
@@ -738,10 +642,6 @@ export type AppSidebarProps = {
   extensionsActive?: boolean;
   status: Omit<AccountStatusMenuProps, "onOpenAccountSettings">;
 };
-
-function isSessionActivityStatus(status: string | undefined): status is SessionActivityStatus {
-  return status === "idle" || status === "thinking" || status === "responding" || status === "error" || status === "compacting" || status === "waiting";
-}
 
 export function AppSidebar(props: AppSidebarProps) {
   const { open, isMobile } = useSidebar();
@@ -867,7 +767,6 @@ export function AppSidebar(props: AppSidebarProps) {
     developerMode: props.developerMode,
     showSessionActions: props.showSessionActions,
     sessionStatusById: props.sessionStatusById,
-    sideChatErrorParentIds: props.sideChatErrorParentIds,
     sideChatCreateDisabledReason: props.sideChatCreateDisabledReason,
     sessionAttentionLabelById: props.sessionAttentionLabelById,
     sessionAttentionSourceById: props.sessionAttentionSourceById,
@@ -938,33 +837,13 @@ export function AppSidebar(props: AppSidebarProps) {
             />
           </div>
         ) : (
-          <div data-sidebar-brand className="flex h-11 min-w-0 flex-1 items-center gap-1.5 pl-4 pr-1">
-            <img src={resolveExtensionIconSrc("/openwork-sidebar-mark.svg")} alt="" className="size-5 shrink-0 object-contain dark:invert" />
-            <span className="truncate text-[15px] font-medium tracking-[-0.4px]" title={brandAppName}>{brandAppName}</span>
-          </div>
+          <SidebarBrand name={brandAppName} />
         )}
         {open || isMobile ? <SidebarActions onOpenSessionSearch={props.onOpenSessionSearch} /> : null}
         </div>
         <SidebarHeader className="mb-0 mt-2">
           <SidebarMenu>
-            <SidebarMenuItem>
-              <SidebarMenuButton
-                type="button"
-                data-sidebar-new-chat
-                className="text-sidebar-foreground/70"
-                aria-label={t("session.new_task")}
-                aria-keyshortcuts={isMacPlatform() ? "Meta+N" : "Control+N"}
-                tooltip={t("session.new_task")}
-                disabled={props.newTaskDisabled}
-                onClick={() => props.onCreateTaskInWorkspace(props.selectedWorkspaceId)}
-              >
-                <SquarePen className="size-4" />
-                <span className="flex-1 truncate">{t("session.new_task")}</span>
-                <kbd className="ml-auto font-sans text-[11px] text-sidebar-foreground/50 max-lg:hidden pointer-coarse:hidden">
-                  {isMacPlatform() ? "⌘N" : "Ctrl+N"}
-                </kbd>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
+            <SidebarNewSession disabled={props.newTaskDisabled} onCreate={() => props.onCreateTaskInWorkspace(props.selectedWorkspaceId)} />
             {props.onOpenDashboard ? (
               <SidebarDestination
                 active={props.dashboardActive === true}
@@ -978,10 +857,18 @@ export function AppSidebar(props: AppSidebarProps) {
                 active={props.automationsActive === true}
                 icon={Clock3}
                 label="Automations"
+                description={props.automationNotice}
                 labelContent={(
                   <span className="flex min-w-0 flex-1 items-center gap-2">
                     <span className="truncate">Automations</span>
-                    {props.automationsNeedAttention ? (
+                    {props.automationNotice ? (
+                      <span
+                        aria-hidden="true"
+                        data-automations-attention-indicator
+                        className="ml-auto size-1.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: OUTCOME_DOT_NEEDS_ACTION }}
+                      />
+                    ) : props.automationsNeedAttention ? (
                       <AlertTriangle
                         data-automations-attention-indicator
                         className="ml-auto size-3.5 shrink-0 text-warning"
@@ -1014,6 +901,7 @@ export function AppSidebar(props: AppSidebarProps) {
             {pinnedSessions.length > 0 ? (
               <GlobalPinnedSessions entries={pinnedSessions} />
             ) : null}
+            {props.onOpenRemoteTask ? <CloudChats activeId={props.activeRemoteSessionId} onOpen={props.onOpenRemoteTask} /> : null}
             <extensions.SidebarSection />
             <div className={cn("group/workspaces-header flex h-6 shrink-0 items-center mt-4", SIDEBAR_SECTION_LANE)}>
               <SidebarViewSwitch
@@ -1073,7 +961,11 @@ export function AppSidebar(props: AppSidebarProps) {
         </SidebarReorderScope>
 
         <SidebarFooter className="border-t border-sidebar-border/60 p-1.5 pe-0">
-          <ActivationCard onOpenExtensions={props.onOpenExtensions} />
+          <ActivationCard
+            onOpenExtensions={props.onOpenExtensions}
+            onOpenArtifacts={props.onOpenDashboard}
+            onOpenAutomations={props.onOpenAutomations}
+          />
           <AccountStatusMenu {...props.status} onOpenAccountSettings={props.onOpenAccountSettings} />
         </SidebarFooter>
 
@@ -2644,7 +2536,7 @@ export function SessionMenuItem({
         : isUnread
           ? `${displayTitle}, ${t("workspace_list.session_unread")}`
           : itemTitle;
-  const statusLabel = ctx.sideChatErrorParentIds?.has(session.id) && sessionActivityStatus === "error"
+  const statusLabel = sessionActivityStatus === "error"
     ? `${displayTitle}, ${getSessionActivityStatusLabel("error")}` : ownState;
   const accessibleState = isMultiSelected ? `${statusLabel}, ${t("session_management.selected_chat")}` : statusLabel;
 
@@ -2665,7 +2557,6 @@ export function SessionMenuItem({
 
   const leading = (
     <SessionStatusIndicator
-      showError={ctx.sideChatErrorParentIds?.has(session.id)}
       status={sessionActivityStatus}
       isActiveWork={resolvedActiveWork}
       isStarting={isStarting}

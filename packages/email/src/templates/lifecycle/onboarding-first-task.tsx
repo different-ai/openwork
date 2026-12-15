@@ -22,7 +22,7 @@ export function OnboardingFirstTaskEmail({ openLink, unsubscribeLink }: Onboardi
       <Heading style={styles.heading}>Turn your notes into an action plan</Heading>
       <Text style={styles.text}>
         {openLink ? "Open OpenWork Desktop" : "Download and open OpenWork"}, then pick a folder with meeting notes.
-        Choose Auto, a free model with a weekly allowance, and paste this into a new chat:
+        Choose your preferred model or try Auto, a free model with a weekly allowance. Paste this into a new chat:
       </Text>
       <Text style={styles.text}>
         Read the notes in this folder, pull out the decisions and who owns each next step, and save them in action-plan.md.

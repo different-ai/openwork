@@ -6,7 +6,7 @@ import { useMemo, useState } from "react";
 import { DenBadge } from "../../_components/ui/badge";
 import { DenButton } from "../../_components/ui/button";
 import { DenSwitch } from "../../_components/ui/switch";
-import { getAddConnectorRoute, getMcpConnectionRoute, getMcpConnectionsRoute, getOrgAccessFlags } from "../../_lib/den-org";
+import { getAddConnectorRoute, getMcpConnectionRoute, getMcpConnectionsRoute, getOrgAccessFlags, orgFeatureEnabled } from "../../_lib/den-org";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { type AccessDraft, accessPeopleIds, reachSentence } from "./access-summary";
 import type { ConnectorRoute } from "./connector-route";
@@ -311,6 +311,9 @@ function AdminConnectorSetupFlow({ catalogId }: { catalogId: string }) {
           back={back}
           logo={<ConnectorLogo name={name} url={target.url} size="md" />}
           title={`Add ${name}`}
+          description={slackSetup.slack && orgFeatureEnabled(orgContext, "onboardingImprovement")
+            ? "Allow a few minutes for setup. Slack workspace approval may take longer."
+            : undefined}
         />
         {slackSetup.slack ? (
           <SlackSetupChecklist

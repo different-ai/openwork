@@ -50,7 +50,7 @@ export function BuiltAppChatPreview({ part, compact = false }: { part: DynamicTo
           useUiStateStore.getState().setSidePanelState(panelSessionId, "panel");
         }}
       >
-        <PanelRightOpen className={compact ? "size-3.5" : "size-4"} />
+        {!compact && <PanelRightOpen className="size-4" />}
         {compact ? "Open" : "Open preview"}
       </Button>
     </div>

@@ -1,21 +1,35 @@
+import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import type { ComputerSharingState } from "@openwork/types/computer-sharing";
+import { computerSharingUpdateSchema, type ComputerSharingState } from "@openwork/types/computer-sharing";
+import { z } from "zod";
 import { computerRunnerAccessResponseSchema, type ComputerAccessReport, type ComputerRunnerAccessResponse } from "@openwork/types/den/computers";
 import { managedDesktopPolicy } from "../managed-desktop-policy.js";
 import { checkSandboxPlatform, sandboxFailure } from "../sandbox-preparation.js";
 import { externalFetch } from "../server-fetch.js";
 import type { ServerConfig } from "../types.js";
-import { createIncomingRunner, runnerBackoff, RUNNER_FEATURE_RECHECK_MS } from "./incoming-runner.js";
+import { createIncomingRunner, runnerBackoff, RUNNER_ACCESS_CAPABILITY_RECHECK_MS, RUNNER_FEATURE_RECHECK_MS } from "./incoming-runner.js";
 import { createIncomingSandbox } from "./incoming-sandbox.js";
 import { getRunnerCredential, setRunnerCredential, type RunnerCredential } from "./runner-credential.js";
 import { createRunnerDen, RunnerDenError } from "./runner-den.js";
-import { readComputerSharingSettings, saveComputerSharingSettings, validateComputerSharingSettings } from "./sharing-settings.js";
+import { ComputerSharingSettingsError, isCloudChatSource, readComputerSharingSettings, saveCloudChatOptIn, saveComputerSharingSettings, validateComputerSharingSettings } from "./sharing-settings.js";
+
+const runnerClaimsSchema = z.object({ v: z.literal(2), a: z.string(), o: z.string().min(1), m: z.string().min(1), r: z.string().min(1), e: z.number().int() });
+function runnerClaims(credential: RunnerCredential) {
+  const [payload, signature, extra] = credential.token.split(".");
+  if (!payload || !signature || extra !== undefined) return null;
+  try {
+    const claims = runnerClaimsSchema.parse(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")));
+    return claims.a === credential.baseUrl && claims.e > Date.now() ? claims : null;
+  } catch { return null; }
+}
 
 export function createComputerSharing(config: ServerConfig, {
   fetch = externalFetch, platform = checkSandboxPlatform,
   signedIn = () => managedDesktopPolicy(config).hasDenSession(),
   allowed = async () => (await managedDesktopPolicy(config).localSandboxAccess()).enabled,
   cachedAllowed = () => managedDesktopPolicy(config).cachedLocalSandboxAllowed(),
+  verifyMember = (baseUrl: string, organizationId: string, memberId: string) => managedDesktopPolicy(config).verifyComputerSharingMember(baseUrl, organizationId, memberId),
+  pause = (ms: number, signal: AbortSignal): Promise<void> => delay(ms, undefined, { signal, ref: false }),
 } = {}) {
   let credential: RunnerCredential | null = null;
   let authority = new AbortController();
@@ -23,7 +37,9 @@ export function createComputerSharing(config: ServerConfig, {
   let offUntil = 0;
   let revision = 0;
   let sync: ComputerSharingState["sync"] = "pending";
+  type VerifiedScope = { identity: NonNullable<ComputerSharingState["cloudChatScope"]>; current(): boolean };
   let access: { expires: number; value: Promise<ComputerRunnerAccessResponse | null> } | undefined;
+  let scopedAccess: { access: Promise<ComputerRunnerAccessResponse | null>; result: Promise<VerifiedScope | null> } | undefined;
   let retry: AbortController | undefined;
   let reporting = Promise.resolve();
   const available = async (policy: () => boolean | Promise<boolean>): Promise<ComputerSharingState["availability"]> => {
@@ -41,7 +57,36 @@ export function createComputerSharing(config: ServerConfig, {
   };
   const verifiedAvailability = () => available(() => allowed().catch(() => false));
   const admission = async () => (await verifiedAvailability()).state === "available";
-  const settings = () => readComputerSharingSettings(config);
+  async function scopeFor(current: RunnerCredential | null) {
+    if (!current || current !== credential || current !== getRunnerCredential(config) || !signedIn()) return null;
+    const claims = runnerClaims(current);
+    if (!claims) return null;
+    const report = readAccess();
+    if (scopedAccess?.access !== report) {
+      const signal = authority.signal;
+      const result = (async () => {
+        if (!await report || signal.aborted) return null;
+        const stillMember = await verifyMember(current.baseUrl, claims.o, claims.m);
+        if (!stillMember) return null;
+        const { principalId } = stillMember;
+        return {
+          identity: {
+            key: createHash("sha256").update(JSON.stringify([claims.a, claims.o, claims.m, principalId, claims.r])).digest("hex"),
+            baseUrl: current.baseUrl, organizationId: claims.o, principalId,
+          },
+          current: () => !signal.aborted && current === getRunnerCredential(config) && signedIn() && claims.e > Date.now() && stillMember.current(),
+        };
+      })().catch(() => null);
+      scopedAccess = { access: report, result };
+    }
+    const scope = await scopedAccess.result;
+    return scope?.current() ? scope : null;
+  }
+  async function settings(current: RunnerCredential | null) {
+    const scope = await scopeFor(current);
+    const value = await readComputerSharingSettings(config, scope?.identity.key);
+    return { scope: scope?.current() ? scope : null, value: scope?.current() ? value : { ...value, sources: value.sources.filter(source => !isCloudChatSource(source)) } };
+  }
   function featureOff(current: RunnerCredential) {
     if (current === credential) offUntil = Date.now() + RUNNER_FEATURE_RECHECK_MS;
   }
@@ -51,7 +96,7 @@ export function createComputerSharing(config: ServerConfig, {
     refreshIdentity();
   }
   const sandbox = createIncomingSandbox(config, { admit: admission });
-  const runner = createIncomingRunner({ sandbox, settings, available: admission, rejected, featureOff, fetch });
+  const runner = createIncomingRunner({ sandbox, settings: async current => (await settings(current)).value, available: admission, rejected, featureOff, fetch });
 
   function scheduleReport() {
     const current = credential;
@@ -68,11 +113,12 @@ export function createComputerSharing(config: ServerConfig, {
       if (!current || !isCurrent()) return;
       let wait = runnerBackoff(attempt);
       try {
-        const value = await settings();
-        if (!isCurrent()) return;
+        const { value, scope } = await settings(current);
+        if (!isCurrent() || current !== getRunnerCredential(config)) return;
         const folders = value.folders.map(({ path }) => path);
         const writableFolders = value.folders.filter(({ access }) => access === "edit").map(({ path }) => path);
-        const body: ComputerAccessReport = value.enabled ? { choice: "allow", grants: value.sources.map(source => ({ source, folders, writableFolders })) } : { choice: "off", grants: [] };
+        const sources = scope?.current() ? value.sources : value.sources.filter(source => !isCloudChatSource(source));
+        const body: ComputerAccessReport = value.enabled ? { choice: "allow", grants: sources.map(source => ({ source, folders, writableFolders })) } : { choice: "off", grants: [] };
         const result = await request("/v1/computer-runners/access", signal, { method: "PUT", body });
         if (!result || typeof result !== "object" || !("ok" in result) || result.ok !== true) throw new Error("Invalid access report reply");
         if (isCurrent()) { sync = "synced"; offUntil = 0; access = undefined; }
@@ -81,9 +127,11 @@ export function createComputerSharing(config: ServerConfig, {
         if (!isCurrent()) return;
         if (error instanceof RunnerDenError && error.credentialRejected) { rejected(current); return; }
         if (error instanceof RunnerDenError && error.featureOff) { featureOff(current); wait = RUNNER_FEATURE_RECHECK_MS; }
-        sync = error instanceof RunnerDenError && error.capabilityRequired ? "pending" : "failed";
+        const capabilityRequired = error instanceof RunnerDenError && error.capabilityRequired;
+        if (capabilityRequired) wait = RUNNER_ACCESS_CAPABILITY_RECHECK_MS;
+        sync = capabilityRequired ? "pending" : "failed";
       }
-      void delay(wait, undefined, { signal: backoff.signal, ref: false }).then(() => enqueue(attempt + 1)).catch(() => undefined);
+      void pause(wait, backoff.signal).then(() => enqueue(attempt + 1)).catch(() => undefined);
     }
     function enqueue(attempt: number) { reporting = reporting.then(() => report(attempt)).catch(() => undefined); }
     enqueue(0);
@@ -92,7 +140,10 @@ export function createComputerSharing(config: ServerConfig, {
   function refreshIdentity() {
     if (closed) return;
     const latest = getRunnerCredential(config);
-    if (latest === credential) return;
+    if (latest === credential) {
+      if (latest) scheduleReport();
+      return;
+    }
     authority.abort();
     authority = new AbortController();
     credential = latest;
@@ -121,10 +172,13 @@ export function createComputerSharing(config: ServerConfig, {
   }
 
   async function state(): Promise<ComputerSharingState> {
-    const [value, report] = await Promise.all([settings(), readAccess()]);
+    const [{ value, scope }, report] = await Promise.all([settings(credential), readAccess()]);
+    const availability = await verifiedAvailability();
+    const cloudChatScope = scope?.current() ? scope.identity : undefined;
     return {
-      settings: value, availability: await verifiedAvailability(), organizationAllows: report?.organizationAllows ?? null,
-      revokedSources: report?.grants.flatMap(({ source, revokedAt }) => revokedAt ? [{ source, revokedAt }] : []) ?? [], sync,
+      settings: cloudChatScope ? value : { ...value, sources: value.sources.filter(source => !isCloudChatSource(source)) },
+      ...(cloudChatScope ? { cloudChatScope } : {}), availability, organizationAllows: report?.organizationAllows ?? null,
+      revokedSources: report?.grants.flatMap(({ source, revokedAt }) => revokedAt && (!isCloudChatSource(source) || cloudChatScope && value.sources.some(isCloudChatSource)) ? [{ source, revokedAt }] : []) ?? [], sync,
     };
   }
 
@@ -138,7 +192,15 @@ export function createComputerSharing(config: ServerConfig, {
       refreshIdentity();
     },
     async updateSettings(input: unknown) {
-      const value = await validateComputerSharingSettings(config, input);
+      const parsed = computerSharingUpdateSchema.safeParse(input);
+      if (!parsed.success) throw new ComputerSharingSettingsError("Choose existing folders and list each folder and source only once.");
+      const { cloudChatScope, ...next } = parsed.data;
+      const scope = cloudChatScope ? await scopeFor(credential) : null;
+      const value = await validateComputerSharingSettings(config, next);
+      if (cloudChatScope) {
+        if (!scope?.current() || scope.identity.key !== cloudChatScope) throw new ComputerSharingSettingsError("The signed-in computer changed. Refresh Devices and try again.");
+        await saveCloudChatOptIn(config, scope.identity.key, value.sources.some(isCloudChatSource));
+      }
       await saveComputerSharingSettings(config, value);
       runner.update(credential);
       scheduleReport();

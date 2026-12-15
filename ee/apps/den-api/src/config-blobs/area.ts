@@ -26,6 +26,7 @@ export type ConfigAreaContext = {
   actor: ConfigActor
   deployment: ConfigDeployment
   features: FeatureMap
+  importSource?: { instanceId: string; organizationId: string; changeRequestId?: string }
 }
 
 export type ConfigItem = {
@@ -47,6 +48,7 @@ export type ConfigApplyOp =
       kind: "create"
       item: ResolvedConfigItem
       preferredId?: string
+      newlyCreatedRefPaths?: string[]
     }
   | {
       kind: "update"
@@ -63,6 +65,8 @@ export type ConfigApplyResult = {
   warnings?: string[]
   steps?: ConfigApplyStep[]
 }
+
+export class ConfigCreateSkipped extends Error {}
 
 export class ConfigApplyItemError extends Error {
   readonly failure: ConfigApplyFailure
@@ -103,7 +107,11 @@ export type ConfigArea = {
   managePermission: PermissionKey
   tables: string[]
   naturalKeys: ConfigNaturalKey[]
+  referenceKey?: (item: ConfigItem) => string | null
   assignedKeys?: boolean
+  createOnly?: boolean
+  ownsImportAlias?: boolean
+  checksOwnRefs?: boolean
   identityOnly?: (item: ConfigItem) => boolean
   similarity?: ConfigSimilarity
   secretFields: string[]

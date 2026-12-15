@@ -19,7 +19,6 @@ const COOLDOWN_MS = 3 * DAY_MS
 const USAGE_ROUTES = ["org_provider", "openwork_openrouter", "openwork_free"] as const
 const KIND = LIFECYCLE_EMAIL_KINDS.usageSpike
 const TOPIC = "usage_alerts"
-const FEATURE = "usageAlertEmails"
 
 export const USAGE_SPIKE_MULTIPLIER = 3
 export const USAGE_SPIKE_MIN_MICRO_USD = 20_000_000
@@ -128,7 +127,7 @@ function findCandidates(now: Date, budget: number) {
 }
 
 async function run({ now, budget }: LifecycleCampaignContext) {
-  if (budget <= 0 || !env.gatewayEnabled || !emailDeliveryConfigured()) return 0
+  if (budget <= 0 || env.features.deployment !== "cloud" || !env.gatewayEnabled || !emailDeliveryConfigured()) return 0
   const rows = await findCandidates(now, Math.min(100, budget * 4))
   const date = now.toISOString().slice(0, 10)
   const usageLink = new URL("/dashboard/ai-gateway?tab=overview", env.betterAuthUrl).href
@@ -149,8 +148,6 @@ async function run({ now, budget }: LifecycleCampaignContext) {
       kind: KIND,
       subjectKey: `${row.organizationId}:${date}:${row.userId}`,
       topic: TOPIC,
-      feature: FEATURE,
-      organizationId: row.organizationId,
       recipient: row.email,
       userCreatedAt: row.userCreatedAt,
       now,
@@ -175,4 +172,4 @@ async function run({ now, budget }: LifecycleCampaignContext) {
   return sent
 }
 
-export const usageSpikeCampaign: LifecycleCampaign = { kind: KIND, topic: TOPIC, feature: FEATURE, run }
+export const usageSpikeCampaign: LifecycleCampaign = { kind: KIND, topic: TOPIC, run }

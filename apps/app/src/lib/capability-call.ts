@@ -313,6 +313,30 @@ export function getCapabilityCallSentence(
   options?: { includeQuery?: boolean; connectionName?: string | null },
 ): CapabilityCallSentence {
   const toolName = part.toolName
+  if (toolName === "browser_observe") return sentence(null, "Reading the page", "Read the page", "Couldn’t read the page")
+  if (toolName === "browser_click") return sentence(null, "Selecting an item", "Selected an item", "Couldn’t select an item")
+  if (toolName === "browser_scroll") return sentence(null, "Scrolling the page", "Scrolled the page", "Couldn’t scroll the page")
+  if (toolName === "browser_open") return sentence(null, "Opening a page", "Opened a page", "Couldn’t open a page")
+  if (toolName === "browser_extract") return sentence(null, "Reading the page", "Read the page", "Couldn’t read the page")
+  if (toolName === "browser_act") return sentence(null, "Working on the page", "Worked on the page", "Couldn’t work on the page")
+  if (toolName === "browser_tabs") return sentence(null, "Checking browser tabs", "Checked browser tabs", "Couldn’t check browser tabs")
+  if (toolName === "browser_handoff") return sentence(null, "Handing the browser to you", "Handed the browser to you", "Couldn’t hand over the browser")
+  if (toolName === "computer_run") {
+    const browser = parseRecord(part.input)?.surface === "browser"
+    return browser
+      ? sentence(null, "Using the browser", "Used the browser", "Couldn’t use the browser")
+      : sentence(null, "Using the computer", "Used the computer", "Couldn’t use the computer")
+  }
+  if (toolName === "computer_script") return sentence(null, "Using the computer", "Used the computer", "Couldn’t use the computer")
+  if (toolName === "runs_on") return sentence(null, "Switching computers", "Switched computers", "Couldn’t switch computers")
+  if (toolName === "question" || toolName === "ask_without_waiting") return sentence(null, "Asking a question", "Asked a question", "Couldn’t ask a question")
+  if (toolName === "openwork_gmail_draft" || toolName === "openwork_outlook_draft") {
+    const service = toolName === "openwork_gmail_draft" ? "Gmail" : "Outlook"
+    return { service, present: `Drafting an email in ${service}`, past: `Drafted an email in ${service}`, failure: `Couldn't draft an email in ${service}` }
+  }
+  if (toolName === "use_private_values") {
+    return sentence(null, "Using private values", "Used private values", "Couldn't use private values")
+  }
   if (toolName === "openwork_drive_upload") {
     const input = parseRecord(part.input)
     const name = typeof input?.path === "string" ? input.path.split(/[\\/]/).filter(Boolean).at(-1) : null

@@ -79,6 +79,16 @@ const localView: AiSettingsViewProps = {
   autoSwitchedOff: true,
 };
 
+test("audience settings show personal sources without built-in models, unverified claims or inline disconnect", () => {
+  const markup = renderToStaticMarkup(<AiSettingsView {...localView} audience autoSwitchedOff={false}
+    connectedProviders={[...localView.connectedProviders, { id: "openwork", name: "OpenWork Models" }, { id: "openwork-free", name: "Auto" }]} />);
+  expect(markup).toContain("Add provider");
+  expect(markup).toContain("Just for me");
+  expect(markup).toContain("API key saved on this device");
+  expect(markup).toContain("Manage Test provider");
+  expect(markup).not.toMatch(/OpenWork Models|Not checked yet|Ready to use|Disconnect/);
+});
+
 test("local rejected key recovery is scoped to this runtime workspace", () => {
   const initialState = useProviderCredentialHealth.getInitialState();
   const key = credentialHealthKey("workspace-test", "provider-test");

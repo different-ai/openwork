@@ -4,6 +4,14 @@ import { denYourConnectionUrl } from "@/app/lib/den-dashboard-links";
 
 type RunReceiptState = Pick<AutomationRun, "status" | "error" | "attemptCount" | "startedAt">;
 
+export function automationAttentionHint(items: readonly { automation: { state: string; name: string; needsAttentionReason?: { message: string } | null } }[]): string | undefined {
+  const blocked = items.filter(({ automation }) => automation.state === "needs_attention");
+  if (blocked.length === 0) return undefined;
+  if (blocked.length > 1) return `${blocked.length} automations need attention`;
+  const { name, needsAttentionReason } = blocked[0].automation;
+  return `${name}: ${needsAttentionReason?.message.trim() || "Needs attention"}`;
+}
+
 type RunNotice = {
   variant: "default" | "destructive";
   title: string;

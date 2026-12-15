@@ -6,9 +6,12 @@ import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { bootDen, type Session } from "./harness.js"
 
 const BOOKING_URL = "https://book.example.test/trial"
-const den = await bootDen({ env: { DEN_SANDBOX_BOOKING_URL: BOOKING_URL } })
+const den = await bootDen({ env: {
+  DEN_DEPLOYMENT: "cloud", DEN_FEATURE_ENDED_SANDBOX_NOTICE: "", DEN_SANDBOX_BOOKING_URL: BOOKING_URL, EMAIL_URL: "", SMTP_HOST: "",
+} })
 after(() => den.close())
 const { db } = await import("../../src/db.js")
+const { env } = await import("../../src/env.js")
 const { closeExpiredSandboxes, closeSandbox, extendSandbox, startSandboxExpiryLoop } = await import("../../src/sandbox-organizations.js")
 const { isLifecycleUnsubscribed, recordLifecycleUnsubscribe } = await import("../../src/lifecycle-emails/ledger.js")
 const { sendSandboxTrialEndedEmails } = await import("../../src/lifecycle-emails/sandbox-trial-ended.js")
@@ -25,7 +28,7 @@ async function verify(...sessions: Session[]) {
     .where(inArray(AuthUserTable.id, sessions.map(session => normalizeDenTypeId("user", session.userId))))
 }
 
-async function trial(name: string, options: { enabled: boolean }) {
+async function trial(name: string) {
   const creator = await den.signUp(`${name} creator`)
   const { orgId } = await den.createOrg(creator, `${name} Labs`)
   const id = createDenTypeId("sandboxOrganization")
@@ -34,7 +37,6 @@ async function trial(name: string, options: { enabled: boolean }) {
     createdByUserId: normalizeDenTypeId("user", creator.userId), joinToken: id,
     memberLimit: 5, expiresAt: new Date(Date.now() + 24 * HOUR_MS),
   })
-  if (options.enabled) assert.equal((await den.setFeature(orgId, "endedSandboxNotice", true)).status, 200)
   await verify(creator)
   const join = async (memberName: string) => {
     const member = await den.newMember(creator, orgId, `${name} ${memberName}`)
@@ -48,8 +50,8 @@ async function trial(name: string, options: { enabled: boolean }) {
   return { id, orgId, creator, join, runOut, name: `${name} Labs` }
 }
 
-test("people who joined a trial get one email with the booking link when it runs out", async () => {
-  const sandbox = await trial("Run out", { enabled: true })
+test("Cloud members who joined a trial get one email with the booking link without enabling a feature", async () => {
+  const sandbox = await trial("Run out")
   const dana = await sandbox.join("Dana")
   const lee = await sandbox.join("Lee")
 
@@ -80,7 +82,7 @@ test("people who joined a trial get one email with the booking link when it runs
 })
 
 test("a trial that is reopened and runs out again emails again", async () => {
-  const sandbox = await trial("Renewed", { enabled: true })
+  const sandbox = await trial("Renewed")
   const dana = await sandbox.join("Dana")
   await sandbox.runOut()
   await sendSandboxTrialEndedEmails()
@@ -95,30 +97,46 @@ test("a trial that is reopened and runs out again emails again", async () => {
   assert.equal(sentTo(dana), 2)
 })
 
-test("nobody is emailed when the notice is off, the trial was closed early, it ended long ago, or they unsubscribed", async () => {
-  const off = await trial("Notice off", { enabled: false })
-  const offMember = await off.join("Dana")
-  await off.runOut()
-
-  const early = await trial("Closed early", { enabled: true })
+test("nobody is emailed when the trial was closed early, it ended long ago, or they unsubscribed", async () => {
+  const early = await trial("Closed early")
   const earlyMember = await early.join("Dana")
   assert.ok(await closeSandbox(early.id))
 
-  const old = await trial("Ended long ago", { enabled: true })
+  const old = await trial("Ended long ago")
   const oldMember = await old.join("Dana")
   await old.runOut()
   await db.update(Sandbox).set({ expiresAt: new Date(Date.now() - 80 * HOUR_MS), closedAt: new Date(Date.now() - 72 * HOUR_MS) }).where(eq(Sandbox.id, old.id))
 
-  const quiet = await trial("Unsubscribed", { enabled: true })
+  const quiet = await trial("Unsubscribed")
   const quietMember = await quiet.join("Dana")
   const heard = await quiet.join("Lee")
   await recordLifecycleUnsubscribe(quietMember.email)
   await quiet.runOut()
 
   assert.equal(await sendSandboxTrialEndedEmails(), 1)
-  assert.equal(sentTo(offMember), 0)
   assert.equal(sentTo(earlyMember), 0)
   assert.equal(sentTo(oldMember), 0)
   assert.equal(sentTo(quietMember), 0)
   assert.equal(sentTo(heard), 1)
+})
+
+test("trial-ended emails default on for self-hosted organizations and respect an explicit opt-out", async () => {
+  const deployment = env.features.deployment
+  env.features.deployment = "self_hosted"
+  try {
+    const sandbox = await trial("Self-hosted trial")
+    const member = await sandbox.join("Dana")
+    await sandbox.runOut()
+
+    const disabled = await trial("Self-hosted trial with the notice off")
+    const disabledMember = await disabled.join("Dana")
+    assert.equal((await den.setFeature(disabled.orgId, "endedSandboxNotice", false)).status, 200)
+    await disabled.runOut()
+
+    assert.equal(await sendSandboxTrialEndedEmails(), 1)
+    assert.equal(sentTo(member), 1)
+    assert.equal(sentTo(disabledMember), 0)
+  } finally {
+    env.features.deployment = deployment
+  }
 })

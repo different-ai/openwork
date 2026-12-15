@@ -87,6 +87,7 @@ export const gatewayMemberUsageResponseSchema = z.object({
   usage: gatewayMemberUsageReportSchema,
   tokenMix: z.array(gatewayMemberTokenMixSchema),
   models: z.array(gatewayMemberModelSchema),
+  providerManagedBudgets: z.array(z.object({ id: z.string().min(1), name: z.string().min(1) })).optional(),
 })
 export type GatewayMemberUsageResponse = z.infer<typeof gatewayMemberUsageResponseSchema>
 

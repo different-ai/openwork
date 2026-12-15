@@ -29,6 +29,7 @@ interface ModelSelectProps {
   openWorkModelsEntitled?: boolean;
   openWorkModelsSyncing?: boolean;
   fallbackOptions?: readonly ModelOption[];
+  cloudCatalog?: boolean;
   behaviorValue?: string | null;
   behaviorLabel?: string;
   behaviorOptions?: { value: string | null; label: string }[];
@@ -38,7 +39,31 @@ interface ModelSelectProps {
   retainedSelection?: RetainedModelSelection;
 }
 
-export function ModelSelect({ open, value, hideValue = false, onOpenChange, onChange, disabled = false, sessionId,
+export function ModelSelect(props: ModelSelectProps) {
+  return props.cloudCatalog ? <CloudModelSelect {...props} /> : <WorkspaceModelSelect {...props} />;
+}
+
+function CloudModelSelect({ open, value, onOpenChange, onChange, disabled, fallbackOptions: options = [], behaviorValue = null }: ModelSelectProps) {
+  const isMobile = useIsMobile();
+  const popup = React.useRef<HTMLDivElement>(null);
+  const search = React.useRef<HTMLInputElement>(null);
+  const selected = options.find(option => option.providerID === value.providerID && option.modelID === value.modelID);
+  return <Popover open={open} onOpenChange={onOpenChange}>
+    <PopoverTrigger type="button" disabled={disabled || !options.length} aria-label="Change model"
+      className="inline-flex h-9 min-w-0 items-center gap-1.5 px-2.5 text-sm text-muted-foreground hover:text-foreground focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">
+      <span className="max-w-56 truncate">{selected ? modelTitle(selected) : "Select model"}</span><ChevronDown className="size-3" />
+    </PopoverTrigger>
+    <PopoverContent ref={popup} tabIndex={-1} align="start" initialFocus={() => isMobile ? popup.current : search.current} data-testid="composer-model-picker" className="flex max-h-[min(var(--available-height),36rem)] w-90 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl p-0">
+      <ModelPickerPanel searchInputRef={search} options={options} current={value} behaviorValue={behaviorValue}
+        autoVisible={false} catalogState={{ state: options.length ? "ready" : "loading" }} onSelect={option => {
+          onChange({ providerID: option.providerID, modelID: option.modelID });
+          onOpenChange(false);
+        }} />
+    </PopoverContent>
+  </Popover>;
+}
+
+function WorkspaceModelSelect({ open, value, hideValue = false, onOpenChange, onChange, disabled = false, sessionId,
   openWorkModelsSyncing = false, fallbackOptions = [], behaviorValue = null, behaviorOptions = [], onBehaviorChange, onSetWorkspaceDefault, onReloadWorkspace, retainedSelection: savedSelection }: ModelSelectProps) {
   const [focusAlternative, setFocusAlternative] = React.useState(false);
   const isMobile = useIsMobile();
@@ -78,7 +103,10 @@ export function ModelSelect({ open, value, hideValue = false, onOpenChange, onCh
     if (behavior && !managesOwnBehavior(option)) onBehaviorChange?.(behavior.variant);
     onOpenChange(false);
   });
-  const openProvider = () => { onOpenChange(false); window.dispatchEvent(new Event(openProviderAuthEvent)); };
+  const openProvider = () => {
+    onOpenChange(false);
+    window.dispatchEvent(new CustomEvent(openProviderAuthEvent, { detail: { sessionId } }));
+  };
   const openSettings = () => { onOpenChange(false); openAutoProviderSettings(); };
   return <Popover open={open} onOpenChange={(next) => {
     if (!next && choice.loginOpen) return;

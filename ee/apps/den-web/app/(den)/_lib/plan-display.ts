@@ -1,11 +1,9 @@
-import type { BillingPlanSummary, BillingPlanTier } from "@openwork/types/den/billing-plans";
+import { planName, type BillingPlanSummary, type BillingPlanTier } from "@openwork/types/den/billing-plans";
 import type { DenOrgSummary } from "./den-org";
 
 export type PlanTierName = BillingPlanTier;
 
-export function planName(tier: PlanTierName): string {
-  return tier === "enterprise" ? "Enterprise" : tier === "team" ? "Team" : "Free";
-}
+export { planName };
 
 export function organizationPlanLabel(organization: Pick<DenOrgSummary, "planTier" | "isSandbox">): string | null {
   if (organization.isSandbox) return "Sandbox";

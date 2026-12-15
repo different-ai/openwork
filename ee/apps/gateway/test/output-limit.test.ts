@@ -2,6 +2,9 @@
 // the cap is lowered to the known limit, and a cap the provider still refuses is retried once.
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { brotliCompressSync, gzipSync } from "node:zlib"
+import { assertRewrittenHeaders, invalidGzipBodies, representationHeaders, withEncodingUpstream } from "./fixtures/encoding-http.js"
+import type { GatewayRequestLogRow } from "../src/request-log.js"
 import { Hono } from "hono"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import type { GatewayAccessRow } from "../src/provider-access.js"
@@ -115,8 +118,15 @@ function accessRow(limit: { context: number; output: number } | null): GatewayAc
 const OK = { id: "chatcmpl-1", object: "chat.completion", model: "acme-large", choices: [{ index: 0, message: { role: "assistant", content: "OK" }, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }
 
 /** A provider that refuses any cap above `realLimit` the way `refusal` words it. */
-function app(input: { savedLimit: number | null; realLimit: number; refusal: unknown }) {
+function app(input: {
+  savedLimit: number | null
+  realLimit: number
+  refusal: unknown
+  origin?: string
+  respond?: (target: Parameters<typeof fetch>[0], init: Parameters<typeof fetch>[1]) => Promise<Response>
+}) {
   const sent: Array<Record<string, unknown>> = []
+  const completed = Promise.withResolvers<GatewayRequestLogRow>()
   const row = accessRow(input.savedLimit === null ? null : { context: 128_000, output: input.savedLimit })
   const api = new Hono<{ Variables: InferenceAuthVariables & OrganizationVariables }>()
   api.use("*", async (c, next) => {
@@ -127,6 +137,7 @@ function app(input: { savedLimit: number | null; realLimit: number; refusal: unk
   })
   registerGatewayRoutes(api, {
     fetch: async (target, init) => {
+      if (input.respond) return input.respond(target, init)
       const body: unknown = await new Request(target, init).json()
       assert.ok(typeof body === "object" && body !== null)
       sent.push({ ...body })
@@ -134,10 +145,13 @@ function app(input: { savedLimit: number | null; realLimit: number; refusal: unk
       return typeof cap === "number" && cap > input.realLimit ? Response.json(input.refusal, { status: 400 }) : Response.json(OK)
     },
     insertRequestLog: async () => {},
-    updateRequestLog: async () => true,
+    updateRequestLog: async (log) => {
+      if (log.completed_at) completed.resolve(log)
+      return true
+    },
     reporter: { request: () => {}, handledError: () => {} },
     checkUsage: async () => null,
-    loadGatewayProvider: async () => provider,
+    loadGatewayProvider: async () => input.origin ? { ...provider, settings: { upstreamBaseUrl: `${input.origin}/v1` } } : provider,
     loadGatewayAccess: async () => [row],
     loadProviderCredential: async () => credential,
     catalog: createProviderCatalog({}),
@@ -147,7 +161,7 @@ function app(input: { savedLimit: number | null; realLimit: number; refusal: unk
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ model: "acme-large", messages: [{ role: "user", content: "hi" }], ...(maxTokens === null ? {} : { max_tokens: maxTokens }) }),
   })
-  return { sent, send }
+  return { sent, send, completed: completed.promise }
 }
 
 test("a cap above the model's saved limit is lowered before the provider sees it", async () => {
@@ -194,3 +208,129 @@ test("any other refusal reaches the caller unchanged, with no second attempt", a
   assert.deepEqual(await response.json(), refusal)
   assert.equal(sent.length, 1)
 })
+
+test("JSON errors with malformed UTF-8 still normalize reserved fields and representation headers", async () => {
+  const bytes = Buffer.concat([
+    Buffer.from('{"source":"openwork_gateway","error":{"source":"openwork_gateway","code":"openwork_gateway_fixture","type":"usage_limit_error","message":"invalid '),
+    Buffer.from([0xc3, 0x28]),
+    Buffer.from('"}}'),
+  ])
+  const { send } = app({ savedLimit: null, realLimit: 0, refusal: null, respond: async () => new Response(bytes, {
+    status: 422, headers: { ...representationHeaders, "content-type": "application/json", "retry-after": "3" },
+  }) })
+  const response = await send(null)
+  assert.equal(response.status, 422)
+  assert.deepEqual(await response.json(), {
+    error: { code: "upstream_error", type: "upstream_error", message: "invalid \ufffd(" },
+  })
+  assertRewrittenHeaders(response)
+  assert.equal(response.headers.get("retry-after"), "3")
+})
+
+test("unparsed identity error bytes preserve their original representation", async () => {
+  const bytes = new Uint8Array([0, 0xff, 0x0d, 0x0a])
+  const { send } = app({ savedLimit: null, realLimit: 0, refusal: null, respond: async () => new Response(bytes, {
+    status: 422, headers: { ...representationHeaders, "content-type": "application/octet-stream" },
+  }) })
+  const response = await send(null)
+  assert.equal(response.status, 422)
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes)
+  for (const [name, value] of Object.entries(representationHeaders)) {
+    assert.equal(response.headers.get(name), name === "content-length" ? null : value, name)
+  }
+})
+
+for (const [status, coding, compress] of [[400, "GZip", gzipSync], [422, "br", brotliCompressSync]] as const) {
+  test(`decoded ${coding} ${status} cap refusal retries through egress`, async () => {
+    const caps: number[] = []
+    await withEncodingUpstream(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(chunk)
+      const cap = JSON.parse(Buffer.concat(chunks).toString()).max_tokens
+      caps.push(cap)
+      if (cap > 16_384) res.writeHead(status, { "content-encoding": coding }).end(compress(JSON.stringify(OPENAI_REFUSAL)))
+      else res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(OK))
+    }, async (origin, fetch) => {
+      const { send } = app({ savedLimit: null, realLimit: 0, refusal: null, origin, respond: fetch })
+      const response = await send(32_000)
+      assert.equal(response.status, 200)
+      assert.deepEqual(await response.json(), OK)
+      assert.deepEqual(caps, [32_000, 16_384])
+    })
+  })
+
+  test(`unrelated plaintext ${status} refusal is rewritten without stale representation headers`, async () => {
+    for (const maxTokens of [32_000, null]) {
+      const refusal = { error: { message: "Invalid temperature." } }
+      let calls = 0
+      const { send } = app({ savedLimit: null, realLimit: 0, refusal: null, respond: async () => {
+        calls++
+        return Response.json(refusal, { status, headers: { ...representationHeaders, "retry-after": "3" } })
+      } })
+      const response = await send(maxTokens)
+      assert.equal(response.status, status)
+      assert.deepEqual(await response.json(), refusal)
+      assert.equal(response.headers.get("retry-after"), "3")
+      for (const name of Object.keys(representationHeaders)) assert.equal(response.headers.get(name), null, name)
+      assert.equal(calls, 1)
+    }
+  })
+
+  test(`no-transform ${status} cap refusal is relayed unchanged without retrying`, async () => {
+    let calls = 0
+    const body = `\n${JSON.stringify(OPENAI_REFUSAL, null, 2)}\n`
+    const headers = { ...representationHeaders, "content-type": "application/json", "content-length": String(body.length), "cache-control": "no-transform" }
+    const { send } = app({ savedLimit: null, realLimit: 0, refusal: null, respond: async () => {
+      calls++
+      return new Response(body, { status, headers })
+    } })
+    const response = await send(32_000)
+    assert.equal(response.status, status)
+    assert.equal(await response.text(), body)
+    for (const [name, value] of Object.entries(headers)) assert.equal(response.headers.get(name), value, name)
+    assert.equal(calls, 1)
+  })
+
+  test(`unreadable ${status} cap refusal returns and records a Gateway 502`, async () => {
+    for (const [label, wire] of invalidGzipBodies(JSON.stringify(OPENAI_REFUSAL))) {
+      let calls = 0
+      await withEncodingUpstream((_req, res) => {
+        calls++
+        res.writeHead(status, { "content-type": "application/json", "content-encoding": "gzip" }).end(wire)
+      }, async (origin, fetch) => {
+        const { send, completed } = app({ savedLimit: null, realLimit: 0, refusal: null, origin, respond: fetch })
+        const response = await send(32_000)
+        assert.equal(response.status, 502, label)
+        assert.equal(response.headers.get("x-openwork-request-id"), "owr_fixture")
+        assertRewrittenHeaders(response)
+        assert.equal((await response.json()).error.code, "upstream_error")
+        const log = await completed
+        assert.equal(log.outcome, "upstream_error")
+        assert.equal(log.error_code, "upstream_error_body_unavailable")
+        assert.equal(calls, 1)
+      })
+    }
+  })
+
+  test(`opaque ${status} refusal is cancelled without inspecting its apparent cap error`, async () => {
+    let calls = 0
+    let cancelled = false
+    const { send } = app({ savedLimit: null, realLimit: 0, refusal: null, respond: async () => {
+      calls++
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) { controller.enqueue(new TextEncoder().encode(JSON.stringify(OPENAI_REFUSAL))) },
+        cancel() { cancelled = true },
+      })
+      return new Response(body, { status, headers: { ...representationHeaders, "content-encoding": "x-custom", "retry-after": "3", "x-should-retry": "false" } })
+    } })
+    const response = await send(32_000)
+    assert.equal(response.status, status)
+    assert.equal((await response.json()).error.code, "upstream_error")
+    assert.equal(response.headers.get("x-openwork-request-id"), "owr_fixture")
+    assert.equal(response.headers.get("retry-after"), "3")
+    assert.equal(response.headers.get("x-should-retry"), "false")
+    for (const name of Object.keys(representationHeaders)) assert.equal(response.headers.get(name), null, name)
+    assert.equal(calls, 1)
+    assert.equal(cancelled, true)
+  })
+}

@@ -1,0 +1,152 @@
+import { OpenCodeWorkerd } from "@opencode/sdk/workerd"
+import { createBindingStore } from "./bindings.mjs"
+import { connectorPlugin } from "./connectors.mjs"
+import { chatChangePlugin, createLiveReplies } from "./changes.mjs"
+import { createConversationStore } from "./conversations.mjs"
+import { durableContextPlugin } from "./durable-context.mjs"
+import { loadModelCatalog, modelOptions, nativeModel } from "./model.mjs"
+import { createRunStore } from "./runs.mjs"
+import { skillPlugin } from "./skills.mjs"
+import { computerPlugin } from "./tools.mjs"
+
+const ownerKey = "cloud-chat:owner"
+const ownerPattern = /^[a-zA-Z0-9_-]{1,128}:[a-zA-Z0-9_-]{1,128}$/
+
+export function isChatOwner(owner) {
+  return typeof owner === "string" && ownerPattern.test(owner)
+}
+
+async function hostCatalog(storage, env, owner) {
+  if (env.OPENWORK_CHAT_CATALOG !== "1") return undefined
+  const key = `cloud-chat:host-models:${owner}`
+  let catalog
+  try {
+    catalog = await loadModelCatalog(env, owner)
+  } catch (cause) {
+    // History must survive an unavailable catalog. These IDs describe the engine's
+    // storage, not grants: Den checks current access on every inference request.
+    const saved = await storage.get(key)
+    if (!saved) throw cause
+    return { modelId: saved.modelId, models: saved.models.map(({ id, protocol }) => ({ id, name: id, protocol })) }
+  }
+  if (catalog) {
+    const snapshot = { modelId: catalog.modelId, models: catalog.models.map(({ id, protocol }) => ({ id, protocol })) }
+    if (JSON.stringify(snapshot).length < 110_000) await storage.put(key, snapshot)
+  }
+  return catalog
+}
+
+async function waitForModel(host, model) {
+  const controller = new AbortController()
+  let timer
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const cause = new Error("Cloud chat models are not ready.")
+      controller.abort(cause)
+      reject(cause)
+    }, 8_000)
+  })
+  const probe = async () => {
+    while (!controller.signal.aborted) {
+      const response = await host.fetch(new Request("https://chat.invalid/api/model", { signal: controller.signal }))
+      if (response.ok) {
+        const { data } = await response.json()
+        if (Array.isArray(data) && data.some(item =>
+          item?.enabled === true && item.id === model.id && item.providerID === model.providerID)) return
+      } else {
+        await response.body?.cancel()
+      }
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+  }
+  try {
+    await Promise.race([probe(), deadline])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// Retain exactly one SDK host per durable storage actor. HTTP frontends do not
+// own native session state or start a new SDK instance for individual requests.
+export class DurableChat {
+  #ready
+  #modelsReady
+  #locks = new Map()
+
+  constructor(ctx, env) {
+    this.ctx = ctx
+    this.env = env
+  }
+
+  #initialize(owner) {
+    this.#ready ??= this.ctx.blockConcurrencyWhile(async () => {
+      const storage = this.ctx.storage
+      const stored = await storage.get(ownerKey)
+      if (stored !== undefined && !isChatOwner(stored)) throw new Error("Invalid stored chat owner")
+      const resolved = stored ?? owner
+      if (!resolved) return null
+      if (stored === undefined) await storage.put(ownerKey, resolved)
+      const bindings = createBindingStore(this.ctx, this.env, resolved)
+      const conversations = createConversationStore(storage, resolved)
+      const runs = createRunStore(storage, resolved)
+      const live = createLiveReplies()
+      const catalog = await hostCatalog(storage, this.env, resolved)
+      const plugins = [computerPlugin(bindings)]
+      if (this.env.OPENWORK_CHAT_DEN_URL) plugins.push(connectorPlugin(this.env, resolved))
+      plugins.push(chatChangePlugin(this.env, resolved, live))
+      if (catalog) plugins.push(skillPlugin(this.env, resolved), durableContextPlugin())
+      const host = await OpenCodeWorkerd.create({ ...modelOptions(this.env, resolved, catalog), storage, plugins })
+      return { owner: resolved, bindings, conversations, runs, host, catalog, live }
+    }).then(cell => {
+      if (!cell) this.#ready = undefined
+      return cell
+    }, cause => {
+      this.#ready = undefined
+      throw cause
+    })
+    return this.#ready
+  }
+
+  async get(owner) {
+    if (!isChatOwner(owner)) return null
+    // A fetch can overlap an alarm that found this cell had never been used.
+    const cell = await this.#initialize(owner) ?? await this.#initialize(owner)
+    return cell?.owner === owner ? cell : null
+  }
+
+  async ensureModels({ host, catalog }) {
+    if (!catalog) return
+    // The native list is a snapshot and can precede provider settlement. If the
+    // wait fails, retry the readiness check, never re-create the durable host.
+    this.#modelsReady ??= waitForModel(host, nativeModel(this.env, catalog)).catch(cause => {
+      this.#modelsReady = undefined
+      throw cause
+    })
+    await this.#modelsReady
+  }
+
+  async serialize(sessionId, run) {
+    const previous = this.#locks.get(sessionId)
+    let release
+    const current = new Promise(resolve => { release = resolve })
+    this.#locks.set(sessionId, current)
+    try {
+      await previous
+      return await run()
+    } finally {
+      release()
+      if (this.#locks.get(sessionId) === current) this.#locks.delete(sessionId)
+    }
+  }
+
+  hasExecutionClaim(sessionId) {
+    return this.ctx.storage.sql.exec(
+      "SELECT id FROM session_v2 WHERE id = ? AND time_suspended IS NOT NULL", sessionId,
+    ).toArray().length > 0
+  }
+
+  async alarm() {
+    const cell = await this.#initialize()
+    await cell?.host.alarm()
+  }
+}

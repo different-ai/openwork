@@ -1,0 +1,301 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { createBindingStore } from "./bindings.mjs"
+
+const owner = "org_fixture:member_fixture"
+const session = "ses_fixture"
+const call = { tool: "read", input: { path: "/shared/notes.txt", limit: 1 } }
+const env = {
+  OPENWORK_CHAT_COMPUTER_URL: "http://127.0.0.1:1234",
+  OPENWORK_CHAT_COMPUTER_TOKEN: "test-service-token",
+}
+
+const denEnv = {
+  OPENWORK_CHAT_DEN_URL: "http://127.0.0.1:2345",
+  OPENWORK_CHAT_DEN_TOKEN: "test-den-token",
+}
+const denPath = "/v1/internal/cloud-chats"
+const registeredId = "rdv_00000000000000000000000001"
+const registeredFolder = `/shared/${"a".repeat(64)}`
+
+function memoryStorage() {
+  const data = new Map()
+  const storage = {
+    get: async key => structuredClone(data.get(key)),
+    put: async (key, value) => { data.set(key, structuredClone(value)) },
+  }
+  let tail = Promise.resolve()
+  storage.transaction = action => {
+    const result = tail.then(() => action(storage))
+    tail = result.catch(() => {})
+    return result
+  }
+  return storage
+}
+
+function fixture(t, config = env) {
+  const operations = []
+  const ctx = { storage: memoryStorage() }
+  const bridge = {
+    computers: [
+      { id: "laptop", label: "Laptop", online: true, folder: "/shared", ignored: "not public" },
+      { id: "studio", label: "Studio", online: true, folder: "/shared" },
+    ],
+    directory: () => Response.json({ computers: bridge.computers }),
+    execute: () => Response.json({ output: "note", truncated: false }),
+  }
+  const den = {
+    computers: [{ id: registeredId, label: "Registered", online: true, folder: registeredFolder, kind: "member_machine" }],
+    directory: () => Response.json({ computers: den.computers }),
+    execute: () => Response.json({ output: "registered note", truncated: false }),
+  }
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    const { pathname, origin } = new URL(url)
+    const registered = pathname.startsWith(`${denPath}/`)
+    const source = registered ? den : bridge
+    const prefix = registered ? denPath : ""
+    assert.equal(origin, registered ? denEnv.OPENWORK_CHAT_DEN_URL : env.OPENWORK_CHAT_COMPUTER_URL)
+    assert.equal(new Headers(init.headers).get("authorization"), `Bearer ${registered ? denEnv.OPENWORK_CHAT_DEN_TOKEN : env.OPENWORK_CHAT_COMPUTER_TOKEN}`)
+    assert.equal(new Headers(init.headers).get("x-openwork-chat-owner"), owner)
+    assert.equal(init.redirect, "manual")
+    operations.push({ path: pathname, method: init.method, body: init.body && JSON.parse(init.body), signal: init.signal })
+    if (pathname === `${prefix}/computers`) return source.directory()
+    assert.equal(pathname, `${prefix}/execute`)
+    return source.execute(init)
+  })
+  const open = (overrides = config) => createBindingStore(ctx, overrides, owner)
+  const store = open()
+  const select = (computerId = "laptop", revision = null) => store.set(session, { computerId, revision })
+  const executes = () => operations.filter(entry => entry.path.endsWith("/execute"))
+  return { store, operations, open, select, bridge, den, executes }
+}
+
+const changed = { status: 409, code: "binding_changed" }
+const pending = { status: 409, code: "computer_outcome_unknown" }
+const notAllowed = { status: 403, code: "computer_not_allowed" }
+
+test("an unbound chat never calls the bridge, and unbinding keeps a fresh revision", async t => {
+  const { store, operations, select, open } = fixture(t)
+  assert.deepEqual(await store.get(session), { computerId: null, revision: null, label: null, folder: null })
+  await assert.rejects(store.run(session, null, call, undefined, "unbound"), { status: 409, code: "computer_not_selected" })
+  assert.deepEqual(operations, [])
+  const selected = await select()
+  const offline = open({})
+  const cleared = await offline.set(session, { computerId: null, revision: selected.revision })
+  assert.deepEqual(await open().get(session), cleared)
+  assert.deepEqual(cleared, { computerId: null, revision: cleared.revision, label: null, folder: null })
+  assert.ok(cleared.revision)
+  assert.notEqual(cleared.revision, selected.revision)
+  await assert.rejects(select("studio", null), changed)
+  await assert.rejects(store.run(session, cleared.revision, call, undefined, "after-clear"), { code: "computer_not_selected" })
+  assert.deepEqual(operations.map(item => item.path), ["/computers"])
+})
+
+test("exact revision CAS rejects a concurrent selection after it has checked the directory", async t => {
+  const { select, store, open, bridge, operations } = fixture(t)
+  const { promise: checked, resolve: markChecked } = Promise.withResolvers()
+  const { promise: directory, resolve: release } = Promise.withResolvers()
+  const ask = bridge.directory
+  bridge.directory = () => {
+    bridge.directory = ask
+    markChecked()
+    return directory
+  }
+  const losingSelection = select("laptop")
+  await checked
+  const selected = await select("studio")
+  release(ask())
+  await assert.rejects(losingSelection, changed)
+  assert.deepEqual(await open().get(session), { computerId: "studio", revision: selected.revision, label: "Studio", folder: "/shared" })
+  const before = operations.length
+  await assert.rejects(store.run(session, null, call, undefined, "old-approval"), changed)
+  assert.equal(operations.length, before)
+  assert.deepEqual((await store.list()).computers[0], { id: "laptop", label: "Laptop", online: true, folder: "/shared" })
+})
+
+test("configuration and malformed or unauthorized directory data fail closed", async t => {
+  const { store, operations, open, select, bridge } = fixture(t)
+  for (const config of [{}, { ...env, OPENWORK_CHAT_COMPUTER_URL: "http://192.0.2.1" },
+    { ...env, OPENWORK_CHAT_COMPUTER_URL: "http://127.0.0.1@192.0.2.1" },
+    { ...env, OPENWORK_CHAT_COMPUTER_URL: "http://127.0.0.1/elsewhere" }]) {
+    await assert.rejects(open(config).list(), { status: 503 })
+  }
+  await assert.rejects(store.set(session, { computerId: "laptop" }), { status: 400 })
+  assert.deepEqual(operations, [])
+  await assert.rejects(select("other"), notAllowed)
+  bridge.computers[1].online = false
+  await assert.rejects(select("studio"), { code: "computer_offline" })
+  bridge.computers.push(bridge.computers[0])
+  await assert.rejects(store.list(), { status: 502 })
+  assert.equal((await store.get(session)).revision, null)
+})
+
+test("each run checks current access, online state and folder; the bridge can still refuse at dispatch", async t => {
+  const { select, store, bridge, executes } = fixture(t)
+  const { revision } = await select()
+  const [laptop, studio] = bridge.computers
+  bridge.computers = [studio]
+  await assert.rejects(store.run(session, revision, call, undefined, "revoked"), notAllowed)
+  bridge.computers = [laptop, studio]
+  laptop.online = false
+  await assert.rejects(store.run(session, revision, call, undefined, "offline"), { code: "computer_offline" })
+  laptop.online = true
+  laptop.folder = "/other"
+  await assert.rejects(store.run(session, revision, call, undefined, "folder"), changed)
+  assert.deepEqual(executes(), [])
+  laptop.folder = "/shared"
+  bridge.execute = () => Response.json({ error: "computer_not_allowed", message: "Grant was revoked" }, { status: 403 })
+  await assert.rejects(store.run(session, revision, call, undefined, "denied"), { ...notAllowed, message: "Grant was revoked" })
+  assert.equal(executes().length, 1)
+  assert.equal(executes()[0].body.computerId, "laptop")
+})
+
+test("a running call blocks rebinding and duplicate dispatch, and its receipt survives a new store", async t => {
+  const { select, store, open, bridge, executes } = fixture(t)
+  const { revision } = await select()
+  const { signal } = new AbortController()
+  const { promise: dispatched, resolve: started } = Promise.withResolvers()
+  const { promise: output, resolve: finish } = Promise.withResolvers()
+  bridge.execute = () => {
+    started()
+    return output
+  }
+  const first = store.run(session, revision, call, signal, "once")
+  await dispatched
+  await assert.rejects(select("studio", revision), { code: "computer_busy" })
+  await assert.rejects(open().run(session, revision, call, undefined, "once"), pending)
+  assert.deepEqual(executes(), [{ path: "/execute", method: "POST", body: {
+    sessionId: session, computerId: "laptop", revision, call, callId: "once",
+  }, signal }])
+  finish(Response.json({ output: "actual note", truncated: true }))
+  assert.equal(await first, "actual note")
+  assert.equal(await open().run(session, revision, { input: { limit: 1, path: "/shared/notes.txt" }, tool: "read" }, undefined, "once"), "actual note")
+  await assert.rejects(open().run(session, revision, { ...call, input: { path: "/shared/other" } }, undefined, "once"), {
+    status: 409, code: "computer_call_conflict",
+  })
+  bridge.computers.shift()
+  await assert.rejects(open().run(session, revision, call, undefined, "once"), notAllowed)
+  const next = await select("studio", revision)
+  await assert.rejects(open().run(session, next.revision, call, undefined, "once"), { code: "computer_call_conflict" })
+  assert.equal(executes().length, 1)
+})
+
+test("a durable pending receipt never re-sends a call with an uncertain outcome", async t => {
+  const { select, store, open, bridge, executes } = fixture(t)
+  const { revision } = await select()
+  bridge.execute = () => { throw new Error("connection reset after a possible execution") }
+  await assert.rejects(store.run(session, revision, call, undefined, "uncertain"), pending)
+  await assert.rejects(open().run(session, revision, call, undefined, "uncertain"), pending)
+  bridge.execute = () => Response.json({ output: 42 })
+  await assert.rejects(store.run(session, revision, call, undefined, "invalid-receipt"), pending)
+  await assert.rejects(open().run(session, revision, call, undefined, "invalid-receipt"), pending)
+  bridge.execute = () => Response.json({ error: "outcome_unknown", message: "May have run" }, { status: 409 })
+  await assert.rejects(store.run(session, revision, call, undefined, "unknown-receipt"), pending)
+  await assert.rejects(open().run(session, revision, call, undefined, "unknown-receipt"), pending)
+  assert.equal(executes().length, 3)
+})
+
+test("confirmed failures replay as failures and pre-dispatch cancellation makes no execution", async t => {
+  const { store, select, open, bridge, executes } = fixture(t)
+  const { revision } = await select()
+  const controller = new AbortController()
+  controller.abort()
+  await assert.rejects(store.run(session, revision, call, controller.signal, "canceled"), { status: 409, message: /canceled/ })
+  assert.deepEqual(executes(), [])
+  bridge.execute = () => Response.json({ error: "folder_read_only", message: "Folder is read-only" }, { status: 403 })
+  const expected = { status: 403, code: "folder_read_only", message: "Folder is read-only" }
+  await assert.rejects(store.run(session, revision, call, undefined, "canceled"), expected)
+  await assert.rejects(open().run(session, revision, call, undefined, "canceled"), expected)
+  assert.equal(executes().length, 1)
+})
+
+test("registered Computers merge into the directory and route with only the Den token and bound folder", async t => {
+  const { store, select, den, executes, operations, open } = fixture(t, { ...env, ...denEnv })
+  assert.deepEqual((await store.list()).computers.map(({ id }) => id), ["laptop", "studio", registeredId])
+  assert.deepEqual(await open(denEnv).list(), { computers: den.computers })
+  operations.length = 0
+  const binding = await select(registeredId)
+  assert.equal(binding.folder, registeredFolder)
+  assert.equal(await store.run(session, binding.revision, call, undefined, "registered"), "registered note")
+  assert.deepEqual(executes().map(({ path, body }) => ({ path, body })), [{ path: `${denPath}/execute`, body: {
+    sessionId: session, computerId: registeredId, revision: binding.revision, call, callId: "registered", folder: registeredFolder,
+  } }])
+  assert.ok(operations.every(({ path }) => path.startsWith(`${denPath}/`)))
+})
+
+test("a registered binding refuses changed or revoked grants and never falls back on denial or unknown outcome", async t => {
+  const { store, select, den, executes, operations, open } = fixture(t, { ...env, ...denEnv })
+  const { revision } = await select(registeredId)
+  den.computers[0].folder = `/shared/${"b".repeat(64)}`
+  await assert.rejects(store.run(session, revision, call, undefined, "changed"), changed)
+  const original = den.computers.pop()
+  await assert.rejects(store.run(session, revision, call, undefined, "revoked"), notAllowed)
+  den.computers.push({ ...original, folder: registeredFolder })
+  assert.deepEqual(executes(), [])
+  den.execute = () => Response.json({ code: "computer_not_allowed", message: "Grant was revoked" }, { status: 403 })
+  await assert.rejects(store.run(session, revision, call, undefined, "denied"), notAllowed)
+  den.execute = () => Response.json({ error: "unavailable", message: "Unconfirmed" }, { status: 503 })
+  await assert.rejects(store.run(session, revision, call, undefined, "unknown"), pending)
+  await assert.rejects(open().run(session, revision, call, undefined, "unknown"), pending)
+  assert.deepEqual(executes().map(({ path }) => path), [`${denPath}/execute`, `${denPath}/execute`])
+  assert.ok(operations.every(({ path }) => path.startsWith(`${denPath}/`)))
+})
+
+test("a registered dispatch denial is replayed without retrying or switching to another online registered Computer", async t => {
+  const { store, select, den, operations, open } = fixture(t, { ...env, ...denEnv })
+  den.computers.push({
+    ...den.computers[0], id: "rdv_00000000000000000000000002", folder: `/shared/${"b".repeat(64)}`,
+  })
+  const binding = await select(registeredId)
+  operations.length = 0
+
+  const execute = den.execute
+  const denial = { ...notAllowed, message: "Grant was revoked at dispatch" }
+  den.execute = () => Response.json({ code: denial.code, message: denial.message }, { status: denial.status })
+  await assert.rejects(store.run(session, binding.revision, call, undefined, "denied-once"), denial)
+  den.execute = execute
+  await assert.rejects(open().run(session, binding.revision, call, undefined, "denied-once"), denial)
+
+  assert.deepEqual(await open().get(session), binding)
+  assert.deepEqual(operations.map(({ path, method, body }) => ({ path, method, body })), [
+    { path: `${denPath}/computers`, method: "GET", body: undefined },
+    { path: `${denPath}/execute`, method: "POST", body: {
+      sessionId: session, computerId: registeredId, revision: binding.revision, call, callId: "denied-once", folder: registeredFolder,
+    } },
+    { path: `${denPath}/computers`, method: "GET", body: undefined },
+  ])
+})
+
+test("only Den can supply registered targets and its credentials are never routed to a non-loopback origin", async t => {
+  const { bridge, den, store, operations, open } = fixture(t, { ...env, ...denEnv })
+  await assert.rejects(open({ ...denEnv, OPENWORK_CHAT_DEN_URL: "http://127.0.0.1@192.0.2.1" }).list(), { status: 503 })
+  assert.deepEqual(operations, [])
+  den.computers[0].folder = "/private/host/folder"
+  await assert.rejects(store.list(), { status: 502 })
+  den.computers[0].folder = registeredFolder
+  bridge.computers.push(den.computers[0])
+  await assert.rejects(store.list(), { status: 502 })
+  assert.equal(operations.some(({ method }) => method !== "GET"), false)
+})
+
+test("a registered test Computer reads a real shared file under explicit Den consent", {
+  skip: process.env.OPENWORK_CHAT_REGISTERED_LIVE !== "1", timeout: 120_000,
+}, async t => {
+  const { startLocalCloud } = await import("./local.mjs")
+  const { registeredTestNote } = await import("./local-registered.mjs")
+  const cloud = await startLocalCloud({ web: false, registeredTestComputer: true })
+  t.after(() => cloud.close())
+  const bindings = createBindingStore({ storage: memoryStorage() }, {
+    OPENWORK_CHAT_DEN_URL: cloud.denUrl,
+    OPENWORK_CHAT_DEN_TOKEN: process.env.OPENWORK_CHAT_DEN_TOKEN,
+  }, `${cloud.orgId}:${cloud.owner.userId}`)
+  const sessionId = "ses_registeredfixture"
+  const { computers } = await bindings.list()
+  assert.deepEqual(computers.map(({ id }) => id), [cloud.registered.id])
+  const { revision } = await bindings.set(sessionId, { computerId: cloud.registered.id, revision: null })
+  await assert.rejects(bindings.run(sessionId, revision, {
+    tool: "write", input: { path: "/shared/notes.txt", content: "must not be written" },
+  }, undefined, "write-denied"), { status: 403, code: "folder_read_only" })
+  const output = await bindings.run(sessionId, revision, call, undefined, "read-consented")
+  assert.ok(output.includes(registeredTestNote))
+})

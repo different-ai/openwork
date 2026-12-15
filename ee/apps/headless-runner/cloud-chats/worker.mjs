@@ -1,0 +1,531 @@
+import { prepareNativeFiles, readNativeAttachment, writeOriginals } from "./attachments.mjs"
+import { callbackHeaders } from "./den-callback.mjs"
+import { DurableChat, isChatOwner } from "./durable-chat.mjs"
+import { nativeModel } from "./model.mjs"
+
+const sessionPattern = /^ses_[a-zA-Z0-9]{1,236}$/
+const messagePattern = /^msg_[a-zA-Z0-9_-]{1,236}$/
+const liveCursorPattern = /^[a-zA-Z0-9_-]{1,80}$/
+const encoder = new TextEncoder()
+const maxBodyBytes = 512 * 1024
+const maxPromptBodyBytes = 30 * 1024 * 1024
+
+function error(status, code, message) {
+  return Response.json({ error: code, message }, { status })
+}
+
+const unauthorized = () => error(401, "unauthorized", "Cloud chat requires service authentication.")
+const notFound = () => error(404, "not_found", "Cloud chat route or session not found.")
+const unavailable = () => error(503, "chat_cell_unavailable", "Cloud chat is temporarily unavailable.")
+const alreadyPresent = () => Response.json({ alreadyPresent: true })
+const outcomeUnknown = () => error(409, "cloud_run_outcome_unknown", "Cloud chat did not confirm this turn. It may have started and will not be sent again.")
+
+async function authorizedOwner(request, env) {
+  const token = env.OPENWORK_CHAT_CELL_TOKEN
+  const value = request.headers.get("authorization")
+  const owner = request.headers.get("x-openwork-chat-owner")
+  if (!value?.startsWith("Bearer ") || !isChatOwner(owner)) return null
+  const digest = env.OPENWORK_CHAT_CELL_DIGEST
+  if (digest && (token || !/^[0-9a-f]{64}$/.test(digest) || !env.OPENWORK_CHAT_ORG_ID || owner.split(":")[0] !== env.OPENWORK_CHAT_ORG_ID)) return null
+  if (!digest && !token) return null
+  const received = await crypto.subtle.digest("SHA-256", encoder.encode(value.slice(7)))
+  const expected = digest ? Uint8Array.from(digest.match(/../g), byte => parseInt(byte, 16))
+    : await crypto.subtle.digest("SHA-256", encoder.encode(token))
+  return crypto.subtle.timingSafeEqual(received, expected) ? owner : null
+}
+
+function routeFor(path, method) {
+  if (path === "/computers" && method === "GET") return { kind: "computers" }
+  const file = /^\/files\/([^/]+)\/([^/]+)\/(\d|1\d)$/.exec(path)
+  if (method === "GET" && file && sessionPattern.test(file[1]) && messagePattern.test(file[2])) {
+    return { kind: "file", sessionId: file[1], messageId: file[2], index: Number(file[3]) }
+  }
+  const runs = /^\/runs\/([^/]+)$/.exec(path)
+  if (runs && sessionPattern.test(runs[1]) && method === "GET") return { kind: "runs", sessionId: runs[1] }
+  const live = /^\/live\/([^/]+)$/.exec(path)
+  if (live && sessionPattern.test(live[1]) && method === "GET") return { kind: "live", sessionId: live[1], query: ["cursor"] }
+  const binding = /^\/binding\/([^/]+)$/.exec(path)
+  if (binding && sessionPattern.test(binding[1]) && (method === "GET" || method === "PUT")) {
+    return { kind: "binding", sessionId: binding[1] }
+  }
+  if (method === "GET" && ["/api/model", "/api/model/default"].includes(path)) return { kind: "native", view: "model" }
+  if (method === "GET" && ["/api/info", "/api/session/active"].includes(path)) return { kind: "native" }
+  if (path === "/api/session") {
+    if (method === "GET") return { kind: "native", view: "session", query: ["limit", "cursor", "parentID", "archived"] }
+    if (method === "POST") return { kind: "create", view: "session" }
+  }
+  const session = /^\/api\/session\/([^/]+)(.*)$/.exec(path)
+  if (!session || !sessionPattern.test(session[1])) return null
+  const [, sessionId, suffix] = session
+  if (method === "GET") {
+    if (suffix === "/message") return { kind: "native", view: "message", query: ["limit", "cursor", "order", "type"] }
+    if (/^\/message\/[a-zA-Z0-9_-]{1,240}$/.test(suffix)) return { kind: "native", view: "message" }
+    if (suffix === "/inbox") return { kind: "native", view: "inbox" }
+    if (suffix === "") return { kind: "native", view: "session" }
+    if (["/permission", "/form"].includes(suffix) ||
+      /^\/(permission|form)\/[a-zA-Z0-9_-]{1,240}$/.test(suffix)) return { kind: "native" }
+  }
+  if (method === "POST") {
+    if (suffix === "/prompt") return { kind: "prompt", sessionId }
+    if (suffix === "/model") return { kind: "model", sessionId }
+    if (suffix === "/interrupt") return { kind: "interrupt", sessionId }
+    if (/^\/permission\/[a-zA-Z0-9_-]{1,240}\/reply$/.test(suffix)) return { kind: "permissionReply" }
+    if (/^\/form\/[a-zA-Z0-9_-]{1,240}\/reply$/.test(suffix)) return { kind: "formReply" }
+  }
+  if (method === "DELETE") {
+    if (/^\/form\/[a-zA-Z0-9_-]{1,240}$/.test(suffix)) return { kind: "native" }
+    if (suffix.startsWith("/inbox/") && messagePattern.test(suffix.slice(7))) {
+      return { kind: "inboxCancel", sessionId, messageId: suffix.slice(7) }
+    }
+  }
+  return null
+}
+
+function nativeRequest(path, method = "GET", query = "", body) {
+  const headers = new Headers({ accept: "application/json" })
+  if (body !== undefined) headers.set("content-type", "application/json")
+  if (method === "GET" && /\/(?:inbox|message(?:\/[^/]+)?)$/.test(path)) {
+    headers.set("x-opencode-capabilities", "experimental-media-uri")
+  }
+  return new Request(`https://chat.invalid${path}${query}`, {
+    method,
+    headers,
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  })
+}
+
+async function nativeData(host, path, shape, missing = false) {
+  const response = await host.fetch(nativeRequest(path))
+  if (missing && response.status === 404) {
+    await response.body?.cancel()
+    return null
+  }
+  if (!response.ok) {
+    await response.body?.cancel()
+    throw new Error("Cloud chat state is unavailable.")
+  }
+  const payload = await response.json()
+  const data = payload?.data
+  if (!data || typeof data !== "object" || Array.isArray(data) !== (shape === "list")) {
+    throw new Error("Invalid Cloud chat state.")
+  }
+  return data
+}
+
+async function transcriptOutcome(host, path, messageId) {
+  const seen = new Set()
+  let query = "?limit=100&order=desc"
+  let outcome
+  for (;;) {
+    const response = await host.fetch(nativeRequest(`${path}/message`, "GET", query))
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new Error("Cloud chat transcript is unavailable.")
+    }
+    const { data, cursor } = await response.json()
+    if (!Array.isArray(data)) throw new Error("Invalid Cloud chat transcript.")
+    for (const message of data) {
+      if (message.type === "user") return message.id === messageId ? outcome : undefined
+      if (message.type === "idle" && outcome === undefined) {
+        if (message.outcome === "succeeded") outcome = "completed"
+        if (message.outcome === "failed") outcome = "failed"
+        if (message.outcome === "interrupted") outcome = "cancelled"
+      }
+    }
+    const next = cursor?.next
+    if (!next || !data.length) return undefined
+    if (seen.has(next)) throw new Error("Invalid Cloud chat transcript cursor.")
+    seen.add(next)
+    query = `?limit=100&cursor=${encodeURIComponent(next)}`
+  }
+}
+
+function invalidBody() {
+  return Object.assign(new Error("Invalid Cloud chat request body."), { status: 400 })
+}
+
+function isRevision(value) {
+  return value === null || (typeof value === "string" && value.length > 0 && value.length <= 240)
+}
+
+async function jsonBody(request, fields, limit = maxBodyBytes) {
+  const reader = request.body?.getReader()
+  if (!reader) throw invalidBody()
+  let bytes = 0
+  let text = ""
+  const decoder = new TextDecoder("utf-8", { fatal: true })
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      bytes += value.byteLength
+      if (bytes > limit) {
+        await reader.cancel()
+        throw Object.assign(new Error("Cloud chat request is too large."), { status: 413 })
+      }
+      text += decoder.decode(value, { stream: true })
+    }
+    const body = JSON.parse(text + decoder.decode())
+    if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => !fields.includes(key))) throw invalidBody()
+    return body
+  } catch (cause) {
+    throw cause?.status === 413 ? cause : invalidBody()
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+function invalidModel() {
+  return Object.assign(new Error("That model is not available for Cloud chats."), { status: 400, code: "model_not_available" })
+}
+
+function isModelId(id) {
+  return typeof id === "string" && !!id && id.length <= 240 && id.trim() === id
+}
+
+function selectedModel(value, env, catalog, creating = false) {
+  if (value !== undefined && (value?.providerID !== "openwork" || !isModelId(value.id) ||
+    Object.keys(value).some(key => key !== "providerID" && key !== "id"))) throw invalidModel()
+  // The existing Den thread client populates create with the deployment default.
+  const id = creating && value?.id === env.OPENWORK_CHAT_MODEL_ID?.trim() ? undefined : value?.id
+  return nativeModel(env, catalog, id)
+}
+
+async function currentCloudContext(env, owner) {
+  const headers = callbackHeaders(env, owner)
+  if (!headers) throw new Error("Cloud chat context is not configured.")
+  const endpoint = new URL("/v1/internal/cloud-chats/context", env.OPENWORK_CHAT_DEN_URL)
+  const response = await fetch(endpoint, {
+    method: "GET", headers: { ...headers, accept: "application/json" },
+    redirect: "manual", signal: AbortSignal.timeout(8_000),
+  })
+  if (!response.ok) {
+    await response.body?.cancel()
+    throw new Error("Cloud chat context is unavailable.")
+  }
+  const { context } = await jsonBody(response, ["context"]).catch(() => ({}))
+  if (typeof context !== "string") throw new Error("Invalid Cloud chat context.")
+  return context
+}
+
+function publicModel(model) {
+  if (["openwork-responses", "openwork-anthropic", "openwork-google"].includes(model?.providerID)) {
+    model.providerID = "openwork"
+  }
+}
+
+async function publicNativeResponse(response, view) {
+  if (!response.body || !/^application\/json\b/i.test(response.headers.get("content-type") ?? "")) return response
+  // Native views can nest metadata, e.g. the inbox embeds the prompt payload.
+  const payload = JSON.parse(await response.text(), (key, value) =>
+    key === "openworkPromptContext" || key === "openworkServerContext" ? undefined : value)
+  if (response.ok && view) {
+    const items = Array.isArray(payload?.data) ? payload.data : [payload?.data]
+    for (const item of items) {
+      if (!item) continue
+      if (view === "model") publicModel(item)
+      if (view === "session" || view === "message") publicModel(item.model)
+      if (view === "message" && item.type === "model-switched") publicModel(item.previous)
+    }
+  }
+  return Response.json(payload, { status: response.status, headers: { "cache-control": "no-store" } })
+}
+
+export class ChatCell {
+  #chat
+
+  constructor(ctx, env) {
+    this.ctx = ctx
+    this.env = env
+    this.#chat = new DurableChat(ctx, env)
+  }
+
+  async #nativeState(host, sessionId) {
+    const path = `/api/session/${sessionId}`
+    const [inbox, permissions, forms] = await Promise.all([
+      nativeData(host, `${path}/inbox`, "list"),
+      nativeData(host, `${path}/permission`, "list"),
+      nativeData(host, `${path}/form`, "list"),
+    ])
+    const active = await nativeData(host, "/api/session/active", "record")
+    const running = active[sessionId]?.type === "running" || this.#chat.hasExecutionClaim(sessionId)
+    return { inbox, running, waiting: permissions.length > 0 || forms.length > 0 }
+  }
+
+  async #reconcile({ host, runs }, sessionId, state) {
+    const run = await runs.active(sessionId)
+    if (!run) return null
+    const { inbox, running, waiting } = state ?? await this.#nativeState(host, sessionId)
+    const status = waiting ? "waiting" : running ? "running" : inbox.some(item => item.id === run.messageId) ? "queued"
+      : (await transcriptOutcome(host, `/api/session/${sessionId}`, run.messageId)) ?? "unknown"
+    if (status === "unknown" && !inbox.length) {
+      // A persisted receipt can precede enqueue. Only release its slot after both
+      // the transcript and a second native state snapshot rule out active work.
+      const message = await nativeData(host, `/api/session/${sessionId}/message/${run.messageId}`, "record", true)
+      if (!message) {
+        const latest = await this.#nativeState(host, sessionId)
+        if (!latest.running && !latest.waiting && !latest.inbox.length) return runs.recoverIdle(sessionId, run.messageId)
+      }
+    }
+    return status === run.status ? run : runs.transition(sessionId, run.messageId, status)
+  }
+
+  async #changeBinding(cell, sessionId, selection) {
+    const state = await this.#nativeState(cell.host, sessionId)
+    await this.#reconcile(cell, sessionId, state)
+    if (state.running || state.waiting || state.inbox.length || await cell.runs.active(sessionId)) {
+      return error(409, "computer_busy", "Wait for the current turn to finish before changing computers.")
+    }
+    return Response.json(await cell.bindings.set(sessionId, selection))
+  }
+
+  async #changeModel(cell, sessionId, model) {
+    const path = `/api/session/${sessionId}`
+    const session = await nativeData(cell.host, path, "record", true)
+    if (session?.id !== sessionId || session.parentID != null) return notFound()
+    if (session.model?.id === model.id && session.model.providerID === model.providerID) return new Response(null, { status: 204 })
+    const state = await this.#nativeState(cell.host, sessionId)
+    await this.#reconcile(cell, sessionId, state)
+    if (state.running || state.waiting || state.inbox.length || await cell.runs.active(sessionId)) {
+      return error(409, "cloud_run_busy", "Wait for the current turn to finish before changing models.")
+    }
+    await this.#chat.ensureModels(cell)
+    return publicNativeResponse(await cell.host.fetch(nativeRequest(`${path}/model`, "POST", "", { model })), cell.catalog ? "session" : undefined)
+  }
+
+  async #prompt(cell, sessionId, { id, text, expectedBindingRevision, files, agent, documentText, promptContext, modelId }, attachments) {
+    const { bindings, catalog, conversations, host, runs, owner } = cell
+    const path = `/api/session/${sessionId}`
+    const session = await nativeData(host, path, "record", true)
+    if (session?.id !== sessionId || session.parentID != null) return notFound()
+    const existing = id === undefined ? null : await runs.get(sessionId, id)
+    const conversation = await conversations.ensure(sessionId)
+    const turn = { conversation, messageId: id, prompt: text, files, agent, promptContext, modelId }
+    if (existing) {
+      await runs.admit(turn)
+      if (["completed", "cancelled"].includes(existing.status)) return alreadyPresent()
+    }
+
+    const state = await this.#nativeState(host, sessionId)
+    if (id !== undefined) {
+      const inboxItem = state.inbox.find(item => item.id === id)
+      const message = inboxItem ?? await nativeData(host, `${path}/message/${id}`, "record", true)
+      if (message) {
+        const original = inboxItem ? message.payload : message
+        // Older text-only sends can be matched by text. Their native message
+        // does not prove a match for newer request options.
+        if (message.id !== id || message.type !== "user" || (!existing && (
+          files !== undefined || agent !== undefined || promptContext !== undefined || modelId !== undefined ||
+          original?.files?.length || original?.text !== text
+        ))) {
+          return error(409, "cloud_run_message_conflict", "This message ID belongs to a different Cloud run request.")
+        }
+        return alreadyPresent()
+      }
+      if (existing) return outcomeUnknown()
+    }
+
+    await this.#reconcile(cell, sessionId, state)
+    if (state.running || state.waiting || state.inbox.length || await runs.active(sessionId)) {
+      return error(409, "cloud_run_busy", "Wait for the current turn to finish before sending another message.")
+    }
+    const binding = await bindings.get(sessionId)
+    if (expectedBindingRevision !== undefined && expectedBindingRevision !== binding.revision) {
+      return error(409, "binding_changed", "The Computer selection changed. Refresh and try again.")
+    }
+    if (modelId !== undefined && !catalog) throw invalidModel()
+    // Den only substitutes the configured default with a member alias for the
+    // same underlying model. Translate that legacy default, never an explicit
+    // selection or another unavailable session model.
+    const storedModel = session.model
+    const legacyDefault = catalog && storedModel?.providerID === "openwork" &&
+      storedModel.id === this.env.OPENWORK_CHAT_MODEL_ID?.trim() && !catalog.models.some(({ id }) => id === storedModel.id)
+    const model = catalog ? nativeModel(this.env, catalog, modelId ?? (legacyDefault ? undefined : storedModel?.id)) : undefined
+    await this.#chat.ensureModels(cell)
+    const cloudContext = catalog ? await currentCloudContext(this.env, owner) : undefined
+    const context = [promptContext, documentText].filter(Boolean).join("\n\n")
+    const metadata = context || cloudContext || attachments.manifest ? {
+      openworkPromptContext: context || undefined,
+      openworkServerContext: cloudContext || undefined,
+      openworkStoredFiles: attachments.manifest,
+    } : undefined
+    const forward = () => host.fetch(nativeRequest(`${path}/prompt`, "POST", "", { id, text, files: attachments.inline, metadata }))
+    const configure = async () => {
+      if (agent !== undefined && (session.agent ?? "build") !== agent) {
+        const response = await host.fetch(nativeRequest(`${path}/agent`, "POST", "", { agent }))
+        await response.body?.cancel()
+        if (!response.ok) return false
+      }
+      if (model && (session.model?.id !== model.id || session.model?.providerID !== model.providerID)) {
+        const response = await host.fetch(nativeRequest(`${path}/model`, "POST", "", { model }))
+        await response.body?.cancel()
+        if (!response.ok) return false
+      }
+      return true
+    }
+    if (id === undefined) {
+      if (!await configure()) return unavailable()
+      const response = await forward()
+      if (metadata && !response.ok) {
+        await response.body?.cancel()
+        return response.status >= 400 && response.status < 500
+          ? error(response.status, "chat_request_refused", "Cloud chat could not accept this turn.") : unavailable()
+      }
+      return publicNativeResponse(response)
+    }
+    const admitted = await runs.admit({ ...turn, binding })
+    if (admitted.duplicate) return outcomeUnknown()
+    try {
+      await writeOriginals(this.ctx.storage, sessionId, id, attachments.originals)
+      if (!await configure()) {
+        await runs.transition(sessionId, id, "failed")
+        return unavailable()
+      }
+    } catch {
+      await runs.transition(sessionId, id, "failed")
+      return unavailable()
+    }
+    try {
+      if (!await runs.beginDispatch(sessionId, id)) return outcomeUnknown()
+      const response = await forward()
+      if (!response.ok) {
+        const status = response.status >= 400 && response.status < 500 ? "failed" : "unknown"
+        await runs.transition(sessionId, id, status)
+        if (!attachments.inline && !metadata) return await publicNativeResponse(response)
+        await response.body?.cancel()
+        if (response.status === 409) return error(409, "cloud_run_message_conflict", "This message ID belongs to a different Cloud run request.")
+        if (!attachments.inline) {
+          return status === "failed" ? error(response.status, "chat_request_refused", "Cloud chat could not accept this turn.") : unavailable()
+        }
+        return status === "failed" ? error(response.status, "chat_request_refused", "Cloud chat could not accept the files.") : error(503, "native_files_failed", "Cloud chat could not confirm the files.")
+      }
+      if (!attachments.inline && !metadata) return await publicNativeResponse(response)
+      const { data } = await response.json()
+      if (data?.id !== id || data.sessionID !== sessionId) throw new Error("Invalid Cloud prompt receipt.")
+      return Response.json({ data: { id, sessionID: sessionId } }, { status: response.status })
+    } catch {
+      await runs.transition(sessionId, id, "unknown")
+      return outcomeUnknown()
+    }
+  }
+
+  async fetch(request) {
+    const owner = await authorizedOwner(request, this.env)
+    if (!owner) return unauthorized()
+    const url = new URL(request.url)
+    const method = request.method
+    const route = routeFor(url.pathname, method)
+    if (!route) return notFound()
+    const seen = new Set()
+    for (const [key] of url.searchParams) {
+      if (!route.query?.includes(key) || seen.has(key)) return error(400, "invalid_query", "Invalid Cloud chat query.")
+      seen.add(key)
+    }
+    const cursor = url.searchParams.get("cursor") ?? "0"
+    if (route.kind === "live" && !liveCursorPattern.test(cursor)) return error(400, "invalid_query", "Invalid Cloud chat query.")
+
+    try {
+      const cell = await this.#chat.get(owner)
+      if (!cell) return unauthorized()
+      const { host, bindings, catalog, conversations, runs } = cell
+      const { kind, sessionId, view } = route
+      if (view === "model") await this.#chat.ensureModels(cell)
+      if (kind === "computers") return Response.json(await bindings.list())
+      if (["binding", "file", "runs", "live"].includes(kind)) {
+        const session = await nativeData(host, `/api/session/${sessionId}`, "record", true)
+        if (session?.id !== sessionId || session.parentID != null) return notFound()
+      }
+      if (kind === "live") {
+        return Response.json(await cell.live.read(sessionId, cursor, request.signal), { headers: { "cache-control": "no-store" } })
+      }
+      if (kind === "file") return await readNativeAttachment(host, sessionId, route.messageId, route.index, this.ctx.storage)
+      if (kind === "runs") {
+        return await this.#chat.serialize(sessionId, async () => {
+          const conversation = await conversations.ensure(sessionId)
+          await this.#reconcile(cell, sessionId)
+          return Response.json({ conversation, ...await runs.list(sessionId) })
+        })
+      }
+      if (kind === "binding") {
+        if (method === "GET") return Response.json(await bindings.get(sessionId))
+        const selection = await jsonBody(request, ["computerId", "revision"])
+        if (!isRevision(selection.computerId) || !isRevision(selection.revision)) throw invalidBody()
+        return await this.#chat.serialize(sessionId, () => this.#changeBinding(cell, sessionId, selection))
+      }
+      if (kind === "prompt") {
+        const body = await jsonBody(request, ["id", "text", "expectedBindingRevision", "files", "agent", "documentText", "promptContext", "modelId"], maxPromptBodyBytes)
+        if (body.modelId !== undefined && (!body.id || !isModelId(body.modelId))) throw invalidBody()
+        if (body.promptContext !== undefined && (!body.id || typeof body.promptContext !== "string" || body.promptContext.length > 100_000)) throw invalidBody()
+        if (body.documentText !== undefined && (!body.files?.length || typeof body.documentText !== "string" || body.documentText.length > 320_000)) throw invalidBody()
+        if (typeof body.text !== "string" || !body.text.trim() || body.text.length > 100_000 ||
+          (body.id !== undefined && (typeof body.id !== "string" || !messagePattern.test(body.id))) ||
+          (body.expectedBindingRevision !== undefined && !isRevision(body.expectedBindingRevision)) ||
+          (body.agent !== undefined && body.agent !== "build" && body.agent !== "plan") ||
+          (body.id === undefined && (body.files !== undefined || body.agent !== undefined))) throw invalidBody()
+        const attachments = prepareNativeFiles(body.files)
+        return await this.#chat.serialize(sessionId, () => this.#prompt(cell, sessionId, body, attachments))
+      }
+
+      let body
+      if (kind === "create") {
+        body = await jsonBody(request, ["id", "title", "metadata", "model"])
+        if (body.id !== undefined && (typeof body.id !== "string" || !sessionPattern.test(body.id))) throw invalidBody()
+        body.model = selectedModel(body.model, this.env, catalog, true)
+        await this.#chat.ensureModels(cell)
+      } else if (kind === "model") {
+        body = await jsonBody(request, ["model"])
+        const model = selectedModel(body.model, this.env, catalog)
+        return await this.#chat.serialize(sessionId, () => this.#changeModel(cell, sessionId, model))
+      } else if (kind === "formReply") {
+        body = await jsonBody(request, ["answer"])
+      } else if (kind === "permissionReply") {
+        const reply = await jsonBody(request, ["decision", "reply"])
+        if (!["once", "reject"].includes(reply.decision) || (reply.reply !== undefined && reply.reply !== reply.decision)) throw invalidBody()
+        body = reply.decision === "reject"
+          ? { decision: "reject", message: "The user rejected this tool call. Do not retry it or use another computer." }
+          : { decision: "once" }
+      }
+      const forward = () => host.fetch(nativeRequest(url.pathname, method, url.search, body))
+      if (kind === "create") {
+        const response = await forward()
+        if (response.ok) {
+          const { data } = await response.clone().json()
+          if (!sessionPattern.test(data?.id ?? "") || data.parentID != null) return unavailable()
+          await conversations.ensure(data.id)
+        }
+        return await publicNativeResponse(response, catalog ? view : undefined)
+      }
+      if (kind === "inboxCancel") {
+        return await this.#chat.serialize(sessionId, async () => {
+          const response = await forward()
+          if (response.ok) await runs.transition(sessionId, route.messageId, "cancelled")
+          return publicNativeResponse(response)
+        })
+      }
+      return await publicNativeResponse(await forward(), catalog ? view : undefined)
+    } catch (cause) {
+      return Number.isInteger(cause?.status) && cause.status >= 400 && cause.status < 500
+        ? error(cause.status, cause.code ?? "chat_request_refused", cause.message)
+        : unavailable()
+    }
+  }
+
+  async alarm() {
+    await this.#chat.alarm()
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const { pathname, search } = new URL(request.url)
+    if (request.method === "GET" && pathname === "/health" && !search) return Response.json({ ok: true })
+    const owner = await authorizedOwner(request, env)
+    if (!owner) return unauthorized()
+    if (!routeFor(pathname, request.method)) return notFound()
+    try {
+      return await env.CHATS.get(env.CHATS.idFromName(owner)).fetch(request)
+    } catch {
+      return unavailable()
+    }
+  },
+}

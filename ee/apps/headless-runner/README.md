@@ -267,8 +267,9 @@ Saved steps are generally available; there is no organization rollout switch. De
 The runner has a second engine next to the loop described above, built on
 [`@earendil-works/pi-durable`](https://github.com/earendil-works/pi/tree/main/packages/durable) 1.8.0, which its
 authors mark experimental. A session uses it when its creator sends `engine: "pi-durable"` with
-`profile: "agent_chat"`. Every other session uses the default engine. Den sends the field for Personal Agent chats
-only when the `runnerDurableEngine` feature is on ([feature notes](../../../docs/features/runner-durable-engine/README.md)).
+`profile: "agent_chat"`. Every other session uses the default engine. Cloud Den sends the preference for Personal
+Agent standing chats wherever `personalAgents` is enabled, without a separate rollout control. Self-hosted feature
+configuration is unchanged ([feature notes](../../../docs/features/runner-durable-engine/README.md)).
 
 - **Choosing it.** `engine` is a preference for a new session or one with no turns yet. A session that has turns
   keeps the engine it was created with whatever a later `PUT` says, and a `PUT` without the field keeps the stored

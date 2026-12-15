@@ -13,7 +13,7 @@ after(async () => {
   if (readClient && readClient !== client && "end" in readClient && typeof readClient.end === "function") await readClient.end()
 })
 
-const { vertexOAuthScope, vertexGrantMatches } = await import("@openwork/types/den/inference")
+const { vertexOAuthScope, vertexGrantMatches, vertexScopeSetting, gatewayProviderSettingsSchema } = await import("@openwork/types/den/inference")
 const authorize = { clientId: "client", redirectUri: "https://example.test/callback", state: "state", codeChallenge: "challenge", nonce: "nonce" }
 const tokens = { access_token: "access", refresh_token: "refresh", id_token: "identity", token_type: "Bearer", expires_in: 3600 }
 const cloud = "openid email https://www.googleapis.com/auth/cloud-platform"
@@ -46,4 +46,13 @@ test("Vertex member consent requests only the Vertex AI scope once the organizat
   assert.equal(vertexGrantMatches(settings, cloud), false)
   assert.equal(vertexGrantMatches(settings, null), false)
   assert.equal(vertexGrantMatches(settings, vertex + " https://www.googleapis.com/auth/cloud-platform"), false)
+})
+
+test("a Vertex provider's own scope choice is read from its settings, and a provider without one follows its organization", () => {
+  assert.equal(vertexScopeSetting({ googleScope: "vertex-ai" }), true)
+  assert.equal(vertexScopeSetting({ googleScope: "cloud-platform" }), false)
+  assert.equal(vertexScopeSetting({ project: "sample-project" }), undefined)
+  assert.equal(vertexScopeSetting({ googleScope: "other" }), undefined)
+  assert.equal(gatewayProviderSettingsSchema.safeParse({ googleScope: "cloud-platform" }).success, true)
+  assert.equal(gatewayProviderSettingsSchema.safeParse({ googleScope: "other" }).success, false)
 })

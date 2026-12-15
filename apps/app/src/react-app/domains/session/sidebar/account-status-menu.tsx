@@ -9,6 +9,7 @@ import {
   KeyRound,
   LogOut,
   MessageCircleMore,
+  Monitor,
   MoreHorizontal,
   Settings,
   Sparkles,
@@ -187,6 +188,7 @@ export type AccountStatusMenuProps = {
   openworkServerStatus: OpenworkServerStatus;
   developerMode: boolean;
   showConnectionStatus: boolean;
+  showWorkspaceStatus?: boolean;
   providerConnectedIds: string[];
   mcpConnectedCount: number;
   reloadBusy?: boolean;
@@ -194,6 +196,8 @@ export type AccountStatusMenuProps = {
   openWorkConnectState?: SessionCloudMcpMaintenanceState;
   showSettingsButton?: boolean;
   onOpenAccountSettings?: () => void;
+  onOpenComputers?: () => void;
+  onSignOut?: () => void;
   onOpenDiagnostics?: () => void;
   onSendFeedback?: () => void;
   directSignIn?: boolean;
@@ -289,7 +293,7 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
       reloadError: props.reloadError,
     })
     : null;
-  const connectStatus = resolveOpenWorkConnectStatus(
+  const connectStatus = props.showWorkspaceStatus === false ? null : resolveOpenWorkConnectStatus(
     denAuth.isSignedIn
       || (denAuth.status === "checking" && Boolean(readDenSettings().authToken?.trim())),
     props.openWorkConnectState,
@@ -488,6 +492,7 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
         ) : null}
         {(connectNeedsAttention && !controlSettingsBlocked) || promoVisible ? <DropdownMenuSeparator /> : null}
 
+        {props.onOpenComputers ? <DropdownMenuItem onClick={props.onOpenComputers}><Monitor className="size-3.5" />My Computers</DropdownMenuItem> : null}
         {props.showSettingsButton !== false ? (
           <DropdownMenuItem onClick={openSettings}>
             <Settings className="size-3.5" />
@@ -507,7 +512,7 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
           </DropdownMenuItem>
         ) : null}
         {signedIn ? (
-          <DropdownMenuItem onClick={logOut}>
+          <DropdownMenuItem onClick={props.onSignOut ?? logOut}>
             <LogOut className="size-3.5" />
             Log out
           </DropdownMenuItem>

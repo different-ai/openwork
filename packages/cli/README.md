@@ -204,9 +204,8 @@ stops, so a change never reaches more people than you asked for.
   to distinguish `catalog` from `live`.
 - **`connectors written-rules`** shows the organization's written rules.
   Use `--set` to replace them with text, `--file` to replace them with the
-  contents of a file, or `--clear` to empty them. A platform admin must turn
-  on tool rules for the organization to use `connectors tools` rules or
-  `connectors written-rules`.
+  contents of a file, or `--clear` to empty them. Tool rules and written rules
+  are available to organization admins on OpenWork Cloud.
 - **`connectors read-only`** turns off every tool the server does not mark as
   read-only, and `connectors read-write` allows them all again. When the server
   marks nothing, the command changes nothing. A tool the service adds later is
@@ -220,6 +219,7 @@ stops, so a change never reaches more people than you asked for.
   month. It is each person's own allowance, not a shared pot. `limits usage`
   shows what you, or a member you name, have spent. Limits need the
   organization's model gateway.
+- **`sandbox-link`** shows where the organization runs its sandboxes. Use it to save, test, or remove the organization's own link. Run `openwork help sandbox-link` for options.
 - **`computers list`** shows members' desktops and the cloud computers OpenWork
   runs for them. `computers disconnect` signs a desktop out; `computers remove`
   takes a disconnected one off the list.
@@ -342,6 +342,58 @@ organization needs Slack connected.
 - You need to be the agent's owner or a manager, hold the Manage connections
   permission and have signed in recently to add or remove a channel.
 
+## Agent record permissions
+
+Use `openwork permission` to control whether an agent can skip approval when
+it changes its own name or brief, edits an existing routine, or adds a note
+to its memory. These permissions do not give the agent access to tools or
+control what it can read. Agent history is not supported.
+
+Use `agent:"Morning Brief"` for its name or `agent:"Morning Brief"/brief` for
+its brief. The other suffixes are `/routines` and `/memory`. Use
+`agent:<name-or-id>` to name who gets the row. It must be the same agent. The
+CLI refuses an email or `team:<name>` because rows for people and teams have
+no effect.
+
+```bash
+openwork permission grant agent:"Morning Brief"/routines agent:"Morning Brief" --write
+openwork permission grant agent:"Morning Brief"/routines agent:"Morning Brief" --write --ask-first
+openwork permission grant agent:"Morning Brief"/routines agent:"Morning Brief" --write --once
+openwork permission grant agent:"Morning Brief"/routines agent:"Morning Brief" --write --until 2027-01-31
+openwork permission revoke agent:"Morning Brief"/routines agent:"Morning Brief" --write
+openwork permission list --on agent:"Morning Brief"/routines
+openwork permission list --for agent:"Morning Brief" --json
+openwork permission reset "Morning Brief" --dry-run
+openwork permission reset "Morning Brief"
+```
+
+- **`permission grant --write`** lets the agent skip approval for the specified
+  change. Add `--ask-first` to require approval for that change even when a
+  broader tool rule says Allow. Use `--once` to skip asking one time. It is
+  spent as soon as the agent skips approval, even if the change later fails
+  for another reason. Do not combine `--once` with `--ask-first` or `--until`. Use
+  `--until` with a future date (end of day UTC) or an ISO date and time with a
+  time zone. The end time must be before 2038 in UTC.
+- **`permission revoke`** removes the matching approval setting. `--write` is
+  optional. Existing tool rules still apply, including a standing Allow. To
+  require approval instead, use `permission grant --write --ask-first`.
+- **`permission list`** shows active rows. Use `--on` with a record, or leave
+  off the suffix for all of that agent's records. Use `--for` to see rows for
+  the agent. Use `--json` for JSON instead of a table.
+- **`permission reset`** replaces active rows with the starter rows. It asks
+  for confirmation unless you pass `--force`. New agents start with four write
+  settings: they can rename themselves and add memory notes without asking,
+  but must ask before changing their brief or editing an existing routine.
+  Older agents start with no rows. Their owner can run `reset` or grant
+  individual rows.
+
+Use `--dry-run` to preview a change without making it. A Block or Ask tool
+rule, or a connector that is off, still wins. Creating a routine asks by
+default, and no row changes that. These rows are not tool rules
+(`agents connectors tools`) or Agent permissions (`opencode-config`). The
+commands need the `personalAgents` feature. Only the agent's owner can change
+the rows, and changes need a recent sign-in.
+
 ## Automations
 
 Use `openwork automations` for Cloud Automations that are not attached to an
@@ -377,6 +429,23 @@ openwork automations delete "Daily report"
   the automation and keeps its run history.
 
 Every change takes `--dry-run` to show what it would send without sending it.
+
+## Notifications
+
+```bash
+openwork notify me "The export is ready" --urgent
+openwork notify member sam@example.com,kim@example.com "The report is ready"
+openwork notify everyone "Scheduled maintenance starts at 6 pm" --dry-run
+openwork notify list
+```
+
+Notifications must be on for the organization. See the [CLI notifications guide](../docs/cloud/cli/notify.mdx) for all options.
+
+- **`notify me`** sends a notification to you. **`notify list`** shows your own notifications and where they were sent.
+- **`notify member`** takes up to 100 current members by email address or member ID, separated by commas. If any entry doesn't match a member, nothing is sent.
+- **`notify everyone`** includes every current member of the organization, including you. It asks before sending; with no one at the terminal it stops unless you pass `--force`. One send reaches at most 500 people. Use `--dry-run` to preview a send without sending it.
+- Sending to members or everyone requires **Notify members**. Owners and super admins have it by default, and it can be given to a role in permission settings. Other people see a `From <sender name>` line.
+- You can send to members or everyone 5 times a minute and 50 times a day. Each recipient's own limits and once-a-day duplicate check still apply. The command reports how many received it and how many were skipped.
 
 ## Configuration as a file
 

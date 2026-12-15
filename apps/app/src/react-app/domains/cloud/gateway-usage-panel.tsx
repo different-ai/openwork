@@ -18,7 +18,7 @@ import {
   gatewayPeriodPossessives,
 } from "./gateway-usage-state";
 import { useGatewayUsage } from "./use-gateway-usage";
-import { GatewayMemberUsageSections, UsageSettingsSection } from "./gateway-member-usage-section";
+import { GatewayMemberUsageSections, UsageSettingsSection, useGatewayMemberUsage } from "./gateway-member-usage-section";
 import { gatewayApprovalKey, useGatewayApprovalDismissals } from "./gateway-usage-approval-store";
 import { UsageLimitCard, UsageLimitLocked, UsageLimitRetry, useUsageLimitViewer } from "./usage-limit-card";
 import { denDashboardUrl } from "@/app/lib/den-dashboard-links";
@@ -282,9 +282,11 @@ function TechnicalDetails({ status }: { status: GatewayUsageStatus }) {
 
 export function GatewayUsageSettingsView({ onOpenAccount }: { onOpenAccount: () => void }) {
   const usage = useGatewayUsage(true, true);
+  const memberUsage = useGatewayMemberUsage();
+  const managed = memberUsage.query.data?.providerManagedBudgets ?? [];
   const [askingId, setAskingId] = useState<string | null>(null);
   const status = usage.data;
-  const groups = status ? gatewayUsageLimitGroups(status) : [];
+  const groups = status ? gatewayUsageLimitGroups(status).filter((group) => !managed.some(({ id }) => id === group.key)) : [];
   const labelled = groups.some((group) => group.providerName !== null);
   const requestable = groups.flatMap((group) => group.buckets.map((bucket) => ({ bucket, providerName: labelled ? group.providerName ?? "Default" : undefined })))
     .filter(({ bucket }) => bucket.allowRequestReset);
@@ -311,9 +313,12 @@ export function GatewayUsageSettingsView({ onOpenAccount }: { onOpenAccount: () 
           <Button size="xs" variant="ghost" disabled={usage.query.isFetching} onClick={() => void usage.query.refetch()}>Try again</Button>
         </p>
       ) : null}
+      {managed.length ? <UsageSettingsSection title="Provider-managed budgets" testId="gateway-provider-managed-budgets">
+        <p className="px-3.5 py-3 text-[13px] text-muted-foreground">Hard budgets for {managed.map(({ name }) => name).join(", ")} are managed by the provider, not OpenWork.</p>
+      </UsageSettingsSection> : null}
       {!groups.length ? (
         <UsageSettingsSection title="Your limits">
-          <div className="flex items-center justify-between px-3.5 py-3 text-[13px]"><span className="text-foreground">No limit</span></div>
+          <div className="flex items-center justify-between px-3.5 py-3 text-[13px]"><span className="text-foreground">{managed.length || memberUsage.query.isPending || memberUsage.query.isError ? "No OpenWork limit" : "No limit"}</span></div>
         </UsageSettingsSection>
       ) : groups.map((group) => (
         <UsageSettingsSection key={group.key}
@@ -340,7 +345,7 @@ export function GatewayUsageSettingsView({ onOpenAccount }: { onOpenAccount: () 
   return (
     <div data-testid="gateway-usage-settings" className="flex w-full max-w-3xl flex-col gap-8">
       {content}
-      {usage.authorized ? <GatewayMemberUsageSections /> : null}
+      {usage.authorized ? <GatewayMemberUsageSections memberUsage={memberUsage} /> : null}
     </div>
   );
 }

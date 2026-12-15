@@ -53,6 +53,46 @@ function createSidebarContext(os: SidebarContextValue["sessionNumberShortcutOs"]
   } satisfies SidebarContextValue;
 }
 
+test.each(["list", "feed"])("%s shows a failed chat until the next run", async (layout) => {
+  const { createRoot } = await import("react-dom/client");
+  const { SessionMenuItem } = await import("../src/react-app/domains/session/sidebar/app-sidebar");
+  const { SidebarContext } = await import("../src/react-app/domains/session/sidebar/app-sidebar-provider");
+  const { useSessionActivityStore, getSessionActivityStatusLabel } = await import("../src/react-app/domains/session/status/session-activity-store");
+  const { createDefaultPlatform, PlatformProvider } = await import("../src/react-app/kernel/platform");
+  const activity = useSessionActivityStore.getState();
+  const context = createSidebarContext("macos");
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const platform = createDefaultPlatform();
+  const render = () => act(async () => root.render(
+    <PlatformProvider value={platform}>
+      <SidebarContext.Provider value={{ ...context, sessionStatusById: useSessionActivityStore.getState().statusesByWorkspaceId[workspaceId] }}>
+        <ul><SessionMenuItem session={session} workspaceId={workspaceId} workspaceName="Fixture"
+          feedRow={layout === "feed" ? { subtitle: "Latest activity" } : undefined} /></ul>
+      </SidebarContext.Provider>
+    </PlatformProvider>,
+  ));
+  try {
+    activity.setError(workspaceId, session.id);
+    activity.setRunStatus(workspaceId, session.id, "idle");
+    await render();
+    const row = container.querySelector(`button[data-session-row-layout="${layout}"]`);
+    expect(row?.querySelector("[data-session-error-indicator]")?.classList.contains("bg-destructive")).toBe(true);
+    expect(row?.getAttribute("aria-label")).toContain(getSessionActivityStatusLabel("error"));
+    for (const status of ["busy", "idle"]) {
+      await act(async () => activity.setRunStatus(workspaceId, session.id, status));
+      await render();
+      expect(container.querySelector("[data-session-error-indicator]")).toBeNull();
+      expect(row?.getAttribute("aria-label")).not.toContain(getSessionActivityStatusLabel("error"));
+    }
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    useSessionActivityStore.setState(activity, true);
+  }
+});
+
 test.each(layouts)("$layout ($os) keeps disclosure trailing and independent from opening the row", async ({ layout, os, width }) => {
   const { createRoot } = await import("react-dom/client");
   const { SessionMenuItem } = await import("../src/react-app/domains/session/sidebar/app-sidebar");

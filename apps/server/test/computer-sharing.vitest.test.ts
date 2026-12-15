@@ -3,6 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { computerSharingStateSchema, DEFAULT_COMPUTER_SHARING_SETTINGS } from "@openwork/types/computer-sharing";
+import { RUNNER_ACCESS_CAPABILITY_RECHECK_MS } from "../src/computers/incoming-runner.js";
 import { createComputerSharing } from "../src/computers/sharing.js";
 import { readComputerSharingSettings, validateComputerSharingSettings } from "../src/computers/sharing-settings.js";
 import { getRunnerCredential } from "../src/computers/runner-credential.js";
@@ -46,7 +47,7 @@ test("validates existing canonical directories, rejects aliases of protected pat
   } finally { await issues.close(); await rm(root, { recursive: true, force: true }); }
 });
 
-test("reports exact grants and exposes policy, Den access, capability-required, and feature-off states", async () => {
+test("reports exact grants, rechecks a capability refusal slowly until the credential changes, and exposes policy, Den access, and feature-off states", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "computer-sharing-den-")));
   const folder = join(root, "notes");
   await mkdir(folder);
@@ -55,10 +56,14 @@ test("reports exact grants and exposes policy, Den access, capability-required, 
   let now = Date.now();
   const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
   const posts: unknown[] = [];
+  let refusedReports = 0;
+  const waits: number[] = [];
   const revokedAt = new Date(now).toISOString();
   const service = createComputerSharing(computersFixture(root), {
     platform: async () => {}, signedIn: () => true, allowed: async () => allowed,
+    pause: (ms, signal) => { waits.push(ms); return new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })); },
     async fetch(input, init) {
+      if (den === "capability" && init?.method === "PUT") refusedReports++;
       if (den === "capability") return Response.json({ error: "runner_capability_required" }, { status: 403 });
       if (den === "off") return Response.json({ error: "feature_disabled" }, { status: 404 });
       if (input.includes("/commands")) return Response.json({ items: [] });
@@ -70,8 +75,12 @@ test("reports exact grants and exposes policy, Den access, capability-required, 
     expect((await service.state()).availability).toMatchObject({ reason: "signed_out" });
     service.updateCredential(credential);
     expect(await service.state()).toMatchObject({ availability: { state: "available" }, sync: "pending", organizationAllows: null });
+    await vi.waitFor(() => expect(waits).toEqual([RUNNER_ACCESS_CAPABILITY_RECHECK_MS]));
+    expect(RUNNER_ACCESS_CAPABILITY_RECHECK_MS).toBeGreaterThanOrEqual(5 * 60_000);
+    expect(refusedReports).toBe(1);
     den = "on";
-    await vi.waitFor(() => expect(posts).toContainEqual({ choice: "off", grants: [] }), { timeout: 2500 });
+    service.updateCredential({ ...credential, token: "test-computer-runner-with-sandbox" });
+    await vi.waitFor(() => expect(posts).toContainEqual({ choice: "off", grants: [] }));
     const settings = { ...body(folder), folders: [{ path: folder, access: "edit" }] };
     await service.updateSettings(settings);
     await vi.waitFor(async () => expect(await service.state()).toMatchObject({ sync: "synced", organizationAllows: true, revokedSources: [{ source: { kind: "workbot" }, revokedAt }] }));

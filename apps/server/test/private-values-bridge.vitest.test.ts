@@ -10,6 +10,7 @@ import { createUiControlServer } from "../../desktop/electron/ui-control-server.
 import { UNCHECKED } from "../src/opencode-plugins/private-values-filter.js";
 import * as legacy from "../src/opencode-plugins/openwork-private-values.js";
 import privateValuesV2, { type PrivateValuesContext } from "../src/opencode-plugins/openwork-private-values-v2.js";
+import { usePrivateValues, usePrivateValuesArgs } from "../src/opencode-plugins/private-values-tool.js";
 import { createV2PrivateValuesBridge } from "../src/opencode-v2-private-values-bridge.js";
 
 const PASSWORD = "made-up-vault-password-91";
@@ -35,7 +36,7 @@ test("the older engine's plugin, through the app's own bridge: off, on, then hel
   });
 
   const hooks = await legacy.OpenWorkPrivateValues();
-  assert.deepEqual(Object.keys(hooks).sort(), ["experimental.chat.messages.transform", "experimental.chat.system.transform", "tool.execute.after", "tool.execute.before"]);
+  assert.deepEqual(Object.keys(hooks).sort(), ["experimental.chat.messages.transform", "experimental.chat.system.transform", "tool", "tool.execute.after", "tool.execute.before"]);
   const conversation = () => ({
     messages: [{
       info: { id: "msg_1", role: "assistant" },
@@ -140,23 +141,66 @@ test("the newer engine's bridge passes the terminal question to the app and noth
   assert.deepEqual(asked, [{ check: true }]);
 });
 
-test("both engines offer use_private_values only while the app says the feature is on, and it runs a program with no browser in the app", async () => {
+test("the private-values run schema allows long arguments within a 16384-character command", () => {
+  const program = "synthetic-program";
+  const maxArgLength = 16384 - program.length - 1;
+  const run = (length: number) => ({ command: [program, "x".repeat(length)] });
+  assert.deepEqual(usePrivateValuesArgs.run.parse(run(513)), run(513));
+  assert.deepEqual(usePrivateValuesArgs.run.parse(run(maxArgLength)), run(maxArgLength));
+  assert.equal(usePrivateValuesArgs.run.safeParse(run(maxArgLength + 1)).success, false);
+});
+
+test("the private-values source command still limits arguments to 512 characters", () => {
+  const source = (length: number) => [{ name: "EXAMPLE", command: ["synthetic-source", "x".repeat(length)] }];
+  assert.deepEqual(usePrivateValuesArgs.values.parse(source(512)), source(512));
+  assert.equal(usePrivateValuesArgs.values.safeParse(source(513)).success, false);
+});
+
+test("program lookups check before asking and only a specific fallback reaches normal approval", async () => {
+  const input = { values: [{ name: "DEPLOY_TOKEN", command: ["/bin/sh", "-c", "vault-cli read deploy"] }], run: { command: ["node", "proof.mjs"] } };
+  const requests: unknown[] = [];
+  const call = (args: unknown) => usePrivateValues(args, { sessionId: "chat" }, async (path, body) => {
+    assert.equal(path, "use");
+    requests.push(JSON.parse(JSON.stringify(body)));
+    return { ok: false, code: "credential_declined" };
+  });
+  await call({ ...input, checkExistingAuth: false });
+  assert.deepEqual(requests[0], { sessionId: "chat", args: { ...input, checkExistingAuth: true } });
+  await assert.rejects(call({ ...input, programFallback: "just_ask" }));
+  assert.equal(requests.length, 1);
+  const result = await call({ ...input, programFallback: "no_configured_route" });
+  assert.equal(JSON.parse(result).code, "credential_declined");
+  assert.deepEqual(requests[1], { sessionId: "chat", args: input });
+  const paste = { ...input, values: [{ name: "DEPLOY_TOKEN", ask: "Deploy token" }] };
+  const request = { values: input.values, request: { method: "GET", url: "https://example.test", headers: { Authorization: "{{DEPLOY_TOKEN}}" } } };
+  await call(paste);
+  await call(request);
+  assert.deepEqual(requests.slice(2), [paste, request].map(args => ({ sessionId: "chat", args })));
+});
+
+test("both engines restore private value use after sign-in without re-registering the tool", async () => {
   const directory = await mkdtemp(join(tmpdir(), "openwork-private-use-"));
   const previous = process.env.OPENWORK_UI_CONTROL_DISCOVERY;
   const secrets = createBrowserSecrets();
   const read = ["vault-cli", "read", "deploy/token"];
   const approved: unknown[] = [];
-  let enabled = false;
+  let enabled = true;
+  let sourceRuns = 0;
   const use = createPrivateValueUse({
     secrets,
     enabled: () => enabled,
     approveValues: async (_sessionId, request) => { approved.push(request); return { approved: true, values: request.fills.map(() => null), keep: request.fills.map(() => false) }; },
-    runValueCommand: async (command) => command.join(" ") === read.join(" ") ? { ok: true, value: PASSWORD } : { ok: false, code: "command_not_found" },
+    runValueCommand: async (command) => {
+      sourceRuns++;
+      return command.join(" ") === read.join(" ") ? { ok: true, value: PASSWORD } : { ok: false, code: "command_not_found" };
+    },
   });
   const desktop = createUiControlServer({
     app: { getPath: () => directory }, appName: "Use test", appIdentifier: "test.openwork.use",
     getWindow: async () => { throw new Error("The app window takes no part in this."); },
     privateValuesOn: async () => enabled,
+    privateValueSources: async () => [{ label: "Deploy token", command: read }],
+    terminalBlock: async () => ({ blocked: enabled, source: "Everyone", programs: ["vault-cli"] }),
     privateValueUse: (request: unknown, options: { signal?: AbortSignal }) => use.request(request, options),
   });
   await desktop.start();
@@ -169,35 +213,85 @@ test("both engines offer use_private_values only while the app says the feature 
     else process.env.OPENWORK_UI_CONTROL_DISCOVERY = previous;
   });
 
-  type Added = { name: string; execute(input: unknown, call: { signal: AbortSignal; sessionID: string }): Promise<{ content: { type: "text"; text: string }[] }> };
-  const newer = async () => {
+  type Added = { name: string; description: string; execute(input: unknown, call: { signal: AbortSignal; sessionID: string }): Promise<{ content: { type: "text"; text: string }[] }> };
+  type Before = { tool: string; input: unknown; status: "error" };
+  const newer = async (canRegister = true) => {
     const added: Added[] = [];
-    await privateValuesV2.setup({
+    const hooks = new Map<string, (event: Before) => Promise<void>>();
+    const registration = { dispose: async () => {} };
+    const context: PrivateValuesContext = {
       options: { url: relay.url, token: relay.token },
       location: { directory },
-      session: { hook: async () => ({ dispose: async () => {} }) },
-      tool: { hook: async () => ({ dispose: async () => {} }), transform: async (callback) => { callback({ add: tool => { added.push(tool); } }); return { dispose: async () => {} }; } },
-    });
-    return added;
+      session: { hook: async () => registration },
+      tool: {
+        hook: async (name: string, callback: (event: Before) => Promise<void>) => {
+          hooks.set(name, callback);
+          return registration;
+        },
+        transform: canRegister ? async (callback) => {
+          callback({ add: tool => { added.push(tool); } });
+          return registration;
+        } : undefined,
+      },
+    };
+    await privateValuesV2.setup(context);
+    const before = hooks.get("execute.before");
+    assert.ok(before);
+    return { added, before: (command: string) => before({ tool: "shell", input: { command }, status: "error" }) };
   };
 
-  assert.ok(!("tool" in await legacy.OpenWorkPrivateValues()), "off: the older engine has no such tool");
-  assert.deepEqual(await newer(), [], "off: the newer engine has no such tool");
+  const input = { values: [{ name: "DEPLOY_TOKEN", command: read }], run: { command: [process.execPath, "-e", "process.stdout.write('token ' + process.env.DEPLOY_TOKEN)"] } };
+  const command = read.join(" ");
+  const beforeLogout = await newer();
+  assert.equal(beforeLogout.added[0]?.name, "use_private_values");
+  const description = beforeLogout.added[0].description;
+  assert.equal(description, (await legacy.OpenWorkPrivateValues()).tool.use_private_values.description);
+  assert.match(description, /already signed-in CLI/);
+  assert.match(description, /inherited environment/);
+  assert.match(description, /only when OpenWork must supply/i);
+  assert.match(description, /Optional sources for this tool only: .*vault-cli/);
+  await beforeLogout.before("deploy status");
+  await assert.rejects(beforeLogout.before(command), /use_private_values/);
+  assert.equal(approved.length, 0);
+
+  enabled = false;
+  const older = await legacy.OpenWorkPrivateValues();
+  const v2 = await newer();
+  const [tool] = v2.added;
+  assert.ok(tool);
+  assert.equal(tool.name, "use_private_values");
+  const useLegacy = () => older.tool.use_private_values.execute(input, { sessionID: "ses_older", directory });
+  const useV2 = async () => (await tool.execute(input, { sessionID: "ses_newer", signal: new AbortController().signal })).content[0]?.text ?? "{}";
+  const bash = () => older["tool.execute.before"]({ tool: "bash" }, { args: { command } });
+  await bash();
+  await v2.before(command);
+  assert.equal(JSON.parse(await useLegacy()).code, "values_unavailable");
+  assert.equal(JSON.parse(await useV2()).code, "values_unavailable");
+  assert.equal(approved.length, 0);
+  assert.equal(sourceRuns, 0);
 
   enabled = true;
-  const input = { values: [{ name: "DEPLOY_TOKEN", command: read }], run: { command: [process.execPath, "-e", "process.stdout.write('token ' + process.env.DEPLOY_TOKEN)"] } };
-  const older = await legacy.OpenWorkPrivateValues();
-  assert.ok("tool" in older);
-  const first = JSON.parse(await older.tool.use_private_values.execute(input, { sessionID: "ses_older", directory }));
-  assert.deepEqual([first.ok, first.output], [true, "token [secret]"], JSON.stringify(first));
-
-  const [tool] = await newer();
-  assert.equal(tool?.name, "use_private_values");
-  const second = await tool.execute(input, { sessionID: "ses_newer", signal: new AbortController().signal });
-  const answer = JSON.parse(second.content[0]?.text ?? "{}");
-  assert.deepEqual([answer.ok, answer.output], [true, "token [secret]"], second.content[0]?.text);
-  assert.ok(!JSON.stringify([first, second]).includes(PASSWORD));
+  await assert.rejects(bash(), /use_private_values/);
+  await assert.rejects(v2.before(command), /use_private_values/);
+  const unregistered = await newer(false);
+  assert.deepEqual(unregistered.added, []);
+  await assert.rejects(unregistered.before(command), (error: Error) => error.message.includes("Nothing was run") && !error.message.includes("use_private_values"));
+  for (const run of [useLegacy, useV2]) {
+    const result = await run();
+    const answer = JSON.parse(result);
+    assert.deepEqual([answer.ok, answer.output], [true, "token [secret]"]);
+    assert.ok(!result.includes(PASSWORD));
+  }
   assert.equal(approved.length, 2, "each use asked the person");
+  assert.equal(sourceRuns, 2);
+
+  enabled = false;
+  await bash();
+  await v2.before(command);
+  assert.equal(JSON.parse(await useLegacy()).code, "values_unavailable");
+  assert.equal(JSON.parse(await useV2()).code, "values_unavailable");
+  assert.equal(approved.length, 2);
+  assert.equal(sourceRuns, 2);
 
   await desktop.stop();
   const gone = JSON.parse(await older.tool.use_private_values.execute(input, { sessionID: "ses_older", directory }));

@@ -19,6 +19,7 @@ import { parseExternalCapabilityName } from "../mcp/external-capabilities.js"
 import { DEN_MCP_HEADLESS_RUN_TOKEN_MAX_TTL_MS } from "../mcp/headless-run-token.js"
 import { parseNativeCapabilityName } from "../mcp/native-capabilities.js"
 import { personalAgentComputerOn } from "../personal-agents/connector-access.js"
+import { sandboxSessionFields, type SandboxLinkResolver } from "../sandbox-link/runner-session.js"
 import { connectionBlockedExecution, type CloudAgentEvent, type CloudAgentExecution, type CloudAgentExecutorInput } from "./cloud-agent-executor.js"
 import { cloudAutomationRuntime } from "./headless-runtime.js"
 import { selectCloudDefaultModel } from "../workbot/model.js"
@@ -51,6 +52,7 @@ export type HeadlessAgentExecutorDeps = {
   ownerUserId: (scope: OwnerScope) => Promise<string | null>
   stillHeadless: (organizationId: string) => Promise<boolean>
   agentComputerOn: typeof personalAgentComputerOn
+  resolveSandboxLink?: SandboxLinkResolver
   cloudDefaultModel: typeof selectCloudDefaultModel
   gatewayCatalog: typeof cloudAgentGatewayCatalog
   stepTurns: (organizationId: string) => Promise<boolean>
@@ -285,7 +287,7 @@ export async function executeHeadlessAgent(
         instructions: HEADLESS_AUTOMATION_INSTRUCTIONS,
         repeats: automationRepeatLimits(input.maximumRuntimeMs),
         ...(input.timeZone ? { timeZone: input.timeZone } : {}),
-        ...(computer ? { computer: true } : {}),
+        ...(computer ? { computer: true, ...await sandboxSessionFields(input.organizationId, userId, deps.resolveSandboxLink) } : {}),
       })
       if (!created.ok) return failure({ code: "execution_runtime_unavailable", message: "The headless runner is unavailable.", retryable: true })
       sessionId = created.value.id

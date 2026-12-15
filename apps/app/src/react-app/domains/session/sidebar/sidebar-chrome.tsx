@@ -1,5 +1,7 @@
 /** @jsxImportSource react */
-import { ArrowLeft, ArrowRight, Search } from "lucide-react";
+import { ArrowLeft, ArrowRight, Search, SquarePen } from "lucide-react";
+import { resolveExtensionIconSrc } from "../../../design-system/extension-icon-src";
+import { SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { Button } from "@/components/ui/button";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -14,7 +16,29 @@ export type ConversationHistoryControls = {
   onNavigate: (direction: "back" | "forward") => void;
 };
 
-function SidebarToggle({ surface }: { surface: "sidebar" | "main" }) {
+export function SidebarBrand({ name }: { name: string }) {
+  return <div data-sidebar-brand className="flex h-11 min-w-0 flex-1 items-center gap-1.5 pl-4 pr-1">
+    <img src={resolveExtensionIconSrc("/openwork-sidebar-mark.svg")} alt="" className="size-5 shrink-0 object-contain dark:invert" />
+    <span className="truncate text-[15px] font-medium tracking-[-0.4px]" title={name}>{name}</span>
+  </div>;
+}
+
+export function SidebarNewSession({ onCreate, disabled }: { onCreate: () => void; disabled?: boolean }) {
+  const mac = isMacPlatform();
+  return <SidebarMenuItem>
+    <SidebarMenuButton type="button" data-sidebar-new-chat className="text-sidebar-foreground/70"
+      aria-label={t("session.new_task")} tooltip={t("session.new_task")} disabled={disabled} onClick={onCreate}
+      aria-keyshortcuts={mac ? "Meta+N" : "Control+N"}>
+      <SquarePen className="size-4" />
+      <span className="flex-1 truncate">{t("session.new_task")}</span>
+      <kbd className="ml-auto font-sans text-[11px] text-sidebar-foreground/50 max-lg:hidden pointer-coarse:hidden">
+        {mac ? "⌘N" : "Ctrl+N"}
+      </kbd>
+    </SidebarMenuButton>
+  </SidebarMenuItem>;
+}
+
+export function SidebarToggle({ surface }: { surface: "sidebar" | "main" }) {
   const { open, openMobile, isMobile } = useSidebar();
   return (
     <SidebarTrigger

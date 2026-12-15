@@ -1,8 +1,8 @@
 /** @jsxImportSource react */
-import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleCheck, CircleDashed, LoaderCircle, Lock, Monitor, MonitorCheck, MonitorCog, MonitorOff, MonitorX, type LucideIcon } from "lucide-react";
-import type { ComputerPermission, ComputerStatus, DesktopCommandResult, PrivateValueSettings, PrivateValueSwitch } from "@openwork/types/desktop-ipc";
+import type { ComputerPermission, ComputerStatus, DesktopCommandResult, PrivateValueSwitch } from "@openwork/types/desktop-ipc";
 import { denSessionUpdatedEvent, denSettingsChangedEvent } from "@/app/lib/den-session-events";
 import { readGatewayUsageScope, subscribeGatewayUsageScope } from "@/app/lib/gateway-usage-scope";
 
@@ -23,6 +23,7 @@ import {
   LayoutStack,
 } from "../settings-layout";
 import { SettingsInset } from "../settings-section";
+import { PrivateValueActivityRow, PrivateValueAsk, PrivateValueSecretRow } from "./private-values-settings";
 
 type Busy = "choose" | "reset" | ComputerPermission | null;
 type SummaryState = ComputerStatus["readiness"] | "checking" | "off";
@@ -463,31 +464,18 @@ const PRIVATE_VALUE_SWITCHES: Array<{ name: PrivateValueSwitch; title: string; d
   { name: "keep", title: "Keep a pasted value for the chat", description: "Offers to keep a value you paste until the chat ends or OpenWork quits, so you paste it once." },
 ];
 
-const PRIVATE_VALUE_RESULTS: Record<string, string> = {
-  filled: "Filled",
-  declined: "You said no",
-  blocked: "Blocked by your organization",
-  off: "Turned off here",
-};
-
-const PRIVATE_VALUE_SOURCES: Record<PrivateValueSettings["recent"][number]["source"], string> = {
-  command: "from a command",
-  paste: "pasted",
-  kept: "kept for the chat",
-};
-
 function OrganizationSet({ children = "Set by your organization" }: { children?: ReactNode }) {
   return <span role="status" className="inline-flex items-center gap-1 text-xs font-normal text-muted-foreground"><Lock aria-hidden className="size-3" />{children}</span>;
 }
 
-const PRIVATE_VALUE_APPROVALS: Record<NonNullable<PrivateValueSettings["recent"][number]["approval"]>, string> = {
-  once: "approved once",
-  chat: "Always for the chat",
-  always: "Always, in every chat",
-};
-
 export function PrivateValues() {
-  const identity = useSyncExternalStore(subscribeGatewayUsageScope, () => readGatewayUsageScope().generation);
+  const client = useQueryClient();
+  const subscribe = useCallback((notify: () => void) => {
+    const stopScope = subscribeGatewayUsageScope(notify);
+    const stopValues = window.__OPENWORK_ELECTRON__?.computer?.onPrivateValues?.(() => { void client.invalidateQueries({ queryKey: ["private-values"] }); });
+    return () => { stopScope(); stopValues?.(); };
+  }, [client]);
+  const identity = useSyncExternalStore(subscribe, () => readGatewayUsageScope().generation);
   const listed = useQuery({
     queryKey: ["private-values", identity],
     queryFn: () => desktopBridge.computerListPrivateValues(),
@@ -523,7 +511,7 @@ export function PrivateValues() {
   }
 
   if (!state?.enabled) return null;
-  const { organization, switches, always, kept, remembered, terminal, recent } = state;
+  const { ask, organization, switches, secrets, terminal, activity } = state;
   const locked: Record<PrivateValueSwitch, boolean> = {
     commands: organization.commands === "blocked",
     paste: organization.paste === "blocked",
@@ -541,31 +529,15 @@ export function PrivateValues() {
     organization.runs === "blocked" ? "Your organization blocks giving private values to programs."
       : organization.runs === "limited" ? "Your organization limits the programs private values can be given to." : null,
   ].filter((note): note is string => note !== null);
-  const everywhere = always.filter((grant) => grant.scope === "always");
-  const inChat = always.filter((grant) => grant.scope !== "always");
   const keptOut = terminal.programs.length + terminal.commands.length;
-  const grantRow = (grant: PrivateValueSettings["always"][number]) => (
-    <Row key={grant.id} className="items-center" data-testid="settings-private-values-always" data-scope={grant.scope === "always" ? "always" : "chat"}>
-      <RowText>
-        <LayoutSectionItemTitle className="flex-wrap gap-x-3 break-all">
-          <span dir="ltr" className="font-mono">{grant.site}</span>
-          {grant.blocked ? <OrganizationSet>Blocked by your organization</OrganizationSet> : null}
-        </LayoutSectionItemTitle>
-        <LayoutSectionItemDescription className="break-all text-xs">
-          {grant.command === undefined
-            ? <><span dir="ltr" className="font-mono">{grant.field}</span>, from the value you kept for this chat</>
-            : <>The {grant.field} field, from <span dir="ltr" className="font-mono">{grant.command}</span></>}
-        </LayoutSectionItemDescription>
-      </RowText>
-      <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={changing !== null} aria-busy={changing === grant.id} data-testid="settings-private-values-always-remove" aria-label={`Ask again before using ${grant.command ?? "the value you kept"} for ${grant.site}`} onClick={() => void change(grant.id, "Couldn't remove it.", () => desktopBridge.computerRemovePrivateValue("always", grant.id))}>Remove</Button>
-    </Row>
-  );
   return (
     <LayoutSection id="private-values">
-      <Group
-        title="Private values"
-        footnote={<>Passwords, codes and other values the agent puts into a website, a program or a request without seeing them. You approve each use on a card in the chat: once, for that chat, or always.{notes.length ? <> <span data-testid="settings-private-values-organization">{notes.join(" ")}</span></> : null}</>}
-      >
+      <Group title="Private values">
+        <Row>
+          <PrivateValueAsk ask={ask} busy={changing !== null} onChoose={(dial) => void change("ask", "Couldn't change the setting.", () => desktopBridge.computerSetPrivateValueAsk(dial))} />
+        </Row>
+      </Group>
+      <Group title="Where values come from" footnote={notes.length ? <span data-testid="settings-private-values-organization">{notes.join(" ")}</span> : null}>
         {PRIVATE_VALUE_SWITCHES.map(({ name, title, description }) => (
           <Row key={name} className="items-center" data-testid={`settings-private-values-${name}`}>
             <RowText>
@@ -592,47 +564,14 @@ export function PrivateValues() {
           </Row>
         ) : null}
       </Group>
-      {everywhere.length ? (
-        <Group title="Always used without asking, in every chat" count={`${everywhere.length} ${everywhere.length === 1 ? "choice" : "choices"}`} footnote="Kept on this computer for your account until you remove it. Each covers exactly the command and the place shown, and nothing else. No value is kept.">
-          {everywhere.map(grantRow)}
+      <div data-testid="settings-private-values-secrets">
+        <Group title="Secrets the agent can use" count={secrets.length ? `${secrets.length} ${secrets.length === 1 ? "secret" : "secrets"}` : undefined}>
+          {secrets.length ? secrets.map((secret) => (
+            <PrivateValueSecretRow key={secret.id} secret={secret} changing={changing} remove={(kind, id) => void change(id,
+              kind === "kept" || kind === "remembered" ? "Couldn't forget it." : "Couldn't remove it.", () => desktopBridge.computerRemovePrivateValue(kind, id))} />
+          )) : <Row className="items-center"><LayoutSectionItemDescription>Nothing yet. A secret appears here after you allow it for a chat or always.</LayoutSectionItemDescription></Row>}
         </Group>
-      ) : null}
-      {inChat.length ? (
-        <Group title="Always used without asking, in one chat" count={`${inChat.length} ${inChat.length === 1 ? "choice" : "choices"}`} footnote="Each holds in the chat where you chose Always, until OpenWork quits.">
-          {inChat.map(grantRow)}
-        </Group>
-      ) : null}
-      {remembered.length ? (
-        <Group title="Remembered commands" count={`${remembered.length} ${remembered.length === 1 ? "command" : "commands"}`} footnote="Commands you asked OpenWork to remember as sources. The agent is told they exist so it can name one in a new chat. Remembering approves nothing: you are still asked before each use.">
-          {remembered.map((entry) => (
-            <Row key={entry.id} className="items-center" data-testid="settings-private-values-remembered">
-              <RowText>
-                <LayoutSectionItemTitle className="flex-wrap gap-x-3 break-all">
-                  <span dir="ltr" className="font-mono">{entry.command}</span>
-                  {entry.blocked ? <OrganizationSet>Blocked by your organization</OrganizationSet> : null}
-                </LayoutSectionItemTitle>
-                <LayoutSectionItemDescription className="break-all text-xs">First used for <span dir="ltr" className="font-mono">{entry.label}</span></LayoutSectionItemDescription>
-              </RowText>
-              <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={changing !== null} aria-busy={changing === entry.id} data-testid="settings-private-values-remembered-remove" aria-label={`Forget the command ${entry.command}`} onClick={() => void change(entry.id, "Couldn't forget it.", () => desktopBridge.computerRemovePrivateValue("remembered", entry.id))}>Forget</Button>
-            </Row>
-          ))}
-        </Group>
-      ) : null}
-      {kept.length ? (
-        <Group title="Kept for a chat" count={`${kept.length} ${kept.length === 1 ? "value" : "values"}`} footnote="Kept in memory only, never on disk, until the chat ends or OpenWork quits.">
-          {kept.map((entry) => (
-            <Row key={entry.id} className="items-center" data-testid="settings-private-values-kept">
-              <RowText>
-                <LayoutSectionItemTitle className="break-all">{entry.label}</LayoutSectionItemTitle>
-                <LayoutSectionItemDescription className="break-all text-xs">
-                  {entry.program ? <>A key for <span dir="ltr" className="font-mono">{entry.program}</span></> : <span dir="ltr" className="font-mono">{entry.site}</span>}
-                </LayoutSectionItemDescription>
-              </RowText>
-              <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={changing !== null} aria-busy={changing === entry.id} aria-label={`Forget ${entry.label}`} onClick={() => void change(entry.id, "Couldn't forget it.", () => desktopBridge.computerRemovePrivateValue("kept", entry.id))}>Forget</Button>
-            </Row>
-          ))}
-        </Group>
-      ) : null}
+      </div>
       {keptOut ? (
         <Group
           title="Kept out of the agent's terminal"
@@ -669,23 +608,12 @@ export function PrivateValues() {
           ))}
         </Group>
       ) : null}
-      {recent.length ? (
-        <Group title="Recent fills" footnote="Since OpenWork started. No value is recorded.">
-          {recent.map((entry, index) => (
-            <Row key={`${entry.at}-${index}`} className="items-center" data-testid="settings-private-values-recent" data-result={entry.result}>
-              <RowText>
-                <LayoutSectionItemTitle className="break-all"><span dir="ltr" className="font-mono">{entry.site}</span></LayoutSectionItemTitle>
-                <LayoutSectionItemDescription className="break-all text-xs">
-                  The {entry.field} field, {PRIVATE_VALUE_SOURCES[entry.source]}{entry.program ? <> (<span dir="ltr" className="font-mono">{entry.program}</span>)</> : null}{entry.approval ? <>, {PRIVATE_VALUE_APPROVALS[entry.approval]}</> : null}
-                </LayoutSectionItemDescription>
-              </RowText>
-              <span className="ml-auto shrink-0 text-sm text-muted-foreground">
-                {PRIVATE_VALUE_RESULTS[entry.result] ?? "Not filled"} · <time dateTime={new Date(entry.at).toISOString()}>{new Date(entry.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time>
-              </span>
-            </Row>
-          ))}
+      <div data-testid="settings-private-values-activity">
+        <Group title="Activity">
+          {activity.length ? [...activity].sort((a, b) => b.at - a.at).map((entry) => <PrivateValueActivityRow key={entry.id} entry={entry} />)
+            : <Row className="items-center"><LayoutSectionItemDescription>No uses since OpenWork started.</LayoutSectionItemDescription></Row>}
         </Group>
-      ) : null}
+      </div>
     </LayoutSection>
   );
 }

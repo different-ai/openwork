@@ -34,7 +34,6 @@ import * as opencodeSessionNative from "@/app/lib/opencode-session-native";
 import type { NativeSessionSnapshotTarget } from "@/app/lib/opencode-session-native";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { cn } from "@/lib/utils";
-import { setThemeMode } from "@/app/theme";
 import { t } from "@/i18n";
 import type { ComposerSettingsSection } from "@/react-app/domains/settings/library";
 import { type CloudImportedPlugin } from "@/app/cloud/import-state";
@@ -75,7 +74,7 @@ import type {
 } from "@/react-app/domains/connections/cloud-mcp-submit-readiness";
 import { ReactSessionComposer } from "./composer/composer";
 import { sessionComposerDiagnosticReasons } from "./composer/composer-diagnostics";
-import { SessionComputerPicker } from "./composer/session-computer-picker";
+import { SessionHeaderComputerPicker } from "./composer/session-computer-header";
 import { useSessionComputer } from "./composer/use-session-computer";
 import { WorkspaceRunModeMenu } from "./composer/workspace-run-mode-menu";
 import { useSessionModelSelection } from "./session-model-store";
@@ -105,6 +104,7 @@ import { PaperGrainGradient } from "@openwork/ui/react";
 import { useShellConfig } from "@/react-app/shell/shell-config";
 import { useReactRenderWatchdog } from "@/react-app/shell/react-render-watchdog";
 import { SessionDebugPanel } from "./debug-panel";
+import { useSessionSnapshotFailureEval, useSessionSurfaceEvals } from "./session-surface-evals";
 import { runSessionBranchAction, useSessionBranchAction } from "./session-branch-action";
 import { deriveComposerHistory, deriveRenderedSessionMessages, resolveRenderedSessionSnapshot } from "./session-render-state";
 import { pendingDraftTextParts, pendingMessageParts, useDisplayedMessages } from "./use-displayed-messages";
@@ -115,9 +115,7 @@ import {
   resolveAdmissionOutcome,
 } from "./session-admission-outcome";
 import { describeOpencodeSessionError, interruptedTaskRecoveryPrompt, latestSessionErrorMessage, presentOpencodeSessionError, sessionErrorPresentationFromUIMessage } from "@/react-app/domains/session/sync/session-error";
-import { createSessionErrorUIMessage } from "@/react-app/domains/session/sync/usechat-adapter";
 import { TaskRecovery } from "@/components/chat/task-recovery";
-import { createFailureScenarioEvalMessages, createLiveFailureEvalMessages, FAILURE_SCENARIOS, isFailureScenario, LIVE_FAILURE_STEPS } from "./failure-scenario-eval-messages";
 import { SignInHandoffNotice } from "@/react-app/domains/cloud/sign-in-handoff-notice";
 import { RemoteAccessAsk } from "@/react-app/domains/devices/remote-access-ask";
 import { autoAccessRefreshEvent, autoAccessWallFromError, preflightAutoSubmission, type AutoAccessBlock } from "@/app/lib/inference-access";
@@ -131,7 +129,7 @@ import { GatewayUsageApprovalNotice, GatewayUsageNotice } from "../../cloud/gate
 import { gatewayUsageCanSwitchProvider, gatewayUsageForProvider, gatewayUsageNoticeCoverage, gatewayUsageNoticeState, gatewayUsageRefreshKey, isGatewayUsageModel } from "../../cloud/gateway-usage-state";
 import { resolveAttachmentFileMetadata } from "@/react-app/domains/session/sync/attachment-file-part";
 import { deriveSessionRenderModel } from "@/react-app/domains/session/sync/transition-controller";
-import { clearQueuedSendContext, setQueuedSendContext } from "@/react-app/domains/session/sync/queued-send-context";
+import { clearQueuedSendContext, setQueuedSendContext, type QueuedSendContext } from "@/react-app/domains/session/sync/queued-send-context";
 import { useSessionScrollController } from "./scroll-controller";
 import { getSessionScrollState, useSessionScrollStore } from "./scroll-store";
 import { LATEST_HISTORY_WINDOW, sessionHistoryIdentity, SessionHistoryBoundary, SessionHistoryStatus, useOpeningSessionHistory, type OpeningHistoryWindow } from "./session-history";
@@ -141,6 +139,10 @@ import { useSessionFindStore } from "./find-store";
 import { getSessionActivityStatusLabel, useSessionActivityStore, type SessionActivityStatus } from "@/react-app/domains/session/status/session-activity-store";
 import { PermissionApprovalPanel } from "@/react-app/domains/session/chat/permission-approval-modal";
 import { ComputerRequestPanel } from "@/react-app/domains/session/computer/computer-request-panel";
+import { PrivateValueKeysPill } from "@/react-app/domains/session/computer/private-value-keys-pill";
+import { PrivateValueReceiptList } from "@/react-app/domains/session/computer/private-value-receipts";
+import { usePrivateValueChat } from "@/react-app/domains/session/computer/private-value-chat";
+import { compactActivityLayout, staysInThread } from "./compact-activity";
 import { clearPrivateInput, useComputerRequest, useComputerStore } from "@/react-app/domains/session/computer/computer-store";
 import { QuestionPanel } from "@/react-app/domains/session/modals/question-modal";
 import { AgentFormCard } from "@/react-app/domains/session/modals/agent-form-card";
@@ -171,7 +173,7 @@ import {
   workspaceSyncStreamKey,
 } from "@/react-app/domains/session/sync/session-sync";
 import { resolveForkBoundaryId } from "@/react-app/domains/session/sync/transcript-reconcile";
-import { submitAfterDismissingSessionQuestions } from "@/react-app/domains/session/sync/session-question-dismissal";
+import { settleStoppedSessionQuestions, submitAfterDismissingSessionQuestions } from "@/react-app/domains/session/sync/session-question-dismissal";
 import {
   claimComposerSessionDraftScope,
   composerDraftNeedsHydration,
@@ -193,7 +195,8 @@ import {
   type ComposerSessionState,
   useComposerStateStore,
 } from "./composer-state-store";
-import { MessageList } from "@/components/chat/message-list";
+import { composerWithWithdrawnFollowUps } from "./composer/undelivered-follow-ups";
+import { ActivityLayoutContext, MessageList, NO_RECEIPTS } from "@/components/chat/message-list";
 import { MessageListProvider, type DispatchAction } from "@/components/chat/message-list-provider";
 import { createPortableReplyCopyAdapter } from "./message-copy-actions";
 import { NoCreatedSkillSharing, type CreatedSkillSharingProviderProps } from "@/react-app/kernel/created-skill-sharing";
@@ -205,7 +208,6 @@ import type {
   ChatToolReconnectProgress,
   ChatToolReconnectResult,
 } from "@/components/tools/error-attribution";
-import { MERMAID_LIMITS } from "@/components/markdown/mermaid";
 import { MarkdownTableExpand } from "@/components/markdown/markdown";
 import {
   isChatMcpReconnectScopeCurrent,
@@ -218,10 +220,11 @@ import {
   authenticateChatConnection,
   type ChatMcpReconnectScope,
 } from "./mcp-chat-reconnect";
-import { OpenTargetProvider, type OpenTargetOptions } from "@/lib/target-provider";
+import { OpenTargetProvider, useOfficeVisualReview, type OpenTargetOptions } from "@/lib/target-provider";
 import { createFileActionController, fileActionDesktopOs, fileActionRuntimeKey } from "../artifacts/file-actions/run-file-action";
 import { RAN_COMMAND_NOTE_SOURCE, ranCommandNote, runCommandPrompt } from "./run-command-prompt";
 import { fileOriginForRuntime, verifySessionOpenTargets } from "../artifacts/resolve-open-target";
+import { createMarkdownDeliveryTracker, markdownDeliveryTarget, resolveMarkdownDelivery } from "../artifacts/markdown-delivery";
 import type { ThreadStatus } from "@/lib/messages";
 import {
   EnvironmentVariableProvider,
@@ -261,489 +264,10 @@ function sanitizedInspectorDiagnosticText(value: string) {
     .slice(0, 240);
 }
 
-const MARKDOWN_PRIMITIVE_EVAL_TEXT = `# Markdown proof heading
-
-This shared renderer keeps **bold proof text**, inline \`renderMarkdownHtml\`, and [OpenWork link](https://openworklabs.com) readable in one message.
-
-\`\`\`ts
-const pipeline = "shared markdown primitive";
-console.log(pipeline);
-\`\`\`
-
-\`\`\`mermaid
-flowchart LR
-  InlineStart[Inline Mermaid Start] --> InlineFinish[Inline Mermaid Finish]
-\`\`\`
-
-Search token: markdown-primitive-highlight.`;
-const MARKDOWN_MATH_EVAL_STAGES = [
-  `# Schrodinger proof heading
-
-The time-independent form is $E\\psi = \\hat{H}\\psi$, and models often write the
-same inline math as \\(i\\hbar \\frac{\\partial}{\\partial t}\\Psi\\) instead.`,
-  `$$
-\\hat{H} = -\\frac{\\hbar^2}{2m}\\nabla^2 + V(\\mathbf{r})
-$$
-
-The quadratic formula arrives as display math too:
-
-\\[
-x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}
-\\]`,
-  `Malformed input like $\\frac{1}{$ must not break this paragraph, and prices such
-as $5 and $10 stay plain text.`,
-];
-
 const MESSAGE_NOT_SENT = "Message not sent. Your text was kept so you can send it again.";
 
 type DirectSessionRetry = { kind: "draft"; draft: ComposerSessionState } | { kind: "resume"; prompt: string };
 type SessionError = SessionErrorCardError & { retry?: DirectSessionRetry };
-
-function createMarkdownPrimitiveEvalMessages(sessionId: string, text?: string) {
-  const userMessageId = `${sessionId}:eval-markdown-user`;
-  const assistantMessageId = `${sessionId}:eval-markdown-assistant`;
-  const guardedDiagram = [
-    "flowchart TD",
-    ...Array.from({ length: MERMAID_LIMITS.maxNodes + 1 }, (_, index) => `Guard${index}[Guard node ${index}]`),
-  ].join("\n");
-  const proofText = `${MARKDOWN_PRIMITIVE_EVAL_TEXT}
-
-\`\`\`mermaid
-flowchart LR
-  Remote[No remote resources] --> Safe[Sanitized SVG]
-  click Remote "https://example.com/redirect"
-\`\`\`
-
-\`\`\`mermaid
-not-a-mermaid-diagram
-\`\`\`
-
-\`\`\`mermaid
-${guardedDiagram}
-\`\`\``;
-  const messages: UIMessage[] = [
-    {
-      id: userMessageId,
-      role: "user",
-      parts: [{ type: "text", text: "Show the Markdown primitive proof message." }],
-      metadata: { opencode: { created: Date.now() } },
-    },
-    {
-      id: assistantMessageId,
-      role: "assistant",
-      parts: [{ type: "text", text: text ?? proofText }],
-      metadata: { opencode: { created: Date.now() + 1 } },
-    },
-  ];
-
-  return { messages, assistantMessageId };
-}
-
-function createMarkdownMathEvalMessages(sessionId: string, stage: number) {
-  const assistantMessageId = `${sessionId}:eval-math-assistant`;
-  const text = MARKDOWN_MATH_EVAL_STAGES.slice(0, Math.max(1, Math.min(stage, MARKDOWN_MATH_EVAL_STAGES.length)))
-    .join("\n\n");
-  const messages: UIMessage[] = [
-    {
-      id: `${sessionId}:eval-math-user`,
-      role: "user",
-      parts: [{ type: "text", text: "Show the LaTeX math proof message." }],
-      metadata: { opencode: { created: Date.now() } },
-    },
-    {
-      id: assistantMessageId,
-      role: "assistant",
-      parts: [{ type: "text", text }],
-      metadata: { opencode: { created: Date.now() + 1 } },
-    },
-  ];
-
-  return { messages, assistantMessageId };
-}
-
-function createChatTranscriptEvalMessages(sessionId: string) {
-  const now = Date.now();
-  const messages: UIMessage[] = [
-    {
-      id: `${sessionId}:eval-transcript-user`,
-      role: "user",
-      parts: [{
-        type: "text",
-        text: "Plan tomorrow around my calendar and check https://linear.app for open issues.",
-      }],
-      metadata: { opencode: { created: now } },
-    },
-    {
-      id: `${sessionId}:eval-transcript-assistant`,
-      role: "assistant",
-      parts: [
-        {
-          type: "reasoning",
-          text: "**Planning approach**\n\nCalendar first, then open issues, then draft the plan.",
-          state: "done",
-        },
-        {
-          type: "dynamic-tool",
-          toolName: "openwork-cloud_execute_capability",
-          toolCallId: "eval-transcript-capability",
-          state: "output-available",
-          input: { name: "getCapabilitiesGoogleWorkspaceCalendarEvents", body: {} },
-          output: JSON.stringify({ events: 3 }),
-        },
-        {
-          type: "dynamic-tool",
-          toolName: "bash",
-          toolCallId: "eval-transcript-bash-1",
-          state: "output-available",
-          input: { command: "git status --short", description: "Check repo state" },
-          output: "",
-        },
-        {
-          type: "dynamic-tool",
-          toolName: "bash",
-          toolCallId: "eval-transcript-bash-2",
-          state: "output-available",
-          input: { command: "pnpm typecheck", description: "Typecheck the app" },
-          output: "",
-        },
-        {
-          type: "dynamic-tool",
-          toolName: "edit",
-          toolCallId: "eval-transcript-edit-1",
-          state: "output-available",
-          input: { filePath: "/tmp/openwork-eval/plan-tomorrow.md", oldString: "", newString: "" },
-          output: "",
-        },
-        {
-          type: "dynamic-tool",
-          toolName: "read",
-          toolCallId: "eval-transcript-read-1",
-          state: "output-available",
-          input: { filePath: "/tmp/openwork-eval/meeting-notes.md" },
-          output: "",
-        },
-        {
-          type: "dynamic-tool",
-          toolName: "granola_ask_about_meetings",
-          toolCallId: "eval-transcript-failed",
-          state: "output-error",
-          input: { body: { query: "What did we decide about pricing?" } },
-          errorText: "unauthorized",
-        },
-        {
-          type: "text",
-          text: "Your plan is drafted — details in [OpenWork](https://openworklabs.com). Search token: chat-transcript-proof.",
-        },
-      ],
-      metadata: { opencode: { created: now + 1, completed: now + 95_001 } },
-    },
-  ];
-
-  return { messages };
-}
-
-function createTextActivityEvalMessages(sessionId: string): UIMessage[] {
-  const now = Date.now();
-  return [
-    {
-      id: `${sessionId}:eval-text-activity-user`,
-      role: "user",
-      parts: [{ type: "text", text: "Check my notes, add a summary, fix the pricing line and tell me who is in the organization." }],
-      metadata: { opencode: { created: now } },
-    },
-    {
-      id: `${sessionId}:eval-text-activity-assistant`,
-      role: "assistant",
-      parts: [
-        {
-          type: "reasoning",
-          text: "**Plan**\n\nRead the brief, summarise it, then fix the pricing line.",
-          state: "done",
-          providerMetadata: { opencode: { partId: "eval-text-activity-thought", time: { start: now + 1, end: now + 12_001 } } },
-        },
-        { type: "dynamic-tool", toolName: "bash", toolCallId: "eval-text-activity-ls", state: "output-available",
-          input: { command: "ls -1 notes", description: "list the notes folder" }, output: "brief.md\nsummary.md\n" },
-        { type: "dynamic-tool", toolName: "read", toolCallId: "eval-text-activity-read", state: "output-available",
-          input: { filePath: "/tmp/openwork-eval/notes/brief.md" }, output: "" },
-        { type: "dynamic-tool", toolName: "grep", toolCallId: "eval-text-activity-grep", state: "output-available",
-          input: { pattern: "pricing", path: "notes" }, output: "" },
-        { type: "dynamic-tool", toolName: "bash", toolCallId: "eval-text-activity-gh", state: "output-available",
-          input: { command: "gh pr view 5212 --repo different-ai/openwork --json title,state,mergeable", description: "check the pull request" },
-          output: "{\n  \"mergeable\": \"MERGEABLE\",\n  \"state\": \"OPEN\",\n  \"title\": \"feat(server): add openwork-server web self-host command\"\n}" },
-        { type: "dynamic-tool", toolName: "write", toolCallId: "eval-text-activity-write", state: "output-available",
-          input: { filePath: "/tmp/openwork-eval/notes/summary.md", content: "# Summary\n\n- Lead with pricing.\n- Keep it short.\n" }, output: "" },
-        { type: "dynamic-tool", toolName: "edit", toolCallId: "eval-text-activity-edit", state: "output-available",
-          input: { filePath: "/tmp/openwork-eval/notes/brief.md", oldString: "Introduce the old pricing.", newString: "Introduce the new pricing.\nMention the annual plan." }, output: "" },
-        { type: "dynamic-tool", toolName: "bash", toolCallId: "eval-text-activity-fail", state: "output-error",
-          input: { command: "infisical export --env dev --path /pricing", description: "export pricing secrets from Infisical" },
-          errorText: "error: you must be logged in to run this command. Run infisical login first." },
-        { type: "dynamic-tool", toolName: "openwork-cloud_execute_capability", toolCallId: "eval-text-activity-capability", state: "output-available",
-          input: { name: "getOrg" }, output: JSON.stringify({ members: 2 }) },
-        { type: "text", text: "Your notes are summarised and the pricing line is fixed. PR opened: [#5212 feat(server): add openwork-server web self-host command](https://github.com/different-ai/openwork/pull/5212)." },
-      ],
-      metadata: { opencode: { created: now + 1, completed: now + 95_001 } },
-    },
-  ];
-}
-
-function createConnectorToolCallEvalMessages(sessionId: string): UIMessage[] {
-  const now = Date.now();
-  return [
-    {
-      id: `${sessionId}:eval-connector-user`,
-      role: "user",
-      parts: [{ type: "text", text: "Check my next Google Workspace calendar event." }],
-      metadata: { opencode: { created: now } },
-    },
-    {
-      id: `${sessionId}:eval-connector-assistant`,
-      role: "assistant",
-      parts: [{
-        type: "dynamic-tool",
-        toolName: "openwork-cloud_execute_capability",
-        toolCallId: "eval-connector-google-workspace",
-        state: "output-available",
-        input: { name: "getCapabilitiesGoogleWorkspaceCalendarEvents", body: {} },
-        output: JSON.stringify({ events: 1 }),
-      }],
-      metadata: { opencode: { created: now + 1, completed: now + 2_000 } },
-    },
-  ];
-}
-
-function createSessionLifecycleEvalMessages(sessionId: string): UIMessage[] {
-  const now = Date.now();
-  return [
-    {
-      id: `${sessionId}:eval-lifecycle-user`,
-      role: "user",
-      parts: [{ type: "text", text: "Inspect the repository state." }],
-      metadata: { opencode: { created: now } },
-    },
-    {
-      id: `${sessionId}:eval-lifecycle-assistant`,
-      role: "assistant",
-      parts: [
-        {
-          type: "dynamic-tool",
-          toolName: "bash",
-          toolCallId: "eval-lifecycle-bash",
-          state: "input-streaming",
-          input: { command: "git status --short --branch", description: "Check repository state" },
-        },
-        {
-          type: "dynamic-tool",
-          toolName: "read",
-          toolCallId: "eval-lifecycle-read",
-          state: "input-streaming",
-          input: { filePath: "/tmp/openwork-eval/brief.md" },
-        },
-      ],
-      metadata: { opencode: { created: now + 1 } },
-    },
-  ];
-}
-
-const SESSION_ERROR_EVAL_PAYLOAD = {
-  name: "APIError",
-  data: {
-    message: "Rate limit reached for claude-sonnet-4-5 on requests per minute (RPM): Limit 50, Used 50. Please try again in 1.2s.",
-    statusCode: 429,
-    providerID: "anthropic",
-    code: "rate_limit_error",
-    retries: 3,
-    responseBody: JSON.stringify({
-      type: "error",
-      error: { type: "rate_limit_error", message: "Rate limit reached for claude-sonnet-4-5 on requests per minute (RPM)." },
-      request_id: "req_01JZK4W9N7X2Q8M3V5T6B1C0DE",
-    }),
-  },
-};
-
-function createSessionErrorEvalMessages(sessionId: string, error: unknown = SESSION_ERROR_EVAL_PAYLOAD): UIMessage[] {
-  const now = Date.now();
-  const turnId = `${sessionId}:eval-session-error-assistant`;
-  return [
-    {
-      id: `${sessionId}:eval-session-error-user`,
-      role: "user",
-      parts: [{ type: "text", text: "Summarize the open pull requests." }],
-      metadata: { opencode: { created: now } },
-    },
-    {
-      id: turnId,
-      role: "assistant",
-      parts: [{ type: "text", text: "Looking at the repository now." }],
-      metadata: { opencode: { created: now + 1, completed: now + 900 } },
-    },
-    createSessionErrorUIMessage(turnId, presentOpencodeSessionError(error), { created: now + 1_000 }),
-  ];
-}
-
-function createSubagentActivityEvalMessages(sessionId: string, childSessionId?: string, withFollowup = false): UIMessage[] {
-  const now = Date.now();
-  const messages: UIMessage[] = [
-    {
-      id: `${sessionId}:eval-subagent-user`,
-      role: "user",
-      parts: [{ type: "text", text: "Build an isolated Azure reproduction." }],
-      metadata: { opencode: { created: now } },
-    },
-    {
-      id: `${sessionId}:eval-subagent-assistant`,
-      role: "assistant",
-      parts: [
-        {
-          type: "dynamic-tool",
-          toolName: "task",
-          toolCallId: "eval-subagent-activity",
-          state: "input-streaming",
-          input: {
-            description: "Build isolated Azure repro",
-            prompt: "Reproduce the Azure failure in isolation.",
-            subagent_type: "executor-deep",
-          },
-          ...(childSessionId ? { callProviderMetadata: { openwork: { childSessionId } } } : {}),
-        },
-      ],
-      metadata: { opencode: { created: now + 1 } },
-    },
-  ];
-  if (withFollowup) {
-    messages.push({
-      id: `${sessionId}:eval-subagent-followup`,
-      role: "user",
-      parts: [{ type: "text", text: "What is the update?" }],
-      metadata: { opencode: { created: now + 2 } },
-    });
-  }
-  return messages;
-}
-
-type SubagentTrackerEvalAgent = {
-  agent: string;
-  description: string;
-  state: "working" | "permission" | "question" | "done" | "error" | "stopped";
-  childSessionId: string;
-};
-
-const SUBAGENT_TRACKER_EVAL_SCENARIOS = ["one", "mixed", "permission", "question", "done"] as const;
-type SubagentTrackerEvalScenario = (typeof SUBAGENT_TRACKER_EVAL_SCENARIOS)[number];
-
-function isSubagentTrackerEvalScenario(value: unknown): value is SubagentTrackerEvalScenario {
-  return SUBAGENT_TRACKER_EVAL_SCENARIOS.some((scenario) => scenario === value);
-}
-
-function subagentTrackerEvalAgents(sessionId: string, scenario: SubagentTrackerEvalScenario, permissionChildSessionId?: string): SubagentTrackerEvalAgent[] {
-  const child = (name: string) => `${sessionId}:eval-agent-${name}`;
-  const explore = { agent: "explore", description: "Map the billing service", state: "working" as const, childSessionId: child("explore") };
-  if (scenario === "one") return [explore];
-  if (scenario === "mixed") {
-    return [
-      explore,
-      { agent: "general", description: "Summarize last week's incidents", state: "done", childSessionId: child("general") },
-      { agent: "test-runner", description: "Run the invoice test suite", state: "error", childSessionId: child("tests") },
-      { agent: "docs-writer", description: "Draft the migration notes", state: "stopped", childSessionId: child("docs") },
-    ];
-  }
-  if (scenario === "permission") {
-    return [explore, {
-      agent: "general", description: "Investigate the deployment failure", state: "permission",
-      childSessionId: permissionChildSessionId ?? child("permission"),
-    }];
-  }
-  if (scenario === "question") {
-    return [explore, { agent: "planner", description: "Plan the data migration", state: "question", childSessionId: child("planner") }];
-  }
-  return [
-    { ...explore, state: "done" },
-    { agent: "general", description: "Summarize last week's incidents", state: "done", childSessionId: child("general") },
-    { agent: "reviewer", description: "Review the pricing copy", state: "done", childSessionId: child("reviewer") },
-  ];
-}
-
-function createSubagentTrackerEvalMessages(sessionId: string, scenario: SubagentTrackerEvalScenario, agents: readonly SubagentTrackerEvalAgent[]): UIMessage[] {
-  const now = Date.now();
-  return [
-    {
-      id: `${sessionId}:eval-tracker-user`,
-      role: "user",
-      parts: [{ type: "text", text: "Get the billing release ready." }],
-      metadata: { opencode: { created: now } },
-    },
-    {
-      id: `${sessionId}:eval-tracker-assistant`,
-      role: "assistant",
-      parts: agents.map((entry, index) => {
-        const base = {
-          type: "dynamic-tool" as const,
-          toolName: "task",
-          toolCallId: `eval-tracker-${scenario}-${index}`,
-          input: { description: entry.description, prompt: entry.description, subagent_type: entry.agent },
-          callProviderMetadata: { openwork: { childSessionId: entry.childSessionId } },
-        };
-        if (entry.state === "done") return { ...base, state: "output-available" as const, output: "Finished." };
-        if (entry.state === "error") return { ...base, state: "output-error" as const, errorText: "Task failed: 3 tests did not pass." };
-        if (entry.state === "stopped") return { ...base, state: "output-error" as const, errorText: "The operation was aborted." };
-        return { ...base, state: "input-available" as const };
-      }),
-      metadata: { opencode: { created: now + 1 } },
-    },
-  ];
-}
-
-function createChatLoadingEvalMessages(sessionId: string): UIMessage[] {
-  return [{
-    id: `${sessionId}:eval-chat-loading-user`,
-    role: "user",
-    parts: [{ type: "text", text: "Confirm the loading treatment." }],
-    metadata: { opencode: { created: Date.now() } },
-  }];
-}
-
-function createImageLightboxEvalImageUrl(width: number, height: number, label: string) {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="#dbeafe"/><text x="50%" y="50%" font-family="sans-serif" font-size="${Math.round(Math.min(width, height) / 8)}" text-anchor="middle" dominant-baseline="middle" fill="#1e3a8a">${label}</text></svg>`;
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-}
-
-function createImageLightboxEvalMessages(sessionId: string): UIMessage[] {
-  const now = Date.now();
-  return [
-    {
-      id: `${sessionId}:eval-image-lightbox-user`,
-      role: "user",
-      parts: [
-        {
-          type: "file",
-          mediaType: "image/svg+xml",
-          filename: "landscape-screenshot.svg",
-          url: createImageLightboxEvalImageUrl(2000, 1112, "landscape 2000x1112"),
-        },
-        {
-          type: "file",
-          mediaType: "image/svg+xml",
-          filename: "small-icon.svg",
-          url: createImageLightboxEvalImageUrl(180, 180, "icon"),
-        },
-        { type: "text", text: "Inspect these images." },
-      ],
-      metadata: { opencode: { created: now } },
-    },
-    {
-      id: `${sessionId}:eval-image-lightbox-assistant`,
-      role: "assistant",
-      parts: [
-        {
-          type: "file",
-          mediaType: "image/svg+xml",
-          filename: "portrait-screenshot.svg",
-          url: createImageLightboxEvalImageUrl(1112, 2000, "portrait 1112x2000"),
-        },
-      ],
-      metadata: { opencode: { created: now + 1, completed: now + 2_000 } },
-    },
-  ];
-}
 
 export type SessionSurfaceProps = {
   onFindShortcut?: () => void;
@@ -766,6 +290,7 @@ export type SessionSurfaceProps = {
   modelUnavailableMessage?: string | null;
   modelRecoveryScope?: string;
   resolveModelAvailability?: (model: ModelRef | null) => ModelAvailability;
+  mediaAnalysisModelFor?: QueuedSendContext["mediaAnalysisModelFor"];
   organizationModelsEmpty?: boolean;
   selectedModel: ModelRef;
   providerCatalog?: ProviderCatalog;
@@ -822,6 +347,7 @@ export type SessionSurfaceProps = {
   sessionTitle?: string;
 
   onOpenTarget?: (target: OpenTarget, options?: OpenTargetOptions, sessionId?: string) => void;
+  onMarkdownDelivery?: (target: OpenTarget) => void;
   environmentRuntimeKey?: string | null;
   onApplyEnvironmentChanges?: () => Promise<ApplyEnvironmentChangesResult>;
 };
@@ -1070,8 +596,18 @@ function restoreStoppedQueue(sessionId: string) {
 function restoreUndeliveredInput(sessionId: string, owner: string, input: readonly UndeliveredInput[]) {
   const withdrawn = new Set(input.map((item) => item.id));
   const composerState = useComposerStateStore.getState();
-  composerState.setDraft(sessionId, [getComposerDraft(composerState, sessionId), ...input.map((item) => item.text)]
-    .filter((text) => text.trim().length > 0).join("\n\n"));
+  const sent = new Map((composerState.pendingMessages[owner] ?? []).map((item) => [item.serverMessageId ?? item.draft.messageId, item.composer]));
+  const restored = composerWithWithdrawnFollowUps({
+    draft: getComposerDraft(composerState, sessionId),
+    attachments: getComposerAttachments(composerState, sessionId),
+    mentions: getComposerMentions(composerState, sessionId),
+    pasteParts: getComposerPasteParts(composerState, sessionId),
+    revertMessageId: null,
+  }, input, sent);
+  composerState.setDraft(sessionId, restored.draft);
+  composerState.setAttachments(sessionId, restored.attachments);
+  composerState.setMentions(sessionId, restored.mentions);
+  composerState.setPasteParts(sessionId, restored.pasteParts);
   useComposerStateStore.setState((state) => ({ pendingMessages: {
     ...state.pendingMessages,
     [owner]: (state.pendingMessages[owner] ?? []).filter((item) => !withdrawn.has(item.serverMessageId ?? item.draft.messageId ?? "")),
@@ -1259,12 +795,14 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       agent: sessionAgent.selectedAgent,
       variant: props.modelVariant,
       model: props.selectedModel,
+      mediaAnalysisModelFor: props.mediaAnalysisModelFor,
       environmentRuntimeKey: props.environmentRuntimeKey ?? null,
     });
   }, [
     props.client,
     props.draftScope,
     props.environmentRuntimeKey,
+    props.mediaAnalysisModelFor,
     props.modelVariant,
     props.opencodeBaseUrl,
     props.openworkToken,
@@ -1660,6 +1198,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     [snapshot, snapshotOwnerMatches, transcriptState, hasFullHistory, openingHistory.latestHistory, openingHistory.pageMessages],
   );
   const pendingMessages = useComposerStateStore((state) => state.pendingMessages[sessionOwner]);
+  const waitingFollowUpIds = useFollowUpDeliveryStore((state) =>
+    state.booksByWorkspaceId[props.workspaceId]?.[props.sessionId] ?? NO_WAITING_FOLLOW_UPS);
   const [submittedMessage, setSubmittedMessage] = useState<{ owner: string; id: string } | null>(null);
   const failedDraft = useComposerStateStore((state) => state.failedDrafts[sessionOwner]?.[0]);
   const pendingReconciliation = useMemo(() => {
@@ -1678,6 +1218,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           && Boolean(acknowledgementText?.trim()) && v2AcknowledgementText(message.parts) === acknowledgementText)));
       const { parts, attachmentsReady } = pendingMessageParts(text, pending.attachments, match?.parts, pendingDraftTextParts(pending.parts));
       if (!match) {
+        if (item.heldForDelivery) return [];
         const submissionIds = new Set(item.submissionMessageIds);
         const previousIndex = messages.findLastIndex((message) => submissionIds.has(message.id) || precedingPendingIds.has(message.id));
         messages.splice(previousIndex + 1, 0, { id: pending.messageId, role: "user", parts,
@@ -1692,7 +1233,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       messages[messages.indexOf(match)] = { ...match, parts };
       const textReady = !text.trim()
         || match.parts.some((part) => part.type === "text" && part.text.trim());
-      if (attachmentsReady && textReady && item.settled) return [];
+      if (attachmentsReady && textReady && item.settled) {
+        if (!waitingFollowUpIds.includes(match.id)) return [];
+        return [item.serverMessageId === match.id && item.heldForDelivery ? item : { ...item, serverMessageId: match.id, heldForDelivery: true }];
+      }
       return [item.serverMessageId === match.id ? item : { ...item, serverMessageId: match.id }];
     });
     const acknowledgedIds = new Map([...messageIdReplacements].map(([serverId, pendingId]) => [pendingId, serverId]));
@@ -1705,7 +1249,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         ? { ...item, submissionMessageIds, previousMessageIds: [...item.previousMessageIds, ...claimed] }
         : item;
     }) };
-  }, [baseRenderedMessages, pendingMessages, props.opencodeBaseUrl, rejectedTurns, rejectedOwner]);
+  }, [baseRenderedMessages, pendingMessages, props.opencodeBaseUrl, rejectedTurns, rejectedOwner, waitingFollowUpIds]);
   const inputHistory = useMemo(() => deriveComposerHistory(pendingReconciliation.messages), [pendingReconciliation.messages]);
   const remainingPendingMessages = pendingReconciliation.remaining;
   useEffect(() => {
@@ -1771,346 +1315,53 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   useEffect(() => {
     renderedMessagesRef.current = renderedMessages;
   }, [renderedMessages]);
-  const seedMarkdownPrimitiveControlAction = useMemo<OpenworkControlAction | null>(() => {
-    if (!import.meta.env.DEV) return null;
-
-    return {
-      id: "eval.markdown_primitive.seed_chat",
-      label: "Seed markdown primitive chat proof",
-      description: "Dev-only eval hook that renders deterministic Markdown in the active conversation.",
-      sideEffect: "mutation",
-      disabled: !props.sessionId,
-      execute: (args) => {
-        const text = args && typeof args === "object" && "text" in args && typeof args.text === "string" ? args.text : undefined;
-        const seeded = createMarkdownPrimitiveEvalMessages(props.sessionId, text);
-        setEvalMarkdownMessages(seeded.messages);
-        return {
-          ok: true,
-          assistantMessageId: seeded.assistantMessageId,
-          messageCount: seeded.messages.length,
-        };
-      },
-    };
-  }, [props.sessionId]);
-  useControlAction(props.isControlTarget ? seedMarkdownPrimitiveControlAction : null);
-  const setMermaidEvalThemeControlAction = useMemo<OpenworkControlAction | null>(() => {
-    if (!import.meta.env.DEV) return null;
-
-    return {
-      id: "eval.mermaid.set_theme",
-      label: "Set the Mermaid eval theme",
-      description: "Dev-only eval hook that changes the app theme through the production theme API.",
-      sideEffect: "mutation",
-      disabled: !props.sessionId,
-      execute: (args) => {
-        const mode = args && typeof args === "object" && "mode" in args ? args.mode : null;
-        if (mode !== "light" && mode !== "dark") throw new Error("Mermaid eval theme must be light or dark.");
-        setThemeMode(mode);
-        return { ok: true, mode };
-      },
-    };
-  }, [props.sessionId]);
-  useControlAction(props.isControlTarget ? setMermaidEvalThemeControlAction : null);
-  const seedMarkdownMathControlAction = useMemo<OpenworkControlAction | null>(() => {
-    if (!import.meta.env.DEV) return null;
-
-    return {
-      id: "eval.markdown_math.seed_chat",
-      label: "Seed markdown math chat proof",
-      description: "Dev-only eval hook that renders deterministic LaTeX math in the active conversation.",
-      sideEffect: "mutation",
-      disabled: !props.sessionId,
-      execute: (args) => {
-        const stage = typeof args === "object" && args !== null && "stage" in args && typeof args.stage === "number"
-          ? args.stage
-          : MARKDOWN_MATH_EVAL_STAGES.length;
-        const seeded = createMarkdownMathEvalMessages(props.sessionId, stage);
-        setEvalMarkdownMessages(seeded.messages);
-        return {
-          ok: true,
-          assistantMessageId: seeded.assistantMessageId,
-          messageCount: seeded.messages.length,
-        };
-      },
-    };
-  }, [props.sessionId]);
-  useControlAction(props.isControlTarget ? seedMarkdownMathControlAction : null);
-  const seedChatTranscriptControlAction = useMemo<OpenworkControlAction | null>(() => {
-    if (!import.meta.env.DEV) return null;
-
-    return {
-      id: "eval.chat_transcript.seed",
-      label: "Seed chat transcript proof",
-      description: "Dev-only eval hook that renders a deterministic transcript with capability calls, aggregated tools, thinking, links, and file chips.",
-      sideEffect: "mutation",
-      disabled: !props.sessionId,
-      execute: () => {
-        const seeded = createChatTranscriptEvalMessages(props.sessionId);
-        setEvalMarkdownMessages(seeded.messages);
-        return { ok: true, messageCount: seeded.messages.length };
-      },
-    };
-  }, [props.sessionId]);
-  useControlAction(props.isControlTarget ? seedChatTranscriptControlAction : null);
-  const seedTextActivityControlAction = useMemo<OpenworkControlAction | null>(() => {
-    if (!import.meta.env.DEV) return null;
-
-    return {
-      id: "eval.text_activity.seed",
-      label: "Seed text-first activity proof",
-      description: "Dev-only eval hook that renders one finished turn with commands, file reads and edits, a search, a failure, an OpenWork capability, a timed thought and a GitHub pull request link.",
-      sideEffect: "mutation",
-      disabled: !props.sessionId,
-      execute: () => {
-        const messages = createTextActivityEvalMessages(props.sessionId);
-        setEvalMarkdownMessages(messages);
-        return { ok: true, messageCount: messages.length };
-      },
-    };
-  }, [props.sessionId]);
-  useControlAction(props.isControlTarget ? seedTextActivityControlAction : null);
-  const seedConnectorToolCallControlAction = useMemo<OpenworkControlAction | null>(() => {
-    if (!import.meta.env.DEV) return null;
-
-    return {
-      id: "eval.connector_tool_call.seed",
-      label: "Seed a branded connector tool call",
-      description: "Dev-only eval hook that renders a deterministic connector-backed capability call.",
-      sideEffect: "mutation",
-      disabled: !props.sessionId,
-      execute: () => {
-        setEvalMarkdownMessages(createConnectorToolCallEvalMessages(props.sessionId));
-        return { ok: true, connector: "Google Workspace" };
-      },
-    };
-  }, [props.sessionId]);
-  useControlAction(props.isControlTarget ? seedConnectorToolCallControlAction : null);
-  const seedSessionErrorControlAction = useMemo<OpenworkControlAction | null>(() => {
-    if (!import.meta.env.DEV) return null;
-
-    return {
-      id: "eval.session_error.seed",
-      label: "Seed a provider session error",
-      description: "Dev-only eval hook that renders a failed turn with a provider API error (status, code, response body) through the live session-error presentation path.",
-      sideEffect: "mutation",
-      disabled: !props.sessionId,
-      args: [
-        { name: "kind", type: "string", description: "Optional disk-full, database-error, or gateway-usage-limit fixture." },
-        { name: "surface", type: "string", description: "Optional banner instead of the transcript." },
-      ],
-      execute: (args) => {
-        const kind = args && typeof args === "object" && "kind" in args ? args.kind : null;
-        const error = kind === "disk-full" || kind === "database-error"
-          ? { name: "SqlError", data: { message: `effect/sql/SqlError: Failed to execute statement\n    at runLoop (/$bunfs/root/chunk.js:25:2045)${kind === "disk-full" ? "\nCaused by: ENOSPC: no space left on device, write" : ""}` } }
-          : kind === "gateway-usage-limit"
-            ? { name: "APIError", data: { message: "You have reached your AI Gateway usage limit.", statusCode: 429 } }
-            : SESSION_ERROR_EVAL_PAYLOAD;
-        if (args && typeof args === "object" && "surface" in args && args.surface === "banner") {
-          setEvalMarkdownMessages([]);
-          setError(kind === "gateway-usage-limit"
-            ? { message: error.data.message, presentation: presentOpencodeSessionError(error), retry: { kind: "resume", prompt: interruptedTaskRecoveryPrompt } }
-            : { message: error.data.message });
-        } else {
-          setError(null);
-          setEvalMarkdownMessages(createSessionErrorEvalMessages(props.sessionId, error));
-        }
-        return { ok: true };
-      },
-    };
-  }, [props.sessionId, setError]);
-  useControlAction(props.isControlTarget ? seedSessionErrorControlAction : null);
-  const seedFailureScenarioControlAction = useMemo<OpenworkControlAction | null>(() => {
-    if (!import.meta.env.DEV) return null;
-
-    return {
-      id: "eval.failure_scenario.seed",
-      label: "Seed a failed or recovered turn",
-      description: "Dev-only eval hook that renders failed steps and session errors through the live transcript path.",
-      sideEffect: "mutation",
-      disabled: !props.sessionId,
-      args: [
-        { name: "scenario", type: "string", description: FAILURE_SCENARIOS.join(", ") },
-        { name: "step", type: "number", description: `For live: 1-${LIVE_FAILURE_STEPS} while running, higher once finished.` },
-      ],
-      execute: (args) => {
-        const scenario = args && typeof args === "object" && "scenario" in args ? args.scenario : null;
-        if (!isFailureScenario(scenario)) throw new Error(`Unsupported scenario: ${String(scenario)}`);
-        setError(null);
-        const step = args && typeof args === "object" && "step" in args && typeof args.step === "number" ? args.step : null;
-        const live = scenario === "live" && step !== null ? createLiveFailureEvalMessages(props.sessionId, step) : null;
-        setEvalMarkdownMessages(live?.messages ?? createFailureScenarioEvalMessages(props.sessionId, scenario));
-        useSessionActivityStore.getState().setRunStatus(props.workspaceId, props.sessionId, live?.running ? { type: "busy" } : { type: "idle" });
-        return { ok: true, scenario };
-      },
-    };
-  }, [props.sessionId, props.workspaceId, setError]);
-  useControlAction(props.isControlTarget ? seedFailureScenarioControlAction : null);
-  const seedSessionLifecycleControlAction = useMemo<OpenworkControlAction | null>(() => {
-    if (!import.meta.env.DEV) return null;
-
-    return {
-      id: "eval.session_lifecycle.seed_unfinished_tools",
-      label: "Seed unfinished tool lifecycle proof",
-      description: "Dev-only eval hook that reconciles unfinished current-turn tools with the active task lifecycle.",
-      sideEffect: "mutation",
-      disabled: !props.sessionId,
-      execute: (args) => {
-        const lifecycle = typeof args === "object" && args !== null && "lifecycle" in args
-          ? args.lifecycle
-          : "idle";
-        if (lifecycle !== "active" && lifecycle !== "waiting" && lifecycle !== "idle") {
-          throw new Error(`Unsupported lifecycle: ${String(lifecycle)}`);
-        }
-
-        setEvalMarkdownMessages(createSessionLifecycleEvalMessages(props.sessionId));
-        const activity = useSessionActivityStore.getState();
-        activity.replaceWaitingRequests(props.workspaceId, props.sessionId, "permission", []);
-        activity.replaceWaitingRequests(props.workspaceId, props.sessionId, "question", []);
-        activity.clearError(props.workspaceId, props.sessionId);
-        activity.setCompacting(props.workspaceId, props.sessionId, false);
-        activity.setRunStatus(
-          props.workspaceId,
-          props.sessionId,
-          lifecycle === "active" ? { type: "busy" } : { type: "idle" },
-        );
-        if (lifecycle === "waiting") {
-          activity.setWaitingRequest(
-            props.workspaceId,
-            props.sessionId,
-            "question",
-            "eval-session-lifecycle-question",
-            true,
-          );
-        }
-        return { ok: true, lifecycle };
-      },
-    };
-  }, [props.sessionId, props.workspaceId]);
-  useControlAction(props.isControlTarget ? seedSessionLifecycleControlAction : null);
-  const seedSubagentActivityControlAction = useMemo<OpenworkControlAction | null>(() => {
-    if (!import.meta.env.DEV) return null;
-
-    return {
-      id: "eval.task_activity.seed",
-      label: "Seed running delegated-task activity proof",
-      description: "Dev-only eval hook that renders a deterministic running delegated-task row.",
-      sideEffect: "mutation",
-      disabled: !props.sessionId,
-      args: [
-        { name: "childSessionId", type: "string", description: "Optional child session represented by the task row." },
-        { name: "withFollowup", type: "boolean", description: "Include a user follow-up after the delegated task." },
-      ],
-      execute: (args) => {
-        const rawChildSessionId = args && typeof args === "object" ? Reflect.get(args, "childSessionId") : undefined;
-        const childSessionId = typeof rawChildSessionId === "string" && rawChildSessionId.trim()
-          ? rawChildSessionId.trim()
-          : undefined;
-        const withFollowup = Boolean(args && typeof args === "object" && Reflect.get(args, "withFollowup") === true);
-        setEvalMarkdownMessages(createSubagentActivityEvalMessages(props.sessionId, childSessionId, withFollowup));
-        setEvalThreadStatus("streaming");
-        useSessionActivityStore.getState().setRunStatus(
-          props.workspaceId,
-          props.sessionId,
-          { type: "busy" },
-        );
-        return { ok: true, childSessionId: childSessionId ?? null };
-      },
-    };
-  }, [props.sessionId, props.workspaceId]);
-  useControlAction(props.isControlTarget ? seedSubagentActivityControlAction : null);
-  const seedSubagentTrackerControlAction = useMemo<OpenworkControlAction | null>(() => {
-    if (!import.meta.env.DEV) return null;
-
-    return {
-      id: "eval.subagent_tracker.seed",
-      label: "Seed the composer's sub-agent list",
-      description: "Dev-only eval hook that renders one turn's sub-agents in a named state mix.",
-      sideEffect: "mutation",
-      disabled: !props.sessionId,
-      args: [
-        { name: "scenario", type: "string", description: "one, mixed, permission, question or done." },
-        { name: "permissionChildSessionId", type: "string", description: "Child session that already asks for approval (from eval.child_permission.seed)." },
-        { name: "parentIdle", type: "boolean", description: "Leave the parent turn finished instead of running." },
-      ],
-      execute: (args) => {
-        const scenario = args && typeof args === "object" ? Reflect.get(args, "scenario") : undefined;
-        if (!isSubagentTrackerEvalScenario(scenario)) return { ok: false, error: `Unknown scenario ${String(scenario)}` };
-        const rawPermissionChild = args && typeof args === "object" ? Reflect.get(args, "permissionChildSessionId") : undefined;
-        const permissionChild = typeof rawPermissionChild === "string" && rawPermissionChild.trim() ? rawPermissionChild.trim() : undefined;
-        const parentIdle = Boolean(args && typeof args === "object" && Reflect.get(args, "parentIdle") === true);
-        const agents = subagentTrackerEvalAgents(props.sessionId, scenario, permissionChild);
-        const store = useSessionActivityStore.getState();
-        for (const entry of agents) {
-          if (entry.state === "working" || entry.state === "permission" || entry.state === "question") {
-            store.setRunStatus(props.workspaceId, entry.childSessionId, { type: "busy" });
-          } else {
-            store.setRunStatus(props.workspaceId, entry.childSessionId, { type: "idle" });
-          }
-          if (entry.state === "permission" && !permissionChild) {
-            store.setWaitingRequest(props.workspaceId, entry.childSessionId, "permission", `${entry.childSessionId}:permission`, true);
-          }
-          if (entry.state === "question") {
-            store.setWaitingRequest(props.workspaceId, entry.childSessionId, "question", `${entry.childSessionId}:question`, true);
-          }
-        }
-        setEvalMarkdownMessages(createSubagentTrackerEvalMessages(props.sessionId, scenario, agents));
-        setEvalThreadStatus(parentIdle ? "ready" : "streaming");
-        store.setRunStatus(props.workspaceId, props.sessionId, parentIdle ? { type: "idle" } : { type: "busy" });
-        return { ok: true, scenario, childSessionIds: agents.map((entry) => entry.childSessionId) };
-      },
-    };
-  }, [props.sessionId, props.workspaceId]);
-  useControlAction(props.isControlTarget ? seedSubagentTrackerControlAction : null);
-  const seedChatLoadingControlAction = useMemo<OpenworkControlAction | null>(() => {
-    if (!import.meta.env.DEV) return null;
-
-    return {
-      id: "eval.chat_loading.seed",
-      label: "Seed chat loading shimmer proof",
-      description: "Dev-only eval hook that renders the main chat loading treatment.",
-      sideEffect: "mutation",
-      disabled: !props.sessionId,
-      execute: () => {
-        setEvalMarkdownMessages(createChatLoadingEvalMessages(props.sessionId));
-        setEvalThreadStatus("streaming");
-        useSessionActivityStore.getState().setRunStatus(
-          props.workspaceId,
-          props.sessionId,
-          { type: "busy" },
-        );
-        return { ok: true };
-      },
-    };
-  }, [props.sessionId, props.workspaceId]);
-  useControlAction(props.isControlTarget ? seedChatLoadingControlAction : null);
-  const seedImageLightboxControlAction = useMemo<OpenworkControlAction | null>(() => {
-    if (!import.meta.env.DEV) return null;
-
-    return {
-      id: "eval.image_lightbox.seed",
-      label: "Seed image lightbox proof",
-      description: "Dev-only eval hook that renders user and assistant image parts with known pixel sizes.",
-      sideEffect: "mutation",
-      disabled: !props.sessionId,
-      execute: () => {
-        const seeded = createImageLightboxEvalMessages(props.sessionId);
-        setEvalMarkdownMessages(seeded);
-        return { ok: true, messageCount: seeded.length };
-      },
-    };
-  }, [props.sessionId]);
-  useControlAction(props.isControlTarget ? seedImageLightboxControlAction : null);
+  useSessionSurfaceEvals({
+    sessionId: props.sessionId,
+    workspaceId: props.workspaceId,
+    isControlTarget: props.isControlTarget,
+    setEvalMarkdownMessages,
+    setEvalThreadStatus,
+    setError,
+  });
   const openTargets = useMemo(() => deriveOpenTargets(renderedMessages), [renderedMessages]);
   const openTargetsFingerprint = useMemo(
     () => openTargets.map((target) => `${target.kind}:${target.value}:${target.confidence}`).join("|"),
     [openTargets],
   );
-  const sessionFileEvidence = useMemo(() => deriveSessionFileEvidence(renderedMessages), [renderedMessages]);
+  const nextEvidence = useMemo(() => deriveSessionFileEvidence(renderedMessages), [renderedMessages]);
+  const [previousEvidence, setPreviousEvidence] = useState(nextEvidence);
+  const sessionFileEvidence = sameOpenTargets(previousEvidence, nextEvidence) ? previousEvidence : nextEvidence;
+  if (sessionFileEvidence !== previousEvidence) setPreviousEvidence(sessionFileEvidence);
   const handleOpenTarget = useCallback((target: OpenTarget, options?: OpenTargetOptions) => {
     props.onOpenTarget?.(target, { ...options, sessionTargets: sessionFileEvidence }, props.sessionId);
   }, [props.onOpenTarget, props.sessionId, sessionFileEvidence]);
+  const compactActivity = useDesktopFeature("compactChatActivity");
+  const privateChat = usePrivateValueChat(props.sessionId).data;
+  const receipts = privateChat?.enabled ? privateChat.receipts : NO_RECEIPTS;
+  const threadReceipts = useMemo(() => receipts.filter(staysInThread), [receipts]);
   const unifiedFileActionsEnabled = useDesktopFeature("unifiedFileActions");
+  const officeVisualReview = useOfficeVisualReview();
+  const deliveryTracker = useMemo(createMarkdownDeliveryTracker, [sessionOwner, props.client.baseUrl, props.openworkToken]);
+  const observeDelivery = officeVisualReview && props.isControlTarget && !archived && !archiveHeld && !stopping
+    && snapshotOwnerMatches && !revertMessageId && !extensionOwnsSession;
+  const deliveryReady = observeDelivery && Boolean(snapshot);
+  const deliveryRunning = observeDelivery && chatStreaming;
+  const deliveryTranscript = observeDelivery ? baseRenderedMessages : EMPTY_TRANSCRIPT;
+  const deliveryBlocked = !observeDelivery || !props.onMarkdownDelivery || Boolean(draft.trim() || attachments.length || pasteParts.length
+    || queuedItems.length || failedDraft || editing || attachmentsUploading || autoSending
+    || error || usageError || props.activePermission || props.activeQuestion || findOwned);
+  const showMarkdownDelivery = useEffectEvent((tracker: typeof deliveryTracker, messageId: string, target: OpenTarget) => {
+    const latest = baseRenderedMessages.at(-1);
+    if (!autoSubmissionRef.current.mounted || tracker !== deliveryTracker || !observeDelivery || deliveryBlocked
+      || chatStreaming || latest?.id !== messageId || markdownDeliveryTarget(latest)?.value !== target.value) return;
+    const composer = useComposerStateStore.getState();
+    if (getComposerDraft(composer, props.sessionId).trim() || getComposerAttachments(composer, props.sessionId).length
+      || getComposerPasteParts(composer, props.sessionId).length || getComposerQueuedDrafts(composer, props.sessionId).length
+      || getComposerRevertMessageId(composer, props.sessionId)) return;
+    props.onMarkdownDelivery?.(target);
+  });
   const fileActionController = useMemo(() => unifiedFileActionsEnabled ? createFileActionController({
+    officeVisualReview,
     runtimeKey: fileActionRuntimeKey(props.client, props.workspaceRoot),
     desktop: isDesktopRuntime(),
     os: fileActionDesktopOs(),
@@ -2121,7 +1372,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     sessionId: props.sessionId,
     sessionTargets: sessionFileEvidence,
     onPreview: (target, sourceSessionId) => props.onOpenTarget?.(target, { intent: "preview" }, sourceSessionId ?? props.sessionId),
-  }) : undefined, [unifiedFileActionsEnabled, props.client, props.workspaceId, props.workspaceRoot, props.sandboxBackend, props.sessionId, props.onOpenTarget, sessionFileEvidence]);
+  }) : undefined, [unifiedFileActionsEnabled, officeVisualReview, props.client, props.workspaceId, props.workspaceRoot, props.sandboxBackend, props.sessionId, props.onOpenTarget, sessionFileEvidence]);
   const pendingSessionLoad = (!hasFullHistory && Boolean(revertMessageId))
     || (!snapshot && renderedMessages.length === 0);
   const assistantOutputAfterAwaitStart = useMemo(() => {
@@ -2170,7 +1421,15 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
   useEffect(() => {
     usePanelTabStore.getState().syncTranscriptArtifacts(props.sessionId, verifiedOpenTargets);
-  }, [props.sessionId, verifiedOpenTargets]);
+    const target = deliveryTracker.observe({ observing: observeDelivery, ready: deliveryReady,
+      running: deliveryRunning, blocked: deliveryBlocked, messages: deliveryTranscript });
+    const last = deliveryTranscript.at(-1);
+    if (!target || !last) return;
+    void resolveMarkdownDelivery(props.client, props.workspaceId, target).then((file) => {
+      if (file) showMarkdownDelivery(deliveryTracker, last.id, file);
+    });
+  }, [deliveryBlocked, deliveryReady, deliveryRunning, deliveryTracker, deliveryTranscript, observeDelivery,
+    props.client, props.sessionId, props.workspaceId, verifiedOpenTargets]);
 
   const admissionOutcome = useMemo(() => resolveAdmissionOutcome({
     messages: renderedMessages,
@@ -2236,12 +1495,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     remoteTrackerOwner,
     subagentTrackerParentActive,
   );
-  const subagentTrackerShown = subagentTrackerToolCallIds.size > 0 || remoteTrackerTasks.length > 0;
+  const showLocalSubagentTracker = !archived && subagentTrackerToolCallIds.size > 0;
+  const subagentTrackerShown = showLocalSubagentTracker || remoteTrackerTasks.length > 0;
   const shellBook = useBackgroundShellStore((state) => state.booksByWorkspaceId[props.workspaceId]);
   const runningShells = shellBook?.running;
   const backgroundShells = useMemo(() => sessionBackgroundShells(runningShells, props.sessionId), [runningShells, props.sessionId]);
-  const waitingFollowUpIds = useFollowUpDeliveryStore((state) =>
-    state.booksByWorkspaceId[props.workspaceId]?.[props.sessionId] ?? NO_WAITING_FOLLOW_UPS);
   const dismissThreadQuestionBeforeSendRef = useRef(false);
   const followUpSuggestion = useFollowUpSuggestion({
     enabled: !archived && !snapshot?.session.parentID,
@@ -2284,28 +1542,16 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     isFetching: snapshotQuery.isFetching || openingHistory.openingLoading,
     isError: snapshotQuery.isError || Boolean(openingHistory.openingError),
   });
-  const failSessionSnapshotControlAction = useMemo<OpenworkControlAction | null>(() => {
-    if (!import.meta.env.DEV) return null;
-
-    return {
-      id: "eval.session_snapshot.fail",
-      label: "Force the session snapshot query to fail",
-      sideEffect: "mutation",
-      disabled: !props.sessionId,
-      execute: async () => {
-        evalSnapshotFailureRef.current = true;
-        const result = await snapshotQuery.refetch();
-        return { ok: true, isError: result.isError };
-      },
-    };
-  }, [props.sessionId, snapshotQuery.refetch]);
-  useControlAction(props.isControlTarget ? failSessionSnapshotControlAction : null);
+  useSessionSnapshotFailureEval(props.sessionId, props.isControlTarget, evalSnapshotFailureRef, snapshotQuery.refetch);
 
   const buildDraft = useCallback((
     text: string,
     nextAttachments: ComposerAttachment[],
     sourceComposer?: ComposerSessionState,
   ): ComposerDraft => {
+    if (sourceComposer?.plainTextOnly) {
+      return { mode: "prompt", text, resolvedText: text, parts: [{ type: "text", text }], attachments: [] };
+    }
     const sourceMentions = sourceComposer?.mentions ?? mentions;
     const sourcePasteParts = sourceComposer?.pasteParts ?? pasteParts;
     const parts: ComposerPart[] = text.split(COMPOSER_DRAFT_TOKEN_RE).flatMap((segment, index, segments) => {
@@ -2422,6 +1668,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     let replacement: ReturnType<typeof taskTurns.intent> | undefined;
     let turn: TrackedTaskTurn | undefined;
     const origin = nextDraft.revertMessageId ? "edit_resend" : options.steer ? "steer" : options.consumeQueuedItem ? "queue" : "composer";
+    if (observeDelivery && activeSessionOwnerRef.current === sessionOwner && !options.steer) {
+      deliveryTracker.start(baseRenderedMessages);
+    }
     pendingSendsRef.current.set(submissionId, sessionOwner);
     setPendingSendSessions([...pendingSendsRef.current.values()]);
     setError(null);
@@ -2548,7 +1797,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       pendingSendsRef.current.delete(submissionId);
       setPendingSendSessions([...pendingSendsRef.current.values()]);
     }
-  }, [snapshot?.session.parentID, archived, archiveStateKnown, sessionModelPending, interruptionClient, openingHistory.readSendHistory, props.onSendDraft, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, props.workspaceId, props.workspaceRoot, removeQueuedDraftFromStore, renderedMessages.length, sessionOwner, setError, props.client, props.openWorkModelsSyncing, sessionModel.selectedModel, rejectedOwner, localRejectedRuntime, baseRenderedMessages, sandboxPending, sandboxMode]);
+  }, [snapshot?.session.parentID, archived, archiveStateKnown, sessionModelPending, interruptionClient, openingHistory.readSendHistory, props.onSendDraft, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, props.workspaceId, props.workspaceRoot, removeQueuedDraftFromStore, renderedMessages.length, sessionOwner, setError, props.client, props.openWorkModelsSyncing, sessionModel.selectedModel, rejectedOwner, localRejectedRuntime, baseRenderedMessages, deliveryTracker, observeDelivery, sandboxPending, sandboxMode]);
 
   const clearComposer = useCallback(() => {
     clearPersistedDraft();
@@ -2685,6 +1934,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           [sessionOwner]: (state.pendingMessages[sessionOwner] ?? []).map((item) => item.draft === nextDraft ? { ...item, settled: true } : item),
         } }));
       }
+      return true;
     } catch {
       restore();
     } finally {
@@ -2710,11 +1960,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     void handleSend();
   }, [archived, archiveStateKnown, archiveHeld, attachments.length, autoSendPayload, chatStreaming, draft, handleSend, model.transitionState, sessionModelUnavailable, sessionModelPending, props.sessionId, sessionOwner]);
 
-  const continueAfterChatApproval = useCallback(() => {
-    if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
-    const message = "Approved — continue with the previous request.";
+  const sendInlinePrompt = useCallback(async (message: string) => {
+    if (!message.trim() || archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return false;
     const syntheticComposer: ComposerSessionState = {
       draft: message,
+      plainTextOnly: true,
       attachments: [],
       mentions: {},
       pasteParts: [],
@@ -2722,11 +1972,16 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     };
     if (chatStreaming || sending) {
       const queuedDraft = withoutRevertTarget(buildDraft(message, [], syntheticComposer));
-      if (queuedDraft) appendQueuedDraft(props.sessionId, queuedDraft);
-      return;
+      if (!queuedDraft) return false;
+      appendQueuedDraft(props.sessionId, queuedDraft);
+      return true;
     }
-    void handleSend(syntheticComposer);
+    return (await handleSend(syntheticComposer)) === true;
   }, [appendQueuedDraft, archived, archiveStateKnown, buildDraft, chatStreaming, handleSend, props.opencodeBaseUrl, props.sessionId, sending]);
+
+  const continueAfterChatApproval = useCallback(() => {
+    sendInlinePrompt("Approved — continue with the previous request.");
+  }, [sendInlinePrompt]);
 
   const handleQueue = useCallback((steer = false) => {
     if (getComposerRevertMessageId(useComposerStateStore.getState(), props.sessionId)) {
@@ -2864,9 +2119,16 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       async id => unwrap(await stopClient.session.get({ sessionID: id, directory })));
     restoreStoppedQueue(childSessionId);
     await withTaskTurnInterruption(props.opencodeBaseUrl, childSessionId, "stopped", () =>
-      interruptSessionTurn(props.opencodeBaseUrl, stopClient, childSessionId, directory,
-        { onStopped: () => dispatchQueuedDrain(childSessionId, { type: "stop_confirmed" }) }));
+      interruptSessionTurn(props.opencodeBaseUrl, stopClient, childSessionId, directory, {
+        onStopped: () => dispatchQueuedDrain(childSessionId, { type: "stop_confirmed" }),
+        onStoppedQuestions: (sessionID, rejected, pending, snapshotStartedAt) => settleStoppedSessionQuestions(props.workspaceId, sessionID, rejected, pending, snapshotStartedAt),
+      }));
   }, [baseRenderedMessages, interruptionClient, props.workspaceId, props.sessionId, props.opencodeBaseUrl, props.workspaceRoot]);
+
+  const stopSubagent = useCallback((childId: string) => {
+    const job = runningJobs.find(job => job.kind === "subagent" && job.childSessionId === childId);
+    return job ? cancelJob(job.id) : handleStopSubagentSession(childId);
+  }, [runningJobs, cancelJob, handleStopSubagentSession]);
 
   const handleAbort = useCallback(async () => {
     if (pendingStopsRef.current.has(sessionOwner)) return;
@@ -2890,6 +2152,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
             admissionUnknown: phase.kind === "admission_unknown",
             admissionMessageID: phase.kind === "admission_unknown" ? phase.messageID : undefined,
             onStopped: () => dispatchQueuedDrain(props.sessionId, { type: "stop_confirmed" }),
+            onStoppedQuestions: (sessionID, rejected, pending, snapshotStartedAt) => settleStoppedSessionQuestions(props.workspaceId, sessionID, rejected, pending, snapshotStartedAt),
             restoreUndeliveredInput: (input) => restoreUndeliveredInput(props.sessionId, sessionOwner, input),
           }));
       if (isDesktopRuntime() && !isOpencodeV2BaseUrl(props.opencodeBaseUrl)) {
@@ -2905,7 +2168,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       pendingStopsRef.current.delete(sessionOwner);
       setPendingStopSessions([...pendingStopsRef.current]);
     }
-  }, [composerBusy, opencodeClient, openingHistory.refreshFullSnapshot, props.opencodeBaseUrl, props.openworkToken, props.sessionId, props.workspaceRoot, queryClient, sessionOwner, snapshotQueryKey, setError]);
+  }, [composerBusy, opencodeClient, openingHistory.refreshFullSnapshot, props.opencodeBaseUrl, props.openworkToken, props.sessionId, props.workspaceId, props.workspaceRoot, queryClient, sessionOwner, snapshotQueryKey, setError]);
 
   const checkUnknownAdmission = useCallback(async (notify = false) => {
     const phase = getQueuedDrainState(props.sessionId).phase;
@@ -3502,8 +2765,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       latest={latestAgentProposalId === null || latestAgentProposalId === part.toolCallId}
       readOnly={archived || !archiveStateKnown || archiveHeld}
       setPrompt={handleMessageListSetPrompt}
+      submitPrompt={sendInlinePrompt}
+      submitPromptDisabled={sessionModelUnavailable || sessionModelPending || model.transitionState !== "idle"}
     />
-  ), [AgentProposalCard, archived, archiveStateKnown, archiveHeld, handleMessageListSetPrompt, latestAgentProposalId, props.sessionId, props.workspaceId]);
+  ), [AgentProposalCard, archived, archiveStateKnown, archiveHeld, handleMessageListSetPrompt, latestAgentProposalId, model.transitionState, props.sessionId, props.workspaceId, sendInlinePrompt, sessionModelPending, sessionModelUnavailable]);
 
   const resumeGuardRef = useRef(createSingleFlight());
   const [resuming, setResuming] = useState(false);
@@ -4030,7 +3295,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       onEditUserMessage={handleEditUserMessage}
                       onOpenSubagentSession={openChild}
                       onOpenRemoteTask={props.onOpenRemoteTask ? openRemoteTask : undefined}
-                      onStopSubagentSession={archived ? undefined : handleStopSubagentSession}
+                      onStopSubagentSession={archived ? undefined : stopSubagent}
                       composerSubagentToolCallIds={subagentTrackerToolCallIds}
                       onResumeInterrupted={canRetryFailedTurn && retryOwner === "transcript" ? handleResumeInterrupted : undefined}
                       onRunCommand={!archived && archiveStateKnown && !archiveHeld ? handleRunCommand : undefined}
@@ -4047,17 +3312,23 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                         active={!archived && archiveStateKnown && !archiveHeld && Boolean(props.onOpenLibraryDetail)}
                       >
                         <SandboxActivityContext.Provider value={sandboxActivity}>
+                        <ActivityLayoutContext.Provider value={compactActivity ? compactActivityLayout : null}>
                         <MessageList
+                          activityReceipts={compactActivity ? receipts : undefined}
                           messageIdReplacements={pendingReconciliation.messageIdReplacements}
                           viewport={messageViewport}
                           messages={visibleMessages}
+                          runningJobs={archived ? NO_RUNNING_JOBS : runningJobs}
+                          hideBackgroundAgentsBanner={showLocalSubagentTracker}
                           sessionErrorHandled={hideGatewayError || hideDirectGatewayError || showDirectErrorAboveTranscript}
                           status={status}
                           activityStatus={effectiveActivityStatus}
                           retryStatus={liveStatus.type === "retry" ? liveStatus : null}
                           syncHealth={runSyncHealth}
                           trailing={threadQuestionCard}
+                          trailingWaitsForPerson={Boolean(threadQuestion?.tool)}
                         />
+                        </ActivityLayoutContext.Provider>
                         </SandboxActivityContext.Provider>
                       </SkillSharingProvider>
                     </MessageListProvider>
@@ -4065,6 +3336,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                 </OpenTargetProvider>
               </DevProfiler>
               <extensions.TranscriptFooter sessionId={props.sessionId} />
+              {!compactActivity && threadReceipts.length > 0 && <PrivateValueReceiptList sessionId={props.sessionId} receipts={threadReceipts} />}
               </>
             )}
             </SessionHistoryBoundary>
@@ -4147,11 +3419,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         <RemoteAccessAsk />
         <SignInHandoffNotice workspaceId={props.workspaceId} sessionId={props.sessionId} hasDraft={Boolean(persistableComposerDraftText(draft).trim())} />
         {sandboxSendNotice?.owner === sessionOwner ? <p role="status" data-testid="sandbox-send-note" className="mx-3 mb-2 text-xs text-muted-foreground">{sandboxSendNotice.message}</p> : null}
+        <SessionHeaderComputerPicker key={props.sessionId} target={computerTarget} />
         <ReactSessionComposer
           inlineSuggestions={true}
-          sandboxModeControl={<SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} />}
+          sandboxModeControl={<><SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} /><PrivateValueKeysPill sessionId={props.sessionId} /></>}
           runModeControl={<WorkspaceRunModeMenu client={props.client} workspaceId={props.workspaceId} busy={runModeBusy} />}
-          computerControl={<SessionComputerPicker target={computerTarget} />}
           computerMentions={computerTarget.visible && !computerTarget.lockedReason && !computerTarget.pending ? {
             computers: computerTarget.computers,
             selectedId: computerTarget.selectedId,
@@ -4160,7 +3432,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           draft={autoSendPayload ? draft : autoSending ? "" : draft}
           mentions={mentions}
           onDraftChange={handleComposerDraftChange}
-        onSend={() => handleSend()}
+        onSend={async () => { await handleSend(); }}
         onSteer={handleSteer}
         childConversation={Boolean(snapshot?.session.parentID)}
         onQueue={handleQueue}
@@ -4252,17 +3524,15 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                 ) : null}
                 {subagentTrackerShown && !archived ? (
                   <ComposerSubagentTracker
+                    compact={compactActivity}
                     messages={visibleMessages}
                     workspaceId={props.workspaceId}
                     parentActive={subagentTrackerParentActive}
                     syncDegraded={runSyncHealth.degraded}
                     onOpenSubagentSession={openChild}
-                    onStopSubagentSession={childId => {
-                      const job = runningJobs.find(job => job.kind === "subagent" && job.childSessionId === childId);
-                      return job ? cancelJob(job.id) : handleStopSubagentSession(childId);
-                    }}
+                    onStopSubagentSession={stopSubagent}
                     jobs={runningJobs}
-                    includeLocal={subagentTrackerToolCallIds.size > 0}
+                    includeLocal={showLocalSubagentTracker}
                     parts={subagentTrackerParts}
                     remote={remoteTrackerTasks.length > 0 ? {
                       tasks: remoteTrackerTasks,
@@ -4273,6 +3543,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                 ) : null}
                 {backgroundTasksShown ? (
                   <ComposerBackgroundTasks
+                    compact={compactActivity}
                     tasks={backgroundTasks}
                     syncDegraded={runSyncHealth.degraded}
                     belowAgents={subagentTrackerShown}

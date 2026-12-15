@@ -211,6 +211,7 @@ export const aiGatewayByokArea = defineConfigArea({
   managePermission: "llm_providers.update",
   tables: ["llm_provider", "llm_provider_model", "llm_provider_access"],
   idPrefix: denTypeIdPrefixes.llmProvider,
+  referenceKey: (item) => typeof item.spec.providerId === "string" ? `provider-key:${item.spec.providerId}` : null,
   naturalKeys: [],
   similarity: (blob, target) => {
     const reasons: string[] = []

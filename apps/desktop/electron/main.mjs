@@ -85,7 +85,8 @@ import { resolveAppIdentifier, resolveUserDataPath } from "./dev-profile.mjs";
 import { fetchAgentContextDiagnosticsResponse } from "./agent-context-diagnostics-fetch.mjs";
 import { fetchFiniteDesktopHttp } from "./finite-http-fetch.mjs";
 import { createDesktopBootstrapSetter } from "./desktop-bootstrap-ipc.mjs";
-import { createEnterpriseActivationConfirm } from "./enterprise-activation-confirm.mjs";
+import { ACTIVATION_CONFIRM_UNAVAILABLE_MESSAGE, createEnterpriseActivationConfirm } from "./enterprise-activation-confirm.mjs";
+import { createEnterpriseActivationConfirmWindow } from "./enterprise-activation-confirm-window.mjs";
 import { createDesktopTransferRegistry } from "./binary-transfer.mjs";
 import {
   createLinuxDesktopIntegration,
@@ -132,12 +133,14 @@ import { createKeepAwake } from "./keep-awake.mjs";
 import {
   attachComputerPopoutWindow,
   attachFloatingViewWindow,
+  BROWSER_POPOUT_NAME,
   COMPUTER_POPOUT_NAME,
   computerPopoutWindowOptions,
   floatingViewWindowOptions,
 } from "./floating-view-window.mjs";
 import { createStartupLog, startupPhase, withStartupPhase } from "./startup-log.mjs";
 import { createWindowStateStore } from "./window-state.mjs";
+import { trackWindowInView } from "./window-in-view.mjs";
 
 // Startup milestones (epoch ms) for the renderer's one-per-launch startup
 // report to Den. The OS process creation time includes module loading; the
@@ -1337,6 +1340,7 @@ const IDLE_ROUTER_INFO = Object.freeze({
 });
 
 let mainWindow = null;
+let mainWindowInView = null;
 const pendingDeepLinks = [];
 const nativeContextMenus = createNativeContextMenus({ Menu, clipboard, getWindow: () => mainWindow });
 
@@ -1382,15 +1386,18 @@ async function setBrowserSecretsEnabled(requested) {
 // or from what they paste into the card. The local server verifies the signed-in member's rollout and their
 // organization's rules with Den; this process asks it directly and trusts nothing the app window reports.
 const privateValues = createPrivateValues({
-  readPolicy: async () => {
+  readPolicy: async (fresh) => {
     const server = await runtimeManager.openworkServerInfo();
     if (!server.baseUrl || !(server.clientToken ?? server.ownerToken)) throw new Error("OpenWork server unavailable");
     // loopback-fetch: the local policy service verifies the signed-in Den identity.
-    const response = await fetch(`${server.baseUrl}/managed-policy/private-values`, {
+    const response = await fetch(`${server.baseUrl}/managed-policy/private-values${fresh ? "" : "?cached=1"}`, {
       headers: { Authorization: `Bearer ${server.clientToken ?? server.ownerToken}` }, signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) throw new Error("Private value policy unavailable");
     return response.json();
+  },
+  onChange: (sessionId) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("openwork:computer:private-values", { sessionId });
   },
   onRecord: (record) => {
     void (async () => {
@@ -1432,8 +1439,6 @@ const privateValues = createPrivateValues({
   sources: createPrivateValueSourceStore({ file: path.join(app.getPath("userData"), "private-value-sources.json") }),
   // Each "Always" and each remembered command, per signed-in member, on this computer only. No value is in it.
   standing: createPrivateValueStandingStore({ directory: path.join(app.getPath("userData"), "private-value-standing") }),
-  // A command runs, and a value the person pastes into the card is typed, only after they confirmed exactly it,
-  // its field and this site in the chat.
   approveValues: (sessionId, request, signal) => computerControl.approveValues({ sessionId, site: request.site, use: request.use, fills: request.fills, limits: request.limits }, { signal }),
   grants: { list: () => computerControl.listValueGrants(), remove: (id) => computerControl.removeValueGrant(id) },
   secrets: browserSecrets,
@@ -1478,7 +1483,6 @@ browserPanel = createBrowserPanel({
   approveSecret: async (sessionId, request, signal) => isBrowserSecretKind(request.kind)
     && computerControl.approveCredential({ sessionId, site: request.site, secret: { label: request.label, kind: request.kind, field: request.field } }, { signal }),
   valuesEnabled: privateValues.enabled,
-  // The organization's rules and the person's own switches decide before the card; the card decides the rest.
   approveValues: (sessionId, request, signal) => privateValues.approve(sessionId, request, signal),
   noteValueFill: (sessionId, fill) => privateValues.note(sessionId, fill),
   // The approved command runs here, as the person, from their home folder: never in the agent's shell, so what
@@ -1591,7 +1595,7 @@ async function onDesktopActivated() {
 }
 
 const confirmActivation = createEnterpriseActivationConfirm({
-  showMessageBox: (window, options) => dialog.showMessageBox(window, options),
+  showConfirmationDialog: createEnterpriseActivationConfirmWindow({ BrowserWindow, ipcMain, nativeTheme }),
   getWindow: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow : null,
   env: process.env,
 });
@@ -1614,7 +1618,10 @@ const setDesktopBootstrapFromIpc = createDesktopBootstrapSetter({
  * @returns {Promise<ConnectLinkAcceptResult>}
  */
 async function persistConnectLinkClaims(verified) {
-  return setDesktopBootstrapFromIpc.runExclusive(() => persistConnectLinkClaimsInner(verified));
+  return setDesktopBootstrapFromIpc.runExclusive(() => {
+    setDesktopBootstrapFromIpc.clearPreApprovals();
+    return persistConnectLinkClaimsInner(verified);
+  });
 }
 
 /**
@@ -1632,12 +1639,22 @@ async function persistConnectLinkClaimsInner({ claims, transport }) {
     const origin = new URL(claims.den.baseUrl).origin;
     const activation = enterpriseActivationComplete(previous) ? previous.enterpriseActivation : null;
     const previousOrigin = activation ? new URL(activation.denBaseUrl).origin : null;
-    const previousApiOrigin = activation?.denApiBaseUrl ? URL.parse(activation.denApiBaseUrl)?.origin ?? null : null;
-    const claimedApiOrigin = claims.den.apiBaseUrl ? new URL(claims.den.apiBaseUrl).origin : null;
-    const apiOrigin = claimedApiOrigin && claimedApiOrigin !== origin ? claimedApiOrigin : null;
-    const trustChanges = origin !== previousOrigin || (apiOrigin !== null && apiOrigin !== previousApiOrigin);
-    if (trustChanges && !await confirmActivation({ origin, apiOrigin, previousOrigin })) {
-      return { ok: false, code: "activation_declined", message: "Activation was cancelled." };
+    const previousApi = activation?.denApiBaseUrl ? URL.parse(activation.denApiBaseUrl)?.origin ?? null : null;
+    const claimedApiOrigin = new URL(claims.den.apiBaseUrl || claims.den.baseUrl).origin;
+    const apiOrigin = claimedApiOrigin === origin ? null : claimedApiOrigin;
+    const trustChanges = origin !== previousOrigin || claimedApiOrigin !== previousApi;
+    if (trustChanges) {
+      const confirmation = await confirmActivation({
+        origin, apiOrigin, previousOrigin, previousApiOrigin: previousApi === previousOrigin ? null : previousApi,
+        reason: !previousOrigin ? "initial" : origin !== previousOrigin ? "server_switch"
+          : !previousApi ? "api_backfill" : "api_change",
+      });
+      if (confirmation.status !== "approved") {
+        if (confirmation.status === "declined") {
+          return { ok: false, code: "activation_declined", message: "Activation was cancelled." };
+        }
+        throw new Error(ACTIVATION_CONFIRM_UNAVAILABLE_MESSAGE);
+      }
     }
   }
 
@@ -1989,6 +2006,9 @@ async function bootRuntimeForSelectedWorkspace() {
       workspacePaths,
     });
   } catch (error) {
+    // A slow engine is not evidence that the selected workspace is broken.
+    // Don't spend another startup budget or silently switch the user's folder.
+    if (error?.code === "ENGINE_START_TIMEOUT") throw error;
     const fallback = list.workspaces.find((entry) => {
       const candidatePath = String(entry?.path ?? "").trim();
       return candidatePath && candidatePath !== workspaceRoot;
@@ -2516,6 +2536,28 @@ const desktopCommandHandlers = {
       assertComputerSender(event);
       return privateValues.list();
   },
+  "computerPrivateValueChat": async (event, sessionId) => {
+      assertComputerSender(event);
+      return privateValues.chat(String(sessionId));
+  },
+  "computerSetPrivateValueHandsOff": async (event, sessionId, on) => {
+      assertComputerSender(event);
+      return privateValues.setHandsOff(String(sessionId), on === true);
+  },
+  "computerPrivateValueReceiptAction": async (event, sessionId, receiptId, action) => {
+      assertComputerSender(event);
+      if (typeof action !== "string") return { ok: false };
+      return privateValues.receiptAction(String(sessionId), String(receiptId), action);
+  },
+  "computerStopPrivateValueKey": async (event, sessionId, keyId) => {
+      assertComputerSender(event);
+      return privateValues.stopKey(String(sessionId), String(keyId));
+  },
+  "computerSetPrivateValueAsk": async (event, dial) => {
+      assertComputerSender(event);
+      if (typeof dial !== "string") return { ok: false };
+      return privateValues.setAsk(dial);
+  },
   "computerSetPrivateValueSwitch": async (event, name, enabled) => {
       assertComputerSender(event);
       return privateValues.setSwitch(name, enabled);
@@ -2593,7 +2635,14 @@ const desktopCommandHandlers = {
   },
   "clearDesktopBootstrapConfig": async (event) => {
       assertDesktopBootstrapSender(event);
-      return setDesktopBootstrapFromIpc.runExclusive(() => workspaceStore.clearDesktopBootstrapConfig());
+      return setDesktopBootstrapFromIpc.runExclusive(() => {
+        setDesktopBootstrapFromIpc.clearPreApprovals();
+        return workspaceStore.clearDesktopBootstrapConfig();
+      });
+  },
+  "resolveEnterpriseActivationTarget": async (event, ...args) => {
+      assertDesktopBootstrapSender(event);
+      return setDesktopBootstrapFromIpc.resolveEnterpriseActivationTarget(args[0] ?? {});
   },
   "setDesktopBootstrapConfig": async (event, ...args) => {
       assertDesktopBootstrapSender(event);
@@ -2629,6 +2678,7 @@ const desktopCommandHandlers = {
       });
   },
   "nukeOpenworkAndOpencodeConfigAndExit": async (event, ...args) => {
+      setDesktopBootstrapFromIpc.clearPreApprovals();
       analyticsDestination = null;
       desktopAnalytics?.configure(null, "");
       return executeNukeFreshStart({
@@ -2778,7 +2828,10 @@ const desktopCommandHandlers = {
       );
   },
   "resetOpenworkState": async (event, ...args) => {
-      return setDesktopBootstrapFromIpc.runExclusive(() => workspaceStore.resetOpenworkState());
+      return setDesktopBootstrapFromIpc.runExclusive(() => {
+        setDesktopBootstrapFromIpc.clearPreApprovals();
+        return workspaceStore.resetOpenworkState();
+      });
   },
   "opencodeMcpAuth": async (event, ...args) => {
       return runtimeManager.opencodeMcpAuth(String(args[0] ?? "").trim(), String(args[1] ?? "").trim());
@@ -3055,12 +3108,13 @@ async function handleDesktopInvoke(event, command, ...args) {
   try {
     return await handler(event, ...args);
   } catch (error) {
-    const message = desktopErrorMessageWithCauses(error);
     // Electron only carries the message of an invoke rejection to the renderer.
-    const prefix = command === "setDesktopBootstrapConfig" && error?.code === "activation_declined"
-      ? "activation_declined: "
-      : "";
-    throw new Error(prefix + message, { cause: error });
+    // Send the typed recovery copy, without any internal cause details.
+    if (command === "setDesktopBootstrapConfig"
+      && ["activation_declined", "activation_invalid", "activation_unavailable"].includes(error?.code)) {
+      throw new Error(`${error.code}: ${error.message}`);
+    }
+    throw new Error(desktopErrorMessageWithCauses(error), { cause: error });
   }
 }
 
@@ -3152,6 +3206,17 @@ async function createMainWindowInner() {
   mainWindow.on("enter-full-screen", publishFullscreen);
   mainWindow.on("leave-full-screen", publishFullscreen);
 
+  const trackedWindow = mainWindow;
+  const windowInView = trackWindowInView({
+    window: trackedWindow,
+    powerMonitor,
+    alwaysInView: remoteDebugPort > 0,
+    publish: (inView) => {
+      if (!trackedWindow.isDestroyed()) trackedWindow.webContents.send("openwork:window-in-view", inView);
+    },
+  });
+  mainWindowInView = windowInView;
+
   mainWindow.webContents.on("context-menu", (_event, params) => {
     void nativeContextMenus.showEditing(params).catch((error) => {
       console.warn("[context-menu] Could not open editing menu", error);
@@ -3184,6 +3249,8 @@ async function createMainWindowInner() {
 
   mainWindow.on("closed", () => {
     browserPanel.destroy();
+    windowInView.dispose();
+    if (mainWindowInView === windowInView) mainWindowInView = null;
     mainWindow = null;
   });
 
@@ -3236,12 +3303,13 @@ async function createMainWindowInner() {
 
   mainWindow.webContents.on("did-create-window", (child, { frameName }) => {
     if (!floatingViewWindowOptions({ url: "about:blank", frameName })) return;
-    attachFloatingViewWindow(child);
+    const kind = frameName === BROWSER_POPOUT_NAME ? "browser" : "artifact";
+    attachFloatingViewWindow(child, kind);
     applicationMenu.applyVisibility(child);
-    browserPanel.adoptPopOutWindow(child);
+    if (kind === "browser") browserPanel.adoptPopOutWindow(child);
     const closeWithMain = () => { if (!child.isDestroyed()) child.close(); };
-    mainWindow?.once("closed", closeWithMain);
-    child.once("closed", () => mainWindow?.off("closed", closeWithMain));
+    trackedWindow.once("closed", closeWithMain);
+    child.once("closed", () => trackedWindow.off("closed", closeWithMain));
   });
 
   mainWindow.webContents.on("did-create-window", (child, { frameName }) => {
@@ -3319,6 +3387,9 @@ ipcMain.on("openwork:desktop-distribution-sync", (event) => {
 });
 ipcMain.on("openwork:window-fullscreen-sync", (event) => {
   event.returnValue = BrowserWindow.fromWebContents(event.sender)?.isFullScreen() ?? false;
+});
+ipcMain.on("openwork:window-in-view-sync", (event) => {
+  event.returnValue = event.sender === mainWindow?.webContents ? mainWindowInView?.inView() ?? true : true;
 });
 const fromAnalyticsFrame = (event) => Boolean(mainWindow && event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame);
 /** @type {{ host: string, key: string, distinctId: string } | null | undefined} */

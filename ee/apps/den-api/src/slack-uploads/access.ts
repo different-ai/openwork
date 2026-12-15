@@ -10,7 +10,7 @@ import { decideAgentPermission } from "@openwork/types/den/agent-permissions"
 import { readAgentPermissionRulesForMember } from "../agent-permissions.js"
 import { evaluateToolPolicy } from "../capability-sources/external-mcp-tool-policy.js"
 import type { ConnectedAccountRow } from "../capability-sources/oauth-credentials.js"
-import { cachedOrganizationFeatureEnabled } from "../features.js"
+import { env } from "../env.js"
 import { listTeamsForMember } from "../member-teams.js"
 import { withPrimaryReads } from "../read-routing.js"
 import { isSandboxSlackToken } from "../slack-assistant/protocol.js"
@@ -119,7 +119,7 @@ const defaultDeps: SlackUploadAccessDependencies<ExternalMcpConnectionRow & Slac
   },
   readAccount: readConnectedAccountForExternalMcpIdentity,
   async toolPermissionRefusal(member, connectionId) {
-    if (!await cachedOrganizationFeatureEnabled(member.organizationId, "toolPermissions")) return null
+    if (env.features.deployment !== "cloud") return null
     const teamIds = await memberTeamIds(member)
     const decisions = await Promise.all(postingTools.map(async (toolName) => {
       const rules = await loadApplicableToolPermissionRules({

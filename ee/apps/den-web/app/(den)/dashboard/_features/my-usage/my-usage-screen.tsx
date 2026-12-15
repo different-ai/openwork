@@ -1,6 +1,8 @@
 "use client";
 
 import { useId, useState, type ReactNode } from "react";
+import { orgFeatureEnabled } from "../../../_lib/den-org";
+import { ToolActivityHistory } from "./tool-activity-history";
 import { ChevronRight, Clock } from "lucide-react";
 import {
   formatGatewayMoney,
@@ -42,16 +44,19 @@ const COSTS_DOCS = "https://openworklabs.com/docs/ai-gateway/token-costs";
 export function MyUsageScreen() {
   const { orgId, orgContext } = useOrgDashboard();
   if (!orgId || !orgContext) return <div className={`${DASHBOARD_PAGE_CLASS} grid gap-4`} role="status" aria-label="Loading your usage"><DenSkeleton className="h-6 w-32" /><DenSkeleton className="h-24 w-full" /></div>;
-  return <MyUsage key={orgId} orgId={orgId} />;
+  const memberId = orgContext.organization.id === orgId && orgFeatureEnabled(orgContext, "toolActivityHistory")
+    ? orgContext.currentMember.id : null;
+  return <MyUsage key={orgId} orgId={orgId} toolActivityMemberId={memberId} />;
 }
 
-function MyUsage({ orgId }: { orgId: string }) {
+function MyUsage({ orgId, toolActivityMemberId }: { orgId: string; toolActivityMemberId: string | null }) {
   const usage = useMyGatewayUsage(orgId);
   const period = usage.data ? `Past ${usage.data.usage.days} days, UTC (${usage.data.usage.from} to ${usage.data.usage.to})` : "Past 30 days, UTC";
   return (
     <div className={`${DASHBOARD_PAGE_CLASS} grid gap-10`} data-testid="my-usage">
       <DenPageHeader size="compact" title="My Usage" state={period} />
-      <SpendLimits orgId={orgId} />
+      <SpendLimits orgId={orgId} providerManagedBudgets={usage.data?.providerManagedBudgets} />
+      {toolActivityMemberId ? <ToolActivityHistory key={toolActivityMemberId} orgId={orgId} memberId={toolActivityMemberId} /> : null}
       <PastUsage query={usage} />
       <ModelCatalog query={usage} />
     </div>
@@ -80,22 +85,23 @@ function ErrorRetry({ message, onRetry, busy }: { message: string; onRetry: () =
   );
 }
 
-function SpendLimits({ orgId }: { orgId: string }) {
+function SpendLimits({ orgId, providerManagedBudgets }: { orgId: string; providerManagedBudgets?: GatewayMemberUsageResponse["providerManagedBudgets"] }) {
   const limits = useMyGatewayLimits(orgId);
   const ask = useAskForMoreUsage(orgId);
   const [askingId, setAskingId] = useState<string | null>(null);
   const status = limits.data;
-  const groups = status ? gatewayUsageLimitGroups(status) : [];
+  const groups = status ? gatewayUsageLimitGroups(status).filter((group) => !providerManagedBudgets?.some(({ id }) => id === group.key)) : [];
   const labelled = groups.some((group) => group.providerName !== null);
   return (
     <Section title="Spend limits" testId="my-usage-limits" detail={groups.length ? "Set by your organization" : undefined}>
+      {providerManagedBudgets?.length ? <DenNotice tone="info" className="mb-3" message={`Hard budgets for ${providerManagedBudgets.map(({ name }) => name).join(", ")} are managed by the provider, not OpenWork.`} /> : null}
       <div className={`${AUTOMATION_CARD_CLASS} min-w-0`}>
         {limits.isPending ? <div role="status" aria-label="Loading spend limits" className="grid gap-3 p-4"><DenSkeleton className="h-4 w-40" /><DenSkeleton className="h-10 w-full" /></div>
           : limits.isError ? <ErrorRetry message={limits.error.message} busy={limits.isFetching} onRetry={() => void limits.refetch()} />
             : !groups.length ? (
               <div className="flex flex-wrap items-center gap-3 px-4 py-3" data-testid="my-usage-no-limit">
-                <span className={`text-[13px] font-medium ${INK}`}>No limit</span>
-                <span className={`text-[13px] ${MUTED}`}>Nothing pauses your models.</span>
+                <span className={`text-[13px] font-medium ${INK}`}>{providerManagedBudgets?.length ? "No OpenWork limit" : "No limit"}</span>
+                <span className={`text-[13px] ${MUTED}`}>{providerManagedBudgets?.length ? "Provider budgets may still block requests." : "Nothing pauses your models."}</span>
               </div>
             ) : groups.map((group) => (
               <div key={group.key} className={ROW} data-testid={group.providerName === null ? "my-usage-default-limit" : "my-usage-provider-limit"}>

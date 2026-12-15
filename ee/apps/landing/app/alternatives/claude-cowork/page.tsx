@@ -9,7 +9,6 @@ import {
   openworkAlternative
 } from "../../../lib/claude-cowork-alternative";
 import { coworkVideoSchema } from "../../../lib/cowork-video";
-import { downloadLinkEmailEnabled } from "../../../lib/download-link-email";
 import { getGithubData } from "../../../lib/github";
 import { baseOpenGraph, withSocialMetadata } from "../../../lib/seo";
 
@@ -90,7 +89,7 @@ const breadcrumbSchema = {
 };
 
 export default async function ClaudeCoworkAlternative() {
-  const [github, emailDownloadLink] = await Promise.all([getGithubData(), downloadLinkEmailEnabled()]);
+  const github = await getGithubData();
 
   return (
     <>
@@ -99,7 +98,7 @@ export default async function ClaudeCoworkAlternative() {
       <StructuredData data={alternativesListSchema} />
       <StructuredData data={breadcrumbSchema} />
       <StructuredData data={coworkVideoSchema} />
-      <ClaudeCoworkAlternativePage stars={github.stars} emailDownloadLink={emailDownloadLink} />
+      <ClaudeCoworkAlternativePage stars={github.stars} />
     </>
   );
 }

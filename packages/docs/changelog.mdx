@@ -3,6 +3,19 @@ title: "Changelog"
 description: "OpenWork release notes: new features, improvements, and bug fixes."
 "og:description": "OpenWork release notes: new features, improvements, and bug fixes."
 ---
+<Update label="December 14th" tags={["🚀 New Features", "🐛 Bug Fixes", "🏗️ Refactoring"]}>
+
+  ## [v0.18.80](https://github.com/different-ai/openwork/compare/v0.18.79...v0.18.80): Visual Office previews, smoother chat, and more self-hosted features by default
+
+  - **Word and PowerPoint files render visually beside chat.** Opening a `.docx` or `.pptx` workspace file in the side panel now displays formatted pages and slides—with layouts, styles, tables, charts, images, and links—instead of a plain text outline.
+  - **Chat stays fast, steady, and easier to follow.** Reopening large conversations scrolled to older messages no longer freezes the app, and retired remote links stop polling in the background. Agent questions now appear as compact inline choices that clear when answered or stopped, interactive apps stay mounted while replies stream, failed chats show a red dot in the sidebar, pressing Stop returns attached files from unsent follow-ups, and the computer picker lists ready computers with a guided **Add a computer…** step. The built-in browser's "Secrets for this chat" key button and dialog have been removed; private-value requests remain in chat.
+  - **Team skills and Cloud Coding work more reliably.** Skills imported or synced from GitHub now bring all supporting files in their folder (including images), keep their last working version if a file breaks a size rule, and are read-only in OpenWork so edits are not overwritten on the next sync. You can upload skill `.zip` archives up to 40 MB and download large archives directly from the dashboard, newly published skills work right away from Library, and Cloud Coding opens pull requests directly from chat with OpenWork credited as co-author.
+  - **For admins: deeper AI Gateway, SCIM, and rollout controls.** TrueFoundry integrations now verify admin keys without hitting tenant seat limits, discover virtual-model routes and Auto Routing with accurate spend reporting, and let admins delegate hard budget enforcement to the provider while keeping OpenWork spend logging. Bedrock operators can opt selected roles into verified email attribution, SCIM directory sync scales past 100 users with a higher per-organization rate limit, and twelve completed features are now standard on Cloud—with eleven enabled by default on self-hosted installations while keeping existing settings intact.
+  - **For self-hosters: stronger Enterprise setup, migration, and Kubernetes support.** Config exports and imports now migrate eligible member Desktop Automations (arriving paused), editing a paused Automation keeps it paused, and grandfathered self-hosted Enterprise workspaces keep audit capture across upgrades. Enterprise Desktop confirms custom HTTPS API hostnames before sign-in, supports same-origin `/api/den` proxies, and allows private corporate or VPN DNS for confirmed Enterprise app hosts. The Helm chart adds Standard and Minimal installation profiles, digest image pinning, opt-in AI Gateway Ingress, and Gateway API `HTTPRoute` support across all services, alongside MySQL `verify-full` hostname checks, `utf8mb4` startup hardening, and stricter single-organization workspace bootstrap isolation.
+  - **Clearer product pages and self-hosting guides.** New and updated guides cover phased self-hosted rollouts, Workbot and cloud agent provider eligibility, Concentrate as an LLM provider, skill archive limits, and side-by-side self-hosting comparisons.
+
+</Update>
+
 <Update label="November 23rd" tags={["🚀 New Features", "🐛 Bug Fixes"]}>
 
   ## [v0.18.72](https://github.com/different-ai/openwork/compare/v0.18.71...v0.18.72): Bring your team's skills into OpenWork with their files

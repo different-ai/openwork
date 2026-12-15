@@ -40,13 +40,16 @@ for image details.
 
 OpenWork is split into normal services:
 
-- **OpenWork app**: the desktop or web client people use.
-- **OpenWork server**: the workspace runtime and API. The desktop runs its own local server; a self-hosted server provides the runtime for its web client.
-- **Den web**: the web app for sign-in and organization administration if you want a cloud-style setup.
-- **Den controller**: the control plane for authentication, teams, access, and provisioning.
-- **OpenWork Gateway**: optional model-request routing and metering service from `ee/apps/gateway`, including the existing OpenWork Models proxy. This is not the separate `den-gateway` Web proxy.
+- **Den web**: the **OpenWork dashboard** for sign-in, organization settings, connectors, and SSO/SCIM.
+- **Den API**: the control plane for authentication, teams, access, and MCP traffic.
+- **OpenWork AI Gateway** (optional): model routing and usage metering.
+- **Headless runner and Workbot** (optional, Helm `v0.18.74+`): browser chat, connected MCP tools, and Cloud Automations; optionally pair with [sandboxes on your own server](/self-host/sandbox-link).
 
-For a standalone workspace runtime, deploy OpenWork server and use its web client. The desktop app does not offer Share workspace or Connect to remote workspace; its embedded server listens only on loopback. If you also need OpenWork Cloud-style accounts, teams, and organization management, deploy Den web, Den controller, and optionally OpenWork Gateway.
+Start with **Phase 1** (Den web, Den API, MySQL, AI Gateway, and the [Enterprise desktop app](/start-here/enterprise-desktop-deployment) for local files and workflows). When you are ready for browser chat, Cloud Automations, or self-hosted sandboxes, add [Workbot on Kubernetes](/self-host/workbot-kubernetes) or [talk to our team](/cloud/enterprise) about the setup that fits your infrastructure.
+
+<Note>
+  OpenWork Web is offered on OpenWork Cloud only and is not supported on self-hosted installations. Use [Workbot](/self-host/workbot-kubernetes) for self-hosted browser access.
+</Note>
 
 For Kubernetes installs, use the published Helm chart:
 
@@ -141,7 +144,7 @@ For self-hosted deployments, configure the desktop `baseUrl` to the public Den w
 
 These three pieces cover most features, but do not include:
 
-- Remote code execution through sandboxes
+- Browser chat, Cloud Automations, and server-side sandboxes (add [Workbot](/self-host/workbot-kubernetes) and optional [self-hosted sandboxes](/self-host/sandbox-link) later)
 - Analytics
 - Telemetry through OpenTelemetry
 - Transactional email for invitations and lifecycle messages
@@ -151,7 +154,7 @@ These three pieces cover most features, but do not include:
 OpenWork does not require many third-party services for the core runtime. These are optional or deployment-specific:
 
 - Render: our current hosted service and worker deployment path.
-- Daytona: optional sandbox provider for cloud workers.
+- Daytona: sandbox provider used for hosted OpenWork Cloud workers (tested against hosted `daytona.io`); not required for self-hosted Den or Workbot.
 - Vercel: optional Den web hosting and worker DNS automation.
 - PostHog: optional analytics for public web surfaces. You can point it at self-hosted PostHog with `NEXT_PUBLIC_POSTHOG_HOST`, or remove/clear the key in your self-hosted web build if you do not want analytics. The Den API sends product events only when `POSTHOG_KEY` is set; leave it unset to send nothing.
 - Loops: optional user sync and lifecycle messaging.
@@ -162,7 +165,7 @@ OpenWork does not require many third-party services for the core runtime. These 
 
 Skip the server. [**OpenWork Cloud**](/cloud/get-started) runs hosted workers for your team.
 
-Cloud also gives you org-wide primitives you'd otherwise have to build: [Collections](/cloud/share-with-your-team/collections), [shared LLM providers](/cloud/share-with-your-team/managed-llm-provider), [RBAC](/cloud/members-and-rbac), and [OpenWork Web](/cloud/run-in-the-cloud/shared-workspace).
+Cloud also gives you org-wide primitives you'd otherwise have to operate yourself: [Collections](/cloud/share-with-your-team/collections), [shared LLM providers](/cloud/share-with-your-team/managed-llm-provider), [RBAC](/cloud/members-and-rbac), and hosted [OpenWork Web](/cloud/run-in-the-cloud/shared-workspace) (offered on OpenWork Cloud only).
 
 ## Looking for support for a larger rollout?
 

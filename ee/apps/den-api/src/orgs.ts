@@ -90,6 +90,7 @@ import type { PermissionDatabase } from "@openwork-ee/den-db/permissions"
 import type { PermissionKey } from "@openwork/types/den/permissions"
 import { appLogger } from "./observability/logger.js"
 import { captureProductEvent, inviteRoleForAnalytics, type ProductEvents } from "./product-analytics.js"
+import { isPreclaimAgentEmail } from "./preclaim-identity.js"
 import { isSingleOrgOwnerEmailEligible, resolveSingleOrgMembershipRole } from "./single-org-policy.js"
 import type { AdminReauthMinutes, MaxSessionLengthDays, SessionLengthHours } from "./session-security-settings.js"
 
@@ -425,10 +426,10 @@ function serializeMetadataRecord(metadata: Record<string, unknown>) {
 
 export function serializeMemberFacingOrganizationMetadata(input: OrganizationMetadataInput) {
   const metadata = parseMetadataRecord(input)
-  if (!("capabilities" in metadata) && !(ORGANIZATION_DELETION_METADATA_KEY in metadata)) {
+  if (!("capabilities" in metadata) && !("gatewayIpContacts" in metadata) && !(ORGANIZATION_DELETION_METADATA_KEY in metadata)) {
     return serializeOrganizationMetadata(input)
   }
-  const { capabilities: _platformOnly, [ORGANIZATION_DELETION_METADATA_KEY]: _deletionProgress, ...memberFacing } = metadata
+  const { capabilities: _platformOnly, gatewayIpContacts: _contacts, [ORGANIZATION_DELETION_METADATA_KEY]: _deletionProgress, ...memberFacing } = metadata
   return serializeMetadataRecord(memberFacing)
 }
 
@@ -1237,6 +1238,7 @@ export async function ensureSingletonOrganizationForUser(userId: UserId, options
     .where(eq(AuthUserTable.id, userId))
     .limit(1))[0]?.email ?? null
   const userEmail = await readUserEmail(db) ?? await readUserEmail(db.$primary)
+  if (!userEmail?.trim() || isPreclaimAgentEmail(userEmail)) return null
 
   let organization = await getSingletonOrganization() ?? await getSingletonOrganization(db.$primary)
   if (!organization) {

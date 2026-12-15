@@ -9,7 +9,9 @@ import { engineAutoUpgradeRetry, waitForEngineIdle, type EngineAutoUpgradeRetry 
 import { createV2ContextBridge } from "./opencode-v2-context-bridge.js";
 import { createV2PrivateValuesBridge } from "./opencode-v2-private-values-bridge.js";
 import type { PrepareDriveUpload } from "./extensions/approved-drive-upload.js";
-import { createV2ProviderSessionBridge } from "./opencode-v2-provider-session.js";
+import { createV2ProviderSessionBridge, providerSessionIdentity } from "./opencode-v2-provider-session.js";
+import { verifyBudgetTransport } from "./provider-budget-transport.js";
+import { loopbackFetch } from "./server-fetch.js";
 import type { CloudProviderDenSession } from "./cloud-provider-sync.js";
 import { ApiError } from "./errors.js";
 import { adoptOriginalHistory, opencodeV1DatabasePath, originalHistoryUsesV2, resolveOpencodeHistoryDatabase } from "./opencode-history.js";
@@ -20,7 +22,7 @@ import { waitForEngineSkillChanges } from "./opencode-v2-skill-settle.js";
 import { MCP_READINESS_RPC_ID } from "./opencode-v2-mcp-readiness.js";
 import { captureServerException } from "./telemetry.js";
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { withCloudCodingWorkerProof } from "./cloud-coding-worker-proof.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
@@ -133,10 +135,33 @@ export interface RuntimeProviderRecordLike {
   models?: Record<string, unknown>;
 }
 
+type VerifiedProviderBudgetTransport = { route: string; url: string; apiBaseUrl: string; organizationId: string };
+
+async function verifyV2BridgeBudgetTransport(
+  bridge: Pick<Awaited<ReturnType<typeof createV2ProviderSessionBridge>>, "url" | "token">,
+  session: CloudProviderDenSession,
+  sessionId: string,
+  receipt: unknown,
+  signal: AbortSignal,
+): Promise<VerifiedProviderBudgetTransport | null> {
+  try {
+    const response = await loopbackFetch(bridge.url, {
+      headers: { Authorization: `Bearer ${bridge.token}` }, redirect: "error",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
+    });
+    if (!response.ok) return null;
+    const binding: unknown = await response.json();
+    if (!isRecord(binding) || binding.identity !== providerSessionIdentity(session) || typeof binding.inferenceKey !== "string") return null;
+    const transport = verifyBudgetTransport(binding.inferenceKey, new URL(bridge.url).origin, sessionId, receipt);
+    return transport && { ...transport, apiBaseUrl: session.baseUrl, organizationId: session.orgId };
+  } catch { return null; }
+}
+
 export interface EngineV2Preview {
   start(): void;
   setForcePolicy(policy: { upgrade: boolean }): EngineV2PreviewStatus;
   status(): EngineV2PreviewStatus;
+  verifyProviderBudgetTransport(sessionId: string, input: unknown, signal: AbortSignal): Promise<VerifiedProviderBudgetTransport | null>;
   setEnabled(enabled: boolean): Promise<EngineV2PreviewStatus>;
   setChatRouting(chatRouting: boolean): Promise<EngineV2PreviewStatus>;
   connection(): { url: string; username: string; password: string } | undefined;
@@ -677,11 +702,32 @@ export function planWorkspaceMcpReconcile(input: {
   return plan;
 }
 
-type McpFailures = ReadonlyMap<string, string>;
+type McpFailures = ReadonlyMap<string, unknown>;
 
 async function rejectMcpFailures(run: Promise<McpFailures>, names?: readonly string[]): Promise<void> {
   const failures = [...await run].filter(([name]) => !names || names.includes(name));
-  if (failures.length) throw new Error(failures.map(([name, message]) => `${name}: ${message}`).join("; "));
+  if (!failures.length) return;
+  if (failures.length === 1 && failures[0][1] instanceof ApiError) throw failures[0][1];
+  throw new Error(failures.map(([name, cause]) => `${name}: ${errorMessage(cause)}`).join("; "));
+}
+
+export async function reconnectWorkspaceMcp(
+  active: Pick<ManagedOpencodeV2Server, "fetchJson">,
+  directory: string,
+  name: string,
+): Promise<void> {
+  try {
+    const result = await active.fetchJson(`/api/experimental/mcp/${encodeURIComponent(name)}/connect`, {
+      method: "POST", directory, timeoutMs: 30_000,
+    });
+    if (result.status !== 204) throw new ApiError(502, "mcp_reconnect_failed", `${name}: reconnect failed (${result.status})`);
+  } catch (error) {
+    if (!(error instanceof Error) || error.name !== "TimeoutError") throw error;
+    const live = await readLiveMcpStatus(active, directory);
+    if (live?.get(name) !== "connected") {
+      throw new ApiError(504, "mcp_reconnect_timeout", `${name}: the connection timed out. Try reconnecting.`);
+    }
+  }
 }
 
 async function readLiveMcpStatus(
@@ -876,8 +922,7 @@ export function createEngineV2Preview(options: {
       await managedDesktopPolicy(config).assertHostExecution();
       attempts.set(name, { fingerprint, at: Date.now() });
       warn(`MCP ${name}: connection ${live?.get(name) ?? "missing"}; reconnecting`);
-      const result = await active.fetchJson(`/api/experimental/mcp/${encodeURIComponent(name)}/connect`, { method: "POST", directory, timeoutMs: 30_000 });
-      if (result.status !== 204) warn(`MCP ${name}: reconnect failed (${result.status})`);
+      await reconnectWorkspaceMcp(active, directory, name);
     };
     for (const name of plan.clearAttempts) attempts.delete(name);
     const tasks: Array<[string, Promise<void>]> = [];
@@ -885,10 +930,10 @@ export function createEngineV2Preview(options: {
     for (const { name, entry } of plan.update) tasks.push([name, remove(name).then(() => register(name, entry.config, entry.fingerprint))]);
     for (const { name, entry } of plan.register) tasks.push([name, register(name, entry.config, entry.fingerprint)]);
     for (const { name, fingerprint } of plan.restart) tasks.push([name, restart(name, fingerprint)]);
-    const failures = new Map<string, string>();
+    const failures = new Map<string, unknown>();
     const results = await Promise.allSettled(tasks.map(([, task]) => task));
     results.forEach((result, index) => {
-      if (result.status === "rejected") failures.set(tasks[index][0], errorMessage(result.reason));
+      if (result.status === "rejected") failures.set(tasks[index][0], result.reason);
     });
     return failures;
   }
@@ -1208,7 +1253,11 @@ export function createEngineV2Preview(options: {
     const valuesBridge = privateValuesBridge;
     privateValuesBridge = undefined;
     try {
-      await Promise.all([bridge?.close(), sessionBridge?.close(), valuesBridge?.close(), active?.close()]);
+      try {
+        await bridge?.close();
+      } finally {
+        await Promise.all([sessionBridge?.close(), valuesBridge?.close(), active?.close()]);
+      }
     } catch (error) {
       lastError = errorMessage(error);
     }
@@ -1222,7 +1271,7 @@ export function createEngineV2Preview(options: {
     await rm(join(rootDir, "cloud-skills"), { recursive: true, force: true });
     const opencodeModelsUrl = await resolveOpencodeModelsUrl();
     await applySandboxSettings(config);
-    contextBridge = options.hostReadRequest ? await createV2ContextBridge(options.hostReadRequest, connection, options.prepareDriveUpload, options.fileSends, config) : undefined;
+    contextBridge = options.hostReadRequest ? await createV2ContextBridge(options.hostReadRequest, connection, options.prepareDriveUpload, options.fileSends, config, options.providerSession) : undefined;
     providerSessionBridge = options.providerSession ? await createV2ProviderSessionBridge(() =>
       options.providerSession?.() ?? null) : undefined;
     await privateValuesBridge?.close();
@@ -1547,6 +1596,19 @@ export function createEngineV2Preview(options: {
   }
   if (!options.deferStart) startWhenReady();
   return { start: startWhenReady, setForcePolicy, setV2Only, status, setEnabled, setChatRouting, connection, ensureWorkspaceReady, assertSandboxReady, assertProjectConfigReady, ensureProjectIsolation, projectIsolationStatus, reloadConfig, refreshProviders,
+    verifyProviderBudgetTransport: async (sessionId, input, signal) => {
+      const bridge = providerSessionBridge;
+      const session = options.providerSession?.();
+      if (!chatRouting || !running || !bridge || !session || !isRecord(input) || !isRecord(input.receipt)
+        || typeof input.receipt.mac !== "string" || !/^[a-f0-9]{64}$/.test(input.receipt.mac)
+        || typeof input.scopeProof !== "string" || !/^[a-f0-9]{64}$/.test(input.scopeProof)) return null;
+      const proof = createHmac("sha256", session.token).update(`provider-budget-scope:${input.receipt.mac}`).digest();
+      if (!timingSafeEqual(proof, Buffer.from(input.scopeProof, "hex"))) return null;
+      const verified = await verifyV2BridgeBudgetTransport(bridge, session, sessionId, input.receipt, signal);
+      const current = options.providerSession?.();
+      return !signal.aborted && chatRouting && running && bridge === providerSessionBridge && current
+        && providerSessionIdentity(current) === providerSessionIdentity(session) ? verified : null;
+    },
     refreshGatewayInventory: () => { providerSessionBridge?.invalidateInventory(); },
     syncWorkspaceMcp, settleWorkspaceMcp, warmWorkspace, settleWorkspaceSkills, stop };
 }

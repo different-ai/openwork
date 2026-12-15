@@ -1,0 +1,128 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { once } from "node:events"
+import { randomBytes } from "node:crypto"
+import { BRANCH, REPOSITORY, RENDER_OWNER_ID, TARGETS } from "../../../../../.github/scripts/production-deploy.mjs"
+import { checkBundleSize, fleetConfig, withoutPublicCatalog } from "./bundle.mjs"
+import { assertFleet, provisionSpec } from "./render.mjs"
+import { callbackRelay, denOrigin } from "./relay.mjs"
+
+const key = () => randomBytes(32).toString("hex")
+const org = `org_${"1".repeat(26)}`
+const owner = `${org}:usr_${"2".repeat(26)}`
+const env = {
+  OPENWORK_CHAT_ORG_ID: org, OPENWORK_CHAT_MODEL_ID: `gwm_${"a".repeat(26)}`, OPENWORK_CHAT_CELL_TOKEN: key(),
+  OPENWORK_CHAT_DEN_TOKEN: key(), WORKERD_CLUSTER_KEY: key(), CELL_HOST_BUCKET: "s3://fixture/workerd/cloud-chats",
+  AWS_ENDPOINT_URL: "https://test.r2.cloudflarestorage.com", AWS_ACCESS_KEY_ID: key(), AWS_SECRET_ACCESS_KEY: key(),
+}
+const den = {
+  id: TARGETS["api-private"].id, name: "api-private", type: "private_service", repo: REPOSITORY, suspended: "not_suspended",
+  ownerId: RENDER_OWNER_ID, environmentId: "evm-test", branch: BRANCH, serviceDetails: { url: "api-private-test:10000", region: "virginia" },
+}
+
+test("omit only the hosted SDK's public catalog and reserve space for the deployment envelope", () => {
+  const data = `var snapshot_default = '{"meta":{"models":{}}}';`
+  const label = "// src/models-dev/snapshot.txt\n"
+  assert.equal(withoutPublicCatalog(data), data)
+  assert.equal(withoutPublicCatalog(`${label}${data}\ndecode(snapshot_default)`), `${label}var snapshot_default = '{}';\ndecode(snapshot_default)`)
+  checkBundleSize(15 * 1024 * 1024)
+  assert.throws(() => checkBundleSize(16 * 1024 * 1024), /15 MiB/)
+})
+
+test("only the worker verifier is published, never the service or bucket credentials", () => {
+  const bundle = fleetConfig(env)
+  assert.match(bundle.vars.OPENWORK_CHAT_CELL_DIGEST, /^[a-f0-9]{64}$/)
+  for (const [name, value] of Object.entries(env)) if (!name.endsWith("_ID") || name.startsWith("AWS")) assert.ok(!JSON.stringify(bundle).includes(value))
+  assert.throws(() => fleetConfig({ ...env, OPENWORK_CHAT_CELL_TOKEN: "" }))
+})
+
+test("provision only a private two-node fleet in Den's environment, on its own storage prefix", () => {
+  const spec = provisionSpec(den, env)
+  assert.equal(spec.serviceDetails.numInstances, 2)
+  assert.equal(spec.serviceDetails.plan, "1c-2g")
+  assert.equal(spec.type, "private_service")
+  assert.equal(spec.autoDeployTrigger, "off")
+  assert.ok(!JSON.stringify(spec).includes(env.OPENWORK_CHAT_CELL_TOKEN))
+  const service = { ...spec, id: "srv-test", suspended: "not_suspended", serviceDetails: { ...spec.serviceDetails, url: "chat-workerd-test:10000" } }
+  assert.equal(assertFleet(service, den), service)
+  for (const wrong of [{ type: "web_service" }, { repo: "other" }, { ownerId: "other" }, { environmentId: "other" }, { name: "artifact-workerd" }]) {
+    assert.throws(() => assertFleet({ ...service, ...wrong }, den))
+    assert.throws(() => provisionSpec({ ...den, ...wrong, ...(wrong.environmentId ? { environmentId: "" } : {}) }, env))
+  }
+  assert.throws(() => provisionSpec(den, { ...env, CELL_HOST_BUCKET: "s3://fixture/workerd/artifact-storage" }))
+  assert.throws(() => denOrigin("api-private.example.org:10000"))
+})
+
+test("relay forwards only exact chat callbacks and injects its own credentials", async t => {
+  const calls = []
+  const origin = denOrigin(den.serviceDetails.url)
+  const prefix = "/v1/internal/cloud-chats"
+  const relay = callbackRelay({ origin, org, token: env.OPENWORK_CHAT_DEN_TOKEN, request: async (url, init) => {
+    calls.push([init.method, url])
+    assert.deepEqual(init.headers, {
+      authorization: `Bearer ${env.OPENWORK_CHAT_DEN_TOKEN}`, "x-openwork-chat-owner": owner,
+      "content-type": "application/json", accept: "application/json, text/event-stream",
+    })
+    assert.equal(init.redirect, "manual")
+    assert.equal(init.signal.aborted, false)
+    if (init.method === "POST") assert.equal(await new Response(init.body).text(), "{}")
+    else assert.equal(init.body, undefined)
+    return new Response("{}", { headers: { "content-type": "application/json", "set-cookie": "test" } })
+  } })
+  relay.listen(0, "127.0.0.1")
+  await once(relay, "listening")
+  t.after(() => relay.close())
+  const address = `http://127.0.0.1:${relay.address().port}${prefix}`
+  const headers = { "x-openwork-chat-owner": owner, "x-openwork-chat-relay": "1" }
+  for (const denied of [
+    {}, { ...headers, origin: "https://example.org" }, { ...headers, origin: "" }, { ...headers, cookie: "test=1" },
+    { ...headers, "x-openwork-chat-owner": owner.replace(org, `org_${"3".repeat(26)}`) },
+    { ...headers, "x-openwork-chat-owner": `${owner}:other` }, { ...headers, authorization: "unexpected" },
+    { ...headers, "x-openwork-chat-relay": "0" },
+  ]) assert.equal((await fetch(`${address}/catalog`, { headers: denied })).status, 403)
+  const callbacks = [
+    ["GET", "/computers"], ["POST", "/execute"], ["GET", "/catalog"], ["GET", "/context"], ["POST", "/changed"],
+    ["POST", "/skills"], ["POST", "/mcp"], ["POST", "/chat/completions"], ["POST", "/responses"], ["POST", "/messages"], ["POST", "/generate"],
+  ]
+  for (const [method, path] of callbacks) {
+    const wrongMethod = method === "GET" ? "POST" : "GET"
+    for (const [url, deniedMethod] of [[path, wrongMethod], [path, "HEAD"], [`${path}?x=1`, method], [`${path}/`, method]]) {
+      assert.equal((await fetch(address + url, { method: deniedMethod, headers })).status, 403)
+    }
+  }
+  assert.equal((await fetch(`${address}/other`, { headers })).status, 403)
+  assert.equal(calls.length, 0)
+  for (const [method, path] of callbacks) {
+    const response = await fetch(address + path, { method, headers: { ...headers, "x-api-key": "ignored" }, body: method === "POST" ? "{}" : undefined })
+    assert.equal(response.headers.get("set-cookie"), null)
+    assert.equal(response.headers.get("cache-control"), "no-store")
+    assert.deepEqual(await response.json(), {})
+  }
+  assert.deepEqual(calls, callbacks.map(([method, path]) => [method, `${origin}${prefix}${path}`]))
+})
+
+test("relay flushes native model SSE before completion and aborts upstream on disconnect", { timeout: 5_000 }, async t => {
+  const event = "data: first\n\n"
+  const { promise: aborted, resolve: signalAborted } = Promise.withResolvers()
+  const relay = callbackRelay({ origin: denOrigin(den.serviceDetails.url), org, token: env.OPENWORK_CHAT_DEN_TOKEN, request: async (_url, init) => {
+    await new Response(init.body).text()
+    init.signal.addEventListener("abort", signalAborted, { once: true })
+    const body = new ReadableStream({ start(stream) { stream.enqueue(new TextEncoder().encode(event)) } })
+    return new Response(body, { headers: { "content-type": "text/event-stream; charset=utf-8" } })
+  } })
+  relay.listen(0, "127.0.0.1")
+  await once(relay, "listening")
+  t.after(() => {
+    relay.close()
+    relay.closeAllConnections()
+  })
+  const response = await fetch(`http://127.0.0.1:${relay.address().port}/v1/internal/cloud-chats/responses`, {
+    method: "POST", headers: { "x-openwork-chat-owner": owner, "x-openwork-chat-relay": "1" }, body: "{}",
+  })
+  assert.equal(response.headers.get("content-type"), "text/event-stream")
+  const reader = response.body.getReader()
+  const chunk = await reader.read()
+  assert.equal(new TextDecoder().decode(chunk.value), event)
+  await reader.cancel()
+  await aborted
+})

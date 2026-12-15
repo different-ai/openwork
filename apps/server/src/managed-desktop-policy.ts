@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { DESKTOP_POLICY_ENFORCEMENT_ENABLED, desktopConfigSchema, isLocalModelProviderId, localModelsAllowed, type DesktopConfig } from "@openwork/types/den/desktop-policies-runtime";
 import { PRIVATE_VALUE_EVENTS_ROUTE, PRIVATE_VALUE_FILLS_ROUTE, privateValueFillReportResponseSchema, type PrivateValueEventReport, type PrivateValueFillReport } from "@openwork/types/den/private-value-fills";
+import { PRIVATE_VALUE_LAYERS_CAPABILITY_HEADER, privateValueLayersSchema, type PrivateValueLayers } from "@openwork/types/den/private-value-layers";
 import { createDesktopUpdateModeCache } from "./desktop-update-mode-cache.js";
 import type { CloudProviderDenSession } from "./cloud-provider-sync.js";
 import type { ServerConfig } from "./types.js";
@@ -32,6 +33,19 @@ export const DEN_READ_ATTEMPT_TIMEOUT_MS = 10_000;
 const DEN_READ_MAX_ATTEMPTS = 2;
 export const DEN_READ_RETRY_DELAY_MS = 1_000;
 export const DEN_READ_RETRY_MAX_DELAY_MS = 8_000;
+const PRIVATE_VALUE_POLICY_MS = 30_000;
+
+type PrivateValuePolicy = {
+  enabled: boolean;
+  scope: { baseUrl: string; organizationId: string; memberId: string } | null;
+  rules: AgentPermissionRule[];
+  layers: PrivateValueLayers | null;
+};
+
+type PrivateValuePolicyCache = {
+  confirmed?: { expiresAt: number; policy: PrivateValuePolicy };
+  pending?: Promise<PrivateValuePolicy>;
+};
 
 export function denReadRetryDelayMs(attempt: number, random: () => number = Math.random): number {
   const retryIndex = Math.max(0, attempt - 2);
@@ -102,6 +116,19 @@ class ManagedDesktopPolicy {
   private session: CloudProviderDenSession | null = null;
   readonly computersDen = createComputersDen(() => this.session, { runnerCredential: () => getRunnerCredential(this.config) });
   hasDenSession() { return this.session !== null; }
+  async verifyComputerSharingMember(baseUrl: string, organizationId: string, memberId: string) {
+    const session = this.session;
+    const generation = this.generation;
+    if (!session || session.orgId !== organizationId || session.baseUrl.replace(/\/+$/, "") !== baseUrl) return null;
+    const [policy, profile] = await Promise.all([
+      this.readSandboxDesktopConfig(session, generation),
+      this.readDenJson(session, "/v1/me", generation),
+    ]);
+    const member = policy.browserUploadPermissions;
+    if (member?.organizationId !== organizationId || member.memberId !== memberId || generation !== this.generation) return null;
+    if (!isRecord(profile) || !isRecord(profile.user) || typeof profile.user.id !== "string" || !profile.user.id.trim()) return null;
+    return { principalId: profile.user.id.trim(), current: () => generation === this.generation };
+  }
   private generation = 0;
   private readonly desktopUpdateModeCache: ReturnType<typeof createDesktopUpdateModeCache>;
   private desktopUpdateRefreshAt = 0;
@@ -142,6 +169,7 @@ class ManagedDesktopPolicy {
     if (current && (current.orgId !== session.orgId || current.baseUrl !== session.baseUrl)) setRunnerCredential(this.config, null);
     if (!current || sessionKey(current) !== sessionKey(session)) {
       this.generation++;
+      this.invalidatePrivateValuePolicy();
       const generation = this.generation;
       this.session = session;
       this.desktopUpdateRefreshAt = 0;
@@ -155,6 +183,7 @@ class ManagedDesktopPolicy {
       if (!this.sandboxOrgVerified) this.sandboxOrgForce = required;
     }
     this.session = session;
+    void this.mediaUnderstandingEnabled(session);
     this.onIdentityDelivered?.();
     if (current && sessionKey(current) !== sessionKey(session)) {
       this.lastKnown = undefined;
@@ -169,6 +198,7 @@ class ManagedDesktopPolicy {
     setRunnerCredential(this.config, null);
     this.resetSandboxAuthority();
     this.generation++;
+    this.invalidatePrivateValuePolicy();
     this.installed = undefined;
     this.lastKnown = undefined;
     this.onV2OnlyChange?.(false);
@@ -204,7 +234,7 @@ class ManagedDesktopPolicy {
         const restored = path === "/v1/me/desktop-config" ? this.restoredManagedOpencodeConfig : null;
         const response = await externalFetch(`${session.baseUrl}${path}`, {
           headers: { Accept: "application/json", Authorization: `Bearer ${session.token}`, "x-openwork-org-id": session.orgId, "x-openwork-legacy-org-id": session.orgId,
-            ...(path === "/v1/me/desktop-config" ? { "X-OpenWork-Browser-Upload-Permissions": "1", "X-OpenWork-File-Send-Permissions": "1", "X-OpenWork-Sandbox-Only": "1", [AGENT_SANDBOX_MODES_CAPABILITY_HEADER]: "1", [AGENT_PRIVATE_VALUES_CAPABILITY_HEADER]: "1", [AGENT_MCP_SKILLS_CAPABILITY_HEADER]: "1", [MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER]: "1", ...(this.appliedManagedOpencodeConfig ? { [MANAGED_OPENCODE_CONFIG_APPLIED_HEADER]: this.appliedManagedOpencodeConfig } : {}), ...(restored ? { [MANAGED_OPENCODE_CONFIG_RESTORED_HEADER]: restored } : {}) } : {}),
+            ...(path === "/v1/me/desktop-config" ? { "X-OpenWork-Browser-Upload-Permissions": "1", "X-OpenWork-File-Send-Permissions": "1", "X-OpenWork-Sandbox-Only": "1", [AGENT_SANDBOX_MODES_CAPABILITY_HEADER]: "1", [AGENT_PRIVATE_VALUES_CAPABILITY_HEADER]: "1", [PRIVATE_VALUE_LAYERS_CAPABILITY_HEADER]: "1", [AGENT_MCP_SKILLS_CAPABILITY_HEADER]: "1", [MANAGED_OPENCODE_CONFIG_CAPABILITY_HEADER]: "1", ...(this.appliedManagedOpencodeConfig ? { [MANAGED_OPENCODE_CONFIG_APPLIED_HEADER]: this.appliedManagedOpencodeConfig } : {}), ...(restored ? { [MANAGED_OPENCODE_CONFIG_RESTORED_HEADER]: restored } : {}) } : {}),
           },
           redirect: "error",
           signal: AbortSignal.timeout(Math.min(DEN_READ_ATTEMPT_TIMEOUT_MS, remainingMs)),
@@ -636,16 +666,46 @@ class ManagedDesktopPolicy {
     return this.organizationFeatureEnabled("privateValues");
   }
 
-  async privateValuePolicy(): Promise<{ enabled: boolean; scope: { baseUrl: string; organizationId: string; memberId: string } | null; rules: AgentPermissionRule[] }> {
+  private privateValuePolicyCache: PrivateValuePolicyCache = {};
+
+  private invalidatePrivateValuePolicy() {
+    this.privateValuePolicyCache = {};
+  }
+
+  privateValuePolicy({ cached = false } = {}): Promise<PrivateValuePolicy> {
+    const cache = this.privateValuePolicyCache;
+    if (cached && cache.confirmed && cache.confirmed.expiresAt > performance.now()) return Promise.resolve(cache.confirmed.policy);
+    if (cached && cache.pending) return cache.pending;
+    const generation = this.generation;
+    const read = this.readPrivateValuePolicy().then((policy) => {
+      this.identityChanged(generation);
+      if (cache.pending === read) {
+        cache.confirmed = policy.enabled ? { policy, expiresAt: performance.now() + PRIVATE_VALUE_POLICY_MS } : undefined;
+      }
+      return policy;
+    }, (error: unknown) => {
+      if (cache.pending === read) cache.confirmed = undefined;
+      throw error;
+    }).finally(() => {
+      if (cache.pending === read) cache.pending = undefined;
+    });
+    cache.pending = read;
+    return read;
+  }
+
+  private async readPrivateValuePolicy(): Promise<PrivateValuePolicy> {
     const session = this.session;
     const generation = this.generation;
-    if (!session || !await this.privateValuesEnabled()) return { enabled: false, scope: null, rules: [] };
+    const off = { enabled: false, scope: null, rules: [], layers: null };
+    if (!session || !await this.privateValuesEnabled()) return off;
     const policy = desktopConfigSchema.parse(await this.readDenJson(session, "/v1/me/desktop-config", generation));
     this.identityChanged(generation);
+    const layers = policy.privateValueLayers === undefined ? null : privateValueLayersSchema.safeParse(policy.privateValueLayers);
+    if (layers && !layers.success) return off;
     const member = policy.browserUploadPermissions;
     const scope = member?.enabled && member.organizationId === session.orgId && member.memberId
       ? { baseUrl: session.baseUrl, organizationId: member.organizationId, memberId: member.memberId } : null;
-    return { enabled: true, scope, rules: agentPermissionRulesForActions(agentPermissionRulesOf(policy), AGENT_PRIVATE_VALUE_PERMISSION_ACTIONS) };
+    return { enabled: true, scope, rules: agentPermissionRulesForActions(agentPermissionRulesOf(policy), AGENT_PRIVATE_VALUE_PERMISSION_ACTIONS), layers: layers?.data ?? null };
   }
 
   recordPrivateValueFill(report: PrivateValueFillReport): Promise<{ ok: true; recorded: boolean } | { ok: false; code: string }> {
@@ -689,7 +749,45 @@ class ManagedDesktopPolicy {
     return { ok: false, code: "den_unavailable" };
   }
 
-  private async organizationFeatureEnabled(key: "privateValues"): Promise<boolean> {
+  private officeReviewFlag?: { generation: number; expires: number; enabled: Promise<boolean> };
+  async officeVisualReviewEnabled(): Promise<boolean> {
+    if (!this.session) return false;
+    const generation = this.generation;
+    const now = performance.now();
+    if (this.officeReviewFlag?.generation !== generation || this.officeReviewFlag.expires <= now) {
+      this.officeReviewFlag = { generation, expires: now + 60_000, enabled: this.organizationFeatureEnabled("officeVisualReview") };
+    }
+    const enabled = await this.officeReviewFlag.enabled;
+    return generation === this.generation && enabled;
+  }
+
+  private mediaUnderstandingFlag?: { generation: number; expires: number; ready: Promise<boolean>; enabled: boolean };
+  private mediaUnderstandingFeature(expected: CloudProviderDenSession) {
+    if (!this.session || sessionKey(this.session) !== sessionKey(expected)) return;
+    const generation = this.generation;
+    const now = performance.now();
+    if (this.mediaUnderstandingFlag?.generation !== generation || this.mediaUnderstandingFlag.expires <= now) {
+      const flag = { generation, expires: now + 60_000, enabled: false,
+        ready: this.organizationFeatureEnabled("mediaUnderstanding").then(enabled => {
+          flag.enabled = enabled;
+          return enabled;
+        }),
+      };
+      this.mediaUnderstandingFlag = flag;
+    }
+    return this.mediaUnderstandingFlag;
+  }
+
+  cachedMediaUnderstandingEnabled(expected: CloudProviderDenSession): boolean {
+    return this.mediaUnderstandingFeature(expected)?.enabled === true;
+  }
+
+  async mediaUnderstandingEnabled(expected: CloudProviderDenSession): Promise<boolean> {
+    const flag = this.mediaUnderstandingFeature(expected);
+    return Boolean(flag && await flag.ready && flag.generation === this.generation);
+  }
+
+  private async organizationFeatureEnabled(key: "privateValues" | "officeVisualReview" | "mediaUnderstanding"): Promise<boolean> {
     const session = this.session;
     const generation = this.generation;
     if (!session) return false;

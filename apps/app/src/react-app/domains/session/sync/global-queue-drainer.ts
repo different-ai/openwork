@@ -161,10 +161,19 @@ async function performQueuedDraftSend(
       return "sent";
     }
 
+    const mediaModel = context.mediaAnalysisModelFor?.(sendModel);
     const parts = await draftToParts(draft, context.workspaceRoot, sessionId, {
       client: context.client,
       workspaceId: context.workspaceId,
-    });
+    }, mediaModel ? { model: mediaModel, assertCurrent: () => {
+      assertQueuedSendCurrent(sessionId, generation);
+      const current = getQueuedSendContext(sessionId);
+      if (!current || context.isCurrent?.() === false || current.isCurrent?.() === false
+        || current.workspaceId !== context.workspaceId || current.client !== context.client
+        || !current.mediaAnalysisModelFor?.(sendModel)) {
+        throw new Error("Send context changed.");
+      }
+    } } : undefined);
     assertQueuedSendCurrent(sessionId, generation);
     const system = await buildOpenworkSessionSystemContext(context.client, {
       workspaceId: context.workspaceId,

@@ -1,10 +1,14 @@
 import type { Hono } from "hono"
+import { bodyLimit } from "hono/body-limit"
 import { streamSSE } from "hono/streaming"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
 import { remoteSessionStatusRequestSchema, remoteSessionStatusResultSchema, type RemoteSessionReadResult } from "@openwork/types/automations"
 import {
   boundRemoteSessionsResponseSchema,
+  cloudChatListSchema,
+  cloudChatSchema,
+  createCloudChatSchema,
   memberSessionListResponseSchema,
   remoteSessionAttachRequestSchema,
   remoteSessionAttachResponseSchema,
@@ -17,6 +21,8 @@ import { jsonValidator, orgMemberRoute, paramValidator, queryValidator, type Org
 import { invalidRequestSchema, jsonResponse, notFoundSchema, textResponse, unauthorizedSchema } from "../../openapi.js"
 import type { OrganizationContext } from "../../orgs.js"
 import {
+  DEFAULT_REMOTE_SESSION_DEPS,
+  cloudChatSendRequestSchema,
   executeRemoteSessionCapability,
   listBoundRemoteSessions,
   listMemberRemoteSessions,
@@ -27,8 +33,16 @@ import {
   type RemoteSessionAction,
   type RemoteSessionExecuteDeps,
 } from "../../mcp/remote-session-capabilities.js"
+import { OPENWORK_WEB_ACCESS_REQUIRED_CODE, openWorkWebAccessRequiredPayload } from "../../openwork-web-access-error.js"
+import { chatCellDeps } from "../../remote-sessions/chat-cell.js"
+import { cloudChatOperation } from "../../remote-sessions/cloud-chats.js"
 import { readRemoteSessionTail } from "../../remote-sessions/tails.js"
-import { createSignalWaiter, hasRemoteSessionSignalPubSub, onRemoteSessionUserUpdate } from "../../remote-sessions/work-signal.js"
+import { createSignalWaiter, hasRemoteSessionSignalPubSub, onRemoteSessionUserUpdate, signalCloudChatChanged } from "../../remote-sessions/work-signal.js"
+import { registerCloudComposerRoutes } from "./cloud-composer.js"
+import { registerCloudComputerRoutes } from "./cloud-computers.js"
+import { registerCloudLiveRoutes } from "./cloud-live.js"
+import { registerCloudRunRoutes } from "./cloud-runs.js"
+import { registerCloudServices } from "./cloud-services.js"
 
 const WAITING_STATUS_CALLS_PER_MEMBER = 4
 const STREAM_ACTIVE_FALLBACK_MS = 2_000
@@ -36,6 +50,23 @@ const STREAM_IDLE_FALLBACK_MS = 5_000
 const STREAM_REDIS_FALLBACK_MS = 15_000
 const STREAM_KEEPALIVE_MS = 25_000
 
+const legacyTarget = z.object({ cloudChat: z.never().optional() })
+const explicitCloudChatTarget = z.object({
+  cloudChat: z.literal(true),
+  commandId: z.never().optional(),
+  computerId: z.never().optional(),
+  workerId: z.never().optional(),
+  workspaceId: z.never().optional(),
+  originSessionId: z.never().optional(),
+  originWorkspaceId: z.never().optional(),
+  target: z.never().optional(),
+})
+const cloudChatTarget = z.union([legacyTarget, explicitCloudChatTarget])
+const cloudChatSessionTarget = z.union([legacyTarget, explicitCloudChatTarget.extend({ sessionId: cloudChatSchema.shape.sessionId })])
+const statusBodySchema = remoteSessionStatusRequestSchema.and(cloudChatTarget).refine(
+  (body) => !body.cloudChat || body.threads.every((thread) => cloudChatSchema.shape.sessionId.safeParse(thread.sessionId).success),
+  { path: ["threads"], message: "Cloud chat status requires Cloud chat session IDs only." },
+).meta({ ref: "RemoteSessionStatusRequest" })
 const boundQuerySchema = z.object({
   parentSessionId: z.string().trim().min(1).max(240).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
@@ -43,6 +74,20 @@ const boundQuerySchema = z.object({
 const tailParamsSchema = z.object({
   threadKey: z.string().trim().min(1).max(280),
 })
+
+const registeredSessionBodySchema = z.strictObject({
+  computerId: z.string().min(1).max(160).refine((id) => id === id.trim(), "Use the exact computer ID from the session list."),
+  prompt: z.string().min(1).max(100_000).refine((prompt) => prompt.trim().length > 0, "Enter a prompt."),
+  idempotencyKey: z.string().trim().min(1).max(160),
+}).meta({ ref: "RegisteredRemoteSessionRequest" })
+const registeredSessionReceiptSchema = z.object({
+  target: z.literal("registered"),
+  state: z.literal("queued"),
+  commandId: z.string(),
+  computerId: z.string(),
+  workspaceId: z.string().nullable(),
+  expiresAt: z.iso.datetime(),
+}).meta({ ref: "RegisteredRemoteSessionReceipt" })
 
 const remoteSessionResultSchema = z.object({}).passthrough().meta({ ref: "RemoteSessionResult" })
 const remoteSessionErrorSchema = z.object({
@@ -74,35 +119,127 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
   options: { deps?: RemoteSessionExecuteDeps } = {},
 ) {
   const waiting = new Map<string, number>()
+  const cloudDeps = chatCellDeps(options.deps ?? DEFAULT_REMOTE_SESSION_DEPS)
+  const cloudActionResponses = {
+    ...commonResponses,
+    403: jsonResponse("OpenWork Web access is required for this member.", remoteSessionErrorSchema),
+  }
+
+  registerCloudComputerRoutes(app)
+  registerCloudRunRoutes(app, cloudDeps.getOpenWorkWebAccess)
+  registerCloudLiveRoutes(app, cloudDeps.getOpenWorkWebAccess)
+  registerCloudComposerRoutes(app, cloudDeps.getOpenWorkWebAccess)
+  registerCloudServices(app)
+
+  app.get(
+    "/v1/cloud/chats",
+    describeMemberRoute({
+      tags: ["Cloud"], summary: "List the member's Cloud chats", "x-mcp": false,
+      description: "Returns private top-level chats, newest first. Pass the returned cursor to read older chats.",
+      responses: { 200: jsonResponse("The member's recent Cloud chats.", cloudChatListSchema), ...cloudActionResponses },
+    }),
+    orgMemberRoute(), requireFeature("cloudChats"),
+    queryValidator(z.object({ cursor: z.string().min(1).max(4096).optional() })),
+    async (c) => {
+      const context = c.get("organizationContext")
+      if (!context) return c.json({ error: "organization_not_found" }, 404)
+      c.header("Cache-Control", "no-store")
+      const result = await cloudChatOperation({
+        organizationId: context.organization.id, userId: context.currentMember.userId, signal: c.req.raw.signal,
+      }, { kind: "list", cursor: c.req.valid("query").cursor }, cloudDeps)
+      return c.json(result.payload, result.status)
+    },
+  )
+
+  app.post(
+    "/v1/cloud/chats",
+    describeMemberRoute({
+      tags: ["Cloud"], summary: "Open a new Cloud chat", "x-mcp": false,
+      description: "Retry with the original sessionId. No message is submitted until the member sends one.",
+      responses: { 200: jsonResponse("The new or previously accepted chat.", cloudChatSchema), ...cloudActionResponses },
+    }),
+    orgMemberRoute(), requireFeature("cloudChats"), jsonValidator(createCloudChatSchema),
+    async (c) => {
+      const context = c.get("organizationContext")
+      if (!context) return c.json({ error: "organization_not_found" }, 404)
+      c.header("Cache-Control", "no-store")
+      const result = await cloudChatOperation({
+        organizationId: context.organization.id, userId: context.currentMember.userId, signal: c.req.raw.signal,
+      }, { kind: "create", chat: c.req.valid("json") }, cloudDeps)
+      return c.json(result.payload, result.status)
+    },
+  )
 
   async function run(context: OrganizationContext | undefined, signal: AbortSignal, action: RemoteSessionAction, body: unknown) {
     if (!context) return { payload: { error: "organization_not_found" }, status: 404 as const }
+    const cloudOnly = typeof body === "object" && body !== null && "cloudChat" in body && body.cloudChat === true
+    const organizationId = context.organization.id
+    const userId = context.currentMember.userId
+    if (cloudOnly && !context.features.cloudChats) return { payload: { error: "feature_disabled" }, status: 404 as const }
+    if (cloudOnly && action === "status" && !(await cloudDeps.getOpenWorkWebAccess(organizationId, { userId })).hasAccess) {
+      return { payload: openWorkWebAccessRequiredPayload(), status: 403 as const }
+    }
     const result = await executeRemoteSessionCapability({
-      action,
-      organizationId: context.organization.id,
-      userId: context.currentMember.userId,
+      action, cloudOnly,
+      organizationId,
+      userId,
       hasWriteScope: true,
       body,
       signal,
-    }, options.deps)
+    }, cloudOnly ? cloudDeps : options.deps)
     const payload = result.structuredContent ?? {}
-    return { payload, status: httpStatus(payload) }
+    if (cloudOnly && payload.error === OPENWORK_WEB_ACCESS_REQUIRED_CODE) return { payload, status: 403 as const }
+    const status = httpStatus(payload)
+    if (cloudOnly && status === 200 && (action === "send" || action === "answer" || action === "stop") && "sessionId" in body) {
+      const id = cloudChatSchema.shape.sessionId.safeParse(body.sessionId)
+      if (id.success) signalCloudChatChanged({ organizationId, userId }, id.data)
+    }
+    return { payload, status }
   }
+
+  app.post(
+    "/v1/remote-sessions/registered",
+    describeMemberRoute({
+      tags: ["Automations"],
+      summary: "Start a session on a registered computer",
+      description: "Queues the prompt on the selected registered computer from GET /v1/sessions. Requires OpenWork Web access; the organization's and computer's session access rules still apply. Follow the returned commandId through status. Reuse the same idempotency key and body only to retry the same start.",
+      "x-mcp": false,
+      responses: { 200: jsonResponse("The session start is queued.", registeredSessionReceiptSchema), ...cloudActionResponses },
+    }),
+    orgMemberRoute(),
+    requireFeature("cloudChats"),
+    requireFeature("computers"),
+    jsonValidator(registeredSessionBodySchema),
+    async (c) => {
+      const context = c.get("organizationContext")
+      if (!context) return c.json({ error: "organization_not_found" }, 404)
+      c.header("Cache-Control", "no-store")
+      if (!(await cloudDeps.getOpenWorkWebAccess(context.organization.id, { userId: context.currentMember.userId })).hasAccess) {
+        return c.json(openWorkWebAccessRequiredPayload(), 403)
+      }
+      const result = await run(context, c.req.raw.signal, "create", { ...c.req.valid("json"), target: "registered" })
+      if (result.status !== 200) return c.json(result.payload, result.status)
+      const { expiresAt } = result.payload
+      return c.json(registeredSessionReceiptSchema.parse({ ...result.payload,
+        expiresAt: typeof expiresAt === "number" ? new Date(expiresAt).toISOString() : expiresAt,
+      }), 200)
+    },
+  )
 
   app.post(
     "/v1/remote-sessions/status",
     describeMemberRoute({
       tags: ["Automations"],
       summary: "Get the status of remote sessions",
-      description: "Returns the compact status of up to ten of the member's remote sessions: Cloud sessions by sessionId, desktop and registered client tasks by commandId. Pass each version received; an unchanged session returns only its ref and version. waitMs holds the call until one changes or every one has settled. Same result as the remote-session:status capability.",
+      description: "Returns the compact status of up to ten of the member's remote sessions: Cloud sessions by sessionId, desktop and registered client tasks by commandId. For Cloud chats, set cloudChat to true and pass only Cloud chat session IDs. Pass each version received; an unchanged session returns only its ref and version. waitMs holds the call until one changes. Cloud chat viewers also wait while idle; other sessions return once all have settled.",
       "x-mcp": false,
       responses: {
         200: jsonResponse("The status of each session.", remoteSessionStatusResultSchema.meta({ ref: "RemoteSessionStatusResult" })),
-        ...commonResponses,
+        ...cloudActionResponses,
       },
     }),
     orgMemberRoute(),
-    jsonValidator(remoteSessionStatusRequestSchema.meta({ ref: "RemoteSessionStatusRequest" })),
+    jsonValidator(statusBodySchema),
     async (c) => {
       const body = c.req.valid("json")
       const member = c.get("organizationContext")?.currentMember.id ?? ""
@@ -130,10 +267,10 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
       summary: "Read a remote session",
       description: "Returns a page of a remote session's transcript by sessionId, or a desktop task's receipt by commandId or requestId. A desktop that has not answered within about 20 seconds returns state pending with a requestId to read later. Same result as the remote-session:read capability.",
       "x-mcp": false,
-      responses: { 200: jsonResponse("The transcript page or receipt.", remoteSessionResultSchema), ...commonResponses },
+      responses: { 200: jsonResponse("The transcript page or receipt.", remoteSessionResultSchema), ...cloudActionResponses },
     }),
     orgMemberRoute(),
-    jsonValidator(remoteSessionReadBodySchema),
+    jsonValidator(remoteSessionReadBodySchema.and(cloudChatSessionTarget)),
     async (c) => {
       const result = await run(c.get("organizationContext"), c.req.raw.signal, "read", c.req.valid("json"))
       c.header("Cache-Control", "no-store")
@@ -146,12 +283,17 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
     describeMemberRoute({
       tags: ["Automations"],
       summary: "Send a follow-up to a remote session",
-      description: "Sends the member's follow-up prompt to one of their remote sessions. Returns an acceptance receipt, or state pending with a requestId when a desktop has not answered within about 20 seconds. Same result as the remote-session:send capability.",
+      description: "Sends the member's follow-up prompt. Cloud chats accept optional attachments (up to 20 MiB total) and agent mode. Supply a stable messageId and pass expectedBindingRevision to guard against a changed Computer selection. An identical retry of an accepted message returns 200 with alreadyPresent true. A conflict or a turn the worker reports as having an unknown outcome returns 409. Desktop sessions may return state pending with a requestId.",
       "x-mcp": false,
-      responses: { 200: jsonResponse("The follow-up was accepted or is pending.", remoteSessionResultSchema), ...commonResponses },
+      responses: {
+        200: jsonResponse("The follow-up was accepted or is pending.", remoteSessionResultSchema),
+        413: jsonResponse("The request body exceeds 30 MiB.", remoteSessionErrorSchema),
+        ...cloudActionResponses,
+      },
     }),
     orgMemberRoute(),
-    jsonValidator(remoteSessionSendBodySchema),
+    bodyLimit({ maxSize: 30 * 1024 * 1024, onError: (c) => c.json({ error: "payload_too_large", message: "The message is too large to send." }, 413) }),
+    jsonValidator(z.union([remoteSessionSendBodySchema.and(legacyTarget), cloudChatSendRequestSchema.and(explicitCloudChatTarget)])),
     async (c) => {
       const result = await run(c.get("organizationContext"), c.req.raw.signal, "send", c.req.valid("json"))
       c.header("Cache-Control", "no-store")
@@ -166,10 +308,10 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
       summary: "Answer a remote session's question or permission",
       description: "The member answers a question or permission one of their remote sessions waits on: the chosen option labels per question, decision once or reject (never always), or kind dismiss to close a question without answering it. requestId names the open request the member saw, any of those a read lists; one that is no longer open answers 409 stale_request and nothing is sent. A computer that cannot dismiss a question answers 409 answer_unsupported. A desktop that has not answered within about 20 seconds returns state pending with a requestId to read later. Same result as the remote-session:answer capability.",
       "x-mcp": false,
-      responses: { 200: jsonResponse("The answer reached the session, or is pending.", remoteSessionResultSchema), ...commonResponses },
+      responses: { 200: jsonResponse("The answer reached the session, or is pending.", remoteSessionResultSchema), ...cloudActionResponses },
     }),
     orgMemberRoute(),
-    jsonValidator(remoteSessionAnswerBodySchema),
+    jsonValidator(remoteSessionAnswerBodySchema.and(cloudChatSessionTarget)),
     async (c) => {
       const result = await run(c.get("organizationContext"), c.req.raw.signal, "answer", c.req.valid("json"))
       c.header("Cache-Control", "no-store")
@@ -184,10 +326,10 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
       summary: "Stop a remote session",
       description: "Stops one of the member's running remote sessions. For a desktop session pass messageId, the latest user turn, so a newer turn is never stopped. Same result as the remote-session:stop capability.",
       "x-mcp": false,
-      responses: { 200: jsonResponse("Whether the session stopped, or a pending requestId.", remoteSessionResultSchema), ...commonResponses },
+      responses: { 200: jsonResponse("Whether the session stopped, or a pending requestId.", remoteSessionResultSchema), ...cloudActionResponses },
     }),
     orgMemberRoute(),
-    jsonValidator(remoteSessionStopBodySchema),
+    jsonValidator(remoteSessionStopBodySchema.and(cloudChatSessionTarget)),
     async (c) => {
       const result = await run(c.get("organizationContext"), c.req.raw.signal, "stop", c.req.valid("json"))
       c.header("Cache-Control", "no-store")

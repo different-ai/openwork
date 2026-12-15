@@ -1,0 +1,207 @@
+import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import { mkdir, mkdtemp, rm } from "node:fs/promises"
+import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { createInterface } from "node:readline"
+import { test } from "node:test"
+import { setTimeout as delay } from "node:timers/promises"
+import { renderConfig } from "../../../packages/cell-host/src/workerd-config.mjs"
+import { run, writeConfig } from "../../../packages/cell-host/src/workerd-process.mjs"
+
+const owner = "org_fixture:usr_fixture"
+const model = { id: "gwm_fixture_member_default", name: "Fixture model", protocol: "openai" }
+const sessionId = "ses_durableFixture"
+const messageId = "msg_durableFixture"
+const sessionPath = `/api/session/${sessionId}`
+const serverContext = "Server fixture context"
+const userContext = "User fixture context"
+const callbackPrefix = "/v1/internal/cloud-chats/"
+const cellToken = "fixture-cell-token"
+const denToken = "fixture-den-token"
+
+function reply(request) {
+  const event = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: "completion", object: "chat.completion.chunk",
+    model: request.model, created: 1, choices: [{ index: 0, delta, finish_reason }] })}\n\n`
+  return [event({ role: "assistant" }) + event({ content: "Fixture reply" }), event({}, "stop") + "data: [DONE]\n\n"]
+}
+
+async function publicJSON(response) {
+  const text = await response.text()
+  assert.equal(response.ok, true, `${response.status}: ${text}`)
+  for (const value of ["openworkPromptContext", "openworkServerContext", serverContext, userContext]) assert.ok(!text.includes(value))
+  return JSON.parse(text)
+}
+
+test("cold managed chat returns partial replies and keeps private context off public views across restart", {
+  skip: !process.env.WORKERD_BIN || !process.env.NODE_PATH, timeout: 90_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "ow-durable-chat-"))
+  const disk = join(root, "disk")
+  let child
+  let failCatalog = true
+  let redirectContext = true
+  let error
+  const callbacks = []
+  const modelRequests = []
+  const finishReply = Promise.withResolvers()
+  const den = createServer(async (request, response) => {
+    try {
+      assert.equal(request.headers.authorization, `Bearer ${denToken}`)
+      assert.match(request.headers["x-openwork-chat-owner"], /^org_fixture:usr_(fixture|other)$/)
+      assert.ok(request.url.startsWith(callbackPrefix))
+      const route = request.url.slice(callbackPrefix.length)
+      callbacks.push(route)
+      if (route === "catalog") {
+        if (failCatalog) {
+          failCatalog = false
+          response.writeHead(503).end()
+        } else {
+          response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ modelId: model.id, models: [model] }))
+        }
+      } else if (route === "context") {
+        if (redirectContext) response.writeHead(302, { location: `${callbackPrefix}unexpected` }).end()
+        else response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ context: serverContext }))
+      } else if (route === "changed") {
+        request.resume()
+        response.writeHead(204).end()
+      } else if (route === "chat/completions") {
+        const chunks = []
+        for await (const chunk of request) chunks.push(chunk)
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+        modelRequests.push(body)
+        const [partial, end] = reply(body)
+        response.writeHead(200, { "content-type": "text/event-stream" }).write(partial)
+        await finishReply.promise
+        response.end(end)
+      } else {
+        assert.fail("Unexpected outbound callback")
+      }
+    } catch (cause) {
+      error ??= cause
+      response.writeHead(500).end()
+    }
+  })
+  den.listen(0, "127.0.0.1")
+  await once(den, "listening")
+  const stop = async () => {
+    if (!child) return
+    if (child.exitCode === null && child.signalCode === null) {
+      const closed = once(child, "close")
+      child.kill("SIGKILL")
+      await closed
+    }
+    child = undefined
+  }
+  t.after(async () => {
+    await stop()
+    await new Promise(resolve => den.close(resolve))
+    await rm(root, { recursive: true, force: true })
+  })
+  const indexPath = join(root, "index.js")
+  await mkdir(disk)
+  await run(join(import.meta.dirname, "../node_modules/.bin/esbuild"), [join(import.meta.dirname, "worker.mjs"),
+    "--bundle", "--conditions=workerd,browser", "--main-fields=module,main", "--platform=node", "--format=esm",
+    "--external:cloudflare:*", `--outfile=${indexPath}`], { discard: true })
+  const config = join(root, "chat.capnp")
+  await writeConfig(config, renderConfig({ kind: "standalone", outbound: "127.0.0.1/32", bundle: {
+    name: "durable-chat-test", main: "index.js", compatibility_date: "2026-09-24",
+    vars: { OPENWORK_CHAT_CATALOG: "1", OPENWORK_CHAT_CELL_TOKEN: cellToken, OPENWORK_CHAT_DEN_TOKEN: denToken,
+      OPENWORK_CHAT_DEN_URL: `http://127.0.0.1:${den.address().port}`, OPENWORK_CHAT_MODEL_ID: "gwm_fixture_deployment_default" },
+    durable_objects: { bindings: [{ name: "CHATS", class_name: "ChatCell" }] },
+    migrations: [{ tag: "v1", new_sqlite_classes: ["ChatCell"] }],
+  } }))
+
+  async function boot() {
+    child = spawn(process.env.WORKERD_BIN, ["serve", config, "--socket-addr=http=127.0.0.1:0",
+      `--directory-path=do-storage=${disk}`, "--control-fd=3"], { cwd: root, stdio: ["ignore", "ignore", "inherit", "pipe"] })
+    const lines = createInterface({ input: child.stdio[3], signal: AbortSignal.timeout(15_000) })
+    for await (const line of lines) {
+      const listener = JSON.parse(line)
+      if (listener.event !== "listen" || listener.socket !== "http") continue
+      return (path, body, member = owner) => fetch(`http://127.0.0.1:${listener.port}${path}`, {
+        headers: { authorization: `Bearer ${cellToken}`, "x-openwork-chat-owner": member, "content-type": "application/json" },
+        ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }), signal: AbortSignal.timeout(15_000),
+      })
+    }
+    throw new Error("No workerd listener")
+  }
+
+  let request = await boot()
+  const create = { id: sessionId, title: "Durable chat fixture", model: { providerID: "openwork", id: "gwm_fixture_deployment_default" } }
+  const unavailable = await request("/api/session", create)
+  assert.equal(unavailable.status, 503)
+  await unavailable.body?.cancel()
+  const created = await publicJSON(await request("/api/session", create))
+  assert.equal(created.data.model.id, model.id)
+  const [models, defaultModel] = await Promise.all(["/api/model", "/api/model/default"].map(async path =>
+    publicJSON(await request(path, undefined, "org_fixture:usr_other"))))
+  assert.ok(models.data.some(item => item.enabled && item.id === model.id && item.providerID === "openwork"))
+  assert.equal(defaultModel.data.id, model.id)
+  assert.equal(callbacks.filter(route => route === "catalog").length, 3)
+  assert.equal((await request(sessionPath, undefined, "org_fixture:usr_other")).status, 404)
+
+  const livePath = `/live/${sessionId}`
+  for (const [path, status, member] of [
+    [livePath, 404, "org_fixture:usr_other"],
+    ["/live/ses_missing", 404],
+    ["/api/event", 404],
+    ...["", "%20", "ok%0A", "x".repeat(81), "0&cursor=1"].map(cursor => [`${livePath}?cursor=${cursor}`, 400]),
+  ]) {
+    const response = await request(path, undefined, member)
+    assert.equal(response.status, status, path)
+    await response.body?.cancel()
+  }
+
+  const turn = { id: messageId, text: "Fixture user message", promptContext: userContext }
+  const denied = await request(`${sessionPath}/prompt`, turn)
+  assert.equal(denied.status, 503)
+  await denied.body?.cancel()
+  assert.ok(!callbacks.includes("unexpected"))
+  assert.deepEqual(modelRequests, [])
+
+  redirectContext = false
+  try {
+    const receipts = await Promise.all([request(`${sessionPath}/prompt`, turn), request(`${sessionPath}/prompt`, turn)])
+    const sendResults = await Promise.all(receipts.map(publicJSON))
+    assert.equal(sendResults.filter(receipt => receipt.alreadyPresent === true).length, 1)
+    assert.ok(sendResults.some(receipt => receipt.data?.id === messageId))
+    const live = await request(livePath)
+    assert.equal(live.headers.get("cache-control"), "no-store")
+    assert.equal((await publicJSON(live)).reply?.text, "Fixture reply")
+  } finally {
+    finishReply.resolve()
+  }
+  async function transcript() {
+    const until = Date.now() + 15_000
+    for (;;) {
+      const { data } = await publicJSON(await request(`${sessionPath}/message`))
+      if (data.some(message => message.type === "idle" && message.outcome === "succeeded")) return data
+      assert.ok(Date.now() < until, error?.message ?? "Native turn did not complete")
+      await delay(100)
+    }
+  }
+  const messages = await transcript()
+  assert.equal(messages.filter(message => message.type === "user" && message.id === messageId).length, 1)
+  assert.equal(modelRequests.length, 1)
+  const messagesForModel = modelRequests[0].messages
+  assert.ok(messagesForModel.some(message => message.role === "system" && JSON.stringify(message.content).includes(serverContext)))
+  assert.ok(messagesForModel.some(message => message.role === "user" && JSON.stringify(message.content).includes(userContext)))
+  assert.ok(!messagesForModel.some(message => message.role === "user" && JSON.stringify(message.content).includes(serverContext)))
+  await publicJSON(await request(`${sessionPath}/message/${messageId}`))
+  await publicJSON(await request(`${sessionPath}/inbox`))
+  assert.equal(callbacks.filter(route => route === "context").length, 2)
+
+  await stop()
+  failCatalog = true
+  request = await boot()
+  await transcript()
+  assert.equal(failCatalog, false, "The restarted host tried the live catalog before recovering stored model IDs")
+  assert.equal((await publicJSON(await request(`${sessionPath}/prompt`, turn))).alreadyPresent, true)
+  await transcript()
+  assert.equal(modelRequests.length, 1)
+  assert.equal(callbacks.filter(route => route === "context").length, 2)
+  assert.ifError(error)
+})

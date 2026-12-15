@@ -77,7 +77,7 @@ spec:
       {{- end }}
       containers:
         - name: {{ $component }}
-          image: "{{ $settings.image.repository }}:{{ include "openwork-ee.imageTag" (dict "root" $ "componentTag" $settings.image.tag) }}"
+          image: {{ include "openwork-ee.image" (dict "root" $ "image" $settings.image) | quote }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           ports:
             - name: http

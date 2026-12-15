@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { Lock } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { Suspense, useEffect, useId, useState } from "react";
 import type { WorkbotModelTest, WorkbotSettings } from "@openwork/types/den/workbot-settings";
 import {
   getBrandAppearanceRoute,
   getMcpConnectionsRoute,
   getMembersTeamsRoute,
   getOrgAccessFlags,
+  orgFeatureEnabled,
   parseOrganizationMetadata,
   permissionLockReason,
 } from "../../_lib/den-org";
@@ -28,6 +29,7 @@ import { workbotTeamsOverridingCount, workbotTeamsOverridingLabel } from "./work
 import { WorkbotProactiveSection } from "./workbot-proactive-section";
 import { WorkbotProactiveHealthSection } from "./workbot-proactive-health";
 import { AGENT_HEALTH_ANCHOR } from "./workbot-agent-scope";
+import { WorkbotAdminPane } from "./workbot-admin-pane";
 import { WorkbotSettingsTabs } from "./workbot-settings-tabs";
 import { workbotSettingsParts, workbotSettingsTabForHash, type WorkbotSettingsTab } from "./workbot-settings-tabs-model";
 
@@ -70,6 +72,21 @@ function SettingsRow({ label, labelId, stateLine, children }: { label: string; l
 }
 
 export function WorkbotSettingsScreen() {
+  const { orgContext } = useOrgDashboard();
+  if (!orgFeatureEnabled(orgContext, "workbotAdminPane")) return <LegacyWorkbotSettingsScreen />;
+
+  return (
+    <Suspense fallback={(
+      <DashboardPageTemplate title="Workbot settings" description={null} measure>
+        <DenSkeleton className="h-10 w-full" />
+      </DashboardPageTemplate>
+    )}>
+      <WorkbotAdminPane legacy={<LegacyWorkbotSettingsScreen showTeams={false} />} />
+    </Suspense>
+  );
+}
+
+function LegacyWorkbotSettingsScreen({ showTeams = true }: { showTeams?: boolean }) {
   const { orgContext, orgSlug } = useOrgDashboard();
   const orgId = orgContext?.organization.id ?? "";
   const access = getOrgAccessFlags(
@@ -81,8 +98,8 @@ export function WorkbotSettingsScreen() {
   const query = useWorkbotSettings(orgId, Boolean(orgId));
   const save = useSaveWorkbotModel(orgId);
   const modelTest = useTestWorkbotDefaultModel(orgId);
-  const teamSettings = useWorkbotTeamSettings(orgId, true);
-  const teamsOverriding = teamSettings.data ? workbotTeamsOverridingCount(teamSettings.data) : 0;
+  const teamSettings = useWorkbotTeamSettings(orgId, showTeams);
+  const teamsOverriding = showTeams && teamSettings.data ? workbotTeamsOverridingCount(teamSettings.data) : 0;
   const resetTest = modelTest.reset;
   const labelId = useId();
   const [draft, setDraft] = useState("");

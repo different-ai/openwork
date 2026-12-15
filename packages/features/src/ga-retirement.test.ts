@@ -52,9 +52,11 @@ const graduated = [
   "questionInThread", "sessionTree", "sideChatFromSelection",
   "automationAtomicCancellation", "mcpDiscoveryCancelStream",
   "providerOauthPollSingleFlight", "workspaceSyncRetiredErrorFence",
+  "artifactStorage", "landingAdConsent", "landingDownloadLinkEmail", "mcpLibrary",
+  "onboardingEmails", "poppyDiscovery", "toolPermissions", "usageAlertEmails",
 ]
 
-test("completed November rollouts are retired rather than permanently enabled flags", () => {
+test("completed rollouts are retired rather than permanently enabled flags", () => {
   const active = new Set<string>(FEATURE_KEYS)
   const retired = new Set<string>(RETIRED_FEATURE_KEYS)
   for (const key of graduated) {

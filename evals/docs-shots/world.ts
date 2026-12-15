@@ -163,7 +163,7 @@ export async function bootAcmeDocs(
     provision: false,
     web: true,
     mocks: { slack: mcpMock() },
-    env: { DEN_BOOTSTRAP_ADMIN_EMAILS: "alex@acme.dev", ...gatewayEnv },
+    env: { DEN_DEPLOYMENT: "cloud", DEN_BOOTSTRAP_ADMIN_EMAILS: "alex@acme.dev", ...gatewayEnv },
   }));
   const admin = await createAdmin(den, { name: "Alex Rivera", email: "alex@acme.dev" });
   const org = stack.use(await createOrg(den, ACME_DOCS_ORGANIZATION_NAME));

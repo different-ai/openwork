@@ -26,6 +26,29 @@ function changesFrom(files) {
   return changes;
 }
 
+const desktopBootInputs = [
+  /^(\.githooks\/pre-push|scripts\/pre-push-smoke\.mjs|scripts\/packaged-smoke\.Dockerfile)$/,
+  /^apps\/desktop\/(package\.json|scripts\/(electron-build|prepare-runtime-node-modules)\.mjs|electron\/(preload|enterprise-activation[^/]*)\.(cjs|js|html))$/,
+  /^apps\/app\/(index\.html|src\/index\.react\.tsx|src\/react-app\/(shell\/(app-root|[^/]*(boot|startup)[^/]*)\.tsx?|domains\/cloud\/activation\/.*))$/,
+  /^ee\/apps\/den-web\/app\/api\/runtime-config\//,
+  /^apps\/desktop\/electron\/(main|preload|desktop-bootstrap-ipc|desktop-distribution|workspace-store|enterprise-activation[^/]*|connect-link[^/]*)\.mjs$/,
+  /^apps\/desktop\/(electron-builder[^/]*\.yml|scripts\/packaged-smoke[^/]*\.mjs)$/,
+  /^apps\/app\/src\/app\/lib\/(den|den-handoff|den-device-login|enterprise-activation)\.ts$/,
+  /^apps\/app\/src\/react-app\/domains\/cloud\/(enterprise-activation|forced-signin)[^/]*\.tsx?$/,
+  /^packages\/types\/src\/desktop-ipc\.ts$/,
+  /^evals\/(core|worlds)\/(enterprise-first-launch-activation|packaged-first-launch|app-smoke)(\.e2e\.test)?\.ts$/,
+  /^\.github\/(workflows\/(packaged-smoke|quick-check)\.yml|scripts\/classify-ci-changes\.mjs)$/,
+];
+
+/** Dev pushes already run packaged smoke in the alpha workflow. */
+export function needsPackagedSmoke({ eventName, files, expectedCount }) {
+  if (eventName !== "pull_request") return false;
+  const changes = changesFrom(files);
+  if (!changes || changes.length !== expectedCount || expectedCount > 3000) return true;
+  return changes.some(({ filename, previous_filename, status }) => !STATUSES.has(status)
+    || desktopBootInputs.some(pattern => pattern.test(filename) || (previous_filename && pattern.test(previous_filename))));
+}
+
 /** PR quick check: which conditional quick jobs run. Unknown or incomplete diffs select them. */
 export function classifyQuickChanges({ eventName, files, expectedCount }, isAffected) {
   // Only PRs are narrowed. A dev push runs everything: its result is what the

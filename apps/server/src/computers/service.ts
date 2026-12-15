@@ -1,5 +1,5 @@
 import { computerActionForToolCall, formatLastSeen, matchComputers, offlineMessage } from "@openwork/computers";
-import { LOCAL_SANDBOX_ID, LOCAL_SANDBOX_PROVIDER, THIS_COMPUTER_ID } from "@openwork/types/computer-picker";
+import { LOCAL_SANDBOX_ID, LOCAL_SANDBOX_PROVIDER, THIS_COMPUTER_ID, type PickerUnavailableCode } from "@openwork/types/computer-picker";
 import { COMPUTER_STATE_LABELS, computerSandboxScopeSchema, computerToolCallSchema, isExecutableVmProvider, type Computer, type ComputerToolCall, type ListedComputer } from "@openwork/types/den/computers";
 import { ZodError } from "zod";
 import type { SandboxToolName, SandboxToolResult } from "../sandbox-tool-host.js";
@@ -25,7 +25,7 @@ type LocalComputerOptions = {
   sandbox?: { execute(directory: string, call: ComputerToolCall, options: { sessionID: string; signal: AbortSignal }): Promise<SandboxToolResult> };
   interactions?: { touch(computerId: string): Promise<void> };
 };
-type ListedSelection = { binding: ComputerBinding | null; message: string };
+type ListedSelection = { binding: ComputerBinding; message: string; code: null } | { binding: null; message: string; code: PickerUnavailableCode };
 type SelectionResult = { selected: boolean; message: string };
 
 function prepare(tool: SandboxToolName, input: unknown, folder: string) {
@@ -58,22 +58,23 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
   const names = (computers: ListedComputer[]) => computers.length ? computers.map(describe).join(", ") : "No other computers are available.";
   function listedSelection(computer: ListedComputer): ListedSelection {
     const { id, label, kind, provider, reach } = computer;
-    if (kind === "member_machine" && !den.sourceQueue?.()) return { binding: null, message: computersConnecting };
-    if (reach.outcome === "refuse") return { binding: null, message: reach.message };
+    if (kind === "member_machine" && !den.sourceQueue?.()) return { binding: null, message: computersConnecting, code: "connecting" };
+    if (reach.outcome === "refuse") return { binding: null, message: reach.message, code: reach.code };
     if (kind === "member_machine") {
-      if (computer.availability !== "online") return { binding: null, message: offlineMessage(label, computer.lastSeenAt, Date.now()) };
+      if (computer.availability !== "online") return { binding: null, message: offlineMessage(label, computer.lastSeenAt, Date.now()), code: "offline" };
       const shares = reach.scope;
       const folder = shares?.folders[0];
-      if (provider !== "openwork_desktop" || shares?.surface !== "sandbox" || !folder) return { binding: null, message: computerCannotTakeWork(label) };
+      if (provider !== "openwork_desktop" || shares?.surface !== "sandbox" || !folder) return { binding: null, message: computerCannotTakeWork(label), code: "unsupported" };
       return {
         binding: { id, label, folder, kind, provider, shares },
         message: `This chat now runs on ${describe(computer)}. Shared folders: ${shares.folders.map(path => `${path} (${shares.writableFolders?.includes(path) ? "can edit" : "read-only"})`).join(", ")}.`,
+        code: null,
       };
     }
-    if (kind !== "registered_vm" || !isExecutableVmProvider(provider)) return { binding: null, message: computerCannotTakeWork(label) };
+    if (kind !== "registered_vm" || !isExecutableVmProvider(provider)) return { binding: null, message: computerCannotTakeWork(label), code: "unsupported" };
     const folder = reach.scope?.surface === "whole_vm" ? reach.scope.folders[0] : undefined;
-    if (!folder) return { binding: null, message: `I can't use ${label} without its owner's approval to access the entire computer.` };
-    return { binding: { id, label, folder, kind, provider }, message: `This chat now runs on ${describe(computer)}. Work starts in ${folder} there.` };
+    if (!folder) return { binding: null, message: `I can't use ${label} without its owner's approval to access the entire computer.`, code: "computer_not_allowed" };
+    return { binding: { id, label, folder, kind, provider }, message: `This chat now runs on ${describe(computer)}. Work starts in ${folder} there.`, code: null };
   }
 
   async function enabledList() {
@@ -97,9 +98,9 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
     async status() { return { status: await den.status() }; },
     binding: bindings.get,
     listComputers: (): Promise<ComputerList> => den.listComputers(),
-    unavailableReason(computer: ListedComputer): string | null {
-      const { binding, message } = listedSelection(computer);
-      return binding ? null : message;
+    unavailable(computer: ListedComputer): { reason: string; code: PickerUnavailableCode } | null {
+      const { message, code } = listedSelection(computer);
+      return code === null ? null : { reason: message, code };
     },
     async select(directory: string, rootId: string, requested?: string) {
       const { computers, self } = await enabledList();

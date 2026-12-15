@@ -13,7 +13,7 @@ const { deliverLifecycleEmail } = await import("../../src/lifecycle-emails/campa
 const { recordLifecycleUnsubscribe, removeLifecycleUnsubscribe } = await import("../../src/lifecycle-emails/ledger.js")
 const owner = await den.signUp("Delivery rules owner")
 const org = await den.createOrg(owner, "Delivery rules workspace")
-const feature = "usageAlertEmails"
+const feature = "featureRecapEmails"
 const now = new Date()
 let subject = 0
 
@@ -24,8 +24,6 @@ function delivery(overrides: Partial<LifecycleDelivery> = {}): LifecycleDelivery
     subjectKey: `test-subject-${subject}`,
     topic: "usage_alerts",
     recipient: `delivery-${subject}@example.test`,
-    organizationId: org.orgId,
-    feature,
     now,
     userCreatedAt: new Date(now.getTime() - 30 * 86_400_000),
     send: async () => assert.fail("a skipped delivery must not call its sender"),
@@ -44,7 +42,7 @@ async function insertSent(input: Pick<LifecycleDelivery, "kind" | "subjectKey" |
 // In each step the later blockers are also present. This verifies precedence,
 // not just that a rule happens to win when it is the only blocker.
 test("checks feature, global/topic opt-outs, prior recording, onboarding, then the cap", async () => {
-  const input = delivery({ userCreatedAt: now })
+  const input = delivery({ kind: KINDS.featureRecap, topic: "product_updates", gate: { organizationId: org.orgId, feature }, userCreatedAt: now })
   await recordLifecycleUnsubscribe(input.recipient)
   await recordLifecycleUnsubscribe(input.recipient, input.topic)
   await insertSent(input)
@@ -142,14 +140,16 @@ test("concurrent retries of the same delivery reserve only one send, even with t
   assert.equal(called, 1)
 })
 
-test("the sweep does not invoke any new campaign on self-hosted Den", async (t) => {
+test("the sweep keeps Cloud-only campaigns off self-hosted Den and still runs the team nudge hook", async (t) => {
   const { env } = await import("../../src/env.js")
   const { LIFECYCLE_CAMPAIGNS, runLifecycleCampaigns } = await import("../../src/lifecycle-emails/campaigns/index.js")
   const original = env.features.deployment
   env.features.deployment = "self_hosted"
   try {
     const runs = LIFECYCLE_CAMPAIGNS.map((campaign) => t.mock.method(campaign, "run", async () => 0))
-    assert.deepEqual(await runLifecycleCampaigns(now), {})
+    const afterOnboardingConnect = t.mock.fn(async () => {})
+    assert.deepEqual(await runLifecycleCampaigns(now, { afterOnboardingConnect }), {})
+    assert.equal(afterOnboardingConnect.mock.callCount(), 1)
     assert.ok(runs.every((run) => run.mock.callCount() === 0))
   } finally {
     env.features.deployment = original

@@ -79,6 +79,16 @@ const v2ContentSchema = z
   })
   .passthrough();
 
+const v2FileInfoSchema = z.object({
+  name: z.string().min(1).max(255).refine((name) => (
+    name.trim() !== "" && name !== "." && name !== ".." &&
+    !/[/\\<>:"|?*\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(name)
+  )),
+  mime: z.string().max(255)
+    .regex(/^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/i)
+    .toLowerCase(),
+});
+
 const v2MessageSchema = z
   .object({
     id: z.string(),
@@ -87,6 +97,8 @@ const v2MessageSchema = z
     time: z.object({ created: z.number().optional(), completed: z.number().optional() }).passthrough().optional(),
     text: z.string().optional(),
     content: z.array(v2ContentSchema).optional(),
+    files: z.array(v2FileInfoSchema).max(20).optional().catch(undefined),
+    metadata: z.object({ openworkStoredFiles: z.array(v2FileInfoSchema.nullable()).max(20).optional() }).optional().catch(undefined),
     error: z.unknown().optional(),
     cost: z.number().nonnegative().optional(),
     tokens: tokensSchema.optional(),
@@ -237,6 +249,10 @@ export function fromV2Messages(messages: V2Message[]): MessageWire[] {
         ...(message.cost === undefined ? {} : { cost: message.cost }),
       },
       parts,
+      ...(role === "user" && message.files?.length ? { files: message.files.map((file, index) => {
+        const original = message.metadata?.openworkStoredFiles?.[index];
+        return original?.name === file.name ? original : file;
+      }) } : {}),
     }];
   });
 }

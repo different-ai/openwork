@@ -38,6 +38,7 @@ import { diagnoseMcpToolDenies, listMcpFromRuntimeSnapshot } from "./mcp.js";
 import { isOrganizationMcpName } from "./organization-mcp-names.js";
 import { readEffectiveRuntimeOpencodeConfig, readRuntimeOpencodeConfig, runtimeMcpMap, readRuntimeMcpConfigRevisions } from "./runtime-opencode-config-store.js";
 import { localManagedMcpAppIdentity } from "./local-managed-mcp.js";
+import { isActivatedEnterpriseDenOrigin } from "./enterprise-den-origin.js";
 import { externalFetch } from "./server-fetch.js";
 
 type AppEndpoint = { config: Record<string, unknown>; desktopLoopback?: boolean };
@@ -362,6 +363,7 @@ function connectionFailure(error: unknown): string {
 }
 
 function remoteAccessError(error: unknown): McpAppHostError | null {
+  if (error instanceof LocalManagedMcpPrivateUrlError) return new McpAppHostError("unsafe_server_url", error.message);
   if (error instanceof UnauthorizedError
     || ((error instanceof StreamableHTTPError || error instanceof SseError) && error.code === 401)) {
     return new McpAppHostError("mcp_auth_required", "Sign in to the connection in settings, then reopen this view.");
@@ -375,15 +377,13 @@ function remoteAccessError(error: unknown): McpAppHostError | null {
 async function connectRemoteClient({ config, desktopLoopback }: AppEndpoint): Promise<Client> {
   const url = remoteUrl(config);
   if (!url) throw new McpAppHostError("unsupported_transport", "MCP Apps currently require a configured remote HTTP MCP server.");
+  const allowDesktopLoopback = desktopLoopback && !await isActivatedEnterpriseDenOrigin(url.origin);
   try {
-    if (!desktopLoopback) await assertLocalManagedMcpUrl(url.toString());
+    if (!allowDesktopLoopback) await assertLocalManagedMcpUrl(url.toString(), url.origin);
   } catch (error) {
-    if (error instanceof LocalManagedMcpPrivateUrlError) {
-      throw new McpAppHostError("unsafe_server_url", error.message);
-    }
-    throw error;
+    throw remoteAccessError(error) ?? error;
   }
-  const transportFetch = desktopLoopback ? createDesktopLoopbackMcpFetch(url) : createLocalManagedMcpGuardedFetch();
+  const transportFetch = allowDesktopLoopback ? createDesktopLoopbackMcpFetch(url) : createLocalManagedMcpGuardedFetch(url.origin);
   const canonicalCloud = url.pathname === "/mcp/agent" && await trustedAppHostCloudEndpoint(config);
   const guardedFetch: typeof transportFetch = async (target, init) => {
     if (canonicalCloud && new URL(String(target)).href !== url.href) {
@@ -485,31 +485,35 @@ const LAUNCH_SESSION_REFUSALS = new Set([
   "tool_resource_mismatch", "mcp_app_refresh_denied", "result_too_large", "inactive_session",
 ]);
 
-function closeLaunchSession(key: string): void {
-  const session = launchSessions.get(key);
-  if (!session) return;
-  launchSessions.delete(key);
-  if (session.idle) clearTimeout(session.idle);
+function closeLaunchSessionClient(session: LaunchSession): void {
   void session.client.then((client) => client.close()).catch(() => undefined);
 }
 
+function retireLaunchSession(key: string, session = launchSessions.get(key)): void {
+  if (!session || launchSessions.get(key) !== session) return;
+  launchSessions.delete(key);
+  if (session.idle) clearTimeout(session.idle);
+  session.idle = undefined;
+  if (session.inFlight === 0) closeLaunchSessionClient(session);
+}
+
 function closeLaunchSessions(launchId: string): void {
-  for (const key of [...launchSessions.keys()]) if (key.startsWith(`${launchId}\n`)) closeLaunchSession(key);
+  for (const key of [...launchSessions.keys()]) if (key.startsWith(`${launchId}\n`)) retireLaunchSession(key);
 }
 
 function addLaunchSession(key: string, session: LaunchSession): void {
-  closeLaunchSession(key);
+  retireLaunchSession(key);
   launchSessions.set(key, session);
   while (launchSessions.size > MAX_LAUNCH_SESSIONS) {
     const oldest = launchSessions.keys().next().value;
     if (oldest === undefined) break;
-    closeLaunchSession(oldest);
+    retireLaunchSession(oldest);
   }
 }
 
 function idleCloseLaunchSession(key: string, session: LaunchSession): void {
   if (session.inFlight !== 0 || launchSessions.get(key) !== session) return;
-  session.idle = setTimeout(() => closeLaunchSession(key), LAUNCH_SESSION_IDLE_MS);
+  session.idle = setTimeout(() => retireLaunchSession(key, session), LAUNCH_SESSION_IDLE_MS);
   session.idle.unref?.();
 }
 
@@ -527,7 +531,6 @@ async function withLaunchSession<T>(
   let session = launchSessions.get(key);
   if (!session) {
     const created: LaunchSession = { client: connectRemoteClient(endpoint), inFlight: 0 };
-    created.client.catch(() => { if (launchSessions.get(key) === created) launchSessions.delete(key); });
     addLaunchSession(key, created);
     session = created;
   }
@@ -538,11 +541,14 @@ async function withLaunchSession<T>(
   try {
     return await run(await current.client);
   } catch (error) {
-    if (!(error instanceof McpAppHostError) || !LAUNCH_SESSION_REFUSALS.has(error.code)) closeLaunchSession(key);
+    if (!(error instanceof McpAppHostError) || !LAUNCH_SESSION_REFUSALS.has(error.code)) retireLaunchSession(key, current);
     throw remoteAccessError(error) ?? error;
   } finally {
     current.inFlight -= 1;
-    idleCloseLaunchSession(key, current);
+    if (current.inFlight === 0) {
+      if (launchSessions.get(key) === current) idleCloseLaunchSession(key, current);
+      else closeLaunchSessionClient(current);
+    }
   }
 }
 
@@ -1150,7 +1156,9 @@ export async function callMcpAppTool(input: {
   const endpoint = await currentConfig();
   const { config } = endpoint;
   return await withLaunchSession(`${launchId}\n${launch.fingerprint}`, endpoint, async (client) => {
+    assertLive();
     const tools = await listTools(client);
+    assertLive();
     const original = tools.find((candidate) => candidate.name === launch.toolName);
     if (!original || !toolVisibility(original, "app") || toolUiResourceUri(original) !== launch.resourceUri) throw staleLaunch();
     if (expectedResourceDigest !== undefined

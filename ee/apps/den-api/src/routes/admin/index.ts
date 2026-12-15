@@ -83,7 +83,8 @@ import {
   FEATURE_CATEGORIES,
   FEATURE_CATEGORY_KEYS,
   FEATURE_KEYS,
-  featureAvailableOn,
+  rolloutCatalogKeys,
+  featureConfigurableOn,
   featureDefinition,
   featureDocsUrl,
   featureKeySchema,
@@ -419,7 +420,7 @@ function readAdminFeature(key: FeatureKey, rollouts: FeatureRollouts, changes: P
     docsUrl: featureDocsUrl(key),
     deployments: [...definition.deployments],
     default: definition.default,
-    available: featureAvailableOn(key, env.features.deployment),
+    available: featureConfigurableOn(key, env.features.deployment),
     enabled,
     killed,
     lock: env.features.locks[key] ?? null,
@@ -2217,8 +2218,8 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
       for (const key of FEATURE_KEYS) {
         const value = body.data.capabilities[key]
         if (value === undefined) continue
-        if (!featureAvailableOn(key, env.features.deployment)) {
-          return c.json({ error: "invalid_request", message: `${key} is not part of this deployment.` }, 400)
+        if (!featureConfigurableOn(key, env.features.deployment)) {
+          return c.json({ error: "invalid_request", message: `${key} rollout is not part of this deployment.` }, 400)
         }
         changes[key] = value
       }
@@ -2251,7 +2252,7 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
     adminRoute(),
     async (c) => {
       const [rollouts, changes] = await Promise.all([readFeatureRollouts(db), readLatestFeatureChanges(db)])
-      return c.json({ deployment: env.features.deployment, features: FEATURE_KEYS.map((key) => readAdminFeature(key, rollouts, changes)) })
+      return c.json({ deployment: env.features.deployment, features: rolloutCatalogKeys(env.features.deployment).map((key) => readAdminFeature(key, rollouts, changes)) })
     },
   )
 
@@ -2276,8 +2277,8 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
       if (!body.success) {
         return c.json({ error: "invalid_request", message: body.error.issues[0]?.message ?? "Invalid feature request." }, 400)
       }
-      if (!featureAvailableOn(key.data, env.features.deployment)) {
-        return c.json({ error: "invalid_request", message: `${key.data} is not part of this deployment.` }, 400)
+      if (!featureConfigurableOn(key.data, env.features.deployment)) {
+        return c.json({ error: "invalid_request", message: `${key.data} rollout is not part of this deployment.` }, 400)
       }
       const rollouts = await updateFeatureRollout({
         key: key.data,

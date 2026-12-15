@@ -152,7 +152,7 @@ resource "aws_lb_target_group" "api" {
   tags                 = var.tags
 
   health_check {
-    path                = "/health"
+    path                = "/ready"
     matcher             = "200"
     interval            = 15
     healthy_threshold   = 2

@@ -21,6 +21,7 @@ export type FileActionTarget =
   | { kind: "unsupported"; name: string };
 
 export type FileActionRuntime = {
+  officeVisualReview?: boolean;
   runtimeKey: string;
   desktop: boolean;
   origin: "local" | "remote" | "unknown";

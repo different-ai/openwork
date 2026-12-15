@@ -11,6 +11,8 @@ const BROWSER_BOUNDS_INVALIDATED_EVENT = "openwork:browser:bounds-invalidated";
 
 let lastBrowserGeometry = null;
 let windowFullscreen = ipcRenderer.sendSync("openwork:window-fullscreen-sync") === true;
+let windowInView = ipcRenderer.sendSync("openwork:window-in-view-sync") !== false;
+const windowInViewListeners = new Set();
 
 async function sendBrowserGeometry(channel, bounds, ...args) {
   // Capture zoom in the same renderer turn as the CSS measurement, not after IPC.
@@ -174,6 +176,13 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
     },
     flush() { if (durableAnalyticsEnabled) ipcRenderer.send("openwork:analytics:flush"); },
   },
+  windowInView: {
+    get() { return windowInView; },
+    onChange(callback) {
+      windowInViewListeners.add(callback);
+      return () => windowInViewListeners.delete(callback);
+    },
+  },
   sessionPins: {
     read() { return ipcRenderer.sendSync("openwork:session-pins:read"); },
     update(change) { return ipcRenderer.sendSync("openwork:session-pins:update", change); },
@@ -184,6 +193,11 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
       const handler = (_event, payload) => callback(payload);
       ipcRenderer.on("openwork:computer:request", handler);
       return () => ipcRenderer.removeListener("openwork:computer:request", handler);
+    },
+    onPrivateValues(callback) {
+      const handler = (_event, payload) => callback(payload);
+      ipcRenderer.on("openwork:computer:private-values", handler);
+      return () => ipcRenderer.removeListener("openwork:computer:private-values", handler);
     },
   },
   dictation: {
@@ -434,6 +448,11 @@ ipcRenderer.on(NATIVE_MENU_ZOOM_EVENT, (_event, action) => {
 ipcRenderer.on(BROWSER_BOUNDS_INVALIDATED_EVENT, () => {
   lastBrowserGeometry = null;
   window.dispatchEvent(new Event(BROWSER_BOUNDS_INVALIDATED_EVENT));
+});
+
+ipcRenderer.on("openwork:window-in-view", (_event, inView) => {
+  windowInView = inView !== false;
+  for (const listener of windowInViewListeners) listener(windowInView);
 });
 
 ipcRenderer.on("openwork:window-fullscreen", (_event, fullscreen) => {

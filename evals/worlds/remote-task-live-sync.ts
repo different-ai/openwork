@@ -11,14 +11,11 @@ import { denForAppWeb, signedInAppWeb } from "./signed-in-app-web.ts";
 export async function remoteTaskLiveSyncWorld(seed: Seed, ctx: { place: Place }) {
   const { den, webPort } = await denForAppWeb(seed, {
     web: false,
+    env: { DEN_DEPLOYMENT: "cloud" },
     org: { name: "Launch team", admin: { name: "Launch Owner" } },
   });
   const orgId = await seededOrganizationId(seed, den.admin);
   if (!orgId) throw new Error("Could not resolve the seeded organization.");
-  const enabled = await seed.api(den.admin, `/v1/admin/organizations/${orgId}/capabilities`, {
-    method: "PUT", body: JSON.stringify({ capabilities: { remoteSessionLiveSync: true } }),
-  });
-  if (!enabled.response.ok) throw new Error(`Could not enable live sync: ${enabled.response.status}`);
   const runner = await startRunner(seed, { apiUrl: den.ref.apiUrl, member: den.admin, orgId, liveSync: true });
   const tmp = seed.tmpPath("live-sync-workspace");
   let mock: Awaited<ReturnType<ReturnType<typeof mcpMock>["boot"]>>["handle"] | undefined;

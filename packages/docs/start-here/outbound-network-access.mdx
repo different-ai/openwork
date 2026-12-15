@@ -5,6 +5,55 @@ description: "Customer IT allowlist guidance for OpenWork desktop, Den, deployme
 
 OpenWork works best when customer IT approves outbound access by component. The canonical machine-readable source is [`docs/enterprise/outbound-access.json`](https://github.com/different-ai/openwork/blob/dev/docs/enterprise/outbound-access.json). CI guards that file with `node scripts/check-outbound-access.mjs`; this page is the published human-readable summary.
 
+## AI Gateway outbound IPs
+
+For requests from the hosted OpenWork Cloud AI Gateway to your provider, allow **all** the active source addresses below. These are not destination IPs for desktop clients. They do not cover self-hosted installations, direct requests from a device or unrelated integrations.
+
+{/* gateway-ips:start */}
+
+Last updated: 2026-12-14
+
+| Status | IPv4 addresses |
+| --- | --- |
+| Active | `131.149.161.22/32`, `131.149.161.23/32`, `131.149.161.235/32` |
+| Upcoming | None |
+| Retiring | None |
+
+{/* gateway-ips:end */}
+
+These addresses are shared across OpenWork Cloud infrastructure. They do not identify an organization or a user. Keep normal authentication and authorization in place.
+
+[Download the JSON list](https://openworklabs.com/ips.json) to track changes. In version 1, `ai_gateway.ipv4` lists active IPv4 CIDRs. `upcoming` lists CIDRs to add before activation. `retiring` is a subset of active addresses: keep them until they leave the active list. Keep the last known good list on a fetch or validation failure. Review changes before applying them.
+
+If your organization has **AI Gateway IP changes** in Organization settings, owners and admins receive notices by default. People who can edit organization settings can add technical contacts or distribution lists without buying seats. Saving does not send an invitation. We aim for 30 days’ notice for planned changes where possible. Emergency changes can have shorter notice.
+
+### Terraform example
+
+AWS IAM does not fetch the JSON itself. In an existing Terraform configuration with the `hashicorp/http` provider, use the following data source and review the proposed policy change before applying it:
+
+```hcl
+data "http" "openwork_ips" {
+  url = "https://openworklabs.com/ips.json"
+  lifecycle {
+    postcondition {
+      condition = try(self.status_code == 200 && jsondecode(self.response_body).version == 1 && length(jsondecode(self.response_body).ai_gateway.ipv4) > 0, false)
+      error_message = "Expected a nonempty OpenWork IP list (version 1)."
+    }
+  }
+}
+
+locals {
+  gateway = jsondecode(data.http.openwork_ips.response_body).ai_gateway
+  gateway_ips = distinct(concat(local.gateway.ipv4, local.gateway.upcoming))
+}
+```
+
+Use `local.gateway_ips` as the values for an `IpAddress` condition on `aws:SourceIp` alongside the existing conditions in your IAM policy. Review any new ranges before allowing them. For Bedrock, see [Cross-account role](/ai-gateway/amazon-bedrock#cross-account-role).
+
+### Address history
+
+- 2026-12-14: Published the initial three IPv4 addresses.
+
 ## Minimum hosted desktop allowlist
 
 For a practical OpenWork Cloud desktop install, allow TCP 443 to these hosts:

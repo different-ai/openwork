@@ -55,7 +55,7 @@ const jobBlock = (text, name) => {
 test("the quick check runs on every dev push, so each dev commit has a result", () => {
   const quick = workflow("quick-check.yml");
   assert.match(quick, /on:\n  pull_request:\n    branches:\n      - dev\n  push:\n    branches:\n      - dev\n/);
-  assert.match(jobBlock(quick, "openwork-tests-required"), /needs: \[quick-select, quick-static, quick-typecheck, desktop-build, den-quick\]/);
+  assert.match(jobBlock(quick, "openwork-tests-required"), /needs: \[quick-select, quick-static, quick-typecheck, desktop-build, den-quick, packaged-smoke\]/);
 });
 
 test("no alpha is published from a commit the quick check did not pass", () => {

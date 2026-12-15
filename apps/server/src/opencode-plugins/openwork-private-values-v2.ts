@@ -32,27 +32,30 @@ export async function registerPrivateValues(context: PrivateValuesContext, scrub
   const outgoing = async (event: ModelRequest) => {
     await scrub([event.system, event.messages], OUTGOING);
   };
+  let privateValuesRegistered = false;
   const registrations = [
     await context.session.hook("context", outgoing),
     await context.session.hook("compaction", outgoing),
     await context.session.hook("generate", outgoing),
     await context.session.hook("title", outgoing),
-    await context.tool.hook("execute.before", (event) => refuseFillOnlyPrograms(event.tool, event.input, terminal ?? (async () => null))),
+    await context.tool.hook("execute.before", (event) => refuseFillOnlyPrograms(event.tool, event.input, terminal ?? (async () => null), privateValuesRegistered)),
     await context.tool.hook("execute.after", async (event) => {
       if (event.status !== "completed") return;
       const copy = plainCopy(event.result);
       if (await scrub([copy], STORED).catch(() => 0)) event.result = copy;
     }),
   ];
-  const state = ask && context.tool.transform ? await privateValueToolState(ask) : { on: false, sources: [] };
-  if (ask && context.tool.transform && state.on) {
+  if (ask && context.tool.transform) {
+    const { sources } = await privateValueToolState(ask);
     registrations.push(await context.tool.transform(editor => {
-      addProviderSafeTool(editor, {
-        name: USE_PRIVATE_VALUES, description: describeUsePrivateValues(state.sources),
+      privateValuesRegistered = addProviderSafeTool<Tool>(editor, {
+        name: USE_PRIVATE_VALUES, description: describeUsePrivateValues(sources),
         input: z.toJSONSchema(z.object(usePrivateValuesArgs)),
         options: { codemode: false },
-        execute: async (input, call) => ({ content: [{ type: "text" as const,
-          text: await usePrivateValues(input, { sessionId: call.sessionID, directory: context.location?.directory, signal: call.signal }, ask) }] }),
+        async execute(input, call) {
+          const text = await usePrivateValues(input, { sessionId: call.sessionID, directory: context.location?.directory, signal: call.signal }, ask);
+          return { content: [{ type: "text", text }] };
+        },
       });
     }));
   }

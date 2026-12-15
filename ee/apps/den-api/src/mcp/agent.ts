@@ -7,6 +7,7 @@ export { createAgentMcpServer, AGENT_MCP_INSTRUCTIONS, LEGACY_AGENT_MCP_INSTRUCT
 import { APP_STARTER_RESOURCE_ROOT, appAuthoringStarter, registerAppStarterResources } from "./app-authoring-starter.js"
 import type { BuildAnAppSkillOptions } from "./build-an-app-skill.js"
 import type { McpAppStorage } from "@openwork/types/mcp-app"
+import { PLUGIN_AGENT_INDEX } from "@openwork/types/plugin-agents"
 import { startMcpAppTiming } from "@openwork/types/mcp-app-timing"
 import {
   McpServer,
@@ -27,7 +28,7 @@ import { connectorCatalogForQuery } from "./connector-catalog.js"
 import { registerAgentConnectionActionApp } from "./connection-action-app.js"
 import { publicRoute, tokenRoute } from "../middleware/index.js"
 import { db } from "../db.js"
-import { getMcpResourceContext, isFirstPartyMcpPrincipal, mcpPrincipalCredentialId, verifyMcpRequest } from "./auth.js"
+import { getMcpResourceContext, isFirstPartyMcpPrincipal, mcpPrincipalCredentialId, thirdPartyMcpUserId, verifyMcpRequest } from "./auth.js"
 import { AUDIT_UNAVAILABLE_TOOL_MESSAGE, AuditUnavailableError, auditUnavailableToolResult, mcpAuditPrincipal, runMcpServiceAction, serviceAuditResourceId, serviceErrorStatus, toolResultStatus } from "../audit/mcp-service-audit.js"
 import { DEN_MCP_APP_HOST_SCOPE, DEN_MCP_WRITE_SCOPE } from "./scopes.js"
 import { agentCheckRequestsAvailable, registerAgentCheckRequestTool } from "./agent-check-request.js"
@@ -48,7 +49,7 @@ import {
   type CapabilityMatch,
 } from "./search.js"
 import { mcpMemberForToken, resolveMcpMember, resolveMcpMemberIdentity } from "./external-capabilities.js"
-import { executeMarketplaceCapability, listAccessibleMarketplaceSkillDescriptors, listAccessibleMarketplaceSkillSources, parseMarketplaceCapabilityName, readMarketplaceSkillFiles, type RemoteSkillDescriptor } from "./marketplace-capabilities.js"
+import { executeMarketplaceCapability, listAccessiblePluginAgents, listAccessibleMarketplaceSkillDescriptors, listAccessibleMarketplaceSkillSources, parseMarketplaceCapabilityName, readMarketplaceSkillFiles, type RemoteSkillDescriptor } from "./marketplace-capabilities.js"
 import { findSkillFile, registerSkillsExtension, resolveSkills, type ResolvedSkill } from "./skills-extension.js"
 import { readSkillFileBytes } from "../skill-file-blobs.js"
 import { skillFileMimeType, skillFileText } from "../skill-files.js"
@@ -141,6 +142,7 @@ import {
 import { needsGeneratedArtifactCatalog } from "./generated-artifact-catalog-request.js"
 import { AppBuilderError, mcpAppLaunchResult, registerAppBuilderTools, searchMcpApps } from "./app-builder-tools.js"
 import { resolveMcpAppTools } from "./app-tools.js"
+import { artifactStorageSupported } from "../mcp-app-storage/index.js"
 import { bindMcpAppStorage, registerAppStorageTools } from "./app-storage-tools.js"
 import { createMcpApp, isActiveMcpApp, listAccessibleMcpApps, loadMcpAppServerDefinition, McpAppError, readMcpApp, updateMcpApp, type McpAppEntry } from "../mcp-apps.js"
 import {
@@ -588,7 +590,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
 
     const finishIndexTiming = startMcpAppTiming("den.agent-index-read")
     const catalog = await getCatalog(app as unknown as Hono, c.env)
-    const { features: organizationFeatures, organizationToolPermissions } = await cachedOrganizationFeatureContext(organizationId, principal.userId)
+    const { features: organizationFeatures } = await cachedOrganizationFeatureContext(organizationId, principal.userId)
     const member = await resolveMcpMember({
       userId: principal.userId,
       organizationId: principal.organizationId,
@@ -618,8 +620,8 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       redirectUriBase,
       generatedArtifactViewsEnabled: env.generatedArtifactViewsEnabled,
       organizationFeatures,
-    organizationToolPermissions,
       audit: auditPrincipal,
+      browserApprovalUserId: thirdPartyMcpUserId(principal),
       usageSource: "agent",
     })
     const appServersEnabled = env.appMcpServersEnabled
@@ -699,7 +701,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
     const nativeSkills = Boolean(memberIdentity)
     const skillsExtension = Boolean(memberIdentity)
     let resolvedSkillsPromise: Promise<ResolvedSkill[]> | null = null
-    const buildAnApp: BuildAnAppSkillOptions = { storage: organizationFeatures.artifactStorage }
+    const buildAnApp: BuildAnAppSkillOptions = { storage: artifactStorageSupported }
     const loadResolvedSkills = (): Promise<ResolvedSkill[]> => resolvedSkillsPromise ??= (async () => resolveAgentSkills({
       skills: await loadRemoteSkills(),
       organizationId: principal.organizationId,
@@ -728,7 +730,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       return skillBatchResponse(requestInfo.id, contents)
     }
     const storageStatusOf = (definition: { app: { appId: string }; storage?: McpAppStorage }) => definition.storage && memberIdentity
-      ? bindMcpAppStorage({ organizationId, appId: definition.app.appId, storage: definition.storage, memberId: memberIdentity.orgMembershipId, enabled: organizationFeatures.artifactStorage }).status
+      ? bindMcpAppStorage({ organizationId, appId: definition.app.appId, storage: definition.storage, memberId: memberIdentity.orgMembershipId }).status
       : undefined
     const executeCapabilityTool = async ({ name, arguments: args, schemaDigest, path, query, body }: CapabilityCall & { schemaDigest?: string }) => {
       const plugin = appServersEnabled && !personalRun ? parseMarketplaceCapabilityName(name) : null
@@ -818,8 +820,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
         }
       }
       const resolveTools = (tools: Parameters<typeof resolveMcpAppTools>[1]) => resolveMcpAppTools(capabilityContext, tools)
-      const storageEnabled = organizationFeatures.artifactStorage
-      if (storageEnabled && memberIdentity) {
+      if (artifactStorageSupported && memberIdentity) {
         const storageMember = memberIdentity
         registerAppStorageTools({
           server,
@@ -827,10 +828,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
           bind: async (appId) => {
             const definition = await loadMcpAppServerDefinition({ ...appAccess, appId }).catch(() => null)
             if (!definition?.storage) return null
-            return {
-              binding: bindMcpAppStorage({ organizationId, appId: definition.app.appId, storage: definition.storage, memberId: storageMember.orgMembershipId, enabled: true }),
-              usage: { organizationId, memberId: storageMember.orgMembershipId },
-            }
+            return bindMcpAppStorage({ organizationId, appId: definition.app.appId, storage: definition.storage, memberId: storageMember.orgMembershipId })
           },
         })
       }
@@ -838,7 +836,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
         server,
         scopes: principal.scopes,
         publicOrigin: redirectUriBase,
-        storage: storageEnabled,
+        storage: artifactStorageSupported,
         service: {
           prepare: (request) => appOperation(async () => {
             await appActor()
@@ -848,13 +846,13 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
           }),
           create: (request) => appOperation(async () => {
             const context = await appActor()
-            return runMcpServiceAction("mcp_app.create", appAuditPrincipal(), null, () => createMcpApp({ ...request, context, resolveTools, storageEnabled }))
+            return runMcpServiceAction("mcp_app.create", appAuditPrincipal(), null, () => createMcpApp({ ...request, context, resolveTools }))
           }),
           update: (request) => appOperation(async () => {
             const context = await appActor()
-            return runMcpServiceAction("mcp_app.update", appAuditPrincipal(), serviceAuditResourceId(request.appId), () => updateMcpApp({ ...request, context, resolveTools, storageEnabled }))
+            return runMcpServiceAction("mcp_app.update", appAuditPrincipal(), serviceAuditResourceId(request.appId), () => updateMcpApp({ ...request, context, resolveTools }))
           }),
-          read: (request) => appOperation(async () => readMcpApp({ ...request, context: await appActor(), storageEnabled })),
+          read: (request) => appOperation(async () => readMcpApp({ ...request, context: await appActor() })),
         },
         canOpen: async (appId) => (await loadOpenableApps()).some((app) => app.appId === appId),
         storageStatus: async (appId) => {
@@ -886,6 +884,16 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
         publicOrigin: redirectUriBase,
       })
     }
+    const agentsUri = PLUGIN_AGENT_INDEX
+    if (memberIdentity && !agentExecution && !capabilityContext.limitedAgentRun && organizationFeatures.pluginAgents
+      && (method === "resources/list" || requestInfo.resourceUri === agentsUri)) {
+      server.registerResource("plugin-agents", agentsUri, {
+        title: "Shared plugin agents", mimeType: "application/json",
+      }, async () => {
+        const agents = await listAccessiblePluginAgents({ organizationId, member: memberIdentity })
+        return { contents: [{ uri: agentsUri, mimeType: "application/json", text: JSON.stringify({ agents }) }] }
+      })
+    }
     if (resourceFamilies.skills) {
       registerAgentSkillResources({
         server,
@@ -902,7 +910,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       })
     }
     if (resourceFamilies.appStarters && appServersEnabled) {
-      registerAppStarterResources(server, { storage: organizationFeatures.artifactStorage })
+      registerAppStarterResources(server, { storage: artifactStorageSupported })
     }
     if (resourceFamilies.automations && env.automations.runtimeEnabled) {
       const automations = memberIdentity

@@ -36,7 +36,8 @@ export function rankSearchableSessions(
     const text = `${session.title} ${session.workspaceTitle}`.toLowerCase();
     return words.every((word) => text.includes(word));
   });
-  contains.sort(newestFirst);
+  const exact = query.trim().toLowerCase();
+  contains.sort((a, b) => newestFirst(a, b) || Number(b.title.toLowerCase() === exact) - Number(a.title.toLowerCase() === exact));
   if (contains.length >= limit) return contains.slice(0, limit);
 
   const included = new Set(contains);

@@ -27,6 +27,10 @@ export type CloudImportedPluginFile = {
   title: string;
   path: string;
   updatedAt: string | null;
+  agentId?: string;
+  agentInstructions?: string;
+  description?: string;
+  skillTrigger?: string;
   skillName?: string;
   skillOrigin?: "openwork-connect";
   marketplaceName?: string;

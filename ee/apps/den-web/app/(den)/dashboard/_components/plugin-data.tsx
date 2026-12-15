@@ -10,6 +10,7 @@ import {
   integrationQueryKeys,
 } from "./integration-data";
 import { parsePluginAccessGrants, pluginAccessQueryKeys } from "./plugin-access-data";
+import { isSourceManagedSkill } from "./skill-preview-model";
 
 export type PluginCategory =
   | "integrations"
@@ -23,6 +24,7 @@ export type PluginSkill = {
   name: string;
   description: string;
   body?: string;
+  synced?: boolean;
 };
 
 export type PluginHookEvent =
@@ -112,6 +114,7 @@ export type DenPlugin = {
   category: PluginCategory;
   installed: boolean;
   source: PluginSource;
+  sourceRepositoryUrl?: string | null;
   status?: "active" | "archived";
   marketplaces?: PluginMarketplaceRef[];
   skills: PluginSkill[];
@@ -583,6 +586,7 @@ function parseMembershipConfigObject(entry: unknown) {
     rawSourceText: latestVersion ? asString(latestVersion.rawSourceText) : null,
     normalizedPayload,
     objectType,
+    synced: isSourceManagedSkill(configObject.sourceMode, configObject.connectorInstanceId),
     title,
   };
 }
@@ -672,6 +676,7 @@ function buildDenPlugin(pluginItem: Record<string, unknown>, contents: unknown):
       name: item.title,
       description: item.description,
       body: item.rawSourceText ? parseSkillMarkdown(item.rawSourceText).body.trim() : "",
+      synced: item.synced,
     } satisfies PluginSkill));
   const agents = membershipItems
     .filter((item) => item.objectType === "agent")
@@ -739,6 +744,7 @@ function buildDenPlugin(pluginItem: Record<string, unknown>, contents: unknown):
     source: marketplaces[0]
       ? { type: "marketplace", marketplace: marketplaces[0].name }
       : { type: "github", repo: "Connected repository" },
+    sourceRepositoryUrl: asString(pluginItem.sourceRepositoryUrl),
     status: asString(pluginItem.status) === "archived" ? "archived" : "active",
     updatedAt: asString(pluginItem.updatedAt) ?? new Date().toISOString(),
     version: null,

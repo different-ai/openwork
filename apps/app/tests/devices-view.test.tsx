@@ -4,15 +4,16 @@ import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { remoteDeviceSchema } from "@openwork/types/den/remote-devices";
-import type { ListedComputer } from "@openwork/types/den/computers";
-import { computerSharingSettingsSchema, DEFAULT_COMPUTER_SHARING_SETTINGS, type ComputerSharingState } from "@openwork/types/computer-sharing";
+import { CLOUD_CHAT_SOURCE_ID, type ListedComputer } from "@openwork/types/den/computers";
+import { computerSharingUpdateSchema, DEFAULT_COMPUTER_SHARING_SETTINGS, type ComputerSharingState } from "@openwork/types/computer-sharing";
 import type { AutomationsDenContext } from "../src/react-app/domains/automations/use-automations";
 
 const ownedDom = typeof window === "undefined";
 if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { createDenClient } = await import("../src/app/lib/den");
+const { createDenClient, readDenSettings } = await import("../src/app/lib/den");
+const { publishVerifiedDenIdentity } = await import("../src/react-app/kernel/den-auth-context");
 const { DevicesContent } = await import("../src/react-app/domains/settings/pages/devices-view");
 const { ComputerSharingSection } = await import("../src/react-app/domains/devices/computer-sharing-section");
 const previousDesktop = Reflect.get(window, "__OPENWORK_ELECTRON__");
@@ -57,6 +58,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  publishVerifiedDenIdentity(null);
   await act(async () => root.unmount());
   container.remove();
   queryClient.clear();
@@ -76,8 +78,8 @@ const sharingState = (): ComputerSharingState => ({
   settings: DEFAULT_COMPUTER_SHARING_SETTINGS, availability: { state: "available" },
   organizationAllows: true, revokedSources: [], sync: "synced",
 });
-async function renderDevices({ enabled, computer = existing, rejectRename = false, rejectAccess = false, sharing }: {
-  enabled: boolean; computer?: ListedComputer; rejectRename?: boolean; rejectAccess?: boolean; sharing?: SharingFixture;
+async function renderDevices({ enabled, cloudChatsEnabled, computer = existing, rejectRename = false, rejectAccess = false, sharing }: {
+  enabled: boolean; cloudChatsEnabled?: boolean; computer?: ListedComputer; rejectRename?: boolean; rejectAccess?: boolean; sharing?: SharingFixture;
 }) {
   const requests: RequestEntry[] = [];
   globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -91,7 +93,9 @@ async function renderDevices({ enabled, computer = existing, rejectRename = fals
       if (request.method === "PUT") {
         await sharing.beforeWrite?.();
         if (sharing.refusal) return Response.json(sharing.refusal, { status: 400 });
-        sharing.state = { ...sharing.state, settings: computerSharingSettingsSchema.parse(body) };
+        const { cloudChatScope, ...settings } = computerSharingUpdateSchema.parse(body);
+        if (cloudChatScope && cloudChatScope !== sharing.state.cloudChatScope?.key) throw new Error("Unexpected Cloud chats scope");
+        sharing.state = { ...sharing.state, settings };
       }
       return Response.json(sharing.state);
     }
@@ -115,7 +119,7 @@ async function renderDevices({ enabled, computer = existing, rejectRename = fals
     }
     throw new Error(`Unexpected desktop call: ${command}`);
   } });
-  await act(async () => root.render(<QueryClientProvider client={queryClient}><DevicesContent context={context} computersEnabled={enabled} SharingSection={ComputerSharingSection} /></QueryClientProvider>));
+  await act(async () => root.render(<QueryClientProvider client={queryClient}><DevicesContent context={context} computersEnabled={enabled} cloudChatsEnabled={cloudChatsEnabled} SharingSection={ComputerSharingSection} /></QueryClientProvider>));
   await until(() => document.querySelector('[data-testid="device-row"]') !== null);
   return requests;
 }
@@ -326,9 +330,40 @@ function buttonWithText(label: string) {
 }
 
 test("computers flag off never reads local sharing on a desktop", async () => {
-  const requests = await renderDevices({ enabled: false, sharing: { state: sharingState() } });
+  const requests = await renderDevices({ enabled: false, cloudChatsEnabled: true, sharing: { state: sharingState() } });
   expect(container.textContent).not.toContain(sharingHeading);
   expect(requests.map(({ path }) => path)).toEqual(["/v1/remote-devices"]);
+});
+
+const cloudChatSwitch = source("Cloud chats");
+
+test("Cloud chats has its own opt-in and needs the Cloud chats flag", async () => {
+  const initial = sharingState();
+  const settings = { enabled: true, folders: [{ path: "/drafts", access: "read" }], sources: [{ kind: "workbot" }, { kind: "computer", id: studio.id }] } satisfies ComputerSharingState["settings"];
+  const sharing: SharingFixture = { state: { ...initial, settings }, devices: [studio] };
+  const requests = await renderDevices({ enabled: true, sharing });
+  await until(() => document.querySelector(source("Workbot")) !== null);
+  expect(document.querySelector(cloudChatSwitch)).toBeNull();
+  await act(async () => root.render(<QueryClientProvider client={queryClient}><DevicesContent context={context} computersEnabled cloudChatsEnabled SharingSection={ComputerSharingSection} /></QueryClientProvider>));
+  expect(control(cloudChatSwitch).hasAttribute("data-disabled")).toBe(true);
+  expect(control(cloudChatSwitch).getAttribute("aria-describedby")).toBeTruthy();
+  const cloudChatScope = "a".repeat(64);
+  const identity = { organizationId: "test-org", principalId: "test-member" };
+  publishVerifiedDenIdentity(identity);
+  sharing.state = { ...sharing.state, cloudChatScope: { ...identity, baseUrl: readDenSettings().apiBaseUrl, key: cloudChatScope } };
+  await act(async () => queryClient.refetchQueries({ queryKey: ["openwork-server", "computer-sharing"] }));
+  await until(() => !control(cloudChatSwitch).hasAttribute("data-disabled"));
+  expect(control(cloudChatSwitch).getAttribute("aria-checked")).toBe("false");
+  expect(control(source("Workbot")).getAttribute("aria-checked")).toBe("true");
+  expect(control(source("Studio Mac")).getAttribute("aria-checked")).toBe("true");
+  await toggleSharing(cloudChatSwitch);
+  await until(() => settled() && control(cloudChatSwitch).getAttribute("aria-checked") === "true");
+  await toggleSharing(cloudChatSwitch);
+  await until(() => settled() && control(cloudChatSwitch).getAttribute("aria-checked") === "false");
+  expect(sharingWrites(requests)).toEqual([
+    { ...settings, cloudChatScope, sources: [...settings.sources, { kind: "computer", id: CLOUD_CHAT_SOURCE_ID }] },
+    { ...settings, cloudChatScope },
+  ]);
 });
 
 test("full sharing polling stops when Devices unmounts", async () => {

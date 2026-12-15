@@ -48,6 +48,7 @@ import {
   useAgentPermissions,
   useRemoveTeamAgentPermissions,
   useSaveAgentPermissions,
+  type AgentPermissionDraft,
   type AgentPermissionPolicies,
   type AgentPermissionPolicy,
   type AgentPermissionScopeId,
@@ -64,6 +65,8 @@ import {
 } from "./agent-permissions-presentation";
 import { useDenToast } from "./den-toast";
 import { ItemPanel } from "./item-list";
+import { ruleChanges } from "./private-value-rules";
+import { PrivateValueRulesEditor } from "./private-value-rules-editor";
 import { ReadOnlyNotice, ScopeChip, UseEveryonesButton } from "./scoped-setting";
 import { teamScopeOf, type TeamScope } from "./team-scope";
 
@@ -146,7 +149,7 @@ export function AgentsPanel({ team, area = "all" }: { team: { id: string; name: 
     <WithPolicies orgId={access.orgId}>
       {(data) => {
         const policy: AgentPermissionPolicy = team
-          ? data.teams.find((entry) => entry.scopeId === team.id) ?? { scopeId: team.id, teamId: team.id, name: team.name, memberCount: null, settings: {}, updatedAt: null }
+          ? data.teams.find((entry) => entry.scopeId === team.id) ?? { scopeId: team.id, teamId: team.id, name: team.name, memberCount: null, settings: {}, privateValueRules: [], updatedAt: null }
           : data.everyone;
         return <ScopeAgents key={`${policy.scopeId}-${policy.updatedAt ?? ""}`} access={access} data={data} policy={policy} team={team ? policy.name : null} area={area} />;
       }}
@@ -164,19 +167,30 @@ function ScopeAgents({ access, data, policy, team, area }: {
   const save = useSaveAgentPermissions(access.orgId);
   const remove = useRemoveTeamAgentPermissions(access.orgId, policy.scopeId);
   const toast = useDenToast();
-  const [draft, setDraft] = useState<AgentPermissionSettings | null>(null);
+  const [draft, setDraft] = useState<AgentPermissionDraft | null>(null);
+  const [discardCount, setDiscardCount] = useState(0);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const { orgContext } = useOrgDashboard();
   const editable = data.canEdit;
-  const settings = draft ?? policy.settings;
+  const { settings, privateValueRules } = draft ?? policy;
   const name = team ?? "Everyone";
-  const changes = agentPermissionDefinitions.filter((definition) => !sameSetting(definition, settings[definition.key], policy.settings[definition.key])).length;
+  const changes = agentPermissionDefinitions.filter((definition) => !sameSetting(definition, settings[definition.key], policy.settings[definition.key])).length + ruleChanges(policy.privateValueRules, privateValueRules);
   const dirty = draft !== null && changes > 0;
-  const savedChanges = team ? changedDefinitions(policy.settings) : [];
+  const savedChanges = changedDefinitions(policy.settings).map((definition) => definition.label);
+  const savedCount = savedChanges.length + policy.privateValueRules.length;
+  if (policy.privateValueRules.length) savedChanges.push(plural(policy.privateValueRules.length, "private value rule", "private value rules"));
   const hadRecord = hasTeamRecord(policy);
+  const teamPolicies = team ? [...data.teams.filter((entry) => entry.scopeId !== policy.scopeId), { ...policy, settings, privateValueRules }] : data.teams;
 
-  async function saveSettings(next: AgentPermissionSettings) {
+  function discard() {
+    setDraft(null);
+    setSaveError(null);
+    setDiscardCount((count) => count + 1);
+  }
+
+  async function saveSettings(next: AgentPermissionDraft) {
     try {
-      await save.mutateAsync([{ scopeId: policy.scopeId, settings: next }]);
+      await save.mutateAsync([{ scopeId: policy.scopeId, settings: normalizeAgentPermissionSettings(next.settings), privateValueRules: next.privateValueRules }]);
       return true;
     } catch (error) {
       setSaveError(error instanceof Error && error.message ? error.message : "Couldn't save agent permissions. Try again.");
@@ -184,7 +198,7 @@ function ScopeAgents({ access, data, policy, team, area }: {
     }
   }
 
-  async function restore(previous: AgentPermissionSettings, hadOwnRecord: boolean) {
+  async function restore(previous: AgentPermissionDraft, hadOwnRecord: boolean) {
     if (team && !hadOwnRecord) {
       try {
         await remove.mutateAsync();
@@ -199,9 +213,9 @@ function ScopeAgents({ access, data, policy, team, area }: {
 
   async function handleSave() {
     if (!draft) return;
-    const previous = policy.settings;
+    const previous = policy;
     setSaveError(null);
-    if (!(await saveSettings(normalizeAgentPermissionSettings(draft)))) return;
+    if (!(await saveSettings(draft))) return;
     setDraft(null);
     toast({
       title: "Agent permissions saved",
@@ -236,17 +250,17 @@ function ScopeAgents({ access, data, policy, team, area }: {
             >
               Open Everyone
             </Link>
-            {access.canManage && editable && savedChanges.length > 0 && area !== "browser" ? (
+            {access.canManage && editable && savedChanges.length > 0 && (area !== "browser" || policy.privateValueRules.length > 0) ? (
               <ResetToEveryone
                 team={team}
                 changes={savedChanges}
-                previous={policy.settings}
+                count={savedCount}
                 remove={async () => { await remove.mutateAsync(); }}
                 removeError={remove.error}
                 removing={remove.isPending}
                 resetError={() => remove.reset()}
-                onReset={() => { setDraft(null); setSaveError(null); }}
-                undo={() => saveSettings(policy.settings)}
+                onReset={discard}
+                undo={() => saveSettings(policy)}
               />
             ) : null}
           </div>
@@ -260,7 +274,18 @@ function ScopeAgents({ access, data, policy, team, area }: {
         everyone={data.everyone.settings}
         area={area}
         editable={editable}
-        onChange={(next) => { setSaveError(null); setDraft(next); }}
+        onChange={(next) => { setSaveError(null); setDraft({ settings: next, privateValueRules }); }}
+        privateValueSection={orgContext && (
+          <PrivateValueRulesEditor
+            key={discardCount}
+            organization={orgContext.organization.name}
+            scope={teamScopeOf(team === null ? null : { id: policy.scopeId, name: team })}
+            everyone={team ? data.everyone : { settings, privateValueRules }}
+            teams={teamPolicies}
+            editable={editable && !save.isPending && !remove.isPending}
+            onChange={(rules) => { setSaveError(null); setDraft({ settings, privateValueRules: rules }); }}
+          />
+        )}
       />
       {saveError ? <DenNotice tone="error" message={saveError} /> : null}
       {dirty ? (
@@ -276,7 +301,7 @@ function ScopeAgents({ access, data, policy, team, area }: {
             </span>
           )}
         >
-          <DenButton variant="ghost" size="sm" disabled={save.isPending} onClick={() => { setDraft(null); setSaveError(null); }}>Discard</DenButton>
+          <DenButton variant="ghost" size="sm" disabled={save.isPending} onClick={discard}>Discard</DenButton>
           <DenButton variant="primary" size="sm" loading={save.isPending} disabled={!editable} onClick={() => void handleSave()}>Save changes</DenButton>
         </DenStickyActionBar>
       ) : null}
@@ -284,21 +309,21 @@ function ScopeAgents({ access, data, policy, team, area }: {
   );
 }
 
-function ResetToEveryone({ team, changes, previous, remove, removeError, removing, resetError, onReset, undo }: {
+function ResetToEveryone({ team, changes, count, remove, removeError, removing, resetError, onReset, undo }: {
   team: string;
-  changes: AgentPermissionDefinition[];
-  previous: AgentPermissionSettings;
+  changes: string[];
+  count: number;
   remove: () => Promise<void>;
   removeError: Error | null;
   removing: boolean;
   resetError: () => void;
   onReset: () => void;
-  undo: (settings: AgentPermissionSettings) => Promise<boolean>;
+  undo: () => Promise<boolean>;
 }) {
   const toast = useDenToast();
   const cancelRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const names = changes.map((definition) => definition.label).join(", ");
+  const names = changes.join(", ");
 
   async function confirm() {
     try {
@@ -314,7 +339,7 @@ function ResetToEveryone({ team, changes, previous, remove, removeError, removin
       action: {
         label: "Undo",
         onClick: async () => {
-          if (await undo(previous)) toast({ title: `Changes for ${team} restored` });
+          if (await undo()) toast({ title: `Changes for ${team} restored` });
         },
       },
     });
@@ -328,7 +353,7 @@ function ResetToEveryone({ team, changes, previous, remove, removeError, removin
         <AlertDialog.Popup initialFocus={cancelRef} className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[16px] border border-gray-200 bg-white p-5 outline-none" data-testid="agent-permissions-reset-dialog">
           <AlertDialog.Title className="text-[15px] font-medium text-gray-950">Reset {team} to Everyone&apos;s agent permissions?</AlertDialog.Title>
           <AlertDialog.Description className="mt-2 text-[13px] leading-5 text-gray-600">
-            {team} loses its {plural(changes.length, "change", "changes")}: {names}. People in {team} get Everyone&apos;s rules the next time their apps refresh.
+            {team} loses its {plural(count, "change", "changes")}: {names}. People in {team} get Everyone&apos;s rules the next time their apps refresh.
           </AlertDialog.Description>
           {removeError ? <DenNotice tone="error" className="mt-3" message={removeError.message} /> : null}
           <div className="mt-5 flex justify-end gap-2">
@@ -365,7 +390,8 @@ const ROW_COPY: Record<string, string> = {
 
 const PATTERN_NOUN: Record<string, string> = { website: "site" };
 
-export function AgentPermissionsEditor({ scopeId, team, settings, everyone, area = "all", editable, onChange }: {
+export function AgentPermissionsEditor({ scopeId, team, settings, everyone, area = "all", editable, onChange, privateValueSection }: {
+  privateValueSection: ReactNode;
   scopeId: AgentPermissionScopeId;
   team: string | null;
   settings: AgentPermissionSettings;
@@ -382,6 +408,12 @@ export function AgentPermissionsEditor({ scopeId, team, settings, everyone, area
         {visibleAgentPermissionGroups(area, { privateValues: orgFeatureEnabled(orgContext, "privateValues") }).map((group) => (
           <div key={group.label} className="pb-1">
             <h3 className="pb-1 pt-3 text-[12px] font-medium text-[var(--dls-text-secondary)]">{group.label}</h3>
+            {group.definitions[0]?.section === "privateValues" ? (
+              <>
+                {privateValueSection}
+                <h4 className="pt-3 text-[13px] font-medium text-[var(--dls-text-secondary)]">Where values can come from and go</h4>
+              </>
+            ) : null}
             {group.definitions.map((definition) => {
               return (
                 <PermissionRow

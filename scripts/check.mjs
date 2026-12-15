@@ -22,6 +22,11 @@ export const CHECKS = [
     fix: "Fix the type errors above. Do not silence them with `any`, `as` or @ts-ignore.",
   },
   {
+    name: "den-skill-presentation",
+    command: ["node", "--test", "ee/apps/den-web/synced-skill-presentation.test.mjs"],
+    fix: "Keep discovery outcomes, disabled menu entries and skill shortcuts truthful.",
+  },
+  {
     name: "desktop-packaging-order",
     command: ["node", "--test", "apps/desktop/scripts/electron-build.test.mjs", "apps/desktop/scripts/electron-notarize-dmg.test.mjs"],
     fix: "Build runtime dependencies before staging them and refresh macOS updater metadata after DMG stapling.",
@@ -33,6 +38,7 @@ export const CHECKS = [
       "--test",
       "apps/desktop/electron/media-permissions.test.mjs",
       "apps/desktop/electron/floating-view-window.test.mjs",
+      "apps/desktop/electron/window-in-view.test.mjs",
       "apps/desktop/electron/context-menu.test.mjs",
       "apps/desktop/electron/client-certificates.test.mjs",
       "apps/desktop/electron/desktop-analytics.test.mjs",
@@ -40,15 +46,41 @@ export const CHECKS = [
       "apps/desktop/electron/open-with-discovery.test.mjs",
       "apps/desktop/electron/open-with-app-icons.test.mjs",
       "apps/desktop/electron/finite-http-fetch.test.mjs",
+      "scripts/release/rollback.test.mjs",
       "scripts/release/verify-macos-dmg.test.mjs",
       "scripts/release/verify-macos-manifest-min-os.test.mjs",
     ],
     fix: "Fix the Electron main-process regression above (Open With discovery, icons, or fetch transport), or repair the failing macOS installer/manifest check.",
   },
   {
+    name: "desktop-session-runner",
+    command: ["pnpm", "--dir", "apps/desktop", "test:session-runner"],
+    fix: "Stop retired commands from reading native history or rewriting the journal; keep explicit transcript reads intact.",
+  },
+  {
+    name: "den-http-keepalive",
+    command: ["pnpm", "--dir", "ee/apps/den-api", "exec", "tsx", "--test", "test/http-server.test.ts"],
+    fix: "Keep Den's HTTP keep-alive longer than the managed AWS load balancer idle timeout.",
+  },
+  {
+    name: "den-env-parity",
+    command: ["pnpm", "--filter", "@openwork-ee/den-api", "test:env"],
+    fix: "Review changed installation settings. Only regenerate fixtures with env:parity:write for intentional changes.",
+  },
+  {
+    name: "den-remote-session-report",
+    command: ["pnpm", "--filter", "@openwork-ee/den-api", "test:remote-session-report"],
+    fix: "Classify report replays, stale progress and retirement without exposing another runner's command state.",
+  },
+  {
     name: "desktop-fetch-renderer",
     command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/desktop-fetch-binary.test.ts", "tests/opencode-archive-transport.test.ts"],
     fix: "Preserve binary bodies, request headers, and cancellation across the Electron fetch bridge.",
+  },
+  {
+    name: "transcript-message-merge",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/message-merge.test.ts"],
+    fix: "Preserve transcript order and reference identity without unbounded merge scans.",
   },
   {
     name: "file-action-parity",
@@ -62,7 +94,7 @@ export const CHECKS = [
   },
   {
     name: "computer-picker-renderer",
-    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/computer-picker-model.test.ts", "tests/computer-picker.test.tsx", "tests/use-session-computer.test.tsx", "tests/composer-computer-mentions.test.ts", "tests/composer-mention-suggestions.test.ts", "tests/remote-follow-up-computer.test.tsx", "tests/openwork-server-session-computer.test.ts", "tests/new-task-computer-handoff.test.ts"],
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/computer-picker-model.test.ts", "tests/computer-picker.test.tsx", "tests/use-session-computer.test.tsx", "tests/composer-computer-mentions.test.ts", "tests/composer-mention-suggestions.test.ts", "tests/remote-follow-up-computer.test.tsx", "tests/openwork-server-session-computer.test.ts", "tests/new-task-computer-handoff.test.ts", "tests/session-header-origin.test.tsx", "tests/session-computer-header.test.tsx", "tests/computer-picker-reported-state.test.tsx", "tests/computer-access.test.tsx", "tests/computer-setup-dialog.test.tsx"],
     fix: "Fix the picker rows, displayed states, chat targeting or @ menu selection.",
   },
   {
@@ -71,9 +103,19 @@ export const CHECKS = [
     fix: "Keep EMAIL_URL parsing, STARTTLS enforcement and the Amazon SES send and readiness check working, and keep the legacy SMTP_* settings mapping to the same nodemailer options.",
   },
   {
+    name: "media-catalog",
+    command: ["node", "--test", "ee/apps/gateway/test/media-catalog.test.mjs"],
+    fix: "Check new recording modalities against the supported provider transports and formats.",
+  },
+  {
     name: "computer-picker-contract",
     command: ["node", "--test", "packages/types/test/computer-picker.test.ts"],
     fix: "Keep computer picker requests and responses valid on both the client and server.",
+  },
+  {
+    name: "desktop-window-in-view",
+    command: ["pnpm", "--dir", "apps/app", "exec", "bun", "test", "--isolate", "tests/window-in-view.test.tsx"],
+    fix: "Keep routine polling paused while the desktop window is minimized, hidden, covered or locked, and refresh once when it returns.",
   },
   {
     name: "desktop-update-policy-contract",
@@ -112,7 +154,7 @@ export const CHECKS = [
   },
   {
     name: "browser-secrets",
-    command: ["node", "--conditions=development", "--test", "packages/computer-use/browser-secrets.test.mjs", "packages/computer-use/site-login-seal.test.mjs", "packages/computer-use/browser-task-secrets.test.mjs", "packages/computer-use/browser-secrets.review.test.mjs", "packages/computer-use/computer-control-secret-approval.test.mjs", "packages/computer-use/value-command.test.mjs", "packages/computer-use/browser-task-values.test.mjs", "packages/computer-use/value-use.test.mjs", "packages/computer-use/private-value-use.test.mjs", "packages/computer-use/computer-control-value-approval.test.mjs", "apps/desktop/electron/session-runner-computer-requests.test.mjs", "apps/desktop/test/ui-control-private-redact.test.mjs", "apps/desktop/electron/private-values.test.mjs", "apps/desktop/electron/private-value-standing.test.mjs"],
+    command: ["node", "--conditions=development", "--test", "packages/computer-use/browser-secrets.test.mjs", "packages/computer-use/site-login-seal.test.mjs", "packages/computer-use/browser-task-secrets.test.mjs", "packages/computer-use/browser-secrets.review.test.mjs", "packages/computer-use/computer-control-secret-approval.test.mjs", "packages/computer-use/value-command.test.mjs", "packages/computer-use/browser-task-values.test.mjs", "packages/computer-use/value-use.test.mjs", "packages/computer-use/private-value-use.test.mjs", "packages/computer-use/computer-control-value-approval.test.mjs", "apps/desktop/electron/session-runner-computer-requests.test.mjs", "apps/desktop/test/ui-control-private-redact.test.mjs", "apps/desktop/electron/private-values.test.mjs", "apps/desktop/electron/private-value-standing.test.mjs", "apps/desktop/electron/private-value-layers.test.mjs", "packages/types/test/private-value-layers.test.ts"],
     fix: "Fix the secret isolation, approval or redaction regression above before enabling browser secret handles or private values.",
   },
   {

@@ -62,6 +62,7 @@ const nextConfig = {
     NEXT_PUBLIC_POSTHOG_HOST: posthogApiHost,
   },
   reactStrictMode: true,
+  skipProxyUrlNormalize: true,
   skipTrailingSlashRedirect: true,
   poweredByHeader: false,
   transpilePackages: ["@openwork/ui", "@openwork-ee/utils", "@openwork-ee/gateway-catalog", "@openwork-ee/den-sso", "@openwork-ee/telemetry-contracts"],

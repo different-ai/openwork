@@ -1,0 +1,62 @@
+# Non-blocking: never runs on pull_request or push and never gates merges, deploys, or releases.
+name: EE Gateway API smoke
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ee-gateway-api-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+          checksum-policy: required
+
+      - name: Test stub and Helm render offline
+        run: node --test scripts/ci/helm-gateway-api-smoke.test.mjs
+
+      - name: Install pinned kind and kubectl
+        shell: bash
+        run: |
+          install_dir="$RUNNER_TEMP/ee-gateway-api-smoke-bin"
+          mkdir -p "$install_dir"
+          pins=$(node --input-type=module -e 'import { PINNED_VERSIONS } from "./scripts/ci/helm-gateway-api-smoke.mjs"; console.log(JSON.stringify(PINNED_VERSIONS))')
+          for tool in kind kubectl; do
+            url=$(jq -er --arg tool "$tool" '.[$tool].url' <<< "$pins")
+            sha=$(jq -er --arg tool "$tool" '.[$tool].sha256' <<< "$pins")
+            curl --fail --silent --show-error --location --retry 3 --max-time 90 "$url" -o "$install_dir/$tool"
+            printf '%s  %s\n' "$sha" "$install_dir/$tool" | sha256sum --check --strict
+            chmod +x "$install_dir/$tool"
+          done
+          echo "$install_dir" >> "$GITHUB_PATH"
+
+      - name: Run Gateway API smoke in kind
+        env:
+          SMOKE_LOG_DIR: ${{ runner.temp }}/ee-gateway-api-smoke-logs
+        run: node scripts/ci/helm-gateway-api-smoke.mjs
+
+      - name: Upload smoke diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ee-gateway-api-smoke-diagnostics
+          path: ${{ runner.temp }}/ee-gateway-api-smoke-logs/diagnostics.log
+          if-no-files-found: ignore
+          retention-days: 7
