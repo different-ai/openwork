@@ -132,7 +132,7 @@ test("a single clause counts suppressed commands and private activity", () => {
 test("command coverage is per intent, including inspections and unrecognized calls", () => {
   const parts = [shell("cat src/menu.ts"), shell("cat src/file.ts"), shell("pnpm test"), shell("rg term"), shell("unknown")]
   expect(recap(parts)).toBe("Ran tests, reviewed navigation, and 2 more steps")
-  expect(recap([shell("rg a"), shell("rg b"), shell("git status"), shell("ls")])).toBe("Ran 2 code searches, checked repository status, and 1 more step")
+  expect(recap([shell("rg a"), shell("rg b"), shell("git status"), shell("ls")])).toBe("Ran 2 code searches, checked repository status, listed files")
 })
 
 test("a second clause over the length limit contributes to the remainder", () => {
@@ -144,7 +144,7 @@ test("a second clause over the length limit contributes to the remainder", () =>
 
 test("stale calls neither boost recap rank nor switch built-in or delegated labels to present tense", () => {
   const parts = [call("edit", { filePath: "menu.ts" }), shell("pnpm check", true), call("websearch", {}, true)]
-  expect(recap(parts)).toBe("Edited menu.ts, ran project checks, and 1 more step")
+  expect(recap(parts)).toBe("Edited menu.ts, ran project checks, searched the web")
   const stale = [call("skill", {}, true), call("connector_search", {}, true)]
   expect(recap(stale)).toBe("Searched messages, used a skill")
   expect(currentActionLabel(stale, describe)).toBe("Searching messages")

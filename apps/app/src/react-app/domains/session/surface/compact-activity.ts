@@ -4,10 +4,13 @@ import { isTaskToolPart } from "@/lib/build-in-tools"
 import type { AnyToolPart } from "@/lib/tool-aggregate"
 import { isToolPartInFlight } from "@/lib/tool-activity"
 import { commandGroup, currentActionLabel, thoughtHeading, turnRecap } from "./folded-activity"
+import { commandIntent } from "./command-intent"
 import { getMessageCreated, isMessageGroup, type UIMessageWithIndex, type groupMessages } from "@/components/chat/utils"
 import { PrivateValueReceiptList } from "../computer/private-value-receipts"
 
-export const compactActivityLayout = { receiptsByTurn, compactLiveSteps, latestThought, commandGroup, ReceiptList: PrivateValueReceiptList }
+const describeCommand = (command: string) => commandIntent({ command }, false)
+
+export const compactActivityLayout = { receiptsByTurn, compactLiveSteps, turnSegments, latestThought, commandGroup, describeCommand, ReceiptList: PrivateValueReceiptList }
 
 export function needsAttention(receipt: PrivateValueReceipt) {
   return receipt.state === "blocked" || receipt.state === "declined" || Boolean(receipt.done) || receipt.offer === "request_access"
@@ -38,6 +41,20 @@ export function receiptsByTurn(items: ReturnType<typeof groupMessages>, receipts
   return { turns, unassigned }
 }
 
+export function turnSegments(items: UIMessageWithIndex[]) {
+  const segments: UIMessageWithIndex[][] = [[]]
+  let worked = false
+  for (const item of items) {
+    if (worked && item.message.parts.some(part => part.type === "text" && part.text.trim().length > 0)) {
+      segments.push([])
+      worked = false
+    }
+    segments.at(-1)?.push(item)
+    worked ||= item.message.parts.some(isToolUIPart)
+  }
+  return segments
+}
+
 export function latestThought(items: UIMessageWithIndex[]) {
   let thought: string | undefined
   for (const { message } of items) {
@@ -49,7 +66,7 @@ export function latestThought(items: UIMessageWithIndex[]) {
   return thought
 }
 
-export function compactLiveSteps(items: UIMessageWithIndex[], tracked: ReadonlySet<string>, canFold: (part: AnyToolPart) => boolean, receiptCount: number, describe: (part: AnyToolPart) => string) {
+export function compactLiveSteps(items: UIMessageWithIndex[], tracked: ReadonlySet<string>, canFold: (part: AnyToolPart) => boolean, receiptCount: number, describe: (part: AnyToolPart) => string, failed: (part: AnyToolPart) => boolean = () => false) {
   const latest = new Map<string, AnyToolPart>()
   for (const { message } of items) {
     for (const part of message.parts) if (isToolUIPart(part)) latest.set(part.toolCallId, part)
@@ -62,7 +79,7 @@ export function compactLiveSteps(items: UIMessageWithIndex[], tracked: ReadonlyS
       if (!isToolUIPart(part)) return true
       if (latest.get(part.toolCallId) !== part) return false
       latest.delete(part.toolCallId)
-      if (part.state !== "output-available" && !isToolPartInFlight(part)) return true
+      if (part.state !== "output-available" && part.state !== "output-error" && !isToolPartInFlight(part)) return true
       if (isTaskToolPart(part) && !tracked.has(part.toolCallId) && isToolPartInFlight(part)) return true
       if (!canFold(part)) return true
       calls.push(part)
@@ -73,5 +90,7 @@ export function compactLiveSteps(items: UIMessageWithIndex[], tracked: ReadonlyS
   }
   const hasReceipt = (part: AnyToolPart) => part.type === "dynamic-tool" && part.toolName === "use_private_values" && part.state === "output-available"
   const steps = receiptCount && calls.filter(hasReceipt).length === receiptCount ? calls.filter(part => !hasReceipt(part)) : calls
-  return { steps, visible, count: calls.length, label: turnRecap(calls, describe), current: currentActionLabel(calls, describe) }
+  const done = calls.filter(part => !failed(part))
+  const label = turnRecap(done, describe) ?? (calls.length ? `${calls.length} ${calls.length === 1 ? "step" : "steps"} failed` : undefined)
+  return { steps, visible, count: calls.length, label, current: currentActionLabel(calls, describe) }
 }

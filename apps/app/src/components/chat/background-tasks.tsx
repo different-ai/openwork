@@ -33,21 +33,29 @@ export function backgroundShellNoticeFromMessage(message: UIMessage): Background
   return null
 }
 
-export const BackgroundTaskNotice = React.memo(function BackgroundTaskNotice({ message, notice }: { message: UIMessage; notice: BackgroundShellNotice }) {
-  const command = commandPreview(notice.command)
+export function BackgroundTaskNoticeLine({ notice, describe }: { notice: BackgroundShellNotice; describe?: (command: string) => string | null }) {
+  const command = describe ? describe(notice.command) : commandPreview(notice.command)
+  return (
+    <div
+      data-background-task-notice={notice.outcome}
+      className="flex w-full min-w-0 items-center gap-2 py-1 text-sm text-muted-foreground"
+    >
+      <span className="shrink-0">{backgroundShellNoticeLabel(notice)}</span>
+      {command ? <span className="min-w-0 truncate text-sm text-muted-foreground" title={notice.command}>{command}</span> : null}
+    </div>
+  )
+}
+
+export const BackgroundTaskNotice = React.memo(function BackgroundTaskNotice({ message, notice, describe }: {
+  message: UIMessage; notice: BackgroundShellNotice; describe?: (command: string) => string | null
+}) {
   return (
     <Message
       className="mx-auto flex w-full max-w-3xl flex-col items-start gap-2 px-2 md:px-10"
       data-message-id={message.id}
       data-message-role={message.role}
     >
-      <div
-        data-background-task-notice={notice.outcome}
-        className="flex w-full min-w-0 items-center gap-2 py-1 text-sm text-muted-foreground"
-      >
-        <span className="shrink-0">{backgroundShellNoticeLabel(notice)}</span>
-        {command ? <span className="min-w-0 truncate text-sm text-muted-foreground" title={notice.command}>{command}</span> : null}
-      </div>
+      <BackgroundTaskNoticeLine notice={notice} describe={describe} />
     </Message>
   )
 })
@@ -62,7 +70,7 @@ export function subagentNoticeFromMessage(message: UIMessage): SubagentNotice | 
   return null
 }
 
-export const SubagentNoticeRow = React.memo(function SubagentNoticeRow({ message, notice }: { message: UIMessage; notice: SubagentNotice }) {
+export function SubagentNoticeLine({ notice }: { notice: SubagentNotice }) {
   const { onOpenSubagentSession } = useMessageList()
   const label = subagentNoticeLabel(notice)
   const content = (
@@ -72,26 +80,30 @@ export const SubagentNoticeRow = React.memo(function SubagentNoticeRow({ message
     </>
   )
   const rowClassName = "flex w-full min-w-0 items-center gap-2 py-1 text-start text-sm text-muted-foreground"
+  return onOpenSubagentSession ? (
+    <button
+      type="button"
+      data-subagent-notice={notice.outcome}
+      className={cn(rowClassName, "group cursor-pointer transition-colors hover:text-foreground")}
+      aria-label={`${label}${notice.description ? `: ${notice.description}` : ""}. ${notice.linkedSession ? "Open session" : "Open sub-agent chat"}`}
+      onClick={() => onOpenSubagentSession(notice.childSessionId)}
+    >
+      {content}
+      <ArrowUpRight aria-hidden="true" className="size-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-100" />
+    </button>
+  ) : (
+    <div data-subagent-notice={notice.outcome} className={rowClassName}>{content}</div>
+  )
+}
+
+export const SubagentNoticeRow = React.memo(function SubagentNoticeRow({ message, notice }: { message: UIMessage; notice: SubagentNotice }) {
   return (
     <Message
       className="mx-auto flex w-full max-w-3xl flex-col items-start gap-2 px-2 md:px-10"
       data-message-id={message.id}
       data-message-role={message.role}
     >
-      {onOpenSubagentSession ? (
-        <button
-          type="button"
-          data-subagent-notice={notice.outcome}
-          className={cn(rowClassName, "group cursor-pointer transition-colors hover:text-foreground")}
-          aria-label={`${label}${notice.description ? `: ${notice.description}` : ""}. ${notice.linkedSession ? "Open session" : "Open sub-agent chat"}`}
-          onClick={() => onOpenSubagentSession(notice.childSessionId)}
-        >
-          {content}
-          <ArrowUpRight aria-hidden="true" className="size-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-100" />
-        </button>
-      ) : (
-        <div data-subagent-notice={notice.outcome} className={rowClassName}>{content}</div>
-      )}
+      <SubagentNoticeLine notice={notice} />
     </Message>
   )
 })
