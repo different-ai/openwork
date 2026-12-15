@@ -102,6 +102,12 @@ test("receipts say what happened and who decided; their single action changes th
   expect(rows[3]?.querySelector("button")?.textContent).toBe("Request access")
 })
 
+test("the thread keeps only the receipts that still need the person", async () => {
+  const { staysInThread } = await import("../src/react-app/domains/session/surface/compact-activity")
+  expect(base.receipts.filter(staysInThread).map((r) => r.id)).toEqual(["two", "four", "five"])
+  expect(staysInThread({ ...base.receipts[0]!, done: "stopped" })).toBe(true)
+})
+
 test("matching uses keep the newest visible and different outcomes stay separate", async () => {
   const first = receipt("first", "used", "run", "stop", "Allowed for this chat")
   await mount({ ...base, receipts: [first, { ...first, id: "next", at: 2000 }, { ...first, id: "failed", failed: true }] })

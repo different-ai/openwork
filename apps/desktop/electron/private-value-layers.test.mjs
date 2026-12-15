@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -32,7 +32,7 @@ async function host(t, approveValues) {
     }), grants: { list: () => [], remove: () => false }, secrets: { listAllKept: () => [], forget: () => false, forgetAllKept: () => {} },
     onRecord: (r) => state.records.push(r), onEvent: (e) => state.events.push(e), onChange: (id) => state.changes.push(id),
   });
-  return { values, state, standing, file: path.join(storeDir, `${privateValueAccountKey(member)}.json`),
+  return { values, state, standing, dir, file: path.join(storeDir, `${privateValueAccountKey(member)}.json`),
     use: (req = run(), sid = "chat") => values.approve(sid, req, new AbortController().signal),
     last: async (sid = "chat") => (await values.chat(sid)).receipts.at(-1),
     team: (dial, extra) => { state.policy.layers = layers([], [{ name: "Engineering", rules: [rule(dial, extra)] }]); } };
@@ -84,6 +84,35 @@ test("a chat approval follows the same secret to other programs here, not into a
   assert.equal((await values.chat("another")).keys.length, 1);
   await use();
   assert.equal(state.cards.length, 3);
+});
+
+test("a workspace-only Infisical project does not cost an approval from the wrong directory", async (t) => {
+  const { use, state, dir } = await host(t);
+  state.scope = "chat";
+  const home = path.join(dir, "home");
+  await mkdir(home);
+  t.mock.method(os, "homedir", () => home);
+  t.mock.property(process, "env", {});
+  await writeFile(path.join(dir, ".infisical.json"), "{}");
+  const read = ["infisical", "secrets", "get", "DEPLOY_TOKEN", "--plain"];
+  const request = (command) => ({ ...run(["node", "status.js"], dir), fills: [{ ...fill, command }] });
+  assert.equal((await use(request(read))).refused?.code, "source_needs_project");
+  assert.equal(state.cards.length, 0);
+
+  const scoped = [...read, "--projectId=example"];
+  assert.equal((await use(request(scoped))).scope, "chat");
+  assert.deepEqual(state.cards[0].fills[0].command, scoped);
+  await use(request(scoped));
+  assert.equal(state.cards.length, 1, "the same source is covered for this chat");
+  process.env.INFISICAL_PROJECT_ID = "example";
+  assert.equal((await use(request(read), "configured")).scope, "chat");
+  delete process.env.INFISICAL_PROJECT_ID;
+  assert.equal(state.cards.length, 2, "a configured environment needs no project hint");
+  assert.equal((await use(request(read), "configured")).scope, "chat");
+  assert.equal(state.cards.length, 2, "existing approvals are not re-prompted");
+  await writeFile(path.join(home, ".infisical.yaml"), "");
+  await use(request(read));
+  assert.equal(state.cards.length, 3, "a different source does not inherit approval by token name");
 });
 
 test("standing program approvals are per workspace and account, distinct and individually removable", async (t) => {

@@ -177,6 +177,7 @@ test("both engines restore private value use after sign-in without re-registerin
     app: { getPath: () => directory }, appName: "Use test", appIdentifier: "test.openwork.use",
     getWindow: async () => { throw new Error("The app window takes no part in this."); },
     privateValuesOn: async () => enabled,
+    privateValueSources: async () => [{ label: "Deploy token", command: read }],
     terminalBlock: async () => ({ blocked: enabled, source: "Everyone", programs: ["vault-cli"] }),
     privateValueUse: (request: unknown, options: { signal?: AbortSignal }) => use.request(request, options),
   });
@@ -190,7 +191,7 @@ test("both engines restore private value use after sign-in without re-registerin
     else process.env.OPENWORK_UI_CONTROL_DISCOVERY = previous;
   });
 
-  type Added = { name: string; execute(input: unknown, call: { signal: AbortSignal; sessionID: string }): Promise<{ content: { type: "text"; text: string }[] }> };
+  type Added = { name: string; description: string; execute(input: unknown, call: { signal: AbortSignal; sessionID: string }): Promise<{ content: { type: "text"; text: string }[] }> };
   type Before = { tool: string; input: unknown; status: "error" };
   const newer = async (canRegister = true) => {
     const added: Added[] = [];
@@ -221,7 +222,15 @@ test("both engines restore private value use after sign-in without re-registerin
   const command = read.join(" ");
   const beforeLogout = await newer();
   assert.equal(beforeLogout.added[0]?.name, "use_private_values");
+  const description = beforeLogout.added[0].description;
+  assert.equal(description, (await legacy.OpenWorkPrivateValues()).tool.use_private_values.description);
+  assert.match(description, /already signed-in CLI/);
+  assert.match(description, /inherited environment/);
+  assert.match(description, /only when OpenWork must supply/i);
+  assert.match(description, /Optional sources for this tool only: .*vault-cli/);
+  await beforeLogout.before("deploy status");
   await assert.rejects(beforeLogout.before(command), /use_private_values/);
+  assert.equal(approved.length, 0);
 
   enabled = false;
   const older = await legacy.OpenWorkPrivateValues();
