@@ -830,7 +830,6 @@ export function DenFlowProvider({ children }: { children: ReactNode }) {
       }, { path, event: "den_auth_submitted", primaryCatch });
 
       if (!response.ok) {
-        // The API decides whether this email needs verification, regardless of org mode.
         if (response.status === 403 && isEmailNotVerifiedError(payload)) {
           openVerificationStep(trimmedEmail, `We sent a verification code to ${trimmedEmail}.`);
           return null;
