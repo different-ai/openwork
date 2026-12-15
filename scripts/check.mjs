@@ -58,6 +58,11 @@ export const CHECKS = [
     fix: "Stop retired commands from reading native history or rewriting the journal; keep explicit transcript reads intact.",
   },
   {
+    name: "den-http-keepalive",
+    command: ["pnpm", "--dir", "ee/apps/den-api", "exec", "tsx", "--test", "test/http-server.test.ts"],
+    fix: "Keep Den's HTTP keep-alive longer than the managed AWS load balancer idle timeout.",
+  },
+  {
     name: "den-env-parity",
     command: ["pnpm", "--filter", "@openwork-ee/den-api", "test:env"],
     fix: "Review changed installation settings. Only regenerate fixtures with env:parity:write for intentional changes.",
