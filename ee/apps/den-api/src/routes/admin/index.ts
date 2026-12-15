@@ -44,6 +44,8 @@ import { z } from "zod"
 import { cache } from "../../cache.js"
 import { db } from "../../db.js"
 import { parseOrganizationPlan } from "../../entitlements.js"
+import { adoptionInput } from "../../enterprise-contract.js"
+import { adoptEnterpriseContract } from "../../stripe-billing.js"
 import { adminOrganizationPlanInputSchema, setOrganizationPlanByAdmin } from "../../admin-organization-plan.js"
 import { getOrganizationPlanStates } from "../../organization-plan-state.js"
 import { organizationPlanStateSchema, type PlanPaidBy } from "@openwork/types/den/billing-plans"
@@ -1844,6 +1846,26 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
       }
 
       return c.json({ ok: true, user: { id: targetUser.id, email: targetUser.email } })
+    },
+  )
+
+  app.post(
+    "/v1/admin/organizations/:organizationId/enterprise-adoption",
+    describeRoute({
+      "x-mcp": false, tags: ["Admin"], summary: "Preview or confirm an existing Enterprise subscription",
+      description: "Send subscriptionId for a preview. Repeat with confirm set to the returned confirmation to link the unchanged agreement. Never writes to Stripe.",
+      responses: {
+        200: jsonResponse("Preview or applied contract.", z.object({ applied: z.boolean(), confirmation: z.string(), quote: z.object({}).passthrough() })),
+        400: jsonResponse("Invalid request.", adminRequestErrorSchema),
+        409: jsonResponse("Agreement is not eligible or changed.", adminConflictErrorSchema), ...adminRouteErrors,
+      },
+    }), adminRoute(), async (c) => {
+      const id = c.req.param("organizationId")
+      const input = adoptionInput.safeParse(await c.req.json().catch(() => null))
+      if (!isOrganizationId(id) || !input.success) return c.json({ error: "invalid_request", message: "Enter a valid subscription ID." }, 400)
+      const result = await adoptEnterpriseContract(id, input.data)
+      if (!result) return c.json({ error: "contract_conflict", message: "Verify the existing paid agreement and preview it again." }, 409)
+      return c.json(result)
     },
   )
 
