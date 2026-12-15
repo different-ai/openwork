@@ -140,6 +140,18 @@ function runErrorResponsible(reason: ManagedReason, code: NormalizedCode | null,
   return "unknown";
 }
 
+function dailyQuota(body: unknown) {
+  const details = recordValue(recordValue(body, "error"), "details");
+  return Array.isArray(details) && details.some(detail => {
+    const violations = recordValue(detail, "violations");
+    return recordValue(detail, "@type") === "type.googleapis.com/google.rpc.QuotaFailure"
+      && Array.isArray(violations) && violations.some(item => {
+        const id = recordValue(item, "quotaId");
+        return typeof id === "string" && id.includes("PerDay");
+      });
+  });
+}
+
 export function taskRunErrorAnalytics(error: unknown, presentation: OpencodeSessionErrorPresentation,
   model?: { providerId: string; modelId: string }, routeModel = model) {
   const fields = sessionErrorFields(error, "");
@@ -158,6 +170,8 @@ export function taskRunErrorAnalytics(error: unknown, presentation: OpencodeSess
   const namesModel = Boolean(byStatus?.model) && MESSAGE_NAMES_MISSING_MODEL.test([fields.message, fields.responseBody].filter(Boolean).join("\n"));
   const [reason, reason_source]: [ManagedReason, ReasonSource] = hasModelsLimit || wall?.state === "limit" ? ["allowance_exhausted", "openwork_limit"]
     : wall && !(error_code && Object.hasOwn(upstreamCodes, error_code)) ? ["auto_access_wall", "access_wall"]
+    : status === 413 && (!error_code || error_code === "rate_limit_exceeded") ? ["request_rejected", "http_status"]
+    : status === 429 && presentation.kind === "rate-limited" && dailyQuota(body) && (!error_code || error_code === "rate_limit_exceeded") ? ["allowance_exhausted", "http_status_and_message"]
     : error_code ? [normalizedCodes[error_code], "error_code"]
     : presentation.kind !== "generic" ? [reasonsByKind[presentation.kind], "error_kind"]
     : byStatus && namesModel && byStatus.model ? [byStatus.model, "http_status_and_message"]
@@ -253,6 +267,10 @@ function sessionErrorKind(
   }
   if (name === "MessageAbortedError") return "aborted";
   if (name === "TimeoutError" || code === "ETIMEDOUT" || /aborted due to timeout/i.test(searchable)) return "provider-timeout";
+  if (name === "APIError" && status === 200) {
+    if (/^No (?:output|content) generated\b/i.test(message ?? "")) return "provider-incomplete";
+    if (/^(?:JSON parsing failed|Invalid JSON response|Failed to parse JSON)\b/i.test(message ?? "")) return "output-invalid";
+  }
   if (name === "ContextOverflowError") return "conversation-too-long";
   if (name === "StructuredOutputError") return "output-invalid";
   if (name === "MessageOutputLengthError") return "output-limit";
@@ -675,6 +693,8 @@ export function presentOpencodeSessionError(
   const providerBudget = fields.status === 429 && hasProviderBudgetMarker(error, fields.responseBody, failedModel?.providerID);
   const gatewayUsageLimit = openworkModelsLimit ? null : gatewayUsage ? { providerLimit: Boolean(gatewayUsage.details.provider) } : detectGatewayUsageLimitFromText(fields);
   const kind = gatewayProviderAuth?.kind ?? (gatewayAuth ? "gateway-auth-required" : gatewaySelection ? "gateway-selection-required" : openworkModelsLimit ? "generic" : providerBudget ? "provider-budget-exceeded" : gatewayUsageLimit ? "gateway-usage-limit" : sessionErrorKind(fields.name, fields.message, fields.code, fields.responseBody, fields.status));
+  const tooLarge = kind === "generic" && fields.status === 413;
+  const dailyLimit = kind === "rate-limited" && dailyQuota(errorBody(fields.responseBody) ?? errorBody(fields.message));
   const fallbackTitle = normalizeSessionError(fields.message ?? defaultErrorMessage(fields.name, fallback));
   const credentialCopy = kind === "provider-credentials" ? providerCredentialCopy(fields) : null;
   const canSignIn = kind === "gateway-auth-required" || (kind === "provider-credentials" && (!credentialCopy || credentialCopy.signIn));
@@ -684,8 +704,10 @@ export function presentOpencodeSessionError(
     : undefined;
   return {
     kind,
-    title: openworkModelsLimit ? "Your workspace used its OpenWork Models allowance" : unexpected ? UNEXPECTED_STOP_TITLE : credentialCopy?.title ?? errorTitle(kind, fallbackTitle),
+    title: tooLarge ? "This request is too large for the model" : dailyLimit ? "This model’s daily limit has been reached" : openworkModelsLimit ? "Your workspace used its OpenWork Models allowance" : unexpected ? UNEXPECTED_STOP_TITLE : credentialCopy?.title ?? errorTitle(kind, fallbackTitle),
     description: gatewayProviderAuth?.message ?? gatewayAuth?.message ?? (authorization ? "Select Connect to sign in, then retry." : credentialCopy?.description)
+      ?? (tooLarge ? "Try a shorter message, remove large attachments or choose another model." : null)
+      ?? (dailyLimit ? "Choose another model or wait for the daily limit to reset." : null)
       ?? (gatewayUsageLimit?.providerLimit ? "Your limit for this provider is used up. Choose a model from another provider, or wait for it to reset." : null)
       ?? (kind === "config-invalid" ? describeOpencodeConfigError(error) ?? fields.message : null)
       ?? (unexpected ? UNEXPECTED_STOP_DESCRIPTION : errorDescription(kind, gatewayAuth)),
