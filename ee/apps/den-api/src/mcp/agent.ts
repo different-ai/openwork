@@ -520,7 +520,9 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
   const handlers = createScopedAgentMcpHttpHandlers(
     (error) => agentMcpLogger.warn("Agent MCP transport error", { error }),
   )
-  onDraining(() => { void handlers.closeSubscriptions() })
+  onDraining(() => {
+    void handlers.closeSubscriptions().catch((error) => appLogger.warn("Failed to close Agent MCP subscriptions during drain", { error }))
+  })
 
   app.get("/.well-known/oauth-protected-resource/mcp/agent", protectedResourceMetadataRoute("agent"), publicRoute, (c) =>
     c.json(protectedResourceMetadata(c.req.raw, "agent")))

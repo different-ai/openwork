@@ -1,6 +1,11 @@
 {{- include "openwork-ee.gateway.validate" . }}
 {{- include "openwork-ee.customCa.validate" . }}
 {{- include "openwork-ee.denAuditUsage.validate" . }}
+{{- $graceSeconds := int64 .Values.denApi.terminationGracePeriodSeconds }}
+{{- $preStopSeconds := int64 .Values.denApi.preStopSleepSeconds }}
+{{- if ge $preStopSeconds $graceSeconds }}
+{{- fail "denApi.preStopSleepSeconds must be less than denApi.terminationGracePeriodSeconds" }}
+{{- end }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -115,9 +120,9 @@ spec:
             - name: PORT
               value: {{ .Values.denApi.containerPort | quote }}
             {{- if not (hasKey .Values.denApi.env "DEN_SHUTDOWN_DRAIN_MS") }}
-            {{- $drainSeconds := sub (sub .Values.denApi.terminationGracePeriodSeconds .Values.denApi.preStopSleepSeconds) 20 }}
+            {{- $drainSeconds := sub (sub $graceSeconds $preStopSeconds) 20 }}
             - name: DEN_SHUTDOWN_DRAIN_MS
-              value: {{ mul (max 1 $drainSeconds) 1000 | quote }}
+              value: {{ mul (min 3600 (max 1 $drainSeconds)) 1000 | quote }}
             {{- end }}
             {{- if not (hasKey .Values.denApi.env "NODE_OPTIONS") }}
             # Keep this as a direct value so upgrades from legacy denApi.env.NODE_OPTIONS
