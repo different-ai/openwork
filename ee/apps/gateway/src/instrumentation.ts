@@ -2,7 +2,7 @@ import "./load-env.js"
 import * as fs from "node:fs"
 import * as http from "node:http"
 import * as https from "node:https"
-import { createSentryDelivery, observeSentryEncoding, sentryTransportProtocol } from "@openwork-ee/utils/observability"
+import { createSentryDelivery, observeSentryRequest, sentryTransportProtocol } from "@openwork-ee/utils/observability"
 import { init, makeNodeTransport } from "@sentry/hono/node"
 import { flush, httpIntegration } from "@sentry/node"
 
@@ -75,6 +75,7 @@ const delivery = dsn ? createSentryDelivery({
   service: "gateway",
   revision: process.env.RENDER_GIT_COMMIT,
   now: () => performance.now(),
+  unixNow: () => Date.now(),
   write: (line) => fs.writeSync(2, line + "\n"),
 }) : undefined
 
@@ -87,12 +88,14 @@ if (dsn && delivery) {
     const nativeModule = protocol === "https:" ? https : http
     const adapter: NonNullable<TransportOptions["httpModule"]> = {
       request(opts, callback) {
-        observeSentryEncoding(opts)
-        if (typeof opts === "string" || opts instanceof URL) return nativeModule.request(opts, callback)
-        return nativeModule.request(opts, callback)
+        const request = typeof opts === "string" || opts instanceof URL
+          ? nativeModule.request(opts, callback)
+          : nativeModule.request(opts, callback)
+        observeSentryRequest(request)
+        return request
       },
     }
-    return delivery.wrap(makeNodeTransport({ ...options, httpModule: adapter }))
+    return delivery.wrap(makeNodeTransport({ ...options, httpModule: adapter }), true)
   }
 
   init({
@@ -120,6 +123,11 @@ if (dsn && delivery) {
         }),
       ]
     },
+  })
+  delivery.startReporting((tick, ms) => {
+    const timer = setInterval(tick, ms)
+    timer.unref()
+    return () => clearInterval(timer)
   })
 }
 
