@@ -8,15 +8,15 @@ In Library, use **Add connector** beside the search field and category filters. 
 
 ![Request awaiting an admin decision](member-request.png)
 
-After a verified connection, New session offers up to two relevant tasks. The newly connected app takes priority. OpenWork prepares a question when the draft is empty; it does not send it, replace a draft or navigate back after the person leaves. Organization-provided prompts take precedence.
+After a verified connection, New session offers up to two relevant tasks, prioritizing the newly connected app. When Artifacts is available, try a Notion outreach tracker, Linear issue list, Slack follow-ups or GitHub review queue. These drafts ask for fresh data on open or refresh. No source content is read to generate a suggestion. Other apps and deployments without Artifacts keep their ordinary questions. Organization prompts take precedence.
 
-![Ready question after connecting](connected-question.png)
+OpenWork only prefills an empty draft. It does not send anything, replace a draft or navigate back after the person leaves.
 
-After the first answer, Get set up counts only relevant steps, including inviting a teammate only when permitted. Artifacts and Automations are optional links. **Make tracker** saves the first suitable table in a completed answer as a read-only local snapshot. **Open tracker** shows it under Artifacts → Yours with row search and a column filter. It does not refresh from the source or write changes back. Local trackers are scoped by account, organization and workspace. Deleting one does not delete the chat.
+![Notion outreach artifact draft after connecting](connected-question.png)
+
+After the first answer, Get set up counts only relevant steps, including inviting a teammate only when permitted. Artifacts and Automations are optional links. Tables stay in chat without extra snapshot actions. Existing device-local snapshots remain available in Artifacts under the original account, organization and workspace.
 
 ![Answer and optional setup](first-answer.png)
-
-![A saved tracker filtered by status](filtered-tracker.png)
 
 The connector request API requires the additive 0257 connector access request table. Apply the normal migration before enabling the API. Turning off the feature hides new flows without deleting saved snapshots or request decisions.
 

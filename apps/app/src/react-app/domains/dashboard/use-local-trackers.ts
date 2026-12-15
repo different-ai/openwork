@@ -1,9 +1,9 @@
-import { useCallback, useContext, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { readDenSettings } from "@/app/lib/den";
 import { getVerifiedDenIdentity, useDenAuth } from "@/react-app/kernel/den-auth-context";
-import { AnswerTableAction } from "@/components/chat/message-list-provider";
+import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
 import { useDashboardDeploymentAvailability } from "./dashboard-availability";
-import { deleteLocalTracker, parseLocalTrackers, saveLocalTracker, trackerStorageKey, type TrackerTable } from "./local-trackers";
+import { deleteLocalTracker, parseLocalTrackers, trackerStorageKey } from "./local-trackers";
 
 const changedEvent = "openwork:local-trackers-changed";
 const unavailable = Symbol("local trackers unavailable");
@@ -12,7 +12,7 @@ const empty: ReturnType<typeof parseLocalTrackers> = [];
 export function useLocalTrackerScope(workspaceId?: string) {
   const auth = useDenAuth();
   const dashboard = useDashboardDeploymentAvailability();
-  const trackingEnabled = useContext(AnswerTableAction) !== null;
+  const trackingEnabled = useDesktopFeature("onboardingImprovement");
   if (!trackingEnabled || !dashboard.enabled || !auth.isSignedIn) return null;
   return trackerStorageKey({ ...readDenSettings(), identity: auth.verifiedIdentity, workspaceId });
 }
@@ -51,12 +51,6 @@ function checkedKey(key: string, workspaceId: string) {
     throw new Error("This workspace is no longer active.");
   }
   return key;
-}
-
-export function storeTracker(key: string, workspaceId: string, origin: string, table: TrackerTable) {
-  const tracker = saveLocalTracker(window.localStorage, checkedKey(key, workspaceId), origin, table, crypto.randomUUID());
-  window.dispatchEvent(new CustomEvent(changedEvent, { detail: key }));
-  return tracker;
 }
 
 export function removeTracker(key: string, workspaceId: string, id: string) {
