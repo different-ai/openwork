@@ -94,7 +94,7 @@ test("a page with nothing to inline, or whose files cannot be read, is shown as 
   expect(await runnablePage(page, "site/index.html", async () => { throw new Error("offline"); })).toBe(page);
 });
 
-test("the file panel shows a web page running with its own stylesheet and script", async () => {
+async function openPage(runPages: boolean | undefined) {
   const server = createOpenworkServerClient({ baseUrl: "https://worker.example.test" });
   const readWorkspaceFile = mock<typeof server.readWorkspaceFile>(async (_workspace, path) => {
     const content = files[path];
@@ -106,14 +106,32 @@ test("the file panel shows a web page running with its own stylesheet and script
   await act(async () => {
     root.render(<QueryClientProvider client={queries}><PlatformProvider value={createDefaultPlatform()}><TooltipProvider>
       <ArtifactPanel client={{ ...server, readWorkspaceFile }} workspaceId="work" workspaceRoot="/fixture/workspace" sessionId="chat" onClose={() => {}}
-        tab={{ id: target.id, type: "artifact", label: target.name, preview: target.preview, target }} />
+        runPages={runPages} tab={{ id: target.id, type: "artifact", label: target.name, preview: target.preview, target }} />
     </TooltipProvider></PlatformProvider></QueryClientProvider>);
   });
+  await eventually(() => expect(container.querySelector("iframe")).not.toBeNull());
+  await settle();
+  return { frame: container.querySelector("iframe"), reads: readWorkspaceFile.mock.calls };
+}
+
+test("with Cloud chats off the file panel shows the page exactly as before: the file as written and one read", async () => {
+  for (const runPages of [undefined, false]) {
+    const { frame, reads } = await openPage(runPages);
+    expect(frame?.getAttribute("srcdoc")).toBe(page);
+    expect(frame?.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(reads.map(call => call[1])).toEqual(["site/index.html"]);
+    await act(async () => root.render(null));
+    queries.clear();
+  }
+});
+
+test("with Cloud chats on the file panel shows a web page running with its own stylesheet and script", async () => {
+  const { frame, reads } = await openPage(true);
   await eventually(() => expect(container.querySelector("iframe")?.getAttribute("srcdoc")).toContain("rebeccapurple"));
-  const frame = container.querySelector("iframe");
   expect(frame?.getAttribute("sandbox")).toBe("allow-scripts");
-  expect(frame?.getAttribute("srcdoc")).toContain("document.title");
-  expect(frame?.getAttribute("srcdoc")).not.toContain('href="style.css');
-  expect(readWorkspaceFile.mock.calls.map(call => call[1]).sort()).toEqual(["shared/print.css", "site/index.html", "site/js/script.js", "site/style.css"]);
-  expect(readWorkspaceFile.mock.calls.every(call => call[0] === "work" && call[2]?.sessionId === "chat")).toBe(true);
+  const shown = container.querySelector("iframe")?.getAttribute("srcdoc") ?? "";
+  expect(shown).toContain("document.title");
+  expect(shown).not.toContain('href="style.css');
+  expect(reads.map(call => call[1]).sort()).toEqual(["shared/print.css", "site/index.html", "site/js/script.js", "site/style.css"]);
+  expect(reads.every(call => call[0] === "work" && call[2]?.sessionId === "chat")).toBe(true);
 });
