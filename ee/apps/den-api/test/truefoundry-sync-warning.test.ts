@@ -69,7 +69,7 @@ test("a cold-start discovery 403 prices an exact first-party model and persists 
   assert.equal(status.discoveryWarning, "TrueFoundry model integration discovery unavailable (HTTP 403). 1 model has no verified upfront price.")
   assert.deepEqual(status.availableModels.map(({ id }) => id), [directId, unverifiedId])
   assert.deepEqual(plan.catalog[0]?.config.cost, cost)
-  assert.equal(plan.catalog[0]?.config.pricingProvenance, undefined)
+  assert.equal(plan.catalog[0]?.config.pricingProvenance, "first_party")
   assert.equal(plan.catalog[1]?.config.cost, undefined)
   assert.equal(modelWrites.length, 2)
 })

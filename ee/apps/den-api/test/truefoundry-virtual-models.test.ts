@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import test from "node:test"
 import { servedTrueFoundryModel } from "../src/llm/truefoundry-models.js"
-import type { ModelsDevProvider } from "../src/llm/models-dev.js"
+import { getModelsDevCatalogProviders, type ModelsDevProvider } from "../src/llm/models-dev.js"
 import { createTrueFoundryClient, planTrueFoundryCatalog as planCatalog } from "../src/llm/truefoundry.js"
 
 async function planTrueFoundryCatalog(...args: Parameters<typeof planCatalog>) {
@@ -183,6 +183,10 @@ test("reads only documented serving lists and rejects unsupported strategies and
     ["missing-type", { load_balance_targets: [primary] }, []],
     ["malformed", { ...weighted, load_balance_targets: [null] }, []],
     ["unknown-field", { ...weighted, default_target: backup.target }, []],
+    ["unknown-target-field", { ...weighted, load_balance_targets: [primary, { ...backup, serving_model: "other/model" }] }, []],
+    ["unknown-retry-field", { ...weighted, load_balance_targets: [primary, { ...backup, retry_config: { target: "other/model" } }] }, []],
+    ["unknown-sticky-field", { ...weighted, sticky_routing: { target: "other/model" } }, []],
+    ["unknown-classifier-fallback-field", { ...complexity, classification_strategy: { type: "llm-classifier", model: "classifier/chat", fallback_strategy: { type: "heuristic", target: "other/model" } } }, []],
   ] as const
   const rows = cases.map(([name, routing_config]) => {
     const row = integration(name, [])
@@ -237,6 +241,7 @@ test("does not guess limits, effort, or cost for mixed, unknown, or overridden r
   const { client } = fixture(["mixed", "consistent", "unknown", "modified", "ambiguous"].map((name) => virtualRow(`routes/${name}`)), [
     integration("mixed", [{ target: "openai/model-a" }, { target: "openai/model-b" }]),
     integration("consistent", [{ target: "openai/model-a" }, { target: "openai-backup/model-a" }]),
+    concrete("openai-backup", "openai", { name: "model-a", model_id: "model-a" }),
     integration("unknown", [{ target: "openai/model-a" }, { target: "openai/model-a-2026-01-01" }]),
     integration("modified", [{ target: "openai/model-a" }, { target: "openai/model-a", override_params: { max_tokens: 500 } }]),
     integration("ambiguous", [{ target: "openai/model-a" }]),
@@ -256,7 +261,11 @@ test("different target prices retain provenance and ignore conflicting reseller 
     ...catalog[0]!,
     models: [catalog[0]!.models[0]!, { ...catalog[0]!.models[1]!, config: { cost: otherCost } }],
   }]
-  const { client } = fixture([virtualRow("routes/chat")], [integration("chat", [{ target: "first/model-a" }, { target: "second/model-b" }])])
+  const { client } = fixture([virtualRow("routes/chat")], [
+    integration("chat", [{ target: "first/model-a" }, { target: "second/model-b" }]),
+    concrete("first", "openai", { name: "model-a", model_id: "model-a" }),
+    concrete("second", "openai", { name: "model-b", model_id: "model-b" }),
+  ])
   const [model] = await planTrueFoundryCatalog(client, "admin-test-key", async () => providers)
   assert.ok(model)
   assert.equal(model.config.cost, undefined)
@@ -575,7 +584,7 @@ test("degraded discovery prices only exact OpenAI and Anthropic first-party IDs"
   const { client } = fixture(ids.map((id) => id.startsWith("openai-virtual/") ? virtualRow(id) : { id }), [], 403)
   const { catalog, discoveryWarning } = await planCatalog(client, "admin-test-key", async () => realProviders)
   assert.deepEqual(catalog.filter(({ config }) => config.cost != null).map(({ id }) => id), ids.slice(0, 2).sort())
-  assert.ok(catalog.every(({ config }) => config.pricingProvenance === undefined))
+  assert.ok(catalog.every(({ config }) => config.pricingProvenance === (config.cost == null ? undefined : "first_party")))
   assert.equal(discoveryWarning, "TrueFoundry model integration discovery unavailable (HTTP 403). 7 models have no verified upfront price.")
 })
 
@@ -656,9 +665,98 @@ test("a public catalog outage only keeps recent pricing for an identical live Az
   const renamed = await planCatalog(clientFor("gpt-4o", "new-deployment"), "admin-test-key", unavailable, healthy.catalog, () => stamp + 1)
   assert.equal(renamed.catalog[0]?.config.cost, undefined)
   const empty = await planCatalog(clientFor("gpt-4o"), "admin-test-key", async () => [], healthy.catalog, () => stamp + 1)
-  assert.equal(empty.catalog[0]?.config.cost, undefined)
-  assert.equal(empty.discoveryWarning, null)
+  assert.deepEqual(empty.catalog[0]?.config.cost, healthy.catalog[0]?.config.cost)
+  assert.equal(empty.catalog[0]?.config.pricingVerifiedAt, stamp)
+  assert.equal(empty.catalog[0]?.config.pricingDegraded, true)
+  assert.match(empty.discoveryWarning ?? "", /Public model pricing could not be refreshed/)
 })
+
+test("real catalog loader classifies degraded refreshes without renewing prices or its success cache", async (t) => {
+  const id = "aws-bedrock/qwen.qwen3-32b-v1:0"
+  const nativeId = id.split("/")[1]!
+  const publicRate = { input: 0.15, output: 0.60 }
+  const stamp = 1_000_000
+  let now = stamp
+  t.mock.method(Date, "now", () => now)
+  const publication = (models: Record<string, unknown>) => Response.json({ "amazon-bedrock": { models } })
+  const healthy = () => publication({ [nativeId]: { cost: publicRate } })
+  let respond = healthy
+  const fetcher = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "https://models.openworklabs.com/api.json")
+    assert.ok(init.signal instanceof AbortSignal)
+    return respond()
+  })
+  const join = concrete("aws-bedrock", "aws-bedrock", { name: nativeId, model_id: nativeId })
+  const complete = fixture([{ id }], [join]).client
+  const partial = fixture([{ id }], [concrete("other", "aws-bedrock", { name: nativeId, model_id: nativeId })]).client
+  const denied = fixture([{ id }], [], 403).client
+  const timedOut = fixture([{ id }], [], "timeout").client
+  const changed = fixture([{ id }], [concrete("aws-bedrock", "aws-bedrock", { name: nativeId, model_id: `eu.${nativeId}` })]).client
+  const sync = (client: typeof complete, previous: Parameters<typeof planCatalog>[3] = []) =>
+    planCatalog(client, "admin-test-key", getModelsDevCatalogProviders, previous)
+  const saved = (await sync(complete)).catalog
+  assert.equal(saved[0]?.config.pricingVerifiedAt, stamp)
+  assert.deepEqual(saved[0]?.config.cost, publicRate)
+  // Both old direct writers used this shape; neither stored integration identity or time.
+  const old = [{ id, name: "Qwen3 32B", config: { id, name: "Qwen3 32B", limit, tool_call: true, cost: publicRate } }]
+  const reload = (rows: typeof saved): typeof saved => JSON.parse(JSON.stringify(rows))
+
+  for (const broken of [
+    () => new Response(null, { status: 503 }),
+    () => { throw new DOMException("fixture timeout", "TimeoutError") },
+    () => new Response("{invalid"),
+    () => Response.json({}),
+    () => publication({}),
+    () => publication({ [nativeId]: { cost: { input: "invalid", output: 2 } } }),
+  ]) {
+    respond = broken
+    now = stamp + 86_399_998
+    for (const client of [complete, denied, timedOut, partial, changed]) {
+      const allowReuse = client === complete || client === denied || client === timedOut
+      const calls = fetcher.mock.callCount()
+      const first = await sync(client, reload(saved))
+      assert.match(first.discoveryWarning ?? "", /Public model pricing could not be refreshed/)
+      assert.deepEqual(first.catalog[0]?.config.cost, allowReuse ? publicRate : undefined)
+      assert.equal(first.catalog[0]?.config.pricingVerifiedAt, allowReuse ? stamp : undefined)
+      const legacy = await sync(client, reload(old))
+      const stored = reload(legacy.catalog)[0]!
+      assert.equal(stored.config.cost, undefined)
+      assert.equal(stored.config.pricingVerifiedAt, undefined)
+      assert.deepEqual(fieldCost(stored.config.legacyPricingEvidence), publicRate)
+      assert.equal(servedTrueFoundryModel(stored, true).config.legacyPricingEvidence, undefined)
+      const repeat = await sync(client, reload(first.catalog))
+      assert.equal(repeat.catalog[0]?.config.pricingVerifiedAt, allowReuse ? stamp : undefined)
+      assert.equal(fetcher.mock.callCount(), calls + 3)
+      now = stamp + 86_400_000
+      assert.equal((await sync(client, repeat.catalog)).catalog[0]?.config.cost, undefined)
+      now = stamp + 86_399_998
+    }
+  }
+
+  const quarantined = (await sync(partial, old)).catalog
+  const changedQuarantine = (await sync(changed, old)).catalog
+  respond = healthy
+  for (const client of [complete, denied, timedOut, partial]) {
+    const recovered = (await sync(client, reload(quarantined))).catalog[0]
+    assert.deepEqual(recovered?.config.cost, publicRate)
+    assert.equal(recovered?.config.legacyPricingEvidence, undefined)
+    assert.equal(recovered?.config.pricingProvenance, client === complete ? "integration" : "legacy_corroborated")
+    assert.equal(recovered?.config.pricingVerifiedAt, client === complete ? now : undefined)
+  }
+  assert.equal((await sync(partial, reload(changedQuarantine))).catalog[0]?.config.cost, undefined)
+  now += 600_000
+  respond = () => publication({ "other-model": { cost: publicRate } })
+  for (const client of [complete, denied, timedOut, partial]) {
+    const removed = await sync(client, saved)
+    assert.equal(removed.catalog[0]?.config.cost, undefined)
+    assert.doesNotMatch(removed.discoveryWarning ?? "", /Public model pricing could not be refreshed/)
+    assert.equal((await sync(partial, removed.catalog)).catalog[0]?.config.cost, undefined)
+  }
+})
+
+function fieldCost(value: unknown): unknown {
+  return typeof value === "object" && value !== null && "cost" in value ? value.cost : undefined
+}
 
 test("harmless route metadata preserves pricing while unverified joined routes warn", async () => {
   const route = (name: string, overrides: Record<string, unknown>) => {

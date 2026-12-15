@@ -54,6 +54,14 @@ function asStringList(value: unknown): string[] {
     : []
 }
 
+export function hasModelsDevPrice(cost: unknown): boolean {
+  return isRecord(cost) && [cost.input, cost.output].every((rate) => typeof rate === "number" && Number.isFinite(rate) && rate >= 0)
+}
+
+export function hasModelsDevPricing(providers: readonly ModelsDevProvider[]): boolean {
+  return providers.some(({ models }) => models.some(({ config }) => hasModelsDevPrice(config.cost)))
+}
+
 async function fetchModelsDevCatalog() {
   const response = await fetch(MODELS_DEV_API_URL, {
     signal: AbortSignal.timeout(10_000),
@@ -118,7 +126,9 @@ async function fetchModelsDevCatalog() {
     providersById: new Map(providers.map((provider) => [provider.id, provider])),
   }
 
-  modelsDevCache = nextCache
+  // An empty publication must not start the successful refresh TTL. Catalog
+  // browsing may still use unpriced models from this response.
+  if (hasModelsDevPricing(providers)) modelsDevCache = nextCache
   return nextCache
 }
 

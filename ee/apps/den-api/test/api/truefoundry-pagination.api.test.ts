@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
-import { bootDen, field, startFakeHttpServer, summary, text } from "./harness.js"
+import { bootDen, field, isRecord, startFakeHttpServer, summary, text } from "./harness.js"
 import { gatewayFixtureEnv } from "./gateway-fixture.js"
 
 const fixtureEmail = "active@example.test"
@@ -9,6 +9,9 @@ const inactive = Array.from({ length: 1000 }, (_, i) => ({ id: `inactive-${i}`, 
 let rows = [...inactive.slice(0, 100), active]
 let denyTokens = false
 let timeoutPage = false
+const modelId = "openai/fixture"
+let managementRows: unknown[] = []
+let publicCatalog: unknown = { openai: { models: { fixture: { cost: { input: 1, output: 2 } } } } }
 const probes: string[] = []
 const upstream = await startFakeHttpServer((req, _raw, res) => {
   const url = new URL(req.url ?? "/", "http://localhost")
@@ -31,9 +34,9 @@ const upstream = await startFakeHttpServer((req, _raw, res) => {
       assert.equal(url.searchParams.get("nameSearchQuery"), "openwork-admin-check")
       return json({ data: [], pagination: { total: 0 } }, denyTokens ? 403 : 200)
     case "/api/llm/models":
-      return json({ data: [{ id: "openai/fixture" }] })
+      return json({ data: [{ id: modelId }] })
     case "/api/svc/v1/provider-integrations":
-      return json({ data: [] })
+      return json({ data: managementRows })
     default:
       return json({}, 404)
   }
@@ -41,7 +44,7 @@ const upstream = await startFakeHttpServer((req, _raw, res) => {
 after(() => upstream.close())
 const realFetch = globalThis.fetch
 globalThis.fetch = async (input, init) => String(input) === "https://models.openworklabs.com/api.json"
-  ? Response.json({ openai: { models: { fixture: { cost: { input: 1, output: 2 } } } } })
+  ? Response.json(publicCatalog)
   : realFetch(input, init)
 after(() => { globalThis.fetch = realFetch })
 const den = await bootDen({ env: { ...gatewayFixtureEnv, GATEWAY_EGRESS_ALLOWED_ORIGINS: upstream.url } })
@@ -109,4 +112,66 @@ test("create, sync and rotation advance to the first eligible user without vendo
   const recovered = await call("POST", `${path}/sync`)
   assert.equal(recovered.status, 200, summary(recovered))
   assert.deepEqual(probes.splice(0), scan(replacement, [0]))
+})
+
+test("catalog sync persists verified age and quarantines old prices across empty publications", async (t) => {
+  const [{ db }, { GatewayProviderTable }, { eq }, { trueFoundryRequestPricing }] = await Promise.all([
+    import("../../src/db.js"), import("@openwork-ee/den-db/schema"), import("@openwork-ee/den-db/drizzle"), import("../../../gateway/src/pricing.js"),
+  ])
+  rows = [active]
+  managementRows = [{ providerAccount: { manifest: { name: "openai", type: "provider-account/openai" } }, manifest: { name: "fixture", model_id: "fixture" } }]
+  const rate = { input: 1, output: 2 }
+  const healthy = { openai: { models: { fixture: { cost: rate } } } }
+  publicCatalog = healthy
+  let now = Date.now()
+  t.mock.method(Date, "now", () => now)
+  const { orgId, owner } = await den.createOrg(await den.signUp("Catalog Owner"), "Catalog fixture")
+  const call = den.as(owner, orgId)
+  const created = await call("POST", createPath, { controlPlaneUrl: upstream.url, apiKey: initial, trackUsageCosts: true })
+  assert.equal(created.status, 201, summary(created))
+  const id = text(field(created.body, "inferenceProvider", "id"), "provider ID")
+  const sync = () => call("POST", `/v1/inference-providers/${id}/truefoundry/sync`)
+  const read = async () => {
+    const [provider] = await db.$primary.select().from(GatewayProviderTable).where(eq(GatewayProviderTable.id, id))
+    assert.ok(provider)
+    return provider.settings
+  }
+  const upstreamConfig = (settings: unknown) => {
+    const model = field(settings, "truefoundry", "upstream")
+    assert.ok(Array.isArray(model))
+    return field(model[0], "config")
+  }
+  const first = upstreamConfig(await read())
+  assert.deepEqual(field(first, "cost"), rate)
+  const stamp = now
+  assert.equal(field(first, "pricingVerifiedAt"), stamp)
+  now += 600_001
+  publicCatalog = {}
+  for (let i = 0; i < 2; i++) {
+    const got = await sync()
+    assert.equal(got.status, 200, summary(got))
+    assert.match(got.text, /Public model pricing could not be refreshed/)
+    const saved = upstreamConfig(await read())
+    assert.equal(field(saved, "pricingVerifiedAt"), stamp)
+    assert.equal(field(saved, "pricingDegraded"), true)
+    assert.deepEqual(field(saved, "cost"), rate)
+  }
+  const settings = await read()
+  const legacy = { id: modelId, name: "Fixture", config: { id: modelId, name: "Fixture", tool_call: true, cost: rate } }
+  assert.ok(isRecord(settings.truefoundry))
+  await db.update(GatewayProviderTable).set({ settings: { ...settings, truefoundry: { ...settings.truefoundry, upstream: [legacy], catalog: [legacy] } } }).where(eq(GatewayProviderTable.id, id))
+  managementRows = []
+  const degraded = await sync()
+  assert.equal(degraded.status, 200, summary(degraded))
+  const quarantined = await read()
+  assert.deepEqual(field(upstreamConfig(quarantined), "legacyPricingEvidence", "cost"), rate)
+  assert.equal(trueFoundryRequestPricing(quarantined, modelId, legacy.config).getModelPrice("truefoundry", modelId), null)
+  assert.doesNotMatch(degraded.text, /legacyPricingEvidence/)
+  publicCatalog = healthy
+  const recovered = await sync()
+  assert.equal(recovered.status, 200, summary(recovered))
+  const corroborated = upstreamConfig(await read())
+  assert.deepEqual(field(corroborated, "cost"), rate)
+  assert.equal(field(corroborated, "pricingProvenance"), "legacy_corroborated")
+  assert.equal(field(corroborated, "pricingVerifiedAt"), undefined)
 })

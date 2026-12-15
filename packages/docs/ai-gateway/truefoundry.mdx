@@ -85,7 +85,7 @@ This is everything OpenWork does with the admin key. Tenant Admin covers every p
 
 | What OpenWork does | TrueFoundry API | When | Needs |
 | --- | --- | --- | --- |
-| Verify the tenant admin key without making changes | `GET /api/svc/v1/users?limit=1&offset=0`, then `GET /api/svc/v1/personal-access-tokens/for-user` for an existing active user | Adding the provider, every sync, replacing the key | Read users and list another user's tokens as Tenant Admin |
+| Verify the tenant admin key without making changes | `GET /api/svc/v1/users?limit=100&offset=…` until an active user is found, then `GET /api/svc/v1/personal-access-tokens/for-user` for that user | Adding the provider, every sync, replacing the key | Read users and list another user's tokens as Tenant Admin |
 | List the chat models | `GET <gateway>/models` | Adding the provider, every sync | Access to every model people should get |
 | Read virtual model routing configurations | `GET /api/svc/v1/provider-integrations?type=model` | When the gateway lists virtual models | Read model integrations (optional; aliases still work without it) |
 | Find a person by email | `GET /api/svc/v1/users?query=<email>` | Creating a person's key | Read users |
@@ -94,7 +94,7 @@ This is everything OpenWork does with the admin key. Tenant Admin covers every p
 
 People's own keys do the rest. With their own token, OpenWork lists the models that person can use (`GET <gateway>/models`), looks up the token's ID (`GET /api/svc/v1/personal-access-tokens`) and, when the person loses access or the provider is removed, deletes the token (`DELETE /api/svc/v1/personal-access-tokens/{id}`). TrueFoundry doesn't let an admin delete another user's tokens, so the admin key is never used for that.
 
-The admin check does not create a user or use a seat. It requests at most one token metadata record filtered by the name `openwork-admin-check`. The listing does not return token secrets, and an empty list is enough to verify access. OpenWork does not store the metadata from this check.
+The admin check does not create a user or use a seat. It stops at the first eligible active user and reads at most 10 user pages within a shared 15-second deadline. It then requests at most one token metadata record filtered by the name `openwork-admin-check`. The listing does not return token secrets, and an empty list is enough to verify access. OpenWork does not store the metadata from this check.
 
 OpenWork never uses the admin key to call models, change roles or teams, or deactivate or delete users.
 

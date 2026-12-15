@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from "node:crypto"
 import { isFreshTrueFoundryPricing, splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
 import { createInferenceEgressFetch, validateInferenceUrl } from "@openwork-ee/gateway-upstreams"
-import type { ModelsDevProvider } from "./models-dev.js"
-import { hasTrueFoundryUpfrontPrice, isTrueFoundryAzure, isPublicTrueFoundryPricing, matchLegacyTrueFoundryCost, matchTrueFoundryConcreteModel, trueFoundryIntegratedModelConfig, trueFoundryPrivateSource, trueFoundryPrivateTargetHistory, type TrueFoundryPrivateSource, matchTrueFoundryFirstPartyDirect, matchTrueFoundryModel, trueFoundryModelConfig, trueFoundryVirtualModelConfig, withoutTrueFoundryPricing, type TrueFoundryConcreteModel, type TrueFoundryServingTarget } from "./truefoundry-models.js"
+import { isDeepStrictEqual } from "node:util"
+import { hasModelsDevPrice, hasModelsDevPricing, type ModelsDevProvider } from "./models-dev.js"
+import { exactTrueFoundryProviderIds, hasTrueFoundryUpfrontPrice, isTrueFoundryAzure, isPublicTrueFoundryPricing, matchLegacyTrueFoundryCost, matchTrueFoundryConcreteModel, trueFoundryIntegratedModelConfig, trueFoundryPrivateSource, trueFoundryPrivateTargetHistory, type TrueFoundryPrivateSource, matchTrueFoundryFirstPartyDirect, matchTrueFoundryModel, trueFoundryModelConfig, trueFoundryVirtualModelConfig, withoutTrueFoundryPricing, type TrueFoundryConcreteModel, type TrueFoundryServingTarget } from "./truefoundry-models.js"
 
 type JsonRecord = Record<string, unknown>
 export type TrueFoundryFetch = typeof fetch
@@ -323,7 +324,26 @@ export type TrueFoundryClient = ReturnType<typeof createTrueFoundryClient>
 
 const ROUTING_METADATA = new Set(["description", "name", "metadata", "tags"])
 const ROUTING_TARGET_KEYS = new Set(["target", "weight", "tier", "priority", "fallback_candidate", "retry_config", "override_params", "headers_override"])
-const CLASSIFIER_TYPES = new Set(["heuristic", "llm-classifier", "decision-classifier", "custom"])
+function hasOnlyRoutingKeys(value: JsonRecord, keys: readonly string[]) {
+  return Object.keys(value).every((key) => keys.includes(key) || ROUTING_METADATA.has(key))
+}
+
+function isStickyRouting(value: unknown): boolean {
+  return isRecord(value) && hasOnlyRoutingKeys(value, ["ttl_seconds", "session_identifiers"])
+    && (value.ttl_seconds == null || (typeof value.ttl_seconds === "number" && Number.isFinite(value.ttl_seconds)))
+    && (value.session_identifiers == null || (Array.isArray(value.session_identifiers)
+      && value.session_identifiers.every((entry: unknown) => isRecord(entry) && hasOnlyRoutingKeys(entry, ["source", "key"])
+        && readString(entry.source) && readString(entry.key))))
+}
+
+function isClassificationStrategy(value: unknown, allowFallback = true): boolean {
+  if (!isRecord(value)) return false
+  if (value.type === "heuristic") return hasOnlyRoutingKeys(value, ["type"])
+  const setting = value.type === "custom" ? "url" : value.type === "llm-classifier" || value.type === "decision-classifier" ? "model" : null
+  return setting !== null && hasOnlyRoutingKeys(value, ["type", setting, "fallback_strategy"])
+    && (value[setting] == null || typeof value[setting] === "string")
+    && (value.fallback_strategy == null || (allowFallback && isClassificationStrategy(value.fallback_strategy, false)))
+}
 
 function readVirtualRouteTargets(route: unknown): string[] {
   if (!isRecord(route) || !Array.isArray(route.load_balance_targets)) return []
@@ -331,12 +351,11 @@ function readVirtualRouteTargets(route: unknown): string[] {
   switch (route.type) {
     case "weight-based-routing":
       optional = "sticky_routing"
-      if (route.sticky_routing != null && !isRecord(route.sticky_routing)) return []
+      if (route.sticky_routing != null && !isStickyRouting(route.sticky_routing)) return []
       break
     case "complexity-based-routing":
       optional = "classification_strategy"
-      if (route.classification_strategy != null && (!isRecord(route.classification_strategy)
-        || typeof route.classification_strategy.type !== "string" || !CLASSIFIER_TYPES.has(route.classification_strategy.type))) return []
+      if (route.classification_strategy != null && !isClassificationStrategy(route.classification_strategy)) return []
       break
     case "latency-based-routing":
     case "priority-based-routing":
@@ -352,7 +371,11 @@ function readVirtualRouteTargets(route: unknown): string[] {
       const value = entry[key]
       if (value != null && (!isRecord(value) || Object.keys(value).length > 0)) return []
     }
-    if (entry.retry_config != null && (!isRecord(entry.retry_config) || Object.keys(entry.retry_config).some((key) => key !== "attempts"))) return []
+    if (entry.retry_config != null && (!isRecord(entry.retry_config) || !hasOnlyRoutingKeys(entry.retry_config, ["attempts"])
+      || (entry.retry_config.attempts != null && !Number.isSafeInteger(entry.retry_config.attempts)))) return []
+    for (const key of ["weight", "priority"]) if (entry[key] != null && !Number.isFinite(entry[key])) return []
+    if (entry.tier != null && typeof entry.tier !== "string") return []
+    if (entry.fallback_candidate != null && typeof entry.fallback_candidate !== "boolean") return []
     const target = readString(entry.target)
     if (!target) return []
     targets.add(target)
@@ -421,10 +444,11 @@ export async function planTrueFoundryCatalog(
   const inventory = await client.listChatModels(adminKey)
   if (!inventory.length) throw new TrueFoundryError("no_models", "TrueFoundry lists no chat models for this key. Give the virtual account access to your models in TrueFoundry, then try again.")
   const [catalogResult, discovery] = await Promise.all([
-    Promise.resolve().then(loadCatalog).then((providers) => ({ status: "ok" as const, providers }), () => ({ status: "unavailable" as const })),
+    Promise.resolve().then(loadCatalog).then((providers) => ({ status: hasModelsDevPricing(providers) ? "ok" : "unavailable", providers }))
+      .catch(() => ({ status: "unavailable", providers: [] })),
     client.listModelIntegrations(adminKey).catch((): ModelIntegrationDiscovery => ({ status: "unavailable", reason: "request_failed" })),
   ])
-  const catalog = catalogResult.status === "ok" ? catalogResult.providers : []
+  const catalog = catalogResult.providers
   if (discovery.status === "unavailable") console.warn("[truefoundry] Model integration discovery unavailable", {
     reason: "discovery_unavailable", detail: discovery.reason, httpStatus: discovery.httpStatus,
   })
@@ -450,7 +474,7 @@ export async function planTrueFoundryCatalog(
   const verifiedPublicReplacement = (id: string) => {
     const concrete = index.get(id)?.integration
     return concrete?.kind === "concrete" && isPublicTrueFoundryPricing(concrete.model.manifestCost)
-      && matchTrueFoundryConcreteModel(id, catalog, concrete.model).match?.model.config.cost != null
+      && hasModelsDevPrice(matchTrueFoundryConcreteModel(id, catalog, concrete.model).match?.model.config.cost)
   }
   let nestedRoutes = 0
   let ambiguousRoutes = 0
@@ -466,29 +490,44 @@ export async function planTrueFoundryCatalog(
     const previousConfig = cached?.config
     const source = privateSources.get(id)
     const privateEvidence = source ? { pricingSource: source.pricingSource, ...(source.aliases.size ? { pricingAliases: [...source.aliases], pricingIdentities: [...source.aliases] } : {}) } : {}
+    const unpricedDirect = () => previousConfig ? withoutTrueFoundryPricing(previousConfig)
+      : trueFoundryModelConfig(id, azureAccount ? null : matchTrueFoundryModel(id, catalog), false)
+    // Legacy rates have no verified timestamp or native join. Keep the old
+    // amount only as migration evidence until independently corroborated.
+    const priorLegacy = previousConfig?.legacyPricingEvidence
+    const legacyCost = !knownVirtual && !source && previousConfig && (previousConfig.pricingProvenance == null || previousConfig.pricingProvenance === "legacy_corroborated")
+      ? isRecord(priorLegacy) ? priorLegacy.cost : hasModelsDevPrice(previousConfig.cost) ? previousConfig.cost : undefined
+      : undefined
+    const legacyCorroboratable = !isRecord(priorLegacy) || priorLegacy.corroboratable === true
+    const quarantine = (corroboratable = legacyCorroboratable) => legacyCost === undefined ? {}
+      : { legacyPricingEvidence: { cost: legacyCost, corroboratable } }
     const unjoinedDirectConfig = () => {
-      if (source) {
-        return { ...(previousConfig ? withoutTrueFoundryPricing(previousConfig) : trueFoundryModelConfig(id, null)), ...privateEvidence }
+      if (source) return { ...unpricedDirect(), ...privateEvidence }
+      if (legacyCost !== undefined) {
+        const match = legacyCorroboratable ? matchLegacyTrueFoundryCost(id, catalog, legacyCost) : null
+        return match ? { ...trueFoundryModelConfig(id, match), pricingProvenance: "legacy_corroborated" }
+          : { ...unpricedDirect(), ...quarantine() }
       }
-      if (catalogResult.status === "ok" && cached?.config.cost != null
-        && (cached.config.pricingProvenance == null || cached.config.pricingProvenance === "legacy_corroborated")) {
-        const match = matchLegacyTrueFoundryCost(id, catalog, cached.config.cost)
-        if (match) return { ...trueFoundryModelConfig(id, match), pricingProvenance: "legacy_corroborated" }
+      if (previousConfig?.pricingProvenance !== "integration") {
+        const direct = matchTrueFoundryFirstPartyDirect(id, catalog)
+        if (direct) return { ...trueFoundryModelConfig(id, direct), pricingProvenance: "first_party" }
       }
-      const direct = matchTrueFoundryFirstPartyDirect(id, catalog)
-      if (direct) return trueFoundryModelConfig(id, direct)
-      if (cached) return withoutTrueFoundryPricing(cached.config)
-      return trueFoundryModelConfig(id, azureAccount ? null : matchTrueFoundryModel(id, catalog), false)
+      return { ...unpricedDirect(), ...(previousConfig?.pricingProvenance ? { pricingProvenance: previousConfig.pricingProvenance } : {}) }
     }
     const unpricedVirtual = () => ({ ...(cached ? withoutTrueFoundryPricing(cached.config) : trueFoundryModelConfig(id, null)), pricingTargets: [] })
     if (discovery.status === "unavailable") {
       const verified = cached?.config.pricingProvenance === "integration"
-      if (cached && verified && isFreshTrueFoundryPricing(cached.config.pricingVerifiedAt, verifiedAt) && (!virtual || "pricingTargets" in cached.config)) {
+      const identity = previousConfig?.pricingIdentity
+      const publicDirect = hasModelsDevPrice(previousConfig?.cost) && !(previousConfig && "pricingTargets" in previousConfig)
+      const stillPublished = !publicDirect || catalogResult.status === "unavailable" || (isRecord(identity)
+        && catalog.some(({ id: provider, models }) => provider === identity.provider && models.some(({ id: model, config }) =>
+          model === identity.nativeId && isDeepStrictEqual(config.cost, previousConfig?.cost))))
+      if (cached && verified && stillPublished && isFreshTrueFoundryPricing(cached.config.pricingVerifiedAt, verifiedAt) && (!virtual || "pricingTargets" in cached.config)) {
         return { ...cached, config: { ...cached.config, pricingDegraded: true } }
       }
       config = knownVirtual ? unpricedVirtual() : unjoinedDirectConfig()
     } else if (indexed && !integration) {
-      config = knownVirtual ? unpricedVirtual() : { ...trueFoundryModelConfig(id, null), ...privateEvidence }
+      config = knownVirtual ? unpricedVirtual() : { ...trueFoundryModelConfig(id, null), ...privateEvidence, ...quarantine(false) }
     } else if (knownVirtual) {
       const targets: TrueFoundryServingTarget[] = []
       const serving = integration?.kind === "virtual" ? integration.targets : []
@@ -516,7 +555,7 @@ export async function planTrueFoundryCatalog(
     } else {
       if (integration?.kind === "concrete") {
         const pricing = cached?.config.pricingIdentity
-        if (catalogResult.status === "unavailable" && cached?.config.pricingProvenance === "integration" && cached.config.cost != null
+        if (catalogResult.status === "unavailable" && cached?.config.pricingProvenance === "integration" && hasModelsDevPrice(cached.config.cost)
           && isFreshTrueFoundryPricing(cached.config.pricingVerifiedAt, verifiedAt) && isPublicTrueFoundryPricing(integration.model.manifestCost)
           && isRecord(pricing) && typeof pricing.provider === "string" && typeof integration.model.modelId === "string"
           && pricing.nativeId === integration.model.modelId && pricing.hint === integration.model.providerHint && pricing.account === integration.model.account
@@ -526,12 +565,21 @@ export async function planTrueFoundryCatalog(
         config = trueFoundryIntegratedModelConfig(id, catalog, integration.model, verifiedAliases(id, integration))
         if (config.cost != null || config.privatePricing != null) config.pricingProvenance = "integration"
         else {
-          if (!catalog.length && cached) config = { ...config, ...withoutTrueFoundryPricing(cached.config) }
+          if (catalogResult.status === "unavailable" && cached) config = { ...config, ...withoutTrueFoundryPricing(cached.config) }
           if (!config.pricingSource && source) config = { ...config, ...privateEvidence }
+          if (!config.pricingSource && legacyCost !== undefined) {
+            const { account, model } = splitTrueFoundryModelId(id)
+            const sameIdentity = account !== null && account === integration.model.account && !azureAccount
+              && model === integration.model.modelId && integration.model.providerHint !== null
+              && exactTrueFoundryProviderIds(account).length === 1
+              && isDeepStrictEqual(exactTrueFoundryProviderIds(account), exactTrueFoundryProviderIds(integration.model.providerHint))
+            config = { ...config, ...quarantine(legacyCorroboratable && sameIdentity) }
+          }
+          if (previousConfig?.pricingProvenance === "integration") config.pricingProvenance = "integration"
         }
       } else config = unjoinedDirectConfig()
     }
-    if (config.pricingProvenance === "integration") config.pricingVerifiedAt = verifiedAt
+    if (config.pricingProvenance === "integration" && (knownVirtual || config.cost != null || config.privatePricing != null)) config.pricingVerifiedAt = verifiedAt
     return { id, name: typeof config.name === "string" ? config.name : id, config }
   })
   if (nestedRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "virtual_target", count: nestedRoutes })
