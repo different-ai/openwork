@@ -586,6 +586,17 @@ async function run() {
       profile: surface.handle.name, ...(await diagnostics(surface).catch(() => ({ unavailable: true }))),
     })))
     console.error(JSON.stringify({ mode, stage, pages }))
+    for (const surface of surfaces) {
+      await screenshot(surface, output, `failure-${surface.handle.name}.png`).catch(() => undefined)
+      const alerts = await evaluate(surface.client, () => [...document.querySelectorAll('[role="alert"], [role="status"]')]
+        .filter(node => node.getClientRects().length).map(node => node.textContent.trim().slice(0, 160)).filter(Boolean).slice(0, 6)).catch(() => [])
+      console.error(`ALERTS ${surface.handle.name} ${JSON.stringify(alerts)}`)
+      const engine = await evaluate(surface.client, () => performance.getEntriesByType('resource')
+        .filter(entry => entry.name.includes('/engine/opencode2/'))
+        .map(entry => `${entry.responseStatus} ${new URL(entry.name).origin === location.origin ? 'same-origin' : 'cross-origin'} ${new URL(entry.name).pathname.replace(/ses_\w+/g, 'ses').replace(/msg_\w+/g, 'msg').split('/engine/opencode2')[1]}`)
+        .slice(-14)).catch(() => [])
+      console.error(`ENGINE ${surface.handle.name} ${JSON.stringify(engine)}`)
+    }
     throw error
   } finally {
     for (const release of resources.reverse()) await release()

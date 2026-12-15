@@ -7,6 +7,7 @@ import { cloudEngineFetchFor } from "@/react-app/kernel/cloud-engine"
 import { useCloudEngine } from "@/react-app/kernel/cloud-engine-registration"
 import { ConfirmCloudFiles } from "../chat/cloud-workspace-files"
 import { SessionHeaderComputerContent } from "../surface/composer/session-computer-header"
+import { sessionHistoryRuntimeOwner, useSessionHistoryRuntimeOwners } from "../surface/session-history"
 import { SessionSurface } from "../surface/session-surface"
 import { ReactSessionRuntime } from "../sync/runtime-sync"
 import { useSessionInteractions } from "../sync/use-session-interactions"
@@ -59,6 +60,8 @@ function ConnectedCloudSurface({ engine, sessionId, ...props }: CloudNativeSurfa
   const { baseUrl, token, scope: workspaceId } = engine
   const client = useMemo(() => createClientV2(baseUrl, undefined, { token }), [baseUrl, token])
   const interactions = useSessionInteractions({ client, workspaceId, sessionId, workspaceRoot: "" })
+  const historyOwner = sessionHistoryRuntimeOwner({ draftScope: props.scope, opencodeBaseUrl: baseUrl, runtimeWorkspaceId: workspaceId })
+  useSessionHistoryRuntimeOwners(useMemo(() => [{ owner: historyOwner, authToken: token }], [historyOwner, token]))
   const { surface, selection, busy, unavailable, fileReview, finishReview, mount } = useCloudSurfaceProps({ ...props, workspaceId, baseUrl, sessionId, client })
   return (
     <div ref={mount} className="flex h-full min-h-0 min-w-0 flex-col" data-cloud-native-surface={sessionId}>
