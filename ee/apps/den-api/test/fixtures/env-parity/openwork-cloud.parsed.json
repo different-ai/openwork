@@ -1,4 +1,5 @@
 {
+  "shutdownDrainMs": 240000,
   "databaseUrl": "mysql://den_cloud:placeholder-database-password@aws.connect.psdb.cloud/openwork_den?ssl={\"rejectUnauthorized\":true}",
   "dbEncryptionKey": "placeholder-db-encryption-key-0123456789abcdef",
   "secretsBrokerPublicKey": "<undefined>",

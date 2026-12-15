@@ -18,3 +18,14 @@ test("Den keeps idle HTTP connections open longer than the managed AWS load bala
   assert.ok(server.keepAliveTimeout > Number(idleSeconds) * 1000,
     `Den keep-alive (${server.keepAliveTimeout} ms) must outlast the ALB idle timeout (${idleSeconds} s)`)
 })
+
+test("Den HTTP keeps idle connections open past GCP and AWS load balancer timeouts without extending headersTimeout", async (t) => {
+  const server = serveDenHttp({ hostname: "127.0.0.1", fetch: () => new Response(), port: 0 })
+  await once(server, "listening")
+  t.after(() => new Promise<void>((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve())
+  }))
+  assert.ok(server instanceof Server)
+  assert.equal(server.keepAliveTimeout, 620_000)
+  assert.equal(server.headersTimeout, 60_000)
+})

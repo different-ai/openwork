@@ -94,6 +94,33 @@ run "creates_load_balancer_by_default" {
   }
 }
 
+run "den_api_shutdown_budget" {
+  command = plan
+
+  assert {
+    condition     = one(jsondecode(aws_ecs_task_definition.api_v1.container_definitions)).stopTimeout == 120
+    error_message = "The API container must have 120 seconds to stop."
+  }
+  assert {
+    condition = anytrue([
+      for entry in one(jsondecode(aws_ecs_task_definition.api_v1.container_definitions)).environment :
+      entry.name == "DEN_SHUTDOWN_DRAIN_MS" && entry.value == "105000"
+    ])
+    error_message = "The API must drain for at most 105 seconds."
+  }
+  assert {
+    condition = alltrue([
+      for entry in one(jsondecode(aws_ecs_task_definition.web_v1.container_definitions)).environment :
+      entry.name != "DEN_SHUTDOWN_DRAIN_MS"
+    ])
+    error_message = "The web container must not set the API drain budget."
+  }
+  assert {
+    condition     = tostring(aws_lb_target_group.api.deregistration_delay) == "30"
+    error_message = "The API target group's deregistration delay must remain 30 seconds."
+  }
+}
+
 run "custom_security_group_on_created_alb" {
   command = apply
 

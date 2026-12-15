@@ -327,6 +327,8 @@ jobs:
         run: pnpm --filter @openwork-ee/den-api test:slack-uploads
       - name: Check Den installation settings against existing environments
         run: pnpm --filter @openwork-ee/den-api test:env
+      - name: Test Den graceful shutdown
+        run: pnpm --filter @openwork-ee/den-api test:shutdown
       - name: Test Den remote session report classification
         run: pnpm --filter @openwork-ee/den-api test:remote-session-report
       - name: Wait for MySQL
