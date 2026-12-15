@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { useDenAuth } from "@/react-app/domains/cloud/den-auth-provider";
 import { denWebBillingUrl } from "@/react-app/domains/cloud/openwork-web-access-gate";
 import { useSessionActivityStore } from "@/react-app/domains/session/status/session-activity-store";
+import { useHostedWebRuntime } from "@/react-app/kernel/hosted-web-runtime";
 import { usePlatform } from "@/react-app/kernel/platform";
 import { WorkspaceStartupStatus } from "./workspace-startup-status";
 import {
@@ -156,7 +157,7 @@ export function CloudWorkspaceStatusProvider(props: { children: ReactNode }) {
   const lastLoggedFailureReference = useRef<string | null>(null);
   const lastLoggedRequestFailure = useRef<string | null>(null);
   const retryInFlight = useRef<Promise<void> | null>(null);
-  const gatewayMode = isOpenworkGatewayRuntime();
+  const gatewayMode = useHostedWebRuntime() === "workspace" && isOpenworkGatewayRuntime();
   const settingsSnapshot = useSyncExternalStore(
     subscribeToDenSettings,
     readDenSettingsSnapshot,

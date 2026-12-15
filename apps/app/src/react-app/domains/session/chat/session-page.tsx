@@ -248,7 +248,7 @@ export type SessionPagePaneRuntime = {
   runtimeWorkspaceId: string;
   opencodeBaseUrl: string;
   openworkToken: string;
-  client: OpenworkServerClient;
+  client: OpenworkServerClient | null;
   environmentClient?: OpenworkServerClient | null;
   surface: SessionPageSurfaceProps;
 } | {
@@ -292,6 +292,7 @@ export type SessionPageProps = {
   clientConnected: boolean;
   openworkServerStatus: OpenworkServerStatus;
   openworkServerClient: OpenworkServerClient | null;
+  serverlessWorkspace?: boolean;
   environmentClient?: OpenworkServerClient | null;
   openworkServerToken?: string | null;
   developerMode: boolean;
@@ -1129,10 +1130,11 @@ export function SessionPage(props: SessionPageProps) {
     props.openworkServerToken?.trim() ||
     props.openworkServerClient?.token?.trim() ||
     "";
+  const hasWorkspaceRuntime = Boolean(props.openworkServerClient) || props.serverlessWorkspace === true;
   const canRenderReactSurface = Boolean(
     props.selectedSessionId &&
       props.runtimeWorkspaceId &&
-      props.openworkServerClient &&
+      hasWorkspaceRuntime &&
       reactSessionBaseUrl &&
       reactSessionToken &&
       props.surface,
@@ -1172,7 +1174,7 @@ export function SessionPage(props: SessionPageProps) {
     }
     if (
       props.runtimeWorkspaceId
-      && props.openworkServerClient
+      && hasWorkspaceRuntime
       && reactSessionBaseUrl
       && reactSessionToken
       && props.surface
@@ -2267,7 +2269,7 @@ export function SessionPage(props: SessionPageProps) {
                           ) : null}
                           <SessionSurface
                             {...props.surface!}
-                            client={props.openworkServerClient!}
+                            client={props.openworkServerClient}
                             sandboxBackend={props.selectedWorkspaceDisplay.sandboxBackend}
                             environmentClient={props.environmentClient}
                             workspaceId={props.runtimeWorkspaceId!}

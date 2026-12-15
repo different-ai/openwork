@@ -53,6 +53,7 @@ export const v2RouteSessionList: RouteSessionListTransport = async ({ endpoint, 
   }).listSessionsPage({ limit, cursor });
 
 export async function routeSessionEndpoint(endpoint: ResolvedWorkspaceEndpoint): Promise<ResolvedWorkspaceEndpoint> {
+  if (!endpoint.client) return endpoint;
   const status = await endpoint.client.getEngineV2PreviewStatus().catch((error: unknown) => {
     if (error instanceof OpenworkServerError && error.status === 404) return null;
     throw error;

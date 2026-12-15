@@ -10,6 +10,7 @@ import {
 import { denSettingsChangedEvent } from "@/app/lib/den-session-events";
 import { isOpenworkGatewayRuntime } from "@/app/lib/gateway-runtime";
 import { Button } from "@/components/ui/button";
+import { useHostedWebRuntime } from "@/react-app/kernel/hosted-web-runtime";
 import { usePlatform } from "@/react-app/kernel/platform";
 import { WebStartupScreen } from "@/react-app/shell/workspace-startup-status";
 import { useDenAuth } from "./den-auth-provider";
@@ -173,7 +174,8 @@ export function OpenWorkWebAccessGate({ children }: { children: ReactNode }) {
     };
   }, [authToken, denAuth.status, expectedScope, organizationId, retry, settings.baseUrl]);
 
-  const state = resolveOpenWorkWebAccessGateState({
+  const runtimePending = useHostedWebRuntime() === "pending";
+  const accessState = resolveOpenWorkWebAccessGateState({
     gatewayMode,
     authStatus: denAuth.status,
     authToken,
@@ -182,6 +184,7 @@ export function OpenWorkWebAccessGate({ children }: { children: ReactNode }) {
     expectedScope,
     check,
   });
+  const state = accessState === "granted" && runtimePending ? "checking" : accessState;
 
   if (state === "inactive" || state === "granted") return children;
 

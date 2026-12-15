@@ -682,7 +682,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         const endpoint = workspaceServerClientResolver(workspace);
         if (!endpoint) throw new Error(`Workspace endpoint unavailable for ${selectedId}.`);
         if (workspace?.workspaceType === "local" && serverActiveWorkspaceIdRef.current === selectedId) return;
-        await endpoint.client.activateWorkspace(endpoint.workspaceId, { persist: true });
+        await endpoint.client?.activateWorkspace(endpoint.workspaceId, { persist: true });
         if (workspace?.workspaceType === "local") serverActiveWorkspaceIdRef.current = selectedId;
       },
     });
@@ -1561,7 +1561,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
               const endpoint = routeWorkspaceServerClientResolver(workspace);
               if (!endpoint) throw new Error(`Workspace endpoint unavailable for ${selectedId}.`);
               if (workspace?.workspaceType === "local" && serverActiveWorkspaceIdRef.current === selectedId) return;
-              await endpoint.client.activateWorkspace(endpoint.workspaceId, { persist: true });
+              await endpoint.client?.activateWorkspace(endpoint.workspaceId, { persist: true });
               if (workspace?.workspaceType === "local") serverActiveWorkspaceIdRef.current = selectedId;
             },
           });

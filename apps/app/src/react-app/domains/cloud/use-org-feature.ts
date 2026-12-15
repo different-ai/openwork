@@ -16,13 +16,17 @@ export type OrgFeatureOptions = {
 
 const ORG_FEATURES_QUERY_PREFIX = ["den", "org-features"] as const
 
+export function orgFeaturesQueryKey(organizationId: string | null, memberScope?: string) {
+  return memberScope ? [...ORG_FEATURES_QUERY_PREFIX, organizationId, memberScope] : [...ORG_FEATURES_QUERY_PREFIX, organizationId]
+}
+
 export function useOrgFeatureState(name: string, options: OrgFeatureOptions = {}) {
   const context = useAutomationsDenContext()
   useOrgFeatureInvalidation(ORG_FEATURES_QUERY_PREFIX)
   const allowed = options.active !== false && context.ready && Boolean(context.client && context.organizationId)
     && (!options.desktopOnly || isDesktopRuntime())
   const query = useQuery({
-    queryKey: options.memberScope ? [...ORG_FEATURES_QUERY_PREFIX, context.organizationId, options.memberScope] : [...ORG_FEATURES_QUERY_PREFIX, context.organizationId],
+    queryKey: orgFeaturesQueryKey(context.organizationId, options.memberScope),
     queryFn: () => {
       if (!context.client || !context.organizationId) throw new Error("Organization is not ready")
       return context.client.getOrgFeatures(context.organizationId)

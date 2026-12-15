@@ -45,6 +45,7 @@ import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import { getSessionDescendantIds } from "@/react-app/domains/session/sidebar/utils";
 import { buildOpenworkWorkspaceBaseUrl } from "@/app/lib/openwork-server";
 import {
+  hasServerClient,
   resolveEngineRootEndpoint,
   resolveWorkspaceEndpoint,
   type ResolvedWorkspaceEndpoint,
@@ -458,6 +459,12 @@ function personalAgentsOrganizationIdNow(snapshot: { scope: AgentScope; token: s
   return features?.status === "success" && features.data?.personalAgents === true ? scope : null;
 }
 
+const CLOUD_ATTACHMENTS_UNAVAILABLE = "Attachments aren’t available in Cloud sessions yet.";
+
+function attachmentEndpoint(endpoint: ResolvedWorkspaceEndpoint | null) {
+  return hasServerClient(endpoint) ? { client: endpoint.client, workspaceId: endpoint.workspaceId } : null;
+}
+
 function applyCreatedConversationComputer({ session, endpoint }: Awaited<ReturnType<typeof createRouteSessionOnEngine>>, draftKey: string) {
   return applyPendingSessionComputer({ client: endpoint.client, workspaceId: endpoint.workspaceId, sessionId: session.id, draftKey });
 }
@@ -608,6 +615,7 @@ export function SessionRoute() {
     effectiveLoading,
     connectionPending,
     client,
+    cloudEngine,
     baseUrl,
     token,
     workspaces,
@@ -747,10 +755,10 @@ export function SessionRoute() {
   }, [dashboardRouteActive, retainedArtifactsScope, endpointForWorkspace, selectedWorkspaceEndpoint, workspaces]);
   const dashboardEndpoint = dashboardEndpoints[0] ?? null;
   const dashboardFallbackEndpoints = useMemo(
-    () => dashboardEndpoints.slice(1).map((endpoint) => ({
+    () => dashboardEndpoints.slice(1).flatMap((endpoint) => hasServerClient(endpoint) ? [{
       client: endpoint.client,
       workspaceId: endpoint.workspaceId,
-    })),
+    }] : []),
     [dashboardEndpoints],
   );
   const cloudWorkspace = useCloudWorkspaceStatus();
@@ -909,12 +917,16 @@ export function SessionRoute() {
     };
   }, [openworkServerHostInfoState?.generation, refreshRouteState, selectedWorkspace?.workspaceType]);
 
+  const serverEndpointForWorkspace = useCallback((workspace: RouteWorkspace | null | undefined) => {
+    const endpoint = endpointForWorkspace(workspace);
+    return hasServerClient(endpoint) ? endpoint : null;
+  }, [endpointForWorkspace]);
   const { engineReloadVersion, reloadWorkspaceEngineFromUi } = useEngineReload({
     client,
     opencodeBaseUrl,
     workspaceId: selectedWorkspaceId,
     workspace: selectedWorkspace,
-    endpointForWorkspace,
+    endpointForWorkspace: serverEndpointForWorkspace,
     activeReloadBlockingSessions,
     onError: setRouteError,
     refreshRouteState,
@@ -963,7 +975,7 @@ export function SessionRoute() {
     writeLastSessionFor(pendingConversation.destination.workspaceId, pendingConversation.sessionId);
     navigateToWorkspaceSession(pendingConversation.destination.workspaceId, pendingConversation.sessionId);
   }, [pendingConversation?.sessionId, pendingConversation?.destination.workspaceId, navigateToWorkspaceSession]);
-  useSessionGroupSync({ workspaces, endpointForWorkspace });
+  useSessionGroupSync({ workspaces, endpointForWorkspace: serverEndpointForWorkspace });
   const selectedWorkspaceGroupState = sessionManagementStore((state) => (
     selectedWorkspaceId ? state.groupsByWorkspace[selectedWorkspaceId] : undefined
   ));
@@ -1954,7 +1966,7 @@ export function SessionRoute() {
   }, [navigationGeneration, selectedWorkspaceId, sessionDraftScope, cloudChatScope, openRemoteTask]);
 
   const surfaceProps = useMemo(() => {
-    if (!client || !selectedWorkspaceId || !selectedSessionId || !opencodeBaseUrl || !token || !opencodeClient) {
+    if ((!client && !cloudEngine) || !selectedWorkspaceId || !selectedSessionId || !opencodeBaseUrl || !token || !opencodeClient) {
       return null;
     }
 
@@ -2122,7 +2134,7 @@ export function SessionRoute() {
                   }
 
                   const mediaModel = mediaAnalysisModelFor(sendModel);
-                  const parts = await draftToParts(draft, selectedWorkspaceRoot, targetSessionId, selectedWorkspaceEndpoint,
+                  const parts = await draftToParts(draft, selectedWorkspaceRoot, targetSessionId, attachmentEndpoint(selectedWorkspaceEndpoint),
                     mediaModel ? { model: mediaModel, assertCurrent } : undefined);
                   parts.push(...agentPromptNoteParts(targetSessionId, personalAgentsOrganizationIdNow(personalAgentsSnapshot.current)));
                   assertCurrent();
@@ -2178,8 +2190,8 @@ export function SessionRoute() {
       onOpenConnect: () => handleOpenExtensions(),
       onDraftChange: () => {
       },
-      attachmentsEnabled: true,
-      attachmentsDisabledReason: null,
+      attachmentsEnabled: !cloudEngine,
+      attachmentsDisabledReason: cloudEngine ? CLOUD_ATTACHMENTS_UNAVAILABLE : null,
       modelVariantLabel,
       modelVariant: modelVariantValue,
       modelBehaviorOptions,
@@ -2276,6 +2288,7 @@ export function SessionRoute() {
     };
   }, [
     client,
+    cloudEngine,
     modelPicker.options,
     modelPicker.compactOpen,
     mediaAnalysisModelFor,
@@ -2499,7 +2512,7 @@ export function SessionRoute() {
                     return;
                   }
                   const mediaModel = mediaAnalysisModelFor(sendModel);
-                  const parts = await draftToParts(draft, workspaceRoot, targetSessionId, endpoint,
+                  const parts = await draftToParts(draft, workspaceRoot, targetSessionId, attachmentEndpoint(endpoint),
                     mediaModel ? { model: mediaModel, assertCurrent } : undefined);
                   parts.push(...agentPromptNoteParts(targetSessionId, personalAgentsOrganizationIdNow(personalAgentsSnapshot.current)));
                   assertCurrent();
@@ -3021,7 +3034,7 @@ export function SessionRoute() {
     } catch (error) {
       let transition = sandboxTransitionNote(error);
       if (!transition && proxyFailure(error).code === "engine_v2_preview_not_running") {
-        const settings = await endpoint.client.getSandboxSettings(endpoint.workspaceId).catch(() => null);
+        const settings = endpoint.client ? await endpoint.client.getSandboxSettings(endpoint.workspaceId).catch(() => null) : null;
         transition = sandboxTransitionNote(error, Boolean(settings?.pending || settings?.forceSandbox || settings?.effectiveForceSandbox));
       }
       if (transition) {
@@ -3039,7 +3052,7 @@ export function SessionRoute() {
           label: "Retry",
           onClick: () => void handleCreateTaskInWorkspaceWithOpenMode(workspaceId, openAs, source),
         },
-        ...(failure.kind === "not_responding"
+        ...(failure.kind === "not_responding" && hasServerClient(endpoint)
           ? {
               cancel: {
                 label: t("session.engine_reload_action"),
@@ -3836,7 +3849,7 @@ export function SessionRoute() {
       },
       onAssignGroup: () => {},
       onRename: opencodeClient ? () => requestSessionDialog({ action: "rename", target }) : undefined,
-      onDelete: client ? () => requestSessionDialog({ action: "delete", target }) : undefined,
+      onDelete: client || cloudEngine ? () => requestSessionDialog({ action: "delete", target }) : undefined,
       onArchive: opencodeClient ? async () => {
         await archiveSessionInWorkspace(target.workspaceId, target.sessionId, !isArchived);
       } : undefined,
@@ -3903,9 +3916,9 @@ export function SessionRoute() {
       onArchive: currentSessionArchive?.toggle,
       onMoveToSidebar: ownedSideChatKeys?.has(workbenchSessionKey(target)) ? () => promoteSideChat(target.workspaceId, target.sessionId) : undefined,
       ...returnToParentMenuProps(returnEligibility, () => restoreSideChatToParent(target.workspaceId, target.sessionId)),
-      onDelete: client ? () => requestSessionDialog({ action: "delete", target }) : undefined,
+      onDelete: client || cloudEngine ? () => requestSessionDialog({ action: "delete", target }) : undefined,
     });
-  }, [assignSessionToGroup, client, currentSessionArchive, currentSessionArchived, currentSessionForGroupMove, currentSessionPinned, opencodeClient, ownedSideChatKeys, paletteSessionGroups, parentSideChatIndex, promoteSideChat, restoreSideChatToParent, selectedSessionId, selectedWorkspaceGroupState?.assignments, selectedWorkspaceId, sessionsByWorkspaceId]);
+  }, [assignSessionToGroup, client, cloudEngine, currentSessionArchive, currentSessionArchived, currentSessionForGroupMove, currentSessionPinned, opencodeClient, ownedSideChatKeys, paletteSessionGroups, parentSideChatIndex, promoteSideChat, restoreSideChatToParent, selectedSessionId, selectedWorkspaceGroupState?.assignments, selectedWorkspaceId, sessionsByWorkspaceId]);
 
   const sessionSearchPaletteItem = useMemo<PaletteItem>(() => ({
     id: "session-search.open",
@@ -4384,8 +4397,9 @@ export function SessionRoute() {
       opencodeBaseUrl={opencodeBaseUrl}
       workspaces={workspaces}
       clientConnected={canCreateTask}
-      openworkServerStatus={client ? "connected" : "disconnected"}
+      openworkServerStatus={client || cloudEngine ? "connected" : "disconnected"}
       openworkServerClient={selectedWorkspaceEndpoint?.client ?? client}
+      serverlessWorkspace={cloudEngine}
       environmentClient={client}
       openworkServerToken={selectedWorkspaceServerToken}
       developerMode={developerMode}
@@ -4418,7 +4432,7 @@ export function SessionRoute() {
       onChatFirstTask={handleChatFirstTask}
       chatFirstBusy={createWorkspaceBusy}
       newTaskComposer={newTaskComposerContext}
-      onOpenCloudChat={cloudChatAccess.enabled && !pendingConversation ? openStartedCloudChat : undefined}
+      onOpenCloudChat={cloudChatAccess.enabled && !cloudEngine && !pendingConversation ? openStartedCloudChat : undefined}
       providerAuthModal={sessionProviderAuthSnapshot.providerAuthModalOpen ? {
         open: true,
         renderPicker: providerAudience ? picker => <ProviderAudiencePicker {...picker}
@@ -4688,7 +4702,7 @@ export function SessionRoute() {
       safeStringify={safeStringify}
       onRenameSession={opencodeClient ? renameSessionTitle : undefined}
       onDeleteSession={
-        client && selectedWorkspaceId
+        (client || cloudEngine) && selectedWorkspaceId
           ? async (sessionId, workspaceId) => {
               const owner = workspaces.find((workspace) => workspace.id === workspaceId
                 && sessionsByWorkspaceId[workspace.id]?.some((session) => session.id === sessionId));
