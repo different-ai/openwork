@@ -1,5 +1,5 @@
 import type { DesktopUpdateMode } from "@openwork/types/den/desktop-policies";
-import type { BillingPlanTier } from "@openwork/types/den/billing-plans";
+import { isBillingPlanTier, type BillingPlanTier } from "@openwork/types/den/billing-plans";
 import { parseDeploymentCapabilities, type DeploymentCapabilities } from "@openwork/types/den/deployment-capabilities";
 import { mapFeatures, type FeatureMap } from "@openwork/features";
 import { BUILT_IN_ROLES } from "./role-catalog";
@@ -324,6 +324,7 @@ export type DenOrgCapabilities = {
   openworkWeb: boolean;
   cloud: boolean;
   workbot?: boolean;
+  enterpriseByCard?: boolean;
 };
 
 export type DenOrganizationMetadata = {
@@ -1135,7 +1136,7 @@ export function parseOrgListPayload(payload: unknown): {
         orgMemberId,
         membershipId,
         memberCount: typeof entry.memberCount === "number" ? entry.memberCount : 0,
-        planTier: entry.planTier === "free" || entry.planTier === "team" || entry.planTier === "enterprise" ? entry.planTier : null,
+        planTier: isBillingPlanTier(entry.planTier) ? entry.planTier : null,
         isSandbox: asBoolean(entry.isSandbox),
         createdAt: asIsoString(entry.createdAt),
         updatedAt: asIsoString(entry.updatedAt),
@@ -1365,6 +1366,7 @@ function parseOrgCapabilities(value: unknown): DenOrgCapabilities {
     openworkWeb: value.openworkWeb === true,
     cloud: value.cloud === true,
     workbot: value.workbot === true,
+    enterpriseByCard: value.enterpriseByCard === true,
   };
 }
 

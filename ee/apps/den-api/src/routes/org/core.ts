@@ -16,7 +16,7 @@ import { verifyBotProtection } from "../../bot-protection.js"
 import { validateBrandIconUrl } from "../../brand-icon-validation.js"
 import { cloudHostingAvailable } from "../../capability-sources/cloud-hosting.js"
 import { db } from "../../db.js"
-import { checkEntitlement, getOrganizationEntitlements, parseOrganizationPlan } from "../../entitlements.js"
+import { checkEntitlement, enterpriseSoldByCard, getOrganizationEntitlements, parseOrganizationPlan } from "../../entitlements.js"
 import { env } from "../../env.js"
 import { clientFeatures, clientFeaturesSchema } from "../../feature-response.js"
 import { deploymentCapabilities } from "../../gateway-deployment.js"
@@ -193,6 +193,7 @@ const organizationContextResponseSchema = z.object({
       deprecated: true,
       description: "Compatibility field, always true. AI Gateway is available to every organization; deployment configuration and authorization still apply.",
     }),
+    enterpriseByCard: z.boolean().meta({ description: "Whether this deployment sells the Enterprise plan by card. When false, Enterprise is sold as a contract." }),
   }).passthrough(),
   features: clientFeaturesSchema.meta({ description: "Effective on/off for every OpenWork feature in this organization, plus fixed deprecated client compatibility values. Treat a missing key as off." }),
   canManageDeploymentServices: z.boolean().meta({ description: "Whether this caller may open installation diagnostics: a self-hosted installation administrator (local allowlist), signed in or using an API key they own. Organization ownership and permissions never grant it. False on hosted deployments and when the lookup fails." }),
@@ -820,6 +821,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
           installLinks: true,
           openworkWeb: isOpenWorkWebAvailableForOrganization(payload.organization.metadata),
           workbot: workbotOrigin() !== null,
+          enterpriseByCard: enterpriseSoldByCard(),
           ...(cloudEnabled ? { cloud: true } : {}),
         },
         authMethods: {

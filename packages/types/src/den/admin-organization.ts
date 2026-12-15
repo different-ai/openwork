@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { organizationPlanStateSchema } from "@openwork/types/den/billing-plans"
+import { BILLING_PLAN_TIERS, organizationPlanStateSchema } from "@openwork/types/den/billing-plans"
 
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
 const adminSubscriptionSummarySchema = z.object({
@@ -70,7 +70,7 @@ export const adminOrganizationInsightsSchema = adminOrganizationDetailSchema.ext
 export type AdminOrganizationInsights = z.infer<typeof adminOrganizationInsightsSchema>
 
 export const opportunityBillingSchema = z.object({
-  plan: z.enum(["free", "team", "enterprise"]), paying: z.boolean(), modelsAddOn: z.boolean(),
+  plan: z.enum(BILLING_PLAN_TIERS), paying: z.boolean(), modelsAddOn: z.boolean(),
 })
 export const opportunityOutreachSchema = z.object({
   status: z.enum(["not_contacted", "contacted"]), lastContactedAt: z.string().datetime().nullable(),

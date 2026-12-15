@@ -269,6 +269,7 @@
     "webhookSecret": "placeholder-stripe-webhook-secret",
     "inferencePriceId": "price_placeholder_inference",
     "seatPriceId": "price_placeholder_seat",
+    "enterprisePriceId": "price_placeholder_enterprise",
     "openworkWebPriceId": "price_placeholder_web",
     "billingSuccessUrl": "https://app.openworklabs.com/dashboard/billing/stripe/checking?session_id={CHECKOUT_SESSION_ID}",
     "billingCancelUrl": "https://app.openworklabs.com/dashboard/billing"

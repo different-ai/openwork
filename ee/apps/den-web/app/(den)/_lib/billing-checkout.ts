@@ -6,7 +6,12 @@ import {
   billingPlanSummarySchema,
   billingPlansSchema,
   checkoutStartResponseSchema,
+  isPlanCheckoutTier,
   parseBillingReturnTo,
+  planChangeConfirmationSchema,
+  planChangePreviewSchema,
+  planChangeResultSchema,
+  planName,
   seatPlanQuoteSchema,
   withReturnParams,
   type BillingCheckoutReturnKind,
@@ -15,6 +20,8 @@ import {
   type BillingPlanSummary,
   type BillingReturnTo,
   type CheckoutStartResponse,
+  type PlanChangePreview,
+  type PlanChangeResult,
   type PlanCheckoutTier,
   type SeatPlanQuote,
 } from "@openwork/types/den/billing-plans";
@@ -23,6 +30,7 @@ import { getRequestError, requestJson } from "./den-flow";
 export {
   BILLING_RETURN_DESKTOP,
   billingNotConfiguredMessage,
+  isPlanCheckoutTier,
   parseBillingReturnTo,
   PLAN_MAX_ADD_PEOPLE,
   quotePlan,
@@ -34,6 +42,8 @@ export {
   type BillingPlans,
   type BillingPlanSummary,
   type BillingReturnTo,
+  type PlanChangePreview,
+  type PlanChangeResult,
   type PlanCheckoutTier,
   type SeatPlanQuote,
 } from "@openwork/types/den/billing-plans";
@@ -111,6 +121,45 @@ export async function startCheckout(input: StartCheckoutInput, request: Checkout
   return parsed.data;
 }
 
+type PlanChangeRequester = (path: string, init: RequestInit, timeoutMs: number) => Promise<{ response: Response; payload: unknown }>;
+
+async function planChangeRequest(path: string, init: RequestInit, request: PlanChangeRequester): Promise<unknown> {
+  const { response, payload } = await request(path, init, 15000);
+  if (!response.ok) {
+    const notConfigured = response.status === 503 ? parseBillingNotConfigured(payload) : null;
+    if (notConfigured) throw notConfigured;
+    throw getRequestError(payload, response, `Plan change failed (${response.status}).`);
+  }
+  return payload;
+}
+
+export async function previewPlanChange(plan: PlanCheckoutTier, request: PlanChangeRequester = requestJson): Promise<PlanChangePreview> {
+  const payload = await planChangeRequest(`/v1/billing/plan/change?plan=${plan}`, { method: "GET" }, request);
+  const parsed = planChangePreviewSchema.safeParse(payload);
+  if (!parsed.success) throw new Error("The plan change preview was incomplete.");
+  return parsed.data;
+}
+
+export async function changePlan(preview: PlanChangePreview, request: PlanChangeRequester = requestJson): Promise<PlanChangeResult> {
+  const confirmation = planChangeConfirmationSchema.parse(preview);
+  const payload = await planChangeRequest("/v1/billing/plan/change", { method: "POST", body: JSON.stringify(confirmation) }, request);
+  const parsed = planChangeResultSchema.safeParse(payload);
+  if (!parsed.success) throw new Error("The plan change response was incomplete.");
+  return parsed.data;
+}
+
+export function requestedPlanFromSearch(search: string): PlanCheckoutTier | null {
+  const value = new URLSearchParams(search).get("plan");
+  return isPlanCheckoutTier(value) ? value : null;
+}
+
+export function upgradeHref(input: { billingHref: string; plan: PlanCheckoutTier; returnTo: string | null }): string {
+  const params = new URLSearchParams({ plan: input.plan });
+  const returnTo = parseBillingReturnTo(input.returnTo);
+  if (returnTo && returnTo !== BILLING_RETURN_DESKTOP) params.set("returnTo", returnTo);
+  return `${input.billingHref}?${params.toString()}`;
+}
+
 export function peopleLabel(plan: Pick<BillingPlanSummary, "people" | "joined" | "invited">): string {
   return `${plan.people} ${plan.people === 1 ? "person" : "people"} (${plan.joined} joined, ${plan.invited} invited)`;
 }
@@ -167,7 +216,7 @@ export type CheckoutSuccessTitleInput = {
 export function checkoutSuccessTitle(input: CheckoutSuccessTitleInput): string {
   if (input.kind === "models") return `OpenWork Models is on for ${input.organizationName}`;
   if (input.kind === "web") return `OpenWork Web is on for ${input.organizationName}`;
-  if (input.kind === "plan" && input.planTier === "enterprise") return `Enterprise is active for ${input.organizationName}`;
+  if (input.kind === "plan" && input.planTier && input.planTier !== "free") return `${planName(input.planTier)} is active for ${input.organizationName}`;
   if (input.kind === "plan" || input.kind === "seat") return `Team is active for ${input.organizationName}`;
   return `Billing is up to date for ${input.organizationName}`;
 }

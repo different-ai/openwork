@@ -293,6 +293,8 @@ export const orgAuditRoutes: readonly AuditRouteDeclaration[] = [
 
   member("GET", "/v1/billing", "tenant_access", "billing.read", "billing.management", "billing", null, { notes: "includePortalUrl creates a Stripe billing portal session and returns its URL (billing.manage)." }),
   member("GET", "/v1/billing/web", "tenant_read", "billing.web.read", "billing.management", "billing", null),
+  member("GET", "/v1/billing/plan/change", "tenant_access", "billing.plan.preview", "billing.management", "billing_subscription", null, { notes: "Read-only Stripe subscription and invoice preview (billing.manage)." }),
+  member("POST", "/v1/billing/plan/change", "tenant_external", "billing.plan.change", "billing.management", "billing_subscription", null, { external: "stripe (subscription price change and prorated invoice)" }),
   member("POST", "/v1/billing/stripe/checkout", "tenant_external", "billing.checkout.create", "billing.management", "billing_subscription", null, { external: "stripe (checkout session)" }),
   member("POST", "/v1/billing/stripe/checkout/sync", "tenant_external", "billing.subscription.sync", "billing.management", "billing_subscription", null, { external: "stripe (subscription fetch + local entitlement sync)" }),
   member("GET", "/v1/billing/stripe/invoices", "tenant_access", "billing.invoices.read", "billing.management", "billing", null, { notes: "Read-only Stripe invoices.list for the organization's verified customer (billing_invoices.view). Returns Stripe hosted invoice and PDF links; changes nothing." }),
