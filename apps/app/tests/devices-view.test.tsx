@@ -346,6 +346,7 @@ test("Cloud chats has its own opt-in and needs the Cloud chats flag", async () =
   expect(document.querySelector(cloudChatSwitch)).toBeNull();
   await act(async () => root.render(<QueryClientProvider client={queryClient}><DevicesContent context={context} computersEnabled cloudChatsEnabled SharingSection={ComputerSharingSection} /></QueryClientProvider>));
   expect(control(cloudChatSwitch).hasAttribute("data-disabled")).toBe(true);
+  expect(control(cloudChatSwitch).getAttribute("aria-describedby")).toBeTruthy();
   const cloudChatScope = "a".repeat(64);
   const identity = { organizationId: "test-org", principalId: "test-member" };
   publishVerifiedDenIdentity(identity);

@@ -1,6 +1,6 @@
 import { createHeadlessThreadClient } from "@openwork/headless-threads"
 import { cloudDocumentText } from "./cloud-document-text.js"
-import { CLOUD_CHAT_MAX_FILES } from "@openwork/types/den/remote-sessions"
+import { CLOUD_CHAT_MAX_FILES, cloudChatLiveCursorSchema, cloudChatSessionIdSchema } from "@openwork/types/den/remote-sessions"
 import type { RemoteSessionExecuteDeps, RemoteSessionRuntime, RemoteSessionThreadClient } from "../mcp/remote-session-capabilities.js"
 
 type Scope = { organizationId: string; userId: string }
@@ -68,7 +68,9 @@ async function requestCell(config: CellConfig, owner: string, path: string, init
 export async function chatCellRequest(scope: Scope, path: string, init?: RequestInit): Promise<Response> {
   const method = init?.method ?? "GET"
   const sessionPath = /^\/(binding|runs)\/ses_[a-zA-Z0-9]{1,236}$/.exec(path)
-  const read = method === "GET" && (path === "/computers" || sessionPath !== null)
+  const livePath = method === "GET" ? /^\/live\/([^/?]+)\?cursor=([^&]+)$/.exec(path) : null
+  const live = livePath?.[0] === path && cloudChatSessionIdSchema.safeParse(livePath[1]).success && cloudChatLiveCursorSchema.safeParse(livePath[2]).success
+  const read = method === "GET" && (path === "/computers" || sessionPath !== null || live)
   const downloadPath = /^\/files\/ses_[a-zA-Z0-9]{1,236}\/msg_[a-zA-Z0-9_-]{1,236}\/(0|[1-9][0-9]*)$/.exec(path)
   const download = method === "GET" && downloadPath?.[0] === path && Number(downloadPath[1]) < CLOUD_CHAT_MAX_FILES
   const bind = method === "PUT" && sessionPath?.[1] === "binding"

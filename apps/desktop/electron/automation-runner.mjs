@@ -1516,7 +1516,7 @@ export function createDesktopAutomationRunner(options) {
     if (stance === state.sessionReportStance && now() - state.sessionReportCheckedAt < sessionReportMinIntervalMs) return
     state.sessionReportStance = stance
     state.sessionReportCheckedAt = now()
-    state.sessionReportInFlight = (async () => {
+    state.sessionReportInFlight = Promise.resolve().then(async () => {
       try {
         const sessions = access === "all"
           ? await collectRunnerSessions({ getLocalRuntime: options.getLocalRuntime, fetchImpl, signal: state.controller.signal })
@@ -1561,7 +1561,7 @@ export function createDesktopAutomationRunner(options) {
           reportSessions(state)
         }
       }
-    })()
+    })
   }
 
   const credentialKey = (configuration) => `${configuration.baseUrl}\n${configuration.token}`

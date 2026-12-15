@@ -1,4 +1,5 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { transportMac } from "../provider-budget-transport.js";
 import { PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
 import { gatewayBase, gatewayQuotaBody, gatewayQuotaHeaders, gatewayQuotaResponse, record } from "../gateway-quota.js";
 
@@ -22,20 +23,6 @@ type Context = {
     ) => Promise<{ dispose: () => Promise<void> }>;
   };
 };
-
-function transportMac(key: string, sessionId: string, providerId: string, url: string, nonce: string) {
-  return createHmac("sha256", key).update(JSON.stringify(["provider-budget-v2", sessionId, providerId, url, nonce])).digest("hex");
-}
-
-export function verifyBudgetTransport(key: string, origin: string, sessionId: string, receipt: unknown) {
-  if (!record(receipt) || typeof receipt.providerId !== "string" || !/^ipr_[0-7][0-9a-hjkmnp-tv-z]{25}$/.test(receipt.providerId)
-    || typeof receipt.url !== "string" || receipt.url.length > 1024 || typeof receipt.mac !== "string" || !/^[a-f0-9]{64}$/.test(receipt.mac)
-    || typeof receipt.nonce !== "string" || !/^[a-f0-9]{24}$/.test(receipt.nonce)) return null;
-  const route = `${origin}/api/v1/providers/${receipt.providerId}`;
-  if (!receipt.url.startsWith(`${route}/`) || !/^[a-zA-Z0-9._~:/-]+$/.test(receipt.url)) return null;
-  const expected = transportMac(key, sessionId, receipt.providerId, receipt.url, receipt.nonce);
-  return timingSafeEqual(Buffer.from(receipt.mac), Buffer.from(expected)) ? { route, url: receipt.url } : null;
-}
 
 function budgetTransport(event: HttpResponse, url: URL) {
   if (!/^ses_[A-Za-z0-9_-]+$/.test(event.sessionID) || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port

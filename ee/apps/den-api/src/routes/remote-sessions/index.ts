@@ -37,9 +37,10 @@ import { OPENWORK_WEB_ACCESS_REQUIRED_CODE, openWorkWebAccessRequiredPayload } f
 import { chatCellDeps } from "../../remote-sessions/chat-cell.js"
 import { cloudChatOperation } from "../../remote-sessions/cloud-chats.js"
 import { readRemoteSessionTail } from "../../remote-sessions/tails.js"
-import { createSignalWaiter, hasRemoteSessionSignalPubSub, onRemoteSessionUserUpdate } from "../../remote-sessions/work-signal.js"
+import { createSignalWaiter, hasRemoteSessionSignalPubSub, onRemoteSessionUserUpdate, signalCloudChatChanged } from "../../remote-sessions/work-signal.js"
 import { registerCloudComposerRoutes } from "./cloud-composer.js"
 import { registerCloudComputerRoutes } from "./cloud-computers.js"
+import { registerCloudLiveRoutes } from "./cloud-live.js"
 import { registerCloudRunRoutes } from "./cloud-runs.js"
 import { registerCloudServices } from "./cloud-services.js"
 
@@ -73,6 +74,20 @@ const boundQuerySchema = z.object({
 const tailParamsSchema = z.object({
   threadKey: z.string().trim().min(1).max(280),
 })
+
+const registeredSessionBodySchema = z.strictObject({
+  computerId: z.string().min(1).max(160).refine((id) => id === id.trim(), "Use the exact computer ID from the session list."),
+  prompt: z.string().min(1).max(100_000).refine((prompt) => prompt.trim().length > 0, "Enter a prompt."),
+  idempotencyKey: z.string().trim().min(1).max(160),
+}).meta({ ref: "RegisteredRemoteSessionRequest" })
+const registeredSessionReceiptSchema = z.object({
+  target: z.literal("registered"),
+  state: z.literal("queued"),
+  commandId: z.string(),
+  computerId: z.string(),
+  workspaceId: z.string().nullable(),
+  expiresAt: z.iso.datetime(),
+}).meta({ ref: "RegisteredRemoteSessionReceipt" })
 
 const remoteSessionResultSchema = z.object({}).passthrough().meta({ ref: "RemoteSessionResult" })
 const remoteSessionErrorSchema = z.object({
@@ -112,6 +127,7 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
 
   registerCloudComputerRoutes(app)
   registerCloudRunRoutes(app, cloudDeps.getOpenWorkWebAccess)
+  registerCloudLiveRoutes(app, cloudDeps.getOpenWorkWebAccess)
   registerCloudComposerRoutes(app, cloudDeps.getOpenWorkWebAccess)
   registerCloudServices(app)
 
@@ -173,15 +189,49 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
     }, cloudOnly ? cloudDeps : options.deps)
     const payload = result.structuredContent ?? {}
     if (cloudOnly && payload.error === OPENWORK_WEB_ACCESS_REQUIRED_CODE) return { payload, status: 403 as const }
-    return { payload, status: httpStatus(payload) }
+    const status = httpStatus(payload)
+    if (cloudOnly && status === 200 && (action === "send" || action === "answer" || action === "stop") && "sessionId" in body) {
+      const id = cloudChatSchema.shape.sessionId.safeParse(body.sessionId)
+      if (id.success) signalCloudChatChanged({ organizationId, userId }, id.data)
+    }
+    return { payload, status }
   }
+
+  app.post(
+    "/v1/remote-sessions/registered",
+    describeMemberRoute({
+      tags: ["Automations"],
+      summary: "Start a session on a registered computer",
+      description: "Queues the prompt on the selected registered computer from GET /v1/sessions. Requires OpenWork Web access; the organization's and computer's session access rules still apply. Follow the returned commandId through status. Reuse the same idempotency key and body only to retry the same start.",
+      "x-mcp": false,
+      responses: { 200: jsonResponse("The session start is queued.", registeredSessionReceiptSchema), ...cloudActionResponses },
+    }),
+    orgMemberRoute(),
+    requireFeature("cloudChats"),
+    requireFeature("computers"),
+    jsonValidator(registeredSessionBodySchema),
+    async (c) => {
+      const context = c.get("organizationContext")
+      if (!context) return c.json({ error: "organization_not_found" }, 404)
+      c.header("Cache-Control", "no-store")
+      if (!(await cloudDeps.getOpenWorkWebAccess(context.organization.id, { userId: context.currentMember.userId })).hasAccess) {
+        return c.json(openWorkWebAccessRequiredPayload(), 403)
+      }
+      const result = await run(context, c.req.raw.signal, "create", { ...c.req.valid("json"), target: "registered" })
+      if (result.status !== 200) return c.json(result.payload, result.status)
+      const { expiresAt } = result.payload
+      return c.json(registeredSessionReceiptSchema.parse({ ...result.payload,
+        expiresAt: typeof expiresAt === "number" ? new Date(expiresAt).toISOString() : expiresAt,
+      }), 200)
+    },
+  )
 
   app.post(
     "/v1/remote-sessions/status",
     describeMemberRoute({
       tags: ["Automations"],
       summary: "Get the status of remote sessions",
-      description: "Returns the compact status of up to ten of the member's remote sessions: Cloud sessions by sessionId, desktop and registered client tasks by commandId. For Cloud chats, set cloudChat to true and pass only Cloud chat session IDs. Pass each version received; an unchanged session returns only its ref and version. waitMs holds the call until one changes or every one has settled.",
+      description: "Returns the compact status of up to ten of the member's remote sessions: Cloud sessions by sessionId, desktop and registered client tasks by commandId. For Cloud chats, set cloudChat to true and pass only Cloud chat session IDs. Pass each version received; an unchanged session returns only its ref and version. waitMs holds the call until one changes. Cloud chat viewers also wait while idle; other sessions return once all have settled.",
       "x-mcp": false,
       responses: {
         200: jsonResponse("The status of each session.", remoteSessionStatusResultSchema.meta({ ref: "RemoteSessionStatusResult" })),

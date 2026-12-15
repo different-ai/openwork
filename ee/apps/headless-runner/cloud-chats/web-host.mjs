@@ -86,7 +86,7 @@ function loopbackOrigin(value) {
   return url
 }
 
-function handoffPlugin(origin, orgId) {
+function handoffPlugin(origin, orgId, dashboard) {
   const script = signInScript(orgId)
   return {
     name: "openwork-local-cloud-handoff",
@@ -94,6 +94,10 @@ function handoffPlugin(origin, orgId) {
       server.middlewares.use((req, res, next) => {
         if (req.headers.host !== origin.host) return void res.writeHead(421).end()
         const url = new URL(req.url, origin)
+        if (dashboard && req.method === 'GET' && url.pathname.startsWith('/dashboard/')) {
+          res.writeHead(302, { location: new URL(url.pathname + url.search, dashboard).href, 'cache-control': 'no-store' })
+          return res.end()
+        }
         const isPage = url.pathname === signInPath || (url.pathname === "/" && url.searchParams.get("desktopAuth") === "1")
         const isScript = url.pathname === scriptPath
         if (!isPage && !isScript) return next()
@@ -110,14 +114,11 @@ function handoffPlugin(origin, orgId) {
   }
 }
 
-export async function startLocalCloudWeb({ denUrl, webOrigin, root, orgId, production = false }) {
-  const origin = loopbackOrigin(webOrigin)
-  const target = loopbackOrigin(denUrl).origin
+async function prepareWeb(root, origin) {
   const resolveInApp = createRequire(join(app, "package.json"))
   const viteDirectory = dirname(resolveInApp.resolve("vite/package.json"))
   const { build, createServer, preview } = await import(pathToFileURL(join(viteDirectory, "dist/node/index.js")).href)
   Object.assign(process.env, {
-    OPENWORK_DEV_HEADLESS_DEN_API_TARGET: target,
     VITE_DEN_BASE_URL: origin.origin,
     VITE_DEN_API_BASE_URL: "/api/den",
     VITE_DEN_REQUIRE_SIGNIN: "true",
@@ -127,11 +128,24 @@ export async function startLocalCloudWeb({ denUrl, webOrigin, root, orgId, produ
     VITE_OPENWORK_SENTRY_DSN: "",
   })
   const options = { root: app, configFile: join(app, "vite.config.ts"), envFile: false, cacheDir: join(root, "vite-cache") }
-  const handoff = handoffPlugin(origin, orgId)
+  const release = { ...options, logLevel: "error", build: { outDir: join(root, "built-web"), emptyOutDir: false } }
+  return { build, createServer, preview, release, options }
+}
+
+export async function buildLocalCloudWeb({ webOrigin, root }) {
+  const { build, release } = await prepareWeb(root, loopbackOrigin(webOrigin))
+  await build(release)
+}
+
+export async function startLocalCloudWeb({ denUrl, denWebUrl, webOrigin, root, orgId, production = false, prebuilt = false }) {
+  const origin = loopbackOrigin(webOrigin)
+  const target = loopbackOrigin(denUrl).origin
+  process.env.OPENWORK_DEV_HEADLESS_DEN_API_TARGET = target
+  const { build, createServer, preview, release, options } = await prepareWeb(root, origin)
+  const handoff = handoffPlugin(origin, orgId, denWebUrl ? loopbackOrigin(denWebUrl) : null)
   const addresses = { url: origin.origin, cloudChatsUrl: new URL(chatPath, origin).href, signInUrl: new URL(signInPath, origin).href }
   if (production) {
-    const release = { ...options, logLevel: "error", build: { outDir: join(root, "built-web"), emptyOutDir: false } }
-    await build(release)
+    if (!prebuilt) await build(release)
     const server = await preview({
       ...release,
       plugins: [{ name: handoff.name, configurePreviewServer: handoff.configureServer }],

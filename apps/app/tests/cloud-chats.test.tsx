@@ -24,14 +24,16 @@ async function sidebar(
 ) {
   const { CloudChatSection } = await import("../src/react-app/domains/session/sidebar/cloud-chats")
   const { SidebarProvider } = await import("../src/components/ui/sidebar")
+  const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform")
+  const platform = createDefaultPlatform()
   const cache = new QueryClient()
   const el = document.createElement("div")
   document.body.append(el)
   const root = (await import("react-dom/client")).createRoot(el)
   const opened: string[] = []
-  const render = async (activeId: string | null) => act(async () => root.render(<QueryClientProvider client={cache}><SidebarProvider>
+  const render = async (activeId: string | null) => act(async () => root.render(<QueryClientProvider client={cache}><PlatformProvider value={platform}><SidebarProvider>
     <CloudChatSection client={client} {...address} activeId={activeId} standalone={standalone} onOpen={key => opened.push(key)} />
-  </SidebarProvider></QueryClientProvider>))
+  </SidebarProvider></PlatformProvider></QueryClientProvider>))
   await render(initialActiveId)
   const button = (label: string) => Array.from(el.querySelectorAll("button")).find(b => b.textContent?.trim() === label || b.ariaLabel === label || b.getAttribute("aria-label") === label)
   const settle = async () => act(async () => { await new Promise(resolve => setTimeout(resolve, 15)) })
@@ -205,14 +207,41 @@ test("search keeps older pages reachable, and clearing restores the current chat
   expect(document.activeElement?.getAttribute("aria-label")).toBe("Search chats")
 })
 
-test("the initial list shows row skeletons before the empty state invites creation", async () => {
+test("Cloud rows share Desktop pins and unread state without crossing accounts", async () => {
+  const { useSessionManagementStore } = await import("../src/react-app/domains/session/sidebar/session-management-store")
+  const { cloudRowKey } = await import("../src/react-app/domains/session/sidebar/cloud-chat-row")
+  const { getState } = useSessionManagementStore
+  const chats = [{ sessionId: "ses_first", title: "First" }, { sessionId: "ses_second", title: "Second" }]
+  const client = { listCloudChats: async () => ({ chats, nextCursor: null }), async createCloudChat() { throw new Error("Unexpected create") } }
+  await using first = await sidebar(client, true)
+  await using second = await sidebar(client, true, null, { org: "org", scope: "member-b" })
+  const key = cloudRowKey("member-a", "ses_second")
+  const titles = (host: HTMLElement) => [...host.querySelectorAll('[data-session-row-layout]')].map(node => node.getAttribute("title"))
+  await first.settle()
+  await second.settle()
+  try {
+    await act(async () => { getState().togglePin(key); getState().markUnread(key) })
+    expect(titles(first.el)).toEqual(["Second", "First"])
+    expect(titles(second.el)).toEqual(["First", "Second"])
+    expect(first.button("Second")?.querySelector("[data-session-attention-indicator]")).not.toBeNull()
+    expect(second.button("Second")?.querySelector("[data-session-attention-indicator]")).toBeNull()
+    await first.click("Second")
+    expect(getState().unreadIds).not.toContain(key)
+    expect(getState().pinnedIds).toContain(key)
+  } finally {
+    await act(async () => { if (getState().pinnedIds.includes(key)) getState().togglePin(key); getState().clearUnread(key) })
+  }
+})
+
+test("the initial list shows the Desktop activity indicator before the empty state invites creation", async () => {
   const page = Promise.withResolvers<Awaited<ReturnType<DenClient["listCloudChats"]>>>()
   await using ui = await sidebar({
     listCloudChats: () => page.promise,
     async createCloudChat() { throw new Error("Unexpected create") },
   }, true)
-  expect(ui.el.querySelector('[aria-label="Loading chats"]')?.getAttribute("aria-busy")).toBe("true")
-  expect(ui.el.querySelectorAll('[data-sidebar="menu-skeleton"]')).toHaveLength(3)
+  expect(ui.el.querySelector('[data-sidebar="menu"][aria-label="Loading chats"]')?.getAttribute("aria-busy")).toBe("true")
+  expect(ui.el.querySelectorAll('[data-session-loading-indicator]')).toHaveLength(1)
+  expect(ui.el.querySelector('[data-sidebar="menu-skeleton"]')).toBeNull()
   expect(ui.el.textContent).not.toContain("No Cloud chats yet.")
   page.resolve({ chats: [], nextCursor: null })
   await ui.settle()

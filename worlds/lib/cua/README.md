@@ -22,6 +22,22 @@ Click the destination field inside noVNC and press **Cmd+V** on macOS or **Ctrl+
 
 To run the clipboard integration test, stream `.devcontainer/novnc/test-clipboard.mjs` to the provisioned guest as the unprivileged `world` user and run it with Node there. It launches separate X displays for the browser client and the target and validates consecutive pastes through noVNC, including a simulated Mac modifier. It does not target the live desktop.
 
+## Compare Desktop and Cloud chats
+
+`--chat-parity` requires `preview-full --seed workspace` and at least 35 GiB free on the Cua host's data volume. From the repo root, set `PARITY_SHA` to a trusted commit that includes the parity mode:
+
+```sh
+PARITY_SHA='replace-with-full-commit-sha'
+pnpm world up preview-full --place cua --source "sha:$PARITY_SHA" --stage chat-parity --seed workspace --detach -- --chat-parity
+pnpm world outputs preview-full --stage chat-parity
+```
+
+Open `preview`. Electron and Chromium use a disposable account, isolated Den and an offline model. After the independent local and Cloud smoke tests, both windows open the same Cloud chat. The proof sends a turn from each window, checks that the other receives both the user message and reply without a reload, and compares their native IDs. The `sync` result and peer arrival times are in `state.json`. The last prompt, `Stream the parity sample`, checks that both Desktop and Web show partial prose before rendering the final reply exactly once with the same native message ID. Inspect `checks.streaming` separately from `checks.sync`. Drafts and local workspace sessions stay separate.
+
+The guest's `/run/world/chat-parity/state.json` reports the Desktop and Web checks separately as `passed` or `not verified`, and reports whether `/dev/kvm` was accessible. Neither a signed-in VM nor a passing echo check proves Computer execution. No KVM means the guest hardware check is blocked; KVM present means execution is still unverified. The World does not authorize the host's folders or test native remote-session routing. Use the [separate `--computers` proof](../../../docs/features/cloud-chats/README.md#verify-execution-on-two-computers) for approved shared-folder reads.
+
+When finished, run `pnpm world down preview-full --stage chat-parity` from the same checkout and with the same Cua host settings.
+
 ## World options
 
 | World | Source and options |

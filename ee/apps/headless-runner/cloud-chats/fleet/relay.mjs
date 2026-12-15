@@ -4,7 +4,7 @@ import { pipeline } from "node:stream/promises"
 
 const routes = new Set([
   "GET /computers", "POST /execute",
-  "GET /catalog", "GET /context", "POST /skills", "POST /mcp",
+  "GET /catalog", "GET /context", "POST /skills", "POST /mcp", "POST /changed",
   "POST /chat/completions", "POST /responses", "POST /messages", "POST /generate",
 ])
 const prefix = "/v1/internal/cloud-chats"

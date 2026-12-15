@@ -1,6 +1,5 @@
 /** @jsxImportSource react */
 import { useEffect, type ReactNode } from "react";
-import { useLocation } from "react-router";
 
 import { Toaster } from "@/components/ui/sonner";
 
@@ -31,7 +30,7 @@ import { startDebugLogger, stopDebugLogger } from "./debug-logger";
 import { resolveOpenworkConnection } from "./openwork-connection";
 import { ReloadCoordinatorProvider } from "./reload-coordinator";
 import { LinkOpenDialog } from "./link-open-dialog";
-import { cloudChatWebLocation } from "./cloud-chat-web";
+import { ShellConfigProvider } from "./shell-config";
 
 export function resolveDefaultServerUrl(): string {
   if (isDesktopRuntime()) return "http://127.0.0.1:4096";
@@ -79,49 +78,42 @@ function FileActionFeatureProvider({ children }: AppProvidersProps) {
   );
 }
 
-export function EnterpriseAwareAppProviders({ children }: AppProvidersProps) {
+export type AppRuntime = "workspace" | "durable";
+
+function MemberAppProviders({ children }: AppProvidersProps) {
+  return (
+    <LocalProvider>
+      <ShellConfigProvider>{children}</ShellConfigProvider>
+      <Toaster />
+    </LocalProvider>
+  );
+}
+
+function WorkspaceBridges({ children }: AppProvidersProps) {
   return (
     <>
-      <DesktopRuntimeBoot />
-      <ConnectLinkProvider>
-        <DesktopConfigProvider>
-          <BrandThemeProvider>
-            <RestrictionNoticeProvider>
-              <LocalProvider>
-                <RunnerBridge />
-                <GlobalQueueDrainerBridge />
-                <AutoRejectedTurnRecoveryBridge />
-                <FreeAutoAnalyticsBridge />
-                <KeepAwakeBridge />
-                <ReloadCoordinatorProvider><FileActionFeatureProvider>{children}</FileActionFeatureProvider></ReloadCoordinatorProvider>
-                <LinkOpenDialog />
-                <Toaster />
-              </LocalProvider>
-            </RestrictionNoticeProvider>
-          </BrandThemeProvider>
-        </DesktopConfigProvider>
-      </ConnectLinkProvider>
+      <RunnerBridge />
+      <GlobalQueueDrainerBridge />
+      <AutoRejectedTurnRecoveryBridge />
+      <FreeAutoAnalyticsBridge />
+      <KeepAwakeBridge />
+      <ReloadCoordinatorProvider><FileActionFeatureProvider>{children}</FileActionFeatureProvider></ReloadCoordinatorProvider>
+      <LinkOpenDialog />
     </>
   );
 }
 
-export function AppProviders({ children }: AppProvidersProps) {
-  const location = useLocation();
-  if (cloudChatWebLocation(location)) {
-    return (
-      <BootStateProvider>
-        <DenAuthProvider>
-          <DesktopConfigProvider>
-            <LocalProvider>
-              {children}
-              <Toaster />
-            </LocalProvider>
-          </DesktopConfigProvider>
-        </DenAuthProvider>
-      </BootStateProvider>
-    );
-  }
-  return <WorkspaceAppProviders>{children}</WorkspaceAppProviders>;
+export function AppProviders({ children, runtime }: AppProvidersProps & { runtime: AppRuntime }) {
+  const workspace = runtime === "workspace";
+  const app = <MemberAppProviders>{workspace ? <WorkspaceBridges>{children}</WorkspaceBridges> : children}</MemberAppProviders>;
+  const configured = <DesktopConfigProvider>{workspace ? (
+    <BrandThemeProvider><RestrictionNoticeProvider>{app}</RestrictionNoticeProvider></BrandThemeProvider>
+  ) : app}</DesktopConfigProvider>;
+  const member = <DenAuthProvider>{workspace ? <>
+    <DesktopRuntimeBoot />
+    <ConnectLinkProvider>{configured}</ConnectLinkProvider>
+  </> : configured}</DenAuthProvider>;
+  return <BootStateProvider>{workspace ? <WorkspaceAppProviders>{member}</WorkspaceAppProviders> : member}</BootStateProvider>;
 }
 
 function WorkspaceAppProviders({ children }: AppProvidersProps) {
@@ -138,14 +130,8 @@ function WorkspaceAppProviders({ children }: AppProvidersProps) {
 
   const defaultUrl = resolveDefaultServerUrl();
   return (
-    <BootStateProvider>
-      <ServerProvider defaultUrl={defaultUrl}>
-        <ArchitectureMismatchGate>
-          <DenAuthProvider>
-            <EnterpriseAwareAppProviders>{children}</EnterpriseAwareAppProviders>
-          </DenAuthProvider>
-        </ArchitectureMismatchGate>
-      </ServerProvider>
-    </BootStateProvider>
+    <ServerProvider defaultUrl={defaultUrl}>
+      <ArchitectureMismatchGate>{children}</ArchitectureMismatchGate>
+    </ServerProvider>
   );
 }

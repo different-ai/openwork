@@ -1,11 +1,11 @@
 import { lazy, Suspense } from "react";
-import { Skeleton } from "@/components/ui/skeleton";
+import { SessionDotMatrixLoader } from "../sidebar/session-dot-matrix-loader";
 import type { NewTaskComposerProps } from "./new-task-composer";
 
 const Composer = lazy(async () => ({ default: (await import("./new-task-composer")).NewTaskComposer }));
 
 export function CloudTaskComposer(props: NewTaskComposerProps) {
-  return <Suspense fallback={<Skeleton className="h-32 w-full rounded-[18px]" aria-label="Loading composer" />}>
+  return <Suspense fallback={<div className="flex h-32 w-full items-center justify-center"><SessionDotMatrixLoader label="Loading composer" /></div>}>
     <Composer {...props} />
   </Suspense>;
 }

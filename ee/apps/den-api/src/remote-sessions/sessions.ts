@@ -145,6 +145,7 @@ export function memberSessionComputers(
     label: computerLabel(computer),
     platform: computer.platform,
     online: computerOnline(computer, now),
+    ...(computer.registered ? { registered: true } : {}),
     lastSeenAt: sessionTimestampIso(computer.lastSeenAt),
     ...sessionAccessOf(computer, policy),
     sessionsUpdatedAt: sessionTimestampIso(computer.sessionsUpdatedAt),

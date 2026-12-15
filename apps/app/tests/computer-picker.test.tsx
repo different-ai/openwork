@@ -137,7 +137,7 @@ async function mount(overrides: Partial<ComputerPickerProps> = {}) {
 test("the trigger names the selected computer and the menu shows only available computers and recent offline ones", async () => {
   const { trigger, open, onOpenChange } = await mount();
   expect(trigger.tagName).toBe("BUTTON");
-  expect(trigger.textContent).toBe("");
+  expect(trigger.textContent).toBe("Studio Mac");
   expect(trigger.getAttribute("aria-label")).toBe("Where this chat runs: Studio Mac");
   expect(trigger.dataset.computerSelected).toBe("studio");
   expect(trigger.querySelector(".lucide-laptop")).not.toBeNull();
@@ -201,6 +201,52 @@ test.each([
   expect(element(`.${dotClass}`, trigger).getAttribute("aria-hidden")).toBe("true");
   await act(async () => { trigger.dispatchEvent(new MouseEvent("mouseenter")); });
   expect(element('[data-slot="tooltip-content"]').textContent).toBe(`Runs on this computer · ${status}`);
+});
+
+test("a Cloud picker keeps the long machine name and offline status discoverable on narrow screens", async () => {
+  const label = "Travel MacBook with the shared build and evaluation workspace";
+  const { trigger } = await mount({
+    computers: [{ ...travel, name: label }], selectedId: travel.id,
+    unbound: { label, status: "Offline" },
+  });
+  const name = element("span.truncate", trigger);
+  expect(name.textContent).toBe(label);
+  expect(name.classList.contains("min-w-0")).toBe(true);
+  expect(name.classList.contains("max-sm:sr-only")).toBe(false);
+  expect(trigger.getAttribute("aria-label")).toBe("Choose computer");
+  expect(trigger.getAttribute("aria-description")).toBe(`${label}. Offline`);
+  const icon = element(".lucide-laptop", trigger);
+  expect(element(".bg-amber-9", icon.parentElement!).getAttribute("aria-hidden")).toBe("true");
+  await act(async () => { trigger.dispatchEvent(new MouseEvent("mouseenter")); });
+  expect(element('[data-slot="tooltip-content"]').textContent).toBe(`Runs on ${label} · Offline`);
+  await act(async () => { trigger.dispatchEvent(new MouseEvent("mouseleave")); });
+});
+
+test("the Cloud picker opens from the keyboard and Escape restores trigger focus", async () => {
+  const { trigger, onSelect } = await mount({ unbound: { label: "Studio Mac" } });
+  await act(async () => { trigger.focus(); });
+  await press(trigger, "ArrowDown");
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  expect(menu().contains(document.activeElement)).toBe(true);
+  await press(document.activeElement!, "Escape");
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(trigger);
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+test("Cloud setup rows expose why they cannot be selected", async () => {
+  const { open, onSelect } = await mount({
+    computers: computers.filter(({ id }) => id === "studio" || id === "remote-source"),
+    unbound: { label: "Studio Mac" },
+  });
+  await open();
+  const row = option("remote-source");
+  expect(accessibleName(row)).toBe("Office Mac Not allowed");
+  expect(row.getAttribute("aria-description")).toContain("Office Mac");
+  expect(row.getAttribute("aria-disabled")).toBe("true");
+  await act(async () => { row.focus(); });
+  await press(row, "Enter");
+  expect(onSelect).not.toHaveBeenCalled();
 });
 
 test("hovering the trigger only shows the tooltip when the menu is closed", async () => {

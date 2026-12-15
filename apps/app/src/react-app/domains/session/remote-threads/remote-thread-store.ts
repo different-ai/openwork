@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react"
 import { denSettingsChangedEvent } from "@/app/lib/den-session-events"
+import { getVerifiedDenIdentity, subscribeVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context"
 import type { DynamicToolUIPart } from "ai"
 import { create } from "zustand"
 import { useShallow } from "zustand/react/shallow"
@@ -136,7 +137,7 @@ export function remoteThreadNeedsStatus(entry: RemoteThreadEntry, organizationId
   if (entry.start.cloudChat && (entry.viewers === 0 || !("sessionId" in entry.start.ref))) return false
   if (entry.viewers === 0 && now >= remoteThreadPollingDeadline(entry)) return false
   if (!entry.status || entry.stale) return true
-  if (entry.viewers > 0 && entry.version === null) return true
+  if (entry.viewers > 0 && (entry.version === null || (entry.start.cloudChat && entry.status.state === "idle"))) return true
   if (!settled(entry)) return true
   return entry.followedUpAt !== null && now - entry.followedUpAt < FOLLOW_UP_GRACE_MS
 }
@@ -657,6 +658,15 @@ async function followStream() {
 function listen() {
   if (listening || typeof window === "undefined") return
   listening = true
+  let identity = getVerifiedDenIdentity()
+  subscribeVerifiedDenIdentity(() => {
+    const previous = identity
+    identity = getVerifiedDenIdentity()
+    if (!previous || previous === identity) return
+    abortStatusChecks()
+    streamController?.abort()
+    useRemoteThreadStore.getState().clearAll()
+  })
   const onChange = () => {
     if (!canCall()) {
       abortStatusChecks()

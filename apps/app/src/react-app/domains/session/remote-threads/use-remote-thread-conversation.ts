@@ -7,6 +7,8 @@ import { t } from "@/i18n"
 import { latestUserMessageId, type RemoteReadOutcome, type RemoteTranscriptPage } from "@/lib/remote-session-thread"
 import { CLOUD_OPEN_LIMIT, loadCloudChat } from "./cloud-chat-open"
 import { cloudChatEpoch, currentCloudChat, peekCloudChat, type CloudChatSnapshot } from "./cloud-chat-snapshots"
+import { mergeCloudLiveReply } from "./cloud-live-reply"
+import { useCloudLiveReply } from "./use-cloud-live-reply"
 import { remoteTranscriptToUIMessages } from "@/lib/remote-transcript-messages"
 import { readRemoteThread, REMOTE_THREAD_PAGE_SIZE, sendRemoteFollowUp, stopRemoteThread } from "./remote-thread-actions"
 import {
@@ -34,7 +36,7 @@ const RECENT_CLOUD_SNAPSHOT_MS = 1_000
 const CLOUD_UNAVAILABLE = { kind: "error", code: "cloud_unavailable", message: "This chat isn’t available.", retryable: false } satisfies RemoteReadOutcome
 const CLOUD_STATUS_DENIALS = new Set(["unknown_session", "session_access_denied", "openwork_web_access_required", "feature_disabled"])
 const LIVE_FALLBACK_POLL_MS = 10_000
-const CLOUD_IDLE_STATUS_POLL_MS = 15_000
+const CLOUD_EVENT_GAP_MS = 100
 const RETRY_BASE_MS = 2_000
 const RETRY_MAX_MS = 15_000
 const MAX_AUTO_RETRIES = 6
@@ -80,6 +82,11 @@ function canAutoRetry(): boolean {
   return typeof navigator === "undefined" || navigator.onLine !== false
 }
 
+function terminalCloudVersion(entry: RemoteThreadEntry): string | undefined {
+  const status = entry.status
+  if (entry.start.cloudChat && (status?.state === "idle" || status?.state === "error")) return status.version
+}
+
 export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?: {
   expectedBindingRevision: string | null | undefined
   refreshBinding?: () => Promise<unknown>
@@ -112,7 +119,9 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
   const initialCloudRead = useRef(fetched ? { at: fetched.at, statusVersion: entry.status?.version, activeSince: entry.activeSince, count: fetched.page.messageCount } : null)
   const draftSessionId = remoteSessionRouteId(entry.start.key)
   const [now, setNow] = useState(() => Date.now())
-  const [stoppedHere, setStoppedHere] = useState(false)
+  const turnStartedAt = cloudChat ? entry.activeSince ?? entry.firstSeenAt : entry.firstSeenAt
+  const [stoppedTurn, setStoppedTurn] = useState<number | null>(null)
+  const stoppedHere = stoppedTurn === turnStartedAt
   const view = remoteThreadView(entry.start, entry, now, stoppedHere)
   const useTail = liveSyncEnabled || entry.answerAttempt?.failure?.code === "stale_request"
   const streamedTail = useRemoteThreadTail(useTail ? entry.start.key : null)
@@ -143,7 +152,7 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
   const [actionError, setActionError] = useState<string | null>(null)
   const latest = useRef({ entry, limit, liveSyncEnabled, selection, started: view.started, cloudAddress, renderedAccount, accountMatches })
   latest.current = { entry, limit, liveSyncEnabled, selection, started: view.started, cloudAddress, renderedAccount, accountMatches }
-  const reads = useRef<{ inflight: AbortController | null; again: boolean; hasPage: boolean; lastAt: number; mounted: boolean; timer?: number; retryCount: number }>({
+  const reads = useRef<{ inflight: AbortController | null; again: boolean; hasPage: boolean; lastAt: number; mounted: boolean; timer?: number; retryCount: number; terminalCloudVersion?: string }>({
     inflight: null,
     again: false,
     hasPage: page !== null,
@@ -209,7 +218,10 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
       }
       state.hasPage = outcome.kind === "page"
       if (outcome.kind === "page") {
-        if (cloud) setReadDenied(false)
+        if (verified) {
+          setReadDenied(false)
+          state.terminalCloudVersion = terminalCloudVersion(currentEntry)
+        }
         state.retryCount = 0
         const fetchedAt = Date.now()
         setFetched({ page: outcome.page, at: fetchedAt })
@@ -247,7 +259,8 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
             const current = latest.current
             const currentTail = useRemoteThreadStore.getState().tailsByKey[current.entry.start.key] ?? null
             if (!current.liveSyncEnabled || remoteTailIsStale(current.entry, currentTail)) {
-              state.timer = window.setTimeout(() => void read(current.liveSyncEnabled), Math.max(0, state.lastAt + READ_GAP_MS - Date.now()))
+              const gap = current.entry.start.cloudChat ? CLOUD_EVENT_GAP_MS : READ_GAP_MS
+              state.timer = window.setTimeout(() => void read(current.liveSyncEnabled), Math.max(0, state.lastAt + gap - Date.now()))
             }
           } else if (retryDelayMs !== null && canAutoRetry()) {
             state.timer = window.setTimeout(() => void read(), retryDelayMs)
@@ -284,7 +297,8 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
       if (Date.now() - lastReconnectAt < READ_GAP_MS) return
       lastReconnectAt = Date.now()
       wakeIdleStatus()
-      if (state.hasPage && latest.current.entry.status?.state !== "running") return
+      const current = latest.current.entry
+      if (state.hasPage && current.status?.state !== "running" && terminalCloudVersion(current) === state.terminalCloudVersion) return
       reconnectTimer = window.setTimeout(() => {
         if (!canAutoRetry() || (state.inflight && !state.inflight.signal.aborted) || Date.now() - state.lastAt < READ_GAP_MS) return
         state.retryCount = 0
@@ -295,7 +309,9 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
       window.addEventListener("online", reconnect)
       window.addEventListener("offline", reconnect)
       document.addEventListener("visibilitychange", reconnect)
-      statusTimer = window.setInterval(wakeIdleStatus, CLOUD_IDLE_STATUS_POLL_MS)
+      statusTimer = window.setInterval(() => {
+        if (Date.now() - (latest.current.entry.checkedAt ?? 0) >= 30_000) wakeIdleStatus()
+      }, 30_000)
       liveTimer = window.setInterval(() => {
         if (latest.current.entry.status?.state !== "running" || !canAutoRetry() || state.inflight) return
         if (Date.now() - state.lastAt >= LIVE_FALLBACK_POLL_MS) void read(true)
@@ -337,7 +353,7 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
           if (address && peekCloudChat(address)) return
         }
         if (canAutoRetry()) void read(true)
-      }, Math.max(0, state.lastAt + READ_GAP_MS - Date.now()))
+      }, Math.max(0, state.lastAt + CLOUD_EVENT_GAP_MS - Date.now()))
       return () => window.clearTimeout(timer)
     }
     if (liveSyncEnabled) {
@@ -369,9 +385,13 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
 
   const transcript = activePage?.messages ?? []
   const running = view.state === "running"
+  const liveReply = useCloudLiveReply({
+    entry, address: cloudAddress, account: renderedAccount,
+    enabled: running && !cloudUnavailable && !readError && !stopping && !stoppedHere,
+  })
   const prompt = entry.start.prompt?.trim() ?? ""
   const { activeSince } = entry
-  const messages = useMemo(() => {
+  const projectedMessages = useMemo(() => {
     if (cloudUnavailable) return []
     const options = { running: running || view.waitingFor !== null, cloudSessionId }
     const shown = activePage ? remoteTranscriptToUIMessages(activePage.messages, options) : []
@@ -383,6 +403,7 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
         : [userTurn(id, text, createdAt)]),
     ]
   }, [activePage, running, view.waitingFor, entry.start.key, prompt, sent, cloudChat, activeSince, cloudSessionId, cloudUnavailable])
+  const messages = useMemo(() => mergeCloudLiveReply(projectedMessages, liveReply), [projectedMessages, liveReply])
 
   useLayoutEffect(() => {
     const element = scroller.current
@@ -470,7 +491,7 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
     const failure = await stopRemoteThread(entry, userId)
     setStopping(false)
     if (failure) setActionError(failure.message)
-    else setStoppedHere(true)
+    else setStoppedTurn(turnStartedAt)
     if (cloudChat) void read(true)
   }
 

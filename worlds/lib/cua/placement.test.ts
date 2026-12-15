@@ -9,7 +9,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readWorldSupport, assertWorldSupport } from "../../../packages/world/src/support.ts";
 import { WORLD_GUIDES } from "../../../packages/world/src/catalog.ts";
-import { hostCommand, VM_NAME, reapCua } from "./host.ts";
+import { hostCommand, VM_NAME, reapCua, requireParityHeadroom } from "./host.ts";
+
+test("chat parity refuses a full or unrecognized host volume before VM creation", () => {
+  assert.throws(() => requireParityHeadroom("/dev/test 500000000 495000000 5000000 99% /System/Volumes/Data"));
+  assert.throws(() => requireParityHeadroom(""));
+  assert.throws(() => requireParityHeadroom("filesystem unavailable"));
+  requireParityHeadroom("/dev/test 500000000 450000000 50000000 90% /System/Volumes/Data");
+});
 import { devPath } from "./source.ts";
 import { options } from "./run.ts";
 import { fileURLToPath } from "node:url";
@@ -52,6 +59,16 @@ test("feature shortcut requires a seeded disposable Den and leaves the guest CLI
   assert.throws(() => options("preview-full", args, {}));
   assert.throws(() => options("preview-desktop", args, env));
   assert.throws(() => options("live-desktop", [], env));
+});
+test("chat parity is limited to a seeded full World and does not implicitly enable all features", () => {
+  const env = { OPENWORK_WORLD_SEEDS: '[{"name":"workspace"}]' };
+  const parity = options("preview-full", ["--chat-parity", "--lifetime", "240"], env);
+  assert.equal(parity.parity, true);
+  assert.equal(parity.flags, false);
+  assert.equal(parity.minutes, 240);
+  assert.throws(() => options("preview-den", ["--chat-parity"], env));
+  assert.throws(() => options("preview-full", ["--chat-parity"]));
+  assert.throws(() => options("preview-full", ["--chat-parity", "--chat-parity"], env));
 });
 test("host and VM identity stay bounded; guest data never becomes a host command", async () => {
   assert.throws(() => hostCommand([], undefined, "-V"));

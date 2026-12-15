@@ -44,17 +44,23 @@ async function enableFeatures(den) {
 }
 
 async function main() {
-  const [name, scenario, flags] = process.argv.slice(2);
+  const [name, scenario, ...args] = process.argv.slice(2);
+  const all = args.includes("--all-features");
+  const parity = args.includes("--chat-parity");
+  if (parity && (name !== "preview-full" || scenario !== "workspace")) throw new Error("Invalid chat parity scenario");
   if (!["preview-full", "preview-den"].includes(name) || !["team", "workspace", "restricted"].includes(scenario))
     throw new Error("Expected a seeded Den scenario");
   await using stack = new AsyncDisposableStack();
   const place = resolvePlace();
   if (place.kind !== "local" || process.env.OPENWORK_EVAL_DEN_API_URL)
     throw new Error("Cua guest requires an isolated local Den");
-  if (flags === "--all-features") process.env.DEN_DEPLOYMENT = "cloud";
-  const { den, outputs } = await bootDenPreview(stack, place, "den", scenario);
+  if (all || parity) process.env.DEN_DEPLOYMENT = "cloud";
+  const pair = parity ? await (await import("./lib/cua/chat-parity.mjs")).preparePair(stack) : null;
+  const { den, outputs } = await bootDenPreview(stack, place, "den", scenario, pair?.settings);
+  if (pair) await pair.start(den);
   if (name === "preview-full") {
-    // A cold enterprise desktop has no workspace client until its organization is resolved.
+    const path = "/home/world/Project";
+    await mkdir(path, { recursive: true });
     const desktop = stack.use(
       await app({
         den,
@@ -62,26 +68,25 @@ async function main() {
         as: "admin",
         enterpriseActivated: true,
         workspace: false,
-        env: { VITE_DISABLE_OPENWORK_MODELS: "0", OPENWORK_AUTOMATION_RUNNER: "on" },
+        env: { VITE_DISABLE_OPENWORK_MODELS: "0", OPENWORK_AUTOMATION_RUNNER: "on", ...pair?.desktopEnv },
       }),
     );
-    const path = "/home/world/Project";
-    await mkdir(path, { recursive: true });
     // Let the organization's first route and local server settle before submitting a folder.
     const { waitFor } = await import("../evals/packages/behaviors/src/desktop.ts");
     await waitFor(desktop, () => {
       const text = document.body.innerText;
       return location.hash.includes("/onboarding") || (text.includes("Preview owner") && text.includes("What do you need done?"));
     }, { timeoutMs: 90000, label: "signed-in preview owner" });
-    await createAndSelectWorkspace(desktop, { path });
+    const workspaceId = pair?.workspaceId || (await createAndSelectWorkspace(desktop, { path })).workspaceId;
     outputs.cdp = secret(desktop.handle.cdpUrl);
-    if (flags === "--all-features") {
+    if (all) {
       outputs.features = await enableFeatures(den);
       await desktop.client.send("Page.reload", { ignoreCache: true });
-      await waitFor(desktop, () => document.body.innerText.includes("Preview owner") && document.body.innerText.includes("Project"),
+      await waitFor(desktop, () => document.body.innerText.includes("Preview owner") && document.body.innerText.includes("What do you need done?"),
         { timeoutMs: 90000, label: "signed-in desktop after feature refresh" });
     }
-  } else if (flags === "--all-features") outputs.features = await enableFeatures(den);
+    if (pair) await pair.open(desktop, workspaceId, outputs);
+  } else if (all) outputs.features = await enableFeatures(den);
   await hold({ name, outputs });
 }
 await main();

@@ -40,7 +40,7 @@ function body(result, action) {
 }
 
 async function seedChat({ request }, label) {
-  const title = `Timing chat ${label}`
+  const title = process.argv.includes('--sidebar') ? (label === 'A' ? 'Quarterly planning' : 'Customer interview notes') : `Timing chat ${label}`
   const sessionId = id('ses')
   const messageId = id('msg')
   const marker = `BenchReply${label}${randomUUID().replaceAll('-', '').slice(0, 12)}`
@@ -92,7 +92,7 @@ async function readFixtureReceipt(runDirectory, webOrigin) {
 }
 
 async function runFixture() {
-  requireThat(process.argv.length === 2 && process.cwd().endsWith('/apps/server'), 'Run the fixture launcher from the checkout’s apps/server directory.')
+  requireThat((process.argv.length === 2 || (process.argv.length === 3 && ['--computers', '--sidebar'].includes(process.argv[2]))) && process.cwd().endsWith('/apps/server'), 'Run the fixture launcher from the checkout’s apps/server directory.')
   requireThat(!process.env.OPENWORK_CHAT_MODEL_URL?.trim() && !process.env.OPENWORK_CHAT_MODEL_ID?.trim(),
     'Unset external model overrides to use the offline test model.')
   const repo = resolve(process.cwd(), '../..')
@@ -101,9 +101,23 @@ async function runFixture() {
   stage = 'boot isolated fixture'
   const { startLocalCloud } = await import(join(repo, 'ee/apps/headless-runner/cloud-chats/local.mjs'))
   const production = process.env.BENCH_PRODUCTION !== '0'
+  const evidenceDir = process.env.OPENWORK_COMPUTER_EVIDENCE_DIR
   const cloud = await startLocalCloud({ web: production ? 'production' : true })
-  try {
+  await using runners = new AsyncDisposableStack()
+  runners.defer(() => cloud.close())
+  const computers = []
+  {
     requireThat(cloud.modelId === 'local-test', 'Expected the bundled offline test model.')
+    if (process.argv.includes('--computers')) {
+      stage = 'register two disposable computers'
+      const { startRegisteredTestComputer } = await import('./local-registered.mjs')
+      for (const name of ['Test notebook', 'Test workstation']) {
+        const note = `receipt-${randomUUID()}`
+        const runner = await startRegisteredTestComputer({ ...cloud, root: cloud.runDirectory, consent: true, name, note })
+        runners.defer(() => runner.close())
+        computers.push({ id: runner.id, label: runner.label, note })
+      }
+    }
     const webOrigin = fixtureOrigin(cloud.web.url)
     stage = 'seed two assistant replies through local Den'
     const chats = []
@@ -111,7 +125,7 @@ async function runFixture() {
     stage = 'run the plain Node Chrome/CDP child'
     // Only the fresh run directory and synthetic chat selectors cross the pipe;
     // the disposable password never travels in argv, env, or output.
-    const child = spawn(process.execPath, ['--conditions=development', '--experimental-transform-types', file, '--cdp-child'], {
+    const child = spawn(process.execPath, ['--conditions=development', '--experimental-transform-types', file, '--cdp-child', ...process.argv.slice(2)], {
       stdio: ['pipe', 'inherit', 'inherit'],
       env: Object.fromEntries(['HOME', 'USER', 'LOGNAME', 'PATH', 'TMPDIR', 'LANG', 'LC_ALL']
         .filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]])),
@@ -119,7 +133,7 @@ async function runFixture() {
     const exit = once(child, 'exit')
     const sent = new Promise((done, reject) => {
       child.stdin.once('error', reject)
-      child.stdin.end(JSON.stringify({ repo, chrome, runDirectory: cloud.runDirectory, webOrigin, chats, production }), done)
+      child.stdin.end(JSON.stringify({ repo, chrome, runDirectory: cloud.runDirectory, webOrigin, chats, production, computers, evidenceDir }), done)
     })
     const stop = () => child.kill('SIGTERM')
     process.once('SIGINT', stop)
@@ -131,8 +145,6 @@ async function runFixture() {
       process.off('SIGINT', stop)
       process.off('SIGTERM', stop)
     }
-  } finally {
-    await cloud.close()
   }
 }
 
@@ -225,7 +237,7 @@ async function runBrowser() {
     input += chunk
     requireThat(input.length < 4096, 'Fixture setup is larger than expected.')
   }
-  const { repo, chrome, runDirectory, webOrigin, chats, production } = JSON.parse(input)
+  const { repo, chrome, runDirectory, webOrigin, chats, production, computers, evidenceDir } = JSON.parse(input)
   const signIn = await readFixtureReceipt(runDirectory, fixtureOrigin(webOrigin))
   const cdp = join(repo, 'evals/packages/cdp/src')
   const [{ browserScript }, { evaluate }, { clickTarget, typeText }, { attachSurface }] = await Promise.all([
@@ -284,6 +296,20 @@ async function runBrowser() {
         .some((button) => button.title === title && button.getClientRects().length > 0))
     }, signIn.web, chats.map((chat) => chat.title)).catch(() => false))
     const chromeVersion = (await client.send('Browser.getVersion')).product
+    if (process.argv.includes('--sidebar')) {
+      stage = 'verify shared session sidebar'
+      const { checkSidebar } = await import('./bench-sidebar.mjs')
+      const input = await import(join(cdp, 'input.ts'))
+      await checkSidebar({ surface, chats, probe, input, waitFor, dispatch, requireThat, evidenceDir })
+      return
+    }
+    if (computers.length) {
+      stage = 'verify selected machines from the top bar'
+      const { checkComputers } = await import('./bench-computers.mjs')
+      const input = await import(join(cdp, 'input.ts'))
+      await checkComputers({ surface, computers, probe, input, waitFor, dispatch, requireThat, evidenceDir })
+      return
+    }
 
     const sample = async (chat) => {
       // No intentional hover dwell: first visit starts from outside the sidebar,

@@ -241,6 +241,31 @@ test("a registered binding refuses changed or revoked grants and never falls bac
   assert.ok(operations.every(({ path }) => path.startsWith(`${denPath}/`)))
 })
 
+test("a registered dispatch denial is replayed without retrying or switching to another online registered Computer", async t => {
+  const { store, select, den, operations, open } = fixture(t, { ...env, ...denEnv })
+  den.computers.push({
+    ...den.computers[0], id: "rdv_00000000000000000000000002", folder: `/shared/${"b".repeat(64)}`,
+  })
+  const binding = await select(registeredId)
+  operations.length = 0
+
+  const execute = den.execute
+  const denial = { ...notAllowed, message: "Grant was revoked at dispatch" }
+  den.execute = () => Response.json({ code: denial.code, message: denial.message }, { status: denial.status })
+  await assert.rejects(store.run(session, binding.revision, call, undefined, "denied-once"), denial)
+  den.execute = execute
+  await assert.rejects(open().run(session, binding.revision, call, undefined, "denied-once"), denial)
+
+  assert.deepEqual(await open().get(session), binding)
+  assert.deepEqual(operations.map(({ path, method, body }) => ({ path, method, body })), [
+    { path: `${denPath}/computers`, method: "GET", body: undefined },
+    { path: `${denPath}/execute`, method: "POST", body: {
+      sessionId: session, computerId: registeredId, revision: binding.revision, call, callId: "denied-once", folder: registeredFolder,
+    } },
+    { path: `${denPath}/computers`, method: "GET", body: undefined },
+  ])
+})
+
 test("only Den can supply registered targets and its credentials are never routed to a non-loopback origin", async t => {
   const { bridge, den, store, operations, open } = fixture(t, { ...env, ...denEnv })
   await assert.rejects(open({ ...denEnv, OPENWORK_CHAT_DEN_URL: "http://127.0.0.1@192.0.2.1" }).list(), { status: 503 })

@@ -23,8 +23,10 @@ const toastError = mock((_message: string) => {});
 const toast = Object.assign(mock((_message: string) => {}), { error: toastError });
 mock.module("../src/components/ui/sonner", () => ({ toast }));
 
-const { ComputerHeaderProvider, SessionHeaderComputerSlot, SessionHeaderComputerPicker, useComputerHeaderFilled } =
+const { ComputerHeaderProvider, SessionHeaderComputerSlot, SessionHeaderComputerPicker, SessionHeaderComputerContent, useComputerHeaderFilled } =
   await import("../src/react-app/domains/session/surface/composer/session-computer-header");
+const { CloudComputerControl } = await import("../src/react-app/domains/session/surface/composer/cloud-computer-control");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
 const disposers: Array<() => void> = [];
 afterEach(async () => {
@@ -126,15 +128,21 @@ type SceneProps = {
   workspaceId?: string;
   withSlot?: boolean;
   target?: SessionComputerTarget;
+  computerContent?: ReactNode;
 };
 
-function HeaderScene({ slot = "primary", connection, workspaceId, withSlot = true, target }: SceneProps) {
+function HeaderScene({ slot = "primary", connection, workspaceId, withSlot = true, target, computerContent }: SceneProps) {
   return (
-    <ComputerHeaderProvider slot={slot} connection={connection} workspaceId={workspaceId}>
+    <>
       <header>{withSlot ? <SessionHeaderComputerSlot slot={slot} /> : null}</header>
       <FilledProbe slot={slot} />
-      {target ? <section data-chat-surface={slot}><SessionHeaderComputerPicker target={target} /></section> : null}
-    </ComputerHeaderProvider>
+      <ComputerHeaderProvider slot={slot} connection={connection} workspaceId={workspaceId}>
+        <section data-chat-surface={slot}>
+          {target ? <SessionHeaderComputerPicker target={target} /> : null}
+          {computerContent !== undefined ? <SessionHeaderComputerContent>{computerContent}</SessionHeaderComputerContent> : null}
+        </section>
+      </ComputerHeaderProvider>
+    </>
   );
 }
 
@@ -239,6 +247,104 @@ test("primary and pane:a have independent pickers and removing one leaves the ot
   expect(document.querySelector(slotSelector("primary"))).toBeNull();
   expect(document.querySelectorAll(pickerSelector)).toHaveLength(1);
   expect(slotTrigger("pane:a")).toBe(paneTrigger);
+});
+
+test("header content fills a late slot and disposes when the slot or its children go away", async () => {
+  const render = mount();
+  const content = <button type="button" data-cloud-control="">Cloud computer</button>;
+  const selector = "[data-cloud-control]";
+  const filled = () => element('[data-filled-probe="primary"]').textContent;
+  await render(<HeaderScene withSlot={false} computerContent={content} />);
+  expect(filled()).toBe("false");
+  expect(document.querySelector(selector)).toBeNull();
+
+  await render(<HeaderScene computerContent={content} />);
+  const slot = element(slotSelector("primary"));
+  expect(filled()).toBe("true");
+  expect(element(selector, slot)).toBe(document.querySelector(selector));
+  expect(element('[data-chat-surface="primary"]').querySelector(selector)).toBeNull();
+
+  await render(<HeaderScene withSlot={false} computerContent={content} />);
+  expect(filled()).toBe("false");
+  expect(slot.childNodes).toHaveLength(0);
+  expect(document.querySelector(selector)).toBeNull();
+
+  await render(<HeaderScene computerContent={content} />);
+  const replacement = element(slotSelector("primary"));
+  expect(filled()).toBe("true");
+  expect(element(selector, replacement).textContent).toBe("Cloud computer");
+  await render(<HeaderScene computerContent={null} />);
+  expect(element(slotSelector("primary"))).toBe(replacement);
+  expect(replacement.childNodes).toHaveLength(0);
+  expect(filled()).toBe("false");
+});
+
+test("the primary header switches between local and cloud pickers without changing the panel picker", async () => {
+  const render = mount();
+  const cache = new QueryClient();
+  const localSelect = mock((_id: string) => {});
+  const cloudSelect = mock((_id: string) => {});
+  const panelSelect = mock((_id: string) => {});
+  const refreshCloud = mock(() => {});
+  const localTarget = makeTarget({ select: localSelect });
+  const panelTarget = makeTarget({ selectedId: laptop.id, select: panelSelect });
+  const cloudComputer = { id: "cloud-tower", label: "Cloud tower", online: true, folder: "/shared" };
+  const computers = [cloudComputer];
+  const client = { listCloudChatComputers: async () => ({ computers }) };
+  const cloudControl = <CloudComputerControl client={client} org="org" scope="member" computers={computers}
+    selectedId={cloudComputer.id} label={cloudComputer.label} loading={false} error={null} lockedReason={null}
+    pending={false} refresh={refreshCloud} onSelect={cloudSelect} reselect />;
+  const view = (cloud: boolean) => (
+    <QueryClientProvider client={cache}>
+      <HeaderScene target={cloud ? undefined : localTarget} computerContent={cloud ? cloudControl : undefined} />
+      <HeaderScene slot="panel:cloud-thread" target={panelTarget} />
+    </QueryClientProvider>
+  );
+  const filled = (slot: string) => element(`[data-filled-probe="${slot}"]`).textContent;
+  await render(view(false));
+  const slot = element(slotSelector("primary"));
+  const localTrigger = slotTrigger();
+  const panelTrigger = slotTrigger("panel:cloud-thread");
+  expect(localTrigger.dataset.computerSelected).toBe(studio.id);
+  expect(panelTrigger.dataset.computerSelected).toBe(laptop.id);
+
+  await render(view(true));
+  expect(element(slotSelector("primary"))).toBe(slot);
+  expect(localTrigger.isConnected).toBe(false);
+  expect(filled("primary")).toBe("true");
+  expect(filled("panel:cloud-thread")).toBe("true");
+  expect(slotTrigger("panel:cloud-thread")).toBe(panelTrigger);
+  expect(document.querySelectorAll(pickerSelector)).toHaveLength(2);
+  expect(element('[data-chat-surface="primary"]').querySelector(pickerSelector)).toBeNull();
+  const cloudTrigger = slotTrigger();
+  expect(cloudTrigger.dataset.computerSelected).toBe(cloudComputer.id);
+  expect(cloudTrigger.textContent).toContain(cloudComputer.label);
+  const cloudMenu = await openMenu(cloudTrigger);
+  expect(cloudMenu.querySelector(optionSelector(laptop.id))).toBeNull();
+  await click(element(optionSelector(cloudComputer.id), cloudMenu));
+  expect(cloudSelect).toHaveBeenCalledTimes(1);
+  expect(cloudSelect).toHaveBeenCalledWith(cloudComputer.id);
+  expect(refreshCloud).toHaveBeenCalledTimes(1);
+  expect(localSelect).not.toHaveBeenCalled();
+  expect(panelSelect).not.toHaveBeenCalled();
+
+  await openMenu(cloudTrigger);
+  await render(view(false));
+  expect(element(slotSelector("primary"))).toBe(slot);
+  expect(cloudTrigger.isConnected).toBe(false);
+  expect(document.querySelector(menuSelector)).toBeNull();
+  expect(filled("primary")).toBe("true");
+  expect(filled("panel:cloud-thread")).toBe("true");
+  expect(slotTrigger("panel:cloud-thread")).toBe(panelTrigger);
+  expect(document.querySelectorAll(pickerSelector)).toHaveLength(2);
+  expect(slotTrigger().dataset.computerSelected).toBe(studio.id);
+  const localMenu = await openMenu(slotTrigger());
+  expect(localMenu.querySelector(optionSelector(cloudComputer.id))).toBeNull();
+  await click(element(optionSelector(laptop.id), localMenu));
+  expect(localSelect).toHaveBeenCalledTimes(1);
+  expect(localSelect).toHaveBeenCalledWith(laptop.id);
+  expect(cloudSelect).toHaveBeenCalledTimes(1);
+  expect(panelSelect).not.toHaveBeenCalled();
 });
 
 test("opening refreshes once and choosing an enabled computer selects its id", async () => {

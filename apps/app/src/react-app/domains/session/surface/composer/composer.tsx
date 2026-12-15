@@ -120,6 +120,7 @@ type ComposerProps = {
   statusLabel: string;
   modelPickerOpen: boolean;
   cloudModelCatalog?: boolean;
+  registeredSession?: boolean;
   cloudConnectorFilter?: (connection: import("@/app/lib/den").DenExternalMcpConnection) => boolean;
   selectedModel: ModelRef;
   modelOptions?: readonly ModelOption[];
@@ -477,7 +478,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     if (!inlineSuggestions) setMentionOpen(false);
   };
   const nonDefaultAgents = useMemo(() => agents.filter(isNonDefaultAgent), [agents]);
-  const showAgentPicker = props.selectedAgent !== null;
+  const showAgentPicker = !props.registeredSession && props.selectedAgent !== null;
 
   useEffect(() => {
     setSlashOpen(slashOpenNext);
@@ -1852,7 +1853,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                     event.currentTarget.value = "";
                   }}
                 />
-                <ComposerPlusMenu
+                {!props.registeredSession && <ComposerPlusMenu
                   open={toolMenuOpen}
                   onOpenChange={(open) => {
                     if (open) {
@@ -1880,7 +1881,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                   onManage={handlePlusMenuManage}
                   onQueryChange={setPlusMenuQuery}
                   returnFocus={() => rootRef.current?.querySelector<HTMLElement>("[contenteditable='true']") ?? null}
-                />
+                />}
                 {props.runModeControl}
                 </div>
 
@@ -1910,7 +1911,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                   </DropdownMenu>
                 </div>
 
-                <ModelSelect
+                {!props.registeredSession && <ModelSelect
                   cloudCatalog={props.cloudModelCatalog}
                   open={props.modelPickerOpen}
                   value={props.selectedModel}
@@ -1933,7 +1934,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                   onBehaviorChange={(value) => {
                     if (!props.steering && !props.modelSelectionPending) props.onModelVariantChange(value);
                   }}
-                />
+                />}
                 {props.sandboxModeControl}
                 {props.modelUnavailable ? props.onRefreshOrganizationModels ? (
                   <button

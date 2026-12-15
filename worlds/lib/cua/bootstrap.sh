@@ -8,7 +8,10 @@ apt-get -o Acquire::Retries=3 install -yq --no-install-recommends \
   ca-certificates curl git xz-utils unzip python3 make g++ pkg-config procps file sudo jq \
   mysql-server-core-8.0 mysql-client-core-8.0 redis-server dbus-x11 xvfb openbox x11vnc novnc websockify xauth python3-xlib xclip \
   libgtk-3-0t64 libnss3 libgbm1 libasound2t64 libxss1 libxtst6 libxkbfile1 libsecret-1-0 libnotify4 \
-  fonts-liberation fonts-noto-color-emoji xdg-utils x11-utils xterm > /tmp/world-apt.log || { tail -20 /tmp/world-apt.log; exit 1; }
+  fonts-liberation fonts-noto-color-emoji xdg-utils x11-utils wmctrl xterm > /tmp/world-apt.log || { tail -20 /tmp/world-apt.log; exit 1; }
+if [[ ${1:-} == --chat-parity ]]; then
+  apt-get -o Acquire::Retries=3 install -yq --no-install-recommends xdotool imagemagick >/dev/null
+fi
 apt-get clean
 version=v24.22.1
 file=node-$version-linux-$arch.tar.xz

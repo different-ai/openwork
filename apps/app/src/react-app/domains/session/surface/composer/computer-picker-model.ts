@@ -126,8 +126,9 @@ function idSuffixLabel(suffix: string): string {
   return t("composer.computer_picker_id_suffix", { suffix });
 }
 
-export function computerPickerRows({ computers, selectedId, now, lockedReason, lockedCode }: {
+export function computerPickerRows({ computers, selectedId, now, lockedReason, lockedCode, includeUndated }: {
   computers: readonly PickerComputer[];
+  includeUndated?: boolean;
   selectedId: string | null;
   now: number;
   lockedReason?: string | null;
@@ -159,7 +160,7 @@ export function computerPickerRows({ computers, selectedId, now, lockedReason, l
       ? "available"
       : isUnsupported(code)
         ? "hidden"
-        : group === "recent" && (selectable || code === "offline")
+        : (group === "recent" || (includeUndated && !lastActiveAt)) && (selectable || code === "offline")
           ? "available"
           : selectable ? "inactive" : "setup";
     const action = selectable

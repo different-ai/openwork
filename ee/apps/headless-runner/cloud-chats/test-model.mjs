@@ -1,10 +1,12 @@
 import { once } from "node:events"
 import { createServer } from "node:http"
+import { setTimeout as delay } from "node:timers/promises"
 
 const model = "local-test"
 const path = "/shared/notes.txt"
 const readPrompt = /(?:^|\s)read\s+[`"']?\/shared\/notes\.txt(?=$|[\s`"']|[.,:;!?](?:\s|$))/i
 const maxBodyBytes = 1024 * 1024
+const paritySample = ["First sample", " arrives", " before", " the", " final sample."]
 
 function text(content) {
   if (typeof content === "string") return content
@@ -23,6 +25,7 @@ function completion({ messages, tools }) {
   }
 
   const prompt = text(messages[latestUser]?.content)
+  if (prompt === "Stream the parity sample") return { chunks: paritySample, finish: "stop" }
   const marker = /^echo exactly this marker:\s*(\S.*)$/is.exec(prompt.trim())
   if (marker) return { delta: { content: marker[1] }, finish: "stop" }
   if (!readPrompt.test(prompt)) return { delta: { content: `Echo: ${prompt}` }, finish: "stop" }
@@ -60,7 +63,7 @@ async function serve(request, response) {
   if (body?.model !== model) return error(response, 404, "Unknown test model")
   if (body.stream !== true || !Array.isArray(body.messages)) return error(response, 400, "Expected streaming chat messages")
 
-  const { delta, finish } = completion(body)
+  const { delta, chunks, finish } = completion(body)
   const frame = (part, reason) => `data: ${JSON.stringify({
     id: `chatcmpl-local-${body.messages.length}`,
     object: "chat.completion.chunk",
@@ -71,7 +74,26 @@ async function serve(request, response) {
 
   response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" })
   response.write(frame({ role: "assistant" }, null))
-  response.write(frame(delta, null))
+  if (chunks) {
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    response.once("close", cancel)
+    try {
+      for (const [index, content] of chunks.entries()) {
+        await delay(index === 0 ? 350 : 650, undefined, { signal: controller.signal })
+        if (response.destroyed) return
+        response.write(frame({ content }, null))
+      }
+    } catch (error) {
+      if (controller.signal.aborted) return
+      throw error
+    } finally {
+      response.off("close", cancel)
+    }
+  } else {
+    if (['Echo: From Desktop', 'Echo: From Web'].includes(delta.content)) await delay(1200)
+    response.write(frame(delta, null))
+  }
   response.write(frame({}, finish))
   response.end("data: [DONE]\n\n")
 }

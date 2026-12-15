@@ -1,8 +1,9 @@
-import { useState } from "react"
+import { useId, useState } from "react"
+import { ComputerHeaderProvider, SessionHeaderComputerSlot } from "../surface/composer/session-computer-header"
 import { Maximize2, X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Skeleton } from "@/components/ui/skeleton"
+import { SessionHistoryLoading } from "../surface/session-history"
 import { t } from "@/i18n"
 import { cn } from "@/lib/utils"
 import { useLocal } from "@/react-app/kernel/local-provider"
@@ -57,6 +58,7 @@ function RemoteThreadConversation({ entry, scope, onClose, onExpand }: {
   const selection = useCloudChatComputerSelection(entry.start.cloudChat ? entry.start.sessionId : null, entry.organizationId)
   const conversation = useRemoteThreadConversation(entry, selection)
   const { view, stopping } = conversation
+  const slot = useId()
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-dls-surface" data-remote-thread-panel={entry.start.key} data-remote-thread-state={view.state}>
@@ -70,7 +72,7 @@ function RemoteThreadConversation({ entry, scope, onClose, onExpand }: {
           ) : null}
           <span className="min-w-0 truncate font-medium text-dls-text" title={view.title}>{view.title}</span>
         </div>
-        {entry.start.cloudChat ? <CloudRunHistory entry={entry} /> : null}
+        {entry.start.cloudChat ? <><CloudRunHistory entry={entry} /><SessionHeaderComputerSlot slot={slot} /></> : null}
         {!entry.start.cloudChat && view.active && view.started ? (
           <Button
             variant="ghost"
@@ -113,7 +115,7 @@ function RemoteThreadConversation({ entry, scope, onClose, onExpand }: {
       />
 
       {entry.start.cloudChat ? (
-        scope ? <CloudThreadComposer entry={entry} conversation={conversation} selection={selection} scope={scope} /> : null
+        scope ? <ComputerHeaderProvider slot={slot}><CloudThreadComposer entry={entry} conversation={conversation} selection={selection} scope={scope} /></ComputerHeaderProvider> : null
       ) : (
         <>
           <RemoteThreadAnswerSlot entry={entry} conversation={conversation} />
@@ -176,11 +178,7 @@ export function RemoteThreadTranscriptBody({ entry, conversation, className }: {
           />
         </CloudFileRenderer.Provider>
         {view.started && !page && !readError ? (
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-2 md:px-10" aria-hidden="true" data-remote-thread-loading="">
-            <Skeleton className="h-4 w-1/2" />
-            <Skeleton className="h-4 w-11/12" />
-            <Skeleton className="h-4 w-3/4" />
-          </div>
+          <div data-remote-thread-loading=""><SessionHistoryLoading /></div>
         ) : null}
         {readError ? (
           <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-2 text-xs text-muted-foreground md:px-10" role="status">

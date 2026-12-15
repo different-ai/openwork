@@ -38,7 +38,7 @@ import {
 import { COMPUTER_DISCONNECTED_ERROR } from "@openwork/types/den/remote-devices"
 import { REMOTE_ACCESS_OFF_ERROR } from "@openwork/types/den/remote-sessions"
 import { sessionTimestampIso } from "../remote-sessions/timestamps.js"
-import { createSignalWaiter, onRemoteSessionRequestDone } from "../remote-sessions/work-signal.js"
+import { createSignalWaiter, onRemoteSessionRequestDone, onCloudChatChanged } from "../remote-sessions/work-signal.js"
 import { listRemoteSessionTailUpdatedAt, saveRemoteSessionTail } from "../remote-sessions/tails.js"
 import { db } from "../db.js"
 import { env } from "../env.js"
@@ -1248,6 +1248,7 @@ async function linkToOriginatingRun(
 function remoteSessionStatusSources(input: RemoteSessionExecuteInput, deps: RemoteSessionExecuteDeps): RemoteSessionStatusSources {
   const scope = { organizationId: input.organizationId, userId: input.userId }
   return {
+    watchCloud: input.cloudOnly ? (sessionId, wake) => onCloudChatChanged(scope, sessionId, wake) : undefined,
     commands: (commandIds) => deps.commandStore.getMany({ commandIds, organizationId: input.organizationId, createdByUserId: input.userId }),
     async computerLabels() {
       const targets = await (deps.desktopTargets ?? defaultDesktopTargets)(scope)

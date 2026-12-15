@@ -10,7 +10,7 @@ import { createV2ContextBridge } from "./opencode-v2-context-bridge.js";
 import { createV2PrivateValuesBridge } from "./opencode-v2-private-values-bridge.js";
 import type { PrepareDriveUpload } from "./extensions/approved-drive-upload.js";
 import { createV2ProviderSessionBridge, providerSessionIdentity } from "./opencode-v2-provider-session.js";
-import { verifyBudgetTransport } from "./opencode-plugins/openwork-gateway-quota-v2.js";
+import { verifyBudgetTransport } from "./provider-budget-transport.js";
 import { loopbackFetch } from "./server-fetch.js";
 import type { CloudProviderDenSession } from "./cloud-provider-sync.js";
 import { ApiError } from "./errors.js";

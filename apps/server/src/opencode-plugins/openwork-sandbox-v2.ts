@@ -161,8 +161,8 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
         editor.add({ ...original, ...(computerOutput ? { output: {} } : {}), name: original.name, description, input: original.input, async execute(input, call) {
           if (dependencies.assertHostExecution) await dependencies.assertHostExecution();
           else if (await dependencies.status() === "only") throw new Error("This tool can’t run with your current sandbox setting. Nothing ran.");
-          if (catalogMode === "off" && computerStatus !== "off") {
-            const result = await computers?.execute(original.id, input, call);
+          if (catalogMode === "off") {
+            const result = await computers?.execute(original.id, input, call, computerStatus);
             if (result) return computerOutput ? { ...result, output: {} } : result;
           }
           const started = Date.now();

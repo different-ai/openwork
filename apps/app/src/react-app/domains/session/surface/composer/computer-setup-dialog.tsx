@@ -16,11 +16,12 @@ import type { SessionComputerTarget } from "./use-session-computer";
 type ComputerSetupDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  target: SessionComputerTarget;
+  target: Pick<SessionComputerTarget, "refresh" | "computers" | "selectedId" | "lockedReason" | "lockedCode" | "sandboxMode">;
+  setupInstructions?: string;
   onAllowAccess?: (computerId: string, folder: string) => Promise<void>;
   onTurnOffSandbox?: () => Promise<"off" | "pending" | "required" | "busy">;
   onOpenSandboxSettings: () => void;
-  onOpenDevicesSettings: () => void;
+  onOpenDevicesSettings?: () => void;
   now?: number;
 };
 
@@ -34,7 +35,7 @@ export function ComputerSetupDialog(props: ComputerSetupDialogProps): ReactNode 
   return props.open ? <OpenComputerSetupDialog {...props} /> : null;
 }
 
-function OpenComputerSetupDialog({ target, onOpenChange, onAllowAccess, onTurnOffSandbox, onOpenSandboxSettings, onOpenDevicesSettings, now = Date.now() }: ComputerSetupDialogProps) {
+function OpenComputerSetupDialog({ target, setupInstructions, onOpenChange, onAllowAccess, onTurnOffSandbox, onOpenSandboxSettings, onOpenDevicesSettings, now = Date.now() }: ComputerSetupDialogProps) {
   const [step, setStep] = useState<AccessStep | null>(null);
   const [copied, setCopied] = useState<{ id: string; name: string } | null>(null);
   const [copyFailedId, setCopyFailedId] = useState<string | null>(null);
@@ -119,7 +120,7 @@ function OpenComputerSetupDialog({ target, onOpenChange, onAllowAccess, onTurnOf
     if (row.action === "allow_access" && onAllowAccess) {
       return { label: allowAccess, run: () => setStep({ id: row.id, name, folder: "/workspace", error: null }) };
     }
-    if (row.action) return { label: openSettings, run: onOpenDevicesSettings };
+    if (row.action && onOpenDevicesSettings) return { label: openSettings, run: onOpenDevicesSettings };
     if (row.code === "connecting") return { label: checkAgain, run: refresh };
     const instruction = row.code === "organization_off"
       ? t("composer.computer_setup_admin_request", { computer: name })
@@ -242,10 +243,10 @@ function OpenComputerSetupDialog({ target, onOpenChange, onAllowAccess, onTurnOf
                 <Separator />
                 <div className="space-y-1.5">
                   <h3 className="text-sm font-medium">{t("composer.computer_setup_add_heading")}</h3>
-                  <p className="text-sm text-muted-foreground">{t("composer.computer_setup_add_body")}</p>
+                  <p className="text-sm text-muted-foreground">{setupInstructions ?? t("composer.computer_setup_add_body")}</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" variant="outline" size="sm" aria-disabled={busy !== null || undefined} onClick={() => { if (!running.current) onOpenDevicesSettings(); }}>{t("composer.computer_setup_open_devices")}</Button>
+                  {onOpenDevicesSettings ? <Button type="button" variant="outline" size="sm" aria-disabled={busy !== null || undefined} onClick={() => { if (!running.current) onOpenDevicesSettings(); }}>{t("composer.computer_setup_open_devices")}</Button> : null}
                   <Button type="button" variant="ghost" size="sm" aria-disabled={busy !== null || undefined} onClick={() => { if (!running.current) refresh(); }}>{checkAgain}</Button>
                 </div>
               </div>

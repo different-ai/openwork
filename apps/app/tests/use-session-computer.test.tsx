@@ -206,6 +206,28 @@ test("stores a draft choice without a request and choosing this computer clears 
   expect(client.setSessionComputer).not.toHaveBeenCalled();
 });
 
+test("keeps the draft's chosen computer when it disappears until the user changes it", async () => {
+  const client = fakeClient();
+  const view = await mount({ client, workspaceId, sessionId: null, draftKey });
+  await view.select(studio.id);
+
+  client.getSessionComputers.mockResolvedValueOnce({ ...enabledState, computers: [] });
+  await act(async () => view.target.refresh());
+  expect(view.target.computers).toEqual([]);
+  expect(view.target.selectedId).toBe(studio.id);
+  expect(pendingChoice()).toBe(studio.id);
+  expect(client.setSessionComputer).not.toHaveBeenCalled();
+
+  client.setSessionComputer.mockResolvedValueOnce(rejectedState);
+  await expect(applyDraft(client)).rejects.toThrow(rejectedState.message);
+  expect(client.setSessionComputer.mock.calls).toEqual([[workspaceId, sessionId, studio.id]]);
+  expect(pendingChoice()).toBe(studio.id);
+
+  await view.select(THIS_COMPUTER_ID);
+  expect(view.target.selectedId).toBe(THIS_COMPUTER_ID);
+  expect(pendingChoice()).toBeUndefined();
+});
+
 test("a busy chat explains the lock and blocks selection", async () => {
   const client = fakeClient();
   const view = await mount({ client, workspaceId, sessionId, busy: true });

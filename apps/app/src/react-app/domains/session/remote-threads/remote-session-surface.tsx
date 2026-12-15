@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { ArrowLeft, Columns2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Skeleton } from "@/components/ui/skeleton"
+import { SessionHistoryLoading } from "../surface/session-history"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { t } from "@/i18n"
 import { childOrigin, prepareChildReturn } from "@/lib/child-navigation"
@@ -166,10 +166,8 @@ export function RemoteSessionSurface({ threadKey, navigation }: { threadKey: str
   const { origin, entry, checking, ready, scope } = useRemoteHelper(threadKey, navigation)
   if (checking && (!ready || !origin || !entry)) {
     return (
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-6 py-12" aria-hidden="true" data-remote-session-loading={threadKey}>
-        <Skeleton className="h-4 w-1/3" />
-        <Skeleton className="h-4 w-5/6" />
-        <Skeleton className="h-4 w-2/3" />
+      <div data-remote-session-loading={threadKey}>
+        <SessionHistoryLoading />
       </div>
     )
   }

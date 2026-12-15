@@ -16,7 +16,6 @@ import {
   createDefaultPlatform,
   PlatformProvider,
 } from "./react-app/kernel/platform";
-import { AppProviders } from "./react-app/shell/providers";
 import { AppErrorBoundary } from "./react-app/shell/app-error-boundary";
 import { AppRoot } from "./react-app/shell/app-root";
 import { setWebNotificationHandler } from "./react-app/shell/desktop-notifications";
@@ -48,9 +47,7 @@ const startup = Promise.resolve().then(async () => {
       <TooltipProvider>
         <PlatformProvider value={platform}>
           <Router>
-            <AppProviders>
-              <AppRoot />
-            </AppProviders>
+            <AppRoot />
           </Router>
         </PlatformProvider>
       </TooltipProvider>

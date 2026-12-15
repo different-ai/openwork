@@ -81,7 +81,7 @@ test("relay forwards only exact chat callbacks and injects its own credentials",
     { ...headers, "x-openwork-chat-relay": "0" },
   ]) assert.equal((await fetch(`${address}/catalog`, { headers: denied })).status, 403)
   const callbacks = [
-    ["GET", "/computers"], ["POST", "/execute"], ["GET", "/catalog"], ["GET", "/context"],
+    ["GET", "/computers"], ["POST", "/execute"], ["GET", "/catalog"], ["GET", "/context"], ["POST", "/changed"],
     ["POST", "/skills"], ["POST", "/mcp"], ["POST", "/chat/completions"], ["POST", "/responses"], ["POST", "/messages"], ["POST", "/generate"],
   ]
   for (const [method, path] of callbacks) {

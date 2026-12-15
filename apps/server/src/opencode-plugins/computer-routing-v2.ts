@@ -50,9 +50,13 @@ export function computerRouting(context: SandboxPluginContext, dependencies: Com
     control, routes,
     async close() { await (await permissionHook)?.dispose(); },
     status: () => dependencies.status().catch((): ComputerStatus => "unavailable"),
-    async execute(id: string, value: unknown, call: SandboxToolCall) {
-      if (!routes(id) && !localComputerTools.has(id)) return null;
+    async execute(id: string, value: unknown, call: SandboxToolCall, status: ComputerStatus) {
+      if (!routes(id) && (status === "off" || !localComputerTools.has(id))) return null;
       const location = await root(call.sessionID);
+      if (status === "off") {
+        if (await dependencies.binding(location)) throw new Error("Running work on other computers is turned off. Nothing ran.");
+        return null;
+      }
       const approval = await dependencies.permissions(location, id, value, call.signal);
       if (!approval) return null;
       const permission = context.permission;

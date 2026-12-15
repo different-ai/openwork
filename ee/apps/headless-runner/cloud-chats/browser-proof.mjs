@@ -12,7 +12,8 @@ import { connect, evaluate } from "../../../../evals/packages/cdp/src/cdp.ts"
 import { attachFiles, clickAt, clickTarget, typeText } from "../../../../evals/packages/cdp/src/input.ts"
 import { attachSurface } from "../../../../evals/packages/cdp/src/surface.ts"
 
-const usage = `Usage: node ee/apps/headless-runner/cloud-chats/browser-proof.mjs [--native-composer [--files]]
+const usage = `Usage: node ee/apps/headless-runner/cloud-chats/browser-proof.mjs [--stream | --native-composer [--files]]
+  --stream                 Two Web profiles, deterministic model only. Reload the sender mid-reply.
   --native-composer        Submit in the Desktop New session composer, then close that profile
                            before opening the chat and sending a follow-up on Web. Requires a
                            loopback Desktop renderer and launcher with Run in Cloud enabled.
@@ -277,8 +278,8 @@ async function submitFromNativeComposer(desktop, turnSpec, output) {
   const cloudNewComposer = `${composerRoot}:has(button[aria-label="Run in"][aria-description="Run in Cloud"])`
   assert.ok(await evaluate(desktop.client, browserScript((selector) => {
     const root = document.querySelector(selector)
-    const computer = root?.querySelector('button[aria-label="Choose computer"]')
-    return Boolean(root?.getClientRects().length && (!computer || computer.getAttribute('aria-description') === 'No computer'))
+    const computer = document.querySelector('[data-session-header-computer-slot] button[aria-label="Choose computer"]')
+    return Boolean(root?.getClientRects().length && !root.querySelector('[data-testid="composer-computer-picker"]') && computer?.getAttribute('aria-description') === 'No computer')
   }, [cloudNewComposer])), 'The new composer must be set to Run in Cloud with no computer selected')
   await prepareTurn(desktop, cloudNewComposer, turnSpec)
   await screenshot(desktop, output, '01-desktop-native-composer.png')
@@ -381,6 +382,44 @@ async function screenshot(surface, output, file) {
   await writeFile(join(output, file), Buffer.from(data, 'base64'), { mode: 0o600, flag: 'wx' })
 }
 
+async function sampleReply(surface, complete) {
+  return evaluate(surface.client, browserScript((complete) => {
+    const final = 'First sample arrives before the final sample.'
+    const nodes = [...document.querySelectorAll('[data-remote-thread-transcript] [data-message-role="assistant"] [data-assistant-reply-prose]')]
+      .filter(node => node.getClientRects().length && node.textContent.trim().startsWith('First sample'))
+    if (nodes.length !== 1) return null
+    const text = nodes[0].textContent.trim()
+    if (!final.startsWith(text) || (text === final) !== complete) return null
+    return nodes[0].closest('[data-message-id]')?.dataset.messageId
+  }, [complete]))
+}
+
+async function streamAcrossReload(sender, peer, sessionId, output, hasDraft) {
+  await waitFor('the sender to become idle', () => evaluate(sender.client, () =>
+    Boolean(document.querySelector('[data-cloud-thread-composer] button[aria-label="Run task"]'))))
+  await clickTarget(sender, 'composer')
+  await typeText(sender, 'Stream the parity sample')
+  await clickTarget(sender, button('Run task'))
+  const [id, peerId] = await Promise.all([sender, peer].map(surface =>
+    waitFor(`${surface.handle.name} partial reply`, () => sampleReply(surface, false), 8_000)))
+  assert.match(id, /^msg_[\w-]+$/)
+  assert.equal(peerId, id)
+  assert.equal(await hasDraft(peer), true)
+  assert.equal(await hasDraft(sender), false)
+  await screenshot(peer, output, 'stream-peer-partial.png')
+  const started = await evaluate(sender.client, () => performance.timeOrigin)
+  assert.equal(await sampleReply(sender, false), id, 'The sender must still show partial text before reloading')
+  await sender.client.send('Page.reload', { ignoreCache: true })
+  await waitFor('sender reload during streaming', () => evaluate(sender.client,
+    browserScript(previous => performance.timeOrigin !== previous, [started])))
+  assert.equal(await waitFor('sender to reopen the running conversation', () => currentChat(sender)), sessionId)
+  for (const surface of [sender, peer]) {
+    assert.equal(await waitFor('one final reply with the original ID', () => sampleReply(surface, true)), id)
+  }
+  assert.equal(await hasDraft(peer), true)
+  return id
+}
+
 async function run() {
   if (process.argv.includes('--help')) return console.log(usage)
   const nativeComposer = process.argv.includes('--native-composer')
@@ -394,6 +433,9 @@ async function run() {
   const config = await readCredentials(process.env.CLOUD_CHAT_PROOF_AUTH)
   const firstUrl = configuredFirstUrl ?? config.web
   const twoWeb = /^\/cloud-chats\/?$/.test(firstUrl.pathname)
+  const stream = process.argv.includes('--stream')
+  if (stream && !twoWeb) throw new Error('--stream requires two Web profiles')
+  let streamedId
   if (firstUrl.search || firstUrl.hash) throw new Error('Pass a clean Desktop URL or /cloud-chats URL without query or fragment')
   if (twoWeb && firstUrl.origin !== config.web.origin) throw new Error('For Web ↔ Web, use the launcher’s /cloud-chats URL')
   if (!twoWeb && firstUrl.origin === config.web.origin) throw new Error('Desktop renderer requires a separate dev-app-web origin')
@@ -465,13 +507,27 @@ async function run() {
       await openThread(web, title)
       assert.equal(await waitFor('the same chat to open on Web', () => currentChat(web)), sessionId)
 
+      stage = `keep a private draft in ${web.handle.name} while the other viewer sends`
+      await prepareTurn(web, threadComposer, secondTurn, { followUp: true })
+      const hasDraft = surface => evaluate(surface.client, browserScript((selector, marker) =>
+        [...document.querySelectorAll(selector)].some(node => node.textContent.includes(marker)),
+      [`${threadComposer} ${nativeEditor}`, secondTurn.marker]))
+      assert.equal(await hasDraft(desktop), false)
       stage = `send from ${desktop.handle.name} and verify both transcripts`
       assert.equal(await readTurn(web, firstTurn), null)
       await sendPrompt(desktop, firstTurn)
       fromFirst = await sharedTurn(desktop, web, firstTurn)
+      if (stream) {
+        stage = 'reload the sender during streaming with a private draft in the other profile'
+        streamedId = await streamAcrossReload(desktop, web, sessionId, output, hasDraft)
+      }
       stage = `send from ${web.handle.name} and verify both transcripts`
       assert.equal(await readTurn(desktop, secondTurn), null)
-      await sendPrompt(web, secondTurn)
+      assert.equal(await hasDraft(web), true, 'An incoming reply must not overwrite an unsent draft')
+      assert.equal(await hasDraft(desktop), false, 'The draft must remain on the originating client')
+      await waitFor('the second viewer to be ready to send its draft', () => evaluate(web.client, () =>
+        Boolean(document.querySelector('[data-cloud-thread-composer] button[aria-label="Run task"]:enabled'))))
+      await clickTarget(web, button('Run task'))
       fromSecond = await sharedTurn(desktop, web, secondTurn)
       await screenshot(desktop, output, `01-${desktop.handle.name}-live.png`)
     }
@@ -510,7 +566,11 @@ async function run() {
       }))
     }
     await screenshot(web, output, `03-${web.handle.name}-reloaded.png`)
-    const proof = { mode, profiles: surfaces.map(surface => surface.handle.name), sessionId,
+    if (stream) {
+      assert.notEqual(fromSecond.assistant, streamedId)
+      for (const surface of surfaces) assert.equal(await sampleReply(surface, true), streamedId)
+    }
+    const proof = { mode, profiles: surfaces.map(surface => surface.handle.name), sessionId, streamedId,
       ...(nativeComposer ? { desktopFirstUserId, desktopClosedBeforeWebOpened: true } : { title }), fromFirst, fromSecond,
       ...(files ? { attachments: [firstTurn, secondTurn].map(({ filename, marker }) => ({ filename, assistantText: marker, downloadMatched: true })) } : {}) }
     await writeFile(join(output, 'proof.json'), JSON.stringify(proof, null, 2) + '\n', { mode: 0o600, flag: 'wx' })

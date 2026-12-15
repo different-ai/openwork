@@ -25,7 +25,16 @@ async function mount() {
   const listed: string[] = [];
   const choices: (CloudRunComputerChoice | null)[] = [];
   let reachable = true;
-  const client = { async listCloudChatComputers(org: string) {
+  const client = { async listMemberSessions() {
+    const base = { registered: true, supportsAccess: true, chosen: true, online: true, lastSeenAt: null, sessionsUpdatedAt: null,
+      access: "created", effectiveAccess: "created", platform: "darwin" } as const;
+    return { ceiling: "all" as const, optIn: true, sessions: [], computers: [
+      { ...base, label: "Runner Mac", computerId: "rnr_mac" },
+      { ...base, label: "Unavailable Mac", computerId: "rnr_off", effectiveAccess: "off" as const },
+      { ...base, label: "Sleeping Mac", computerId: "rnr_sleep", online: false },
+      { ...base, label: "Older Mac", computerId: "rnr_older", registered: false },
+    ] };
+  }, async listCloudChatComputers(org: string) {
     listed.push(org);
     if (!reachable) throw new Error("Directory unavailable");
     return { computers: [tower, laptop] };
@@ -117,6 +126,27 @@ test("computer selection starts empty, excludes offline machines, and does not s
   expect(ui.choices.at(-1)).toBeNull();
 });
 
+test("new tasks can explicitly choose an opted-in session runner without binding a folder", async () => {
+  await using ui = await mount();
+  await ui.render();
+  await ui.open("Run in");
+  await ui.click(ui.option("Run in Cloud"));
+  await ui.open("Choose computer");
+  expect(document.querySelector('[role="menu"]')?.textContent).toContain("Start a session on a computer");
+  expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("Older Mac");
+  for (const unavailable of ["Unavailable Mac", "Sleeping Mac"]) {
+    expect(ui.option(unavailable).getAttribute("aria-disabled")).toBe("true");
+    await ui.click(ui.option(unavailable));
+  }
+  expect(ui.choices).toEqual([]);
+  await ui.click(ui.option("Runner Mac"));
+  expect(ui.choices).toEqual([{ registered: true, id: "rnr_mac", label: "Runner Mac" }]);
+  expect(ui.trigger("Choose computer")?.dataset.computerSelected).toBe("registered:rnr_mac");
+  await ui.open("Choose computer");
+  await ui.click(ui.option("Tower"));
+  expect(ui.choices.at(-1)).toEqual({ id: "tower", label: "Tower" });
+});
+
 test("cloud destination and computer selection stay in place while a message is pending", async () => {
   await using ui = await mount();
   await ui.render();
@@ -126,7 +156,11 @@ test("cloud destination and computer selection stay in place while a message is 
   await ui.click(ui.option("Tower"));
   await ui.render(true, true, true);
   expect(ui.trigger("Run in")?.disabled).toBe(true);
-  expect(ui.trigger("Choose computer")?.disabled).toBe(true);
+  expect(ui.trigger("Choose computer")?.disabled).toBe(false);
+  await ui.open("Choose computer");
+  expect(document.querySelector('[data-testid="composer-computer-lock"]')?.textContent).toContain("Wait for this message");
+  await ui.click(ui.option("No computer"));
+  expect(ui.choices).toEqual([{ id: "tower", label: "Tower" }]);
   expect(ui.trigger("Choose computer")?.textContent).toBe("Tower");
 });
 
@@ -140,6 +174,7 @@ test("Cloud follow-ups render the native editor and stop action without a local 
   const platform = createDefaultPlatform();
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
+  const { ComputerHeaderProvider, SessionHeaderComputerSlot } = await import("../src/react-app/domains/session/surface/composer/session-computer-header");
   const draftKey = "cloud-thread:control-test";
   let stops = 0;
   let sends = 0;
@@ -147,8 +182,11 @@ test("Cloud follow-ups render the native editor and stop action without a local 
     <QueryClientProvider client={client}>
       <DenAuthContext.Provider value={{ status: "checking", isSignedIn: false, user: null, verifiedIdentity: null, error: null, refresh: async () => {} }}>
         <PlatformProvider value={platform}>
+          <ComputerHeaderProvider slot="cloud-test">
+          <header><SessionHeaderComputerSlot slot="cloud-test" /></header>
           <NewTaskComposer context={null} draft="Follow up" onDraftChange={() => {}} onRunTask={() => { throw new Error("Local send"); }} busy={busy}
             cloudThread={{ draftKey, sendPending, computerControl: <span>Cloud computer</span>, running, stopping: false, onStop: () => { stops += 1; }, send: async () => { sends += 1; } }} />
+          </ComputerHeaderProvider>
         </PlatformProvider>
       </DenAuthContext.Provider>
     </QueryClientProvider>,
@@ -158,7 +196,8 @@ test("Cloud follow-ups render the native editor and stop action without a local 
     expect(host.querySelector("[data-composer-editor]")).not.toBeNull();
     expect(host.querySelector('input[type="file"]')).not.toBeNull();
     expect(host.querySelector('[aria-label="Run in"]')).toBeNull();
-    expect(host.textContent).toContain("Cloud computer");
+    expect(host.querySelector("header [data-session-header-computer-slot]")?.textContent).toBe("Cloud computer");
+    expect(host.querySelector("[data-composer-root]")?.textContent).not.toContain("Cloud computer");
     const { t } = await import("../src/i18n");
     const stop = () => [...host.querySelectorAll<HTMLButtonElement>("[data-composer-actions] button")]
       .find((button) => button.getAttribute("aria-label") === t("composer.stop"));

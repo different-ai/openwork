@@ -32,6 +32,7 @@ export type RemoteSessionStatusSources = {
   commands: (commandIds: readonly string[]) => Promise<RemoteSessionCommand[]>
   computerLabels: () => Promise<ReadonlyMap<string, string>>
   cloud: () => Promise<RemoteSessionStatusCloud>
+  watchCloud?: (sessionId: string, wake: () => void) => () => void
 }
 
 type Projection = Omit<RemoteSessionThreadStatus, "ref" | "changed" | "version" | "computerLabel">
@@ -218,8 +219,14 @@ export async function readRemoteSessionStatus(
   })
   const startedAt = now()
   const deadline = startedAt + (body.waitMs ?? 0)
+  const watch = body.waitMs && clouds.length ? sources.watchCloud : undefined
+  const dirty = new Set<string>()
   const waiter = createSignalWaiter((wake) => {
     const stops = commands.map((thread) => onRemoteSessionCommandUpdated(thread.ref, wake))
+    if (watch) for (const thread of clouds) stops.push(watch(thread.ref, () => {
+      dirty.add(thread.key)
+      wake()
+    }))
     return () => { for (const stop of stops) stop() }
   })
   let observed: Map<string, Observation>
@@ -230,16 +237,21 @@ export async function readRemoteSessionStatus(
     ])
     observed = new Map([...initialCommands, ...initialCloud])
     let cloudCheckedAt = startedAt
-    while (!changed(observed) && !threads.every((thread) => settled(observed.get(thread.key))) && !options.signal?.aborted) {
+    while (!changed(observed) && !options.signal?.aborted) {
       const remaining = deadline - now()
-      if (remaining <= 0) break
-      await waiter.wait(Math.min(commands.length > 0 ? COMMAND_RECHECK_MS : CLOUD_RECHECK_MS, remaining), options.signal)
+      const idle = threads.every(thread => settled(observed.get(thread.key)))
+      if (remaining <= 0 || (idle && !watch)) break
+      const fallback = idle ? remaining : commands.length > 0 ? COMMAND_RECHECK_MS : CLOUD_RECHECK_MS
+      await waiter.wait(Math.min(fallback, remaining), options.signal)
       if (options.signal?.aborted) break
       const checkedAt = now()
       const cloudDue = checkedAt - cloudCheckedAt >= CLOUD_RECHECK_MS
+      const due = cloudDue ? clouds : clouds.filter(thread => dirty.has(thread.key))
+      dirty.clear()
+      if (watch && due.length) cloudAccess = null
       const [checkedCommands, checkedCloud] = await Promise.all([
         observeCommands(commands, sources, checkedAt),
-        cloudDue ? observeCloud(clouds, cloud, checkedAt, options.signal) : [],
+        observeCloud(due, cloud, checkedAt, options.signal),
       ])
       observed = new Map([...observed, ...checkedCommands, ...checkedCloud])
       if (cloudDue) cloudCheckedAt = checkedAt

@@ -1,20 +1,24 @@
 import { useId, useRef, useState } from "react"
 import { type InfiniteData, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query"
-import { Check, ChevronRight, Cloud, LoaderCircle, Lock, RefreshCw, Search, SquarePen, X } from "lucide-react"
+import { ChevronRight, Cloud, Lock, RefreshCw, Search, SquarePen, X } from "lucide-react"
+import { SessionSearchDialog } from "../../../shell/session-search-dialog"
+import { CloudChatRow, cloudRowKey } from "./cloud-chat-row"
+import { usePinnedSessionIds, useSessionManagementStore } from "./session-management-store"
+import { SessionDotMatrixLoader } from "./session-dot-matrix-loader"
 import type { CloudChat } from "@openwork/types/den/remote-sessions"
 import { DenApiError, isDenSessionSnapshotCurrent, readDenSettings, type DenClient } from "@/app/lib/den"
 import { isOpenworkGatewayRuntime } from "@/app/lib/gateway-runtime"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
-import { SidebarGroup, SidebarGroupContent, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarMenuSkeleton } from "@/components/ui/sidebar"
+import { SidebarGroup, SidebarGroupContent, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar"
 import { remoteSessionRouteId } from "@/lib/remote-session-route"
 import { useCloudChatAccess } from "../status/use-desktop-feature"
 import { warmCloudChat } from "../remote-threads/cloud-chat-open"
 import { rememberRemoteHelperOrigin } from "../remote-threads/remote-helper-navigation"
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope"
 
-type Props = { activeId?: string | null; onOpen: (threadKey: string) => void; standalone?: boolean }
+type Props = { activeId?: string | null; onOpen: (threadKey: string) => void; standalone?: boolean; searchDialog?: { open: boolean; close: () => void } }
 type Directory = InfiniteData<Awaited<ReturnType<DenClient["listCloudChats"]>>, string>
 type DirectoryClient = Pick<DenClient, "listCloudChats" | "createCloudChat"> & Partial<Pick<DenClient, "remoteSessionAction">>
 const HOVER_WARM_MS = 80
@@ -30,27 +34,31 @@ function accessDenied(error: unknown) {
   return error instanceof DenApiError && error.status === 403
 }
 
-export function CloudChatSection({ client, org, scope, activeId, onOpen, standalone = false }: Props & {
+export function CloudChatSection({ client, org, scope, activeId, onOpen, standalone = false, searchDialog }: Props & {
   client: DirectoryClient; org: string; scope: string
 }) {
   const [expanded, setExpanded] = useState(standalone || Boolean(activeId?.startsWith("remote:cloud:")))
   const [title, setTitle] = useState<string | null>(null)
   const [search, setSearch] = useState("")
   const searchInput = useRef<HTMLInputElement>(null)
-  const hoverWarm = useRef<{ button: HTMLButtonElement; timer: ReturnType<typeof setTimeout> } | null>(null)
+  const hoverWarm = useRef<{ button: HTMLElement; timer: ReturnType<typeof setTimeout> } | null>(null)
   const session = typeof client.remoteSessionAction === "function" ? readDenSettings() : null
   const contentId = useId()
   const searchId = useId()
   const queryClient = useQueryClient()
   const queryKey = ["den", "cloud-chats", org, scope]
   const mutationKey = [...queryKey, "create"]
+  const pins = usePinnedSessionIds()
   const list = useInfiniteQuery({
-    queryKey, enabled: expanded, gcTime: 0, initialPageParam: "",
+    queryKey, enabled: expanded || searchDialog?.open === true, gcTime: 0, initialPageParam: "",
     queryFn: ({ pageParam, signal }) => client.listCloudChats(org, pageParam || undefined, signal),
     getNextPageParam: (page, _, __, cursors) => page.nextCursor && !cursors.includes(page.nextCursor) ? page.nextCursor : undefined,
     retry: (attempt, error) => attempt === 0 && error instanceof DenApiError && [502, 503, 504].includes(error.status),
   })
   const open = ({ sessionId, title }: CloudChat) => {
+    const store = useSessionManagementStore.getState()
+    const row = cloudRowKey(scope, sessionId)
+    if (store.unreadIds.includes(row)) store.clearUnread(row)
     const key = `cloud:${sessionId}`
     rememberRemoteHelperOrigin({
       start: { cloudChat: true, key, target: "cloud", sessionId, title, ref: { sessionId },
@@ -83,7 +91,7 @@ export function CloudChatSection({ client, org, scope, activeId, onOpen, standal
   }
   const error = create.error ?? list.error
   const locked = accessDenied(create.error) || accessDenied(list.error)
-  const cancelHoverWarm = (button?: HTMLButtonElement) => {
+  const cancelHoverWarm = (button?: HTMLElement) => {
     const pending = hoverWarm.current
     if (!pending || (button && pending.button !== button)) return
     clearTimeout(pending.timer)
@@ -96,7 +104,7 @@ export function CloudChatSection({ client, org, scope, activeId, onOpen, standal
       || accessDenied(queryClient.getQueryState(queryKey)?.error)) return
     warmCloudChat({ remoteSessionAction: action.bind(client) }, { org, scope, sessionId })
   }
-  const queueHoverWarm = (button: HTMLButtonElement, sessionId: string) => {
+  const queueHoverWarm = (button: HTMLElement, sessionId: string) => {
     cancelHoverWarm()
     if (!session) return
     const timer = setTimeout(() => {
@@ -114,21 +122,30 @@ export function CloudChatSection({ client, org, scope, activeId, onOpen, standal
   })
   const empty = list.isSuccess && !rows.length && !list.hasNextPage
   const loading = list.isPending && !list.isPaused
-  const showSearch = loading || rows.length > 0 || list.hasNextPage || Boolean(search)
+  const showSearch = !searchDialog && (loading || rows.length > 0 || list.hasNextPage || Boolean(search))
+  const pinned = (chat: CloudChat) => pins.has(cloudRowKey(scope, chat.sessionId))
+  const ordered = pins.size ? [...matches.filter(pinned), ...matches.filter(chat => !pinned(chat))] : matches
   const pagingLabel = searching ? "Search older chats" : "Show older chats"
 
   return (
     <SidebarGroup data-cloud-chats="" className="pb-0 pt-3">
+      {searchDialog?.open && <SessionSearchDialog open onClose={searchDialog.close}
+        sessions={locked ? [] : rows.map(chat => ({ workspaceId: scope, sessionId: chat.sessionId, title: chat.title || "Untitled chat", workspaceTitle: "Cloud chats", updatedAt: 0 }))}
+        onOpenSession={(_, id) => {
+          const chat = rows.find(row => row.sessionId === id)
+          if (!locked && chat) { setExpanded(true); warm(id); open(chat) }
+        }}
+        onLoadMore={!locked && list.hasNextPage ? () => void list.fetchNextPage() : undefined} loading={list.isFetching} />}
       <div className="flex min-w-0 items-center gap-1">
         <SidebarMenuButton
           type="button"
           aria-label="Cloud chats"
           aria-expanded={expanded}
           aria-controls={contentId}
-          className="h-10 min-w-0 flex-1 gap-1.5 pe-1 font-medium"
+          className="h-8 min-w-0 flex-1 gap-2 pe-1 text-sidebar-foreground/70 pointer-coarse:min-h-11"
           onClick={() => { cancelHoverWarm(); setExpanded(value => !value) }}
         >
-          <Cloud aria-hidden="true" strokeWidth={1.5} className="text-muted-foreground" />
+          {expanded && loading ? <SessionDotMatrixLoader label="Loading chats" /> : <Cloud aria-hidden="true" strokeWidth={1.5} className="text-muted-foreground" />}
           <span className="min-w-0 flex-1 truncate">Cloud chats</span>
           <ChevronRight aria-hidden="true" strokeWidth={1.5} className={expanded ? "rotate-90 text-muted-foreground" : "rtl:rotate-180 text-muted-foreground"} />
         </SidebarMenuButton>
@@ -191,34 +208,13 @@ export function CloudChatSection({ client, org, scope, activeId, onOpen, standal
             </div>
           ) : null}
           <SidebarMenu id={searchId} aria-label={loading ? "Loading chats" : "Conversations"} aria-busy={loading || list.isFetchingNextPage}>
-            {loading ? [0, 1, 2].map(index => <SidebarMenuItem key={index} aria-hidden="true"><SidebarMenuSkeleton className="h-10 px-2.5 motion-reduce:[&_[data-slot=skeleton]]:animate-none" /></SidebarMenuItem>) : null}
-            {matches.map(chat => {
-              const selected = activeId === remoteSessionRouteId(`cloud:${chat.sessionId}`)
-              return <SidebarMenuItem key={chat.sessionId}>
-                <SidebarMenuButton
-                  type="button"
-                  title={chat.title}
-                  isActive={selected}
-                  aria-current={selected ? "page" : undefined}
-                  className="h-10 data-active:font-semibold"
-                  onPointerEnter={event => {
-                    if (event.pointerType !== "touch" && event.buttons === 0) queueHoverWarm(event.currentTarget, chat.sessionId)
-                  }}
-                  onPointerLeave={event => cancelHoverWarm(event.currentTarget)}
-                  onPointerCancel={event => cancelHoverWarm(event.currentTarget)}
-                  onFocus={() => warm(chat.sessionId)}
-                  onPointerDown={event => { if (event.button === 0) warm(chat.sessionId) }}
-                  onClick={() => { warm(chat.sessionId); open(chat) }}
-                >
-                  <span className="min-w-0 flex-1 truncate">{chat.title}</span>
-                  {selected ? <Check aria-hidden="true" strokeWidth={1.5} /> : null}
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            })}
+            {ordered.map(chat => <CloudChatRow key={chat.sessionId} chat={chat} org={org} scope={scope}
+              selected={activeId === remoteSessionRouteId(`cloud:${chat.sessionId}`)} pinned={pinned(chat)} standalone={standalone}
+              warm={warm} queueWarm={queueHoverWarm} cancelWarm={cancelHoverWarm} onOpen={open} />)}
             {list.hasNextPage ? <SidebarMenuItem>
-              <SidebarMenuButton type="button" className="h-10 border-t border-sidebar-border text-muted-foreground" disabled={list.isFetching || list.isPaused} onClick={() => void list.fetchNextPage()}>
+              <SidebarMenuButton type="button" className="h-8 ps-8 text-[13px] text-muted-foreground pointer-coarse:min-h-11" disabled={list.isFetching || list.isPaused} onClick={() => void list.fetchNextPage()}>
                 <span className="min-w-0 flex-1 truncate">{pagingLabel}</span>
-                {list.isFetchingNextPage ? <LoaderCircle aria-hidden="true" strokeWidth={1.5} className="motion-safe:animate-spin" /> : null}
+                {list.isFetchingNextPage ? <SessionDotMatrixLoader label="Loading older chats" /> : null}
               </SidebarMenuButton>
             </SidebarMenuItem> : null}
           </SidebarMenu>
