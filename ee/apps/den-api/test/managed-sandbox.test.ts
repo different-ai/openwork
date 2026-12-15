@@ -1,13 +1,15 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import test from "node:test"
+import { gzipSync } from "node:zlib"
 import type { RunResult, RunSpec, SandboxFiles, SandboxHandle, SandboxProvider } from "@openwork/sandbox"
 import { createFakeProvider } from "@openwork/sandbox/testing"
 import type { ComputerToolCall } from "@openwork/types/den/computers"
 import { createSandboxToolHost, SandboxToolError } from "../../../../apps/server/src/sandbox-tool-host.js"
 import {
-  ManagedSandboxFailure, createManagedSandbox, manifestKey, type WorkspaceBlobs, type WorkspaceLimits,
+  MANAGED_FILE_OPEN_LIMIT, ManagedSandboxFailure, createManagedSandbox, manifestKey, type WorkspaceBlobs, type WorkspaceLimits,
 } from "../src/computers/managed-sandbox.js"
+import { readArchivedFile } from "../src/computers/workspace-archive.js"
 
 const workspace = "org_fixture/mem_fixture"
 const state = "/var/lib/openwork-workspace"
@@ -121,13 +123,41 @@ function fixture(limits?: WorkspaceLimits) {
   return { fake, provider, sandbox, run, manifest, guest, marker, commands, ...store }
 }
 
-async function refused(work: Promise<unknown>, code: string) {
+async function refused(work: Promise<unknown>, code: string, status = 409) {
   await assert.rejects(work, error => {
     assert.ok(error instanceof ManagedSandboxFailure)
     assert.equal(error.code, code)
-    assert.equal(error.status, 409)
+    assert.equal(error.status, status)
     return true
   })
+}
+
+function tarEntry(name: string, body: Uint8Array, type = "0", prefix = "", magic = "ustar\u000000") {
+  const header = Buffer.alloc(512)
+  header.write(name, 0, 100)
+  header.write("0000644\0", 100)
+  header.write(body.byteLength.toString(8).padStart(11, "0") + "\0", 124)
+  header.write(type, 156)
+  header.write(magic, 257)
+  header.write(prefix, 345, 155)
+  return Buffer.concat([header, body, Buffer.alloc((512 - body.byteLength % 512) % 512)])
+}
+
+function storedWorkspace(files: Record<string, Uint8Array>, entries: Buffer[]) {
+  const store = memoryBlobs()
+  const archive = gzipSync(Buffer.concat([...entries, Buffer.alloc(1024)]))
+  const key = `${workspace}/generation-3.tar.gz`
+  store.stored.set(key, archive)
+  store.stored.set(manifestKey(workspace), Buffer.from(JSON.stringify({
+    version: 1, workspace, generation: 3, fingerprint: sha256(Buffer.from("tar")), savedAt: new Date(0).toISOString(),
+    archive: { key, size: archive.byteLength, sha256: sha256(archive) },
+    files: Object.entries(files).map(([path, bytes]) => ({ path, size: bytes.byteLength, sha256: sha256(bytes) })),
+  })))
+  const fake = createFakeProvider()
+  const sandbox = createManagedSandbox({
+    provider: fake, blobs: store.blobs, scope: "unit", createToolHost: createSandboxToolHost, isToolFailure: error => error instanceof SandboxToolError,
+  })
+  return { ...store, fake, sandbox, key }
 }
 
 test("no guest exists until a call needs one, and a write is durable before it reports success", async () => {
@@ -254,4 +284,80 @@ test("a guest that cannot start reports that nothing ran", async () => {
   const canceled = new AbortController()
   canceled.abort()
   await refused(sandbox.execute({ workspace, call: read("/shared/notes.txt"), signal: canceled.signal }), "computer_canceled")
+})
+
+test("an archived file is found under a plain, prefixed, GNU long and extended-header name", () => {
+  const deep = `${"d".repeat(70)}/${"e".repeat(70)}`
+  const long = `${"g".repeat(120)}/deck.pptx`
+  const extended = `${"p".repeat(130)}/sheet.xlsx`
+  const record = ` path=./${extended}\n`
+  const pax = Buffer.from(`${record.length + String(record.length + 3).length}${record}`)
+  const bytes = (text: string) => Buffer.from(text)
+  const tar = Buffer.concat([
+    tarEntry("./", Buffer.alloc(0), "5"),
+    tarEntry("./notes.txt", bytes("plain")),
+    tarEntry("f.bin", bytes("prefixed"), "0", `./${deep}`),
+    tarEntry("././@LongLink", bytes(`./${long}\0`), "L", "", "ustar  \0"),
+    tarEntry("./truncated", bytes("gnu"), "0", "", "ustar  \0"),
+    tarEntry("PaxHeaders/sheet.xlsx", pax, "x"),
+    tarEntry("./short", bytes("pax")),
+    tarEntry("./link", Buffer.alloc(0), "2"),
+    Buffer.alloc(1024),
+    tarEntry("./after-end.txt", bytes("ignored")),
+  ])
+  const found = (name: string) => {
+    const file = readArchivedFile(tar, name)
+    return file ? Buffer.from(file).toString() : null
+  }
+  assert.deepEqual([found("notes.txt"), found(`${deep}/f.bin`), found(long), found(extended)], ["plain", "prefixed", "gnu", "pax"])
+  assert.deepEqual([found("truncated"), found("short"), found("link"), found("after-end.txt"), found("missing")], [null, null, null, null, null])
+  assert.equal(readArchivedFile(tar.subarray(0, 1024 + 3), "notes.txt"), null)
+})
+
+test("a file is read byte for byte from the stored archive without creating or finding a guest", async () => {
+  const deck = Buffer.from([0x50, 0x4b, 3, 4, 0, 255, 128, 10, 13, 0])
+  const notes = Buffer.from("kept")
+  const { sandbox, fake, stored, key } = storedWorkspace({ "deck/q3.pptx": deck, "notes.txt": notes, "big.bin": Buffer.alloc(40) }, [
+    tarEntry("./notes.txt", notes), tarEntry("./deck/q3.pptx", deck), tarEntry("./big.bin", Buffer.alloc(40)),
+  ])
+  assert.equal(MANAGED_FILE_OPEN_LIMIT, 12 * 1024 * 1024)
+  assert.deepEqual(Buffer.from(await sandbox.readFile({ workspace, path: "/shared/deck/q3.pptx" })), deck)
+  assert.deepEqual(Buffer.from(await sandbox.readFile({ workspace, path: "/shared/notes.txt" })), notes)
+  assert.deepEqual(Buffer.from(await sandbox.readFile({ workspace, path: "/shared/big.bin", maxBytes: 40 })), Buffer.alloc(40))
+  await refused(sandbox.readFile({ workspace, path: "/shared/big.bin", maxBytes: 39 }), "file_too_large")
+  await refused(sandbox.readFile({ workspace, path: "/shared/missing.pptx" }), "file_not_found")
+  await refused(sandbox.readFile({ workspace, path: "/shared/deck" }), "file_not_found")
+  await refused(sandbox.readFile({ workspace: "org_fixture/mem_other", path: "/shared/notes.txt" }), "file_not_found")
+  await refused(sandbox.readFile({ workspace, path: "/etc/passwd" }), "file_not_shared", 403)
+  await refused(sandbox.readFile({ workspace, path: "/sharedother/notes.txt" }), "file_not_shared", 403)
+  await assert.rejects(sandbox.readFile({ workspace: "../escape", path: "/shared/notes.txt" }), /workspace key/)
+  assert.deepEqual(["create", "find", "start"].map(name => fake.fake.count(name)), [0, 0, 0])
+
+  const archive = stored.get(key)
+  assert.ok(archive)
+  stored.set(key, gzipSync(Buffer.concat([tarEntry("./notes.txt", Buffer.from("fake")), Buffer.alloc(1024)])))
+  await refused(sandbox.readFile({ workspace, path: "/shared/notes.txt" }), "workspace_unavailable")
+  stored.delete(key)
+  await refused(sandbox.readFile({ workspace, path: "/shared/notes.txt" }), "workspace_unavailable")
+  assert.equal(fake.fake.count("create"), 0)
+})
+
+test("a file that passes the archive check but not its own hash is not served", async () => {
+  const notes = Buffer.from("kept")
+  const { sandbox } = storedWorkspace({ "notes.txt": notes }, [tarEntry("./notes.txt", Buffer.from("else"))])
+  await refused(sandbox.readFile({ workspace, path: "/shared/notes.txt" }), "workspace_unavailable")
+})
+
+test("after a change that could not be saved, a file is read from the guest that holds it", async () => {
+  const { fake, provider, sandbox, run, guest } = fixture({ maxFiles: 1, maxBytes: 1_000 })
+  await run(write("/shared/a.txt", "a"))
+  await refused(run(write("/shared/b.txt", "unsaved")), "workspace_too_many_files")
+  assert.equal(Buffer.from(await sandbox.readFile({ workspace, path: "/shared/b.txt" })).toString(), "unsaved")
+  assert.equal(Buffer.from(await sandbox.readFile({ workspace, path: "/shared/a.txt" })).toString(), "a")
+  await refused(sandbox.readFile({ workspace, path: "/shared/b.txt", maxBytes: 3 }), "file_too_large")
+  await refused(sandbox.readFile({ workspace, path: "/shared/c.txt" }), "file_not_found")
+  assert.equal(fake.fake.count("create"), 1)
+  await provider.destroy(guest(), timeout)
+  await refused(sandbox.readFile({ workspace, path: "/shared/b.txt" }), "file_not_found")
+  assert.equal(fake.fake.count("create"), 2)
 })

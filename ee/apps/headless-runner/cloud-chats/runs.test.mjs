@@ -375,3 +375,21 @@ test("queued receipts snapshot their own binding and steer changes the request f
   assert.deepEqual(await open().get(sessionId, first.messageId), { ...first, status: "completed" })
   assert.deepEqual(await open().get(sessionId, second.messageId), { ...second, status: "waiting" })
 })
+
+test("a turn sent with no selection records the Cloud sandbox it defaulted to, and a chosen Computer is never rewritten", async () => {
+  const { store, open } = fixture()
+  const { run: unbound } = await store.admit({ ...input, binding: undefined })
+  assert.deepEqual([unbound.computerId, unbound.bindingRevision], [null, null])
+  const sandbox = { computerId: "managed", label: "Cloud sandbox", revision: "r-default", folder: "/shared", automatic: true }
+  await store.assign(sessionId, sandbox)
+  const stamped = { ...unbound, computerId: "managed", computerLabel: "Cloud sandbox", bindingRevision: "r-default", folder: "/shared" }
+  assert.deepEqual(await open().get(sessionId, messageId), stamped)
+  assert.deepEqual((await store.list(sessionId)).runs, [stamped])
+  await store.assign(sessionId, { ...sandbox, label: "Other", revision: "r-again" })
+  assert.deepEqual(await store.get(sessionId, messageId), stamped)
+  await store.transition(sessionId, messageId, "completed")
+  const { run: chosen } = await store.admit({ ...input, messageId: "msg_chosen" })
+  await store.assign(sessionId, sandbox)
+  await store.assign(sessionId, { computerId: null, label: null, revision: null, folder: null })
+  assert.deepEqual(await store.get(sessionId, "msg_chosen"), chosen)
+})

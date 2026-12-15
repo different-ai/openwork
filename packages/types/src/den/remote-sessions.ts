@@ -129,6 +129,7 @@ export const cloudChatLiveReplySchema = z.strictObject({
 export type CloudChatLiveReply = z.infer<typeof cloudChatLiveReplySchema>
 
 const cloudChatComputerIdSchema = z.string().min(1).max(160)
+export const CLOUD_CHAT_MANAGED_COMPUTER_ID = "managed"
 const cloudChatBindingRevisionSchema = z.string().min(1).max(240)
 const cloudConversationIdSchema = z.string().startsWith("conv_").min(6)
 

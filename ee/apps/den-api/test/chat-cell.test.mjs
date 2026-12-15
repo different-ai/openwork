@@ -242,6 +242,25 @@ test("a shared file read is forwarded only as a POST to the chat's own file path
   assert.equal(downstream.mock.callCount(), 1)
 })
 
+test("locating a file's bytes is forwarded only as a POST to the chat's own file target path", async (t) => {
+  configure(t)
+  const body = JSON.stringify({ path: "deck.pptx", revision: "rev_one" })
+  const downstream = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, `${env.OPENWORK_CHAT_CELL_URL}/binding/${chat.sessionId}/file/target`)
+    assert.equal(init.method, "POST")
+    assert.equal(init.body, body)
+    headers(init, "org_fixture:user_one")
+    return Response.json({ computerId: "managed", path: "/shared/deck.pptx" })
+  })
+  assert.equal((await chatCellRequest(scope, `/binding/${chat.sessionId}/file/target`, { method: "POST", body })).status, 200)
+  for (const [path, method] of [[`/binding/${chat.sessionId}/file/target`, "GET"], [`/binding/${chat.sessionId}/file/target`, "PUT"],
+    [`/binding/${chat.sessionId}/file/target/extra`, "POST"], [`/binding/${chat.sessionId}/file/bytes`, "POST"],
+    [`/binding/${chat.sessionId}/file/target?path=/etc/passwd`, "POST"]]) {
+    assert.equal((await chatCellRequest(scope, path, { method, ...(method === "GET" ? {} : { body }) })).status, 400, `${method} ${path}`)
+  }
+  assert.equal(downstream.mock.callCount(), 1)
+})
+
 test("missing config and non-loopback config never contact a VM or another endpoint", async (t) => {
   configure(t, { OPENWORK_CHAT_CELL_URL: "http://192.0.2.1:8787", OPENWORK_CHAT_CELL_TOKEN: undefined })
   const downstream = t.mock.method(globalThis, "fetch", async () => assert.fail("network was called"))

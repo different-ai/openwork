@@ -35,7 +35,7 @@ async function computerCallID({ sessionID, messageID, id }) {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 
-export function computerPlugin(bindings) {
+export function computerPlugin(bindings, runs) {
   return Plugin.define({
     id: "openwork-chat-computer",
     async setup(ctx) {
@@ -77,7 +77,9 @@ export function computerPlugin(bindings) {
               }
               signal.throwIfAborted()
               const rootID = await rootSessionID(ctx.session, sessionID, signal)
-              const { computerId, revision, label } = await bindings.get(rootID)
+              const { binding, adopted } = await bindings.target(rootID, signal)
+              const { computerId, revision, label } = binding
+              if (adopted && computerId) await runs?.assign(rootID, binding)
               if (!computerId || !revision) throw new Error("No computer selected for this chat.")
               const path = call.tool === "shell" ? call.input.cwd : call.input.path
               const computer = typeof label === "string" && label.trim() ? label : computerId

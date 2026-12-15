@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { readSharedFile, sharedPath } from "./shared-file.mjs"
+import { readSharedFile, sharedFileTarget, sharedPath } from "./shared-file.mjs"
 
 const more = "\n[More guest lines available; use offset]"
 
@@ -53,4 +53,14 @@ test("an unselected chat, an outside path and an oversized line are refused befo
   assert.equal(source.calls.length, 0)
   await assert.rejects(readSharedFile(computer("y".repeat(40_000)), "ses_unit", "rev_unit", "min.js"), { code: "file_too_large" })
   await assert.rejects(readSharedFile({ ...computer("x"), async look() { return { output: "no prefix", truncated: false } } }, "ses_unit", "rev_unit", "a.txt"), { code: "file_unreadable" })
+})
+
+test("a file's bytes are located with the same selection, path and revision checks, and no Computer call", async () => {
+  const source = computer("x")
+  assert.deepEqual(await sharedFileTarget(source, "ses_unit", "rev_unit", "deck/q3.pptx"), { computerId: "cmp_unit", path: "/shared/deck/q3.pptx" })
+  await assert.rejects(sharedFileTarget(source, "ses_unit", "rev_unit", "/etc/passwd"), { status: 403, code: "file_not_shared" })
+  await assert.rejects(sharedFileTarget(source, "ses_unit", "rev_other", "deck/q3.pptx"), { status: 409, code: "binding_changed" })
+  await assert.rejects(sharedFileTarget(source, "ses_unit", null, "deck/q3.pptx"), { status: 409, code: "binding_changed" })
+  await assert.rejects(sharedFileTarget({ async get() { return { computerId: null, revision: "rev_none", folder: null } } }, "ses_unit", "rev_none", "a.png"), { status: 409, code: "computer_not_selected" })
+  assert.equal(source.calls.length, 0)
 })

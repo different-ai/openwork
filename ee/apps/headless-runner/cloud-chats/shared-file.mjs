@@ -31,6 +31,14 @@ function lines(output, first) {
   })
 }
 
+export async function sharedFileTarget(bindings, sessionId, revision, path) {
+  const binding = await bindings.get(sessionId)
+  if (binding.computerId === null) throw fail(409, "No Computer selected.", "computer_not_selected")
+  const resolved = sharedPath(binding.folder, path)
+  if (binding.revision !== revision) throw fail(409, "The Computer selection changed. Refresh and try again.", "binding_changed")
+  return { computerId: binding.computerId, path: resolved }
+}
+
 export async function readSharedFile(bindings, sessionId, revision, path, signal) {
   const binding = await bindings.get(sessionId)
   if (binding.computerId === null) throw fail(409, "No Computer selected.", "computer_not_selected")

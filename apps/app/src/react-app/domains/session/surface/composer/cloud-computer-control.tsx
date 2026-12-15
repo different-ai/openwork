@@ -39,8 +39,8 @@ export function CloudComputerControl(props: {
     retry: false, gcTime: 0,
   });
   const computers = props.computers.map((computer): PickerComputer => ({
-    id: computer.id, name: computer.label, kind: computer.kind === "local_sandbox" ? "cloud_sandbox" : "desktop",
-    provider: computer.kind === "local_sandbox" ? "other" : "openwork_desktop", platform: null, host: null,
+    id: computer.id, name: computer.label, kind: computer.kind === "local_sandbox" || computer.kind === "cloud_sandbox" ? "cloud_sandbox" : "desktop",
+    provider: computer.kind === "local_sandbox" || computer.kind === "cloud_sandbox" ? "other" : "openwork_desktop", platform: null, host: null,
     lastActiveAt: null, lastInteractedAt: null, online: computer.online, selectable: computer.online,
     unavailableCode: computer.online ? null : "offline", unavailableReason: null,
   }));

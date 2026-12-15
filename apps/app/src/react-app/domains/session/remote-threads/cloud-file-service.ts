@@ -1,44 +1,77 @@
+import { CLOUD_CHAT_MANAGED_COMPUTER_ID } from "@openwork/types/den/remote-sessions"
 import { DenApiError, type DenClient } from "@/app/lib/den"
 import type { ArtifactFileService } from "../artifacts/artifact-file-service"
 import { isTextContent } from "../artifacts/artifact-panel"
 import { classifyOpenTarget } from "../artifacts/open-target"
 
 export type CloudFileSource = {
-  target: { client: Pick<DenClient, "readCloudChatFile">; org: string; sessionId: string } | null
-  binding: { data?: { computerId: string | null; revision: string | null } | null }
+  target: { client: Pick<DenClient, "readCloudChatFile" | "readCloudChatFileBytes">; org: string; sessionId: string } | null
+  binding: { data?: Selected | null }
+  refreshBinding?: () => Promise<{ data?: Selected | null }>
 }
+
+type Selected = { computerId: string | null; revision: string | null }
 
 const noComputer = "Choose a computer for this chat to open its files."
 const unreadable = "Couldn’t open this file from the computer. Try again."
-const unsupported = "This file type can’t be opened from a computer yet."
+const unsupported = "This file type can’t be opened from this computer yet."
+const notText = "This file isn’t text, so it can’t be shown here. Download it instead."
+const tooLong = "This file is too large to show here. Download it instead."
 const viewOnly = "Files on a computer can’t be changed from here yet."
+const maxShownText = 1024 * 1024
 
 function opensAsText(path: string) {
   const preview = classifyOpenTarget(path, "file")
   return preview === "external" || isTextContent({ preview, value: path })
 }
 
-export function cloudFileService({ target, binding }: CloudFileSource): ArtifactFileService {
+function decoded(data: ArrayBuffer) {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(data)
+  } catch {
+    return null
+  }
+}
+
+function explain(error: unknown): never {
+  throw new Error(error instanceof DenApiError && error.message && error.message !== error.code && error.code !== "request_failed" ? error.message : unreadable)
+}
+
+export function cloudFileService({ target, binding, refreshBinding }: CloudFileSource): ArtifactFileService {
   const revision = binding.data?.computerId ? binding.data.revision : null
-  const read = async (path: string) => {
-    if (!target || !revision) throw new Error(noComputer)
+  const filename = (path: string) => path.split(/[/\\]/).pop() ?? null
+  const selected = async () => {
+    const data = revision ? binding.data : (await refreshBinding?.())?.data
+    if (!target || !data?.computerId || !data.revision) throw new Error(noComputer)
+    return { ...target, revision: data.revision, sandbox: data.computerId === CLOUD_CHAT_MANAGED_COMPUTER_ID }
+  }
+  const bytes = async ({ client, org, sessionId, revision }: Awaited<ReturnType<typeof selected>>, path: string) =>
+    client.readCloudChatFileBytes(org, sessionId, { path, revision }).catch(explain)
+  const text = async ({ client, org, sessionId, revision }: Awaited<ReturnType<typeof selected>>, path: string) => {
     if (!opensAsText(path)) throw new Error(unsupported)
-    const file = await target.client.readCloudChatFile(target.org, target.sessionId, { path, revision }).catch((error: unknown) => {
-      throw new Error(error instanceof DenApiError && error.message && error.message !== error.code ? error.message : unreadable)
-    })
-    const data = new TextEncoder().encode(file.content)
-    return { path: file.path, content: file.content, data, updatedAt: Date.now() }
+    const file = await client.readCloudChatFile(org, sessionId, { path, revision }).catch(explain)
+    return { path: file.path, content: file.content, data: new TextEncoder().encode(file.content) }
   }
   return {
     revision,
     retry: false,
     readWorkspaceFile: async (_workspaceId, path) => {
-      const file = await read(path)
-      return { path: file.path, content: file.content, bytes: file.data.byteLength, updatedAt: file.updatedAt }
+      const chat = await selected()
+      if (!chat.sandbox) {
+        const file = await text(chat, path)
+        return { path: file.path, content: file.content, bytes: file.data.byteLength, updatedAt: Date.now() }
+      }
+      const { data } = await bytes(chat, path)
+      if (data.byteLength > maxShownText) throw new Error(tooLong)
+      const content = decoded(data)
+      if (content === null) throw new Error(notText)
+      return { path, content, bytes: data.byteLength, updatedAt: Date.now() }
     },
     downloadWorkspaceFile: async (_workspaceId, path) => {
-      const file = await read(path)
-      return { data: file.data.buffer, contentType: "text/plain;charset=utf-8", filename: file.path.split(/[/\\]/).pop() ?? null }
+      const chat = await selected()
+      if (chat.sandbox) return { ...await bytes(chat, path), filename: filename(path) }
+      const file = await text(chat, path)
+      return { data: file.data.buffer, contentType: "text/plain;charset=utf-8", filename: filename(file.path) }
     },
     writeWorkspaceFile: async () => { throw new Error(viewOnly) },
     writeWorkspaceBinaryFile: async () => { throw new Error(viewOnly) },
