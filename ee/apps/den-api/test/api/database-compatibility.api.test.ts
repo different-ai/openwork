@@ -42,12 +42,24 @@ test("an installation operator sees an aggregate warning; a failed refresh leave
   const timestamp = Date.now()
   const clock = t.mock.method(Date, "now", () => timestamp)
   const acquire = pool.getConnection.bind(pool)
+  let zone = "SYSTEM"
   const lease = t.mock.method(pool, "getConnection", async () => {
     const connection = await acquire()
-    // Fixture only: set the actual app session that this read will inspect.
-    await connection.query("SET SESSION time_zone = '+01:00'")
+    await connection.query("SET SESSION time_zone = ?", [zone])
     return connection
   })
+  const [systemRows] = await pool.query("SELECT @@system_time_zone AS zone")
+  assert.ok(Array.isArray(systemRows))
+  const isUtc = /^(UTC|Etc\/UTC|\+00:00|GMT)$/i.test(String(systemRows[0].zone))
+  const healthy = await operatorRequest("GET", path)
+  assert.equal(healthy.status, 200, summary(healthy))
+  const healthyReport = fixtureReport(healthy.body)
+  assert.equal(healthyReport.installation.access, "operator")
+  assert.equal(healthyReport.installation.databaseCompatibility?.sessionTimeZone, isUtc ? "UTC" : "SYSTEM")
+  assert.equal(healthyReport.installation.databaseCompatibility?.status, isUtc ? "ok" : "unknown")
+
+  zone = "+01:00"
+  clock.mock.mockImplementation(() => timestamp + 31_000)
   await pool.query("CREATE TABLE aggregate_fixture (legacy_value VARCHAR(12) CHARACTER SET latin1, unicode_value TEXT CHARACTER SET utf8mb4, binary_value VARBINARY(12), enum_value ENUM('one') CHARACTER SET latin1)")
   const response = await operatorRequest("GET", `${path}?strict=1`)
   assert.equal(response.status, 200, summary(response))
@@ -62,8 +74,9 @@ test("an installation operator sees an aggregate warning; a failed refresh leave
     ["non_utc_session_timezone", "warning"], ["non_utf8mb4_encoding", "warning"],
   ])
   assert.doesNotMatch(response.text, /aggregate_fixture|legacy_value|unicode_value|binary_value|enum_value|operator@example\.test/)
+  assert.ok(report.attention.filter((item) => item.targetId === "database-compatibility").every((item) => item.detail))
 
-  clock.mock.mockImplementation(() => timestamp + 31_000)
+  clock.mock.mockImplementation(() => timestamp + 62_000)
   lease.mock.mockImplementation(async () => { throw new Error("synthetic sensitive driver error") })
   const failed = await operatorRequest("GET", path)
   assert.equal(failed.status, 200, summary(failed))

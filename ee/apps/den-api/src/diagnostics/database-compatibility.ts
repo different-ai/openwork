@@ -12,6 +12,7 @@ const DATABASE_COMPATIBILITY_SQL = `
   SELECT /*+ MAX_EXECUTION_TIME(500) */
     VERSION() AS serverVersion,
     @@session.time_zone AS sessionTimeZone,
+    @@system_time_zone AS systemTimeZone,
     @@session.character_set_database AS databaseCharset,
     @@session.collation_database AS databaseCollation,
     @@session.character_set_connection AS connectionCharset,
@@ -29,27 +30,42 @@ const unknown: DatabaseCompatibility = {
   status: "unknown", reasons: [],
 }
 
+export const unavailablePlanetScaleCompatibility: DatabaseCompatibility = { ...unknown, unavailableReason: "planetscale_http" }
+
+const MYSQL_BUILD_SUFFIX = /^(?:-(?:log|debug|commercial|cluster|google)(?:-log)?|-\d{1,6}(?:-log)?|-[\d.]+(?:ubuntu|debian)[\d.a-z+~-]*|-vitess(?:[-+][\da-z.+-]+)?)?$/i
+
 function engineVersion(raw: unknown): Pick<DatabaseCompatibility, "engine" | "version"> {
   if (typeof raw !== "string" || raw.length > 255) return { engine: "unknown", version: null }
   const mariadb = /^(?:5\.5\.5-)?(\d{1,3}\.\d{1,3}\.\d{1,3})-MariaDB(?:[-+~]|$)/i.exec(raw)
   if (mariadb) return { engine: "mariadb", version: mariadb[1] }
+  const aurora = /^\d{1,3}\.\d{1,3}(?:\.\d{1,3})?\.mysql_aurora\.(\d{1,3}\.\d{1,3}\.\d{1,3})(?=$|[-+])/i.exec(raw)
+  if (aurora) return { engine: "mysql", version: aurora[1] }
+  const tidb = /^\d{1,3}\.\d{1,3}\.\d{1,3}-TiDB-v?(\d{1,3}\.\d{1,3}\.\d{1,3})(?=$|[-+])/i.exec(raw)
+  if (tidb) return { engine: "other", version: tidb[1] }
   const version = /^(\d{1,3}\.\d{1,3}\.\d{1,3})(?=$|-)/.exec(raw)?.[1]
   if (!version) return { engine: "unknown", version: null }
-  const suffix = raw.slice(version.length)
-  const mysql = /^(?:-(?:log|debug|commercial|cluster)(?:-log)?|-[\d.]+(?:ubuntu|debian)[\d.a-z+~-]*)?$/i.test(suffix)
-  return { engine: mysql ? "mysql" : "other", version }
+  return { engine: MYSQL_BUILD_SUFFIX.test(raw.slice(version.length)) ? "mysql" : "other", version }
 }
 
-function sessionZone(raw: unknown): Pick<DatabaseCompatibility, "sessionTimeZone" | "isUtc"> {
-  const candidate = typeof raw === "string" && /^(utc|gmt)$/i.test(raw) ? "UTC" : raw
+function sessionZone(raw: unknown, system: unknown): Pick<DatabaseCompatibility, "sessionTimeZone" | "isUtc"> {
+  if (raw === "SYSTEM") {
+    return typeof system === "string" && /^(?:UTC|Etc\/UTC|GMT|\+00:00)$/i.test(system)
+      ? { sessionTimeZone: "UTC", isUtc: true }
+      : { sessionTimeZone: "SYSTEM", isUtc: null }
+  }
+  const candidate = typeof raw === "string" && /^(?:UTC|GMT)$/i.test(raw) ? "UTC" : raw
   const zone = databaseSessionTimeZoneSchema.safeParse(candidate)
   if (!zone.success) return { sessionTimeZone: null, isUtc: null }
   const sessionTimeZone = zone.data
-  if (sessionTimeZone === "SYSTEM") return { sessionTimeZone, isUtc: null }
-  const isUtc = sessionTimeZone.startsWith("+") || sessionTimeZone.startsWith("-")
-    ? sessionTimeZone.slice(1) === "00:00"
-    : new Intl.DateTimeFormat("en", { timeZone: sessionTimeZone }).resolvedOptions().timeZone === "UTC"
-  return { sessionTimeZone, isUtc }
+  if (sessionTimeZone.startsWith("+") || sessionTimeZone.startsWith("-")) {
+    return { sessionTimeZone, isUtc: sessionTimeZone.slice(1) === "00:00" }
+  }
+  try {
+    const canonical = new Intl.DateTimeFormat("en", { timeZone: sessionTimeZone }).resolvedOptions().timeZone
+    return { sessionTimeZone, isUtc: canonical === "UTC" }
+  } catch {
+    return { sessionTimeZone: null, isUtc: null }
+  }
 }
 
 function columnCount(raw: unknown): number | null {
@@ -60,7 +76,7 @@ function columnCount(raw: unknown): number | null {
 export function summarizeDatabaseCompatibility(row: unknown): DatabaseCompatibility {
   if (!row || typeof row !== "object") return unknown
   const { engine, version } = engineVersion(Reflect.get(row, "serverVersion"))
-  const { sessionTimeZone, isUtc } = sessionZone(Reflect.get(row, "sessionTimeZone"))
+  const { sessionTimeZone, isUtc } = sessionZone(Reflect.get(row, "sessionTimeZone"), Reflect.get(row, "systemTimeZone"))
   const databaseCharset = databaseCharsetSchema.safeParse(Reflect.get(row, "databaseCharset")).data ?? null
   const databaseCollation = databaseCollationSchema.safeParse(Reflect.get(row, "databaseCollation")).data ?? null
   const connectionCharset = databaseCharsetSchema.safeParse(Reflect.get(row, "connectionCharset")).data ?? null
@@ -71,7 +87,7 @@ export function summarizeDatabaseCompatibility(row: unknown): DatabaseCompatibil
   if ([databaseCharset, connectionCharset].some((charset) => charset !== null && charset !== "utf8mb4") || (nonUtf8mb4ColumnCount ?? 0) > 0) {
     reasons.push("non_utf8mb4_encoding")
   }
-  const complete = engine !== "unknown" && version !== null && isUtc !== null && !!databaseCharset && !!databaseCollation && !!connectionCharset && nonUtf8mb4ColumnCount !== null
+  const complete = engine !== "unknown" && version !== null && isUtc !== null && !!databaseCharset && !!connectionCharset && nonUtf8mb4ColumnCount !== null
   return { engine, version, sessionTimeZone, isUtc, databaseCharset, databaseCollation, connectionCharset, nonUtf8mb4ColumnCount,
     status: reasons.length > 0 ? "warning" : complete ? "ok" : "unknown", reasons,
   }

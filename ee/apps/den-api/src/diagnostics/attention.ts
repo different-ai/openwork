@@ -1,4 +1,4 @@
-import type { DiagnosticsAttention, OrgDiagnostics } from "@openwork/types/den/diagnostics"
+import { DATABASE_COMPATIBILITY_NEXT_STEPS, type DiagnosticsAttention, type OrgDiagnostics } from "@openwork/types/den/diagnostics"
 import { SERVICE_LABELS } from "@openwork/types/den/service-readiness"
 
 const MAX_ATTENTION = 200
@@ -46,7 +46,7 @@ export function deriveDiagnosticsAttention(sections: Pick<OrgDiagnostics, "deskt
 
   if (sections.installation.access === "operator") {
     for (const code of sections.installation.databaseCompatibility?.reasons ?? []) {
-      items.push({ section: "installation", targetId: "database-compatibility", subject: "Database compatibility", severity: "warning", code, count: null, detail: null })
+      items.push({ section: "installation", targetId: "database-compatibility", subject: "Database compatibility", severity: "warning", code, count: null, detail: DATABASE_COMPATIBILITY_NEXT_STEPS[code] })
     }
     for (const service of sections.installation.services.services) {
       const base = { section: "installation" as const, targetId: service.id, subject: SERVICE_LABELS[service.id], count: null, detail: service.reason }

@@ -348,15 +348,20 @@ function ConnectorRows({ connectors, ...props }: { connectors: ConnectorsDiagnos
 
 function DatabaseCompatibilityRow({ summary }: { summary: DatabaseCompatibility }) {
   const copy = DATABASE_COMPATIBILITY_COPY;
-  const code = (value: string | number | null) => value === null ? copy.unknown : <DiagnosticsCode>{value}</DiagnosticsCode>;
+  const lead = <Icon icon={Database} />;
+  if (summary.unavailableReason === "planetscale_http") {
+    return <DiagnosticsPlainRow lead={lead} name={copy.title} sub={copy.planetscaleHttp} testId="diagnostics-database-compatibility" />;
+  }
+  const code = (value: string | null) => value === null ? copy.unknown : <DiagnosticsCode>{value}</DiagnosticsCode>;
   const engine = copy.engineLabels[summary.engine];
+  const tone = summary.status === "ok" ? "success" : summary.status === "warning" ? "warning" : "neutral";
   return (
     <DiagnosticsRow
       id={diagnosticsRowId("installation", "database-compatibility")}
       testId="diagnostics-database-compatibility"
-      lead={<Icon icon={Database} />}
+      lead={lead}
       name={copy.title}
-      state={<DiagnosticsBadge tone={summary.status === "warning" ? "warning" : "neutral"}>{copy.status[summary.status]}</DiagnosticsBadge>}
+      state={<DiagnosticsBadge tone={tone}>{copy.status[summary.status]}</DiagnosticsBadge>}
     >
       <DiagnosticsFacts facts={[
         { label: copy.engine, value: summary.version ? `${engine} ${summary.version}` : engine },
@@ -364,7 +369,8 @@ function DatabaseCompatibilityRow({ summary }: { summary: DatabaseCompatibility 
         { label: copy.databaseCharset, value: code(summary.databaseCharset) },
         { label: copy.databaseCollation, value: code(summary.databaseCollation) },
         { label: copy.connectionCharset, value: code(summary.connectionCharset) },
-        { label: copy.nonUtf8mb4ColumnCount, value: code(summary.nonUtf8mb4ColumnCount) },
+        { label: copy.nonUtf8mb4ColumnCount, value: summary.nonUtf8mb4ColumnCount ?? copy.unknown },
+        summary.status === "unknown" && { label: copy.nextStep, value: copy.retry },
       ]} />
     </DiagnosticsRow>
   );
@@ -375,8 +381,12 @@ export function InstallationSection({ report, now }: SectionProps) {
   if (installation.access === "operator") {
     return (
       <DiagnosticsSection id="diagnostics-installation" title={SECTION_TITLES.installation} scope={INSTALLATION_COPY.selfHosted} testId="diagnostics-installation">
-        <InstallationRows readiness={installation.services} server={installation.server} now={now} />
-        {installation.databaseCompatibility ? <DatabaseCompatibilityRow summary={installation.databaseCompatibility} /> : null}
+        <InstallationRows
+          readiness={installation.services}
+          server={installation.server}
+          now={now}
+          afterDatabase={installation.databaseCompatibility ? <DatabaseCompatibilityRow summary={installation.databaseCompatibility} /> : null}
+        />
       </DiagnosticsSection>
     );
   }

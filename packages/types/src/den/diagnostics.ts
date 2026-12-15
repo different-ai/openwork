@@ -167,33 +167,22 @@ export const databaseCharsetSchema = z.enum([
   "latin5", "latin7", "macce", "macroman", "sjis", "swe7", "tis620", "ucs2", "ujis",
   "utf16", "utf16le", "utf32", "utf8", "utf8mb3", "utf8mb4",
 ])
-export const databaseCollationSchema = z.enum([
-  "ascii_general_ci", "ascii_bin", "binary", "latin1_swedish_ci", "latin1_general_ci",
-  "latin1_general_cs", "latin1_bin", "utf8_general_ci", "utf8_unicode_ci", "utf8_bin",
-  "utf8mb3_general_ci", "utf8mb3_unicode_ci", "utf8mb3_unicode_520_ci", "utf8mb3_bin",
-  "utf8mb4_general_ci", "utf8mb4_unicode_ci", "utf8mb4_unicode_520_ci", "utf8mb4_bin",
-  "utf8mb4_0900_ai_ci", "utf8mb4_0900_as_ci", "utf8mb4_0900_as_cs", "utf8mb4_0900_bin",
-  "utf8mb4_uca1400_ai_ci", "utf8mb4_uca1400_ai_cs", "utf8mb4_uca1400_as_ci", "utf8mb4_uca1400_as_cs",
-  "uca1400_ai_ci", "uca1400_ai_cs", "uca1400_as_ci", "uca1400_as_cs",
-])
+export const databaseCollationSchema = z.string().max(64).regex(/^(?:binary|[a-z0-9]+(?:_[a-z0-9]+)+)$/)
+  .refine((value) => value === "binary" || value.startsWith("uca1400_") || databaseCharsetSchema.safeParse(value.split("_", 1)[0]).success)
 
-export const databaseSessionTimeZoneSchema = z.string().max(40).refine((value) => {
-  if (value.trim() !== value) return false
-  if (value === "UTC" || value === "SYSTEM") return true
-  if (/^[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00)$/.test(value)) return true
-  if (!/^[A-Za-z]+(?:\/[A-Za-z0-9_+-]+)+$/.test(value)) return false
-  try {
-    new Intl.DateTimeFormat("en", { timeZone: value })
-    return true
-  } catch {
-    return false
-  }
-})
+export const databaseSessionTimeZoneSchema = z.string().max(40)
+  .regex(/^(?:UTC|SYSTEM|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00)|[A-Za-z]+(?:\/[A-Za-z0-9_+-]+)+)$/)
+
+export const DATABASE_COMPATIBILITY_NEXT_STEPS: Record<z.infer<typeof databaseCompatibilityReasonSchema>, string> = {
+  non_mysql_engine: "Confirm that your database engine is compatible with MySQL 8.x.",
+  non_utc_session_timezone: "Set the database session time zone to +00:00 (UTC).",
+  non_utf8mb4_encoding: "Use utf8mb4 for the database and connection, and migrate legacy text columns before upgrading.",
+}
 
 export const databaseCompatibilitySchema = z.strictObject({
   engine: z.enum(["mysql", "mariadb", "other", "unknown"]),
   version: z.string().regex(/^\d{1,3}\.\d{1,3}\.\d{1,3}$/).nullable(),
-  sessionTimeZone: databaseSessionTimeZoneSchema.nullable(),
+  sessionTimeZone: databaseSessionTimeZoneSchema.nullable().catch(null),
   isUtc: z.boolean().nullable(),
   databaseCharset: databaseCharsetSchema.nullable(),
   databaseCollation: databaseCollationSchema.nullable(),
@@ -201,6 +190,7 @@ export const databaseCompatibilitySchema = z.strictObject({
   nonUtf8mb4ColumnCount: z.number().int().nonnegative().nullable(),
   status: z.enum(["ok", "warning", "unknown"]),
   reasons: z.array(databaseCompatibilityReasonSchema).max(3),
+  unavailableReason: z.literal("planetscale_http").optional(),
 })
 export type DatabaseCompatibility = z.infer<typeof databaseCompatibilitySchema>
 

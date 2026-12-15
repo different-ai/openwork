@@ -17,7 +17,7 @@ import { currentDeploymentServices, deploymentServicesSnapshot, refreshDeploymen
 import { checkRateLimit } from "../utils/rate-limit.js"
 import { deriveDiagnosticsAttention } from "./attention.js"
 import { checkGoogleConnectorForMember, checkSlackAssistantToken, loadConnectorTargets } from "./connectors.js"
-import { createDatabaseCompatibilityReader } from "./database-compatibility.js"
+import { createDatabaseCompatibilityReader, unavailablePlanetScaleCompatibility } from "./database-compatibility.js"
 import { desktopStartupDiagnostics } from "./desktop-startup.js"
 import { emptyDesktopDiagnostics } from "./desktop-startup-summary.js"
 import { checkOrganizationProviders } from "./providers.js"
@@ -63,10 +63,10 @@ function providerAccess(caller: DiagnosticsCaller): ProviderAccess {
   return { granted: true, include: (check) => check.source === "gateway" ? gateway : check.source === "legacy" ? legacy : true }
 }
 
-const readDatabaseCompatibility = createDatabaseCompatibilityReader(async (sql, signal) => {
-  if (!("getConnection" in client)) return null
-  return withMySqlProbeConnection(client, signal, async (executor) => (await executor.query(sql, []))[0])
-})
+const databasePool = "getConnection" in client ? client : null
+const readDatabaseCompatibility = databasePool
+  ? createDatabaseCompatibilityReader((sql, signal) => withMySqlProbeConnection(databasePool, signal, async (executor) => (await executor.query(sql, []))[0]))
+  : async () => unavailablePlanetScaleCompatibility
 
 async function installationSection(caller: DiagnosticsCaller, refresh: boolean): Promise<InstallationDiagnostics> {
   if (env.features.deployment === "cloud") return { access: "managed" }
