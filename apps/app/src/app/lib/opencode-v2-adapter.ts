@@ -1,7 +1,6 @@
 import { GATEWAY_QUOTA_ADAPTER, inferenceErrorTransportMetadata, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
 import { readGatewayUsageScope } from "./gateway-usage-scope";
 import { resolveDenBaseUrls } from "./den";
-import { readManagedGatewayUrl, rememberVerifiedGatewayBridge } from "@/react-app/infra/managed-gateway-routes";
 import { PLUGIN_AGENT_PREFIX, PLUGIN_AGENT_RPC } from "@openwork/types/plugin-agents";
 import { readAgentForm, type AgentForm } from "@openwork/types/agent-form";
 import type {
@@ -1283,6 +1282,25 @@ function mapDefaultModels(value: unknown): Record<string, string> {
     if (typeof item === "string") defaults[key] = item;
   }
   return defaults;
+}
+
+export function readManagedGatewayUrl(value: string): URL | null {
+  try {
+    const url = new URL(value);
+    return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password ? url : null;
+  } catch { return null; }
+}
+
+type VerifiedBridgeRoute = { scope: ReturnType<typeof readGatewayUsageScope>; route: URL; requestUrl: string };
+const bridgeRoutes = new WeakMap<object, VerifiedBridgeRoute>();
+
+export function rememberVerifiedGatewayBridge(error: object, binding: VerifiedBridgeRoute) {
+  if (binding.scope === readGatewayUsageScope()) bridgeRoutes.set(error, binding);
+}
+
+export function readVerifiedGatewayBridge(error: unknown): VerifiedBridgeRoute | undefined {
+  const binding = error && typeof error === "object" ? bridgeRoutes.get(error) : undefined;
+  return binding?.scope === readGatewayUsageScope() ? binding : undefined;
 }
 
 type BudgetReceipt = { providerId: string; url: string; mac: string; nonce: string };
