@@ -1,6 +1,6 @@
 import { Server } from "node:http"
 import { DEN_HTTP_KEEP_ALIVE_TIMEOUT_MS, serveDenHttp } from "./http-server.js"
-import { DEN_SHUTDOWN_DRAIN_MS, installGracefulShutdown } from "./graceful-shutdown.js"
+import { installGracefulShutdown } from "./graceful-shutdown.js"
 import { markDraining } from "./drain-state.js"
 import { env } from "./env.js"
 import { client } from "./db.js"
@@ -51,7 +51,7 @@ const STARTUP_SHUTDOWN_TIMEOUT_MS = 5_000
 let startupFailed = false
 
 const shutdown = installGracefulShutdown(server, {
-  get drainTimeoutMs() { return startupFailed ? STARTUP_DRAIN_TIMEOUT_MS : DEN_SHUTDOWN_DRAIN_MS },
+  get drainTimeoutMs() { return startupFailed ? STARTUP_DRAIN_TIMEOUT_MS : env.shutdownDrainMs },
   onDrainStart: () => {
     startup.invalidate()
     markDraining()

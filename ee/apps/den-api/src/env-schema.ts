@@ -326,6 +326,7 @@ const compatibilityAndBuild = {
 }
 
 const internalTuning = {
+  DEN_SHUTDOWN_DRAIN_MS: z.string().optional(),
   SCIM_MAINTENANCE_INTERVAL_MS: z.string().optional(),
   LIFECYCLE_EMAILS_INTERVAL_MS: z.string().optional(),
   ADMIN_METRICS_FAST_INTERVAL_MS: z.string().optional(),

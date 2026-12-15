@@ -43,6 +43,23 @@ for (const name of ENV_PARITY_SNAPSHOT_NAMES) {
   })
 }
 
+test("the shutdown drain budget accepts whole milliseconds within its configured range", () => {
+  const readBudget = (value: string) => readParsedEnv({
+    ...ENV_PARITY_SNAPSHOTS["minimal-self-hosted"],
+    DEN_SHUTDOWN_DRAIN_MS: value,
+  })
+  for (const value of ["1000", "105000", "3600000"]) {
+    const result = readBudget(value)
+    if (!result.booted) assert.fail(result.stderr)
+    assert.equal(result.env.shutdownDrainMs, Number(value))
+  }
+  for (const value of ["999", "3600001", "1000.5"]) {
+    const result = readBudget(value)
+    assert.equal(result.booted, false, value)
+    assert.match(result.stderr, /DEN_SHUTDOWN_DRAIN_MS must be a whole number from 1000 to 3600000/)
+  }
+})
+
 test("OpenWork Cloud: every address that is set explicitly is used as set", () => {
   const { env, stderr } = parse("openwork-cloud")
   assert.equal(env.betterAuthUrl, "https://app.openworklabs.com")

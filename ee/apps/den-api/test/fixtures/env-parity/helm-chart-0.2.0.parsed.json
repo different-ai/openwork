@@ -1,4 +1,5 @@
 {
+  "shutdownDrainMs": 240000,
   "databaseUrl": "mysql://openwork:placeholder-database-password@mysql.example.internal:3306/openwork_den",
   "dbEncryptionKey": "placeholder-db-encryption-key-0123456789abcdef",
   "secretsBrokerPublicKey": "<undefined>",

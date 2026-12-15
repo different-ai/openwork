@@ -123,6 +123,16 @@ export function parseScimRateLimitMax(value: string | undefined): number {
   return parsed
 }
 
+function parseShutdownDrainMs(value: string | undefined): number {
+  if (value === undefined) return 240_000
+  const trimmed = value.trim()
+  const parsed = Number(trimmed)
+  if (!/^\d+$/.test(trimmed) || parsed < 1_000 || parsed > 3_600_000) {
+    throw new Error("DEN_SHUTDOWN_DRAIN_MS must be a whole number from 1000 to 3600000")
+  }
+  return parsed
+}
+
 function normalizeOrigin(origin: string) {
   const value = origin.trim()
   if (value === "*") {
@@ -426,6 +436,7 @@ const sandboxDefaultModels = sandboxGatewayProvider === "openrouter"
 const sandboxCreditUsd = Number.parseInt(optionalString(parsed.DEN_SANDBOX_CREDIT_USD) ?? "50", 10)
 
 export const env = {
+  shutdownDrainMs: parseShutdownDrainMs(parsed.DEN_SHUTDOWN_DRAIN_MS),
   databaseUrl: parsed.DATABASE_URL,
   dbEncryptionKey: optionalString(parsed.DEN_DB_ENCRYPTION_KEY),
   secretsBrokerPublicKey: optionalString(parsed.DEN_SECRETS_BROKER_PUBLIC_KEY),

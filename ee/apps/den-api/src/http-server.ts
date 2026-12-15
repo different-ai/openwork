@@ -1,6 +1,6 @@
 import { serve } from "@hono/node-server"
 
-export const DEN_HTTP_KEEP_ALIVE_TIMEOUT_MS = 360_000
+export const DEN_HTTP_KEEP_ALIVE_TIMEOUT_MS = 620_000
 
 type ServeOptions = Parameters<typeof serve>[0]
 type DenHttpOptions = Pick<ServeOptions, "fetch" | "port" | "hostname">
