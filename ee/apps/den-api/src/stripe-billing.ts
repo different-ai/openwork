@@ -2,7 +2,9 @@ import { recordFreeAutoPurchase } from "./free-auto-purchases.js"
 import { FREE_AUTO_CONVERSION_WINDOW_DAYS } from "@openwork-ee/den-db"
 import Stripe from "stripe"
 import { preparePlanCheckout } from "./stripe-plan-checkout.js"
-import { and, eq, isNotNull, sql } from "@openwork-ee/den-db/drizzle"
+import { and, eq, inArray, isNotNull, sql } from "@openwork-ee/den-db/drizzle"
+import { reconcileEnterpriseSeats } from "./enterprise-seats.js"
+import { organizationFeatureEnabled } from "./features.js"
 import {
   MemberTable,
   OrgSubscriptionStatus,
@@ -298,8 +300,8 @@ async function activeMemberCount(organizationId: OrgId) {
   return Math.max(0, Number(row?.count ?? 0))
 }
 
-async function joinedMemberCount(organizationId: OrgId) {
-  const [row] = await db
+async function joinedMemberCount(organizationId: OrgId, database: SubscriptionReader = db) {
+  const [row] = await database
     .select({ count: sql<number>`count(*)` })
     .from(MemberTable)
     .where(and(
@@ -614,6 +616,9 @@ export async function upsertOrgSubscriptionFromStripe(subscription: Stripe.Subsc
     await syncOrganizationPlanFromSubscriptions(organizationId, subscriptionType === SEAT_SUBSCRIPTION_TYPE ? subscription : undefined)
   }
 
+  if (subscriptionType === ENTERPRISE_SUBSCRIPTION_TYPE && status === "active") {
+    await trySyncEnterpriseSeats(organizationId)
+  }
   return findOrgSubscriptionByStripeId(subscription.id, db.$primary)
 }
 
@@ -698,6 +703,7 @@ async function writeOrgSubscriptionFromStripe(input: {
       stripe_price_id: values.stripe_price_id,
       stripe_subscription_item_id: values.stripe_subscription_item_id,
       quantity: values.quantity,
+      ...(subscriptionType === ENTERPRISE_SUBSCRIPTION_TYPE && !sameSubscription ? { minimum_quantity: 0 } : {}),
       current_period_start: values.current_period_start,
       current_period_end: values.current_period_end,
       cancel_at_period_end: values.cancel_at_period_end,
@@ -1543,6 +1549,49 @@ async function syncSubscriptionQuantity(row: BillingSubscriptionRow | null, quan
     .where(eq(OrgSubscriptionTable.id, row.id))
 }
 
+async function syncEnterpriseSeats(organizationId: OrgId) {
+  if (!env.stripe.secretKey) return
+  const row = await findOrgSubscriptionByType(organizationId, ENTERPRISE_SUBSCRIPTION_TYPE, db.$primary)
+  if (!row?.stripe_subscription_item_id || !row.stripe_price_id || row.status !== "active" || row.payment_failed || row.cancel_at_period_end) return
+  const result = await reconcileEnterpriseSeats({
+    stripe: stripe(), organizationId, subscriptionId: row.stripe_subscription_id,
+    itemId: row.stripe_subscription_item_id, customerId: row.stripe_customer_id,
+    priceId: row.stripe_price_id, selfServePrices: Object.values(planPrices()), revision: row.updated_at.getTime(),
+    countJoined: () => joinedMemberCount(organizationId, db.$primary),
+    stillEligible: async () => {
+      if (!await organizationFeatureEnabled(organizationId, "enterpriseSeatSync", { database: db.$primary })) return false
+      const [seat, current] = await Promise.all([
+        findSeatSubscriptionByOrg(organizationId, db.$primary),
+        findOrgSubscriptionByType(organizationId, ENTERPRISE_SUBSCRIPTION_TYPE, db.$primary),
+      ])
+      return !(seat && ONGOING_STATUSES.has(seat.status)) && current?.stripe_subscription_id === row.stripe_subscription_id
+        && current.updated_at.getTime() === row.updated_at.getTime() && current.status === "active"
+    },
+  })
+  if (!result || (result.quantity === row.quantity && result.minimum_quantity === row.minimum_quantity)) return
+  await db.update(OrgSubscriptionTable).set({ ...result, updated_at: new Date() }).where(and(
+    eq(OrgSubscriptionTable.id, row.id),
+    eq(OrgSubscriptionTable.stripe_subscription_item_id, row.stripe_subscription_item_id),
+    eq(OrgSubscriptionTable.updated_at, row.updated_at),
+  ))
+}
+
+export async function reconcileEnterpriseSeatsOnce() {
+  if (!env.stripe.secretKey) return
+  const rows = await db.$primary.select({ organizationId: OrgSubscriptionTable.organization_id })
+    .from(OrgSubscriptionTable).where(and(
+      eq(OrgSubscriptionTable.type, ENTERPRISE_SUBSCRIPTION_TYPE),
+      inArray(OrgSubscriptionTable.status, [...ACTIVE_STATUSES]),
+    ))
+  for (const { organizationId } of rows) {
+    try {
+      await syncEnterpriseSeats(organizationId)
+    } catch (error) {
+      logger.warn("enterprise seat reconciliation failed", { organization_id: organizationId, error })
+    }
+  }
+}
+
 export async function syncOrganizationBillingQuantities(input: { organizationId: OrgId }) {
   if (!env.stripe.secretKey) {
     return
@@ -1555,6 +1604,15 @@ export async function syncOrganizationBillingQuantities(input: { organizationId:
   ])
   for (const row of [seatRow, inferenceRow, webRow]) {
     await syncSubscriptionQuantity(row, quantities)
+  }
+  if (!seatRow || !ONGOING_STATUSES.has(seatRow.status)) await trySyncEnterpriseSeats(input.organizationId)
+}
+
+async function trySyncEnterpriseSeats(organizationId: OrgId) {
+  try {
+    await syncEnterpriseSeats(organizationId)
+  } catch (error) {
+    logger.warn("enterprise seat sync failed; daily reconciliation will retry", { organization_id: organizationId, error })
   }
 }
 
