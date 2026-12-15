@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { createGatewayModelAlias } from "@openwork-ee/gateway-catalog"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { createCloudChatCatalog } from "../src/remote-sessions/cloud-catalog.js"
-import { createCloudAgentGatewayModelService, type CloudAgentGatewaySummary } from "../src/workbot/gateway-model.js"
+import { CloudAgentGatewayAccessError, createCloudAgentGatewayModelService, type CloudAgentGatewaySummary } from "../src/workbot/gateway-model.js"
 
 const actor = { organizationId: "fixture-organization", userId: "fixture-user" }
 const group = createDenTypeId("gatewayModelGroup")
@@ -48,24 +48,69 @@ test("managed catalog lists only usable member aliases and keeps protocol metada
   const memberDefault = fixtureModel("Completions")
   const anthropic = fixtureModel("Anthropic", createDenTypeId("gatewayModelGroup"))
   const responses = fixtureModel("Responses", createDenTypeId("gatewayModelGroup"))
+  const gemini = fixtureModel("Gemini", createDenTypeId("gatewayModelGroup"))
   const pending = fixtureModel("Needs authentication")
   const completions = provider("litellm", "@ai-sdk/openai-compatible", [memberDefault])
   const { reads, service, catalog } = fixture(configured.id, [
     { ...completions, authorizationRequests: [{ credentialSetId: pending.credentialSetId, name: pending.name, authUrl: "https://gateway.example.com/connect", models: [pending] }] },
     provider("anthropic", "@ai-sdk/anthropic", [anthropic]),
     provider("openai", "@ai-sdk/openai", [responses]),
-    provider("google", "@ai-sdk/google", [fixtureModel("Unsupported protocol")]),
-    { ...provider("disabled", "@ai-sdk/openai", [fixtureModel("Disabled provider")]), status: "disabled" },
+    provider("google-vertex", "@ai-sdk/google", [gemini]),
+    provider("unsupported", "@ai-sdk/unknown", [fixtureModel("Unsupported protocol")]),
+    { ...provider("disabled", "@ai-sdk/google", [fixtureModel("Disabled provider")]), status: "disabled" },
   ])
   const models = [
     { id: anthropic.id, name: anthropic.name, provider: "anthropic", protocol: "anthropic" },
     { id: memberDefault.id, name: memberDefault.name, provider: "litellm", protocol: "openai" },
+    { id: gemini.id, name: gemini.name, provider: "google-vertex", protocol: "google" },
     { id: responses.id, name: responses.name, provider: "openai", protocol: "openai-responses" },
   ]
   assert.deepEqual(await catalog(actor), { modelId: memberDefault.id, models })
   assert.deepEqual(reads, [{ scope: actor, readOnly: true }])
-  assert.deepEqual((await service.catalog(actor)).models, models.map(({ protocol: _protocol, ...model }) => model))
+  assert.deepEqual((await service.catalog(actor)).models, models
+    .filter(({ protocol }) => protocol !== "google").map(({ protocol: _protocol, ...model }) => model))
   assert.deepEqual(reads[1], { scope: actor, readOnly: false })
+})
+
+test("Gemini execution requires a current grant in the requesting member's organization", async () => {
+  const gemini = fixtureModel("Gemini")
+  const google = provider("google", "@ai-sdk/google", [gemini])
+  const pending = fixtureModel("Pending Gemini")
+  const gatewayBaseUrl = "https://gateway.example.com"
+  const memberId = "fixture-member"
+  const snapshots: typeof actor[] = []
+  const issued: { scope: typeof actor; memberId: string }[] = []
+  let granted = true
+  const service = createCloudAgentGatewayModelService({
+    snapshot: async (scope) => {
+      snapshots.push(scope)
+      const visible = scope.organizationId === actor.organizationId && scope.userId === actor.userId
+      const authorizationRequests = visible ? [{ credentialSetId: pending.credentialSetId, name: pending.name, authUrl: `${gatewayBaseUrl}/connect`, models: [pending] }] : []
+      return { memberId, gatewayBaseUrl, summaries: [{ ...google, models: granted && visible ? google.models : [], authorizationRequests }] }
+    },
+    memberKey: async (scope, memberId) => {
+      issued.push({ scope, memberId })
+      return "fixture-member-key"
+    },
+    missingModelReason: async () => "gateway_member_access_missing",
+  })
+
+  assert.deepEqual(await service.cloudChatAccess(actor, gemini.id), {
+    apiKey: "fixture-member-key", protocol: "google", baseUrl: `${gatewayBaseUrl}/api/v1/providers/${google.id}`,
+  })
+  await assert.rejects(service.access(actor, gemini.id), CloudAgentGatewayAccessError)
+  await assert.rejects(service.cloudChatAccess(actor, pending.id), error =>
+    error instanceof CloudAgentGatewayAccessError && error.reason === "gateway_authentication_required")
+  const otherUser = { ...actor, userId: "other-fixture-user" }
+  const otherOrganization = { ...actor, organizationId: "other-fixture-organization" }
+  for (const scope of [otherUser, otherOrganization]) {
+    await assert.rejects(service.cloudChatAccess(scope, gemini.id), error =>
+      error instanceof CloudAgentGatewayAccessError && error.reason === "gateway_member_access_missing")
+  }
+  granted = false
+  await assert.rejects(service.cloudChatAccess(actor, gemini.id), CloudAgentGatewayAccessError)
+  assert.deepEqual(issued, [{ scope: actor, memberId }])
+  assert.deepEqual(snapshots, [actor, actor, actor, otherUser, otherOrganization, actor])
 })
 
 test("the exact configured alias wins over alternative member credential sets", async () => {

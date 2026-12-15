@@ -99,6 +99,7 @@ const catalog = {
     { id: "gwm_chat_second", name: "Chat Second", protocol: "openai" },
     { id: "gwm_responses", name: "Responses", provider: "OpenAI", protocol: "openai-responses" },
     { id: "gwm_messages", name: "Messages", provider: "Anthropic", protocol: "anthropic" },
+    { id: "gwm_gemini", name: "Gemini", provider: "Google", protocol: "google" },
   ],
 }
 
@@ -135,7 +136,7 @@ test("loads only the configured owner's Den catalog and fails closed", async t =
   }
 })
 
-test("registers authorized aliases behind three native provider transports", async t => {
+test("registers authorized aliases behind four native provider transports", async t => {
   const adapter = modelOptions(den, owner, catalog)
   assert.deepEqual(adapter.config.model, { providerID: "openwork-responses", model: catalog.modelId })
   assert.deepEqual(nativeModel(den, catalog), { providerID: "openwork-responses", id: catalog.modelId })
@@ -147,7 +148,7 @@ test("registers authorized aliases behind three native provider transports", asy
   assert.throws(() => nativeModel(env, undefined, "gwm_chat"), { status: 400 })
 
   const { providers, policies } = adapter.config
-  assert.deepEqual(Object.keys(providers), ["openwork", "openwork-responses", "openwork-anthropic"])
+  assert.deepEqual(Object.keys(providers), ["openwork", "openwork-responses", "openwork-anthropic", "openwork-google"])
   assert.deepEqual(policies, [
     { action: "provider.use", resource: "*", effect: "deny" },
     ...Object.keys(providers).map(resource => ({ action: "provider.use", resource, effect: "allow" })),
@@ -193,6 +194,49 @@ test("registers authorized aliases behind three native provider transports", asy
   }
   assert.equal((await adapter.fetch(`${callback}/responses`, input("gwm_legacy"))).status, 403)
   assert.equal(outbound.mock.callCount(), routes.size)
+})
+
+test("Gemini only wraps the authorized model URL for the private generation callback", async t => {
+  const adapter = modelOptions(den, owner, catalog)
+  const id = "gwm_gemini"
+  assert.deepEqual(nativeModel(den, catalog, id), { providerID: "openwork-google", id })
+  const provider = adapter.config.providers["openwork-google"]
+  assert.equal(provider.package, "@ai-sdk/google")
+  assert.equal(provider.settings.baseURL, callback)
+  assert.deepEqual(Object.keys(provider.models), [id])
+
+  const streaming = `/models/${id}:streamGenerateContent?alt=sse`
+  const unary = `/models/${id}:generateContent`
+  const payload = { contents: [{ role: "user", parts: [{ text: "Gemini input" }] }], generationConfig: { maxOutputTokens: 42 } }
+  const headers = { "x-goog-api-key": "untrusted", cookie: "untrusted", "x-openwork-chat-owner": "org_other:usr_other" }
+  const request = { method: "POST", body: JSON.stringify(payload), headers }
+  const outbound = t.mock.method(globalThis, "fetch", async (address, options) => {
+    assert.equal(address, `${callback}/generate`)
+    assert.equal(options.method, "POST")
+    assert.equal(options.redirect, "manual")
+    assert.deepEqual(options.headers, {
+      "x-openwork-chat-owner": owner, "x-openwork-chat-relay": "1",
+      "content-type": "application/json", accept: "text/event-stream, application/json",
+    })
+    const { stream } = JSON.parse(options.body)
+    return stream ? new Response("data: {}\n\n", { headers: { "content-type": "text/event-stream" } }) : Response.json({ candidates: [] })
+  })
+  for (const path of ["/generate", unary + "?alt=sse", streaming + "&extra=1", streaming.replace("alt=sse", "alt=json"),
+    streaming.replace(id, "gwm_chat"), unary.replace(id, "gwm_not_granted"), `/models/${id}:streamGenerateContent`]) {
+    assert.equal((await adapter.fetch(callback + path, request)).status, 403)
+  }
+  assert.equal((await adapter.fetch(`https://untrusted.invalid${streaming}`, request)).status, 403)
+  assert.equal((await adapter.fetch(callback + streaming)).status, 403)
+  for (const invalidBody of ["invalid JSON", "[]", "null"]) {
+    assert.equal((await adapter.fetch(callback + streaming, { ...request, body: invalidBody })).status, 400)
+  }
+  assert.equal(outbound.mock.callCount(), 0)
+  assert.equal(await (await adapter.fetch(callback + streaming, request)).text(), "data: {}\n\n")
+  assert.deepEqual(await (await adapter.fetch(callback + unary, request)).json(), { candidates: [] })
+  assert.deepEqual(outbound.mock.calls.map(({ arguments: [, options] }) => JSON.parse(options.body)), [
+    { model: id, body: payload, stream: true },
+    { model: id, body: payload, stream: false },
+  ])
 })
 
 test("test model emits deterministic SSE and relays the supplied read result", async t => {

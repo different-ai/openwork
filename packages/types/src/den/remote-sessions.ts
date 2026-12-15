@@ -82,7 +82,7 @@ export const cloudChatModelSchema = z.object({
   id: cloudChatModelIdSchema,
   name: cloudChatModelLabelSchema,
   provider: cloudChatModelLabelSchema.optional(),
-  protocol: z.enum(["openai", "openai-responses", "anthropic"]),
+  protocol: z.enum(["openai", "openai-responses", "anthropic", "google"]),
 }).meta({ ref: "CloudChatModel" })
 export type CloudChatModel = z.infer<typeof cloudChatModelSchema>
 

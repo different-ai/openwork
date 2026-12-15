@@ -21,8 +21,9 @@ const configuredModel = `gwm_${"a".repeat(26)}`
 const defaultModel = { id: `gwm_${"b".repeat(26)}`, name: "Fixture Standard", protocol: "openai" }
 const messagesModel = { id: `gwm_${"c".repeat(26)}`, name: "Fixture Messages", protocol: "anthropic" }
 const responsesModel = { id: `gwm_${"d".repeat(26)}`, name: "Fixture Responses", protocol: "openai-responses" }
-const models = [defaultModel, messagesModel, responsesModel]
-const protocolPaths = { openai: "/chat/completions", anthropic: "/messages", "openai-responses": "/responses" }
+const geminiModel = { id: `gwm_${"e".repeat(26)}`, name: "Fixture Gemini", protocol: "google" }
+const models = [defaultModel, messagesModel, responsesModel, geminiModel]
+const protocolPaths = { openai: "/chat/completions", anthropic: "/messages", "openai-responses": "/responses", google: "/generate" }
 const sessionId = `ses_${randomBytes(16).toString("hex")}`
 const marker = randomBytes(10).toString("hex")
 const turns = [...models, defaultModel].map((model, index) => ({
@@ -87,6 +88,14 @@ function responsesStream(model, turn) {
     } } })
 }
 
+function geminiStream(turn) {
+  const event = fields => `data: ${JSON.stringify(fields)}\n\n`
+  return event({ candidates: [{ content: { role: "model", parts: [{ text: turn.reply }] } }] })
+    + event({ candidates: [{ finishReason: "STOP" }], usageMetadata: {
+      promptTokenCount: 12, candidatesTokenCount: 8, totalTokenCount: 20,
+    } })
+}
+
 const prefix = "/v1/internal/cloud-chats"
 const den = async (url, init) => {
   assert.equal(init.headers["x-openwork-chat-owner"], owner)
@@ -113,20 +122,30 @@ const den = async (url, init) => {
   const { protocol } = turn.model
   const isMessages = protocol === "anthropic"
   const isResponses = protocol === "openai-responses"
+  const isGemini = protocol === "google"
   assert.equal(route, `POST ${protocolPaths[protocol]}`)
   assert.equal(input.model, turn.model.id)
   assert.equal(input.stream, true)
-  const conversation = isResponses ? input.input : input.messages
+  if (isGemini) {
+    assert.deepEqual(Object.keys(input).sort(), ["body", "model", "stream"])
+    assert.equal(input.body?.model, undefined)
+    assert.equal(input.body?.stream, undefined)
+  }
+  const body = isGemini ? input.body : input
+  const conversation = isGemini ? body.contents : isResponses ? body.input : body.messages
   assert.ok(Array.isArray(conversation), `${protocol} request is missing its conversation array.`)
-  const userIndex = conversation.findLastIndex(message => message.role === "user" && JSON.stringify(message.content)?.includes(turn.input.text))
+  const userContent = message => JSON.stringify(isGemini ? message.parts : message.content)
+  const userIndex = conversation.findLastIndex(message => message.role === "user" && userContent(message)?.includes(turn.input.text))
   assert.ok(userIndex >= 0, `${protocol} request is missing the current user prompt.`)
-  const instructions = JSON.stringify(isMessages ? input.system : conversation.filter(message => message.role === (isResponses ? "developer" : "system")))
+  const instructions = JSON.stringify(isGemini ? body.systemInstruction : isMessages ? body.system
+    : conversation.filter(message => message.role === (isResponses ? "developer" : "system")))
   assert.ok(instructions?.includes(turn.context), `${protocol} request is missing server-owned system context.`)
-  assert.ok(!conversation.some(message => message.role === "user" && JSON.stringify(message.content)?.includes(turn.context)),
+  assert.ok(!conversation.some(message => message.role === "user" && userContent(message)?.includes(turn.context)),
     "Server guidance became user-authored text.")
   for (const other of turns) if (other !== turn) assert.ok(!JSON.stringify(input).includes(other.context), "Historical server instructions leaked into the new turn.")
   assert.ok(!JSON.stringify(input).includes(token) && !JSON.stringify(input).includes(callback))
-  const names = input.tools.map(tool => tool.function?.name ?? tool.name)
+  const names = isGemini ? body.tools.flatMap(tool => tool.functionDeclarations?.map(declaration => declaration.name) ?? [])
+    : body.tools.map(tool => tool.function?.name ?? tool.name)
   assert.ok(!names.includes("cloud_connector_call"), "A connector write tool was advertised without a write grant.")
   for (const name of ["cloud_skill_list", "cloud_skill_get", "cloud_connector_search", "cloud_connector_read", "question"]) {
     assert.ok(names.includes(name), `Native model request is missing ${name}.`)
@@ -142,7 +161,8 @@ const den = async (url, init) => {
   } else {
     assert.equal(step, turn === turns[0] ? 2 : 0, "Unexpected extra model request.")
     if (turn === turns[0]) assert.ok(JSON.stringify(input.messages.slice(userIndex + 1)).includes(skillText), "Skill content did not reach the model.")
-    stream = isResponses ? responsesStream(input.model, turn) : isMessages ? messagesStream(input.model, turn) : chatStream(input.model, turn)
+    stream = isGemini ? geminiStream(turn) : isResponses ? responsesStream(input.model, turn)
+      : isMessages ? messagesStream(input.model, turn) : chatStream(input.model, turn)
   }
   return new Response(stream, { headers: { "content-type": "text/event-stream" } })
 }
@@ -270,7 +290,7 @@ try {
   assert.equal(callbacks.filter(route => route === "POST /skills").length, 2)
   assert.deepEqual(requests, [turns[0], turns[0], ...turns])
   await replay(first)
-  console.log("Verified member models, per-turn native protocol switching, private context, and authenticated Library and Computer callbacks.")
+  console.log("Verified member models, switching across all four native protocols, private context, and authenticated Library and Computer callbacks.")
 
   const beforeRecovery = requests.length
   if (bucket) {

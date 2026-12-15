@@ -1,5 +1,5 @@
 import { parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
-import { cloudAgentGatewayAccess, type CloudAgentGatewayProtocol } from "../workbot/gateway-model.js"
+import { cloudChatGatewayAccess, type CloudChatGatewayProtocol } from "../workbot/gateway-model.js"
 import type { CloudActor } from "./cloud-actor.js"
 
 function modelError(status: number, code: string, message: string) {
@@ -14,9 +14,26 @@ const routes = {
   "/chat/completions": { protocol: "openai", invalid: "A Chat Completions request with messages is required." },
   "/responses": { protocol: "openai-responses", invalid: "A Responses request with input is required." },
   "/messages": { protocol: "anthropic", invalid: "A Messages request with messages is required." },
-} as const satisfies Record<string, { protocol: CloudAgentGatewayProtocol; invalid: string }>
+  "/generate": { protocol: "google", invalid: "A Generate Content request with model, contents and stream is required." },
+} satisfies Record<string, { protocol: CloudChatGatewayProtocol; invalid: string }>
 
 const callbackPrefix = "/v1/internal/cloud-chats"
+const googleFields = new Set([
+  "contents", "tools", "toolConfig", "tool_config", "safetySettings", "safety_settings",
+  "systemInstruction", "system_instruction", "generationConfig", "generation_config", "labels",
+])
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function googlePayload(envelope: Record<string, unknown>) {
+  const { model, body, stream } = envelope
+  if (Object.keys(envelope).length !== 3 || typeof model !== "string" || !model || typeof stream !== "boolean" || !isJsonObject(body)) return null
+  if (!Object.keys(body).every(key => googleFields.has(key)) || !Array.isArray(body.contents) || body.contents.length === 0) return null
+  if (!body.contents.every(content => isJsonObject(content) && Array.isArray(content.parts) && content.parts.every(isJsonObject))) return null
+  return { body, stream }
+}
 
 function isModelRoute(path: string): path is keyof typeof routes {
   return Object.hasOwn(routes, path)
@@ -24,7 +41,7 @@ function isModelRoute(path: string): path is keyof typeof routes {
 
 export function createCloudChatModelProxy({ modelId, access, fetchGateway }: {
   modelId: () => string | undefined
-  access: typeof cloudAgentGatewayAccess
+  access: typeof cloudChatGatewayAccess
   fetchGateway: typeof fetch
 }) {
   return async (actor: CloudActor, request: Request): Promise<Response> => {
@@ -37,12 +54,13 @@ export function createCloudChatModelProxy({ modelId, access, fetchGateway }: {
     const route = routes[path]
 
     const body: unknown = await request.json().catch(() => null)
-    if (typeof body !== "object" || !body || Array.isArray(body) || (route.protocol === "openai-responses"
-      ? !("input" in body) || (typeof body.input !== "string" && !Array.isArray(body.input))
-      : !("messages" in body) || !Array.isArray(body.messages))) {
-      return modelError(400, "cloud_model_invalid_request", route.invalid)
-    }
-    const requested = "model" in body ? body.model : undefined
+    const invalid = () => modelError(400, "cloud_model_invalid_request", route.invalid)
+    if (!isJsonObject(body)) return invalid()
+    const google = route.protocol === "google" ? googlePayload(body) : null
+    if (route.protocol === "google" ? !google : route.protocol === "openai-responses"
+      ? typeof body.input !== "string" && !Array.isArray(body.input)
+      : !Array.isArray(body.messages)) return invalid()
+    const requested = body.model
     if (typeof requested !== "string" || (requested !== configured &&
         !(configured.startsWith("gwm_") && parseGatewayModelAlias(requested)))) {
       return modelError(403, "cloud_model_not_selected", "The requested model is not configured for Cloud chats.")
@@ -59,9 +77,13 @@ export function createCloudChatModelProxy({ modelId, access, fetchGateway }: {
         (base.protocol !== "https:" && !(base.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(base.hostname)))) {
       return gatewayFailure()
     }
-    const endpoint = `${base.origin}${base.pathname.replace(/\/+$/, "")}${path}`
+    const model = granted.model ?? requested
+    if (google && (!model || /[^a-zA-Z0-9_.-]/.test(model))) return gatewayFailure()
+    const operation = google ? `/models/${model}:${google.stream ? "streamGenerateContent?alt=sse" : "generateContent"}` : path
+    const endpoint = `${base.origin}${base.pathname.replace(/\/+$/, "")}${operation}`
     const credentialHeaders: Record<string, string> = route.protocol === "anthropic"
       ? { "x-api-key": granted.apiKey, "anthropic-version": "2023-06-01" }
+      : google ? { "x-goog-api-key": granted.apiKey }
       : { authorization: `Bearer ${granted.apiKey}` }
     try {
       const response = await fetchGateway(endpoint, {
@@ -71,7 +93,7 @@ export function createCloudChatModelProxy({ modelId, access, fetchGateway }: {
           "content-type": "application/json",
           accept: "text/event-stream, application/json",
         },
-        body: JSON.stringify({ ...body, model: granted.model ?? requested }),
+        body: JSON.stringify(google ? google.body : { ...body, model }),
         redirect: "manual",
         signal: request.signal,
       })
@@ -89,6 +111,6 @@ export function createCloudChatModelProxy({ modelId, access, fetchGateway }: {
 
 export const proxyChatModel = createCloudChatModelProxy({
   modelId: () => process.env.OPENWORK_CHAT_MODEL_ID,
-  access: cloudAgentGatewayAccess,
+  access: cloudChatGatewayAccess,
   fetchGateway: (...args) => fetch(...args),
 })

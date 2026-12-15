@@ -206,7 +206,7 @@ async function currentCloudContext(env, owner) {
 }
 
 function publicModel(model) {
-  if (model?.providerID === "openwork-responses" || model?.providerID === "openwork-anthropic") {
+  if (["openwork-responses", "openwork-anthropic", "openwork-google"].includes(model?.providerID)) {
     model.providerID = "openwork"
   }
 }

@@ -1,11 +1,12 @@
 import { callbackHeaders } from "./den-callback.mjs"
 
 // The pinned OpenCode SDK maps these packages to its native Chat Completions,
-// Responses, and Messages transports, respectively.
+// Responses, Messages, and Gemini transports, respectively.
 const transports = new Map([
   ["openai", { providerID: "openwork", package: "@ai-sdk/openai-compatible", path: "/chat/completions" }],
   ["openai-responses", { providerID: "openwork-responses", package: "@ai-sdk/openai", path: "/responses" }],
   ["anthropic", { providerID: "openwork-anthropic", package: "@ai-sdk/anthropic", path: "/messages" }],
+  ["google", { providerID: "openwork-google", package: "@ai-sdk/google", path: "/generate" }],
 ])
 const loopback = new Set(["127.0.0.1", "[::1]", "localhost"])
 
@@ -102,8 +103,14 @@ export function modelOptions(env, owner, catalog) {
       models: {},
     }
     provider.models[model.id] = { name: model.name, capabilities: { tools: true }, limit: { context: 32000, output: 1024 } }
-    if (!routes.has(endpoint)) routes.set(endpoint, new Set())
-    routes.get(endpoint).add(model.id)
+    if (model.protocol === "google") {
+      // Gemini puts the model and streaming mode in the URL, not the JSON body.
+      routes.set(`${baseURL}/models/${model.id}:streamGenerateContent?alt=sse`, { endpoint, model: model.id, stream: true })
+      routes.set(`${baseURL}/models/${model.id}:generateContent`, { endpoint, model: model.id, stream: false })
+    } else {
+      if (!routes.has(endpoint)) routes.set(endpoint, { endpoint, models: new Set() })
+      routes.get(endpoint).models.add(model.id)
+    }
   }
 
   return {
@@ -117,8 +124,8 @@ export function modelOptions(env, owner, catalog) {
     },
     async fetch(input, init) {
       const request = new Request(input, init)
-      const allowed = routes.get(request.url)
-      if (request.method !== "POST" || !allowed) return new Response(null, { status: 403 })
+      const route = routes.get(request.url)
+      if (request.method !== "POST" || !route) return new Response(null, { status: 403 })
 
       let body
       try {
@@ -126,9 +133,14 @@ export function modelOptions(env, owner, catalog) {
       } catch {
         return new Response(null, { status: 400 })
       }
-      if (!allowed.has(body?.model)) return new Response(null, { status: 403 })
+      if (route.models) {
+        if (!route.models.has(body?.model)) return new Response(null, { status: 403 })
+      } else {
+        if (!body || typeof body !== "object" || Array.isArray(body)) return new Response(null, { status: 400 })
+        body = { model: route.model, body, stream: route.stream }
+      }
 
-      const response = await globalThis.fetch(request.url, {
+      const response = await globalThis.fetch(route.endpoint, {
         method: "POST",
         headers: {
           ...headers,

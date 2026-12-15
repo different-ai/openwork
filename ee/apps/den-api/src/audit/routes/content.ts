@@ -57,6 +57,7 @@ export const contentAuditRoutes: readonly AuditRouteDeclaration[] = [
   route("POST", "/v1/internal/cloud-chats/chat/completions", "tenant_external", "cloud_chat.model.invoke", "remote_session.execution", "remote_session", null, "handler", { external: "Member-authorized model gateway" }),
   route("POST", "/v1/internal/cloud-chats/responses", "tenant_external", "cloud_chat.model.responses", "remote_session.execution", "remote_session", null, "handler", { external: "Member-authorized model gateway" }),
   route("POST", "/v1/internal/cloud-chats/messages", "tenant_external", "cloud_chat.model.messages", "remote_session.execution", "remote_session", null, "handler", { external: "Member-authorized model gateway" }),
+  route("POST", "/v1/internal/cloud-chats/generate", "tenant_external", "cloud_chat.model.generate", "remote_session.execution", "remote_session", null, "handler", { external: "Member-authorized model gateway" }),
   route("GET", "/v1/internal/cloud-chats/catalog", "tenant_read", "cloud_chat.catalog.read", "remote_session.execution", "remote_session", null, "handler"),
   route("GET", "/v1/internal/cloud-chats/context", "tenant_read", "cloud_chat.context.read", "remote_session.execution", "remote_session", null, "handler"),
   route("POST", "/v1/internal/cloud-chats/skills", "tenant_access", "cloud_chat.skill.read", "remote_session.execution", "remote_session", null, "handler"),

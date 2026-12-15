@@ -17,6 +17,8 @@ function request(input: unknown = body, path = "/chat/completions") {
       Authorization: "Bearer fixture-service-token",
       Cookie: "fixture",
       "x-api-key": "fixture-input-key",
+      "x-goog-api-key": "fixture-input-google-key",
+      "x-goog-user-project": "fixture-input-project",
       "anthropic-version": "fixture-input-version",
       "anthropic-beta": "fixture-input-beta",
       "x-forwarded-host": "example.invalid",
@@ -122,6 +124,88 @@ for (const route of [
     assert.equal(fetches, 1)
   })
 }
+
+const googleBody = {
+  contents: [{ role: "user", parts: [{ text: "test" }] }],
+  systemInstruction: { parts: [{ text: "instruction" }] },
+  generationConfig: { maxOutputTokens: 64 },
+}
+
+for (const stream of [true, false]) {
+  test(`Google ${stream ? "streaming" : "JSON"} uses the member model and sends only the native body`, async () => {
+    const incoming = { model: alternative, body: googleBody, stream }
+    const input = request(incoming, "/generate?alt=json&key=input-query-secret&route=wrong")
+    const canonical = "gwm_member-alias"
+    const contentType = stream ? "text/event-stream" : "application/json"
+    const json = '{"candidates":[{"content":{"role":"model","parts":[{"text":"fixture"}]}}]}'
+    const output = stream ? `data: ${json}\n\n` : json
+    let allowed = true
+    const proxy = createCloudChatModelProxy({
+      modelId: () => id,
+      access: async (scope, model) => {
+        assert.deepEqual(scope, { organizationId: actor.organizationId, userId: actor.userId })
+        assert.equal(model, alternative)
+        if (!allowed) throw new Error("grant revoked")
+        return { protocol: "google", apiKey: "fixture-member-key", baseUrl: `${baseUrl}/`, model: canonical }
+      },
+      fetchGateway: async (url, init) => {
+        assert.equal(url, `${baseUrl}/models/${canonical}:${stream ? "streamGenerateContent?alt=sse" : "generateContent"}`)
+        assert.equal(init?.method, "POST")
+        assert.equal(init?.redirect, "manual")
+        assert.equal(init?.signal, input.signal)
+        const headers = new Headers(init?.headers)
+        assert.equal(headers.get("x-goog-api-key"), "fixture-member-key")
+        assert.equal(headers.get("content-type"), "application/json")
+        for (const header of ["authorization", "x-api-key", "x-goog-user-project", "anthropic-version", "x-forwarded-host", "x-openwork-chat-owner", "cookie"]) {
+          assert.equal(headers.get(header), null)
+        }
+        assert.deepEqual(JSON.parse(String(init?.body)), googleBody)
+        return new Response(output, { headers: { "Content-Type": `${contentType}; charset=utf-8`, "Set-Cookie": "fixture" } })
+      },
+    })
+    const response = await proxy(actor, input)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get("content-type"), contentType)
+    assert.equal(response.headers.get("set-cookie"), null)
+    assert.equal(await response.text(), output)
+    allowed = false
+    assert.equal((await proxy(actor, request(incoming, "/generate"))).status, 503)
+  })
+}
+
+test("Google rejects malformed envelopes and payloads and never uses a caller-specified model path", async () => {
+  let lookups = 0
+  let fetches = 0
+  const proxy = createCloudChatModelProxy({
+    modelId: () => id,
+    access: async () => {
+      lookups++
+      return { protocol: "openai", apiKey: "fixture-member-key", baseUrl }
+    },
+    fetchGateway: async () => {
+      fetches++
+      return new Response(null)
+    },
+  })
+  const envelope = { model: id, body: googleBody, stream: true }
+  const invalid = [
+    null, [], googleBody, { ...envelope, model: 1 }, { ...envelope, model: "" },
+    { ...envelope, url: "https://example.invalid" }, { ...envelope, stream: "true" },
+    { ...envelope, body: null }, { ...envelope, body: [googleBody] },
+    { ...envelope, body: { ...googleBody, contents: [] } },
+    { ...envelope, body: { contents: [null] } },
+    { ...envelope, body: { contents: [{ parts: [42] }] } },
+    { ...envelope, body: { ...googleBody, model: alternative } },
+    { ...envelope, body: { ...googleBody, apiKey: "fixture", baseUrl: "https://example.invalid" } },
+  ]
+  for (const payload of invalid) assert.equal((await proxy(actor, request(payload, "/generate"))).status, 400)
+  assert.equal((await proxy(actor, request({ ...envelope, model: "nested/model:generateContent" }, "/generate"))).status, 403)
+  assert.equal((await proxy(actor, request(envelope, "/models/foo:generateContent"))).status, 404)
+  assert.equal(lookups, 0)
+  assert.equal((await proxy(actor, request(envelope, "/generate"))).status, 501)
+  assert.equal(lookups, 1)
+  assert.equal(fetches, 0)
+})
 
 test("unrecognized routes, invalid native payloads and alternative fixture models do not get grants", async () => {
   const proxy = createCloudChatModelProxy({

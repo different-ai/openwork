@@ -121,6 +121,8 @@ export function registerCloudServices<T extends Env>(app: Hono<T>) {
     (c) => forward(c.get("cloudActor"), c.req.raw, proxyChatModel))
   internal.post("/messages", describeRoute({ hide: true }), requireCloudActor("POST", "/messages"), modelBodyLimit,
     (c) => forward(c.get("cloudActor"), c.req.raw, proxyChatModel))
+  internal.post("/generate", describeRoute({ hide: true }), requireCloudActor("POST", "/generate"), modelBodyLimit,
+    (c) => forward(c.get("cloudActor"), c.req.raw, proxyChatModel))
   internal.post("/mcp", describeRoute({ hide: true }), requireCloudActor("POST", "/mcp"),
     (c) => forward(c.get("cloudActor"), c.req.raw, cloudChatMcp))
   app.route(prefix, internal)

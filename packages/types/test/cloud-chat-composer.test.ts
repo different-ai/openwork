@@ -75,6 +75,7 @@ const models = [
   { id: "gwm_openai", name: "Chat Completions", protocol: "openai" },
   { id: "gwm_responses", name: "Responses", provider: "OpenAI", protocol: "openai-responses" },
   { id: "gwm_anthropic", name: "Messages", provider: "Anthropic", protocol: "anthropic" },
+  { id: "gwm_google", name: "Gemini", provider: "Google", protocol: "google" },
 ]
 const composer = { ...legacyComposer, modelId: "gwm_responses", models }
 
