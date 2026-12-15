@@ -39,7 +39,7 @@ test("upfront pricing remains available in both model selection modes without ed
     const details = host.querySelector<HTMLDetailsElement>('[data-testid="truefoundry-pricing-coverage"]');
     assert.ok(details);
     assert.equal(details.open, false);
-    assert.match(details.querySelector("summary")?.textContent ?? "", /1 priced, 2 without a price, 1 vary by route/);
+    assert.match(details.querySelector("summary")?.textContent ?? "", /1 priced, 2 without a price, 1 varies by route/);
     details.open = true;
     const picker = host.querySelector<HTMLInputElement>('[data-testid="gateway-models-pick"]');
     assert.ok(picker);

@@ -50,7 +50,7 @@ export function TrueFoundryPricingRows({ status }: { status: GatewayTrueFoundryS
     <summary className="flex min-h-10 cursor-pointer list-none flex-wrap items-center gap-2 py-2 text-[13px] [&::-webkit-details-marker]:hidden">
       <ChevronRight className="size-4 transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none" aria-hidden="true" />
       <span className="flex-1 font-medium">Model prices</span>
-      <span className="text-gray-500">{[counts.priced ? `${counts.priced} priced` : "", counts.unpriced ? `${counts.unpriced} without a price` : "", counts.target_dependent ? `${counts.target_dependent} vary by route` : ""].filter(Boolean).join(", ")}</span>
+      <span className="text-gray-500">{[counts.priced ? `${counts.priced} priced` : "", counts.unpriced ? `${counts.unpriced} without a price` : "", counts.target_dependent ? `${counts.target_dependent} ${counts.target_dependent === 1 ? "varies" : "vary"} by route` : ""].filter(Boolean).join(", ")}</span>
     </summary>
     <ul className="divide-y divide-gray-100 border-t border-gray-100">
       {status.availableModels.map((model) => {
