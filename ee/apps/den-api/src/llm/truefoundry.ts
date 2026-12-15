@@ -1,9 +1,9 @@
 import { createHash, randomBytes } from "node:crypto"
-import { isFreshTrueFoundryPricing, splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
+import { isFreshTrueFoundryPricing, isTrueFoundryAzure, splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
 import { createInferenceEgressFetch, validateInferenceUrl } from "@openwork-ee/gateway-upstreams"
 import { isDeepStrictEqual } from "node:util"
 import { hasModelsDevPrice, hasModelsDevPricing, type ModelsDevProvider } from "./models-dev.js"
-import { exactTrueFoundryProviderIds, hasTrueFoundryUpfrontPrice, isTrueFoundryAzure, isPublicTrueFoundryPricing, matchLegacyTrueFoundryCost, matchTrueFoundryConcreteModel, trueFoundryIntegratedModelConfig, trueFoundryPrivateSource, trueFoundryPrivateTargetHistory, type TrueFoundryPrivateSource, matchTrueFoundryFirstPartyDirect, matchTrueFoundryModel, trueFoundryModelConfig, trueFoundryVirtualModelConfig, withoutTrueFoundryPricing, type TrueFoundryConcreteModel, type TrueFoundryServingTarget } from "./truefoundry-models.js"
+import { canReuseTrueFoundryPublicPrice, exactTrueFoundryProviderIds, hasTrueFoundryUpfrontPrice, isPublicTrueFoundryPricing, matchLegacyTrueFoundryCost, matchTrueFoundryConcreteModel, trueFoundryIntegratedModelConfig, trueFoundryPrivateSource, trueFoundryPrivateTargetHistory, type TrueFoundryPrivateSource, matchTrueFoundryFirstPartyDirect, matchTrueFoundryModel, trueFoundryModelConfig, trueFoundryVirtualModelConfig, withoutTrueFoundryPricing, type TrueFoundryConcreteModel, type TrueFoundryServingTarget } from "./truefoundry-models.js"
 
 type JsonRecord = Record<string, unknown>
 export type TrueFoundryFetch = typeof fetch
@@ -50,6 +50,10 @@ function isRecord(value: unknown): value is JsonRecord {
 
 function readString(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null
+}
+
+function isActiveUser(row: JsonRecord): boolean {
+  return row.active === true || !Object.hasOwn(row, "active")
 }
 
 function readMessage(body: unknown): string | null {
@@ -224,7 +228,7 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
           : "OpenWork needs an active TrueFoundry user to verify the tenant admin key. Check that the virtual account can list users, then try again."
         throw new TrueFoundryError("admin_check_unavailable", message, 200)
       }
-      const user = users.body.data.filter(isRecord).find((row) => row.active !== false && readString(row.id) && readString(row.email))
+      const user = users.body.data.filter(isRecord).find((row) => isActiveUser(row) && readString(row.id) && readString(row.email))
       email = readString(user?.email)
       if (email) break
       offset += users.body.data.length
@@ -248,7 +252,7 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
     if (!isRecord(body) || !Array.isArray(body.data)) throw new TrueFoundryError("bad_response", "TrueFoundry /users returned an unexpected shape.")
     const match = body.data.filter(isRecord).find((row) => readString(row.email)?.toLowerCase() === wanted && readString(row.id))
     if (!match) return null
-    return { id: readString(match.id) ?? "", email: readString(match.email) ?? wanted, active: match.active !== false }
+    return { id: readString(match.id) ?? "", email: readString(match.email) ?? wanted, active: isActiveUser(match) }
   }
 
   async function registerUser(adminKey: string, email: string): Promise<void> {
@@ -384,7 +388,7 @@ function readVirtualRouteTargets(route: unknown): string[] {
 }
 
 type ModelIntegration =
-  | { kind: "virtual"; targets: readonly string[] }
+  | { kind: "virtual"; targets: readonly string[]; tariff?: "public" | "unsupported" }
   | { kind: "concrete"; model: TrueFoundryConcreteModel; ids: readonly string[] }
 const integrationIdPrecedence = { alias: 0, accountName: 1, slug: 2 }
 type ModelIntegrationIndex = Map<string, { precedence: number; integration: ModelIntegration | null; virtual: boolean }>
@@ -419,7 +423,8 @@ function indexModelIntegrations(index: ModelIntegrationIndex, rows: readonly unk
     const manifestModelId = readString(manifest.model_id)
     const modelId = foundationModel ?? manifestModelId
     const integration: ModelIntegration = modelProvider === "virtual"
-      ? { kind: "virtual", targets: readVirtualRouteTargets(manifest.routing_config) }
+      ? { kind: "virtual", targets: readVirtualRouteTargets(manifest.routing_config),
+        ...(manifest.cost == null ? {} : { tariff: isPublicTrueFoundryPricing(manifest.cost) ? "public" : "unsupported" }) }
       : { kind: "concrete", model: { modelId, account, providerHint, foundationModel, manifestModelId, manifestCost: manifest.cost }, ids: [...ids.keys()] }
     for (const [id, precedence] of ids) {
       const previous = index.get(id)
@@ -514,16 +519,27 @@ export async function planTrueFoundryCatalog(
       }
       return { ...unpricedDirect(), ...(previousConfig?.pricingProvenance ? { pricingProvenance: previousConfig.pricingProvenance } : {}) }
     }
-    const unpricedVirtual = () => ({ ...(cached ? withoutTrueFoundryPricing(cached.config) : trueFoundryModelConfig(id, null)), pricingTargets: [] })
+    const routeTariff = integration?.kind === "virtual" ? integration.tariff : undefined
+    const routePricingUnsupported = routeTariff === "unsupported" || (routeTariff !== "public" && previousConfig?.routePricingUnsupported === true)
+    const unpricedVirtual = () => ({ ...(cached ? withoutTrueFoundryPricing(cached.config) : trueFoundryModelConfig(id, null)),
+      pricingTargets: [], ...(routePricingUnsupported ? { routePricingUnsupported: true } : {}) })
+    const publication = catalogResult.status === "ok" ? catalog : null
     if (discovery.status === "unavailable") {
-      const verified = cached?.config.pricingProvenance === "integration"
-      const identity = previousConfig?.pricingIdentity
-      const publicDirect = hasModelsDevPrice(previousConfig?.cost) && !(previousConfig && "pricingTargets" in previousConfig)
-      const stillPublished = !publicDirect || catalogResult.status === "unavailable" || (isRecord(identity)
-        && catalog.some(({ id: provider, models }) => provider === identity.provider && models.some(({ id: model, config }) =>
-          model === identity.nativeId && isDeepStrictEqual(config.cost, previousConfig?.cost))))
-      if (cached && verified && stillPublished && isFreshTrueFoundryPricing(cached.config.pricingVerifiedAt, verifiedAt) && (!virtual || "pricingTargets" in cached.config)) {
-        return { ...cached, config: { ...cached.config, pricingDegraded: true } }
+      const saved = cached?.config
+      if (cached && saved?.pricingProvenance === "integration" && !routePricingUnsupported && isFreshTrueFoundryPricing(saved.pricingVerifiedAt, verifiedAt)) {
+        if (knownVirtual && Array.isArray(saved.pricingTargets)) {
+          const pricingTargets: unknown[] = saved.pricingTargets.map((entry: unknown) => {
+            if (!isRecord(entry) || entry.cost == null || canReuseTrueFoundryPublicPrice(entry, publication)) return entry
+            const { pricingIdentity: _identity, ...target } = entry
+            return { ...target, cost: null }
+          })
+          const { cost, ...withoutAggregate } = saved
+          const uniform = cost != null && pricingTargets.length > 0 && pricingTargets.every((entry) => isRecord(entry) && isDeepStrictEqual(cost, entry.cost))
+          return { ...cached, config: { ...withoutAggregate, ...(uniform ? { cost } : {}), pricingTargets, pricingDegraded: true } }
+        }
+        if (!knownVirtual && (saved.privatePricing != null || canReuseTrueFoundryPublicPrice(saved, publication))) {
+          return { ...cached, config: { ...saved, pricingDegraded: true } }
+        }
       }
       config = knownVirtual ? unpricedVirtual() : unjoinedDirectConfig()
     } else if (indexed && !integration) {
@@ -544,7 +560,7 @@ export async function planTrueFoundryCatalog(
           targets.push({ target, priorPrivateSource: prior?.pricingSource, aliases })
         }
       }
-      config = trueFoundryVirtualModelConfig(id, targets, catalog)
+      config = trueFoundryVirtualModelConfig(id, targets, catalog, routePricingUnsupported)
       if (cached) {
         const found = new Set(targets.map(({ target }) => target))
         const privateTargetHistory = trueFoundryPrivateTargetHistory(cached.config).filter(({ target }) => !found.has(target) && !verifiedPublicReplacement(target))
@@ -557,7 +573,7 @@ export async function planTrueFoundryCatalog(
         const pricing = cached?.config.pricingIdentity
         if (catalogResult.status === "unavailable" && cached?.config.pricingProvenance === "integration" && hasModelsDevPrice(cached.config.cost)
           && isFreshTrueFoundryPricing(cached.config.pricingVerifiedAt, verifiedAt) && isPublicTrueFoundryPricing(integration.model.manifestCost)
-          && isRecord(pricing) && typeof pricing.provider === "string" && typeof integration.model.modelId === "string"
+          && canReuseTrueFoundryPublicPrice(cached.config, null) && isRecord(pricing) && typeof integration.model.modelId === "string"
           && pricing.nativeId === integration.model.modelId && pricing.hint === integration.model.providerHint && pricing.account === integration.model.account
           && pricing.foundationModel === integration.model.foundationModel && pricing.manifestModelId === integration.model.manifestModelId) {
           return { ...cached, config: { ...cached.config, pricingDegraded: true } }
@@ -586,6 +602,8 @@ export async function planTrueFoundryCatalog(
   if (ambiguousRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "ambiguous_target", count: ambiguousRoutes })
   if (unresolvedRoutes) console.warn("[truefoundry] Virtual route discovery skipped", { reason: "missing_or_unsupported_targets", count: unresolvedRoutes })
   const warnings: string[] = []
+  const unsupportedRoutes = models.filter(({ config }) => config.routePricingUnsupported === true).length
+  if (unsupportedRoutes) warnings.push(`${unsupportedRoutes} ${unsupportedRoutes === 1 ? "virtual route has an unsupported private tariff" : "virtual routes have unsupported private tariffs"}. OpenWork won't substitute target prices.`)
   if (catalogResult.status === "unavailable") {
     warnings.push("Public model pricing could not be refreshed. Previously verified rates may be used for up to one day after verification.")
   }

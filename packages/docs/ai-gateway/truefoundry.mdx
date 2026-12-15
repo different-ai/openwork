@@ -53,7 +53,8 @@ Embedding, image and audio models are skipped. OpenWork uses TrueFoundry's integ
 ### Cost tracking and budget enforcement
 
 - **Track usage costs in OpenWork** records costs reported by TrueFoundry, including a reported zero. Otherwise, OpenWork estimates from verified pricing. Supported private estimates use flat USD rates per 1,000 tokens, with optional cache rates. Tiered schedules, unrecognized units, and rates outside the safe accounting range are unpriced; OpenWork does not substitute public rates for these private schedules or show private rates to members. Unpriced requests are not counted as zero spend.
-- If the public catalog is unavailable or has no usable prices, OpenWork warns on sync. Identical verified rates may be used for less than 24 hours from their original verification. Older rates without verification evidence are not used unless the available catalog corroborates the exact model and full rate.
+- If the public catalog is unavailable or has no usable prices, OpenWork warns on sync. Identical verified rates may be used for less than 24 hours from their original verification. A healthy publication that removes or changes a rate invalidates that cached rate, including on routes. Older direct rates without verification evidence are not used unless the available catalog corroborates the exact model and full rate.
+- Virtual routes need a verified integration for each serving target before OpenWork can estimate a uniform price. An explicit private tariff on the route itself is unpriced until its format is supported; even otherwise identical target prices are not a substitute. Azure public rates require a confirmed foundation model, not a matching deployment name.
 - **OpenWork limits** is the default. With cost tracking on, OpenWork checks its own spending limits before dispatch. If a hard limit applies and a route can select models at different prices, OpenWork blocks the request rather than guessing the cost.
 - **Provider budgets (TrueFoundry)** lets TrueFoundry handle enforcement for the connection. OpenWork provider and organization limits no longer block these requests, but cost tracking continues if it is on. This setting does not create or verify a TrueFoundry budget. A TrueFoundry budget denial is not retried.
 
@@ -132,6 +133,18 @@ Select **Sync** on the provider page after you change models, teams or access in
 - deletes the keys of people who lost access
 
 If TrueFoundry can't be read, OpenWork keeps the last synced models and shows the error on the provider page.
+
+## Before upgrading a locally limited connection
+
+Rehearse the first sync before upgrading an older connection that uses OpenWork hard limits. On an authorized copy, collect a fresh, private snapshot with `capturedAt` (UTC ISO timestamp), `previous` (the original saved `truefoundry.upstream` rows, or `truefoundry.catalog` if there is no upstream list), `inventory` (the gateway `/models` `data` array), `integrations` (the complete management `data` array, or `"denied"` / `"timeout"`), and `catalog` (the public models.dev v1 publication, or `null` when unavailable). Do not include keys, tokens, user records, or unrelated settings. Keep the snapshot local and never commit it.
+
+From the source checkout, run:
+
+```sh
+pnpm --filter @openwork-ee/den-api exec node --conditions=development --import tsx scripts/truefoundry-price-preflight.ts /absolute/path/to/snapshot.json
+```
+
+The check uses only that file. It makes no network calls or writes and reports counts, not IDs or tariffs. A `hold` (exit 2) means there were missing, changed, unpriced, or otherwise uncertain rates, or the snapshot was invalid or at least 15 minutes old. Do not roll out on that result; collect complete evidence and run it again. A `review` is not approval to roll out: compare the affected selections and representative direct and routed receipts on the authorized copy first, including a request with no provider-reported USD.
 
 ## Troubleshooting
 

@@ -6,12 +6,16 @@ import { gatewayFixtureEnv } from "./gateway-fixture.js"
 const fixtureEmail = "active@example.test"
 const active = { id: "active", email: fixtureEmail, active: true }
 const inactive = Array.from({ length: 1000 }, (_, i) => ({ id: `inactive-${i}`, email: `inactive-${i}@example.test`, active: false }))
-let rows = [...inactive.slice(0, 100), active]
+const malformed = { id: "malformed", email: "malformed@example.test", active: "false" }
+let rows: Array<typeof active | typeof malformed> = [malformed, ...inactive.slice(1, 100), active]
 let denyTokens = false
 let timeoutPage = false
-const modelId = "openai/fixture"
+const nativeId = "qwen.qwen3-32b-v1:0"
+const modelId = `aws-bedrock/${nativeId}`
+const rate = { input: 0.15, output: 0.6 }
+const healthyCatalog = { "amazon-bedrock": { models: { [nativeId]: { cost: rate, name: "Qwen3 32B" } } } }
 let managementRows: unknown[] = []
-let publicCatalog: unknown = { openai: { models: { fixture: { cost: { input: 1, output: 2 } } } } }
+let publicCatalog: unknown = healthyCatalog
 const probes: string[] = []
 const upstream = await startFakeHttpServer((req, _raw, res) => {
   const url = new URL(req.url ?? "/", "http://localhost")
@@ -81,7 +85,7 @@ test("create, sync and rotation advance to the first eligible user without vendo
 
   for (const failure of [
     { name: "empty", rows: [], offsets: [0], code: "admin_check_unavailable", message: /returned no users/ },
-    { name: "inactive", rows: inactive.slice(0, 2), offsets: [0, 2], code: "admin_check_unavailable", message: /needs an active/ },
+    { name: "inactive or malformed", rows: [inactive[0]!, malformed], offsets: [0, 2], code: "admin_check_unavailable", message: /needs an active/ },
     { name: "exhausted", rows: inactive, offsets: Array.from({ length: 10 }, (_, i) => i * 100), code: "admin_check_unavailable", message: /reached the TrueFoundry user page limit/ },
     { name: "forbidden", rows: [...inactive.slice(0, 100), active], offsets: [0, 100], code: "not_admin", message: /can't manage users/ },
     { name: "timeout", rows: [...inactive.slice(0, 100), active], offsets: [0, 100], code: "unreachable", message: /could not reach TrueFoundry/ },
@@ -119,10 +123,8 @@ test("catalog sync persists verified age and quarantines old prices across empty
     import("../../src/db.js"), import("@openwork-ee/den-db/schema"), import("@openwork-ee/den-db/drizzle"), import("../../../gateway/src/pricing.js"),
   ])
   rows = [active]
-  managementRows = [{ providerAccount: { manifest: { name: "openai", type: "provider-account/openai" } }, manifest: { name: "fixture", model_id: "fixture" } }]
-  const rate = { input: 1, output: 2 }
-  const healthy = { openai: { models: { fixture: { cost: rate } } } }
-  publicCatalog = healthy
+  managementRows = [{ providerAccount: { manifest: { name: "aws-bedrock", type: "provider-account/aws-bedrock" } }, manifest: { name: nativeId, model_id: nativeId } }]
+  publicCatalog = healthyCatalog
   let now = Date.now()
   t.mock.method(Date, "now", () => now)
   const { orgId, owner } = await den.createOrg(await den.signUp("Catalog Owner"), "Catalog fixture")
@@ -157,17 +159,22 @@ test("catalog sync persists verified age and quarantines old prices across empty
     assert.deepEqual(field(saved, "cost"), rate)
   }
   const settings = await read()
-  const legacy = { id: modelId, name: "Fixture", config: { id: modelId, name: "Fixture", tool_call: true, cost: rate } }
+  // Both pinned historical direct writers emitted this same row (see the
+  // first-sync matrix in truefoundry-virtual-models.test.ts).
+  const legacy = { id: modelId, name: "Qwen3 32B", config: { tool_call: true, modalities: { input: ["text"], output: ["text"] },
+    limit: { context: 32768, output: 8192 }, cost: rate, id: modelId, name: "Qwen3 32B" } }
   assert.ok(isRecord(settings.truefoundry))
   await db.update(GatewayProviderTable).set({ settings: { ...settings, truefoundry: { ...settings.truefoundry, upstream: [legacy], catalog: [legacy] } } }).where(eq(GatewayProviderTable.id, id))
   managementRows = []
-  const degraded = await sync()
-  assert.equal(degraded.status, 200, summary(degraded))
-  const quarantined = await read()
-  assert.deepEqual(field(upstreamConfig(quarantined), "legacyPricingEvidence", "cost"), rate)
-  assert.equal(trueFoundryRequestPricing(quarantined, modelId, legacy.config).getModelPrice("truefoundry", modelId), null)
-  assert.doesNotMatch(degraded.text, /legacyPricingEvidence/)
-  publicCatalog = healthy
+  for (let pass = 0; pass < 2; pass++) {
+    const degraded = await sync()
+    assert.equal(degraded.status, 200, summary(degraded))
+    const quarantined = await read()
+    assert.deepEqual(field(upstreamConfig(quarantined), "legacyPricingEvidence", "cost"), rate)
+    assert.equal(trueFoundryRequestPricing(quarantined, modelId, legacy.config).getModelPrice("truefoundry", modelId), null)
+    assert.doesNotMatch(degraded.text, /legacyPricingEvidence/)
+  }
+  publicCatalog = healthyCatalog
   const recovered = await sync()
   assert.equal(recovered.status, 200, summary(recovered))
   const corroborated = upstreamConfig(await read())

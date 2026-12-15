@@ -62,25 +62,12 @@ export function hasModelsDevPricing(providers: readonly ModelsDevProvider[]): bo
   return providers.some(({ models }) => models.some(({ config }) => hasModelsDevPrice(config.cost)))
 }
 
-async function fetchModelsDevCatalog() {
-  const response = await fetch(MODELS_DEV_API_URL, {
-    signal: AbortSignal.timeout(10_000),
-    headers: {
-      Accept: "application/json",
-      "User-Agent": "OpenWork Den API",
-    },
-  })
-
-  if (!response.ok) {
-    throw new Error(`models.dev returned ${response.status}`)
-  }
-
-  const payload = await response.json()
+export function parseModelsDevCatalogProviders(payload: unknown): ModelsDevProvider[] {
   if (!isRecord(payload)) {
     throw new Error("models.dev returned an invalid payload")
   }
 
-  const providers = Object.entries(withMicrosoftFoundryProvider(withBedrockMantleProvider(payload)))
+  return Object.entries(withMicrosoftFoundryProvider(withBedrockMantleProvider(payload)))
     .map(([providerKey, rawProvider]) => {
       if (!isRecord(rawProvider)) {
         throw new Error("models.dev returned an invalid provider")
@@ -119,7 +106,15 @@ async function fetchModelsDevCatalog() {
       } satisfies ModelsDevProvider
     })
     .sort((left, right) => left.name.localeCompare(right.name))
+}
 
+async function fetchModelsDevCatalog() {
+  const response = await fetch(MODELS_DEV_API_URL, {
+    signal: AbortSignal.timeout(10_000),
+    headers: { Accept: "application/json", "User-Agent": "OpenWork Den API" },
+  })
+  if (!response.ok) throw new Error(`models.dev returned ${response.status}`)
+  const providers = parseModelsDevCatalogProviders(await response.json())
   const nextCache = {
     expiresAt: Date.now() + MODELS_DEV_CACHE_TTL_MS,
     providers,

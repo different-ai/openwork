@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util"
 import type { GatewayRequestProtocol } from "@openwork/types/den/gateway"
-import { isFreshTrueFoundryPricing, isTrueFoundryProviderId, readTrueFoundryPrivateRates, splitTrueFoundryModelId, TRUEFOUNDRY_MAX_TOKEN_COUNTER } from "@openwork-ee/gateway-catalog/truefoundry"
+import { isFreshTrueFoundryPricing, isTrueFoundryAzure, isTrueFoundryProviderId, readTrueFoundryPrivateRates, readTrueFoundryPublicIdentity, splitTrueFoundryModelId, TRUEFOUNDRY_MAX_TOKEN_COUNTER } from "@openwork-ee/gateway-catalog/truefoundry"
 import { withBedrockMantleProvider, withMicrosoftFoundryProvider } from "@openwork-ee/gateway-catalog"
 import { readProviderCatalog } from "./models/catalog.js"
 
@@ -134,11 +134,16 @@ export function trueFoundryRequestPricing(settings: unknown, modelId: string, co
   const model: unknown = Array.isArray(upstream) ? upstream.find((entry: unknown) => isRecord(entry) && entry.id === modelId) : null
   const saved = isRecord(model) && isRecord(model.config) ? model.config : null
   // Once a provider has a persisted catalog, a stale grant is not pricing evidence.
-  if ((!saved && (Array.isArray(upstream) || Array.isArray(provider?.catalog)))
+  if ((!saved && (Array.isArray(upstream) || Array.isArray(provider?.catalog))) || saved?.routePricingUnsupported === true
     || (saved?.pricingDegraded === true && !isFreshTrueFoundryPricing(saved.pricingVerifiedAt, now))) return { getModelPrice: () => null }
+  const requiresEvidence = Array.isArray(provider?.catalog) || saved?.pricingDegraded === true
   if (!saved || !("pricingTargets" in saved)) {
-    const unverifiedLegacy = saved && Array.isArray(provider?.catalog) && saved.pricingProvenance == null && !Object.hasOwn(saved, "privatePricing")
-    const price = unverifiedLegacy ? null : trueFoundryPrice(saved ?? config)
+    const isPrivate = saved && Object.hasOwn(saved, "privatePricing")
+    const identity = saved?.pricingIdentity
+    const azure = isTrueFoundryAzure(splitTrueFoundryModelId(modelId).account)
+    const unverified = !isPrivate && ((azure || (requiresEvidence && saved?.pricingProvenance === "integration") || identity != null)
+      ? !readTrueFoundryPublicIdentity(identity) : requiresEvidence && saved?.pricingProvenance == null)
+    const price = unverified ? null : trueFoundryPrice(saved ?? config)
     const ids = [modelId, splitTrueFoundryModelId(modelId).model, ...(Array.isArray(saved?.pricingIdentities) ? saved.pricingIdentities.filter((entry): entry is string => typeof entry === "string") : [])]
     const identities = ids.map(directQualifiers)
     return {
@@ -165,7 +170,10 @@ export function trueFoundryRequestPricing(settings: unknown, modelId: string, co
     if (Array.isArray(entry.sources)) {
       for (const source of entry.sources) if (isRecord(source) && typeof source.model === "string") models.push(source.model)
     }
-    return [{ ids, models, price: trueFoundryPrice(entry) }]
+    const publicPrice = !Object.hasOwn(entry, "privatePricing")
+    const identity = entry.pricingIdentity
+    const needsIdentity = requiresEvidence || identity != null || isTrueFoundryAzure(splitTrueFoundryModelId(entry.target).account)
+    return [{ ids, models, price: publicPrice && needsIdentity && !readTrueFoundryPublicIdentity(identity) ? null : trueFoundryPrice(entry) }]
   })
   const prices = targets.flatMap(({ price }) => price ? [price] : [])
   const firstPrice = prices[0]

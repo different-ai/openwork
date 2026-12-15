@@ -119,6 +119,16 @@ test("both admin requests share one 15 second timeout", async (t) => {
   assert.deepEqual(timeout.mock.calls.map((call) => call.arguments), [[15_000]])
 })
 
+test("the absent active field is compatible, but malformed rows before it are skipped", async () => {
+  const activeWithoutField = { id: activeUser.id, email: activeUser.email }
+  const { client, calls, paths } = fixture((url) => url.pathname === usersPath
+    ? Response.json({ data: [{ ...inactiveUser, active: "false" }, activeWithoutField] })
+    : Response.json({ data: [], pagination: { total: 0 } }))
+  await client.requireAdmin(adminKey)
+  assert.deepEqual(paths(), [`GET ${usersPath}`, `GET ${tokensPath}`])
+  assert.equal(calls[1]?.url.searchParams.get("userEmail"), activeUser.email)
+})
+
 function paginatedUsers(rows: unknown[], offsets: number[], cap = 100) {
   return (url: URL) => {
     assert.equal(url.searchParams.get("limit"), "100")
@@ -131,6 +141,7 @@ function paginatedUsers(rows: unknown[], offsets: number[], cap = 100) {
 for (const { rows, offsets, message } of [
   { rows: [], offsets: [0], message: "TrueFoundry returned no users. OpenWork needs an active TrueFoundry user to verify the tenant admin key." },
   { rows: [inactiveUser], offsets: [0, 1], message: noUser },
+  { rows: ["false", "true", 0, 1, null, {}, []].map((active) => ({ ...activeUser, active })), offsets: [0, 7], message: noUser },
   { rows: Array(1000).fill(inactiveUser).concat(activeUser), offsets: Array.from({ length: 10 }, (_, i) => i * 100), message: "OpenWork reached the TrueFoundry user page limit without finding an active user to verify the tenant admin key." },
 ]) {
   test(`the probe fails closed with ${rows.length} user rows`, async () => {

@@ -85,7 +85,20 @@ export function isFreshTrueFoundryPricing(value: unknown, now: number): boolean 
   return typeof value === "number" && value <= now && now - value < TRUEFOUNDRY_PRICING_CACHE_TTL_MS
 }
 
+export function isTrueFoundryAzure(value: string | null): boolean {
+  return value !== null && /(?:^|[-_/])(?:azure|foundry)(?:$|[-_/])/i.test(value)
+}
+
+/** An exact native catalog identity, never just an Azure deployment label. */
+export function readTrueFoundryPublicIdentity(value: unknown) {
+  if (!isRecord(value) || typeof value.provider !== "string" || !value.provider
+    || typeof value.hint !== "string" || !value.hint || typeof value.nativeId !== "string" || !value.nativeId || /^arn:/i.test(value.nativeId)) return null
+  if ([value.provider, value.hint, value.account].some((part) => typeof part === "string" && isTrueFoundryAzure(part))
+    && value.foundationModel !== value.nativeId) return null
+  return { provider: value.provider, nativeId: value.nativeId }
+}
+
 export function publicTrueFoundryModelConfig(config: JsonRecord): JsonRecord {
-  const { pricingTargets: _targets, pricingProvenance: _provenance, privatePricing: _private, pricingVerifiedAt: _verifiedAt, pricingDegraded: _degraded, pricingIdentities: _identities, pricingAliases: _aliases, pricingIdentity: _identity, pricingSource: _source, privateTargetHistory: _targetHistory, legacyPricingEvidence: _legacy, ...publicConfig } = config
+  const { pricingTargets: _targets, pricingProvenance: _provenance, privatePricing: _private, pricingVerifiedAt: _verifiedAt, pricingDegraded: _degraded, pricingIdentities: _identities, pricingAliases: _aliases, pricingIdentity: _identity, pricingSource: _source, privateTargetHistory: _targetHistory, legacyPricingEvidence: _legacy, routePricingUnsupported: _routePricingUnsupported, ...publicConfig } = config
   return publicConfig
 }

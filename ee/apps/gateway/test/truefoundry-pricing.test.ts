@@ -129,7 +129,7 @@ test("private rates and quarantine are validated before hard-limit admission eve
   }
 })
 
-test("hard-limit preflight returns 503 with zero dispatches for quarantined and oversized rates", async () => {
+test("hard-limit preflight returns 503 with zero dispatches for unverified rates", async () => {
   process.env.DATABASE_URL ??= "mysql://fixture:fixture@127.0.0.1:1/fixture"
   process.env.DEN_DB_ENCRYPTION_KEY ??= "fixture-encryption-key-0000000000000000"
   const { registerGatewayRoutes, gatewayPathPrefix } = await import("../src/gateway.js")
@@ -172,16 +172,28 @@ test("hard-limit preflight returns 503 with zero dispatches for quarantined and 
     body: JSON.stringify({ model: modelId, messages: [{ role: "user", content: "Hello" }] }),
   })
   const priceConfig = (input: number) => ({ privatePricing: { cost: { input, output: 2 } } })
-  for (const upstream of [undefined, [], [{ id: modelId, config: listedCost }],
-    [{ id: modelId, config: { legacyPricingEvidence: listedCost } }], [{ id: modelId, config: priceConfig(1e16) }]]) {
+  const target = { target: "openai/model-a", ...listedCost,
+    pricingIdentity: { provider: "openai", nativeId: "model-a", hint: "openai", account: "openai" } }
+  const unpriced = [
+    undefined, [], [{ id: modelId, config: listedCost }],
+    [{ id: modelId, config: { legacyPricingEvidence: listedCost } }],
+    [{ id: modelId, config: { ...listedCost, pricingSource: "private_unsupported" } }],
+    [{ id: modelId, config: priceConfig(1e16) }],
+    [{ id: modelId, config: { ...listedCost, routePricingUnsupported: true, pricingTargets: [target] } }],
+    [{ id: modelId, config: { ...listedCost, pricingTargets: [target, { target: "openai/retired", cost: null }], pricingVerifiedAt: now.getTime() - 1000, pricingDegraded: true } }],
+    [{ id: modelId, config: { ...listedCost, pricingProvenance: "integration", pricingIdentity: { provider: "azure", hint: "azure-openai", nativeId: "deployment", foundationModel: null } } }],
+  ]
+  for (const upstream of unpriced) {
     truefoundry.upstream = upstream
-    assert.equal((await send()).status, 503)
+    const response = await send()
+    assert.equal(response.status, 503)
+    assert.equal(response.headers.get("x-openwork-error-code"), "openwork_gateway_accounting_unavailable")
     assert.equal(dispatches, 0)
   }
   truefoundry.upstream = [{ id: modelId, config: priceConfig(1) }]
   assert.equal((await send()).status, 200)
   assert.equal(dispatches, 1)
-  assert.equal(admissions, 6)
+  assert.equal(admissions, unpriced.length + 1)
 })
 
 test("private flat rate is safely representable at the accounting bounds", () => {
