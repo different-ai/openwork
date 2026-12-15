@@ -95,7 +95,8 @@ function requireOk(result, action) {
   return result.body
 }
 
-export async function startLocalCloud({ root, web = true, persistent = false, registeredTestComputer = false, managedSandbox = false, hostedWeb = false } = {}) {
+export async function startLocalCloud({ root, web = true, persistent = false, registeredTestComputer = false, managedSandbox = false, officeTools = false, hostedWeb = false } = {}) {
+  if (officeTools && !managedSandbox) throw new Error("Office tools need the managed Cloud sandbox. Add --managed-sandbox.")
   if (registeredTestComputer && persistent) throw new Error("The registered test Computer requires a disposable Local Cloud profile.")
   if (process.env.OPENWORK_RUNTIME_DB?.trim()) throw new Error("Unset OPENWORK_RUNTIME_DB before launching isolated local computers.")
   if (usedDenHarness) throw new Error("Local Cloud can only boot once per Node process; Den's harness owns process-wide modules and configuration.")
@@ -256,7 +257,7 @@ export async function startLocalCloud({ root, web = true, persistent = false, re
     if (managedSandbox) {
       stage = "configure the managed Cloud sandbox"
       const { startLocalManagedSandbox } = await import("./local-managed.mjs")
-      managed = await startLocalManagedSandbox({ root, scope: `local-cloud-chat-${orgId}` })
+      managed = await startLocalManagedSandbox({ root, scope: `local-cloud-chat-${orgId}`, officeTools })
       cleanups.push(() => managed.close())
     }
 
@@ -286,14 +287,14 @@ export async function startLocalCloud({ root, web = true, persistent = false, re
 async function cli() {
   const { values } = parseArgs({ options: {
     root: { type: "string" }, "no-web": { type: "boolean" }, "registered-test-computer": { type: "boolean" },
-    "managed-sandbox": { type: "boolean" }, "hosted-web": { type: "boolean" },
+    "managed-sandbox": { type: "boolean" }, "office-tools": { type: "boolean" }, "hosted-web": { type: "boolean" },
   } })
   const stop = Promise.withResolvers()
   process.once("SIGINT", stop.resolve)
   process.once("SIGTERM", stop.resolve)
   const cloud = await startLocalCloud({
     root: values.root, web: !values["no-web"], persistent: Boolean(values.root), registeredTestComputer: values["registered-test-computer"],
-    managedSandbox: values["managed-sandbox"], hostedWeb: values["hosted-web"],
+    managedSandbox: values["managed-sandbox"], officeTools: values["office-tools"], hostedWeb: values["hosted-web"],
   })
   try {
     if (cloud.web) console.log(`Open ${cloud.web.signInUrl} and use the disposable email and password from the private receipt.`)

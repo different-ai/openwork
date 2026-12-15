@@ -54,6 +54,8 @@ export const contentAuditRoutes: readonly AuditRouteDeclaration[] = [
   member("GET", "/v1/cloud/chats/computers", "tenant_read", "cloud_chat.computer.list", "computer.access", "remote_device", null),
   member("GET", "/v1/cloud/chats/:sessionId/computer", "tenant_read", "cloud_chat.computer.read", "computer.access", "remote_session", "sessionId"),
   member("PUT", "/v1/cloud/chats/:sessionId/computer", "tenant_change", "cloud_chat.computer.select", "computer.access", "remote_session", "sessionId"),
+  member("POST", "/v1/cloud/chats/:sessionId/computer/file", "tenant_access", "cloud_chat.computer.file.read", "computer.access", "remote_session", "sessionId", { notes: "Reads one text file from the folder shared with the member's own Cloud chat. Never capture the path or content." }),
+  member("POST", "/v1/cloud/chats/:sessionId/computer/file/bytes", "tenant_access", "cloud_chat.computer.file.download", "computer.access", "remote_session", "sessionId", { notes: "Reads one file's bytes from the Cloud sandbox of the member's own Cloud chat. Never capture the path or content." }),
   route("POST", "/v1/internal/cloud-chats/changed", "tenant_signal", "cloud_chat.changed", "remote_session.execution", "remote_session", null, "handler"),
   route("GET", "/v1/internal/cloud-chats/computers", "tenant_read", "cloud_chat.runner.list", "computer.access", "remote_device", null, "handler"),
   route("POST", "/v1/internal/cloud-chats/execute", "tenant_job", "cloud_chat.runner.execute", "computer.execution", "computer_command", null, "handler", { jobOutcome: "The Computer runner reports the outcome through POST /v1/computer-commands/:id/complete." }),

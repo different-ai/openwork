@@ -1,11 +1,16 @@
 import { createHash } from "node:crypto"
+import { promisify } from "node:util"
+import { gunzip } from "node:zlib"
 import { SCOPE_LABEL, ensureRunning, sandboxName, withBlocks, type SandboxHandle, type SandboxProvider, type SandboxSpec } from "@openwork/sandbox"
 import type { ComputerToolCall } from "@openwork/types/den/computers"
+import { CLOUD_CHAT_MANAGED_COMPUTER_ID } from "@openwork/types/den/remote-sessions"
 import { z } from "zod"
+import { readArchivedFile } from "./workspace-archive.js"
 
-export const MANAGED_COMPUTER_ID = "managed"
+export const MANAGED_COMPUTER_ID = CLOUD_CHAT_MANAGED_COMPUTER_ID
 export const MANAGED_FOLDER = "/shared"
 export const MANAGED_WORKSPACE_LIMITS: WorkspaceLimits = { maxFiles: 2_000, maxBytes: 64 * 1024 * 1024 }
+export const MANAGED_FILE_OPEN_LIMIT = 12 * 1024 * 1024
 
 export type WorkspaceLimits = { maxFiles: number; maxBytes: number }
 
@@ -68,6 +73,8 @@ const transferTimeout = { timeoutMs: 120_000 }
 const encoder = new TextEncoder()
 const text = new TextDecoder("utf-8", { fatal: true })
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
+const unpack = promisify(gunzip)
+const megabytes = (bytes: number) => Math.floor(bytes / (1024 * 1024))
 
 export const manifestKey = (workspace: string) => `${workspace}/manifest.json`
 const archiveKey = (workspace: string, generation: number) => `${workspace}/generation-${generation}.tar.gz`
@@ -129,6 +136,7 @@ export function createManagedSandbox(options: ManagedSandboxOptions) {
   const { provider, blobs, scope } = options
   const limits = options.limits ?? MANAGED_WORKSPACE_LIMITS
   const queues = new Map<string, Promise<unknown>>()
+  const unsaved = new Set<string>()
 
   function serialize<T>(workspace: string, work: () => Promise<T>): Promise<T> {
     const next = (queues.get(workspace) ?? Promise.resolve()).then(work)
@@ -160,11 +168,12 @@ export function createManagedSandbox(options: ManagedSandboxOptions) {
     return parsed.data
   }
 
-  async function hydrate(handle: SandboxHandle, manifest: WorkspaceManifest | null) {
+  async function hydrate(handle: SandboxHandle, workspace: string, manifest: WorkspaceManifest | null) {
     const { run, files } = withBlocks(provider, ["run", "files"], "The Cloud sandbox")
     const generation = String(manifest?.generation ?? 0)
     if (await files.stat(handle, marker, transferTimeout)
       && new TextDecoder().decode(await files.read(handle, marker, transferTimeout)) === generation) return
+    unsaved.delete(workspace)
     if (manifest) {
       const archive = await blobs.get(manifest.archive.key)
       if (!archive || digest(archive) !== manifest.archive.sha256) {
@@ -187,7 +196,7 @@ export function createManagedSandbox(options: ManagedSandboxOptions) {
     }
     const packed = await run(handle, { command: packScript(limits), ...transferTimeout })
     if (packed.exitCode === tooManyFiles) throw notSaved("workspace_too_many_files", `${MANAGED_FOLDER} holds more than ${limits.maxFiles} files. Remove some and try again.`)
-    if (packed.exitCode === tooManyBytes) throw notSaved("workspace_too_large", `${MANAGED_FOLDER} holds more than ${Math.floor(limits.maxBytes / (1024 * 1024))} MB. Remove some files and try again.`)
+    if (packed.exitCode === tooManyBytes) throw notSaved("workspace_too_large", `${MANAGED_FOLDER} holds more than ${megabytes(limits.maxBytes)} MB. Remove some files and try again.`)
     const sums = /^([a-f0-9]{64}) ([a-f0-9]{64})\n$/.exec(packed.stdout)
     if (packed.exitCode !== 0 || !sums?.[1] || !sums[2]) throw notSaved("workspace_not_saved", `${MANAGED_FOLDER} could not be saved.`)
     const [, fingerprint, archiveSha] = sums
@@ -208,10 +217,62 @@ export function createManagedSandbox(options: ManagedSandboxOptions) {
     if (manifest) await blobs.delete(manifest.archive.key)
   }
 
+  const missingFile = () => new ManagedSandboxFailure(409, "file_not_found", "That file is not in the Cloud sandbox.")
+  const tooLarge = (maxBytes: number) => new ManagedSandboxFailure(409, "file_too_large",
+    `This file is too large to open here. Files up to ${megabytes(maxBytes)} MB can be opened.`)
+  const assertWorkspace = (workspace: string) => {
+    if (!workspacePattern.test(workspace)) throw new Error("A workspace key is one to four path segments of letters, digits, _ and -.")
+  }
+
+  async function storedFile(workspace: string, name: string, maxBytes: number) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const manifest = await readManifest(workspace)
+      const entry = manifest?.files.find(file => file.path === name)
+      if (!manifest || !entry) throw missingFile()
+      if (entry.size > maxBytes) throw tooLarge(maxBytes)
+      const archive = await blobs.get(manifest.archive.key)
+      if (!archive || digest(archive) !== manifest.archive.sha256) continue
+      const tar = await unpack(archive, { maxOutputLength: limits.maxBytes + limits.maxFiles * 4096 + 1024 * 1024 }).catch(() => null)
+      const bytes = tar && readArchivedFile(tar, name)
+      if (bytes && digest(bytes) === entry.sha256) return bytes
+      break
+    }
+    throw new ManagedSandboxFailure(409, "workspace_unavailable", "The saved Cloud sandbox files could not be read. Try again.")
+  }
+
+  async function guestFile(workspace: string, path: string, maxBytes: number) {
+    const { files } = withBlocks(provider, ["files"], "The Cloud sandbox")
+    let handle: SandboxHandle
+    try {
+      handle = await ensureRunning(provider, spec(workspace), startTimeout)
+      await hydrate(handle, workspace, await readManifest(workspace))
+    } catch (error) {
+      if (error instanceof ManagedSandboxFailure) throw error
+      throw new ManagedSandboxFailure(409, "sandbox_unavailable", "The Cloud sandbox could not start, so this file could not be opened.")
+    }
+    const found = await files.stat(handle, path, transferTimeout).catch(() => null)
+    if (found?.kind !== "file") throw missingFile()
+    if (found.size > maxBytes) throw tooLarge(maxBytes)
+    const bytes = await files.read(handle, path, transferTimeout).catch(() => null)
+    if (!bytes) throw missingFile()
+    if (bytes.byteLength > maxBytes) throw tooLarge(maxBytes)
+    return new Uint8Array(bytes)
+  }
+
   return {
+    async readFile(input: { workspace: string; path: string; maxBytes?: number }) {
+      const { workspace, path } = input
+      assertWorkspace(workspace)
+      const maxBytes = input.maxBytes ?? MANAGED_FILE_OPEN_LIMIT
+      if (!path.startsWith(`${MANAGED_FOLDER}/`)) throw new ManagedSandboxFailure(403, "file_not_shared", "That file is outside the folder shared with this chat.")
+      if (!unsaved.has(workspace)) return storedFile(workspace, path.slice(MANAGED_FOLDER.length + 1), maxBytes)
+      return serialize(workspace, () => unsaved.has(workspace)
+        ? guestFile(workspace, path, maxBytes)
+        : storedFile(workspace, path.slice(MANAGED_FOLDER.length + 1), maxBytes))
+    },
     execute(input: { workspace: string; call: ComputerToolCall; signal?: AbortSignal }) {
       const { workspace, call } = input
-      if (!workspacePattern.test(workspace)) throw new Error("A workspace key is one to four path segments of letters, digits, _ and -.")
+      assertWorkspace(workspace)
       const signal = input.signal ?? new AbortController().signal
       const canceled = () => new ManagedSandboxFailure(409, "computer_canceled", "The Computer call was canceled before it ran.")
       return serialize(workspace, async () => {
@@ -220,7 +281,7 @@ export function createManagedSandbox(options: ManagedSandboxOptions) {
         let handle: SandboxHandle
         try {
           handle = await ensureRunning(provider, spec(workspace), startTimeout)
-          await hydrate(handle, manifest)
+          await hydrate(handle, workspace, manifest)
         } catch (error) {
           if (error instanceof ManagedSandboxFailure) throw error
           throw new ManagedSandboxFailure(409, "sandbox_unavailable", "The Cloud sandbox could not start. Nothing ran.")
@@ -234,7 +295,11 @@ export function createManagedSandbox(options: ManagedSandboxOptions) {
           if (options.isToolFailure(error) && error instanceof Error) throw new ManagedSandboxFailure(409, "tool_failed", error.message.slice(0, 300))
           throw new ManagedSandboxFailure(409, "sandbox_operation_failed", "The Cloud sandbox couldn't finish the operation; check the file or folder before trying it again.")
         }
-        if (mutating.has(call.tool)) await flush(handle, workspace, manifest)
+        if (mutating.has(call.tool)) {
+          unsaved.add(workspace)
+          await flush(handle, workspace, manifest)
+          unsaved.delete(workspace)
+        }
         const output = result.content.map(part => part.text).join("\n")
         const exitCode = result.metadata.exitCode ?? 0
         return { output: exitCode === 0 ? output : `Exited with code ${exitCode}.\n${output}`, truncated: result.metadata.truncated }

@@ -9,14 +9,19 @@ import {
 import type { Hono } from "hono"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
+import { managedWorkspace } from "../../computers/cloud-chat-dispatch.js"
+import { MANAGED_COMPUTER_ID, MANAGED_FILE_OPEN_LIMIT, ManagedSandboxFailure, configuredManagedSandbox } from "../../computers/managed-sandbox.js"
 import { requireFeature } from "../../features.js"
 import { jsonValidator, orgMemberRoute, paramValidator, type OrganizationContextVariables } from "../../middleware/index.js"
-import { invalidRequestSchema, jsonResponse, unauthorizedSchema } from "../../openapi.js"
+import { binaryResponse, invalidRequestSchema, jsonResponse, unauthorizedSchema } from "../../openapi.js"
 import { getOpenWorkWebRuntimeAccess, openWorkWebAccessRequiredPayload } from "../../openwork-web-runtime-access.js"
 import type { OrganizationContext } from "../../orgs.js"
 import { chatCellRequest } from "../../remote-sessions/chat-cell.js"
+import { skillFileMimeType } from "../../skill-files.js"
 
 const paramsSchema = z.object({ sessionId: cloudChatSessionIdSchema })
+const fileTargetSchema = z.object({ computerId: z.string().min(1).max(512), path: z.string().min(1).max(2048) })
+const fileOpenMegabytes = MANAGED_FILE_OPEN_LIMIT / (1024 * 1024)
 const errorSchema = z.object({
   error: z.string().min(1).max(100),
   message: z.string().max(500).optional(),
@@ -41,27 +46,67 @@ function unavailable() {
   return json({ error: "cloud_chat_unavailable", message: "Couldn’t reach Computers for Cloud chats. Try again.", retryable: true }, 503)
 }
 
-async function run(context: OrganizationContext | undefined, path: string, schema: z.ZodType, init: RequestInit) {
-  if (!context) return json({ error: "organization_not_found" }, 404)
+async function ask<T>(context: OrganizationContext | undefined, path: string, schema: z.ZodType<T>, init: RequestInit): Promise<{ data: T } | { refused: Response }> {
+  if (!context) return { refused: json({ error: "organization_not_found" }, 404) }
   const organizationId = context.organization.id
   const userId = context.currentMember.userId
   const access = await getOpenWorkWebRuntimeAccess(organizationId, { userId })
-  if (!access.hasAccess) return json(openWorkWebAccessRequiredPayload(), 403)
+  if (!access.hasAccess) return { refused: json(openWorkWebAccessRequiredPayload(), 403) }
 
   try {
     const response = await chatCellRequest({ organizationId, userId }, path, init)
     if (response.ok) {
       const parsed = schema.safeParse(await response.json())
-      return parsed.success ? json(parsed.data, 200) : unavailable()
+      return parsed.success ? { data: parsed.data } : { refused: unavailable() }
     }
     if (response.status === 400 || response.status === 403 || response.status === 404 || response.status === 409) {
       const parsed = errorSchema.safeParse(await response.json().catch(() => null))
-      if (parsed.success) return json(parsed.data, response.status)
-      if (response.status === 404) return json({ error: "not_found" }, 404)
+      if (parsed.success) return { refused: json(parsed.data, response.status) }
+      if (response.status === 404) return { refused: json({ error: "not_found" }, 404) }
     }
-    return unavailable()
+    return { refused: unavailable() }
   } catch (error) {
     if (init.signal?.aborted) throw error
+    return { refused: unavailable() }
+  }
+}
+
+async function run(context: OrganizationContext | undefined, path: string, schema: z.ZodType, init: RequestInit) {
+  const result = await ask(context, path, schema, init)
+  return "data" in result ? json(result.data, 200) : result.refused
+}
+
+async function fileBytes(context: OrganizationContext | undefined, sessionId: string, body: unknown, signal: AbortSignal) {
+  const located = await ask(context, `/binding/${encodeURIComponent(sessionId)}/file/target`, fileTargetSchema, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  })
+  if (!context || "refused" in located) return "refused" in located ? located.refused : json({ error: "organization_not_found" }, 404)
+  const { computerId, path } = located.data
+  if (computerId !== MANAGED_COMPUTER_ID) {
+    return json({ error: "file_bytes_unsupported", message: "This file type can’t be opened from this computer yet." }, 409)
+  }
+  const managed = configuredManagedSandbox()
+  if (!managed) return json({ error: "computer_not_allowed", message: "The selected Computer is not authorized for Cloud chats." }, 403)
+  const { organization, currentMember } = context
+  try {
+    const bytes = await managed.readFile({
+      workspace: managedWorkspace({ organizationId: organization.id, userId: currentMember.userId, memberId: currentMember.id }), path,
+    })
+    return new Response(bytes, { status: 200, headers: {
+      "Cache-Control": "no-store",
+      "Content-Type": skillFileMimeType(path, false),
+      "Content-Disposition": "attachment",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "sandbox",
+    } })
+  } catch (error) {
+    if (signal.aborted) throw error
+    if (error instanceof ManagedSandboxFailure && (error.status === 403 || error.status === 409)) {
+      return json({ error: error.code, message: error.message }, error.status)
+    }
     return unavailable()
   }
 }
@@ -119,5 +164,19 @@ export function registerCloudComputerRoutes<T extends { Variables: Partial<Organ
       body: JSON.stringify(c.req.valid("json")),
       signal: c.req.raw.signal,
     }),
+  )
+
+  app.post(
+    "/v1/cloud/chats/:sessionId/computer/file/bytes",
+    describeMemberRoute({
+      tags: ["Cloud"], summary: "Download a file from the Cloud chat's selected Computer", "x-mcp": false,
+      description: `Returns the bytes of one file, up to ${fileOpenMegabytes} MB, from the folder shared with this chat so the member can preview or save it. Pass the current selection’s revision. Only the Cloud sandbox serves bytes; other Computers answer 409.`,
+      responses: {
+        200: binaryResponse("The file bytes, with a content type chosen from the file name. This response is not cached.", ["application/octet-stream"]),
+        ...commonResponses,
+      },
+    }),
+    orgMemberRoute(), requireFeature("cloudChats"), requireFeature("computers"), paramValidator(paramsSchema), jsonValidator(cloudChatSharedFileRequestSchema),
+    (c) => fileBytes(c.get("organizationContext"), c.req.valid("param").sessionId, c.req.valid("json"), c.req.raw.signal),
   )
 }

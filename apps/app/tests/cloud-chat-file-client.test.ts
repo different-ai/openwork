@@ -47,6 +47,37 @@ test("downloads the exact Cloud attachment as binary with no query or redirect",
   }
 });
 
+test("reads a Cloud chat file's bytes with a JSON request, and says what the server said when it refuses", async () => {
+  const bytes = new Uint8Array([0x50, 0x4b, 3, 4, 0, 255, 128]);
+  const input = { path: "deck/q3.pptx", revision: "rev_one" };
+  const type = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+  const fetch = spyOn(globalThis, "fetch")
+    .mockImplementationOnce(async (url, init) => {
+      expect(String(url)).toBe(`${api}/v1/cloud/chats/ses%2Ftest/computer/file/bytes`);
+      expect(init).toMatchObject({ method: "POST", credentials: "include", cache: "no-store", redirect: "error", body: JSON.stringify(input) });
+      expect(new Headers(init?.headers).get("content-type")).toBe("application/json");
+      expectMemberHeaders(init);
+      return new Response(bytes, { headers: { "content-type": type } });
+    })
+    .mockImplementationOnce(async () => Response.json({ error: "file_too_large", message: "This file is too large to open here. Files up to 12 MB can be opened." }, { status: 409 }))
+    .mockImplementationOnce(async () => new Response("private error body", { status: 503 }));
+  try {
+    const den = client();
+    const file = await den.readCloudChatFileBytes("org-test", "ses/test", input);
+    expect([new Uint8Array(file.data), file.contentType]).toEqual([bytes, type]);
+    await expect(den.readCloudChatFileBytes("org-test", "ses-test", input)).rejects.toMatchObject({
+      status: 409, code: "file_too_large", message: "This file is too large to open here. Files up to 12 MB can be opened.",
+    });
+    await expect(den.readCloudChatFileBytes("org-test", "ses-test", input)).rejects.toMatchObject({ status: 503, code: "request_failed", message: "Request failed with 503." });
+    const cancelled = new AbortController();
+    cancelled.abort();
+    await expect(den.readCloudChatFileBytes("org-test", "ses-test", input, cancelled.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
 test("rejects invalid, cancelled, redirected, and unauthorized downloads", async () => {
   const fetch = spyOn(globalThis, "fetch")
     .mockImplementationOnce(async () => Response.redirect("https://other.example.test/attachment"))

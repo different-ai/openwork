@@ -4,10 +4,13 @@ import { createSandboxToolHost, SandboxToolError } from "../../../../apps/server
 import { destroyScope } from "../../../../packages/sandbox/src/index.ts"
 import { createMicrosandboxProvider } from "../../../../packages/sandbox-microsandbox/src/index.ts"
 import { configureManagedSandbox, createManagedSandbox } from "../../den-api/src/computers/managed-sandbox.ts"
+import { installOfficeTools, prepareOfficeTools } from "./local-office.mjs"
 import { diskWorkspaceStore } from "./workspace-store.mjs"
 
-export async function startLocalManagedSandbox({ root, scope }) {
-  const image = await prepareSandboxGuestImage(await loadSandboxImageSdk())
+export async function startLocalManagedSandbox({ root, scope, officeTools = false }) {
+  const sdk = await loadSandboxImageSdk()
+  const office = officeTools ? await prepareOfficeTools() : null
+  const image = office?.image ?? await prepareSandboxGuestImage(sdk)
   const guests = createMicrosandboxProvider({ image, network: { egress: "none" } })
   const created = []
   const provider = {
@@ -15,6 +18,13 @@ export async function startLocalManagedSandbox({ root, scope }) {
     async create(spec, opts) {
       const handle = await guests.create(spec, opts)
       created.push(handle)
+      if (!office) return handle
+      try {
+        await installOfficeTools(guests, handle, office.wheels)
+      } catch (error) {
+        await guests.destroy(handle, { timeoutMs: 30_000 }).catch(() => undefined)
+        throw error
+      }
       return handle
     },
   }
@@ -26,7 +36,7 @@ export async function startLocalManagedSandbox({ root, scope }) {
   }))
   let closing
   return {
-    provider, scope, created, workspaces,
+    provider, scope, created, workspaces, image,
     close() {
       return closing ??= (async () => {
         configureManagedSandbox(null)
