@@ -2,7 +2,7 @@ import { spec } from "@openwork/testkit";
 import { expect } from "vitest";
 import { composerComputerPickerWorld } from "../worlds/composer-computer-picker.ts";
 
-const test = spec.world(composerComputerPickerWorld, { timeout: 600_000, resources: { surfaces: ["appWeb"], services: ["den"] } });
+const test = spec.world(composerComputerPickerWorld, { timeout: 600_000, resources: { surfaces: ["appWeb"], services: ["den", "mock"] } });
 const headerButton = { testId: "composer-computer-picker" };
 const buttonSelector = `[data-testid="${headerButton.testId}"]`;
 const headerButtonSelector = `[data-session-header] [data-session-header-computer-slot="primary"] ${buttonSelector}`;
