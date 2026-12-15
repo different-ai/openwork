@@ -37,7 +37,7 @@ function fixture(models: unknown[], integrations: unknown[], integrationStatus: 
   const client = createTrueFoundryClient({ controlPlaneUrl, gatewayBaseUrl }, async (input, init) => {
     const url = String(input)
     calls.push([url, new Headers(init?.headers).get("authorization")])
-    if (url === `${controlPlaneUrl}/api/svc/v1/users?limit=1&offset=0`) return Response.json({ data: [{ id: "fixture-user", email: "member@example.invalid" }] })
+    if (url === `${controlPlaneUrl}/api/svc/v1/users?limit=100&offset=0`) return Response.json({ data: [{ id: "fixture-user", email: "member@example.invalid" }] })
     if (url.startsWith(`${controlPlaneUrl}/api/svc/v1/personal-access-tokens/for-user?`)) return Response.json({ data: [], pagination: { total: 0 } })
     if (url === `${gatewayBaseUrl}/models`) return Response.json({ data: models })
     if (url === `${controlPlaneUrl}/api/svc/v1/provider-integrations?type=model&limit=1000`) {

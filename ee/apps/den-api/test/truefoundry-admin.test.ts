@@ -56,7 +56,7 @@ for (const data of [[], [{ id: "existing-token", manifest: { name: "openwork-adm
     assert.equal(await client.requireAdmin(adminKey), undefined)
     assert.deepEqual(paths(), [`GET ${usersPath}`, `GET ${tokensPath}`])
     const [lookup, probe] = calls
-    assert.equal(lookup?.url.href, `${controlPlaneUrl}${usersPath}?limit=1&offset=0`)
+    assert.equal(lookup?.url.href, `${controlPlaneUrl}${usersPath}?limit=100&offset=0`)
     assert.equal(probe?.url.href, `${controlPlaneUrl}${tokensPath}?userEmail=member%2Btag%26x%3D%23%3F%40example.test&limit=1&offset=0&nameSearchQuery=openwork-admin-check`)
     assert.equal(probe?.url.searchParams.get("userEmail"), email)
     assert.ok(lookup?.init?.signal instanceof AbortSignal)
@@ -119,11 +119,39 @@ test("both admin requests share one 15 second timeout", async (t) => {
   assert.deepEqual(timeout.mock.calls.map((call) => call.arguments), [[15_000]])
 })
 
-for (const data of [[], [inactiveUser]]) {
-  test(`an empty or inactive-only user page cannot verify the admin key (${data.length} rows)`, async () => {
-    const { client, paths } = fixture(() => Response.json({ data }))
-    await assert.rejects(client.requireAdmin(adminKey), probeError("admin_check_unavailable", 200, noUser))
-    assert.deepEqual(paths(), [`GET ${usersPath}`])
+function paginatedUsers(rows: unknown[], offsets: number[], cap = 100) {
+  return (url: URL) => {
+    assert.equal(url.searchParams.get("limit"), "100")
+    const offset = Number(url.searchParams.get("offset"))
+    offsets.push(offset)
+    return Response.json({ data: rows.slice(offset, offset + cap) })
+  }
+}
+
+for (const { rows, offsets, message } of [
+  { rows: [], offsets: [0], message: "TrueFoundry returned no users. OpenWork needs an active TrueFoundry user to verify the tenant admin key." },
+  { rows: [inactiveUser], offsets: [0, 1], message: noUser },
+  { rows: Array(1000).fill(inactiveUser).concat(activeUser), offsets: Array.from({ length: 10 }, (_, i) => i * 100), message: "OpenWork reached the TrueFoundry user page limit without finding an active user to verify the tenant admin key." },
+]) {
+  test(`the probe fails closed with ${rows.length} user rows`, async () => {
+    const actualOffsets: number[] = []
+    const { client, paths } = fixture(paginatedUsers(rows, actualOffsets))
+    await assert.rejects(client.requireAdmin(adminKey), probeError("admin_check_unavailable", 200, message))
+    assert.deepEqual(actualOffsets, offsets)
+    assert.deepEqual(paths(), offsets.map(() => `GET ${usersPath}`))
+  })
+}
+
+for (const cap of [2, 100]) {
+  test(`advances by returned row count when the page holds ${cap} users`, async () => {
+    const offsets: number[] = []
+    const page = paginatedUsers([...Array(cap).fill(inactiveUser), activeUser], offsets, cap)
+    const { client, calls, paths } = fixture((url) => url.pathname === usersPath ? page(url) : Response.json({ data: [], pagination: { total: 0 } }))
+    await client.requireAdmin(adminKey)
+    assert.deepEqual(offsets, [0, cap])
+    assert.deepEqual(paths(), [`GET ${usersPath}`, `GET ${usersPath}`, `GET ${tokensPath}`])
+    assert.equal(calls.at(-1)?.url.searchParams.get("userEmail"), email)
+    assert.ok(calls.every(({ init }) => init?.signal === calls[0]?.init?.signal))
   })
 }
 

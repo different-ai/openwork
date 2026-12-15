@@ -112,7 +112,9 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
     const base = options.base === "gateway" ? endpoints.gatewayBaseUrl : endpoints.controlPlaneUrl
     let response: Response
     const signal = options.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    const unreachable = (timedOut: boolean) => new TrueFoundryError("unreachable", "OpenWork could not reach TrueFoundry. Check the address and that it accepts connections from OpenWork.", null, timedOut)
     try {
+      signal.throwIfAborted()
       response = await fetchImpl(`${base}${path}`, {
         method: options.method ?? "GET",
         headers: { authorization: `Bearer ${key}`, accept: "application/json", ...(options.body ? { "content-type": "application/json" } : {}) },
@@ -122,10 +124,11 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
       })
     } catch (error) {
       const timedOut = signal.aborted || (error instanceof DOMException && error.name === "TimeoutError")
-      throw new TrueFoundryError("unreachable", "OpenWork could not reach TrueFoundry. Check the address and that it accepts connections from OpenWork.", null, timedOut)
+      throw unreachable(timedOut)
     }
     let body: unknown = null
     const text = await response.text().catch(() => "")
+    if (signal.aborted) throw unreachable(true)
     if (text) { try { body = JSON.parse(text) } catch { body = null } }
     return { status: response.status, body }
   }
@@ -208,12 +211,24 @@ export function createTrueFoundryClient(endpoints: TrueFoundryEndpoints, fetchIm
       throw new TrueFoundryError("personal_token", "This is a personal access token. Use a TrueFoundry virtual account token with the tenant admin role.")
     }
     const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-    const users = await request("/api/svc/v1/users?limit=1&offset=0", adminKey, { signal })
-    requireAdminProbeSuccess(users.status)
-    if (!isRecord(users.body) || !Array.isArray(users.body.data)) unexpectedAdminProbeResponse()
-    const user = users.body.data.filter(isRecord).find((row) => row.active !== false && readString(row.id) && readString(row.email))
-    const email = readString(user?.email)
-    if (!email) throw new TrueFoundryError("admin_check_unavailable", "OpenWork needs an active TrueFoundry user to verify the tenant admin key. Check that the virtual account can list users, then try again.", 200)
+    let offset = 0
+    let email: string | null = null
+    for (let page = 0; page < 10; page++) {
+      const users = await request(`/api/svc/v1/users?limit=100&offset=${offset}`, adminKey, { signal })
+      requireAdminProbeSuccess(users.status)
+      if (!isRecord(users.body) || !Array.isArray(users.body.data)) unexpectedAdminProbeResponse()
+      if (!users.body.data.length) {
+        const message = offset === 0
+          ? "TrueFoundry returned no users. OpenWork needs an active TrueFoundry user to verify the tenant admin key."
+          : "OpenWork needs an active TrueFoundry user to verify the tenant admin key. Check that the virtual account can list users, then try again."
+        throw new TrueFoundryError("admin_check_unavailable", message, 200)
+      }
+      const user = users.body.data.filter(isRecord).find((row) => row.active !== false && readString(row.id) && readString(row.email))
+      email = readString(user?.email)
+      if (email) break
+      offset += users.body.data.length
+    }
+    if (!email) throw new TrueFoundryError("admin_check_unavailable", "OpenWork reached the TrueFoundry user page limit without finding an active user to verify the tenant admin key.", 200)
     const query = new URLSearchParams({ userEmail: email, limit: "1", offset: "0", nameSearchQuery: "openwork-admin-check" })
     const { status, body } = await request(`/api/svc/v1/personal-access-tokens/for-user?${query}`, adminKey, { signal })
     if (status === 404 || status === 405) throw new TrueFoundryError("admin_check_unavailable", "OpenWork couldn't verify the TrueFoundry tenant admin key. Check that your TrueFoundry version supports listing personal access tokens for another user and that the user still exists, then try again.", status)
