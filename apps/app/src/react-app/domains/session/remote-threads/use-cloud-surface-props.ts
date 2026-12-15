@@ -14,6 +14,7 @@ import { cloudSendError, cloudTurnAgent } from "@/react-app/kernel/cloud-chat-se
 import { getVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context"
 import { useCloudComposerOptions } from "../chat/cloud-composer-options"
 import { prepareCloudDraft } from "../chat/cloud-draft"
+import { useCloudFolderReview } from "../chat/cloud-folder"
 import { attachWorkspaceCopies, workspaceMentions, type CloudWorkspaceFiles } from "../chat/cloud-workspace-files"
 import { applyCloudChatUpdate, cloudArchiveKey, readCloudChatArchived, writeCloudChatArchived } from "../sidebar/cloud-chats"
 import { resolvePastedTextPlaceholders } from "../surface/composer/pasted-text"
@@ -96,6 +97,7 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
   const [developerMode] = useState(() => typeof window !== "undefined" && window.localStorage.getItem("openwork.developerMode") === "1")
   const [sending, setSending] = useState(false)
   const [fileReview, setFileReview] = useState<FileReview | null>(null)
+  const folder = useCloudFolderReview()
   const pendingReview = useRef<FileReview | null>(null)
   const inFlight = useRef(false)
   const mounted = useRef(false)
@@ -250,6 +252,7 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
     onDraftChange: noop,
     attachmentsEnabled: true,
     attachmentsDisabledReason: null,
+    folderAttachments: folder.review,
     recentFiles,
     searchFiles: workspaceFiles ? async (query: string) => (await workspaceFiles.searchFiles(query))
       .filter(path => !path.endsWith("/") && !recentFiles.includes(path)) : settings.searchFiles,
@@ -294,5 +297,5 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
       if (isCurrent() && isForkCurrent()) onOpenChat(forked.id)
     } : undefined,
   }
-  return { surface, selection, busy: sending || (status !== undefined && status.type !== "idle"), unavailable, fileReview, finishReview, mount }
+  return { surface, selection, busy: sending || (status !== undefined && status.type !== "idle"), unavailable, fileReview, finishReview, folderDialog: folder.dialog, mount }
 }

@@ -53,6 +53,7 @@ function ScopedCloudFileChip({ part, identity, settings }: {
 }) {
   const reference = cloudFileReference(part.url)
   const filename = part.filename || "Attached file"
+  const basename = filename.slice(filename.lastIndexOf("/") + 1)
   const token = settings.authToken?.trim()
   const unavailable = !reference ? "Attachment unavailable"
     : !identity || !token ? "Sign in to download"
@@ -93,7 +94,7 @@ function ScopedCloudFileChip({ part, identity, settings }: {
       const client = createDenClient({ ...settings, token })
       const blob = await client.downloadCloudChatFile(identity.organizationId, reference.sessionId, reference.messageId, reference.index, controller.signal)
       if (!canUseBytes()) return
-      if (action === "download") return saveAttachment(blob, filename)
+      if (action === "download") return saveAttachment(blob, basename)
       const src = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader()
         reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject()
@@ -130,7 +131,8 @@ function ScopedCloudFileChip({ part, identity, settings }: {
           onClick={(event) => void loadFile(event.currentTarget, "download")}
         >
           <AttachmentFileChip
-            filename={filename}
+            filename={basename}
+            path={basename === filename ? undefined : filename}
             mime={part.mediaType}
             className="max-w-[min(15rem,100%)] pr-2.5 pointer-coarse:h-11"
             actions={<DownloadIcon aria-hidden="true" className={`size-4 text-muted-foreground ${pending === "download" ? "motion-safe:animate-spin" : ""}`} />}

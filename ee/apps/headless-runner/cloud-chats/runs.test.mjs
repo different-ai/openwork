@@ -138,6 +138,7 @@ test("file and agent retries preserve the original receipt but reject changed pa
   for (const changes of [
     { files: [{ ...first, data: "bmV3" }, second] },
     { files: [{ ...first, name: "renamed.txt" }, second] },
+    { files: [{ ...first, path: "docs/notes.txt" }, second] },
     { files: [{ ...first, mime: "text/markdown" }, second] },
     { files: [second, first] },
     { files: undefined },
@@ -152,6 +153,17 @@ test("file and agent retries preserve the original receipt but reject changed pa
   }
   assert.ok(!Object.hasOwn(run, "agent"))
   assert.deepEqual(await open().get(sessionId, messageId), run)
+})
+
+test("a folder file retry must keep the same path", async () => {
+  const { store, open } = fixture()
+  const file = { name: "style.css", path: "site/css/style.css", mime: "text/css", data: "Ym9keXt9" }
+  const turn = { ...input, files: [file] }
+  const { run } = await store.admit(turn)
+  assert.deepEqual(await open().admit({ ...turn, files: [{ ...file }] }), { run, duplicate: true })
+  for (const path of ["site/style.css", undefined]) {
+    await assert.rejects(open().admit({ ...turn, files: [{ ...file, path }] }), { status: 409, code: "cloud_run_message_conflict" })
+  }
 })
 
 test("a reused message ID rejects changed text, including whitespace and distinct lone surrogates", async () => {

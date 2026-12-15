@@ -1908,7 +1908,7 @@ async function executeRemoteSession(
       toolCalls: message.toolCalls.map((tool) => ({ id: tool.partId, name: tool.name, status: tool.status })),
       parts: cloudTranscriptParts(message, READ_MESSAGE_TEXT_LIMIT),
       ...(input.cloudOnly && message.role === "user" && message.files?.length
-        ? { files: message.files.map(({ name, mime }): CloudChatFileInfo => ({ name, mime })) }
+        ? { files: message.files.map(({ name, mime, path }): CloudChatFileInfo => path === undefined ? { name, mime } : { name, mime, path }) }
         : {}),
     })))
     const cloudStatus = snapshot.status.type === "idle" ? "idle" : pending ? "waiting" : "running"

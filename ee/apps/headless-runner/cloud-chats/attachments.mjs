@@ -1,10 +1,11 @@
 import {
   CLOUD_CHAT_MAX_FILES,
   CLOUD_CHAT_MAX_FILE_BYTES,
-  cloudChatFileInfoSchema,
   cloudChatFileSchema,
   cloudChatFilesSchema,
   cloudChatSessionIdSchema,
+  cloudChatStoredFileInfoSchema,
+  cloudChatStoredFileName,
 } from "@openwork/types/den/remote-sessions"
 
 const messagePattern = /^msg_[a-zA-Z0-9_-]{1,236}$/
@@ -19,8 +20,8 @@ export function nativePromptFiles(files) {
   }
   // SDK v2 sniffs the bytes of inline data URLs. UTF-8 CSV, Markdown and TXT
   // materialize as text/plain and reach the model as native attachment text.
-  return parsed.data.map(({ name, mime, data }) => ({
-    name,
+  return parsed.data.map(({ name, path, mime, data }) => ({
+    name: cloudChatStoredFileName({ name, path }),
     uri: `data:${mime};base64,${data}`,
     source: { type: "inline" },
   }))
@@ -37,7 +38,8 @@ export function prepareNativeFiles(files) {
   const manifest = []
   let remaining = inlineBudget
   for (const [index, file] of files.entries()) {
-    const { data, name, mime } = file
+    const { data, mime } = file
+    const name = inline[index].name
     if (data.length <= remaining) {
       remaining -= data.length
       manifest.push(null)
@@ -124,13 +126,13 @@ export async function readNativeAttachment(host, sessionId, messageId, index, st
 
     const file = message.files[index]
     if (file?.source?.type !== "inline") return unavailable(404)
-    const info = cloudChatFileInfoSchema.safeParse(file)
+    const info = cloudChatStoredFileInfoSchema.safeParse(file)
     if (!info.success) return unavailable(404)
 
     const original = message.metadata?.openworkStoredFiles?.[index]
     if (original) {
-      const valid = cloudChatFileInfoSchema.safeParse(original)
-      if (!storage || !valid.success || valid.data.name !== info.data.name || !Number.isSafeInteger(original.length) ||
+      const valid = cloudChatStoredFileInfoSchema.safeParse(original)
+      if (!storage || !valid.success || cloudChatStoredFileName(valid.data) !== cloudChatStoredFileName(info.data) || !Number.isSafeInteger(original.length) ||
           original.length < 1 || original.length > Math.ceil(CLOUD_CHAT_MAX_FILE_BYTES / 3) * 4) return unavailable(404)
       return download(originalStream(storage, sessionId, messageId, index, original.length), valid.data)
     }

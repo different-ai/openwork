@@ -202,6 +202,21 @@ test("unspecified and local fixture models keep the original prompt wire", async
   assert.equal(downstream.mock.callCount(), 3)
 })
 
+test("folder files reach the worker with their path, and files without one are unchanged", async t => {
+  configure(t)
+  const flat = { name: "notes.txt", mime: "text/plain", data: "SGVsbG8=" }
+  const nested = { name: "style.css", path: "site/css/style.css", mime: "text/css", data: "Ym9keXt9" }
+  const sent = []
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    sent.push(JSON.parse(init.body))
+    return Response.json({ data: { id: turn.messageId, sessionID: chat.sessionId } })
+  })
+  const deps = chatCellDeps(legacy)
+  assert.equal((await deps.sendCloudChatTurn(scope, { ...turn, files: [flat] })).status, 200)
+  assert.equal((await deps.sendCloudChatTurn(scope, { ...turn, files: [flat, nested] })).status, 200)
+  assert.deepEqual(sent, [{ ...turnWire, files: [flat] }, { ...turnWire, files: [flat, nested] }])
+})
+
 test("computer requests forward only the service identity and reject unrelated paths", async (t) => {
   configure(t)
   const body = JSON.stringify({ computerId: null, revision: null })

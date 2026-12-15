@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { nativePromptFiles, readNativeAttachment } from "./attachments.mjs"
+import { nativePromptFiles, prepareNativeFiles, readNativeAttachment } from "./attachments.mjs"
 
 const sessionId = "ses_1234abcd"
 const messageId = "msg_1-a_b"
@@ -119,4 +119,65 @@ test("does not expose native errors or redirects", async () => {
     assert.equal(await response.text(), "")
     assert.deepEqual(host.paths, [messagePath])
   }
+})
+
+test("presents a folder file to the model by its path and stores that path", () => {
+  const nested = { name: "style.css", path: "site/css/style.css", mime: "text/css", data: Buffer.from("body{}").toString("base64") }
+  const flat = { name: "notes.txt", mime: "text/plain", data: Buffer.from("Hello").toString("base64") }
+  assert.deepEqual(nativePromptFiles([nested, flat]).map(({ name }) => name), ["site/css/style.css", "notes.txt"])
+  assert.deepEqual(prepareNativeFiles([flat]), {
+    inline: [{ name: "notes.txt", uri: `data:text/plain;base64,${flat.data}`, source: inlineSource }],
+    originals: [],
+    manifest: undefined,
+  })
+
+  const large = { ...nested, data: Buffer.alloc(4 * 1024 * 1024, "a").toString("base64") }
+  const prepared = prepareNativeFiles([flat, large])
+  assert.deepEqual(prepared.inline.map(({ name }) => name), ["notes.txt", "site/css/style.css"])
+  assert.deepEqual(prepared.manifest, [null, { name: "site/css/style.css", mime: "text/css", length: large.data.length }])
+  assert.deepEqual(prepared.originals, [{ index: 1, data: large.data }])
+
+  for (const files of [
+    [{ ...nested, path: "../style.css" }],
+    [{ ...nested, path: "/site/style.css" }],
+    [{ ...nested, path: "site\\style.css" }],
+    [{ ...nested, path: "site/other.css" }],
+    [nested, nested],
+  ]) {
+    assert.throws(() => prepareNativeFiles(files), { status: 400, message: "Invalid Cloud chat attachments." })
+  }
+})
+
+test("returns a stored folder file under its own file name", async () => {
+  const text = "body{}"
+  const host = nativeHost({ [messagePath]: userMessage([
+    inlineFile("notes.txt", "text/plain", "first"),
+    inlineFile("site/css/style.css", "text/css", text),
+  ]) })
+  const response = await readNativeAttachment(host, sessionId, messageId, 1)
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get("content-disposition"), `attachment; filename="style.css"; filename*=UTF-8''style.css`)
+  assert.equal(response.headers.get("content-type"), "text/css")
+  assert.equal(await response.text(), text)
+
+  const data = Buffer.from(text).toString("base64")
+  const chunks = new Map([[`cloud-file:${sessionId}:${messageId}:0:0`, data]])
+  const stored = nativeHost({ [messagePath]: userMessage(
+    [{ name: "site/css/style.css", mime: "text/plain", data: "", source: inlineSource }],
+    { metadata: { openworkStoredFiles: [{ name: "site/css/style.css", mime: "text/css", length: data.length }] } },
+  ) })
+  const original = await readNativeAttachment(stored, sessionId, messageId, 0, { get: async key => chunks.get(key) })
+  assert.equal(original.status, 200)
+  assert.equal(original.headers.get("content-disposition"), `attachment; filename="style.css"; filename*=UTF-8''style.css`)
+  assert.equal(await original.text(), text)
+
+  for (const name of ["site/../style.css", "/site/style.css", "site//style.css", "site\\style.css"]) {
+    const unsafe = nativeHost({ [messagePath]: userMessage([inlineFile(name, "text/css", text)]) })
+    assert.equal((await readNativeAttachment(unsafe, sessionId, messageId, 0)).status, 404)
+  }
+  const mismatch = nativeHost({ [messagePath]: userMessage(
+    [{ name: "site/css/style.css", mime: "text/plain", data: "", source: inlineSource }],
+    { metadata: { openworkStoredFiles: [{ name: "site/style.css", mime: "text/css", length: data.length }] } },
+  ) })
+  assert.equal((await readNativeAttachment(mismatch, sessionId, messageId, 0, { get: async key => chunks.get(key) })).status, 404)
 })

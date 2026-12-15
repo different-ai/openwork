@@ -68,7 +68,7 @@ function ConnectedCloudSurface({ engine, sessionId, ...props }: CloudNativeSurfa
   const interactions = useSessionInteractions({ client, workspaceId, sessionId, workspaceRoot: "" })
   const historyOwner = sessionHistoryRuntimeOwner({ draftScope: props.scope, opencodeBaseUrl: baseUrl, runtimeWorkspaceId: workspaceId })
   useSessionHistoryRuntimeOwners(useMemo(() => [{ owner: historyOwner, authToken: token }], [historyOwner, token]))
-  const { surface, selection, busy, unavailable, fileReview, finishReview, mount } = useCloudSurfaceProps({ ...props, workspaceId, baseUrl, sessionId, client })
+  const { surface, selection, busy, unavailable, fileReview, finishReview, folderDialog, mount } = useCloudSurfaceProps({ ...props, workspaceId, baseUrl, sessionId, client })
   const platform = usePlatform()
   const [openFile, setOpenFile] = useState<OpenTarget | null>(null)
   const openTarget = useCallback((target: OpenTarget) => {
@@ -83,6 +83,7 @@ function ConnectedCloudSurface({ engine, sessionId, ...props }: CloudNativeSurfa
           <CloudChatComputerPicker selection={selection} busy={busy} unreachable={unavailable} />
         </SessionHeaderComputerContent>
         {fileReview ? <ConfirmCloudFiles paths={fileReview.paths} close={() => finishReview(false)} send={() => finishReview(true)} /> : null}
+        {folderDialog}
         <ReactSessionRuntime workspaceId={workspaceId} sessionId={sessionId} opencodeBaseUrl={baseUrl} openworkToken={token} onSessionUpdated={props.onSessionUpdated} />
         <SessionSurface client={null} permissionScope="once" cloudRunModeControl={<CloudChatApprovalMenu selection={selection} />} workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
           opencodeBaseUrl={baseUrl} openworkToken={token} {...surface} {...interactions} onOpenTarget={openTarget} />

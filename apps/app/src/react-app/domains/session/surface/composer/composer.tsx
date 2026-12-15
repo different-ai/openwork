@@ -30,6 +30,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { LexicalPromptEditor, syncAttachmentChipStatus, type ComposerAttachmentToken, type LexicalPromptEditorHandle } from "./editor";
+import { readDrop, type FolderSource } from "./folder-attachments";
 import { isHtmlTextPaste, isOfficeTextPaste } from "./html-paste-links";
 import type { ComposerMentionKind } from "./mention-encoding";
 import {
@@ -132,6 +133,7 @@ type ComposerProps = {
   onModelChange: (model: ModelRef, variant?: string | null) => void;
   attachments: ComposerAttachment[];
   onAttachFiles: (files: File[], draftOffset?: number) => void;
+  onAttachFolder?: (source: FolderSource) => void;
   onRemoveAttachment: (id: string) => void;
   attachmentsEnabled: boolean;
   attachmentsUploading?: boolean;
@@ -262,6 +264,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const latestProps = useRef(props);
   latestProps.current = props;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const orgMcp = useOrgMcpConnections();
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
@@ -866,6 +869,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       previewUrl: attachment.previewUrl,
       mime: attachment.mimeType,
       bytes: attachment.size,
+      path: attachment.path,
     })),
     [props.attachments],
   );
@@ -1111,6 +1115,22 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       return;
     }
     fileInputRef.current?.click();
+  };
+
+  const openFolderPicker = () => {
+    if (!props.attachmentsEnabled) {
+      toast.warning(props.attachmentsDisabledReason ?? t("composer.attachments_unavailable"));
+      return;
+    }
+    folderInputRef.current?.click();
+  };
+
+  const attachFolder = (source: FolderSource) => {
+    if (!props.attachmentsEnabled) {
+      toast.warning(props.attachmentsDisabledReason ?? t("composer.attachments_unavailable"));
+      return;
+    }
+    props.onAttachFolder?.(source);
   };
 
   const applyConnectorSelection = (name: string) => {
@@ -1819,11 +1839,18 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 setDropzoneActive(false);
               }}
               onDrop={(event) => {
-                const files = Array.from(event.dataTransfer?.files ?? []);
+                const dropped = props.onAttachFolder ? readDrop(event.dataTransfer) : null;
+                const files = dropped?.folders.length ? dropped.files : Array.from(event.dataTransfer?.files ?? []);
                 setDropzoneActive(false);
-                if (!files.length) return;
+                if (!files.length && !dropped?.folders.length) return;
                 event.preventDefault();
+                if (dropped && dropped.folders.length > 1) {
+                  toast.warning(t("composer.one_folder_at_a_time"));
+                  return;
+                }
                 void addAttachments(files);
+                const [entry] = dropped?.folders ?? [];
+                if (entry) attachFolder({ kind: "dropped", entry });
               }}
             />
 
@@ -1853,6 +1880,23 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                     event.currentTarget.value = "";
                   }}
                 />
+                {props.onAttachFolder ? (
+                  <input
+                    ref={(node) => {
+                      folderInputRef.current = node;
+                      node?.setAttribute("webkitdirectory", "");
+                    }}
+                    type="file"
+                    multiple
+                    className="hidden"
+                    data-composer-folder-input=""
+                    onChange={(event) => {
+                      const files = Array.from(event.currentTarget.files ?? []);
+                      if (files.length) attachFolder({ kind: "picked", files });
+                      event.currentTarget.value = "";
+                    }}
+                  />
+                ) : null}
                 {!props.registeredSession && <ComposerPlusMenu
                   open={toolMenuOpen}
                   onOpenChange={(open) => {
@@ -1873,6 +1917,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                   attachmentsEnabled={props.attachmentsEnabled}
                   attachmentsDisabledReason={props.attachmentsDisabledReason}
                   onAttach={openFilePicker}
+                  onAttachFolder={props.onAttachFolder ? openFolderPicker : undefined}
                   onPick={handlePlusMenuPick}
                   onConnect={(connector) => {
                     if (!connector.signIn) return;
