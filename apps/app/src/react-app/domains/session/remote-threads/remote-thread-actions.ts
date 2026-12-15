@@ -12,6 +12,7 @@ import {
 } from "@/lib/remote-session-thread"
 import { parseRecord } from "@/lib/capability-call"
 import { remoteAnswerFailure, type RemoteAnswerFailure as Failure } from "@/lib/remote-session-answers"
+import { cloudChatReceiptFailure, cloudChatSendInput, cloudChatUnreachable, denRequestFailure as failure } from "@/react-app/kernel/cloud-chat-send"
 import { getVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context"
 import { cloudSessionDraftScope } from "../sync/draft-store"
 import { forgetCloudChat } from "./cloud-chat-snapshots"
@@ -34,13 +35,6 @@ function context() {
   const organizationId = settings.activeOrgId?.trim()
   if (!token || !organizationId) return null
   return { client: createDenClient({ baseUrl: settings.baseUrl, apiBaseUrl: settings.apiBaseUrl, token }), organizationId }
-}
-
-function failure(error: unknown): Failure {
-  if (error instanceof DenApiError) {
-    return { code: error.code, message: error.message, retryable: error.status >= 500 }
-  }
-  return { code: "request_failed", message: "Couldn't reach OpenWork. Check your connection and try again.", retryable: true }
 }
 
 export function remoteThreadLocation(entry: RemoteThreadEntry): { sessionId: string; workspaceId?: string; cloudChat?: true } | null {
@@ -74,7 +68,7 @@ async function call(entry: RemoteThreadEntry, action: "read" | "send" | "stop" |
         if (error && !error.retryable && CLOUD_CHAT_DENIAL_CODES.has(error.code)) invalidate()
       }
       if (remotePendingRequestId(payload)) {
-        throw new DenApiError(503, "cloud_chat_unavailable", "Couldn’t reach this Cloud chat. Try again.")
+        throw cloudChatUnreachable()
       }
       return payload
     } catch (error) {
@@ -122,25 +116,14 @@ export async function sendRemoteFollowUp(
   }
   try {
     const sentId = messageId || remoteFollowUpMessageId()
-    const payload = await call(entry, "send", {
-      ...location, prompt, messageId: sentId,
-      ...(location.cloudChat ? {
-        expectedBindingRevision,
-        ...(extra?.files?.length ? { files: extra.files } : {}),
-        ...(extra?.promptContext ? { promptContext: extra.promptContext } : {}),
-        ...(extra?.model ? { model: extra.model } : {}),
-        ...(extra?.agent ? { agent: extra.agent } : {}),
-      } : {}),
-    })
+    const payload = await call(entry, "send", location.cloudChat
+      ? cloudChatSendInput({ sessionId: location.sessionId, messageId: sentId, expectedBindingRevision, turn: { ...extra, prompt } })
+      : { ...location, prompt, messageId: sentId })
     if (remotePendingRequestId(payload)) return { code: "desktop_request_pending", message: "The computer hasn't confirmed your follow-up yet. Check the conversation before sending it again.", retryable: false }
     const error = remoteActionError(payload)
     if (error) return error
-    if (location.cloudChat) {
-      const receipt = parseRecord(payload)
-      if (receipt?.state !== "accepted" || receipt.messageId !== sentId || receipt.sessionId !== location.sessionId) {
-        return { code: "unconfirmed_send", message: "Couldn’t confirm your message. Try again.", retryable: true }
-      }
-    }
+    const unconfirmed = location.cloudChat ? cloudChatReceiptFailure(payload, { sessionId: location.sessionId, messageId: sentId }) : null
+    if (unconfirmed) return unconfirmed
     useRemoteThreadStore.getState().followedUp(entry.start.key)
     return null
   } catch (error) {

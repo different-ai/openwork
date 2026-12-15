@@ -26,7 +26,7 @@ import type {
   UnknownError,
 } from "@opencode-ai/sdk/v2/client";
 
-import { createClient, createDesktopFetch, type FieldsResult } from "./opencode";
+import { createClient, createDesktopFetch, isPromptAdmissionUnknown, type FieldsResult } from "./opencode";
 import { featureAnalytics } from "./analytics";
 import { nativeSkillAnalyticsIdentity } from "@openwork/product-analytics";
 import { AUTO_ROUTER_SESSION_ROUTES_KEY, autoRouterReplyRoutes } from "@openwork/types/den/auto-router";
@@ -96,6 +96,8 @@ type PromptPart = {
   filename?: unknown;
   name?: unknown;
   source?: unknown;
+  url?: unknown;
+  mime?: unknown;
 };
 
 function selectedSkill(part: PromptPart): Record<string, unknown> | null {
@@ -142,7 +144,7 @@ function promptMention(part: PromptPart): { text: string; instruction: string } 
   return { text: mentionText(path), instruction: fileMentionInstruction(path) };
 }
 
-export function v2PromptText(parts: readonly PromptPart[]): string {
+function v2PromptSections(parts: readonly PromptPart[]): { words: string; context: string[] } {
   const attached = new Set(parts.flatMap((part) => {
     const text = partText(part);
     return text !== null && part.synthetic === true ? attachmentNoteFilenames(text) : [];
@@ -161,7 +163,23 @@ export function v2PromptText(parts: readonly PromptPart[]): string {
     const text = partText(part);
     return text !== null && part.synthetic === true && !selectedSkill(part) ? [text] : [];
   });
+  return { words, context };
+}
+
+export function v2PromptText(parts: readonly PromptPart[]): string {
+  const { words, context } = v2PromptSections(parts);
   return composeV2Prompt(words, context);
+}
+
+function externalPromptFiles(parts: readonly PromptPart[]): V2ExternalPromptFile[] {
+  return parts.flatMap((part) => {
+    if (part.type !== "file" || promptMention(part)) return [];
+    return [{
+      filename: typeof part.filename === "string" ? part.filename : "",
+      mime: typeof part.mime === "string" ? part.mime : "",
+      url: typeof part.url === "string" ? part.url : "",
+    }];
+  });
 }
 
 function attachmentNames(metadata: unknown): string[] {
@@ -198,6 +216,7 @@ type PromptParameters = SessionParameters & {
   system?: string;
   variant?: string;
   reasoning_effort?: string;
+  expectedBindingRevision?: string | null;
 };
 
 type SessionCreateParameters = DirectoryParameters & {
@@ -2359,9 +2378,43 @@ function createWebFetch(auth: { token?: string }): typeof globalThis.fetch {
   };
 }
 
-type V2ExternalEngine = {
+export type V2ExternalSession = {
+  id: string;
+  title: string;
+  time: { created: number; updated: number };
+};
+
+export type V2ExternalCreateInput = {
+  title?: string;
+  model?: { providerID: string; modelID: string };
+  signal?: AbortSignal;
+};
+
+export type V2ExternalPromptFile = { filename: string; mime: string; url: string };
+
+export type V2ExternalPromptInput = {
+  sessionID: string;
+  messageID?: string;
+  text: string;
+  context?: string;
+  files: V2ExternalPromptFile[];
+  agent?: string;
+  model?: { providerID: string; modelID: string };
+  variant?: string;
+  expectedBindingRevision?: string | null;
+  signal?: AbortSignal;
+};
+
+export type V2ExternalEngineOperations = {
+  create?: (input: V2ExternalCreateInput) => Promise<V2ExternalSession>;
+  prompt?: (input: V2ExternalPromptInput) => Promise<void>;
+  remove?: (sessionID: string, signal?: AbortSignal) => Promise<void>;
+};
+
+export type V2ExternalEngine = {
   matches: (baseUrl: string) => boolean;
   fetchFor: (baseUrl: string) => typeof globalThis.fetch | null;
+  operationsFor?: (baseUrl: string) => V2ExternalEngineOperations | null;
 };
 
 let externalEngine: V2ExternalEngine | null = null;
@@ -2477,6 +2530,16 @@ function unsupportedResult<T>(baseUrl: string, operation: string, message?: stri
   };
 }
 
+function externalFailure<T>(baseUrl: string, path: string, error: unknown): FieldsResult<T> {
+  if (isPromptAdmissionUnknown(error)) throw error;
+  const status = readNumber(error, "status");
+  return {
+    error: error ?? { name: "ExternalEngineRequestFailed" },
+    request: new Request(`${baseUrl}${path}`),
+    response: new Response(null, { status: status !== undefined && status >= 400 && status <= 599 ? status : 500 }),
+  };
+}
+
 const SMALL_MODEL_FAMILIES = ["gpt-luna", "gemini-flash-lite", "gemini-flash", "claude-haiku"];
 const LOW_EFFORT_VARIANTS = ["none", "minimal", "low"];
 
@@ -2527,6 +2590,7 @@ export function createClientV2(
   const baseUrl = opencode2BaseUrl.replace(/\/+$/, "");
   const cloudEngine = isCloudEngineBaseUrl(baseUrl);
   const fetchImpl = createV2Fetch(auth, baseUrl);
+  const externalOperations = externalEngine?.operationsFor?.(baseUrl) ?? null;
   const compatibilityClient = cloudEngine
     ? createOpencodeClient({ baseUrl, directory, fetch: fetchImpl })
     : createClient(baseUrl, directory, { mode: "openwork", token: auth.token });
@@ -2863,6 +2927,22 @@ export function createClientV2(
     options?: RequestOptions,
   ): Promise<FieldsResult<Session>> => {
     const modelID = parameters.model?.id ?? parameters.model?.modelID;
+    if (externalOperations) {
+      if (!externalOperations.create) return unsupportedResult(baseUrl, "session.create");
+      if (parameters.link) return unsupportedResult(baseUrl, "session.create.link", "Linked chats aren’t available here. Start a new chat instead.");
+      try {
+        const created = mapV2Session(await externalOperations.create({
+          ...(parameters.title === undefined ? {} : { title: parameters.title }),
+          ...(parameters.model && modelID ? { model: { providerID: parameters.model.providerID, modelID } } : {}),
+          ...(options?.signal ? { signal: options.signal } : {}),
+        }), directory);
+        return created
+          ? localResult(baseUrl, "/api/session", created)
+          : externalFailure(baseUrl, "/api/session", { name: "InvalidV2SessionResponse" });
+      } catch (error) {
+        return externalFailure(baseUrl, "/api/session", error);
+      }
+    }
     const model = parameters.model && modelID
       ? { providerID: parameters.model.providerID, id: modelID }
       : undefined;
@@ -3059,6 +3139,33 @@ export function createClientV2(
       parameters: PromptParameters,
       options?: RequestOptions,
     ): Promise<FieldsResult<Record<string, never>>> => {
+      if (externalOperations) {
+        const path = `/api/session/${encodeURIComponent(parameters.sessionID)}/prompt`;
+        const parts = parameters.parts ?? [];
+        if (!externalOperations.prompt) return unsupportedResult(baseUrl, "session.prompt");
+        if (parts.some((part) => selectedSkill(part))) {
+          return unsupportedResult(baseUrl, "skill.attachment", "Selected skills can’t be sent to this chat. Remove them and send again. Nothing was sent.");
+        }
+        const { words, context } = v2PromptSections(parts);
+        const blocks = context.filter((block) => block.trim());
+        try {
+          await externalOperations.prompt({
+            sessionID: parameters.sessionID,
+            ...(parameters.messageID ? { messageID: parameters.messageID } : {}),
+            text: words,
+            ...(blocks.length ? { context: blocks.join("\n\n") } : {}),
+            files: externalPromptFiles(parts),
+            ...(parameters.agent ? { agent: parameters.agent } : {}),
+            ...(parameters.model ? { model: parameters.model } : {}),
+            ...(parameters.variant === undefined ? {} : { variant: parameters.variant }),
+            ...(parameters.expectedBindingRevision === undefined ? {} : { expectedBindingRevision: parameters.expectedBindingRevision }),
+            ...(options?.signal ? { signal: options.signal } : {}),
+          });
+        } catch (error) {
+          return externalFailure(baseUrl, path, error);
+        }
+        return localResult(baseUrl, path, {});
+      }
       if (!parameters.model) {
         return {
           error: { name: "ModelRequiredInV2Preview" },
@@ -3220,6 +3327,16 @@ export function createClientV2(
       parameters: SessionParameters,
       options?: RequestOptions,
     ): Promise<FieldsResult<boolean>> => {
+      if (externalOperations) {
+        const path = `/api/session/${encodeURIComponent(parameters.sessionID)}`;
+        if (!externalOperations.remove) return unsupportedResult(baseUrl, "session.delete", "Deleting isn’t available for this chat.");
+        try {
+          await externalOperations.remove(parameters.sessionID, options?.signal);
+        } catch (error) {
+          return externalFailure(baseUrl, path, error);
+        }
+        return localResult(baseUrl, path, true);
+      }
       const result = await request(
         "DELETE",
         `/api/session/${encodeURIComponent(parameters.sessionID)}`,
@@ -3675,7 +3792,7 @@ export function createClientV2(
       settleQuestion(parameters, options),
   });
   return client as typeof client & {
-    session: typeof client.session & Pick<typeof adapter.session, "setModel">;
+    session: typeof client.session & Pick<typeof adapter.session, "setModel" | "promptAsync">;
   };
 }
 

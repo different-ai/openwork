@@ -1,11 +1,5 @@
-import {
-  CLOUD_CHAT_MAX_FILES,
-  CLOUD_CHAT_MAX_FILE_BYTES,
-  cloudChatFileInfoSchema,
-  cloudChatTurnSchema,
-  type CloudChatFile,
-  type CloudChatTurn,
-} from "@openwork/types/den/remote-sessions";
+import type { CloudChatFile, CloudChatTurn } from "@openwork/types/den/remote-sessions";
+import { assertCloudFileLimits, cloudFileInfo, cloudTurnPrompt } from "@/react-app/kernel/cloud-chat-send";
 import type { ComposerSessionState } from "../surface/composer-state-store";
 import { resolveAttachmentFileMetadata } from "../sync/attachment-file-part";
 
@@ -26,28 +20,16 @@ export async function prepareCloudDraft(
   resolved: string,
 ): Promise<CloudChatTurn> {
   const { attachments } = submitted;
-  if (attachments.length > CLOUD_CHAT_MAX_FILES) {
-    throw new Error(`Send up to ${CLOUD_CHAT_MAX_FILES} attachments at a time.`);
-  }
-  if (attachments.reduce((total, { file }) => total + file.size, 0) > CLOUD_CHAT_MAX_FILE_BYTES) {
-    throw new Error("Attachments are over 20 MiB in total. Remove a file or choose a smaller one.");
-  }
+  assertCloudFileLimits(attachments.map(({ file }) => file.size));
 
   const markers = new Set(submitted.draft.match(ATTACHMENT_MARKER));
   const text = resolved.replace(ATTACHMENT_MARKER, (marker) => markers.has(marker) ? "" : marker);
-  const hasText = Boolean(text.trim());
-  if (!hasText && !attachments.length) throw new Error("Write a message or attach a file before sending.");
-  const prompt = hasText ? text : attachments.length === 1 ? "See the attached file." : "See the attached files.";
-  if (!cloudChatTurnSchema.shape.prompt.safeParse(prompt).success) {
-    throw new Error("This message is too long. Shorten it and try again.");
-  }
+  const prompt = cloudTurnPrompt(text, attachments.length);
   if (!attachments.length) return { prompt };
 
   const sources = attachments.map(({ file }) => {
     const { filename, mime } = resolveAttachmentFileMetadata(file);
-    const metadata = cloudChatFileInfoSchema.safeParse({ name: filename, mime });
-    if (!metadata.success) throw new Error("An attachment has an unsupported file name or type. Rename or replace it and try again.");
-    return { file, metadata: metadata.data };
+    return { file, metadata: cloudFileInfo(filename, mime) };
   });
 
   const files: CloudChatFile[] = [];
