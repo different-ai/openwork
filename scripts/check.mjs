@@ -22,6 +22,11 @@ export const CHECKS = [
     fix: "Fix the type errors above. Do not silence them with `any`, `as` or @ts-ignore.",
   },
   {
+    name: "node-runtime-baseline",
+    command: ["node", "--test", "scripts/tests/node-runtime-baseline.test.mjs"],
+    fix: "Align Node runtime pins with the release baseline before publishing images and charts.",
+  },
+  {
     name: "den-skill-presentation",
     command: ["node", "--test", "ee/apps/den-web/synced-skill-presentation.test.mjs"],
     fix: "Keep discovery outcomes, disabled menu entries and skill shortcuts truthful.",
