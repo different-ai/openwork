@@ -45,7 +45,8 @@ import { cache } from "../../cache.js"
 import { db } from "../../db.js"
 import { parseOrganizationPlan } from "../../entitlements.js"
 import { adoptionInput } from "../../enterprise-contract.js"
-import { adoptEnterpriseContract } from "../../stripe-billing.js"
+import { contractInput } from "../../contract-checkout.js"
+import { adoptEnterpriseContract, createEnterpriseContract } from "../../stripe-billing.js"
 import { adminOrganizationPlanInputSchema, setOrganizationPlanByAdmin } from "../../admin-organization-plan.js"
 import { getOrganizationPlanStates } from "../../organization-plan-state.js"
 import { organizationPlanStateSchema, type PlanPaidBy } from "@openwork/types/den/billing-plans"
@@ -1846,6 +1847,27 @@ export function registerAdminRoutes<T extends { Variables: AuthContextVariables 
       }
 
       return c.json({ ok: true, user: { id: targetUser.id, email: targetUser.email } })
+    },
+  )
+
+  app.post(
+    "/v1/admin/organizations/:organizationId/enterprise-contract",
+    describeRoute({
+      "x-mcp": false, tags: ["Admin"], summary: "Preview or issue an Enterprise payment link or invoice",
+      description: "Preview customerId, priceId, portalId, minimum, end, interval and collection. Repeat with the matching confirm value to issue the agreement.",
+      responses: {
+        200: jsonResponse("Preview or issued agreement.", z.object({ issued: z.boolean(), confirmation: z.string(), quote: z.object({}).passthrough(), url: z.string().optional(), subscriptionId: z.string().optional() })),
+        400: jsonResponse("Invalid request.", adminRequestErrorSchema),
+        409: jsonResponse("Agreement conflict.", adminConflictErrorSchema), ...adminRouteErrors,
+      },
+    }), adminRoute(), async (c) => {
+      const id = c.req.param("organizationId")
+      const input = contractInput.safeParse(await c.req.json().catch(() => null))
+      if (!isOrganizationId(id) || !input.success) return c.json({ error: "invalid_request", message: "Check the IDs, minimum and future end date." }, 400)
+      const result = await createEnterpriseContract(id, input.data)
+      if (!result) return c.json({ error: "contract_conflict", message: "Check the customer, price, open payments and recent agreement requests in Stripe before retrying." }, 409)
+      c.header("Cache-Control", "no-store")
+      return c.json(result)
     },
   )
 
