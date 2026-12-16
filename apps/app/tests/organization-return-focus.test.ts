@@ -54,6 +54,10 @@ test("a late transcript restores focus to the thread editor, skipping other edit
   await settle()
   expect(document.activeElement === reply).toBe(true)
   expect(reply.textContent).toBe("Unsent reply")
+  const caret = document.getSelection()
+  expect(caret?.isCollapsed).toBe(true)
+  expect(caret?.anchorNode === reply).toBe(true)
+  expect(caret?.anchorOffset).toBe(reply.childNodes.length)
 })
 
 test("the start composer can already be ready when settings closes", async () => {

@@ -21,6 +21,7 @@ export function captureChatFocus() {
       if (!composer) return
       stop()
       composer.focus({ preventScroll: true })
+      document.getSelection()?.collapse(composer, composer.childNodes.length)
     }
     observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ["contenteditable"] })
     document.addEventListener("focusin", stop)
