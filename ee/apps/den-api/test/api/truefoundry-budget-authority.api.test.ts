@@ -288,6 +288,27 @@ test("delegation requires acknowledgement without policies and probes only on ad
   assert.equal(soft.status, 200, summary(soft))
   assert.equal((await admin("POST", `/v1/gateway/usage-limit-policies/${text(field(soft.body, "id"), "policy ID")}/assignments`, { organization: true })).status, 200)
   assert.equal((await admin("PATCH", path, { trackUsageCosts: false })).status, 409)
+  assert.equal((await admin("POST", `${policyPath}/assignments`, { memberId: caller.memberId })).status, 200)
+  assert.equal((await admin("POST", `${policyPath}/assignments`, { organization: true })).status, 200)
+  for (const name of ["Weekly spend", "Daily spend", "Annual spend", "Monthly spend"]) {
+    const entry = await admin("POST", policies, { ...providerPolicy, providerId: null, name })
+    assert.equal(entry.status, 200, summary(entry))
+    assert.equal((await admin("POST", `${policies}/${text(field(entry.body, "id"), "policy ID")}/assignments`, { organization: true })).status, 200)
+  }
+  const detail = await admin("GET", `/v1/inference-providers/${id}`)
+  assert.equal(detail.status, 200, summary(detail))
+  assert.deepEqual(field(detail.body, "inferenceProvider", "truefoundry", "activeOpenWorkLimits"), {
+    provider: true, organization: true, totalCount: 6,
+    policies: [
+      { name: "Provider warning", scope: "provider" },
+      { name: "Annual spend", scope: "organization" },
+      { name: "Daily spend", scope: "organization" },
+      { name: "Monthly spend", scope: "organization" },
+      { name: "Warn daily", scope: "organization" },
+    ],
+  })
+  const memberDetail = await member("GET", `/v1/inference-providers/${id}`)
+  assert.doesNotMatch(JSON.stringify(memberDetail.body), /Provider warning|Annual spend/)
 })
 
 test("pricing coverage distinguishes free, cached, expired, unsupported and uniform without returning rates", async () => {

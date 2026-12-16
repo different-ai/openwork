@@ -1,7 +1,7 @@
 "use client";
 
 import { AlertDialog } from "@base-ui/react/alert-dialog";
-import type { GatewayTrueFoundryStatus, TrueFoundryBudgetPresence } from "@openwork/types/den/gateway";
+import type { GatewayTrueFoundryOpenWorkLimits, GatewayTrueFoundryStatus, TrueFoundryBudgetPresence } from "@openwork/types/den/gateway";
 import type { BudgetAuthority } from "@openwork/types/den/inference";
 import { useEffect, useId, useRef, useState } from "react";
 import { DenButton, buttonVariants } from "../../_components/ui/button";
@@ -20,25 +20,58 @@ export function UsageCostsSetting({ checked, disabled, onChange }: { checked: bo
   );
 }
 
+function isUncapped(result: TrueFoundryBudgetPresence | null) {
+  return result?.status === "checked" && !result.enforce && !result.soft_enforce;
+}
+
 export function BudgetPresenceRow({ result, portalUrl }: { result: TrueFoundryBudgetPresence | null; portalUrl?: string | null }) {
-  if (!result) return <div role="status" aria-label="Checking TrueFoundry budget rules"><DenSkeleton className="mt-2 h-4 w-48" /></div>;
-  const check = portalUrl ? <a href={portalUrl} target="_blank" rel="noreferrer" className="underline underline-offset-2">Check budgets in TrueFoundry</a> : "Check budgets in TrueFoundry";
+  if (!result) return <div role="status" aria-label="Checking TrueFoundry budget rules" className="mt-3 border-t border-gray-100 pt-3"><DenSkeleton className="h-4 w-48" /></div>;
+  let lead: string;
   let summary: string;
+  let link = "Check budgets in TrueFoundry";
   if (result.status === "unavailable") {
-    summary = { denied: "TrueFoundry denied access to budget rules.", timeout: "The budget check timed out.", key_missing: "Replace the admin key to check budget rules.", invalid_response: "TrueFoundry returned an unrecognized budget response.", request_failed: "Could not check budget rules." }[result.reason];
+    lead = "Could not check TrueFoundry budgets.";
+    summary = { denied: "TrueFoundry denied access.", timeout: "The check timed out.", key_missing: "Replace the admin key to verify budgets.", invalid_response: "TrueFoundry returned an unrecognized response.", request_failed: "TrueFoundry did not return budget rules." }[result.reason];
+  } else if (result.status === "partial") {
+    lead = "Spending cap not confirmed in TrueFoundry.";
+    const unverified = result.unverified ? `${result.unverified} ${result.unverified === 1 ? "rule not verified" : "rules not verified"}.` : "";
+    summary = [result.completeList ? "" : "The rule list is incomplete.", unverified].filter(Boolean).join(" ");
+  } else if (isUncapped(result)) {
+    lead = "No spending cap found in TrueFoundry.";
+    summary = "OpenWork does not create TrueFoundry budgets, so requests here will be uncapped until you add a rule.";
+    link = "Open TrueFoundry budgets";
   } else {
-    const counts = [result.enforce ? `${result.enforce} enforcing` : "", result.soft_enforce ? `${result.soft_enforce} conditionally enforcing` : "", result.audit ? `${result.audit} monitoring only` : ""].filter(Boolean);
-    const counted = counts.length ? `Rules found: ${counts.join(", ")}. ` : "";
-    if (result.status === "partial") {
-      const unverified = result.unverified ? `${result.unverified} ${result.unverified === 1 ? "rule not verified" : "rules not verified"}. ` : "";
-      summary = `${counted}${result.completeList ? "" : "The rule list is incomplete. "}${unverified}A spending cap is not confirmed.`;
-    } else if (!result.enforce && !result.soft_enforce) {
-      summary = `${counted}No active rule enforces a budget. Switching off OpenWork limits will leave this connection without a spending cap.`;
-    } else {
-      summary = `${counted}The check does not confirm which requests are covered.`;
-    }
+    lead = "Found in TrueFoundry:";
+    const counts = [result.enforce ? `${result.enforce} enforcing` : "", result.soft_enforce ? `${result.soft_enforce} conditionally enforcing` : "", result.audit ? `${result.audit} monitoring only` : ""].filter(Boolean).join(", ");
+    summary = `${counts}. OpenWork cannot verify which users or models these rules cover.`;
+    link = "Review budgets in TrueFoundry";
   }
-  return <p role="status" className="mt-2 border-t border-gray-100 pt-2 text-[13px] text-gray-600">{summary} {check}.</p>;
+  return <div role="status" className="mt-3 border-t border-gray-100 pt-3 text-[13px] leading-5 text-gray-600">
+    <p><strong className="font-semibold text-gray-950">{lead}</strong>{summary ? ` ${summary}` : null}</p>
+    {portalUrl ? <a href={portalUrl} target="_blank" rel="noreferrer" className="mt-1 inline-block underline underline-offset-2">{link}</a> : null}
+  </div>;
+}
+
+function OpenWorkLimitImpact({ limits, disableTracking }: { limits: GatewayTrueFoundryOpenWorkLimits; disableTracking: boolean }) {
+  const policies = limits.policies?.slice(0, 3) ?? [];
+  const extra = Math.max(0, (limits.totalCount ?? limits.policies?.length ?? 0) - policies.length);
+  const lead = disableTracking ? "OpenWork will stop recording costs for TrueFoundry. " : "";
+  if (policies.length) return <>
+    <p>{lead}These OpenWork limits will stop covering TrueFoundry:</p>
+    <ul className="mt-1.5 divide-y divide-gray-100">
+      {policies.map(({ name, scope }, index) => <li key={`${scope}:${index}`} className="flex flex-wrap items-baseline justify-between gap-x-3 py-1">
+        <strong className="min-w-0 break-words font-medium text-gray-950">{name}</strong>
+        <span>{scope === "provider" ? "becomes inactive" : "still applies to other providers"}</span>
+      </li>)}
+    </ul>
+    {extra > 0 ? <p className="mt-1">and {extra} more</p> : null}
+  </>;
+  if (limits.provider || limits.organization) return <>
+    {disableTracking ? <p>{lead.trim()}</p> : null}
+    {limits.provider ? <p>Limits set for TrueFoundry will become inactive.</p> : null}
+    {limits.organization ? <p>All-provider OpenWork limits will no longer cover TrueFoundry (they still apply to other providers).</p> : null}
+  </>;
+  return <p>{lead}OpenWork will stop enforcing spending limits on this connection.</p>;
 }
 
 export function TrueFoundryBudgetSettings({ status, disabled, onTrackCosts, onSetAuthority, checkBudgets }: {
@@ -91,12 +124,9 @@ export function TrueFoundryBudgetSettings({ status, disabled, onTrackCosts, onSe
         <AlertDialog.Backdrop className="fixed inset-0 z-50 bg-gray-950/45" />
         <AlertDialog.Popup initialFocus={cancelBudgetRef} className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[16px] border border-gray-200 bg-white p-5 outline-none focus-visible:ring-2 focus-visible:ring-[var(--dls-text-secondary)]">
           <AlertDialog.Title className="text-[15px] font-medium text-gray-950">{confirmation === "openwork" ? "Use OpenWork limits?" : confirmation === "disable-tracking" ? "Turn off cost tracking?" : "Use TrueFoundry budgets?"}</AlertDialog.Title>
-          <AlertDialog.Description className="mt-2 text-[13px] leading-5 text-gray-600">
+          <AlertDialog.Description render={<div />} className="mt-2 text-[13px] leading-5 text-gray-600">
             {confirmation === "openwork" ? (status.trackUsageCosts ? "OpenWork spending limits can block requests on this connection again." : "OpenWork spending limits will apply when cost tracking is turned on.")
-              : confirmation === "disable-tracking" ? "OpenWork stops recording costs and applying its limits to this connection."
-              : "OpenWork limits stop applying to this connection. This does not set a TrueFoundry budget."}
-            {confirmation !== "openwork" && (status.activeOpenWorkLimits.provider || status.activeOpenWorkLimits.organization)
-              ? ` Limits that stop applying: ${[status.activeOpenWorkLimits.provider && "TrueFoundry limit", status.activeOpenWorkLimits.organization && "default limit"].filter(Boolean).join(", ")}.` : null}
+              : <OpenWorkLimitImpact limits={status.activeOpenWorkLimits} disableTracking={confirmation === "disable-tracking"} />}
           </AlertDialog.Description>
           {confirmation === "provider" ? <BudgetPresenceRow result={presence} portalUrl={status.controlPlaneUrl} /> : null}
           <div className="mt-4 flex justify-end gap-2">
@@ -105,7 +135,7 @@ export function TrueFoundryBudgetSettings({ status, disabled, onTrackCosts, onSe
               setConfirmation(null);
               if (confirmation === "disable-tracking") onTrackCosts(false, true);
               else if (confirmation) onSetAuthority(confirmation);
-            }}>{confirmation === "openwork" ? "Use OpenWork limits" : confirmation === "disable-tracking" ? "Turn off cost tracking" : "Use TrueFoundry budgets"}</DenButton>
+            }}>{confirmation === "openwork" ? "Use OpenWork limits" : confirmation === "disable-tracking" ? "Turn off cost tracking" : isUncapped(presence) ? "Switch without a cap" : "Use TrueFoundry budgets"}</DenButton>
           </div>
         </AlertDialog.Popup>
       </AlertDialog.Portal>

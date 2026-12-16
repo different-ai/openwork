@@ -1,4 +1,4 @@
-import { gatewayTrueFoundryModelPricingSchema } from "@openwork/types/den/gateway";
+import { gatewayTrueFoundryModelPricingSchema, gatewayTrueFoundryOpenWorkLimitsSchema } from "@openwork/types/den/gateway";
 import { BUDGET_AUTHORITIES } from "@openwork/types/den/inference";
 import { isSupportedGatewayNpm, MICROSOFT_FOUNDRY_PROVIDER_ID } from "@openwork-ee/gateway-catalog";
 import { bedrockGuardrailSettingsError, gatewayMemberSignInMethod, gatewayModelConfigurationError } from "@openwork/types/den/inference";
@@ -121,7 +121,7 @@ const trueFoundryStatusSchema: z.ZodType<GatewayTrueFoundryStatus> = z.object({
   controlPlaneUrl: z.string().nullable(), gatewayBaseUrl: z.string().nullable(),
   createMissingUsers: z.boolean().catch(false), trackUsageCosts: z.boolean().catch(false), hasAdminKey: z.boolean(),
   budgetAuthority: z.enum(BUDGET_AUTHORITIES).default("openwork"),
-  activeOpenWorkLimits: z.object({ provider: z.boolean(), organization: z.boolean() }).default({ provider: false, organization: false }),
+  activeOpenWorkLimits: gatewayTrueFoundryOpenWorkLimitsSchema.default({ provider: false, organization: false }),
   pricingCoverage: z.array(gatewayTrueFoundryModelPricingSchema).optional(),
   lastSyncedAt: z.string().nullable(), lastSyncError: z.string().nullable(), discoveryWarning: z.string().nullable().optional(),
   modelCount: z.number(),

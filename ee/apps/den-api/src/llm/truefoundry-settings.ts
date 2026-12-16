@@ -4,7 +4,7 @@ import { z } from "zod"
 import { and, eq, inArray, isNull, or } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, GatewayProviderCredentialTable, GatewayProviderTable, GatewayTrueFoundryUserTable, GatewayUsageAssignmentTable, GatewayUsageLimitTable, GatewayUsagePolicyTable, MemberTable } from "@openwork-ee/den-db/schema"
 import { TRUEFOUNDRY_ADMIN_CREDENTIAL_SUBJECT, TRUEFOUNDRY_DOC_URL, TRUEFOUNDRY_ENV, TRUEFOUNDRY_NPM, TRUEFOUNDRY_PROVIDER_ID, TRUEFOUNDRY_PROVIDER_NAME, hasUncheckedTrueFoundryPrivateRoutePricing, isFreshTrueFoundryPricing, isTrueFoundryAzure, isTrueFoundryProviderId, readTrueFoundryPrivateRates, readTrueFoundryPublicIdentity, splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog"
-import type { GatewayTrueFoundryAttentionReason, GatewayTrueFoundryModelPricing, GatewayTrueFoundryStatus } from "@openwork/types/den/gateway"
+import type { GatewayTrueFoundryAttentionReason, GatewayTrueFoundryModelPricing, GatewayTrueFoundryOpenWorkLimits, GatewayTrueFoundryStatus } from "@openwork/types/den/gateway"
 import { servedTrueFoundryModel } from "./truefoundry-models.js"
 import type { GatewayTx } from "./gateway-matrix.js"
 import { db } from "../db.js"
@@ -164,15 +164,38 @@ export function trueFoundryAttentionMemberIds(
 
 type Provider = typeof GatewayProviderTable.$inferSelect
 
-export { readTrueFoundryLimitScopes as readTrueFoundryHardLimitScopes }
+export async function readTrueFoundryHardLimitScopes(reader: GatewayTx | typeof db | typeof db.$primary, organizationId: Provider["organization_id"], providerIds: Provider["id"][]) {
+  return new Set((await readTrueFoundryLimitScopes(reader, organizationId, providerIds)).keys())
+}
 export async function readTrueFoundryLimitScopes(reader: GatewayTx | typeof db | typeof db.$primary, organizationId: Provider["organization_id"], providerIds: Provider["id"][]) {
   const policy = GatewayUsagePolicyTable
-  const rows = await reader.selectDistinct({ providerId: policy.inferenceProviderId }).from(policy)
+  const rows = await reader.selectDistinct({ id: policy.id, name: policy.name, providerId: policy.inferenceProviderId }).from(policy)
     .innerJoin(GatewayUsageLimitTable, eq(GatewayUsageLimitTable.policyId, policy.id))
     .innerJoin(GatewayUsageAssignmentTable, eq(GatewayUsageAssignmentTable.policyId, policy.id))
     .where(and(eq(policy.organizationId, organizationId), isNull(policy.archivedAt),
       or(isNull(policy.inferenceProviderId), inArray(policy.inferenceProviderId, providerIds))))
-  return new Set(rows.map(({ providerId }) => providerId))
+  const scopes = new Map<Provider["id"] | null, { id: string; name: string }[]>()
+  for (const { providerId, id, name } of rows) {
+    const existing = scopes.get(providerId)
+    const entry = { id, name: name.trim() || (providerId === null ? "All-provider spending limit" : "TrueFoundry spending limit") }
+    if (existing) existing.push(entry)
+    else scopes.set(providerId, [entry])
+  }
+  return scopes
+}
+
+export async function readTrueFoundryOpenWorkLimits(provider: Pick<Provider, "id" | "organization_id">): Promise<GatewayTrueFoundryOpenWorkLimits> {
+  const scopes = await readTrueFoundryLimitScopes(db, provider.organization_id, [provider.id])
+  const providerPolicies = scopes.get(provider.id) ?? []
+  const organizationPolicies = scopes.get(null) ?? []
+  const policies: NonNullable<GatewayTrueFoundryOpenWorkLimits["policies"]> = []
+  for (const [scope, entries] of [["provider", providerPolicies], ["organization", organizationPolicies]] as const) {
+    if (policies.length >= 5) break
+    const ordered = entries.sort((a, b) => a.name.localeCompare(b.name, "en") || a.id.localeCompare(b.id, "en"))
+    policies.push(...ordered.slice(0, 5 - policies.length).map(({ name }) => ({ name, scope })))
+  }
+  return { provider: providerPolicies.length > 0, organization: organizationPolicies.length > 0,
+    policies, totalCount: providerPolicies.length + organizationPolicies.length }
 }
 
 export async function trueFoundryStatus(

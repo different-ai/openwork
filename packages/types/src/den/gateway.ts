@@ -289,6 +289,14 @@ export const gatewayTrueFoundryModelPricingSchema = z.object({
 });
 export type GatewayTrueFoundryModelPricing = z.infer<typeof gatewayTrueFoundryModelPricingSchema>;
 
+export const gatewayTrueFoundryOpenWorkLimitsSchema = z.object({
+  provider: z.boolean(),
+  organization: z.boolean(),
+  policies: z.array(z.object({ name: z.string().min(1), scope: z.enum(["provider", "organization"]) })).max(5).optional(),
+  totalCount: z.number().int().nonnegative().optional(),
+});
+export type GatewayTrueFoundryOpenWorkLimits = z.infer<typeof gatewayTrueFoundryOpenWorkLimitsSchema>;
+
 /**
  * TrueFoundry provider state for management views. Every person uses a
  * personal access token OpenWork created for their TrueFoundry user, so
@@ -301,7 +309,7 @@ export interface GatewayTrueFoundryStatus {
   createMissingUsers: boolean;
   trackUsageCosts: boolean;
   budgetAuthority: BudgetAuthority;
-  activeOpenWorkLimits: { provider: boolean; organization: boolean };
+  activeOpenWorkLimits: GatewayTrueFoundryOpenWorkLimits;
   pricingCoverage?: GatewayTrueFoundryModelPricing[];
   hasAdminKey: boolean;
   lastSyncedAt: string | null;
