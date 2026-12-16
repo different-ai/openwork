@@ -1,0 +1,19 @@
+# Cloud chat scripts
+
+A Cloud chat can run a short JavaScript script to combine its existing tools, for example to read two files and write a third. Each action uses the same approval and Computer or connection selection as a direct call. In Auto, only actions that already need consent ask. In Ask before actions, the whole script is shown first, and individual actions still ask. A script that cannot be shown in full is refused. Allowing the script does not approve any of its actions.
+
+Plan scripts can only read. A script cannot open a network connection or reach another chat on its own. Stop prevents the script from dispatching further actions. A started script is never resumed after a cell restart. Actions that already completed stay completed; the chat does not repeat them to reconstruct the script's state. Turning off `cloudChats` removes the existing Cloud entry points without changing local sessions.
+
+## Runtime boundary
+
+The pinned workerd SDK loads the standard OpenCode tool inventory. In `@opencode/core/dist/chunks/space-02zkfkq7.js` (`Tool.snapshot`), `execute` is synthesized after plugin tool transforms whenever the `execute` permission action is not denied. The tool name is reserved, so the Cloud entry point is called `run_script`. The static deny on native `execute` must remain. Cloud tools also keep `codemode: false`.
+
+The native engine's `@opencode/core/dist/chunks/space-br7sdzvs.js` (`create` and `runtime`) uses `@opencode/codemode/dist/codemode/codemode.js`, which runs `psychoscript` bytecode in the engine's own JavaScript realm, not a dynamic workerd isolate or native `eval`. The interpreter has its own standard library and module table (`psychoscript/dist/runtime/globals.js` and `options.d.ts`). It does not expose host imports or timers by default, but OpenCode installs a `fetch` extension even without full Code Mode, and the native tool is constructed without explicit limit overrides. The interpreter options have timeout and output caps but no per-run heap cap. The native bridge calls registered tools with `codemode: true`, generates nested call IDs, and reports subcall progress in tool metadata. It is not the Cloud execution boundary.
+
+The Cloud path runs a fresh QuickJS VM in a precompiled WebAssembly module. Only an immutable, null-prototype tools table is injected. No host objects, loader, platform APIs, or writable file descriptors are available to the VM. Each tool closure sends a name and JSON payload back to the Cloud registry. The registry owns schema validation, inherited permissions, approvals, routing, auditing and receipts. Subcalls are dispatched one at a time, with stable IDs in submission order. A rejection is local to the script and can be caught. Native permission requests still use the existing approval surface. The script result is an ordinary tool part; subcalls do not create separate model tool parts.
+
+The script VM has an 8 MiB QuickJS heap, a 128 KiB stack, an interrupt-fuel budget and a separate 2,000-microtask budget. The script may make up to 12 calls with at most 256 KiB of data each way per call. Source is limited to 16 KiB and the final result to 32 KiB. The active run has a four-minute deadline, including time spent waiting on an action. The limit on processing is VM fuel rather than a kernel CPU clock; this bounds interpreted instructions and microtasks, not a separately preemptible process. The untrusted script never receives the cell's timer, module bindings or credentials.
+
+## Local verification
+
+`code-mode.test.mjs` checks the runtime with a fake registry under Node and runs a small program on the real workerd binary when `WORKERD_BIN` is set. `code-mode-integration.mjs` uses the [local Cloud test stack](./README.md#verification), the managed sandbox, and the deterministic model prompt `script: <javascript>`. The native question test forces a call to `execute` to verify the unguarded engine path remains unavailable.

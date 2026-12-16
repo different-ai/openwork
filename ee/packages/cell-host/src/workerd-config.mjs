@@ -1,6 +1,6 @@
 import { readFile, stat } from "node:fs/promises"
 import { isIP } from "node:net"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { parseEnv } from "node:util"
 import { celldNamespaceKey } from "./identity.mjs"
 
@@ -43,8 +43,17 @@ function className(name) {
   return name
 }
 
+function wasmModules(bundle) {
+  return Object.entries(object(bundle.wasm_modules ?? {}, "wasm_modules")).map(([name, file]) => {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || typeof file !== "string" || !/^[A-Za-z0-9_-]+\.wasm$/.test(file)) {
+      throw new Error("Expected a binding name and a local WASM filename")
+    }
+    return [name, file]
+  })
+}
+
 function worker(bundle, service, indexPath) {
-  fields(bundle, "wrangler.json", ["$schema", "name", "main", "compatibility_date", "compatibility_flags", "durable_objects", "migrations", "vars"])
+  fields(bundle, "wrangler.json", ["$schema", "name", "main", "compatibility_date", "compatibility_flags", "durable_objects", "migrations", "vars", "wasm_modules"])
   serviceName(bundle.name)
   if (bundle.main !== "index.js") throw new Error("bundle main must be index.js")
   if (!/^\d{4}-\d{2}-\d{2}$/.test(bundle.compatibility_date)) throw new Error("expected compatibility_date (YYYY-MM-DD)")
@@ -78,11 +87,16 @@ function worker(bundle, service, indexPath) {
   }
   const namespaces = Array.from(classes, ([name, sql]) => `(className = ${quote(name)}, uniqueKey = ${quote(celldNamespaceKey(bundle.name, name))}, enableSql = ${sql})`)
   const bootstrap = "import { createRequire } from 'node:module'; globalThis.require = createRequire('/index.js');"
-  const entry = `import './require.mjs'; export { ${["default", ...classes.keys()].join(", ")} } from './index.js';`
+  const wasm = wasmModules(bundle)
+  const entry = ["import './require.mjs';", ...wasm.map(([name, file], index) =>
+    `import wasm${index} from './${file}'; Object.defineProperty(globalThis, Symbol.for('openwork.cell.wasm.${name}'), {value: wasm${index}});`),
+    `export { ${["default", ...classes.keys()].join(", ")} } from './index.js';`].join(" ")
+  const wasmParts = [...new Set(wasm.map(([, file]) => file))].map(file =>
+    `, (name = ${quote(file)}, wasm = embed ${quote(join(dirname(indexPath), file))})`).join("")
   return `(name = ${quote(service)}, worker = (
       modules = [(name = "entry.mjs", esModule = ${quote(entry)}),
                  (name = "require.mjs", esModule = ${quote(bootstrap)}),
-                 (name = "index.js", esModule = embed ${quote(indexPath)})],
+                 (name = "index.js", esModule = embed ${quote(indexPath)})${wasmParts}],
       compatibilityDate = ${quote(bundle.compatibility_date)}, compatibilityFlags = [${flags.join(", ")}],
       bindings = [${bindings.join(",\n        ")}],
       durableObjectNamespaces = [${namespaces.join(", ")}],
@@ -116,6 +130,9 @@ export async function readBundle(directory, { devVars = false } = {}) {
   let bundle
   try { bundle = JSON.parse(raw) } catch { throw new Error("invalid JSON in wrangler.json") }
   if (!(await stat(join(directory, "index.js"))).isFile()) throw new Error("bundle needs an index.js file")
+  for (const [, file] of wasmModules(bundle)) {
+    if (!(await stat(join(directory, file))).isFile()) throw new Error("bundle needs its WASM module files")
+  }
   if (devVars) {
     const dotenv = await readFile(join(directory, ".dev.vars"), "utf8").catch(e => { if (e.code !== "ENOENT") throw e; return "" })
     bundle.vars = { ...object(bundle.vars ?? {}, "vars"), ...parseEnv(dotenv) }

@@ -27,7 +27,7 @@ function completion({ messages, tools }) {
   })
   if (last?.role === "tool" && latestUser >= 0 && messages.slice(latestUser + 1, -1).some(message =>
     message?.role === "assistant" && Array.isArray(message.tool_calls) && message.tool_calls.some(call =>
-      call?.id === last.tool_call_id && ["read", "write", "shell", "cloud_connector_act"].includes(call.function?.name)))) {
+      call?.id === last.tool_call_id && ["read", "write", "shell", "cloud_connector_act", "run_script"].includes(call.function?.name)))) {
     return { delta: { content: text(last.content) }, finish: "stop" }
   }
 
@@ -50,6 +50,8 @@ function completion({ messages, tools }) {
     return write
   }
   if (prompt === "Queue proof tool boundary" && offered("read")) return toolCall("read", { path: "/shared/notes.txt" }, 5000)
+  const script = /^script:\s*([\s\S]+)$/i.exec(prompt)
+  if (script && offered("run_script")) return toolCall("run_script", { code: script[1] })
   const write = writePrompt.exec(prompt)
   if (write && offered("write")) return toolCall("write", { path: write[1], content: write[2] })
   const shell = shellPrompt.exec(prompt)
