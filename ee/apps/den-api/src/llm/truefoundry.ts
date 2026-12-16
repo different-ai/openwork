@@ -607,9 +607,12 @@ export async function planTrueFoundryCatalog(
     warnings.push("Public model pricing could not be refreshed. Previously verified rates may be used for up to one day after verification.")
   }
   if (discovery.status === "unavailable") {
-    const detail = discovery.httpStatus !== undefined ? `HTTP ${discovery.httpStatus}` : discovery.reason === "timeout" ? "request timed out" : null
-    const unpriced = models.filter((model) => !hasTrueFoundryUpfrontPrice(model)).length
-    warnings.push(`TrueFoundry model integration discovery unavailable${detail ? ` (${detail})` : ""}. ${unpriced} ${unpriced === 1 ? "model has" : "models have"} no verified upfront price.`)
+    const detail = discovery.reason === "http_error" && discovery.httpStatus !== undefined ? ` (HTTP ${discovery.httpStatus})` : ""
+    warnings.push(discovery.httpStatus === 403
+      ? "TrueFoundry denied model integration reads (403). Ask your tenant admin to restore read access for this virtual account, then click Sync."
+      : discovery.reason === "timeout"
+        ? "TrueFoundry model integration discovery timed out. Try Sync again."
+        : `TrueFoundry model integration discovery unavailable${detail}. Try Sync again.`)
   } else {
     const unjoined = models.filter(({ id }) => !index.has(id))
     const unpriced = unjoined.filter((model) => !hasTrueFoundryUpfrontPrice(model)).length

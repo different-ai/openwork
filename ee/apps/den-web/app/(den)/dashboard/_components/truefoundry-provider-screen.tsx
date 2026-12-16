@@ -40,6 +40,32 @@ function Mark() {
   return <DenBrandMark name="TrueFoundry" serviceUrl={TRUEFOUNDRY_DOC_URL} className="h-8 w-8 rounded-[8px]" imageClassName="h-4 w-4" />;
 }
 
+export function TrueFoundrySyncFeedback({ status, notice }: { status: GatewayTrueFoundryStatus | null | undefined; notice: string | null }) {
+  const selected = new Set(status ? trueFoundryPickedModels(status) : []);
+  const coverage = status?.pricingCoverage?.filter(({ modelId }) => selected.has(modelId));
+  const priced = coverage?.filter((entry) => entry.status === "priced").length ?? 0;
+  const incomplete = coverage?.some((entry) => entry.status !== "priced");
+  if (!notice && !status?.discoveryWarning && !incomplete) return null;
+
+  return <div className="mt-4 space-y-1 border-t border-gray-100 py-2 text-[13px] leading-5 text-gray-600">
+    <div role="status" className="space-y-1">
+      {notice ? <p>{notice}</p> : null}
+      {incomplete ? <p className="font-medium text-gray-900">{priced} of {selected.size} {selected.size === 1 ? "selected model has" : "selected models have"} an upfront price.</p> : null}
+      {incomplete && status?.trackUsageCosts && status.budgetAuthority === "openwork"
+        ? <p>If a hard OpenWork spending limit applies, models without an upfront price cannot run.</p> : null}
+      {status?.discoveryWarning ? <p>{status.discoveryWarning}</p> : null}
+    </div>
+    {status?.discoveryWarning ? <a href="#truefoundry-budget-enforcement" className="inline-block text-gray-900 underline underline-offset-2" onClick={(event) => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const target = document.getElementById("truefoundry-budget-enforcement");
+      if (!target) return;
+      event.preventDefault();
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "nearest" });
+    }}>Review provider budgets</a> : null}
+  </div>;
+}
+
 export function TrueFoundryPricingRows({ status }: { status: GatewayTrueFoundryStatus }) {
   const coverage = status.pricingCoverage;
   if (!coverage?.length) return coverage ? null : <p className="border-t border-gray-100 py-2 text-[12px] text-gray-500">Model prices unavailable. Sync to check prices.</p>;
@@ -206,7 +232,7 @@ export function TrueFoundrySetupScreen({ embedded = false }: { embedded?: boolea
         onAdd={(audience) => setAccess((current) => addAudience({ ...current, allMembers: false }, audience))}
         onRemove={(audience) => setAccess((current) => removeAudience(current, audience))} />
 
-      <DenStickyActionBar summary={<span>One admin key · {access.allMembers ? "everyone" : `${access.teamIds.length + access.memberIds.length} teams or people`}</span>}>
+      <DenStickyActionBar summary={<span>One admin key, {access.allMembers ? "everyone" : `${access.teamIds.length + access.memberIds.length} teams or people`}</span>}>
         <Link href={getAiGatewayProvidersRoute(orgSlug)} className={buttonVariants({ variant: "secondary" })}>Cancel</Link>
         <DenButton data-testid="truefoundry-connect" loading={saving} disabled={!trackUsageCosts && !acknowledgeOpenWorkBypass} onClick={() => void connect()}>Connect TrueFoundry</DenButton>
       </DenStickyActionBar>
@@ -334,8 +360,7 @@ export function TrueFoundryProviderScreen({ provider, reload, embedded = false }
       {error ? <DenNotice tone="error" message={error} className="mt-4" /> : null}
       {!error && status?.lastSyncError ? <DenNotice tone="error" message={`Last sync failed: ${status.lastSyncError} Fix the key or address, then sync again.`} className="mt-4" /> : null}
 
-      {status?.discoveryWarning ? <p role="status" className="mt-4 border-t border-gray-100 py-2 text-[13px] text-gray-600">{status.discoveryWarning}</p> : null}
-      {notice ? <p role="status" className="mt-4 border-t border-gray-100 py-2 text-[13px] text-gray-600">{notice}</p> : null}
+      <TrueFoundrySyncFeedback status={status} notice={notice} />
 
       {status ? (
         <section className={`${CARD} mt-5`} aria-labelledby="truefoundry-status-heading">
@@ -417,7 +442,7 @@ export function TrueFoundryProviderScreen({ provider, reload, embedded = false }
         </ul>
       </section>
 
-      <DenStickyActionBar sticky={false} summary={<span>{status ? `${trueFoundryStatusSummary(status)} · ${liteLlmSyncedLabel(status.lastSyncedAt).toLowerCase()}` : provider.name}</span>}>
+      <DenStickyActionBar sticky={false} summary={<span>{status ? `${trueFoundryStatusSummary(status)}, ${liteLlmSyncedLabel(status.lastSyncedAt).toLowerCase()}` : provider.name}</span>}>
         <AlertDialog.Root open={confirmDelete && !reauthDialogOpen} onOpenChange={(open) => { if (busy === "remove") return; setConfirmDelete(open); if (!open) removalLimits.reset(); }}>
           <AlertDialog.Trigger disabled={busy !== null} className={buttonVariants({ variant: "secondary" })} data-testid="gateway-provider-remove">Remove</AlertDialog.Trigger>
           <AlertDialog.Portal>

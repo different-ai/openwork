@@ -96,7 +96,7 @@ export function TrueFoundryBudgetSettings({ status, disabled, onTrackCosts, onSe
     return () => request.abort();
   }, [confirmation, checkBudgets]);
   return <>
-    <fieldset className="mt-5 border-t border-gray-100 pt-3" disabled={disabled}>
+    <fieldset id="truefoundry-budget-enforcement" tabIndex={-1} className="mt-5 border-t border-gray-100 pt-3" disabled={disabled}>
       <legend className="text-[13px] font-medium text-gray-900">Cost tracking &amp; budget enforcement</legend>
       <UsageCostsSetting checked={status.trackUsageCosts} disabled={disabled} onChange={(checked) => {
         if (!checked && status.budgetAuthority === "openwork" && (status.activeOpenWorkLimits.provider || status.activeOpenWorkLimits.organization)) setConfirmation("disable-tracking");

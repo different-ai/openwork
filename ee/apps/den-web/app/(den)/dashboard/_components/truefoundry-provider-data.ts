@@ -177,5 +177,5 @@ export function trueFoundryModelPickChanged(status: Pick<GatewayTrueFoundryStatu
 }
 
 export function trueFoundryStatusSummary(status: Pick<GatewayTrueFoundryStatus, "activeMemberCount" | "modelCount">) {
-  return `${status.modelCount} ${status.modelCount === 1 ? "model" : "models"} · ${status.activeMemberCount} ${status.activeMemberCount === 1 ? "person" : "people"} with keys`;
+  return `${status.modelCount} ${status.modelCount === 1 ? "model" : "models"}, ${status.activeMemberCount} ${status.activeMemberCount === 1 ? "person" : "people"} with keys`;
 }
