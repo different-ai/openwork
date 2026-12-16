@@ -41,5 +41,17 @@
 
 [data-organization-settings] .bg-white { background-color: var(--background); }
 [data-organization-settings] :is(button, a, input, select, textarea) { -webkit-app-region: no-drag; }
-[data-organization-settings] header { -webkit-app-region: drag; }
+[data-organization-settings] :is([data-settings-titlebar], [data-sidebar-titlebar]) {
+  -webkit-app-region: drag;
+  min-height: var(--window-titlebar-height);
+}
+html.openwork-electron.openwork-platform-mac [data-organization-settings] [data-sidebar-titlebar] {
+  padding-left: max(8px, var(--window-controls-left));
+  padding-right: 4px;
+}
+@media (max-width: 47.999rem) {
+  html.openwork-electron [data-organization-settings] [data-settings-titlebar] {
+    padding-left: max(12px, var(--window-controls-left), env(titlebar-area-x, 0px));
+  }
+}
 [data-organization-settings] a[aria-current=page] { background: var(--accent); color: var(--foreground); }

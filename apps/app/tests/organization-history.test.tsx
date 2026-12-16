@@ -67,4 +67,3 @@ test("evicted or interrupted history restores only a known local destination", (
     expect(organizationReturn({ start: invalid, index: 0, depth: 1 }, { length: 1, state: null })).toBe("/session")
   }
 })
-

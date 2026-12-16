@@ -296,7 +296,7 @@ function Frame(props: Props & { preview: string | null; context: DenOrgContext; 
     }
   }, [props.entry, nav.url.hash])
   const rail = <aside className="flex h-full min-h-0 flex-col bg-sidebar text-sidebar-foreground">
-    <div className="flex h-[52px] shrink-0 items-center border-b border-border px-4">
+    <div data-sidebar-titlebar="" className="flex h-[52px] shrink-0 items-center border-b border-border px-4">
       <button className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent" onClick={props.close}><ArrowLeft size={16} />Back to OpenWork</button>
     </div>
     <nav aria-label={props.title} className="min-h-0 flex-1 overflow-y-auto px-3 py-4">
@@ -331,11 +331,10 @@ function Frame(props: Props & { preview: string | null; context: DenOrgContext; 
     </div>
   </aside>
   return <div className="flex h-full min-h-0 flex-col">
-    <div className="window-titlebar hidden shrink-0 electron:block electron:titlebar-drag" />
     <div className="flex min-h-0 flex-1">
       <div className="hidden w-[260px] shrink-0 border-r border-border md:block">{rail}</div>
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-[52px] shrink-0 items-center gap-3 border-b border-border px-4">
+        <header data-settings-titlebar="" className="flex h-[52px] shrink-0 items-center gap-3 border-b border-border px-4">
           {props.drawer(rail, <Menu size={18} />)}
           <div className="min-w-0 flex-1">
             <h1 className="truncate text-sm font-semibold" aria-live="polite">{title}</h1>
