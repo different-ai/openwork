@@ -16,6 +16,11 @@ export function newSessionDraftSlot(destination: NewSessionDestination): string 
 }
 
 export function newSessionDraftOwnerKey(scope: string | null | undefined, destination: NewSessionDestination) {
+  // Before workspace selection the composer still needs an owner across route
+  // changes. Keep it in memory only, outside the persistent workspace key space.
+  if (!destination.workspaceId && scope?.trim()) {
+    return JSON.stringify(["unassigned", scope, newSessionDraftSlot(destination)]);
+  }
   return sessionDraftScopeKey(scope, destination.workspaceId, newSessionDraftSlot(destination));
 }
 

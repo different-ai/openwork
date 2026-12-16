@@ -86,6 +86,14 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
     props.composer?.draftOwnerKey ? useComposerStateStore.getState().sessions[props.composer.draftOwnerKey]?.draft : undefined
   ) ?? persistedDraft.snapshot?.text ?? "");
   const promptRef = useRef(prompt);
+  const restoreFocus = useRef(!props.composer?.workspaceId && Boolean(prompt));
+  useEffect(() => {
+    if (!restoreFocus.current) return;
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement === document.body) window.dispatchEvent(new Event("openwork:focusPrompt"));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
   const sendInFlightRef = useRef(false);
   const [sendInFlight, setSendInFlight] = useState(false);
   const [composing, setComposing] = useState(false);
