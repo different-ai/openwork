@@ -9,6 +9,19 @@ import {
   type RemoteSessionAccessMode,
 } from "@openwork/types/automations"
 
+export function cloudChatConnectorMatches<T extends { argumentsSchema: unknown }>(matches: T[]): T[] {
+  let remaining = 80_000
+  const result: T[] = []
+  for (const match of matches) {
+    const size = JSON.stringify(match.argumentsSchema).length
+    if (size > remaining) continue
+    remaining -= size
+    result.push(match)
+    if (result.length === 10) break
+  }
+  return result
+}
+
 export const cloudChatSessionIdSchema = z.string().max(240).regex(/^ses_[a-zA-Z0-9]+$/)
 export const cloudChatSchema = z.object({
   sessionId: cloudChatSessionIdSchema,

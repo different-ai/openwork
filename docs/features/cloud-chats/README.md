@@ -54,7 +54,9 @@ Desktop and Cloud share the OpenWork identity and working rules in `packages/typ
 
 `DurableChat` in `ee/apps/headless-runner/cloud-chats/durable-chat.mjs` owns the OpenCode host lifecycle, serializes changes per session and reopens the same stores after a restart. The HTTP adapter does not own the conversation. Each message has an admission receipt and a separate dispatch marker. If a receipt survives without any native evidence, the server checks for pending questions, permissions, suspended work, inbox entries and transcript messages before releasing the chat. It never automatically resends a turn with an uncertain outcome.
 
-Library discovery and reads recheck access, including the manifest of the selected version for supporting files. Searching the connector catalog never prompts. Reading data from a connected account follows the [chat approval mode](#approvals); neither mode bypasses access checks. Reconnecting the client keeps an outstanding decision; if workerd restarts during a tool call, the SDK can interrupt the action and expire the old approval. The model receives the interruption, not a successful result. A new request that requires approval needs a new decision.
+Library discovery and reads recheck access, including the manifest of the selected version for supporting files. Searching the connector catalog never prompts. Reading data from a connected account follows the [chat approval mode](#approvals); neither mode bypasses access checks. In Build, a request to change a connected account searches for eligible actions and asks for one-time approval before each change. Plan stays read-only.
+
+Reconnecting the client keeps an outstanding decision; if workerd restarts during a tool call, the SDK can interrupt the action and expire the old approval. The model receives the interruption, not a successful result. A new request that requires approval needs a new decision.
 
 ![Run in Cloud in the Desktop composer with no Computer selected](./cloud-chats.png)
 
