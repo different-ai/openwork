@@ -646,6 +646,30 @@ describe("pre-activation guard", () => {
 });
 
 describe("downloaded update lifecycle", () => {
+  for (const platform of ["win32", "darwin"]) {
+    it(`disarms only the revoked staged version on ${platform} before normal quit`, async () => {
+      const { tempDir, handlers, updater, controls, shipItCacheDir } = await registerFakeUpdaterIpc({ version: "0.17.1", platform });
+      try {
+        await handlers.get("openwork:updater:check")(null, "stable");
+        assert.partialDeepStrictEqual(await handlers.get("openwork:updater:download")(), { ok: true });
+        if (platform === "darwin") {
+          await mkdir(shipItCacheDir, { recursive: true });
+          await writeFile(path.join(shipItCacheDir, "ShipItState.plist"), "staged");
+        }
+        const discard = handlers.get("openwork:updater:discardStaged");
+        await discard(null, "0.17.0");
+        assert.equal(updater.autoInstallOnAppQuit, true);
+        await discard(null, "0.17.1");
+        if (platform === "darwin") assert.equal(existsSync(shipItCacheDir), false);
+        await controls.prepareForQuit();
+        assert.equal(updater.autoInstallOnAppQuit, false);
+        assert.equal((await handlers.get("openwork:updater:installAndRestart")()).ok, false);
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+  }
+
   it("does not start a staged Windows update while the session is ending", async () => {
     const { tempDir, handlers, updater, controls } = await registerFakeUpdaterIpc({
       version: "0.17.1",
