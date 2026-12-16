@@ -14,6 +14,7 @@ import { UnassignedPromptContext } from "../domains/session/chat/unassigned-prom
 import { useOrganizationSession, useOrgFeature, type OrganizationSession } from "../domains/cloud/use-org-feature"
 import { useDesktopRestriction } from "../domains/cloud/desktop-config-provider"
 import { OrganizationNavigationContext, organizationPath, organizationRoot, type OrganizationNavigation } from "../infra/organization-navigation"
+import { captureChatFocus } from "../infra/organization-return-focus"
 import { organizationReturn } from "../infra/organization-history"
 import { useBootState } from "./boot-state"
 import { useCommandPaletteShortcut } from "./use-shell-shortcuts"
@@ -21,19 +22,8 @@ import { useCommandPaletteShortcut } from "./use-shell-shortcuts"
 const loadWorkspace = () => import("@openwork-ee/organization-settings/workspace")
 const Workspace = lazy(async () => ({ default: (await loadWorkspace()).Workspace }))
 
-type Visit = { start: string; index: number; id: string; identity: string; drafts: WeakMap<object, object>; durable: boolean; focus: Element | null }
+type Visit = { start: string; index: number; id: string; identity: string; drafts: WeakMap<object, object>; durable: boolean; restoreFocus: ReturnType<typeof captureChatFocus> }
 let visit: Visit | null = null
-
-function restoreChatFocus(previous: Element | null) {
-  let frames = 0
-  function focus() {
-    if (previous instanceof HTMLElement && previous.isConnected) return previous.focus()
-    const editor = document.querySelector<HTMLElement>('[contenteditable="true"]')
-    if (editor) return editor.focus({ preventScroll: true })
-    if (++frames < 60 && document.activeElement === document.body) requestAnimationFrame(focus)
-  }
-  requestAnimationFrame(focus)
-}
 
 function membership(session: OrganizationSession) {
   return JSON.stringify([session.baseUrl, session.apiBaseUrl, session.principalId, session.organizationId, session.memberId])
@@ -95,7 +85,7 @@ function OrganizationPage({ children, durable }: { children?: ReactNode; durable
         if (!access.allowed(path)) return
         markFeatureUsed("organizationSetting")
         const start = location.pathname + location.search + location.hash
-        visit = { start, index: window.history.state?.idx, id: crypto.randomUUID(), identity: membership(session), drafts: new WeakMap(), durable, focus: document.activeElement }
+        visit = { start, index: window.history.state?.idx, id: crypto.randomUUID(), identity: membership(session), drafts: new WeakMap(), durable, restoreFocus: captureChatFocus() }
         navigate(organizationRoot + path.slice(10), { state: { organizationVisit: visit.id, depth: 1 } })
       },
       warm: () => {
@@ -124,9 +114,9 @@ function OrganizationPage({ children, durable }: { children?: ReactNode; durable
   const leave = () => {
     if (known) {
       const back = organizationReturn(known, window.history)
+      known.restoreFocus?.()
       if (typeof back === "number") navigate(back)
       else navigate(back, { replace: true })
-      restoreChatFocus(known.focus)
     } else navigate("/session", { replace: true })
   }
   const go = (path: string, replace: boolean) => {

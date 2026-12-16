@@ -1,21 +1,22 @@
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router"
-import { createContext, useCallback, useContext, useState, useSyncExternalStore, type ReactNode } from "react"
+import React, { createContext, useCallback, useContext, useState, useSyncExternalStore } from "react"
+import type { DashboardHost } from "../../../apps/den-web/app/(den)/_lib/dashboard-host"
 import OrganizationLink from "./navigation"
 import { pagePatterns, pages } from "./pages"
 import { type Destination } from "./routes"
 import { loadPluginImportDraft } from "../../../apps/den-web/app/(den)/dashboard/_components/plugin-import-draft"
 
-type Result = { content: ReactNode } | { error: unknown } | null
+type Result = { content: React.ReactNode } | { error: unknown } | null
 const Active = createContext<ReturnType<typeof preparePage> | null>(null)
 
-export function preparePage(active: Destination) {
+export function preparePage(active: Destination, host: DashboardHost) {
   let result: Result = null
   const listeners = new Set<() => void>()
   function publish(value: Result) {
     result = value
     for (const listener of listeners) listener()
   }
-  if (active.page === "plugins/new" && active.input.search.import === "1" && !loadPluginImportDraft()) {
+  if (active.page === "plugins/new" && active.input.search.import === "1" && !loadPluginImportDraft(host)) {
     publish({ content: <p role="alert">Import preview expired. <OrganizationLink href="/dashboard/plugins/import">Preview the plugin again</OrganizationLink></p> })
   } else {
     void pages[active.page](active.input).then(content => publish({ content }), error => publish({ error }))

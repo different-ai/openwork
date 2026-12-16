@@ -31,7 +31,9 @@ export function useWorkbotDraft(dirty: boolean, save: Draft["save"], discard: Dr
 }
 
 export function WorkbotDraftGuard({ children }: { children: (guard: GuardNavigation) => ReactNode }) {
-  const draftsRef = useRef(new Set<Draft>());
+  const parentDrafts = useContext(DraftContext);
+  const ownDrafts = useRef(new Set<Draft>());
+  const draftsRef = parentDrafts ?? ownDrafts;
   const pendingAction = useRef<(() => void) | null>(null);
   const stayRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);

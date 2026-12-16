@@ -204,8 +204,7 @@ export function pluginImportSkillFolderUrl(preview: PluginImportPreview, sourceP
 
 const visitDrafts = new WeakMap<object, PluginImportDraft>();
 
-export function loadPluginImportDraft(): PluginImportDraft | null {
-  const visit = dashboardHost();
+export function loadPluginImportDraft(visit = dashboardHost()): PluginImportDraft | null {
   if (visit) return visitDrafts.get(visit) ?? null;
   if (typeof window === "undefined") return null;
   const value = window.sessionStorage.getItem(STORAGE_KEY);

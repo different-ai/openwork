@@ -213,7 +213,7 @@ function Content(props: Props & { guard: (action: () => void) => void }) {
   const normalized = canonical(url, props.access.context)
   const active = useMemo(() => normalized === props.path ? destination(url) : null, [normalized, props.path, url])
   const permitted = active && props.access.allowed(url.pathname) ? active : null
-  const screen = useMemo(() => permitted && preparePage(permitted), [permitted, attempt])
+  const screen = useMemo(() => permitted && preparePage(permitted, host), [permitted, host, attempt])
   const request = useQuery({ ...directory(props.session), enabled: Boolean(mounted && permitted && needsDirectory(permitted.page)) }, visit.client)
   const context = useMemo(() => request.data
     ? {
