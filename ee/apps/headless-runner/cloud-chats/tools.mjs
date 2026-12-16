@@ -2,6 +2,7 @@ import { Plugin } from "@opencode/plugin"
 import { computerToolCallSchema } from "@openwork/types/den/computers"
 import { isNativeQuestionTool } from "./questions.mjs"
 import { createToolRegistry, registerRegistryTools } from "./tool-registry.mjs"
+import { askBeforeScript, codeModeTool } from "./code-mode.mjs"
 
 const descriptions = {
   shell: "Run a shell command in an absolute working folder shared by this chat's selected computer.",
@@ -85,7 +86,7 @@ function computerDescriptors(bindings) {
 
 const assertionKey = ({ sessionID, source, action, resources }) => JSON.stringify([sessionID, source?.messageID, source?.id, action, resources])
 
-export function computerPlugin(bindings, runs, { descriptors = [], providers = [], resolveContext, assertApproval, audit } = {}) {
+export function computerPlugin(bindings, runs, { descriptors = [], providers = [], resolveContext, assertApproval, audit, codeMode } = {}) {
   return Plugin.define({
     id: "openwork-chat-computer",
     async setup(ctx) {
@@ -130,6 +131,7 @@ export function computerPlugin(bindings, runs, { descriptors = [], providers = [
         }
       })
       await ctx.permission.hook("evaluate", event => {
+        if (codeMode) askBeforeScript(event)
         if (event.effect === "allow" && (event.metadata?.openworkChatComputer === true || pending.has(assertionKey(event)))) event.effect = "ask"
       })
       await ctx.tool.transform(editor => {
@@ -139,6 +141,9 @@ export function computerPlugin(bindings, runs, { descriptors = [], providers = [
           if (!isNativeQuestionTool(tool)) editor.remove(tool.id)
         }
         registerRegistryTools(editor, registry)
+        const script = codeModeTool({ ...codeMode, registry, approval: bindings.approval,
+          resolveContext: context => nativeToolContext(ctx.session, context, resolveContext), permission: ctx.permission })
+        if (script) editor.add(script)
       })
     },
   })

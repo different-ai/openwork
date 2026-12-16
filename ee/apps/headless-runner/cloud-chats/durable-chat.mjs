@@ -1,6 +1,6 @@
 import { OpenCodeWorkerd } from "@opencode/sdk/workerd"
 import { createBindingStore } from "./bindings.mjs"
-import { connectorPlugin } from "./connectors.mjs"
+import { assertCloudConnectorPermission, connectorDescriptors } from "./connectors.mjs"
 import { chatChangePlugin, createLiveReplies } from "./changes.mjs"
 import { createConversationStore } from "./conversations.mjs"
 import { durableContextPlugin } from "./durable-context.mjs"
@@ -97,8 +97,11 @@ export class DurableChat {
       const runs = createRunStore(storage, resolved, scheduleDrain)
       const live = createLiveReplies()
       const catalog = await hostCatalog(storage, this.env, resolved)
-      const plugins = [computerPlugin(bindings, runs, { codeMode: { wasm: globalThis[Symbol.for("openwork.cell.wasm.OPENWORK_CHAT_SCRIPT_VM")], storage } })]
-      if (this.env.OPENWORK_CHAT_DEN_URL) plugins.push(connectorPlugin(this.env, resolved, undefined, storage))
+      const plugins = [computerPlugin(bindings, runs, {
+        descriptors: this.env.OPENWORK_CHAT_DEN_URL ? connectorDescriptors(this.env, resolved, storage) : [],
+        assertApproval: assertCloudConnectorPermission,
+        codeMode: { wasm: globalThis[Symbol.for("openwork.cell.wasm.OPENWORK_CHAT_SCRIPT_VM")], storage },
+      })]
       plugins.push(chatChangePlugin(this.env, resolved, live, this.settled))
       if (catalog) plugins.push(skillPlugin(this.env, resolved), durableContextPlugin())
       if (storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'").toArray().length) {
