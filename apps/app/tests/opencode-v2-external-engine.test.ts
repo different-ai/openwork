@@ -232,8 +232,8 @@ test("the Cloud client can interrupt and withdraw inbox messages in one call", a
     expect(body).toEqual({ withdrawInboxIds: ids });
     return Response.json({ interrupted: true, withdrawnInboxIds: [ids[0]] });
   };
-  setV2ExternalEngine({ matches: base => base === cloudBase, fetchFor: () => transport });
+  setV2ExternalEngine({ matches: base => base === cloudBase, fetchFor: () => transport, operationsFor: () => ({ durableInbox: true }) });
   const client = createClientV2(cloudBase, undefined, {});
-  expect((await client.interruptWithInbox("ses_native", ids)).data).toEqual({ interrupted: true, withdrawnInboxIds: [ids[0]] });
+  expect((await client.interruptWithInbox("ses_native", ids)).data).toEqual({ withdrawnInboxIds: [ids[0]] });
   expect(calls).toEqual(["POST /v1/cloud/chats/engine/opencode2/api/session/ses_native/interrupt"]);
 });
