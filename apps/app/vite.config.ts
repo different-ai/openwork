@@ -110,9 +110,9 @@ export default defineConfig(({ command, isPreview }) => {
         name: "organization-settings-browser-adapters",
         enforce: "pre",
         resolveId(source, importer) {
-          if (!importer?.includes("/ee/apps/den-web/")) return;
           if (source === "@openwork-ee/utils") return resolve(appRoot, "../../ee/packages/utils/src/index.ts");
           if (source === "@openwork-ee/utils/typeid") return resolve(appRoot, "../../ee/packages/utils/src/typeid.ts");
+          if (!importer?.includes("/ee/apps/den-web/")) return;
           if (source === "next/dynamic") return resolve(appRoot, "../../ee/packages/organization-settings/src/dynamic.ts");
           if (source === "next/navigation" || source === "next/link" || source.endsWith("/_providers/den-flow-provider")) {
             return resolve(appRoot, "../../ee/packages/organization-settings/src/navigation.tsx");

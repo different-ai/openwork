@@ -32,6 +32,12 @@ export function isAppDashboard() {
   return installed
 }
 
+export function standaloneDashboardPrefetch(load: () => void) {
+  return () => {
+    if (!isAppDashboard()) load()
+  }
+}
+
 export function dashboardHost() {
   if (installed && !active) throw new Error("The organization settings session ended.")
   return active

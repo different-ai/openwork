@@ -1,8 +1,14 @@
-import { hashKey, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
+import { hashKey, useQueryClient, type QueryClient } from "@tanstack/react-query"
 
 import { createElement, lazy, Suspense, useCallback, useMemo, useSyncExternalStore } from "react"
-import { createDenClient, getOrganizationFeatureContext, isDenSessionSnapshotCurrent, readDenSettings, type DenClient, type DenOrganizationContext } from "@/app/lib/den"
+import { getOrganizationFeatureContext, isDenSessionSnapshotCurrent, readDenSettings, type DenClient, type DenOrganizationContext } from "@/app/lib/den"
 import { denSessionUpdatedEvent, denSettingsChangedEvent } from "@/app/lib/den-session-events"
+import {
+  useCurrentOrgFeatures,
+  ORG_FEATURES_QUERY_PREFIX,
+  orgFeaturesQueryKey,
+  readOrgFeatureSnapshot,
+} from "@/react-app/infra/org-feature-query"
 import { readOrgSelectionPending } from "@/app/lib/den-sign-in-intent"
 import { useDenAuth } from "@/react-app/kernel/den-auth-context"
 import { createOrganizationScope, organizationAccessKey, type OrganizationSession } from "@/react-app/infra/organization-session"
@@ -12,7 +18,6 @@ import { isDesktopRuntime } from "@/app/lib/runtime-env"
 import { useAutomationsDenContext } from "@/react-app/domains/automations/use-automations"
 import {
   ORG_FEATURE_STALE_MS,
-  orgFeatureRefetchInterval,
   useOrgFeatureInvalidation,
 } from "@/react-app/infra/org-feature-polling"
 
@@ -22,12 +27,6 @@ export type OrgFeatureOptions = {
   memberScope?: string
 }
 
-const ORG_FEATURES_QUERY_PREFIX = ["den", "org-features"] as const
-
-function orgFeaturesQueryKey(organizationId: string | null, memberScope?: string) {
-  return memberScope ? [...ORG_FEATURES_QUERY_PREFIX, organizationId, memberScope] : [...ORG_FEATURES_QUERY_PREFIX, organizationId]
-}
-
 export async function readVerifiedMemberOrgFeature(queryClient: QueryClient, member: {
   client: DenClient
   organizationId: string
@@ -35,7 +34,7 @@ export async function readVerifiedMemberOrgFeature(queryClient: QueryClient, mem
 }, name: string): Promise<boolean> {
   const features = await queryClient.fetchQuery({
     queryKey: orgFeaturesQueryKey(member.organizationId, member.memberScope),
-    queryFn: () => member.client.getOrgFeatures(member.organizationId),
+    queryFn: () => readOrgFeatureSnapshot(member.client, member.organizationId),
     structuralSharing: false,
     staleTime: ORG_FEATURE_STALE_MS,
     retry: false,
@@ -43,39 +42,12 @@ export async function readVerifiedMemberOrgFeature(queryClient: QueryClient, mem
   return features[name] === true
 }
 
-async function readCurrentFeatures(client: DenClient, organizationId: string) {
-  const settings = readDenSettings()
-  if (!settings.authToken || settings.activeOrgId !== organizationId) return client.getOrgFeatures(organizationId)
-  const read = (snapshot: typeof settings) => createDenClient({ ...snapshot, token: snapshot.authToken }).getOrgFeatures(organizationId)
-  try {
-    const features = await read(settings)
-    if (isDenSessionSnapshotCurrent(settings)) return features
-  } catch (error) {
-    if (isDenSessionSnapshotCurrent(settings)) throw error
-  }
-  const current = readDenSettings()
-  if (current.activeOrgId !== organizationId || !current.authToken) throw new DOMException("Organization changed", "AbortError")
-  return read(current)
-}
-
 function useOrgFeaturesQuery(options: OrgFeatureOptions) {
   const context = useAutomationsDenContext()
   useOrgFeatureInvalidation(ORG_FEATURES_QUERY_PREFIX)
   const allowed = options.active !== false && context.ready && Boolean(context.client && context.organizationId)
     && (!options.desktopOnly || isDesktopRuntime())
-  const query = useQuery({
-    queryKey: orgFeaturesQueryKey(context.organizationId, options.memberScope),
-    queryFn: () => {
-      if (!context.client || !context.organizationId) throw new Error("Organization is not ready")
-      return readCurrentFeatures(context.client, context.organizationId)
-    },
-    enabled: allowed,
-    structuralSharing: false,
-    staleTime: ORG_FEATURE_STALE_MS,
-    retry: false,
-    refetchInterval: orgFeatureRefetchInterval,
-    refetchIntervalInBackground: false,
-  })
+  const query = useCurrentOrgFeatures(context, { enabled: allowed, memberScope: options.memberScope, poll: true })
   return { query, allowed, context }
 }
 

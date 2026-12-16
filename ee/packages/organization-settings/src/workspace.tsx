@@ -1,6 +1,7 @@
 import "./styles.css"
 import { Component, lazy, Suspense, useCallback, useMemo, useRef, useState, type ReactNode } from "react"
-import { hashKey, QueryClient, QueryClientContext, useQuery, useQueryClient } from "@tanstack/react-query"
+import { type QueryClient, QueryClientContext, useQuery, useQueryClient } from "@tanstack/react-query"
+import { createVisitClient, requireOnlineWrite } from "./visit-client"
 import { ArrowLeft, ChevronDown, Menu } from "lucide-react"
 import { installDashboardHost, type DashboardHost } from "../../../apps/den-web/app/(den)/_lib/dashboard-host"
 import { parseOrgContextPayload, type DenOrgContext } from "../../../apps/den-web/app/(den)/_lib/den-org"
@@ -86,16 +87,7 @@ function directory(session: Props["session"]) {
 
 function createVisit(app: QueryClient, session: Props["session"]) {
   const prefix = "organization-settings:" + session.scopeKey + ":"
-  const client = new QueryClient({
-    queryCache: app.getQueryCache(), mutationCache: app.getMutationCache(),
-    defaultOptions: {
-      queries: {
-        queryKeyHashFn: key => prefix + hashKey(key),
-        refetchOnWindowFocus: false, refetchOnReconnect: false, retry: false, staleTime: 15000, gcTime: 60000,
-      },
-      mutations: { retry: false, gcTime: 0, meta: { visit: prefix } },
-    },
-  })
+  const client = createVisitClient(app, prefix)
   const owned = (query: { queryHash: string }) => query.queryHash.startsWith(prefix)
   let timer: ReturnType<typeof setTimeout> | undefined
   let codeBusy = false
@@ -127,8 +119,7 @@ function createVisit(app: QueryClient, session: Props["session"]) {
   function dispose() {
     cancel()
     client.removeQueries({ predicate: owned })
-    const cache = client.getMutationCache()
-    for (const item of cache.getAll()) if (item.meta?.visit === prefix) cache.remove(item)
+    client.getMutationCache().clear()
   }
   return { client, cancel, warm, dispose }
 }
@@ -161,6 +152,7 @@ function Content(props: Props & { guard: (action: () => void) => void }) {
     request: (path, init, timeout) => {
       const signal = lifetime.current?.signal
       if (!signal) return Promise.reject(new DOMException("Settings closed", "AbortError"))
+      if (init.method && init.method.toUpperCase() !== "GET") requireOnlineWrite()
       return current.current.session.fetch(path, {
         ...init, signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal,
       }, timeout)

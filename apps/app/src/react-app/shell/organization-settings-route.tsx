@@ -10,6 +10,7 @@ import { usePlatform } from "../kernel/platform"
 import { useOrganizationSession } from "../domains/cloud/use-org-feature"
 import { useDesktopRestriction } from "../domains/cloud/desktop-config-provider"
 import { OrganizationNavigationContext, organizationPath, organizationRoot, type OrganizationNavigation } from "../infra/organization-navigation"
+import { organizationReturn } from "../infra/organization-history"
 import { useBootState } from "./boot-state"
 import { useCommandPaletteShortcut } from "./use-shell-shortcuts"
 
@@ -81,12 +82,9 @@ export function OrganizationSurface({ children, durable = false }: { children?: 
   const title = t("status.organization_settings")
   const leave = () => {
     if (known) {
-      if (known.depth < window.history.length && known.index + known.depth === window.history.state?.idx) {
-        navigate(-known.depth)
-      } else {
-        const safe = /^\/(?![\\/])/.test(known.start)
-        navigate(safe ? known.start : "/session", { replace: true })
-      }
+      const back = organizationReturn(known, window.history)
+      if (typeof back === "number") navigate(back)
+      else navigate(back, { replace: true })
       requestAnimationFrame(() => {
         const target = known.focus
         if (target instanceof HTMLElement && target.isConnected) target.focus()
