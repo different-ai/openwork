@@ -92,5 +92,5 @@ not merge substantive contributions from paid engagements without one.
 
 - Use pnpm, never npm or yarn.
 - Keep diffs as small as possible; propose the simpler solution.
-- Runtime-observable changes need test evidence on the PR (see `AGENTS.md`).
+- Runtime-observable changes need test evidence on the PR (see [the testing guide](./docs/testing.md)).
 - Never commit secrets, credentials, or personal data.

@@ -1,6 +1,6 @@
 # Build plan
 
-Every user-visible piece went behind `configBlobs` (cloud + self-hosted, off by default; `.opencode/skills/add-a-feature`). Each phase could ship alone. The flag is now retired: config import and export is generally available.
+Every user-visible piece went behind `configBlobs` (cloud + self-hosted, off by default; the Cloud `add-a-feature` skill). Each phase could ship alone. The flag is now retired: config import and export is generally available.
 
 ## Status (2026-11-09)
 

@@ -21,8 +21,7 @@ the highest risks only, in about a minute:
   and load some workspace packages from TypeScript source. Node resolves less
   than tsx, bundlers and the typecheck do, so an import that works everywhere
   else can fail the deploy. `pnpm check:node-source-imports` follows each
-  service's runtime imports into that source, on every PR (see "Modules Node
-  loads from source" in `AGENTS.md`).
+  service's runtime imports into that source on every PR.
 - **Den API auth and permission tests** and audit route coverage, when Den API
   inputs change (`pnpm --filter @openwork-ee/den-api test:api:security`).
 

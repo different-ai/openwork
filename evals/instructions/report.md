@@ -42,7 +42,8 @@ reference or other judgment text has been deleted based on unmeasured scores.
 ## Registered ablation, not a result
 
 `protocol.json` defines two real core-product tasks, 18 trials, a 10-point rubric,
-leak checks and a larger-set retention threshold of at least two points. It
+leak checks and a larger-set retention threshold of at least two points. Resolve
+its instruction paths at the pinned baseline commit, not the current checkout. It
 requires identical executable trees, fresh isolated state and independent
 blinded grading. No trials have run. Worker/judge configuration and hidden
 probes must be frozen before execution. Benchmark skill access is pending.

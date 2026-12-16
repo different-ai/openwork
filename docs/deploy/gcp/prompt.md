@@ -7,7 +7,7 @@ You are deploying OpenWork EE to Google Cloud from this repository checkout:
 
 {{REPOSITORY_PATH}}
 
-Read and obey `AGENTS.md`. Use the current repository documentation as the source of truth, especially:
+Read the `openwork-repo-guidance` skill in the OpenWork Cloud Library when available. Use the current repository documentation as the source of truth, especially:
 
 - `packages/docs/self-host/deploy-to-your-cloud/overview.mdx`
 - `packages/docs/self-host/deploy-to-your-cloud/google-cloud.mdx`

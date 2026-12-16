@@ -3,7 +3,7 @@ name: Dry run on a copy of production data
 # Runs one check from ee/apps/den-api/scripts/dry-run against a short-lived
 # PlanetScale copy seeded (Data Branching) from the latest production backup,
 # then deletes the copy. PlanetScale classifies seeded copies as production.
-# See .opencode/skills/dry-run-a-risky-change (level 3).
+# See the dry-run-a-risky-change skill in the OpenWork Cloud Library (level 3).
 #
 # Safety:
 # - Manual only (workflow_dispatch: people with write access). Never runs on

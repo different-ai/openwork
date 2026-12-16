@@ -2,3 +2,6 @@
 .env
 .env.*
 .env*.local
+
+# Next.js writes its agent docs on local dev startup.
+/AGENTS.md
