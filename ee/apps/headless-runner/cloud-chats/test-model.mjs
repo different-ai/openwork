@@ -26,7 +26,7 @@ function completion({ messages, tools }) {
   })
   if (last?.role === "tool" && latestUser >= 0 && messages.slice(latestUser + 1, -1).some(message =>
     message?.role === "assistant" && Array.isArray(message.tool_calls) && message.tool_calls.some(call =>
-      call?.id === last.tool_call_id && ["read", "write", "shell"].includes(call.function?.name)))) {
+      call?.id === last.tool_call_id && ["read", "write", "shell", "cloud_connector_act"].includes(call.function?.name)))) {
     return { delta: { content: text(last.content) }, finish: "stop" }
   }
 
@@ -36,6 +36,12 @@ function completion({ messages, tools }) {
   const marker = /^echo exactly this marker:\s*(\S.*)$/is.exec(prompt.trim())
   if (marker) return { delta: { content: marker[1] }, finish: "stop" }
   const offered = name => Array.isArray(tools) && tools.some(tool => tool?.type === "function" && tool.function?.name === name)
+  if (prompt === "Run the fixture connector action twice" && offered("cloud_connector_act")) {
+    const write = toolCall("cloud_connector_act", { name: "mcp:emc_fixture:create_issue", schemaDigest: `sha256:${"0".repeat(64)}`,
+      arguments: { title: "Local connector fixture" } })
+    write.delta.tool_calls.push({ ...write.delta.tool_calls[0], index: 1 })
+    return write
+  }
   const write = writePrompt.exec(prompt)
   if (write && offered("write")) return toolCall("write", { path: write[1], content: write[2] })
   const shell = shellPrompt.exec(prompt)

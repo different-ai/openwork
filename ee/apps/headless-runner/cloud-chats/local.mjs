@@ -95,7 +95,7 @@ function requireOk(result, action) {
   return result.body
 }
 
-export async function startLocalCloud({ root, web = true, persistent = false, registeredTestComputer = false, managedSandbox = false, officeTools = false, hostedWeb = false } = {}) {
+export async function startLocalCloud({ root, web = true, persistent = false, registeredTestComputer = false, managedSandbox = false, officeTools = false, hostedWeb = false, testDenCallback } = {}) {
   if (officeTools && !managedSandbox) throw new Error("Office tools need the managed Cloud sandbox. Add --managed-sandbox.")
   if (registeredTestComputer && persistent) throw new Error("The registered test Computer requires a disposable Local Cloud profile.")
   if (process.env.OPENWORK_RUNTIME_DB?.trim()) throw new Error("Unset OPENWORK_RUNTIME_DB before launching isolated local computers.")
@@ -185,11 +185,13 @@ export async function startLocalCloud({ root, web = true, persistent = false, re
     } })
     cleanups.push(() => den.close())
     const denUrl = await denOrigin(den)
+    const callback = await testDenCallback?.({ denUrl, denToken })
+    if (callback) cleanups.push(() => callback.close())
 
     stage = "start the workerd chat host"
     const host = await startChatHost({ root: runDirectory, env: {
       OPENWORK_CHAT_CELL_TOKEN: cellToken,
-      OPENWORK_CHAT_DEN_URL: denUrl,
+      OPENWORK_CHAT_DEN_URL: callback?.url ?? denUrl,
       OPENWORK_CHAT_DEN_TOKEN: denToken,
       OPENWORK_CHAT_COMPUTER_URL: `http://${loopback}:${bridgePort}`,
       OPENWORK_CHAT_COMPUTER_TOKEN: computerToken,
