@@ -260,10 +260,6 @@ export async function applyDeploymentConfig(input: DeploymentApplyInput): Promis
   return runWithDeploymentSsoTrust(bindings.sso, () => applyResolvedDeploymentConfig(input, result, bindings))
 }
 
-/**
- * Before the organization exists no area can check its own items, so the job checks here that
- * every SSO connection it is asked to enable can be enabled, and writes nothing if one cannot.
- */
 async function newInstallationSsoCheck(items: ReturnType<typeof deploymentBindings>["ssoItems"]): Promise<{ blocked: DeploymentApplyBlocker[]; warnings: string[] }> {
   if (items.length === 0 || await getSingletonOrganization(db.$primary)) return { blocked: [], warnings: [] }
   const blocked: DeploymentApplyBlocker[] = []
@@ -288,7 +284,6 @@ async function newInstallationSsoCheck(items: ReturnType<typeof deploymentBindin
   return { blocked, warnings }
 }
 
-/** A connection whose secret was left out of the file needs its environment binding: say which. */
 function namedSecretBinding(blocker: DeploymentApplyBlocker, bindings: ReturnType<typeof deploymentBindings>): DeploymentApplyBlocker {
   const name = bindings.sso.unboundClientSecret
   if (!name || blocker.area !== "settings.auth-security" || !blocker.why.includes("oidc.clientSecret")) return blocker

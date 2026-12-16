@@ -69,7 +69,6 @@ export function deploymentSsoProviderId(organizationSlug: string): string {
   return `openwork-sso-${organizationSlug}`
 }
 
-/** True for the slug form only: the organization-ID form contains an underscore. */
 export function isDeploymentSsoProviderId(providerId: string): boolean {
   return providerId.startsWith("openwork-sso-") && deploymentSsoSlugPattern.test(providerId.slice("openwork-sso-".length))
 }
@@ -419,7 +418,6 @@ export async function registerOrganizationSsoConnection(input: OrganizationSsoRe
     : null
 
   if (existing) {
-    // A connection keeps the callback its identity provider was registered with.
     const keepsDeploymentId = selfHostedSingleOrg && isDeploymentSsoProviderId(existing.providerId)
     const providerId = existing.providerId === existing.id || keepsDeploymentId
       ? existing.providerId
@@ -457,7 +455,6 @@ export async function registerOrganizationSsoConnection(input: OrganizationSsoRe
     }
 
     const draftProviderId = `${providerId}-draft-${createDenTypeId("ssoConnection")}`
-    // The draft's SAML config becomes the canonical provider's config.
     await registerBetterAuthSsoProvider(input, draftProviderId, keepsDeploymentId ? providerId : draftProviderId)
 
     const draftProvider = await getSsoProviderByProviderId(draftProviderId)

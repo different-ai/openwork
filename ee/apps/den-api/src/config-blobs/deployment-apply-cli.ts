@@ -16,7 +16,6 @@ async function run() {
 }
 
 const output = process.stdout.write.bind(process.stdout)
-// stdout carries the one result line; everything the job logs goes to stderr.
 process.stdout.write = process.stderr.write.bind(process.stderr)
 console.log = console.info = console.error
 const result = await run().catch((error: unknown) => ({

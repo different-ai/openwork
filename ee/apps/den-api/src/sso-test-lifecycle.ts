@@ -433,7 +433,6 @@ export async function enableOrganizationSsoConnection(target: SsoConnection | nu
     : { ok: false as const, message: "The SSO configuration changed before it could be enabled. Test it again." }
 }
 
-/** Enables a domain-verified SSO connection without a dashboard test, for the deployment job's config apply only. */
 export async function enableDeploymentVerifiedSsoConnection(target: SsoConnection | null, capture: AuditChangeCapture | null = null) {
   if (!deploymentSsoTrust()) return { ok: false as const, message: DEPLOYMENT_SSO_TRUST_REQUIRED }
 

@@ -35,7 +35,6 @@ const DISCOVERY_FAILURES: Record<OidcDiscoveryFailure["code"], string> = {
 
 function requireDomainToken(trust: DeploymentSsoTrust, connection: Pick<SsoConnection, "providerId" | "domain">) {
   const { domainToken: token, domainTokenBinding: binding } = trust
-  // The value was published for one connection's domains; it never vouches for another's.
   const domains = parseSsoDomains(connection.domain).sort()
   const sameConnection = domains.length === trust.domainTokenDomains.length && domains.every((domain, index) => domain === trust.domainTokenDomains[index])
   if (binding && token && sameConnection && validSsoDomainVerificationToken(token)) return { ok: true as const, token, binding }
@@ -63,10 +62,6 @@ export type DeploymentSsoCheck =
   | { ok: true; providerId: string; redirectUrl: string | null; acsUrl: string | null; warnings: string[] }
   | { ok: false; message: string }
 
-/**
- * Whether the job could enable this connection now. Every activation needs the operator's
- * TXT record to resolve in this run, whatever the provider row already says. Writes nothing.
- */
 export async function checkDeploymentSsoActivation(input: {
   organizationSlug: string
   spec: { protocol: "oidc" | "saml"; domains: readonly string[] }
@@ -97,10 +92,6 @@ export async function checkDeploymentSsoActivation(input: {
   return { ok: true, providerId, redirectUrl, acsUrl, warnings }
 }
 
-/**
- * Verifies the connection's domains against DNS with the operator's token, then enables it.
- * The connection must be the row the caller just registered: a different revision is refused.
- */
 export async function activateDeploymentSso(connection: SsoConnection, capture: AuditChangeCapture | null): Promise<{ ok: true } | { ok: false; message: string }> {
   const trust = deploymentSsoTrust()
   if (!trust) return { ok: false, message: TRUST_REQUIRED }
@@ -128,10 +119,6 @@ export async function activateDeploymentSso(connection: SsoConnection, capture: 
   return enabled.ok ? { ok: true } : { ok: false, message: enabled.message }
 }
 
-/**
- * Rewrites OIDC connections into the form the server stores, so a file that asks for
- * discovery compares equal to the connection it created and a second run reports no change.
- */
 export async function normalizeDeploymentSsoItems(items: Array<{ spec: Record<string, unknown> }>, fetchImpl?: OidcDiscoveryFetch): Promise<void> {
   for (const { spec } of items) {
     if (spec.kind !== "sso-connection" || spec.protocol !== "oidc" || !isPlainObject(spec.oidc)) continue

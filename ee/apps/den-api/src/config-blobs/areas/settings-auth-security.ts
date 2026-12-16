@@ -447,7 +447,8 @@ async function register(ctx: ConfigAreaContext, route: ConfigRouteContext, kind:
   try {
     outcome = await withActorAuthHeaders(ctx, (headers) => registerConnection({ kind, payload: route.payload, headers, capture: auditChangeCapture(route.c), body, target, ...(primaryProviderId === undefined ? {} : { primaryProviderId }) }))
   } catch (error) {
-    throw new ConfigApplyError("sso_registration_failed", error instanceof Error ? error.message : "The SSO connection could not be saved.")
+    const unreported = "The SSO connection could not be saved."
+    throw new ConfigApplyError("sso_registration_failed", deploymentSsoTrust() ? `${unreported} Check the identity provider's addresses and certificate.` : error instanceof Error ? error.message : unreported)
   }
   if (outcome.ok) return outcome.connection
   if (outcome.status === 402) throw new ConfigApplyError("plan_required", "SSO requires a Team or Enterprise plan.", 402)
@@ -522,7 +523,6 @@ async function updateSsoConnection(ctx: ConfigAreaContext, op: Extract<ConfigApp
   const warnings: string[] = []
   let updatedForEnable: SsoConnection | null = null
 
-  // A plan can be older than the first sign-in: check again before anything is replaced.
   if (trust && spec.enabled && (replaceConfig || enabledChange)) await refuseBlockedDeploymentActivation()
 
   if (replaceConfig) {

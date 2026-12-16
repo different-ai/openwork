@@ -88,7 +88,6 @@ export async function seedSsoDomainChallenge(connection: Pick<SsoConnection, "pr
   try {
     await internalAdapter.createVerificationValue({ identifier, value: token, expiresAt })
   } catch {
-    // A failed insert can include its parameters in the database error.
     throw new Error("Could not store the SSO domain verification challenge.")
   }
   return { token, expiresAt, issuedUnderChallengeKeyName: false }
