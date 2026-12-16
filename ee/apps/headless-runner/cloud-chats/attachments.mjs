@@ -60,13 +60,23 @@ export function prepareNativeFiles(files) {
 
 export async function writeOriginals(storage, sessionId, messageId, originals) {
   if (!originals?.length) return
-  await storage.transaction(async tx => {
-    for (const { index, data } of originals) {
-      for (let offset = 0; offset < data.length; offset += chunkLength) {
-        await tx.put(chunkKey(sessionId, messageId, index, offset), data.slice(offset, offset + chunkLength))
-      }
+  await storage.transaction(tx => putOriginals(tx, sessionId, messageId, originals))
+}
+
+export async function putOriginals(tx, sessionId, messageId, originals = []) {
+  for (const { index, data } of originals) {
+    for (let offset = 0; offset < data.length; offset += chunkLength) {
+      await tx.put(chunkKey(sessionId, messageId, index, offset), data.slice(offset, offset + chunkLength))
     }
-  })
+  }
+}
+
+export async function removeOriginals(tx, sessionId, messageId, manifest = []) {
+  for (const [index, file] of manifest.entries()) {
+    for (let offset = 0; file && offset < file.length; offset += chunkLength) {
+      await tx.delete(chunkKey(sessionId, messageId, index, offset))
+    }
+  }
 }
 
 function originalStream(storage, sessionId, messageId, index, length) {

@@ -223,7 +223,7 @@ export function chatCellDeps(
   return {
     ...deps,
     cloudAvailable: () => cellConfig() !== null,
-    async sendCloudChatTurn(scope, { sessionId, messageId, prompt, expectedBindingRevision, model, files, agent, promptContext }) {
+    async sendCloudChatTurn(scope, { sessionId, messageId, prompt, expectedBindingRevision, model, files, agent, promptContext, delivery }) {
       let modelId: string | undefined
       if (model) {
         const config = cellConfig()
@@ -251,7 +251,7 @@ export function chatCellDeps(
       const documentText = files?.length ? await cloudDocumentText(files, scope.signal) : undefined
       return chatCellRequest(scope, `/api/session/${sessionId}/prompt`, {
         method: "POST",
-        body: JSON.stringify({ id: messageId, text: prompt, expectedBindingRevision, files, agent, documentText, promptContext, modelId }),
+        body: JSON.stringify({ id: messageId, text: prompt, expectedBindingRevision, files, agent, documentText, promptContext, modelId, delivery }),
         signal: scope.signal,
       })
     },

@@ -137,7 +137,7 @@ export function createLiveReplies() {
   return { accept, read }
 }
 
-export function chatChangePlugin(env, owner, live) {
+export function chatChangePlugin(env, owner, live, settled) {
   return Plugin.define({
     id: "openwork-chat-changes",
     async setup(ctx) {
@@ -158,6 +158,7 @@ export function chatChangePlugin(env, owner, live) {
         for await (const event of stream) {
           if (liveEvents.has(event.type)) live?.accept(event)
           const sessionId = event.data?.sessionID
+          if (terminalEvents.includes(event.type)) settled?.(sessionId)
           if (!endpoint || !updates.has(event.type) || typeof sessionId !== "string" ||
             !/^ses_[a-zA-Z0-9]{1,236}$/.test(sessionId)) continue
           // A slow invalidation must not block ingestion of native token or terminal events.
