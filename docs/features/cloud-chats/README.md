@@ -218,7 +218,7 @@ On a sandbox-capable Apple silicon Mac, use the local prerequisites above, inclu
 node --conditions=development --import tsx ../../ee/apps/headless-runner/cloud-chats/bench-open.mjs --computers
 ```
 
-The proof starts a disposable local profile and two read-only test runners, each with a different synthetic marker in `/shared/notes.txt`. It reads the first marker on **Test notebook** in Auto without a prompt. In the same chat it switches to **Test workstation** and **Ask before actions**, checks that the read approval names the target and path, and clicks **Allow once** to get the second marker. A passing run prints `BENCH_COMPUTERS new chat, follow-up, switch and reload passed` after verifying both markers and the last selection survive reload. A picker row or an approval card is not proof that a read ran.
+The proof starts a disposable local profile and two test runners, each with a different synthetic marker in its private `/shared/notes.txt` and a separate read-only mount. It reads the first marker on **Test notebook** in Auto without a prompt. In the same chat it switches to **Test workstation** and **Ask before actions**, checks that the read approval names the target and path, and clicks **Allow once** to get the second marker. A passing run prints `BENCH_COMPUTERS new chat, follow-up, switch and reload passed` after verifying both markers and the last selection survive reload. A picker row or an approval card is not proof that a read ran.
 
 This verifies Cloud chat reads through dedicated local test runners, not a live account, the Desktop sharing switch, or native remote sessions. The [Cua parity World](../../../worlds/lib/cua/README.md#compare-desktop-and-cloud-chats) is a separate Desktop and Web comparison.
 

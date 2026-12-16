@@ -414,7 +414,9 @@ test("a chat that never chose uses the Cloud sandbox on its first tool call, onc
   const cleared = await store.set(other, { computerId: null, revision: null })
   assert.ok(cleared.revision)
   assert.deepEqual(await store.target(other), { binding: cleared, adopted: false })
+})
 
+test("an unbound local chat cannot adopt a managed sandbox without Den", async t => {
   const local = fixture(t, env)
   assert.deepEqual(await local.store.target(session), { binding: { computerId: null, revision: null, label: null, folder: null }, adopted: false })
   assert.deepEqual(local.operations, [], "Without Den there is no Cloud sandbox to default to")
@@ -448,8 +450,12 @@ test("a registered test Computer reads a real shared file under explicit Den con
   assert.deepEqual(computers.map(({ id }) => id), [cloud.registered.id])
   const { revision } = await bindings.set(sessionId, { computerId: cloud.registered.id, revision: null })
   await assert.rejects(bindings.run(sessionId, revision, {
-    tool: "write", input: { path: "/shared/notes.txt", content: "must not be written" },
+    tool: "write", input: { path: cloud.registered.readOnlyNote, content: "must not be written" },
   }, undefined, "write-denied"), { status: 403, code: "folder_read_only" })
   const output = await bindings.run(sessionId, revision, call, undefined, "read-consented")
   assert.ok(output.includes(registeredTestNote))
+  const mounted = await bindings.run(sessionId, revision, {
+    tool: "read", input: { path: cloud.registered.readOnlyNote },
+  }, undefined, "read-mounted")
+  assert.ok(mounted.includes("Read-only fixture"))
 })
