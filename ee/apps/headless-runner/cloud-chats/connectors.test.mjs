@@ -228,15 +228,20 @@ function memoryStorage(initial) {
   return { storage, saved }
 }
 
-test("discovery forwards explicit write opt-in and returns write annotations without provider metadata", async () => {
-  const match = { name: writeArgs.name, schemaDigest: writeArgs.schemaDigest, argumentsSchema: { type: "object" },
+test("write discovery preserves full schemas within the combined budget without provider metadata", async () => {
+  const argumentsSchema = { type: "object", properties: { title: { type: "string", description: "Title. ".repeat(1600) } }, required: ["title"] }
+  const match = { name: writeArgs.name, schemaDigest: writeArgs.schemaDigest, argumentsSchema,
     summary: "Create an issue", readOnly: false, annotations: { destructiveHint: true } }
   const { tools } = await setup(env, async (_url, init) => {
     assert.deepEqual(JSON.parse(init.body), { action: "search", query: "issues", includeWrites: true })
-    return Response.json({ matches: [{ ...match, annotations: { ...match.annotations, untrusted: true }, _meta: "ignored" }] })
+    return Response.json({ matches: Array.from({ length: 10 }, (_, i) => ({
+      ...match, name: `${match.name}_${i}`, annotations: { ...match.annotations, untrusted: true }, _meta: "ignored",
+    })) })
   }, assert.fail)
   const output = await tools.get("cloud_connector_search").execute({ query: "issues", includeWrites: true }, context)
-  assert.deepEqual(JSON.parse(text(output)), { matches: [match] })
+  const { matches } = JSON.parse(text(output))
+  assert.equal(matches.length, 7)
+  assert.deepEqual(matches[0], { ...match, name: `${match.name}_0` })
 })
 
 test("write descriptors are external and send only the action authorized by the matching one-time decision", async () => {

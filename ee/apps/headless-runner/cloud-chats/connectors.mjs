@@ -1,4 +1,5 @@
 import { Plugin } from "@opencode/plugin"
+import { cloudChatConnectorMatches } from "@openwork/types/den/remote-sessions"
 import { assertConnectorApproval, isConnectorDiscovery } from "./connector-approval.mjs"
 import { callbackHeaders } from "./den-callback.mjs"
 
@@ -44,15 +45,15 @@ async function digest(value) {
 
 function searchMatches(result, includeWrites) {
   if (!Array.isArray(result?.matches)) throw new Error("Cloud connector search returned an invalid response.")
-  return result.matches.slice(0, 10).flatMap((match) => {
-    if (!validTarget(match) || match.kind || typeof match.summary !== "string" || !record(match.argumentsSchema) ||
-        JSON.stringify(match.argumentsSchema).length > 8_000) return []
+  const matches = result.matches.slice(0, 10).flatMap((match) => {
+    if (!validTarget(match) || match.kind || typeof match.summary !== "string" || !record(match.argumentsSchema)) return []
     const { name, schemaDigest, argumentsSchema, summary, readOnly, annotations } = match
     const entry = { name, schemaDigest, argumentsSchema, summary: summary.slice(0, 500), readOnly }
     if (readOnly === true && annotations?.destructiveHint !== true) return [entry]
     if (readOnly !== false || !includeWrites || !name.startsWith("mcp:")) return []
     return [{ ...entry, annotations: typeof annotations?.destructiveHint === "boolean" ? { destructiveHint: annotations.destructiveHint } : {} }]
   })
+  return cloudChatConnectorMatches(matches)
 }
 
 function prepare(mode, raw) {
@@ -179,7 +180,7 @@ export function connectorDescriptors(env, owner, storage, fetcher = globalThis.f
     },
   })
   return [
-    descriptor("cloud_connector_search", "Find tools from your connected accounts by keyword. Search is read-only by default. Set includeWrites to find actions that can change connected accounts. Use the exact returned name, schema digest and input schema.", searchInput, "read", "search"),
+    descriptor("cloud_connector_search", "Find tools by app and action. For a requested change, set includeWrites: true. Otherwise only reads are returned. Searching never changes the account. Use the exact returned name, schema digest and input schema.", searchInput, "read", "search"),
     descriptor("cloud_connector_read", "Run a read-only tool from cloud_connector_search with its exact name, schema digest, and arguments. Do not retry a blocked or approval-required read without the user's request.", capabilityInput, "read", "read"),
     ...(storage ? [descriptor("cloud_connector_act", "Run an action marked readOnly: false by cloud_connector_search. Use its exact name, schema digest and arguments. Each action requires explicit approval. Never retry an unconfirmed or blocked action.", capabilityInput, "external", "write")] : []),
   ]

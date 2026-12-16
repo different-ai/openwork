@@ -6,10 +6,14 @@ import { AuditEventTable, OrganizationTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { bootDen, field, list, startFakeMcpServer, summary, text } from "./harness.js"
 
+const entrySchema = {
+  type: "object", properties: { title: { type: "string", description: "Entry title. ".repeat(855) } },
+  required: ["title"], additionalProperties: false,
+}
 const provider = await startFakeMcpServer({
   tools: [
     { name: "create_entry", description: "Create one ledger entry", text: "Entry created", annotations: { destructiveHint: false },
-      inputSchema: { type: "object", properties: { title: { type: "string" } }, required: ["title"], additionalProperties: false } },
+      inputSchema: entrySchema },
     { name: "list_entries", description: "List the ledger entries", text: "Entries", annotations: { readOnlyHint: true } },
   ],
 })
@@ -108,6 +112,7 @@ test("the internal connector route refuses writes when the Cloud chat flag is of
 test("write discovery is opt-in; one approved call and all identical replays produce one provider action", async () => {
   assert.deepEqual(writeMatches(await search("create entry", false)), [])
   const write = await match()
+  assert.deepEqual(write.argumentsSchema, entrySchema)
   assert.deepEqual(write.annotations, { destructiveHint: false })
   const input = action(write)
   const before = calls()

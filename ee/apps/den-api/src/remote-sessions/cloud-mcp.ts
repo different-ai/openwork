@@ -1,3 +1,4 @@
+import { cloudChatConnectorMatches } from "@openwork/types/den/remote-sessions"
 import { z } from "zod"
 import type { listUsableExternalMcpConnections } from "../capability-sources/external-mcp-connections.js"
 import { agentReadScopes } from "../mcp/agent-read-sources.js"
@@ -128,8 +129,7 @@ export function createCloudChatMcp<Connection extends CloudConnection>(deps: {
         const target = deps.parseName(match.name)
         const connection = target && allowed.get(target.connectionId)
         if (!target || !connection || !externalName.safeParse(match.name).success ||
-            !schemaDigest.safeParse(match.schemaDigest).success || match.kind || !match.argumentsSchema || !match.schemaDigest ||
-            JSON.stringify(match.argumentsSchema).length > 8_000) return null
+            !schemaDigest.safeParse(match.schemaDigest).success || match.kind || !match.argumentsSchema || !match.schemaDigest) return null
         const discovery = { organizationId, member, ...target }
         const visibleMatch = { name: match.name, summary: match.summary.slice(0, 500), argumentsSchema: match.argumentsSchema }
         if (match.readOnly === true && match.annotations?.destructiveHint !== true) {
@@ -142,11 +142,11 @@ export function createCloudChatMcp<Connection extends CloudConnection>(deps: {
       }))
       const external = visible.filter((match) => match !== null)
       const combined = []
-      for (let i = 0; i < Math.max(external.length, native.length) && combined.length < 10; i++) {
+      for (let i = 0; i < Math.max(external.length, native.length); i++) {
         if (external[i]) combined.push(external[i])
         if (native[i]) combined.push(native[i])
       }
-      return reply({ matches: combined.slice(0, 10) })
+      return reply({ matches: cloudChatConnectorMatches(combined) })
     }
 
     const target = deps.parseName(input.name)
