@@ -31,6 +31,7 @@ const turns = [...models, defaultModel].map((model, index) => ({
     id: `msg_${randomBytes(16).toString("hex")}`,
     text: `Return fixture reply ${index + 1}.`,
     expectedBindingRevision: null,
+    ...(index === models.length ? { delivery: "queue" } : {}),
     ...(index > 0 ? { modelId: model.id } : {}),
   },
   model,
@@ -109,6 +110,10 @@ const den = async (url, init) => {
   if (route === "GET /catalog") return Response.json({ modelId: defaultModel.id, models })
   if (route === "GET /context") return Response.json({ context: currentTurn.context })
   const input = await new Response(init.body).json()
+  if (route === "POST /changed") {
+    assert.deepEqual(input, { sessionId })
+    return new Response(null, { status: 204 })
+  }
   if (route === "POST /skills") {
     if (input.action === "list") {
       assert.deepEqual(input, { action: "list", ...listArgs })
@@ -239,7 +244,9 @@ async function persisted(node, expected = turns) {
 async function replay(node) {
   const before = callbacks.length
   for (const { input } of turns) {
-    assert.equal((await json(await node.request(prompt, input), "Replay")).alreadyPresent, true)
+    const receipt = await json(await node.request(prompt, input), "Replay")
+    if (input.delivery) assert.deepEqual(receipt.data, { id: input.id, sessionID: sessionId })
+    else assert.equal(receipt.alreadyPresent, true)
   }
   const changed = await node.request(prompt, { ...turns[1].input, modelId: defaultModel.id })
   assert.equal(changed.status, 409)
