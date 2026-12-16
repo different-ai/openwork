@@ -139,6 +139,14 @@ export async function buildLocalCloudWeb({ webOrigin, root }) {
 
 const hostedWebMarker = {
   name: "openwork-local-hosted-web",
+  async configureServer(server) {
+    const { MCP_APP_SANDBOX_PROXY_HTML, mcpAppSandboxPageHeaders } = await import("../../../../apps/server/src/mcp-app-sandbox.ts")
+    server.middlewares.use((req, res, next) => {
+      const url = new URL(req.url, "http://localhost")
+      if (req.method !== "GET" || url.pathname !== "/mcp-apps/sandbox.html") return next()
+      res.writeHead(200, mcpAppSandboxPageHeaders(url.searchParams)).end(MCP_APP_SANDBOX_PROXY_HTML)
+    })
+  },
   transformIndexHtml: () => [{ tag: "script", injectTo: "head-prepend", children: "window.__OPENWORK_GATEWAY__ = { version: 1 }" }],
 }
 

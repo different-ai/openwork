@@ -15,6 +15,7 @@ import { jsonValidator, orgMemberRoute, paramValidator, resolveMemberTeamsMiddle
 import { forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
 import type { MemberTeamSummary } from "../../orgs.js"
 import { connectMcpAppHostServerName, projectedMcpToolName } from "./mcp-connections.js"
+import { registerCloudArtifactRoutes } from "./cloud-artifacts.js"
 import { PluginArchAuthorizationError, type PluginArchActorContext, resolvePluginArchConfigObjectRoles } from "./plugin-system/access.js"
 import { PluginArchRouteFailure } from "./plugin-system/store.js"
 import type { OrgRouteVariables } from "./shared.js"
@@ -138,6 +139,7 @@ async function publicSharing<T extends { Variables: OrgRouteVariables }>(
 }
 
 export function registerOrgMcpAppCatalogRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
+  registerCloudArtifactRoutes(app)
   app.get(
     "/v1/mcp-apps/:appId/share-link",
     describeRoute({

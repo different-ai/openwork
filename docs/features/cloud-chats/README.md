@@ -227,6 +227,8 @@ Press Enter to see the [first message](./first-send-pending.png). It stays in pl
 
 From `apps/server` on a sandbox-capable Apple silicon Mac with Chrome and the local prerequisites above, run `node --conditions=development --import tsx ../../ee/apps/headless-runner/cloud-chats/bench-hosted-computer.mjs`. The proof checks the first message stays in place through a delayed send, reads a registered runner's private note, reloads, then checks the next chat uses that runner. It takes a preferred Computer offline and checks Cloud fallback and recovery.
 
+From the same directory, run `node --conditions=development --import tsx ../../ee/apps/headless-runner/cloud-chats/bench-hosted-artifacts.mjs` to check Artifacts without a connected Computer. The browser opens two private artifacts, saves a note with one click and checks it after refresh and reopening. The proof uses local storage and checks that no Web VM starts.
+
 ### Verify execution on two Computers
 
 On a sandbox-capable Apple silicon Mac, use the local prerequisites above, including Google Chrome (or set `CHROME_BIN` to its absolute executable path). From `apps/server`, with model overrides unset, run:

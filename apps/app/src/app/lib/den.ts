@@ -27,6 +27,9 @@ import { memberSandboxStatusSchema } from "@openwork/types/den/sandbox-organizat
 import { mcpRegistrationStatusSchema, type McpRegistrationStatus } from "@openwork/types/den/mcp-registration";
 import { DenActivationError } from "./enterprise-activation";
 import { builtMcpAppCatalogSchema, type BuiltMcpAppCatalogEntry } from "./built-mcp-app-catalog";
+import { mcpAppCspSchema } from "@openwork/types/mcp-app";
+import { z } from "zod";
+import type { OpenworkMcpAppToolResult } from "./openwork-server";
 import {
   normalizeDesktopConfig,
   type DesktopConfig as SharedDesktopConfig,
@@ -3306,6 +3309,19 @@ export function createDenClient(options: {
       return gatewayUsageResetRequestSchema.parse(await requestJson<unknown>(baseUrls, "/v1/gateway/usage-limit-reset-requests", {
         method: "POST", token, organizationId: orgId, body: { bucketId: input.bucketId, reason },
       }));
+    },
+    async resolveCloudArtifact(orgId: string, appId: string, revisionId: string, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/artifacts/${encodeURIComponent(appId)}/${encodeURIComponent(revisionId)}`, {
+        token, organizationId: orgId, signal, redirect: "error",
+      });
+      return z.object({ html: z.string().min(1), csp: mcpAppCspSchema, serverName: z.string() }).parse(payload);
+    },
+    async callCloudArtifact(orgId: string, appId: string, revisionId: string, body: {
+      name: string; arguments?: Record<string, unknown>; approved?: boolean; checkOnly?: boolean;
+    }, signal?: AbortSignal) {
+      return requestJson<OpenworkMcpAppToolResult>(baseUrls, `/v1/cloud/artifacts/${encodeURIComponent(appId)}/${encodeURIComponent(revisionId)}/call`, {
+        method: "POST", token, organizationId: orgId, body, signal, redirect: "error", timeoutMs: 120_000,
+      });
     },
     async listBuiltMcpApps(orgId: string): Promise<BuiltMcpAppCatalogEntry[]> {
       const payload = await requestJson<unknown>(baseUrls, "/v1/mcp-apps", {
