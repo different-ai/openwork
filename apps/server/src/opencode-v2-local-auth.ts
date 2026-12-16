@@ -69,7 +69,6 @@ function localEngineHeaders(config: EngineV1Connection) {
   return { Authorization: `Basic ${Buffer.from(`${config.opencodeUsername}:${config.opencodePassword}`).toString("base64")}` };
 }
 
-// A key can outlive the provider definition that would give it a native integration.
 export async function removeSkippedLocalKey(
   config: ServerConfig,
   id: string,
