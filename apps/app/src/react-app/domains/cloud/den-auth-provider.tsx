@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -8,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { useQueryClient } from "@tanstack/react-query";
+import { QueryClientContext } from "@tanstack/react-query";
 import {
   clearDenSession,
   isDenSessionSnapshotCurrent,
@@ -181,7 +182,7 @@ function pendingServerSwitchForDeepLink(input: {
 }
 
 export function DenAuthProvider({ children }: DenAuthProviderProps) {
-  const queryClient = useQueryClient();
+  const queryClient = useContext(QueryClientContext);
   const [status, setStatus] = useState<DenAuthStatus>("checking");
   const [user, setUser] = useState<DenUser | null>(null);
   const [verifiedIdentity, setVerifiedIdentity] = useState<{
@@ -348,7 +349,7 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
       updateStatus("checking");
       setUser(null);
       updateVerifiedIdentity(null);
-      queryClient.removeQueries({ queryKey: ["den"] });
+      queryClient?.removeQueries({ queryKey: ["den"] });
       handleSessionUpdated();
     };
     window.addEventListener("storage", checkSharedSession, true);
