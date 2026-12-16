@@ -2,7 +2,7 @@ import { Plugin } from "@opencode/plugin"
 import { computerToolCallSchema } from "@openwork/types/den/computers"
 import { callCaution } from "./caution.mjs"
 import { isNativeQuestionTool } from "./questions.mjs"
-import { isNativeDelegationTool } from "./delegation.mjs"
+import { delegationOutput, isNativeDelegationTool } from "./delegation.mjs"
 
 const descriptions = {
   shell: "Run a shell command in an absolute working folder shared by this chat's selected computer.",
@@ -55,6 +55,7 @@ export function computerPlugin(bindings, runs, delegation) {
           if (isNativeDelegationTool(tool)) {
             editor.update(tool.id, item => {
               item.description += " In Cloud chats, use the general agent with the current model. Start a new task rather than passing a session ID."
+              item.output = delegationOutput
               item.execute = delegation.wrap(item.execute)
             })
           } else if (!isNativeQuestionTool(tool)) editor.remove(tool.id)

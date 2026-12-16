@@ -10,6 +10,17 @@ function bounded(value, fallback, max) {
   return parsed
 }
 
+export const delegationOutput = {
+  type: "object",
+  properties: {
+    sessionID: { type: "string" },
+    status: { enum: ["running", "refused"] },
+    output: { type: "string" },
+  },
+  required: ["status", "output"],
+  additionalProperties: false,
+}
+
 export function isNativeDelegationTool(tool) {
   return tool.id === "subagent" && tool.name === "subagent"
 }
@@ -77,7 +88,7 @@ export function createDelegation(bindings, { maxDepth, maxConcurrent, storage } 
     return { rootID, depth, readOnly, rootAgent: readOnly ? "plan" : "build" }
   }
 
-  const result = text => ({ content: [{ type: "text", text }] })
+  const result = text => ({ output: { status: "refused", output: text }, content: [{ type: "text", text }] })
 
   function release(task) {
     const running = roots.get(task.rootID)
