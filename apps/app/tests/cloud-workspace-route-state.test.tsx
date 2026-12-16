@@ -181,6 +181,36 @@ test("a Cloud workspace session URL keeps its workspace and session", async () =
   expect(serverCalls).toEqual([]);
 });
 
+test("the normal Cloud route opens a child absent from the root list and returns to its parent", async () => {
+  const { setV2ExternalEngine } = await import("../src/app/lib/opencode-v2-adapter");
+  const calls: string[] = [];
+  setV2ExternalEngine({
+    matches: base => base === engineBaseUrl,
+    fetchFor: () => async (input, init) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname.split("/opencode2").at(-1) ?? "";
+      calls.push(`${request.method} ${path}`);
+      if (path === "/api/info") return Response.json({ data: { version: "2.4.3" } });
+      if (path === "/api/session/ses_child") return Response.json({ data: { ...session("ses_child"), parentID: "ses_cloud" } });
+      return new Response(null, { status: 404 });
+    },
+  });
+  try {
+    await mount("/workspace/cloud%3Aorg_1/session/ses_cloud");
+    await act(async () => { for (const request of listRequests) request.resolve([session("ses_cloud")]); });
+    await act(async () => route().navigateToWorkspaceSession("cloud:org_1", "ses_child"));
+    expect(location.pathname).toBe("/workspace/cloud%3Aorg_1/session/ses_child");
+    expect(calls).toContain("GET /api/session/ses_child");
+    const child = route().sessionsByWorkspaceId["cloud:org_1"]?.find(item => item.id === "ses_child");
+    expect(child?.parentID).toBe("ses_cloud");
+    await act(async () => route().navigateToWorkspaceSession("cloud:org_1", child?.parentID));
+    expect(location.pathname).toBe("/workspace/cloud%3Aorg_1/session/ses_cloud");
+    expect(serverCalls).toEqual([]);
+  } finally {
+    setV2ExternalEngine(null);
+  }
+});
+
 test("with Cloud chats off, hosted Web still lists workspaces and reads engine routing through the gateway", async () => {
   connection = gatewayConnection;
   await mount("/session");

@@ -1503,15 +1503,15 @@ export function SessionPage(props: SessionPageProps) {
       const parentID = session.parentID?.trim() || session.openworkSessionLink?.parentID;
       if (!parentID) return null;
       const parent = group.sessions.find((entry) => entry.id === parentID);
-      if (!parent) return null;
+      if (!parent && !(props.surface?.readOnlyChildSessions && session.parentID)) return null;
       return {
         workspaceId: group.workspace.id,
-        sessionId: parent.id,
-        title: getDisplaySessionTitle(parent.title),
+        sessionId: parentID,
+        title: parent ? getDisplaySessionTitle(parent.title) : "",
       };
     }
     return null;
-  }, [props.selectedSessionId, props.sidebar.workspaceSessionGroups]);
+  }, [props.selectedSessionId, props.sidebar.workspaceSessionGroups, props.surface?.readOnlyChildSessions]);
 
   const returnFromChild = useCallback(() => {
     if (!parentSessionLink) return;

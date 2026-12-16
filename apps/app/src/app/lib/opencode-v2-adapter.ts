@@ -2425,7 +2425,7 @@ export function setV2ExternalEngine(engine: V2ExternalEngine | null) {
   externalEngine = engine;
 }
 
-function isCloudEngineBaseUrl(baseUrl: string): boolean {
+export function isCloudEngineBaseUrl(baseUrl: string): boolean {
   return externalEngine?.matches(baseUrl) ?? false;
 }
 
@@ -3632,7 +3632,7 @@ export function createClientV2(
   const fetchRunningJobs = async (sessionId?: string, options?: RequestOptions): Promise<FieldsResult<WorkspaceRunningJob[]>> => {
     const query = new URLSearchParams({ status: "running" });
     if (sessionId !== undefined) query.set("sessionID", sessionId);
-    if (directory) query.set("location[directory]", directory);
+    if (directory && !cloudEngine) query.set("location[directory]", directory);
     const result = await request("GET", `/api/experimental/job?${query}`, undefined, options?.signal);
     if (!result.response.ok) return failedResult(result);
     if (!Array.isArray(responseData(result.payload))) return failedResult({ ...result, payload: { name: "InvalidV2JobListResponse" } });
@@ -3651,7 +3651,19 @@ export function createClientV2(
   const cancelRunningJob = async (sessionId: string, jobId: string): Promise<FieldsResult<void>> => {
     const current = await listRunningJobs(sessionId);
     if (current.data === undefined) return current;
-    if (!current.data.some(job => job.id === jobId)) throw new Error("This job is no longer running in this conversation.");
+    const job = current.data.find(job => job.id === jobId);
+    if (!job) throw new Error("This job is no longer running in this conversation.");
+    if (cloudEngine) {
+      if (job.kind !== "subagent") return unsupportedResult(baseUrl, "job.cancel");
+      const children = await session.children({ sessionID: sessionId });
+      if (children.data === undefined) return children;
+      if (!children.data.some(child => child.id === job.childSessionId && child.id !== sessionId)) {
+        throw new Error("This task is no longer part of this conversation.");
+      }
+      const result = await session.abort({ sessionID: job.childSessionId });
+      if (result.data === undefined) return result;
+      return { ...result, data: undefined };
+    }
     return mutation(request("POST", `/api/experimental/job/${encodeURIComponent(jobId)}/cancel${locationQuery}`));
   };
 
