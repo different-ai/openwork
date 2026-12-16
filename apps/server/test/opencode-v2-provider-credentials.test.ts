@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -19,10 +19,23 @@ async function fixture(run: (proxy: (method: string, path: string, body?: unknow
     approval: { mode: "auto", timeoutMs: 1000 }, corsOrigins: [], workspaces: [workspace], authorizedRoots: [], readOnly: false,
     startedAt: Date.now(), tokenSource: "generated", hostTokenSource: "generated", logFormat: "json", logRequests: false,
   };
+  const previousData = process.env.XDG_DATA_HOME;
+  const authFile = join(root, "opencode", "auth.json");
+  await mkdir(join(root, "opencode"));
+  const saved = { type: "api", key: "fixture" };
+  const retained = { unknown: saved, unhealthy: saved, stuck: saved, ipr_team: saved, login: { type: "oauth" } };
+  await writeFile(authFile, JSON.stringify({ ...retained, missing: saved }));
+  process.env.XDG_DATA_HOME = root;
   const reads: string[] = [];
   const engine = await serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => {
     const url = new URL(request.url);
     reads.push(`${request.method} ${url.pathname}`);
+    if (url.pathname.startsWith("/auth/")) {
+      assert.equal(request.method, "DELETE");
+      assert.equal(request.headers.get("authorization"), `Basic ${Buffer.from("opencode:legacy").toString("base64")}`);
+      if (url.pathname === "/auth/missing") await writeFile(authFile, JSON.stringify(retained));
+      return Response.json(true);
+    }
     assert.equal(url.searchParams.get("location[directory]"), directory);
     assert.equal(request.headers.get("authorization"), `Basic ${Buffer.from("opencode:engine-secret").toString("base64")}`);
     if (url.pathname === "/api/integration/claude-agent") return Response.json({ data: {
@@ -39,6 +52,10 @@ async function fixture(run: (proxy: (method: string, path: string, body?: unknow
         { type: "env", id: "OPENAI_API_KEY", method: "key" },
       ],
     } });
+    if (/^\/api\/integration\/(missing|unknown|stuck|ipr_team|login)$/.test(url.pathname)) {
+      return new Response(null, { status: 404 });
+    }
+    if (url.pathname === "/api/integration/unhealthy") return new Response(null, { status: 503 });
     if (url.pathname === "/api/integration/other") return Response.json({ data: { id: "openai", connections: [] } });
     if (url.pathname === "/api/credential") return Response.json({ secret: "must-not-reach-the-renderer" });
     if (url.pathname === "/api/integration/claude-agent/connect/external") {
@@ -47,17 +64,32 @@ async function fixture(run: (proxy: (method: string, path: string, body?: unknow
     }
     return new Response(null, { status: 204 });
   } });
+  const skipped = ["missing", "unhealthy", "stuck", "ipr_team", "login"];
   const proxy = (method: string, path: string, body?: unknown, actor: Actor = { type: "host" }) => {
     const url = new URL(`http://openwork.test/workspace/ws_test/opencode2${path}?location[directory]=/untrusted`);
     return proxyOpencodeV2Request({
+      providerMirror: {
+        status: () => ({
+          engineOrigin: "manual", engineForced: false, forceUpgradePending: false, v2Only: false,
+          enabled: true, chatRouting: true, liveProviderSync: false, running: true, catalogModelIds: [],
+          mirroredProviderIds: [], skippedProviderIds: skipped,
+          skippedProviders: skipped.map(id => ({ id, reason: "metadata" })),
+        }),
+        refreshProviders: async () => { reads.push("refresh"); },
+      },
       actor, config, workspace, url, proxyPath: `/opencode2${path}`,
       request: new Request(url, { method, headers: { authorization: "Bearer renderer-token", "content-type": "application/json" },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }) }),
       connection: { url: `http://127.0.0.1:${engine.port}`, username: "opencode", password: "engine-secret" },
     });
   };
+  config.externalOpencode = false;
+  config.opencodeBaseUrl = `http://127.0.0.1:${engine.port}`;
+  config.opencodeUsername = "opencode";
+  config.opencodePassword = "legacy";
   try { await run(proxy, reads); }
   finally {
+    if (previousData === undefined) delete process.env.XDG_DATA_HOME; else process.env.XDG_DATA_HOME = previousData;
     await engine.stop();
     if (previous === undefined) delete process.env.OPENWORK_RUNTIME_DB; else process.env.OPENWORK_RUNTIME_DB = previous;
     await rm(root, { recursive: true, force: true });
@@ -122,5 +154,34 @@ test("a workspace owner can disconnect only the selected integration's saved key
     assert.deepEqual(reads, ["GET /api/integration/openai", "DELETE /api/credential/cred_key", "DELETE /api/credential/cred_account"]);
     await assert.rejects(proxy("DELETE", "/api/integration/other/connections"), { code: "invalid_engine_response" });
     assert.equal(reads.at(-1), "GET /api/integration/other");
+  });
+});
+
+test("disconnect removes a skipped local key missing from the native catalog and refreshes the list", async () => {
+  await fixture(async (proxy, reads) => {
+    const path = "/api/integration/missing/connections";
+    await assert.rejects(proxy("DELETE", path, undefined, { type: "remote", scope: "collaborator" }), { code: "forbidden" });
+    const result = await proxy("DELETE", path);
+    assert.equal(result.status, 204);
+    assert.deepEqual(reads, ["GET /api/integration/missing", "DELETE /auth/missing", "refresh"]);
+    await assert.rejects(proxy("DELETE", path), { code: "provider_unavailable", status: 404 });
+    assert.equal(reads.filter(read => read.startsWith("DELETE")).length, 1);
+  });
+});
+
+test("missing metadata cannot remove organization credentials, OAuth logins or unrelated saved keys", async () => {
+  await fixture(async (proxy, reads) => {
+    for (const id of ["unknown", "ipr_team", "login"]) {
+      await assert.rejects(proxy("DELETE", `/api/integration/${id}/connections`), { status: 404 });
+    }
+    await assert.rejects(proxy("DELETE", "/api/integration/unhealthy/connections"), { status: 503 });
+    assert.equal(reads.some(read => read.startsWith("DELETE") || read === "refresh"), false);
+  });
+});
+
+test("a successful response cannot hide a local key that was not removed", async () => {
+  await fixture(async (proxy, reads) => {
+    await assert.rejects(proxy("DELETE", "/api/integration/stuck/connections"), { code: "provider_disconnect_failed" });
+    assert.deepEqual(reads, ["GET /api/integration/stuck", "DELETE /auth/stuck"]);
   });
 });

@@ -1,10 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { opencodeDataDirs, resolveGlobalOpencodeConfigPath } from "@openwork/paths";
+import { ApiError } from "./errors.js";
 import { readJsoncFile } from "./jsonc.js";
 import { ORGANIZATION_PROVIDER_ID } from "./organization-provider-gate.js";
 import { loopbackFetch } from "./server-fetch.js";
 import type { ServerConfig } from "./types.js";
+import { hasExternalOpencode } from "./workspaces.js";
 
 type EngineV1Connection = Pick<ServerConfig, "opencodeBaseUrl" | "opencodeUsername" | "opencodePassword">;
 
@@ -61,6 +63,32 @@ export async function readUserConfigProviders(path = resolveGlobalOpencodeConfig
 
 export async function readLocalProviderApiKeys(path?: string): Promise<Map<string, string>> {
   return (await readLocalProviderAuth(path)).apiKeys;
+}
+
+function localEngineHeaders(config: EngineV1Connection) {
+  return { Authorization: `Basic ${Buffer.from(`${config.opencodeUsername}:${config.opencodePassword}`).toString("base64")}` };
+}
+
+// A key can outlive the provider definition that would give it a native integration.
+export async function removeSkippedLocalKey(
+  config: ServerConfig,
+  id: string,
+  skipped: readonly EngineV2SkippedProvider[] | undefined,
+): Promise<boolean> {
+  if (!config.opencodeBaseUrl || hasExternalOpencode(config) || ORGANIZATION_PROVIDER_ID.test(id)) return false;
+  if (!id || id === "." || id === ".." || id.includes("/")) return false;
+  if (!skipped?.some(provider => provider.id === id && provider.reason === "metadata")) return false;
+  if (!(await readLocalProviderApiKeys()).has(id)) return false;
+
+  const url = new URL(`/auth/${encodeURIComponent(id)}`, config.opencodeBaseUrl);
+  const response = await loopbackFetch(url, {
+    method: "DELETE", redirect: "error", signal: AbortSignal.timeout(10_000),
+    headers: localEngineHeaders(config),
+  });
+  if (!response.ok || (await readLocalProviderApiKeys()).has(id)) {
+    throw new ApiError(502, "provider_disconnect_failed", "The engine could not remove this provider credential");
+  }
+  return true;
 }
 
 type Normalized = { definition: Record<string, unknown> } | { reason: "metadata" };
@@ -191,9 +219,7 @@ export async function resolveLocalProviders(
   const url = new URL("/provider", config.opencodeBaseUrl);
   let value: unknown;
   try {
-    const response = await loopbackFetch(url.toString(), { headers: {
-      Authorization: `Basic ${Buffer.from(`${config.opencodeUsername}:${config.opencodePassword}`).toString("base64")}`,
-    }, signal: AbortSignal.timeout(10_000) });
+    const response = await loopbackFetch(url.toString(), { headers: localEngineHeaders(config), signal: AbortSignal.timeout(10_000) });
     if (!response.ok) throw new Error("Could not read locally connected provider metadata");
     value = await response.json();
   } catch (error) {
