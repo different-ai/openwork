@@ -101,7 +101,7 @@ test("the real worker waits for its session's native form across client reconnec
   assert.ok(prompt.status < 300)
   await until(() => offered.length > 0, "Model did not receive the turn")
   assert.ok(offered[0].includes("question"), "Native question tool must be advertised")
-  assert.deepEqual(offered[0].filter(name => !["question", "shell", "read", "write", "edit", "glob", "grep"].includes(name)), [],
+  assert.deepEqual(offered[0].filter(name => !["question", "run_script", "shell", "read", "write", "edit", "glob", "grep"].includes(name)), [],
     "Native tools other than question must not be exposed")
 
   const form = await until(async () => (await reopened(`${first}/form`)).body?.data?.[0], "No pending native form")

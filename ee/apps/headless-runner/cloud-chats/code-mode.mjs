@@ -80,8 +80,9 @@ export async function runCodeMode({ wasm, code, registry, context, timeoutMs = w
   let vm
   try {
     signal.throwIfAborted()
+    const readOnly = context.agent === "plan" || context.rootAgent === "plan"
     const tools = registry.list(scriptContext).filter(tool =>
-      supportedName.test(tool.name) && !internalNames.has(tool.name) && (context.agent !== "plan" || tool.effect === "read"))
+      supportedName.test(tool.name) && !internalNames.has(tool.name) && (!readOnly || tool.effect === "read"))
     vm = await QuickJS.create({ wasm, memoryLimit, maxStackSize: 128 * 1024,
       intrinsics: Intrinsics.EVAL | Intrinsics.JSON | Intrinsics.PROMISE | Intrinsics.MAP_SET | Intrinsics.TYPED_ARRAYS,
       wasi: () => ({ fd_write: () => 8 }),
@@ -169,13 +170,8 @@ export function codeModeTool({ wasm, registry, storage, approval, resolveContext
       const { rootID, rootAgent } = await resolveContext({ sessionID, agent, signal, origin: "code" })
       const mode = await approval(rootID)
       if (mode !== "ask" && mode !== "auto") throw new Error("Could not verify the chat’s approval settings.")
-      if (mode === "ask") {
-        if (code.length > 2_000 || /[\p{Cf}\p{Cs}\p{Cc}]/u.test(code.replace(/[\n\t]/g, ""))) {
-          throw new Error("The full script can’t be shown for approval. Use a shorter script with visible characters.")
-        }
-        signal.throwIfAborted()
-        await permission.assert({ sessionID: rootID, agent: rootAgent ?? agent, source: { type: "tool", messageID, id: callID }, action: scriptPermission,
-          resources: [code], metadata: { description: code } })
+      if (mode === "ask" && (code.length > 2_000 || /[\p{Cf}\p{Cs}\p{Cc}]/u.test(code.replace(/[\n\t]/g, "")))) {
+        throw new Error("The full script can’t be shown for approval. Use a shorter script with visible characters.")
       }
       signal.throwIfAborted()
       const key = `cloud-chat:script:${JSON.stringify([sessionID, messageID, callID])}`
@@ -183,6 +179,11 @@ export function codeModeTool({ wasm, registry, storage, approval, resolveContext
         if (await tx.get(key)) throw new Error("This script already started. Check the results before making further changes.")
         await tx.put(key, true)
       })
+      signal.throwIfAborted()
+      if (mode === "ask") {
+        await permission.assert({ sessionID: rootID, agent: rootAgent ?? agent, source: { type: "tool", messageID, id: callID }, action: scriptPermission,
+          resources: [code], metadata: { description: code } })
+      }
       signal.throwIfAborted()
       const text = await runCodeMode({ wasm, code, registry, context: { sessionID, rootID, rootAgent, messageID, callID, agent, signal } })
       return { content: [{ type: "text", text: text || "The script finished without returning a result." }] }
