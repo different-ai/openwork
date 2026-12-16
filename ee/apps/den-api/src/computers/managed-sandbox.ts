@@ -43,7 +43,7 @@ export type ManagedSandboxOptions = {
   provider: SandboxProvider
   blobs: WorkspaceBlobs
   scope: string
-  createToolHost(deps: { provider: SandboxProvider; acquire(): Promise<SandboxHandle>; cwd: string }): ToolHost
+  createToolHost(deps: { provider: SandboxProvider; acquire(): Promise<SandboxHandle>; cwd: string; onJobFinished(): Promise<void> }): ToolHost
   isToolFailure(error: unknown): boolean
   limits?: WorkspaceLimits
 }
@@ -302,7 +302,19 @@ export function createManagedSandbox(options: ManagedSandboxOptions) {
         if (signal.aborted) throw canceled()
         let result: ToolHostResult
         try {
-          const host = options.createToolHost({ provider, acquire: async () => handle, cwd: MANAGED_FOLDER })
+          const host = options.createToolHost({
+            provider, acquire: async () => handle, cwd: MANAGED_FOLDER,
+            onJobFinished: () => serialize(workspace, async () => {
+              if ((await provider.inspect(handle)).state !== "running") return
+              const latest = await readManifest(workspace)
+              const { files } = withBlocks(provider, ["files"], "The Cloud sandbox")
+              const generation = new TextDecoder().decode(await files.read(handle, marker, transferTimeout))
+              if (generation !== String(latest?.generation ?? 0)) return
+              unsaved.add(workspace)
+              await flush(handle, workspace, latest)
+              unsaved.delete(workspace)
+            }),
+          })
           result = await host.execute(call.tool, call.input, { sessionID: "", signal })
         } catch (error) {
           if (options.isToolFailure(error) && error instanceof Error) throw new ManagedSandboxFailure(409, "tool_failed", error.message.slice(0, 300))

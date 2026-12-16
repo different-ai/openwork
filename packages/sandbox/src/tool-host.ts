@@ -2,7 +2,7 @@ import type { SandboxHandle, SandboxProvider } from "./index.js";
 import { z } from "zod";
 import { directoryCommand } from "./tool-directory.js";
 import { searchCommand } from "./tool-search.js";
-import { backgroundHelp, backgroundShellCommand } from "./shell.js";
+import { backgroundHelp, backgroundProbe, backgroundShellCommand } from "./shell.js";
 
 export const SANDBOX_TOOL_NAMES: readonly ["shell", "read", "write", "edit", "glob", "grep"] = ["shell", "read", "write", "edit", "glob", "grep"];
 export type SandboxToolName = typeof SANDBOX_TOOL_NAMES[number];
@@ -58,7 +58,27 @@ export type SandboxToolHostDependencies = {
   provider: SandboxProvider;
   acquire(): Promise<SandboxHandle>;
   cwd: string;
+  onJobFinished?(): Promise<void>;
 };
+
+async function keepGuestActiveUntilJobEnds({ provider, onJobFinished }: SandboxToolHostDependencies, handle: SandboxHandle, command: string) {
+  const run = provider.blocks?.run;
+  if (!run) return;
+  let failures = 0;
+  for (let interval = 5_000; ; interval = 30_000) {
+    await new Promise<void>(resolve => setTimeout(resolve, interval).unref());
+    try {
+      if ((await provider.inspect(handle)).state !== "running") return;
+      const probe = await run(handle, { command, shell: "sh", timeoutMs: 10_000 });
+      if (probe.exitCode !== 0) break;
+      await provider.blocks?.activity?.(handle, { timeoutMs: 10_000 });
+      failures = 0;
+    } catch {
+      if (++failures >= 3) return;
+    }
+  }
+  await onJobFinished?.();
+}
 
 export class SandboxToolError extends Error {}
 
@@ -126,6 +146,8 @@ export function createSandboxToolHost(dependencies: SandboxToolHostDependencies)
         if (!run) throw new Error("Sandbox run unavailable.");
         const command = args.background ? backgroundShellCommand(args.command) : args.command;
         const completed = await run(handle, { command, shell: "sh", cwd: args.cwd ?? cwd, timeoutMs: args.timeoutMs ?? opts.timeoutMs });
+        const probe = completed.exitCode === 0 && backgroundProbe(command, completed.stdout);
+        if (probe) void keepGuestActiveUntilJobEnds(dependencies, handle, probe).catch(() => undefined);
         result = bounded(`${completed.stdout}${completed.stderr ? `\n[stderr]\n${completed.stderr}` : ""}`, completed.exitCode);
       } else if (name === "read") {
         const args = sandboxToolSchemas.read.parse(parsed);

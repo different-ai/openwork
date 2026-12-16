@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { mkdtemp, readFile, readdir, realpath } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { test } from "node:test"
 import { startLocalCloud } from "./local.mjs"
 import { chats, managedChats, requireStatus } from "./managed-chat.mjs"
@@ -119,9 +120,15 @@ test("the managed Cloud sandbox starts on demand and its files outlive the guest
   const job = await first.turn("run in background in /shared: sleep 2; printf 'frame done' > frame.txt; exit 7", selected.revision)
   const directory = job.calls[0].output?.match(/\/tmp\/openwork-job\.[a-zA-Z0-9]+/)?.[0]
   assert.ok(directory, "The shell must return a guest job directory")
-  const finished = await first.turn(`run in /shared: sleep 3; cat ${directory}/exit`, selected.revision)
+  // No second shell call: a foreground shell would save the file itself.
+  let frame = await first.file("frame.txt", selected.revision)
+  for (let attempt = 0; frame.status === 409 && attempt < 30; attempt++) {
+    await delay(500, undefined, { signal: t.signal })
+    frame = await first.file("frame.txt", selected.revision)
+  }
+  assert.equal(requireStatus(frame, 200, "read the completed background output").content, "frame done")
+  const finished = await first.turn(`run in /shared: cat ${directory}/exit`, selected.revision)
   assert.equal(finished.calls[0].output.trim(), "7")
-  assert.equal(requireStatus(await first.file("frame.txt", selected.revision), 200, "read the completed background output").content, "frame done")
   requireStatus(await request("DELETE", `${chats}/engine/opencode2/api/session/${first.sessionId}`), 204, "delete the first chat")
   requireStatus(await first.file(notePath, selected.revision), 404, "the deleted chat cannot read the workspace")
   assert.deepEqual(requireStatus(await second.file(notePath, secondSelection.revision), 200, "the second chat keeps the file"), { path: notePath, content: note })

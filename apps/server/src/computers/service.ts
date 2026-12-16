@@ -28,9 +28,9 @@ type LocalComputerOptions = {
 type ListedSelection = { binding: ComputerBinding; message: string; code: null } | { binding: null; message: string; code: PickerUnavailableCode };
 type SelectionResult = { selected: boolean; message: string };
 
-function prepare(tool: SandboxToolName, input: unknown, folder: string) {
+function prepare(tool: SandboxToolName, input: unknown, folder: string, phase: "approve" | "execute") {
   try {
-    const translated = translateComputerInput(tool, input, folder);
+    const translated = translateComputerInput(tool, input, folder, phase);
     return computerToolCallSchema.parse({ tool, input: translated });
   } catch (error) {
     if (error instanceof ZodError) throw new Error("That request can't run on the other computer. Check the command, path, or search pattern. Nothing ran.");
@@ -138,7 +138,7 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
     permissions(binding: ComputerBinding, name: string, input: unknown) {
       const tool = routedComputerTool(name);
       if (!tool) throw new Error(`This chat runs on ${binding.label}. That tool only works on this computer.`);
-      const call = prepare(tool, input, binding.folder);
+      const call = prepare(tool, input, binding.folder, "approve");
       const requests = computerPermissionRequests(tool, call.input);
       return { bindingId: bindingApprovalId(binding), label: binding.label, requests };
     },
@@ -151,7 +151,7 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
       const binding = await getApprovedBinding();
       const tool = routedComputerTool(name);
       if (!tool) throw new Error(`This chat runs on ${binding.label}. That tool only works on this computer.`);
-      const call = prepare(tool, input, binding.folder);
+      const call = prepare(tool, input, binding.folder, "execute");
       let result: SandboxToolResult;
       if (binding.provider === LOCAL_SANDBOX_PROVIDER) {
         if (!local?.sandbox) throw new Error(localSandboxUnavailable);

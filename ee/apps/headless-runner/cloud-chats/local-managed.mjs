@@ -12,7 +12,7 @@ export async function startLocalManagedSandbox({ root, scope, officeTools = fals
   const sdk = await loadSandboxImageSdk()
   const office = officeTools ? await prepareOfficeTools() : null
   const image = office?.image ?? await prepareSandboxGuestImage(sdk)
-  const guests = createMicrosandboxProvider({ image, network: { egress: "none" } })
+  const guests = createMicrosandboxProvider({ image, network: { egress: "all" } })
   const created = []
   const provider = {
     ...guests,

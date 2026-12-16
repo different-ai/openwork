@@ -19,11 +19,11 @@ function guestPath(value: string, folder: string) {
   return computerFolderSchema.parse(posix.resolve(folder, value));
 }
 
-export function translateComputerInput(tool: SandboxToolName, value: unknown, folder: string) {
+export function translateComputerInput(tool: SandboxToolName, value: unknown, folder: string, phase: "approve" | "execute" = "execute") {
   switch (tool) {
     case "shell": {
       const { command, workdir, timeout, background } = native.shell.parse(value);
-      return computerToolSchemas.shell.parse({ command: background ? backgroundShellCommand(command) : command, cwd: guestPath(workdir ?? folder, folder), timeoutMs: Math.min(timeout || 120_000, 120_000) });
+      return computerToolSchemas.shell.parse({ command: background && phase === "execute" ? backgroundShellCommand(command) : command, cwd: guestPath(workdir ?? folder, folder), timeoutMs: Math.min(timeout || 120_000, 120_000) });
     }
     case "read": {
       const args = native.read.parse(value);
