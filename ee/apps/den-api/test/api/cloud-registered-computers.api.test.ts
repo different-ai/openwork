@@ -26,6 +26,9 @@ const runnerAccess = "/v1/computer-runners/access"
 const pending = "/v1/computer-runners/commands"
 const claimPath = (id: string) => `/v1/computer-commands/${id}/claim`
 const completePath = (id: string) => `/v1/computer-commands/${id}/complete`
+const sendFile = (token: string, id: string, bytes: Uint8Array<ArrayBuffer>) => den.app.request(`/v1/computer-commands/${id}/file`, {
+  method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/octet-stream" }, body: bytes,
+})
 const sourceFollowPath = (id: string) => `/v1/computer-sources/commands/${id}?waitMs=0`
 const folder = "/fixture-notes"
 const sessionId = `ses_${randomBytes(16).toString("hex")}`
@@ -236,6 +239,7 @@ test("a regular member dispatches once through Den; only the target runner can c
   ok(await other.request("POST", completePath(id), completion), 404)
   ok(await target.request("GET", sourceFollowPath(id)), 404)
   const { assignment } = computerCommandClaimResponseSchema.parse(ok(await target.request("POST", claimPath(id))))
+  assert.equal((await sendFile(target.token, id, new Uint8Array([1]))).status, 409)
   ok(await target.request("POST", completePath(id), completion))
   assert.deepEqual(ok(await request), { output: "/shared/marker.txt: registered runner fixture marker", truncated: false })
   assert.equal(assignment.source.id, CLOUD_CHAT_SOURCE_ID)
@@ -245,6 +249,37 @@ test("a regular member dispatches once through Den; only the target runner can c
   assert.deepEqual(await commandRows(), [{ id, status: "done", source: CLOUD_CHAT_SOURCE_ID, actor: member.userId, organization: orgId }])
   assert.deepEqual(await db.$primary.select({ id: RemoteDeviceTable.id }).from(RemoteDeviceTable)
     .where(eq(RemoteDeviceTable.id, normalizeDenTypeId("remoteDevice", CLOUD_CHAT_SOURCE_ID))), [])
+})
+
+test("a Desktop preview accepts bytes only once from the claiming runner and never stores them as tool output", async () => {
+  const { readDesktopFile } = await import("../../src/computers/cloud-chat-dispatch.js")
+  const { takeComputerFile } = await import("../../src/remote-sessions/work-signal.js")
+  const actor = { organizationId: normalizeDenTypeId("organization", orgId), memberId: normalizeDenTypeId("member", member.memberId), userId: normalizeDenTypeId("user", member.userId) }
+  await report({ ...cloudGrant, folders: ["/shared"], writableFolders: ["/shared"] })
+  const folder = await bindingFolder()
+  const open = () => readDesktopFile(actor, target.id, folder, "/shared/sample.gif", AbortSignal.timeout(15_000))
+  const bytes = new Uint8Array([0, 255, 128, 9])
+  const request = open()
+  const id = await takePending()
+  assert.equal((await sendFile(target.token, id, bytes)).status, 409)
+  const { assignment } = computerCommandClaimResponseSchema.parse(ok(await target.request("POST", claimPath(id))))
+  assert.equal(assignment.call, undefined)
+  assert.deepEqual(assignment.action, { type: "read", path: "/shared/sample.gif", preview: true })
+  assert.equal((await sendFile(other.token, id, bytes)).status, 404)
+  ok(await target.request("POST", completePath(id), completion), 409)
+  assert.equal((await sendFile(target.token, id, bytes)).status, 200)
+  assert.deepEqual(await request, bytes)
+  assert.equal((await sendFile(target.token, id, bytes)).status, 409)
+  assert.ok(!await takeComputerFile(id))
+  const [row] = await db.$primary.select({ output: ComputerCommandTable.output }).from(ComputerCommandTable)
+    .where(eq(ComputerCommandTable.id, normalizeDenTypeId("computerCommand", id)))
+  assert.equal(row.output, null)
+  const changed = assert.rejects(open(), { status: 409, code: "binding_changed" })
+  const next = await takePending()
+  ok(await target.request("POST", claimPath(next)))
+  await report(cloudGrant)
+  assert.equal((await sendFile(target.token, next, bytes)).status, 200)
+  await changed
 })
 
 test("revoking Cloud chat access after enqueue prevents pickup and blocks later dispatches", async () => {

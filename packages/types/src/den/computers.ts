@@ -105,7 +105,7 @@ export const computerActionSchema = z.discriminatedUnion("type", [
     cwd: computerFolderSchema.optional(),
     timeoutMs: z.number().int().min(1).max(120_000).optional(),
   }),
-  z.object({ type: z.literal("read"), path: computerFolderSchema }),
+  z.object({ type: z.literal("read"), path: computerFolderSchema, preview: z.literal(true).optional() }),
   z.object({ type: z.literal("write"), path: computerFolderSchema }),
   z.object({ type: z.literal("list"), path: computerFolderSchema.optional() }),
   z.object({ type: z.literal("search"), path: computerFolderSchema.optional() }),
@@ -254,6 +254,7 @@ export type ComputerAuthorizeResponse = z.infer<typeof computerAuthorizeResponse
 export const COMPUTER_COMMAND_STATUSES = ["pending", "claimed", "done", "failed", "refused", "expired"] as const
 export type ComputerCommandStatus = (typeof COMPUTER_COMMAND_STATUSES)[number]
 export const COMPUTER_OUTPUT_MAX_BYTES = 32_000
+export const COMPUTER_FILE_MAX_BYTES = 12 * 1024 * 1024
 export const COMPUTER_COMMAND_PICKUP_MS = 30_000
 export const COMPUTER_COMMAND_RETENTION_MS = 15 * 60_000
 

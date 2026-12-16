@@ -57,6 +57,28 @@ type PubSubState = {
 let pubSub: PubSubState | null = null
 let configuredRedisUrl: string | null = null
 
+const localFiles = new Map<string, Uint8Array>()
+const fileLifetimeSeconds = 60
+
+export async function deliverComputerFile(commandId: string, bytes: Uint8Array) {
+  const key = `computer-file:v1:${commandId}`
+  if (pubSub) {
+    await pubSub.pub.set(key, Buffer.from(bytes), "EX", fileLifetimeSeconds)
+    return
+  }
+  if (localFiles.size >= 8) throw new Error("Too many pending file transfers")
+  localFiles.set(key, bytes)
+  setTimeout(() => localFiles.delete(key), fileLifetimeSeconds * 1000).unref()
+}
+
+export async function takeComputerFile(commandId: string) {
+  const key = `computer-file:v1:${commandId}`
+  if (pubSub) return pubSub.pub.getdelBuffer(key)
+  const bytes = localFiles.get(key)
+  localFiles.delete(key)
+  return bytes
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }

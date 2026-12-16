@@ -6,6 +6,7 @@ import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { z } from "zod"
 import { withPrimaryReads } from "../read-routing.js"
 import type { CloudActor } from "../remote-sessions/cloud-actor.js"
+import { takeComputerFile } from "../remote-sessions/work-signal.js"
 import type * as ComputerService from "./service.js"
 import type { cloudChatSource } from "./cloud-chat-source.js"
 import { chatSandboxes } from "./chat-sandboxes.js"
@@ -110,6 +111,10 @@ const safeToolErrors = [
 
 function runnerFailure({ code, message }: Extract<ComputerExecution, { state: "failed" }>["error"]) {
   switch (code) {
+    case "file_too_large":
+      return failure(409, code, "This file is too large to open here. Files up to 12 MB can be opened.")
+    case "file_unreadable":
+      return failure(409, code, "Couldn’t read this file. Check that it still exists on the selected Computer.")
     case "tool_failed":
       return failure(409, code, safeToolErrors.find((safe) => safe === message)
         ?? "The sandbox tool could not finish this call. Check the requested file or tool input before trying again.")
@@ -130,16 +135,9 @@ function runnerFailure({ code, message }: Extract<ComputerExecution, { state: "f
 
 type ChatComputerResult = { output: string; truncated: boolean; exitCode?: number }
 
-function finish(result: ComputerExecution, root: string, scope: ComputerSandboxScope, tool: ComputerToolCall["tool"]): ChatComputerResult {
+function completedCommand(result: ComputerExecution) {
   switch (result.state) {
-    case "done": {
-      const output = publicOutput(result.output, root, scope)
-      return {
-        output: result.exitCode === 0 ? output : `Exited with code ${result.exitCode}.\n${output}`,
-        truncated: result.truncated,
-        ...(tool === "shell" ? { exitCode: result.exitCode } : {}),
-      }
-    }
+    case "done": return result
     case "refused": {
       const code = COMPUTER_REFUSAL_CODES.find((allowed) => allowed === result.code) ?? "computer_not_allowed"
       throw failure(403, code, refusal(code, { label: "The selected Computer" }).message)
@@ -155,7 +153,44 @@ function finish(result: ComputerExecution, root: string, scope: ComputerSandboxS
 export function createCloudChatDispatch(services: Services) {
   const callerFor = (actor: CloudActor) => ({ ...actor, source: services.cloudChatSource(actor.memberId) })
   const list = (caller: ComputerService.ComputerCaller) => withPrimaryReads(() => services.listComputers(caller))
+  async function desktop(caller: ComputerService.ComputerCaller, computerId: string, folder: string) {
+    const { computers } = await list(caller)
+    const computer = computers.find(({ id }) => id === computerId)
+    const match = computer ? eligibleComputer(caller, computer) : null
+    if (!match) throw failure(403, "computer_not_allowed", "The selected Computer is not authorized for Cloud chats.")
+    if (match.entry.folder !== folder) throw failure(409, "binding_changed", "The shared folder changed. Select the Computer again.")
+    return match
+  }
+  async function runDesktop(actor: CloudActor, computerId: string, folder: string, call: ComputerToolCall, signal?: AbortSignal, preview = false) {
+    const caller = callerFor(actor)
+    const match = await desktop(caller, computerId, folder)
+    if (!match.entry.online) throw failure(409, "computer_offline", "The selected Computer is offline.")
+    if (preview && match.root !== shared) throw failure(409, "desktop_update_required", "Update OpenWork on the selected Computer and select it again.")
+    const translated = translateCall(match.root, match.scope, call)
+    if (signal?.aborted) throw failure(409, "computer_canceled", "The Computer call was canceled before it was sent.")
+    const result = await services.runComputerTool(caller, computerId, translated, 20_000, signal, match.scope, preview).catch(() => { throw unknownOutcome() })
+    if (!("state" in result)) {
+      if (result.error === "binding_changed") throw failure(409, "binding_changed", "The shared folder changed. Select the Computer again.")
+      throw failure(403, "computer_not_allowed", "The selected Computer is no longer authorized for Cloud chats.")
+    }
+    if (result.state !== "running") return { result, match }
+    if (signal?.aborted) throw unknownOutcome()
+    const completed = await services.followComputerCommand(caller, result.id, 240_000, signal).catch(() => { throw unknownOutcome() })
+    if (!completed) throw unknownOutcome()
+    return { result: completed, match }
+  }
   return {
+    async readDesktopFile(actor: CloudActor, computerId: string, folder: string, path: string, signal: AbortSignal) {
+      if (!insideSharedFolder(path, [shared])) throw failure(403, "folder_not_shared", "Use a path inside /shared.")
+      const { result } = await runDesktop(actor, computerId, folder, { tool: "read", input: { path } }, signal, true)
+      if (result.state === "failed" && result.error.code === "unsupported_request") {
+        throw failure(409, "desktop_update_required", "Update OpenWork on the selected Computer to open this file.")
+      }
+      const bytes = await takeComputerFile(completedCommand(result).id)
+      if (!bytes) throw failure(409, "file_unreadable", "The file transfer expired. Open the file again.")
+      await desktop(callerFor(actor), computerId, folder)
+      return new Uint8Array(bytes)
+    },
     async listChatComputers(actor: CloudActor, includeSandboxes = true) {
       const { computers } = await list(callerFor(actor))
       const sandboxes = includeSandboxes ? await services.sandboxes?.entries(actor) ?? [] : []
@@ -182,25 +217,14 @@ export function createCloudChatDispatch(services: Services) {
         }
         return managed.execute({ workspace: managedWorkspace(actor), call, signal })
       }
-      const caller = callerFor(actor)
-      const { computers } = await list(caller)
-      const computer = computers.find(({ id }) => id === computerId)
-      const match = computer ? eligibleComputer(actor, computer) : null
-      if (!match) throw failure(403, "computer_not_allowed", "The selected Computer is not authorized for Cloud chats.")
-      if (match.entry.folder !== folder) throw failure(409, "binding_changed", "The shared folder changed. Select the Computer again.")
-      if (!match.entry.online) throw failure(409, "computer_offline", "The selected Computer is offline.")
-      const translated = translateCall(match.root, match.scope, call)
-      if (signal?.aborted) throw failure(409, "computer_canceled", "The Computer call was canceled before it was sent.")
-      const result = await services.runComputerTool(caller, computerId, translated, 20_000, signal, match.scope).catch(() => { throw unknownOutcome() })
-      if (!("state" in result)) {
-        if (result.error === "binding_changed") throw failure(409, "binding_changed", "The shared folder changed. Select the Computer again.")
-        throw failure(403, "computer_not_allowed", "The selected Computer is no longer authorized for Cloud chats.")
+      const { result, match } = await runDesktop(actor, computerId, folder, call, signal)
+      const done = completedCommand(result)
+      const output = publicOutput(done.output, match.root, match.scope)
+      return {
+        output: done.exitCode === 0 ? output : `Exited with code ${done.exitCode}.\n${output}`,
+        truncated: done.truncated,
+        ...(call.tool === "shell" ? { exitCode: done.exitCode } : {}),
       }
-      if (result.state !== "running") return finish(result, match.root, match.scope, call.tool)
-      if (signal?.aborted) throw unknownOutcome()
-      const completed = await services.followComputerCommand(caller, result.id, 240_000, signal).catch(() => { throw unknownOutcome() })
-      if (!completed) throw unknownOutcome()
-      return finish(completed, match.root, match.scope, call.tool)
     },
   }
 }
@@ -216,4 +240,8 @@ export async function listChatComputers(actor: CloudActor, includeSandboxes = tr
 
 export async function dispatchChatComputer(actor: CloudActor, input: unknown, signal?: AbortSignal) {
   return (await productionDispatch()).dispatchChatComputer(actor, input, signal)
+}
+
+export async function readDesktopFile(actor: CloudActor, computerId: string, folder: string, path: string, signal: AbortSignal) {
+  return (await productionDispatch()).readDesktopFile(actor, computerId, folder, path, signal)
 }

@@ -8,9 +8,10 @@ import {
   cloudChatSessionIdSchema,
 } from "@openwork/types/den/remote-sessions"
 import type { Hono } from "hono"
+import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
-import { managedWorkspace } from "../../computers/cloud-chat-dispatch.js"
+import { ChatComputerFailure, managedWorkspace, readDesktopFile } from "../../computers/cloud-chat-dispatch.js"
 import { chatSandboxes } from "../../computers/chat-sandboxes.js"
 import { MANAGED_COMPUTER_ID, MANAGED_FILE_OPEN_LIMIT, ManagedSandboxFailure, configuredManagedSandbox } from "../../computers/managed-sandbox.js"
 import { requireFeature } from "../../features.js"
@@ -78,7 +79,7 @@ async function run(context: OrganizationContext | undefined, path: string, schem
   return "data" in result ? json(result.data, 200) : result.refused
 }
 
-async function fileBytes(context: OrganizationContext | undefined, sessionId: string, body: unknown, signal: AbortSignal) {
+async function fileBytes(context: OrganizationContext | undefined, sessionId: string, body: z.infer<typeof cloudChatSharedFileRequestSchema>, signal: AbortSignal) {
   const located = await ask(context, `/binding/${encodeURIComponent(sessionId)}/file/target`, fileTargetSchema, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -87,7 +88,8 @@ async function fileBytes(context: OrganizationContext | undefined, sessionId: st
   })
   if (!context || "refused" in located) return "refused" in located ? located.refused : json({ error: "organization_not_found" }, 404)
   const { computerId, path } = located.data
-  if (computerId !== MANAGED_COMPUTER_ID && !cloudChatSandboxIdSchema.safeParse(computerId).success) {
+  const desktop = isDenTypeId("remoteDevice", computerId)
+  if (!desktop && computerId !== MANAGED_COMPUTER_ID && !cloudChatSandboxIdSchema.safeParse(computerId).success) {
     return json({ error: "file_bytes_unsupported", message: "This file type can’t be opened from this computer yet." }, 409)
   }
   const { organization, currentMember } = context
@@ -95,8 +97,21 @@ async function fileBytes(context: OrganizationContext | undefined, sessionId: st
   try {
     const managed = computerId === MANAGED_COMPUTER_ID ? configuredManagedSandbox() : null
     if (!managed && computerId === MANAGED_COMPUTER_ID) return json({ error: "computer_not_allowed", message: "The selected Computer is not authorized for Cloud chats." }, 403)
-    const bytes = managed ? await managed.readFile({ workspace: managedWorkspace(actor), path })
-      : await chatSandboxes.readFile(actor, computerId, path, signal)
+    let bytes: Uint8Array<ArrayBuffer>
+    if (desktop) {
+      const binding = () => ask(context, `/binding/${encodeURIComponent(sessionId)}`, cloudChatBindingSchema, { signal })
+      const current = await binding()
+      if ("refused" in current) return current.refused
+      const changed = () => json({ error: "binding_changed", message: "The Computer selection changed. Refresh and try again." }, 409)
+      if (current.data.computerId !== computerId || current.data.revision !== body.revision || !current.data.folder) return changed()
+      bytes = await readDesktopFile(actor, computerId, current.data.folder, path, signal)
+      const latest = await binding()
+      if ("refused" in latest) return latest.refused
+      if (latest.data.computerId !== computerId || latest.data.revision !== body.revision || latest.data.folder !== current.data.folder) return changed()
+    } else {
+      bytes = managed ? await managed.readFile({ workspace: managedWorkspace(actor), path })
+        : await chatSandboxes.readFile(actor, computerId, path, signal)
+    }
     return new Response(bytes, { status: 200, headers: {
       "Cache-Control": "no-store",
       "Content-Type": skillFileMimeType(path, false),
@@ -106,7 +121,7 @@ async function fileBytes(context: OrganizationContext | undefined, sessionId: st
     } })
   } catch (error) {
     if (signal.aborted) throw error
-    if (error instanceof ManagedSandboxFailure && (error.status === 403 || error.status === 409)) {
+    if ((error instanceof ManagedSandboxFailure || error instanceof ChatComputerFailure) && (error.status === 403 || error.status === 409)) {
       return json({ error: error.code, message: error.message }, error.status)
     }
     return unavailable()
@@ -172,7 +187,7 @@ export function registerCloudComputerRoutes<T extends { Variables: Partial<Organ
     "/v1/cloud/chats/:sessionId/computer/file/bytes",
     describeMemberRoute({
       tags: ["Cloud"], summary: "Download a file from the Cloud chat's selected Computer", "x-mcp": false,
-      description: `Returns the bytes of one file, up to ${fileOpenMegabytes} MB, from the folder shared with this chat so the member can preview or save it. Pass the current selection’s revision. Only the Cloud sandbox serves bytes; other Computers answer 409.`,
+      description: `Returns one file up to ${fileOpenMegabytes} MB from the selected Cloud or Desktop sandbox for preview or download. Pass the current selection’s revision.`,
       responses: {
         200: binaryResponse("The file bytes, with a content type chosen from the file name. This response is not cached.", ["application/octet-stream"]),
         ...commonResponses,

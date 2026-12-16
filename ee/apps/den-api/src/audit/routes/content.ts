@@ -55,7 +55,7 @@ export const contentAuditRoutes: readonly AuditRouteDeclaration[] = [
   member("GET", "/v1/cloud/chats/:sessionId/computer", "tenant_read", "cloud_chat.computer.read", "computer.access", "remote_session", "sessionId"),
   member("PUT", "/v1/cloud/chats/:sessionId/computer", "tenant_change", "cloud_chat.computer.select", "computer.access", "remote_session", "sessionId"),
   member("POST", "/v1/cloud/chats/:sessionId/computer/file", "tenant_access", "cloud_chat.computer.file.read", "computer.access", "remote_session", "sessionId", { notes: "Reads one text file from the folder shared with the member's own Cloud chat. Never capture the path or content." }),
-  member("POST", "/v1/cloud/chats/:sessionId/computer/file/bytes", "tenant_access", "cloud_chat.computer.file.download", "computer.access", "remote_session", "sessionId", { notes: "Reads one file's bytes from the Cloud sandbox of the member's own Cloud chat. Never capture the path or content." }),
+  member("POST", "/v1/cloud/chats/:sessionId/computer/file/bytes", "tenant_access", "cloud_chat.computer.file.download", "computer.access", "remote_session", "sessionId", { notes: "Reads one file from the selected sandbox of the member's own Cloud chat. Never capture the path or content." }),
   route("POST", "/v1/internal/cloud-chats/changed", "tenant_signal", "cloud_chat.changed", "remote_session.execution", "remote_session", null, "handler"),
   route("GET", "/v1/internal/cloud-chats/computers", "tenant_read", "cloud_chat.runner.list", "computer.access", "remote_device", null, "handler"),
   route("POST", "/v1/internal/cloud-chats/execute", "tenant_job", "cloud_chat.runner.execute", "computer.execution", "computer_command", null, "handler", { jobOutcome: "The Computer runner reports the outcome through POST /v1/computer-commands/:id/complete." }),
@@ -190,6 +190,7 @@ export const contentAuditRoutes: readonly AuditRouteDeclaration[] = [
   runner("GET", "/v1/computer-runners/commands", "tenant_signal", "computer.command.list", "computer.execution", "computer_command", null),
   runner("POST", "/v1/computer-commands/:id/claim", "tenant_change", "computer.command.claim", "computer.execution", "computer_command", "id", { notes: "Rechecks the policy; never snapshots command text or paths." }),
   runner("POST", "/v1/computer-commands/:id/complete", "tenant_change", "computer.command.complete", "computer.execution", "computer_command", "id", { notes: "Terminal job outcome for work sent from Workbot or another desktop; never snapshots output." }),
+  runner("POST", "/v1/computer-commands/:id/file", "tenant_change", "computer.command.file", "computer.execution", "computer_command", "id", { notes: "Returns a file for a claimed Cloud preview. Never capture file contents." }),
 
   runner("GET", "/v1/remote-session-requests/pending", "tenant_signal", "remote_session.request.pending.list", "remote_session.execution", "remote_session_request", null),
   runner("POST", "/v1/remote-session-commands/:id/claim", "tenant_change", "remote_session.command.claim", "remote_session.execution", "remote_session_command", "id", { notes: `${REMOTE_SESSION_JOB} Response carries the user prompt, or for an attach the workspace and session to reach (only for runners with remote_session_access_v1 while remoteSessionAccess is on).` }),
