@@ -39,6 +39,7 @@ export async function eventually(label, read, timeout = 12_000) {
 export async function observeRequests(debuggerUrl) {
   const counts = { instance: 0, resolve: 0, engine: 0, health: 0, chats: 0 }
   const sends = []
+  let fileReads = 0
   const failedResources = new Set()
   const socket = new WebSocket(debuggerUrl)
   try {
@@ -65,12 +66,13 @@ export async function observeRequests(debuggerUrl) {
         if (/\/experimental\/engine-v2-preview\/status\/?$/.test(path)) counts.engine++
         if (/\/health\/?$/.test(path)) counts.health++
         if (/\/v1\/cloud\/chats(?:\/|$)/.test(path)) counts.chats++
+        if (/\/v1\/cloud\/chats\/[^/]+\/computer\/file(?:\/bytes)?$/.test(path)) fileReads++
         if (request.method === 'POST' && path.endsWith('/v1/remote-sessions/send') && request.postData) {
           try { sends.push(JSON.parse(request.postData).delivery ?? null) } catch {}
         }
       })
     })
-    return { counts, sends, failedResources, close: () => socket.close() }
+    return { counts, sends, failedResources, fileReads: () => fileReads, close: () => socket.close() }
   } catch (error) {
     socket.close()
     throw error
@@ -104,9 +106,9 @@ export function controls(surface, output) {
     const y = bounds.y + bounds.height / 2
     return node.contains(document.elementFromPoint(x, y)) ? { x, y } : null
   }, css), 5000)
-  const fill = async (value, { preserveFiles = false } = {}) => {
+  const fill = async value => {
     await click('composer')
-    await press(preserveFiles ? 'End' : `${mod}+A`)
+    await press(`${mod}+A`)
     await type(value)
     await eventually('the typed prompt in the composer', () => probe((selector, expected) => {
       const active = document.activeElement
@@ -118,9 +120,9 @@ export function controls(surface, output) {
     }, editor, value))
   }
   const waitIdle = () => eventually('the idle composer', () => has('button[aria-label="Run task"]'), 30_000)
-  const send = async (text, options) => {
+  const send = async text => {
     await waitIdle()
-    await fill(text, options)
+    await fill(text)
     await click(button('Run task'))
   }
   const body = () => probe(() => document.body?.innerText ?? '')

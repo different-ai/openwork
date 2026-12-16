@@ -85,9 +85,9 @@ async function onJourney(ui, network, cloud, witness, officeTools) {
     const prose = [...document.querySelectorAll(selector)].filter(node => node.getClientRects().length).at(-1)
     return prose ? { text: prose.innerText.trim(), id: prose.closest('[data-message-id]')?.dataset.messageId } : null
   }, assistantProse)
-  const turn = async (text, reply, options) => {
+  const turn = async (text, reply) => {
     const before = await latestReply()
-    await ui.send(text, options)
+    await ui.send(text)
     const answer = await wait(`a new assistant reply for ${text.split('\n')[0].slice(0, 80)}`, async () => {
       const after = await latestReply()
       return after?.id && after.id !== before?.id && after.text && (!reply || after.text.includes(reply) && !after.text.startsWith('Echo: run in /shared:')) && after.text
@@ -198,7 +198,9 @@ async function onJourney(ui, network, cloud, witness, officeTools) {
     await ui.see('rel="stylesheet"')
     await ui.clickCss(panePreview)
     await pageRunning()
+    const fileReads = network.fileReads()
     await ui.click(button('Reload file'))
+    await wait('a fresh file request from the Reload file action', () => network.fileReads() > fileReads)
     await pageRunning()
     const labels = await ui.probe(() => {
       return [...document.querySelectorAll('h3:not(.sr-only), button[aria-label="Select tab: index.html"]')].filter(node =>
@@ -227,6 +229,8 @@ async function onJourney(ui, network, cloud, witness, officeTools) {
     const folder = join(cloud.runDirectory, 'parity-folder')
     await mkdir(join(folder, 'sub'), { recursive: true })
     await Promise.all([writeFile(note, 'Parity note marker'), writeFile(join(folder, 'first.txt'), 'First folder marker'), writeFile(join(folder, 'sub/second.txt'), 'Second folder marker')])
+    await idle()
+    await ui.fill(attachmentPrompt)
     await ui.clickCss('[data-composer-plus-trigger]')
     await visible('[data-plus-menu-item="attach"]')
     await ui.press('Escape')
@@ -241,8 +245,10 @@ async function onJourney(ui, network, cloud, witness, officeTools) {
     await shown('[role="alertdialog"], [role="dialog"]', '2 files')
     await ui.shot('07-folder-confirmation')
     await ui.click(button(/^(Add|Attach)( folder| 2 files)?$/))
-    for (const name of attachments) await ui.see(name)
-    await turn(attachmentPrompt, undefined, { preserveFiles: true })
+    for (const name of attachments) await shown('[data-composer-root]', name)
+    await ui.click(button('Run task'))
+    await ui.reply(attachmentPrompt)
+    await idle()
     assert.ok(witness.files, 'No deterministic model request named all three attachment paths')
     await ui.reload()
     await ui.reply(attachmentPrompt)
