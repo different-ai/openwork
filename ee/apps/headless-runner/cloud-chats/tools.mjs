@@ -31,6 +31,7 @@ export function computerPlugin(bindings, runs, delegation) {
       const cleanup = delegation.connect(ctx)
       await ctx.tool.hook("execute.before", event => delegation.checkTool(event))
       await ctx.session.hook("prompt", event => delegation.acceptPrompt(event))
+      await ctx.session.hook("experimental.model.resolve", event => delegation.checkModel(event))
       // OpenCode synthesizes Code Mode after the tool editor has run, even
       // with no Code Mode tools. A static deny also disables its execution path.
       await ctx.agent?.transform(editor => {

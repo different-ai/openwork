@@ -106,7 +106,7 @@ export class DurableChat {
       const options = modelOptions(this.env, resolved, catalog)
       const config = { ...options.config, experimental: { subagent_depth: delegation.depthLimit } }
       const host = await OpenCodeWorkerd.create({ ...options, config, storage, plugins })
-      delegation.attachHost(host)
+      await delegation.attachHost(host)
       return { owner: resolved, bindings, conversations, runs, host, catalog, live, delegation }
     }).then(cell => {
       if (!cell) this.#ready = undefined

@@ -80,6 +80,31 @@ test("a child stop leaves siblings; a root stop closes all descendants; configur
   assert.throws(() => createDelegation(bindings, { maxDepth: "100" }), /Invalid Cloud delegation limit/)
 })
 
+test("reopening the host interrupts recovered native child jobs without prompting them", async t => {
+  const { policy, launch, sessions } = harness(t)
+  const active = await launch()
+  const orphan = "ses_orphan"
+  sessions.set(orphan, { id: orphan, parentID: root.id })
+  const interrupted = []
+  await policy.attachHost({
+    async fetch(request) {
+      assert.equal(new URL(request.url).searchParams.get("status"), "running")
+      return Response.json({ data: [
+        { kind: "subagent", childSessionID: active },
+        { kind: "subagent", childSessionID: orphan },
+        { kind: "shell", childSessionID: root.id },
+      ] })
+    },
+    sessions: {
+      async get({ sessionID }) { return sessions.get(sessionID) },
+      async interrupt({ sessionID }) { interrupted.push(sessionID) },
+    },
+  })
+  assert.deepEqual(interrupted, [orphan])
+  assert.equal(await policy.rootOf(orphan), root.id)
+  await assert.rejects(policy.inheritedContext(orphan), /was stopped/)
+})
+
 test("child history and interrupt are allowed; permissions are routed through the root", () => {
   const id = "ses_child"
   const base = `/api/session/${id}`

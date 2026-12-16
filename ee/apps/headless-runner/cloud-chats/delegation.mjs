@@ -24,8 +24,20 @@ export function createDelegation(bindings, { maxDepth, maxConcurrent, storage } 
   let session
   let readSession
 
-  function attachHost(host) {
+  async function attachHost(host) {
     readSession = (sessionID, signal) => host.sessions.get({ sessionID }, { signal })
+    const response = await host.fetch(new Request("https://chat.invalid/api/experimental/job?kind=subagent&status=running"))
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new Error("Could not recover delegated tasks.")
+    }
+    const { data } = await response.json()
+    if (!Array.isArray(data)) throw new Error("Invalid delegated task state.")
+    await Promise.all(data.map(async job => {
+      const sessionID = job?.childSessionID
+      if (job?.kind !== "subagent" || !sessionPattern.test(sessionID ?? "")) return
+      if (!children.has(sessionID)) await host.sessions.interrupt({ sessionID })
+    }))
   }
 
   async function rootStopped(id) {
@@ -130,6 +142,16 @@ export function createDelegation(bindings, { maxDepth, maxConcurrent, storage } 
     return () => controller.abort()
   }
 
+  async function checkModel({ sessionID, agent, kind }) {
+    if (kind !== "primary") return
+    try {
+      await inheritedContext(sessionID, { agent })
+    } catch (cause) {
+      await session.interrupt({ sessionID }).catch(() => {})
+      throw cause
+    }
+  }
+
   async function checkTool({ sessionID, agent, tool }) {
     const context = await inheritedContext(sessionID, { agent })
     if (!context.depth || tool === "subagent") return
@@ -166,7 +188,7 @@ export function createDelegation(bindings, { maxDepth, maxConcurrent, storage } 
   }
 
   return { attachHost, connect, acceptPrompt, rootOf, inheritedContext: contextFor, executionContext: inheritedContext,
-    wrap, checkTool, running, stop, depthLimit }
+    wrap, checkModel, checkTool, running, stop, depthLimit }
 }
 
 export function rootPermission(permission, rootID) {

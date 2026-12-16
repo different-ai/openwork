@@ -37,7 +37,10 @@ async function setup({ approve, label = "Desk: /shared machine", approval = "ask
     event: { async *subscribe() {} },
     session: {
       async get({ sessionID }) { return { id: sessionID } },
-      async hook(name, callback) { if (name === "context") inject = callback; else assert.equal(name, "prompt") },
+      async hook(name, callback) {
+        if (name === "context") inject = callback
+        else assert.ok(["prompt", "experimental.model.resolve"].includes(name))
+      },
     },
     permission: {
       async hook(name, callback) { assert.equal(name, "evaluate"); evaluate = callback },
