@@ -84,6 +84,10 @@ async function run(ui, traffic, cloud, inference) {
     await beat(ui, 'outage-chat-and-computer', async () => {
       await visible(editor, 'usable Cloud composer', 65000)
       await eventually('the intercepted catalog 503', () => fault.hits.includes(503))
+      await visible(model('Models unavailable'), 'terminal Models unavailable control', 20000)
+      const modelPopover = '[data-testid="composer-model-picker"], input[placeholder="Search models..."]'
+      if (await ui.has(modelPopover)) await ui.press('Escape')
+      await eventually('the model picker to close', async () => !await ui.has(modelPopover))
       assert.match(decodeURIComponent(await ui.path()), /^\/(?:session|workspace\/cloud:[^/]+\/session)$/)
       await ui.clickCss(computer)
       const row = `[data-computer-id=${JSON.stringify(cloud.registered.id)}]`
@@ -96,8 +100,8 @@ async function run(ui, traffic, cloud, inference) {
       await visible(model('Models unavailable'), 'Models unavailable control', 20000)
       await ui.click(button('Models unavailable'))
       await eventually('plain catalog error', async () => plain.test(await ui.body()))
-      await ui.see('Retry')
-      assert.ok((await ui.query('[data-testid="model-catalog-error"] button')).includes('Retry'))
+      await eventually('visible Retry in the model picker', async () =>
+        (await ui.query('[data-testid="model-catalog-error"] button')).includes('Retry'))
       return '“Models unavailable” opens a plain-language error and Retry'
     })
     await ui.press('Escape')
