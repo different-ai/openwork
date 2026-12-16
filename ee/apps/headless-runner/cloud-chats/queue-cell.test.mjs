@@ -7,8 +7,8 @@ import { setTimeout as delay } from "node:timers/promises"
 import { startChatHost } from "./host.mjs"
 import { startTestModel } from "./test-model.mjs"
 
-test("the real cell continues a queued turn after restart without resending the interrupted prompt", {
-  timeout: 60_000, skip: !process.env.WORKERD_BIN || !process.env.NODE_PATH,
+test("the real cell steers in place and drains its queue after restart, Stop and failure", {
+  timeout: 120_000, skip: !process.env.WORKERD_BIN || !process.env.NODE_PATH,
 }, async t => {
   const root = await mkdtemp(join(tmpdir(), "ow-queue-cell-"))
   const model = await startTestModel()
@@ -73,5 +73,20 @@ test("the real cell continues a queued turn after restart without resending the 
   assert.ok(final.some(item => item.content?.some(part => part.type === "text" && part.text?.includes("Saw steer: Cell correction"))))
   const fromTool = final.slice(final.findIndex(item => item.id === "msg_tool"))
   assert.equal(fromTool.filter(item => item.type === "idle").length, 1)
+
+
+  const finish = async (messageId, status) => until(async () =>
+    (await request(`/runs/${sessionId}`, 200)).runs.some(run => run.messageId === messageId && run.status === status))
+  await request(sendPath, 200, { id: "msg_stop", text: "slow 20: Stop this turn" })
+  await until(async () => (await request("/api/session/active", 200)).data[sessionId]?.type === "running")
+  await request(sendPath, 202, { id: "msg_after_stop", text: "After Stop", delivery: "queue" })
+  await request(`${session}/interrupt`, 200, {}, "POST", true)
+  await finish("msg_stop", "cancelled")
+  await finish("msg_after_stop", "completed")
+
+  await request(sendPath, 200, { id: "msg_failure", text: "Queue proof failure" })
+  await request(sendPath, 202, { id: "msg_after_failure", text: "After failure", delivery: "queue" })
+  await finish("msg_failure", "failed")
+  await finish("msg_after_failure", "completed")
 
 })
