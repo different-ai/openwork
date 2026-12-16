@@ -194,7 +194,7 @@ import { findManagedEngineWorkspace, hasExternalOpencode, managedEngineRootWorks
 import { startThreadApprovalReplayer, type ThreadApprovalReplayer } from "./thread-approvals.js";
 import { CloudProviderSync, parseCloudProviderDenSession } from "./cloud-provider-sync.js";
 import { shareDeviceProvider } from "./device-provider-share.js";
-import { readLocalProviderApiKeys } from "./opencode-v2-local-auth.js";
+import { readLocalProviderApiKeys, removeSkippedLocalKey } from "./opencode-v2-local-auth.js";
 import { createEngineV2Preview, shouldSyncLiveProviderOwnerTransition, type EngineV2Preview } from "./engine-v2-preview.js";
 import { MACHINE_PROVIDER_TEMPLATE_OWNERSHIP, providerConfigFingerprint } from "./provider-config-templates.js";
 import { hasReadyFileBackedProviderEndpoint } from "./file-backed-provider-endpoint.js";
@@ -1033,6 +1033,7 @@ export async function startServer(
             workspace,
             proxyPath: mount.restPath,
             connection,
+            providerMirror: engineV2Preview,
             resolveConnection: () => engineV2Preview.connection(),
             currentTaskAccess,
             assertAdmission: currentTaskAccess ? undefined : () => engineV2Preview.assertProjectConfigReady(),
@@ -1406,6 +1407,7 @@ async function forwardOpencodeV2Request(input: {
   workspace: WorkspaceInfo;
   proxyPath: string;
   connection: { url: string; username: string; password: string };
+  providerMirror?: Pick<EngineV2Preview, "status" | "refreshProviders">;
   resolveConnection?: () => { url: string; username: string; password: string } | undefined;
   currentTaskAccess?: boolean;
   assertAdmission?: () => Promise<void>;
@@ -1501,7 +1503,17 @@ async function forwardOpencodeV2Request(input: {
     }
   };
   if (disconnectIntegration) {
-    const payload = await readNative(`/api/integration/${encodeURIComponent(disconnectIntegration)}`);
+    let payload: unknown;
+    try {
+      payload = await readNative(`/api/integration/${encodeURIComponent(disconnectIntegration)}`);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 404 || error.code !== "provider_unavailable"
+        || input.workspace.workspaceType !== "local" || !input.providerMirror) throw error;
+      const status = input.providerMirror.status();
+      if (!status.chatRouting || !await removeSkippedLocalKey(input.config, disconnectIntegration, status.skippedProviders)) throw error;
+      await input.providerMirror.refreshProviders();
+      return new Response(null, { status: 204 });
+    }
     const integration = isRecord(payload) && isRecord(payload.data) ? payload.data : null;
     if (integration?.id !== disconnectIntegration || !Array.isArray(integration.connections)) {
       throw new ApiError(502, "invalid_engine_response", "The engine did not return the requested provider connections");

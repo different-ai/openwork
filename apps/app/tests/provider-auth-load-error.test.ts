@@ -183,3 +183,25 @@ test("disconnecting a saved key preserves an OpenAI model still available throug
     fetch.mockRestore();
   }
 });
+
+test("disconnect invalidates the device list even if the unavailable provider had no models", async () => {
+  const cache = getReactQueryClient();
+  const queryKey = ["local-provider-engine-states", "http://localhost:8787", "", "ready"];
+  cache.setQueryData(queryKey, { skippedProviders: [{ id: "missing", reason: "metadata" }] });
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (path.endsWith("/api/info")) return Response.json({ data: { version: "2.4.6", pid: 1 } });
+    if (path.endsWith("/api/integration/missing/connections")) return new Response(null, { status: 204 });
+    if (path.endsWith("/api/model")) return Response.json({ data: [{ providerID: "openai", id: "example" }] });
+    return Response.json({});
+  });
+  const store = createStore();
+  try {
+    await store.disconnectProvider("missing");
+    expect(cache.getQueryState(queryKey)?.isInvalidated).toBe(true);
+  } finally {
+    store.dispose();
+    fetch.mockRestore();
+  }
+});

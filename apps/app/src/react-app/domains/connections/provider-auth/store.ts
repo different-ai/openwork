@@ -1510,6 +1510,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     if (isOpencodeV2Client(c)) {
       assertNoClientError(await requireProviderIntegration(c).disconnect({ integrationID: providerId }));
       changed();
+      await getReactQueryClient().invalidateQueries({ queryKey: ["local-provider-engine-states"] });
       return;
     }
 
