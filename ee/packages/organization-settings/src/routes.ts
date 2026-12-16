@@ -24,6 +24,7 @@ export const aliases = new Map([
 ])
 
 export const hosted = new Set(["billing/stripe/checking", "cloud-coding/github/callback", "onboarding", "onboarding/tools", "onboarding/people"])
+const computerKeys = new Set(["device", "availability", "instancePage", "stale"])
 const publicKeys = new Set("tab view step setup new remove team teamId memberId ownerId editTeam provider marketplaceId component import start connectorInstanceId connectorAccountId connection mode from connectionId quickAdd plan checkout addPeople returnTo older page computer days kind sort direction deleted policyId".split(" "))
 
 export function matchPath(suffix: string, patterns: Iterable<string>) {
@@ -47,6 +48,8 @@ export function privateFields(url: URL) {
   const result: Record<string, string> = {}
   const name = url.searchParams.get("name")
   if ((setup || url.pathname === "/dashboard/plugins") && name && name.length <= 512) result.name = name
+  const search = url.searchParams.get("search")
+  if (url.pathname === "/dashboard/computers" && search) result.search = search.slice(0, 160)
   const raw = url.searchParams.get("url")
   if (setup && raw && raw.length <= 4096 && URL.canParse(raw)) {
     const target = new URL(raw)
@@ -55,14 +58,19 @@ export function privateFields(url: URL) {
   return result
 }
 
-function safeSearch(source: URLSearchParams) {
+function safeSearch(source: URLSearchParams, suffix: string) {
   const result = new URLSearchParams()
   for (const key of new Set(source.keys())) {
-    if (!publicKeys.has(key)) continue
+    const drilldown = suffix === "analytics/library" && (key === "item" || key === "member")
+    const computerFilter = suffix === "computers" && computerKeys.has(key)
+    if (!drilldown && !computerFilter && !publicKeys.has(key)) continue
     const values = source.getAll(key)
     if (values.length > 1 && !["quickAdd", "remove", "connectorInstanceId", "connectorAccountId", "team"].includes(key)) continue
     for (const value of values.slice(0, key === "team" ? 2 : 1)) {
       if (key === "returnTo" ? !/^\/dashboard\/(members|billing|ai-gateway)$/.test(value) : !/^[\w.:@~-]{1,256}$/.test(value)) continue
+      if (drilldown && !/^[\w-]{1,64}$/.test(value)) continue
+      if (key === "instancePage" && !/^[1-9]\d{0,2}$/.test(value)) continue
+      if (key === "stale" && value !== "include") continue
       if (key === "addPeople" && !/^\d{1,5}$/.test(value)) continue
       result.append(key, value)
     }
@@ -76,7 +84,7 @@ export function canonical(url: URL, context: DenOrgContext) {
     if (values.some(id => id !== context.organization.id)) return null
   }
   let suffix = url.pathname.replace(/^\/dashboard\/?/, "").replace(/\/$/, "")
-  let search = safeSearch(url.searchParams)
+  let search = safeSearch(url.searchParams, suffix)
   const hash = /^#[\w-]{1,96}$/.test(url.hash) ? url.hash : ""
   const alias = matchPath(suffix, aliases.keys())
   if (alias) {

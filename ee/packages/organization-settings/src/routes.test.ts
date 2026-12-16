@@ -1,9 +1,11 @@
 import assert from "node:assert/strict"
 import { readdirSync } from "node:fs"
 import test from "node:test"
+import { readComputerFilters, writeComputerFilters } from "../../../apps/den-web/app/(den)/dashboard/_features/computers/computers-format"
+import { readInventoryFilters, writeInventoryFilters } from "../../../apps/den-web/app/(den)/dashboard/_features/computers/inventory-format"
 import { organizationAccess } from "./access"
 import { pagePatterns } from "./pages"
-import { aliases, canonical, destination, hosted, matchPath } from "./routes"
+import { aliases, canonical, destination, hosted, matchPath, privateFields } from "./routes"
 
 function fixture(permissions: string[], enabled = true, navigation = false) {
   return organizationAccess({
@@ -119,4 +121,38 @@ test("an older response cannot grant missing permissions or paid controls", () =
   assert.equal(licensed?.context.entitlements.scim, true)
   assert.equal(licensed?.context.entitlements.orgControls, false)
   assert.equal(licensed?.context.entitlements.analytics, false)
+})
+
+test("Library analytics links preserve drilldowns only within analytics", () => {
+  const access = fixture(["organization.update"])
+  assert.ok(access)
+  const route = (href: string) => canonical(new URL(href, base), access.context)
+  assert.equal(route("analytics/library?view=skills&item=cob_1&days=7"), "/dashboard/analytics/library?view=skills&item=cob_1&days=7")
+  assert.equal(route("analytics/library?member=om_1&view=connectors"), "/dashboard/analytics/library?member=om_1&view=connectors")
+  assert.equal(route("analytics/library?item=cob_1&item=cob_2&member=https://example.test"), "/dashboard/analytics/library")
+  assert.equal(route("plugins?item=cob_1&member=om_1"), "/dashboard/plugins")
+})
+
+test("Both Computers views retain their filters without putting search text in history", () => {
+  const access = fixture(["organization.update"])
+  assert.ok(access)
+  const search = "Design team"
+  const restore = (query: string, expected: string) => {
+    const url = new URL("computers?" + query, base)
+    const path = canonical(url, access.context)
+    assert.equal(path, "/dashboard/computers?" + expected)
+    const params = new URL(path, base).searchParams
+    for (const [key, value] of Object.entries(privateFields(url))) params.set(key, value)
+    return params
+  }
+  const devices = readComputerFilters(new URLSearchParams("availability=online&instancePage=2&device=dev_1&stale=include"))
+  devices.search = search
+  const deviceQuery = restore(writeComputerFilters(devices), "availability=online&instancePage=2&device=dev_1&stale=include")
+  assert.deepEqual(readComputerFilters(deviceQuery), devices)
+  const inventory = readInventoryFilters(new URLSearchParams("tab=attention&older=include&page=2&computer=desktop:dev_1"))
+  inventory.search = search
+  const inventoryQuery = restore(writeInventoryFilters(new URLSearchParams(), inventory).toString(), "tab=attention&older=include&page=2&computer=desktop%3Adev_1")
+  assert.deepEqual(readInventoryFilters(inventoryQuery), inventory)
+  assert.equal(canonical(new URL("plugins?device=dev_1&availability=online", base), access.context), "/dashboard/plugins")
+  assert.deepEqual(privateFields(new URL("plugins?search=private", base)), {})
 })
