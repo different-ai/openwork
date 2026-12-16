@@ -306,6 +306,8 @@ export type SessionSurfaceProps = {
   onModelPickerOpenChange: (open: boolean) => void;
   onModelChange: (model: ModelRef, variant?: string | null) => void;
   archived?: boolean;
+  readOnlyChildSessions?: boolean;
+  preserveQueuedDraftsOnStop?: boolean;
   onRestoreSession?: () => Promise<void>;
   onSendDraft: (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin?: TaskTurnOrigin, onTurnStarted?: (turn: TrackedTaskTurn) => void) => Promise<CloudMcpSubmissionResult>;
   cloudMcpSubmissionState: CloudMcpSubmissionGateState;
@@ -1041,6 +1043,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }, [snapshotSession, props.sessionId]);
   const archived = Boolean(props.archived || currentSnapshot?.session.time.archived);
   const archiveStateKnown = props.archived !== undefined || currentSnapshot !== null;
+  const childReadOnly = Boolean(props.readOnlyChildSessions && currentSnapshot?.session.parentID);
   const [restoringArchived, setRestoringArchived] = useState(false);
   const inspectorOpencodeBaseUrl = useMemo(() => {
     try {
@@ -1687,6 +1690,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     setError(null);
     setSandboxSendNotice(null);
     try {
+      if (childReadOnly) return { outcome: "cancelled", reason: "context_changed" };
       if (archived || !archiveStateKnown) throw new Error("This session is read-only. Restore it before sending.");
       if (sessionModelPending) throw new Error("The conversation's model is still loading. Retry shortly.");
       const identity = readDenSettings();
@@ -1808,7 +1812,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       pendingSendsRef.current.delete(submissionId);
       setPendingSendSessions([...pendingSendsRef.current.values()]);
     }
-  }, [snapshot?.session.parentID, archived, archiveStateKnown, sessionModelPending, interruptionClient, openingHistory.readSendHistory, props.onSendDraft, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, props.workspaceId, props.workspaceRoot, removeQueuedDraftFromStore, renderedMessages.length, sessionOwner, setError, props.client, props.openWorkModelsSyncing, sessionModel.selectedModel, rejectedOwner, localRejectedRuntime, baseRenderedMessages, deliveryTracker, observeDelivery, sandboxPending, sandboxMode]);
+  }, [snapshot?.session.parentID, childReadOnly, archived, archiveStateKnown, sessionModelPending, interruptionClient, openingHistory.readSendHistory, props.onSendDraft, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, props.workspaceId, props.workspaceRoot, removeQueuedDraftFromStore, renderedMessages.length, sessionOwner, setError, props.client, props.openWorkModelsSyncing, sessionModel.selectedModel, rejectedOwner, localRejectedRuntime, baseRenderedMessages, deliveryTracker, observeDelivery, sandboxPending, sandboxMode]);
 
   const clearComposer = useCallback(() => {
     clearPersistedDraft();
@@ -2128,13 +2132,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     await verifyChildTarget(props.sessionId, childSessionId, baseRenderedMessages,
       useSessionActivityStore.getState().recordsByWorkspaceId[props.workspaceId],
       async id => unwrap(await stopClient.session.get({ sessionID: id, directory })));
-    restoreStoppedQueue(childSessionId);
+    if (!props.preserveQueuedDraftsOnStop) restoreStoppedQueue(childSessionId);
     await withTaskTurnInterruption(props.opencodeBaseUrl, childSessionId, "stopped", () =>
       interruptSessionTurn(props.opencodeBaseUrl, stopClient, childSessionId, directory, {
         onStopped: () => dispatchQueuedDrain(childSessionId, { type: "stop_confirmed" }),
         onStoppedQuestions: (sessionID, rejected, pending, snapshotStartedAt) => settleStoppedSessionQuestions(props.workspaceId, sessionID, rejected, pending, snapshotStartedAt),
       }));
-  }, [baseRenderedMessages, interruptionClient, props.workspaceId, props.sessionId, props.opencodeBaseUrl, props.workspaceRoot]);
+  }, [baseRenderedMessages, interruptionClient, props.workspaceId, props.sessionId, props.opencodeBaseUrl, props.preserveQueuedDraftsOnStop, props.workspaceRoot]);
 
   const stopSubagent = useCallback((childId: string) => {
     const job = runningJobs.find(job => job.kind === "subagent" && job.childSessionId === childId);
@@ -2149,7 +2153,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     setPendingStopSessions([...pendingStopsRef.current]);
     try {
       setError(null);
-      restoreStoppedQueue(props.sessionId);
+      if (!props.preserveQueuedDraftsOnStop) restoreStoppedQueue(props.sessionId);
       const autoSend = consumeComposerAutoSendPayload(props.sessionId, sessionOwner);
       if (autoSend) useComposerStateStore.setState((state) => ({ failedDrafts: {
         ...state.failedDrafts,
@@ -2179,7 +2183,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       pendingStopsRef.current.delete(sessionOwner);
       setPendingStopSessions([...pendingStopsRef.current]);
     }
-  }, [composerBusy, opencodeClient, openingHistory.refreshFullSnapshot, props.opencodeBaseUrl, props.openworkToken, props.sessionId, props.workspaceId, props.workspaceRoot, queryClient, sessionOwner, snapshotQueryKey, setError]);
+  }, [composerBusy, opencodeClient, openingHistory.refreshFullSnapshot, props.opencodeBaseUrl, props.openworkToken, props.preserveQueuedDraftsOnStop, props.sessionId, props.workspaceId, props.workspaceRoot, queryClient, sessionOwner, snapshotQueryKey, setError]);
 
   const checkUnknownAdmission = useCallback(async (notify = false) => {
     const phase = getQueuedDrainState(props.sessionId).phase;
@@ -2790,7 +2794,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       workspaceId={props.workspaceId}
       part={part}
       latest={latestAgentProposalId === null || latestAgentProposalId === part.toolCallId}
-      readOnly={archived || !archiveStateKnown || archiveHeld}
+      readOnly={childReadOnly || archived || !archiveStateKnown || archiveHeld}
       setPrompt={handleMessageListSetPrompt}
       submitPrompt={sendInlinePrompt}
       submitPromptDisabled={sessionModelUnavailable || sessionModelPending || model.transitionState !== "idle"}
@@ -3300,7 +3304,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       uiStateOwner={props.draftScope ? sessionOwner : null}
                       client={props.client ?? undefined}
                       mcpAppEngine={isOpencodeV2BaseUrl(props.opencodeBaseUrl) ? "v2" : "v1"}
-                      readOnly={archived || !archiveStateKnown || archiveHeld}
+                      readOnly={childReadOnly || archived || !archiveStateKnown || archiveHeld}
                       userLinkParser={composerPasteLinks ? parseUserMarkdownLinks : undefined}
                       portableReplyCopy={portableReplyCopy}
                       waitingFollowUpIds={waitingFollowUpIds}
@@ -3309,7 +3313,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       showThinking={showThinking}
                       highlightQuery={findHighlightQuery}
                       developerMode={props.developerMode}
-                      displaySuggestions={!archived && !extensionOwnsSession && shellConfig.starterCards && snapshot !== null && snapshot.messages.length === 0}
+                      displaySuggestions={!childReadOnly && !archived && !extensionOwnsSession && shellConfig.starterCards && snapshot !== null && snapshot.messages.length === 0}
                       renderAgentProposal={extensions.proposalCards ? renderAgentProposal : undefined}
                       providerConnectedCount={props.providerConnectedCount ?? 0}
                       connectorIdentities={connectorIdentities}
@@ -3322,10 +3326,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       onEditUserMessage={handleEditUserMessage}
                       onOpenSubagentSession={openChild}
                       onOpenRemoteTask={props.onOpenRemoteTask ? openRemoteTask : undefined}
-                      onStopSubagentSession={archived ? undefined : stopSubagent}
+                      onStopSubagentSession={archived || childReadOnly ? undefined : stopSubagent}
                       composerSubagentToolCallIds={subagentTrackerToolCallIds}
                       onResumeInterrupted={canRetryFailedTurn && retryOwner === "transcript" ? handleResumeInterrupted : undefined}
-                      onRunCommand={!archived && archiveStateKnown && !archiveHeld ? handleRunCommand : undefined}
+                      onRunCommand={!childReadOnly && !archived && archiveStateKnown && !archiveHeld ? handleRunCommand : undefined}
                       onOpenLibraryDetail={props.onOpenLibraryDetail}
                       onMcpReconnect={handleMcpReconnect}
                       onMcpReopenAuthorization={handleMcpReopenAuthorization}
@@ -3393,7 +3397,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         />
       </div>
 
-      <div ref={composerShellRef} className="shrink-0 px-0 pb-2 pt-2 max-lg:pb-0">
+      {!childReadOnly ? <div ref={composerShellRef} className="shrink-0 px-0 pb-2 pt-2 max-lg:pb-0">
         <GatewayUsageApprovalNotice />
         {gatewayNotice && gatewayScope ? <GatewayUsageNotice key={`${gatewayUsage.scopeKey}:${sessionOwner}:${gatewayCloudProviderId ?? ""}`} state={gatewayNotice} status={gatewayScope.status} stale={gatewayUsage.query.isError}
           providerName={gatewayScope.providerName} canSwitchProvider={gatewayCanSwitchProvider} sessionId={recoveryWritable ? props.sessionId : undefined}
@@ -3602,7 +3606,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           }
         />
         </>}
-      </div>
+      </div> : null}
       {props.developerMode && props.isControlTarget ? <SessionDebugPanel
         client={props.client} workspaceId={props.workspaceId} workspaceRoot={props.workspaceRoot}
         opencodeBaseUrl={props.opencodeBaseUrl} openworkToken={props.openworkToken}

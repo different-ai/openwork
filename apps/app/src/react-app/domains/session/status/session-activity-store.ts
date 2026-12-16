@@ -67,6 +67,7 @@ type SessionActivityStore = {
     options?: { snapshotStartedAt?: number },
   ) => void;
   setRunStatus: (workspaceId: string, sessionId: string, status: unknown) => void;
+  linkChild: (workspaceId: string, parentId: string, childId: string) => void;
   observeTranscript: (
     workspaceId: string,
     sessionId: string,
@@ -399,6 +400,11 @@ export const useSessionActivityStore = create<SessionActivityStore>((set, get) =
         waitingPermissionIds: runActive ? record.waitingPermissionIds : [],
       };
     }));
+  },
+  linkChild: (workspaceId, parentId, childId) => {
+    if (childId === parentId) return;
+    set(state => updateRecord(state, workspaceId, parentId, record => record.childSessionIds.includes(childId)
+      ? record : { ...record, childSessionIds: [...record.childSessionIds, childId] }));
   },
   observeTranscript: (workspaceId, sessionId, messages, snapshot = false, options = {}) => {
     set((state) => updateRecord(state, workspaceId, sessionId, (record) => {

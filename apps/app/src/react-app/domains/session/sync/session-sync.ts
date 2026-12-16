@@ -15,7 +15,8 @@ import { trackTaskCompleted, trackTaskFailed } from "@/app/lib/den-telemetry";
 import { noteActivationRunCompleted } from "../../cloud/activation/use-activation";
 import { observeModelsTaskEvent } from "@/app/lib/models-task-analytics";
 import { createClient, unwrap } from "@/app/lib/opencode";
-import { AUTO_ROUTES_EVENT, createClientV2, isOpencodeV2BaseUrl } from "@/app/lib/opencode-v2-adapter";
+import { AUTO_ROUTES_EVENT, createClientV2, isCloudEngineBaseUrl, isOpencodeV2BaseUrl } from "@/app/lib/opencode-v2-adapter";
+import { readCloudChildren } from "./cloud-delegation-sync";
 import { useAutoRouteStore } from "./auto-route-store";
 import { autoRouterReplyRoutes } from "@openwork/types/den/auto-router";
 import { perfNow, recordPerfLog } from "@/app/lib/perf-log";
@@ -495,6 +496,27 @@ function discoverTaskSessions(entry: SyncEntry, parentId: string) {
       admitRelatedSession(entry, child);
       parents.push(child);
     }
+  }
+}
+
+async function reconcileCloudChildren(entry: SyncEntry, parentId: string, signal?: AbortSignal) {
+  if (!isCloudEngineBaseUrl(entry.input.baseUrl)) return;
+  try {
+    const readSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000);
+    const token = entry.openworkToken;
+    const snapshotStartedAt = Date.now();
+    const children = await readCloudChildren(createSyncClient(entry.input.baseUrl, token), parentId, readSignal);
+    if (readSignal.aborted || token !== entry.openworkToken || entry.input.visibleSessionId !== parentId
+      || !isTrackedSession(entry, parentId) || syncs.get(syncKey(entry.input)) !== entry) return;
+    for (const { info, status } of children) {
+      if (entry.deletedSessions.has(info.id)) continue;
+      applyEvent(entry, entry.input.workspaceId, { type: "session.created", properties: { info } });
+      if (status && isLiveStatus(status)) {
+        seedSessionStatus(entry.input.workspaceId, info.id, status, { snapshotStartedAt, engine: "v2" });
+        void reconcileSessionMessages(entry, info.id);
+      }
+    }
+  } catch {
   }
 }
 
@@ -1326,6 +1348,9 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     const session = getSessionCreatedInfo(event);
     if (!session) return;
     if (session.parentID && isTrackedSession(entry, session.parentID)) {
+      if (isCloudEngineBaseUrl(input.baseUrl)) {
+        useSessionActivityStore.getState().linkChild(workspaceId, session.parentID, session.id);
+      }
       admitRelatedSession(entry, session.id);
       discoverTaskSessions(entry, session.id);
     }
@@ -1850,6 +1875,7 @@ function startSync(input: SyncOptions, entry: SyncEntry) {
           reconcileSessionMessages(entry, sessionId);
         }
       }
+      if (entry.input.visibleSessionId) void reconcileCloudChildren(entry, entry.input.visibleSessionId, signal);
       void reconcileSessionRunStatuses(entry, input, signal, "connect-reconcile");
     },
     onPhaseChange: (phase) => {
@@ -2021,6 +2047,11 @@ async function reconcileSessionMessages(entry: SyncEntry, sessionId: string, mes
         reconcileTranscriptMessages({ currentMessages: current, snapshotMessages: snapshotToUIMessages({ messages }) }),
         queryClient.getQueryData<OpenworkSessionHistory>(snapshotKey(workspaceId, sessionId))?.session.revert?.messageID,
       ));
+      if (isCloudEngineBaseUrl(entry.input.baseUrl)) {
+        useSessionActivityStore.getState().observeTranscript(workspaceId, sessionId,
+          queryClient.getQueryData<UIMessage[]>(transcriptKey(workspaceId, sessionId)) ?? []);
+        discoverTaskSessions(entry, sessionId);
+      }
       settleOrphanedInteractions(workspaceId, sessionId, terminalToolCallIds(messages));
       if (!messageId) {
         const recovered = new Set(messages.map(({ info }) => info.id));
@@ -2592,6 +2623,7 @@ export function trackWorkspaceSessionSync(input: SyncOptions, sessionId: string 
     (entry.trackedSessionRefs.get(normalizedSessionId) ?? 0) + 1,
   );
   discoverTaskSessions(entry, normalizedSessionId);
+  if (entry.input.visibleSessionId === normalizedSessionId) void reconcileCloudChildren(entry, normalizedSessionId);
 
   return () => {
     const current = entry.trackedSessionRefs.get(normalizedSessionId) ?? 0;

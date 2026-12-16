@@ -310,6 +310,7 @@ export type UseSessionInteractionsInput = {
   workspaceId: string;
   sessionId: string | null;
   interactionSessionIds?: string[];
+  rootScopedInteractions?: boolean;
   workspaceRoot: string;
   rememberFileSend?: (requestID: string) => Promise<void>;
 };
@@ -327,6 +328,7 @@ export function useSessionInteractions(input: UseSessionInteractionsInput) {
   const childrenBySession = useSessionActivityStore(selectChildIds)[workspaceId ?? ""];
   const interactionSessionIds = useMemo(() => {
     if (!sessionId) return [];
+    if (input.rootScopedInteractions) return [sessionId];
     const requested = requestedSessionIdsKey ? requestedSessionIdsKey.split("\u0000") : [];
     const inventory = new Set<string>();
     const queue = [sessionId, ...requested];
@@ -337,7 +339,7 @@ export function useSessionInteractions(input: UseSessionInteractionsInput) {
       queue.push(...(childrenBySession?.[id] ?? []));
     }
     return [...inventory];
-  }, [childrenBySession, requestedSessionIdsKey, sessionId]);
+  }, [childrenBySession, input.rootScopedInteractions, requestedSessionIdsKey, sessionId]);
   const permissionQueryKeys = useMemo(
     () => workspaceId ? interactionSessionIds.map((id) => permissionKey(workspaceId, id)) : [],
     [interactionSessionIds, workspaceId],

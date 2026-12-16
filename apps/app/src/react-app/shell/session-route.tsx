@@ -35,6 +35,7 @@ import { canCreateWorkspaces } from "@/app/lib/workspace-creation-policy";
 import { proxyFailure, sandboxTransitionNote } from "@/react-app/kernel/sandbox-transition";
 import { createClient, isPromptAdmissionUnknown, unwrap } from "@/app/lib/opencode";
 import { sendWithModelUnavailableRetry } from "@/react-app/domains/session/sync/model-unavailable-retry";
+import { cloudPermissionChildId, useCloudPermissionChildTitle } from "@/react-app/domains/session/sync/cloud-delegation-permission";
 import { createClientV2, isOpencodeV2BaseUrl, isOpencodeV2Client, v2AcknowledgementText } from "@/app/lib/opencode-v2-adapter";
 import { abortSessionSafe, forkSession, listCommands, revertSession, shellInSession, unrevertSession } from "@/app/lib/opencode-session";
 import { composeNativeSessionHistory } from "@/app/lib/opencode-session-native";
@@ -885,10 +886,13 @@ export function SessionRoute() {
   const selectedInteractionSessionIds = useMemo(() => {
     const selected = selectedSessionId?.trim();
     if (!selected) return [];
+    if (cloudEngine) return [selected];
     const sessions = sessionsByWorkspaceId[selectedWorkspaceId] ?? [];
     const children = sessionChildIdsByWorkspaceId[selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId];
     return [selected, ...getSessionDescendantIds(sessions, selected, children)];
-  }, [selectedSessionId, selectedWorkspaceId, selectedWorkspaceEndpoint?.workspaceId, sessionsByWorkspaceId, sessionChildIdsByWorkspaceId]);
+  }, [cloudEngine, selectedSessionId, selectedWorkspaceId, selectedWorkspaceEndpoint?.workspaceId, sessionsByWorkspaceId, sessionChildIdsByWorkspaceId]);
+  const selectedReadOnlyChild = cloudEngine && Boolean(sessionsByWorkspaceId[selectedWorkspaceId]
+    ?.find(session => session.id === selectedSessionId)?.parentID);
   const activeSelectedWorkspaceSessionIds = useMemo(
     () => Array.from(new Set([
       ...selectedInteractionSessionIds,
@@ -1762,18 +1766,21 @@ export function SessionRoute() {
   } = useSessionInteractions({
     client: opencodeClient,
     workspaceId: selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId,
-    sessionId: selectedSessionId,
+    sessionId: selectedReadOnlyChild ? null : selectedSessionId,
     interactionSessionIds: selectedInteractionSessionIds,
+    rootScopedInteractions: cloudEngine,
     workspaceRoot: selectedWorkspaceRoot,
     rememberFileSend: selectedWorkspaceEndpoint?.client?.rememberFileSend,
   });
-  const activePermissionSourceTitle = useMemo(() => {
-    if (!activePermission || activePermission.sessionID === selectedSessionId) return null;
-    const source = (sessionsByWorkspaceId[selectedWorkspaceId] ?? []).find(
-      (session) => session.id === activePermission.sessionID,
-    );
-    return String(source?.title ?? source?.slug ?? "").trim() || t("session.subagent_task");
-  }, [activePermission, selectedSessionId, selectedWorkspaceId, sessionsByWorkspaceId]);
+  const cloudPermissionChild = cloudEngine ? cloudPermissionChildId(activePermission?.metadata) : null;
+  const permissionSourceId = cloudPermissionChild ?? activePermission?.sessionID;
+  const permissionSource = (sessionsByWorkspaceId[selectedWorkspaceId] ?? []).find(session => session.id === permissionSourceId);
+  const hydratedChildTitle = useCloudPermissionChildTitle(opencodeClient,
+    JSON.stringify([sessionDraftScope, opencodeBaseUrl, selectedWorkspaceId]), permissionSource?.title ? null : cloudPermissionChild);
+  const activePermissionSourceTitle = permissionSourceId && permissionSourceId !== selectedSessionId
+    ? (cloudPermissionChild ? getDisplaySessionTitle(permissionSource?.title || hydratedChildTitle, t("session.subagent_task"))
+      : String(permissionSource?.title ?? permissionSource?.slug ?? "").trim() || t("session.subagent_task"))
+    : null;
   const modelUnavailableMessage = organizationModelsEmpty
     ? t("models.organization_models_empty")
     : selectedModelUnavailable
@@ -2201,6 +2208,8 @@ export function SessionRoute() {
       attachmentsEnabled: true,
       attachmentsDisabledReason: null,
       folderAttachments: cloudEngine ? cloudFolder.review : undefined,
+      readOnlyChildSessions: cloudEngine,
+      preserveQueuedDraftsOnStop: cloudEngine,
       ...(cloudEngine && cloudOrganizationId ? {
         permissionScope: "once" as const,
         cloudRunModeControl: <CloudWorkspaceRunControls
@@ -3858,7 +3867,9 @@ export function SessionRoute() {
   const currentSessionActionPaletteItems = useMemo<PaletteItem[]>(() => {
     if (!paletteSessionTarget) return [];
     const target = paletteSessionTarget;
-    const isArchived = (sessionsByWorkspaceId[target.workspaceId]?.find(item => item.id === target.sessionId)?.time?.archived ?? 0) > 0;
+    const session = sessionsByWorkspaceId[target.workspaceId]?.find(item => item.id === target.sessionId);
+    if (cloudEngine && session?.parentID) return [];
+    const isArchived = (session?.time?.archived ?? 0) > 0;
     const actions = buildSessionMenuActions({
       isPinned: sessionManagementStore.getState().pinnedIds.includes(target.sessionId),
       isArchived,
@@ -3879,7 +3890,7 @@ export function SessionRoute() {
       if (focusedPalettePane) markFeatureUsed("sideChatActions");
       setCommandPaletteOpen(false);
     });
-  }, [archiveSessionInWorkspace, client, focusedPalettePane, opencodeClient, paletteSessionTarget, promoteSideChat, sessionsByWorkspaceId]);
+  }, [archiveSessionInWorkspace, client, cloudEngine, focusedPalettePane, opencodeClient, paletteSessionTarget, promoteSideChat, sessionsByWorkspaceId]);
 
   const paletteSecondarySession = useWorkbenchStore((state) => state.secondary);
 
@@ -3913,7 +3924,7 @@ export function SessionRoute() {
   }, [assignSessionToGroup, focusedPalettePane, paletteDraftGroupMove, paletteSessionTarget, promoteSideChat]);
 
   const currentSessionMenuActions = useMemo(() => {
-    if (!selectedSessionId || !selectedWorkspaceId || !currentSessionForGroupMove) return undefined;
+    if (selectedReadOnlyChild || !selectedSessionId || !selectedWorkspaceId || !currentSessionForGroupMove) return undefined;
     const target = { workspaceId: selectedWorkspaceId, sessionId: selectedSessionId, title: currentSessionForGroupMove.title };
     const workspaceOwned = parentSideChatIndex?.byWorkspace.get(selectedWorkspaceId);
     const returnEligibility = !currentSessionArchived && workspaceOwned
@@ -3939,7 +3950,7 @@ export function SessionRoute() {
       ...returnToParentMenuProps(returnEligibility, () => restoreSideChatToParent(target.workspaceId, target.sessionId)),
       onDelete: client || cloudEngine ? () => requestSessionDialog({ action: "delete", target }) : undefined,
     });
-  }, [assignSessionToGroup, client, cloudEngine, currentSessionArchive, currentSessionArchived, currentSessionForGroupMove, currentSessionPinned, opencodeClient, ownedSideChatKeys, paletteSessionGroups, parentSideChatIndex, promoteSideChat, restoreSideChatToParent, selectedSessionId, selectedWorkspaceGroupState?.assignments, selectedWorkspaceId, sessionsByWorkspaceId]);
+  }, [assignSessionToGroup, client, cloudEngine, currentSessionArchive, currentSessionArchived, currentSessionForGroupMove, currentSessionPinned, opencodeClient, ownedSideChatKeys, paletteSessionGroups, parentSideChatIndex, promoteSideChat, restoreSideChatToParent, selectedReadOnlyChild, selectedSessionId, selectedWorkspaceGroupState?.assignments, selectedWorkspaceId, sessionsByWorkspaceId]);
 
   const sessionSearchPaletteItem = useMemo<PaletteItem>(() => ({
     id: "session-search.open",
