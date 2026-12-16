@@ -37,7 +37,6 @@ import {
   buildSsoTestCompletionUrl,
   createOrganizationSsoTestIntent,
   disableOrganizationSsoConnection,
-  enableOperatorVerifiedSsoConnection,
   enableOrganizationSsoConnection,
   failOrganizationSsoTestIntent,
   getSsoTestPresentation,
@@ -512,8 +511,8 @@ async function createTest(payload: OrganizationPayload, connection: SsoConnectio
   return { ok: true as const, intentId: intent.intentId, expiresAt: intent.expiresAt.toISOString(), testUrl: testUrl.toString() }
 }
 
-export async function enableConnection(payload: OrganizationPayload, connection: SsoConnection | null, capture: AuditChangeCapture | null, options: { operatorVerified?: boolean } = {}) {
-  const enabled = options.operatorVerified ? await enableOperatorVerifiedSsoConnection(connection, capture) : await enableOrganizationSsoConnection(connection, capture)
+export async function enableConnection(payload: OrganizationPayload, connection: SsoConnection | null, capture: AuditChangeCapture | null) {
+  const enabled = await enableOrganizationSsoConnection(connection, capture)
   if (!enabled.ok) return enabled
   await finishLegacyAuditAction(capture, {
     organizationId: payload.organization.id,

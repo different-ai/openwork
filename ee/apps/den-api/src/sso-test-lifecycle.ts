@@ -1,6 +1,4 @@
 import { createHmac, randomUUID } from "node:crypto"
-import { operatorVerifiesSsoDomains } from "./sso-operator-domains.js"
-import { parseSsoDomains } from "./sso-domains.js"
 import { and, asc, eq, gt, isNotNull, isNull } from "@openwork-ee/den-db/drizzle"
 import {
   AuthVerificationTable,
@@ -397,32 +395,6 @@ export function ssoConnectionEnableBlocker(
     return "Test the current SSO configuration successfully before enabling SSO."
   }
   return null
-}
-
-export async function enableOperatorVerifiedSsoConnection(target: SsoConnection | null, capture: AuditChangeCapture | null = null) {
-  const [connection] = target ? await db.$primary
-    .select()
-    .from(SsoConnectionTable)
-    .where(eq(SsoConnectionTable.id, target.id))
-    .limit(1) : []
-  if (!connection) return { ok: false as const, message: "SSO configuration was not found." }
-  const organizationId = connection.organizationId
-  const current = await getConnectionWithProvider(connection)
-  if (!current.provider?.domainVerified || !operatorVerifiesSsoDomains(parseSsoDomains(connection.domain))) {
-    return { ok: false as const, message: "This server's operator has not verified every domain of this connection (DEN_SSO_OPERATOR_VERIFIED_DOMAINS)." }
-  }
-  const auditEventIds = await db.transaction(async (tx) => {
-    const [before] = capture ? await tx.select().from(SsoConnectionTable).where(eq(SsoConnectionTable.id, connection.id)).limit(1).for("update") : []
-    const result = await tx
-      .update(SsoConnectionTable)
-      .set({ status: "enabled", lastError: null })
-      .where(and(eq(SsoConnectionTable.id, connection.id), eq(SsoConnectionTable.configRevision, connection.configRevision)))
-    if (affectedRows(result) !== 1) return null
-    return before ? appendDomainChanges(tx, capture, [ssoConnectionStatusEvent(organizationId, { connection: before, provider: current.provider }, { connection: { ...before, status: "enabled" }, provider: current.provider })]) : []
-  })
-  return auditEventIds
-    ? { ok: true as const, connectionId: connection.id, providerId: connection.providerId, auditEventIds }
-    : { ok: false as const, message: "The SSO configuration changed before it could be enabled." }
 }
 
 export async function enableOrganizationSsoConnection(target: SsoConnection | null, capture: AuditChangeCapture | null = null) {

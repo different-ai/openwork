@@ -1,4 +1,3 @@
-import { createHash, timingSafeEqual } from "node:crypto"
 import { and, eq, inArray } from "@openwork-ee/den-db/drizzle"
 import { OrganizationTable, ScimGroupTable, ScimProviderTable, SsoConnectionTable, SsoProviderTable, TeamTable } from "@openwork-ee/den-db/schema"
 import { isDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
@@ -37,10 +36,8 @@ import {
 import { isOrganizationSsoReady } from "@openwork-ee/den-sso"
 import { ssoDomainVerificationRecordsFor } from "../../sso-domain-verification.js"
 import { defaultSsoConnectionName, parseSsoDomains } from "../../sso-domains.js"
-import { operatorVerifiesSsoDomains } from "../../sso-operator-domains.js"
 import { getSsoTestPresentation, ssoConnectionEnableBlocker } from "../../sso-test-lifecycle.js"
 import { ConfigApplyItemError, defineConfigArea, type ConfigApplyOp, type ConfigApplyResult, type ConfigAreaContext, type ConfigItem, type ConfigPreflightInfo, type ConfigPreflightResult } from "../area.js"
-import { configRegistrationActor } from "../../deployment-principal.js"
 import { ConfigApplyError, configRouteContext, expectRouteOk, isJsonObject, resolvedSecret, secretPlaceholder, specObject, specSecretSchema, type ConfigRouteContext, type JsonObject } from "./route-support.js"
 
 const AREA = "settings.auth-security"
@@ -192,8 +189,7 @@ async function requireActorPermission(ctx: ConfigAreaContext, key: PermissionKey
 
 async function withActorAuthHeaders<T>(ctx: ConfigAreaContext, run: (headers: Headers) => Promise<T>): Promise<T> {
   const authContext = await auth.$context
-  const userId = normalizeDenTypeId("user", ctx.actor.userId)
-  const session = await configRegistrationActor.run(userId, () => authContext.internalAdapter.createSession(userId, true))
+  const session = await authContext.internalAdapter.createSession(normalizeDenTypeId("user", ctx.actor.userId), true)
   try {
     const signature = await makeSignature(session.token, authContext.secret)
     const headers = new Headers({ cookie: `${authContext.authCookies.sessionToken.name}=${encodeURIComponent(`${session.token}.${signature}`)}` })
@@ -421,14 +417,7 @@ function clientSecretFor(spec: SsoConnectionSpec, decision: ResolvedConfigSecret
   return stringOrNull(parseConfigJson(stored?.oidcConfig ?? null)?.clientSecret)
 }
 
-async function enableFromFile(route: ConfigRouteContext, connection: SsoConnection): Promise<{ ok: true } | { ok: false; message: string }> {
-  const capture = auditChangeCapture(route.c)
-  const tested = await enableConnection(route.payload, connection, capture)
-  if (tested.ok || !operatorVerifiesSsoDomains(parseSsoDomains(connection.domain))) return tested
-  return enableConnection(route.payload, connection, capture, { operatorVerified: true })
-}
-
-function setupWarnings(connection: SsoConnection, provider: SsoProvider | null, wasEnabled: boolean, enabledNow = false): string[] {
+function setupWarnings(connection: SsoConnection, provider: SsoProvider | null, wasEnabled: boolean): string[] {
   const warnings: string[] = []
   const domains = parseSsoDomains(connection.domain)
   if (!provider?.domainVerified) {
@@ -440,7 +429,6 @@ function setupWarnings(connection: SsoConnection, provider: SsoProvider | null, 
   } else {
     warnings.push(`Ask the identity provider admin to add this redirect URL to the OIDC app: ${getSsoOidcRedirectUrl(connection.providerId)}.`)
   }
-  if (enabledNow) return warnings
   warnings.push(wasEnabled
     ? "The connection was enabled in the source but starts disabled here: test it and enable it in Settings › Auth & Security."
     : "The connection is disabled until it is tested and enabled in Settings › Auth & Security.")
@@ -480,10 +468,7 @@ async function createSsoConnection(ctx: ConfigAreaContext, op: Extract<ConfigApp
   const createStep: ConfigApplyStep = { action: "create", target: "connection", detail: `${kind.toUpperCase()} ${spec.domains.join(", ")}` }
   const connection = await step([], createStep, undefined, () => register(ctx, route, kind, body, existing.length === 0 ? undefined : null))
   const provider = await getSsoProviderForConnection(connection, ctx.db.$primary)
-  const steps = [createStep]
-  const enabled = spec.enabled && operatorVerifiesSsoDomains(spec.domains) ? await enableFromFile(route, connection) : null
-  if (enabled?.ok) steps.push({ action: "set", target: "enabled", detail: "true (domain verified by this server's operator)" })
-  return { localId: connection.id, warnings: setupWarnings(connection, provider, spec.enabled, enabled?.ok === true), steps }
+  return { localId: connection.id, warnings: setupWarnings(connection, provider, spec.enabled), steps: [createStep] }
 }
 
 const CONFIG_FIELDS = new Set(["protocol", "issuer", "domains", "oidc", "saml"])
@@ -527,7 +512,7 @@ async function updateSsoConnection(ctx: ConfigAreaContext, op: Extract<ConfigApp
   if (enabledChange) {
     const fresh = await loadConnection(ctx, connection.id)
     if (spec.enabled) {
-      const enabled = await enableFromFile(route, fresh)
+      const enabled = await enableConnection(route.payload, fresh, auditChangeCapture(route.c))
       if (enabled.ok) steps.push({ action: "set", target: "enabled", detail: "true" })
       else warnings.push(`The connection was not enabled: ${enabled.message}`)
     } else if (fresh.status === "enabled") {
@@ -610,7 +595,6 @@ async function ssoConnectionPreflight(ctx: ConfigAreaContext, op: Exclude<Config
     if (op.kind === "create" && decision === "keep") return { block: "A new connection has no stored client secret to keep: enter the OIDC client secret." }
   }
   if (!spec.data.enabled) return null
-  if (operatorVerifiesSsoDomains(spec.data.domains)) return null
   if (op.kind === "create") return { warnings: ["The connection is enabled in the source but will start disabled here: test it and enable it in Settings › Auth & Security."] }
   return ssoEnablePreflight(ctx, op)
 }
@@ -723,14 +707,6 @@ export const settingsAuthSecurityArea = defineConfigArea({
     return readItemsById(ctx, null)
   },
 
-  async secretInPlace(ctx, target, field, value) {
-    if (field !== "oidc.clientSecret" || !isDenTypeId("ssoConnection", target.id)) return false
-    const connection = await loadConnection(ctx, target.id).catch(() => null)
-    const stored = connection ? stringOrNull(parseConfigJson((await getSsoProviderForConnection(connection, ctx.db.$primary))?.oidcConfig ?? null)?.clientSecret) : null
-    if (!stored) return false
-    const digest = (text: string) => new Uint8Array(createHash("sha256").update(text, "utf8").digest())
-    return timingSafeEqual(digest(stored), digest(value))
-  },
   async readItems(ctx, ids) {
     return readItemsById(ctx, ids)
   },

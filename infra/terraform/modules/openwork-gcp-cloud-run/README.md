@@ -29,7 +29,6 @@ Uses the environment described in [the manual Cloud Run guide](../../../../docs/
 
 | Date | Tools | Images | Scenario / result |
 | --- | --- | --- | --- |
-| 2026-12-15 | Terraform 1.16.5 / OpenTofu 1.13.11 | Mocked Google provider | 60 passed per tool, zero skipped; module and [Okta example](examples/declarative-config) initialized and validated, including read-only registry locks. See the example for separate Cloud Run evidence. |
 | 2026-11-13 | Offline-only implementation | Synthetic fixture digests | AI Gateway live DNS/TLS, admin/provider/Desktop, unchanged apply, disable/data retention and teardown: **NotRun**; no provisioning |
 | 2026-10-14 | Terraform 1.16.5 | 0.18.58 → dev b8efc5b (digests) | Earlier module: setup, browser, isolated desktop, same-database upgrade and destroy passed; one API instance |
 | 2026-10-15 | Terraform 1.16.5 / OpenTofu 1.11.14 | Mocked Google provider | Init, validate and 32 offline test runs per tool passed; write-only fields, protected DB, 2-instance singleton migration topology |
@@ -111,10 +110,6 @@ Get the setup code directly from Secret Manager, without logging it, using the `
 | `database_password_wo_version` | `1`; deliberate database-password rotation counter, coordinate with the connection secret |
 | `secret_data_wo_version` | `{}`; per-secret counters default to `1`, change only for deliberate rotation |
 | `preserved_secrets_wo` | Ephemeral sensitive map `{}`; existing values for write-only adoption, never committed tfvars |
-| `organization_config` | `null`; the organization's configuration as `{ areas = { ... } }`. See [Organization configuration](#organization-configuration) |
-| `organization_config_mode`, `organization_config_allow_delete` | `merge`, `false`; `mirror` with allow-delete also removes what the file leaves out of the areas it holds |
-| `config_secrets` | `{}`; environment variable name (`OPENWORK_IMPORT_...`) => `{ secret, version }` with a pinned version. Only the Den API and the configuration job receive them |
-| `config_run_id` | `"1"`; changing it deliberately runs the configuration job again with an unchanged file |
 
 ### Outputs
 
@@ -128,63 +123,9 @@ Get the setup code directly from Secret Manager, without logging it, using the `
 | `migration_job_name` | Retained job-name output; logs use `resource.type="cloud_run_job"` |
 | `secret_ids`, `service_account_email`, `service_names` | Managed secret identifiers and runtime identities |
 | `images` | Final resolved image references |
-| `config_digest`, `config_object`, `config_job_name`, `config_token` | sha256 of the applied configuration, the bucket object holding it, the job that applied it and the token of its last run; null without `organization_config` |
 | `bootstrap_code` | Sensitive legacy-mode value; null in write-only mode |
 | `load_balancer_ip`, `dns_records` | Optional IP and A records for enabled custom Den/AI Gateway hostnames |
 | `ai_gateway_url` | AI Gateway HTTPS origin, null when disabled |
-
-### Organization configuration
-
-Set `organization_config` to keep the organization's configuration (teams,
-roles, AI providers, connectors, policies and the other
-[exportable areas](../../../../packages/docs/self-host/export-import-configuration.mdx))
-in the same repository as the deployment. A runnable example is in
-[`examples/declarative-config`](examples/declarative-config).
-
-What one apply does:
-
-1. Renders the configuration to JSON and stores it in a private, versioned
-   bucket under its own sha256.
-2. Runs migrations, then updates the services, as without configuration.
-3. Runs the `<name>-den-config` job and waits for it. The job runs the Den API
-   image with the API's environment and secrets and applies the file through
-   the same code the API uses. It needs no API key and no dashboard step, and
-   works before anyone has signed in.
-4. Fails the apply when the server refuses the file: a setting it doesn't know,
-   a secret that isn't set, an item that needs a decision the file doesn't
-   give, or a delete that isn't allowed. Nothing is written in those cases.
-
-The job runs again when the file, the image, a secret version, the mode or
-`config_run_id` changes, and not otherwise. Applying an unchanged file changes
-nothing. A configuration change does not create a new service revision:
-configuration is read from the database.
-
-**Secrets** stay in Secret Manager. In the file a secret is
-`{ "$secret" = "<path>", env = "OPENWORK_IMPORT_..." }`; name each variable in
-`config_secrets` with the secret and a pinned version. The module lets the
-server read exactly those names. Raise a version to rotate: the job stores the
-new value. Create the secrets outside Terraform so their values never pass
-through it.
-
-**Who the changes are by.** The job acts as a deployment identity
-(`deployment-config@openwork.invalid`) that cannot sign in. Settings › Config
-lists each apply as a change request titled with the file's digest, and its
-before-snapshot can be restored there. The first person listed in
-`owner_emails` uses the setup code by default. The [Okta example](examples/declarative-config)
-instead binds the first invited owner to a signed Okta identity.
-
-**Company model sign-in.** Use a dedicated web hostname, `api.<web hostname>`
-for the API, and a separate gateway hostname. Scope `DEN_BETTER_AUTH_COOKIE_DOMAIN`
-to the web hostname. The model sign-in page and API callback both need the
-signed browser session. Independent `run.app` hosts do not share it. The example
-discovers the organization callback containing the new provider ID and registers
-it and the model callback on separate Okta clients.
-
-**Limits.** The plan shows the configuration diff (`terraform_data.organization_config`),
-but the server's own field-by-field plan is in the job's log, not in the
-Terraform plan. A setting changed in the dashboard is put back only when the
-job next runs. An organization that requires a second approver for config
-changes can't be configured this way.
 
 ### Existing infrastructure and TLS
 

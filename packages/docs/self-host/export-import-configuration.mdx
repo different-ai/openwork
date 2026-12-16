@@ -134,14 +134,6 @@ Some areas carry only part of what their screen shows:
   group, credential set and model, and the import finds the same model in the
   target. If you can't use that model there yet (typically its provider has no key
   yet), the model is left as it is with a note; import again once it works.
-- **LiteLLM providers** that people sign in to with company SSO (OpenID Connect)
-  are carried whole: the proxy's address, the issuer and API scope
-  (`litellm.oidcIssuer`, `litellm.oidcScope`), the sign-in app's client ID, the
-  model list and who can use it. The client secret is a placeholder. A file can
-  create one and change its name, issuer, scope, client ID, client secret and
-  models; change who can use it in AI Gateway. LiteLLM providers that use
-  LiteLLM keys read their models and teams from the proxy, so a file can't create
-  or change those: add them in AI Gateway, then sync.
 - **Built-in connections** (Google Workspace, Microsoft 365) carry their name, who
   can use them and your organization's OAuth app for the provider: client ID,
   optional features and tenant. The client secret is a placeholder, like every
@@ -550,56 +542,6 @@ or another.
 
 Cloud-only features don't exist on self-hosted servers; their areas are reported as
 not supported and left out.
-
-## Apply from the deployment
-
-A self-hosted, single-organization server can apply its configuration as a step
-of its own deployment, with no API key and before anyone has signed in. The Den
-API image holds the command:
-
-```sh
-node /app/ee/apps/den-api/dist/config-blobs/deployment-apply-cli.js --file /config/org-config.json
-```
-
-Run it as a one-shot job after migrations, with the same image, environment and
-secrets as the Den API. It applies the file through the same code as an import
-and prints one line of JSON with the result.
-
-| Option | Meaning |
-| --- | --- |
-| `--file <path>` | The config file. `OPENWORK_CONFIG_FILE` also sets it |
-| `--mode merge\|mirror` | `merge` (default) creates and updates. `mirror` can also delete what the file leaves out of the areas it holds |
-| `--allow-delete` | Let `mirror` delete. Without it, a change that would delete something is refused and names what it would delete |
-| `--dry-run` | Plan only: store nothing and change nothing |
-
-| Exit code | Meaning |
-| --- | --- |
-| `0` | Applied, or the organization already matches the file |
-| `2` | The file is not usable: not JSON, not a config file, or a file this server can't plan |
-| `3` | Something needs a decision the file doesn't give: a secret with no value, an item that could be one of several, a setting the server doesn't know, a delete that isn't allowed |
-| `1` | The apply failed |
-
-What is different from an import through the API:
-
-- **The file may hold only `areas`.** The format, version and scope are filled in:
-  the scope is the areas the file holds.
-- **Secrets come from the environment.** Give each secret `"env": "OPENWORK_IMPORT_…"`
-  and allow the names in `DEN_CONFIG_BLOB_SECRET_ENV_ALLOWLIST`, as in
-  [Secrets](#secrets). A secret that already holds the variable's value is left
-  alone for organization OIDC and AI provider sign-in client secrets. Other
-  secrets may be written on every apply.
-- **It acts as a deployment identity**, `deployment-config@openwork.invalid`, an
-  owner that cannot sign in. Each apply is a change request in Settings › Config,
-  titled with the file's sha256, and can be restored from there. The identity
-  doesn't count as a person: the first administrator still
-  [sets the installation up](/self-host/deploy-to-your-cloud/first-administrator).
-- **It creates the organization** when the installation has none yet.
-- **It stops** when the organization requires a second approver.
-
-The Google Cloud Run Terraform module runs this job for you from its
-`organization_config` input. The [Cloud Run example and operator guide](https://github.com/different-ai/openwork/tree/dev/infra/terraform/modules/openwork-gcp-cloud-run/examples/declarative-config)
-uses a pinned Okta identity instead of a setup code for the first owner. It
-also registers both callbacks and configures per-member LiteLLM access.
 
 ## CI with GitHub Actions
 

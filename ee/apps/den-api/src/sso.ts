@@ -1,5 +1,4 @@
 import { and, asc, eq, isNotNull, isNull } from "@openwork-ee/den-db/drizzle"
-import { operatorVerifiesSsoDomains } from "./sso-operator-domains.js"
 import { AuthAccountTable, ExternalIdentityTable, SsoConnectionTable, SsoProviderTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, isDenTypeId } from "@openwork-ee/utils/typeid"
 import { z } from "zod"
@@ -387,7 +386,6 @@ export async function registerOrganizationSsoConnection(input: OrganizationSsoRe
     ? await getOrganizationSsoConnection(input.organizationId, db.$primary)
     : input.target
   const domainVerified = isDevLoopbackIssuer(input.issuer)
-    || operatorVerifiesSsoDomains(domains)
     || isMicrosoftEntraManagedDomain({
       domain: input.domain,
       issuer: input.issuer,

@@ -35,8 +35,6 @@
   "botIdProtectionEnabled": true,
   "allowPrivateMcpUrls": false,
   "sandboxLink": "<undefined>",
-  "bootstrapOidc": "<undefined>",
-  "ssoOperatorVerifiedDomains": [],
   "configBlobs": {
     "secretEnvAllowlist": []
   },

@@ -8,7 +8,6 @@ import { peopleMemberCondition } from "./setup-agent-members.js"
 import { and, asc, count, eq, gt, inArray, isNotNull, isNull, or, sql } from "@openwork-ee/den-db/drizzle"
 import { listAuthoritativeTeamMemberships } from "@openwork-ee/den-db/permissions"
 import {
-  AuthAccountTable,
   AuthSessionTable,
   AuthUserTable,
   ConfigObjectAccessGrantTable,
@@ -37,7 +36,6 @@ import {
   TeamTable,
 } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
-import { isDeploymentPrincipalEmail } from "./deployment-principal.js"
 import { revokeOrganizationApiKeysForMember } from "./api-keys.js"
 import { appendDomainChanges, writeLegacyOrChangesInTx } from "./audit/domain/legacy.js"
 import { ORGANIZATION_AUDIT_ACTIONS } from "./audit-events.js"
@@ -1250,43 +1248,11 @@ export async function getSingletonSsoStatus() {
 
 async function countActiveOwners(organizationId: OrgId) {
   const rows = await db
-    .select({ role: MemberTable.role, email: AuthUserTable.email })
+    .select({ role: MemberTable.role })
     .from(MemberTable)
-    .leftJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
     .where(and(eq(MemberTable.organizationId, organizationId), isNull(MemberTable.removedAt)))
 
-  return rows.filter((row) => roleIncludesOwner(row.role) && !isDeploymentPrincipalEmail(row.email)).length
-}
-
-export async function claimFirstDeploymentOwner(organizationId: OrgId, userId: UserId, email: string, verifiedOidc?: { subject: string; providerId: string }) {
-  if (env.features.deployment !== "self_hosted" || env.orgMode !== "single_org") return
-  if (!env.singleOrg.ownerEmails.includes(email.trim().toLowerCase())) return
-  const capture = currentAuditChangeCapture(organizationId)
-  const claimed = await withOrganizationTeamMutation(organizationId, async (tx) => {
-    const rows = await tx
-      .select({ member: MemberTable, email: AuthUserTable.email, verified: AuthUserTable.emailVerified })
-      .from(MemberTable)
-      .leftJoin(AuthUserTable, eq(MemberTable.userId, AuthUserTable.id))
-      .where(and(eq(MemberTable.organizationId, organizationId), isNull(MemberTable.removedAt)))
-      .for("update")
-    const owners = rows.filter(({ member }) => roleIncludesOwner(member.role))
-    if (owners.length !== 1 || !isDeploymentPrincipalEmail(owners[0].email)) return false
-    const target = rows.find(({ member }) => member.userId === userId)
-    if (!target || target.email?.toLowerCase() !== email.toLowerCase() || !target.member.inviteId || target.member.role !== ORGANIZATION_ADMIN_ROLE) return false
-    if (env.bootstrapOidc || !target.verified) {
-      if (!verifiedOidc || env.bootstrapOidc?.subject !== verifiedOidc.subject) return false
-      const accounts = await tx.select({ subject: AuthAccountTable.accountId, provider: AuthAccountTable.providerId })
-        .from(AuthAccountTable).where(eq(AuthAccountTable.userId, userId)).for("update")
-      if (accounts.length !== 1 || accounts[0].provider !== verifiedOidc.providerId || accounts[0].subject !== verifiedOidc.subject) return false
-    }
-    await tx.update(MemberTable).set({ role: "owner" }).where(eq(MemberTable.id, target.member.id))
-    await appendDomainChanges(tx, capture, [memberRoleUpdatedEvent(organizationId, target.member, "owner")])
-    return target.member.id
-  })
-  if (!claimed) return
-  await cache.org.deleteMemberList(organizationId)
-  await cache.org.deleteMembership({ organizationId, userId })
-  await revokeOrganizationApiKeysForMember({ organizationId, orgMembershipId: claimed, userId, reason: "member_role_changed" })
+  return rows.filter((row) => roleIncludesOwner(row.role)).length
 }
 
 export async function ensureSingletonOrganizationForUser(userId: UserId, options?: { forceOwner?: boolean; invitationProof?: InvitationProof }) {
@@ -1305,7 +1271,6 @@ export async function ensureSingletonOrganizationForUser(userId: UserId, options
 
   let organization = await getSingletonOrganization() ?? await getSingletonOrganization(db.$primary)
   if (!organization) {
-    if (env.bootstrapOidc && !isDeploymentPrincipalEmail(userEmail)) return null
     if (!options?.forceOwner && !isSingleOrgOwnerEmailEligible({
       email: userEmail,
       ownerEmails: env.singleOrg.ownerEmails,
@@ -1350,16 +1315,12 @@ export async function ensureSingletonOrganizationForUser(userId: UserId, options
   const member = await ensureBootstrapMembershipForOrganization({
     organizationId: organization.id,
     userId,
-    role: env.bootstrapOidc && role === "owner" && !isDeploymentPrincipalEmail(userEmail) ? "member" : role,
+    role,
     email: emailProven || inviteToken ? userEmail : null,
     inviteToken,
   })
   if (!member) {
     return null
-  }
-
-  if (role === "owner" && member.role === ORGANIZATION_ADMIN_ROLE) {
-    await claimFirstDeploymentOwner(organization.id, userId, userEmail)
   }
 
   await ensureDefaultDesktopPolicyForOrganization({

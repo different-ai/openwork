@@ -294,7 +294,7 @@ variable "extra_environment" {
   type        = map(string)
   default     = {}
   validation {
-    condition     = alltrue([for k in keys(var.extra_environment) : (startswith(k, "DEN_FEATURE_") || !can(regex("(?i)(SECRET|PASSWORD|TOKEN|API_KEY|ENCRYPTION_KEY|BOOTSTRAP_CODE|DATABASE_URL|SMTP_PASS)", k))) && !contains(keys(var.extra_secrets), k)])
+    condition     = alltrue([for k in keys(var.extra_environment) : !can(regex("(?i)(SECRET|PASSWORD|TOKEN|API_KEY|ENCRYPTION_KEY|BOOTSTRAP_CODE|DATABASE_URL|SMTP_PASS)", k)) && !contains(keys(var.extra_secrets), k)])
     error_message = "Credentials and extra_secrets keys must not be passed as plain extra_environment values. Use Secret Manager references."
   }
 }

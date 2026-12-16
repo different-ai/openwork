@@ -35,7 +35,6 @@ export {
   REDACTED_SECRET,
   redactRawSecrets,
   replacesSecretValue,
-  type EnvSecretInPlace,
   type ExecutionSecret,
   type PlannedSecrets,
   type PlanSecretsInput,
@@ -44,7 +43,6 @@ export {
 } from "./secrets.js"
 export {
   buildPlan,
-  envSecretKey,
   planRefTargets,
   preflightKey,
   previewOp,

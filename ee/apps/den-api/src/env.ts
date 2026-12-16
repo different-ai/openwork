@@ -468,13 +468,6 @@ export const env = {
   botIdProtectionEnabled,
   allowPrivateMcpUrls,
   sandboxLink: parseDeploymentSandboxLink(parsed, devMode),
-  bootstrapOidc: orgMode === "single_org" && featureEnvironment.deployment === "self_hosted" &&
-    parsed.DEN_BOOTSTRAP_OIDC_ISSUER && parsed.DEN_BOOTSTRAP_OIDC_CLIENT_ID && parsed.DEN_BOOTSTRAP_OIDC_SUBJECT
-    ? { issuer: parsed.DEN_BOOTSTRAP_OIDC_ISSUER, clientId: parsed.DEN_BOOTSTRAP_OIDC_CLIENT_ID, subject: parsed.DEN_BOOTSTRAP_OIDC_SUBJECT }
-    : undefined,
-  ssoOperatorVerifiedDomains: orgMode === "single_org" && featureEnvironment.deployment === "self_hosted"
-    ? splitCsv(parsed.DEN_SSO_OPERATOR_VERIFIED_DOMAINS).map((domain) => domain.toLowerCase())
-    : [],
   configBlobs: {
     secretEnvAllowlist: configSecretEnvAllowlist.allowed,
   },
