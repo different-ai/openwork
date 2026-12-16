@@ -11,17 +11,20 @@ import type { Hono } from "hono"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
-import { ChatComputerFailure, managedWorkspace, readDesktopFile } from "../../computers/cloud-chat-dispatch.js"
+import { ChatComputerFailure, listChatComputers, managedWorkspace, readDesktopFile } from "../../computers/cloud-chat-dispatch.js"
 import { chatSandboxes } from "../../computers/chat-sandboxes.js"
 import { MANAGED_COMPUTER_ID, MANAGED_FILE_OPEN_LIMIT, ManagedSandboxFailure, configuredManagedSandbox } from "../../computers/managed-sandbox.js"
 import { requireFeature } from "../../features.js"
 import { jsonValidator, orgMemberRoute, paramValidator, type OrganizationContextVariables } from "../../middleware/index.js"
+import { appLogger } from "../../observability/logger.js"
 import { binaryResponse, invalidRequestSchema, jsonResponse, unauthorizedSchema } from "../../openapi.js"
 import { getOpenWorkWebRuntimeAccess, openWorkWebAccessRequiredPayload } from "../../openwork-web-runtime-access.js"
 import type { OrganizationContext } from "../../orgs.js"
 import { chatCellRequest } from "../../remote-sessions/chat-cell.js"
+import { resolveCloudActor } from "../../remote-sessions/cloud-actor.js"
 import { skillFileMimeType } from "../../skill-files.js"
 
+const computersRoute = "/v1/cloud/chats/computers"
 const paramsSchema = z.object({ sessionId: cloudChatSessionIdSchema })
 const fileTargetSchema = z.object({ computerId: z.string().min(1).max(512), path: z.string().min(1).max(2048) })
 const fileOpenMegabytes = MANAGED_FILE_OPEN_LIMIT / (1024 * 1024)
@@ -47,6 +50,69 @@ function json(payload: unknown, status: number) {
 
 function unavailable() {
   return json({ error: "cloud_chat_unavailable", message: "Couldn’t reach Computers for Cloud chats. Try again.", retryable: true }, 503)
+}
+
+const clientClosed = () => new Response(null, { status: 499, statusText: "Client Closed Request", headers: { "Cache-Control": "no-store" } })
+
+function hostedComputerDirectory() {
+  const url = URL.parse(process.env.OPENWORK_CHAT_CELL_URL?.trim() ?? "")
+  return process.env.RENDER === "true" && url?.protocol === "http:" && url.port === "10000"
+    && /^chat-workerd(?:-[a-z0-9]{4,12})?$/.test(url.hostname) && url.href === `${url.origin}/`
+}
+
+async function listComputers(context: OrganizationContext | undefined, signal: AbortSignal) {
+  if (signal.aborted) return clientClosed()
+  if (!context) return json({ error: "organization_not_found" }, 404)
+  const organizationId = context.organization.id
+  const userId = context.currentMember.userId
+  const logFailure = (error_code: string) => appLogger.warn("cloud_chat_computers_failed", {
+    route: computersRoute, error_code, organization_id: organizationId,
+  })
+
+  try {
+    const access = await getOpenWorkWebRuntimeAccess(organizationId, { userId })
+    if (signal.aborted) return clientClosed()
+    if (!access.hasAccess) return json(openWorkWebAccessRequiredPayload(), 403)
+  } catch {
+    if (signal.aborted) return clientClosed()
+    logFailure("web_access_unavailable")
+    return unavailable()
+  }
+
+  const response = await chatCellRequest({ organizationId, userId }, "/computers", { signal }).catch(() => null)
+  if (signal.aborted) return clientClosed()
+  if (response?.ok) {
+    const parsed = cloudChatComputersSchema.safeParse(await response.json().catch(() => null))
+    if (signal.aborted) return clientClosed()
+    if (parsed.success) return json(parsed.data, 200)
+    logFailure("invalid_cell_directory")
+    return unavailable()
+  }
+  if (response && response.status >= 400 && response.status < 500) {
+    const headers = new Headers({ "Cache-Control": "no-store" })
+    const contentType = response.headers.get("Content-Type")
+    if (contentType) headers.set("Content-Type", contentType)
+    return new Response(response.body, { status: response.status, headers })
+  }
+
+  logFailure("cell_unavailable")
+  if ((response && response.status !== 503) || !hostedComputerDirectory()) return unavailable()
+  try {
+    const resolution = await resolveCloudActor(organizationId, userId, true)
+    if (signal.aborted) return clientClosed()
+    if (!("actor" in resolution)) return json(resolution.payload, resolution.status)
+    const directory = await listChatComputers(resolution.actor, true)
+    if (signal.aborted) return clientClosed()
+    const { computers } = cloudChatComputersSchema.parse(directory)
+    return json({ computers: computers.map(({ startsWhenNeeded, ...computer }) => ({
+      ...computer,
+      ...(startsWhenNeeded === true ? { startsWhenNeeded } : {}),
+    })) }, 200)
+  } catch {
+    if (signal.aborted) return clientClosed()
+    logFailure("den_directory_unavailable")
+    return unavailable()
+  }
 }
 
 async function ask<T>(context: OrganizationContext | undefined, path: string, schema: z.ZodType<T>, init: RequestInit): Promise<{ data: T } | { refused: Response }> {
@@ -130,14 +196,14 @@ async function fileBytes(context: OrganizationContext | undefined, sessionId: st
 
 export function registerCloudComputerRoutes<T extends { Variables: Partial<OrganizationContextVariables> }>(app: Hono<T>) {
   app.get(
-    "/v1/cloud/chats/computers",
+    computersRoute,
     describeMemberRoute({
       tags: ["Cloud"], summary: "List Computers available to the member's Cloud chats", "x-mcp": false,
       description: "Returns the member's authorized Computers, current availability and shared folder references.",
       responses: { 200: jsonResponse("Available Computers.", cloudChatComputersSchema), ...commonResponses },
     }),
     orgMemberRoute(), requireFeature("cloudChats"), requireFeature("computers"),
-    (c) => run(c.get("organizationContext"), "/computers", cloudChatComputersSchema, { signal: c.req.raw.signal }),
+    (c) => listComputers(c.get("organizationContext"), c.req.raw.signal),
   )
 
   app.get(

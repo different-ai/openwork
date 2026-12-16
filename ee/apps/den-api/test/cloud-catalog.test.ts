@@ -23,7 +23,7 @@ function provider(providerId: string, npm: string, models: CloudAgentGatewaySumm
   return { id: createDenTypeId("gatewayProvider"), providerId, status: "active", providerConfig: { npm }, models }
 }
 
-function fixture(configured: string, summaries: CloudAgentGatewaySummary[]) {
+function fixture(configured: string | undefined, summaries: CloudAgentGatewaySummary[]) {
   const reads: { scope: typeof actor; readOnly: boolean }[] = []
   const service = createCloudAgentGatewayModelService({
     snapshot: async (scope, options) => {
@@ -179,20 +179,66 @@ test("the exact configured alias wins over alternative member credential sets", 
   assert.equal((await catalog(actor)).modelId, configured.id)
 })
 
-test("missing or ambiguous defaults do not silently select another model or credential set", async () => {
+test("when the default is unavailable, the first granted model in its group wins, then the first across groups", async () => {
   const configured = fixtureModel("Configured model")
-  for (const models of [
-    [],
-    [fixtureModel("Different group", createDenTypeId("gatewayModelGroup"))],
-    [fixtureModel("Different model", group, createDenTypeId("inferenceProviderModel"))],
-    [fixtureModel("First member set"), fixtureModel("Second member set")],
-  ]) {
-    const { catalog } = fixture(configured.id, [provider("litellm", "@ai-sdk/openai-compatible", models)])
-    await assert.rejects(catalog(actor), /cloud_model_unavailable/)
+  const otherGroup = createDenTypeId("gatewayModelGroup")
+  const first = fixtureModel("A different group", otherGroup)
+  const sameGroup = fixtureModel("B same group", group, createDenTypeId("inferenceProviderModel"))
+  const memberSetA = fixtureModel("C member set")
+  const memberSetB = fixtureModel("D member set")
+  const last = fixtureModel("E different group", otherGroup)
+  for (const [models, expected] of [
+    [[first, sameGroup], sameGroup],
+    [[first, sameGroup, memberSetA, memberSetB], sameGroup],
+    [[first, last], first],
+  ] as const) {
+    const { catalog } = fixture(configured.id, [provider("litellm", "@ai-sdk/openai-compatible", [...models].reverse())])
+    const result = await catalog(actor)
+    assert.equal(result.modelId, expected.id)
+    assert.deepEqual(result.models.map(({ id }) => id), models.map(({ id }) => id))
   }
-  for (const configuredId of ["  ", "gwm_invalid", "https://gateway.example.com/model"]) {
+})
+
+test("malformed model metadata is skipped before selecting a default", async () => {
+  const configured = fixtureModel("\u0000Malformed label")
+  const brokenConfig = {
+    ...fixtureModel("Broken config", group, createDenTypeId("inferenceProviderModel")),
+    config: { get limit(): never { throw new Error("fixture metadata failure") } },
+  }
+  const healthy = fixtureModel("Healthy model", createDenTypeId("gatewayModelGroup"))
+  const { catalog } = fixture(configured.id, [provider("litellm", "@ai-sdk/openai-compatible", [configured, brokenConfig, healthy])])
+  const result = await catalog(actor)
+  assert.equal(result.modelId, healthy.id)
+  assert.deepEqual(result.models.map(({ id }) => id), [healthy.id])
+})
+
+test("empty and fully filtered catalogs fail with no_models_available", async () => {
+  const configured = fixtureModel("Configured model")
+  for (const models of [[], [fixtureModel(" ")]]) {
+    const { catalog } = fixture(configured.id, [provider("litellm", "@ai-sdk/openai-compatible", models)])
+    await assert.rejects(catalog(actor), { code: "no_models_available" })
+  }
+})
+
+test("missing or invalid configured models fail before reading gateway state", async () => {
+  for (const configuredId of [undefined, "  ", "gwm_invalid", "https://gateway.example.com/model"]) {
     const { catalog, reads } = fixture(configuredId, [])
-    await assert.rejects(catalog(actor), /cloud_model_not_configured/)
+    await assert.rejects(catalog(actor), { code: "cloud_model_not_configured" })
     assert.deepEqual(reads, [])
+  }
+})
+
+test("gateway read failures include the original cause in the catalog error", async () => {
+  const configured = fixtureModel("Configured model")
+  const { service } = fixture(configured.id, [provider("litellm", "@ai-sdk/openai-compatible", [configured])])
+  const cause = new Error("fixture read failure")
+  const fail = async (): Promise<never> => { throw cause }
+  for (const [gatewayModels, gatewayModelConfigs] of [
+    [fail, async () => assert.fail("Config read must not run when the gateway read fails")],
+    [service.catalogModels, fail],
+  ] as const) {
+    const catalog = createCloudChatCatalog({ configuredModelId: () => configured.id, gatewayModels, gatewayModelConfigs })
+    await assert.rejects(catalog(actor), error =>
+      error instanceof Error && "code" in error && error.code === "cloud_catalog_unavailable" && error.cause === cause)
   }
 })

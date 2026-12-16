@@ -1496,6 +1496,7 @@ const cloudChatPromptReceiptSchema = z.union([
 ])
 const cloudChatConflictSchema = z.object({ error: z.string().max(100) })
 const cloudChatConflictMessages = new Map([
+  ["no_models_available", "No models are available to you for Cloud chats. Ask an admin for model access."],
   ["binding_changed", "The Computer selection changed. Refresh and try again."],
   ["cloud_run_queue_full", "The Cloud chat queue is full. Wait for a turn to finish or remove a queued message."],
   ["cloud_steer_rejected", "Cloud chat could not steer this turn. Your message was not sent."],
@@ -1535,7 +1536,14 @@ async function sendCloudChatTurn(input: RemoteSessionExecuteInput, body: unknown
       retryable: false,
     })
   }
-  if (!response.ok) await response.body?.cancel()
+  if (response.status === 503) {
+    const code = cloudChatConflictSchema.safeParse(await response.json().catch(() => null)).data?.error
+    if (code === "cloud_catalog_unavailable" || code === "cloud_model_not_configured") {
+      const retryable = code === "cloud_catalog_unavailable"
+      const message = retryable ? "Couldn’t load the Cloud chat models. Try again." : "Cloud chats have no model configured on this deployment."
+      return errorResult({ ...identity, error: code, message, retryable })
+    }
+  } else if (!response.ok) await response.body?.cancel()
   if (response.status === 400 || response.status === 413) {
     return errorResult({ ...identity, error: "invalid_capability_arguments", message: "The Cloud chat could not accept this prompt.", retryable: false })
   }

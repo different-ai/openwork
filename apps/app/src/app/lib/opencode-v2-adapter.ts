@@ -2,7 +2,7 @@ import { GATEWAY_QUOTA_ADAPTER, inferenceErrorTransportMetadata, PROVIDER_BUDGET
 import { CLOUD_CHAT_MAX_FILES, CLOUD_CHAT_MAX_PATH_LENGTH, cloudChatSessionIdSchema, cloudChatStoredFileInfoSchema, cloudChatStoredFileName, cloudRunSchema } from "@openwork/types/den/remote-sessions";
 import { z } from "zod";
 import { readGatewayUsageScope } from "./gateway-usage-scope";
-import { resolveDenBaseUrls } from "./den";
+import { DenApiError, resolveDenBaseUrls } from "./den";
 import { createOpencodeClient } from "@opencode-ai/sdk/v2/client";
 import { PLUGIN_AGENT_PREFIX, PLUGIN_AGENT_RPC } from "@openwork/types/plugin-agents";
 import { readAgentForm, type AgentForm } from "@openwork/types/agent-form";
@@ -2660,6 +2660,7 @@ export function createClientV2(
     path: string,
     body?: Record<string, unknown>,
     signal?: AbortSignal,
+    handledStatuses: readonly number[] = [],
   ): Promise<TransportResult> => {
     const headers = new Headers();
     if (!cloudEngine && auth.token) headers.set("Authorization", `Bearer ${auth.token}`);
@@ -2670,8 +2671,16 @@ export function createClientV2(
       ...(body ? { body: JSON.stringify(body) } : {}),
       ...(signal ? { signal } : {}),
     });
-    const response = await fetchImpl(transportRequest);
-    return { payload: await readPayload(response), request: transportRequest, response };
+    try {
+      const response = await fetchImpl(transportRequest);
+      return { payload: await readPayload(response), request: transportRequest, response };
+    } catch (error) {
+      if (cloudEngine && error instanceof DenApiError && handledStatuses.includes(error.status)
+        && error.code !== "no_models_available" && "response" in error && error.response instanceof Response) {
+        return { payload: error, request: transportRequest, response: error.response };
+      }
+      throw error;
+    }
   };
 
   let agentCatalog: Agent[] = [];
@@ -2743,6 +2752,7 @@ export function createClientV2(
       `/api/session/${encodeURIComponent(parameters.sessionID)}/permission`,
       undefined,
       options?.signal,
+      [404],
     );
     if (!result.response.ok) return failedResult(result);
     const data = responseItems(result.payload).flatMap((item) => {
@@ -3018,13 +3028,13 @@ export function createClientV2(
       description: parameters.description,
       metadata: parameters.metadata,
       ...(parameters.resume ? {} : { resume: false }),
-    }, options?.signal);
+    }, options?.signal, [409]);
     if (result.response.status === 409) return successfulResult(result, false);
     return result.response.ok ? successfulResult(result, true) : failedResult(result);
   };
 
   const interruptRequest = (sessionID: string, body: { withdrawInboxIds?: string[] }, options?: RequestOptions) =>
-    request("POST", `/api/session/${encodeURIComponent(sessionID)}/interrupt`, body, options?.signal);
+    request("POST", `/api/session/${encodeURIComponent(sessionID)}/interrupt`, body, options?.signal, body.withdrawInboxIds ? [400] : []);
 
   const interruptWithInbox = async (sessionID: string, ids: string[], options?: RequestOptions): Promise<FieldsResult<{ withdrawnInboxIds?: string[] }>> => {
     if (!durableInbox) return unsupportedResult(baseUrl, "session.interrupt.inbox");
@@ -3078,6 +3088,7 @@ export function createClientV2(
         `/api/session/${encodeURIComponent(parameters.sessionID)}/message/${encodeURIComponent(parameters.messageID)}`,
         undefined,
         options?.signal,
+        [404],
       );
       if (!result.response.ok) return failedResult(result);
       const mapped = mapV2Message(responseData(result.payload), parameters.sessionID, taskSessions, cloudEngine);
@@ -3371,6 +3382,7 @@ export function createClientV2(
         try {
           await externalOperations.remove(parameters.sessionID, options?.signal);
         } catch (error) {
+          if (error instanceof DenApiError) throw error;
           return externalFailure(baseUrl, path, error);
         }
         return localResult(baseUrl, path, true);
@@ -3481,9 +3493,13 @@ export function createClientV2(
   ): Promise<FieldsResult<ProviderListResponse>> => {
     const modelsResult = await request("GET", "/api/model", undefined, options?.signal);
     if (!modelsResult.response.ok) return failedResult(modelsResult);
+    const catalog = responseData(modelsResult.payload);
+    if (cloudEngine && Array.isArray(catalog) && catalog.length === 0) {
+      return successfulResult(modelsResult, { all: [], connected: [], default: {} });
+    }
     const [defaultsResult, providersResult] = await Promise.all([
-      request("GET", "/api/model/default", undefined, options?.signal),
-      request("GET", "/api/provider", undefined, options?.signal),
+      request("GET", "/api/model/default", undefined, options?.signal, [404]),
+      request("GET", "/api/provider", undefined, options?.signal, [404]),
     ]);
     const providerNames = new Map<string, string>();
     if (providersResult.response.ok) {
@@ -3704,7 +3720,7 @@ export function createClientV2(
   };
 
   const listUndeliveredInput = async (sessionID: string, options?: RequestOptions): Promise<FieldsResult<UndeliveredInput[]>> => {
-    const result = await request("GET", `/api/session/${encodeURIComponent(sessionID)}/inbox`, undefined, options?.signal);
+    const result = await request("GET", `/api/session/${encodeURIComponent(sessionID)}/inbox`, undefined, options?.signal, [404]);
     if (!result.response.ok) return failedResult(result);
     if (!Array.isArray(responseData(result.payload))) return failedResult({ ...result, payload: { name: "InvalidV2InboxResponse" } });
     return successfulResult(result, responseItems(result.payload).flatMap((item) => {
@@ -3724,7 +3740,7 @@ export function createClientV2(
   };
 
   const cancelUndeliveredInput = (sessionID: string, inboxID: string, options?: RequestOptions): Promise<FieldsResult<void>> =>
-    mutation(request("DELETE", `/api/session/${encodeURIComponent(sessionID)}/inbox/${encodeURIComponent(inboxID)}`, undefined, options?.signal));
+    mutation(request("DELETE", `/api/session/${encodeURIComponent(sessionID)}/inbox/${encodeURIComponent(inboxID)}`, undefined, options?.signal, [404, 409]));
 
   const listRunningShells = async (options?: RequestOptions): Promise<FieldsResult<EngineShell[]>> => {
     const query = directory ? `?${new URLSearchParams({ "location[directory]": directory }).toString()}` : "";

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { after, mock, test } from "node:test"
+import { after, mock, test, type TestContext } from "node:test"
 import { bootDen, field, startFakeHttpServer, summary, text, type Call } from "./harness.js"
 
 const path = "/v1/cloud/chats"
@@ -309,6 +309,69 @@ test("the same session ID cannot escape its organization and user namespace", as
     assert.deepEqual(new Set(calls.slice(start).map(call => call.owner)), new Set([key]))
   }
   assert.deepEqual(storedChat().binding, unbound)
+})
+
+function mockComputerCell(t: TestContext, reply: (init?: RequestInit) => Response) {
+  const previous = { RENDER: process.env.RENDER, OPENWORK_CHAT_CELL_URL: process.env.OPENWORK_CHAT_CELL_URL }
+  process.env.RENDER = "true"
+  process.env.OPENWORK_CHAT_CELL_URL = "http://chat-workerd-test:10000"
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+  const fetch = globalThis.fetch
+  const handler: typeof fetch = async (input, init) => {
+    if (input !== "http://chat-workerd-test:10000/computers") return fetch(input, init)
+    assert.equal(new Headers(init?.headers).get("x-openwork-chat-owner"), ownerKey)
+    return reply(init)
+  }
+  t.mock.method(globalThis, "fetch", handler)
+}
+
+test("the hosted picker returns Den's registered directory when the cell is unavailable", async (t) => {
+  const { configureManagedSandbox, configuredManagedSandbox } = await import("../../src/computers/managed-sandbox.js")
+  const previous = configuredManagedSandbox()
+  configureManagedSandbox({
+    async execute() { throw new Error("A directory read must not execute a tool") },
+    async readFile() { throw new Error("A directory read must not read a file") },
+  })
+  t.after(() => configureManagedSandbox(previous))
+  let requested = false
+  mockComputerCell(t, () => {
+    requested = true
+    return Response.json({ error: "cell_unavailable" }, { status: 503 })
+  })
+  const directory = await send("GET", computersPath)
+  expectStatus(directory)
+  assert.ok(requested)
+  assert.equal(directory.headers.get("cache-control"), "no-store")
+  assert.deepEqual(directory.body, { computers: [{ id: "managed", label: "Cloud sandbox", kind: "cloud_sandbox", online: true, folder: "/shared" }] })
+})
+
+test("the hosted picker preserves a refusal from the cell", async (t) => {
+  const refusal = { error: "computer_not_allowed", message: "Not authorized." }
+  mockComputerCell(t, () => Response.json(refusal, { status: 403 }))
+  const directory = await send("GET", computersPath)
+  expectStatus(directory, 403)
+  assert.deepEqual(directory.body, refusal)
+})
+
+test("the picker treats a disconnect during the cell request as a cancellation", async (t) => {
+  const abort = new AbortController()
+  mockComputerCell(t, (init) => {
+    abort.abort()
+    assert.ok(init?.signal?.aborted)
+    init.signal.throwIfAborted()
+    throw new Error("Expected an aborted cell request")
+  })
+  const response = await den.app.request(computersPath, {
+    headers: { authorization: `Bearer ${owner.token}`, "x-openwork-org-id": orgId },
+    signal: abort.signal,
+  })
+  assert.equal(response.status, 499)
+  assert.equal(await response.text(), "")
 })
 
 test("the picker forwards only the selection and its revision, and reflects refusal and clearing", async () => {

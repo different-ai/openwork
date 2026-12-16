@@ -6,6 +6,7 @@ import { describeRoute } from "hono-openapi"
 import { z } from "zod"
 import { ChatComputerFailure, cloudChatComputerCallSchema, dispatchChatComputer, listChatComputers } from "../../computers/cloud-chat-dispatch.js"
 import { ManagedSandboxFailure } from "../../computers/managed-sandbox.js"
+import { appLogger } from "../../observability/logger.js"
 import { authorizeCloudActor, type CloudActor } from "../../remote-sessions/cloud-actor.js"
 import { cloudChatCatalog } from "../../remote-sessions/cloud-catalog.js"
 import { cloudChatContext } from "../../remote-sessions/cloud-context.js"
@@ -38,6 +39,13 @@ function json(payload: unknown, status = 200) {
 
 function unavailable() {
   return json({ error: "cloud_chat_unavailable", message: "The Cloud chat service could not be reached." }, 503)
+}
+
+function reportFailure(route: "/catalog" | "/computers" | "/context", actor: CloudActor, error: unknown, fallback: string) {
+  const code = error instanceof Error && "code" in error ? error.code : undefined
+  const errorCode = typeof code === "string" && /^[a-z][a-z0-9_]{0,63}$/i.test(code) ? code : fallback
+  appLogger.warn("cloud_chat_service_failed", { route: `${prefix}${route}`, error_code: errorCode, organization_id: actor.organizationId })
+  return errorCode
 }
 
 function unknownOutcome() {
@@ -89,9 +97,11 @@ export function registerCloudServices<T extends Env>(app: Hono<T>) {
     return json({ ok: true })
   })
   internal.get("/computers", describeRoute({ hide: true }), requireCloudActor("GET", "/computers", true), async (c) => {
+    const actor = c.get("cloudActor")
     try {
-      return json(await listChatComputers(c.get("cloudActor"), c.req.header("x-openwork-chat-sandboxes") === "1"))
-    } catch {
+      return json(await listChatComputers(actor, c.req.header("x-openwork-chat-sandboxes") === "1"))
+    } catch (error) {
+      reportFailure("/computers", actor, error, "cloud_chat_unavailable")
       return unavailable()
     }
   })
@@ -113,16 +123,26 @@ export function registerCloudServices<T extends Env>(app: Hono<T>) {
     }
   })
   internal.get("/catalog", describeRoute({ hide: true }), requireCloudActor("GET", "/catalog"), async (c) => {
+    const actor = c.get("cloudActor")
     try {
-      return json(await cloudChatCatalog(c.get("cloudActor")))
-    } catch {
-      return unavailable()
+      return json(await cloudChatCatalog(actor))
+    } catch (error) {
+      const code = reportFailure("/catalog", actor, error, "cloud_catalog_unavailable")
+      if (code === "no_models_available") {
+        return json({ error: code, message: "No models are available to this member for Cloud chats.", retryable: false }, 409)
+      }
+      if (code === "cloud_model_not_configured") {
+        return json({ error: code, message: "Cloud chats have no model configured on this deployment.", retryable: false }, 503)
+      }
+      return json({ error: "cloud_catalog_unavailable", message: "Couldn’t load the Cloud chat models. Try again.", retryable: true }, 503)
     }
   })
   internal.get("/context", describeRoute({ hide: true }), requireCloudActor("GET", "/context"), async (c) => {
+    const actor = c.get("cloudActor")
     try {
-      return json(await cloudChatContext(c.get("cloudActor")))
-    } catch {
+      return json(await cloudChatContext(actor))
+    } catch (error) {
+      reportFailure("/context", actor, error, "cloud_chat_unavailable")
       return unavailable()
     }
   })

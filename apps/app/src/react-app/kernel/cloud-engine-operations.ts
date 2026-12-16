@@ -66,16 +66,13 @@ export function createCloudEngineOperations(input: {
       signal?.throwIfAborted()
       if (!cloudChatSessionIdSchema.safeParse(sessionId).success) throw new Error("Refresh and select the chat again.")
       const unconfirmed = "Could not confirm deletion. Refresh your chats and try again."
-      const response = await input.cloudFetch(`${input.baseUrl}/api/session/${sessionId}`, { method: "DELETE", signal }).catch(() => {
+      const response = await input.cloudFetch(`${input.baseUrl}/api/session/${sessionId}`, { method: "DELETE", signal }).catch((error: unknown) => {
         signal?.throwIfAborted()
+        if (error instanceof DenApiError) throw error
         throw new Error(unconfirmed)
       })
       await response.body?.cancel()
-      if (response.status === 204) return
-      const message = response.status === 409
-        ? "Finish or stop the current task and clear queued messages before deleting this chat."
-        : unconfirmed
-      throw Object.assign(new Error(message), { status: response.status })
+      if (response.status !== 204) throw new Error(unconfirmed)
     },
 
     async create({ title, signal }) {

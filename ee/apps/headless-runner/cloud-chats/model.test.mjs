@@ -115,8 +115,9 @@ test("loads only the configured owner's Den catalog and fails closed", async t =
   })
   assert.equal(await loadModelCatalog({ ...den, OPENWORK_CHAT_CATALOG: "0" }, owner), undefined)
   assert.equal(await loadModelCatalog({ ...den, ...env }, owner), undefined)
-  await assert.rejects(loadModelCatalog({ ...den, OPENWORK_CHAT_DEN_URL: "http://localhost:8789/" }, owner), /configuration is incomplete/)
-  await assert.rejects(loadModelCatalog(den, "invalid"), /configuration is incomplete/)
+  const unavailable = { code: "cloud_catalog_unavailable", status: 503, retryable: true }
+  await assert.rejects(loadModelCatalog({ ...den, OPENWORK_CHAT_DEN_URL: "http://localhost:8789/" }, owner), unavailable)
+  await assert.rejects(loadModelCatalog(den, "invalid"), unavailable)
   assert.throws(() => modelOptions(den, owner), /configuration is incomplete/)
   assert.equal(outbound.mock.callCount(), 0)
   assert.deepEqual(await loadModelCatalog(den, owner), catalog)
@@ -126,14 +127,46 @@ test("loads only the configured owner's Den catalog and fails closed", async t =
     () => Response.redirect("https://untrusted.invalid/catalog", 307),
     () => new Response(null, { status: 403 }),
     () => new Response("invalid JSON"),
-    () => Response.json({ ...catalog, modelId: "gwm_not_granted" }),
-    () => Response.json({ ...catalog, models: [...catalog.models, { ...catalog.models[0], protocol: "anthropic" }] }),
-    () => Response.json({ ...catalog, models: [{ id: catalog.modelId, name: "Unsupported", protocol: "unknown" }] }),
-    () => Response.json({ modelId: "__proto__", models: [{ id: "__proto__", name: "Invalid", protocol: "openai" }] }),
+    () => Response.json({ models: null }),
+    () => Response.json({ error: "different_error" }, { status: 409 }),
+    () => Response.json({ error: "no_models_available" }, { status: 503 }),
+    () => { throw new Error("Connection reset") },
   ]) {
     outbound.mock.mockImplementation(async () => failure())
-    await assert.rejects(loadModelCatalog(den, owner), /Cloud chat model catalog/)
+    await assert.rejects(loadModelCatalog(den, owner), unavailable)
   }
+
+  for (const response of [
+    Response.json({ error: "no_models_available" }, { status: 409 }),
+    Response.json({ models: [] }),
+    Response.json({ modelId: "__proto__", models: [
+      { id: "__proto__", name: "Invalid", protocol: "openai" },
+      { id: "gwm_bad", name: "Unsupported", protocol: "unknown" },
+    ] }),
+  ]) {
+    outbound.mock.mockImplementation(async () => response)
+    await assert.rejects(loadModelCatalog(den, owner), { code: "no_models_available", status: 409, retryable: false })
+  }
+})
+
+test("drops only invalid models, keeping the first valid entry for each ID and falling back to the first usable model", async t => {
+  const model = catalog.models[0]
+  const mixed = { ...catalog, models: [null, { ...model, name: "" }, model,
+    { ...model, protocol: "anthropic" }, { ...catalog.models[2], limit: { context: -1 } }, catalog.models[4]] }
+  const outbound = t.mock.method(globalThis, "fetch", async () => Response.json(mixed))
+  assert.deepEqual(await loadModelCatalog(den, owner), { modelId: model.id, models: [model, catalog.models[4]] })
+  assert.deepEqual(modelOptions(den, owner, mixed).config.model, { providerID: "openwork", model: model.id })
+  outbound.mock.mockImplementation(async () => Response.json({ ...mixed, models: [...mixed.models, catalog.models[2]] }))
+  assert.equal((await loadModelCatalog(den, owner)).modelId, catalog.modelId)
+})
+
+test("providerless mode cannot send inference or fall back to a default provider", async t => {
+  const outbound = t.mock.method(globalThis, "fetch", () => assert.fail("Unexpected model request"))
+  const adapter = modelOptions(den, owner, null)
+  assert.deepEqual(adapter.config, { providers: {}, policies: [{ action: "provider.use", resource: "*", effect: "deny" }] })
+  assert.deepEqual(adapter.models, { snapshot: false, fetch: false })
+  assert.equal((await adapter.fetch(`${callback}/chat/completions`, input("gwm_legacy"))).status, 403)
+  assert.equal(outbound.mock.callCount(), 0)
 })
 
 test("registers authorized aliases behind four native provider transports", async t => {
@@ -251,8 +284,8 @@ test("validates new metadata without forwarding unexpected model or variant fiel
     { capabilities: { reasoning: false }, variants: [{ id: "low", effort: "low" }] },
   ]) {
     response.mock.mockImplementation(async () => Response.json(payload(metadata)))
-    await assert.rejects(loadModelCatalog(den, owner), /Invalid Cloud chat model catalog/)
-    assert.throws(() => modelOptions(den, owner, payload(metadata)), /Invalid Cloud chat model catalog/)
+    await assert.rejects(loadModelCatalog(den, owner), { code: "no_models_available" })
+    assert.throws(() => modelOptions(den, owner, payload(metadata)), { code: "no_models_available" })
   }
 })
 

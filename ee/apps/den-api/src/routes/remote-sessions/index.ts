@@ -112,6 +112,7 @@ function httpStatus(payload: Record<string, unknown>, cloudDelivery = false): 20
   if (cloudDelivery && cloudChatDeliveryReceiptSchema.safeParse(payload).success) return 202
   const code = payload.error
   if (typeof code !== "string") return 200
+  if (code === "cloud_model_not_configured") return 503
   if (code === "invalid_capability_arguments") return 400
   if (code.startsWith("unknown_") || code === "feature_disabled") return 404
   return payload.retryable === true ? 503 : 409

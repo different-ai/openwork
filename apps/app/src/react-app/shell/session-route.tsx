@@ -249,6 +249,7 @@ import {
 } from "@/react-app/domains/connections/provider-auth/cloud-provider-config";
 import { assignedModelOptions, mergeModelOptions } from "@/react-app/domains/connections/provider-auth/assigned-model-options";
 import { runtimeModelOptions } from "@/react-app/domains/models/catalog";
+import { CloudEngineCatalogContext, cloudEngineCatalogStatus } from "@/react-app/kernel/cloud-catalog-state";
 import { pickerFallbackModels } from "@/react-app/domains/connections/provider-auth/live-provider-sync";
 import { withImportedModelMetadata, isAutoModel, shouldSelectInitialAuto, starterModel, openWorkModelsLunaReplacement, EXPLICIT_MODEL_CHOICE_KEY } from "@/react-app/domains/models/model-catalog";
 import {
@@ -808,6 +809,23 @@ export function SessionRoute() {
     baseUrl: opencodeBaseUrl,
     directory: selectedWorkspaceRoot || undefined,
   });
+  const refetchProviderList = providerListQuery.refetch;
+  const retryEngineCatalog = useCallback(async () => {
+    await refetchProviderList({ cancelRefetch: false });
+  }, [refetchProviderList]);
+  const engineCatalog = useMemo(() => {
+    if (!isCloudEngineBaseUrl(opencodeBaseUrl)) return null;
+    const catalog = cloudEngineCatalogStatus({
+      data: providerListQuery.data,
+      error: providerListQuery.error,
+      isPlaceholderData: providerListQuery.isPlaceholderData,
+    });
+    return {
+      cloudCatalogState: catalog.state,
+      cloudCatalogMessage: catalog.message,
+      onRetryCloudCatalog: catalog.retryable && opencodeClient ? retryEngineCatalog : undefined,
+    };
+  }, [opencodeBaseUrl, opencodeClient, providerListQuery.data, providerListQuery.error, providerListQuery.isPlaceholderData, retryEngineCatalog]);
   const connectSessionId = useWorkbenchStore((state) => selectedSessionId && state.focusedPane === "secondary"
     && state.secondary?.workspaceId === selectedWorkspaceId
     ? state.secondary.sessionId
@@ -2050,7 +2068,7 @@ export function SessionRoute() {
       onRefreshOrganizationModels: refreshOrganizationModelAccess,
       onModelPickerOpenChange: (open: boolean) => {
         modelPicker.setCompactOpen(open);
-        if (open) {
+        if (open && !cloudEngine) {
           void refreshCloudProviderSync("model_picker_open");
         }
       },
@@ -2818,7 +2836,7 @@ export function SessionRoute() {
       modelPickerOpen: modelPicker.compactOpen,
       onModelPickerOpenChange: (open: boolean) => {
         modelPicker.setCompactOpen(open);
-        if (open) {
+        if (open && !cloudEngine) {
           void sessionProviderAuthStore.refreshCloudOrgProviders({ force: true }).catch(() => undefined);
           void preWorkspaceGatewayModels.refresh().catch(() => undefined);
           void refreshCloudProviderSync("model_picker_open");
@@ -2868,6 +2886,7 @@ export function SessionRoute() {
     };
   }, [
     client,
+    cloudEngine,
     handleOpenExtensions,
     handleOpenSettings,
     listAgents,
@@ -4433,6 +4452,7 @@ export function SessionRoute() {
     <ComputerAccessBridge>
     {cloudEngine ? cloudFolder.dialog : null}
     <CloudFileRenderer.Provider value={cloudEngine ? CloudFileChip : null}>
+    <CloudEngineCatalogContext.Provider value={engineCatalog}>
     <SessionPage
       sandboxTrialNotice={<SandboxTrialNotice />}
       ref={composerImpressionRef}
@@ -4818,6 +4838,7 @@ export function SessionRoute() {
       extensionsActive={extensionsMainOpen}
       onAccessibleTargetsChange={setPaletteAccessibleTargets}
     />
+    </CloudEngineCatalogContext.Provider>
     </CloudFileRenderer.Provider>
     </ComputerAccessBridge>
     </SessionExtensionsProvider>

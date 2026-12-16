@@ -48,6 +48,22 @@ The Web sidebar is a flat private history. Search matches loaded titles; use **S
 
 ![A private Web chat reopened in a second browser, with searchable history and the same composer](./flat-history.png)
 
+## When models can&rsquo;t be loaded
+
+Chat history and Computers still load. The model control says models are unavailable and offers **Retry**. You can't send a message until a model is available.
+
+| API error code | HTTP status | Retryable | Meaning |
+| --- | --- | --- | --- |
+| `no_models_available` | 409 | No | The member has no usable Cloud chat model. |
+| `cloud_catalog_unavailable` | 503 | Yes | The model list could not be built right now. |
+| `cloud_model_not_configured` | 503 | No | The deployment has no default model (`OPENWORK_CHAT_MODEL_ID`). |
+| `cloud_runtime_unreachable` | 503 | Yes | Den could not reach the chat cell. |
+| `cloud_runtime_failed` | 503 | Yes | The chat cell answered with a server error. |
+
+If the member doesn't have access to the deployment's default model, their chats use another model they have access to, preferring one in the same model group.
+
+Den logs the route, error code and organization ID, but no chat content. The cell retries loading the model list no more than once every 15 seconds and recovers without losing chats.
+
 ## Shared server behavior
 
 Desktop and Cloud share the OpenWork identity and working rules in `packages/types/src/openwork-agent-guidance.ts`. Den builds the current member's organization instructions, UTC clock, connection inventory and skill index on a new turn. The worker adds this to the system context for that turn only. User selections and attachment previews remain user input. Neither context field is displayed in the public transcript.
@@ -334,7 +350,7 @@ The guest is a microsandbox with outbound network access and no host folder moun
 
 ## Service boundaries and rollback
 
-The [private fleet](../../../ee/apps/headless-runner/cloud-chats/fleet/README.md) uses an isolated R2 prefix and a loopback relay to Den. The configured alias is the initial model. Managed inference uses the member's current gateway grant for Chat Completions, Responses, Anthropic Messages or Google GenerateContent. The worker never receives provider credentials. Stored model identifiers can reopen history when the catalog is unavailable; they do not authorize inference.
+The [private fleet](../../../ee/apps/headless-runner/cloud-chats/fleet/README.md) uses an isolated R2 prefix and a loopback relay to Den. The configured alias is the initial model if the member has access to it. Managed inference uses the member's current gateway grant for Chat Completions, Responses, Anthropic Messages or Google GenerateContent. The worker never receives provider credentials. Stored model identifiers can reopen history when the catalog is unavailable; they do not authorize inference.
 
 External MCP reads require a current grant, matching schema, a read-only non-destructive tool and applicable Den permissions. Discovery filters by grants and supported schemas and shows up to ten results. Eligible external MCP writes also require a current Connect write grant and one-time chat approval; neither substitutes for the other. Native account reads are limited to bounded Calendar and recent Gmail summaries for eligible Google accounts. Arbitrary native account operations and Microsoft 365 reads are not enabled here. Local tests substitute provider responses.
 
