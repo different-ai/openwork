@@ -7,6 +7,7 @@ import test from "node:test"
 import { promisify } from "node:util"
 import { build } from "esbuild"
 import { renderConfig } from "../../../packages/cell-host/src/workerd-config.mjs"
+import { createToolRegistry } from "./tool-registry.mjs"
 import { askBeforeScript, codeModeTool, runCodeMode } from "./code-mode.mjs"
 
 const wasm = await WebAssembly.compile(await readFile(new URL(import.meta.resolve("quickjs-wasi/quickjs.wasm"))))
@@ -143,15 +144,21 @@ test("Ask shows the entire script and a persisted start marker refuses all repla
   const approvals = []
   const options = { wasm, registry, storage: { transaction: run => run({ get: key => journal.get(key), put: (key, value) => journal.set(key, value) }) },
     approval: () => mode, resolveContext: () => ({ rootID: context.rootID }), permission: { assert: async request => approvals.push(request) } }
-  const native = { sessionID: context.sessionID, agent: context.agent, messageID: context.messageID, id: context.callID, signal: context.signal }
-  const tool = codeModeTool(options)
+  const native = { ...context, sessionID: context.rootID, origin: "model" }
+  const admission = createToolRegistry({ bindings: { approval: options.approval }, permission: options.permission,
+    descriptors: [codeModeTool(options)] })
+  const execute = (input, scope) => admission.run("run_script", input, scope)
+  await assert.rejects(execute({ code: "return 1" }, { ...native, agent: "plan" }), /read-only/)
+  await assert.rejects(execute({ code: "return 1" }, { ...native, origin: "code" }), /can't run/)
+  await assert.rejects(execute({ code: "return 1" }, { ...context, origin: "child", rootAgent: "build" }), /can't run/)
+  context.sessionID = context.rootID
   const code = `return await tools.write({path:"/shared/one"});`
-  await assert.rejects(tool.execute({ code: " ".repeat(2_001) + code }, native), /full script/)
+  await assert.rejects(execute({ code: " ".repeat(2_001) + code }, native), /full script/)
   for (const invisible of ["\u202E", "\uFE0F"]) {
-    await assert.rejects(tool.execute({ code: code + invisible }, native), /visible characters/)
+    await assert.rejects(execute({ code: code + invisible }, native), /visible characters/)
   }
   assert.deepEqual(approvals, [])
-  await tool.execute({ code }, native)
+  await execute({ code }, native)
   assert.equal(approvals[0].metadata.description, code)
   assert.deepEqual(approvals[0].resources, [code])
   const event = { action: approvals[0].action, effect: "allow" }
@@ -159,7 +166,7 @@ test("Ask shows the entire script and a persisted start marker refuses all repla
   assert.equal(event.effect, "ask")
   assert.equal(calls.length, 1)
   mode = "auto"
-  await assert.rejects(codeModeTool(options).execute({ code }, native), /already started/)
+  await assert.rejects(execute({ code }, native), /already started/)
   assert.equal(calls.length, 1)
   assert.equal(codeModeTool({}), null)
   assert.equal(codeModeTool({ ...options, registry: undefined }), null)

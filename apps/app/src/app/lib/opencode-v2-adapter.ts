@@ -626,7 +626,7 @@ export function engineCanArchive(version: string | undefined): boolean {
 
 type OpenworkSessionTime = Session["time"] & { busy?: number; idle?: number };
 
-function mapV2Session(value: unknown, directory: string | undefined, eventCreated?: number, showArchived = false): Session | null {
+function mapV2Session(value: unknown, directory: string | undefined, eventCreated?: number, showArchived = false, cloudWorkspace = false): Session | null {
   const data = responseData(value);
   if (!isRecord(data)) return null;
   const source = readRecord(data, "info") ?? data;
@@ -657,7 +657,7 @@ function mapV2Session(value: unknown, directory: string | undefined, eventCreate
     id,
     slug: readString(source, "slug") ?? id,
     projectID: readString(source, "projectID") ?? "v2",
-    directory: readString(source, "openworkHomeDirectory") ?? readString(source, "directory") ?? readString(location, "directory") ?? directory ?? "",
+    directory: cloudWorkspace ? directory ?? "" : readString(source, "openworkHomeDirectory") ?? readString(source, "directory") ?? readString(location, "directory") ?? directory ?? "",
     title: readString(source, "title") || `New session - ${new Date(created).toISOString()}`,
     version: readString(source, "version") ?? "v2",
     time: mappedTime,
@@ -2910,7 +2910,7 @@ export function createClientV2(
       archiveSupported(),
     ]);
     if (!result.response.ok) return failedResult(result);
-    const session = mapV2Session(result.payload, directory, undefined, showArchived);
+    const session = mapV2Session(result.payload, directory, undefined, showArchived, cloudEngine);
     if (session) return successfulResult(result, session);
     return failedResult({ ...result, payload: { name: "InvalidV2SessionResponse" } });
   };
@@ -2976,7 +2976,7 @@ export function createClientV2(
       ...(parameters.link ? { metadata: sessionLinkMetadata(parameters.link) } : {}),
     }, options?.signal);
     if (!result.response.ok) return failedResult(result);
-    const session = mapV2Session(result.payload, directory);
+    const session = mapV2Session(result.payload, directory, undefined, false, cloudEngine);
     if (session) return successfulResult(result, session);
     return failedResult({ ...result, payload: { name: "InvalidV2SessionResponse" } });
   };
@@ -3062,7 +3062,7 @@ export function createClientV2(
         return failedResult({ ...result, payload: { name: "InvalidV2SessionListResponse" } });
       }
       const data = responseItems(result.payload).flatMap((item) => {
-        const mapped = mapV2Session(item, directory, undefined, showArchived);
+        const mapped = mapV2Session(item, directory, undefined, showArchived, cloudEngine);
         return mapped ? [mapped] : [];
       });
       return { ...successfulResult(result, data), nextCursor: next ?? null };
@@ -3327,7 +3327,7 @@ export function createClientV2(
         options?.signal,
       );
       if (!result.response.ok) return failedResult(result);
-      const mapped = mapV2Session(result.payload, directory, undefined, await archiveSupported());
+      const mapped = mapV2Session(result.payload, directory, undefined, await archiveSupported(), cloudEngine);
       const updated = mapped ? successfulResult(result, mapped) : await getSession(parameters, options);
       if (archived !== undefined && updated.data && ((updated.data.time.archived ?? 0) > 0) !== (archived > 0)) {
         if (options?.throwOnError) throw new Error(V2_SESSION_ARCHIVE_UNAVAILABLE);
@@ -3352,7 +3352,7 @@ export function createClientV2(
           return failedResult({ ...result, payload: { name: "InvalidV2SessionListResponse" } });
         }
         children.push(...responseItems(result.payload).flatMap((item) => {
-          const session = mapV2Session(item, directory);
+          const session = mapV2Session(item, directory, undefined, false, cloudEngine);
           return session?.parentID === parameters.sessionID ? [session] : [];
         }));
         if (typeof next !== "string" || !next || children.length > 256) return successfulResult(result, children);
@@ -3394,7 +3394,7 @@ export function createClientV2(
         options?.signal,
       );
       if (!result.response.ok) return failedResult(result);
-      const mapped = mapV2Session(result.payload, directory);
+      const mapped = mapV2Session(result.payload, directory, undefined, false, cloudEngine);
       return mapped ? successfulResult(result, mapped) : failedResult({ ...result, payload: { name: "InvalidV2SessionResponse" } });
     },
     revert: async (

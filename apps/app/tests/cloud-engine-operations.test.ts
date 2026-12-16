@@ -406,7 +406,7 @@ test("Cloud archive and restore preserve archive state and merge both lists with
   let archived = false;
   const requests: string[] = [];
   const archivedAt = 8;
-  const item = () => ({ id: sessionID, version: "unknown", title: "Fixture", time: { created: 1, updated: 8, ...(archived ? { archived: archivedAt } : {}) } });
+  const item = () => ({ id: sessionID, version: "unknown", location: { directory: "/shared" }, title: "Fixture", time: { created: 1, updated: 8, ...(archived ? { archived: archivedAt } : {}) } });
   const { client } = cloud(async (request) => {
     const url = new URL(request.url);
     const path = url.pathname.slice(CLOUD_ENGINE_PATH.length);
@@ -422,7 +422,9 @@ test("Cloud archive and restore preserve archive state and merge both lists with
   const mountedBaseUrl = baseUrl.replace(/\/opencode2$/, "");
   const endpoint = { baseUrl: mountedBaseUrl, token: "fixture", workspaceId: "cloud:fixture", client: null, mountedBaseUrl, opencodeBaseUrl: baseUrl };
   expect((await setSessionArchived(client, sessionID, true)).time.archived).toBe(archivedAt);
-  expect((await client.session.get({ sessionID })).data?.time.archived).toBe(archivedAt);
+  const saved = (await client.session.get({ sessionID })).data;
+  expect(saved?.directory).toBe("");
+  expect(saved?.time.archived).toBe(archivedAt);
   expect((await client.listSessionsPage()).data).toEqual([]);
   expect((await listRouteSessions(endpoint, v2RouteSessionList)).map(({ time }) => time.archived)).toEqual([archivedAt]);
   expect((await setSessionArchived(client, sessionID, false)).time.archived).toBeUndefined();

@@ -1980,7 +1980,8 @@ export function SessionRoute() {
   }, [navigationGeneration, selectedWorkspaceId, sessionDraftScope, cloudChatScope, openRemoteTask]);
 
   const cloudOrganizationId = denSettings.activeOrgId?.trim() ?? "";
-  const { expectedBindingRevision: cloudBindingRevision } = useCloudChatComputerSelection(cloudEngine ? selectedSessionId : null, cloudOrganizationId);
+  const selection = useCloudChatComputerSelection(cloudEngine ? selectedSessionId : null, cloudOrganizationId);
+  const cloudBindingRevision = selection.loadingInitialBinding ? null : selection.expectedBindingRevision;
   const cloudFiles = useCloudFileService(cloudEngine ? selectedSessionId : null, cloudOrganizationId);
   const cloudFolder = useCloudFolderReview();
   const surfaceProps = useMemo(() => {

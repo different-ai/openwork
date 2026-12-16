@@ -41,7 +41,8 @@ export function useCloudChatComputerSelection(sessionId: string | null, organiza
   const expectedBindingRevision = !active || changing ? undefined
     : !computersEnabled ? null
     : binding.isError ? undefined : binding.data?.revision
-  return { target, binding, expectedBindingRevision, refreshBinding: target ? binding.refetch : undefined }
+  const loadingInitialBinding = !!target && !changing && binding.isLoading
+  return { target, binding, expectedBindingRevision, loadingInitialBinding, refreshBinding: target ? binding.refetch : undefined }
 }
 
 export function CloudChatComputerPicker({ selection, busy, unreachable }: {

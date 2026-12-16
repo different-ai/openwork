@@ -286,6 +286,7 @@ describe("native OpenCode V2 through Den Cloud chats", { concurrency: false, tim
     const start = performance.now()
     assert.equal((await listed())?.title, renamed)
     await mutate("PATCH", session, { archived: true })
+    assert.ok((await get(session)).time.archived > 0, "An archived session must expose its archive timestamp")
     assert.equal(await listed(), undefined)
     assert.ok((await get("/api/session?archived=true&limit=20")).some(chat => chat.id === sessionId))
     await mutate("PATCH", session, { archived: false })

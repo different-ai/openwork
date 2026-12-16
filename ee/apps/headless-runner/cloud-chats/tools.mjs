@@ -104,7 +104,13 @@ export function computerPlugin(bindings, runs, { descriptors = [], providers = [
       const configureRegistry = nativeTools => createToolRegistry({
         bindings,
         descriptors: [...computerDescriptors(bindings), ...descriptors],
-        providers: providers.map(provider => registry => provider(registry, { ctx, nativeTools })),
+        providers: [
+          ...providers.map(provider => registry => provider(registry, { ctx, nativeTools })),
+          registry => {
+            const script = codeModeTool({ ...codeMode, registry })
+            return script ? [script] : []
+          },
+        ],
         resolveContext: context => nativeToolContext(ctx.session, context, inherited),
         onAdopt: (rootID, binding) => runs?.assign(rootID, binding),
         audit,
@@ -158,9 +164,6 @@ export function computerPlugin(bindings, runs, { descriptors = [], providers = [
           } else if (!isNativeQuestionTool(tool)) editor.remove(tool.id)
         }
         registerRegistryTools(editor, registry)
-        const script = codeModeTool({ ...codeMode, registry, approval: bindings.approval,
-          resolveContext: context => nativeToolContext(ctx.session, context, inherited), permission: ctx.permission })
-        if (script) editor.add(script)
       })
       return cleanup
     },

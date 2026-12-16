@@ -157,35 +157,28 @@ export function askBeforeScript(event) {
   if (event.action === scriptPermission && event.effect === "allow") event.effect = "ask"
 }
 
-export function codeModeTool({ wasm, registry, storage, approval, resolveContext, permission }) {
+export function codeModeTool({ wasm, registry, storage }) {
   if (!(wasm instanceof WebAssembly.Module) || typeof registry?.list !== "function" || typeof registry?.run !== "function" ||
-      typeof storage?.transaction !== "function" || typeof approval !== "function" ||
-      typeof resolveContext !== "function" || typeof permission?.assert !== "function") return null
+      typeof storage?.transaction !== "function") return null
   return {
     name: scriptToolName,
     description: "Run a short JavaScript script with this chat’s tools. Use await tools.read({path}), await tools.write({path, content}), or the exact names and input fields of the other chat tools. Results are text. Return a summary. Await each action. No network, imports or timers.",
     input: { type: "object", properties: { code: { type: "string", maxLength: sourceLimit } }, required: ["code"], additionalProperties: false },
-    options: { codemode: false, permission: scriptPermission },
-    async execute({ code }, { sessionID, messageID, id: callID, agent, signal }) {
-      if (typeof code !== "string" || !code.trim()) throw new Error("Provide a script to run.")
+    permission: scriptPermission, target: "none", effect: "write", origins: [],
+    oversizeAction: "The full script can’t be shown for approval. Use a shorter script with visible characters.",
+    describe({ code }) {
+      if (!code.trim()) throw new Error("Provide a script to run.")
       checkedText(code, sourceLimit, "The script is too long. Use a shorter script.")
-      const { rootID, rootAgent } = await resolveContext({ sessionID, agent, signal, origin: "code" })
-      const mode = await approval(rootID)
-      if (mode !== "ask" && mode !== "auto") throw new Error("Could not verify the chat’s approval settings.")
-      if (mode === "ask" && (code.length > 2_000 || /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cs}\p{Cc}]/u.test(code.replace(/[\n\t]/g, "")))) {
-        throw new Error("The full script can’t be shown for approval. Use a shorter script with visible characters.")
-      }
+      if (/\p{Default_Ignorable_Code_Point}/u.test(code)) throw new Error("Use visible characters in the script.")
+      return { resources: [code], detail: code, metadata: {} }
+    },
+    async execute({ code }, { sessionID, rootID, rootAgent, messageID, callID, agent, signal }) {
       signal.throwIfAborted()
       const key = `cloud-chat:script:${JSON.stringify([sessionID, messageID, callID])}`
       await storage.transaction(async tx => {
         if (await tx.get(key)) throw new Error("This script already started. Check the results before making further changes.")
         await tx.put(key, true)
       })
-      signal.throwIfAborted()
-      if (mode === "ask") {
-        await permission.assert({ sessionID: rootID, agent: rootAgent ?? agent, source: { type: "tool", messageID, id: callID }, action: scriptPermission,
-          resources: [code], metadata: { description: code } })
-      }
       signal.throwIfAborted()
       const text = await runCodeMode({ wasm, code, registry, context: { sessionID, rootID, rootAgent, messageID, callID, agent, signal } })
       return { content: [{ type: "text", text: text || "The script finished without returning a result." }] }
