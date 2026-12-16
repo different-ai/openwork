@@ -31,8 +31,16 @@ test("an owner can return to the directory after reloading the desktop window", 
   await step("the owner opens Members in this window", async () => {
     await owner.click(row);
     await owner.see({ role: "textbox", label: "Name" }, wait);
+    await world.watchMembers();
     await owner.click({ role: "link", label: "Members" });
     await owner.see({ text: "Studio Teammate" }, wait);
+    const marks = await probe.eventually(world.membersPaint, {
+      within: 10_000, label: "Members heading and seeded directory are painted",
+      until: value => value?.headingMs != null && value?.directoryMs != null,
+    });
+    const painted = marks?.headingMs != null && marks?.directoryMs != null;
+    evidence.recordAssertionEvidence("Members painted after click", JSON.stringify(marks), painted);
+    expect(painted).toBe(true);
     const hash = await desktop.hash();
     const ok = hash.startsWith("#/settings/organization/members");
     evidence.recordAssertionEvidence("The native route points to Members", "Members open: " + ok, ok);
