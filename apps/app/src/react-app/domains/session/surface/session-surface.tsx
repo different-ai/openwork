@@ -917,8 +917,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   );
   const inboxClient = isOpencodeV2Client(opencodeClient) && opencodeClient.durableInbox ? opencodeClient : null;
   const inbox = useDurableInbox(inboxClient, props.workspaceId, props.sessionId, sessionOwner);
-  const inboxItems = useMemo(() => inboxComposerItems(inbox.data ?? []), [inbox.data]);
-  const queuedItems = inboxClient ? inboxItems : localQueuedItems;
   const interruptionClient = useMemo(
     () => createSessionInterruptionClient(props.opencodeBaseUrl, opencodeClient, props.workspaceRoot, props.openworkToken),
     [opencodeClient, props.opencodeBaseUrl, props.openworkToken, props.workspaceRoot],
@@ -1179,6 +1177,17 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     [snapshot, snapshotOwnerMatches, transcriptState, hasFullHistory, openingHistory.latestHistory, openingHistory.pageMessages],
   );
   const pendingMessages = useComposerStateStore((state) => state.pendingMessages[sessionOwner]);
+  const queuedItems = useMemo(() => {
+    if (!inboxClient) return localQueuedItems;
+    const items = inboxComposerItems(inbox.data ?? []);
+    const pending = pendingMessages?.find((item) => item.heldForDelivery && !item.settled);
+    if (pending && !items.some((item) => item.id === pending.draft.messageId)) {
+      items.push({ id: pending.draft.messageId, draft: pending.draft });
+    }
+    if (!items.length) return items;
+    const delivered = new Set(baseRenderedMessages.map((message) => message.id));
+    return items.filter((item) => !delivered.has(item.id));
+  }, [inboxClient, localQueuedItems, inbox.data, pendingMessages, baseRenderedMessages]);
   const waitingFollowUpIds = useFollowUpDeliveryStore((state) =>
     state.booksByWorkspaceId[props.workspaceId]?.[props.sessionId] ?? NO_WAITING_FOLLOW_UPS);
   const [submittedMessage, setSubmittedMessage] = useState<{ owner: string; id: string } | null>(null);
@@ -1199,6 +1208,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           && Boolean(acknowledgementText?.trim()) && v2AcknowledgementText(message.parts) === acknowledgementText)));
       const { parts, attachmentsReady } = pendingMessageParts(text, pending.attachments, match?.parts, pendingDraftTextParts(pending.parts));
       if (!match) {
+        if (inboxClient && queuedItems.some((queued) => queued.id === pending.messageId)) {
+          return [item.heldForDelivery ? item : { ...item, heldForDelivery: true }];
+        }
         if (item.heldForDelivery) return inboxClient ? [item] : [];
         const submissionIds = new Set(item.submissionMessageIds);
         const previousIndex = messages.findLastIndex((message) => submissionIds.has(message.id) || precedingPendingIds.has(message.id));
@@ -1230,7 +1242,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         ? { ...item, submissionMessageIds, previousMessageIds: [...item.previousMessageIds, ...claimed] }
         : item;
     }) };
-  }, [baseRenderedMessages, pendingMessages, props.opencodeBaseUrl, rejectedTurns, rejectedOwner, waitingFollowUpIds, inboxClient]);
+  }, [baseRenderedMessages, pendingMessages, props.opencodeBaseUrl, rejectedTurns, rejectedOwner, waitingFollowUpIds, inboxClient, queuedItems]);
   const inputHistory = useMemo(() => deriveComposerHistory(pendingReconciliation.messages), [pendingReconciliation.messages]);
   const remainingPendingMessages = pendingReconciliation.remaining;
   useEffect(() => {
@@ -1705,6 +1717,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       if (options.consumeQueuedItem && (result.outcome === "sent" || result.outcome === "accepted")) {
         removeQueuedDraftFromStore(props.sessionId, itemId);
       }
+      if (delivery && (result.outcome === "sent" || result.outcome === "accepted")) {
+        const refreshed = refreshDurableInbox(queryClient, props.workspaceId, props.sessionId);
+        if (options.queue || options.steer) await refreshed;
+      }
       dispatchQueuedDrain(props.sessionId, {
         type: "send_result", itemId, outcome: result.outcome, at: Date.now(),
         deferredMessageID: nextDraft.command ? messageId : undefined,
@@ -1716,7 +1732,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       if (activeSessionOwnerRef.current === sessionOwner) {
         setAwaitingAssistantBaseline(renderedMessages.length);
       }
-      if (delivery) void refreshDurableInbox(queryClient, props.workspaceId, props.sessionId);
       return result;
     } catch (nextError) {
       const disposition = client ? sandboxSendDisposition(isPromptAdmissionUnknown(nextError) ? promptAdmissionFailure(nextError) : nextError, sandboxPending || sandboxMode === "force") : null;
@@ -1860,7 +1875,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
             ...(state.pendingMessages[sessionOwner] ?? []).map((item) => item.serverMessageId ?? item.draft.messageId),
           ],
           settled: false,
-          ...(delivery && !firstTurn ? { heldForDelivery: true } : {}),
+          ...(delivery && (queue || steer) ? { heldForDelivery: true } : {}),
         }],
       },
     }));
