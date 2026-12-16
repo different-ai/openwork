@@ -2,7 +2,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { forgetBilling, readBillingSummary } from "../_lib/billing-reads";
-import { billingInvitation, billingProviderAddress, billingReturnPath, confirmedPlanReturn, rememberPlanReturn, watchBillingReturn } from "../_lib/billing-recovery";
+import { beginPayment, pendingPayment, reconcilePayment, billingInvitation, billingProviderAddress, billingReturnPath, confirmedPlanReturn, rememberPlanReturn, watchBillingReturn } from "../_lib/billing-recovery";
 import { dashboardLocation, isAppDashboard, openDashboardUrl, replaceDashboardLocation } from "../../_lib/dashboard-host";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -218,7 +218,8 @@ export function BillingDashboardScreen() {
   const actionPending = useRef(false);
   const active = useRef(false);
   const paymentReturn = useRef<AbortController | null>(null);
-  const [awaitingPayment, setAwaitingPayment] = useState(false);
+  const [awaitingPayment, setAwaitingPayment] = useState(() => pendingPayment() !== null);
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const checkingPayment = useRef(false);
   const invitation = billingInvitation();
   currentOrgIdRef.current = activeOrgId;
@@ -273,38 +274,53 @@ export function BillingDashboardScreen() {
   useEffect(() => {
     if (!sessionHydrated || !user) return;
     active.current = true;
-    void refreshStripeBilling(false, "mount");
+    if (pendingPayment()) void checkPayment();
+    else void refreshStripeBilling(false, "mount");
     return () => {
       active.current = false;
       paymentReturn.current?.abort();
     };
   }, [sessionHydrated, user?.id, activeOrgId]);
 
-  async function checkPayment() {
+  function watchPayment() {
+    paymentReturn.current?.abort();
+    paymentReturn.current = watchBillingReturn(window, () => void checkPayment());
+  }
+
+  async function checkPayment(canceled = false) {
     if (checkingPayment.current) return;
     checkingPayment.current = true;
     paymentReturn.current?.abort();
     try {
-      const [billing] = await Promise.all([refreshStripeBilling(), refreshOrgData()]);
-      if (billing) setAwaitingPayment(false);
+      const billing = await refreshStripeBilling();
+      if (!active.current || currentOrgIdRef.current !== activeOrgId || !billing) return;
+      if (!reconcilePayment(billing.plan, billing.seats.hasActiveSubscription, canceled)) {
+        setUnconfirmed(true);
+        return;
+      }
+      setAwaitingPayment(false);
+      setUnconfirmed(false);
+      await refreshOrgData();
     } catch (error) {
       setStripeError(error instanceof Error ? error.message : "Could not refresh your subscription.");
     } finally {
       checkingPayment.current = false;
+      if (active.current && currentOrgIdRef.current === activeOrgId && pendingPayment()) watchPayment();
     }
   }
 
-  function openPayment(url: string, plan: PlanCheckoutTier | null = null) {
+  function openPayment(url: string, expected: PlanCheckoutTier | "seats" | "portal") {
     if (!active.current || currentOrgIdRef.current !== activeOrgId) return;
     const destination = billingProviderAddress(url);
     if (!destination) throw new Error("Could not verify the payment page address.");
     openDashboardUrl(destination);
     if (!isAppDashboard()) return;
-    rememberPlanReturn(plan, stripeBilling?.plan?.tier, requestedReturnTo);
+    beginPayment(expected);
+    rememberPlanReturn(expected === "portal" || expected === "seats" ? null : expected, stripeBilling?.plan?.tier, requestedReturnTo);
     forgetBilling(queryClient);
+    setUnconfirmed(false);
     setAwaitingPayment(true);
-    paymentReturn.current?.abort();
-    paymentReturn.current = watchBillingReturn(window, () => void checkPayment());
+    watchPayment();
   }
 
   useEffect(() => {
@@ -387,7 +403,7 @@ export function BillingDashboardScreen() {
         if (!response.ok) throw getRequestError(payload, response, `Seat checkout failed (${response.status}).`);
         const url = payload && typeof payload === "object" && "url" in payload && typeof payload.url === "string" ? payload.url : null;
         if (!url) throw new Error("Seat checkout response did not include a URL.");
-        openPayment(url);
+        openPayment(url, "seats");
       });
     } catch (error) {
       setStripeError(error instanceof Error ? error.message : "Could not start seat billing checkout.");
@@ -480,7 +496,7 @@ export function BillingDashboardScreen() {
         if (!response.ok) throw getRequestError(payload, response, `Billing portal failed (${response.status}).`);
         const url = payload && typeof payload === "object" && "url" in payload && typeof payload.url === "string" ? payload.url : null;
         if (!url) throw new Error("Billing portal response did not include a URL.");
-        openPayment(url);
+        openPayment(url, "portal");
       });
     } catch (error) {
       setStripeError(error instanceof Error ? error.message : "Could not open the billing portal.");
@@ -600,8 +616,13 @@ export function BillingDashboardScreen() {
         <DenNotice
           tone="info"
           className="mb-6"
-          message="Finish or cancel in your browser, then check your billing details here."
-          action={<DenButton variant="secondary" size="sm" loading={stripeBusy} onClick={() => void checkPayment()}>Check status</DenButton>}
+          message={unconfirmed
+            ? "Your subscription hasn’t changed yet. If you paid, check again before starting another checkout."
+            : "Finish or cancel in your browser, then check your billing details here."}
+          action={<div className="flex flex-wrap gap-2">
+            <DenButton variant="secondary" size="sm" loading={stripeBusy} onClick={() => void checkPayment()}>Check status</DenButton>
+            {unconfirmed ? <DenButton variant="ghost" size="sm" disabled={stripeBusy} onClick={() => void checkPayment(true)}>I canceled checkout</DenButton> : null}
+          </div>}
         />
       ) : null}
 
@@ -634,7 +655,7 @@ export function BillingDashboardScreen() {
             <div className="mx-auto grid max-w-lg justify-items-start gap-3">
               <p className="text-[16px] font-medium text-gray-950">Billing details could not be loaded</p>
               <p className="text-[13px] leading-6 text-gray-500">{stripeError ?? "The billing response did not include the details this page needs."}</p>
-              <DenButton icon={RefreshCw} onClick={() => void refreshStripeBilling(false)}>Try again</DenButton>
+              <DenButton icon={RefreshCw} onClick={() => void (awaitingPayment ? checkPayment() : refreshStripeBilling(false))}>Try again</DenButton>
             </div>
           )}
         </DenCard>
@@ -680,7 +701,7 @@ export function BillingDashboardScreen() {
                 : "Each plan is billed separately. OpenWork Web is $50 per joined organization member each month."
             : "Each plan is billed separately."}
           action={
-            <DenButton variant="secondary" size="sm" icon={RefreshCw} loading={stripeBusy} onClick={() => void refreshStripeBilling(false)}>
+            <DenButton variant="secondary" size="sm" icon={RefreshCw} loading={stripeBusy} onClick={() => void (awaitingPayment ? checkPayment() : refreshStripeBilling(false))}>
               Refresh
             </DenButton>
           }

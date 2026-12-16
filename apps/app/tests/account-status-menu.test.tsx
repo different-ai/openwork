@@ -130,6 +130,7 @@ test.each([false, true])("allowControlSettings restriction hides Run diagnostics
 let organizationAvailable = false;
 const organizationOpen = mock(() => {});
 mock.module("../src/react-app/infra/organization-navigation", () => ({
+  useOpenOrganizationPage: () => () => {},
   useOrganizationNavigation: () => organizationAvailable ? { open: organizationOpen } : null,
 }));
 
@@ -148,4 +149,16 @@ test.each([false, true])("Account entry follows Settings only when available (%s
     expect(organizationOpen).toHaveBeenCalledTimes(1);
   }
   organizationAvailable = false;
+});
+
+test("restricted accounts cannot enter an available organization page", async () => {
+  organizationAvailable = true;
+  controlSettingsBlocked = true;
+  try {
+    const menu = await openMenu(false);
+    expect(menu!.textContent).not.toContain("Organization setting");
+  } finally {
+    controlSettingsBlocked = false;
+    organizationAvailable = false;
+  }
 });

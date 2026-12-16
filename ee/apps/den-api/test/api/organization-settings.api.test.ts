@@ -29,7 +29,7 @@ test("settings context preserves the caller's effective grants and skips all dir
     assert.equal(field(context, "orgMode"), undefined)
     const compact = await read("GET", "/v1/org?view=settings")
     assert.equal(compact.status, 200, summary(compact))
-    assert.deepEqual(compact.body, { ...context, organization: identity, view: "settings", orgMode: "multi_org" })
+    assert.deepEqual(compact.body, { ...context, organization: identity, view: "settings", orgMode: "multi_org", publicApiUrl: "http://127.0.0.1:8790" })
     assert.equal(compact.headers.get("cache-control"), "private, no-store")
     assert.equal((await read("GET", "/v1/org?view=other")).status, 400)
   }

@@ -12,7 +12,8 @@ import {
   getPermissionsRoute,
   getToolTesterRoute,
 } from "../../_lib/den-org";
-import { buildDashboardNavSections, type BuildDashboardNavSectionsInput } from "./dashboard-navigation";
+import { paletteFilter } from "./palette-filter";
+import { flattenNavigationForSearch, buildDashboardNavSections, type BuildDashboardNavSectionsInput } from "./dashboard-navigation";
 
 const orgSlug = "example";
 const input: BuildDashboardNavSectionsInput = {
@@ -72,4 +73,12 @@ test("Settings reordering preserves permission and capability filtering", () => 
   assert.deepEqual(settingsGroup(overrides)?.children, [general, apiKeys, authSecurity, advanced]);
   assert.deepEqual(settingsGroup({ ...overrides, orgSettingsNavigation: true })?.children, [general, authSecurity, apiKeys, advanced]);
   assert.equal(settingsGroup({ access: getOrgAccessFlags("member", false, []), orgSettingsNavigation: true }), undefined);
+});
+
+test("seat assignment finds Members only when available", () => {
+  const matches = (access: typeof input.access) => flattenNavigationForSearch(buildDashboardNavSections({ ...input, access }))
+    .filter(item => paletteFilter(item.label, "seat assignment", item.keywords) > 0)
+    .map(item => item.href);
+  assert.ok(matches(getOrgAccessFlags("owner", true)).includes("/dashboard/members"));
+  assert.ok(!matches(getOrgAccessFlags("member", false, [])).includes("/dashboard/members"));
 });

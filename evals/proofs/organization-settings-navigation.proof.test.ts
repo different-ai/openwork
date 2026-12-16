@@ -86,6 +86,15 @@ test("an owner edits their organization in OpenWork and finds the change in Den"
     const painted = marks?.headingMs != null && marks?.directoryMs != null;
     evidence.recordAssertionEvidence("Members painted after click", JSON.stringify(marks), painted);
     expect(painted).toBe(true);
+    const role = { role: "button", label: "Role for Studio Teammate" } as const;
+    await owner.click(role);
+    await owner.click({ role: "option", label: "Admin" });
+    await owner.see({ testId: "den-toast" }, wait);
+    await owner.click({ role: "button", label: "Undo" });
+    const reverted = await probe.eventually(async () =>
+      (await app.dom('button[aria-label="Role for Studio Teammate"]')).elements[0]?.text.trim(),
+      { within: 15_000, label: "Undo restores the original member role", until: text => text === "Member" });
+    expect(reverted).toBe("Member");
     await owner.click({ role: "button", label: "Back to OpenWork" });
     await owner.see("composer", { ...wait, editable: true });
     const restored = await probe.eventually(async () => (await app.composer()).draftText, {

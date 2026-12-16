@@ -12,10 +12,17 @@ export type DashboardHost = {
 
 let active: DashboardHost | undefined
 let installed = false
+let lifetime: AbortController | undefined
+
+export function dashboardLifetime() {
+  return lifetime?.signal
+}
 let providerReturn: AbortController | undefined
 
 export function installDashboardHost(host: DashboardHost) {
   providerReturn?.abort()
+  lifetime?.abort()
+  lifetime = new AbortController()
   installed = true
   active = host
   setRequestOrgScope(host.organizationId)
@@ -23,6 +30,7 @@ export function installDashboardHost(host: DashboardHost) {
     if (active !== host) return
     providerReturn?.abort()
     providerReturn = undefined
+    lifetime?.abort()
     active = undefined
     setRequestOrgScope(null)
   }

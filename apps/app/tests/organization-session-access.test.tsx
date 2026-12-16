@@ -290,3 +290,29 @@ test("the proposal reader shares verified settings and masks the cache when inac
   expect(current.session?.isCurrent()).toBe(true)
   expect(transport).toHaveBeenCalledTimes(1)
 })
+
+test("identical feature refreshes do not rerender boolean subscribers", async () => {
+  let enabled = false
+  spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(projection(enabled)))
+  let renders = 0
+  let value = false
+  function Subscriber() {
+    value = useOrgFeature("organizationSetting")
+    renders++
+    return null
+  }
+  await act(async () => root.render(<QueryClientProvider client={cache}>
+    <DenAuthContext value={auth}><Subscriber /></DenAuthContext>
+  </QueryClientProvider>))
+  await settle()
+  const initial = renders
+  const refresh = async () => {
+    await act(async () => { await cache.invalidateQueries() })
+    await settle()
+  }
+  await refresh()
+  expect(renders).toBe(initial)
+  enabled = true
+  await refresh()
+  expect(value).toBe(true)
+})

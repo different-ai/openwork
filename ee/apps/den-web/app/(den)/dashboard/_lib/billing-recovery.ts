@@ -80,3 +80,28 @@ export function watchBillingReturn(events: EventTarget, check: () => void) {
   }, { once: true, signal: controller.signal });
   return controller;
 }
+
+type Payment = PlanCheckoutTier | "seats" | "portal";
+const payments = new WeakMap<object, Payment>();
+
+export function beginPayment(expected: Payment) {
+  const visit = invitationKey();
+  if (visit) payments.set(visit, expected);
+}
+
+export function pendingPayment() {
+  const visit = invitationKey();
+  return visit ? payments.get(visit) ?? null : null;
+}
+
+export function reconcilePayment(plan: Pick<BillingPlanSummary, "tier" | "source"> | null, seatsActive: boolean, canceled = false) {
+  const visit = invitationKey();
+  const expected = visit && payments.get(visit);
+  if (!visit || !expected) return false;
+  const confirmed = expected === "portal" || (seatsActive &&
+    (expected === "seats" || (plan?.tier === expected && plan.source === "stripe")));
+  if (!confirmed && !canceled) return false;
+  if (!confirmed) planReturns.delete(visit);
+  payments.delete(visit);
+  return true;
+}

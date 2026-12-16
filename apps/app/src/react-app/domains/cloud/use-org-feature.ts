@@ -42,18 +42,18 @@ export async function readVerifiedMemberOrgFeature(queryClient: QueryClient, mem
   return features[name] === true
 }
 
-function useOrgFeaturesQuery(options: OrgFeatureOptions) {
+function useOrgFeaturesQuery<T = Record<string, boolean>>(options: OrgFeatureOptions, select?: (features: Record<string, boolean>) => T) {
   const context = useAutomationsDenContext()
   useOrgFeatureInvalidation(ORG_FEATURES_QUERY_PREFIX)
   const allowed = options.active !== false && context.ready && Boolean(context.client && context.organizationId)
     && (!options.desktopOnly || isDesktopRuntime())
-  const query = useCurrentOrgFeatures(context, { enabled: allowed, memberScope: options.memberScope, poll: true })
+  const query = useCurrentOrgFeatures(context, { enabled: allowed, memberScope: options.memberScope, poll: true, select })
   return { query, allowed, context }
 }
 
 export function useOrgFeatureState(name: string, options: OrgFeatureOptions = {}) {
-  const { query, allowed } = useOrgFeaturesQuery(options)
-  const data = !allowed ? false : query.data === undefined ? undefined : query.data[name] === true
+  const { query, allowed } = useOrgFeaturesQuery(options, features => features[name] === true)
+  const data = allowed ? query.data : false
   return {
     enabled: data === true,
     data,
@@ -86,7 +86,7 @@ const invitationVisits = new WeakMap<QueryClient, { match: () => boolean; key: s
 
 function invitationVisit(cache: QueryClient, context: DenOrganizationContext) {
   const key = hashKey([context.organization.id, context.currentMember.id, context.currentMember.userId, context.currentMember.role,
-    context.currentMember.isOwner, context.currentMember.permissions, context.features, context.deploymentCapabilities.deployment, context.orgMode])
+    context.currentMember.isOwner, context.currentMember.permissions, context.deploymentCapabilities.deployment, context.orgMode])
   const previous = invitationVisits.get(cache)
   if (previous?.key === key && previous.match()) return previous.visit
   const snapshot = readDenSettings()

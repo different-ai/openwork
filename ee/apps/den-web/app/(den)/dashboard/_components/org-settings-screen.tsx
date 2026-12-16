@@ -1,5 +1,6 @@
 "use client";
 
+import { discardDomainDraft, domainDraft, saveDomainDraft } from "./organization-drafts";
 import { dashboardHost, dashboardLocation } from "../../_lib/dashboard-host";
 import { Check, ChevronRight, Copy, Pencil, SlidersHorizontal, Trash2 } from "lucide-react";
 import Link from "next/link";
@@ -304,6 +305,7 @@ export function OrgSettingsScreen() {
     clearOrgSettingsCompletion();
     setManagedUpdatesDraft(savedManagedUpdates);
     discardName();
+    discardDomainDraft(visit);
     setOrgNameDraft(orgContext.organization.name);
     setAllowedDomainsDraft(savedDomains.join("\n"));
     setDomainRestrictionsEnabled(savedDomains.length > 0);
@@ -349,11 +351,16 @@ export function OrgSettingsScreen() {
       (left, right) => sameStringSet(normalizeAllowedEmailDomainsInput(left) ?? [], normalizeAllowedEmailDomainsInput(right) ?? [])));
     setDomainRestrictionsEnabled((current) => refreshedDraft(current, previous?.restricted, next.restricted, sameOrganization));
     if (!sameOrganization) {
-      setDomainEditModeEnabled(false);
+      const draft = canManageSettings && domainDraft(visit, next.domains);
+      if (draft) {
+        setAllowedDomainsDraft(draft.text);
+        setDomainRestrictionsEnabled(draft.enabled);
+      }
+      setDomainEditModeEnabled(Boolean(draft && draft.enabled));
       setPageError(null);
     }
     previousSettings.current = next;
-  }, [orgContext, savedManagedUpdates]);
+  }, [orgContext, savedManagedUpdates, visit, canManageSettings]);
 
   useEffect(() => {
     let cancelled = false;
@@ -485,6 +492,7 @@ export function OrgSettingsScreen() {
 
     setPageError(null);
     clearOrgSettingsCompletion();
+    saveDomainDraft(visit, savedDomains.join("\n"), { text: allowedDomainsDraft, enabled: nextValue });
     setDomainRestrictionsEnabled(nextValue);
     setDomainEditModeEnabled(nextValue && !currentAllowedDomains?.length);
   }
@@ -523,6 +531,7 @@ export function OrgSettingsScreen() {
           : {}),
       });
       discardName();
+      discardDomainDraft(visit);
       setDomainEditModeEnabled(false);
       return true;
     } catch (error) {
@@ -668,7 +677,10 @@ export function OrgSettingsScreen() {
               <span className="text-[12px] text-[var(--dls-text-secondary)]">One domain per line, or separated by commas.</span>
               <DenTextarea
                 value={allowedDomainsDraft}
-                onChange={(event) => setAllowedDomainsDraft(event.target.value)}
+                onChange={(event) => {
+                  saveDomainDraft(visit, savedDomains.join("\n"), { text: event.target.value, enabled: domainRestrictionsEnabled });
+                  setAllowedDomainsDraft(event.target.value);
+                }}
                 rows={6}
                 disabled={!canManageSettings}
                 placeholder={"company.com\npartner.org"}

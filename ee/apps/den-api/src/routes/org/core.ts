@@ -209,6 +209,7 @@ const organizationContextResponseSchema = z.object({
 const organizationSettingsResponseSchema = organizationContextResponseSchema.extend({
   view: z.literal("settings"),
   orgMode: z.enum(["single_org", "multi_org"]).optional(),
+  publicApiUrl: z.string().optional(),
   organization: z.object({
     id: denTypeIdSchema("organization"),
     name: z.string(),
@@ -850,7 +851,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
 
       if (!directory) {
         c.header("Cache-Control", "private, no-store")
-        return c.json({ ...context, view: "settings", orgMode: env.orgMode })
+        return c.json({ ...context, view: "settings", orgMode: env.orgMode, publicApiUrl: env.apiPublicUrl })
       }
 
       const owner = directory.members.find((member) => member.isOwner)

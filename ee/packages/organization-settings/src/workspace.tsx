@@ -1,10 +1,12 @@
 import "./styles.css"
+import { restorePosition } from "./scroll"
 import { Component, lazy, Suspense, useCallback, useMemo, useRef, useState, type ReactNode } from "react"
 import { type QueryClient, QueryClientContext, useQuery, useQueryClient } from "@tanstack/react-query"
 import { createVisitClient, requireOnlineWrite } from "./visit-client"
 import { ArrowLeft, ChevronDown, Menu } from "lucide-react"
 import { installDashboardHost, type DashboardHost } from "../../../apps/den-web/app/(den)/_lib/dashboard-host"
 import { parseOrgContextPayload, type DenOrgContext } from "../../../apps/den-web/app/(den)/_lib/den-org"
+import { DenToastProvider } from "../../../apps/den-web/app/(den)/dashboard/_components/den-toast"
 import { WorkbotDraftGuard } from "../../../apps/den-web/app/(den)/dashboard/_components/workbot-draft-guard"
 import { OrgDashboardProvider } from "../../../apps/den-web/app/(den)/dashboard/_providers/org-dashboard-provider"
 import { DenSearchBar, type DenSearchBarHandle } from "../../../apps/den-web/app/(den)/dashboard/_components/command-palette/den-search-bar"
@@ -232,7 +234,7 @@ function Content(props: Props & { guard: (action: () => void) => void }) {
     ])
   }, [visit])
   const navigation = useMemo<Navigation>(() => ({
-    url: localUrl, go, apiBaseUrl: props.session.apiBaseUrl, orgMode: props.access.orgMode,
+    url: localUrl, go, apiBaseUrl: props.access.publicApiUrl ?? props.session.apiBaseUrl, orgMode: props.access.orgMode,
     user: { ...props.session.user, authProviders: [] },
     href: href => {
       const link = new URL(href, url)
@@ -255,7 +257,7 @@ function Content(props: Props & { guard: (action: () => void) => void }) {
     <div ref={redirect} />
     {mounted && <QueryClientContext.Provider value={visit.client}>
       <NavigationContext.Provider value={navigation}>
-        <OrgDashboardProvider fixed={fixed}>
+        <DenToastProvider><OrgDashboardProvider fixed={fixed}>
           <Frame {...props} close={() => props.guard(props.close)} context={context} nav={navigation} preview={preview}>
             {!permitted || !screen ? <div className="p-6" role="status">{active ? adminRouteLockedMessage(url.pathname) : "This page isn’t available."}</div>
               : needsDirectory(permitted.page) && !request.data && request.isError ? <div role="alert" className="p-6">Couldn’t load people. <button className="underline" onClick={() => void request.refetch()}>Try again</button></div>
@@ -264,7 +266,7 @@ function Content(props: Props & { guard: (action: () => void) => void }) {
                 <Suspense fallback={loading(props.title)}><SettingsRouter screen={screen} /></Suspense>
               </Recovery>}
           </Frame>
-        </OrgDashboardProvider>
+        </OrgDashboardProvider></DenToastProvider>
       </NavigationContext.Provider>
     </QueryClientContext.Provider>}
   </div>
@@ -286,14 +288,8 @@ function Frame(props: Props & { preview: string | null; context: DenOrgContext; 
   const positions = useRef(new Map<string, number>())
   const restore = useCallback((node: HTMLElement | null) => {
     if (!node) return
-    node.scrollTop = positions.current.get(props.entry) ?? 0
     node.focus({ preventScroll: true })
-    const id = nav.url.hash.slice(1)
-    if (id) requestAnimationFrame(() => node.querySelector("#" + CSS.escape(id))?.scrollIntoView())
-    return () => {
-      if (positions.current.size >= 100) positions.current.clear()
-      positions.current.set(props.entry, node.scrollTop)
-    }
+    return restorePosition(node, positions.current.get(props.entry) ?? 0, nav.url.hash.slice(1))
   }, [props.entry, nav.url.hash])
   const rail = <aside className="flex h-full min-h-0 flex-col bg-sidebar text-sidebar-foreground">
     <div data-sidebar-titlebar="" className="flex h-[52px] shrink-0 items-center border-b border-border px-4">
@@ -343,14 +339,17 @@ function Frame(props: Props & { preview: string | null; context: DenOrgContext; 
           <DenSearchBar ref={search} onOpen={() => props.setPalette(true)} />
           <OrganizationLink href="https://openworklabs.com/docs" className="text-sm text-muted-foreground">Docs</OrganizationLink>
         </header>
-        <main ref={restore} tabIndex={-1} aria-label={title} className="min-h-0 min-w-0 flex-1 overflow-auto focus-visible:ring-1"
+        <main ref={restore} onScroll={event => {
+          if (positions.current.size >= 100 && !positions.current.has(props.entry)) positions.current.delete(positions.current.keys().next().value ?? "")
+          positions.current.set(props.entry, event.currentTarget.scrollTop)
+        }} tabIndex={-1} aria-label={title} className="min-h-0 min-w-0 flex-1 overflow-auto focus-visible:ring-1"
           onClick={event => {
             const link = event.target instanceof Element && event.target.closest("a")
             if (!link || event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || link.hasAttribute("download")) return
             const href = link.getAttribute("href")
             if (href && /^(#|\/dashboard\/|https?:)/.test(href)) { event.preventDefault(); nav.go(href) }
           }}>
-          {props.children}
+          <div className="flow-root">{props.children}</div>
         </main>
       </div>
     </div>

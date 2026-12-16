@@ -293,7 +293,7 @@ const PAGE_KEYWORDS: Record<string, string[]> = {
   Diagnostics: ["health", "status", "services", "readiness", "debug", "troubleshooting", "desktop startup"],
   General: ["organization", "workspace", "org settings", "organization name", "organization ID", "allowed email domains", "desktop updates", "approved web origins"],
   Home: ["dashboard", "start", "download", "api keys", "spend"],
-  Members: ["people", "users", "invite", "teams", "roles", "agent permissions", "commands", "websites", "allow list", "block list", "desktop", "prompt suggestions"],
+  Members: ["people", "users", "seat assignment", "invite", "teams", "roles", "agent permissions", "commands", "websites", "allow list", "block list", "desktop", "prompt suggestions"],
   Models: ["llm", "provider", "byok", "api key"],
   Permissions: ["access", "roles", "teams", "admin", "rbac"],
   "My Automations": ["schedule", "recurring", "tasks"],

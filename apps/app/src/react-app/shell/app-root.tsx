@@ -19,14 +19,11 @@ import {
 } from "../../app/lib/den-session-events";
 import { evalRelaunchDesktopApp, readDesktopDistributionInfo } from "../../app/lib/desktop";
 import { outboundEgressAllowed } from "../../app/lib/enterprise-activation";
-import { isDesktopRuntime, isElectronRuntime } from "../../app/lib/runtime-env";
-import { DeviceReporter } from "../domains/devices/device-reporter";
-import { ComputerBridge } from "../domains/session/computer/computer-store";
+import { isDesktopRuntime } from "../../app/lib/runtime-env";
 import { Button } from "../../components/ui/button";
 import { t } from "../../i18n";
 import { useDenAuth } from "../domains/cloud/den-auth-provider";
 import { useMemberActivitySync } from "../domains/cloud/use-member-activity-sync";
-import { useOrgFeature } from "../domains/cloud/use-org-feature";
 import { useDesktopConfig } from "../domains/cloud/desktop-config-provider";
 import {
   clearCloudInventoryCache,
@@ -78,11 +75,6 @@ import { WebStartupScreen } from "./workspace-startup-status";
 import { isOpenworkGatewayRuntime } from "../../app/lib/gateway-runtime";
 import { CloudChatWeb, cloudChatWebLocation } from "./cloud-chat-web";
 
-
-function DesktopDeviceReporting() {
-  const computersEnabled = useOrgFeature("computers");
-  return <DeviceReporter computersEnabled={computersEnabled} />;
-}
 
 type DenSigninGateProps = {
   children: ReactNode;
@@ -539,8 +531,6 @@ function WorkspaceAppRoot() {
               <OpenWorkWebAccessGate>
                 <OrganizationSurface>
                 <CloudWorkspaceStatusProvider>
-                  {isElectronRuntime() ? <ComputerBridge /> : null}
-                  {isElectronRuntime() ? <DesktopDeviceReporting /> : null}
                   <Routes>
               <Route
                 path="/signin"

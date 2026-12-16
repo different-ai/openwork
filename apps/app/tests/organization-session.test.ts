@@ -115,3 +115,23 @@ test("agent permission requests include every capability and preserve audit corr
     expect(headers.get("X-OpenWork-" + name)).toBe("1")
   }
 })
+
+test("a concurrent full directory cannot replace the settings mode", async () => {
+  spyOn(globalThis, "fetch").mockImplementation(async url => Response.json(String(url).includes("view=settings")
+    ? { ...context, orgMode: "multi_org" }
+    : { ...context, view: undefined, members: [], invitations: [], teams: [] }))
+  const [directory, access] = await Promise.all([
+    client.readOrganization({ organizationId: orgId, representation: "full" }),
+    client.readOrganization({ organizationId: orgId, representation: "settings" }),
+  ])
+  expect(directory.members).toEqual([])
+  expect(access.orgMode).toBe("multi_org")
+  expect(access.members).toBeUndefined()
+})
+
+test("the organization transport reports a typed deadline for tool writes", async () => {
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(() => new Promise<Response>(() => {}))
+  await expect(client.requestOrganization(orgId, "/v1/mcp-connections/test/tools/call", { method: "POST" }, 10))
+    .rejects.toMatchObject({ name: "TimeoutError" })
+  expect(fetch).toHaveBeenCalledTimes(1)
+})

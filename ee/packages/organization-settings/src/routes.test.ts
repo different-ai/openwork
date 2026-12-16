@@ -103,6 +103,9 @@ test("organization mode is independent of the member's Web seat", () => {
   }
   assert.equal(organizationAccess({ ...raw, orgMode: "multi_org", capabilities: { cloud: false } })?.orgMode, "multi_org")
   assert.equal(organizationAccess({ ...raw, orgMode: "single_org", capabilities: { cloud: true } })?.orgMode, "single_org")
+  const gateway = organizationAccess({ ...raw, publicApiUrl: "https://api.example.test" })
+  assert.equal(gateway?.publicApiUrl, "https://api.example.test")
+  assert.equal(organizationAccess(raw)?.publicApiUrl, undefined)
   const deploymentCapabilities = { version: 1, aiGateway: true, deployment: "cloud" }
   assert.equal(organizationAccess({ ...raw, deploymentCapabilities })?.orgMode, "multi_org")
   assert.equal(organizationAccess({ ...raw, capabilities: { cloud: true } })?.orgMode, "single_org")

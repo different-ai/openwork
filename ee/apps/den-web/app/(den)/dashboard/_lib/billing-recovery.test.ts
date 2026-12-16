@@ -172,3 +172,24 @@ test("only a confirmed plan checkout offers the originating settings page in the
   assert.equal(confirmed(), null);
   finish();
 });
+
+test("early focus cannot consume a pending checkout or release a second purchase", async () => {
+  const { beginPayment, pendingPayment, reconcilePayment } = await import("./billing-recovery");
+  const close = installDashboardHost(visit("purchase"));
+  try {
+    beginPayment("team");
+    assert.equal(reconcilePayment({ tier: "free", source: "default" }, false), false);
+    assert.equal(pendingPayment(), "team");
+    assert.equal(reconcilePayment({ tier: "team", source: "stripe" }, false), false);
+    assert.equal(reconcilePayment({ tier: "team", source: "stripe" }, true), true);
+    assert.equal(pendingPayment(), null);
+    beginPayment("seats");
+    assert.equal(reconcilePayment(null, false), false);
+    assert.equal(reconcilePayment(null, true), true);
+    beginPayment("team");
+    assert.equal(reconcilePayment({ tier: "free", source: "default" }, false, true), true);
+    assert.equal(pendingPayment(), null);
+  } finally {
+    close();
+  }
+});

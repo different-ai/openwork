@@ -22,6 +22,6 @@ export function automationCreationPlacement(): AutomationExecutionTarget {
 export function useAutomationSimpleReview(active: boolean) {
   const context = useAutomationsDenContext()
   const enabled = active && context.ready
-  const query = useCurrentOrgFeatures(context, { enabled, staleTime: 30_000 })
-  return enabled && query.isSuccess && query.data.automationSimpleReview === true
+  const query = useCurrentOrgFeatures(context, { enabled, staleTime: 30_000, select: features => features.automationSimpleReview === true })
+  return enabled && query.isSuccess && query.data === true
 }

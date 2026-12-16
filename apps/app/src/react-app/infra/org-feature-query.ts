@@ -40,17 +40,19 @@ export function currentOrgFeatureReader(client: DenClient | null, organizationId
   }
 }
 
-export function useCurrentOrgFeatures(context: { client: DenClient | null; organizationId: string | null }, options: {
+export function useCurrentOrgFeatures<T = Record<string, boolean>>(context: { client: DenClient | null; organizationId: string | null }, options: {
   enabled: boolean
   memberScope?: string
   staleTime?: number
   poll?: boolean
+  select?: (features: Record<string, boolean>) => T
 }) {
   const { client, organizationId } = context
   const queryFn = useMemo(() => currentOrgFeatureReader(client, organizationId), [client, organizationId])
   return useQuery({
     queryKey: orgFeaturesQueryKey(organizationId, options.memberScope),
     queryFn,
+    select: options.select,
     enabled: options.enabled && Boolean(client && organizationId),
     structuralSharing: false,
     staleTime: options.staleTime ?? ORG_FEATURE_STALE_MS,

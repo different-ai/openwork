@@ -71,7 +71,8 @@ export function organizationAccess(raw: unknown) {
   const links = sections.flatMap(section => section.items.flatMap(item => item.children ?? [item]))
   const home = links.find(link => link.href === "/dashboard/org-settings") ?? links.find(link => mayOpen(context, link.href))
   if (!home) return null
-  return { sections, context, orgMode, home: home.href, allowed: (href: string) => mayOpen(context, href.split(/[?#]/)[0]) }
+  const publicApiUrl = typeof raw.publicApiUrl === "string" ? raw.publicApiUrl : undefined
+  return { sections, context, orgMode, publicApiUrl, home: home.href, allowed: (href: string) => mayOpen(context, href.split(/[?#]/)[0]) }
 }
 
 export type OrganizationAccess = NonNullable<ReturnType<typeof organizationAccess>>

@@ -3065,7 +3065,7 @@ async function readOrganizationPayload(baseUrls: DenBaseUrls, token: string | nu
   const pending = Array.from(organizationReads).find(read =>
     read.baseUrl === baseUrls.baseUrl && read.apiBaseUrl === baseUrls.apiBaseUrl && read.token === token
     && read.organizationId === organizationId && !read.controller.signal.aborted
-    && (read.representation === representation || read.representation === "full"));
+    && read.representation === representation);
   const start = (): OrganizationRequest => {
     const controller = new AbortController();
     const options = { token, organizationId, cache: "no-store", redirect: "error", signal: controller.signal } satisfies DenRequestOptions;
@@ -3253,7 +3253,18 @@ export function createDenClient(options: {
         cache: pathname === "/v1/app-version" ? "default" : "no-store",
         credentials: pathname === "/v1/app-version" || pathname === "/health" ? "omit" : "include",
       } satisfies RequestInit;
-      const response = await observeDenRequest(onTimeout => fetchWithTimeout(resolveFetch(url), url, request, duration, onTimeout));
+      const response = await observeDenRequest(async onTimeout => {
+        let timedOut = false;
+        try {
+          return await fetchWithTimeout(resolveFetch(url), url, request, duration, () => {
+            timedOut = true;
+            onTimeout();
+          });
+        } catch (error) {
+          if (timedOut) throw new DOMException("Request timed out.", "TimeoutError");
+          throw error;
+        }
+      });
       if (pathname === "/v1/billing" && method === "GET" && response.ok) return billingWithoutPortal(response);
       return response;
     },
