@@ -95,6 +95,8 @@ const cell = await startFakeHttpServer(async (request, raw, response) => {
     case "POST /prompt": {
       const messageId = text(field(body, "id"), "message ID")
       const prompt = text(field(body, "text"), "prompt")
+      if (messageId === "msg_queue_proof" && field(body, "delivery") === "queue") return json({ queued: true, messageId, position: 2 }, 202)
+      if (messageId === "msg_steer_proof" && field(body, "delivery") === "steer") return json({ steered: true, messageId }, 202)
       const existing = row.messages.find(message => message.id === messageId)
       if (existing) {
         if (existing.type !== "user" || existing.text !== prompt) {
@@ -185,6 +187,7 @@ test("the Cloud chats flag blocks the chat actions and all picker routes before 
     await send("GET", computersPath), await send("GET", bindingPath), await send("PUT", bindingPath, selection),
     await send("POST", actionPath("read"), explicit), await send("POST", actionPath("stop"), explicit),
     await send("POST", actionPath("send"), { ...explicit, prompt: followUp.text }),
+    await send("POST", actionPath("send"), { ...explicit, prompt: followUp.text, messageId: "msg_queue_proof", delivery: "queue" }),
     await send("POST", actionPath("answer"), answer), await send("POST", actionPath("status"), statusBody),
   ]) {
     expectStatus(result, 404)
@@ -415,4 +418,22 @@ test("turning off Cloud chats hides the chat and its picker without deleting nat
   expectStatus(await send("GET", bindingPath), 404)
   assert.equal(calls.length, start)
   assert.equal(storedChat().title, chat.title)
+})
+
+
+test("guarded member sends validate and forward Cloud queue and steer receipts without changing their HTTP status", async () => {
+  for (const [delivery, messageId, receipt] of [
+    ["queue", "msg_queue_proof", { queued: true, messageId: "msg_queue_proof", position: 2 }],
+    ["steer", "msg_steer_proof", { steered: true, messageId: "msg_steer_proof" }],
+  ]) {
+    const result = await send("POST", actionPath("send"), { ...explicit, messageId, prompt: "Follow up", delivery })
+    expectStatus(result, 202)
+    assert.deepEqual(result.body, receipt)
+    const forwarded = calls.at(-1)
+    assert.equal(forwarded?.owner, ownerKey)
+    assert.equal(field(forwarded?.body, "delivery"), delivery)
+  }
+  const count = calls.length
+  expectStatus(await send("POST", actionPath("send"), { ...explicit, messageId: "msg_invalid", prompt: "Follow up", delivery: "jump" }), 400)
+  assert.equal(calls.length, count)
 })

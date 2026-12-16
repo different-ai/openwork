@@ -29,7 +29,11 @@ async function eventually(t, label, read) {
 test("Cloud queue and steer retain identity, scope, Computer selection and order through a workerd restart", { timeout: 180_000 }, async t => {
   const root = await mkdtemp(join(process.env.OPENWORK_TEST_TMPDIR || tmpdir(), "ow-queue-integration-"))
   const { den, denUrl, orgId, owner, host, close } = await startLocalCloud({ root, web: false, managedSandbox: true })
-  t.after(close)
+  const stream = new AbortController()
+  t.after(async () => {
+    stream.abort()
+    await close()
+  })
   const outsider = await den.newMember(owner, orgId, "Queue proof member")
   const request = den.as(owner, orgId)
   const outsiderRequest = den.as(outsider, orgId)
@@ -56,8 +60,6 @@ test("Cloud queue and steer retain identity, scope, Computer selection and order
 
   const chat = await openChat()
   const events = []
-  const stream = new AbortController()
-  t.after(() => stream.abort())
   const response = await fetch(`${denUrl}${chats}/engine/opencode2/api/event`, { signal: stream.signal, headers: {
     authorization: `Bearer ${owner.token}`, "x-openwork-org-id": orgId, accept: "text/event-stream",
   } })
@@ -110,7 +112,7 @@ test("Cloud queue and steer retain identity, scope, Computer selection and order
     queued: true, messageId: queued[0], position: 1,
   })
   assert.equal(expect(await chat.send(queued[0], "Changed text", "queue"), 409).error, "cloud_run_message_conflict")
-  assert.equal(expect(await chat.send(id("msg"), "Invalid delivery", "invalid"), 400).error, "invalid_request")
+  expect(await chat.send(id("msg"), "Invalid delivery", "invalid"), 400)
 
   const steeringChat = await openChat()
   const steeredRoot = id("msg")

@@ -250,7 +250,7 @@ export function createRunStore(storage, owner) {
     return storage.transaction(async tx => {
       const entry = await tx.get(key)
       // An absent bit is a legacy receipt: it may already have been forwarded.
-      if (entry?.dispatchAttempted !== false || entry.run.status !== "queued") return false
+      if (entry?.dispatchAttempted !== false || entry.run.status !== "queued" || entry.pending?.held) return false
       await tx.put(key, { ...entry, dispatchAttempted: true })
       return true
     })

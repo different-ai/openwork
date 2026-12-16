@@ -408,12 +408,13 @@ export class ChatCell {
     const session = await nativeData(host, path, "record", true)
     if (session?.id !== sessionId || session.parentID != null) return notFound()
     const existing = id === undefined ? null : await runs.get(sessionId, id)
+    const accepted = () => delivery === undefined || !existing ? alreadyPresent() : Response.json({ data: { id, sessionID: sessionId } })
     const conversation = await conversations.ensure(sessionId)
     const turn = { conversation, messageId: id, prompt: text, files, agent, promptContext, modelId, delivery }
     if (existing) {
       const { receipt } = await runs.admit(turn)
       if (receipt) return Response.json(receipt, { status: 202 })
-      if (["completed", "cancelled"].includes(existing.status)) return alreadyPresent()
+      if (["completed", "cancelled"].includes(existing.status)) return accepted()
     }
 
     const state = await this.#nativeState(host, sessionId)
@@ -430,7 +431,7 @@ export class ChatCell {
         ))) {
           return error(409, "cloud_run_message_conflict", "This message ID belongs to a different Cloud run request.")
         }
-        return alreadyPresent()
+        return accepted()
       }
       if (existing) return outcomeUnknown()
     }
@@ -464,17 +465,15 @@ export class ChatCell {
       await this.#queueAlarm.arm()
       const admitted = await runs.admit({ ...turn, binding, pendingPayload: payload, originals: attachments.originals })
       const entry = (await runs.queue(sessionId)).find(({ run }) => run.messageId === id)
+      if (entry) this.#inboxEvents.publish(inboxEvent("enqueued", entry.run, inboxItem({ ...entry, text })))
       if (delivery === "steer" && (state.running || state.waiting) &&
         payload.agent === (session.agent ?? "build") &&
         (!model || (session.model?.id === model.id && session.model?.providerID === model.providerID))) {
         const response = await this.#dispatch(cell, session, id, payload, { steer: true })
         await response.body?.cancel()
-        if (!response.ok) {
-          if ((await runs.get(sessionId, id))?.status === "failed") this.#inboxEvents.publish(inboxEvent("cancelled", admitted.run))
-          return outcomeUnknown()
+        if (!response.ok && (await runs.get(sessionId, id))?.status === "failed") {
+          this.#inboxEvents.publish(inboxEvent("cancelled", admitted.run))
         }
-      } else if (entry) {
-        this.#inboxEvents.publish(inboxEvent("enqueued", entry.run, inboxItem({ ...entry, text })))
       }
       return Response.json(admitted.receipt, { status: 202 })
     }
@@ -771,6 +770,7 @@ export class ChatCell {
         return publicNativeResponse(Response.json({ data: [...data, ...queue.filter(entry =>
           !data.some(item => item.id === entry.run.messageId)).map(inboxItem)] }))
       }
+      if (kind === "interrupt") return await this.#chat.serialize(sessionId, async () => publicNativeResponse(await forward()))
       if (kind === "inboxCancel") {
         return await this.#chat.serialize(sessionId, async () => {
           const entry = (await runs.queue(sessionId)).find(({ run }) => run.messageId === route.messageId)
