@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises"
-import { isImportableEnvName } from "./env-secrets.js"
+import { CONFIG_SECRET_ENV_NAMESPACE } from "./env-secrets.js"
 
 async function run() {
   const [verb, flag, file, ...extra] = process.argv.slice(2)
@@ -7,10 +7,10 @@ async function run() {
     throw new Error("Usage: den-config plan|apply --file <path>")
   }
   const contents = await readFile(file, "utf8").catch(() => { throw new Error("Cannot read the configuration file.") })
-  process.env.DEN_CONFIG_BLOB_SECRET_ENV_ALLOWLIST = Object.keys(process.env).filter(isImportableEnvName).join(",")
+  process.env.DEN_CONFIG_BLOB_SECRET_ENV_ALLOWLIST ??= `${CONFIG_SECRET_ENV_NAMESPACE}*`
   const { applyDeploymentConfig } = await import("./deployment-apply.js")
   const { status, summary, skipped, blocked, errors, warnings, changeRequestId } = await applyDeploymentConfig({
-    contents, mode: "merge", allowDelete: false, dryRun: verb === "plan",
+    contents, mode: "merge", allowDelete: false, dryRun: verb === "plan", requireComplete: true,
   })
   return { status, summary, skipped, blocked, errors, warnings, changeRequestId }
 }

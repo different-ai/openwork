@@ -107,13 +107,16 @@ async function storedSecret() {
   return set?.secret ?? null
 }
 
-async function command(verb: string, contents: string, code: number) {
+async function command(verb: string, contents: string, code: number, bindings: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "den-config-"))
   try {
     const path = join(dir, "org.json")
     writeFileSync(path, contents)
+    const environment = { ...process.env }
+    delete environment.DEN_CONFIG_BLOB_SECRET_ENV_ALLOWLIST
+    Object.assign(environment, bindings)
     const proc = spawn(process.execPath, ["--conditions=development", "--import", "tsx", "src/config-blobs/deployment-apply-cli.ts", verb, "--file", path], {
-      env: { ...process.env, DEN_CONFIG_BLOB_SECRET_ENV_ALLOWLIST: "" }, timeout: 30000,
+      env: environment, timeout: 30000,
     })
     let stdout = "", stderr = ""
     const status = await new Promise<number | null>((resolve, reject) => {
@@ -180,13 +183,43 @@ test("the first person still sets the installation up and becomes its owner", as
   assert.deepEqual(list(field(orgs.body, "orgs")).map((org) => text(field(org, "role"))), ["owner"], "the first person listed as an owner becomes one, next to the deployment identity")
 })
 
-test("a LiteLLM provider with company sign-in is created from the file, with its client secret read from the environment", async () => {
+function portable() {
+  const item = provider()
+  const { oauthClientSecret, ...set } = item.spec.credentialSets[0]
+  return { ...item, key: "company", spec: { ...item.spec, credentialSets: [set] } }
+}
+
+const idName = "OPENWORK_IMPORT_PROVIDERS_COMPANY_OAUTH_CLIENT_ID"
+const secretName = "OPENWORK_IMPORT_PROVIDERS_COMPANY_OAUTH_SECRET"
+
+test("a new client without a binding fails before writing; one file uses the job's OAuth pair", async () => {
+  const contents = file({ providers: [portable()] })
+  assert.ok(!contents.includes("oauthClientSecret"))
+  await command("plan", contents, 1)
+  await command("apply", contents, 1)
+  assert.equal((await db.select().from(GatewayProviderTable)).length, 0)
+  const local = { [idName]: "local-fixture", [secretName]: rotatedSecret }
+  const planned = await command("plan", contents, 2, local)
+  assert.ok(!JSON.stringify(planned).includes(rotatedSecret))
+  assert.ok(!JSON.stringify(planned).includes("local-fixture"))
+  const created = await command("apply", contents, 2, local)
+  assert.equal(created.summary.create, 1)
+  assert.equal((await db.select().from(GatewayCredentialSetTable))[0]?.oauth_client_id, "local-fixture")
+  assert.ok(await storedSecret() === rotatedSecret)
+  await command("plan", contents, 0, local)
+  await command("plan", contents, 0, { [idName]: "local-fixture" })
+  await command("plan", contents, 1)
+  await command("plan", contents, 1, { [secretName]: rotatedSecret })
+  assert.ok(await storedSecret() === rotatedSecret)
+})
+
+test("an explicit binding updates the pair and reconciles rotation", async () => {
   const contents = file({ teams, providers: [provider()] })
 
   const created = await command("apply", contents, 2)
   await command("plan", contents, 0)
   assert.equal(created.status, "applied", JSON.stringify(created))
-  assert.equal(created.summary?.create, 1)
+  assert.equal(created.summary?.update, 1)
   const [row] = await db.select({ name: GatewayProviderTable.name, providerId: GatewayProviderTable.provider_id, settings: GatewayProviderTable.settings }).from(GatewayProviderTable)
   assert.equal(row?.providerId, "litellm")
   assert.equal(field(field(row?.settings, "litellm"), "oidcIssuer"), ISSUER)
@@ -237,8 +270,8 @@ test("a missing secret applies nothing and fails", async () => {
   process.env[SECRET_NAME] = ""
   const failed = await apply(file({ teams, providers: [provider({ scope: "litellm.access" })] }))
   process.env[SECRET_NAME] = rotatedSecret
-  assert.equal(failed.status, "failed", JSON.stringify(failed))
-  assert.match(failed.errors.join(" "), /Nothing was applied/)
+  assert.equal(failed.status, "invalid", JSON.stringify(failed))
+  assert.match(failed.errors.join(" "), /Missing, empty or disallowed/)
   assert.equal(await storedSecret(), before)
   const [settingsAfter] = await db.select({ settings: GatewayProviderTable.settings }).from(GatewayProviderTable)
   assert.equal(field(field(settingsAfter?.settings, "litellm"), "oidcScope"), field(field(settingsBefore?.settings, "litellm"), "oidcScope"), "the scope change in the same file was not applied either")

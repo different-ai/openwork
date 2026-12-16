@@ -1,3 +1,4 @@
+import { deploymentBindings } from "./deployment-bindings.js"
 import { createHash } from "node:crypto"
 import { and, eq, isNull } from "@openwork-ee/den-db/drizzle"
 import { AuthAccountTable, AuthUserTable, MemberTable } from "@openwork-ee/den-db/schema"
@@ -70,6 +71,7 @@ export type DeploymentApplyInput = {
   mode: ConfigImportMode
   allowDelete: boolean
   dryRun: boolean
+  requireComplete?: boolean
   holdMs?: number
 }
 
@@ -246,17 +248,22 @@ export async function applyDeploymentConfig(input: DeploymentApplyInput): Promis
 
   if (env.orgMode !== "single_org" || env.features.deployment !== "self_hosted") return { ...result, errors: ["Use a self-hosted, single-organization server."] }
 
+  let bindings: ReturnType<typeof deploymentBindings>
   let preview: Awaited<ReturnType<typeof dryRunChangeRequest>>
   try {
-    preview = await previewDeployment(file.blob, input.mode)
+    bindings = deploymentBindings(file.blob, configSecretEnvPolicy(env.features.deployment, env.configBlobs.secretEnvAllowlist))
+    preview = await previewDeployment(bindings.blob, input.mode)
+    if (preview.plan) bindings.validate(preview.plan)
   } catch (error) {
     return { ...result, errors: [refusalMessage(error)] }
   }
   if (!preview.plan || preview.errors.length > 0) return { ...result, summary: preview.plan?.summary ?? null, errors: preview.errors.length > 0 ? preview.errors : ["The config file could not be planned."] }
   result.summary = preview.plan.summary
-  result.warnings = planWarnings(preview.plan)
+  const sources = bindings.used.map(name => `Environment binding: ${name}`)
+  result.warnings = [...sources, ...planWarnings(preview.plan)]
   result.skipped = skips(preview.plan)
 
+  if (input.requireComplete && result.skipped.length) return { ...result, status: "blocked", errors: ["Incomplete: requested items would be skipped."] }
   const previewBlockers = blockers(preview.plan)
   if (previewBlockers.length > 0) return { ...result, status: "blocked", blocked: previewBlockers }
   const previewDeletes = pendingDeletes(preview.plan)
@@ -283,7 +290,7 @@ export async function applyDeploymentConfig(input: DeploymentApplyInput): Promis
   await cancelEarlierDeploymentRequests(org, caller)
   let id: string
   try {
-    id = (await submitChangeRequest(org, caller, { blob: file.blob, mode: input.mode, title: `Deployment config ${digest.slice(0, 19)}`, autoApply: false }, { source: "api", heldUntil })).id
+    id = (await submitChangeRequest(org, caller, { blob: bindings.blob, mode: input.mode, title: `Deployment config ${digest.slice(0, 19)}`, autoApply: false }, { source: "api", heldUntil })).id
   } catch (error) {
     return { ...result, errors: [refusalMessage(error)] }
   }
@@ -308,8 +315,10 @@ export async function applyDeploymentConfig(input: DeploymentApplyInput): Promis
     }
     if (!planned.plan) throw new Error(`Change request ${id} lost its plan.`)
     result.summary = planned.plan.summary
-    result.warnings = planWarnings(planned.plan)
+    bindings.validate(planned.plan)
+    result.warnings = [...sources, ...planWarnings(planned.plan)]
     result.skipped = skips(planned.plan)
+    if (input.requireComplete && result.skipped.length) throw new Error("Incomplete: requested items would be skipped.")
     const stillBlocked = blockers(planned.plan)
     if (stillBlocked.length > 0) {
       await cancelIfOpen(org, caller, id)
