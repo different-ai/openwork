@@ -160,6 +160,7 @@ test("Ask shows the entire script and a persisted start marker refuses all repla
   await assert.rejects(codeModeTool(options).execute({ code }, native), /already started/)
   assert.equal(calls.length, 1)
   assert.equal(codeModeTool({}), null)
+  assert.equal(codeModeTool({ ...options, registry: undefined }), null)
 })
 
 test("real workerd loads the WASM module and bounds execution without adding ambient globals", { skip: !process.env.WORKERD_BIN }, async t => {

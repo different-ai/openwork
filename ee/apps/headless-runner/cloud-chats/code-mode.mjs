@@ -158,7 +158,9 @@ export function askBeforeScript(event) {
 }
 
 export function codeModeTool({ wasm, registry, storage, approval, resolveContext, permission }) {
-  if (!(wasm instanceof WebAssembly.Module)) return null
+  if (!(wasm instanceof WebAssembly.Module) || typeof registry?.list !== "function" || typeof registry?.run !== "function" ||
+      typeof storage?.transaction !== "function" || typeof approval !== "function" ||
+      typeof resolveContext !== "function" || typeof permission?.assert !== "function") return null
   return {
     name: scriptToolName,
     description: "Run a short JavaScript script with this chat’s tools. Use await tools.read({path}), await tools.write({path, content}), or the exact names and input fields of the other chat tools. Results are text. Return a summary. Await each action. No network, imports or timers.",
