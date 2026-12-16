@@ -205,3 +205,27 @@ test("disconnect invalidates the device list even if the unavailable provider ha
     fetch.mockRestore();
   }
 });
+
+test("replacement and disconnect target a saved credential on the mounted workspace", async () => {
+  const calls: string[] = [];
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (request.method !== "GET") {
+      calls.push(request.method + " " + path);
+      return new Response(null, { status: 204 });
+    }
+    if (path.endsWith("/api/info")) return Response.json({ data: { version: "2.4.6", pid: 1 } });
+    return Response.json({ data: [{ providerID: "openai", id: "example" }] });
+  });
+  const store = createStore();
+  try {
+    await store.submitProviderApiKey("openai", "fixture", undefined, "cred_old");
+    expect(await store.disconnectProvider("openai", "cred_one")).toContain("Another connection");
+    const base = "/workspace/workspace/opencode2/api/integration/openai/connections/";
+    expect(calls.filter(path => path.includes("/api/integration/"))).toEqual(["POST " + base + "cred_old/replace", "DELETE " + base + "cred_one"]);
+  } finally {
+    store.dispose();
+    fetch.mockRestore();
+  }
+});

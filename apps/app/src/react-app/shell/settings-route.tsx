@@ -1181,7 +1181,9 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     ...providerAuthSnapshot.cloudOrgProviders.map((provider) => provider.providerId),
   ]), [settingsImportedCloudProviders, providerAuthSnapshot.cloudOrgProviders]);
 
+  const [replacement, setReplacement] = useState<{ provider: string; id: string; label: string; workspace: string | null } | null>(null);
   const handleOpenProviderAuth = useCallback((preferredProviderId?: string) => {
+    setReplacement(null);
     if (providerAuthStore.isProviderAddRestricted()) {
       restrictionNotice.show({
         title: t("restrictions.add_custom_providers_disabled_title"),
@@ -2389,6 +2391,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
           <>
           {deviceShare.dialog}
           <AiSettingsView
+            key={JSON.stringify([chatEngine.baseUrl, runtimeWorkspaceId])}
             audience={providerAudience}
             onLocalModels={() => navigateSettingsPath("ollama")}
             shareRows={deviceShare.rows}
@@ -2396,7 +2399,10 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             claudeAgent={providerAuthSnapshot.claudeAgent}
             onOpenClaudeAgent={() => handleOpenProviderAuth("claude-agent")}
             runtimeWorkspaceId={runtimeWorkspaceId}
-            onReplaceProviderKey={handleOpenProviderAuth}
+            onReplaceProviderKey={(provider, account) => {
+              handleOpenProviderAuth(provider);
+              if (account?.method === "key") setReplacement({ provider, id: account.id, label: account.label, workspace: runtimeWorkspaceId });
+            }}
             busy={busy}
             providerAuthBusy={providerAuthSnapshot.providerAuthBusy}
             providerStatusLabel={providerStatusLabel}
@@ -2414,15 +2420,16 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
               if (providerAudience) markFeatureUsed("providerAudience");
               handleOpenProviderAuth();
             }}
-            onDisconnectProvider={async (providerId) => {
-              const message = await providerAuthStore.disconnectProvider(providerId);
+            onDisconnectProvider={async (providerId, credentialID) => {
+              const message = await providerAuthStore.disconnectProvider(providerId, credentialID);
               if (typeof message === "string" && message.trim()) {
                 if (providerAudience) toast.info(message);
                 else setConfigActionStatus(message);
               }
             }}
             canDisconnectProvider={(provider) =>
-              provider.id.trim().toLowerCase() === "opencode" || !!provider.accounts?.length || provider.source !== "env"
+              localProviderStates.get(provider.id) !== "managed_by_organization" &&
+              (provider.id.trim().toLowerCase() === "opencode" || !!provider.accounts?.length || provider.source !== "env")
             }
             disabledProviders={chatEngine.client ? hiddenProviders : []}
             enablingProviderId={enablingProviderId}
@@ -2965,7 +2972,13 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         onCancelClaudeAgentSignIn={providerAuthStore.cancelClaudeAgentSignIn}
         onCheckClaudeAgentInstalled={providerAuthStore.checkClaudeAgentInstalled}
         onSelect={providerAuthStore.startProviderAuth}
-        onSubmitApiKey={providerAuthStore.submitProviderApiKey}
+        replacing={replacement && replacement.provider === providerAuthSnapshot.providerAuthPreferredProviderId ? replacement.label : undefined}
+        onSubmitApiKey={(id, key, answers) => {
+          if (replacement && (replacement.provider !== id || replacement.workspace !== runtimeWorkspaceId)) {
+            throw new Error("The workspace or provider changed. Choose the key again.");
+          }
+          return providerAuthStore.submitProviderApiKey(id, key, answers, replacement?.id);
+        }}
         onSubmitOAuth={providerAuthStore.completeProviderAuthOAuth}
         onRefreshProviders={providerAuthStore.refreshProviders}
         hideOpenWorkModelsDeviceRow={!openWorkModelsRow.showDeviceRow}
@@ -2977,6 +2990,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         onClose={() => {
           setStartOnTeam(false);
           setReturnToModels(false);
+          setReplacement(null);
           providerAuthStore.closeProviderAuthModal();
         }}
       />

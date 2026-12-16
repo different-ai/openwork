@@ -1499,7 +1499,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     throw new Error(describeProviderError(maybe.error, t("providers.request_failed")));
   };
 
-  const removeProviderAuthCredentials = async (providerId: string) => {
+  const removeProviderAuthCredentials = async (providerId: string, credentialID?: string) => {
     const workspaceId = options.runtimeWorkspaceId();
     if (workspaceId && options.providerBaseUrl().trim()) useProviderCredentialHealth.getState().bindWorkspace(workspaceId, providerCredentialScope(options.providerBaseUrl()));
     const changed = () => { if (workspaceId) useProviderCredentialHealth.getState().changed(workspaceId, providerId); };
@@ -1509,13 +1509,20 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     }
 
     if (isOpencodeV2Client(c)) {
-      const result = await requireProviderIntegration(c).disconnect({ integrationID: providerId });
-      if (result.error !== undefined) throw new ProviderAccessError(disconnectError(result.response.status));
+      const integration = requireProviderIntegration(c);
+      const result = credentialID
+        ? await integration.removeAccount({ integrationID: providerId, credentialID })
+        : await integration.disconnect({ integrationID: providerId });
+      if (result.error !== undefined) {
+        await refreshDeviceAccounts();
+        throw new ProviderAccessError(disconnectError(result.response.status));
+      }
       changed();
       await refreshDeviceAccounts();
       return;
     }
 
+    if (credentialID) throw new ProviderAccessError(disconnectError(409));
     const authClient = c.auth as unknown as {
       remove?: (options: { providerID: string }) => Promise<unknown>;
       set?: (options: { providerID: string; auth: unknown }) => Promise<unknown>;
@@ -2274,7 +2281,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     }
   }
 
-  async function submitProviderApiKey(providerId: string, apiKey: string, answer?: ProviderAnswers) {
+  async function submitProviderApiKey(providerId: string, apiKey: string, answer?: ProviderAnswers, replaceID?: string) {
     if (providerId === CLAUDE_AGENT_PROVIDER_ID) throw new Error("Claude Code uses its own sign-in, not an API key.");
     setStateField("providerAuthError", null);
     const c = options.client();
@@ -2295,7 +2302,17 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
         await ensureProjectProviderDisabledState(providerId, false);
       }
       const workspaceId = options.runtimeWorkspaceId();
-      if (integration) {
+      if (replaceID) {
+        if (!integration) throw new ProviderAccessError(disconnectError(409));
+        const result = await integration.replaceKey({ integrationID: providerId, credentialID: replaceID, key: trimmed, answer });
+        if (result.error !== undefined) {
+          await refreshDeviceAccounts();
+          throw new ProviderAccessError(result.response.status === 422
+            ? "The new key couldn’t be saved. Your previous key is still stored."
+            : result.response.status === 403 ? "Only a workspace owner can replace this key."
+            : "Couldn’t confirm the replacement. Check your saved accounts before trying again.");
+        }
+      } else if (integration) {
         assertNoClientError(await integration.connectKey({ integrationID: providerId, key: trimmed, answer }));
       } else {
         assertNoClientError(await c.auth.set({ providerID: providerId, auth: { type: "api", key: trimmed } }));
@@ -2985,7 +3002,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     });
   }
 
-  async function disconnectProvider(providerId: string) {
+  async function disconnectProvider(providerId: string, credentialID?: string) {
     if (providerId === CLAUDE_AGENT_PROVIDER_ID) return runClaudeAction("disconnect");
     setStateField("providerAuthError", null);
     const c = options.client();
@@ -3019,7 +3036,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     };
 
     try {
-      if (resolved.toLowerCase() === DESKTOP_RESTRICTION_OPENCODE_PROVIDER_ID) {
+      if (!credentialID && resolved.toLowerCase() === DESKTOP_RESTRICTION_OPENCODE_PROVIDER_ID) {
         try {
           await removeProviderAuthCredentials(resolved);
         } catch {
@@ -3031,9 +3048,10 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
         return `${t("providers.disconnected_prefix")} ${resolved}`;
       }
 
-      await removeProviderAuthCredentials(resolved);
+      await removeProviderAuthCredentials(resolved, credentialID);
       const updated = requireDiscovery(await refreshProviders({ dispose: true }, isCurrentWorkspace));
       if (updated.connected.includes(resolved)) {
+        if (credentialID) return "Account disconnected. Another connection is still available.";
         const stillConnected = updated.all.find((provider) => provider.id === resolved);
         if (!isOpencodeV2Client(c) && stillConnected && stillConnected.source !== "env") {
           const configChanged = await ensureProjectProviderDisabledState(resolved, true);

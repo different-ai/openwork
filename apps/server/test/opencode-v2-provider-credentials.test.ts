@@ -27,6 +27,10 @@ async function fixture(run: (proxy: (method: string, path: string, body?: unknow
   await writeFile(authFile, JSON.stringify({ ...retained, missing: saved }));
   process.env.XDG_DATA_HOME = root;
   const reads: string[] = [];
+  let accounts = [
+    { type: "credential", id: "cred_old", label: "Original", method: "key" },
+    { type: "credential", id: "cred_login", label: "Personal", method: "oauth" },
+  ];
   const engine = await serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => {
     const url = new URL(request.url);
     reads.push(`${request.method} ${url.pathname}`);
@@ -38,6 +42,17 @@ async function fixture(run: (proxy: (method: string, path: string, body?: unknow
     }
     assert.equal(url.searchParams.get("location[directory]"), directory);
     assert.equal(request.headers.get("authorization"), `Basic ${Buffer.from("opencode:engine-secret").toString("base64")}`);
+    if (url.pathname === "/api/integration/sample") return Response.json({ data: { id: "sample", connections: accounts } });
+    if (url.pathname === "/api/integration/sample/connect/key") {
+      const { key } = await request.json();
+      if (key === "rejected") return new Response(null, { status: 400 });
+      if (key === "accepted") accounts.unshift({ type: "credential", id: "cred_new", label: "New", method: "key" });
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname.startsWith("/api/credential/") && request.method === "DELETE") {
+      accounts = accounts.filter(item => item.id !== url.pathname.split("/").at(-1));
+      return new Response(null, { status: 204 });
+    }
     if (url.pathname === "/api/integration/claude-agent") return Response.json({ data: {
       id: "claude-agent", methods: [{ id: "claude-login", type: "external" }], connections: [
         { type: "credential", id: "cred_claude", method: "external", label: "Claude Code login" },
@@ -183,5 +198,29 @@ test("a successful response cannot hide a local key that was not removed", async
   await fixture(async (proxy, reads) => {
     await assert.rejects(proxy("DELETE", "/api/integration/stuck/connections"), { code: "provider_disconnect_failed" });
     assert.deepEqual(reads, ["GET /api/integration/stuck", "DELETE /auth/stuck"]);
+  });
+});
+
+test("removing one account preserves other connections and requires a workspace owner", async () => {
+  await fixture(async (proxy, reads) => {
+    const path = "/api/integration/sample/connections/cred_login";
+    await assert.rejects(proxy("DELETE", path, undefined, { type: "remote", scope: "collaborator" }), { code: "forbidden" });
+    await assert.rejects(proxy("DELETE", "/api/integration/ipr_team/connections/cred_login"), { code: "provider_account_private" });
+    await assert.rejects(proxy("DELETE", "/api/integration/sample/connections/cred_unrelated"), { code: "provider_account_changed" });
+    assert.equal((await proxy("DELETE", path)).status, 204);
+    assert.deepEqual(reads.filter(item => item.startsWith("DELETE")), ["DELETE /api/credential/cred_login"]);
+    await assert.rejects(proxy("DELETE", path), { code: "provider_account_changed" });
+  });
+});
+
+test("replacement keeps the original until a distinct new active key is confirmed", async () => {
+  await fixture(async (proxy, reads) => {
+    const path = "/api/integration/sample/connections/cred_old/replace";
+    await assert.rejects(proxy("POST", path, { key: "rejected" }), { code: "provider_key_not_saved" });
+    await assert.rejects(proxy("POST", path, { key: "unchanged" }), { code: "provider_account_changed" });
+    assert.ok(!reads.some(item => item.startsWith("DELETE")));
+    assert.equal((await proxy("POST", path, { key: "accepted" })).status, 204);
+    assert.deepEqual(reads.filter(item => item.startsWith("DELETE")), ["DELETE /api/credential/cred_old"]);
+    await assert.rejects(proxy("POST", path, { key: "stale" }), { code: "provider_account_changed" });
   });
 });

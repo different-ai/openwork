@@ -47,6 +47,16 @@ test("an owner chooses who can use a provider and a member cannot add one for ev
     expect(shared).toBe(0);
     await user.screenshot();
   });
+  await step("the personal key replacement names the key before committing", async () => {
+    await user.click({ role: "button", label: "Manage Mistral" });
+    await user.click({ text: "Replace key" });
+    await user.see({ text: /The previous key will be removed/ }, wait);
+    await user.screenshot();
+    await user.see({ role: "button", label: "Replace key" });
+    await user.click({ role: "button", label: "Close" });
+    await user.see({ testId: "local-provider-mistral" }, wait);
+    expect(await world.shared()).toBe(0);
+  });
   await step("team setup asks for sign-in before accepting any provider key", async () => {
     await user.click(add);
     await user.click(team);
