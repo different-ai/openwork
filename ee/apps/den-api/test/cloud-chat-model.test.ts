@@ -235,8 +235,27 @@ test("an unsafe gateway base URL is rejected without fetching", async () => {
   assert.equal(fetches, 0)
 })
 
+test("a rejected Messages follow-up stays non-retryable without exposing provider details", async () => {
+  for (const status of [400, 413, 422]) {
+    const proxy = createCloudChatModelProxy({
+      modelId: () => id,
+      access: async () => ({ protocol: "anthropic", apiKey: "fixture-member-key", baseUrl }),
+      fetchGateway: async () => Response.json({
+        type: "error", error: { type: "invalid_request_error", message: "fixture-sensitive" },
+      }, { status }),
+    })
+    const response = await proxy(actor, request({
+      ...body, messages: [...body.messages, { role: "assistant", content: "ok" }, { role: "user", content: "more" }],
+    }, "/messages"))
+    assert.equal(response.status, status)
+    const payload = await response.json()
+    assert.equal(payload.error.code, "cloud_model_request_rejected")
+    assert.doesNotMatch(JSON.stringify(payload), /fixture-sensitive/)
+  }
+})
+
 test("managed inference does not expose arbitrary upstream headers, redirects or error bodies", async () => {
-  for (const status of [307, 401, 429]) {
+  for (const status of [307, 401, 429, 503]) {
     const proxy = createCloudChatModelProxy({
       modelId: () => id,
       access: async () => ({ protocol: "openai", apiKey: "fixture-member-key", baseUrl }),
