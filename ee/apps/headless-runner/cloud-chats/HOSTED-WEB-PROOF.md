@@ -9,7 +9,7 @@ node --conditions=development --import tsx ../../ee/apps/headless-runner/cloud-c
 
 `HOSTED_WEB_OUT` must be an owned directory with mode `0700`; the runner creates it if absent. Use a new output directory for each run. Set `CHROME_BIN` only to override the local Chrome executable. `HOSTED_WEB_OFFICE=1` enables the local Office fixture; omit it to skip the PowerPoint step. Use the local Node environment wrapper if your checkout requires it to locate the SDK and MySQL.
 
-The runner starts disposable stacks for the flag-on and flag-off organizations. Chrome signs in with the disposable fixture account and lands directly on `/session`. It uses the ordinary session composer and captures a screenshot per reached visual step. It prints one `HOSTED_WEB_RESULT` and exits nonzero on failure. The feature steps are not considered passed when the facility is absent. Connector writes use a loopback fixture, never a connected third-party account.
+The runner starts disposable stacks for the flag-on and flag-off organizations. Chrome signs in with the disposable fixture account and lands directly on `/session`. The first-send step creates a chat through the ordinary composer. The edit/branch and feature steps use separately seeded existing chats on the normal route so a failed earlier turn does not block them. The feature steps use the shared deterministic model prompts; connector writes use a loopback fixture, never a connected third-party account. The runner captures screenshots, prints one `HOSTED_WEB_RESULT`, and exits nonzero on failure. A feature that is absent does not count as passed.
 
 ## Flag-off comparator
 

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { fork } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -10,6 +11,8 @@ import { assistantProse, button, editor, eventually, menuItem, routePattern, wit
 
 const stop = new AbortController()
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => stop.abort(new Error(`Interrupted by ${signal}`)))
+process.stdout.on('error', error => stop.abort(error))
+process.stderr.on('error', error => stop.abort(error))
 const print = line => process.stdout.write(`${line}\n`)
 const steps = [
   ['01', 'normal route shows Cloud without a Web VM'], ['02', 'first reply streams in a normal session'],
@@ -137,6 +140,8 @@ async function onJourney(ui, network, cloud, witness, officeTools) {
     await ui.send(longPrompt)
     thread = await waitPath()
     const first = await wait('a partial assistant reply', async () => {
+      const body = await ui.body()
+      assert.ok(!body.includes('Couldn’t verify the computer selection'), 'The first send opened a chat but showed “Couldn’t verify the computer selection” instead of streaming')
       const row = (await assistantRows()).find(text => text && longReply.startsWith(text))
       assert.notEqual(row, longReply, 'The full reply appeared before any partial')
       return row
@@ -266,6 +271,8 @@ async function onJourney(ui, network, cloud, witness, officeTools) {
   })
   await run(8, async () => {
     const name = 'Hosted Web parity chat'
+    const findMarker = 'Hosted history witness'
+    await turn(`Echo exactly this marker: ${findMarker}`, findMarker)
     const before = await latestReply()
     assert.ok(before?.text, 'Expected a visible reply to verify in the second tab')
     await ui.click(button('Session menu'))
@@ -277,7 +284,7 @@ async function onJourney(ui, network, cloud, witness, officeTools) {
     await shown(title, name)
     await ui.press(`${ui.mod}+f`)
     await ui.click({ role: 'textbox', label: 'Find in conversation' })
-    await ui.type('twelve.')
+    await ui.type(findMarker)
     await wait('a positive match count in Find', async () => (await ui.query('[aria-live="polite"]')).some(text => /^\d+\s*\/\s*[1-9]\d*$/.test(text)))
     await ui.press('Escape')
     const id = thread.split('/').at(-1)
@@ -303,7 +310,20 @@ async function onJourney(ui, network, cloud, witness, officeTools) {
       assert.equal(await peer.path(), thread)
     } finally { await peer.close() }
   })
+  const openFixtureChat = async title => {
+    const sessionId = `ses_${randomUUID().replaceAll('-', '')}`
+    const created = await cloud.request('POST', '/v1/cloud/chats', { sessionId, title })
+    assert.equal(created.status, 200, 'Could not seed an existing Cloud conversation for this independent step')
+    assert.equal(created.body?.sessionId, sessionId, 'The fixture did not create the requested conversation')
+    const path = `${thread.slice(0, thread.lastIndexOf('/') + 1)}${sessionId}`
+    await ui.go(new URL(path, cloud.web.url).href)
+    await wait(`the ${title} conversation and its computer in the normal route`, async () =>
+      await ui.path() === path && await hasText('[data-session-header-title]', title) && await hasText(computerPicker, 'Cloud sandbox'), 35_000)
+    await idle()
+    return path
+  }
   await run(9, async () => {
+    const original = await openFixtureChat('Hosted editing proof')
     const before = await latestReply()
     await ui.send(longPrompt)
     const partial = await wait('the second stream to start', async () => {
@@ -328,13 +348,13 @@ async function onJourney(ui, network, cloud, witness, officeTools) {
     const reply = `[data-message-id=${JSON.stringify(last)}]`
     await ui.hover(`${reply} [data-assistant-reply-prose]`)
     await ui.clickCss(`${group}:has(${reply}) button[aria-label="Branch in new chat"]`)
-    await wait('a different branch URL', async () => (await waitPath()) !== thread)
+    await wait('a different branch URL', async () => (await waitPath()) !== original)
     await ui.reply('Echo: Hosted Web edited turn')
-    await ui.go(new URL(thread, cloud.web.url).href)
+    await ui.go(new URL(original, cloud.web.url).href)
     await idle()
   })
   const { runGapSteps } = await import('./bench-hosted-gaps.mjs')
-  await runGapSteps({ run, ui, network, witness, turn, idle, mode, showApproval, visible, shown, wait,
+  await runGapSteps({ run, ui, network, witness, turn, idle, mode, showApproval, visible, shown, wait, openFixtureChat,
     skip(feature) { throw new Skip(`${feature} not available`) },
   })
   if (webReady && Object.entries(network.counts).some(([key, count]) => key !== 'chats' && count > 0)) {
@@ -370,7 +390,7 @@ async function hosted(output, enabled) {
   try {
     const gapFixture = await import('./bench-hosted-gaps.mjs')
     cloud = await startLocalCloud({ root, hostedWeb: true, cloudChats: enabled, managedSandbox: true, officeTools,
-      ...gapFixture.fixtureOptions(enabled, witness), modelCompletion: gapFixture.gapCompletion,
+      ...gapFixture.fixtureOptions(enabled, witness),
       onModelRequest({ messages, tools }) {
         for (const tool of tools ?? []) if (tool.function?.name) witness.offered.add(tool.function.name)
         if (messages.some(message => message.role === 'user' && JSON.stringify(message.content).includes(attachmentPrompt))) {
